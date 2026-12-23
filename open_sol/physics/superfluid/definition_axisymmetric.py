@@ -1,0 +1,149 @@
+"""The physics type 'superfluid_film_axisymmetric': a superfluid film on the outline of solids of revolution drawn in the
+(r, z) plane, at one azimuthal order (solver_outline)."""
+from ...core.constants import TRIANGLE_MESH
+from ...model.definition_helpers import axisymmetric_issues, enabled_feature_entities, on_triangles
+from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, FeatureType, Issue, Param,
+                             PhysicsType, feature_path)
+from .definition_common import (AXISYMMETRIC_TYPE_NAME, AZIMUTHAL_ORDER, COMMON_SETTINGS, FILM_FEATURE, LOAD_FEATURES,
+                                MATERIAL_PROPERTIES, PROFILE_FEATURE, RESULT_FEATURES, SOLVER_ROLES,
+                                film_feature, film_validation, held_edge_feature, is_solid, scalar_names,
+                                scalars_help, solver_settings)
+from .definition_estimates import memory_estimate, time_estimate
+from .definition_topics import (set_up_topics, topic_features, topic_issues, topic_scalars, topic_settings,
+                                topic_slots, topic_studies)
+from .renderer import STATE_FIELD_NAMES, film_field_infos
+from .solver import ALPHA_ARRAY
+
+UNCOATED_FEATURE = 'uncoated_solid'
+_COATED_FACES = ('coat_top', 'coat_side', 'coat_underside')
+_EMPTY_MATERIALS = ('vacuum', 'air', 'helium_4')      # library or typed materials a film may face without a warning
+_FACE_TEXTS = {'coat_top': ('Top faces', 'facing up (within 45 degrees of +z)'),
+               'coat_side': ('Side walls', 'facing outwards or inwards (steeper than 45 degrees)'),
+               'coat_underside': ('Undersides', 'facing down (within 45 degrees of -z)')}
+_FACE_PARAMS = tuple(
+    Param(name, 'bool', True, label=label,
+          help=f'Coats the free faces of the selected objects {text}. Faces that touch share their film at the edge '
+               'between them.', tip=f'Whether the faces {text} carry the film.')
+    for name, (label, text) in _FACE_TEXTS.items())
+
+
+def _apply_film(ctx, solver, feature_spec, values, selection):
+    solver.add_region(feature_spec.name, ctx.domain_mask(selection.entities), values['alpha_vdw'],
+                      faces=tuple(values[name] for name in _COATED_FACES))
+    return None
+
+
+def _apply_uncoated(ctx, solver, feature_spec, values, selection):
+    solver.add_uncoated(ctx.domain_mask(selection.entities))
+    return None
+
+
+def _validate_uncoated(vctx, physics_spec, feature_spec, values):
+    """An object cannot be coated and uncoated."""
+    bare = next((set(entities) for feature, entities in enabled_feature_entities(vctx, physics_spec, (UNCOATED_FEATURE,))
+                 if feature.name == feature_spec.name), set())
+    return [Issue('error', feature_path(physics_spec, feature_spec),
+                  f"{', '.join(sorted(both))} is also selected by the film feature '{feature.name}': choose one")
+            for feature, entities in enabled_feature_entities(vctx, physics_spec, (FILM_FEATURE,))
+            if (both := bare & set(entities))]
+
+
+FEATURES = (
+    film_feature(
+        _FACE_PARAMS, _apply_film,
+        summary='Coats the selected solid objects with a helium film on the faces you choose.',
+        description='The film lies on the outline of the selected objects where the other side is empty: not against '
+                    'another selected object, an object whose material is a solid (it has elastic data or a van der Waals '
+                    'coefficient) or one named by an uncoated_solid feature, and not on the sides of the drawing. '
+                    'Objects of one feature or of several join into one film where they touch.'),
+    FeatureType(UNCOATED_FEATURE, 'Uncoated solid', 'domain_condition', 'domain',
+                summary='Marks objects as solids without a film, so that no film is placed where a coated object touches '
+                        'them. Needed only for materials the model cannot recognise as solids.',
+                description='Faces between a film object and these objects are covered. Objects with elastic data or a '
+                            'van der Waals coefficient in their material are found without it.',
+                apply=_apply_uncoated, validate=_validate_uncoated, grids=(TRIANGLE_MESH,)),
+    held_edge_feature(allow_interior=False), *LOAD_FEATURES, *RESULT_FEATURES, PROFILE_FEATURE,
+    *topic_features(AXISYMMETRIC_TYPE_NAME))
+
+
+def _create(ctx, physics_spec, values):
+    from .solver_outline import AxisymmetricFilmPhysics
+    if ctx.domain.grid_kind != TRIANGLE_MESH:
+        raise ValueError(f"{AXISYMMETRIC_TYPE_NAME} '{physics_spec.name}' needs a triangles mesh")
+    solids, others = ctx.xp.zeros(ctx.domain.materials.shape, dtype=bool), []
+    libraries = {material.name: material.library for material in ctx.spec.materials}
+    for region in ctx.material_regions:
+        if is_solid(region.properties):
+            solids |= region.mask
+        elif (libraries.get(region.name) or region.name.lower()) not in _EMPTY_MATERIALS:
+            others.append((region.name, region.mask))
+    solver = AxisymmetricFilmPhysics(ctx.domain, azimuthal_order=values['azimuthal_order'], solids=solids,
+                                     others=others, **solver_settings(ctx, physics_spec, values))
+    return set_up_topics(ctx, solver, physics_spec, values)
+
+
+def _validate(vctx, physics_spec, values):
+    path = ('physics', physics_spec.name)
+    if not on_triangles(vctx, physics_spec):
+        return [Issue('error', path, 'an axisymmetric film runs on a triangle mesh (MeshSpec kind triangles) of the '
+                                     '(r, z) plane')]
+    issues = film_validation(vctx, physics_spec, values, int(values['azimuthal_order']))
+    for feature, entities in enabled_feature_entities(vctx, physics_spec, (FILM_FEATURE,)):
+        if not any(feature.params.get(name, True) for name in _COATED_FACES):
+            issues.append(Issue('error', feature_path(physics_spec, feature),
+                                'coats no face: switch on the top, the side walls or the underside'))
+        if 'all' in entities:
+            issues.append(Issue('error', feature_path(physics_spec, feature),
+                                "selects 'all', which leaves no free face: select the coated objects"))
+    return issues + topic_issues(vctx, physics_spec, values) + axisymmetric_issues(
+        vctx, physics_spec, path, 'superfluid film', axis_severity='error',
+        axis_consequence='waves of order m >= 1 already vanish there and an m = 0 wave needs no condition')
+
+
+def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
+    if mesh_kind == TRIANGLE_MESH:
+        return ('Finite elements on the mesh edges along the coated outline: only the element size on that outline '
+                'counts, the triangles behind it just carry the picture. Refine the mesh on the coated objects until a '
+                'wavelength holds at least 4 quadratic elements.', [])
+    return ('Rectangular cells are not supported.', ['An axisymmetric film needs a triangle mesh.'])
+
+
+_FIELDS = film_field_infos(('s', 'phi'))
+AXISYMMETRIC_FILM = PhysicsType(
+    name=AXISYMMETRIC_TYPE_NAME,
+    label='Superfluid film (axisymmetric)',
+    default_instance_name='film',
+    description='A film of superfluid helium-4 on the outline of solids of revolution (disks, toroids, spheres, posts), '
+                'x = r and y = z of the drawing. Unknowns on the outline: thickness h(s) at rest from -alpha / h^3 + g z + '
+                'V - (sigma / rho) lap h = mu_0, and waves eta, phi ~ exp(j omega t - j m phi) with rho eta_t = -div(rho_s '
+                'h grad phi), phi_t = -(3 alpha / h^4) eta + (sigma / rho) lap eta; all integrals 2 pi r ds. Edges '
+                'where the film ends let no helium through. The normal fluid stands still. Fields are shown on the elements '
+                'beside the outline (velocity components along the outline s and around the axis phi); the film_profile '
+                'feature gives them against the distance along the film. Not modelled: helium filling a gap or a corner '
+                '(a gap closed by its two films is refused), evaporation, vortices, large amplitudes.',
+    summary='A superfluid helium film on a round object such as a disk, toroid or sphere: its thickness, and the '
+            'third-sound waves on it by their number of crests around the axis, with frequency and effective mass. Draw the '
+            'cross-section on a triangle mesh.',
+    group='fluid',
+    settings=(AZIMUTHAL_ORDER, *COMMON_SETTINGS, *topic_settings()),
+    features=FEATURES,
+    material_properties=MATERIAL_PROPERTIES,
+    material_schema={ALPHA_ARRAY: 0.0},
+    state_fields=tuple(_FIELDS[name] for name in STATE_FIELD_NAMES),
+    output_fields=tuple(_FIELDS.values()),
+    source_slots=topic_slots(),
+    supported_studies=(EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, *topic_studies()),
+    default_study={'type': EIGENFREQUENCY_STUDY},
+    create=_create,
+    validate=_validate,
+    memory_estimate=memory_estimate,
+    time_estimate=time_estimate,
+    dimensions=(2,),
+    spaces_2d=('axisymmetric',),
+    scalar_outputs=lambda settings_values, physics_spec: scalar_names(topic_scalars()),
+    scalar_outputs_help=scalars_help(topic_scalars()),
+    solver_roles=SOLVER_ROLES,
+    backends=('gpu', 'cpu'),
+    grids=(TRIANGLE_MESH,),
+    mesh_method=_mesh_method,
+)

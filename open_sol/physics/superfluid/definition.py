@@ -1,0 +1,127 @@
+"""The physics type 'superfluid_film' (a superfluid film on the plane of a 2D model or the line of a 1D model) and the
+registration of every superfluid film type, their templates and self-tests."""
+# Only modules called definition are found by the registry: a further film type (definition_axisymmetric,
+# definition_3d) is imported and registered in `register` below.
+from ...core.constants import TRIANGLE_MESH
+from ...model.definition_helpers import element_order, on_triangles
+from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, Issue, Param, PhysicsType,
+                             feature_path)
+from .definition_axisymmetric import AXISYMMETRIC_FILM
+from .definition_common import (COMMON_SETTINGS, FILM_GRIDS, FILM_TYPE_NAME, LOAD_FEATURES, MATERIAL_PROPERTIES,
+                                PROFILE_FEATURE, RESULT_FEATURES, SOLVER_ROLES, factor_size_issues, film_feature,
+                                film_validation, held_edge_feature, scalar_names, scalars_help, solver_settings)
+from .definition_estimates import memory_estimate, time_estimate
+from .definition_topics import (set_up_topics, topic_features, topic_issues, topic_scalars, topic_settings,
+                                topic_slots, topic_studies)
+from .renderer import STATE_FIELD_NAMES, film_field_infos
+from .selftests import TEMPLATES
+from .solver import ALPHA_ARRAY
+from .solver_flat import OUT_OF_PLANE, UP_DIRECTIONS
+
+_UP_DIRECTION = Param(
+    'up_direction', 'choice', OUT_OF_PLANE, label='Up direction', choices=UP_DIRECTIONS,
+    choice_labels=((OUT_OF_PLANE, 'Out of the drawing (horizontal surface)'), ('x', 'x (a wall)'), ('y', 'y (a wall)')),
+    help='Direction gravity points against. out_of_plane: the drawn surface is horizontal and all of it at one height. x / '
+         'y: the drawing is a vertical wall, the film gets thinner upwards (y: 2D models only).',
+    tip='Which way is up. It matters for a film above a bath and over heights of millimetres.')
+FEATURES = (
+    film_feature(
+        summary='Says which objects of the drawing carry the helium film.',
+        description='The film lies on the selected objects (planar triangles; cells of a 1D model): the drawing shows the '
+                    'coated surface from above, the material of an object is the solid under the film. Touching objects '
+                    'share one film; its thickness steps smoothly where the solid changes. Where the film ends no helium '
+                    'crosses.'),
+    held_edge_feature(allow_interior=True), *LOAD_FEATURES, *RESULT_FEATURES, PROFILE_FEATURE,
+    *topic_features(FILM_TYPE_NAME))
+
+
+def _create(ctx, physics_spec, values):
+    """PlanarFilmPhysics on triangles, LineFilmPhysics in a 1D model."""
+    from .solver_flat import LineFilmPhysics, PlanarFilmPhysics
+    family = PlanarFilmPhysics if ctx.domain.grid_kind == TRIANGLE_MESH else LineFilmPhysics
+    solver = family(ctx.domain, up_direction=values['up_direction'], **solver_settings(ctx, physics_spec, values))
+    return set_up_topics(ctx, solver, physics_spec, values)
+
+
+def _validate(vctx, physics_spec, values):
+    path = ('physics', physics_spec.name)
+    one_d = vctx.spec.dimensions == 1
+    if not one_d and not on_triangles(vctx, physics_spec):
+        return [Issue('error', path, 'a 2D superfluid film runs on a triangle mesh (MeshSpec kind triangles); rectangular '
+                                     'cells serve 1D models only')]
+    issues = film_validation(vctx, physics_spec, values) + factor_size_issues(vctx, physics_spec, values, path)
+    if one_d and values['up_direction'] == 'y':
+        issues.append(Issue('error', path, "a 1D model has no y direction: set up_direction to 'out_of_plane' or 'x'"))
+    if not one_d:
+        issues += [Issue('error', feature_path(physics_spec, feature),
+                         'a film on a plane has no single line to plot along: use a line plot of the film_thickness or '
+                         'film_eta fields')
+                   for feature in physics_spec.features if feature.enabled and feature.type == PROFILE_FEATURE.name]
+    return issues + topic_issues(vctx, physics_spec, values)
+
+
+def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
+    order = 'quadratic' if element_order(settings_values) == 2 else 'linear'
+    if mesh_kind == TRIANGLE_MESH:
+        return (f'Finite elements on triangles ({order}) for the film thickness and the velocity potential on the coated '
+                'objects. Curved outlines are followed exactly with quadratic elements. One Newton solve for the film at '
+                'rest, then one sparse factorisation for all resonances or one per frequency.', [])
+    if spec.dimensions == 1:
+        return (f'Line elements ({order}) on the cells of the 1D model: a film that does not vary across the line.', [])
+    return ('Rectangular cells are not supported for a 2D film.',
+            ['A 2D superfluid film needs a triangle mesh: change the mesh kind to triangles.'])
+
+
+_FIELDS = film_field_infos(('x', 'y'))
+SUPERFLUID_FILM = PhysicsType(
+    name=FILM_TYPE_NAME,
+    label='Superfluid film',
+    default_instance_name='film',
+    description='A thin film of superfluid helium-4 on a flat solid surface: on the drawing plane (triangles) or a line (1D, '
+                'per metre across). Thickness h at rest from -alpha / h^3 + V - (sigma / rho) lap h = mu_0 (van der Waals '
+                'attraction, height, pressure, surface tension) at a given mean thickness, volume, bath height or gas '
+                'pressure; third-sound waves about it from rho eta_t = -div(rho_s h grad phi), phi_t = -(3 alpha / h^4) '
+                'eta + (sigma / rho) lap eta, solved as one real symmetric system in (phi, eta): resonances with their '
+                'effective mass and zero-point thickness, or the response to an oscillating pressure. Film edges let no '
+                'helium through and leave the surface free. The normal fluid stands still. Not modelled: evaporation, '
+                'vortices, large amplitudes, the loss of superfluidity in films of a few atomic layers.',
+    summary='A superfluid helium film a few nanometres thick on a flat surface: its thickness, and its waves (third sound) '
+            'with their frequencies, effective masses and response to a pressure. Use a triangle mesh, or a 1D model '
+            'for a strip.',
+    group='fluid',
+    settings=(_UP_DIRECTION, *COMMON_SETTINGS, *topic_settings()),
+    features=FEATURES,
+    material_properties=MATERIAL_PROPERTIES,
+    material_schema={ALPHA_ARRAY: 0.0},
+    state_fields=tuple(_FIELDS[name] for name in STATE_FIELD_NAMES),
+    output_fields=tuple(_FIELDS.values()),
+    source_slots=topic_slots(),
+    supported_studies=(EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, *topic_studies()),
+    default_study={'type': EIGENFREQUENCY_STUDY},
+    create=_create,
+    validate=_validate,
+    memory_estimate=memory_estimate,
+    time_estimate=time_estimate,
+    scalar_outputs=lambda settings_values, physics_spec: scalar_names(topic_scalars()),
+    scalar_outputs_help=scalars_help(topic_scalars()),
+    dimensions=(1, 2),
+    spaces_2d=('planar',),
+    solver_roles=SOLVER_ROLES,
+    backends=('gpu', 'cpu'),               # host solves either way; the element fields on the Domain's backend
+    grids=FILM_GRIDS,
+    mesh_method=_mesh_method,
+)
+
+
+def _selftest_cases():
+    from .selftests import SUPERFLUID_FILM_CASES
+    return SUPERFLUID_FILM_CASES
+
+
+def register(registry):
+    """Every superfluid film type, their templates, then the self-test loader."""
+    for physics_type in (SUPERFLUID_FILM, AXISYMMETRIC_FILM):
+        registry.register_physics(physics_type)
+    for key, label, description, factory, summary in TEMPLATES:
+        registry.register_template(key, label, description, factory, summary=summary)
+    registry.register_selftests(_selftest_cases)

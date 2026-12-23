@@ -1,6 +1,7 @@
 """The 'eigenfrequency' StudyType (A6): background physics to a stationary fixed point, then the source-free resonances
 of every solver with solve_eigenfrequencies (em_fdfd_ez / _hz / _bor, solid_mechanics(_3d), membrane, beam, frame,
-plate, shell, magnetostrictive_vibration(_3d)), one labelled snapshot per resonance number."""
+plate, shell, magnetostrictive_vibration(_3d), superfluid_film(_axisymmetric)), one labelled snapshot per resonance
+number."""
 import math
 import time
 
@@ -20,7 +21,8 @@ _NONLINEAR_MODES_STAGE = 'Nonlinear mode coefficients'
 _NONLINEAR_TICK_UNIT = 'static solve'
 # the eigen-solved types (missing-physics remedy and texts)
 _SOLVED_TYPES_TEXT = ('em_fdfd_ez, em_fdfd_hz, em_fdfd_bor, em_fdfd_conical, em_fdfd_sphere, em_fdfd_3d, '
-                      'solid_mechanics, solid_mechanics_3d or membrane')
+                      'solid_mechanics, solid_mechanics_3d, membrane, superfluid_film or '
+                      'superfluid_film_axisymmetric')
 SEARCH_CHOICES = ('nearest', 'targets', 'band')   # setting search (PhysicsType.eigen_searches lists a type's)
 _TARGETS_SEARCH = (('search', ('targets',)),)     # visible_if
 _BAND_SEARCH = (('search', ('band',)),)
@@ -184,7 +186,8 @@ _EIGENFREQUENCY_PARAMS = (
                'static ones) dropped, the rest ranked by |omega - omega_t|: with PML ask for a few more. '
                'solid_mechanics, solid_mechanics_3d on tetrahedra and membrane: the n + 4 eigenvalues omega^2 nearest '
                '(2 pi target_frequency)^2 (2 n + 4 complex ones with a loss factor or PML; a free solid adds its '
-               'rigid motions, dropped); solid_mechanics_3d on a tensor mesh: the n + 4 lowest.',
+               'rigid motions, dropped); solid_mechanics_3d on a tensor mesh: the n + 4 lowest. superfluid_film '
+               '(_axisymmetric): searched until the n nearest are complete.',
           tip='How many resonances to find, starting with the one closest to the target set in the physics '
               '(its wavelength or target frequency).\n\nFewer may be found. 1 to 10 is typical. With several '
               'targets: per target; with a band: per step through the band.'),
@@ -262,6 +265,9 @@ _DESCRIPTION = (
     'target_frequency (complex with loss_factor / PML), labels "resonance k: f = <Hz> Hz[, Q = ...]", scaled to 1 m '
     'real at the peak; clamps held at 0, loads ignored. magnetostrictive_vibration(_3d): undamped coupled modes '
     'about the static magnetic bias nearest target_frequency, every coil open, scaled to 1 m. '
+    'superfluid_film(_axisymmetric): third-sound waves (surface tension included) about the static film thickness '
+    'nearest target_frequency (0 = the lowest, undamped films only), labels "resonance k: f = <Hz> Hz[, Q = ...]", '
+    'scaled to a largest thickness change of 1 m; drives ignored. '
     'em_fdfd_sphere (1D spherical): shift-invert per multipole '
     'term (each listed order, er before hr) on its radial operator with the outgoing-wave term frozen at the target, '
     'then every resonance refined with the exact outgoing condition at its own complex omega (no PML; materials at '
@@ -293,8 +299,8 @@ def register(registry):
         STUDY_NAME, 'Eigenfrequency',
         summary='Finds the resonances of a frequency-domain wave model near the wavelength set in the wave physics '
                 '(resonance wavelength, quality factor and field shape; accurate only near that wavelength), or the '
-                'vibration frequencies and mode shapes of solids and membranes. Heat or current physics are first '
-                'solved to a steady state.',
+                'vibration frequencies and mode shapes of solids, membranes and superfluid films. Heat or current '
+                'physics are first solved to a steady state.',
         description=_DESCRIPTION,
         params=_EIGENFREQUENCY_PARAMS, background_study=STATIONARY_STUDY, run=_run_eigenfrequency,
         validate=_with_parity_sectors(_validate_eigenfrequency), supports_adaptation=True,

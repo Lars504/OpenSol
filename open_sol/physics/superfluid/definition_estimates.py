@@ -1,0 +1,261 @@
+"""Memory and run-time estimates of the superfluid film types and the solve methods built on them, counted from
+static_profile (Newton on n film points), linear and modes (pencil of 2 n unknowns)."""
+# Uncalibrated. A planar film is booked on every triangle (an upper bound); an outline on _OUTLINE_SIDES x the longer
+# side of the drawing; a line on every window cell.
+import math
+
+from ...core import time_estimate as te
+from ...core.constants import TRIANGLE_MESH
+from ...core.memory_estimate import (COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
+                                     FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate, host_lu_bytes, host_real_lu_bytes,
+                                     solver_item, window_cell_count)
+from ...core.solve_method import HeldObject, MethodStep, SolveMethod
+from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof
+from ...model.definition_helpers import (eigen_factorization, element_order, frequency_sweep_counts,
+                                         linear_solver_cudss, numpy_calls, resolved_back_end)
+from ...model.schema import FREQUENCY_RESPONSE_STUDY
+from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, arnoldi_basis_size
+from ...solvers.solve_steps import PencilNotation, frequency_sweep_steps, shift_invert_steps
+from ...solvers.direct_estimates import time_item_labels
+from .definition_common import AXISYMMETRIC_TYPE_NAME, DAMPING_FEATURE, EIGEN_STUDIES, enabled, study_values
+from .modes import EXTRA_PAIRS
+from .renderer import STATE_FIELD_NAMES
+
+_OUTLINE_SIDES = 4.0
+_NEWTON_ITERATIONS_GUESS = 6
+_CURVE_BAND_ENTRIES = 6          # factor entries per unknown and field of a film on a curve (a banded matrix)
+_POINT_VALUES = 24               # float64 per quadrature point: points, weights, dual vectors, metric, coefficients
+_QUADRATURE_POINTS = {1: 6, 2: 6}
+_STREAM_PASSES = 6               # reads and writes of an assembled block in one matrix build
+STATIC_ITEM, WAVE_ASSEMBLY_ITEM = 'static film thickness (assembly)', 'film wave matrices'
+STATIC_FACTOR_ITEM = 'static film thickness (factorisations)'
+_GEOMETRY, _MATRICES = 'film quadrature data (float64)', 'film matrices (CSR, float64)'
+_VECTORS, _STATIC_FACTOR = 'film vectors and shown wave', 'factor of the static film thickness'
+
+
+class FilmSize:
+    """Counts of a film on an estimated mesh: elements, points (dofs of one field), entries (stored, one field),
+    local (dofs per element), on_curve."""
+
+    def __init__(self, settings_values, mesh, context):
+        self.order = element_order(settings_values)
+        self.on_curve = mesh.kind != TRIANGLE_MESH or context.physics_spec.type == AXISYMMETRIC_TYPE_NAME
+        if not self.on_curve:
+            self.elements = int(mesh.n_elements)
+            self.points = int(mesh.n_nodes) + (int(mesh.n_edges) if self.order == 2 else 0)
+            self.entries = int(lagrange_entries_per_dof(mesh, self.order) * self.points)
+            self.local = 6 if self.order == 2 else 3
+            return
+        if mesh.kind == TRIANGLE_MESH:
+            x0, x1, y0, y1 = mesh.extent
+            self.elements = max(1, min(int(mesh.n_edges),
+                                       math.ceil(_OUTLINE_SIDES * max(x1 - x0, y1 - y0) / float(mesh.dx_min))))
+        else:
+            self.elements = window_cell_count(mesh)
+        self.points = self.order * self.elements + 1
+        self.local = self.order + 1
+        self.entries = self.elements * self.local ** 2
+
+
+def _factor_bytes(size, unknowns, complex_values) -> int:
+    if size.on_curve:
+        return int(2 * _CURVE_BAND_ENTRIES * unknowns * (COMPLEX128_BYTES if complex_values else FLOAT64_BYTES))
+    return int(FEM_FILL_FACTOR * (host_lu_bytes if complex_values else host_real_lu_bytes)(unknowns))
+
+
+def _pairs(settings_values, context) -> int:
+    """Eigenpairs modes._Search asks for first."""
+    wanted = int(study_values(context.spec, context.registry, context.parameters).get('n_resonances') or 1)
+    return (1 if settings_values['target_frequency'] > 0.0 else 2) * wanted + EXTRA_PAIRS
+
+
+def _damped(context) -> bool:
+    return bool(enabled(context.physics_spec, DAMPING_FEATURE))
+
+
+def memory_estimate(settings_values, mesh, context) -> MemoryEstimate:
+    """Host: geometry, matrices, factors and basis; device: the element fields only (a cuDSS factor is not booked: the
+    host size of the same factor stands for it)."""
+    size, study = FilmSize(settings_values, mesh, context), context.spec.study.type
+    waves, damped = study in EIGEN_STUDIES + (FREQUENCY_RESPONSE_STUDY,), _damped(context)
+    grid = int(mesh.n_elements) if mesh.kind == TRIANGLE_MESH else int(mesh.n_cells)
+    static_factor = solver_item('linear', _STATIC_FACTOR)
+    # static: Jacobian terms (3 matrices); waves: rho M, L, A, then K, B and the shifted matrix of 2 n unknowns
+    matrices = 3 * size.entries + ((3 + 2 + 2 + 4) * size.entries if waves else 0)
+    host = [(_GEOMETRY, (_POINT_VALUES * _QUADRATURE_POINTS[size.order] + size.local ** 2) * FLOAT64_BYTES
+             * size.elements * (2 if waves and size.on_curve else 1)),
+            (_MATRICES, matrices * FLOAT64_CSR_ENTRY_BYTES * (2 if damped and waves else 1)),
+            (_VECTORS, 12 * COMPLEX128_BYTES * size.points),
+            (static_factor, _factor_bytes(size, size.points, False))]
+    names = {'static': static_factor}
+    if study in EIGEN_STUDIES:
+        pairs = _pairs(settings_values, context)
+        basis = arnoldi_basis_size(pairs, 2 * size.points)
+        names['factor'] = solver_item('eigen', 'factor of the film pencil')
+        names['basis'] = solver_item('eigen', 'basis vectors')
+        host += [(names['factor'], _factor_bytes(size, 2 * size.points, damped)),
+                 (names['basis'], (basis + 2 * pairs) * 2 * size.points
+                  * (COMPLEX128_BYTES if damped else FLOAT64_BYTES))]
+        names.update(pairs=pairs, n_basis=basis)
+        method = _eigen_method(settings_values, context, size, names)
+    elif study == FREQUENCY_RESPONSE_STUDY:
+        names['factor'] = solver_item('linear', 'factor of the driven film')
+        host.append((names['factor'], _factor_bytes(size, 2 * size.points, damped)))
+        method = _response_method(settings_values, context, size, names)
+    else:
+        method = SolveMethod((*_static_steps(size, names, context, last=True),), set_up=_set_up(size), **_teaching())
+    return MemoryEstimate.from_items(((f'film element state ({len(STATE_FIELD_NAMES)} x float32)',
+                                       len(STATE_FIELD_NAMES) * FLOAT32_BYTES * grid),),
+                                     host_items=tuple(host), methods=(method,))
+
+
+def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
+    """Newton iterations of the static thickness (one factorisation, two solves each), then one shift-invert search or
+    one factorisation per frequency on 2 n unknowns."""
+    size, study = FilmSize(settings_values, mesh, context), context.study.type
+    solves, _, _ = context.static_solves()
+    iterations = solves * _NEWTON_ITERATIONS_GUESS
+    blocks = float(size.elements * size.local ** 2 * FLOAT64_BYTES)
+    quadrature = float(size.elements * _QUADRATURE_POINTS[size.order] * FLOAT64_BYTES)
+    items = [te.TimeItem(STATIC_ITEM, 'assembly', iterations, 'guess',
+                         (te.HostStream(3 * _STREAM_PASSES * blocks + 40 * quadrature), numpy_calls(120)),
+                         counter=('solvers', context.name, 'counters', 'newton_iterations'))]
+    scale = 1.0 if size.on_curve else FEM_FILL_FACTOR
+    common = {'dimensions': 2, 'factor_scale': scale, 'solve_scale': scale}
+    host = {} if linear_solver_cudss(context.solvers) else {'backend': 'cpu'}
+    waves = study in EIGEN_STUDIES + (FREQUENCY_RESPONSE_STUDY,)
+    if waves:
+        items.append(te.TimeItem(WAVE_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact',
+                                 (te.HostStream(12 * _STREAM_PASSES * blocks + 60 * quadrature), numpy_calls(300))))
+    parts = []
+    if study == FREQUENCY_RESPONSE_STUDY:   # the 'linear' role's items are those of the driven solves (_response_method)
+        items.append(te.TimeItem(STATIC_FACTOR_ITEM, 'iteration', iterations, 'guess',
+                                 (te.HostStream(4.0 * _factor_bytes(size, size.points, False)), numpy_calls(60))))
+        sweep = frequency_sweep_counts(context)
+        damped = _damped(context)
+        parts.append(context.solver_work(
+            'linear', unknowns=2.0 * size.points, nnz=4.0 * size.entries, value_bytes=16 if damped else 8,
+            solves=sweep['solves'], solves_kind=sweep['solves_kind'], rhs=1.0 if damped else 2.0,
+            factorizations=sweep['factorizations'], factorizations_kind=sweep['factorizations_kind'],
+            plan_reused=True, **common, **host))
+    else:
+        parts.append(context.solver_work(
+            'linear', unknowns=float(size.points), nnz=float(size.entries), value_bytes=8, solves=2.0 * iterations,
+            solves_kind='guess', factorizations=iterations, factorizations_kind='guess', plan_reused=True, **common,
+            **host))
+    if study in EIGEN_STUDIES:
+        cudss = eigen_factorization(context.solvers) in CUDSS_FACTORIZATIONS
+        parts.append(context.solver_work(
+            'eigen', unknowns=2.0 * size.points, nnz=4.0 * size.entries, value_bytes=16 if _damped(context) else 8,
+            eigenpairs=_pairs(settings_values, context), solves=1.0, factorizations=1.0, **common,
+            **({} if cudss else {'backend': 'cpu'})))
+    return te.combine((te.TimeEstimate(tuple(items)), *parts))
+
+
+# ---- solve methods (core.solve_method: TeX subset) ----
+_SYMBOLS = (('h', 'film thickness at rest'), (r'\eta', 'thickness change of the wave'),
+            (r'\phi', 'velocity potential: the superfluid flows with grad phi'),
+            (r'\alpha', 'van der Waals coefficient of the solid'), ('V', 'other potentials per mass (height, pressure)'),
+            (r'\mu_{0}', 'chemical potential, the same everywhere on a connected film'),
+            (r'\sigma', 'surface tension'), (r'\rho, \rho_{s}', 'density of the liquid and of its superfluid part'),
+            ('f', 'restoring force per mass and thickness, 3 alpha / h^4'))
+_NOTATION = PencilNotation(r'\mathbf{K}', r'\mathbf{B}',
+                           'the stiffness blocks (flow, surface) and the block that couples the two fields',
+                           r'\sigma_{t}', 'the target, 2 pi times the target frequency', r'\omega',
+                           'an angular frequency of the film', 'sigma')
+
+
+def _teaching() -> dict:
+    return dict(equation=(r'V - \frac{\alpha}{h^{3}} - \frac{\sigma}{\rho} \nabla^{2} h &= \mu_{0} \\ \rho '
+                          r'\frac{\partial \eta}{\partial t} &= -\nabla \cdot \left( \rho_{s} h \nabla \phi \right) \\ '
+                          r'\frac{\partial \phi}{\partial t} &= -f \eta + \frac{\sigma}{\rho} \nabla^{2} \eta'),
+                symbols=_SYMBOLS)
+
+
+def _set_up(size) -> str:
+    return (f'The film is a surface: up to {size.elements:,} elements with {size.points:,} points carry its thickness and '
+            'its velocity potential. The build finds the coated surface and its substrate.')
+
+
+def _static_steps(size, names, context, last=False) -> tuple:
+    """Newton step of the static thickness; last: a stationary study (priced by the 'linear' role)."""
+    response = context.spec.study.type == FREQUENCY_RESPONSE_STUDY
+    labels = time_item_labels(resolved_back_end(context.solvers) or 'scipy_splu')
+    step = MethodStep(
+        'static', 'Find the film at rest (damped Newton iteration)',
+        f'The thickness at {size.points:,} points is corrected until the chemical potential is the same everywhere; each '
+        'round solves one sparse system, a second right-hand side keeps the volume. A uniform film needs one round.',
+        role='linear', terms=('damped_newton', 'galerkin_elements'),
+        creates=(HeldObject(_GEOMETRY), HeldObject(names['static'], until='static')),
+        work=(STATIC_ITEM, STATIC_FACTOR_ITEM) if response else (STATIC_ITEM, labels['factorisations'],
+                                                                 labels['solves']),
+        also_work=() if response else labels['factor_extras'], diagram='newton:damped=yes',
+        equation=(r'\left( f_{k} - \frac{\sigma}{\rho} \nabla^{2} \right) \delta h = \mu_{0} - V + '
+                  r'\frac{\alpha}{h_{k}^{3}} + \frac{\sigma}{\rho} \nabla^{2} h_{k}, \quad h_{k+1} = h_{k} + \delta h'),
+        symbols=(('h_{k}', 'thickness after k rounds'), (r'\delta h', 'its correction'),
+                 (r'f_{k}', 'restoring force 3 alpha / h^4 at that thickness'),
+                 (r'\mu_{0}, V, \sigma, \rho, \alpha', 'as in the set-up')))
+    if not last:
+        return (step,)
+    return (step, MethodStep('fields', 'Write the thickness to the mesh',
+                             'The thickness becomes the shown field; the film table lists volume, sound speed and '
+                             'lengths.', creates=(_MATRICES, _VECTORS)))
+
+
+def _assemble_step(size) -> MethodStep:
+    return MethodStep(
+        'assemble', 'Turn the wave equations into matrices (finite elements)',
+        f"{'Quadratic' if size.order == 2 else 'Linear'} elements link the thickness change and the velocity potential of "
+        f'each point to its neighbours: {2 * size.points:,} unknowns about the film at rest.',
+        terms=('galerkin_elements',), creates=(_MATRICES,), work=(WAVE_ASSEMBLY_ITEM,),
+        equation=(r'L_{ij} &= \int \rho_{s} h \nabla \varphi_{i} \cdot \nabla \varphi_{j} \, dA \\ A_{ij} &= \int \rho f '
+                  r'\varphi_{i} \varphi_{j} + \sigma \nabla \varphi_{i} \cdot \nabla \varphi_{j} \, dA \\ M_{ij} &= \int '
+                  r'\rho \varphi_{i} \varphi_{j} \, dA'),
+        symbols=((r'\varphi_{i}', 'shape function of point i'), ('L_{ij}', 'flow energy (kinetic)'),
+                 ('A_{ij}', 'surface energy: van der Waals attraction and surface tension'),
+                 ('M_{ij}', 'mass per thickness: couples thickness and potential'),
+                 (r'\rho, \rho_{s}, h, f, \sigma', 'as in the set-up')),
+        diagram='fem_p2' if size.order == 2 else 'fem_p1')
+
+
+def _eigen_method(settings_values, context, size, names) -> SolveMethod:
+    target = float(settings_values['target_frequency'])
+    wanted = int(study_values(context.spec, context.registry, context.parameters).get('n_resonances') or 1)
+    asked = f'the {wanted} nearest {target:.6g} Hz' if target > 0.0 else f'the {wanted} lowest'
+    eigen, damped = (context.solvers or {}).get('eigen'), _damped(context)
+    search = MethodStep(
+        'transform', f'What is searched: {asked}',
+        'A resonance is a motion the matrices only rescale. Every wave appears twice, at +omega and -omega; a constant '
+        'potential moves nothing and is taken out.',
+        role='eigen', terms=('eigenvector', 'shift_invert'),
+        equation=(r'\mathbf{K} \mathbf{x} = \omega \mathbf{B} \mathbf{x}, \quad \mathbf{K} = \left[ L, A \right], \quad '
+                  r'\mathbf{x} = \left( \hat{\phi}, \hat{\eta} \right)'),
+        symbols=((r'\mathbf{K}', 'the two stiffness blocks L and A on the diagonal'),
+                 (r'\mathbf{B}', 'the mass matrix M off the diagonal: potential and thickness drive each other'),
+                 (r'\hat{\phi}, \hat{\eta}', 'potential and thickness change of the wave, a quarter period apart'),
+                 (r'\omega', 'angular frequency, 2 pi f')))
+    factorise, iterate = shift_invert_steps(
+        'eigen', eigen_factorization(context.solvers), unknowns=2 * size.points, symmetric=not damped,
+        wanted='the waves near the target', n_wanted=names['pairs'], n_basis=names['n_basis'], lanczos=False,
+        tolerance=float(eigen.values.get('tolerance', 0.0)) if eigen else 0.0, factor=(names['factor'],),
+        basis=(names['basis'],), until='check', notation=_NOTATION)
+    check = MethodStep(
+        'check', 'Combine and check the modes',
+        'Modes at the same frequency are separated in a small problem; the search goes on until nothing nearer the target '
+        'is missing. Kinetic and surface energy of each mode must agree: they give its effective mass.',
+        role='eigen', terms=('rayleigh_quotient',), creates=(_VECTORS,))
+    return SolveMethod((*_static_steps(size, names, context), _assemble_step(size), search, factorise, iterate, check),
+                       set_up=_set_up(size), **_teaching())
+
+
+def _response_method(settings_values, context, size, names) -> SolveMethod:
+    study = study_values(context.spec, context.registry, context.parameters)
+    steps = frequency_sweep_steps(
+        'linear', resolved_back_end(context.solvers) or 'scipy_splu', study=study, symmetric=not _damped(context),
+        solution='One solve gives the complex thickness change and velocity potential of every point.',
+        factor=(names['factor'],))
+    fields = MethodStep('fields', 'Write the wave to the mesh',
+                        'The thickness change of a shown frequency is the result you plot; probes record every frequency.',
+                        creates=(_VECTORS,))
+    return SolveMethod((*_static_steps(size, names, context), _assemble_step(size), *steps, fields),
+                       set_up=_set_up(size), **_teaching())

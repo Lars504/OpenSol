@@ -1,5 +1,6 @@
 """The 'frequency_response' StudyType: background physics to a stationary fixed point, then
-the driven time-harmonic response of every solver with solve_frequency_response (solid_mechanics, membrane, pressure_acoustics, drift_diffusion) at each
+the driven time-harmonic response of every solver with solve_frequency_response (solid_mechanics, membrane,
+pressure_acoustics, drift_diffusion, superfluid_film(_axisymmetric)) at each
 frequency of a list in Hz, one labelled snapshot per frequency (setting snapshots: all, last or none)."""
 # A frequency-domain study (a frequency list in Hz) for the mechanics; the EM frequency_domain study stays
 # wavelength-based. Each frequency is one complex factorisation per solved physics (a cuDSS factor reuses its plan).
@@ -15,7 +16,9 @@ STUDY_NAME = FREQUENCY_RESPONSE_STUDY
 _FREQUENCY_STAGE = 'Frequency solves'
 _DRIVE_STAGE = 'Optical drives'   # bind_physics_drives of the solved PhysicsDriveSolvers (only when one has drives)
 _DRIVE_TICK_UNIT = 'drive column set'
-_SOLVED_TYPES_TEXT = 'solid_mechanics, solid_mechanics_3d, membrane, pressure_acoustics or drift_diffusion'   # the frequency-response types (missing-physics remedy)
+# the frequency-response types (missing-physics remedy)
+_SOLVED_TYPES_TEXT = ('solid_mechanics, solid_mechanics_3d, membrane, pressure_acoustics, drift_diffusion, '
+                      'superfluid_film or superfluid_film_axisymmetric')
 SNAPSHOT_CHOICES = ('all', 'last', 'none')   # setting snapshots: frequencies that keep a snapshot
 SWEEP_METHOD_CHOICES = ('direct', 'adaptive', 'modal')   # setting sweep_method (fem.reduced_harmonic for the others)
 _REDUCED_METHODS = (('sweep_method', ('adaptive', 'modal')),)   # visible_if of the reduced-model settings
@@ -276,7 +279,8 @@ _DESCRIPTION = (
     "line_force / point_force phasors, one complex factor per frequency on its 'linear' sparse_direct solver. "
     'drift_diffusion: small-signal AC about its DC solution (the ac_voltage of a contact or gate; the '
     'small_signal_admittance feature) and the noise of its terminal currents (device_noise, dopant_spread; no AC '
-    'drive needed). Results: '
+    'drive needed). superfluid_film(_axisymmetric): the thickness change under the pressure_drive phasors about the '
+    'static film, recorded by film_probe. Results: '
     'the admittance feature (Y = I / V of an electrode versus f, Butterworth-Van Dyke fit); snapshots labelled "f = '
     '<Hz> Hz" holding the real parts (phase 0), u_abs = |u|, u_x_im / u_y_im (/ u_z_im) the imaginary parts, '
     'pressure / pressure_im '
@@ -313,9 +317,9 @@ def register(registry):
     """Register the 'frequency_response' StudyType (background study 'stationary')."""
     registry.register_study(StudyType(
         STUDY_NAME, 'Frequency response',
-        summary='Solves the steady vibration of a structure, membrane or sound field driven at a list of frequencies, '
-                'for example the electrical admittance of a piezoelectric resonator. Any heat or current physics is '
-                'first solved to a steady state.',
+        summary='Solves the steady vibration of a structure, membrane, helium film or sound field driven at a list of '
+                'frequencies, for example the electrical admittance of a piezoelectric resonator. Any heat or current '
+                'physics is first solved to a steady state.',
         description=_DESCRIPTION, params=_PARAMS, background_study=STATIONARY_STUDY, run=_run_frequency_response,
         validate=_with_parity_sectors(_validate_frequency_response), supports_solved_physics=True,
         feedback_alternative='the frequency response study feeds no harmonic solution back into other physics',
