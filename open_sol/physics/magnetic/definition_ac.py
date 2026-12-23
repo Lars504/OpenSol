@@ -240,14 +240,12 @@ _THIN_LAYER_DESCRIPTION = (
     'gamma^2 = 1 / lambda^2 + j omega mu0 sigma, any d / lambda; the energy column is its magnetic energy, the '
     "carriers' part joins kinetic_energy. On an outer face the sheet is one-sided with backing behind it: insulation "
     '(A = 0 behind, a conducting wall) or symmetry (H_t = 0 behind, the sheet is the half of one twice as thick on a '
-    'mirror '
-    'plane); the face must have no other condition. The material drawn under the line is not reduced by d. A sheet '
-    'may not touch fixed_potential regions, impedance_boundary conductors, coils or a bem_exterior face; '
-    'open sheet ends close on the single-valued nodes (a crack tip). Result table [feature, loss, energy] (time '
-    'averages, W/m and J/m planar, W '
-    'and J axisymmetric rings) and scalar <feature>_loss; the sheet loss is not in eddy_loss; magnetic_heat_induction '
-    'puts it half into the elements on each side of the sheet (an outer-face sheet: the element beside it). Field '
-    'plots show the window side of the doubled nodes.')
+    'mirror plane); the face must have no other condition. The material drawn under the line is not reduced by d. A '
+    'sheet may not touch fixed_potential regions, impedance_boundary conductors, coils or a bem_exterior face; open '
+    'sheet ends close on the single-valued nodes (a crack tip). Result table [feature, loss, energy] (time averages, '
+    'W/m and J/m planar, W and J axisymmetric rings) and scalar <feature>_loss; the sheet loss is not in eddy_loss; '
+    'magnetic_heat_induction puts it half into the elements on each side of the sheet (an outer-face sheet: the '
+    'element beside it). Field plots show the window side of the doubled nodes.')
 _IMPEDANCE_DESCRIPTION = (
     'Triangle mesh only. Leontovich surface impedance of a good conductor (conductivity sigma, relative_permeability '
     'mu_r) whose skin depth delta is small against its size and radius of curvature: E_t = Z_s n x H, Z_s = (1 + j) / '
@@ -279,12 +277,10 @@ _SCALARS_HELP = (
     'over the cells / elements carrying the displacement current (not in energy; eddy_loss unchanged: real eps_dc is '
     'lossless); with superconductivity kinetic_energy: the supercurrent carriers\' time-averaged energy, int mu0 '
     'lambda^2 |J_s|^2 / 4 dV with the films of thin_layer features (not in energy), and kinetic_fraction = '
-    'kinetic_energy / '
-    '(energy + kinetic_energy); with moving_conductor features (triangles) mechanical_power: the time average of '
-    'int v . (J x B) dV over them (the field\'s work rate on them; eddy_loss and q_eddy hold their full sigma_dc |E + '
-    'v x B|^2 / 2) and '
-    'per feature <feature>_power, _loss, _force_x / _force_y / _torque_z (axisymmetric _force_z) and _axis_torque '
-    '(rotation); ' + CORE_LOSS_SCALARS_HELP
+    'kinetic_energy / (energy + kinetic_energy); with moving_conductor features (triangles) mechanical_power: the time '
+    "average of int v . (J x B) dV over them (the field's work rate on them; eddy_loss and q_eddy hold their full "
+    'sigma_dc |E + v x B|^2 / 2) and per feature <feature>_power, _loss, _force_x / _force_y / _torque_z (axisymmetric '
+    '_force_z) and _axis_torque (rotation); ' + CORE_LOSS_SCALARS_HELP
     + ' (W/m planar, W axisymmetric, unfolded).')
 _PHYSICS_DESCRIPTION = (
     '2D quasi-static time-harmonic magnetic fields (eddy currents): curl(nu curl A) + j omega sigma_dc A = J, nu = 1 / '
@@ -293,12 +289,11 @@ _PHYSICS_DESCRIPTION = (
     'A (+ v of solid conductors); q_eddy, q_magnetic and w_mag are time averages. Setting displacement_current: '
     'sigma_dc + j omega eps0 eps_dc in the eddy term (J_total includes the displacement current). Setting '
     'superconductivity (triangles): materials and thin layers with a London depth carry a supercurrent (then part of '
-    'J_conduction; q_eddy is the normal current only), kinetic inductance included. Outer faces '
-    'default to magnetic insulation; open space beyond them: bem_exterior (triangle meshes, no air mesh) or '
-    'infinite_elements (triangle meshes). No remanence (a permanent magnet is static: magnetostatics). Tensor mesh: '
-    'one complex host SuperLU factorisation (scipy required); an operator change (sigma_dc(heat_T), mu_dc) first tries '
-    'GMRES preconditioned with the old factor. A time-dependent study re-solves only when a material, a source or a '
-    'held value changed. '
+    'J_conduction; q_eddy is the normal current only), kinetic inductance included. Outer faces default to magnetic '
+    'insulation; open space beyond them: bem_exterior (triangle meshes, no air mesh) or infinite_elements (triangle '
+    'meshes). No remanence (a permanent magnet is static: magnetostatics). Tensor mesh: one complex host SuperLU '
+    'factorisation (scipy required); an operator change (sigma_dc(heat_T), mu_dc) first tries GMRES preconditioned '
+    'with the old factor. A time-dependent study re-solves only when a material, a source or a held value changed. '
     'Iron loss of laminated cores as a post-process: feature core_loss (Steinmetz / Bertotti from the local B ellipse, '
     'field q_core). Saturating materials (setting ac_nonlinearity): linear at mu_dc by default; effective_curve gives '
     'each one the effective permeability of its curve at the local peak |B| (fixed point; no harmonics); small_signal '
@@ -1137,8 +1132,7 @@ _FEATURES = (
                               help="'stranded': many thin turns, uniform J = turns I / area, no eddy currents (the "
                                    "cells' sigma_dc only sets the coil resistance); 'solid': one massive conductor "
                                    '(cells need sigma_dc or london_depth > 0), J = sigma_dc (v - j omega A) / r with '
-                                   'the '
-                                   'applied field v uniform over it, skin and proximity effects included.',
+                                   'the applied field v uniform over it, skin and proximity effects included.',
                               tip='- Stranded winding: many thin turns, the current is spread evenly.\n'
                                   '- Solid conductor: one massive bar or ring; the current redistributes by the skin '
                                   'and proximity effects.'),

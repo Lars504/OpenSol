@@ -4,14 +4,15 @@ definitions and the solvers share it; Params, validation and estimates: definiti
 # exp(+j omega t), peak phasors, E = v - j omega A:
 # - The supercurrent J_s = -j S E / omega, S = 1 / (mu0 lambda^2) (core.superconducting_film.london_stiffness), joins
 #   the normal fluid sigma_dc E: the eddy term j omega sigma_dc A becomes (j omega sigma_dc + S) A. S A is real and
-#   does not
-#   contain the frequency, so with sigma_dc = 0 every frequency gives the static London solution (Meissner state): there
-#   is no separate static type.
+#   does not contain the frequency, so with sigma_dc = 0 every frequency gives the static London solution (Meissner
+#   state): there is no separate static type.
 # - A body without a coil has v = 0: its current closes at infinity (planar) or around the ring (axisymmetric) with zero
 #   fluxoid, the state of a loop cooled in zero field. A solid coil of current 0 is the strip with open ends.
-# - The carriers' kinetic energy, time average, w_k = mu0 lambda^2 |J_s|^2 / 4 = S |E|^2 / (4 omega^2), is not in the
-#   magnetic energy: L |I|^2 / 4 = energy + kinetic_energy of one driven current I. Kinetic inductance matrix L_k,ij =
-#   Re int S E_i . E_j* dV / omega^2 of the unit-current solves.
+# - The carriers' kinetic energy, time average,
+#       w_k = mu0 lambda^2 |J_s|^2 / 4 = S |E|^2 / (4 omega^2),
+#   is not in the magnetic energy: L |I|^2 / 4 = energy + kinetic_energy of one driven current I. Kinetic inductance
+#   matrix of the unit-current solves:
+#       L_k,ij = Re int S E_i . E_j* dV / omega^2.
 # - Local law, static depth: no Pippard kernel, no vortices, no critical current.
 import numpy as np
 

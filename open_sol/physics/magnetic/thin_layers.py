@@ -13,10 +13,11 @@ tetrahedron faces of the Nedelec A types (ThinGap3D). Host numpy, scipy inside f
 #   j omega sigma int |A|^2 through the thickness, so the sheet loss is (omega / 2) Im(a^H K a) and its energy
 #   Re(a^H K a) / 4, exact for the discrete traces. The tangential term nu d int dA/ds dv/ds of the sheet itself is left
 #   out (it is the thin gap's term: O(d / h) for a sheet in air).
-# - Superconducting film (London, london.py): stiffness S = 1 / (mu0 lambda^2) joins the eddy term, gamma^2 = mu (j
-#   omega sigma + S). Then Re(a^H K a) / 4 holds the magnetic energy and the carriers' kinetic energy S int |A|^2 / 4
-#   with
-#   int |A|^2 = Im(a^H K a) / (omega sigma), read at a vanishing sigma for a lossless film (kinetic_blocks).
+# - Superconducting film (London, london.py): the stiffness S = 1 / (mu0 lambda^2) joins the eddy term,
+#       gamma^2 = mu (j omega sigma + S).
+#   Then Re(a^H K a) / 4 holds the magnetic energy and the carriers' kinetic energy S int |A|^2 / 4, with
+#       int |A|^2 = Im(a^H K a) / (omega sigma),
+#   read at a vanishing sigma for a lossless film (kinetic_blocks).
 # - Outer faces: one side; 'insulation' backing A = 0 behind (nu gamma coth), 'symmetry' backing H_t = 0 behind (the
 #   Schur complement nu gamma tanh).
 # - Thin gap of thickness d and mu_r: B_n continuous (A single-valued), the scalar potential jumps by H_n d, so its

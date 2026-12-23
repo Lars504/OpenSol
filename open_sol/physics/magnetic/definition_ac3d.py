@@ -1048,10 +1048,9 @@ def _time_estimate(settings_values, mesh, context):
 
 def _scalar_outputs(settings_values, physics_spec):
     """energy, eddy_loss, magnetic_loss (electric_energy with displacement_current; KINETIC_SCALARS with
-    superconductivity), then <coil>_<key> per enabled coil
-    feature, <conductor>_<key> and
-    <conductor>_loss per enabled solid_conductor, <feature>_loss per impedance_boundary / thin_layer and core_loss, the
-    winding capacitances', their matrices' and the moving conductors' (moving_scalar_names_3d)."""
+    superconductivity), then <coil>_<key> per enabled coil feature, <conductor>_<key> and <conductor>_loss per enabled
+    solid_conductor, <feature>_loss per impedance_boundary / thin_layer and core_loss, the winding capacitances', their
+    matrices' and the moving conductors' (moving_scalar_names_3d)."""
     names = ['energy', 'eddy_loss', 'magnetic_loss', *displacement_scalar_names(settings_values),
              *kinetic_scalar_names(settings_values)]
     for feature in physics_spec.features:
@@ -1133,17 +1132,15 @@ _CONDUCTOR_DESCRIPTION = (
     'omega int sigma A . grad phi0 dV + V G_c enters at plus (G_c = int sigma |grad phi0|^2 dV). drive voltage: the '
     'complex V = voltage e^(j phase); current: I = current e^(j phase) (V a bordered unknown); circuit: an '
     'external_circuit feature naming the conductor. sigma_dc > 0 on every axis (or, with superconductivity, '
-    'london_depth > 0) in every element; not on a coil or '
-    "another conductor. Result 'table': one row [feature, " + ', '.join(_CONDUCTOR_COLUMNS) + '] of the latest solve '
+    'london_depth > 0) in every element; not on a coil or another conductor. '
+    "Result 'table': one row [feature, " + ', '.join(_CONDUCTOR_COLUMNS) + '] of the latest solve '
     '(also scalars <feature>_<key>): Z = V / I -> resistance, inductance Im Z / omega, power Re(V I*) / 2 = loss + '
     'the magnetic loss of its field (exactly; + the loss and mechanical power of moving conductors); loss = int '
     'sigma |E|^2 / 2 dV over the conductor (part of q_eddy and eddy_loss); extras dc_resistance (0 for a '
-    'superconductor, nan for a mixed one), '
-    'current_factor, voltage_factor. Mirror planes: voltage, current and results belong to the unfolded '
-    'conductor; reaching a '
-    'symmetry plane joins its image in parallel (current_factor 2), a terminal on an antisymmetry plane joins its '
-    'image in series (voltage_factor 2); reaching an antisymmetry plane elsewhere, a terminal on a symmetry plane or '
-    'both terminals on mirror planes are errors.')
+    'superconductor, nan for a mixed one), current_factor, voltage_factor. Mirror planes: voltage, current and results '
+    'belong to the unfolded conductor; reaching a symmetry plane joins its image in parallel (current_factor 2), a '
+    'terminal on an antisymmetry plane joins its image in series (voltage_factor 2); reaching an antisymmetry plane '
+    'elsewhere, a terminal on a symmetry plane or both terminals on mirror planes are errors.')
 _IMPEDANCE_DESCRIPTION = (
     'Leontovich surface impedance of a good conductor (conductivity sigma, relative_permeability mu_r) whose skin '
     'depth delta is small against its size and radius of curvature: E_t = Z_s n x H, Z_s = (1 + j) / (sigma delta), '
@@ -1179,10 +1176,10 @@ _SCALARS_HELP = (
     'eddy_loss [W]: time-averaged ohmic loss int sigma_dc |E|^2 / 2 dV of the eddy currents and solid conductors '
     '(windings excluded; E + v x B in moving conductors); magnetic_loss [W]: (omega / 2) Im int B* . nu B dV '
     '(mu_dc_loss); with displacement_current electric_energy [J]: (1/4) int eps0 eps_dc |E|^2 dV over the conducting '
-    "elements, or every element with displacement_region 'everywhere' (not in energy); "
-    "with superconductivity kinetic_energy [J]: the supercurrent carriers' time-averaged energy, int mu0 lambda^2 "
-    '|J_s|^2 / 4 dV (not in energy), and kinetic_fraction = kinetic_energy / (energy + kinetic_energy); '
-    'each over the unfolded model (x 2 per mirror plane); per enabled coil <coil>_'
+    "elements, or every element with displacement_region 'everywhere' (not in energy); with superconductivity "
+    "kinetic_energy [J]: the supercurrent carriers' time-averaged energy, int mu0 lambda^2 |J_s|^2 / 4 dV (not in "
+    'energy), and kinetic_fraction = kinetic_energy / (energy + kinetic_energy); each over the unfolded model (x 2 per '
+    'mirror plane); per enabled coil <coil>_'
     + ', <coil>_'.join(COIL_RESULT_KEYS) + ' as its table result; per enabled solid_conductor <conductor>_'
     + ', <conductor>_'.join(_CONDUCTOR_COLUMNS) + ' as its table result; ' + WINDING_CAPACITANCE_SCALARS_HELP
     + 'per enabled impedance_boundary / thin_layer '
@@ -1203,23 +1200,21 @@ _PHYSICS_DESCRIPTION = (
     "sigma_dc > 0 (lossy dielectric conductors; insulators stay quasi-static, eps_dc != 1 there is refused), or with "
     "displacement_region 'everywhere' in every element: the full wave equation of the closed window, with the "
     'capacitance between conductors and its self-resonance. Setting superconductivity: materials with a London depth '
-    'carry a supercurrent (part of J), kinetic inductance included. The '
-    'capacitance between the turns of a coil: feature winding_capacitance (a capacitor across its terminals); between '
-    'several coils: winding_capacitance_matrix. B, J '
-    '(conduction plus displacement current), q_eddy, q_magnetic and w_mag are element means. Iron loss of '
-    'laminated cores as a post-process: feature core_loss (Steinmetz / Bertotti from the B ellipse per rule point, '
-    'field q_core). Outer faces default to magnetic insulation; open space beyond them: bem_exterior (no air mesh) or '
-    'infinite_elements; symmetry (n x H = 0) and antisymmetry (n x A = 0) '
-    'faces are model mirror planes (totals, coils and conductors unfolded; parity sectors are refused), and so are '
-    "other physics' mirror planes, with the parity of this physics' face kind there. Periodic / antiperiodic "
-    'conditions (periodic_condition) tie opposite faces or sector cuts; totals count every copy. One complex symmetric '
-    'LDL^T per operator (an LU with a moving conductor), bordered by one row per current- or circuit-driven solid '
-    'conductor, through the linear solver (Automatic: double cuDSS on the gpu backend with nvmath-python, else host '
-    'SuperLU); a material change recycles the old factor by GMRES. Saturating materials (setting ac_nonlinearity): '
-    'linear at mu_dc by default; effective_curve gives each one the effective permeability of its curve at the local '
-    'peak |B| (fixed point; no harmonics); small_signal linearises about the static field of a magnetostatics_3d '
-    'physics on the same tetrahedra, solved first in the same stationary study (full differential permeability '
-    'tensor).')
+    'carry a supercurrent (part of J), kinetic inductance included. The capacitance between the turns of a coil: '
+    'feature winding_capacitance (a capacitor across its terminals); between several coils: '
+    'winding_capacitance_matrix. B, J (conduction plus displacement current), q_eddy, q_magnetic and w_mag are element '
+    'means. Iron loss of laminated cores as a post-process: feature core_loss (Steinmetz / Bertotti from the B ellipse '
+    'per rule point, field q_core). Outer faces default to magnetic insulation; open space beyond them: bem_exterior '
+    '(no air mesh) or infinite_elements; symmetry (n x H = 0) and antisymmetry (n x A = 0) faces are model mirror '
+    "planes (totals, coils and conductors unfolded; parity sectors are refused), and so are other physics' mirror "
+    "planes, with the parity of this physics' face kind there. Periodic / antiperiodic conditions (periodic_condition) "
+    'tie opposite faces or sector cuts; totals count every copy. One complex symmetric LDL^T per operator (an LU with '
+    'a moving conductor), bordered by one row per current- or circuit-driven solid conductor, through the linear '
+    'solver (Automatic: double cuDSS on the gpu backend with nvmath-python, else host SuperLU); a material change '
+    'recycles the old factor by GMRES. Saturating materials (setting ac_nonlinearity): linear at mu_dc by default; '
+    'effective_curve gives each one the effective permeability of its curve at the local peak |B| (fixed point; no '
+    'harmonics); small_signal linearises about the static field of a magnetostatics_3d physics on the same tetrahedra, '
+    'solved first in the same stationary study (full differential permeability tensor).')
 _PHYSICS_SUMMARY = ('Alternating magnetic fields with eddy currents in 3D: skin effect, induction losses, coil and '
                     'busbar impedances on tetrahedron meshes.')
 

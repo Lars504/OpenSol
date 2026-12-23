@@ -456,12 +456,12 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         magnetic_loss [W/m, W] (time averages, volume elements only; displacement_current: electric_energy [J/m, J];
         superconductivity: london.KINETIC_SCALARS, the kinetic energy not in energy) of the window times
         window_mirror_factor (its images on the model mirror planes; energy with a BEM exterior: with the field
-        outside, planar out to return_distance, of the scattered field beside an external
-        field), exterior_current_re / _im [A] with a planar BEM exterior (the net current that returns at
-        return_distance, all image planes unfolded), per coil COIL_RESULT_KEYS, per thin layer / impedance boundary and
-        per core_loss region <name>_loss [W/m, W]; with moving conductors mechanical_power [W/m, W] (the time average of
-        int v . (J x B) dV over them, x window_mirror_factor; eddy_loss holds their full int |J|^2 / (2 sigma) dV) and
-        per region motion2d.region_scalars; {} before a solve."""
+        outside, planar out to return_distance, of the scattered field beside an external field), exterior_current_re /
+        _im [A] with a planar BEM exterior (the net current that returns at return_distance, all image planes unfolded),
+        per coil COIL_RESULT_KEYS, per thin layer / impedance boundary and per core_loss region <name>_loss [W/m, W];
+        with moving conductors mechanical_power [W/m, W] (the time average of int v . (J x B) dV over them, x
+        window_mirror_factor; eddy_loss holds their full int |J|^2 / (2 sigma) dV) and per region
+        motion2d.region_scalars; {} before a solve."""
         if self._n_harmonic_solves == 0:
             return {}
         ring = self._ring() * self.window_mirror_factor

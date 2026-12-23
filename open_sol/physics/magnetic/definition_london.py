@@ -15,9 +15,9 @@ SUPERCONDUCTIVITY_PARAM = Param(
          'int mu0 lambda^2 |J_s|^2 / 4 dV; L |I|^2 / 4 = energy + kinetic_energy of one driven current) and '
          'kinetic_fraction = kinetic_energy / (energy + kinetic_energy) join the outputs. With sigma_dc = 0 the '
          'result does not depend on the frequency: any frequency gives the static London solution. Resolve lambda '
-         'with the mesh' + LAYER_HINT_2D + '. A superconductor without '
-         'a coil holds zero fluxoid: its current closes at infinity (planar) or around the ring; a strip with open '
-         'ends is a solid coil of current 0. Local law: no vortices, no critical current, no anomalous skin effect.',
+         'with the mesh' + LAYER_HINT_2D + '. A superconductor without a coil holds zero fluxoid: its current closes '
+         'at infinity (planar) or around the ring; a strip with open ends is a solid coil of current 0. Local law: no '
+         'vortices, no critical current, no anomalous skin effect.',
     tip='Lets materials with a London penetration depth carry current without resistance: they expel the magnetic '
         'field and their moving charges add a kinetic inductance.\n\n'
         'Turn it on for superconducting films, striplines, resonators and photon detectors; leave it off for ordinary '

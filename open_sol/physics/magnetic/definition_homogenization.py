@@ -63,8 +63,8 @@ def _inductance_result_3d(session, solver, marker, feature_spec, options):
 
 def _impedance_result(solver, marker, feature_spec, per_length):
     """Table [coil_i, coil_j, resistance, inductance] of Z = R + j omega L (superconductivity on: + kinetic_inductance
-    and kinetic_fraction = L_k,ij / L_ij), the full matrices and the subcircuit
-    (per_length: the per-metre matrices times the feature's length)."""
+    and kinetic_fraction = L_k,ij / L_ij), the full matrices and the subcircuit (per_length: the per-metre matrices
+    times the feature's length)."""
     names, matrix = solver.impedance_matrix()
     omega = solver.omega
     units = ['', '', 'Ohm/m', 'H/m'] if per_length else ['', '', 'Ohm', 'H']

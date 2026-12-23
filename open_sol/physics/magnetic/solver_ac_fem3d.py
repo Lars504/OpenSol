@@ -164,9 +164,9 @@ class _OperatorParts:
     off-diagonal reluctivities) and of the eddy masses (kept while sigma_eddy and the permittivity hold): masses =
     ((kind, block, lift), ...) with kind 'sigma' (M(sigma_eddy), x j omega; absent without a conducting element) and
     'eps' (M(eps0 eps_dc), x -omega^2; displacement_current) and 'london' (M(S), x 1; superconductors); motion: () or the
-    one real nonsymmetric ('motion', block,
-    lift) of the moving conductors (x 1; kept while motion_source is the build's _MotionBinding, None without a motion
-    term). The operator at omega is their data sum (_combined) plus the surface terms."""
+    one real nonsymmetric ('motion', block, lift) of the moving conductors (x 1; kept while motion_source is the build's
+    _MotionBinding, None without a motion term). The operator at omega is their data sum (_combined) plus the surface
+    terms."""
     dofs: object
     infinite: object
     periodic: object
@@ -621,13 +621,12 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         displacement_current: electric_energy [J] ((1/4) int eps0 eps_dc |E|^2 over the conducting axes, or the whole
         window with displacement_region 'everywhere'), superconductivity: london.KINETIC_SCALARS (the kinetic energy
         not in energy), each x window_mirror_factor (its images on the model mirror planes); with moving conductors
-        mechanical_power [W] (the
-        field's work rate on all of them, x window_mirror_factor; < 0 for a drag: Re(V I*) / 2 of the drives =
-        eddy_loss + magnetic_loss + mechanical_power without surface terms) and per region motion3d.harmonic_scalars;
-        per coil and solid conductor COIL_RESULT_KEYS (unfolded), per conductor <name>_loss; per winding_capacitance
-        CAPACITANCE_RESULT_KEYS and per winding_capacitance_matrix its matrix_value_names; per core_loss region and
-        per impedance_boundary / thin_layer <name>_loss (the surface energies and the thin gaps' (1/4) Re a^H K a join
-        energy); {} before a solve."""
+        mechanical_power [W] (the field's work rate on all of them, x window_mirror_factor; < 0 for a drag: Re(V I*) / 2
+        of the drives = eddy_loss + magnetic_loss + mechanical_power without surface terms) and per region
+        motion3d.harmonic_scalars; per coil and solid conductor COIL_RESULT_KEYS (unfolded), per conductor <name>_loss;
+        per winding_capacitance CAPACITANCE_RESULT_KEYS and per winding_capacitance_matrix its matrix_value_names; per
+        core_loss region and per impedance_boundary / thin_layer <name>_loss (the surface energies and the thin gaps'
+        (1/4) Re a^H K a join energy); {} before a solve."""
         if self._n_harmonic_solves == 0:
             return {}
         factor = self.window_mirror_factor
@@ -1245,8 +1244,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         """(f_x, f_y, f_z) host (n_elements,) [N/m^3]: element means of the time-averaged force density Re(J x B*) / 2
         of the last solve, J = coil + eddy + solid-conductor conduction current density (sigma (E + v x B) in
         moving conductors; the supercurrent included; no displacement current); the element integral is exact on the
-        post-processing rule (degree
-        2 x Nedelec degree), divided by the volume; 0 off the conductors and windings.
+        post-processing rule (degree 2 x Nedelec degree), divided by the volume; 0 off the conductors and windings.
         Reads only what solution_state keeps (A, the conductor voltages, the circuit currents)."""
         if self._n_harmonic_solves == 0 or self._host is None:
             raise RuntimeError(f'{self._label()}: the Lorentz force needs a solve first')
@@ -1586,8 +1584,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
     def _combined(self, parts):
         """(eliminated operator S + j omega M(sigma_eddy) - omega^2 M(eps0 eps_dc) + M(London stiffness) + the motion
         term + the surface terms at this frequency + the thin gaps, its lift): a data sum on the parts' shared pattern
-        (the index arrays of S
-        shared, never modified in place), the surface terms and gaps (their own pattern) by pattern_sum."""
+        (the index arrays of S shared, never modified in place), the surface terms and gaps (their own pattern) by
+        pattern_sum."""
         import scipy.sparse   # lazy (module rule)
         pattern = parts.stiffness
         data = pattern.data.astype(np.complex128)
@@ -1780,8 +1778,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         """displacement_current / superconductivity: each solid conductor's coupling c = M g and conductance G_c = g . c
         (complex) of the admittivity sigma + j omega eps0 eps_dc - j S / omega on its DC terminal potential (any phi0
         with the terminal values gives the same current: A takes up the difference); the binding's real values otherwise
-        stay.
-        displacement_region 'everywhere': over every solved element grad phi_k reaches (conductor.reached)."""
+        stay. displacement_region 'everywhere': over every solved element grad phi_k reaches (conductor.reached)."""
         for conductor in self.conductors:
             elements = conductor.elements
             if self.displaced_everywhere:

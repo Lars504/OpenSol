@@ -4,22 +4,30 @@ with drive 'floating' conductors without a connection. Host numpy / scipy; the l
 # Quasi-TEM, exp(+j omega t), non-magnetic, one mesh for both parts.
 #
 # Along the line (skin and proximity effect). A = A_z, E_k = -dV_k/dz the voltage drop per length of conductor k:
-#   -div(grad A / mu0) = J,   J = sigma (E_k - j omega A) in conductor k,   J = -j omega sigma A in every other
-# conducting   material (a substrate counts as connected to the ground: E = 0).
-# With s_k = int_k sigma phi, D_k = sum(s_k), B = K + j omega M_sigma, G = s^T B^-1 s the currents are I = (D - j omega
-# G) E, so Z = (D - j omega G)^-1 between the conductors, R = Re Z, L = Im Z / omega.
-#   Reference on the window's edge or on a perfectly conducting outline: A = 0 there and E = 0 on the grounded metal.
-#   Reference inside (metal with the grounds' outlines around it, all outer edges free): the currents of lines and
-# ground   sum to zero. A is then free by a constant c, which only shifts every E_k by j omega c: one node is held at 0,
-# the   ground and the other conducting material become one more conductor g, and Z_loop = T^T Z T with T = (1, -1 on
-# g). No   term of this is singular as omega -> 0: R = T^T D^-1 T, L = T^T D^-1 G(0) D^-1 T (dc_resistance,
-# dc_inductance). Surface impedance: a conductor far thicker than the skin depth delta = sqrt(2 / (omega mu0 sigma)) is
-# replaced by   J_s = (E_k - j omega A) / Z_s on its outline,  Z_s = (1 + j) / (sigma delta) + kappa / (2 sigma),
-# kappa the curvature of the outline (exact to first order in delta kappa: the 1/4 of a round wire's R_ac / R_dc = a /
-# (2 delta) + 1/4; corners count as straight edges meeting). s_k and M_sigma are then line integrals over 1 / Z_s.
+#   -div(grad A / mu0) = J,
+#   J = sigma (E_k - j omega A) in conductor k,
+#   J = -j omega sigma A in every other conducting material (a substrate counts as connected to the ground: E = 0).
+# With s_k = int_k sigma phi, D_k = sum(s_k) and
+#   B = K + j omega M_sigma,   G = s^T B^-1 s
+# the currents are I = (D - j omega G) E, so between the conductors
+#   Z = (D - j omega G)^-1,   R = Re Z,   L = Im Z / omega.
+# - Reference on the window's edge or on a perfectly conducting outline: A = 0 there and E = 0 on the grounded metal.
+# - Reference inside (metal with the grounds' outlines around it, all outer edges free): the currents of lines and
+#   ground sum to zero. A is then free by a constant c, which only shifts every E_k by j omega c: one node is held at 0,
+#   the ground and the other conducting material become one more conductor g, and
+#       Z_loop = T^T Z T with T = (1, -1 on g).
+#   No term of this is singular as omega -> 0 (dc_resistance, dc_inductance):
+#       R = T^T D^-1 T,   L = T^T D^-1 G(0) D^-1 T.
+# - Surface impedance: a conductor far thicker than the skin depth delta = sqrt(2 / (omega mu0 sigma)) is replaced by
+#       J_s = (E_k - j omega A) / Z_s on its outline,   Z_s = (1 + j) / (sigma delta) + kappa / (2 sigma),
+#   kappa the curvature of the outline (exact to first order in delta kappa: the 1/4 of a round wire's
+#   R_ac / R_dc = a / (2 delta) + 1/4; corners count as straight edges meeting). s_k and M_sigma are then line integrals
+#   over 1 / Z_s.
 #
-# Across the line. -div((sigma + j omega eps0 eps) grad V) = 0 outside the conductors, V = V_k on them: Y = U^T K U of
-# the unit solutions U, G = Re Y, C = Im Y / omega; one solve serves all frequencies where Y / omega does not change.
+# Across the line. Outside the conductors, with V = V_k on them:
+#   -div((sigma + j omega eps0 eps) grad V) = 0,
+#   Y = U^T K U of the unit solutions U,   G = Re Y,   C = Im Y / omega.
+# One solve serves all frequencies where Y / omega does not change.
 #
 # Outer edges without a ground are free in both parts: no flux of E leaves and no field of the currents enters. So the
 # two are the same Laplace problem, and L of perfect conductors is mu0 eps0 C_vacuum^-1 (external_inductance), the limit
