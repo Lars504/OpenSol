@@ -64,7 +64,7 @@ _POTENTIAL_TYPES = frozenset({'electric_currents', 'electrostatics'})
 _NON_INJECTING_POTENTIAL_FEATURES = frozenset({'voltage', 'terminal', 'electrode_reaction', 'potential_probe',
                                                'symmetry', 'capacitance_matrix', 'conductance_matrix'})
 _POTENTIAL_TERMINAL_FEATURES = frozenset({'voltage', 'terminal', 'electrode_reaction'})
-_CONTACT_FEATURES = frozenset({'ohmic_contact'})   # drift_diffusion: gates carry no steady current
+_CONTACT_FEATURES = frozenset({'ohmic_contact', 'schottky_contact'})   # drift_diffusion: gates carry no steady current
 _TERMINAL_COLUMNS = ('current', 'charge')
 _CARRIER_COLUMNS = ('electron_current', 'hole_current')   # drift_diffusion contact parts of 'current'
 _RAISED_REASON = 'check raised '   # start of the skipped reason of a check that raised (conservation_messages warns)
