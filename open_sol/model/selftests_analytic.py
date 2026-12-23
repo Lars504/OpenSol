@@ -944,6 +944,32 @@ ANALYTIC_SELFTEST_CASES = (
         check=_circuit_check('check_circuit_envelope'),
         max_wall_time=10.0),
     SelfTestCase(
+        name='circuit_pulse_propagation',
+        label='Short pulses along a guide: dispersion, Raman shift, steepening, two-photon absorption, carriers',
+        description='CPU checks of circuit.pulse_propagation (no model run): an N = 1.5 pulse with loss against the '
+                    'split step of circuit.envelope (1e-4) and the fundamental soliton over 2 L_D (1e-6); third-order '
+                    'dispersion of one line (1e-10) and the mean delay beta3 L / (4 T0^2) of a Gaussian (1e-8), a '
+                    'cubic k(omega) recovered from a table (1e-7) and light outside the table reported; two-photon '
+                    'absorption P0 / (1 + r P0 z) with its phase (1e-7); carriers behind a sech pulse (1e-3), their '
+                    'loss and index (1e-5); steepening P(T) = P0(T - 3 gamma tau_s P z) without dispersion (1e-5); '
+                    'the Raman shift of a soliton -8 |beta2| T_R z / (15 T0^4) (1 %); photon number with Raman and '
+                    'shock, energy without Raman (1e-7); the dispersive wave of a soliton at its phase-matched '
+                    'frequency (4 %); shot noise; refusals. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_circuit_check('check_pulse_propagation', 'selftests_pulses'),
+        max_wall_time=60.0),
+    SelfTestCase(
+        name='circuit_second_harmonic_pulses',
+        label='Pump and second-harmonic pulses along a guide: depletion, walk-off, poling',
+        description='CPU checks of circuit.pulse_propagation.propagate_second_harmonic (no model run): matched pulses '
+                    'against P tanh^2(kappa sqrt(P) z) at every instant (1e-7); weak conversion with walk-off, '
+                    'mismatch and dispersion against sinc(D L / 2) line by line (5e-6); ten poled domains against 2 / '
+                    'pi of the matched amplitude (5e-6); energy and photon number N_1 + 2 N_2 with everything on '
+                    '(1e-7); refusals. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_circuit_check('check_second_harmonic_pulses', 'selftests_pulses'),
+        max_wall_time=30.0),
+    SelfTestCase(
         name='soft_limits',
         label='Soft parameter limits and steps longer than a time step',
         description='CPU checks (no model run) of a parameter with the soft range 1..10 above the limit 0: values '

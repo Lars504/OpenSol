@@ -61,7 +61,8 @@ open_sol/
 │                    # states, feedback; optomechanics, microwave-optical transducers, squeezed light, levitated
 │                    # particles, sensing); core only
 ├── circuit/         # classical coupled-mode circuits on plain numbers (Kerr resonators, networks with delay lines,
-│                    # NLS envelopes, Lugiato-Lefever microring combs, photonic S-parameter circuits:
+│                    # NLS envelopes, short pulses (Raman, shock, two-photon, second harmonic: scripts only),
+│                    # Lugiato-Lefever microring combs, photonic S-parameter circuits:
 │                    # sparameter_network) fed by solved S / band / Kerr / Duffing / D_int tables; core only
 │                    # (core.circuit / circuit_netlist: electrical netlists; core.sparameters: the shared S format)
 ├── thin_film/       # transfer-matrix solver of planar multilayer stacks on plain numbers (coherent / incoherent

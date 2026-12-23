@@ -3,7 +3,9 @@
 Sub file of the root `structure_conventions.md` (read that first). Gotchas of the circuit package only; the formulas
 live in each module's header comment (resonators: coupled-mode equation, geometries, closed forms, table conversions,
 line fit; network: couplers, lines, channel elimination, continuation, time domain; envelope: NLS signs, solitons, the
-Kerr mapping; lugiato_lefever: the LLE, its normalisation, the literature mapping, closed forms, integrator, Newton).
+Kerr mapping; pulse_propagation: the generalised pulse equation, where each sign comes from, the optics form, the
+photon balance, pump and second harmonic; lugiato_lefever: the LLE, its normalisation, the literature mapping, closed
+forms, integrator, Newton; interaction_picture: the shared Runge-Kutta step and its error estimates).
 
 ## Units
 - rad/s for every frequency and rate, inputs and outputs alike (unlike quantum's Hz factories). An argument named
@@ -69,6 +71,23 @@ Kerr mapping; lugiato_lefever: the LLE, its normalisation, the literature mappin
   power of channel j. Resonator rows: shift_per_energy [rad/s per J] is K (self) or K_ij (cross) directly and already
   counts model mirror planes (energy_coefficient x 2 per plane); kerr_from_coefficient with modal_mass would not.
 
+## Short pulses (`pulse_propagation`, scripts only)
+- `envelope.propagate` stays the plain split step (beta2, gamma, alpha; fixed steps). `NonlinearGuide.propagate` adds
+  the rest; with shock_time 0 and the same three numbers it solves the same equation. shock_time None means 1 / omega0:
+  self-steepening is on by default. No model file or GUI feature reaches either; `photonic_link.fibre` has its own
+  split step with beta3.
+- Lines of the spectrum are at omega0 + Omega (true frequency) here and in the optics form alike; only phases are
+  conjugated. Literature values of beta_k, gamma, tau_shock and f_R go in unchanged, but in SI (1 ps^k/km = 10^(-12 k -
+  3) s^k/m).
+- `march` uses two error estimates. The embedded one alone is blind to a drive that turns against its line (dispersive
+  waves, an undepleted pump): never drop `turning_error` from a solver without a cap on the step. The comb solver does
+  without it: keep its max_step small where lines with a large D_int matter.
+- `_PulseDrive` appends the loss rates of every call; the accepted step owns the last four. A solver that calls the
+  drive in between breaks the photon balance.
+- The edge checks run at every accepted step and raise in the middle of a run: a pulse seeded with noise needs its
+  noise at the edges below EDGE_SHARE of the energy, or a larger band_edge / time_edge.
+- A callable dispersion may carry `offset_band` (tabulated_wavenumber does): light outside it is refused.
+
 ## Lugiato-Lefever combs (`lugiato_lefever`)
 - One sign rule with the rest of the package: exp(+j omega t), Delta = omega_p - omega0, K frequency sign (n2 > 0
   optics: K < 0; `kerr_from_nonlinear_index` / `_gamma` / `_photon_coefficient` return it). The normalised zeta = sign(K)
@@ -96,8 +115,9 @@ Kerr mapping; lugiato_lefever: the LLE, its normalisation, the literature mappin
 
 ## Self-tests
 - `circuit.selftests` holds `check_circuit_*(add)`, `circuit.selftests_lle` the `check_circuit_lle_*(add)` of the comb
-  solver (it reuses `_close` / `_raises` of `circuit.selftests`); the SelfTestCases (circuit_bistability / network /
-  envelope / lle_steady / lle_dynamics) live in `model.selftests_analytic`. The selftests module imports
+  solver and `circuit.selftests_pulses` those of pulse_propagation (both reuse `_close` / `_raises` of
+  `circuit.selftests`); the SelfTestCases (circuit_bistability / network / envelope / pulse_propagation /
+  second_harmonic_pulses / lle_steady / lle_dynamics) live in `model.selftests_analytic`. The selftests module imports
   model.selftest_helpers at module level and physics.mechanics.duffing inside its check (the Duffing cross-check against
   the solid's own formulas): contracts circuit_pure / circuit_module_level skip selftests modules; the rest of the
   package imports neither. Tolerances and their reasons: constants at the top of `selftests.py` / `selftests_lle.py`.

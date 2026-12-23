@@ -47,11 +47,12 @@ drop ports."""
 #   psi ~ psi_bg + sqrt(2 zeta) sech(theta / w) exp(j phi0),  w = sqrt(d2 / (2 zeta)),  cos phi0 = sqrt(8 zeta) / (pi f)
 # (existence zeta <= pi^2 f^2 / 8); line powers ~ sech^2(pi w mu / 2) (3 dB width 2 SECH_FWHM / (pi w) lines, tail
 # decay exp(-pi w |mu|)); both signs of phi0 solve the balance (the stable and the unstable soliton).
-# Integrator: ERK4(3)-IP (Balac & Mahe 2013): the linear part L_mu = -ell + j (d_mu + scalar) exactly in the
-# interaction picture, scalar = -s zeta(tau_mid) + theta_th (the sweep at the step midpoint, the thermal shift at the
-# step start: second order in the sweep rate), RK4 on N = the rest, an embedded third-order solution from the FSAL stage
-# N(A4) for the local error (rms over the lines relative to the rms field, the worst of a batch), h *= clip(0.9
-# (tol / err)^(1/4), 0.2, 2). Four N evaluations (two FFTs each, four with Raman) per step. tolerance None: fixed steps.
+# Integrator: ERK4(3)-IP (Balac & Mahe 2013; the step lives in `interaction_picture`): the linear part L_mu = -ell + j
+# (d_mu + scalar) exactly in the interaction picture, scalar = -s zeta(tau_mid) + theta_th (the sweep at the step
+# midpoint, the thermal shift at the step start: second order in the sweep rate), RK4 on N = the rest, an embedded
+# third-order solution from the FSAL stage N(A4) for the local error (rms over the lines relative to the rms field, the
+# worst of a batch), h *= clip(0.9 (tol / err)^(1/4), 0.2, 2). Four N evaluations (two FFTs each, four with Raman) per
+# step. tolerance None: fixed steps.
 # Newton (steady_state): unknowns Re / Im psi(theta) (the Kerr part of the Jacobian is diagonal there, the linear part
 # a dense circulant from its Fourier multiplier), plus a frame velocity v (R + v dpsi/dtheta = 0: a stationary pattern
 # moving at v in theta per tau, line spacing D1 - v kappa / 2) with the pin Re <psi_ref', psi - psi_ref> = 0 for every
@@ -66,16 +67,13 @@ import numpy as np
 
 from ..core.constants import HBAR
 from .envelope import SECH_FWHM
+from .interaction_picture import LANDING, relative_error, rms as _rms, step as _step, step_factor
 from .resonators import scaled_roots
 
 SILICA_RAMAN_FRACTION = 0.18
 SILICA_RAMAN_TIMES = (12.2e-15, 32e-15)   # s: tau1 (1 / oscillation rate) and tau2 (decay) of the silica h_R
 STABILITY_TOLERANCE = 1e-6   # largest eigenvalue real part [kappa / 2] counted as stable (the translation mode is 0)
 _FORWARD = 'forward'
-_SAFETY = 0.9                # step controller
-_GROWTH_LIMIT = 2.0
-_SHRINK_LIMIT = 0.2
-_LANDING = 1e-6              # a remaining interval within (1 + this) of the step is taken whole
 _UNIFORM = 1e-8              # rms(dpsi/dtheta) / rms(psi) below which a guess is uniform (no frame velocity)
 _COLLAPSED = 1e-6            # (max - min) / max of |psi|^2 below which a converged state counts as homogeneous
 _DINT_ZERO = 1e-12           # |D_int(0)| / max |D_int| accepted as 0
@@ -101,11 +99,6 @@ def _nonnegative(name, value) -> float:
     if not (math.isfinite(value) and value >= 0.0):
         raise ValueError(f'{name} must be finite and >= 0, got {value!r}')
     return value
-
-
-def _rms(values):
-    """Root mean square of |values| along the last axis."""
-    return np.sqrt(np.mean(values.real * values.real + values.imag * values.imag, axis=-1))
 
 
 def _sech(x):
@@ -711,11 +704,10 @@ class NormalisedLLE:
         size = max_step
         steps = rejected = 0
         cached_step, cached_linear = None, None
-        floor = 1e-300
         for target in targets:
             while tau < target:
                 remaining = target - tau
-                landing = remaining <= size * (1.0 + _LANDING)
+                landing = remaining <= size * (1.0 + LANDING)
                 h = remaining if landing else size
                 if h < 1e-14 * duration:
                     raise RuntimeError(f'NormalisedLLE.integrate: step {h:.3g} underflow at tau = {tau:.6g} (tolerance '
@@ -725,25 +717,14 @@ class NormalisedLLE:
                 scalar = np.asarray(-s * np.asarray(detuning(tau + 0.5 * h), dtype=np.float64) + thermal_state)
                 phase = np.exp(0.5j * h * scalar)
                 half = cached_linear * np.reshape(phase, np.shape(phase) + (1,))
-                inner = half * spectrum
-                k1 = half * current
-                k2 = nonlinear(inner + (0.5 * h) * k1)
-                k3 = nonlinear(inner + (0.5 * h) * k2)
-                k4 = nonlinear(half * (inner + h * k3))
-                beta = half * (inner + (h / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3))
-                fourth = beta + (h / 6.0) * k4
-                k5 = nonlinear(fourth)
+                fourth, third, k5, _ = _step(nonlinear, spectrum, current, half, h, tolerance is not None)
                 if tolerance is not None:
-                    third = beta + (h / 30.0) * (2.0 * k4 + 3.0 * k5)
-                    error = float(np.max(_rms(fourth - third) / np.maximum(_rms(fourth), floor)))
+                    error = relative_error(fourth - third, fourth)
+                    factor = step_factor(error, tolerance)
                     if not math.isfinite(error) or error > tolerance:
                         rejected += 1
-                        factor = _SHRINK_LIMIT if not math.isfinite(error) else \
-                            max(_SHRINK_LIMIT, _SAFETY * (tolerance / error) ** 0.25)
                         size = h * factor
                         continue
-                    factor = _GROWTH_LIMIT if error == 0.0 else \
-                        min(_GROWTH_LIMIT, max(_SHRINK_LIMIT, _SAFETY * (tolerance / error) ** 0.25))
                     size = min(max_step, max(size, h * factor) if landing else h * factor)
                 if relax:
                     equilibrium = self.thermal_ratio * energy_of(spectrum)

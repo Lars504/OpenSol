@@ -23,6 +23,10 @@ LEDs, amplifiers and lasers; `examples/semiconductor/quantum_well_laser.json`).
 Lasers: `open_sol.laser` turns such a gain map (or plain numbers) into a laser diode for scripts: light-current curve,
 modulation bandwidth, noise and linewidth, transients with chirp from rate equations, and a travelling-wave model of
 Fabry-Perot and distributed-feedback lasers and optical amplifiers.
+Short pulses in fibres and waveguides: `open_sol.circuit.NonlinearGuide` (scripts, CPU) propagates pulses with
+dispersion of any order or from a table, Kerr effect, delayed Raman response, self-steepening, two-photon absorption
+with its carriers, and shot noise, up to supercontinuum; `propagate_second_harmonic` couples pump and second-harmonic
+pulses with walk-off and poling.
 Optical links: `open_sol.photonic_link` runs a bit pattern through a transmitter, fibre and receiver in the time domain,
 for scripts: a laser waveform or continuous-wave source, phase, Mach-Zehnder and microring modulators with voltage laws
 from a simulation, any S-parameter block, a photodetector with its noise, then eye diagram and bit error rate (two or

@@ -56,6 +56,12 @@ the plain fixed point oscillates once the thermal shift exceeds about a linewidt
 spectral range), runs the sweep with `api.run`, prints the dip shift and ring temperature per power and saves the
 overlays (`Results.sweep_figure`) and the T / |E_z| maps of the hottest wavelength.
 
+`multiphysics/silicon_tpa_pin_sweepout.json` is a silicon ridge seen from above with a p-i-n diode across it: 1550 nm
+light makes electron-hole pairs by two-photon absorption (`em_semiconductor_two_photon_generation`), `drift_diffusion`
+moves them, and they act back on the light (`semiconductor_em_free_carriers`) in the feedback rounds of a
+`nonlinear_frequency_domain` study. Sweep tab: carrier density, free-carrier loss and photocurrent against the reverse
+bias (0 to 10 V). Its description gives hand estimates of the orders of magnitude, no exact reference.
+
 The GUI's Examples menu lists every model file (`*.json`) in a subfolder of this folder, grouped by its physics types
 and titled by the model's `title` (descriptions: "Descriptions" below). Files are not
 validated for the menu, so an example this machine cannot run (e.g. a cuDSS solver without a GPU) is still listed and
@@ -176,6 +182,7 @@ values and how far to trust them.
 |---|---|
 | [em/silicon_double_bus_ring_circuit.py](em/silicon_double_bus_ring_circuit.py) | A complete ring filter from one simulated coupler: runs the half-ring coupler (3D FDTD `port_sweep`, a few minutes; `--reuse` reads the last run), joins its S matrix twice with `api.run_circuit` and compares resonance spacing and group index with a measured ring (30.0 nm, 4.18). Saves the through and drop spectra, the Touchstone files and the circuit files. Model: [em/silicon_ring_coupler_port_sweep_3d.json](em/silicon_ring_coupler_port_sweep_3d.json). |
 | [em/silicon_grating_coupler_3d.py](em/silicon_grating_coupler_3d.py) | How much light a silicon grating coupler puts into a fibre: runs the grating (3D FDTD, about 11 minutes estimated; `--coarse` for a first look, `--reuse` reads the last run), takes the complex field 1 um above the film and overlaps it with the tilted Gaussian mode of the fibre for all angles and positions. Prints the best angle, efficiency, bandwidth and where the rest of the light goes, next to published simulated losses of uniform gratings (3.6 to 4.7 dB); saves spectrum and alignment map. Model: [em/silicon_grating_coupler_3d.json](em/silicon_grating_coupler_3d.json). |
+| [em/fibre_supercontinuum.py](em/fibre_supercontinuum.py) | White light from a 50 fs pulse in 15 cm of photonic crystal fibre (Dudley, Genty and Coen 2006: 835 nm, 10 kW, nine orders of dispersion, Raman response, self-steepening) with `open_sol.circuit.NonlinearGuide` on the CPU, no model file. Prints soliton order, fission length, the phase-matched blue wave (616 nm by hand), the width of the spectrum and the photon balance; saves the spectrum along the fibre. Not run yet; its expected numbers are hand estimates. |
 
 ## Mechanics
 
