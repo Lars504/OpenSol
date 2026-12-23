@@ -1133,8 +1133,8 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
             raise ValueError(f"{self._label()}: solid conductor '{conductor.name}' overlaps a coil winding or another "
                              'solid conductor')
         if not (sigma_eddy[elements] > 0.0).all():
-            raise ValueError(f"{self._label()}: solid conductor '{conductor.name}' needs sigma_dc > 0 on every axis in "
-                             'every element')
+            raise ValueError(f"{self._label()}: solid conductor '{conductor.name}' needs sigma_dc > 0 on every axis "
+                             '(or a london_depth with superconductivity on) in every element')
         self._conductor_of[elements] = index
         conductor_faces = np.unique(mesh.element_faces[elements])
         plus = lagrange.face_dofs(self._terminal_faces(conductor, conductor.plus_face, conductor_faces))

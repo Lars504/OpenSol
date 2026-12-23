@@ -5,6 +5,7 @@ from ...model.definition_helpers import evaluates_to, optional_material_param, s
 from ...model.schema import Issue, Param
 from .london import KINETIC_SCALARS, LONDON_ARRAY, SUPERCONDUCTIVITY_SETTING
 
+LAYER_HINT_2D = ' (or use a thin_layer with london_depth for a film without a coil)'   # not in magnetic_fields_ac_3d
 SUPERCONDUCTIVITY_PARAM = Param(
     SUPERCONDUCTIVITY_SETTING, 'bool', False, label='Superconductors',
     help='Off (default): the material property london_depth is not read. On: materials with london_depth lambda > 0 '
@@ -14,7 +15,7 @@ SUPERCONDUCTIVITY_PARAM = Param(
          'int mu0 lambda^2 |J_s|^2 / 4 dV; L |I|^2 / 4 = energy + kinetic_energy of one driven current) and '
          'kinetic_fraction = kinetic_energy / (energy + kinetic_energy) join the outputs. With sigma_dc = 0 the '
          'result does not depend on the frequency: any frequency gives the static London solution. Resolve lambda '
-         'with the mesh (or use a thin_layer with london_depth for a film without a coil). A superconductor without '
+         'with the mesh' + LAYER_HINT_2D + '. A superconductor without '
          'a coil holds zero fluxoid: its current closes at infinity (planar) or around the ring; a strip with open '
          'ends is a solid coil of current 0. Local law: no vortices, no critical current, no anomalous skin effect.',
     tip='Lets materials with a London penetration depth carry current without resistance: they expel the magnetic '
@@ -62,8 +63,8 @@ def london_issues(vctx, physics_spec, settings_values, type_name) -> list:
                    and evaluates_to(feature.params.get(LONDON_ARRAY), vctx.parameters, lambda value: value != 0.0)
                    for feature in physics_spec.features)
         return [] if names or thin else [
-            Issue('info', path, f"{type_name} '{physics_spec.name}': superconductivity is on, but no selected material "
-                                'or thin_layer sets london_depth > 0: every conductor is a normal one')]
+            Issue('info', path, f"{type_name} '{physics_spec.name}': superconductivity is on, but nothing sets "
+                                'london_depth > 0: every conductor is a normal one')]
     return [Issue('warning', ('material', name),
                   f"material '{name}' sets london_depth, which {type_name} '{physics_spec.name}' ignores with the "
                   'setting superconductivity off: it solves the material as a normal conductor of sigma_dc')

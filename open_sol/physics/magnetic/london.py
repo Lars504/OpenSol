@@ -20,6 +20,7 @@ from ...core.superconducting_film import london_stiffness
 SUPERCONDUCTIVITY_SETTING = 'superconductivity'
 LONDON_ARRAY = 'london_depth'      # [m] per element, 0: not a superconductor
 KINETIC_SCALARS = ('kinetic_energy', 'kinetic_fraction')
+BINDING_TIME = 1e-12    # [s] S x this stands for a conductivity [S/m] in the terminal potential of a 3D conductor
 MIN_LOSS_SHARE = 1e-7   # omega sigma / S of the complex step that reads int |A|^2 of a lossless sheet (thin_layers)
 
 
@@ -50,6 +51,15 @@ def refuse_superconductors(present, what, label) -> None:
     if present.any():
         raise ValueError(f'{label}: a superconductor (london_depth > 0) lies in {what}, which knows normal conductors '
                          'only')
+
+
+def refuse_stranded_superconductor(check, label) -> None:
+    """The overridable refusal (core.model_check) of a superconductor in a stranded winding."""
+    check.refuse(f'{label}: a superconductor (london_depth > 0) lies in a stranded coil, whose current density is '
+                 'prescribed: make it a solid conductor',
+                 'the winding carries its uniform current density without screening, its kinetic inductance is left '
+                 'out and its resistance is that of sigma_dc (0 where unset)',
+                 key=f'{label}: superconductor in a stranded coil')
 
 
 def layer_stiffness(name, london_depth, mu_r, superconductivity) -> float:

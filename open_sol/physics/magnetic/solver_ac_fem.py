@@ -39,7 +39,8 @@ from .displacement import absolute_permittivity, out_of_plane_permittivity, perm
 from .fields import AC_FIELD_NAMES
 from .homogenization import (LAMINATION_NORMALS_2D, LaminationRegion, homogenized_reluctivities,
                              litz_resistance_factor, litz_winding)
-from .london import LONDON_ARRAY, kinetic_scalars, layer_stiffness, london_stiffnesses, refuse_superconductors
+from .london import (LONDON_ARRAY, kinetic_scalars, layer_stiffness, london_stiffnesses,
+                     refuse_stranded_superconductor, refuse_superconductors)
 from .materials import (CONDUCTIVITY_ARRAYS, MAGNETIC_AC_SCHEMA, MAGNETIZATION_SCALE_ARRAY, PERMEABILITY_ARRAYS,
                         PERMITTIVITY_ARRAYS, SATURATION_ARRAY, check_conductivity, check_magnetic_loss,
                         check_vacuum_layer)
@@ -1310,12 +1311,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         for region in self.moving:
             refuse_superconductors(carrying & region.mask, f"moving conductor '{region.name}'", self._label())
         if (carrying & stranded).any():
-            model_check_of(self.domain).refuse(
-                f'{self._label()}: a superconductor (london_depth > 0) lies in a stranded coil, whose current density '
-                'is prescribed: make it a solid coil',
-                'the winding carries its uniform current density without screening, its kinetic inductance is left '
-                'out and its resistance is that of sigma_dc (0 where unset)',
-                key=f'{self._label()}: superconductor in a stranded coil')
+            refuse_stranded_superconductor(model_check_of(self.domain), self._label())
         return np.where(stranded | unsolved, 0.0, london)
 
     def _check_layer_conductors(self, conducting) -> None:

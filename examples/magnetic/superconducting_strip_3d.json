@@ -1,0 +1,278 @@
+{
+ "title": "Superconducting strip line in 3D: kinetic inductance of a solid conductor with terminals (magnetic fields AC 3D, analytic)",
+ "description": "A narrow slice of a wide superconducting strip above its mirror image (the ground plate), a short length between two terminals: the 3D counterpart of superconducting_parallel_plate_line. The strip is a solid conductor with a London depth and a small normal conductivity (two-fluid model); its supercurrent flows within about one London depth of the face at the gap. Compared with the formulas for a wide line: inductance L = mu0 (h/2 + lambda coth(d/lambda)) L_x / W of one plate, its kinetic part mu0 lambda/2 (coth(d/lambda) + (d/lambda) / sinh^2(d/lambda)) L_x / W, and the small resistance of the normal electrons, (omega mu0)^2 sigma_n lambda^3 / 2 (the same bracket) L_x / W. The temperature sweep raises lambda and with it the kinetic share. Material values are illustrative. Runs in seconds on the CPU.",
+ "version": 1,
+ "parameters": [
+  {
+   "name": "T",
+   "expression": 4.2,
+   "description": "temperature [K]; swept"
+  },
+  {
+   "name": "T_c",
+   "expression": 9.2,
+   "description": "critical temperature [K] (illustrative)"
+  },
+  {
+   "name": "lambda_0",
+   "expression": "90*nm",
+   "description": "London depth at T = 0 [m] (illustrative)"
+  },
+  {
+   "name": "lam",
+   "expression": "lambda_0/sqrt(1 - (T/T_c)**4)",
+   "description": "two-fluid London depth at T [m]"
+  },
+  {
+   "name": "sigma_n",
+   "expression": "1e6*(T/T_c)**4",
+   "description": "conductivity of the normal electrons at T [S/m] (illustrative)"
+  },
+  {
+   "name": "f",
+   "expression": "5*GHz",
+   "description": "frequency [Hz]"
+  },
+  {
+   "name": "d",
+   "expression": "200*nm",
+   "description": "plate thickness [m]"
+  },
+  {
+   "name": "h",
+   "expression": "200*nm",
+   "description": "gap between the plates [m]; half of it is drawn"
+  },
+  {
+   "name": "h_el",
+   "expression": "25*nm",
+   "description": "cube cell size of the builtin tetrahedra [m]"
+  },
+  {
+   "name": "L_x",
+   "expression": "2*h_el",
+   "description": "length between the terminals [m]"
+  },
+  {
+   "name": "W",
+   "expression": "2*h_el",
+   "description": "width of the slice [m]"
+  },
+  {
+   "name": "I0",
+   "expression": "1e-6",
+   "description": "peak current of the slice [A]"
+  },
+  {
+   "name": "x_t",
+   "expression": "d/lam",
+   "description": "plate thickness in London depths"
+  },
+  {
+   "name": "C_k",
+   "expression": "cosh(x_t)/sinh(x_t) + x_t/sinh(x_t)**2",
+   "description": "bracket of the kinetic part"
+  },
+  {
+   "name": "L_exact",
+   "expression": "mu0_const*(h/2 + lam*cosh(x_t)/sinh(x_t))*L_x/W",
+   "description": "inductance of one plate [H]"
+  },
+  {
+   "name": "L_k_exact",
+   "expression": "mu0_const*lam/2*C_k*L_x/W",
+   "description": "its kinetic part [H]"
+  },
+  {
+   "name": "R_exact",
+   "expression": "(2*pi*f*mu0_const)**2*sigma_n*lam**3/2*C_k*L_x/W",
+   "description": "resistance of one plate, first order in sigma_n [Ohm]"
+  }
+ ],
+ "domain": {
+  "size_x": "L_x",
+  "size_y": "W",
+  "size_z": "h/2 + d"
+ },
+ "geometry": [
+  {
+   "name": "strip",
+   "kind": "box",
+   "params": {
+    "x0": 0.0,
+    "y0": 0.0,
+    "z0": "h/2",
+    "x1": "L_x",
+    "y1": "W",
+    "z1": "h/2 + d"
+   }
+  }
+ ],
+ "selections": [],
+ "materials": [
+  {
+   "name": "superconductor",
+   "library": null,
+   "properties": {
+    "london_depth": "lam",
+    "sigma_dc": "sigma_n"
+   },
+   "dispersion": null,
+   "selection": [
+    "strip"
+   ]
+  }
+ ],
+ "physics": [
+  {
+   "name": "magnetic",
+   "type": "magnetic_fields_ac_3d",
+   "settings": {
+    "frequency": "f",
+    "discretization": "quadratic",
+    "superconductivity": true
+   },
+   "features": [
+    {
+     "name": "terminals",
+     "type": "magnetic_insulation",
+     "selection": [
+      "x_lo",
+      "x_hi"
+     ],
+     "params": {},
+     "enabled": true
+    },
+    {
+     "name": "sides",
+     "type": "perfect_magnetic_conductor",
+     "selection": [
+      "y_lo",
+      "y_hi",
+      "z_hi"
+     ],
+     "params": {},
+     "enabled": true
+    },
+    {
+     "name": "gap_middle",
+     "type": "antisymmetry",
+     "selection": [
+      "z_lo"
+     ],
+     "params": {},
+     "enabled": true
+    },
+    {
+     "name": "strip",
+     "type": "solid_conductor",
+     "selection": [
+      "strip"
+     ],
+     "params": {
+      "plus_face": "x_lo",
+      "minus_face": "x_hi",
+      "drive": "current",
+      "current": "I0",
+      "phase": 0.0
+     },
+     "enabled": true
+    },
+    {
+     "name": "zmatrix",
+     "type": "impedance_matrix",
+     "selection": [],
+     "params": {},
+     "enabled": true
+    }
+   ],
+   "every": 1
+  }
+ ],
+ "couplings": [],
+ "mesh": {
+  "kind": "tetrahedra",
+  "mode": "uniform",
+  "dx": "h_el",
+  "mesher": "builtin"
+ },
+ "solvers": [],
+ "solver_defaults": {
+  "backend": "cpu"
+ },
+ "study": {
+  "type": "stationary",
+  "settings": {},
+  "stored_fields": [
+   "magnetic.J_abs",
+   "magnetic.B_abs"
+  ],
+  "sweep": {
+   "parameter": "T",
+   "values": [
+    4.2,
+    7.0,
+    8.5
+   ]
+  }
+ },
+ "derived_values": [
+  {
+   "name": "L_strip",
+   "expression": "magnetic_strip_inductance",
+   "selection": [],
+   "operation": "mean",
+   "reference": "L_exact",
+   "tolerance": 0.0001
+  },
+  {
+   "name": "alpha",
+   "expression": "magnetic_kinetic_fraction",
+   "selection": [],
+   "operation": "mean",
+   "reference": "L_k_exact/L_exact",
+   "tolerance": 0.0001
+  },
+  {
+   "name": "L_k_strip",
+   "expression": "kinetic_inductance",
+   "selection": [],
+   "operation": "at",
+   "source": "magnetic.zmatrix",
+   "at": 0,
+   "reference": "L_k_exact",
+   "tolerance": 0.0001
+  },
+  {
+   "name": "R_strip",
+   "expression": "magnetic_strip_resistance",
+   "selection": [],
+   "operation": "mean",
+   "reference": "R_exact",
+   "tolerance": 0.001
+  }
+ ],
+ "analytic_curves": [
+  {
+   "name": "L_strip_vs_T",
+   "target": "sweep",
+   "series": "L_strip",
+   "expression": "L_exact",
+   "tolerance": 0.0001
+  },
+  {
+   "name": "alpha_vs_T",
+   "target": "sweep",
+   "series": "alpha",
+   "expression": "L_k_exact/L_exact",
+   "tolerance": 0.0001
+  },
+  {
+   "name": "R_strip_vs_T",
+   "target": "sweep",
+   "series": "R_strip",
+   "expression": "R_exact",
+   "tolerance": 0.001
+  }
+ ]
+}

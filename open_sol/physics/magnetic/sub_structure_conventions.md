@@ -748,9 +748,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   insulators) < 1e-6 everywhere: no effect. Memory: `displacement_memory_items` (FLOAT64 + COMPLEX128 per component
   per item); 3D conductor couplings complex.
 
-## London superconductors (setting `superconductivity`; `london.py`, `definition_london.py`; magnetic_fields_ac on triangles)
+## London superconductors (setting `superconductivity`; `london.py`, `definition_london.py`)
+- magnetic_fields_ac on triangles (volume and thin_layer) and magnetic_fields_ac_3d (volume only).
 - The London term is an admittivity -j S / omega, S = 1 / (mu0 lambda^2), of the elements with `london_depth`: use
-  `_FEMHostSystem.admittivity` / `conduction` for currents, `sigma_eddy` only for losses (the normal fluid). With
+  `admittivity` / `conduction` of the host system for currents, `sigma_eddy` only for losses (the normal fluid). With
   sigma_dc = 0 the solve is the static London solution at any frequency; magnetostatics has no such term.
 - `energy` stays the magnetic energy: L |I|^2 / 4 = energy + kinetic_energy. A thin layer's a^H K a holds both parts;
   `kinetic_blocks` gives the carriers' and `_publish` subtracts it.
@@ -758,6 +759,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   factor), not window_mirror_factor.
 - A superconductor without a coil carries the zero-fluxoid current that closes at infinity / around the ring; an open
   strip is a solid coil of current 0. A film with a drive is a meshed solid coil: a thin_layer takes no coil.
+- 3D: a mass kind 'london' of `_OperatorParts` (coefficient 1, kept over frequency). A superconducting solid_conductor's
+  phi0 is bound with S x BINDING_TIME for a conductivity (any phi0 with the terminal values gives the same solution);
+  its coupling and conductance come from the admittivity, its dc_resistance is 0 (nan if partly normal). A
+  superconductor that is no solid_conductor and carries no net current needs no feature.
 - No relation to `sc_*` / `superconductor.py` (E-J power law of the H formulation: vortex state, ac losses).
 
 ## magnetic_fields_transient (MagneticTransientFEMPhysics, planar or axisymmetric triangles; hysteresis, saturation)

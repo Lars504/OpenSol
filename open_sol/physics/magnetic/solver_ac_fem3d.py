@@ -19,6 +19,8 @@ thin sheets (the first host build doubles the Nedelec dofs on their faces, _spli
 times the face mass on the two side traces, NedelecMagnetics3D._surface_parts). displacement_current: sigma -> sigma
 + j omega eps0 eps_dc on the element axes with sigma_dc > 0 only (insulators stay quasi-static: eps_dc != 1 there
 raises); a solid conductor keeps its DC terminal potential phi0 and takes the complex coupling and conductance.
+superconductivity (london.py): the real, frequency-independent mass M(S), S = 1 / (mu0 lambda^2), of the elements with
+london_depth beside the eddy masses; E, J and the conductor couplings read the admittivity sigma - j S / omega.
 displacement_region 'everywhere': the wave equation curl(nu curl A) + j omega (sigma + j omega eps0 eps_dc) A = J_s in
 every element of the closed window, E = -j omega A - sum_k V_k grad phi_k. No gauge term: the divergence of the
 equation, div((sigma + j omega eps) E) = 0, fixes the gradient part of A (alpha - omega^2 eps would vanish at one
@@ -76,6 +78,8 @@ from .h_common import check_conducting
 from .homogenization import (LAMINATION_NORMALS_3D, LaminationRegion, laminated_reluctivities_3d,
                              litz_axial_permeability, litz_conductivity, litz_proximity_permeability,
                              litz_strand_resistivity, litz_winding)
+from .london import (BINDING_TIME, LONDON_ARRAY, kinetic_scalars, london_stiffnesses, refuse_stranded_superconductor,
+                     refuse_superconductors)
 from .lorentz3d import rule_positions
 from .materials import (CONDUCTIVITY_3D_ARRAYS, MAGNETIC_AC_3D_SCHEMA, MAGNETIZATION_SCALE_ARRAY,
                         PERMEABILITY_3D_ARRAYS, PERMITTIVITY_3D_ARRAYS, SATURATION_ARRAY, check_magnetic_loss,
@@ -159,7 +163,8 @@ class _OperatorParts:
     values of S = K(nu) + alpha M_1 (kept while nu and the tensors are those of `nu` / `tensors`; nu_cross its
     off-diagonal reluctivities) and of the eddy masses (kept while sigma_eddy and the permittivity hold): masses =
     ((kind, block, lift), ...) with kind 'sigma' (M(sigma_eddy), x j omega; absent without a conducting element) and
-    'eps' (M(eps0 eps_dc), x -omega^2; displacement_current); motion: () or the one real nonsymmetric ('motion', block,
+    'eps' (M(eps0 eps_dc), x -omega^2; displacement_current) and 'london' (M(S), x 1; superconductors); motion: () or the
+    one real nonsymmetric ('motion', block,
     lift) of the moving conductors (x 1; kept while motion_source is the build's _MotionBinding, None without a motion
     term). The operator at omega is their data sum (_combined) plus the surface terms."""
     dofs: object
@@ -176,6 +181,7 @@ class _OperatorParts:
     nu_cross: object = None
     sigma_eddy: np.ndarray = None
     permittivity: object = None
+    london: object = None
     masses: tuple = ()
     motion: tuple = ()
     motion_source: object = None
@@ -189,10 +195,10 @@ class _OperatorParts:
     def same_stiffness(self, nu, tensors) -> bool:
         return self.stiffness is not None and np.array_equal(self.nu, nu) and _same_tensors(self.tensors, tensors)
 
-    def same_masses(self, sigma_eddy, permittivity) -> bool:
+    def same_masses(self, sigma_eddy, permittivity, london) -> bool:
         return (self.sigma_eddy is not None and np.array_equal(self.sigma_eddy, sigma_eddy)
-                and (self.permittivity is None) == (permittivity is None)
-                and (permittivity is None or np.array_equal(self.permittivity, permittivity)))
+                and all((kept is None) == (new is None) and (new is None or np.array_equal(kept, new))
+                        for kept, new in ((self.permittivity, permittivity), (self.london, london))))
 
 
 @dataclass(eq=False)
@@ -244,7 +250,8 @@ class ACSolidConductor3D:
     plane it reaches (images in parallel) / per odd plane holding a terminal (images in series)
     (NedelecMagnetics3D._conductor_mirror_factors). Build data (NedelecMagnetics3D._bind_conductor): elements, phi0,
     g = G phi0, coupling c = M_sigma g, conductance G_c = g . c [S] of the drawn part (displacement_current: complex,
-    M of sigma + j omega eps0 eps_dc on the same phi0) and dc_conductance, the binding's real g . M_sigma g. reached
+    M of sigma + j omega eps0 eps_dc on the same phi0; superconductivity: of sigma - j S / omega) and dc_conductance,
+    the binding's real g . M_sigma g (inf: superconducting throughout; nan: in part). reached
     (displacement_region 'everywhere'): host bool (n_elements,) solved elements where grad phi_k != 0 (the conductor
     and those beside it), None otherwise. current / voltage:
     the DRAWN part's complex values of the last solve (terminal_current / terminal_voltage unfold them)."""
@@ -292,7 +299,8 @@ class _HostSystem3D:
     windings), the bordered conductors in row order and the absolute permittivity eps0 eps_dc (n, 3) on the eddy axes
     (sigma_eddy > 0; displacement_region 'everywhere': on every axis; None with displacement_current
     off). A BEM exterior appends its rows after the conductors':
-    exterior_load their right-hand side (empty without one)."""
+    exterior_load their right-hand side (empty without one). london: the London stiffness 1 / (mu0 lambda^2) (n, 3) of
+    the superconducting elements (0 elsewhere; None without any)."""
     free: np.ndarray
     fixed: np.ndarray
     fixed_values: np.ndarray
@@ -305,6 +313,7 @@ class _HostSystem3D:
     sigma_eddy: np.ndarray
     bordered: tuple
     permittivity: np.ndarray | None = None
+    london: np.ndarray | None = None
     exterior_load: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.complex128))
 
     @property
@@ -313,8 +322,16 @@ class _HostSystem3D:
         return int(self.matrix.shape[0]) - len(self.bordered) - self.exterior_load.size
 
     def admittivity(self, omega) -> np.ndarray:
-        """sigma_eddy + j omega eps0 eps_dc (n, 3) (sigma_eddy itself without displacement current)."""
-        return self.sigma_eddy if self.permittivity is None else self.sigma_eddy + 1j * omega * self.permittivity
+        """sigma_eddy + j omega eps0 eps_dc - j S / omega (n, 3) (sigma_eddy itself without the last two)."""
+        return _admittivity(omega, self.conduction(omega), self.permittivity)
+
+    def conduction(self, omega) -> np.ndarray:
+        """The part of it that moves charge carriers: sigma_eddy - j S / omega."""
+        return self.sigma_eddy if self.london is None else self.sigma_eddy - 1j / omega * self.london
+
+
+def _admittivity(omega, conduction, permittivity):
+    return conduction if permittivity is None else conduction + 1j * omega * permittivity
 
 
 class MagneticACFEMPhysics3D(NedelecMagnetics3D):
@@ -333,12 +350,14 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
                  gauge_regularization: float = DEFAULT_GAUGE, host_solver=None, nonlinearity: str = 'none',
                  bias_physics=None, nonlinear_tolerance: float = 1e-6, nonlinear_max_iterations: int = 50,
                  nonlinear_relaxation: float = 0.5, displacement: bool = False,
-                 displacement_region: str = CONDUCTORS_ONLY):
+                 displacement_region: str = CONDUCTORS_ONLY, superconductivity: bool = False):
         if not (math.isfinite(frequency) and frequency > 0.0):
             raise ValueError(f'{self.type_label} needs a finite frequency > 0 Hz, got {frequency}')
         if displacement_region not in DISPLACEMENT_REGIONS:
             raise ValueError(f"displacement_region must be one of {', '.join(DISPLACEMENT_REGIONS)}, got "
                              f'{displacement_region!r}')
+        self.superconductivity = bool(superconductivity)   # the London mass of the elements with london_depth
+        self.kinetic_inductance = None   # (n, n) [H] of the last impedance_matrix, superconductivity only
         self.displacement = bool(displacement)   # sigma + j omega eps0 eps_dc where sigma_dc > 0 ...
         self.displaced_everywhere = self.displacement and displacement_region == EVERYWHERE   # ... or in every element
         if discretization not in ORDERS:
@@ -437,7 +456,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         names = set(names)
         if names & (PERMEABILITY_3D_ARRAYS | CONDUCTIVITY_3D_ARRAYS
                     | {'mu_dc_loss', SATURATION_ARRAY, MAGNETIZATION_SCALE_ARRAY}) or (
-                        self.displacement and not names.isdisjoint(PERMITTIVITY_3D_ARRAYS)):
+                        self.displacement and not names.isdisjoint(PERMITTIVITY_3D_ARRAYS)) or (
+                            self.superconductivity and LONDON_ARRAY in names):
             self._host_dirty = True
         if names & (PERMEABILITY_3D_ARRAYS | {SATURATION_ARRAY, MAGNETIZATION_SCALE_ARRAY}):
             self._nonlinear_stale = True
@@ -599,8 +619,9 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         field only what the model scatters there), eddy_loss [W] (int sigma |E|^2 / 2 over the conducting,
         non-winding elements, solid conductors included), magnetic_loss [W] ((omega / 2) Im int B* . nu B),
         displacement_current: electric_energy [J] ((1/4) int eps0 eps_dc |E|^2 over the conducting axes, or the whole
-        window with displacement_region 'everywhere'), each x
-        window_mirror_factor (its images on the model mirror planes); with moving conductors mechanical_power [W] (the
+        window with displacement_region 'everywhere'), superconductivity: london.KINETIC_SCALARS (the kinetic energy
+        not in energy), each x window_mirror_factor (its images on the model mirror planes); with moving conductors
+        mechanical_power [W] (the
         field's work rate on all of them, x window_mirror_factor; < 0 for a drag: Re(V I*) / 2 of the drives =
         eddy_loss + magnetic_loss + mechanical_power without surface terms) and per region motion3d.harmonic_scalars;
         per coil and solid conductor COIL_RESULT_KEYS (unfolded), per conductor <name>_loss; per winding_capacitance
@@ -614,6 +635,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         if self.displacement:
             values['electric_energy'] = factor * self._totals['electric_energy']
         values['energy'] += factor * sum(energy for _, energy in self._surface_values.values())
+        if self.superconductivity:
+            values.update(kinetic_scalars(factor * self._totals['kinetic_energy'], values['energy']))
         values.update({f'{name}_loss': factor * loss for name, (loss, _) in self._surface_values.items()})
         if self.moving:
             values['mechanical_power'] = factor * sum(region.power for region in self.moving)
@@ -1035,6 +1058,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
                                       'sector condition (the voltages of the repeated windings are not known)')
         sigma = self._conductivities().max(axis=1)
         conducting = sigma > 0.0
+        if self.superconductivity and (london := self._london_stiffness()) is not None:
+            conducting |= london > 0.0
         for coil in self.coils:
             conducting |= coil.winding
         for term in self._surface_terms:
@@ -1115,7 +1140,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         the external field and every other source off), Z_ij = V_i (unfolded terminal voltage: coils m (R delta_ij
         + j omega load . A), conductors voltage_factor j omega q). One direct re-solve per device; voltage-driven
         conductors refused (drive them by current). Moving conductors take part (Re Z holds the power they take; Z need
-        not be symmetric beside them)."""
+        not be symmetric beside them). superconductivity: also sets kinetic_inductance, the part of Im Z / omega the
+        carriers' kinetic energy holds (london.py)."""
         if self._periodic is not None:
             raise NotImplementedError(f"{self.type_label} '{self.name}': the impedance matrix is not available beside a "
                                       'periodic / sector condition (the superposition solve does not reduce the tied '
@@ -1134,6 +1160,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         rows = {id(conductor): n_free + position for position, conductor in enumerate(host.bordered)}
         coil_ids = {id(coil) for coil in self.coils}
         impedance = np.empty((len(devices), len(devices)), dtype=np.complex128)
+        solutions = []   # superconductors: per driven device (A, the drawn voltage of every solid conductor)
         for j, driven in enumerate(devices):
             rhs = np.zeros(host.matrix.shape[0], dtype=np.complex128)
             if id(driven) in coil_ids:
@@ -1143,6 +1170,9 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             solution = self._solve_system(rhs)
             values = np.zeros(self.dofs.n_dofs, dtype=np.complex128)
             values[host.free] = solution[:n_free]
+            if host.london is not None:
+                solutions.append((values, [1j * self.omega * complex(solution[rows[id(conductor)]])
+                                           for conductor in self.conductors]))
             for i, device in enumerate(devices):
                 if id(device) in coil_ids:
                     resistance = device.series_resistance if i == j else 0.0
@@ -1150,7 +1180,32 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
                                                               * complex(device.load @ values))
                 else:
                     impedance[i, j] = device.voltage_factor * 1j * self.omega * complex(solution[rows[id(device)]])
+        if self.superconductivity:
+            images = np.array([[device.mirror_factor if id(device) in coil_ids
+                                else device.current_factor * device.voltage_factor] for device in devices])
+            self.kinetic_inductance = images * self._kinetic_matrix(solutions, len(devices))
         return tuple(device.name for device in devices), impedance
+
+    def _kinetic_matrix(self, solutions, count) -> np.ndarray:
+        """(count, count) Re int S E_i . E_j* dV / omega^2 [H] over the drawn superconductors of the unit-current
+        solutions [(A, conductor voltages)] ([]: zeros)."""
+        result = np.zeros((count, count))
+        if not solutions:
+            return result
+        london = self._host.london
+        elements = self.elements[london[self.elements, 0] > 0.0]
+        degree = 2 * self.order
+        size = max(POST_CHUNK // count, 1)   # every device's field at once
+        for start in range(0, elements.size, size):
+            chunk = elements[start:start + size]
+            fields = []
+            for values, voltages in solutions:
+                potential, _, weights = rule_values_3d(self.dofs, values, chunk, degree)
+                field = self._electric_field(potential, chunk, degree, voltages)
+                fields.append((np.sqrt(london[chunk, :1] * weights)[..., None] / self.omega * field).ravel())
+            fields = np.array(fields)
+            result += np.real(fields @ fields.conj().T)
+        return result
 
     def conductor_results(self, conductor: ACSolidConductor3D) -> dict:
         """Complex terminal current I and voltage V of the unfolded conductor, Z = V / I -> resistance, inductance,
@@ -1189,7 +1244,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
     def lorentz_force_density(self) -> tuple:
         """(f_x, f_y, f_z) host (n_elements,) [N/m^3]: element means of the time-averaged force density Re(J x B*) / 2
         of the last solve, J = coil + eddy + solid-conductor conduction current density (sigma (E + v x B) in
-        moving conductors; no displacement current); the element integral is exact on the post-processing rule (degree
+        moving conductors; the supercurrent included; no displacement current); the element integral is exact on the
+        post-processing rule (degree
         2 x Nedelec degree), divided by the volume; 0 off the conductors and windings.
         Reads only what solution_state keeps (A, the conductor voltages, the circuit currents)."""
         if self._n_harmonic_solves == 0 or self._host is None:
@@ -1197,7 +1253,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         host = self._host
         force = np.zeros((self.window.size, 3))
         coil_density = self._coil_density()
-        carrying = self.elements[(host.sigma_eddy[self.elements] > 0.0).any(axis=1)
+        conduction = host.conduction(self.omega)
+        carrying = self.elements[(conduction[self.elements] != 0.0).any(axis=1)
                                  | (coil_density[self.elements] != 0).any(axis=1)]
         degree = 2 * self.order
         voltages = [conductor.voltage for conductor in self.conductors]
@@ -1206,7 +1263,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             potential, flux, weights = rule_values_3d(self.dofs, self.values, chunk, degree)
             field, _, _ = self._driving_field(self._electric_field(potential, chunk, degree, voltages), flux, chunk,
                                               degree)
-            current = coil_density[chunk][:, None, :] + host.sigma_eddy[chunk][:, None, :] * field
+            current = coil_density[chunk][:, None, :] + conduction[chunk][:, None, :] * field
             density = 0.5 * np.real(np.cross(current, np.conj(flux)))
             force[chunk] = np.einsum('mqc,mq->mc', density, weights) / weights.sum(axis=1)[:, None]
         return force[:, 0], force[:, 1], force[:, 2]
@@ -1464,7 +1521,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         block.sum_duplicates()   # canonical (a no-op when already); never drops entries
         return block, lift
 
-    def _operator_parts(self, nu, tensors, alpha, sigma_eddy, permittivity, motion, free, fixed, fixed_values):
+    def _operator_parts(self, nu, tensors, alpha, sigma_eddy, permittivity, london, motion, free, fixed,
+                        fixed_values):
         """The _OperatorParts of this build: those of the last build where their layout and inputs hold (a frequency
         change keeps S unless nu follows omega: laminated cores, litz windings; the effective_curve loop keeps the
         eddy masses and the motion term), the stale ones assembled in one pass (_volume_matrices) and eliminated one
@@ -1476,7 +1534,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
                                    fixed.copy(), fixed_values.copy())
         self._parts = None   # stale until complete (an exception leaves nothing half-built)
         stiff = not parts.same_stiffness(nu, tensors)
-        masses = not parts.same_masses(sigma_eddy, permittivity)
+        masses = not parts.same_masses(sigma_eddy, permittivity, london)
         moved = parts.motion_source is not motion
         eddy, kinds = [], []
         if masses:
@@ -1486,6 +1544,9 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             if permittivity is not None:
                 eddy.append(permittivity)
                 kinds.append('eps')
+            if london is not None:
+                eddy.append(london)
+                kinds.append('london')
         if stiff:
             parts.stiffness = None   # the old blocks go before the new ones are sliced
         if masses:
@@ -1513,6 +1574,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         if masses:
             parts.sigma_eddy = sigma_eddy.copy()
             parts.permittivity = None if permittivity is None else permittivity.copy()
+            parts.london = london
         pattern = parts.stiffness
         for _, block, _ in (*parts.masses, *parts.motion):
             if not (np.array_equal(block.indptr, pattern.indptr) and np.array_equal(block.indices, pattern.indices)):
@@ -1522,14 +1584,15 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         return parts
 
     def _combined(self, parts):
-        """(eliminated operator S + j omega M(sigma_eddy) - omega^2 M(eps0 eps_dc) + the motion term + the surface terms
-        at this frequency + the thin gaps, its lift): a data sum on the parts' shared pattern (the index arrays of S
+        """(eliminated operator S + j omega M(sigma_eddy) - omega^2 M(eps0 eps_dc) + M(London stiffness) + the motion
+        term + the surface terms at this frequency + the thin gaps, its lift): a data sum on the parts' shared pattern
+        (the index arrays of S
         shared, never modified in place), the surface terms and gaps (their own pattern) by pattern_sum."""
         import scipy.sparse   # lazy (module rule)
         pattern = parts.stiffness
         data = pattern.data.astype(np.complex128)
         lift = parts.stiffness_lift.astype(np.complex128)
-        coefficients = {'sigma': 1j * self.omega, 'eps': -self.omega * self.omega, 'motion': 1.0}
+        coefficients = self._mass_coefficients()
         for kind, block, block_lift in (*parts.masses, *parts.motion):
             coefficient = coefficients[kind]
             data += coefficient * block.data
@@ -1545,6 +1608,10 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             matrix = pattern_sum([matrix, surface])
             lift = lift + surface_lift
         return matrix, lift
+
+    def _mass_coefficients(self) -> dict:
+        """Factor of each _OperatorParts mass kind in the operator at this frequency."""
+        return {'sigma': 1j * self.omega, 'eps': -self.omega * self.omega, 'london': 1.0, 'motion': 1.0}
 
     def _external_dofs(self):
         """Full-map dofs of A0 = B x (r - c) / 2 (NedelecMagnetics3D._applied_potential_dofs: exact in degree 1,
@@ -1582,10 +1649,11 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
                 load += self._field_face_load(rows[groups == index], field)
         return load
 
-    def _bind_conductors(self, sigma_eddy, winding) -> None:
+    def _bind_conductors(self, sigma_eddy, winding, superconducting=None) -> None:
         """Terminal potentials of every solid conductor (NedelecMagnetics3D._bind_conductor), kept while the coils,
         conductors, eddy conductivities and face kinds are those of the last binding (a frequency change keeps
-        them)."""
+        them). Beside superconductors (host bool elements) sigma_eddy holds S x BINDING_TIME there: any phi0 with the
+        terminal values gives the same solution."""
         key = tuple(id(item) for item in (*self.coils, *self.conductors))
         cached = self._binding
         if (cached is not None and cached[0] == key and np.array_equal(cached[1], sigma_eddy)
@@ -1600,6 +1668,10 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         for index, conductor in enumerate(self.conductors):
             self._bind_conductor(index, conductor, sigma_eddy, winding, gradient_matrix, lagrange)
             conductor.dc_conductance = conductor.conductance
+            if superconducting is not None:
+                share = superconducting[conductor.elements]
+                if share.any():   # no resistance; a part of normal metal in it: not known from one number
+                    conductor.dc_conductance = math.inf if share.all() else math.nan
             if self.displaced_everywhere:
                 self._place_feed(conductor, gradient_matrix, lagrange)
         self._binding = (key, sigma_eddy.copy(), self._face_kind.copy())
@@ -1705,9 +1777,10 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         self._moving_of = moving_of
 
     def _conductor_admittances(self, admittivity) -> None:
-        """displacement_current: each solid conductor's coupling c = M g and conductance G_c = g . c (complex) of the
-        admittivity sigma + j omega eps0 eps_dc on its DC terminal potential (any phi0 with the terminal values gives
-        the same current: A takes up the difference); the binding's real values otherwise stay.
+        """displacement_current / superconductivity: each solid conductor's coupling c = M g and conductance G_c = g . c
+        (complex) of the admittivity sigma + j omega eps0 eps_dc - j S / omega on its DC terminal potential (any phi0
+        with the terminal values gives the same current: A takes up the difference); the binding's real values otherwise
+        stay.
         displacement_region 'everywhere': over every solved element grad phi_k reaches (conductor.reached)."""
         for conductor in self.conductors:
             elements = conductor.elements
@@ -1782,7 +1855,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
                 'the laminated cores are insulators of eps_dc for the electric field: capacitances to them are too '
                 'small', key=(label, 'laminations'))
 
-    def _check_applied_charges(self, load, sigma_eddy) -> None:
+    def _check_applied_charges(self, load, conduction) -> None:
         """displacement_region 'everywhere' with applied-H faces: their load is the current sheet n x H, and where it
         ends on an insulator it piles up charge, whose field grows as 1 / omega. Overridable refusal when G^T load (the
         net sheet current into each node; G: gradients of the nodal functions) is not 0 on a node that no n x A = 0
@@ -1790,7 +1863,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         field or the conducting elements change."""
         if not load.any():
             return
-        conducting = (sigma_eddy[self.elements] > 0.0).any(axis=1)
+        conducting = (conduction[self.elements] != 0.0).any(axis=1)
         inputs = (self._face_kind.copy(), self._face_field.copy(), conducting)
         if self._charge_inputs is not None and all(np.array_equal(a, b) for a, b in zip(self._charge_inputs, inputs)):
             return
@@ -1821,8 +1894,9 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         terms and thin gaps left out); a warning above BREAKDOWN_WARNING, an overridable refusal above
         BREAKDOWN_LIMIT. The error falls as 1 / f^2 in insulators."""
         mass = np.zeros(parts.stiffness.shape[0], dtype=np.complex128)
+        coefficients = self._mass_coefficients()
         for kind, block, _ in parts.masses:
-            mass += (1j * self.omega if kind == 'sigma' else -self.omega * self.omega) * block.diagonal()
+            mass += coefficients[kind] * block.diagonal()
         error = breakdown_error(parts.stiffness.diagonal(), mass)
         if error <= BREAKDOWN_WARNING:
             return
@@ -1895,6 +1969,9 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         for region in self.laminations:
             laminated |= region.mask
         sigma_eddy = np.where((winding | laminated)[:, None], 0.0, sigma)
+        london = self._london_stiffness()
+        if london is not None:
+            london = self._checked_superconductors(london, winding, laminated)[:, None] * np.ones(3)
         permittivity = None
         if self.displaced_everywhere:   # eps0 eps_dc in the whole window: insulators, windings, laminations too
             eps = self._permittivity(sigma, insulators=True)
@@ -1903,7 +1980,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         elif self.displacement:   # eps0 eps_dc on the eddy axes (sigma_eddy > 0), vacuum (unset eps_dc = 1) included
             eps = self._permittivity(sigma)
             permittivity = absolute_permittivity(np.where(sigma_eddy > 0.0, 1.0 if eps is None else eps, 0.0))
-        admittivity = sigma_eddy if permittivity is None else sigma_eddy + 1j * self.omega * permittivity
+        conduction = sigma_eddy if london is None else sigma_eddy - 1j / self.omega * london
+        admittivity = _admittivity(self.omega, conduction, permittivity)
         self._infinite_lift = None
         if self._infinite is not None:
             self._check_infinite_ac(nu, sigma)
@@ -1926,19 +2004,23 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             raise ValueError(f'{self._label()}: {n_unknowns:,} complex unknowns exceed the '
                              f'{SPLU_VECTOR_3D_LIMIT_UNKNOWNS:,} limit of the host direct solver: coarsen the mesh '
                              'away from the conductors, use linear elements or shrink the domain')
-        self._bind_conductors(sigma_eddy, winding)
-        if permittivity is not None:
+        if london is None:
+            self._bind_conductors(sigma_eddy, winding)
+        else:
+            self._bind_conductors(sigma_eddy + BINDING_TIME * london, winding, london[:, 0] > 0.0)
+        if permittivity is not None or london is not None:
             self._conductor_admittances(admittivity)
         motion = self._bind_motion(sigma_eddy, winding, laminated)
         # 'everywhere': -omega^2 eps fixes the gradients of A, with the opposite sign: no gauge term beside it
         alpha = 0.0 if self.displaced_everywhere else self.gauge_regularization / (MU0 * self._diagonal ** 2)
-        parts = self._operator_parts(nu, tensors, alpha, sigma_eddy, permittivity, motion, free, fixed, fixed_values)
+        parts = self._operator_parts(nu, tensors, alpha, sigma_eddy, permittivity, london, motion, free, fixed,
+                                     fixed_values)
         nu_cross = parts.nu_cross
         matrix, lift = self._combined(parts)
         face_load = self._face_load()
         if self.displaced_everywhere:
             self._check_low_frequency(parts)
-            self._check_applied_charges(face_load, sigma_eddy)
+            self._check_applied_charges(face_load, conduction)
         self._layer_curl = None
         if self._infinite is not None:
             self._layer_curl, layer_mass = self._layer_matrices(nu, alpha + 1j * self.omega * admittivity)
@@ -1969,12 +2051,40 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         for coil in self.coils:
             coil.resistance = self._coil_resistance(coil, sigma)
         self._host = _HostSystem3D(free, fixed, fixed_values, matrix, lift, face_load, nu, nu_cross, sigma,
-                                   sigma_eddy, bordered, permittivity, **loads)
+                                   sigma_eddy, bordered, permittivity, london, **loads)
         self._operator_revision += 1
         self._host_dirty = False
         self._source_dirty = True
         if self.circuit is not None:
             self.circuit.operator_changed()
+
+    def _london_stiffness(self):
+        """(n_elements,) S = 1 / (mu0 lambda^2) of the window (london.london_stiffnesses), None without a superconductor
+        or with superconductivity off."""
+        if not self.superconductivity:
+            return None
+        london = london_stiffnesses(self.domain.materials, self._host_material, self.window, self._label())
+        return None if london is None or not london.any() else london
+
+    def _checked_superconductors(self, london, winding, laminated) -> np.ndarray:
+        """The stiffness of the elements that carry a supercurrent: 0 in windings (an overridable refusal). Refused: a
+        superconductor in a laminated core, a moving conductor, an impedance-boundary conductor or the
+        infinite-element layer."""
+        label = self._label()
+        carrying = london > 0.0
+        solved = np.zeros(carrying.size, dtype=bool)
+        solved[self.elements] = True
+        refuse_superconductors(carrying & laminated, 'a laminated core', label)
+        for region in self.moving:
+            refuse_superconductors(carrying & region.mask, f"moving conductor '{region.name}'", label)
+        if self._infinite is not None:
+            refuse_superconductors(carrying & (self._infinite.layer | self._infinite.outside),
+                                   'the infinite-element layer or beyond it, which is empty space', label)
+        refuse_superconductors(carrying & ~solved, 'elements left out of the solve (an impedance_boundary conductor)',
+                               label)
+        if (carrying & winding).any():
+            refuse_stranded_superconductor(model_check_of(self.domain), label)
+        return np.where(winding, 0.0, london)
 
     # --- infinite elements -----------------------------------------------------------------------------------------
     def _check_infinite_ac(self, nu, sigma) -> None:
@@ -2122,7 +2232,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         voltages = [conductor.voltage for conductor in self.conductors]
         conductor_loss = np.zeros(len(self.conductors))
         degree = 2 * self.order
-        energy = eddy = magnetic = electric = 0.0
+        energy = eddy = magnetic = electric = kinetic = 0.0
         admittivity = host.admittivity(self.omega)
         motion = HarmonicTotals(self.moving) if self.moving else None
         core = self._core_losses
@@ -2162,6 +2272,9 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             if host.permittivity is not None:
                 electric += 0.25 * float(np.einsum('mqc,mc,mq->', np.abs(field) ** 2, host.permittivity[chunk],
                                                    weights))
+            if host.london is not None:   # S |E|^2 / (4 omega^2) = mu0 lambda^2 |J_s|^2 / 4
+                kinetic += 0.25 / self.omega ** 2 * float(np.einsum('mqc,mc,mq->', np.abs(field) ** 2,
+                                                                    host.london[chunk], weights))
             owners = self._conductor_of[chunk]
             if self.conductors:
                 inside = owners >= 0
@@ -2198,6 +2311,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         self._surface_values = {name: surface_loss_and_energy(matrix, self.values, self.omega)
                                 for name, matrix in self._surface_matrices.items()}
         self._totals = {'energy': energy, 'eddy_loss': eddy, 'magnetic_loss': magnetic, 'electric_energy': electric,
+                        'kinetic_energy': kinetic,
                         'conductor_loss': tuple(float(value) for value in conductor_loss)}
         if core:
             items = core.items

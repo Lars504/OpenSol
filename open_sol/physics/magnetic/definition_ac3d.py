@@ -52,8 +52,11 @@ from .definition_curie import CURIE_PARAMS, curie_issues
 from .definition_winding_capacitance import (WINDING_CAPACITANCE, WINDING_CAPACITANCE_FEATURE,
                                              WINDING_CAPACITANCE_MATRIX, WINDING_CAPACITANCE_MATRIX_FEATURE,
                                              WINDING_CAPACITANCE_SCALARS_HELP, winding_capacitance_scalar_names)
+from .definition_london import (LAYER_HINT_2D, LONDON_MATERIAL_PARAM, SUPERCONDUCTIVITY_PARAM, kinetic_scalar_names,
+                                london_issues, london_memory_items, sets_london_depth)
 from .displacement import (BREAKDOWN_LIMIT, CONDUCTORS_ONLY, DIAGONAL_RATIO, DISPLACEMENT_REGION_SETTING,
                            DISPLACEMENT_REGIONS, DISPLACEMENT_SETTING, EVERYWHERE, displaced_everywhere)
+from .london import LONDON_ARRAY, SUPERCONDUCTIVITY_SETTING
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_AC_3D_PROPERTY_ARRAYS, MAGNETIC_AC_3D_SCHEMA, OPTIONAL_CURIE_SCHEMA,
                         OPTIONAL_MAGNETIC_3D_SCHEMA, OPTIONAL_PERMITTIVITY_3D_SCHEMA, SATURATION_ARRAY,
                         USE_LIBRARY_CURVE_PROPERTY)
@@ -133,7 +136,8 @@ _SETTINGS = (FREQUENCY_PARAM, DISCRETIZATION_PARAM, _GAUGE_PARAM, *AC_NONLINEAR_
                                               'eps_dc whatever this setting; the capacitance between the turns of a '
                                               'coil is that feature, not this setting. The 3D rules above (insulators '
                                               "carry none) are displacement_region 'conductors'."),
-             _DISPLACEMENT_REGION_PARAM)
+             _DISPLACEMENT_REGION_PARAM,
+             replace(SUPERCONDUCTIVITY_PARAM, help=SUPERCONDUCTIVITY_PARAM.help.replace(LAYER_HINT_2D, '')))
 
 
 # ---- material vocabulary (the magnetostatics_3d mu_dc Params, the 2D AC mu_dc_loss, sigma_dc per axis) ----
@@ -169,6 +173,7 @@ _MATERIAL_PROPERTIES = (
     # 3D: only where sigma_dc > 0 on that axis
     static_permittivity_param('eps_dc', 'Static relative permittivity', MAGNETIC_AC_3D_PROPERTY_ARRAYS['eps_dc'],
                               _EPS_DC_3D_HELP, _EPS_DC_3D_TIP),
+    LONDON_MATERIAL_PARAM,
     *CURIE_PARAMS,   # the Curie law (definition_curie; with the heat_magnetic_curie coupling)
 )
 _OPERATOR_PROPERTY_NAMES = tuple(param.name for param in _MATERIAL_PROPERTIES)
@@ -339,7 +344,7 @@ def validate_solid_conductor(vctx, physics_spec, feature_spec, values):
         if shared or (mine and 'all' in selected) or 'all' in mine:
             issues.append(Issue('error', path, f"shares {', '.join(sorted(shared)) or 'all'} with '{name}': a solid "
                                                'conductor may not overlap a coil winding or another conductor'))
-    if not any(conducts(properties, vctx.parameters, 'sigma_dc')
+    if not any(conducts(properties, vctx.parameters, 'sigma_dc') or sets_london_depth(properties, vctx.parameters)
                for _, properties, _ in selected_material_data(vctx.spec)):
         issues.append(Issue('error', path, 'no selected material sets sigma_dc > 0: a solid conductor needs a '
                                            'conducting material on every axis'))
@@ -795,6 +800,7 @@ def _validate_ac_3d(vctx, physics_spec, settings_values):
         issues.append(Issue('warning', path, f"{DISPLACEMENT_REGION_SETTING} '{EVERYWHERE}' does nothing: "
                                              f'{DISPLACEMENT_SETTING} is off'))
     issues.extend(displacement_issues(vctx, physics_spec, settings_values, MAGNETIC_AC_3D_TYPE_NAME, True, everywhere))
+    issues.extend(london_issues(vctx, physics_spec, settings_values, MAGNETIC_AC_3D_TYPE_NAME))
     if everywhere:
         issues.extend(_everywhere_issues(vctx, physics_spec, settings_values))
     issues.extend(periodic_litz_issues(vctx, physics_spec))
@@ -821,7 +827,8 @@ def _validate_ac_3d(vctx, physics_spec, settings_values):
             issues.append(Issue('warning', path, f'{unknowns:,} complex unknowns: the host direct factor needs many GB '
                                                  'and minutes; consider cuDSS on the gpu backend'))
     if not everywhere and reports_model_checks(vctx, physics_spec, MAGNETIC_AC_3D_TYPE_NAME) and not any(
-            conducts(properties, vctx.parameters, 'sigma_dc') for _, properties, _ in selected_material_data(vctx.spec)):
+            conducts(properties, vctx.parameters, 'sigma_dc') or sets_london_depth(properties, vctx.parameters)
+            for _, properties, _ in selected_material_data(vctx.spec)):
         issues.append(Issue('info', path, 'no selected material sets sigma_dc > 0: the solve is magnetostatics at '
                                           'phase 0 (no eddy currents)'))
     nonlinearity = settings_values.get('ac_nonlinearity', NO_NONLINEARITY)
@@ -847,6 +854,7 @@ def _create(ctx, physics_spec, values):
                                     host_solver=ctx.solvers(physics_spec.name)['linear'],
                                     displacement=bool(values[DISPLACEMENT_SETTING]),
                                     displacement_region=values[DISPLACEMENT_REGION_SETTING],
+                                    superconductivity=bool(values[SUPERCONDUCTIVITY_SETTING]),
                                     **nonlinear_arguments(values))
     solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))
     apply_periodic_conditions(ctx, physics_spec, solver)   # periodic / sector ties and copy factor: before the coils
@@ -885,11 +893,12 @@ def _memory_estimate(settings_values, mesh, context):
                                           'uncalibrated)', host_lu_bytes(dofs, dimensions=3), dofs, entries,
                                           symmetric=not moving)
     displacement = bool(settings_values.get(DISPLACEMENT_SETTING))
-    copies = _CSR_COPIES + (_DISPLACEMENT_CSR_COPIES if displacement else 0)
+    london = bool(settings_values.get(SUPERCONDUCTIVITY_SETTING))
+    copies = _CSR_COPIES + _DISPLACEMENT_CSR_COPIES * (int(displacement) + int(london))
     built_items = (('host matrices (complex128 CSR copies: the kept frequency-independent parts and their sum)',
                     copies * COMPLEX128_CSR_ENTRY_BYTES * entries),
                    ('streamed assembly: one chunk of curl and mass blocks (complex128) and the kept slot map',
-                    nedelec_stream_bytes(elements, local, 2 + int(displacement) + int(moving))),
+                    nedelec_stream_bytes(elements, local, 2 + int(displacement) + int(london) + int(moving))),
                    ('Nedelec dof maps, A and loads (host)', INT64_BYTES * (local + 6) * elements
                     + 4 * COMPLEX128_BYTES * dofs),
                    ('element results and materials (host float64 / complex128)',
@@ -901,7 +910,7 @@ def _memory_estimate(settings_values, mesh, context):
         # displacement_current: c complex (the real one of the binding replaced) and one conductor's complex
         # admittivity mass (CSR, its share of the operator entries; a guess at the whole operator, bounded)
         complex_coupling = (conductors * (COMPLEX128_BYTES - FLOAT64_BYTES) * dofs
-                            + COMPLEX128_CSR_ENTRY_BYTES * entries if settings_values.get(DISPLACEMENT_SETTING) else 0)
+                            + COMPLEX128_CSR_ENTRY_BYTES * entries if displacement or london else 0)
         conductor_items = (('solid-conductor potentials, couplings and the bordered matrix (host)',
                             3 * conductors * FLOAT64_BYTES * dofs + complex_coupling
                             + (COMPLEX128_CSR_ENTRY_BYTES * entries if rows else 0) + 3 * FLOAT64_BYTES * elements),)
@@ -916,6 +925,7 @@ def _memory_estimate(settings_values, mesh, context):
                          _TIE_INDEX_ARRAYS * INT64_BYTES * dofs + FLOAT64_CSR_ENTRY_BYTES * dofs
                          + (INT64_BYTES + FLOAT64_BYTES) * entries),)
     built_items += displacement_memory_items(settings_values, elements, 3)
+    built_items += london_memory_items(settings_values, elements, 3)
     built_items += moving_memory_items_3d(context.physics_spec, elements, entries, order, local)
     if _interior_sheets(context.physics_spec):   # _split_sheets: the split map's own element dofs (one per physics)
         built_items += (('interior thin layers: split Nedelec dof map (int64 element dofs)',
@@ -1012,8 +1022,10 @@ def _time_estimate(settings_values, mesh, context):
     not_estimated = ('tetrahedron Nedelec assembly and post-processing',) + (
         ('solid-conductor terminal potentials (one more factorisation each, at the first solve)',)
         if conductors else ()) + (
-        ('solid-conductor admittivity masses (displacement current: one Nedelec mass per conductor and build)',)
-        if conductors and settings_values.get(DISPLACEMENT_SETTING) else ()) + (
+        ('solid-conductor admittivity masses (displacement current, superconductors: one Nedelec mass per conductor '
+         'and build)',)
+        if conductors and any(settings_values.get(name) for name in (DISPLACEMENT_SETTING, SUPERCONDUCTIVITY_SETTING))
+        else ()) + (
         ("infinite-element layer: its blocks at a rule 2 degrees higher, once more for the layer's own matrices",)
         if has_infinite_elements(context.physics_spec) else ()) + (
         ('periodic / sector reduction P^T K P (per operator part and build)',)
@@ -1035,11 +1047,13 @@ def _time_estimate(settings_values, mesh, context):
 
 
 def _scalar_outputs(settings_values, physics_spec):
-    """energy, eddy_loss, magnetic_loss (electric_energy with displacement_current), then <coil>_<key> per enabled coil
+    """energy, eddy_loss, magnetic_loss (electric_energy with displacement_current; KINETIC_SCALARS with
+    superconductivity), then <coil>_<key> per enabled coil
     feature, <conductor>_<key> and
     <conductor>_loss per enabled solid_conductor, <feature>_loss per impedance_boundary / thin_layer and core_loss, the
     winding capacitances', their matrices' and the moving conductors' (moving_scalar_names_3d)."""
-    names = ['energy', 'eddy_loss', 'magnetic_loss', *displacement_scalar_names(settings_values)]
+    names = ['energy', 'eddy_loss', 'magnetic_loss', *displacement_scalar_names(settings_values),
+             *kinetic_scalar_names(settings_values)]
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'coil':
             names.extend(f'{feature.name}_{key}' for key in COIL_RESULT_KEYS)
@@ -1118,12 +1132,15 @@ _CONDUCTOR_DESCRIPTION = (
     'phi0 the DC potential (1 on the plus terminal, 0 on the minus one, solved once per build), so the current I = j '
     'omega int sigma A . grad phi0 dV + V G_c enters at plus (G_c = int sigma |grad phi0|^2 dV). drive voltage: the '
     'complex V = voltage e^(j phase); current: I = current e^(j phase) (V a bordered unknown); circuit: an '
-    'external_circuit feature naming the conductor. sigma_dc > 0 on every axis in every element; not on a coil or '
+    'external_circuit feature naming the conductor. sigma_dc > 0 on every axis (or, with superconductivity, '
+    'london_depth > 0) in every element; not on a coil or '
     "another conductor. Result 'table': one row [feature, " + ', '.join(_CONDUCTOR_COLUMNS) + '] of the latest solve '
     '(also scalars <feature>_<key>): Z = V / I -> resistance, inductance Im Z / omega, power Re(V I*) / 2 = loss + '
     'the magnetic loss of its field (exactly; + the loss and mechanical power of moving conductors); loss = int '
-    'sigma |E|^2 / 2 dV over the conductor (part of q_eddy and eddy_loss); extras dc_resistance, current_factor, '
-    'voltage_factor. Mirror planes: voltage, current and results belong to the unfolded conductor; reaching a '
+    'sigma |E|^2 / 2 dV over the conductor (part of q_eddy and eddy_loss); extras dc_resistance (0 for a '
+    'superconductor, nan for a mixed one), '
+    'current_factor, voltage_factor. Mirror planes: voltage, current and results belong to the unfolded '
+    'conductor; reaching a '
     'symmetry plane joins its image in parallel (current_factor 2), a terminal on an antisymmetry plane joins its '
     'image in series (voltage_factor 2); reaching an antisymmetry plane elsewhere, a terminal on a symmetry plane or '
     'both terminals on mirror planes are errors.')
@@ -1163,6 +1180,8 @@ _SCALARS_HELP = (
     '(windings excluded; E + v x B in moving conductors); magnetic_loss [W]: (omega / 2) Im int B* . nu B dV '
     '(mu_dc_loss); with displacement_current electric_energy [J]: (1/4) int eps0 eps_dc |E|^2 dV over the conducting '
     "elements, or every element with displacement_region 'everywhere' (not in energy); "
+    "with superconductivity kinetic_energy [J]: the supercurrent carriers' time-averaged energy, int mu0 lambda^2 "
+    '|J_s|^2 / 4 dV (not in energy), and kinetic_fraction = kinetic_energy / (energy + kinetic_energy); '
     'each over the unfolded model (x 2 per mirror plane); per enabled coil <coil>_'
     + ', <coil>_'.join(COIL_RESULT_KEYS) + ' as its table result; per enabled solid_conductor <conductor>_'
     + ', <conductor>_'.join(_CONDUCTOR_COLUMNS) + ' as its table result; ' + WINDING_CAPACITANCE_SCALARS_HELP
@@ -1183,7 +1202,8 @@ _PHYSICS_DESCRIPTION = (
     'regularisation (setting gauge_regularization). Setting displacement_current: sigma_dc + j omega eps0 eps_dc where '
     "sigma_dc > 0 (lossy dielectric conductors; insulators stay quasi-static, eps_dc != 1 there is refused), or with "
     "displacement_region 'everywhere' in every element: the full wave equation of the closed window, with the "
-    'capacitance between conductors and its self-resonance. The '
+    'capacitance between conductors and its self-resonance. Setting superconductivity: materials with a London depth '
+    'carry a supercurrent (part of J), kinetic inductance included. The '
     'capacitance between the turns of a coil: feature winding_capacitance (a capacitor across its terminals); between '
     'several coils: winding_capacitance_matrix. B, J '
     '(conduction plus displacement current), q_eddy, q_magnetic and w_mag are element means. Iron loss of '
@@ -1357,7 +1377,7 @@ MAGNETIC_FIELDS_AC_3D = PhysicsType(
     material_properties=_MATERIAL_PROPERTIES,
     ignored_material_properties=dict(IGNORED_MAGNET_LAW_NO_REMANENCE),
     material_schema=dict(MAGNETIC_AC_3D_SCHEMA),
-    optional_material_schema={'mu_dc_loss': (0.0, ('mu_dc_loss',)),
+    optional_material_schema={**{name: (0.0, (name,)) for name in ('mu_dc_loss', LONDON_ARRAY)},
                               SATURATION_ARRAY: OPTIONAL_MAGNETIC_3D_SCHEMA[SATURATION_ARRAY], **OPTIONAL_CURIE_SCHEMA,
                               **OPTIONAL_PERMITTIVITY_3D_SCHEMA},
     state_fields=_FIELD_INFOS,
