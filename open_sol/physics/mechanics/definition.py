@@ -72,6 +72,8 @@ from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALL
                                    eigen_basis_counts, eigen_device_items, eigen_host_direct, factor_fill,
                                    harmonic_pencil_items, host_factor_items, linear_factor_items, pattern_sum_stream,
                                    split_eigen_items, split_linear_items)
+from .definition_interface_layer import (SPRING_FEATURE, elastic_layer_feature, spring_held, spring_support_feature,
+                                         with_interface_layers)
 from .definition_material_laws import stress_free_temperature_issues
 from .definition_gas_film import (LINE_SQUEEZE_FILM_FEATURE, SLIDE_FILM, SLIDE_FILM_FEATURE, SQUEEZE_FILM, gas_films,
                                   padded_pencil_items, triangle_film_issues)
@@ -717,6 +719,8 @@ def _held_components(vctx, feature):
     (reported elsewhere)."""
     if feature.type == 'fixed_domain':
         return [('domain', 'x'), ('domain', 'y')]
+    if feature.type == SPRING_FEATURE:
+        return spring_held(vctx, SOLID_MECHANICS, feature, _COMPONENT_NAMES)
     if feature.type == 'prescribed_displacement_domain':
         values = vctx.values(SOLID_MECHANICS.feature_type(feature.type).params, feature.params)
         return [] if values is None else [('domain', component) for component in _HELD_COMPONENT_NAMES
@@ -2585,6 +2589,8 @@ _FEATURES = (
     buckling_table_feature((TRIANGLE_MESH,)),
     electrostatic_transducer_feature((TRIANGLE_MESH,)),
     safety_factor_feature(_BOTH_GRIDS),
+    spring_support_feature(TRIANGLE_MESH, _COMPONENT_NAMES),
+    elastic_layer_feature(TRIANGLE_MESH),
     *fatigue_features(TRIANGLE_MESH, 2, _BOTH_GRIDS),
     thermoelastic_damping_feature(_BOTH_GRIDS, 'plane strain, plane stress or axisymmetric'),
     mechanical_bath_feature(_BOTH_GRIDS, 'plane strain, plane stress or axisymmetric (tensor meshes: no guided or '
@@ -2724,7 +2730,7 @@ SOLID_MECHANICS = PhysicsType(
                                                                 auto_factorizations={TRIANGLE_MESH: 'cudss'})},
     frequency_sweep_methods=('direct', 'adaptive', 'modal'),   # frequency_response.HarmonicSystem.plan_reduced
     backends=('gpu', 'cpu'),   # cpu: scipy CSR + numpy block-Jacobi twin; modal, guided, piezo solves are host anyway
-    create=_create_solid,
+    create=with_interface_layers(_create_solid),
     validate=_validate_solid,
     memory_estimate=with_dynamics_memory(with_buckling_memory(_memory_estimate, TRIANGLE_MESH, 2), TRIANGLE_MESH, 2),
     time_estimate=with_fatigue_time(with_transducer_time(
@@ -2845,6 +2851,7 @@ def _selftest_cases(registry):
     from .selftests_brillouin_tensor import BRILLOUIN_TENSOR_CASES
     from .selftests_buckling import BUCKLING_CASES
     from .selftests_electrostatic_bias import ELECTROSTATIC_BIAS_CASES
+    from .selftests_interface_layers import INTERFACE_LAYER_CASES
     from .selftests_dynamics import DYNAMICS_CASES_2D
     em_types = tuple(sorted(physics_type.name for physics_type in registry.physics_types()
                             if physics_type.family == _EM_FAMILY))
@@ -2856,6 +2863,7 @@ def _selftest_cases(registry):
             + BRILLOUIN_SPECTRUM_CASES + BRILLOUIN_TENSOR_CASES + BUCKLING_CASES + DYNAMICS_CASES_2D
             + STRESS_MEASURE_CASES
             + ELECTROSTATIC_BIAS_CASES
+            + INTERFACE_LAYER_CASES
             + optomechanics_cases(em_types)
             + backend_cases(em_types))
 

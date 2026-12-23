@@ -869,6 +869,27 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   tangent basis (s vector, vector return map) in the protocol. No 3D contact refreshes candidates, so the 3D
   assembler never sees `set_extra_groups`; the shared settings' contact help mentions friction for both types.
 
+## Springs, interface layers, cohesive interfaces (`interface_terms.py`, `interface_solids.py`, `cohesive.py`, `definition_interface_layer.py`; triangles / tetrahedra)
+- Laws, signs and the constrained-film assumption: headers of interface_terms.py and cohesive.py. Side 0 = the
+  selected object, normal from side 0 to side 1, reported force = on side 0 (springs: on the solid).
+- Doubled dofs: `with_interface_layers` wraps the types' create and calls `split_interfaces` ONCE, before any feature
+  (holds, probes and loads see the split map); it needs the materials applied and the solid mask final (a stiffness
+  reaching 0 later raises). Copies are the last ids of the full map; mesh nodes are never doubled. Collect facet dofs by
+  `system.global_ids_of_edges` / `dofs_of_faces`, never by `full.face_dofs` (every side): a support ending on an interface
+  must hold its own side only. Node-based displays and node probes show the first side.
+- One term list `system.surface_terms`, two routes: linear solids sum `term.matrix()` into `system.operator` at
+  assemble (so modes, buckling, responses and dynamics carry it; loss operators and the output stresses do not),
+  nonlinear solids run the same objects through the contact protocol (`contacts`, no rounds). Without a term every
+  hook returns at once: keep the matrices of such models bit-identical.
+- The linear solids' Newton tangents (geometric_nonlinearity, duffing, electrostatic_transducer), mixed u-p,
+  piezoelectric, periodic, PML and guided formulations refuse springs and layers in the solver AND in
+  `_refused_settings`: a new formulation decides in both places.
+- Cohesive: damage moves only in `accept`; the mode ratio of a damaged point is the committed one, which keeps the
+  tangent symmetric and exact. The tangent is indefinite (`curved`: LDL^T). Points are the trace nodes (Lobatto),
+  Gauss points let the traction oscillate at the crack front (P2 faces fall back to them: corner weights are 0).
+- `crack_area` / `interface_area` are plain lengths / areas (axisymmetric too), energies and forces are whole rings.
+- The Kelly refinement indicator reads the traction jump at springs and layers as an error (it refines there).
+
 ## Beam (type beam; `beam.py`, `definition_beam.py`; 1D models)
 - Beam, plate and shell constructors end with `self.prepare(domain)`: features apply right after create (supports
   write `held`), before finalize.

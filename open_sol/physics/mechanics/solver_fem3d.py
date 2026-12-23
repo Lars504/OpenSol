@@ -770,7 +770,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         """Hold components [m] (None = free) on every dof of mesh faces (an object's interface faces); returns the held
         dof mask."""
         system = self.system
-        return system.hold(system.full.face_dofs(np.asarray(faces, dtype=np.int64)), u_x, u_y, u_z)
+        return system.hold(system.dofs_of_faces(faces), u_x, u_y, u_z)
 
     def hold_cells(self, mask, u_x=0.0, u_y=0.0, u_z=0.0):
         """Hold components [m] (None = free) on every dof of the window elements under the element mask."""
@@ -1289,6 +1289,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         rows.append(self._gas_output_rows())
         if self.electrostatic_bias is not None:
             rows.append(self.electrostatic_bias.output_rows())
+        rows.append(self._surface_rows())   # spring supports, interface layers
         return np.concatenate(rows) if rows else np.zeros(0, dtype=np.int64)
 
     def _refuse_reduced(self, method) -> None:
@@ -1484,6 +1485,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
                        for component, component_rows in enumerate(rows))
             self._harmonic_reactions[region.name].record(frequency, {'F_x': totals[0], 'F_y': totals[1],
                                                                      'F_z': totals[2], REACTION_WORK: work})
+        self._record_surface_terms(frequency, displacement)
 
     def _record_layout(self):
         """([(element dofs, basis weights at the point, 0 on inactive dofs)] per frequency probe, [(held active dof
@@ -1521,6 +1523,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         n_unknowns = COMPONENTS * system.n_dofs
         if not self.piezoelectric:
             terms, groups = self._viscoelastic_terms()
+            terms = tuple(terms) + self._spring_frequency_terms()
             return HarmonicOperators(None, stiffness_loss, mass, system.free, n_unknowns, terms=terms, groups=groups)
         self._viscoelastic_moduli()   # refreshes _frequency_elements
         if self._frequency_elements is not None and self._frequency_elements.any():
@@ -1847,6 +1850,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             load += self._initial_stress_force()
         stress = self._thermal_stress() * self._temperature_change()[:, None]
         load += assemble_stress_load_3d(full, np.where(self._solid[:, None], stress, 0.0), elements=self._solid)
+        self._add_opening_load(load)   # heated interface layers
         return load
 
     def _initial_stress_force(self):

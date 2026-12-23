@@ -35,7 +35,7 @@ PML_FACE_CONSEQUENCE = ('the hold or load acts at the interface between the soli
                         'there reflects the waves the layer should absorb, a load radiates into the solid and '
                         'straight into the layer')
 SUPPORT_FEATURES = frozenset({'fixed', 'roller', SYMMETRY_FEATURE, 'displacement', 'fixed_domain',
-                              'prescribed_displacement_domain'})
+                              'prescribed_displacement_domain', 'spring_support'})
 LOAD_FEATURES = frozenset({'boundary_load', 'body_force', 'temperature_change'})
 BACKGROUND_STUDY = STATIONARY_STUDY       # the background study of the modal / response studies
 PRESTRESS_STUDIES = (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, *OPTOMECHANICAL_STUDIES)   # read stress_stiffening

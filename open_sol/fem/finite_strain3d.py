@@ -16,7 +16,7 @@ import numpy as np
 from .assembly3d import CHUNK_ELEMENTS, _element_list, _reference_products
 from .elasticity3d import COMPONENTS, _symmetric_operator_blocks, vector_dofs_3d
 from .elements3d import lagrange_basis_3d, tetrahedron_geometry
-from .fixed_pattern import kept_pattern, scatter_add
+from .fixed_pattern import FixedPatternCsr, kept_pattern, scatter_add
 from .quadrature3d import tetrahedron_rule
 
 FULL = 9                       # F_iJ at 3 i + J
@@ -27,9 +27,10 @@ class FiniteStrainAssembler3D:
     """Point data of the solid `elements` (indices or bool mask) of a full-mesh Lagrange P1 / P2 DofMap3D and their
     fixed block tangent pattern restricted to `free` (bool over the 3 n vector dofs); extra_groups: scalar dof arrays
     (k, r) of further blocks (k, 3 r, 3 r) summed on the same pattern (contact faces of solid elements), added by
-    add_blocks with group index len(chunks) + j."""
+    add_blocks with group index len(chunks) + j. coupling_groups: some of them join dofs that share no element
+    (interface layers): the pattern is built from every group instead of the kept element pattern."""
 
-    def __init__(self, dofs, elements, free=None, extra_groups=()):
+    def __init__(self, dofs, elements, free=None, extra_groups=(), coupling_groups=False):
         if dofs.family != 'lagrange' or dofs.order not in (1, 2):
             raise ValueError('FiniteStrainAssembler3D needs a Lagrange P1 / P2 DofMap3D')
         mesh = dofs.mesh
@@ -61,9 +62,12 @@ class FiniteStrainAssembler3D:
         self._offsets = np.concatenate([[0], np.cumsum([len(chunk) * self.n_rule for chunk in self.chunks])])
         self.n_points = int(self._offsets[-1])
         self.n_groups = len(self.chunks)
-        self.pattern = kept_pattern(mesh, self.n_vector, dofs.element_dofs[self.elements], block=COMPONENTS,
-                                    groups=self._scalar_dofs + [np.asarray(group, dtype=np.int64)
-                                                                for group in extra_groups], free=free)
+        groups = self._scalar_dofs + [np.asarray(group, dtype=np.int64) for group in extra_groups]
+        if coupling_groups:
+            self.pattern = FixedPatternCsr(self.n_vector, groups, free=free, block=COMPONENTS)
+        else:
+            self.pattern = kept_pattern(mesh, self.n_vector, dofs.element_dofs[self.elements], block=COMPONENTS,
+                                        groups=groups, free=free)
 
     # ---- points ----
     def point_elements(self) -> np.ndarray:

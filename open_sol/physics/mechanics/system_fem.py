@@ -8,6 +8,7 @@ import numpy as np
 
 from ...core.backend import array_module, sparse_module, to_host
 from ...core.solver_base import ResultNotSolved
+from ...fem.assembly import pattern_sum
 from ...fem.dofs import bloch_prolongation, lagrange_dofs
 from ...fem.mesh import side_members
 from ...fem.elasticity import (AZIMUTHAL_COMPONENTS, COMPONENTS, assemble_azimuthal_geometric_stiffness,
@@ -40,6 +41,45 @@ class DirectElasticSystem:
     _reaction_components = 2    # components a reaction reports (F_x, F_y; 3D F_z too)
     # largest |reaction| at the gauge pins of a free periodic cell / max |P^T f|: the loads balance
     GAUGE_BALANCE_TOLERANCE = 1e-6
+    interface_split = None      # fem.interface_layers.InterfaceSplit of the doubled interface dofs (split_interfaces)
+
+    def _split_interfaces(self, facets, elements):
+        """InterfaceSplit of the interior facets (doubled dofs, sides grouped on the bool element mask `elements`: the
+        solid), the held rows extended to the copies; before the first assembly, once."""
+        from ...fem.interface_layers import split_interface
+        if self.interface_split is not None or self.free is not None:
+            raise RuntimeError(f'{self.label()}: interfaces are split once, before the first assembly')
+        if self.pml is not None or self.bloch is not None or getattr(self, 'periodic', None) is not None:
+            raise ValueError(f'{self.label()}: an interface layer is not available with an elastic PML or periodic '
+                             'axes')
+        split = split_interface(self.mesh, self.order, facets, elements, label=f'{self.label()}, interface layer')
+        if split is None:
+            raise ValueError(f'{self.label()}: an interface layer has no facet between two solid elements')
+        self.held = np.concatenate([self.held, self.held[split.origin]])
+        self.held_values = np.concatenate([self.held_values, self.held_values[split.origin]])
+        self.interface_split = split
+        return split
+
+    def _check_split_solid(self, solid) -> None:
+        """ValueError when the solid elements differ from those the interface sides were grouped on."""
+        if not np.array_equal(np.asarray(solid, dtype=bool), self.interface_split.elements):
+            raise ValueError(f'{self.label()}: the solid elements changed since the interface layers were built (a '
+                             'state-dependent stiffness reaching 0?): their two sides are fixed at the build')
+
+    def _side_dofs(self, dofs, facets, pairs) -> np.ndarray:
+        """Sorted full-map dofs on mesh facets as their own solid elements see them (pairs (k, 2): the elements beside
+        them): a facet that only ends on an interface names its side there, a facet of the interface both sides."""
+        from ...fem.interface_layers import facet_trace_dofs
+        present = pairs >= 0
+        inside = present & self.interface_split.elements[np.maximum(pairs, 0)]
+        inside = np.where(inside.any(axis=1)[:, None], inside, present)   # beside no solid: whatever is there
+        ids = [facet_trace_dofs(dofs, facets[inside[:, side]], pairs[inside[:, side], side]).ravel()
+               for side in (0, 1) if inside[:, side].any()]
+        return np.unique(np.concatenate(ids)) if ids else np.zeros(0, dtype=np.int64)
+
+    def _attach_surface_terms(self, dofs, solid) -> None:
+        for term in self.surface_terms:
+            term.attach(dofs, solid, getattr(self, 'axisymmetric', False))
 
     def _static_matrix(self):
         """Hook: host real CSR K of the static solves (the operator; 3D with an elastic PML its unstretched twin)."""
@@ -283,6 +323,7 @@ class ElasticFEMSystem(DirectElasticSystem):
         self.n_global = self.full_dofs.n_dofs
         self.held = np.zeros((self.n_global, self.components), dtype=bool)
         self.held_values = np.zeros((self.n_global, self.components))
+        self.surface_terms = []                  # interface_terms.SurfaceTerm: springs to ground, interface layers
         self.dofs = None
         self.operator = None
         self.free = None
@@ -306,10 +347,27 @@ class ElasticFEMSystem(DirectElasticSystem):
         self._window = (x0, y0, x1, y1)
         self._tolerance = 1e-9 * max(x1 - x0, y1 - y0)
 
+    # ---- interfaces ----
+    def split_interfaces(self, facets, elements) -> None:
+        """Double the dofs along interior mesh edges between two elements of the solid (bool mask `elements`), copies
+        last in the full map (fem.interface_layers); before any hold is applied (a hold taken before holds every
+        side)."""
+        from ...fem.interface_layers import split_dof_map
+        if self.azimuthal_order:
+            raise ValueError(f'{self.label()}: an interface layer needs azimuthal_order 0')
+        split = self._split_interfaces(facets, elements)
+        full = split_dof_map(self.full_dofs, split)
+        if full.n_dofs != split.n_dofs or not np.array_equal(full.global_ids, np.arange(split.n_dofs)):
+            raise RuntimeError(f'{self.label()}: the split full map is not numbered by its global ids')
+        self.full_dofs, self.n_global = full, full.n_dofs
+
     # ---- geometry of holds and loads ----
     def global_ids_of_edges(self, edges) -> np.ndarray:
-        """Sorted full-mesh dof ids on mesh edges (their nodes, P2 also the edge node)."""
+        """Sorted full-mesh dof ids on mesh edges (their nodes, P2 also the edge node); with interface layers the sides
+        their solid elements use."""
         edges = np.asarray(edges, dtype=np.int64)
+        if self.interface_split is not None:
+            return self._side_dofs(self.full_dofs, edges, self.mesh.edge_elements[edges].astype(np.int64))
         ids = [self.mesh.edges[edges].ravel().astype(np.int64)]
         if self.order == 2:
             ids.append(self.mesh.n_points + edges)
@@ -318,6 +376,8 @@ class ElasticFEMSystem(DirectElasticSystem):
     def global_ids_of_elements(self, element_mask) -> np.ndarray:
         """Sorted full-mesh dof ids of the elements under a host bool mask (n_elements,)."""
         elements = np.flatnonzero(element_mask)
+        if self.interface_split is not None:   # the elements' own side
+            return np.unique(self.full_dofs.element_dofs[elements])
         ids = [self.mesh.triangles[elements].ravel().astype(np.int64)]
         if self.order == 2:
             ids.append(self.mesh.n_points + self.mesh.element_edges[elements].ravel().astype(np.int64))
@@ -390,6 +450,10 @@ class ElasticFEMSystem(DirectElasticSystem):
             raise ValueError(f'{self.label()}: no element of the physical window has stiffness (youngs_modulus or c11 '
                              '> 0)')
         self.dofs = lagrange_dofs(self.mesh, self.order, elements=solid)
+        if self.interface_split is not None:
+            from ...fem.interface_layers import split_dof_map
+            self._check_split_solid(solid)
+            self.dofs = split_dof_map(self.dofs, self.interface_split)
         self.bloch = None
         self._periodic_p = None
         if self.periodic is not None:
@@ -399,6 +463,9 @@ class ElasticFEMSystem(DirectElasticSystem):
             except ValueError as exc:
                 raise ValueError(f'{self.label()}: {exc}') from None
         self.operator = self.stiffness(coefficients)
+        if self.surface_terms:
+            self._attach_surface_terms(self.dofs, np.asarray(solid, dtype=bool))
+            self.operator = pattern_sum([self.operator, *(term.matrix() for term in self.surface_terms)])
         held = self.held[self.dofs.global_ids]
         self._check_rigid_modes(held)
         self.free = ~held.reshape(-1)
@@ -515,7 +582,8 @@ class ElasticFEMSystem(DirectElasticSystem):
         u_z (u_r strains the hoop); azimuthal order 1: the (U_r, U_z, U_phi) rows of the lateral translation (1, 0, -1)
         and the tilt (z, -r, -z) need rank 2, order >= 2 has no rigid motion. A Bloch cell (`bloch`): regions join
         through periodic partners; a wrapping one cannot rotate and keeps no motion at a non-trivial phase, its unheld
-        translations at a trivial one. With rigid_motions_allowed the free motions are counted in n_rigid_motions."""
+        translations at a trivial one. Springs of the surface terms support like holds, bonded layers join their two
+        regions. With rigid_motions_allowed the free motions are counted in n_rigid_motions."""
         from scipy.sparse import coo_matrix
         from scipy.sparse.csgraph import connected_components
 
@@ -525,7 +593,12 @@ class ElasticFEMSystem(DirectElasticSystem):
         dofs = self.dofs
         local = dofs.element_dofs
         first = np.broadcast_to(local[:, :1], local.shape).ravel()   # every element dof joined to its first dof
-        graph = coo_matrix((np.ones(first.size, dtype=np.int8), (first, local.ravel())),
+        second = local.ravel()
+        if self.surface_terms:
+            joined = [term.joined_dofs() for term in self.surface_terms]
+            first = np.concatenate([first, *(pair[0] for pair in joined)])
+            second = np.concatenate([second, *(pair[1] for pair in joined)])
+        graph = coo_matrix((np.ones(first.size, dtype=np.int8), (first, second)),
                            shape=(dofs.n_dofs, dofs.n_dofs))
         n_regions, labels = connected_components(graph, directed=False)
         wraps = None
@@ -542,6 +615,7 @@ class ElasticFEMSystem(DirectElasticSystem):
         # dof indices per region (one sort, not a full-length comparison per region: arrays of many pillars)
         order = np.argsort(labels, kind='stable')
         groups = np.split(order, np.cumsum(np.bincount(labels, minlength=n_regions))[:-1])
+        springs = [rows for rows in (term.support_rows() for term in self.surface_terms) if rows is not None]
         for region, members in enumerate(groups):
             where = self._region_text(points[members])
             if wraps is not None and wraps[region]:
@@ -570,8 +644,11 @@ class ElasticFEMSystem(DirectElasticSystem):
                                  'order 1: hold u_r or u_z at two heights, e.g. a Fixed face or a Fixed (domain) '
                                  f'region){remedy}')
             held_x, held_y = members[held[members, 0]], members[held[members, 1]]   # dof indices
+            # points (n, 2) and directions (n, 2) in which springs to ground hold this region
+            spring = [(where_at[labels[anchor] == region], along[labels[anchor] == region])
+                      for anchor, where_at, along in springs]
             if self.axisymmetric:
-                if not held_y.size:
+                if not held_y.size and not any(np.any(np.abs(along[:, 1]) > _RANK_TOLERANCE) for _, along in spring):
                     if self.rigid_motions_allowed:
                         self.n_rigid_motions += 1
                         continue
@@ -579,7 +656,9 @@ class ElasticFEMSystem(DirectElasticSystem):
                                      f'along the axis: add a support holding u_y on it{remedy}')
                 continue
             rank = 0
-            if held_x.size or held_y.size:
+            if any(len(along) for _, along in spring):
+                rank = self._sprung_rank(points, held_x, held_y, spring, scale)
+            elif held_x.size or held_y.size:
                 held_points = np.concatenate([points[held_x], points[held_y]])
                 centre = held_points.mean(axis=0)
                 rows = np.zeros((len(held_points), 3))
@@ -595,6 +674,10 @@ class ElasticFEMSystem(DirectElasticSystem):
             if self.rigid_motions_allowed:
                 self.n_rigid_motions += 3 - rank
                 continue
+            if any(len(along) for _, along in spring):
+                raise ValueError(f'{self.label()}: the springs and supports of the solid region {where} leave '
+                                 f'{3 - rank} rigid motion(s) free (a spring holds only along its stiffness): give the '
+                                 f'springs a stiffness in the missing direction or add a support{remedy}')
             if not held_x.size or not held_y.size:
                 missing = 'x' if not held_x.size else 'y'
                 raise ValueError(f'{self.label()}: the solid region {where} holds no u_{missing}, so it can slide '
@@ -602,6 +685,18 @@ class ElasticFEMSystem(DirectElasticSystem):
             raise ValueError(f'{self.label()}: the supports of the solid region {where} let it rotate (every held '
                              'u_x on one line along x and every held u_y on one line along y, or a single held '
                              f'point): hold u_x at two heights or u_y at two positions{remedy}')
+
+    @staticmethod
+    def _sprung_rank(points, held_x, held_y, spring, scale) -> int:
+        """Rank of the planar rigid motions (1, 0), (0, 1), (-y, x) seen by the held dofs and by the springs' (points,
+        directions): a direction d at x moves d . (t + theta x (x - c))."""
+        where = np.concatenate([points[held_x], points[held_y], *(at for at, _ in spring)])
+        along = np.concatenate([np.tile([1.0, 0.0], (held_x.size, 1)), np.tile([0.0, 1.0], (held_y.size, 1)),
+                                *(direction for _, direction in spring)])
+        arm = (where - where.mean(axis=0)) / scale
+        rows = np.column_stack([along, along[:, 1] * arm[:, 0] - along[:, 0] * arm[:, 1]])
+        singular = np.linalg.svd(rows, compute_uv=False)
+        return int(np.count_nonzero(singular > _RANK_TOLERANCE * singular[0]))
 
     @staticmethod
     def _azimuthal_rank(held, inside, points, scale) -> int:

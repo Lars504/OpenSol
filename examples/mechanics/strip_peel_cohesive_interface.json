@@ -1,0 +1,64 @@
+{
+  "title": "Peeling a strip from a block (cohesive interface with an existing crack)",
+  "description": "A metal strip bonded to a block is pulled off at its free end: the bond softens and separates, and the fracture energy found from the pull force and beam theory is compared with the one put into the interface.\n\n### Model\n- Plane strain. The strip (thickness `h`) lies on a block of the same metal, clamped at `y_lo`. The two bodies are drawn touching; the bond itself is not meshed.\n- The block starts at `x_block`, so the face `x_lo` belongs to the strip alone. Displacement `pull` moves this end up by `U_end` and leaves it free to turn (u_x empty).\n- Cohesive interface `bond` on the strip's outline: elastic with `k_bond`, strength `S_bond`, then linear softening until `G_c` per area is spent. `initial_crack` = a0 - x: separated from the start up to x = a0.\n- G_c is the same for opening and shear, so the mode mix at the crack front (a strip on a stiff block also shears the bond) does not change the result.\n- Stationary study, the displacement ramped over 50 load steps. Quadratic (P2) triangles of `h_mesh`; small-strain linear elasticity.\n\n### Analytic\nBeam theory of the separated part, length a, bending stiffness per width B = E h^3 / (12 (1 - nu^2)):\n- end deflection U = P a^3 / (3 B), energy release rate G = P^2 a^2 / (2 B)\n- the root of the beam is not rigid (block, strip and softening zone give way), so a is taken from the measured stiffness: a_eff = (3 B U / P)^(1/3). While the crack grows, G(P, a_eff) = G_c.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `P_end` | pull force at the end, N/m | - |\n| `a_crack` | fully separated length from the loaded end | a little shorter than a_eff |\n| `a_eff` | crack length from the stiffness | - |\n| `G_ratio` | P^2 a_eff^2 / (2 B) / G_c | a few % (estimated: shear deflection, softening zone) |\n| `W_dissipated` | energy spent in the bond, J/m | - |\n\n### Results tab\nThe table of `bond` lists time, load_factor, force_n, crack_area, dissipated_energy per load step. In 2D crack_area is a length and counts from the edge of the block, so the crack ends at x_block + crack_area.\n\n### Notes\nThe softening zone of a thin strip is about (E G_c / S^2)^(1/4) h^(3/4), here 4 mm: it needs several elements. A higher strength at the same G_c shortens it and hardly changes the peel force. Set `report` to points for the opening, tractions and damage along the bond. Not run yet: the agreement above is an estimate.",
+  "version": 1,
+  "parameters": [
+    {"name": "E_metal", "expression": 7e10, "description": "Young's modulus [Pa]"},
+    {"name": "nu_metal", "expression": 0.33, "description": "Poisson ratio"},
+    {"name": "h", "expression": "1*mm", "description": "strip thickness [m]"},
+    {"name": "h_block", "expression": "2*mm", "description": "block height [m]"},
+    {"name": "L", "expression": "50*mm", "description": "strip length [m]"},
+    {"name": "x_block", "expression": "1*mm", "description": "left edge of the block [m]"},
+    {"name": "a0", "expression": "15*mm", "description": "initial crack length from the loaded end [m]"},
+    {"name": "U_end", "expression": "2.5*mm", "description": "upward displacement of the strip's end [m]"},
+    {"name": "k_bond", "expression": 1e13, "description": "stiffness of the intact bond, normal and shear [Pa/m]"},
+    {"name": "S_bond", "expression": 1e7, "description": "strength of the bond, normal and shear [Pa]"},
+    {"name": "G_c", "expression": 300.0, "description": "fracture energy of the bond, opening and shear [J/m^2]"},
+    {"name": "h_mesh", "expression": "0.5*mm", "description": "triangle size [m]"},
+    {"name": "B_strip", "expression": "E_metal*h**3/(12*(1 - nu_metal**2))", "description": "bending stiffness per width [N m]"}
+  ],
+  "domain": {"size_x": "L", "size_y": "h_block + h"},
+  "geometry": [
+    {"name": "block", "kind": "rectangle", "params": {"x0": "x_block", "y0": 0.0, "x1": "L", "y1": "h_block"}},
+    {"name": "strip", "kind": "rectangle", "params": {"x0": 0.0, "y0": "h_block", "x1": "L", "y1": "h_block + h"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "metal", "library": null, "properties": {"youngs_modulus": "E_metal", "poisson_ratio": "nu_metal"},
+     "dispersion": null, "selection": ["block", "strip"]}
+  ],
+  "physics": [
+    {
+      "name": "solid",
+      "type": "nonlinear_solid",
+      "settings": {"discretization": "quadratic", "load_steps": 50, "max_iterations": 40, "max_cuts": 8},
+      "features": [
+        {"name": "clamp", "type": "fixed", "selection": ["y_lo"], "params": {}, "enabled": true},
+        {"name": "pull", "type": "displacement", "selection": ["x_lo"], "params": {"u_x": null, "u_y": "U_end"},
+         "enabled": true},
+        {"name": "bond", "type": "cohesive_interface", "selection": ["strip"],
+         "params": {"against": ["block"], "specify": "stiffness", "k_normal": "k_bond", "k_tangential": "k_bond",
+                    "normal_strength": "S_bond", "shear_strength": "S_bond", "toughness_normal": "G_c",
+                    "toughness_shear": "G_c", "initial_crack": "a0 - x", "report": "history"},
+         "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_mesh", "mesher": "builtin"}
+  ],
+  "study": {"type": "stationary", "settings": {},
+            "stored_fields": ["solid.u_abs", "solid.u_y", "solid.stress_yy", "solid.von_mises"]},
+  "derived_values": [
+    {"name": "P_end", "expression": "F_y", "operation": "last", "source": "solid.pull"},
+    {"name": "crack_on_block", "expression": "crack_area", "operation": "last", "source": "solid.bond"},
+    {"name": "W_dissipated", "expression": "dissipated_energy", "operation": "last", "source": "solid.bond"},
+    {"name": "a_crack", "expression": "x_block + crack_on_block", "selection": [], "operation": "expression"},
+    {"name": "a_eff", "expression": "(3*B_strip*U_end/P_end)**(1/3)", "selection": [], "operation": "expression"},
+    {"name": "G_ratio", "expression": "(P_end*a_eff)**2/(2*B_strip*G_c)", "selection": [], "operation": "expression",
+     "reference": 1.0, "tolerance": 5e-2}
+  ],
+  "analytic_curves": []
+}

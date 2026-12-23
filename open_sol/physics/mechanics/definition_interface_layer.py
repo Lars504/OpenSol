@@ -1,0 +1,459 @@
+"""Features of the element-mesh solids (solid_mechanics, solid_mechanics_3d, nonlinear_solid, nonlinear_solid_3d) on
+surfaces and interfaces: spring_support (springs and dampers per area to ground), elastic_layer (a thin layer between
+two touching bodies) and, in the nonlinear solids, cohesive_interface (a layer that debonds): params, apply, results,
+validation, and with_interface_layers, the wrapper of the types' create that doubles the interface dofs before any
+feature is applied. The runtime: interface_solids.py, interface_terms.py, cohesive.py."""
+import functools
+
+import numpy as np
+
+from ...core.backend import to_host
+from ...core.constants import TETRAHEDRON_MESH
+from ...model.definition_helpers import merged_materials
+from ...model.expressions import ExpressionError, compile_expression
+from ...model.geometry import expand_entities
+from ...model.schema import (FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue,
+                             Param, feature_path)
+from .cohesive import MIXED_LAWS, ZONE_ELEMENTS, CohesiveLaw
+from .definition_common import _solid_settings, background_context, harmonic_support_result, plain_value
+
+SPRING_FEATURE = 'spring_support'
+LAYER_FEATURE = 'elastic_layer'
+COHESIVE_FEATURE = 'cohesive_interface'
+INTERFACE_FEATURES = (LAYER_FEATURE, COHESIVE_FEATURE)
+_THERMAL_COUPLING = 'heat_solid_thermal_strain'   # the one coupling a solid with doubled interface nodes takes
+_STRUCTURE_COUPLING = 'structure_coupling'         # the acoustics' feature
+_MODAL_ONLY = ('duffing_coefficients', 'duffing_response', 'kerr_coefficients', 'electrostatic_transducer')
+_LOCAL, _AXES_MODE = 'normal_tangential', 'axes'
+_FILM, _TYPED = 'film', 'stiffness'
+
+_SPRING_RESULT = (
+    "Result 'table' [feature, F_x, F_y{z}, area, u_max, energy] of the last static or time step: F the force of the "
+    'springs (dynamics: and dampers) on the solid, area of the sprung surface, its largest displacement, the stored '
+    'energy (planar: per m of depth or x thickness; axisymmetric: whole rings); after a frequency response the complex '
+    'F per frequency.')
+
+
+# ---- selections ----
+def _facets(ctx, entities):
+    return ctx.boundary_faces(entities) if ctx.domain.grid_kind == TETRAHEDRON_MESH else ctx.boundary_edges(entities)
+
+
+def _facet_elements(mesh) -> np.ndarray:
+    return mesh.face_elements if mesh.points.shape[1] == 3 else mesh.edge_elements
+
+
+def _spring_facets(ctx, solver, selection) -> np.ndarray:
+    """Mesh facets of the window's outer faces and the object outlines of a spring support."""
+    system = solver.system
+    window = system.face_faces if ctx.domain.grid_kind == TETRAHEDRON_MESH else system.face_edges
+    parts = [np.asarray(window(face), dtype=np.int64) for face in selection.outer_faces]
+    if selection.objects:
+        parts.append(np.asarray(_facets(ctx, selection.objects), dtype=np.int64))
+    return np.unique(np.concatenate(parts))
+
+
+def _interface_facets(ctx, solver, feature_spec) -> tuple:
+    """(facets, side-0 elements) of an interface feature: the outline facets of the selected objects between two solid
+    elements (`against` set: whose other element lies in those objects); side 0 is the element inside the first
+    selected object that holds one side only. ValueError without any."""
+    from .interface_solids import stiff_elements
+    mesh = ctx.domain.mesh
+    selection = ctx.selection(feature_spec.selection, 'boundary')
+    label = f"{feature_spec.type} '{feature_spec.name}'"
+    facets = np.asarray(_facets(ctx, selection.objects), dtype=np.int64)
+    pairs = _facet_elements(mesh)[facets].astype(np.int64)
+    solid = stiff_elements(ctx.domain, solver._stiffness_arrays)
+    kept = (pairs >= 0).all(axis=1) & solid[np.maximum(pairs, 0)].all(axis=1)
+    facets, pairs = facets[kept], pairs[kept]
+
+    def members(names):
+        return np.asarray(to_host(ctx.domain_mask(names)), dtype=bool).reshape(-1)
+
+    inside = np.full(len(facets), -1, dtype=np.int64)
+    for name in selection.objects:
+        first, second = members([name])[pairs].T
+        decided = (inside < 0) & (first != second)
+        inside[decided] = np.where(first, pairs[:, 0], pairs[:, 1])[decided]
+    decided = inside >= 0
+    against = list((feature_spec.params or {}).get('against') or ())
+    if against:
+        other = np.where(pairs[:, 0] == inside, pairs[:, 1], pairs[:, 0])
+        decided &= members(against)[other]
+    if not decided.any():
+        raise ValueError(f"{label}: no mesh facet of the selected outlines lies between two solid elements"
+                         f"{' of the two bodies' if against else ''}: the bodies must touch along a drawn outline and "
+                         'both need a stiffness')
+    return facets[decided], inside[decided]
+
+
+def with_interface_layers(create):
+    """The physics type's create(ctx, physics_spec, values) whose solver has the dofs along the outlines of its enabled
+    interface features doubled (the materials are applied before create, the features after it)."""
+    @functools.wraps(create)
+    def created(ctx, physics_spec, values):
+        solver = create(ctx, physics_spec, values)
+        features = [feature for feature in physics_spec.features
+                    if feature.enabled and feature.type in INTERFACE_FEATURES]
+        if features:
+            solver.split_interfaces(np.unique(np.concatenate([_interface_facets(ctx, solver, feature)[0]
+                                                              for feature in features])))
+        return solver
+    return created
+
+
+# ---- params ----
+def _per_area(name, default, label, unit, help_text, tip, visible) -> Param:
+    return Param(name, 'float', default, label=label, unit=unit, min=0.0, help=help_text, tip=tip, visible_if=visible)
+
+
+def _spring_params(axes) -> tuple:
+    local, axis_wise = (('directions', (_LOCAL,)),), (('directions', (_AXES_MODE,)),)
+    stiffness, damping = 'Pa/m', 'Pa s/m'
+    return (
+        Param('directions', 'choice', _LOCAL, label='Directions', choices=(_LOCAL, _AXES_MODE),
+              choice_labels=((_LOCAL, 'Normal and tangential'), (_AXES_MODE, 'Along the axes')),
+              help='normal_tangential: along the outward normal of the undeformed surface and in the surface; axes: '
+                   'along the model axes.',
+              tip='Whether the springs act along the surface normal and in the surface, or along x, y (and z).'),
+        _per_area('k_normal', 1e12, 'Normal stiffness', stiffness, 'Force per area and displacement along the normal '
+                  '(both ways: it also pulls). The default is a placeholder.',
+                  'How hard the support resists motion into and out of the surface, per area.', local),
+        _per_area('k_tangential', 0.0, 'Tangential stiffness', stiffness, 'Force per area and displacement in the '
+                  'surface.', 'How hard the support resists sliding along the surface, per area.', local),
+        *(_per_area(f'k_{axis}', 0.0, f'Stiffness {axis}', stiffness, f'Force per area and displacement along {axis}.',
+                    f'How hard the support resists motion along {axis}, per area.', axis_wise) for axis in axes),
+        _per_area('c_normal', 0.0, 'Normal damping', damping, 'Force per area and velocity along the normal (frequency '
+                  'response and time integration with inertia).', 'Viscous damping of motion into and out of the '
+                  'surface, per area.', local),
+        _per_area('c_tangential', 0.0, 'Tangential damping', damping, 'Force per area and velocity in the surface.',
+                  'Viscous damping of sliding along the surface, per area.', local),
+        *(_per_area(f'c_{axis}', 0.0, f'Damping {axis}', damping, f'Force per area and velocity along {axis}.',
+                    f'Viscous damping of motion along {axis}, per area.', axis_wise) for axis in axes))
+
+
+_AGAINST_PARAM = Param(
+    'against', 'names', (), label='Other body', ref_kind='geometry',
+    help='Domain objects on the other side: only the part of the selected outlines that touches them. Empty: every '
+         'part of the outlines that touches another solid element.',
+    tip='The body the layer connects to. Leave empty to use every place where the selected objects touch another '
+        'solid.')
+
+_FILM_VISIBLE, _TYPED_VISIBLE = (('specify', (_FILM,)),), (('specify', (_TYPED,)),)
+_STIFFNESS_PARAMS = (
+    Param('specify', 'choice', _FILM, label='Stiffness from', choices=(_FILM, _TYPED),
+          choice_labels=((_FILM, 'Thickness and elastic constants'), (_TYPED, 'Typed in')),
+          help='film: k_n = E (1 - nu) / ((1 + nu) (1 - 2 nu)) / t and k_t = G / t of a layer much thinner than wide '
+               'and much softer than the bodies, which stop its in-plane strain (constrained film: near nu = 0.5 '
+               'k_n is very large, while a narrow joint could still bulge at its edges). stiffness: k_normal and '
+               'k_tangential typed in.',
+          tip='Take the stiffness of the layer from its thickness and material, or type it in per area.'),
+    Param('thickness', 'float', 10e-6, label='Layer thickness', unit='m', min=0.0, min_exclusive=True,
+          visible_if=_FILM_VISIBLE, help='Thickness t of the layer. It is not drawn: the two bodies touch.',
+          tip='Thickness of the adhesive or bond layer. Draw the two bodies touching each other, without a gap.'),
+    Param('film_youngs_modulus', 'float', 3e9, label="Layer Young's modulus", unit='Pa', min=0.0, min_exclusive=True,
+          visible_if=_FILM_VISIBLE, help='E of the layer material. The default is a placeholder.',
+          tip='Stiffness of the layer material.'),
+    Param('film_poisson_ratio', 'float', 0.35, label="Layer Poisson's ratio", unit='1', min=-0.99, max=0.4999,
+          visible_if=_FILM_VISIBLE, help='nu of the layer material; k_n grows without bound towards 0.5.',
+          tip="Poisson's ratio of the layer material. Close to 0.5 (rubber) a thin film is very stiff in tension."),
+    _per_area('k_normal', 1e14, 'Normal stiffness', 'Pa/m', 'Normal traction per opening. The default is a '
+              'placeholder.', 'Force per area for each metre the layer opens.', _TYPED_VISIBLE),
+    _per_area('k_tangential', 1e14, 'Tangential stiffness', 'Pa/m', 'Shear traction per slip. The default is a '
+              'placeholder.', 'Force per area for each metre the layer is sheared.', _TYPED_VISIBLE),
+)
+
+
+def _report_param(choices) -> Param:
+    labels = {'summary': 'Summary', 'points': 'Along the interface', 'history': 'History (peel curve)'}
+    return Param('report', 'choice', 'summary', label='Result table', choices=choices,
+                 choice_labels=tuple((name, labels[name]) for name in choices),
+                 help='summary: one row; points: one row per integration point with its position, opening, slip and '
+                      'tractions' + ('; history: one row per converged increment.' if 'history' in choices else '.'),
+                 tip='What the result table lists.')
+
+
+_COHESIVE_PARAMS = (
+    Param('normal_strength', 'float', 30e6, label='Normal strength', unit='Pa', min=0.0, min_exclusive=True,
+          help='Largest tensile traction S_n of the interface (mode I). The default is a placeholder.',
+          tip='Pull per area at which the bond starts to fail.'),
+    Param('shear_strength', 'float', 30e6, label='Shear strength', unit='Pa', min=0.0, min_exclusive=True,
+          help='Largest shear traction S_t of the interface (mode II). The default is a placeholder.',
+          tip='Shear per area at which the bond starts to fail.'),
+    Param('toughness_normal', 'float', 300.0, label='Fracture energy, opening (G_Ic)', unit='J/m^2', min=0.0,
+          min_exclusive=True, help='Energy per area G_Ic to separate the interface by opening. The default is a '
+                                   'placeholder.', tip='Energy per area needed to peel the bond apart.'),
+    Param('toughness_shear', 'float', 600.0, label='Fracture energy, shear (G_IIc)', unit='J/m^2', min=0.0,
+          min_exclusive=True, help='Energy per area G_IIc to separate the interface by shear. The default is a '
+                                   'placeholder.', tip='Energy per area needed to shear the bond apart.'),
+    Param('mixed_mode', 'choice', MIXED_LAWS[0], label='Mixed-mode law', choices=MIXED_LAWS,
+          choice_labels=((MIXED_LAWS[0], 'Benzeggagh-Kenane'), (MIXED_LAWS[1], 'Power law')),
+          help='G_c at the mode ratio B = G_II / (G_I + G_II). benzeggagh_kenane: G_Ic + (G_IIc - G_Ic) B^eta; '
+               'power_law: ((1 - B) / G_Ic)^a + (B / G_IIc)^a = 1 / G_c^a.',
+          tip='How the fracture energies for opening and shear combine when both act.'),
+    Param('mixed_mode_exponent', 'float', 1.75, label='Mixed-mode exponent', unit='1', min=0.0, min_exclusive=True,
+          help='eta or a of mixed_mode, fitted to mixed-mode tests. The default is a placeholder.',
+          tip='Exponent of the mixed-mode law, from a fit to tests.'),
+    Param('initial_crack', 'float', None, label='Initial crack where > 0', unit='1', optional=True,
+          field_dependent=True,
+          help='Expression of x, y (z in 3D) at the middle of each interface edge / face: debonded from the start '
+               'where it is > 0 (e.g. a0 - x: up to x = a0). Empty: fully bonded. The crack ends at the nearest mesh '
+               'edge.',
+          tip='Marks the part that is already separated: the expression is above 0 there, for example a0 - x for a '
+              'crack from the left end to x = a0.'),
+    Param('viscosity', 'float', 0.0, label='Viscous regularisation', unit='s', min=0.0,
+          help='Relaxation time tau of the damage in a time_dependent study: tau dD_v / dt = D - D_v. 0: none. It '
+               'steadies Newton through sudden failure and dissipates extra energy, so keep tau well below the loading '
+               'time and check dissipated_energy / crack_area against the fracture energy.',
+          tip='Small time constant that smooths sudden failure in time-dependent studies; 0 switches it off.'),
+    _report_param(('summary', 'points', 'history')),
+)
+
+
+# ---- apply and results ----
+def _spring_values(values, prefix, axes) -> tuple:
+    if values['directions'] == _LOCAL:
+        return 'normal', (values[f'{prefix}_normal'], values[f'{prefix}_tangential'])
+    return 'axes', tuple(values[f'{prefix}_{axis}'] for axis in axes)
+
+
+def _apply_spring(axes):
+    def apply(ctx, solver, feature_spec, values, selection):
+        damping = _spring_values(values, 'c', axes)
+        return solver.add_spring_support(feature_spec.name, _spring_facets(ctx, solver, selection),
+                                         _spring_values(values, 'k', axes), damping if any(damping[1]) else None), \
+            'summary'
+    return apply
+
+
+def _layer_stiffness(values) -> tuple:
+    """(k_n, k_t) [Pa/m] of the values."""
+    from .interface_terms import film_stiffness
+    if values['specify'] == _FILM:
+        return film_stiffness(values['thickness'], values['film_youngs_modulus'], values['film_poisson_ratio'])
+    return values['k_normal'], values['k_tangential']
+
+
+def _apply_layer(ctx, solver, feature_spec, values, selection):
+    from .interface_terms import film_expansion
+    opening = 0.0
+    if values['specify'] == _FILM:
+        opening = film_expansion(values['thickness'], values['film_expansion'], values['film_poisson_ratio'])
+    facets, elements = _interface_facets(ctx, solver, feature_spec)
+    return (solver.add_interface_layer(feature_spec.name, facets, elements, ('normal', _layer_stiffness(values)),
+                                       opening=opening), values['report'])
+
+
+def _cohesive_law(values) -> CohesiveLaw:
+    return CohesiveLaw(_layer_stiffness(values), (values['normal_strength'], values['shear_strength']),
+                       (values['toughness_normal'], values['toughness_shear']), mixed=values['mixed_mode'],
+                       exponent=values['mixed_mode_exponent'])
+
+
+def _initial_crack(ctx, value, facets):
+    """Bool per facet: the expression is > 0 at the facet's corner mean; None without one."""
+    if value is None:
+        return None
+    mesh = ctx.domain.mesh
+    nodes = mesh.faces if mesh.points.shape[1] == 3 else mesh.edges
+    centres = mesh.points[nodes[facets]].mean(axis=1)
+    namespace = {**ctx.parameters, **dict(zip(('x', 'y', 'z'), centres.T))}
+    found = np.broadcast_to(np.asarray(compile_expression(str(value) if isinstance(value, (int, float)) else value)
+                                       .evaluate(namespace), dtype=np.float64), (len(facets),))
+    if not np.all(np.isfinite(found)):
+        raise ValueError('initial_crack is not finite at some interface edge / face')
+    return found > 0.0
+
+
+def _apply_cohesive(ctx, solver, feature_spec, values, selection):
+    facets, elements = _interface_facets(ctx, solver, feature_spec)
+    return (solver.add_cohesive_interface(feature_spec.name, facets, elements, _cohesive_law(values),
+                                          debonded=_initial_crack(ctx, values['initial_crack'], facets),
+                                          viscosity=values['viscosity']), values['report'])
+
+
+def _result(session, solver, runtime, feature_spec, options):
+    term, report = runtime
+    table = harmonic_support_result(solver, term)
+    return solver.surface_table(term, report) if table is None else table
+
+
+# ---- validation ----
+def spring_held(vctx, physics_type, feature, axes) -> list:
+    """[('domain', axis)] the enabled spring_support holds against rigid motion (support_holders' keys): the axes with
+    a stiffness, every axis for normal / tangential springs (the build counts the motions left free)."""
+    values = vctx.values(physics_type.feature_type(SPRING_FEATURE).params, feature.params)
+    if values is None:
+        return []
+    if values['directions'] == _LOCAL:
+        return [('domain', axis) for axis in axes] if values['k_normal'] or values['k_tangential'] else []
+    return [('domain', axis) for axis in axes if values.get(f'k_{axis}')]
+
+
+def _refused_settings(vctx, physics_spec) -> list:
+    """What keeps springs and interface layers out of a linear solid."""
+    settings = _solid_settings(vctx, physics_spec)
+    named = (('geometric_nonlinearity', 'geometric_nonlinearity (use a nonlinear_solid type)'),
+             ('piezoelectric', 'piezoelectric'), ('axial_wavenumber', 'axial_wavenumber (guided modes)'),
+             ('azimuthal_order', 'azimuthal_order > 0'))
+    refused = [text for name, text in named if settings.get(name)]
+    if settings.get('formulation') == 'mixed':
+        refused.append('formulation mixed')
+    if any(settings.get(f'periodic_{axis}') for axis in 'xyz'):
+        refused.append('periodic axes')
+    if any(name.startswith('pml_') and value is True for name, value in settings.items()):
+        refused.append('an elastic PML')
+    refused.extend(sorted({feature.type for feature in physics_spec.features
+                           if feature.enabled and feature.type in _MODAL_ONLY}))
+    return refused
+
+
+def _common_issues(vctx, physics_spec, feature_spec) -> list:
+    refused = _refused_settings(vctx, physics_spec)
+    path = feature_path(physics_spec, feature_spec)
+    return [Issue('error', path, f"{feature_spec.type} is not available with {', '.join(refused)}")] if refused else []
+
+
+def _validate_spring(vctx, physics_spec, feature_spec, values):
+    path = feature_path(physics_spec, feature_spec)
+    issues = _common_issues(vctx, physics_spec, feature_spec)
+    local = values['directions'] == _LOCAL
+    names = [name for name in values if name[:2] in ('k_', 'c_')
+             and name.endswith(('_normal', '_tangential')) == local]
+    set_names = [name for name in names if values[name] != 0.0]
+    if not set_names:
+        issues.append(Issue('error', path, 'every stiffness and damping is 0: the spring support does nothing'))
+    study = background_context(vctx, physics_spec).study_type
+    dampers = [name for name in set_names if name.startswith('c_')]
+    if dampers and study not in (FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY):
+        issues.append(Issue('info', path, f"{', '.join(dampers)}: damping acts in a frequency response and in time "
+                                          f'integration with inertia only; this {study} study ignores it'))
+    return issues
+
+
+def _interface_issues(vctx, physics_spec, feature_spec, values) -> list:
+    path = feature_path(physics_spec, feature_spec)
+    issues = _common_issues(vctx, physics_spec, feature_spec)
+    try:
+        selected = set(expand_entities(vctx.spec, feature_spec.selection))
+    except (ValueError, TypeError):   # reported at the selection
+        selected = set()
+    shared = sorted(selected & set(values.get('against') or ()))
+    if shared:
+        issues.append(Issue('error', path, f"{', '.join(shared)} is both selected and in against: name the two bodies "
+                                           'separately'))
+    fluids = [physics.name for physics in vctx.spec.physics for feature in physics.features
+              if feature.enabled and feature.type == _STRUCTURE_COUPLING
+              and (feature.params or {}).get('solid_physics') == physics_spec.name]
+    others = fluids + [coupling.name for coupling in vctx.spec.couplings
+                       if coupling.enabled and physics_spec.name in (coupling.source, coupling.target)
+                       and coupling.type != _THERMAL_COUPLING]
+    if others:
+        issues.append(Issue('error', path, f'{feature_spec.type}: the solid has two displacements on the interface, '
+                                           f"which {', '.join(others)} cannot read; only {_THERMAL_COUPLING} works "
+                                           'with it'))
+    if values['specify'] == _TYPED and not (values['k_normal'] or values['k_tangential']):
+        issues.append(Issue('error', path, 'k_normal and k_tangential are both 0: the bodies are not connected (leave '
+                                           'a gap between them instead)'))
+    return issues
+
+
+def _validate_cohesive(vctx, physics_spec, feature_spec, values):
+    path = feature_path(physics_spec, feature_spec)
+    issues = _interface_issues(vctx, physics_spec, feature_spec, values)
+    try:
+        law = _cohesive_law(values)
+    except ValueError as exc:
+        return issues + [Issue('error', path, str(exc))]
+    crack = values['initial_crack']
+    if crack is not None and not isinstance(crack, (int, float)):
+        try:
+            unknown = sorted(compile_expression(crack).names - set(vctx.parameters) - {'x', 'y', 'z'})
+        except ExpressionError as exc:
+            unknown = [str(exc)]
+        if unknown:
+            issues.append(Issue('error', path, f"initial_crack: {', '.join(unknown)} is not known here (parameters, x, "
+                                               'y and z only)'))
+    study = background_context(vctx, physics_spec).study_type
+    if values['viscosity'] and study != TIME_DEPENDENT_STUDY:
+        issues.append(Issue('info', path, f'viscosity acts in a {TIME_DEPENDENT_STUDY} study only'))
+    if study == STATIONARY_STUDY and _solid_settings(vctx, physics_spec).get('load_steps') == 1:
+        issues.append(Issue('warning', path, 'load_steps 1: damage follows the path of the load, so ramp it in several '
+                                             'load_steps, by a prescribed displacement rather than a force'))
+    moduli = [value for _, properties, _ in merged_materials(vctx) if properties is not None
+              for value in (plain_value(properties.get('youngs_modulus'), vctx.parameters),)
+              if value is not None and value > 0.0]
+    if moduli:
+        zone = min(moduli) * law.g_1 / law.strength_n ** 2
+        issues.append(Issue('info', path, f'the zone in which the bond softens is of the order of E G_Ic / '
+                                          f'normal_strength^2 = {zone:.3g} m (for the softest material): the mesh '
+                                          f'needs {ZONE_ELEMENTS} or more elements along it at the crack front (thin '
+                                          'peeling layers have a shorter zone). A lower strength with the same '
+                                          'fracture energies lengthens it and leaves the peel force nearly unchanged'))
+    return issues
+
+
+# ---- feature types ----
+def spring_support_feature(grid, axes) -> FeatureType:
+    """The spring_support FeatureType on mesh kind `grid` of a solid with the displacement `axes`."""
+    return FeatureType(
+        SPRING_FEATURE, 'Spring support', 'boundary_condition', 'boundary', params=_spring_params(axes),
+        result_kind='table', grids=(grid,),
+        summary='Rests the selected surfaces on springs (and dampers) per area, such as an elastic foundation or a '
+                'soft mount.',
+        description='Traction -(K u + C du/dt) per undeformed area on the solid facets of the selection (outer faces, '
+                    'object outlines; parts between two solid elements are no surface and are skipped), K and C '
+                    'constant along the undeformed normal / surface or the axes: springs pull as well as push. Counts '
+                    'as a support in the check for rigid motions. Statics, modes, buckling, frequency response, time '
+                    'integration and the nonlinear solids. Rayleigh damping of the linear solids also acts on the '
+                    'springs (K of the whole solid) and is not part of the reported force. ' +
+                    _SPRING_RESULT.format(z=', F_z' if len(axes) == 3 else ''),
+        apply=_apply_spring(axes), result=_result, validate=_validate_spring)
+
+
+def elastic_layer_feature(grid) -> FeatureType:
+    """The elastic_layer FeatureType on mesh kind `grid`."""
+    return FeatureType(
+        LAYER_FEATURE, 'Thin elastic layer', 'boundary_condition', 'boundary', allow_outer_faces=False,
+        params=(_AGAINST_PARAM, *_STIFFNESS_PARAMS,
+                Param('film_expansion', 'float', 0.0, label='Layer thermal expansion', unit='1/K',
+                      visible_if=_FILM_VISIBLE,
+                      help='Linear expansion alpha of the layer: heated by dT (the mean of the elements on both sides) '
+                           'it opens freely by t alpha dT (1 + nu) / (1 - nu).',
+                      tip='Thermal expansion of the layer material; heating then pushes the bodies apart.'),
+                _report_param(('summary', 'points'))),
+        result_kind='table', grids=(grid,),
+        summary='Puts a thin glue, solder or oxide layer between two touching bodies without meshing it.',
+        description='The displacement may jump across the interface of touching bodies (one doubled node per side; the '
+                    'fields show the side of the first body at such a node), with the traction k_n [u_n] n + k_t [u_t] '
+                    'per undeformed area: a layer much thinner than wide whose in-plane strain, membrane stiffness, '
+                    'mass and edge zone are neglected. It carries tension and closes through itself in compression '
+                    'only as far as k_n allows. Linear in the nonlinear solids too (small rotations of the interface). '
+                    'A layer that ends inside the solid stays joined at its end. Draw the bodies touching: the later '
+                    "object wins where they overlap. Result 'table' summary: F the force of the layer on the selected "
+                    'object, area, opening_min / opening_max / slip_max, the largest normal and shear traction, the '
+                    'stored energy; points: x, y(, z), opening, slip, traction_n, traction_t per integration point. No '
+                    'result while a mode is shown.',
+        apply=_apply_layer, result=_result, validate=_interface_issues)
+
+
+def cohesive_interface_feature(grid) -> FeatureType:
+    """The cohesive_interface FeatureType on mesh kind `grid` (nonlinear solids)."""
+    return FeatureType(
+        COHESIVE_FEATURE, 'Cohesive interface (delamination)', 'boundary_condition', 'boundary',
+        allow_outer_faces=False, params=(_AGAINST_PARAM, *_STIFFNESS_PARAMS, *_COHESIVE_PARAMS), result_kind='table',
+        grids=(grid,),
+        summary='Bonds two touching bodies with an interface that softens and separates under load: delamination, '
+                'peeling, debonding from an existing crack.',
+        description='Thin layer (as elastic_layer, without thermal expansion) with a bilinear traction-separation law: '
+                    'elastic up to the strengths (quadratic interaction of normal and shear traction), then linear '
+                    'softening until the fracture energy of the mixed mode is spent. Damage never heals and does not '
+                    'act in compression: the closed crack transmits pressure through k_n, without friction. '
+                    'Load by a prescribed displacement in small steps: under a dead load, or where the crack jumps, no '
+                    'equilibrium path may exist and the increment is halved until it fails (use inertia or viscosity '
+                    "then). Result 'table' summary: F the force of the interface on the selected object, "
+                    'interface_area, crack_area (fully debonded) and damaged_area (partly), in 2D lengths in m, '
+                    'dissipated_energy, stored energy, opening_max, slip_max, the largest tractions, force_n (the '
+                    'normal force summed along the interface); points adds the damage; history: time, load_factor, '
+                    'force_n, crack_area, damaged_area, dissipated_energy, energy per converged increment.',
+        apply=_apply_cohesive, result=_result, validate=_validate_cohesive)

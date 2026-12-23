@@ -22,6 +22,8 @@ from .definition_common import (background_context, material_issues, plain_value
                                 union_masks)
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, factor_fill, host_factor_items,
                                    linear_factor_items)
+from .definition_interface_layer import (SPRING_FEATURE, cohesive_interface_feature, elastic_layer_feature,
+                                         spring_support_feature, with_interface_layers)
 from .definition_material_laws import (EXPANSION_PROPERTIES, EXPANSION_SCHEMA, law_assignment, law_issues,
                                        linear_elastic_only, material_features, used_laws)
 from .definition_methods import linear_back_end
@@ -38,7 +40,7 @@ from .safety import SAFETY_FIELD_INFOS
 from .solver_common import SupportRegion
 
 NONLINEAR_SOLID_3D_TYPE_NAME = 'nonlinear_solid_3d'
-_SUPPORT_FEATURES = ('fixed', 'roller', 'displacement')
+_SUPPORT_FEATURES = ('fixed', 'roller', 'displacement', SPRING_FEATURE)
 _AXES = ('x', 'y', 'z')
 _NEWTON_ITERATIONS_GUESS = 4          # residual evaluations / tangent factorisations per increment (guess)
 _POINTS_PER_ELEMENT = {1: 1, 2: 4}    # fem.finite_strain3d rules (one point, the 4-point degree-2 rule)
@@ -247,6 +249,9 @@ _FEATURES = (
                 apply=_apply_probe, result=_probe_result, validate=validate_points_inside,
                 grids=(TETRAHEDRON_MESH,)),
     safety_factor_feature((TETRAHEDRON_MESH,)),
+    spring_support_feature(TETRAHEDRON_MESH, _AXES),
+    elastic_layer_feature(TETRAHEDRON_MESH),
+    cohesive_interface_feature(TETRAHEDRON_MESH),
     *fatigue_features(TETRAHEDRON_MESH, 3, nonlinear=True),
 )
 
@@ -293,8 +298,8 @@ def _validate(vctx, physics_spec, settings_values):
     order = element_order(settings_values)
     issues = []
     if not any(feature.enabled and feature.type in _SUPPORT_FEATURES for feature in physics_spec.features):
-        issues.append(Issue('error', path, 'no support (fixed, roller or displacement): the solid can move as a rigid '
-                                           'body (contact alone does not hold it at assembly)'))
+        issues.append(Issue('error', path, 'no support (fixed, roller, displacement or spring): the solid can move as a '
+                                           'rigid body (contact alone does not hold it at assembly)'))
     element_name = f"{settings_values.get('discretization', 'quadratic')} tetrahedron"
     issues.extend(material_issues(vctx, physics_spec, path, NONLINEAR_SOLID_3D_TYPE_NAME, element_name))
     issues.extend(derived_field_issues(vctx, physics_spec, ()))
@@ -494,7 +499,7 @@ NONLINEAR_SOLID_3D = PhysicsType(
     default_study={'type': STATIONARY_STUDY},
     solver_roles={'linear': NONLINEAR_SOLID_3D_LINEAR_ROLE},
     backends=('gpu', 'cpu'),   # host numpy assembly on both; the 'linear' factor on the run backend's direct solver
-    create=_create,
+    create=with_interface_layers(_create),
     validate=_validate,
     memory_estimate=_memory_estimate,
     time_estimate=with_fatigue_time(_time_estimate, TETRAHEDRON_MESH, 3, nonlinear=True),

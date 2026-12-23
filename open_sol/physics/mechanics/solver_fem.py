@@ -1349,6 +1349,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         rows.append(self._gas_output_rows())
         if self.electrostatic_bias is not None:
             rows.append(self.electrostatic_bias.output_rows())
+        rows.append(self._surface_rows())   # spring supports, interface layers
         return np.concatenate(rows) if rows else np.zeros(0, dtype=np.int64)
 
     def _refuse_reduced(self, method) -> None:
@@ -1494,6 +1495,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
                 totals = [0j, 0j]
             self._harmonic_reactions[region.name].record(frequency, {'F_x': totals[0], 'F_y': totals[1],
                                                                      REACTION_WORK: work})
+        self._record_surface_terms(frequency, displacement)
 
     def _record_layout(self):
         """([solid-map row of each frequency probe node, -1 off the solid], [(held dof rows per component)] per
@@ -1528,6 +1530,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         column_map = system.prolongation
         free = system.free if column_map is None else np.ones(column_map.shape[1], dtype=bool)
         terms, groups = self._viscoelastic_terms()
+        terms = tuple(terms) + self._spring_frequency_terms()
         return HarmonicOperators(None, loss, mass, free, system.components * system.dofs.n_dofs,
                                  column_map=column_map, terms=terms, groups=groups)
 
@@ -1927,6 +1930,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         rows = (beta_x, beta_y, beta_z, beta_xy) if axisymmetric else (beta_x, beta_y, beta_xy)
         load += assemble_stress_load(dofs, np.stack([row * temperature_change for row in rows], axis=1),
                                      axisymmetric=axisymmetric)
+        self._add_opening_load(load)   # heated interface layers
         return load
 
     def _external_load(self):

@@ -183,7 +183,7 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
         values = tuple(None if value is None else (value if callable(value) else _constant(value))
                        for value in (u_x, u_y, u_z))
         system = self.system
-        mask = system.hold(system.full.face_dofs(np.asarray(faces, dtype=np.int64)),
+        mask = system.hold(system.dofs_of_faces(faces),
                            *(None if value is None else 0.0 for value in values))
         self._holds.append((mask, values))
         self._dirty = True
@@ -271,10 +271,13 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
         self._solid, self._youngs_max = solid, float(youngs[solid].max())
         self._bind_contacts()
         assembler = FiniteStrainAssembler3D(full, solid, free=system.free,
-                                            extra_groups=[contact.local for contact in self.contacts])
+                                            extra_groups=[contact.local for contact in self.contacts],
+                                            coupling_groups=system.interface_split is not None)
         self._assembler = assembler
         self._assign_materials(youngs, poisson)
-        system.linear_solver.positive_definite = not self._maybe_indefinite()
+        system.linear_solver.positive_definite = not (self._maybe_indefinite()   # a softening interface: LDL^T
+                                                      or any(getattr(contact, 'curved', False)
+                                                             for contact in self.contacts))
         self._reference_state()
         self._elastic_stiffness()
         self._loads = []   # (unit load vector, its factor t -> float): _external
@@ -306,6 +309,7 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
     def _bind_contacts(self) -> None:
         for contact in self.contacts:
             contact.bind(self.system.full, self._solid, self._youngs_max)
+        self._refuse_split_contacts()
 
     def _contacts_rebound(self) -> None:
         """The faces of a rigid plane do not change: the pattern and its matrices stay."""

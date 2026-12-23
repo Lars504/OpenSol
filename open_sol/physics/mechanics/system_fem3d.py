@@ -62,6 +62,7 @@ class ElasticFEMSystem3D(DirectElasticSystem):
         self.held_values = np.zeros((self.n_dofs, COMPONENTS))
         self.unknown = np.zeros((self.n_dofs, COMPONENTS))
         self.operator = None
+        self.surface_terms = []       # interface_terms.SurfaceTerm: springs to ground, interface layers
         self.solid = None
         self.active = None
         self.free = None
@@ -81,6 +82,24 @@ class ElasticFEMSystem3D(DirectElasticSystem):
         self._material = None                # (n_elements, 6, 6) of the last assembly (the caller keeps it unchanged)
         self._static_operator = None         # PML: real unstretched K of the static solves (lazy, per assembly)
         self._periodic_static = None         # Bloch: (P, kept) of the phase-1 static cell (lazy, per assembly)
+
+    # ---- interfaces ----
+    def split_interfaces(self, facets, elements) -> None:
+        """Double the dofs along interior mesh faces between two elements of the solid (bool mask `elements`), copies
+        last in the full map (fem.interface_layers); before any hold is applied (a hold taken before holds every
+        side)."""
+        from ...fem.interface_layers import split_dof_map_3d
+        split = self._split_interfaces(facets, elements)
+        self.full = split_dof_map_3d(self.full, split)
+        self.n_dofs = self.full.n_dofs
+        self.unknown = np.zeros((self.n_dofs, COMPONENTS))
+
+    def dofs_of_faces(self, faces) -> np.ndarray:
+        """Sorted scalar dofs on mesh faces; with interface layers the sides their solid elements use."""
+        faces = np.asarray(faces, dtype=np.int64)
+        if self.interface_split is None:
+            return self.full.face_dofs(faces)
+        return self._side_dofs(self.full, faces, self.mesh.face_elements[faces].astype(np.int64))
 
     # ---- geometry of holds and loads ----
     def face_faces(self, face) -> np.ndarray:
@@ -134,6 +153,10 @@ class ElasticFEMSystem3D(DirectElasticSystem):
                              'c11 > 0)')
         full = self.full
         self.solid = solid.copy()
+        if self.interface_split is not None:
+            self._check_split_solid(solid)
+        surface_terms = tuple(self.surface_terms)
+        self._attach_surface_terms(full, self.solid)
         self._material = material
         self._static_operator = self._periodic_static = None
         started = time.perf_counter()
@@ -141,7 +164,10 @@ class ElasticFEMSystem3D(DirectElasticSystem):
 
         def build():
             if pml is None:
-                return assemble_elastic_stiffness_3d(full, material, elements=solid_elements).tocsr()
+                matrix = assemble_elastic_stiffness_3d(full, material, elements=solid_elements).tocsr()
+                return pattern_sum([matrix, *(term.matrix() for term in surface_terms)]) if surface_terms else matrix
+            if surface_terms:
+                raise ValueError(f'{self.label()}: springs and interface layers are not available with an elastic PML')
             window = self.mesh.window_elements()
             # pattern_sum: a scipy `+` would drop entries summing to 0, so the pencils' patterns would follow the values
             return pattern_sum([assemble_elastic_stiffness_3d(full, material, elements=solid_elements & window),
@@ -300,7 +326,8 @@ class ElasticFEMSystem3D(DirectElasticSystem):
         """Per solid region (solid elements joined through shared dofs and the periodic partners of bloch): (member
         scalar dofs, null basis (6, r) of its free rigid motions (t, w) at the scaled points (x - centroid) / scale,
         centroid, scale); the 6 x 6 Gram matrix of the rows (e_a, x~ x e_a) at its held dofs plus the rows the periodic
-        axes exclude (bloch3d.rigid_rows); r = 0: none free, a region without any support or periodic axis: all 6."""
+        axes exclude (bloch3d.rigid_rows) and those of springs to ground (bonded interface layers join regions); r = 0:
+        none free, a region without any support or periodic axis: all 6."""
         from scipy.sparse import coo_matrix
         from scipy.sparse.csgraph import connected_components
         full = self.full
@@ -310,6 +337,11 @@ class ElasticFEMSystem3D(DirectElasticSystem):
         if bloch is not None:   # a region continues across its periodic faces
             first = np.concatenate([first, np.arange(self.n_dofs)])
             second = np.concatenate([second, bloch.master])
+        if self.surface_terms:
+            joined = [term.joined_dofs() for term in self.surface_terms]
+            first = np.concatenate([first, *(pair[0] for pair in joined)])
+            second = np.concatenate([second, *(pair[1] for pair in joined)])
+        springs = [rows for rows in (term.support_rows() for term in self.surface_terms) if rows is not None]
         graph = coo_matrix((np.ones(first.size, dtype=np.int8), (first, second)), shape=(self.n_dofs, self.n_dofs))
         _, labels = connected_components(graph, directed=False)
         points = full.dof_points()
@@ -321,10 +353,12 @@ class ElasticFEMSystem3D(DirectElasticSystem):
         for members in (np.split(active[order], boundaries) if active.size else []):
             node, component = np.nonzero(held[members])
             node = members[node]
+            spring = [(at[labels[anchor] == labels[members[0]]], along[labels[anchor] == labels[members[0]]])
+                      for anchor, at, along in springs]
             position = points[node] if node.size else points[members]
             centroid = position.mean(axis=0)
             scale = float(np.sqrt(np.mean(np.sum((position - centroid) ** 2, axis=1)))) or 1.0
-            if node.size == 0 and not periodic_rows.size:
+            if node.size == 0 and not periodic_rows.size and not any(len(along) for _, along in spring):
                 yield members, np.eye(6), centroid, scale
                 continue
             relative = (points[node] - centroid) / scale
@@ -332,6 +366,9 @@ class ElasticFEMSystem3D(DirectElasticSystem):
             rows[np.arange(node.size), component] = 1.0
             rows[:, 3:] = np.cross(relative, np.eye(3)[component])   # u_a = t_a + omega . (x x e_a)
             rows = np.concatenate([rows, math.sqrt(max(node.size, 1)) * periodic_rows])   # comparable weight
+            if spring:
+                rows = np.concatenate([rows, *(np.hstack([along, np.cross((at - centroid) / scale, along)])
+                                               for at, along in spring)])
             eigenvalues, eigenvectors = np.linalg.eigh(rows.T @ rows)
             threshold = RIGID_RANK_TOLERANCE * eigenvalues[-1]
             yield members, eigenvectors[:, eigenvalues <= threshold], centroid, scale
@@ -352,7 +389,7 @@ class ElasticFEMSystem3D(DirectElasticSystem):
             if self.rigid_motions_allowed:
                 self.n_rigid_motions += null_basis.shape[1]
                 continue
-            if not held[members].any() and bloch is None:
+            if not held[members].any() and bloch is None and null_basis.shape[1] == 6:
                 reason = 'it has no support at all'
             else:
                 reason = (f'{null_basis.shape[1]} rigid motion(s) stay free, e.g. '

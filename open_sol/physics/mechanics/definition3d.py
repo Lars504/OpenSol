@@ -68,6 +68,8 @@ from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALL
                                    harmonic_pencil_items, host_factor_items, linear_factor_items, pattern_sum_stream,
                                    split_eigen_items, split_linear_items)
 from .definition_frequency_response import ADMITTANCE_FEATURE, FREQUENCY_RESPONSE_STUDY, frequency_response_issues
+from .definition_interface_layer import (SPRING_FEATURE, elastic_layer_feature, spring_held, spring_support_feature,
+                                         with_interface_layers)
 from .definition_ports3d import WAVEGUIDE_PORT_FEATURES, waveguide_port_time
 from .definition_gas_film import (FILM_MODEL_PARAMS, SLIDE_FILM, SLIDE_FILM_FEATURE, film_gas, film_model_issues,
                                   film_result, film_study_issues, gas_films, padded_pencil_items, pressure_films)
@@ -501,6 +503,8 @@ def _held_components(vctx, feature):
     when its values or selection do not resolve (reported elsewhere)."""
     if feature.type == 'fixed_domain':
         return [('domain', axis) for axis in _AXES]
+    if feature.type == SPRING_FEATURE:
+        return spring_held(vctx, SOLID_MECHANICS_3D, feature, _AXES)
     if feature.type == 'prescribed_displacement_domain':
         values = vctx.values(SOLID_MECHANICS_3D.feature_type(feature.type).params, feature.params)
         return [] if values is None else [('domain', axis) for axis in _AXES if values[f'u_{axis}'] is not None]
@@ -2518,6 +2522,8 @@ _FEATURES = (
     buckling_table_feature((TETRAHEDRON_MESH,)),
     electrostatic_transducer_feature((TETRAHEDRON_MESH,)),
     safety_factor_feature(_GRIDS),
+    spring_support_feature(TETRAHEDRON_MESH, _AXES),
+    elastic_layer_feature(TETRAHEDRON_MESH),
     *fatigue_features(TETRAHEDRON_MESH, 3, _GRIDS),
     MODE_SHAPES_FEATURE,
     SQUEEZE_FILM_FEATURE,
@@ -2660,7 +2666,7 @@ SOLID_MECHANICS_3D = PhysicsType(
                                       auto_factorizations={TETRAHEDRON_MESH: 'cudss'}, block_eigen=True)},
     frequency_sweep_methods=('direct', 'adaptive', 'modal'),   # tetrahedra: frequency_response.HarmonicSystem
     backends=('gpu', 'cpu'),   # cpu: numpy twins of the kernels3d RawKernels (Gauss points), numba product
-    create=_create_solid_3d,
+    create=with_interface_layers(_create_solid_3d),
     domain_requirements=_domain_requirements,
     mesh_edge_sizes=_mesh_edge_sizes,
     validate=_validate_solid_3d,

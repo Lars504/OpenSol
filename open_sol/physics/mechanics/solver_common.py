@@ -16,6 +16,7 @@ from ...fem.reduced_outputs import field_policy
 from ...solvers.pcg import SOLVER_DTYPE_NAMES, PCGSolver
 from .duffing import START_FRACTION, fit_mode, sample_mode, solves_per_mode
 from .gas_film import GasFilmSolver
+from .interface_solids import LinearSurfaceTerms
 from .materials import (EXPANSION_ARRAYS, LOSS_ARRAYS, MECHANICAL_SCHEMA, PHOTOELASTIC_ARRAYS, SOLVER_PRECISIONS,
                         STIFFNESS_ARRAYS, lame_coefficients, lame_from_moduli)
 from .nonlinear_start import LAST_START, MAX_STEP_CUTS, solve_from_start
@@ -175,7 +176,7 @@ def _copy_or_none(array):
     return None if array is None else np.array(array)
 
 
-class FEMSolidCommon(GasFilmSolver, HostInputCache):
+class FEMSolidCommon(LinearSurfaceTerms, GasFilmSolver, HostInputCache):
     """The FEM solids' shared layer (SolidMechanicsFEMPhysics on triangles, SolidMechanicsFEMPhysics3D on tetrahedra):
     records and Newton reporting, element masks / values, the temperature change, density and loss reads, the loads
     flag, and the template methods of both kinds (relaxed Lame pair, viscoelastic moduli and group terms, harmonic
@@ -567,6 +568,7 @@ class FEMSolidCommon(GasFilmSolver, HostInputCache):
         its amplitude search retries smaller itself). Each Newton step is taken in full (tangent_update header); an
         increment that does not converge is halved (max_cuts per ramp); a cold ramp brings sigma0 - beta dT in with the
         loads (nonlinear_start.ramp). self._nonlinear_residual: (|free residual|, |free f_ext|) of the returned state."""
+        self._refuse_newton_terms()   # springs and interface layers are not in this Newton
         system = self.system
         held, active = self._newton_layout()
         n_vector = held.size

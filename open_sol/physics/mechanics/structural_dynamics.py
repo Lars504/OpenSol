@@ -511,7 +511,8 @@ class DynamicSolid:
     def _build_dynamic_operators(self) -> DynamicOperators:
         system = self.system
         mass = system.mass(self._solid_density(_STUDY))
-        return dynamic_operators(mass, system.operator, self._viscous_damping(), np.flatnonzero(system.free),
+        viscous = self._with_spring_damping(self._viscous_damping())
+        return dynamic_operators(mass, system.operator, viscous, np.flatnonzero(system.free),
                                  self._dynamic_held_index(), self._stiffness)
 
     def _refresh_dynamic_operators(self) -> None:

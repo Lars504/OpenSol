@@ -576,6 +576,8 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   group per CHUNK_ELEMENTS chunk, extra groups (contact faces) after them: a face group must touch a solid element.
   Rules: P1 one point, P2 the 4-point degree-2 rule (not TangentAssembler3D's 14), mass from the exact reference
   products; the tangent multiplies only the lower column groups (A must be symmetric). Affine elements only.
+  `coupling_groups=True` (interface layers of the solid): an extra group may join dofs that share no element; the
+  pattern is then built from all groups, not from the elements alone.
 
 ## Coefficient-form spaces (`coefficient_pde.py`; runtime: physics/pde)
 - `CoefficientSpace` blocks are (m, N r, N r) with local row N p + k (field k of dof p), matching

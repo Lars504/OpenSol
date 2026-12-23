@@ -66,6 +66,7 @@ from .fatigue import FATIGUE_FIELDS, fatigue_field, record_fatigue
 from .materials import EXPANSION_ARRAYS
 from .contact import ContactSearchStale, RigidPlaneContact
 from .contact_pair import MortarContactPair
+from .interface_solids import NonlinearSurfaceTerms
 from .plate_shell_dynamics import checked_rayleigh, validated_check
 from .safety import (SAFETY_FIELDS, UTILISATION, checked_fields, element_utilisation, point_stress_samples,
                      require_solution, shown_field)
@@ -143,7 +144,7 @@ class _NotConverged(Exception):
     """A Newton loop of one increment failed (the caller halves the increment)."""
 
 
-class NonlinearSolidPhysics(PhysicsSolver):
+class NonlinearSolidPhysics(NonlinearSurfaceTerms, PhysicsSolver):
     """See the module docstring. Features: hold_edges (prescribed u_x / u_y as callables of t, None = free),
     add_traction (nominal: per reference area, fixed direction), add_body_force (per reference volume), add_contact
     (RigidPlaneContact), add_contact_pair (MortarContactPair), add_material_model (another law on some elements),
@@ -539,10 +540,11 @@ class NonlinearSolidPhysics(PhysicsSolver):
         self._dirty = False
 
     def _bind_contacts(self) -> None:
-        """Contact points on the solid; resets multipliers, friction history and candidates."""
+        """Contact points on the solid; resets multipliers, friction history, interface damage and candidates."""
         system = self.system
         for contact in self.contacts:
             contact.bind(system.dofs, system.full_dofs, system.n_global, self.axisymmetric, self._youngs_max)
+        self._refuse_split_contacts()
 
     def _assign_materials(self, youngs, poisson) -> None:
         """MaterialPoints of the assembler's points: one group per law assignment that owns a point (the physics' own
@@ -605,6 +607,7 @@ class NonlinearSolidPhysics(PhysicsSolver):
                 damping_data = damping_data + beta * self._elastic[0]
             elif beta != 0.0:
                 damping_data = assembler.tangent_data(self._reference_moduli(), scale=beta, data=damping_data)
+        damping_data = self._add_spring_damping(mass_data, damping_data)
         self._mass = (mass_data, assembler.pattern.full(mass_data))
         self._damping = None if damping_data is None else (damping_data, assembler.pattern.full(damping_data))
 
