@@ -5,12 +5,12 @@ from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, solver_items
 from ...core.solve_method import MethodStep
 from ...model.expressions import is_identifier
-from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path
+from ...model.schema import FeatureType, Issue, Param, feature_path, refusal_issue
 from ...solvers.direct_estimates import factor_device_bytes, operator_copy_bytes
 from .definition_circuit import driven_terminals
 from .definition_field_generation import IMPACT_FEATURE, given_coefficients
-from .definition_transient import is_transient
-from .geiger import ORIGINS
+from .definition_transient import steps_in_time
+from .geiger import ORIGINS, SCHOTTKY_CONSEQUENCE
 from .solver import GEIGER_SCALARS
 
 GEIGER_FEATURE_TYPE = 'geiger_mode'
@@ -130,9 +130,10 @@ def _validate(vctx, physics_spec, feature_spec, values):
     for feature in physics_spec.features:
         if feature.enabled and feature.type in _REFUSED:
             error(f"disable {feature.type} '{feature.name}' beside {GEIGER_FEATURE_TYPE}: {_REFUSED[feature.type]}")
-    settings = physics_spec.settings if isinstance(physics_spec.settings, dict) else {}
-    if vctx.study_type == TIME_DEPENDENT_STUDY and is_transient({'time_stepping': 'quasi_static', **settings},
-                                                                vctx.study_type):
+    if any(feature.enabled and feature.type == 'schottky_contact' for feature in physics_spec.features):
+        issues.append(refusal_issue(vctx.spec, path, f'{GEIGER_FEATURE_TYPE} does not count the emission of a '
+                                                     'schottky_contact', SCHOTTKY_CONSEQUENCE))
+    if steps_in_time(physics_spec.settings if isinstance(physics_spec.settings, dict) else {}):   # in every study
         error(f"{GEIGER_FEATURE_TYPE} evaluates steady states: set time_stepping to 'quasi_static'")
     terminal = values.get('terminal') or ''
     if terminal:
@@ -174,7 +175,9 @@ GEIGER_FEATURE = FeatureType(
                 'detection_probability; with a terminal breakdown_voltage (nan: not reached). Rates in 1/s, planar 2D '
                 '1/(s m) per metre of depth; mirror planes count the whole device. Fields trigger_n, trigger_p, '
                 'trigger_pair. Local ionisation model (no dead space) with drift, diffusion and recombination of the '
-                'carriers, any mesh. Not included: afterpulsing, crosstalk, dead time, the quenching circuit and the '
-                'timing jitter (mostly the build-up of the avalanche current). High-field cells: the ionisations '
-                'per cell must stay well below 1.',
+                'carriers, any mesh. Not included: afterpulsing, crosstalk, dead time, the quenching circuit, the '
+                'timing jitter (mostly the build-up of the avalanche current) and dark counts of carriers that the '
+                'contacts supply (the diffusion current of a doped layer thinner than its diffusion length; '
+                'schottky_contact is refused for its emission). High-field cells: the ionisations per cell must stay '
+                'well below 1.',
     apply=_apply, result=_result, validate=_validate, grids=(TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH))

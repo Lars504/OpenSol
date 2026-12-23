@@ -116,7 +116,8 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
 - Lagged terms (no Jacobian) share one re-solve loop in `solve`: `_lagged_terms` lists (name, update) in a fixed order
   (surface_mobility, Schottky factors, non-local band-to-band sources); every update returns its change over its own
   tolerance, all are updated after each converged state, Anderson-mixed per term (`_mixed`), and a cold start resets
-  them (`_reset_lagged`). A new lagged term appends there instead of adding a loop.
+  them (`_reset_lagged`). A new lagged term appends there instead of adding a loop. The transient and
+  `SmallSignalAnalysis` (so the noise too) refuse them; only surface_mobility is let through in the latter.
 - schottky_contact holds its cells at the metal equilibrium (`_schottky_equilibrium`, after the equilibrium densities)
   and appends its faces (held, free) to the `_thermionic` parts behind the heterointerface faces
   (`_schottky_offset`): the override, `_carrier_fluxes` and the Jacobian then treat them like any thermionic face; the
@@ -207,8 +208,8 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   - Every source is 2 x (forward + backward event rate) of the discrete rates themselves, never 4 q n D V: only so
     S = 4 k T Re Y holds to round-off in equilibrium on every mesh. A new recombination, tunnelling or transport term
     therefore needs its gross rates here (`_prepare_pairs`, `_prepare_motion`) and a line in the self-test, or a
-    `model_check` refusal; a term left out makes the noise too low without any other sign (hall_effect is
-    refused: its diffusion depends on the direction).
+    `model_check` refusal; a term left out makes the noise too low without any other sign (refused:
+    hall_effect, whose diffusion depends on the direction, and geiger_mode, whose state holds no avalanche).
   - Sums over edges are signed: a negative box-method edge weight subtracts, abs() breaks the equality above.
   - Traps are the two-step process of their eliminated occupation (capture events weighted by both carriers' and the
     charge's sensitivity), SRH the same without charge; both must follow the (c, h) form of `captures`.
@@ -219,6 +220,9 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   - `_Balance` splits every recombination term into gross generation (dark counts) and the loss per carrier, as the
     noise does: a new recombination, tunnelling or transport term needs both, or a refusal in `GeigerMode.start` and
     `definition_geiger._REFUSED`. The self-test (converged densities balance with these rates) sees a term left out.
+  - Dark counts are pairs generated at free sites. Carriers a contact supplies are not in them, so a contact that emits
+    (schottky_contact) is refused, overridable: only the count rate is then too low.
+  - Per-element shares of a face step divide by `bulk_carrier_n / _p`, never carrier_n / _p (surface_mobility factor).
   - The probability system has 2 unknowns per site; its factor is kept beside the Newton one during the voltage ramp
     (`watch`, with a terminal only) and released in `finish`.
   - Newton must start from P = 1: from below it can fall to the solution P = 0.

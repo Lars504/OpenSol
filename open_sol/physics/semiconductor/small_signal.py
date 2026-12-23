@@ -57,6 +57,11 @@ class SmallSignalAnalysis:
     def __init__(self, core, contact_ac, gate_ac, *, generation_ac=None, circuit_drive=None, noise_terminals=()):
         self.core = core
         self.circuit_drive = circuit_drive
+        frozen = [name for name, _ in core._lagged_terms() if name != 'surface_mobility']   # misses d mu / d E_perp
+        if frozen:
+            raise ValueError(f"{core.label()}: the small-signal analysis has no derivative of the lagged terms "
+                             f"({', '.join(frozen)}): disable them (image force and tunnelling mass of a "
+                             'schottky_contact)')
         state = core._require_state()
         generation = core.converged_state()['generation'] / core.scale
         layout = core.newton_layout

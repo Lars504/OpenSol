@@ -11,7 +11,7 @@ from ...core.solve_method import HeldObject, MethodStep
 from ...model.definition_helpers import is_axisymmetric, mesh_kind_of
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, FeatureType, Issue, Param, feature_path, refusal_issue
 from .magnetic_transport import HALL_FEATURE
-from .noise import HALL_CONSEQUENCE, IMPACT_CONSEQUENCE, SITE_ARRAYS, dopant_spread, noise_spectra
+from .noise import GEIGER_CONSEQUENCE, HALL_CONSEQUENCE, IMPACT_CONSEQUENCE, SITE_ARRAYS, dopant_spread, noise_spectra
 
 NOISE_FEATURE_NAME, SPREAD_FEATURE_NAME = 'device_noise', 'dopant_spread'
 NOISE_FEATURE_TYPES = (NOISE_FEATURE_NAME, SPREAD_FEATURE_NAME)
@@ -108,6 +108,9 @@ def _issues(vctx, physics_spec, feature_spec, names) -> list:
     if HALL_FEATURE in active:
         issues.append(refusal_issue(vctx.spec, path, f'{feature_spec.type} does not include the direction-dependent '
                                                      f'diffusion of {HALL_FEATURE}', HALL_CONSEQUENCE))
+    if 'geiger_mode' in active:
+        issues.append(refusal_issue(vctx.spec, path, f'{feature_spec.type} beside geiger_mode does not know its '
+                                                     'avalanches', GEIGER_CONSEQUENCE))
     if 'impact_ionization' in active and mesh_kind_of(vctx, physics_spec) in (TRIANGLE_MESH, TETRAHEDRON_MESH):
         issues.append(refusal_issue(vctx.spec, path, f'{feature_spec.type} with impact_ionization needs a tensor mesh '
                                                      '(rectangular cells)', IMPACT_CONSEQUENCE))
@@ -166,11 +169,11 @@ NOISE_FEATURE = FeatureType(
                 'photons arriving at random, traps = interface_traps (1/f with their depth), flicker = Hooge mobility '
                 'fluctuation, and the references thermal = 4 k T Re Y and shot = 2 q |I|. With `input` also '
                 'input_referred [V^2/Hz; planar 2D V^2 m/Hz: divide by the width]. Extras: current [A; A/m], '
-                'total_last and fano_factor = total / shot at the highest frequency. For the detection limit of a sensor '
-                "(noise_equivalent_input) a derived curve reads one series, input 'physics.feature:total', in planar "
-                '2D times the device width. An external_circuit and the intensity noise of the light add nothing; the '
-                'terminal must reach every mirror plane. Impact ionisation needs a tensor mesh; not with '
-                'light_emission or hall_effect.',
+                'total_last and fano_factor = total / shot at the highest frequency. For the detection limit of a '
+                "sensor (noise_equivalent_input) a derived curve reads one series, input 'physics.feature:total', in "
+                'planar 2D times the device width. An external_circuit and the intensity noise of the light add '
+                'nothing; the terminal must reach every mirror plane. Impact ionisation needs a tensor mesh; not with '
+                'light_emission, geiger_mode or hall_effect.',
     apply=_apply_noise, result=_noise_result, validate=_validate_noise, grids=_GRIDS)
 
 SPREAD_FEATURE = FeatureType(

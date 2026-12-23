@@ -58,6 +58,8 @@ SITE_ARRAYS = 36
 IMPACT_CONSEQUENCE = 'the current fluctuation is not multiplied: the noise of the avalanche is wrong'
 HALL_CONSEQUENCE = ('the thermal and shot noise of currents along the magnetic field is too low by up to (Hall '
                     'mobility x flux density)^2; in a planar 2D model it is right up to the mesh error')
+GEIGER_CONSEQUENCE = ('the noise is that of the current without avalanches, which geiger_mode takes out of the state: '
+                      'far too low near and above the breakdown voltage')
 PARTS = ('motion', 'pairs', 'light', 'traps')   # results; the two flicker parts are scaled by their alpha_H first
 
 
@@ -86,6 +88,10 @@ class TerminalNoise:
             core.model_check.refuse(
                 f'{core.label()}: device noise does not include the direction-dependent diffusion of {HALL_FEATURE}',
                 HALL_CONSEQUENCE, key='noise hall')
+        if core.geiger is not None:
+            core.model_check.refuse(
+                f'{core.label()}: device noise beside geiger_mode does not know its avalanches', GEIGER_CONSEQUENCE,
+                key='noise geiger')
         self.core, self.terminals = core, tuple(terminals)
         held = [core.contact_cells & (core.contact_index == index) for index in range(len(core.contact_names))]
         self._contacts = len(held)

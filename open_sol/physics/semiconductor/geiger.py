@@ -33,7 +33,10 @@ coefficients (GeigerMode; attribute `geiger` of DriftDiffusionCore, evaluated at
 # space, and the time of the count: timing jitter is mostly the build-up and spread of the avalanche current up to the
 # threshold of the electronics, which the transit times of single carriers do not give. Refused: impact_ionization (it
 # has no steady state above breakdown), light_emission, non-local tunnelling (its pairs start at two places),
-# hall_effect (fluxes between more than two sites).
+# hall_effect (fluxes between more than two sites), schottky_contact (overridable). Dark counts are pairs generated in
+# the semiconductor: carriers that a contact supplies are not in them. For an ohmic contact that is the minority
+# diffusion current of a neutral layer thinner than its diffusion length, q D n_i^2 / (N w), small beside the
+# generation of a wide-gap depleted layer; for a Schottky contact the emission over its barrier, often the largest part.
 import math
 
 import numpy as np
@@ -46,6 +49,9 @@ _LAYOUT = tuple((side, row, other, column) for row in (0, 1) for side, other in 
 ORIGINS = ('thermal', 'surface', 'tunneling')
 _NEWTON_LIMIT, _NEWTON_TOLERANCE = 100, 1e-10
 _ARNOLDI_LIMIT, _ARNOLDI_TOLERANCE = 80, 1e-9
+SCHOTTKY_CONSEQUENCE = ('the dark count rate leaves out the avalanches of the carriers that the metal emits over its '
+                        'barrier, often most of them; the probabilities, the detected light and the breakdown voltage '
+                        'stay right')
 
 
 class GeigerReport:
@@ -82,6 +88,9 @@ class GeigerMode:
         if core.light is not None or core._nonlocal is not None or core._hall is not None:
             raise ValueError(f'{core.label()}: geiger_mode does not work with light_emission, '
                              'nonlocal_band_to_band_tunneling or hall_effect')
+        if core.schottky_contacts:
+            core.model_check.refuse(f'{core.label()}: geiger_mode does not count the emission of a schottky_contact',
+                                    SCHOTTKY_CONSEQUENCE, key='geiger schottky')
         if self.terminal is not None and core.circuit_drive is not None:
             raise ValueError(f'{core.label()}: geiger_mode finds no breakdown voltage with an external circuit (the '
                              'voltage ramp follows its sources): leave its terminal empty')
@@ -381,7 +390,9 @@ def _element_steps(core, u, selected, table, power, exponent):
     step = np.abs(core.vt * (u[core.face_hi] - u[core.face_lo]))[faces]   # d |E_f|
     share = step / np.where(field > 0.0, field, 1.0)[:, None]
     steps = np.zeros((2, core.n_faces))
-    for row, (mobility, total) in enumerate(((core.mobility_n, core.carrier_n), (core.mobility_p, core.carrier_p))):
+    # bulk coefficients: the hops hold the factor of surface_mobility already
+    for row, (mobility, total) in enumerate(((core.mobility_n, core.bulk_carrier_n),
+                                             (core.mobility_p, core.bulk_carrier_p))):
         rate, _ = ionization_rate(field, *table[row][:, chosen], power, exponent)
         weights = core._carrier_weights(mobility, row)[chosen]
         part = np.bincount(faces.ravel(), (weights * share * rate[:, None]).ravel(), core.n_faces)
