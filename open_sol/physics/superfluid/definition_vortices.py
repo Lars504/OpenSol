@@ -346,7 +346,8 @@ FLAT_FEATURES = (
                       optional=True,
                       help='Two vortices of opposite sense closer than this destroy each other; a vortex this close to an '
                            'edge leaves the film (at a hole its quanta join the current around the hole). Empty: 2 core '
-                           'radii. Larger values shorten runs in which vortices circle closely.',
+                           'radii. At a round edge at least twice the distance between the mesh edges and the drawn curve. '
+                           'Larger values shorten runs in which vortices circle closely.',
                       tip='How close a vortex must come to another of opposite sense, or to an edge, to vanish.\n\nEmpty: '
                           'two core radii.'),
                 _CORE_RADIUS,

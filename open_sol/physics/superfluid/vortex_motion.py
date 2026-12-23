@@ -23,6 +23,7 @@ from .vortex_flow import turned
 POSITION_TOLERANCE = 1e-7      # error of a step / distance to the nearest vortex or edge
 MAX_STEPS = 200000             # tried steps of one advance
 FIRST_STEP = 0.05              # x distance / speed
+STUCK_STEP = 1e-6              # x distance / speed: a shorter step cannot leave the film
 RECORD_LIMIT = 4096            # recorded instants: beyond, every second one is dropped and the spacing doubles
 _NODES = ((), (1 / 5,), (3 / 40, 9 / 40), (44 / 45, -56 / 15, 32 / 9),
           (19372 / 6561, -25360 / 2187, 64448 / 6561, -212 / 729),
@@ -82,14 +83,15 @@ class VortexArray:
             self._drop(kept)
         if len(self):
             away, _, loop, _ = edges.nearest(self.positions)
-            gone = np.flatnonzero(away < distance)
+            reach = max(distance, 2.0 * edges.mismatch)        # nearer than that the mesh may end before the drawn edge
+            gone = np.flatnonzero(away < reach)
             for index in gone:
                 hole = int(edges.hole_of_loop[loop[index]])
                 self.lost.append((time, 'edge' if hole < 0 else 'hole', (int(self.numbers[index]),)))
                 if hole >= 0:
                     self.hole_quanta[hole] += self.quanta[index]
             if len(gone):
-                self._drop(away >= distance)
+                self._drop(away >= reach)
         return len(self.lost) > before
 
 
@@ -152,6 +154,9 @@ class VortexMotion:
                     break
                 slopes.append(slope)
             if len(slopes) < len(_NODES):                    # a stage lay off the film
+                if step * speed < STUCK_STEP:
+                    raise RuntimeError(f'{self.name}: a vortex at the edge of the film cannot move on without leaving the '
+                                       'mesh: raise capture_distance')
                 self.next_step = 0.25 * step
                 continue
             miss = np.linalg.norm(step * np.tensordot(_ERROR, np.array(slopes), axes=1), axis=1)

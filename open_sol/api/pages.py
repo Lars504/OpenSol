@@ -442,8 +442,8 @@ class ResultsPages:
         the map's window rectangle) or any field of a spherical (r, theta) domain (profile: the sector outline);
         mirrors normal to x off the axis are dropped (RuntimeWarning: their images are no part of the body).
         (None, mirrors) for every other page. The far half (Cartesian): the x_lo mirror _viewer_mirrors took from
-        unfold_faces (AXIS_UNFOLD_TYPES at azimuthal_order 0); spherical: an x mirror on the axis added here for an
-        unsigned or scalar-parity field (FieldInfo info) of an AXIS_UNFOLD_TYPES physics whose sector reaches the axis,
+        unfold_faces (AXIS_UNFOLD_TYPES at azimuthal_order 0, a helium film at any); spherical: an x mirror on the axis added
+        here for an unsigned or scalar-parity field (FieldInfo info) of an AXIS_UNFOLD_TYPES physics whose sector reaches the axis,
         signed by the type (the (r, theta) components keep their sign under the rotation, which no reflection sign
         reproduces: vector components get no far half). Else the drawn half shows alone."""
         spec = self.spec
@@ -614,7 +614,8 @@ class ResultsPages:
     def _page_mirror_faces(self, physics):
         """{face: sign} a web page of physics' fields reflects at: core.mirror.unfold_faces (the model's mirror planes
         plus the rotation axis x_lo of an axisymmetric AXIS_UNFOLD_TYPES physics, as Results.field(unfold=True));
-        mirror_faces and a RuntimeWarning when the axis cannot be unfolded (an azimuthal_order other than 0);
+        mirror_faces and a RuntimeWarning when the axis cannot be unfolded (an azimuthal_order other than 0; a
+        helium film: one that is no plain number);
         mirror_faces on a polar / spherical domain (unfold_faces' x_lo is the Cartesian (r, z) axis; a spherical
         window's axis is no outer face: _viewer_revolution draws its far half)."""
         spec = self._state_spec()

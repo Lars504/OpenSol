@@ -1,0 +1,58 @@
+{
+  "title": "A quantised vortex splits the waves of a helium film (superfluid_film, analytic)",
+  "description": "One vortex in a superfluid film carries the wave that runs with it and holds back the one that runs against it: one frequency becomes two.\n\n### Model\n- A film of `d_film` = 10 nm on a silica disk of radius `R_disk` = 10 um, seen from above.\n- `vortex`: helium that circles around one point. In a superfluid the strength of such a whirl is fixed: h / m_4 = 9.97e-8 m^2/s, one quantum. It turns counter-clockwise.\n- The study moves the vortex from the middle of the disk (`s_v` = 0) towards the rim (`s_v` = 0.8 of the radius).\n- Without the vortex the lowest wave (helium swaps sides, about 82 kHz) exists twice at one frequency: running to the left and running to the right around the disk.\n\n### Analytic\nOnly the mean flow around the disk counts: 0 inside the radius r_v of the vortex and h / (2 pi m_4 r) outside. With x = 1.8412, the first zero of J_1', and t = x r_v / R:\n\n- f_+ - f_- = (h / (2 pi^2 m_4)) (x / R)^2 (J_0(t)^2 + J_1(t)^2 - J_0(x)^2 - J_1(x)^2) / ((x^2 - 1) J_1(x)^2)\n- About 119 Hz with the vortex in the middle, 30 Hz at 0.8 of the radius: the splitting shows where the vortex is.\n\n### Sweep tab\nBoth values over `s_v`, with the formula dashed.\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `split_first_order` | from the waves at rest and the flow | 2e-2 |\n| `split_solved` | difference of the two frequencies solved with the flow | 3e-2 |\n\n### Curves & tables tab\n- `splitting`: one row for the total and one per vortex.\n- `vortices`: place of the vortex and the speed with which it drifts around the disk (its mirror image in the rim pushes it).\n- `flow`: energy of the whirl.\n\n### Field tab\n`film_velocity_background` is the speed of the steady flow, largest at the vortex.\n\n### Notes\n- The vortex stands still in this study; the `vortex_motion` feature lets it drift.\n- The flow near a vortex needs no fine mesh: its steep part is added as a formula.",
+  "version": 2,
+  "parameters": [
+    {"name": "R_disk", "expression": "10*um", "description": "radius of the disk [m]"},
+    {"name": "d_film", "expression": "10*nm", "description": "thickness of the helium film [m]"},
+    {"name": "s_v", "expression": 0.0, "description": "distance of the vortex from the middle over the radius; swept"},
+    {"name": "alpha_si", "expression": 2.6e-24, "description": "van der Waals coefficient of silica [m^5/s^2]"},
+    {"name": "rho_he", "expression": 145.12, "description": "density of liquid helium [kg/m^3]"},
+    {"name": "sigma_he", "expression": 3.471e-4, "description": "surface tension of liquid helium [N/m]"},
+    {"name": "m_he", "expression": 6.6464731e-27, "description": "mass of a helium-4 atom [kg]"},
+    {"name": "x_m1", "expression": 1.8411837813, "description": "first zero of J_1' (wave m = 1)"},
+    {"name": "t_v", "expression": "x_m1*s_v", "description": "argument t of the Bessel functions at the vortex"},
+    {"name": "split_ref", "expression": "h_const/(2*pi**2*m_he)*(x_m1/R_disk)**2*(j0(t_v)**2 + j1(t_v)**2 - j0(x_m1)**2 - j1(x_m1)**2)/((x_m1**2 - 1)*j1(x_m1)**2)", "description": "analytic splitting [Hz]"},
+    {"name": "W_box", "expression": "2.2*R_disk", "description": "side of the drawing [m]"}
+  ],
+  "domain": {"size_x": "W_box", "size_y": "W_box"},
+  "geometry": [
+    {"name": "disk", "kind": "circle", "params": {"cx": "W_box/2", "cy": "W_box/2", "r": "R_disk"}},
+    {"name": "vortex_place", "kind": "point", "params": {"x": "W_box/2 + s_v*R_disk", "y": "W_box/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "silica", "library": "silica", "properties": {}, "dispersion": null, "selection": ["disk"]}
+  ],
+  "physics": [
+    {
+      "name": "film",
+      "type": "superfluid_film",
+      "settings": {"helium_properties": "typed", "helium_density": "rho_he", "helium_surface_tension": "sigma_he",
+                   "superfluid_fraction": 1.0, "gravity": 0.0, "mean_thickness": "d_film"},
+      "features": [
+        {"name": "coating", "type": "film", "selection": ["disk"], "params": {"alpha_vdw": "alpha_si"}, "enabled": true},
+        {"name": "vortex", "type": "vortex", "selection": ["vortex_place"], "params": {"quantum_number": 1},
+         "enabled": true},
+        {"name": "splitting", "type": "vortex_splitting", "selection": [], "params": {}, "enabled": true},
+        {"name": "vortices", "type": "vortex_table", "selection": [], "params": {}, "enabled": true},
+        {"name": "flow", "type": "flow_table", "selection": [], "params": {}, "enabled": true},
+        {"name": "modes", "type": "resonance_table", "selection": [], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "R_disk/12"}],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "eigenfrequency", "settings": {"n_resonances": 2},
+            "stored_fields": ["film.film_eta_re", "film.film_velocity_background"],
+            "sweep": {"parameter": "s_v", "values": [0.0, 0.2, 0.4, 0.6, 0.8]}},
+  "derived_values": [
+    {"name": "split_first_order", "expression": "first_order_splitting", "selection": [], "operation": "at",
+     "source": "film.splitting", "at": 0, "reference": "split_ref", "tolerance": 2e-2},
+    {"name": "split_solved", "expression": "solved_splitting", "selection": [], "operation": "at",
+     "source": "film.splitting", "at": 0, "reference": "split_ref", "tolerance": 3e-2}
+  ],
+  "analytic_curves": []
+}

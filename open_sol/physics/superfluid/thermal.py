@@ -47,7 +47,8 @@ potential of a film at rest on a surface that is not equally warm. Host numpy, s
 #   j omega C theta = -T0 s rho_s d k^2 phi - L* J - (G + 2 nu R + kappa d k^2) theta
 # Limits: substrate or gas fast (theta -> 0): omega^2 = r d k^2 F, third sound. No exchange at all: omega^2 = r k^2 (d F +
 # T0 s^2 / c); the second part is the speed (squared) of fifth sound. Evaporation so fast that J / K -> 0, heat capacity and
-# gas conduction small beside the latent heat: omega^2 = r d k^2 F (1 + T0 s / L*)^2.
+# gas conduction small beside the latent heat: omega^2 = r d k^2 F (1 + T0 s / L*)^2. The gas conducts in proportion to K:
+# its share g = 2 (R T0 / L*)^2 of L*^2 K / T0 (a few %) stays however large K is, with L* (1 + g) for L* in that formula.
 # Literature: K. R. Atkins, Phys. Rev. 113, 962 (1959) introduced third sound with temperature changes and evaporation;
 # D. J. Bergman, Phys. Rev. 188, 370 (1969) and Phys. Rev. A 3 (1971) added the heat flow into substrate and gas, the
 # mechanisms above. The closed forms here are derived, not

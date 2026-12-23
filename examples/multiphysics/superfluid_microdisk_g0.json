@@ -1,0 +1,77 @@
+{
+  "title": "How strongly third sound shifts the light of a silica microdisk (superfluid_film_axisymmetric, em_fdfd_bor, g0)",
+  "description": "Light circles in a glass disk under superfluid helium. Waves of the helium change its path: the vacuum coupling rate g0 says how much.\n\n### Model\n- Drawing: half of a cut through a round object, axis on the left. A silica disk of radius `R_disk`, 1 um thick, on a silicon post, in vacuum.\n- `em`: light that runs around the disk with `M_light` = 50 wavelengths per turn (a whispering-gallery resonance near 1.55 um), found with absorbing layers around the drawing.\n- `film`: 10 nm of helium on all faces of the disk. The study finds its eight lowest ring waves.\n- `g0`: thicker helium at the rim makes the light path longer and lowers the frequency of the light. g0 is the shift caused by the smallest possible motion of the wave, its quantum zero-point motion.\n- Light sees the mean of the film around the ring, so only waves without crests around the axis (azimuthal order 0) shift it.\n- The film is not part of the light model: at 10 nm it is far thinner than the wavelength, and its effect follows from the field at the glass surface.\n\n### Derived values tab\n\n| Value | Meaning |\n|---|---|\n| `lambda_light` | wavelength of the light resonance in use |\n| `f_film` | frequency of the lowest ring wave |\n| `m_eff_film` | its effective mass |\n| `g0_lowest` | its g0 [Hz]; the sign depends on where the wave is highest |\n| `g0_largest` | the largest size of g0 among the eight waves |\n| `G_uniform` | shift per nanometre of a film that grows evenly [GHz/nm] |\n| `film_error` | estimated error of the thin-film rule |\n\n### Curves & tables tab\n`g0`: one row per film wave, with its frequency, effective mass, zero-point motion and coupling.\n\n### What to expect\n- `G_uniform` of -1 to -2 GHz per nm and g0 of the order of a kilohertz: a rough estimate from the disk size, not a reference.\n- Waves with more crests between axis and rim are not simply weaker: what counts is the height near the rim, where the light is.\n\n### Notes\n- Two light resonances are solved; the one nearest `lambda_target` is used. With this disk it should be the one whose electric field lies in the disk plane (an estimate on paper; look at the field plot). The other one, with the field across the disk, lies about 30 nm shorter.\n- Optical constants of the library: silica n = 1.444, silicon n = 3.476 at 1.55 um.\n- Next steps: `mechanical_quality_factor` in `g0` gives the cooperativity; a `cavity_drive` and the quantum_noise study show laser cooling of a wave.",
+  "version": 2,
+  "parameters": [
+    {"name": "R_disk", "expression": "10.27*um", "description": "radius of the silica disk [m]"},
+    {"name": "t_disk", "expression": "1*um", "description": "thickness of the disk [m]"},
+    {"name": "R_post", "expression": "4*um", "description": "radius of the silicon post [m]"},
+    {"name": "z_disk", "expression": "3.2*um", "description": "height of the disk's underside [m]"},
+    {"name": "M_light", "expression": 50, "description": "wavelengths of the light around the disk"},
+    {"name": "lambda_target", "expression": "1.56*um", "description": "wavelength near which the light is searched [m]"},
+    {"name": "d_film", "expression": "10*nm", "description": "mean thickness of the helium film [m]"},
+    {"name": "h_fine", "expression": "0.15*um", "description": "element size around the light [m]"},
+    {"name": "h_coarse", "expression": "0.4*um", "description": "largest element size [m]"}
+  ],
+  "domain": {"size_x": "R_disk + 2.7*um", "size_y": "7.4*um"},
+  "geometry": [
+    {"name": "post", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "R_post", "y1": "z_disk"}},
+    {"name": "disk", "kind": "rectangle",
+     "params": {"x0": 0.0, "y0": "z_disk", "x1": "R_disk", "y1": "z_disk + t_disk"}},
+    {"name": "light_region", "kind": "rectangle",
+     "params": {"x0": "R_disk - 2.8*um", "y0": "z_disk - 0.6*um", "x1": "R_disk + 0.6*um",
+                "y1": "z_disk + t_disk + 0.6*um"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "vacuum", "library": null, "properties": {"eps_r": 1.0}, "dispersion": null, "selection": ["all"]},
+    {"name": "silicon", "library": "silicon", "properties": {}, "dispersion": null, "selection": ["post"]},
+    {"name": "silica", "library": "silica", "properties": {}, "dispersion": null, "selection": ["disk"]}
+  ],
+  "physics": [
+    {
+      "name": "em",
+      "type": "em_fdfd_bor",
+      "settings": {"azimuthal_order": "M_light", "wavelength": "lambda_target", "discretization": "quadratic",
+                   "bc_x_hi": "cpml", "bc_y_lo": "cpml", "bc_y_hi": "cpml", "pml_cells": 5, "pml_kappa_max": 1.0},
+      "features": [
+        {"name": "resonances", "type": "resonance_table", "selection": [], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    },
+    {
+      "name": "film",
+      "type": "superfluid_film_axisymmetric",
+      "settings": {"azimuthal_order": 0, "temperature": 0.5, "mean_thickness": "d_film"},
+      "features": [
+        {"name": "coating", "type": "film", "selection": ["disk"], "params": {}, "enabled": true},
+        {"name": "g0", "type": "optomechanical_coupling", "selection": [],
+         "params": {"optical_physics": "em", "optical_mode": 1}, "enabled": true},
+        {"name": "along_the_film", "type": "film_profile", "selection": [], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "triangles", "kind": "triangles", "mode": "nonuniform", "dx": "h_coarse",
+     "refinements": [{"object": "light_region", "dx": "h_fine"}, {"object": "post", "dx": "0.2*um"}]}
+  ],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "optomechanics", "settings": {"n_mechanical_modes": 8, "n_optical_resonances": 2},
+            "stored_fields": ["em.e_abs", "film.film_eta_re"], "sweep": null},
+  "derived_values": [
+    {"name": "lambda_light", "expression": "optical_wavelength", "selection": [], "operation": "at", "source": "film.g0",
+     "at": 0},
+    {"name": "f_film", "expression": "frequency", "selection": [], "operation": "at", "source": "film.g0", "at": 0},
+    {"name": "m_eff_film", "expression": "effective_mass", "selection": [], "operation": "at", "source": "film.g0",
+     "at": 0},
+    {"name": "g0_lowest", "expression": "g0", "selection": [], "operation": "at", "source": "film.g0", "at": 0},
+    {"name": "g0_largest", "expression": "abs(g0)", "selection": [], "operation": "max", "source": "film.g0"},
+    {"name": "G_uniform", "expression": "uniform_g_om/(2*pi)*1e-18", "selection": [], "operation": "at",
+     "source": "film.g0", "at": 0},
+    {"name": "film_error", "expression": "thickness_error", "selection": [], "operation": "at", "source": "film.g0",
+     "at": 0}
+  ],
+  "analytic_curves": []
+}

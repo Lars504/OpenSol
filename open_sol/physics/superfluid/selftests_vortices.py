@@ -13,12 +13,12 @@ import math
 
 import numpy as np
 
-from ...core.constants import TRIANGLE_MESH
-from ...model.schema import EIGENFREQUENCY_STUDY, STATIONARY_STUDY, SelfTestCase
+from ...core.constants import ATOMIC_MASS_UNIT, PLANCK, TRIANGLE_MESH
+from ...model.schema import EIGENFREQUENCY_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks, cpu_defaults, no_runs
 from ...model.spec import DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
-from .laws import CIRCULATION_QUANTUM
 
+CIRCULATION_QUANTUM = PLANCK / (4.002603254 * ATOMIC_MASS_UNIT)             # h / m4 as in laws
 _PHYSICS, _FLAT, _OUTLINE = 'film', 'superfluid_film', 'superfluid_film_axisymmetric'
 _RHO, _FRACTION, _ALPHA, _THICKNESS, _RADIUS, _CORE = 145.0, 0.9, 2.6e-24, 10e-9, 20e-6, 1e-10
 _TYPED = {'helium_properties': 'typed', 'helium_density': _RHO, 'helium_surface_tension': 3.5e-4,
@@ -214,6 +214,44 @@ def _check_pair(results_by_name):
     return checks.result()
 
 
+# ---- superfluid_film_vortex_paths: the turn of superfluid_film_vortex_flow inside a run in time (the steps end where the
+# vortex crosses its solid-body core, about 20 of them; the waves have nothing to do), and a film that a potential linear
+# in x makes 18 % thicker on the left and 10 % thinner on the right edge. The lines of constant energy, about D ln((R^2 -
+# r^2) / (R a0)), lead outwards there: on the circle of an even film the energy would change by 4 %
+_TILT = 1.0                                                                  # potential at the right edge [m^2/s^2]
+
+
+def _path_specs():
+    eighth = 0.25 * math.pi / _TURNS
+    disk, vortex = [_circle('disk', _RADIUS)], _vortex('one', _PLACE)
+    run = StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': eighth, 'n_snapshots': 1})
+    tilt = FeatureSpec('tilt', 'static_load', ['disk'], {'potential': f'{_TILT / _RADIUS!r} * (x - {_MIDDLE!r})'})
+    return {
+        'in_time': _spec('a vortex in a run in time', [vortex, FeatureSpec('path', 'vortex_motion'),
+                                                       FeatureSpec('waves', 'energy_history')],
+                         run, disk, _RADIUS / 10.0, 'disk', settings={'time_step': 0.1 * eighth}),
+        'tilted': _spec('a vortex on a film of varying thickness',
+                        [vortex, tilt, FeatureSpec('path', 'vortex_motion', [], {'duration': eighth, 'samples': 6})],
+                        _still(), disk, _RADIUS / 10.0, 'disk')}
+
+
+def _check_paths(results_by_name):
+    checks, paths = SubChecks(), {}
+    for name, results in results_by_name.items():
+        path = results.result(_PHYSICS, 'path')
+        paths[name] = (np.asarray(path['x']), np.asarray(path['series']['kinetic_energy']),
+                       *(np.asarray(path['series'][axis]) - _MIDDLE for axis in ('x_1', 'y_1')))
+    times, energy, x, y = paths['in_time']
+    checks.add_relative('turn_in_time', math.atan2(y[-1], x[-1]), _TURNS * times[-1], 5e-3)
+    checks.add_error('circle_in_time', float(np.abs(np.hypot(x, y) / _PLACE - 1.0).max()), 2e-3)
+    waves = np.asarray(results_by_name['in_time'].result(_PHYSICS, 'waves')['values'])
+    checks.add_error('film_at_rest', float(np.abs(waves).max()) / energy[0], 1e-12)
+    _, energy, x, y = paths['tilted']
+    checks.add_error('energy_kept_on_a_slope', float(np.abs(energy / energy[0] - 1.0).max()), 1e-3, values=energy.tolist())
+    checks.add_bound('leaves_the_circle', math.hypot(x[-1], y[-1]) / _PLACE, 1.15, at_least=True)
+    return checks.result()
+
+
 # ---- superfluid_film_vortex_refusals ----
 def _check_refusals(results_by_name):
     from ...model.validate import validate
@@ -255,6 +293,11 @@ VORTEX_CASES = (
         'Two vortices 4 um apart on a square: without friction they cross it with constant energy, with friction they '
         'approach as s^2 = s0^2 - 2 a kappa t / pi and vanish.',
         _pair_specs, _check_pair),
+    SelfTestCase(
+        'superfluid_film_vortex_paths', 'Superfluid film: a vortex in a run in time and on a sloping film',
+        'One vortex turns around the middle of a disk at the known rate inside a time_dependent run while the film stays at '
+        'rest; on a film whose thickness varies by a quarter across the disk it leaves that circle and keeps its energy.',
+        _path_specs, _check_paths),
     SelfTestCase(
         'superfluid_film_vortex_refusals', 'Superfluid film: refused vortex features',
         'A place outside the drawing, no quantum, no place, motion without a vortex and two motions are refused; a complete '

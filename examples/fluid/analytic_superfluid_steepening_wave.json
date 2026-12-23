@@ -1,0 +1,64 @@
+{
+  "title": "A hill of superfluid helium steepens as it runs (superfluid_film, time dependent, analytic)",
+  "description": "A hill 10 % higher than the rest of a helium film runs along a strip. Its crest is slower than its foot, so the back of the hill gets steeper.\n\n### Model\n- A strip of `L_strip` = 100 um under a film of `d_film` = 10 nm (1D model, everything per metre across).\n- `start`: a hill at `x_start` with the matching flow of the helium, chosen so that all of it runs to the right.\n- Surface tension is switched off: it would hold the steep back together and there is no closed form with it.\n- `at_probe` records the thickness 40 um further on, `along` four curves along the strip, `energy` the energy.\n\n### Analytic\n- Small waves run at c3 = sqrt(3 alpha / d^3) = 2.79 m/s. A thicker film is attracted less: c(h) = c3 (d / h)^1.5.\n- In a wave that runs one way (a simple wave) the flow is v = (2 / 3) (c3 - c(h)), and every height keeps its own speed v + c(h) = c3 - v / 2.\n- Start: v = `V_top` exp(-((x - `x_start`) / `w_hill`)^2) with `V_top` = 0.09 c3, so h = d (1 - 1.5 v / c3)^(-2/3).\n- The crest runs at c3 - `V_top` / 2, 4.5 % slower than a small wave. In water it is the other way round: there the crest is faster and the front breaks.\n- The back would become vertical after 2.33 `w_hill` c3 / `V_top` = 78 um. The run stops before that.\n\n### Derived values tab\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `crest_time` | when the crest passes the probe, about 15 us | 2e-3 |\n| `crest_height` | height of the hill there: unchanged, 1.01 nm | 1e-2 |\n| `energy_ratio` | energy at the end over that at the start | 1e-6 (the time steps keep it) |\n\n### Curves & tables tab\n- `along`: the hill at four times; compare the slopes of its front and back.\n- `at_probe`: a slow rise as the front arrives and a sharp fall after the crest.\n\n### Notes\n- A longer run reaches the point where the back breaks. There a real film forms ripples a few tenths of a micrometre long, held by surface tension: switch `surface_tension` on and take cells of 0.05 um to see them.",
+  "version": 2,
+  "parameters": [
+    {"name": "L_strip", "expression": "100*um", "description": "length of the strip [m]"},
+    {"name": "d_film", "expression": "10*nm", "description": "thickness of the film at rest [m]"},
+    {"name": "alpha_si", "expression": 2.6e-24, "description": "van der Waals coefficient of silica [m^5/s^2]"},
+    {"name": "rho_he", "expression": 145.12, "description": "density of liquid helium [kg/m^3]"},
+    {"name": "c3", "expression": "sqrt(3*alpha_si/d_film**3)", "description": "speed of small waves [m/s] (2.79)"},
+    {"name": "V_top", "expression": "0.09*c3", "description": "flow speed of the helium under the crest [m/s]"},
+    {"name": "x_start", "expression": "15*um", "description": "place of the crest at the start [m]"},
+    {"name": "w_hill", "expression": "3*um", "description": "1/e half width of the hill [m]"},
+    {"name": "x_probe", "expression": "55*um", "description": "place of the probe [m]"},
+    {"name": "c_crest", "expression": "c3 - V_top/2", "description": "speed of the crest [m/s]"},
+    {"name": "h_top", "expression": "d_film*((1 - 1.5*V_top/c3)**(-2/3) - 1)", "description": "height of the hill [m] (1.01 nm)"},
+    {"name": "t_end", "expression": "23*us", "description": "duration [s]; the crest is at 76 um then"},
+    {"name": "dt_film", "expression": "0.02*us", "description": "time step [s]"},
+    {"name": "dx_cell", "expression": "0.25*um", "description": "cell size [m]"}
+  ],
+  "domain": {"size_x": "L_strip", "size_y": null},
+  "geometry": [
+    {"name": "probe", "kind": "point", "params": {"x": "x_probe", "y": 0.0}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "silica", "library": "silica", "properties": {}, "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "film",
+      "type": "superfluid_film",
+      "settings": {"helium_properties": "typed", "helium_density": "rho_he", "superfluid_fraction": 1.0,
+                   "surface_tension": false, "gravity": 0.0, "mean_thickness": "d_film", "time_step": "dt_film"},
+      "features": [
+        {"name": "coating", "type": "film", "selection": ["all"], "params": {"alpha_vdw": "alpha_si"}, "enabled": true},
+        {"name": "start", "type": "initial_thickness", "selection": [],
+         "params": {"thickness_change": "d_film*((1 - 1.5*V_top/c3*exp(-((x - x_start)/w_hill)**2))**(-2/3) - 1)",
+                    "velocity_potential": "V_top*w_hill*sqrt(pi)/2*erf((x - x_start)/w_hill)", "keep_volume": false},
+         "enabled": true},
+        {"name": "at_probe", "type": "thickness_history", "selection": ["probe"], "params": {}, "enabled": true},
+        {"name": "along", "type": "profile_history", "selection": [], "params": {"count": 3}, "enabled": true},
+        {"name": "energy", "type": "energy_history", "selection": [], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "mesh", "kind": "tensor", "mode": "uniform", "dx": "dx_cell"}],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "time_dependent", "settings": {"duration": "t_end", "n_snapshots": 12},
+            "stored_fields": ["film.film_thickness"], "sweep": null},
+  "derived_values": [
+    {"name": "crest_time", "expression": "values", "selection": [], "operation": "argmax", "source": "film.at_probe",
+     "reference": "(x_probe - x_start)/c_crest", "tolerance": 2e-3},
+    {"name": "crest_height", "expression": "values", "selection": [], "operation": "max", "source": "film.at_probe",
+     "reference": "h_top", "tolerance": 1e-2},
+    {"name": "energy_start", "expression": "values", "selection": [], "operation": "at", "source": "film.energy", "at": 0},
+    {"name": "energy_end", "expression": "values", "selection": [], "operation": "last", "source": "film.energy"},
+    {"name": "energy_ratio", "expression": "energy_end/energy_start", "selection": [], "operation": "expression",
+     "reference": 1.0, "tolerance": 1e-6}
+  ],
+  "analytic_curves": []
+}

@@ -55,12 +55,18 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
   gas set the chemical potential. The waves conserve the volume of each part in every case.
 - Shown fields are per grid element: a planar or line film on itself, an outline on the elements at both sides of each film
   edge. Values along the film come from `film_profile` / `solver.arc_profile`. Resonances are scaled to a largest eta of 1 m.
+- Default shown field: `film_eta_re` where the run solves waves (`renderer.WAVE_STUDIES`), else `film_thickness`. The built
+  renderer decides; the type's `output_fields` cannot know the study and lead with `film_thickness`.
+- `solver.state_revision` rises with every change of the shown state (static solve, `show`, `show_later`, restore): readers
+  that cache fields compare it. A new way to change the shown fields must raise it.
+- Views unfolded over the axis (`core.mirror`): scalars and `s` / `phi` components take the factor (-1)^m on the other side
+  (`TURNING_FRAME_TYPES`). The one-choice setting `geometry` exists for views and couplings that ask for an axisymmetric partner.
 - `alpha_vdw` typed in a film feature wins over the material array; a film without either is an error, never 0.
 - On an outline or a 3D solid a face is free unless the element beside it belongs to a film object, a material with solid
-  data
-  (`definition_common.is_solid`), an `uncoated_solid` object or the ring outside the window.
-- 3D: elements of a film object whose final material is in `definition_common.EMPTY_MATERIALS` (a hole painted as vacuum) are
-  taken out of the solid, so hole walls are coated. Faces on the window sides never carry film; a film ends there, free.
+  data (`definition_common.is_solid`), an `uncoated_solid` object or the ring outside the window. Elements whose final material
+  is in `definition_common.EMPTY_MATERIALS` (a hole painted as vacuum) are taken out of film and uncoated objects, so hole
+  walls are coated. Faces on the window sides never carry film; a film ends there, free. A planar film ignores materials: cut
+  its holes out of the coated object (a difference).
 - Mirror planes (`core.mirror`, 3D type): the free edge on the plane is the even wave, the only one found. The drawn film is
   1 / `solver.mirror_factor` (2 per plane) of the whole: masses are of the whole film (multiply by it, once, where a mode's
   `effective_mass` is read), areas, volumes and the optical pull per amplitude of the drawn part.
@@ -72,13 +78,11 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
 - Energies of a run in time are measured from the film at rest and differences only enter (`energy_remainder`,
   `mean_potential_change` of `laws.py`): never subtract two total energies, waves of 1e-13 m would drown.
 - Self-tests type the liquid and the coefficient (float64 settings): material arrays are float32.
-
 - Temperature (field, equation, source slot and `extra` entry all named 'temperature'): theta = T - T0 [K], T0 the setting
   `temperature`. Superflow carries no entropy, the gas stays at p0, T0. Its energy rho d c theta^2 / T0 is NOT in
   `total_energy` or m_eff: with the losses of `FilmHeat.losses`, 2 Im omega x (film + thermal energy) = their sum.
 - The injected temperature has one value per mesh node, then per mesh edge; a film reads it at its own `dof_entities`
   (the trace on its edges or faces). Only the thickness at rest follows it, the waves use the helium at T0.
-
 - Light: the study order is background, optical solve, `apply_optical_loads`, film waves. The optical model never contains the
   film (thin film; `thickness_error` estimates, nothing is corrected) and shares its mesh. A film without an enabled
   `optomechanical_coupling` is a background physics: solved before the light, so `optical_deformation` refuses it.

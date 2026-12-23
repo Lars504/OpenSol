@@ -1,17 +1,20 @@
 """Field vocabulary of the superfluid film types (thickness, thickness change, velocity potential, superfluid velocity) and
 FilmLineRenderer, the (nx, 1) window renderer of a 1D film; triangle meshes use fem.renderer.FEMFieldRenderer."""
 from ...core.renderer import FieldInfo, PhysicsRenderer
+from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES,
+                             TIME_DEPENDENT_STUDY)
 
-# studies that solve a wave (model.schema names, not imported by the runtime layer); the stationary one has none
-WAVE_STUDIES = ('eigenfrequency', 'frequency_response', 'optomechanics', 'quantum_noise', 'time_dependent')
+# studies that solve a wave; the stationary one has none
+WAVE_STUDIES = (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, *OPTOMECHANICAL_STUDIES, TIME_DEPENDENT_STUDY)
 STATE_FIELD_NAMES = ('film_thickness', 'film_eta_re', 'film_eta_im', 'film_eta_abs')   # state(): per mesh element
 _AXIS_TEXTS = {'x': 'x', 'y': 'y', 'z': 'z', 's': 'along the outline', 'phi': 'around the axis'}
 
 
 def film_field_infos(axes, wave_study=False) -> dict:
     """FieldInfo per field, velocities with the components `axes` (FilmSpace.gradient_names; a line keeps 'y', 0).
-    wave_study: the run solves a wave, whose thickness change is then the field shown first. Parities: a film is even about
-    a mirror plane of the model."""
+    wave_study: the run solves a wave, whose thickness change is then its main field; a type's output_fields, listed
+    before a study is known, name the thickness, which every study has. Parities: a film is even about a mirror plane of
+    the model; components along and around an outline are mirrored with it."""
     def wave(name, label, unit, signed=True, cmap='RdBu_r', primary=False, parity='scalar'):
         return FieldInfo(name, label, unit=unit, signed=signed, cmap=cmap, primary=primary, requires_study=WAVE_STUDIES,
                          parity=parity if signed else '')
@@ -29,7 +32,7 @@ def film_field_infos(axes, wave_study=False) -> dict:
         for part, text in (('re', 'real'), ('im', 'imaginary')):
             infos.append(wave(f'film_velocity_{axis}_{part}',
                               f'Superfluid velocity {_AXIS_TEXTS[axis]} ({text} part)', 'm/s',
-                              parity=f'polar_{axis}' if axis in 'xyz' else ''))
+                              parity=f'polar_{axis}' if axis in 'xyz' else 'scalar'))
     infos.append(wave('film_velocity_abs', 'Superfluid speed amplitude', 'm/s', signed=False, cmap='viridis'))
     infos.append(FieldInfo('film_velocity_background', 'Speed of the flow of vortices and persistent currents', unit='m/s',
                            cmap='viridis'))

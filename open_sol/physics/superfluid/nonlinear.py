@@ -645,6 +645,11 @@ class FilmTimeStepper:
         return self._rest.thickness + self._now.eta
 
     @property
+    def background_velocity(self):
+        """(m, q, c) v0 [m/s] of the last step (None: no such flow), also of a restored snapshot."""
+        return self._rest.velocity
+
+    @property
     def volume_change(self) -> float:
         """[m^3] since the start (0 up to roundoff for a film without a held edge)."""
         return float(self.areas @ (self.thickness - self._start_thickness))
@@ -686,14 +691,15 @@ class FilmTimeStepper:
         """What restore_solution needs to go on from here (None before the start)."""
         if self._now is None:
             return None
-        return {'rest': self._rest, 'now': self._now, 'rates': list(self._rates),
+        return {'rest': self._rest, 'now': (self._now.eta, self._now.phi), 'rates': list(self._rates),
                 'ledger': {name: getattr(self, name) for name in self._LEDGER}}
 
     def restore_solution(self, state) -> None:
         if state is None:
             self._now, self.steps = None, 0
             return
-        self._rest, self._now, self._rates = state['rest'], state['now'], list(state['rates'])
+        self._rest, self._rates = state['rest'], list(state['rates'])
+        self._now = self._state(*state['now'])
         for name, value in state['ledger'].items():
             setattr(self, name, value)
 

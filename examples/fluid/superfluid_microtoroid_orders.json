@@ -1,0 +1,55 @@
+{
+  "title": "Third sound of a silica microtoroid by the number of crests around it (superfluid_film_axisymmetric)",
+  "description": "The waves of a helium film that covers a glass toroid, for 0 to 8 crests around the axis, from one drawing of the cross-section.\n\n### Model\n- Drawing: half of a cut through a round object, axis on the left. A silica membrane, `t_membrane` = 2 um thick, ends in a ring of 3 um radius (`rim`); a silicon post carries it.\n- `coating`: 10 nm of helium on membrane and rim as one film that runs from the axis over the top, around the rim and back along the underside to the post. No helium crosses the junction with the post.\n- Each wave has `m_order` crests around the axis (azimuthal order); the study sweeps it. The computation stays two-dimensional: every order is one small problem on the outline.\n- Library data: van der Waals coefficient of silica, helium at 0.5 K.\n\n### Sweep tab\n\n| Value | Meaning |\n|---|---|\n| `f_1`, `f_2`, `f_3` | the three lowest frequencies of each order |\n| `m_eff_1` | effective mass of the lowest one |\n\n### What to expect\n- More crests around the axis mean shorter waves and higher frequencies. For many crests the lowest wave runs along the rim, where the way around is longest, and `f_1` grows nearly in proportion to `m_order`.\n- Order 0 has no waves around the axis: helium moves in rings between top and underside.\n- Which waves light in the rim can see depends on their height there: see `superfluid_microdisk_g0`.\n\n### Curves & tables tab\n`along_the_film` is the wave against the distance along the film, from the post along the underside, around the rim and over the top to the axis.\n\n### Notes\n- No reference. For a sphere and a flat disk the same model agrees with closed forms (self-tests `superfluid_film_sphere`, `superfluid_film_outline_disk`).\n- Dimensions are typical, not those of a certain device. The rim meets the membrane at sharp inner corners; helium that collects in such corners is not modelled.\n- The field view shows the drawn half: with a swept order it does not know the sign on the other side of the axis. Type a number as azimuthal order and it draws both halves.",
+  "version": 2,
+  "parameters": [
+    {"name": "m_order", "expression": 0, "description": "crests around the axis; swept"},
+    {"name": "R_ring", "expression": "25*um", "description": "distance of the rim's centre from the axis [m]"},
+    {"name": "r_rim", "expression": "3*um", "description": "radius of the rim's cross-section [m]"},
+    {"name": "t_membrane", "expression": "2*um", "description": "thickness of the membrane [m]"},
+    {"name": "R_post", "expression": "10*um", "description": "radius of the silicon post [m]"},
+    {"name": "z_mid", "expression": "11*um", "description": "height of the middle of membrane and rim [m]"},
+    {"name": "d_film", "expression": "10*nm", "description": "mean thickness of the film [m]"}
+  ],
+  "domain": {"size_x": "32*um", "size_y": "20*um"},
+  "geometry": [
+    {"name": "post", "kind": "rectangle",
+     "params": {"x0": 0.0, "y0": 0.0, "x1": "R_post", "y1": "z_mid - t_membrane/2"}},
+    {"name": "membrane", "kind": "rectangle",
+     "params": {"x0": 0.0, "y0": "z_mid - t_membrane/2", "x1": "R_ring", "y1": "z_mid + t_membrane/2"}},
+    {"name": "rim", "kind": "circle", "params": {"cx": "R_ring", "cy": "z_mid", "r": "r_rim"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "silicon", "library": "silicon", "properties": {}, "dispersion": null, "selection": ["post"]},
+    {"name": "silica", "library": "silica", "properties": {}, "dispersion": null, "selection": ["membrane", "rim"]}
+  ],
+  "physics": [
+    {
+      "name": "film",
+      "type": "superfluid_film_axisymmetric",
+      "settings": {"azimuthal_order": "m_order", "temperature": 0.5, "mean_thickness": "d_film"},
+      "features": [
+        {"name": "coating", "type": "film", "selection": ["membrane", "rim"], "params": {}, "enabled": true},
+        {"name": "modes", "type": "resonance_table", "selection": [], "params": {}, "enabled": true},
+        {"name": "film_at_rest", "type": "film_table", "selection": [], "params": {}, "enabled": true},
+        {"name": "along_the_film", "type": "film_profile", "selection": [], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "0.8*um"}],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "eigenfrequency", "settings": {"n_resonances": 3},
+            "stored_fields": ["film.film_eta_re"],
+            "sweep": {"parameter": "m_order", "values": [0, 1, 2, 3, 4, 5, 6, 7, 8]}},
+  "derived_values": [
+    {"name": "f_1", "expression": "frequency", "selection": [], "operation": "at", "source": "film.modes", "at": 0},
+    {"name": "f_2", "expression": "frequency", "selection": [], "operation": "at", "source": "film.modes", "at": 1},
+    {"name": "f_3", "expression": "frequency", "selection": [], "operation": "at", "source": "film.modes", "at": 2},
+    {"name": "m_eff_1", "expression": "effective_mass", "selection": [], "operation": "at", "source": "film.modes",
+     "at": 0}
+  ],
+  "analytic_curves": []
+}

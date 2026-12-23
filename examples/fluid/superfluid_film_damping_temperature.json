@@ -1,0 +1,54 @@
+{
+  "title": "What damps third sound: evaporation and heat into the glass against temperature (superfluid_film)",
+  "description": "The quality factor of the lowest wave of a helium film between 0.3 and 1.2 K, split into the ways in which the wave loses energy.\n\n### Model\n- A strip of silica, `L_strip` = 20 um long, under `d_film` = 10 nm of helium (1D model).\n- Only the superfluid moves, and it carries no heat. Where a wave piles it up the film gets colder, where it leaves the film gets warmer.\n- `warm_and_cold` makes the temperature of the film an unknown.\n- `evaporation`: warm places evaporate helium, cold ones collect it.\n- `glass`: heat crosses into the glass with a conductance `h_1` T^3 (thermal boundary or Kapitza resistance). **The value of `h_1` is an illustration, not a measurement**: published values differ by a factor of 10 to 100. Type your own.\n- All helium data (entropy, heat capacity, vapour pressure, superfluid fraction) come from the tables of the bulk liquid at `T_film`, which the study sweeps.\n\n### Sweep tab\n\n| Value | Meaning |\n|---|---|\n| `Q_total` | quality factor of the wave with all losses |\n| `Q_evaporation` | what evaporation alone would leave |\n| `Q_glass` | what the heat into the glass alone would leave |\n| `f_wave` | frequency, about 70 kHz |\n| `T_per_nm` | temperature change per nanometre of wave height |\n\n1 / `Q_total` is the sum of the inverse single values.\n\n### What to expect\n- The vapour pressure rises steeply with temperature, by about nine orders of magnitude over this range. In the cold there is hardly any gas and the glass takes the heat, above roughly half a kelvin evaporation does.\n- Loss is largest where heat escapes in about one period of the wave. If it escapes much faster the film keeps its temperature, if much slower no heat is lost: the curve of Q is not monotonic.\n- Near 1.2 K so much entropy and vapour is around that Q falls again.\n\n### Notes\n- No reference: the bulk tables miss the extra entropy of the ripples on a thin film at low temperature, and the size of `h_1` is a guess.\n- The gas is taken as large and at rest. In a small closed cell the pressure of the gas follows the wave and the loss is smaller.\n- `target_frequency` must be above 0 here: at 0 Hz the solver would find the slow decay of temperature differences.",
+  "version": 2,
+  "parameters": [
+    {"name": "L_strip", "expression": "20*um", "description": "length of the strip [m]"},
+    {"name": "d_film", "expression": "10*nm", "description": "thickness of the film [m]"},
+    {"name": "T_film", "expression": 0.5, "description": "temperature of film, glass and gas [K]; swept"},
+    {"name": "h_1", "expression": 30.0, "description": "conductance into the glass at 1 K [W/(m^2 K)]; illustrative"},
+    {"name": "alpha_si", "expression": 2.6e-24, "description": "van der Waals coefficient of silica [m^5/s^2]"},
+    {"name": "f_target", "expression": "sqrt(3*alpha_si/d_film**3)/(2*L_strip)", "description": "frequency of the lowest wave without losses at 0 K [Hz]"}
+  ],
+  "domain": {"size_x": "L_strip", "size_y": null},
+  "geometry": [],
+  "selections": [],
+  "materials": [
+    {"name": "silica", "library": "silica", "properties": {}, "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "film",
+      "type": "superfluid_film",
+      "settings": {"helium_properties": "by_temperature", "temperature": "T_film", "mean_thickness": "d_film",
+                   "target_frequency": "f_target"},
+      "features": [
+        {"name": "coating", "type": "film", "selection": ["all"], "params": {"alpha_vdw": "alpha_si"}, "enabled": true},
+        {"name": "warm_and_cold", "type": "film_temperature", "selection": [], "params": {}, "enabled": true},
+        {"name": "evaporation", "type": "evaporation", "selection": [], "params": {}, "enabled": true},
+        {"name": "glass", "type": "substrate_conductance", "selection": ["all"], "params": {"conductance": "h_1*T_film**3"},
+         "enabled": true},
+        {"name": "modes", "type": "resonance_table", "selection": [], "params": {}, "enabled": true},
+        {"name": "losses", "type": "loss_table", "selection": [], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "mesh", "kind": "tensor", "mode": "uniform", "dx": "L_strip/40"}],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "eigenfrequency", "settings": {"n_resonances": 1},
+            "stored_fields": ["film.film_eta_re", "film.film_temperature_abs"],
+            "sweep": {"parameter": "T_film",
+                      "values": [0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2]}},
+  "derived_values": [
+    {"name": "Q_total", "expression": "q_total", "selection": [], "operation": "at", "source": "film.losses", "at": 0},
+    {"name": "Q_evaporation", "expression": "q_evaporation", "selection": [], "operation": "at", "source": "film.losses",
+     "at": 0},
+    {"name": "Q_glass", "expression": "q_substrate", "selection": [], "operation": "at", "source": "film.losses", "at": 0},
+    {"name": "f_wave", "expression": "frequency", "selection": [], "operation": "at", "source": "film.losses", "at": 0},
+    {"name": "T_per_nm", "expression": "temperature_per_thickness*1e-9", "selection": [], "operation": "at",
+     "source": "film.losses", "at": 0}
+  ],
+  "analytic_curves": []
+}

@@ -1,7 +1,8 @@
 """The physics type 'superfluid_film_axisymmetric': a superfluid film on the outline of solids of revolution drawn in the
 (r, z) plane, at one azimuthal order (solver_outline)."""
 from ...core.constants import TRIANGLE_MESH
-from ...model.definition_helpers import axisymmetric_issues, enabled_feature_entities, on_triangles
+from ...model.definition_helpers import (AXISYMMETRIC, AXISYMMETRIC_SPACE_SETTINGS, GEOMETRY_SETTING,
+                                         axisymmetric_issues, enabled_feature_entities, on_triangles)
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, FeatureType, Issue, Param,
                              PhysicsType, feature_path)
 from .definition_common import (AXISYMMETRIC_TYPE_NAME, AZIMUTHAL_ORDER, COMMON_SETTINGS, FILM_FEATURE, LOAD_FEATURES,
@@ -15,6 +16,12 @@ from .renderer import STATE_FIELD_NAMES, film_field_infos
 from .solver import ALPHA_ARRAY
 
 UNCOATED_FEATURE = 'uncoated_solid'
+_GEOMETRY = Param(
+    GEOMETRY_SETTING, 'choice', AXISYMMETRIC, label='Geometry', choices=(AXISYMMETRIC,),
+    choice_labels=((AXISYMMETRIC, 'Axisymmetric (r, z)'),),
+    help='Always axisymmetric: (r, z) half plane about the x_lo edge (x = r >= 0, y = z). Exists so that coupled physics '
+         'and views see an axisymmetric partner.',
+    tip='The drawing is half of a cut through a round object, rotated about the left edge of the domain.')
 _COATED_FACES = ('coat_top', 'coat_side', 'coat_underside')
 _FACE_TEXTS = {'coat_top': ('Top faces', 'facing up (within 45 degrees of +z)'),
                'coat_side': ('Side walls', 'facing outwards or inwards (steeper than 45 degrees)'),
@@ -61,7 +68,9 @@ FEATURES = (
         description='The film lies on the outline of the selected objects where the other side is empty: not against '
                     'another selected object, an object whose material is a solid (it has elastic data or a van der Waals '
                     'coefficient) or one named by an uncoated_solid feature, and not on the sides of the drawing. '
-                    'Objects of one feature or of several join into one film where they touch.'),
+                    'Where an object with the material vacuum, air or helium_4 cuts into a selected object (a hole), '
+                    'the wall of the hole is coated too. Objects of one feature or of several join into one film where '
+                    'they touch.'),
     UNCOATED_SOLID, held_edge_feature(allow_interior=False), *LOAD_FEATURES, *RESULT_FEATURES, PROFILE_FEATURE,
     *topic_features(AXISYMMETRIC_TYPE_NAME))
 
@@ -70,9 +79,9 @@ def _create(ctx, physics_spec, values):
     from .solver_outline import AxisymmetricFilmPhysics
     if ctx.domain.grid_kind != TRIANGLE_MESH:
         raise ValueError(f"{AXISYMMETRIC_TYPE_NAME} '{physics_spec.name}' needs a triangles mesh")
-    solids, _, others = substrate_masks(ctx)
+    solids, empty, others = substrate_masks(ctx)
     solver = AxisymmetricFilmPhysics(ctx.domain, azimuthal_order=values['azimuthal_order'], solids=solids,
-                                     others=others, **solver_settings(ctx, physics_spec, values))
+                                     empty=empty, others=others, **solver_settings(ctx, physics_spec, values))
     return set_up_topics(ctx, solver, physics_spec, values)
 
 
@@ -125,7 +134,7 @@ AXISYMMETRIC_FILM = PhysicsType(
             'third-sound waves on it by their number of crests around the axis, with frequency and effective mass. Draw the '
             'cross-section on a triangle mesh.',
     group='fluid',
-    settings=(AZIMUTHAL_ORDER, *COMMON_SETTINGS, *topic_settings()),
+    settings=(_GEOMETRY, AZIMUTHAL_ORDER, *COMMON_SETTINGS, *topic_settings()),
     features=FEATURES,
     material_properties=MATERIAL_PROPERTIES,
     material_schema={ALPHA_ARRAY: 0.0},
@@ -141,7 +150,8 @@ AXISYMMETRIC_FILM = PhysicsType(
     memory_estimate=memory_estimate,
     time_estimate=time_estimate,
     dimensions=(2,),
-    spaces_2d=('axisymmetric',),
+    spaces_2d=(AXISYMMETRIC,),
+    space_settings=AXISYMMETRIC_SPACE_SETTINGS,
     scalar_outputs=lambda settings_values, physics_spec: scalar_names(topic_scalars()),
     scalar_outputs_help=scalars_help(topic_scalars()),
     solver_roles=SOLVER_ROLES,

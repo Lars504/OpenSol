@@ -17,7 +17,8 @@ and RingFlow (the part of such a flow that is uniform around the axis, on an out
 # rho = psi - sum S is smooth on the mesh also for a vortex much closer to an edge than an element. rho solves
 #   int (1/D) grad rho . grad w = -sum_h w_h (Gamma_h + kappa sum_(images in h) n_i) - sum_p c_p int [(D^-1/2 - D_p^-1/2)
 #   grad ln r_p - ln(r_p / l) grad D^-1/2] . grad w,      rho = c_h - sum S on the lines;
-# the delta functions cancel, the integral is 0 on a uniform film.
+# the delta functions cancel, the integral is 0 on a uniform film. (A vortex on a film part that itself lies in hole h of
+# another part counts there with -n_i: its logarithm turns around h too, its flow does not.)
 #
 # Kinetic energy of the film outside cores of radius a0 (hollow cores, no energy of their own):
 #   E = -(1/2) sum_h c_h Gamma_h - (kappa / 2) sum_i n_i [kappa n_i D_i ln(a0 / l) / (2 pi) + psi_i],
@@ -96,6 +97,11 @@ class FilmEdges:
         count = EDGE_SEGMENTS if self.curved.any() else 1
         points = along(np.linspace(0.0, 1.0, count + 1))
         self._starts, self._ends = points[:, :-1].reshape(-1, 2), points[:, 1:].reshape(-1, 2)
+        self.mismatch = 0.0           # [m] mesh edges against the drawn curves: a place this close to an edge may miss the mesh
+        for number in np.unique(mesh.edge_curve[self.edges[self.curved]]):
+            own = points[self.curved & (mesh.edge_curve[self.edges] == number)].reshape(-1, 2)
+            apart = np.linalg.norm(own - mesh.curves[number].project(own), axis=1).max()
+            self.mismatch = max(self.mismatch, float(apart))
         self._edge_of_segment = np.repeat(np.arange(len(self.edges)), count)
         self._loop_starts = np.searchsorted(self.loop_of_edge[self._edge_of_segment], np.arange(self.n_loops))
         self.dofs = [dofs.edge_dofs(self.edges[self.loop_of_edge == number]) for number in range(self.n_loops)]
@@ -384,14 +390,19 @@ class FilmFlow:
         thickness = self.interpolate(self.mass_thickness, elements, reference)
         owners = np.arange(len(positions))
         sources, coefficients = positions, CIRCULATION_QUANTUM * quanta * np.sqrt(thickness) / _TWO_PI
-        held = circulations.copy()
+        turns = quanta
         if self.images and len(positions):
-            usable, mirrored, hole = edges.images(positions)
+            usable, mirrored, _ = edges.images(positions)
             sources = np.concatenate([sources, mirrored[usable]])
             coefficients = np.concatenate([coefficients, -coefficients[usable]])
             owners = np.concatenate([owners, np.flatnonzero(usable)])
-            inner = usable & (hole >= 0)
-            np.add.at(held, hole[inner], CIRCULATION_QUANTUM * quanta[inner])
+            turns = np.concatenate([quanta, -quanta[usable]])
+        held = circulations.copy()
+        if len(edges.holes) and len(sources):       # logarithms in a hole: images, vortices of a film part inside it
+            inside = edges.enclosing(sources)[:, edges.holes]
+            part = space.component_of_dof[space.element_dofs[elements, 0]]                      # not in its own holes
+            inside[:len(positions)] &= part[:, None] != edges.part_of_loop[edges.holes]
+            held -= CIRCULATION_QUANTUM * (turns @ inside)
         no_core = np.zeros(len(sources))
         fixed, load = np.zeros(space.n_dofs), np.zeros(space.n_dofs)
         if len(sources):
@@ -464,12 +475,8 @@ class RingFlow:
         return np.where(space.forward, r[:, 0], r[:, 1]), np.where(space.forward, r[:, 1], r[:, 0])
 
     def axis_elements(self) -> np.ndarray:
-        """(parts,) film element at which each film part reaches the axis, -1 for one that does not."""
-        radii = np.min(self._ends(), axis=0)
-        touching = np.flatnonzero(radii <= AXIS_REACH * self.space.radius.max())
-        result = np.full(self.space.n_components, -1, dtype=np.int64)
-        result[self.part[touching]] = touching
-        return result
+        """Int film elements that touch the axis: up to two per film part."""
+        return np.flatnonzero(np.min(self._ends(), axis=0) <= AXIS_REACH * self.space.radius.max())
 
     def _on_top(self, radius, part) -> int:
         """Film element of the highest upward face at this radius."""

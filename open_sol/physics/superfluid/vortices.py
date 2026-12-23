@@ -274,12 +274,12 @@ class FilmVortices:
 
     def _axis_cores(self, quanta) -> np.ndarray:
         """(m, 1) solid-body radius [m] around the axis: 0 on a film part that does not reach it."""
-        currents = [abs(own) * (radii is None) for own, (_, _, radii, _) in zip(quanta, self._rings)]
-        parts = np.array([part - 1 for _, _, _, part in self._rings], dtype=np.int64)
-        strongest = np.bincount(parts, currents, minlength=self.rings.space.n_components)
-        nearest = self.rings.axis_elements()                       # per part, -1: does not reach the axis
-        cores = np.where(nearest >= 0, self._cores(np.maximum(nearest, 0), strongest), 0.0)
-        return cores[self.rings.part][:, None]
+        rings = self.rings
+        poles = rings.axis_elements()
+        around = np.abs(rings.circulation(quanta)[poles]).max(axis=1) / CIRCULATION_QUANTUM
+        cores = np.zeros(rings.space.n_components)
+        np.maximum.at(cores, rings.part[poles], self._cores(poles, around))
+        return cores[rings.part][:, None]
 
     def _present_velocity(self) -> np.ndarray:
         """(m, q, 2) v0 [m/s] of the vortices where they are, kept (read-only) until they move or the film changes."""

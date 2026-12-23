@@ -200,7 +200,9 @@ def _check_outline_disk(results_by_name):
 
 # ---- superfluid_film_sphere: a sphere coated all over (half circle about the axis, curved edges, both poles): eta =
 # P_l^m, k^2 = l (l + 1) / R^2, l >= max(m, 1); the surface tension term of the model is sigma lap eta
+# A ring hole painted as air inside it: its wall is a film part of its own with faster waves (m = 1: k > 1 / r_outer = 5 / R)
 _SPHERE_RADIUS, _SPHERE_DEGREES = 5e-6, (1, 2, 3)
+_HOLE_INNER, _HOLE_OUTER, _HOLE_HEIGHT = 0.05 * _SPHERE_RADIUS, 0.2 * _SPHERE_RADIUS, 0.15 * _SPHERE_RADIUS
 
 
 def _sphere_spec(order):
@@ -209,7 +211,10 @@ def _sphere_spec(order):
                  _triangles(_SPHERE_RADIUS / 10.0), _OUTLINE, {'azimuthal_order': order},
                  [_film('sphere'), FeatureSpec(_TABLE, 'resonance_table'), FeatureSpec('rest', 'film_table')],
                  _modes_study(len(_SPHERE_DEGREES)),
-                 [GeometrySpec('sphere', 'circle', {'cx': 0.0, 'cy': side, 'r': _SPHERE_RADIUS})])
+                 [GeometrySpec('sphere', 'circle', {'cx': 0.0, 'cy': side, 'r': _SPHERE_RADIUS}),
+                  GeometrySpec('hole', 'rectangle', {'x0': _HOLE_INNER, 'y0': side, 'x1': _HOLE_OUTER,
+                                                     'y1': side + _HOLE_HEIGHT})],
+                 [MaterialSpec('air', library='air', selection=['hole'])])
 
 
 def _sphere_specs():
@@ -225,7 +230,11 @@ def _check_sphere(results_by_name):
         if len(found) == len(expected):
             checks.add_error(f'{name}_frequency', float(np.abs(found / expected - 1.0).max()), 2e-4,
                              found=found.tolist(), expected=expected.tolist())
-        checks.add_relative(f'{name}_area', _column(results, 'area', 'rest')[0], 4.0 * math.pi * _SPHERE_RADIUS ** 2, 1e-4)
+        areas = np.sort(_column(results, 'area', 'rest'))
+        checks.add(f'{name}_parts', len(areas) == 2, len(areas))
+        checks.add_relative(f'{name}_area', areas[-1], 4.0 * math.pi * _SPHERE_RADIUS ** 2, 1e-4)
+        checks.add_relative(f'{name}_hole_wall', areas[0], 2.0 * math.pi * (_HOLE_INNER + _HOLE_OUTER)
+                            * (_HOLE_OUTER - _HOLE_INNER + _HOLE_HEIGHT), 1e-9)
         _add_equipartition(checks, name, results)
     return checks.result()
 
@@ -380,7 +389,7 @@ SUPERFLUID_FILM_CASES = (
     SelfTestCase(
         'superfluid_film_sphere', 'Superfluid film: waves around a sphere (r, z)',
         'A sphere of 5 um radius coated all over, orders 0 and 1: k^2 = l (l + 1) / R^2 for l = 1, 2, 3 to 2e-4 (curved '
-        'edges, both poles), the coated area 4 pi R^2 to 1e-4.',
+        'edges, both poles), the coated area 4 pi R^2 to 1e-4, and the coated wall of a hole inside it.',
         _sphere_specs, _check_sphere),
     SelfTestCase(
         'superfluid_film_driven', 'Superfluid film: damped strip driven by a pressure (1D)',

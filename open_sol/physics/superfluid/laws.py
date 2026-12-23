@@ -24,7 +24,7 @@ CIRCULATION_QUANTUM = PLANCK / HELIUM_4_MASS        # kappa_4 = h / m_4 [m^2/s],
 STANDARD_GRAVITY = 9.80665                          # [m/s^2], defined value (3rd CGPM 1901)
 NEWTON_STEPS = 60                                   # of the retarded equilibrium thickness (a few are used)
 NEWTON_TOLERANCE = 1e-14
-_SERIES_STEP = 1e-2                                 # |step / h| below which energy_remainder of a retarded law expands
+_SERIES_STEP = 1e-3                                 # |step / h| below which energy_remainder of a retarded law expands
 _UNIT_GAUSS = tuple(0.5 * (values + shift) for values, shift in zip(np.polynomial.legendre.leggauss(4), (1.0, 0.0)))
 #                                                     points and weights on [0, 1]
 

@@ -126,10 +126,13 @@ def _check_waves(results_by_name):
     # limits: (losses, closed omega, tolerance)
     k, isothermal = _wavenumber(1), _FRACTION * _THICKNESS * _wavenumber(1) ** 2 * _force(_wavenumber(1))
     adiabatic = isothermal + _FRACTION * k ** 2 * _TEMPERATURE * _ENTROPY ** 2 / _SPECIFIC_HEAT
-    fast = isothermal * (1.0 + _TEMPERATURE * _ENTROPY / _coefficients()['heat']) ** 2
+    # the gas conducts in proportion to the evaporation: its share 2 (R T0 / L*)^2 (3 %) of L*^2 K / T0 stays at any rate
+    heat = _coefficients()['heat']
+    gas = 2.0 * (_GAS * _TEMPERATURE / heat) ** 2
+    fast = isothermal * (1.0 + _TEMPERATURE * _ENTROPY / (heat * (1.0 + gas))) ** 2
     for name, losses, squared, tolerance in (('isothermal_limit', {'conductance': 1e9}, isothermal, _TOLERANCE),
                                              ('adiabatic_limit', {'conductance': 1e-4}, adiabatic, _TOLERANCE),
-                                             ('fast_evaporation_limit', {'evaporation': 150.0}, fast, 1e-4)):
+                                             ('fast_evaporation_limit', {'evaporation': 150.0}, fast, 2e-5)):
         omega = math.sqrt(squared)
         checks.add_relative(name, _mode(_heated_film(**losses)[0], complex(omega)).omega.real, omega, tolerance)
 

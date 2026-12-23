@@ -4,8 +4,9 @@ triangle mesh, at one azimuthal order m."""
 # elements on both sides of each film edge (one value per element, the mean of the edges it touches); exact values along
 # the film come from the film_profile feature (arc_profile).
 # A face of the solid carries film where the other side is neither solid nor another object that is solid and uncoated
-# (uncoated_solid features, objects with a solid's material data) nor the absorbing ring of an optical model. Edges on
-# the window sides have no vacuum: a film that reaches one ends there with no flux, as on a mirror plane.
+# (uncoated_solid features, objects with a solid's material data) nor the absorbing ring of an optical model. A selected
+# object that another material makes empty (a hole painted as vacuum) is empty there: its wall carries film. Edges on the
+# window sides have no vacuum: a film that reaches one ends there with no flux, as on a mirror plane.
 # Order m: fields ~ exp(-j m phi), energies and masses are those of the travelling wave (space_curve header).
 import math
 
@@ -26,18 +27,20 @@ _OPPOSITE = -0.5                           # n_i . n_j below which two faces loo
 
 class AxisymmetricFilmPhysics(SuperfluidFilmBase):
     """Module header. x of the drawing = r, y = z (up); held data: mesh edges of a window side the film ends on; solids:
-    bool per element, objects that are solid (they carry no film unless a film feature selects them); others: (name,
-    bool per element) of materials that say nothing about being solid."""
+    bool per element, objects that are solid (they carry no film unless a film feature selects them); empty: bool per
+    element, places a material makes empty; others: (name, bool per element) of materials that say nothing about being
+    solid."""
 
     name = 'superfluid_film_axisymmetric'
     axisymmetric = True
 
-    def __init__(self, domain, *, azimuthal_order=0, solids=None, others=(), **settings):
+    def __init__(self, domain, *, azimuthal_order=0, solids=None, empty=None, others=(), **settings):
         if int(azimuthal_order) != azimuthal_order or azimuthal_order < 0:
             raise ValueError(f'superfluid film: azimuthal_order must be an integer >= 0, got {azimuthal_order!r}')
         self.azimuthal_order = int(azimuthal_order)
         self._faces = {}                   # film feature -> (top, side, underside) bool
         self._uncoated = [] if solids is None else [np.asarray(to_host(solids), dtype=bool)]
+        self._empty = None if empty is None else np.asarray(to_host(empty), dtype=bool)
         self._others = tuple(others)
         self._edges = None
         super().__init__(domain, **settings)
@@ -50,13 +53,20 @@ class AxisymmetricFilmPhysics(SuperfluidFilmBase):
         """Solid (bool per element) whose free top, side and underside faces (faces: bool each) carry the film."""
         if not any(faces):
             raise ValueError(f"{self.label}: '{name}' coats no face (coat_top, coat_side or coat_underside)")
+        mask = self._window_values(mask).astype(bool)
+        if self._empty is not None:
+            mask = mask & ~self._empty
+        if not mask.any():
+            raise ValueError(f"{self.label}: '{name}' selects no solid element (its objects lie outside the drawing or "
+                             'hold vacuum, air or helium)')
         super().add_region(name, mask, alpha)
         self._faces[name] = tuple(bool(face) for face in faces)
 
     def add_uncoated(self, mask) -> None:
         """Solid that carries no film: faces against it are not free (bool per element)."""
         self._check_open('uncoated solid')
-        self._uncoated.append(self._window_values(mask).astype(bool))
+        mask = self._window_values(mask).astype(bool)
+        self._uncoated.append(mask if self._empty is None else mask & ~self._empty)
 
     @property
     def n_grid_elements(self) -> int:

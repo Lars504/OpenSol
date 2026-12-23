@@ -169,6 +169,7 @@ class SuperfluidFilmBase(PhysicsSolver):
         self.material_schema = {ALPHA_ARRAY: 0.0}
         self.runtime_warnings, self.finalize_warnings, self.finalize_notes = [], [], []
         self.n_solves = 0                      # static solves
+        self.state_revision = 0                # changes of the shown state (coupling_term.state_revisions)
         self.counters = {'static_solves': 0, 'newton_iterations': 0, 'eigen_solves': 0, 'operator_applications': 0,
                          'driven_solves': 0}
         self.records = []                      # .reset(), .sample(solver, response) per driven frequency
@@ -290,10 +291,6 @@ class SuperfluidFilmBase(PhysicsSolver):
 
     def work_counters(self) -> dict:
         return dict(self.counters)
-
-    @property
-    def state_revision(self) -> int:
-        return self.n_solves
 
     @property
     def label(self) -> str:
@@ -515,6 +512,7 @@ class SuperfluidFilmBase(PhysicsSolver):
         self._profile, self._last_thickness = profile, profile.thickness
         self._film = None
         self.n_solves += 1
+        self.state_revision += 1
         self.counters['static_solves'] += 1
         self.counters['newton_iterations'] += profile.iterations
         self._static_checks(profile)
@@ -693,11 +691,13 @@ class SuperfluidFilmBase(PhysicsSolver):
     def show(self, wave) -> None:
         """Make a ShownWave (None: no wave) the one the fields show."""
         self.shown = wave
+        self.state_revision += 1
         self._publish()
 
     def show_later(self, wave) -> None:
         """show(), with the element fields computed when state() is read (every step of a time-dependent run)."""
         self.shown, self._fields_outdated = wave, True
+        self.state_revision += 1
 
     def shown_label(self) -> str | None:
         if self.shown is not None:
@@ -726,7 +726,10 @@ class SuperfluidFilmBase(PhysicsSolver):
     def element_field(self, component) -> np.ndarray:
         """Real (m,) values per film element of any component: means of nodal ones, or the velocity's."""
         if component == 'film_velocity_background':        # of the flow at rest (0 before the static solve)
-            flow = None if self._profile is None else self.background_velocity(self.static_space)
+            if self.time_stepper is not None and self.shown is not None:
+                flow = self.time_stepper.background_velocity
+            else:
+                flow = None if self._profile is None else self.background_velocity(self.static_space)
             return (np.zeros(self.static_space.n_elements) if flow is None else
                     np.sqrt(self.static_space.element_average((flow ** 2).sum(axis=-1))))
         if not component.startswith('film_velocity'):
@@ -781,6 +784,7 @@ class SuperfluidFilmBase(PhysicsSolver):
         self.shown = (None if state['eta'] is None else
                       ShownWave(state['eta'], state['phi_amplitude'], state['label'], state['resonance'],
                                 state['temperature']))
+        self.state_revision += 1
         self._publish()
 
     # ---- reads of the features ----

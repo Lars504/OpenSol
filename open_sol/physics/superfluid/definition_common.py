@@ -584,6 +584,13 @@ def film_fields(physics_spec) -> int:
     return 3 if enabled(physics_spec, FILM_TEMPERATURE_FEATURE) else 2
 
 
+def solves_waves(vctx, physics_spec) -> bool:
+    """Whether the study solves this film for waves, not only at rest (a background physics; a film without
+    optomechanical_coupling beside the light)."""
+    return vctx.spec.study.solves(physics_spec.name) and (
+        vctx.study_type not in OPTOMECHANICAL_STUDIES or bool(enabled(physics_spec, COUPLING_FEATURE)))
+
+
 def film_validation(vctx, physics_spec, values, order_m=0) -> list:
     """Issues every film type checks; order_m: azimuthal order."""
     path = ('physics', physics_spec.name)
@@ -600,13 +607,13 @@ def film_validation(vctx, physics_spec, values, order_m=0) -> list:
     if values['filling'] == RESERVOIR_HEIGHT and not values['gravity'] > 0.0:
         issues.append(Issue('error', path, 'a film fed from a bath needs gravity > 0: its thickness follows from the '
                                            'height above the level'))
-    study = vctx.study_type
-    if study in EIGEN_STUDIES and not values['target_frequency'] > 0.0:
+    study, waves = vctx.study_type, solves_waves(vctx, physics_spec)
+    if waves and study in EIGEN_STUDIES and not values['target_frequency'] > 0.0:
         damped = enabled(physics_spec, *DAMPING_FEATURES)
         if damped:
             issues.append(Issue('error', path, f"'{damped[0].name}' ({damped[0].type}) needs target_frequency > 0 in an "
                                                'eigen solve: at 0 Hz the damped film has relaxations, not waves'))
-    if study == FREQUENCY_RESPONSE_STUDY and not enabled(physics_spec, *DRIVE_FEATURES):
+    if waves and study == FREQUENCY_RESPONSE_STUDY and not enabled(physics_spec, *DRIVE_FEATURES):
         issues.append(Issue('error', path, 'nothing drives the film: a frequency response study needs a '
                                            f"{' or '.join(DRIVE_FEATURES)} feature"))
     issues += resolution_issues(vctx, physics_spec, values, path, order_m)
@@ -717,8 +724,8 @@ def resolution_issues(vctx, physics_spec, values, path, order_m=0) -> list:
     mesh, expected = vctx.mesh, _expected_film(vctx, physics_spec, values)
     if mesh is None or expected is None or vctx.study_type not in EIGEN_STUDIES + (FREQUENCY_RESPONSE_STUDY,):
         return []
-    if vctx.study_type in OPTOMECHANICAL_STUDIES and not enabled(physics_spec, COUPLING_FEATURE):
-        return []                              # a film at rest beside the light and other vibrations
+    if not solves_waves(vctx, physics_spec):
+        return []
     thickness, law = expected
     helium = helium_state(values)
     study = study_values(vctx.spec, vctx.registry, vctx.parameters)

@@ -9,10 +9,10 @@ import math
 import numpy as np
 
 from ...core.constants import TETRAHEDRON_MESH
-from ...model.schema import SelfTestCase
+from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks, no_runs
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
-                           RefinementSpec, SolverDefaultsSpec)
+                           RefinementSpec, SolverDefaultsSpec, StudySpec)
 from .selftests import (_ALPHA, _FLAT, _FRACTION, _PHYSICS, _RHO, _SIGMA, _TABLE, _THICKNESS, _add_equipartition, _column,
                         _film, _mass, _modes_study, _omega, _spec, _triangles)
 
@@ -167,6 +167,37 @@ def _check_sphere(results_by_name):
     return checks.result()
 
 
+# ---- superfluid_film_3d_time: the top of a slab through the whole model, 5 x 5 cells, a quarter period of its lowest wave
+_WAVE_HEIGHT, _WAVE_STEPS = 0.05 * _THICKNESS, 10
+
+
+def _wave_specs():
+    quarter, layer = 0.5 * math.pi / float(_omega(math.pi / _SIDE)), 0.2 * _SIDE
+    return {'top': _spec(
+        'a wave on top of a slab in time (3D)', DomainSpec(size_x=_SIDE, size_y=_SIDE, size_z=3.0 * layer), _tetrahedra(layer),
+        _SURFACE, {'time_step': quarter / _WAVE_STEPS},
+        [_film('slab', coated_faces='direction', direction_z=1.0, direction_angle=10.0),
+         FeatureSpec('start', 'initial_mode', [], {'amplitude': _WAVE_HEIGHT}), FeatureSpec('energy', 'energy_history')],
+        StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': quarter, 'n_snapshots': 1}),
+        [GeometrySpec('slab', 'box', {'x0': 0.0, 'y0': 0.0, 'z0': layer, 'x1': _SIDE, 'y1': _SIDE, 'z1': 2.0 * layer})])}
+
+
+def _check_wave(results_by_name):
+    checks, energy = SubChecks(), results_by_name['top'].result(_PHYSICS, 'energy')
+    total, kinetic = np.asarray(energy['values']), np.asarray(energy['kinetic'])
+    checks.add('steps', len(total) >= _WAVE_STEPS + 1, len(total))
+    checks.add_error('energy', float(np.abs(total / total[0] - 1.0).max()), 1e-7)
+    checks.add_error('volume', float(np.abs(energy['volume_change']).max()) / (_SIDE ** 2 * _THICKNESS), 1e-12)
+    # E = (1/2) m_eff omega^2 A^2 of the small wave; a wave cos(k x) along one side or any mix of the two of equal frequency
+    # has its crest in a corner: int eta^2 dA / A^2 between a^2 / 2 (one) and a^2 / 4 (equal parts)
+    k = math.pi / _SIDE
+    single = 0.5 * _mass(k, 0.5 * _SIDE ** 2) * float(_omega(k)) ** 2 * _WAVE_HEIGHT ** 2
+    checks.add('height', 0.49 <= total[0] / single <= 1.05, float(total[0] / single))
+    checks.add_bound('starts_at_rest', kinetic[0] / total[0], 1e-12)
+    checks.add_bound('all_motion_after_a_quarter', kinetic[-1] / total[-1], 0.95, at_least=True)
+    return checks.result()
+
+
 # ---- superfluid_film_3d_faces (no runs): two plates across the whole model, 0.2 um thick and _GAP apart (their sides lie on
 # the window: no film there), 4 x 4 cells of 0.25 um
 _UNIT, _GAP = 1e-6, 40e-9
@@ -242,6 +273,11 @@ SURFACE_FILM_CASES = (
         'coated area, equal energies, the surface data (radius, normals, area, VTK text) and the moving surface. Skipped '
         'without gmsh.',
         _sphere_specs, _check_sphere),
+    SelfTestCase(
+        'superfluid_film_3d_time', 'Superfluid film 3D: a wave in time',
+        'The lowest wave of the film on top of a slab, 5 % of the thickness high, over a quarter period: energy to 1e-7, '
+        'volume to 1e-12, the energy of the start against m_eff omega^2 A^2 / 2, all of it motion at the end.',
+        _wave_specs, _check_wave),
     SelfTestCase(
         'superfluid_film_3d_faces', 'Superfluid film 3D: which faces carry film, closed gaps',
         'Two plates across the model: free faces, none on the sides of the model; the walls of a hole made of vacuum; '

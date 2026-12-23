@@ -45,6 +45,7 @@ def _sphere_model(title, study, settings, features, equator='pec', film=None, li
     circles = [GeometrySpec(name, 'circle', {'cx': 0.0, 'cy': 0.0, 'r': radius})
                for name, radius in (('sphere', _RADIUS), ('band_outer', outer), ('band_inner', inner))]
     mesh = _triangles(_COARSE)
+    mesh.mode = 'nonuniform'                             # uniform ignores refinements
     mesh.refinements = [RefinementSpec('band', _FINE)]
     spec = _spec(title, DomainSpec(size_x=_WINDOW, size_y=_WINDOW), mesh, _OUTLINE, film or {},
                  [_film('sphere'), *features], StudySpec(type=study, settings=settings),

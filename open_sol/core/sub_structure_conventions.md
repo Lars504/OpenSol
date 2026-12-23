@@ -190,8 +190,8 @@ A new accepted sync joins this list.
   face feature on the plane.
 - Totals take `mirror_faces`, displays (`unfold_field` callers) `unfold_faces`: it adds the x_lo rotation axis of an
   axisymmetric `AXIS_UNFOLD_TYPES` physics with that type's sign, which ring weights already count, so it never
-  doubles a total. The true image at phi = pi is a rotation by pi about the axis, which one mirror sign reproduces only
-  when no field mixes in-plane and azimuthal vector parts: +1 for scalar / (r, z) vector types, -1 for the A_phi
+  doubles a total (`TURNING_FRAME_TYPES`: x (-1)^m, m a plain number). The true image at phi = pi is a rotation by pi
+  about the axis, which one mirror sign reproduces only when no field mixes in-plane and azimuthal vector parts: +1 for scalar / (r, z) vector types, -1 for the A_phi
   magnetic types and the H formulation (J_phi); never the BOR EM types (E_phi beside E_r / E_z). A new axis type needs every renderer field's
   parity right under its sign.
 - `FieldInfo.on_request`: a renderer field derived from others when it is read; an empty `stored_fields` leaves it out

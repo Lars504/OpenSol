@@ -85,7 +85,8 @@ class SurfaceFilmPhysics(SuperfluidFilmBase):
     def add_uncoated(self, mask) -> None:
         """Solid that carries no film: faces against it are not free (bool per element)."""
         self._check_open('uncoated solid')
-        self._uncoated.append(self._window_values(mask).astype(bool))
+        mask = self._window_values(mask).astype(bool)
+        self._uncoated.append(mask if self._empty is None else mask & ~self._empty)
 
     # ---- which faces ----
     @property
@@ -185,6 +186,15 @@ class SurfaceFilmPhysics(SuperfluidFilmBase):
         normals = space.normals.mean(axis=1)                                 # of a curved face a little below length 1
         lengths = self.element_sizes
         thickness = space.element_means(profile.thickness)
+        for axis in set(self.mirror_axes):                  # half a gap is drawn: the other film is the mirror image
+            facing = np.abs(normals[:, axis]) > 0.5
+            plane = np.array(mesh.window)[np.where(normals[:, axis] > 0.0, axis + 3, axis)]
+            left = np.where(facing, np.abs(plane - middles[:, axis]), np.inf)
+            if (thickness >= left).any():
+                worst = int(np.argmin(left - thickness))
+                raise ValueError(f'{self.label}: a gap of {2.0 * left[worst]:.3g} m across the mirror plane is filled by the '
+                                 f'film ({thickness[worst]:.3g} m thick) and its image. Helium that fills a gap is not '
+                                 'modelled: coat other faces, or take less helium')
         # a pair is found from its longer face: |apart|^2 <= gap^2 + aside^2 with aside below that length
         near = cKDTree(middles).query_ball_point(middles, 2.0 * profile.maximum + lengths, workers=-1)
         counts = np.fromiter((len(entry) for entry in near), dtype=np.int64, count=len(near))

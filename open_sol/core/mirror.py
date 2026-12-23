@@ -11,6 +11,7 @@ parity-sector runs of a source without definite parity (2.6); numpy only (GUI-th
 # outer faces model mirror planes too. The (r, z) axis of an AXIS_UNFOLD_TYPES physics is no mirror plane (its ring weights already count the whole
 # revolution, so nothing doubles there) but unfolds for display (unfold_faces).
 import itertools
+import math
 from dataclasses import replace
 
 import numpy as np
@@ -86,7 +87,10 @@ AXIS_UNFOLD_TYPES = {'heat': 1, 'electric_currents': 1, 'electrostatics': 1, 'dr
                      'pressure_acoustics_transient': 1, 'magnetostatics': -1, 'magnetic_fields_ac': -1,
                      'magnetic_fields_transient': -1, 'magnetic_fields_h_transient': -1,
                      'magnetic_fields_h_ac': -1,
-                     'thermoviscous_acoustics': 1}
+                     'thermoviscous_acoustics': 1, 'superfluid_film_axisymmetric': 1}
+# Those that are always axisymmetric (no geometry in their settings needed) and whose signed fields are all components in
+# the frame that turns with phi (scalars, along the outline, around the axis) ~ exp(-j m phi): sign x (-1)^m at order m
+TURNING_FRAME_TYPES = frozenset({'superfluid_film_axisymmetric'})
 # Feature params every parity-sector copy sets ({type: {feature type: {param: value}}}): a membrane port then drives
 # an incident mode of a guide ending on a mirror plane in the sector of its parity only, at twice its amplitude
 SECTOR_FEATURE_PARAMS = {'membrane': {'port': {'sector_drive': True}}}
@@ -158,8 +162,8 @@ def mirror_faces(spec, physics=None) -> dict:
 def unfold_faces(spec, physics) -> dict:
     """{face: sign} a field display of `physics` (a name) unfolds across: mirror_faces(spec, physics), plus x_lo with
     its AXIS_UNFOLD_TYPES sign when it is such a physics with geometry 'axisymmetric' in a 2D model (its rotation axis:
-    display only, never a touch_factor face). ValueError for such a physics with an azimuthal_order other than a
-    literal 0 (cos(m phi) amplitudes image as (-1)^m: not unfolded)."""
+    display only, never a touch_factor face; TURNING_FRAME_TYPES: x (-1)^m). ValueError for another such physics with an
+    azimuthal_order other than a literal 0 (cos(m phi) amplitudes image as (-1)^m: not unfolded)."""
     faces = mirror_faces(spec, physics)
     if 'x_lo' in faces or spec.domain.size_z is not None:
         return faces
@@ -167,13 +171,23 @@ def unfold_faces(spec, physics) -> dict:
     if physics_spec is None or physics_spec.type not in AXIS_UNFOLD_TYPES:
         return faces
     settings = physics_spec.settings if isinstance(physics_spec.settings, dict) else {}
-    if settings.get(GEOMETRY_SETTING) != AXISYMMETRIC:
+    sign, turning = AXIS_UNFOLD_TYPES[physics_spec.type], physics_spec.type in TURNING_FRAME_TYPES
+    if settings.get(GEOMETRY_SETTING, AXISYMMETRIC if turning else None) != AXISYMMETRIC:
         return faces
     order = settings.get(AZIMUTHAL_ORDER_SETTING, 0)
+    if turning:
+        try:
+            number = math.nan if isinstance(order, bool) else float(order)
+        except (TypeError, ValueError):      # an expression of the parameters
+            number = math.nan
+        if not number.is_integer():
+            raise ValueError(f"'{physics}' has azimuthal_order {order!r}: its fields image as (-1)^m across the rotation "
+                             'axis, which needs m as a plain number')
+        return {**faces, 'x_lo': sign * (-1) ** int(number)}
     if isinstance(order, bool) or order not in (0, 0.0, '0'):
         raise ValueError(f"'{physics}' has azimuthal_order {order!r}: its fields are cos(m phi) amplitudes, which "
                          'image as (-1)^m across the rotation axis, so the axis is unfolded at azimuthal_order 0 only')
-    return {**faces, 'x_lo': AXIS_UNFOLD_TYPES[physics_spec.type]}
+    return {**faces, 'x_lo': sign}
 
 
 def _feature_face_signs(spec, physics_spec, faces) -> dict:

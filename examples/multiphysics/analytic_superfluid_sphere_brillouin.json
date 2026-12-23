@@ -1,0 +1,96 @@
+{
+  "title": "Helium wave that turns light around on a glass sphere (superfluid_film_axisymmetric, em_fdfd_bor, analytic)",
+  "description": "Light circles in a helium-coated glass sphere. A film wave with twice as many crests as the light has wavelengths turns it around.\n\n### Model\n- Drawing: half of a cut through a sphere of radius `R_sphere` = 7.8 um, axis on the left, vacuum around it.\n- `em`: a whispering-gallery resonance with `M_light` = 40 wavelengths around the equator, near 1.55 um, electric field along the meridians.\n- `film`: 10 nm of helium on the whole sphere with 2 x `M_light` = 80 crests around the axis. The ripple works like a mirror grating: each crest reflects a little light, and all parts add up because the grating period is half the wavelength of the light. This is Brillouin scattering by third sound.\n- `rate`: the `counter_propagating` scattering of the coupling feature, the rate at which the smallest possible motion of the wave (its zero-point motion) turns a photon around.\n\n### Analytic\nLight l = m = M on a sphere has |E_theta|^2 ~ sin^(2M-2) and |E_phi|^2 ~ sin^(2M-2) cos^2 of the polar angle; the lowest film wave with 2M crests is sin^(2M). With I(n) = integral of sin^n over 0 to pi:\n\n- Even film: d omega / d thickness = -(omega / R) (eps_h - 1) / (eps_s - 1): a layer of glass would only make the sphere larger.\n- Overlap of the wave, relative to the even film: q = I(4M + 1) / (2 (2 I(2M - 1) - I(2M + 1))).\n- Film wave: k^2 = 2M (2M + 1) / R^2, (2 pi f)^2 = d k^2 (3 alpha / d^4 + sigma k^2 / rho), m_eff = 2 pi R^2 rho I(4M + 1) / (d k^2), x_zpf = sqrt(hbar / (4 pi f m_eff)).\n- Rate: q |d omega / d thickness| x_zpf / pi, about 11 kHz.\n- I(n) = sqrt(2 pi / n) (1 - 1 / (4 n) + 1 / (32 n^2)), good to 1e-6 here.\n\n### Derived values tab\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `f_wave` | frequency of the film wave, about 5.3 MHz | 5e-3 |\n| `m_eff_wave` | its effective mass | 1e-2 |\n| `rate_back` | counter-propagating rate [Hz] | 2e-2 |\n| `lambda_light` | wavelength of the light, 1.550 um (asymptotic series for a sphere) | 2e-3 |\n\n### Notes\n- The film wave is only 0.6 um long, so a quarter of its stiffness comes from surface tension.\n- Light keeps its frequency on average: a wave with crests around the axis gives no shift g0, and the table leaves that column empty.\n- The azimuthal order of the film must be twice that of the light. With another value the check of the model refuses to run.\n- The mesh is fine in a shell around the surface and finer at the equator, where light and wave are.",
+  "version": 2,
+  "parameters": [
+    {"name": "R_sphere", "expression": "7.8*um", "description": "radius of the sphere [m]"},
+    {"name": "n_glass", "expression": 1.444, "description": "refractive index of the glass (silica at 1.55 um)"},
+    {"name": "M_light", "expression": 40, "description": "wavelengths of the light around the equator"},
+    {"name": "lambda_target", "expression": "1.55*um", "description": "wavelength near which the light is searched [m]"},
+    {"name": "d_film", "expression": "10*nm", "description": "thickness of the helium film [m]"},
+    {"name": "alpha_si", "expression": 2.6e-24, "description": "van der Waals coefficient of silica [m^5/s^2]"},
+    {"name": "rho_he", "expression": 145.12, "description": "density of liquid helium [kg/m^3]"},
+    {"name": "sigma_he", "expression": 3.471e-4, "description": "surface tension of liquid helium [N/m]"},
+    {"name": "eps_he", "expression": 1.0573, "description": "relative permittivity of liquid helium"},
+    {"name": "z_mid", "expression": "R_sphere + 2.7*um", "description": "height of the sphere's centre in the drawing [m]"},
+    {"name": "h_equator", "expression": "0.12*um", "description": "element size at the equator [m]"},
+    {"name": "h_shell", "expression": "0.14*um", "description": "element size along the surface [m]"},
+    {"name": "h_coarse", "expression": "0.4*um", "description": "largest element size [m]"},
+    {"name": "k_wave", "expression": "sqrt(2*M_light*(2*M_light + 1))/R_sphere", "description": "wavenumber of the film wave [1/m]"},
+    {"name": "f_ref", "expression": "k_wave*sqrt(d_film*(3*alpha_si/d_film**4 + sigma_he/rho_he*k_wave**2))/(2*pi)", "description": "analytic frequency of the film wave [Hz]"},
+    {"name": "n_1", "expression": "2*M_light - 1", "description": "power n = 2 M - 1 of the first sine integral"},
+    {"name": "n_2", "expression": "2*M_light + 1", "description": "power n = 2 M + 1 of the second sine integral"},
+    {"name": "n_3", "expression": "4*M_light + 1", "description": "power n = 4 M + 1 of the third sine integral"},
+    {"name": "I_1", "expression": "sqrt(2*pi/n_1)*(1 - 1/(4*n_1) + 1/(32*n_1**2))", "description": "integral of sin^n_1 from 0 to pi"},
+    {"name": "I_2", "expression": "sqrt(2*pi/n_2)*(1 - 1/(4*n_2) + 1/(32*n_2**2))", "description": "integral of sin^n_2 from 0 to pi"},
+    {"name": "I_3", "expression": "sqrt(2*pi/n_3)*(1 - 1/(4*n_3) + 1/(32*n_3**2))", "description": "integral of sin^n_3 from 0 to pi"},
+    {"name": "q_overlap", "expression": "I_3/(2*(2*I_1 - I_2))", "description": "overlap of the film wave relative to an even film (0.35)"},
+    {"name": "m_ref", "expression": "2*pi*R_sphere**2*rho_he*I_3/(d_film*k_wave**2)", "description": "analytic effective mass of the film wave [kg]"},
+    {"name": "x_zpf_ref", "expression": "sqrt(hbar_const/(4*pi*f_ref*m_ref))", "description": "analytic zero-point motion [m]"},
+    {"name": "nu_l", "expression": "M_light + 0.5", "description": "order l + 1/2 of the sphere series"},
+    {"name": "s_n", "expression": "sqrt(n_glass**2 - 1)", "description": "sqrt(n^2 - 1) of the sphere series"},
+    {"name": "x_size", "expression": "(nu_l + 1.8557571*nu_l**(1/3) - n_glass/s_n + 1.0331502*nu_l**(-1/3) - 1.8557571*n_glass**3/3*nu_l**(-2/3)/s_n**3)/n_glass", "description": "size parameter 2 pi R / lambda of the resonance"},
+    {"name": "lambda_ref", "expression": "2*pi*R_sphere/x_size", "description": "analytic wavelength of the light [m]"},
+    {"name": "g_even", "expression": "2*pi*c_const/lambda_ref/R_sphere*(eps_he - 1)/(n_glass**2 - 1)", "description": "analytic shift by an even film, size [rad/s/m]"},
+    {"name": "rate_ref", "expression": "q_overlap*g_even*x_zpf_ref/pi", "description": "analytic counter-propagating rate [Hz]"}
+  ],
+  "domain": {"size_x": "R_sphere + 2.7*um", "size_y": "2*z_mid"},
+  "geometry": [
+    {"name": "sphere", "kind": "circle", "params": {"cx": 0.0, "cy": "z_mid", "r": "R_sphere"}},
+    {"name": "shell_outer", "kind": "circle", "params": {"cx": 0.0, "cy": "z_mid", "r": "R_sphere + 0.3*um"}},
+    {"name": "shell_inner", "kind": "circle", "params": {"cx": 0.0, "cy": "z_mid", "r": "R_sphere - 0.3*um"}},
+    {"name": "shell", "kind": "difference", "params": {"base": "shell_outer", "subtract": ["shell_inner"]}},
+    {"name": "equator", "kind": "rectangle",
+     "params": {"x0": "R_sphere - 1.6*um", "y0": "z_mid - 2.2*um", "x1": "R_sphere + 0.6*um", "y1": "z_mid + 2.2*um"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "vacuum", "library": null, "properties": {"eps_r": 1.0}, "dispersion": null, "selection": ["all"]},
+    {"name": "glass", "library": null, "properties": {"eps_r": "n_glass**2"}, "dispersion": null, "selection": ["sphere"]}
+  ],
+  "physics": [
+    {
+      "name": "em",
+      "type": "em_fdfd_bor",
+      "settings": {"azimuthal_order": "M_light", "wavelength": "lambda_target", "discretization": "quadratic",
+                   "bc_x_hi": "cpml", "bc_y_lo": "cpml", "bc_y_hi": "cpml", "pml_cells": 5, "pml_kappa_max": 1.0},
+      "features": [
+        {"name": "resonances", "type": "resonance_table", "selection": [], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    },
+    {
+      "name": "film",
+      "type": "superfluid_film_axisymmetric",
+      "settings": {"azimuthal_order": "2*M_light", "helium_properties": "typed", "helium_density": "rho_he",
+                   "helium_surface_tension": "sigma_he", "superfluid_fraction": 1.0, "gravity": 0.0,
+                   "mean_thickness": "d_film"},
+      "features": [
+        {"name": "coating", "type": "film", "selection": ["sphere"], "params": {"alpha_vdw": "alpha_si"}, "enabled": true},
+        {"name": "rate", "type": "optomechanical_coupling", "selection": [],
+         "params": {"optical_physics": "em", "optical_mode": 1, "scattering": "counter_propagating",
+                    "helium_permittivity": "eps_he"}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "triangles", "kind": "triangles", "mode": "nonuniform", "dx": "h_coarse",
+     "refinements": [{"object": "shell", "dx": "h_shell"}, {"object": "equator", "dx": "h_equator"}]}
+  ],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "optomechanics", "settings": {"n_mechanical_modes": 1, "n_optical_resonances": 1},
+            "stored_fields": ["em.e_abs", "film.film_eta_re"], "sweep": null},
+  "derived_values": [
+    {"name": "f_wave", "expression": "frequency", "selection": [], "operation": "at", "source": "film.rate", "at": 0,
+     "reference": "f_ref", "tolerance": 5e-3},
+    {"name": "m_eff_wave", "expression": "effective_mass", "selection": [], "operation": "at", "source": "film.rate",
+     "at": 0, "reference": "m_ref", "tolerance": 1e-2},
+    {"name": "rate_back", "expression": "counter_propagating_rate", "selection": [], "operation": "at",
+     "source": "film.rate", "at": 0, "reference": "rate_ref", "tolerance": 2e-2},
+    {"name": "lambda_light", "expression": "optical_wavelength", "selection": [], "operation": "at",
+     "source": "film.rate", "at": 0, "reference": "lambda_ref", "tolerance": 2e-3}
+  ],
+  "analytic_curves": []
+}
