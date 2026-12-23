@@ -609,7 +609,7 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
                 continue
             in_region = tuple(slice(cells.start - region_cells.start, cells.stop - region_cells.start)
                               for cells, region_cells in zip(overlap, region.box))
-            covered = np.asarray(to_host(sum(weight[in_region] for weight in region.weights) > 0), dtype=bool)
+            covered = np.asarray(to_host(sum(weight[in_region] for weight in engine.pole_weights(region)) > 0), dtype=bool)
             in_box = tuple(slice(cells.start - box_cells.start, cells.stop - box_cells.start)
                            for cells, box_cells in zip(overlap, box))
             eps_margin[in_box] -= np.where(covered, pole_term, 0.0)
