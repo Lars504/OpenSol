@@ -4,6 +4,7 @@ through Z0 on a lumped-port sheet) and 'touchstone' (the S matrix of every solve
 the run directory, with Z / Y): params, applies, results, validation twins and memory estimates; definition_fdfd3d
 appends SURFACE_FEATURES."""
 import math
+from dataclasses import replace
 
 import numpy as np
 
@@ -22,10 +23,13 @@ SURFACE_IMPEDANCE = 'surface_impedance'
 SHEET_IMPEDANCE = 'sheet_impedance'
 LUMPED_PORT = 'lumped_port'
 TOUCHSTONE = 'touchstone'
-IMPEDANCE_MODELS = ('conductor', 'impedance')
+SUPERCONDUCTOR = 'superconductor'
+IMPEDANCE_MODELS = ('conductor', 'impedance', SUPERCONDUCTOR)
+SHEET_MODELS = ('impedance', SUPERCONDUCTOR)
 PORT_DIRECTIONS = ('+x', '-x', '+y', '-y', '+z', '-z')
 _CONDUCTOR = (('model', ('conductor',)),)
 _FIXED = (('model', ('impedance',)),)
+_SUPERCONDUCTOR = (('model', (SUPERCONDUCTOR,)),)
 _ROUGH = (('roughness', ('hammerstad', 'groiss')),)
 _GRIDS = (TETRAHEDRON_MESH,)
 _END_OFFSET = 1e-3          # x the port length: how far beyond a lumped-port end the conductor test point lies
@@ -37,12 +41,34 @@ _LOSS_TEXT = ("Result 'xy' versus wavelength (ascending): loss_<column> [W] = 1/
               'incident: then the absorbed share), surface_impedance_re / _im [ohm]; extras columns, frequency, '
               'wavelength. With lossless volumes sum |S_ij|^2 over i plus the losses of column j is 1 W.')
 
+_FILM_THICKNESS = Param(
+    'film_thickness', 'float', 0.0, label='Film thickness', unit='m', min=0.0, visible_if=_SUPERCONDUCTOR,
+    tip='Thickness of the superconducting film; 0 means much thicker than the penetration depth.\n\nFilms thinner '
+        'than the penetration depth have a larger kinetic inductance.',
+    help='d in Z_s; 0: bulk (d >> lambda). The film is not meshed.')
+_FILM_PARAMS = (
+    Param('london_depth', 'float', None, label='London penetration depth', unit='m', min=0.0, min_exclusive=True,
+          visible_if=_SUPERCONDUCTOR,
+          tip='How deep a magnetic field reaches into the superconductor.\n\nMeasured film values are usually 50 to '
+              '500 nm and grow towards the critical temperature.',
+          help='lambda of the film at its temperature (an expression of parameters, e.g. lambda_0 / sqrt(1 - (T / '
+               'T_c)**4)); dirty films: lambda^2 = hbar rho_n / (pi mu0 Delta tanh(Delta / 2 k T)).'),
+    _FILM_THICKNESS,
+    Param('normal_conductivity', 'float', 0.0, label='Normal conductivity', unit='S/m', min=0.0,
+          visible_if=_SUPERCONDUCTOR,
+          tip='Conductivity of the electrons that are not superconducting; it causes the loss. 0 means no loss.',
+          help='sigma_1 of the complex conductivity sigma_1 - j / (omega mu0 lambda^2), the same at every frequency.'),
+)
+
 _IMPEDANCE_PARAMS = (
     Param('model', 'choice', 'conductor', label='Surface model', choices=IMPEDANCE_MODELS,
-          choice_labels=(('conductor', 'Good conductor (conductivity)'), ('impedance', 'Fixed surface impedance')),
-          tip='A metal described by its conductivity (skin effect), or a fixed surface impedance.',
+          choice_labels=(('conductor', 'Good conductor (conductivity)'), ('impedance', 'Fixed surface impedance'),
+                         (SUPERCONDUCTOR, 'Superconductor (London depth)')),
+          tip='A metal described by its conductivity (skin effect), a fixed surface impedance, or a superconductor.',
           help='conductor: Z_s = K (1 + j) sqrt(omega mu0 mu_r / (2 sigma)) (Leontovich, exp(+j omega t); K the '
-               'roughness factor); impedance: Z_s = resistance + j reactance, frequency independent.'),
+               'roughness factor); impedance: Z_s = resistance + j reactance, frequency independent; '
+               'superconductor: Z_s = j omega mu0 / gamma coth(gamma d), gamma^2 = 1 / lambda^2 + j omega mu0 '
+               'sigma_1 (kinetic plus internal magnetic inductance mu0 lambda coth(d / lambda); field on one side).'),
     Param('conductivity', 'float', 5.8e7, label='Conductivity', unit='S/m', min=0.0, min_exclusive=True,
           visible_if=_CONDUCTOR, tip='Electrical conductivity of the metal (copper 5.8e7 S/m).',
           help='Conductor conductivity sigma; valid while the skin depth is small against the conductor and its '
@@ -65,6 +91,7 @@ _IMPEDANCE_PARAMS = (
     Param('reactance', 'float', 0.0, label='Surface reactance', unit='ohm', visible_if=_FIXED,
           tip='Imaginary part of the surface impedance; positive is inductive.',
           help='X_s of Z_s = R_s + j X_s (exp(+j omega t): X > 0 inductive).'),
+    *_FILM_PARAMS,
 )
 
 _SHEET_PARAM = Param('sheet', 'ref', None, label='Sheet', ref_kind='geometry',
@@ -73,14 +100,30 @@ _SHEET_PARAM = Param('sheet', 'ref', None, label='Sheet', ref_kind='geometry',
 
 _SHEET_PARAMS = (
     _SHEET_PARAM,
-    Param('resistance', 'float', 377.0, label='Sheet resistance', unit='ohm',
+    Param('model', 'choice', 'impedance', label='Sheet model', choices=SHEET_MODELS,
+          choice_labels=(('impedance', 'Fixed sheet impedance'), (SUPERCONDUCTOR, 'Superconducting film')),
+          tip='A fixed resistance and reactance, or a superconducting film with its kinetic inductance.',
+          help='impedance: Z_s = resistance + j reactance, frequency independent; superconductor: Z_s(omega) of a '
+               'film of london_depth, film_thickness and normal_conductivity (field_side).'),
+    Param('resistance', 'float', 377.0, label='Sheet resistance', unit='ohm', visible_if=_FIXED,
           soft_min=0.0, soft_consequence=ACTIVE_SURFACE_CONSEQUENCE,
           tip='Resistance of the film in ohms per square.',
           help='R_s of the sheet impedance Z_s = R_s + j X_s [ohm per square]: tangential E = Z_s J_s on the sheet '
                '(>= 0: passive; < 0, an active sheet, needs model_check).'),
-    Param('reactance', 'float', 0.0, label='Sheet reactance', unit='ohm',
+    Param('reactance', 'float', 0.0, label='Sheet reactance', unit='ohm', visible_if=_FIXED,
           tip='Reactance of the film in ohms per square; positive is inductive.',
           help='X_s of Z_s (exp(+j omega t)); Z_s must not be 0 (use sheet_kind pec).'),
+    _FILM_PARAMS[0],
+    replace(_FILM_THICKNESS, default=None, min_exclusive=True, tip='Thickness of the superconducting film.',
+            help='d in Z_s. The sheet carries one tangential E for both faces: for d <~ lambda (warned above).'),
+    _FILM_PARAMS[2],
+    Param('field_side', 'choice', 'both_sides', label='Magnetic field', choices=('both_sides', 'one_side'),
+          visible_if=_SUPERCONDUCTOR,
+          choice_labels=(('both_sides', 'On both sides'), ('one_side', 'On one side')),
+          tip='Where the magnetic field of the film current is: around it, or only on one side (a strip close to its '
+              'ground plane). It matters only for films as thick as the penetration depth.',
+          help='both_sides: Z_s = j omega mu0 / (2 gamma) coth(gamma d / 2) (equal E on both faces); one_side: j omega '
+               'mu0 / gamma coth(gamma d). Both tend to j omega mu0 lambda^2 / d for d << lambda.'),
 )
 
 _LUMPED_PARAMS = (
@@ -115,7 +158,8 @@ _TOUCHSTONE_PARAMS = (
 
 _SURFACE_DESCRIPTION = (
     'Leontovich impedance boundary of em_fdfd_3d on a tetrahedra mesh (frequency_domain; an eigenfrequency study '
-    'freezes it at the target wavelength: lossy resonances, Q from Im omega). Select outer faces (their bc must be '
+    'freezes it at the target wavelength: lossy resonances, Q from Im omega; exact for a superconductor without normal '
+    'conductivity). Select outer faces (their bc must be '
     'pmc: the condition replaces that natural one) or conductor objects (they become conductors: their elements '
     'drop out like pec_domain and their surface towards the field carries Z_s; a contact with another conductor '
     'stays PEC). B = j omega mu0 / Z_s int W_t . W_t dS. ' + _LOSS_TEXT)
@@ -177,12 +221,23 @@ def _impedance_options(values) -> dict:
     if values['model'] == 'conductor':
         return {'conductivity': values['conductivity'], 'mu_r': values['mu_r'], 'roughness': values['roughness'],
                 'rms_roughness': values['rms_roughness']}
+    if values['model'] == SUPERCONDUCTOR:
+        return {'superconductor': {'london_depth': values['london_depth'],
+                                   'thickness': values['film_thickness'] or math.inf,
+                                   'normal_conductivity': values['normal_conductivity'],
+                                   'field_side': values.get('field_side', 'one_side')}}
     return {'surface_impedance': complex(values['resistance'], values['reactance'])}
 
 
+def has_reactive_surface(feature) -> bool:
+    """An enabled surface or sheet impedance that may be inductive beyond a metal's skin effect (fixed Z_s or a
+    superconductor)."""
+    default = {SURFACE_IMPEDANCE: 'conductor', SHEET_IMPEDANCE: 'impedance'}.get(feature.type)
+    return bool(default and feature.enabled) and (feature.params or {}).get('model', default) != 'conductor'
+
+
 def _apply_sheet_impedance(ctx, solver, feature_spec, values, selection):
-    term = SurfaceImpedance3D(feature_spec.name, sheet=values['sheet'],
-                              surface_impedance=complex(values['resistance'], values['reactance']))
+    term = SurfaceImpedance3D(feature_spec.name, sheet=values['sheet'], **_impedance_options(values))
     solver.add_boundary_term(term)
     solver.add_driven_monitor(term)
     return term
@@ -400,8 +455,13 @@ def _validate_sheet_impedance(vctx, physics_spec, feature_spec, values):
     issues = _study_issues(vctx, path, feature_spec.type, eigen_ok=True)
     shape, problems = _sheet_shape(vctx, path, values, RESISTIVE_SHEET)
     issues += problems
-    if values['resistance'] == 0.0 and values['reactance'] == 0.0:
+    if values['model'] == 'impedance' and values['resistance'] == 0.0 and values['reactance'] == 0.0:
         issues.append(Issue('error', path, 'Z_s = 0 is a perfect conductor: use sheet_kind pec'))
+    if values['model'] == SUPERCONDUCTOR and values['film_thickness'] > values['london_depth']:
+        issues.append(Issue('warning', path, f"the film ({values['film_thickness']:.4g} m) is thicker than its London "
+                                             f"depth ({values['london_depth']:.4g} m): it screens its two faces from "
+                                             'each other, but a sheet has one tangential E for both and lets too much '
+                                             'through. Draw the film as an object with a surface_impedance instead'))
     if shape is not None:
         issues += _face_type_issues(path, _outer_face_of(shape, _sizes(vctx)), _settings(vctx, physics_spec),
                                     f"sheet '{values['sheet']}'")
@@ -547,12 +607,13 @@ SURFACE_FEATURES = (
     FeatureType(SURFACE_IMPEDANCE, 'Surface impedance (lossy conductor)', 'boundary_condition', 'boundary',
                 params=_IMPEDANCE_PARAMS, result_kind='xy', description=_SURFACE_DESCRIPTION,
                 summary='Makes outer faces or the selected objects lossy metal walls (skin-effect surface '
-                        'impedance) and reports the power they absorb.',
+                        'impedance) or superconducting ones and reports the power they absorb.',
                 apply=_apply_surface_impedance, result=_surface_callback, validate=_validate_surface_impedance,
                 memory_estimate=_surface_memory, grids=_GRIDS),
     FeatureType(SHEET_IMPEDANCE, 'Sheet impedance', 'boundary_condition', None, params=_SHEET_PARAMS,
                 result_kind='xy', description=_SHEET_DESCRIPTION,
-                summary='Gives a resistive sheet object its sheet resistance and reactance and reports the power it '
+                summary='Gives a resistive sheet object its sheet resistance and reactance, or those of a '
+                        'superconducting film, and reports the power it '
                         'absorbs.',
                 apply=_apply_sheet_impedance, result=_surface_callback, validate=_validate_sheet_impedance,
                 memory_estimate=_small_memory, grids=_GRIDS),

@@ -398,6 +398,11 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   restricted to its direction plus an impressed current. A new impedance-like term reuses `assemble_tangential_mass`
   (or `direction_terms` for a projected one) cached per dof map, and scales a copy per omega (pattern fixed: cuDSS
   plan reuse).
+- Superconductors (`model` superconductor of surface_impedance / sheet_impedance): Z_s(omega) only through
+  `core.superconducting_film.film_surface_impedance`; without normal conductivity B is real and frequency independent,
+  so an eigenfrequency study is exact although it freezes B. A sheet has one tangential E: films thicker than lambda
+  are conductor objects. Volume London materials here = a Drude pole omega_p = c0 / lambda without damping
+  (`vacuum_plasma_frequency`), or `relative_permittivity` at one frequency.
 - Conductor regions go through PEC + claimed dofs: the feature adds the objects with `add_pec` and the term claims its
   surface dofs (minus those other PEC elements touch). A term must never assemble volume elements of its region or
   pin dofs itself; the claimed set is computed at every assembly from `fem.pec_elements()`, so a conductor touching
@@ -422,7 +427,8 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   `export_text` (io sub file); the result is built by `core.sparameters.sparameter_result` ('power_wave', the shared
   format: core sub file "S-parameters") plus its z / y arrays.
 - Self-tests `selftests_fem_surface3d` (CPU, script level: lumped-port line vs the TL matrix, resistive sheet, lossy
-  waveguide walls, cavity Q on the eigen path, Touchstone round trip); example em/fem_lossy_waveguide_walls_3d.
+  waveguide walls, cavity Q on the eigen path, Touchstone round trip); examples em/fem_lossy_waveguide_walls_3d, fem_superconducting_film_waveguide_3d and
+  fem_superconducting_resonator_temperature_3d (superconductor model on a sheet and on outer faces).
 - Open: a lumped port with a distributed (non-uniform) field across its width, multi-port lumped elements (R / L / C
   loads without excitation: use a lumped port, its column then is unused), impedance terms in Bloch / mirror models
   (untested), material-driven conversion of high-sigma materials into impedance walls.

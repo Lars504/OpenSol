@@ -1,0 +1,264 @@
+{
+ "title": "Superconducting film across a waveguide: kinetic inductance seen in transmission (3D frequency domain on tetrahedra, analytic)",
+ "description": "A superconducting film much thinner than its penetration depth closes a rectangular waveguide. It acts as a sheet with the reactance of its kinetic inductance L_k = mu0 lambda^2 / d per square (about 11 pH) and a small loss from its normal electrons, so it reflects almost everything and lets a few percent of the amplitude through, more at higher frequency. Transmission, reflection and absorbed power are compared with those of a sheet of conductivity sigma_1 - j / (omega mu0 lambda^2) across the TE10 mode: S21 = 2 / (2 + eta Y), Y = d (sigma_1 - j sigma_2), eta = eta_0 k0 / beta. The features used are a sheet object of type resistive and a sheet impedance with the superconductor model. Material values are illustrative. Runs in seconds on the CPU.",
+ "version": 2,
+ "parameters": [
+  {
+   "name": "a_wg",
+   "expression": "2*mm",
+   "description": "broad side of the guide, along y [m]; TE10 cutoff 75 GHz"
+  },
+  {
+   "name": "b_wg",
+   "expression": "0.5*mm",
+   "description": "narrow side, along z [m]"
+  },
+  {
+   "name": "L_wg",
+   "expression": "2*mm",
+   "description": "guide length along x, port to port [m]; the film is in the middle"
+  },
+  {
+   "name": "h_el",
+   "expression": "0.25*mm",
+   "description": "element size [m]"
+  },
+  {
+   "name": "lam",
+   "expression": "300*nm",
+   "description": "London depth of the film [m] (illustrative)"
+  },
+  {
+   "name": "d_f",
+   "expression": "10*nm",
+   "description": "film thickness [m]"
+  },
+  {
+   "name": "sigma_1",
+   "expression": "2e6",
+   "description": "conductivity of the normal electrons [S/m] (illustrative)"
+  },
+  {
+   "name": "lambda0",
+   "expression": "c_const/120e9",
+   "description": "comparison wavelength (120 GHz) [m]"
+  },
+  {
+   "name": "eta_0",
+   "expression": "sqrt(mu0_const/eps0_const)",
+   "description": "vacuum wave impedance [Ohm]"
+  },
+  {
+   "name": "L_k",
+   "expression": "mu0_const*lam**2/d_f",
+   "description": "kinetic inductance of the film per square [H]"
+  },
+  {
+   "name": "eta_f",
+   "expression": "eta_0/sqrt(1 - (lambda0/(2*a_wg))**2)",
+   "description": "TE10 wave impedance at lambda0 [Ohm]"
+  },
+  {
+   "name": "y_1",
+   "expression": "eta_f*d_f*sigma_1",
+   "description": "normalised sheet conductance at lambda0"
+  },
+  {
+   "name": "y_2",
+   "expression": "eta_f*lambda0/(2*pi*c_const*L_k)",
+   "description": "normalised kinetic susceptance at lambda0"
+  },
+  {
+   "name": "T_f",
+   "expression": "2/sqrt((2 + y_1)**2 + y_2**2)",
+   "description": "analytic |S21| at lambda0"
+  }
+ ],
+ "domain": {
+  "size_x": "L_wg",
+  "size_y": "a_wg",
+  "size_z": "b_wg"
+ },
+ "geometry": [
+  {
+   "name": "film",
+   "kind": "sheet",
+   "params": {
+    "normal": "x",
+    "position": "L_wg/2",
+    "shape": "rectangle",
+    "x0": 0.0,
+    "y0": 0.0,
+    "x1": "a_wg",
+    "y1": "b_wg",
+    "sheet_kind": "resistive"
+   }
+  }
+ ],
+ "selections": [],
+ "materials": [
+  {
+   "name": "vacuum",
+   "library": null,
+   "properties": {
+    "eps_r": 1.0
+   },
+   "dispersion": null,
+   "selection": [
+    "all"
+   ]
+  }
+ ],
+ "physics": [
+  {
+   "name": "em",
+   "type": "em_fdfd_3d",
+   "settings": {
+    "bc_x_lo": "pmc",
+    "bc_x_hi": "pmc",
+    "bc_y_lo": "pec",
+    "bc_y_hi": "pec",
+    "bc_z_lo": "pec",
+    "bc_z_hi": "pec",
+    "wavelength": "lambda0",
+    "discretization": "quadratic"
+   },
+   "features": [
+    {
+     "name": "film_impedance",
+     "type": "sheet_impedance",
+     "selection": [],
+     "params": {
+      "sheet": "film",
+      "model": "superconductor",
+      "london_depth": "lam",
+      "film_thickness": "d_f",
+      "normal_conductivity": "sigma_1"
+     },
+     "enabled": true
+    },
+    {
+     "name": "port1",
+     "type": "wave_port",
+     "selection": [],
+     "params": {
+      "face": "x_lo",
+      "extent": "whole_face",
+      "n_modes": 1,
+      "impedance": "power_voltage",
+      "line_u0": "a_wg/2",
+      "line_v0": 0.0,
+      "line_u1": "a_wg/2",
+      "line_v1": "b_wg"
+     },
+     "enabled": true
+    },
+    {
+     "name": "port2",
+     "type": "wave_port",
+     "selection": [],
+     "params": {
+      "face": "x_hi",
+      "extent": "whole_face",
+      "n_modes": 1,
+      "impedance": "power_voltage",
+      "line_u0": "a_wg/2",
+      "line_v0": 0.0,
+      "line_u1": "a_wg/2",
+      "line_v1": "b_wg"
+     },
+     "enabled": true
+    },
+    {
+     "name": "s_table",
+     "type": "s_parameters",
+     "selection": [],
+     "params": {},
+     "enabled": true
+    }
+   ],
+   "every": 1,
+   "solvers": {}
+  }
+ ],
+ "couplings": [],
+ "mesh": {
+  "kind": "tetrahedra",
+  "mode": "uniform",
+  "dx": "h_el",
+  "mesher": "builtin"
+ },
+ "solvers": [],
+ "solver_defaults": {
+  "backend": "cpu",
+  "subpixel_smoothing": false,
+  "conformal_boundaries": false
+ },
+ "study": {
+  "type": "frequency_domain",
+  "settings": {
+   "wavelengths": [
+    "c_const/140e9",
+    "c_const/130e9",
+    "lambda0",
+    "c_const/110e9",
+    "c_const/100e9"
+   ]
+  },
+  "stored_fields": [],
+  "sweep": null
+ },
+ "derived_values": [
+  {
+   "name": "S21",
+   "expression": "s_2_1_abs",
+   "selection": [],
+   "operation": "at",
+   "source": "em.port2",
+   "at": "lambda0",
+   "reference": "T_f",
+   "tolerance": 0.003
+  },
+  {
+   "name": "X_film",
+   "expression": "surface_impedance_im",
+   "selection": [],
+   "operation": "at",
+   "source": "em.film_impedance",
+   "at": "lambda0"
+  },
+  {
+   "name": "P_film",
+   "expression": "loss_port1",
+   "selection": [],
+   "operation": "at",
+   "source": "em.film_impedance",
+   "at": "lambda0",
+   "reference": "y_1*T_f**2",
+   "tolerance": 0.006
+  }
+ ],
+ "analytic_curves": [
+  {
+   "name": "transmission",
+   "target": "em.port2",
+   "series": "s_2_1_abs",
+   "expression": "2/sqrt(((2 + eta_0/sqrt(1 - (wavelength/(2*a_wg))**2)*d_f*sigma_1)**2 + (eta_0/sqrt(1 - (wavelength/(2*a_wg))**2)*wavelength/(2*pi*c_const*L_k))**2))",
+   "tolerance": 0.003
+  },
+  {
+   "name": "reflection",
+   "target": "em.port1",
+   "series": "s_1_1_abs",
+   "expression": "sqrt(((eta_0/sqrt(1 - (wavelength/(2*a_wg))**2)*d_f*sigma_1)**2 + (eta_0/sqrt(1 - (wavelength/(2*a_wg))**2)*wavelength/(2*pi*c_const*L_k))**2)/((2 + eta_0/sqrt(1 - (wavelength/(2*a_wg))**2)*d_f*sigma_1)**2 + (eta_0/sqrt(1 - (wavelength/(2*a_wg))**2)*wavelength/(2*pi*c_const*L_k))**2))",
+   "tolerance": 0.001
+  },
+  {
+   "name": "absorption",
+   "target": "em.film_impedance",
+   "series": "loss_port1",
+   "expression": "eta_0/sqrt(1 - (wavelength/(2*a_wg))**2)*d_f*sigma_1*4/((2 + eta_0/sqrt(1 - (wavelength/(2*a_wg))**2)*d_f*sigma_1)**2 + (eta_0/sqrt(1 - (wavelength/(2*a_wg))**2)*wavelength/(2*pi*c_const*L_k))**2)",
+   "tolerance": 0.006
+  }
+ ]
+}

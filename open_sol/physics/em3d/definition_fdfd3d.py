@@ -65,7 +65,7 @@ from .definition_fem_far_field3d import FAR_FIELD, FAR_FIELD_FEATURES
 from .definition_fem_floquet3d import PERIODIC_PORT, PERIODIC_PORT_FEATURES, periodic_port_count
 from .definition_fem_nonlinear3d import HARMONIC_GENERATION, NONLINEAR_FEATURES, mixing_time_counts
 from .definition_fem_ports3d import WAVE_PORT, WAVE_PORT_FEATURES
-from .definition_fem_surface3d import SURFACE_FEATURES
+from .definition_fem_surface3d import SURFACE_FEATURES, has_reactive_surface
 from .definition_tensor3d import SHEAR_PARAMS, port_normal_issue
 from .fdfd3d import ARNOLDI_BASIS_PER_WANTED, ARPACK_TOLERANCE_FLOOR, FDFDPhysics3D
 from .fem3d import YEE_EQUIVALENT_UNKNOWNS
@@ -755,11 +755,13 @@ def _tetrahedra_issues(vctx, physics_spec, settings_values, path):
 def _cutoff_issues(vctx, physics_spec, settings_values, path):
     """Warning when the target lies beyond 2 n_max L (L: the largest window side, doubled across a mirror face) of a
     model without periodic axes: every resonance then lies at shorter wavelengths, far from the frozen target (none in
-    a frequency_domain study: its wavelengths replace the target)."""
+    a frequency_domain study: its wavelengths replace the target). An inductive wall or sheet lets a resonance lie
+    beyond it: no warning."""
     sizes = domain_sizes(vctx)
     wavelength = settings_values['wavelength']
     if (sizes is None or vctx.spec.study.type in DRIVEN_STUDIES
-            or any(settings_values[f'bc_{axis}_lo'] == 'periodic' for axis in AXES)):
+            or any(settings_values[f'bc_{axis}_lo'] == 'periodic' for axis in AXES)
+            or any(has_reactive_surface(feature) for feature in physics_spec.features)):
         return []
     lengths = [size * (2.0 if any(settings_values[f'bc_{axis}_{side}'] in MIRROR_TYPES_3D for side in ('lo', 'hi'))
                        else 1.0) for axis, size in zip(AXES, sizes)]

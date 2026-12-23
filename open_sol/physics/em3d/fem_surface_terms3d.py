@@ -10,9 +10,13 @@ power waves, port voltage and current) and the conductor surface impedance with 
 # (Z_s = eta0 is the first-order absorbing condition +j k0 T). Good conductor: Z_s = (1 + j) sqrt(omega mu0 mu_r / (2
 # sigma)) times a roughness factor K >= 1 (Hammerstad: 1 + 2/pi atan(1.4 (Delta / delta)^2); Groiss: 1 + exp(-(delta /
 # (2 Delta))^1.6); delta = sqrt(2 / (omega mu0 mu_r sigma)) the skin depth, Delta the rms roughness).
+# Superconductor (core.superconducting_film.film_surface_impedance; field on one side of the film): Z_s = j omega mu0 /
+# gamma coth(gamma d), gamma^2 = 1 / lambda^2 + j omega mu0 sigma_1. Without normal fluid B = T / (lambda coth(d /
+# lambda)): real and independent of frequency, so the eigen path, which freezes B at the target, is exact there.
 # Sheet (two-sided, zero thickness): E_t is continuous and n x (H2 - H1) = J_s (n from side 1 to 2); the two sides'
 # terms add to j omega mu0 int W . J_s dS. A resistive / impedance sheet carries J_s = E_t / Z_s: the same B on its
-# faces (one tangential mass: both sides share the traces). Z_s -> 0 is a PEC sheet.
+# faces (one tangential mass: both sides share the traces). Z_s -> 0 is a PEC sheet. A superconducting film as a sheet:
+# field_side 'both_sides' (equal E on both faces) or 'one_side'; for d <~ lambda, where E crosses the film unchanged.
 # Conductor regions (`member`): the region's elements leave the active set as PEC elements (the feature adds them with
 # add_pec), and the term claims the dofs of its surface faces (claimed_dofs: free although those PEC elements touch
 # them) except the dofs other PEC elements touch (a contact with another conductor stays PEC). Its surface = the faces
@@ -40,6 +44,7 @@ import numpy as np
 
 from ...core.constants import LUMPED_PORT_SHEET, MU0, RESISTIVE_SHEET
 from ...core.model_check import STRICT
+from ...core.superconducting_film import film_surface_impedance
 from ...fem.assembly import scatter_local
 from ...fem.assembly3d import element_blocks_csr
 from ...fem.mesh3d import plane_slack
@@ -123,26 +128,29 @@ ACTIVE_SURFACE_CONSEQUENCE = (
 class SurfaceImpedance3D(DrivenBoundaryTerm3D, DrivenMonitor3D):
     """Impedance surface (module header) on outer faces ('x_lo' ...; boundary type pmc), on the surface of a conductor
     region (member: bool per element; the feature makes those elements PEC) or on a resistive sheet (its label in
-    TetrahedronMesh.sheets); Z_s from a conductivity [S/m] (mu_r, roughness model and rms roughness [m]) or a fixed
-    complex surface_impedance [ohm] (sheets: the sheet impedance, ohm per square; Re < 0 through model_check). Without
+    TetrahedronMesh.sheets); Z_s from a conductivity [S/m] (mu_r, roughness model and rms roughness [m]), from a
+    superconductor (dict: the keywords of core film_surface_impedance beside omega) or a fixed complex
+    surface_impedance [ohm] (sheets: the sheet impedance, ohm per square; Re < 0 through model_check). Without
     sources (n_excitations 0); as a driven monitor it records the loss 1/2 Re(1 / Z_s) e^H T e [W] of every solved
     column (`losses`)."""
 
     envelope_safe = True   # e^H T e: the beam-envelope phase cancels pointwise (fem_driven_terms3d header)
 
     def __init__(self, label, outer_faces=(), member=None, sheet=None, conductivity=None, surface_impedance=None,
-                 mu_r=1.0, roughness='none', rms_roughness=0.0, model_check=STRICT):
+                 mu_r=1.0, roughness='none', rms_roughness=0.0, superconductor=None, model_check=STRICT):
         targets = int(bool(outer_faces)) + int(member is not None) + int(sheet is not None)
         if targets != 1:
             raise ValueError(f"surface impedance '{label}': give exactly one of outer_faces, member and sheet")
-        if (conductivity is None) == (surface_impedance is None):
-            raise ValueError(f"surface impedance '{label}': give a conductivity or a surface_impedance, not both")
+        if sum(value is not None for value in (conductivity, surface_impedance, superconductor)) != 1:
+            raise ValueError(f"surface impedance '{label}': give exactly one of conductivity, surface_impedance and "
+                             'superconductor')
         self.label = str(label)
         self.outer_faces = tuple(outer_faces)
         self.member = None if member is None else np.asarray(member, dtype=bool)
         self.sheet = None if sheet is None else str(sheet)
         self.conductivity = None if conductivity is None else float(conductivity)
         self.fixed_impedance = None if surface_impedance is None else complex(surface_impedance)
+        self.superconductor = None if superconductor is None else dict(superconductor)
         self.mu_r = float(mu_r)
         self.roughness = roughness
         self.rms_roughness = float(rms_roughness)
@@ -155,6 +163,8 @@ class SurfaceImpedance3D(DrivenBoundaryTerm3D, DrivenMonitor3D):
                                    '0), a passive surface has Re >= 0', ACTIVE_SURFACE_CONSEQUENCE)
         if self.conductivity is not None:
             conductor_surface_impedance(1.0, self.conductivity, self.mu_r, roughness, rms_roughness)   # checks now
+        if self.superconductor is not None:
+            film_surface_impedance(1.0, **self.superconductor)   # checks now
         self.faces = None          # FaceSet (built at the first claimed_dofs / prepare; the mesh does not change)
         self._mass = None          # (dofs, T CSR full numbering) of the last dof map
         self._state = None         # (omega, Z_s)
@@ -168,6 +178,8 @@ class SurfaceImpedance3D(DrivenBoundaryTerm3D, DrivenMonitor3D):
         """Z_s [ohm] at omega [rad/s]."""
         if self.fixed_impedance is not None:
             return self.fixed_impedance
+        if self.superconductor is not None:
+            return film_surface_impedance(float(omega), **self.superconductor)
         return conductor_surface_impedance(omega, self.conductivity, self.mu_r, self.roughness, self.rms_roughness)
 
     # ---- geometry ----
