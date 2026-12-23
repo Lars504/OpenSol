@@ -341,7 +341,8 @@ def check_circuit_temperature_network_file(checks):
             _close(checks, f'temperature_{name[:-4]}', result.temperature.parts['arm_2'].temperature,
                    expected.temperature.parts['arm_2'].temperature, _EXACT)
         plain, tuned = (tune_heaters(item, {'arm_1': 0.4, 'arm_2': 0.0}) for item in (typed, circuit()))
-        powers = [[item.instance(name).parameters['heat_power'] for name in ('arm_1', 'arm_2')] for item in (tuned, plain)]
+        powers = [[item.instance(name).parameters['heat_power'] for name in ('arm_1', 'arm_2')]
+                  for item in (tuned, plain)]
         _close(checks, 'tuned', np.array(powers[0]), np.array(powers[1]), _EXACT)
         changed = circuit()
         checks.add('round_trip', CircuitSpec.from_dict(json.loads(json.dumps(changed.to_dict()))).to_dict()

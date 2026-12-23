@@ -33,6 +33,8 @@ name per conductor and an admittance_matrix 'Y'.
 
     line = link.line_from_fields(results.sweep_result('magnetic', 'Z'), results.sweep_result('currents', 'Y'),
                                  signal='s', ground=('g1', 'g2'))
+    # or from one non-magnetic model without a sweep: electric_currents_ac with grounds and a line_parameters 'rlgc'
+    line = link.line_from_parameters(results.result('currents', 'rlgc'), signal='s')
     line = line.loaded(link.series_junction(resistance, capacitance, fill=0.9, period=200e-6))   # [ohm m], [F/m]
     line.characteristic_impedance(f), line.index(f), line.loss_db_per_m(f), line.s_parameters(f, length)
     electrode = link.Electrode(line, length, group_index, source_impedance=50.0, termination=45.0)
@@ -43,7 +45,8 @@ name per conductor and an admittance_matrix 'Y'.
 """
 from .eye import (BitErrorCount, BitErrorEstimate, EyeDiagram, EyeLevels, count_errors, estimate_ber, eye_diagram,
                   eye_levels, find_delay, sensitivity)
-from .line_extraction import inductance_from_vacuum, line_from_fields, loop_admittance, loop_impedance
+from .line_extraction import (inductance_from_vacuum, line_from_fields, line_from_parameters, loop_admittance,
+                              loop_impedance)
 from .modulators import (MachZehnder, PhaseSection, RingModulator, RingResponse, continuous_wave,
                          phase_section_from_modes, ring_modulator, voltage_table)
 from .propagation import apply_transmission, fibre, fibre_transmission, resample
@@ -67,7 +70,7 @@ __all__ = [
     'find_delay', 'eye_levels', 'EyeLevels', 'eye_diagram', 'EyeDiagram', 'estimate_ber', 'BitErrorEstimate',
     'count_errors', 'BitErrorCount', 'sensitivity',
     'TransmissionLine', 'ShuntLoad', 'series_junction', 'tabulated_load', 'line_from_wave', 'Electrode',
-    'line_from_fields', 'loop_impedance', 'loop_admittance', 'inductance_from_vacuum',
+    'line_from_fields', 'line_from_parameters', 'loop_impedance', 'loop_admittance', 'inductance_from_vacuum',
     'rational_response', 'RationalResponse',
     'phase_section_verilog_a', 'electrode_section_verilog_a', 'ring_modulator_verilog_a', 'photodiode_verilog_a',
     'coupler_verilog_a',

@@ -1255,14 +1255,20 @@ class PotentialACFEMPhysics(MirrorHost, CurrentSourceHost, OpenBoundaryHost, Con
         return host_material(self.domain, name)
 
     def _admittivity(self):
-        """(n_elements, d) complex Y = sigma(omega) + j omega eps0 eps(omega) per axis, checked on the window (0 off
-        it): sigma_dc / eps_dc static, the dispersion (_dispersion) evaluated at this frequency; (n_elements, d, d)
-        when a piezoresistive change is set (sigma_dc (I + Delta)^-1 x the Drude factor, plus the diagonal j omega eps0
-        eps); sigma_dc is 0 in the elements of a field law. Keeps eps0 Re eps (_permittivity: w_e, forces) and omega
-        eps0 (-Im eps) (_dielectric_loss, None without one)."""
+        """admittivity_at the solver's frequency; keeps its permittivity (_permittivity: w_e, forces) and loss
+        (_dielectric_loss)."""
+        admittivity, self._permittivity, self._dielectric_loss = self.admittivity_at(self.omega)
+        return admittivity
+
+    def admittivity_at(self, omega) -> tuple:
+        """(Y, permittivity, loss) at omega [rad/s]: (n_elements, d) complex Y = sigma(omega) + j omega eps0 eps(omega)
+        per axis, checked on the window (0 off it): sigma_dc / eps_dc static, the dispersion (_dispersion) evaluated at
+        this frequency; (n_elements, d, d) when a piezoresistive change is set (sigma_dc (I + Delta)^-1 x the Drude
+        factor, plus the diagonal j omega eps0 eps); sigma_dc is 0 in the elements of a field law; eps0 Re eps and
+        omega eps0 (-Im eps) (None without a loss)."""
         sigma, eps = window_materials(self)
         window = self.window
-        if self.omega == 0.0 and not (sigma[window] > 0.0).all():
+        if omega == 0.0 and not (sigma[window] > 0.0).all():
             raise ValueError(f'{self._label()}: at 0 Hz (DC conduction) every window element needs sigma_dc > 0 on '
                              'every axis: an insulator leaves its potential undetermined (mesh only the conductors, '
                              'or use a frequency > 0)')
@@ -1273,11 +1279,10 @@ class PotentialACFEMPhysics(MirrorHost, CurrentSourceHost, OpenBoundaryHost, Con
                                          None if self._resistivity_change is None
                                          else to_host(self._resistivity_change), self._label())
         if dispersion is None:
-            self._permittivity = np.where(window[:, None], EPS0 * eps, 0.0)   # w_e (the admittivity has none at 0 Hz)
-            self._dielectric_loss = None
+            permittivity = np.where(window[:, None], EPS0 * eps, 0.0)   # w_e (the admittivity has none at 0 Hz)
             if strained is not None:
-                return _tensor_admittivity(strained, 1j * self.omega * EPS0 * eps, window)
-            return np.where(window[:, None], sigma + 1j * self.omega * EPS0 * eps, 0.0)
+                return _tensor_admittivity(strained, 1j * omega * EPS0 * eps, window), permittivity, None
+            return np.where(window[:, None], sigma + 1j * omega * EPS0 * eps, 0.0), permittivity, None
         eps_inf = eps - dispersion.strength()[:, None]
         if not (eps_inf[window] > 0.0).all():
             model_check_of(self.domain).refuse(
@@ -1285,21 +1290,19 @@ class PotentialACFEMPhysics(MirrorHost, CurrentSourceHost, OpenBoundaryHost, Con
                 '/ pole strengths delta_eps, but eps_inf = eps_dc - sum delta_eps is '
                 f'{float(eps_inf[window].min()):g} <= 0 in some window element: set eps_dc to the static value (not '
                 'eps_inf) or lower the strengths', NEGATIVE_EPS_INF_CONSEQUENCE, key=(self.name, 'eps_inf'))
-        permittivity = eps + dispersion.permittivity_shift(self.omega)[:, None]   # (n_elements, d) complex eps_r
-        factor = dispersion.conductivity_factor(self.omega)   # Drude: sigma(omega) / sigma_dc
+        permittivity = eps + dispersion.permittivity_shift(omega)[:, None]   # (n_elements, d) complex eps_r
+        factor = dispersion.conductivity_factor(omega)   # Drude: sigma(omega) / sigma_dc
         if strained is not None:
             admittivity = _tensor_admittivity(strained if factor is None else strained * factor[:, None, None],
-                                              1j * self.omega * EPS0 * permittivity, window)
+                                              1j * omega * EPS0 * permittivity, window)
         else:
             conductivity = sigma if factor is None else sigma * factor[:, None]
-            admittivity = np.where(window[:, None], conductivity + 1j * self.omega * EPS0 * permittivity, 0.0)
+            admittivity = np.where(window[:, None], conductivity + 1j * omega * EPS0 * permittivity, 0.0)
         if not np.isfinite(admittivity).all():
-            raise ValueError(f'{self._label()}: the dispersive admittivity is not finite at {self.frequency:g} Hz (an '
+            raise ValueError(f'{self._label()}: the dispersive admittivity is not finite at {omega / (2.0 * math.pi):g} Hz (an '
                              'undamped Lorentz pole at its resonance: give it a damping gamma > 0)')
-        self._permittivity = np.where(window[:, None], EPS0 * permittivity.real, 0.0)
-        loss = np.where(window[:, None], -self.omega * EPS0 * permittivity.imag, 0.0)
-        self._dielectric_loss = loss if loss.any() else None
-        return admittivity
+        loss = np.where(window[:, None], -omega * EPS0 * permittivity.imag, 0.0)
+        return admittivity, np.where(window[:, None], EPS0 * permittivity.real, 0.0), loss if loss.any() else None
 
     @property
     def stationary(self) -> bool:

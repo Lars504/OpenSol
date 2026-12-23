@@ -3,7 +3,8 @@ admittivity sigma(omega) + j omega eps0 eps(omega) with the materials' dielectri
 plus the dispersion properties, core.dielectric_dispersion), the potential on triangles (planar / axisymmetric) or
 tetrahedra; grounds,
 voltage / current / floating / circuit terminals, prescribed currents (definition_boundary_currents), probes, the
-admittance_matrix feature (definition_matrices), validation, estimates, scalars) and its selftest loader; registered by
+admittance_matrix feature (definition_matrices), line_parameters (definition_line_parameters), validation, estimates,
+scalars) and its selftest loader; registered by
 definition.register (this module imports definition's sigma_dc / eps_dc Params, so the two stay field by field
 equal). The create builds PotentialACFEMPhysics (solver_ac_fem.py). Imports no cupy at module level."""
 from ...core import time_estimate as te
@@ -49,6 +50,7 @@ from .definition_contact_layers import (SCALARS_HELP as FILM_SCALARS_HELP, apply
 from .moving_geometry import moving_mesh_target
 from .definition_shells import (SCALARS_HELP as SHELL_SCALARS_HELP, current_shell_feature, current_shell_scalar_names,
                                 with_shell_build_time)
+from .definition_line_parameters import LINE_PARAMETERS_FEATURE, LINE_PARAMETERS_FEATURE_TYPE, line_memory, line_time
 from .definition_matrices import (ADMITTANCE_MATRIX_FEATURE, admittance_matrix_feature, admittance_memory_items,
                                   matrix_column_count)
 from .open_boundaries import antiperiodic_cut, infinite_elements_feature, open_boundary_solve_text, periodic_feature
@@ -392,9 +394,9 @@ def _field_law_issues(vctx, physics_spec, settings_values) -> list:
                             'field). Harmonics of the current and of the field are neglected; '
                             f'{_TRANSIENT_NAME} gives the waveforms') for name in solved)
     for feature in physics_spec.features:
-        if feature.enabled and feature.type == ADMITTANCE_MATRIX_FEATURE:
+        if feature.enabled and feature.type in (ADMITTANCE_MATRIX_FEATURE, LINE_PARAMETERS_FEATURE):
             issues.append(Issue('error', feature_path(physics_spec, feature),
-                                f'an admittance matrix needs materials that do not depend on the field (sigma_dc of '
+                                f'{feature.type} needs materials that do not depend on the field (sigma_dc of '
                                 f'{names} does): current and voltage are not proportional'))
         if feature.enabled and feature.type == EXTERNAL_CIRCUIT_FEATURE and stationary:
             issues.append(Issue('error', feature_path(physics_spec, feature),
@@ -635,6 +637,9 @@ def _memory_estimate(settings_values, mesh, context):
     parts = [estimate]
     if strained:
         parts.append(piezoresistive_memory(mesh))
+    lines = line_memory(context.physics_spec, dofs)
+    if lines is not None:
+        parts.append(lines)
     law_item = field_law_memory_item(context, mesh, order)
     if law_item is not None:
         parts.extend((law_item, _field_law_memory(context, dofs, entries, dimensions)))
@@ -697,6 +702,9 @@ def _time_estimate(settings_values, mesh, context):
                                  factorizations_kind=kind if rebuilds else 'exact', factorizations_per_step=False,
                                  **host)
     parts = [linear]
+    lines = line_time(context, unknowns, lagrange_entries_per_dof(mesh, order) * unknowns)
+    if lines is not None:
+        parts.append(lines)
     law_names = list(dict.fromkeys(material.name for material, law in field_laws(
         context.spec, context.registry, context.physics_spec.name) if law.solved))
     if law_names:
@@ -807,15 +815,15 @@ _PHYSICS_DESCRIPTION = (
     'terminals\' conductance / capacitance (and impedance) matrices and a SPICE subcircuit. Needs a ground or a '
     'voltage terminal (or infinite_elements: open space grounded at infinity; or an antiperiodic periodic_condition); '
     'periodic_condition ties periodic / antiperiodic / sector cuts. Fields are element means; V is nodal in the '
-    'display. One complex symmetric LDL^T per operator through the linear solver (Automatic: double cuDSS on the gpu backend with nvmath-python, else host SuperLU); '
-    'a material change recycles the old factor by GMRES. A sigma_dc of the own |E| (<physics>_E_abs, the peak '
-    'amplitude) is solved here for a sinusoidal field: sigma(omega) becomes the describing function (4 / pi) '
-    'int_0^(pi/2) sigma_dc(|E| sin t) sin^2 t dt per element (exact loss per period of that field, harmonics '
-    'neglected; also what the sigma_dc fields then show; 0 Hz: sigma_dc(|E|)), by a Newton iteration with one real LU '
-    'of twice the size each. On a moving mesh (moving_mesh_deformation) it solves the small signal on the deformed '
-    'geometry, at rest over a period: the motional current of a bias voltage (V dC/dt at the mechanical frequency, a '
-    'condenser microphone) is not part of it. Symmetry faces (and mirror planes of other physics) unfold '
-    'the results to the whole device.')
+    'display. One complex symmetric LDL^T per operator through the linear solver (Automatic: double cuDSS on the gpu '
+    'backend with nvmath-python, else host SuperLU); a material change recycles the old factor by GMRES. A sigma_dc of '
+    'the own |E| (<physics>_E_abs, the peak amplitude) is solved here for a sinusoidal field: sigma(omega) becomes the '
+    'describing function (4 / pi) int_0^(pi/2) sigma_dc(|E| sin t) sin^2 t dt per element (exact loss per period of '
+    'that field, harmonics neglected; also what the sigma_dc fields then show; 0 Hz: sigma_dc(|E|)), by a Newton '
+    'iteration with one real LU of twice the size each. On a moving mesh (moving_mesh_deformation) it solves the small '
+    'signal on the deformed geometry, at rest over a period: the motional current of a bias voltage (V dC/dt at the '
+    'mechanical frequency, a condenser microphone) is not part of it. Symmetry faces (and mirror planes of other '
+    'physics) unfold the results to the whole device.')
 _PHYSICS_SUMMARY = ('Alternating currents in conductors and lossy dielectrics: impedances, admittances, Joule and '
                     'dielectric losses and displacement currents in 2D and 3D, with frequency-dependent materials.')
 
@@ -868,6 +876,7 @@ _FEATURES = (
     AC_FORCE_FEATURE,
     AC_BREAKDOWN_FEATURE,   # breakdown_integral at the worst phase (breakdown_time.py)
     admittance_matrix_feature(_GRIDS),
+    LINE_PARAMETERS_FEATURE_TYPE,   # R, L, G, C per length over frequency (definition_line_parameters)
     infinite_elements_feature('ac'),   # open space, ground at infinity (open_boundaries.py)
     periodic_feature('ac'),   # periodic / antiperiodic / sector ties (open_boundaries.py)
     contact_layer_feature('ac'),   # thin films / contact resistances (definition_contact_layers)
@@ -927,13 +936,14 @@ def _selftest_cases():
     from .selftests_breakdown_time import BREAKDOWN_AC_SELFTEST_CASES
     from .selftests_contact_layers import CONTACT_LAYER_AC_SELFTEST_CASES
     from .selftests_field_law_ac import FIELD_LAW_AC_SELFTEST_CASES
+    from .selftests_line_parameters import LINE_PARAMETERS_SELFTEST_CASES
     from .selftests_open_boundaries import OPEN_BOUNDARY_AC_SELFTEST_CASES
     from .selftests_outer_contact_layers import OUTER_CONTACT_LAYER_AC_SELFTEST_CASES
     from .selftests_shells import CURRENT_SHELL_AC_SELFTEST_CASES
     return (CURRENTS_AC_SELFTEST_CASES + OPEN_BOUNDARY_AC_SELFTEST_CASES + CONTACT_LAYER_AC_SELFTEST_CASES
             + CURRENT_SHELL_AC_SELFTEST_CASES + BOUNDARY_CURRENT_AC_SELFTEST_CASES
             + FIELD_LAW_AC_SELFTEST_CASES + BREAKDOWN_AC_SELFTEST_CASES
-            + OUTER_CONTACT_LAYER_AC_SELFTEST_CASES)
+            + OUTER_CONTACT_LAYER_AC_SELFTEST_CASES + LINE_PARAMETERS_SELFTEST_CASES)
 
 
 def register(registry):

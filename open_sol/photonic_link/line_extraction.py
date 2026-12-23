@@ -6,9 +6,10 @@ Quasi-TEM: the transverse electric field and the longitudinal current are solved
                                                 effect and eddy currents in a conducting substrate
     dI/dz = -Y V    Y = G + j omega C [S/m]     admittance_matrix of electric_currents_ac (planar): dielectric loss
                                                 and conduction, or capacitance_matrix of electrostatics (no loss)
-which holds while the cross-section is far smaller than the wavelength in it. Lossless metals of a line without magnetic
-media need one physics only: L = 1 / (c^2 C_0) with C_0 of the same conductors in vacuum (inductance_from_vacuum); it
-leaves out the resistance and the internal inductance.
+(or both from one line_parameters result of electric_currents_ac: line_from_parameters), which holds while the
+cross-section is far smaller than the wavelength in it. Lossless metals of a line without magnetic media need one physics
+only: L = 1 / (c^2 C_0) with C_0 of the same conductors in vacuum (inductance_from_vacuum); it leaves out the resistance
+and the internal inductance.
 
 One mode. Conductors carry potentials (or voltage drops per length) and charges (currents); those named together are
 tied (equal potential: bond wires, bridges or symmetry). `signal` carries +1, `ground` -1, `neutral` 0 in total. With
@@ -144,5 +145,27 @@ def line_from_fields(impedances, admittances, signal, ground=(), neutral=(), los
             matrix = (np.asarray(table['conductance']) + 1j * w * np.asarray(table['capacitance'])) / table['thickness']
             shunt.append(loop_admittance(table['names'], matrix, signal, ground, neutral))
     series, shunt = np.array(series), np.array(shunt)
+    return TransmissionLine(frequency, series.real, series.imag / omega, shunt.real, shunt.imag / omega,
+                            model_check=model_check)
+
+
+def line_from_parameters(result, signal, ground=(), neutral=(), model_check=SCRIPT_STRICT) -> TransmissionLine:
+    """TransmissionLine from one line_parameters result of a planar electric_currents_ac, which holds both matrices at
+    all its frequencies:
+
+        line = line_from_parameters(results.result('currents', 'line'), 's')
+
+    signal, ground, neutral: names of its lines (module header; the grounds of the model are the reference)."""
+    matrices = {}
+    for name, unit in (('resistance', 'Ohm/m'), ('inductance', 'H/m'), ('conductance', 'S/m'), ('capacitance', 'F/m')):
+        if name not in result or unit not in result.get('units', ()):
+            raise ValueError('line_from_parameters: needs the result table of a line_parameters feature')
+        matrices[name] = np.asarray(result[name], dtype=np.float64)
+    frequency = np.asarray(result['frequency'], dtype=np.float64)
+    omega, names = 2.0 * math.pi * frequency, result['names']
+    series = np.array([loop_impedance(names, r + 1j * w * x, signal, ground, neutral)
+                       for r, x, w in zip(matrices['resistance'], matrices['inductance'], omega)])
+    shunt = np.array([loop_admittance(names, g + 1j * w * c, signal, ground, neutral)
+                      for g, c, w in zip(matrices['conductance'], matrices['capacitance'], omega)])
     return TransmissionLine(frequency, series.real, series.imag / omega, shunt.real, shunt.imag / omega,
                             model_check=model_check)

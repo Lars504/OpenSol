@@ -1,0 +1,408 @@
+{
+  "title": "Two coupled lines over a resistive ground plate: 2 x 2 line parameters (analytic)",
+  "description": "Self and mutual resistance, inductance, conductance and capacitance per length of two stacked plates over a ground plate as thick as they are, against the one-dimensional skin effect in each plate.\n\n### Model\n- `electric_currents_ac` on planar triangles (quadratic elements): a strip of width `w` cut out of three wide plates; its sides are free edges, so no field passes and everything varies with y only.\n- `ground_plate`: ground, the return conductor. `lower` and `upper`: terminals, the two lines. All plates are `t_m` thick.\n- `line`: line_parameters with skin_effect `resolved` at 1 and 10 GHz (skin depth 2.7 and 0.85 um).\n\n### Analytic\nA plate with the magnetic fields H1 and H2 at its two faces has there the electric fields p H1 - q H2 and p H2 - q H1, p = g / sigma coth(g t_m), q = g / sigma / sinh(g t_m), g = sqrt(j omega mu0 sigma). The gaps hold H = (I_lower + I_upper) / w and I_upper / w, so\n\n- Z_lower,lower = (j omega mu0 h1 + 2 p) / w\n- Z_lower,upper = (j omega mu0 h1 + 2 p - q) / w\n- Z_upper,upper = (j omega mu0 (h1 + h2) + 4 p - 2 q) / w\n\nand C_lower,lower = c_1 + c_2, C_lower,upper = -c_2, C_upper,upper = c_2 of the two gaps; the conducting upper gap gives G_upper,upper = sigma_2 w / h2.\n\n### Derived values tab\nEvery entry at both frequencies (suffix `_a`, `_b`): relative tolerance 1e-3 for R and 1e-4 for L (cells of 0.8 um, about the skin depth at 10 GHz), 1e-6 for G and C.\n\n### Notes\n`line.s4p` in the run directory holds the scattering parameters of 1 mm of the two lines with the ports lower_1, upper_1 at the start and lower_2, upper_2 at the end.",
+  "version": 1,
+  "parameters": [
+    {
+      "name": "w",
+      "expression": "20*um",
+      "description": "width of the drawn strip of the plates [m]"
+    },
+    {
+      "name": "t_m",
+      "expression": "4*um",
+      "description": "thickness of a plate [m]"
+    },
+    {
+      "name": "h1",
+      "expression": "6*um",
+      "description": "gap below the lower line [m]"
+    },
+    {
+      "name": "h2",
+      "expression": "3*um",
+      "description": "gap between the lines [m]"
+    },
+    {
+      "name": "sigma_m",
+      "expression": 35000000.0,
+      "description": "conductivity of the plates [S/m] (illustrative, aluminium-like)"
+    },
+    {
+      "name": "eps_1",
+      "expression": 3.9,
+      "description": "relative permittivity below the lower line"
+    },
+    {
+      "name": "eps_2",
+      "expression": 7.0,
+      "description": "relative permittivity between the lines"
+    },
+    {
+      "name": "sigma_2",
+      "expression": 0.01,
+      "description": "conductivity between the lines [S/m] (illustrative)"
+    },
+    {
+      "name": "f_a",
+      "expression": 1000000000.0,
+      "description": "first frequency [Hz]"
+    },
+    {
+      "name": "f_b",
+      "expression": 10000000000.0,
+      "description": "last frequency [Hz]"
+    },
+    {
+      "name": "h_el",
+      "expression": "0.8*um",
+      "description": "triangle size [m]"
+    },
+    {
+      "name": "c_1",
+      "expression": "eps0_const*eps_1*w/h1",
+      "description": "capacitance of the lower gap [F/m]"
+    },
+    {
+      "name": "c_2",
+      "expression": "eps0_const*eps_2*w/h2",
+      "description": "capacitance of the upper gap [F/m]"
+    }
+  ],
+  "domain": {
+    "size_x": "w",
+    "size_y": "3*t_m + h1 + h2"
+  },
+  "geometry": [
+    {
+      "name": "ground_plate",
+      "kind": "rectangle",
+      "params": {
+        "x0": 0.0,
+        "y0": 0.0,
+        "x1": "w",
+        "y1": "t_m"
+      }
+    },
+    {
+      "name": "gap_1",
+      "kind": "rectangle",
+      "params": {
+        "x0": 0.0,
+        "y0": "t_m",
+        "x1": "w",
+        "y1": "t_m + h1"
+      }
+    },
+    {
+      "name": "lower",
+      "kind": "rectangle",
+      "params": {
+        "x0": 0.0,
+        "y0": "t_m + h1",
+        "x1": "w",
+        "y1": "2*t_m + h1"
+      }
+    },
+    {
+      "name": "gap_2",
+      "kind": "rectangle",
+      "params": {
+        "x0": 0.0,
+        "y0": "2*t_m + h1",
+        "x1": "w",
+        "y1": "2*t_m + h1 + h2"
+      }
+    },
+    {
+      "name": "upper",
+      "kind": "rectangle",
+      "params": {
+        "x0": 0.0,
+        "y0": "2*t_m + h1 + h2",
+        "x1": "w",
+        "y1": "3*t_m + h1 + h2"
+      }
+    }
+  ],
+  "selections": [],
+  "materials": [
+    {
+      "name": "metal",
+      "library": null,
+      "properties": {
+        "sigma_dc": "sigma_m"
+      },
+      "dispersion": null,
+      "selection": [
+        "ground_plate",
+        "lower",
+        "upper"
+      ]
+    },
+    {
+      "name": "oxide",
+      "library": null,
+      "properties": {
+        "eps_dc": "eps_1"
+      },
+      "dispersion": null,
+      "selection": [
+        "gap_1"
+      ]
+    },
+    {
+      "name": "lossy_nitride",
+      "library": null,
+      "properties": {
+        "eps_dc": "eps_2",
+        "sigma_dc": "sigma_2"
+      },
+      "dispersion": null,
+      "selection": [
+        "gap_2"
+      ]
+    }
+  ],
+  "physics": [
+    {
+      "name": "currents",
+      "type": "electric_currents_ac",
+      "settings": {
+        "frequency": 1000000000.0,
+        "discretization": "quadratic"
+      },
+      "features": [
+        {
+          "name": "lower",
+          "type": "terminal",
+          "selection": [
+            "lower"
+          ],
+          "params": {
+            "drive": "voltage",
+            "voltage": 1.0
+          },
+          "enabled": true
+        },
+        {
+          "name": "upper",
+          "type": "terminal",
+          "selection": [
+            "upper"
+          ],
+          "params": {
+            "drive": "voltage",
+            "voltage": 0.0
+          },
+          "enabled": true
+        },
+        {
+          "name": "ground",
+          "type": "ground",
+          "selection": [
+            "ground_plate"
+          ],
+          "params": {},
+          "enabled": true
+        },
+        {
+          "name": "line",
+          "type": "line_parameters",
+          "selection": [],
+          "params": {
+            "frequency_start": "f_a",
+            "frequency_stop": "f_b",
+            "n_frequencies": 2,
+            "skin_effect": "resolved",
+            "line_length": "1*mm",
+            "export": "touchstone"
+          },
+          "enabled": true
+        }
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {
+      "name": "triangles",
+      "kind": "triangles",
+      "mode": "uniform",
+      "dx": "h_el"
+    }
+  ],
+  "solver_defaults": {
+    "backend": "cpu"
+  },
+  "study": {
+    "type": "stationary",
+    "settings": {},
+    "stored_fields": [
+      "currents.V_abs"
+    ]
+  },
+  "derived_values": [
+    {
+      "name": "R_ll_a",
+      "expression": "resistance_lower_lower",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 0,
+      "reference": "re((1j*2*pi*f_a*mu0_const*h1 + 2*(sqrt(1j*2*pi*f_a*mu0_const*sigma_m)/sigma_m*cosh(sqrt(1j*2*pi*f_a*mu0_const*sigma_m)*t_m)/sinh(sqrt(1j*2*pi*f_a*mu0_const*sigma_m)*t_m)))/w)",
+      "tolerance": 0.001
+    },
+    {
+      "name": "L_ll_a",
+      "expression": "inductance_lower_lower",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 0,
+      "reference": "im((1j*2*pi*f_a*mu0_const*h1 + 2*(sqrt(1j*2*pi*f_a*mu0_const*sigma_m)/sigma_m*cosh(sqrt(1j*2*pi*f_a*mu0_const*sigma_m)*t_m)/sinh(sqrt(1j*2*pi*f_a*mu0_const*sigma_m)*t_m)))/w)/(2*pi*f_a)",
+      "tolerance": 0.0001
+    },
+    {
+      "name": "R_lu_a",
+      "expression": "resistance_lower_upper",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 0,
+      "reference": "re((1j*2*pi*f_a*mu0_const*h1 + 2*(sqrt(1j*2*pi*f_a*mu0_const*sigma_m)/sigma_m*cosh(sqrt(1j*2*pi*f_a*mu0_const*sigma_m)*t_m)/sinh(sqrt(1j*2*pi*f_a*mu0_const*sigma_m)*t_m)) - (sqrt(1j*2*pi*f_a*mu0_const*sigma_m)/sigma_m/sinh(sqrt(1j*2*pi*f_a*mu0_const*sigma_m)*t_m)))/w)",
+      "tolerance": 0.001
+    },
+    {
+      "name": "L_lu_a",
+      "expression": "inductance_lower_upper",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 0,
+      "reference": "im((1j*2*pi*f_a*mu0_const*h1 + 2*(sqrt(1j*2*pi*f_a*mu0_const*sigma_m)/sigma_m*cosh(sqrt(1j*2*pi*f_a*mu0_const*sigma_m)*t_m)/sinh(sqrt(1j*2*pi*f_a*mu0_const*sigma_m)*t_m)) - (sqrt(1j*2*pi*f_a*mu0_const*sigma_m)/sigma_m/sinh(sqrt(1j*2*pi*f_a*mu0_const*sigma_m)*t_m)))/w)/(2*pi*f_a)",
+      "tolerance": 0.0001
+    },
+    {
+      "name": "R_uu_a",
+      "expression": "resistance_upper_upper",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 0,
+      "reference": "re((1j*2*pi*f_a*mu0_const*(h1 + h2) + 4*(sqrt(1j*2*pi*f_a*mu0_const*sigma_m)/sigma_m*cosh(sqrt(1j*2*pi*f_a*mu0_const*sigma_m)*t_m)/sinh(sqrt(1j*2*pi*f_a*mu0_const*sigma_m)*t_m)) - 2*(sqrt(1j*2*pi*f_a*mu0_const*sigma_m)/sigma_m/sinh(sqrt(1j*2*pi*f_a*mu0_const*sigma_m)*t_m)))/w)",
+      "tolerance": 0.001
+    },
+    {
+      "name": "L_uu_a",
+      "expression": "inductance_upper_upper",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 0,
+      "reference": "im((1j*2*pi*f_a*mu0_const*(h1 + h2) + 4*(sqrt(1j*2*pi*f_a*mu0_const*sigma_m)/sigma_m*cosh(sqrt(1j*2*pi*f_a*mu0_const*sigma_m)*t_m)/sinh(sqrt(1j*2*pi*f_a*mu0_const*sigma_m)*t_m)) - 2*(sqrt(1j*2*pi*f_a*mu0_const*sigma_m)/sigma_m/sinh(sqrt(1j*2*pi*f_a*mu0_const*sigma_m)*t_m)))/w)/(2*pi*f_a)",
+      "tolerance": 0.0001
+    },
+    {
+      "name": "R_ll_b",
+      "expression": "resistance_lower_lower",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 1,
+      "reference": "re((1j*2*pi*f_b*mu0_const*h1 + 2*(sqrt(1j*2*pi*f_b*mu0_const*sigma_m)/sigma_m*cosh(sqrt(1j*2*pi*f_b*mu0_const*sigma_m)*t_m)/sinh(sqrt(1j*2*pi*f_b*mu0_const*sigma_m)*t_m)))/w)",
+      "tolerance": 0.001
+    },
+    {
+      "name": "L_ll_b",
+      "expression": "inductance_lower_lower",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 1,
+      "reference": "im((1j*2*pi*f_b*mu0_const*h1 + 2*(sqrt(1j*2*pi*f_b*mu0_const*sigma_m)/sigma_m*cosh(sqrt(1j*2*pi*f_b*mu0_const*sigma_m)*t_m)/sinh(sqrt(1j*2*pi*f_b*mu0_const*sigma_m)*t_m)))/w)/(2*pi*f_b)",
+      "tolerance": 0.0001
+    },
+    {
+      "name": "R_lu_b",
+      "expression": "resistance_lower_upper",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 1,
+      "reference": "re((1j*2*pi*f_b*mu0_const*h1 + 2*(sqrt(1j*2*pi*f_b*mu0_const*sigma_m)/sigma_m*cosh(sqrt(1j*2*pi*f_b*mu0_const*sigma_m)*t_m)/sinh(sqrt(1j*2*pi*f_b*mu0_const*sigma_m)*t_m)) - (sqrt(1j*2*pi*f_b*mu0_const*sigma_m)/sigma_m/sinh(sqrt(1j*2*pi*f_b*mu0_const*sigma_m)*t_m)))/w)",
+      "tolerance": 0.001
+    },
+    {
+      "name": "L_lu_b",
+      "expression": "inductance_lower_upper",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 1,
+      "reference": "im((1j*2*pi*f_b*mu0_const*h1 + 2*(sqrt(1j*2*pi*f_b*mu0_const*sigma_m)/sigma_m*cosh(sqrt(1j*2*pi*f_b*mu0_const*sigma_m)*t_m)/sinh(sqrt(1j*2*pi*f_b*mu0_const*sigma_m)*t_m)) - (sqrt(1j*2*pi*f_b*mu0_const*sigma_m)/sigma_m/sinh(sqrt(1j*2*pi*f_b*mu0_const*sigma_m)*t_m)))/w)/(2*pi*f_b)",
+      "tolerance": 0.0001
+    },
+    {
+      "name": "R_uu_b",
+      "expression": "resistance_upper_upper",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 1,
+      "reference": "re((1j*2*pi*f_b*mu0_const*(h1 + h2) + 4*(sqrt(1j*2*pi*f_b*mu0_const*sigma_m)/sigma_m*cosh(sqrt(1j*2*pi*f_b*mu0_const*sigma_m)*t_m)/sinh(sqrt(1j*2*pi*f_b*mu0_const*sigma_m)*t_m)) - 2*(sqrt(1j*2*pi*f_b*mu0_const*sigma_m)/sigma_m/sinh(sqrt(1j*2*pi*f_b*mu0_const*sigma_m)*t_m)))/w)",
+      "tolerance": 0.001
+    },
+    {
+      "name": "L_uu_b",
+      "expression": "inductance_upper_upper",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 1,
+      "reference": "im((1j*2*pi*f_b*mu0_const*(h1 + h2) + 4*(sqrt(1j*2*pi*f_b*mu0_const*sigma_m)/sigma_m*cosh(sqrt(1j*2*pi*f_b*mu0_const*sigma_m)*t_m)/sinh(sqrt(1j*2*pi*f_b*mu0_const*sigma_m)*t_m)) - 2*(sqrt(1j*2*pi*f_b*mu0_const*sigma_m)/sigma_m/sinh(sqrt(1j*2*pi*f_b*mu0_const*sigma_m)*t_m)))/w)/(2*pi*f_b)",
+      "tolerance": 0.0001
+    },
+    {
+      "name": "C_ll_b",
+      "expression": "capacitance_lower_lower",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 1,
+      "reference": "c_1 + c_2",
+      "tolerance": 1e-06
+    },
+    {
+      "name": "C_lu_b",
+      "expression": "capacitance_lower_upper",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 1,
+      "reference": "-c_2",
+      "tolerance": 1e-06
+    },
+    {
+      "name": "C_uu_b",
+      "expression": "capacitance_upper_upper",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 1,
+      "reference": "c_2",
+      "tolerance": 1e-06
+    },
+    {
+      "name": "G_uu_b",
+      "expression": "conductance_upper_upper",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 1,
+      "reference": "sigma_2*w/h2",
+      "tolerance": 1e-06
+    }
+  ]
+}

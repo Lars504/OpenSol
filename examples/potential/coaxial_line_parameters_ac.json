@@ -1,0 +1,394 @@
+{
+  "title": "Coaxial line: resistance, inductance, conductance and capacitance per length from 1 kHz to 100 MHz (analytic)",
+  "description": "The four line parameters of a copper coaxial line with a lossy filling from its cross-section, from uniform current at 1 kHz to a skin of 7 um at 100 MHz, against the Bessel functions of core and shield.\n\n### Model\n- `electric_currents_ac` on planar triangles (quadratic elements of `h_el`): `core` (terminal), `shield` (ground, the return conductor), the filling between them.\n- `line`: the line_parameters feature. While the mesh resolves the skin depth it solves the current inside both conductors, above it uses their surface impedance (from 3.2 MHz on here).\n\n### Analytic\nWith g = sqrt(j omega mu0 sigma), the core has the internal impedance g / (2 pi a sigma) I0(g a) / I1(g a), the shield the same with I and K of its two radii; between them the inductance mu0 / (2 pi) ln(b / a). The filling gives G + j omega C = 2 pi (sigma_d + j omega eps0 eps_d (1 - j tan_d)) / ln(b / a). The loss is 8.686 Re sqrt(Z Y) dB/m and the wave impedance Re sqrt(Z / Y).\n\n### Derived values tab\nRead from the table `line`, one row per frequency (two per decade).\n\n| Value | Meaning | Tolerance |\n|---|---|---|\n| `R_<f>` | resistance [Ohm/m] | 4e-3, below 1 MHz 1e-3 |\n| `L_<f>` | inductance [H/m] | 1e-3 |\n| `C_1MHz`, `G_1MHz` | capacitance [F/m], conductance [S/m] | 1e-5 |\n| `loss_<f>`, `Z0_100MHz` | attenuation [dB/m], wave impedance [Ohm] | 4e-3, 1e-3 |\n\nAt 1 MHz an element is as deep as the skin, the most the feature accepts: the resistance is a few 0.1 % off there. The surface impedance is a series in the skin depth over the radius, cut after its second term: 0.1 % off at 3.2 MHz, less above.\n\n### Spectra tab\n`line`: resistance and inductance against frequency with the closed forms dashed.\n\n### How to use the result\n`line.sub` in the run directory is a circuit of 0.1 m of the line at 100 MHz with the pins core_1, core_2 and ref. `export` touchstone writes the scattering parameters at all frequencies instead.",
+  "version": 1,
+  "parameters": [
+    {
+      "name": "r_core",
+      "expression": "0.5*mm",
+      "description": "radius of the core [m]"
+    },
+    {
+      "name": "r_bore",
+      "expression": "1.7*mm",
+      "description": "inner radius of the shield [m]"
+    },
+    {
+      "name": "r_back",
+      "expression": "2.5*mm",
+      "description": "outer radius of the shield [m]"
+    },
+    {
+      "name": "box",
+      "expression": "5.6*mm",
+      "description": "window size [m]"
+    },
+    {
+      "name": "sigma_cu",
+      "expression": 58000000.0,
+      "description": "conductivity of the copper [S/m]"
+    },
+    {
+      "name": "eps_d",
+      "expression": 2.1,
+      "description": "relative permittivity of the filling"
+    },
+    {
+      "name": "tan_d",
+      "expression": 0.001,
+      "description": "loss tangent of the filling (illustrative)"
+    },
+    {
+      "name": "sigma_d",
+      "expression": 1e-07,
+      "description": "conductivity of the filling [S/m] (illustrative)"
+    },
+    {
+      "name": "h_el",
+      "expression": "0.1*mm",
+      "description": "triangle size [m]"
+    },
+    {
+      "name": "L_ext",
+      "expression": "mu0_const/(2*pi)*log(r_bore/r_core)",
+      "description": "inductance of the field between the conductors [H/m]"
+    }
+  ],
+  "domain": {
+    "size_x": "box",
+    "size_y": "box"
+  },
+  "geometry": [
+    {
+      "name": "can",
+      "kind": "circle",
+      "params": {
+        "cx": "box/2",
+        "cy": "box/2",
+        "r": "r_back"
+      }
+    },
+    {
+      "name": "bore",
+      "kind": "circle",
+      "params": {
+        "cx": "box/2",
+        "cy": "box/2",
+        "r": "r_bore"
+      }
+    },
+    {
+      "name": "filling",
+      "kind": "circle",
+      "params": {
+        "cx": "box/2",
+        "cy": "box/2",
+        "r": "r_bore"
+      }
+    },
+    {
+      "name": "core",
+      "kind": "circle",
+      "params": {
+        "cx": "box/2",
+        "cy": "box/2",
+        "r": "r_core"
+      }
+    },
+    {
+      "name": "shield",
+      "kind": "difference",
+      "params": {
+        "base": "can",
+        "subtract": [
+          "bore"
+        ]
+      }
+    }
+  ],
+  "selections": [],
+  "materials": [
+    {
+      "name": "air",
+      "library": null,
+      "properties": {
+        "eps_dc": 1.0
+      },
+      "dispersion": null,
+      "selection": [
+        "all"
+      ]
+    },
+    {
+      "name": "dielectric",
+      "library": null,
+      "properties": {
+        "eps_dc": "eps_d",
+        "eps_dc_loss": "eps_d*tan_d",
+        "sigma_dc": "sigma_d"
+      },
+      "dispersion": null,
+      "selection": [
+        "filling"
+      ]
+    },
+    {
+      "name": "copper",
+      "library": null,
+      "properties": {
+        "sigma_dc": "sigma_cu"
+      },
+      "dispersion": null,
+      "selection": [
+        "core",
+        "shield"
+      ]
+    }
+  ],
+  "physics": [
+    {
+      "name": "currents",
+      "type": "electric_currents_ac",
+      "settings": {
+        "frequency": 100000000.0,
+        "discretization": "quadratic"
+      },
+      "features": [
+        {
+          "name": "core",
+          "type": "terminal",
+          "selection": [
+            "core"
+          ],
+          "params": {
+            "drive": "voltage",
+            "voltage": 1.0
+          },
+          "enabled": true
+        },
+        {
+          "name": "ground",
+          "type": "ground",
+          "selection": [
+            "shield"
+          ],
+          "params": {},
+          "enabled": true
+        },
+        {
+          "name": "line",
+          "type": "line_parameters",
+          "selection": [],
+          "params": {
+            "frequency_start": 1000.0,
+            "frequency_stop": 100000000.0,
+            "n_frequencies": 11,
+            "line_length": 0.1,
+            "export": "subcircuit"
+          },
+          "enabled": true
+        }
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {
+      "name": "triangles",
+      "kind": "triangles",
+      "mode": "uniform",
+      "dx": "h_el"
+    }
+  ],
+  "solver_defaults": {
+    "backend": "cpu"
+  },
+  "study": {
+    "type": "stationary",
+    "settings": {},
+    "stored_fields": [
+      "currents.V_abs"
+    ]
+  },
+  "derived_values": [
+    {
+      "name": "R_1kHz",
+      "expression": "resistance_core_core",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 0,
+      "reference": "re((sqrt(1j*2*pi*(1e3*10**(0/2))*mu0_const*sigma_cu)/(2*pi*r_core*sigma_cu)*besseli(0, sqrt(1j*2*pi*(1e3*10**(0/2))*mu0_const*sigma_cu)*r_core)/besseli(1, sqrt(1j*2*pi*(1e3*10**(0/2))*mu0_const*sigma_cu)*r_core) + sqrt(1j*2*pi*(1e3*10**(0/2))*mu0_const*sigma_cu)/(2*pi*r_bore*sigma_cu)*(besseli(0, sqrt(1j*2*pi*(1e3*10**(0/2))*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(1e3*10**(0/2))*mu0_const*sigma_cu)*r_back) + besselk(0, sqrt(1j*2*pi*(1e3*10**(0/2))*mu0_const*sigma_cu)*r_bore)*besseli(1, sqrt(1j*2*pi*(1e3*10**(0/2))*mu0_const*sigma_cu)*r_back))/(besseli(1, sqrt(1j*2*pi*(1e3*10**(0/2))*mu0_const*sigma_cu)*r_back)*besselk(1, sqrt(1j*2*pi*(1e3*10**(0/2))*mu0_const*sigma_cu)*r_bore) - besseli(1, sqrt(1j*2*pi*(1e3*10**(0/2))*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(1e3*10**(0/2))*mu0_const*sigma_cu)*r_back)) + 1j*2*pi*(1e3*10**(0/2))*L_ext))",
+      "tolerance": 0.001
+    },
+    {
+      "name": "R_100kHz",
+      "expression": "resistance_core_core",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 4,
+      "reference": "re((sqrt(1j*2*pi*(1e3*10**(4/2))*mu0_const*sigma_cu)/(2*pi*r_core*sigma_cu)*besseli(0, sqrt(1j*2*pi*(1e3*10**(4/2))*mu0_const*sigma_cu)*r_core)/besseli(1, sqrt(1j*2*pi*(1e3*10**(4/2))*mu0_const*sigma_cu)*r_core) + sqrt(1j*2*pi*(1e3*10**(4/2))*mu0_const*sigma_cu)/(2*pi*r_bore*sigma_cu)*(besseli(0, sqrt(1j*2*pi*(1e3*10**(4/2))*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(1e3*10**(4/2))*mu0_const*sigma_cu)*r_back) + besselk(0, sqrt(1j*2*pi*(1e3*10**(4/2))*mu0_const*sigma_cu)*r_bore)*besseli(1, sqrt(1j*2*pi*(1e3*10**(4/2))*mu0_const*sigma_cu)*r_back))/(besseli(1, sqrt(1j*2*pi*(1e3*10**(4/2))*mu0_const*sigma_cu)*r_back)*besselk(1, sqrt(1j*2*pi*(1e3*10**(4/2))*mu0_const*sigma_cu)*r_bore) - besseli(1, sqrt(1j*2*pi*(1e3*10**(4/2))*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(1e3*10**(4/2))*mu0_const*sigma_cu)*r_back)) + 1j*2*pi*(1e3*10**(4/2))*L_ext))",
+      "tolerance": 0.001
+    },
+    {
+      "name": "R_1MHz",
+      "expression": "resistance_core_core",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 6,
+      "reference": "re((sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)/(2*pi*r_core*sigma_cu)*besseli(0, sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)*r_core)/besseli(1, sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)*r_core) + sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)/(2*pi*r_bore*sigma_cu)*(besseli(0, sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)*r_back) + besselk(0, sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)*r_bore)*besseli(1, sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)*r_back))/(besseli(1, sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)*r_back)*besselk(1, sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)*r_bore) - besseli(1, sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)*r_back)) + 1j*2*pi*(1e3*10**(6/2))*L_ext))",
+      "tolerance": 0.004
+    },
+    {
+      "name": "R_3MHz",
+      "expression": "resistance_core_core",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 7,
+      "reference": "re((sqrt(1j*2*pi*(1e3*10**(7/2))*mu0_const*sigma_cu)/(2*pi*r_core*sigma_cu)*besseli(0, sqrt(1j*2*pi*(1e3*10**(7/2))*mu0_const*sigma_cu)*r_core)/besseli(1, sqrt(1j*2*pi*(1e3*10**(7/2))*mu0_const*sigma_cu)*r_core) + sqrt(1j*2*pi*(1e3*10**(7/2))*mu0_const*sigma_cu)/(2*pi*r_bore*sigma_cu)*(besseli(0, sqrt(1j*2*pi*(1e3*10**(7/2))*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(1e3*10**(7/2))*mu0_const*sigma_cu)*r_back) + besselk(0, sqrt(1j*2*pi*(1e3*10**(7/2))*mu0_const*sigma_cu)*r_bore)*besseli(1, sqrt(1j*2*pi*(1e3*10**(7/2))*mu0_const*sigma_cu)*r_back))/(besseli(1, sqrt(1j*2*pi*(1e3*10**(7/2))*mu0_const*sigma_cu)*r_back)*besselk(1, sqrt(1j*2*pi*(1e3*10**(7/2))*mu0_const*sigma_cu)*r_bore) - besseli(1, sqrt(1j*2*pi*(1e3*10**(7/2))*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(1e3*10**(7/2))*mu0_const*sigma_cu)*r_back)) + 1j*2*pi*(1e3*10**(7/2))*L_ext))",
+      "tolerance": 0.004
+    },
+    {
+      "name": "R_10MHz",
+      "expression": "resistance_core_core",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 8,
+      "reference": "re((sqrt(1j*2*pi*(1e3*10**(8/2))*mu0_const*sigma_cu)/(2*pi*r_core*sigma_cu)*besseli(0, sqrt(1j*2*pi*(1e3*10**(8/2))*mu0_const*sigma_cu)*r_core)/besseli(1, sqrt(1j*2*pi*(1e3*10**(8/2))*mu0_const*sigma_cu)*r_core) + sqrt(1j*2*pi*(1e3*10**(8/2))*mu0_const*sigma_cu)/(2*pi*r_bore*sigma_cu)*(besseli(0, sqrt(1j*2*pi*(1e3*10**(8/2))*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(1e3*10**(8/2))*mu0_const*sigma_cu)*r_back) + besselk(0, sqrt(1j*2*pi*(1e3*10**(8/2))*mu0_const*sigma_cu)*r_bore)*besseli(1, sqrt(1j*2*pi*(1e3*10**(8/2))*mu0_const*sigma_cu)*r_back))/(besseli(1, sqrt(1j*2*pi*(1e3*10**(8/2))*mu0_const*sigma_cu)*r_back)*besselk(1, sqrt(1j*2*pi*(1e3*10**(8/2))*mu0_const*sigma_cu)*r_bore) - besseli(1, sqrt(1j*2*pi*(1e3*10**(8/2))*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(1e3*10**(8/2))*mu0_const*sigma_cu)*r_back)) + 1j*2*pi*(1e3*10**(8/2))*L_ext))",
+      "tolerance": 0.004
+    },
+    {
+      "name": "R_100MHz",
+      "expression": "resistance_core_core",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 10,
+      "reference": "re((sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)/(2*pi*r_core*sigma_cu)*besseli(0, sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)*r_core)/besseli(1, sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)*r_core) + sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)/(2*pi*r_bore*sigma_cu)*(besseli(0, sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)*r_back) + besselk(0, sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)*r_bore)*besseli(1, sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)*r_back))/(besseli(1, sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)*r_back)*besselk(1, sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)*r_bore) - besseli(1, sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)*r_back)) + 1j*2*pi*(1e3*10**(10/2))*L_ext))",
+      "tolerance": 0.004
+    },
+    {
+      "name": "L_1kHz",
+      "expression": "inductance_core_core",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 0,
+      "reference": "im((sqrt(1j*2*pi*(1e3*10**(0/2))*mu0_const*sigma_cu)/(2*pi*r_core*sigma_cu)*besseli(0, sqrt(1j*2*pi*(1e3*10**(0/2))*mu0_const*sigma_cu)*r_core)/besseli(1, sqrt(1j*2*pi*(1e3*10**(0/2))*mu0_const*sigma_cu)*r_core) + sqrt(1j*2*pi*(1e3*10**(0/2))*mu0_const*sigma_cu)/(2*pi*r_bore*sigma_cu)*(besseli(0, sqrt(1j*2*pi*(1e3*10**(0/2))*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(1e3*10**(0/2))*mu0_const*sigma_cu)*r_back) + besselk(0, sqrt(1j*2*pi*(1e3*10**(0/2))*mu0_const*sigma_cu)*r_bore)*besseli(1, sqrt(1j*2*pi*(1e3*10**(0/2))*mu0_const*sigma_cu)*r_back))/(besseli(1, sqrt(1j*2*pi*(1e3*10**(0/2))*mu0_const*sigma_cu)*r_back)*besselk(1, sqrt(1j*2*pi*(1e3*10**(0/2))*mu0_const*sigma_cu)*r_bore) - besseli(1, sqrt(1j*2*pi*(1e3*10**(0/2))*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(1e3*10**(0/2))*mu0_const*sigma_cu)*r_back)) + 1j*2*pi*(1e3*10**(0/2))*L_ext))/(2*pi*(1e3*10**(0/2)))",
+      "tolerance": 0.001
+    },
+    {
+      "name": "L_100kHz",
+      "expression": "inductance_core_core",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 4,
+      "reference": "im((sqrt(1j*2*pi*(1e3*10**(4/2))*mu0_const*sigma_cu)/(2*pi*r_core*sigma_cu)*besseli(0, sqrt(1j*2*pi*(1e3*10**(4/2))*mu0_const*sigma_cu)*r_core)/besseli(1, sqrt(1j*2*pi*(1e3*10**(4/2))*mu0_const*sigma_cu)*r_core) + sqrt(1j*2*pi*(1e3*10**(4/2))*mu0_const*sigma_cu)/(2*pi*r_bore*sigma_cu)*(besseli(0, sqrt(1j*2*pi*(1e3*10**(4/2))*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(1e3*10**(4/2))*mu0_const*sigma_cu)*r_back) + besselk(0, sqrt(1j*2*pi*(1e3*10**(4/2))*mu0_const*sigma_cu)*r_bore)*besseli(1, sqrt(1j*2*pi*(1e3*10**(4/2))*mu0_const*sigma_cu)*r_back))/(besseli(1, sqrt(1j*2*pi*(1e3*10**(4/2))*mu0_const*sigma_cu)*r_back)*besselk(1, sqrt(1j*2*pi*(1e3*10**(4/2))*mu0_const*sigma_cu)*r_bore) - besseli(1, sqrt(1j*2*pi*(1e3*10**(4/2))*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(1e3*10**(4/2))*mu0_const*sigma_cu)*r_back)) + 1j*2*pi*(1e3*10**(4/2))*L_ext))/(2*pi*(1e3*10**(4/2)))",
+      "tolerance": 0.001
+    },
+    {
+      "name": "L_1MHz",
+      "expression": "inductance_core_core",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 6,
+      "reference": "im((sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)/(2*pi*r_core*sigma_cu)*besseli(0, sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)*r_core)/besseli(1, sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)*r_core) + sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)/(2*pi*r_bore*sigma_cu)*(besseli(0, sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)*r_back) + besselk(0, sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)*r_bore)*besseli(1, sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)*r_back))/(besseli(1, sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)*r_back)*besselk(1, sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)*r_bore) - besseli(1, sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)*r_back)) + 1j*2*pi*(1e3*10**(6/2))*L_ext))/(2*pi*(1e3*10**(6/2)))",
+      "tolerance": 0.001
+    },
+    {
+      "name": "L_3MHz",
+      "expression": "inductance_core_core",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 7,
+      "reference": "im((sqrt(1j*2*pi*(1e3*10**(7/2))*mu0_const*sigma_cu)/(2*pi*r_core*sigma_cu)*besseli(0, sqrt(1j*2*pi*(1e3*10**(7/2))*mu0_const*sigma_cu)*r_core)/besseli(1, sqrt(1j*2*pi*(1e3*10**(7/2))*mu0_const*sigma_cu)*r_core) + sqrt(1j*2*pi*(1e3*10**(7/2))*mu0_const*sigma_cu)/(2*pi*r_bore*sigma_cu)*(besseli(0, sqrt(1j*2*pi*(1e3*10**(7/2))*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(1e3*10**(7/2))*mu0_const*sigma_cu)*r_back) + besselk(0, sqrt(1j*2*pi*(1e3*10**(7/2))*mu0_const*sigma_cu)*r_bore)*besseli(1, sqrt(1j*2*pi*(1e3*10**(7/2))*mu0_const*sigma_cu)*r_back))/(besseli(1, sqrt(1j*2*pi*(1e3*10**(7/2))*mu0_const*sigma_cu)*r_back)*besselk(1, sqrt(1j*2*pi*(1e3*10**(7/2))*mu0_const*sigma_cu)*r_bore) - besseli(1, sqrt(1j*2*pi*(1e3*10**(7/2))*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(1e3*10**(7/2))*mu0_const*sigma_cu)*r_back)) + 1j*2*pi*(1e3*10**(7/2))*L_ext))/(2*pi*(1e3*10**(7/2)))",
+      "tolerance": 0.001
+    },
+    {
+      "name": "L_100MHz",
+      "expression": "inductance_core_core",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 10,
+      "reference": "im((sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)/(2*pi*r_core*sigma_cu)*besseli(0, sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)*r_core)/besseli(1, sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)*r_core) + sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)/(2*pi*r_bore*sigma_cu)*(besseli(0, sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)*r_back) + besselk(0, sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)*r_bore)*besseli(1, sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)*r_back))/(besseli(1, sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)*r_back)*besselk(1, sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)*r_bore) - besseli(1, sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)*r_back)) + 1j*2*pi*(1e3*10**(10/2))*L_ext))/(2*pi*(1e3*10**(10/2)))",
+      "tolerance": 0.001
+    },
+    {
+      "name": "C_1MHz",
+      "expression": "capacitance_core_core",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 6,
+      "reference": "2*pi*eps0_const*eps_d/log(r_bore/r_core)",
+      "tolerance": 1e-05
+    },
+    {
+      "name": "G_1MHz",
+      "expression": "conductance_core_core",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 6,
+      "reference": "re((2*pi/log(r_bore/r_core)*(sigma_d + 1j*2*pi*(1e6)*eps0_const*(eps_d - 1j*eps_d*tan_d))))",
+      "tolerance": 1e-05
+    },
+    {
+      "name": "loss_1MHz",
+      "expression": "loss_mode_1",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 6,
+      "reference": "20/log(10)*re(sqrt((sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)/(2*pi*r_core*sigma_cu)*besseli(0, sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)*r_core)/besseli(1, sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)*r_core) + sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)/(2*pi*r_bore*sigma_cu)*(besseli(0, sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)*r_back) + besselk(0, sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)*r_bore)*besseli(1, sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)*r_back))/(besseli(1, sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)*r_back)*besselk(1, sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)*r_bore) - besseli(1, sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(1e3*10**(6/2))*mu0_const*sigma_cu)*r_back)) + 1j*2*pi*(1e3*10**(6/2))*L_ext)*(2*pi/log(r_bore/r_core)*(sigma_d + 1j*2*pi*(1e3*10**(6/2))*eps0_const*(eps_d - 1j*eps_d*tan_d)))))",
+      "tolerance": 0.004
+    },
+    {
+      "name": "loss_100MHz",
+      "expression": "loss_mode_1",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 10,
+      "reference": "20/log(10)*re(sqrt((sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)/(2*pi*r_core*sigma_cu)*besseli(0, sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)*r_core)/besseli(1, sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)*r_core) + sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)/(2*pi*r_bore*sigma_cu)*(besseli(0, sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)*r_back) + besselk(0, sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)*r_bore)*besseli(1, sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)*r_back))/(besseli(1, sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)*r_back)*besselk(1, sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)*r_bore) - besseli(1, sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(1e3*10**(10/2))*mu0_const*sigma_cu)*r_back)) + 1j*2*pi*(1e3*10**(10/2))*L_ext)*(2*pi/log(r_bore/r_core)*(sigma_d + 1j*2*pi*(1e3*10**(10/2))*eps0_const*(eps_d - 1j*eps_d*tan_d)))))",
+      "tolerance": 0.004
+    },
+    {
+      "name": "Z0_100MHz",
+      "expression": "impedance_mode_1",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.line",
+      "at": 10,
+      "reference": "re(sqrt((sqrt(1j*2*pi*(1e8)*mu0_const*sigma_cu)/(2*pi*r_core*sigma_cu)*besseli(0, sqrt(1j*2*pi*(1e8)*mu0_const*sigma_cu)*r_core)/besseli(1, sqrt(1j*2*pi*(1e8)*mu0_const*sigma_cu)*r_core) + sqrt(1j*2*pi*(1e8)*mu0_const*sigma_cu)/(2*pi*r_bore*sigma_cu)*(besseli(0, sqrt(1j*2*pi*(1e8)*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(1e8)*mu0_const*sigma_cu)*r_back) + besselk(0, sqrt(1j*2*pi*(1e8)*mu0_const*sigma_cu)*r_bore)*besseli(1, sqrt(1j*2*pi*(1e8)*mu0_const*sigma_cu)*r_back))/(besseli(1, sqrt(1j*2*pi*(1e8)*mu0_const*sigma_cu)*r_back)*besselk(1, sqrt(1j*2*pi*(1e8)*mu0_const*sigma_cu)*r_bore) - besseli(1, sqrt(1j*2*pi*(1e8)*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(1e8)*mu0_const*sigma_cu)*r_back)) + 1j*2*pi*(1e8)*L_ext)/(2*pi/log(r_bore/r_core)*(sigma_d + 1j*2*pi*(1e8)*eps0_const*(eps_d - 1j*eps_d*tan_d)))))",
+      "tolerance": 0.001
+    }
+  ],
+  "analytic_curves": [
+    {
+      "name": "R_bessel",
+      "target": "currents.line",
+      "series": "resistance_core_core",
+      "x_column": "frequency",
+      "expression": "re((sqrt(1j*2*pi*(x)*mu0_const*sigma_cu)/(2*pi*r_core*sigma_cu)*besseli(0, sqrt(1j*2*pi*(x)*mu0_const*sigma_cu)*r_core)/besseli(1, sqrt(1j*2*pi*(x)*mu0_const*sigma_cu)*r_core) + sqrt(1j*2*pi*(x)*mu0_const*sigma_cu)/(2*pi*r_bore*sigma_cu)*(besseli(0, sqrt(1j*2*pi*(x)*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(x)*mu0_const*sigma_cu)*r_back) + besselk(0, sqrt(1j*2*pi*(x)*mu0_const*sigma_cu)*r_bore)*besseli(1, sqrt(1j*2*pi*(x)*mu0_const*sigma_cu)*r_back))/(besseli(1, sqrt(1j*2*pi*(x)*mu0_const*sigma_cu)*r_back)*besselk(1, sqrt(1j*2*pi*(x)*mu0_const*sigma_cu)*r_bore) - besseli(1, sqrt(1j*2*pi*(x)*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(x)*mu0_const*sigma_cu)*r_back)) + 1j*2*pi*(x)*L_ext))",
+      "tolerance": 0.004
+    },
+    {
+      "name": "L_bessel",
+      "target": "currents.line",
+      "series": "inductance_core_core",
+      "x_column": "frequency",
+      "expression": "im((sqrt(1j*2*pi*(x)*mu0_const*sigma_cu)/(2*pi*r_core*sigma_cu)*besseli(0, sqrt(1j*2*pi*(x)*mu0_const*sigma_cu)*r_core)/besseli(1, sqrt(1j*2*pi*(x)*mu0_const*sigma_cu)*r_core) + sqrt(1j*2*pi*(x)*mu0_const*sigma_cu)/(2*pi*r_bore*sigma_cu)*(besseli(0, sqrt(1j*2*pi*(x)*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(x)*mu0_const*sigma_cu)*r_back) + besselk(0, sqrt(1j*2*pi*(x)*mu0_const*sigma_cu)*r_bore)*besseli(1, sqrt(1j*2*pi*(x)*mu0_const*sigma_cu)*r_back))/(besseli(1, sqrt(1j*2*pi*(x)*mu0_const*sigma_cu)*r_back)*besselk(1, sqrt(1j*2*pi*(x)*mu0_const*sigma_cu)*r_bore) - besseli(1, sqrt(1j*2*pi*(x)*mu0_const*sigma_cu)*r_bore)*besselk(1, sqrt(1j*2*pi*(x)*mu0_const*sigma_cu)*r_back)) + 1j*2*pi*(x)*L_ext))/(2*pi*(x))",
+      "tolerance": 0.001
+    }
+  ]
+}

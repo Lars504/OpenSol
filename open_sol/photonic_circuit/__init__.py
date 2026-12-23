@@ -34,8 +34,8 @@ __all__ = ['AnalysisSpec', 'COMPONENT_TYPES', 'CheckedCircuit', 'CircuitError', 
            'ConnectionSpec', 'ExternalPortSpec', 'InstanceSpec', 'LinkResult', 'MeasureSpec', 'PortInfo',
            'SpectrumResult', 'TemperatureReport', 'ThermalNetworkSpec', 'ThermalPinsSpec', 'ThermalResistanceSpec',
            'VariationResult', 'VariationSpec', 'VariedValueSpec', 'as_circuit', 'catalogue', 'check_circuit',
-           'check_variation', 'issue_dict', 'load_circuit', 'port_dict', 'run', 'run_link', 'run_spectrum', 'run_variation', 'save_circuit',
-           'substrate_resistance', 'tune_heaters']
+           'check_variation', 'issue_dict', 'load_circuit', 'port_dict', 'run', 'run_link', 'run_spectrum',
+           'run_variation', 'save_circuit', 'substrate_resistance', 'tune_heaters']
 
 
 def run(circuit, analysis=None, light=None):

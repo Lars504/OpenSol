@@ -58,6 +58,8 @@ equations, methods and what they leave out live in the module headers.
 - Extraction is quasi-TEM. Same conductor names in both physics, the return of both the same metal: the outer boundary
   of magnetic_fields_ac is a perfect shield (A = 0), of electric_currents_ac an insulator, so name the `ground`
   conductors unless every outer face is a ground. No mirror plane between conductors of different mirror factors.
+  `line_from_parameters` takes a line_parameters result instead: the grounds of that model are the reference in both
+  parts, `ground` only for lines used as a return.
 - `em_modes` is no source for the line: it returns n_eff alone (no voltage, current or power integral, so no
   impedance), and at microwave frequencies k0^2 is lost beside 1 / h^2 of cells that resolve a skin depth. An index
   from elsewhere enters with its impedance through `line_from_wave` (n' - j n'').
