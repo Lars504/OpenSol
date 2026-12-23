@@ -270,6 +270,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self.small_signal = None          # small_signal.SmallSignalAnalysis of the DC state (reset_frequency_response)
         self.small_signal_points = []     # small_signal.SmallSignalPoint per solved frequency
         self._small_signal_seconds = 0.0
+        self.noise_terminals = []         # contact / gate names whose current noise a sweep solves (request_noise)
         # per add_doping: [flat window mask, donors, acceptors, (N_D, N_A) window arrays] (host; set_doping)
         self._doping_parts = []
         self._surfaces = []   # surface_states.SurfaceFeature per add_surface
@@ -1152,7 +1153,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
     def reset_frequency_response(self) -> None:
         """Converge the DC state (when an input changed or before the first solve), free the kept Newton factor and
         linearise the state (small_signal.SmallSignalAnalysis: ValueError without a drive: ac_voltage, modulated
-        generation or an AC source of the circuit); clears the solved frequencies."""
+        generation or an AC source of the circuit, unless noise is requested); clears the solved frequencies."""
         if self.system.circuit_drive is not None:
             self.system.circuit_drive.time = None
         if self._dirty or self.n_solves == 0:
@@ -1163,8 +1164,33 @@ class DriftDiffusionPhysics(PhysicsSolver):
         start = time.perf_counter()
         self.small_signal = SmallSignalAnalysis(self.system, self.contact_ac_voltages, self.gate_ac_voltages,
                                                 generation_ac=self._site_generation_ac(),
-                                                circuit_drive=self.system.circuit_drive)
+                                                circuit_drive=self.system.circuit_drive,
+                                                noise_terminals=self._noise_indices())
         self._small_signal_seconds += time.perf_counter() - start
+
+    def request_noise(self, name) -> None:
+        """Solve the noise of the current into the contact or gate `name` at every small-signal frequency (noise.py)."""
+        if name not in self.noise_terminals:
+            self.noise_terminals.append(name)
+
+    def _noise_indices(self) -> tuple:
+        """Terminal indices (contacts, then gates) of noise_terminals; ValueError for a terminal that misses a mirror
+        plane of the model (the halves share its current: it is not the sum of independent ones)."""
+        names = self.system.contact_names + self.system.gate_names
+        for name in self.noise_terminals:
+            missed = set(self.mirror_faces) - self._touched_faces(self.terminal_member(name))
+            if missed:
+                raise ValueError(f"drift_diffusion '{self.name}': the noise of '{name}' needs the whole device: the "
+                                 f"terminal does not reach the mirror plane {', '.join(sorted(missed))}, so it has a "
+                                 'separate image terminal')
+        return tuple(names.index(name) for name in self.noise_terminals)
+
+    def terminal_member(self, name):
+        """Held sites (bool) of the contact or gate `name`."""
+        kind, region, _ = self.small_signal_terminal(name)
+        system = self.system
+        return (system.contact_cells & (system.contact_index == region.index) if kind == 'contact'
+                else system.gate_cells & (system.gate_index == region.index))
 
     def _site_generation_ac(self):
         """Modulated pair generation per site [1/(m^3 s)]: ac_generation_factor x the coupled slot + ac_factor x the
@@ -1228,11 +1254,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
         if not points:
             raise ValueError(f"drift_diffusion '{self.name}': no small-signal frequency was solved (a "
                              'frequency_response study fills the admittance)')
-        system = self.system
-        if kind == 'contact':
-            factor = self.mirror_factor(system.contact_cells & (system.contact_index == region.index))
-        else:
-            factor = self.mirror_factor(system.gate_cells & (system.gate_index == region.index))
+        factor = self.mirror_factor(self.terminal_member(name))
         frequencies = np.array([point.frequency for point in points], dtype=np.float64)
         currents = np.array([(point.contact_currents if kind == 'contact' else point.gate_currents)[region.index]
                              for point in points], dtype=np.complex128)
@@ -1259,12 +1281,11 @@ class DriftDiffusionPhysics(PhysicsSolver):
         names = system.contact_names + system.gate_names
         if quantity in names:
             kind, region, _ = self.small_signal_terminal(quantity)
-            member = (system.contact_cells & (system.contact_index == region.index) if kind == 'contact'
-                      else system.gate_cells & (system.gate_index == region.index))
             values = [(point.contact_currents if kind == 'contact' else point.gate_currents)[region.index]
                       for point in points]
-            return (frequencies, np.array(values, dtype=np.complex128) * self.mirror_factor(member),
-                    self.current_unit, f'current of {quantity}')
+            factor = self.mirror_factor(self.terminal_member(quantity))
+            return (frequencies, np.array(values, dtype=np.complex128) * factor, self.current_unit,
+                    f'current of {quantity}')
         if self.light_name is not None and quantity == self.light_name:
             if system.light.mode == AMPLIFIER:
                 raise ValueError(f"drift_diffusion '{self.name}': '{quantity}' is an amplifier at a fixed power: "

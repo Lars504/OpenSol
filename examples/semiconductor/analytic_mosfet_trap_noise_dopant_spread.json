@@ -1,0 +1,66 @@
+{
+  "title": "MOS transistor near threshold: 1/f noise of oxide traps and threshold spread from random dopants (analytic)",
+  "description": "An n-channel silicon MOS transistor in weak inversion at a small drain voltage. `device_noise` gives the 1/f noise of traps in the gate oxide, `dopant_spread` how much the threshold voltage of equal transistors differs because the dopants sit at random places.\n\n### Model\n- Gate length `L_g` = 2 um, oxide 3 nm, uniform acceptors `N_A`; n+ source and drain, body contact below; 10 mV drain voltage. The device is `W` = 100 nm wide (setting thickness).\n- The gate voltage is set for a surface potential `psi_s` = 0.8 V (weak inversion: 0.1 V below strong inversion).\n- `oxide_traps` (interface_traps): `D_it` traps per area and energy, spread evenly over a `depth` of 2 nm into the oxide. Their capture falls with the depth z as exp(-z / `lambda_t`), so the times spread over nine decades and the Lorentzian spectra of all traps add up to 1/f. Illustrative trap numbers.\n- frequency_response study, 1 Hz to 1 kHz; the noise needs no AC drive. Features `noise` (drain, referred to the gate) and `spread`.\n\n### Analytic\n- 1/f noise (McWhorter): traps within a few kT of the Fermi level make a charge noise per area q^2 D_it V_T lambda_t / (depth f); at the gate S_V = that / (C^2 W L_g), C the oxide in series with the half silicon cell between interface and first cell centre, where the model places the trapped charge.\n- Threshold spread: a dopant at depth x below the interface moves the gate voltage by about q (1 - x / W_dep) / (C_ox W L_g); random numbers of dopants give sigma_V = q / C_ox sqrt(N_A W_dep / (3 W L_g)), with a small correction for the mean depth `x_c` of the channel electrons below the interface.\n- Both take the channel as uniform. Near source and drain it is not, which leaves a deviation that falls as 1 / `L_g`: twice the gate length halves it.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `gate_noise` | part of the traps in the gate-referred noise at 10 Hz, times frequency and width | 4 % (channel ends) |\n| `gate_noise_1kHz` | the same at 1 kHz: equal values mean 1/f | 4 % (channel ends) |\n| `sigma_threshold` | spread of the threshold voltage [V], 3.4 mV | 2.5 % (channel ends) |\n\n### Noise tab\n`noise`: `traps` falls as 1/f and dominates below about 5 Hz; above, `motion`, the thermal and shot noise of the channel current, sets a constant floor.",
+  "version": 1,
+  "parameters": [
+    {"name": "L_g", "expression": "2*um", "description": "gate length [m]"},
+    {"name": "W", "expression": "100*nm", "description": "width of the transistor along z [m]"},
+    {"name": "N_A", "expression": 1e+24, "description": "acceptor doping of the channel [1/m^3]"},
+    {"name": "D_it", "expression": 1000000000000000.0, "description": "oxide traps per area and energy [1/(eV m^2)]; illustrative"},
+    {"name": "depth", "expression": "2*nm", "description": "depth of the traps in the oxide [m]"},
+    {"name": "lambda_t", "expression": "0.1*nm", "description": "attenuation length of the capture into the oxide [m]"},
+    {"name": "psi_s", "expression": 0.8, "description": "surface potential in the channel [V]"},
+    {"name": "V_D", "expression": 0.01, "description": "drain voltage [V]"},
+    {"name": "t_ox", "expression": "3*nm", "description": "oxide thickness [m]"},
+    {"name": "t_si", "expression": "100*nm", "description": "silicon thickness [m]"},
+    {"name": "t_gate", "expression": "2*nm", "description": "thickness of the gate layer [m]"},
+    {"name": "x_j", "expression": "40*nm", "description": "depth of source and drain [m]"},
+    {"name": "L_sd", "expression": "60*nm", "description": "length of source and drain [m]"},
+    {"name": "dy_s", "expression": "0.5*nm", "description": "cell height at the interface [m]"},
+    {"name": "dx_j", "expression": "4*nm", "description": "cell width at the source and drain junctions [m]"},
+    {"name": "Lx", "expression": "L_g + 2*L_sd", "description": "model length [m]"},
+    {"name": "Ly", "expression": "t_si + t_ox + t_gate", "description": "model height [m]"},
+    {"name": "q_e", "expression": 1.602176634e-19, "description": "elementary charge [C]"},
+    {"name": "V_T", "expression": "1.380649e-23*300/q_e", "description": "thermal voltage at 300 K [V]"},
+    {"name": "n_i", "expression": 1e+16, "description": "intrinsic density [1/m^3]"},
+    {"name": "eps_s", "expression": "eps0_const*11.7", "description": "permittivity of silicon [F/m]"},
+    {"name": "C_ox", "expression": "eps0_const*3.9/t_ox", "description": "oxide capacitance per area [F/m^2]"},
+    {"name": "W_dep", "expression": "sqrt(2*eps_s*(psi_s - V_T)/(q_e*N_A))", "description": "depletion width [m]; 32 nm"},
+    {"name": "V_G", "expression": "psi_s + q_e*N_A*W_dep/C_ox - V_T*log(N_A/n_i)", "description": "gate voltage [V]"},
+    {"name": "C_trap", "expression": "1/(1/C_ox + dy_s/(2*eps_s))", "description": "capacitance per area between gate and trapped charge [F/m^2]"},
+    {"name": "noise_ref", "expression": "q_e**2*D_it*V_T*lambda_t/(depth*C_trap**2*L_g)", "description": "gate noise x frequency x width [V^2 m]"},
+    {"name": "x_c", "expression": "V_T*eps_s/(q_e*N_A*W_dep)", "description": "mean depth of the channel electrons, V_T over the surface field [m]; 0.5 nm"},
+    {"name": "sigma_ref", "expression": "q_e*(1/C_ox + x_c/eps_s)*sqrt(N_A*(W_dep + 2*x_c)/(3*W*L_g))", "description": "threshold spread [V]"}
+  ],
+  "domain": {"size_x": "Lx", "size_y": "Ly"},
+  "geometry": [
+    {"name": "silicon_body", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "Lx", "y1": "t_si"}},
+    {"name": "source", "kind": "rectangle", "params": {"x0": 0.0, "y0": "t_si - x_j", "x1": "L_sd", "y1": "t_si"}},
+    {"name": "drain", "kind": "rectangle", "params": {"x0": "Lx - L_sd", "y0": "t_si - x_j", "x1": "Lx", "y1": "t_si"}},
+    {"name": "oxide", "kind": "rectangle", "params": {"x0": 0.0, "y0": "t_si", "x1": "Lx", "y1": "Ly"}},
+    {"name": "gate_layer", "kind": "rectangle", "params": {"x0": "L_sd", "y0": "t_si + t_ox", "x1": "L_sd + L_g", "y1": "Ly"}},
+    {"name": "body_pad", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "Lx", "y1": "5*nm"}},
+    {"name": "source_pad", "kind": "rectangle", "params": {"x0": 0.0, "y0": "t_si - x_j", "x1": "10*nm", "y1": "t_si"}},
+    {"name": "drain_pad", "kind": "rectangle", "params": {"x0": "Lx - 10*nm", "y0": "t_si - x_j", "x1": "Lx", "y1": "t_si"}},
+    {"name": "surface_layer", "kind": "rectangle", "params": {"x0": 0.0, "y0": "t_si - 4*nm", "x1": "Lx", "y1": "t_si"}},
+    {"name": "source_junction", "kind": "rectangle", "params": {"x0": "L_sd - 15*nm", "y0": 0.0, "x1": "L_sd + 25*nm", "y1": "Ly"}},
+    {"name": "drain_junction", "kind": "rectangle", "params": {"x0": "Lx - L_sd - 25*nm", "y0": 0.0, "x1": "Lx - L_sd + 15*nm", "y1": "Ly"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "silicon", "library": null, "properties": {"n_intrinsic": "n_i", "mobility_n": 0.05, "mobility_p": 0.02, "eps_dc": 11.7, "lifetime": 1e-07}, "dispersion": null, "selection": ["silicon_body"]},
+    {"name": "gate_oxide", "library": null, "properties": {"eps_dc": 3.9}, "dispersion": null, "selection": ["oxide"]}
+  ],
+  "physics": [
+    {"name": "semiconductor", "type": "drift_diffusion", "settings": {"temperature": 300.0, "max_iterations": 100, "thickness": "W"}, "features": [{"name": "acceptors", "type": "doping", "selection": ["silicon_body"], "params": {"acceptors": "N_A"}, "enabled": true}, {"name": "donors", "type": "doping", "selection": ["source", "drain"], "params": {"donors": 1e+26}, "enabled": true}, {"name": "body_contact", "type": "ohmic_contact", "selection": ["body_pad"], "params": {"voltage": 0.0}, "enabled": true}, {"name": "source_contact", "type": "ohmic_contact", "selection": ["source_pad"], "params": {"voltage": 0.0}, "enabled": true}, {"name": "drain_contact", "type": "ohmic_contact", "selection": ["drain_pad"], "params": {"voltage": "V_D"}, "enabled": true}, {"name": "gate", "type": "gate", "selection": ["gate_layer"], "params": {"voltage": "V_G", "work_function_difference": 0.0}, "enabled": true}, {"name": "oxide_traps", "type": "interface_traps", "selection": ["silicon_body"], "params": {"distribution": "uniform", "density_per_energy": "D_it", "lower": -0.5, "upper": 0.5, "trap_type": "amphoteric", "depth": "depth", "attenuation_length": "lambda_t"}, "enabled": true}, {"name": "noise", "type": "device_noise", "selection": [], "params": {"terminal": "drain_contact", "input": "gate"}, "enabled": true}, {"name": "spread", "type": "dopant_spread", "selection": [], "params": {"terminal": "drain_contact", "input": "gate"}, "enabled": true}], "every": 1}
+  ],
+  "couplings": [],
+  "mesh": {"mode": "nonuniform", "dx": "60*nm", "max_ratio": 1.3, "refinements": [{"object": "silicon_body", "dx": "4*nm", "dx_x": "60*nm", "dx_y": "4*nm", "margin": 0.0}, {"object": "surface_layer", "dx": "dy_s", "dx_x": "60*nm", "dx_y": "dy_s", "margin": 0.0}, {"object": "oxide", "dx": "1*nm", "dx_x": "60*nm", "dx_y": "1*nm", "margin": 0.0}, {"object": "gate_layer", "dx": "1*nm", "dx_x": "60*nm", "dx_y": "1*nm", "margin": 0.0}, {"object": "source", "dx": "10*nm", "dx_x": "10*nm", "dx_y": "60*nm", "margin": 0.0}, {"object": "drain", "dx": "10*nm", "dx_x": "10*nm", "dx_y": "60*nm", "margin": 0.0}, {"object": "source_junction", "dx": "dx_j", "dx_x": "dx_j", "dx_y": "60*nm", "margin": 0.0}, {"object": "drain_junction", "dx": "dx_j", "dx_x": "dx_j", "dx_y": "60*nm", "margin": 0.0}]},
+  "study": {"type": "frequency_response", "settings": {"frequency_start": 1.0, "frequency_stop": 1000.0, "n_frequencies": 4, "log_spacing": true, "snapshots": "last"}, "stored_fields": ["semiconductor.N", "semiconductor.V"]},
+  "derived_values": [
+    {"name": "gate_noise", "expression": "x*input_referred*traps/total", "selection": [], "operation": "at", "source": "semiconductor.noise", "at": 10.0, "reference": "noise_ref", "tolerance": 0.05},
+    {"name": "gate_noise_1kHz", "expression": "x*input_referred*traps/total", "selection": [], "operation": "at", "source": "semiconductor.noise", "at": 1000.0, "reference": "noise_ref", "tolerance": 0.05},
+    {"name": "sigma_threshold", "expression": "sigma_V", "selection": [], "operation": "at", "source": "semiconductor.spread", "at": 1.0, "reference": "sigma_ref", "tolerance": 0.05}
+  ],
+  "analytic_curves": []
+}

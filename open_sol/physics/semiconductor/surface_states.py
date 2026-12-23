@@ -17,6 +17,10 @@ rebuilt by every DriftDiffusionCore set_inputs from the features (SurfaceFeature
 # X = n p - n_1 p_1: no difference of large captures near equilibrium, U_n = U_p exactly in steady state. The occupation
 # is eliminated: n and p of the own site are the only unknowns it adds terms for. Charge: donor +q N (1 - f), acceptor
 # -q N f.
+# Traps in the depth of the insulator (values depth D, attenuation_length lambda): the density spread evenly over 0 ..
+# D, the captures of both carriers x exp(-z / lambda) (tunnelling through the insulator), as more entries at the
+# midpoints of equal slices: the rates of neighbours differ by a factor e^(D / (slices lambda)) <= e^1.2, for which the
+# sum of their Lorentzians follows 1 / f to 0.1 %. Their charge counts at the interface (D << insulator thickness).
 import math
 from dataclasses import dataclass
 
@@ -28,6 +32,7 @@ ACCEPTOR, DONOR, AMPHOTERIC = 'acceptor', 'donor', 'amphoteric'
 TRAP_TYPES = (ACCEPTOR, DONOR, AMPHOTERIC)
 SINGLE_LEVEL, UNIFORM = 'single_level', 'uniform'
 TRAP_DISTRIBUTIONS = (SINGLE_LEVEL, UNIFORM)
+_DEPTH_SPACING = 1.2   # largest step of z / lambda between the depth slices of insulator traps
 _LEVEL_SPACING = 1.5   # largest energy step [kT] of a trap band: the midpoint sum over f(E) is then exact to ~1e-4
 
 
@@ -36,7 +41,8 @@ class SurfaceFeature:
     """One surface feature: kind (SURFACE_KINDS), feature name, flat bool mask (cells / mesh elements), whether the
     outer boundary of the model belongs to its surface, and its values: density [1/m^2] (signed for a fixed charge);
     velocity_n / _p [m/s] and level [eV]; the traps' distribution, density or density_per_energy [1/(eV m^2)], level or
-    lower / upper / neutral_level [eV from the intrinsic level], trap_type, capture_n / _p [m^3/s]."""
+    lower / upper / neutral_level [eV from the intrinsic level], trap_type, capture_n / _p [m^3/s] and, for traps in the
+    insulator, depth and attenuation_length [m]."""
     kind: str
     name: str
     mask: np.ndarray
@@ -67,6 +73,18 @@ def trap_levels(values, thermal) -> tuple:
         densities.append(np.full(count, float(values['density_per_energy']) * step))
         donors.append(np.full(count, donor))
     return np.concatenate(levels), np.concatenate(densities), np.concatenate(donors)
+
+
+def depth_factors(values) -> np.ndarray:
+    """Capture factors exp(-z / lambda) of the depth slices of an interface_traps feature ([1]: at the interface)."""
+    depth, attenuation = float(values.get('depth') or 0.0), values.get('attenuation_length')
+    if depth == 0.0:
+        return np.ones(1)
+    if not (depth > 0.0 and attenuation is not None and attenuation > 0.0):
+        raise ValueError(f'interface traps with a depth need depth > 0 and attenuation_length > 0 [m], got {depth}, '
+                         f'{attenuation}')
+    count = math.ceil(depth / (_DEPTH_SPACING * attenuation))
+    return np.exp(-(np.arange(count) + 0.5) * depth / (count * attenuation))
 
 
 class _Entries:
@@ -219,10 +237,14 @@ class SurfaceStates:
                                      + [np.full(sites.size, index)])
             else:
                 levels, density, donor = trap_levels(values, core.vt)
+                factors = depth_factors(values)
+                capture = np.repeat(factors, levels.size)
+                levels, density, donor = (np.tile(array, factors.size)
+                                          for array in (levels, density / factors.size, donor))
                 count = levels.size
                 traps.append([np.repeat(sites, count), np.repeat(areas, count), np.tile(levels, sites.size),
-                              np.tile(density, sites.size), np.full(count * sites.size, float(values['capture_n'])),
-                              np.full(count * sites.size, float(values['capture_p'])), np.tile(donor, sites.size),
+                              np.tile(density, sites.size), np.tile(capture * float(values['capture_n']), sites.size),
+                              np.tile(capture * float(values['capture_p']), sites.size), np.tile(donor, sites.size),
                               np.full(count * sites.size, index)])
         self.fixed_charge = fixed / (core.scale * core.cell_area) if np.any(fixed) else None
         self.recombination = _Recombination(core, *map(np.concatenate, zip(*recombination))) if recombination else None

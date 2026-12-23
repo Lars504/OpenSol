@@ -39,13 +39,16 @@ def _values(kind, values) -> dict:
 
 
 def _validate_traps(vctx, physics_spec, feature_spec, values):
-    """A trap density for the chosen distribution, and lower < upper."""
+    """A trap density for the chosen distribution, lower < upper, and an attenuation length with a depth."""
     path, issues = feature_path(physics_spec, feature_spec), []
     name = 'density' if values['distribution'] == SINGLE_LEVEL else 'density_per_energy'
     if values[name] is None:
         issues.append(Issue('error', path, f"interface_traps with distribution '{values['distribution']}' needs {name}"))
     if values['distribution'] == UNIFORM and not values['lower'] < values['upper']:
         issues.append(Issue('error', path, 'interface_traps needs lower < upper (the energy range of the traps)'))
+    if values['depth'] and values['attenuation_length'] is None:
+        issues.append(Issue('error', path, 'interface_traps with a depth needs attenuation_length: how fast the '
+                                           'capture falls with the distance from the interface'))
     return issues
 
 
@@ -97,7 +100,7 @@ RECOMBINATION_FEATURE = FeatureType(
     grids=_GRIDS)
 
 _TRAP_NAMES = ('distribution', 'density', 'density_per_energy', 'level', 'lower', 'upper', 'neutral_level', 'trap_type',
-               'cross_section_n', 'cross_section_p', 'thermal_velocity')
+               'cross_section_n', 'cross_section_p', 'thermal_velocity', 'depth', 'attenuation_length')
 _SINGLE, _BAND = (('distribution', (SINGLE_LEVEL,)),), (('distribution', (UNIFORM,)),)
 TRAP_FEATURE = FeatureType(
     INTERFACE_TRAPS, 'Interface traps', 'domain_condition', 'domain',
@@ -137,6 +140,18 @@ TRAP_FEATURE = FeatureType(
         Param('thermal_velocity', 'float', 1e5, label='Thermal velocity', unit='m/s', min=0.0, min_exclusive=True,
               help='v_th of both carriers; the capture coefficients are sigma v_th (silicon at 300 K 1e5 m/s).',
               tip='Mean thermal speed of the carriers.'),
+        Param('depth', 'float', 0.0, label='Depth into the insulator', unit='m', min=0.0,
+              help='0: every trap at the interface. > 0: the density is spread evenly over this depth in the insulator '
+                   'and the capture of both carriers falls as exp(-z / attenuation_length); times from 1 / (c n) to '
+                   'exp(depth / attenuation_length) of it give 1/f noise (device_noise) and slow drift. Costs depth / '
+                   '(1.2 attenuation_length) times the entries.',
+              tip='How far the traps reach into the oxide. Deeper traps are slower; together they cause the 1/f noise '
+                  'of transistors.'),
+        Param('attenuation_length', 'float', None, optional=True, label='Tunnelling attenuation length', unit='m',
+              min=0.0, min_exclusive=True,
+              help='lambda = hbar / (2 sqrt(2 m* Phi_B)) of the insulator barrier: about 1e-10 m for electrons between '
+                   'silicon and its thermal oxide.',
+              tip='Depth over which the capture into oxide traps falls by a factor of 2.7; used with a depth above 0.'),
         _OUTER),
     summary='Surface traps that catch and release electrons and holes: they carry charge that follows the bias, '
             'recombine carriers and answer to a signal with a delay.',
@@ -148,7 +163,8 @@ TRAP_FEATURE = FeatureType(
                          "'transient' integrates N df/dt (emission transients, hysteresis) and its error joins the step "
                          'control; quasi_static keeps the traps in steady state. The charge of the traps enters the '
                          'Poisson equation at the first semiconductor cell (tensor meshes: half a cell from the '
-                         'interface, an error of order q N h / 2 eps: keep that cell thin) or at the interface nodes. A '
+                         'interface, an error of order q N h / 2 eps: keep that cell thin) or at the interface nodes, '
+                         'also for traps with a depth. A '
                          'uniform band is summed over levels at most 1.5 kT apart. Not with quantum_correction. Scalar '
                          'outputs trapped_charge_<feature> and trap_current_<feature> (q x electrons captured per '
                          'second).',

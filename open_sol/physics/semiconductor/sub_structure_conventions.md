@@ -87,6 +87,10 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
     another frequency must do the same. Electron and hole capture differ while the traps fill: use
     `core.state_trap_time` for the last state (heat, scalars), never the steady rate.
   - `trap_occupation` / `trap_rate` belong to the last state; a transient restart keeps them, a stationary solve resets.
+  - A trap `depth` in the insulator tiles the levels into depth slices (`depth_factors`: capture x exp(-z / lambda),
+    density / slices): more levels per site, no new physics. The charge stays at the interface, so the depth changes the
+    times, not the static charge; slices are `_DEPTH_SPACING` attenuation lengths apart, the coarsest that keeps the sum
+    of Lorentzians smooth.
 - doping_profile (`doping_profiles.py`, equations in its header; `definition_doping_profiles.py`): host closed forms at
   cell centres / centroids, added through the same `add_doping` handles as doping. Dose rule: a window is cut to the
   region and mirrored at its faces (`window_share`), so the integral is dose x window area at every spread; a new
@@ -196,6 +200,20 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
 - AC drives: ac_voltage, generation (`generation_ac`: ac_factor x rate, ac_generation_factor x the coupled slot; +V dG
   on both free carrier rows) and the netlist's AC sources; `small_signal_admittance` takes the first alone,
   `small_signal_response` reports all together.
+- Noise (`noise.TerminalNoise`, equations in its header; features device_noise, dopant_spread) lives inside the
+  small-signal frequency loop: one solve with A^T per terminal and frequency gives the current of the terminal per
+  injected carrier or charge, each source adds |sensitivity|^2 x spectrum. A noise feature needs no AC drive
+  (`definition_small_signal._driven`): without one the direct factor and the drive solve are skipped.
+  - Every source is 2 x (forward + backward event rate) of the discrete rates themselves, never 4 q n D V: only so
+    S = 4 k T Re Y holds to round-off in equilibrium on every mesh. A new recombination, tunnelling or transport term
+    therefore needs its gross rates here (`_prepare_pairs`, `_prepare_motion`) and a line in the self-test, or a
+    `model_check` refusal; a term left out makes the noise too low without any other sign (hall_effect is
+    refused: its diffusion depends on the direction).
+  - Sums over edges are signed: a negative box-method edge weight subtracts, abs() breaks the equality above.
+  - Traps are the two-step process of their eliminated occupation (capture events weighted by both carriers' and the
+    charge's sensitivity), SRH the same without charge; both must follow the (c, h) form of `captures`.
+  - The transposed solve reuses the direct factor where the backend can (`transposes`), else a factor of A^T of its own:
+    `small_signal_factors` books it.
 - Light emission (`light_emission.LightEmission` as `core.light`; its `prepare` runs in every `set_inputs` and zeroes
   `core.radiative` at its sites): its rates are part of `_recombination`, so currents, Jacobian, fields and heat hold
   them, and every caller of `_newton` must leave `light.photons` with the state it accepts (`_newton` puts them back
@@ -333,6 +351,9 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   generation with N-linear recombination (gain and saturation in closed form); not covered: a mode_intensity expression,
   mirror planes across the uniform light, light along x or y, a resonator solved in (r, z) or 3D, an external circuit
   with travelling light.
+- Noise (`selftests_noise.py`): S = 4 k T Re Y in equilibrium for every source on every mesh kind, on scipy_splu; the
+  examples analytic_avalanche_photodiode_noise and analytic_mosfet_trap_noise_dopant_spread cover it out of
+  equilibrium. Not covered: the separate A^T factor (cuDSS), mirror planes, noise beside an external circuit.
 - Density gradient (`selftests_density_gradient.py`): 1D host systems on scipy_splu; not covered: ramps between two
   contacts with a current, penetration in the Jacobian case, axisymmetric meshes, masses fitted to a
   Schroedinger-Poisson solution, the cuDSS / MUMPS / PARDISO factors with 4 or 5 unknowns per cell.

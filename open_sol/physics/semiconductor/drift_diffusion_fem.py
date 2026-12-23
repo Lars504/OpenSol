@@ -481,6 +481,16 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
                            for component in range(3))
         return source, own, lower_rows, upper_rows
 
+    def tunneling_exchange(self, u):
+        """DriftDiffusionCore.tunneling_exchange with the element fields."""
+        data = self._element_field
+        if data is None or data['tunneling'] is None:
+            return None
+        prefactor, field_b, power = data['tunneling']
+        field = self.vt * np.sqrt(np.sum(np.einsum('mk,mkc->mc', u[data['sites']], data['gradients']) ** 2, axis=1))
+        strength = data['weights'] * (prefactor * tunneling_field_factor(field, field_b, power)[0])[:, None]
+        return np.bincount(data['sites'].ravel(), strength.ravel(), self.n_cells)
+
     def _resolve_held(self, semiconductor_elements):
         """contact / gate index per site from the held element masks in feature order (later ones win shared nodes);
         contact_elements = the semiconductor elements of the contacts."""

@@ -1,0 +1,50 @@
+{
+  "title": "Avalanche photodiode noise: shot noise of the photocurrent and the McIntyre excess noise (analytic)",
+  "description": "A 1D p-i-n photodiode in reverse bias whose light is absorbed at the p side of the intrinsic layer: only electrons start the avalanche. `device_noise` gives the noise of its current without and with multiplication.\n\n### Model\n- 1D p-i-n diode, intrinsic layer `W_i` = 1 um, reverse bias `V_R` = 20 V, light absorbed in the first cell of the intrinsic layer (pairs `G`), negligible dark generation.\n- `avalanche` (impact_ionization) with constant coefficients: alpha_n = `alpha` for electrons and `k` alpha for holes (chynoweth with b far below the field), only in the intrinsic layer. Illustrative numbers, not a material.\n- frequency_response study with the feature `noise` (device_noise of the cathode): no AC drive is needed. The noise is white at low frequency.\n\n### Analytic\n- Without multiplication: full shot noise, S = 2 q I (the photons arrive at random).\n- Electrons cross the whole layer, L = `W_i` minus one cell between the first and the last cell centre: M = (1 - k) / (exp(-(1 - k) alpha L) - k).\n- Excess noise factor F = k M + (1 - k) (2 - 1 / M) (McIntyre), S = 2 q I_ph M^2 F: so S / (2 q I) = M F.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `gain` | current over q x absorbed photons per second against M | 3e-4 |\n| `noise_over_shot` | S / (2 q I) at 1 MHz against M F | 3e-4 |\n\n### Sweep tab\n`alpha` from almost no ionisation (1.0: shot noise) to near breakdown: both values with their closed forms.\n\n### Noise tab\n`noise`: the parts of the spectrum. `light` (random photons, multiplied) and `pairs` (random ionisation) make up the total; Above about 10 GHz `motion` rises with the square of the frequency: the thermal noise of the doped layers drives the junction capacitance.",
+  "version": 1,
+  "parameters": [
+    {"name": "alpha", "expression": 1000000.0, "description": "ionisation coefficient of the electrons [1/m]; illustrative, swept 1e3..1.4e6"},
+    {"name": "k", "expression": 0.3, "description": "ratio of the hole to the electron ionisation coefficient"},
+    {"name": "V_R", "expression": 20.0, "description": "reverse bias [V]"},
+    {"name": "q_e", "expression": 1.602176634e-19, "description": "elementary charge [C]"},
+    {"name": "G", "expression": 1e+28, "description": "pairs generated in the first intrinsic cell [1/(m^3 s)]"},
+    {"name": "dx_cell", "expression": "5*nm", "description": "cell size [m]"},
+    {"name": "Ly", "expression": "2*dx_cell", "description": "model height [m]; two cells, a 1D problem"},
+    {"name": "w_pad", "expression": "2*dx_cell", "description": "width of each contact [m]"},
+    {"name": "w_doped", "expression": "100*nm", "description": "thickness of the p and n layers with their contacts [m]"},
+    {"name": "W_i", "expression": "1*um", "description": "thickness of the intrinsic layer [m]"},
+    {"name": "x_i", "expression": "w_doped", "description": "start of the intrinsic layer [m]"},
+    {"name": "Lx", "expression": "2*w_doped + W_i", "description": "model length [m]"},
+    {"name": "I_ph", "expression": "q_e*G*dx_cell*Ly", "description": "photocurrent without multiplication per metre of depth [A/m]"},
+    {"name": "L_a", "expression": "W_i - dx_cell", "description": "distance the electrons ionise over [m]"},
+    {"name": "M_ref", "expression": "(1 - k)/(exp(-(1 - k)*alpha*L_a) - k)", "description": "multiplication for electron injection"},
+    {"name": "F_ref", "expression": "k*M_ref + (1 - k)*(2 - 1/M_ref)", "description": "excess noise factor"}
+  ],
+  "domain": {"size_x": "Lx", "size_y": "Ly"},
+  "geometry": [
+    {"name": "p_layer", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "x_i", "y1": "Ly"}},
+    {"name": "n_layer", "kind": "rectangle", "params": {"x0": "x_i + W_i", "y0": 0.0, "x1": "Lx", "y1": "Ly"}},
+    {"name": "intrinsic", "kind": "rectangle", "params": {"x0": "x_i", "y0": 0.0, "x1": "x_i + W_i", "y1": "Ly"}},
+    {"name": "absorber", "kind": "rectangle", "params": {"x0": "x_i", "y0": 0.0, "x1": "x_i + dx_cell", "y1": "Ly"}},
+    {"name": "anode_pad", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "w_pad", "y1": "Ly"}},
+    {"name": "cathode_pad", "kind": "rectangle", "params": {"x0": "Lx - w_pad", "y0": 0.0, "x1": "Lx", "y1": "Ly"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "semiconductor_material", "library": null, "properties": {"n_intrinsic": 1e+16, "mobility_n": 0.135, "mobility_p": 0.048, "eps_dc": 11.7, "lifetime": 1.0}, "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {"name": "semiconductor", "type": "drift_diffusion", "settings": {"temperature": 300.0, "max_bias_step": 1.0, "max_iterations": 100}, "features": [{"name": "p_doping", "type": "doping", "selection": ["p_layer"], "params": {"acceptors": 1e+24}, "enabled": true}, {"name": "n_doping", "type": "doping", "selection": ["n_layer"], "params": {"donors": 1e+24}, "enabled": true}, {"name": "anode", "type": "ohmic_contact", "selection": ["anode_pad"], "params": {"voltage": 0.0}, "enabled": true}, {"name": "cathode", "type": "ohmic_contact", "selection": ["cathode_pad"], "params": {"voltage": "V_R"}, "enabled": true}, {"name": "light", "type": "generation", "selection": ["absorber"], "params": {"rate": "G"}, "enabled": true}, {"name": "avalanche", "type": "impact_ionization", "selection": ["intrinsic"], "params": {"model": "chynoweth", "a_n": "alpha", "b_n": 1.0, "a_p": "k*alpha", "b_p": 1.0}, "enabled": true}, {"name": "noise", "type": "device_noise", "selection": [], "params": {"terminal": "cathode"}, "enabled": true}], "every": 1}
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": "dx_cell"},
+  "study": {"type": "frequency_response", "settings": {"frequency_start": 1000000.0, "frequency_stop": 100000000000.0, "n_frequencies": 6, "log_spacing": true, "snapshots": "last"}, "stored_fields": ["semiconductor.N"], "sweep": {"parameter": "alpha", "values": [1000.0, 500000.0, 1000000.0, 1200000.0, 1400000.0]}},
+  "derived_values": [
+    {"name": "gain", "expression": "semiconductor_current_cathode/I_ph", "selection": [], "operation": "mean", "reference": "M_ref", "tolerance": 0.001},
+    {"name": "noise_over_shot", "expression": "total/shot", "selection": [], "operation": "at", "source": "semiconductor.noise", "at": 1000000.0, "reference": "M_ref*F_ref", "tolerance": 0.001}
+  ],
+  "analytic_curves": [
+    {"name": "gain_curve", "target": "sweep", "expression": "M_ref", "tolerance": 0.001, "series": "gain"},
+    {"name": "noise_curve", "target": "sweep", "expression": "M_ref*F_ref", "tolerance": 0.001, "series": "noise_over_shot"}
+  ]
+}

@@ -19,6 +19,8 @@ from ...solvers.solve_steps import direct_solve_steps, sweep_frequency_count
 from ...solvers.sparse_direct import expected_back_end
 from .definition_circuit import _netlist, circuit_ac_source, driven_terminals, generation_modulated, has_circuit
 from .definition_light_emission import light_output_name
+from .definition_noise import noise_memory_items, noise_method_step, noise_terminals
+from .noise import SITE_ARRAYS
 from .small_signal import bandwidth_3db
 
 SMALL_SIGNAL_FEATURE = 'small_signal_admittance'
@@ -173,50 +175,64 @@ RESPONSE_FEATURE = FeatureType(
     grids=(TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH))
 
 
-def small_signal_issues(vctx, physics_spec, path, held_features):
-    """Error when the frequency_response study solves the physics without an AC drive: no enabled ohmic_contact / gate
-    has an ac_voltage != 0 (held_features: the contact and gate feature type names), no generation is modulated and the
-    external circuit has no AC source."""
-    if vctx.study_type != FREQUENCY_RESPONSE_STUDY or not vctx.spec.study.solves(physics_spec.name):
-        return []
+def _driven(context, physics_spec) -> bool:
+    """Whether the physics has an AC drive: an enabled contact / gate with an ac_voltage != 0, a modulated generation or
+    an AC source of the external circuit (an expression that does not evaluate counts: reported at the feature)."""
     for feature in physics_spec.features:
-        if not (feature.enabled and feature.type in held_features):
+        if not (feature.enabled and feature.type in _TERMINAL_FEATURES):
             continue
         value = (feature.params or {}).get('ac_voltage', 0.0) if isinstance(feature.params, dict) else 0.0
-        if evaluates_to(value, vctx.parameters, lambda number: number != 0.0):
-            return []   # driven (an expression that does not evaluate: reported at the feature)
-    if generation_modulated(vctx, physics_spec) or circuit_ac_source(physics_spec):
+        if evaluates_to(value, context.parameters, lambda number: number != 0.0):
+            return True
+    return generation_modulated(context, physics_spec) or circuit_ac_source(physics_spec)
+
+
+def small_signal_issues(vctx, physics_spec, path):
+    """Error when the frequency_response study solves the physics without an AC drive (noise needs none)."""
+    if (vctx.study_type != FREQUENCY_RESPONSE_STUDY or not vctx.spec.study.solves(physics_spec.name)
+            or _driven(vctx, physics_spec) or noise_terminals(physics_spec)):
         return []
     return [Issue('error', path, f'the {FREQUENCY_RESPONSE_STUDY} study solves {physics_spec.name} as a small-signal '
                                  'analysis, but no ohmic_contact or gate has an ac_voltage != 0, no generation has an '
                                  'ac_factor (or the physics an ac_generation_factor) and no source of an '
-                                 'external_circuit has an AC value: set a drive, or '
+                                 'external_circuit has an AC value: set a drive, add a device_noise feature, or '
                                  'leave the physics out of the study setting solved_physics (a stationary background '
                                  'physics)')]
 
 
 # ---- estimates ----
+def small_signal_factors(context) -> int:
+    """Complex factors a frequency needs: with noise on cuDSS, which solves no transposed unsymmetric system, one of the
+    transposed matrix beside the one of an AC drive (alone without a drive); else 1."""
+    return (2 if noise_terminals(context.physics_spec) and linear_solver_cudss(context.solvers)
+            and _driven(context, context.physics_spec) else 1)
+
+
 def small_signal_memory_items(context, unknowns, csr_entries, superlu_bytes, newton_factor_bytes):
     """{'host_items', 'external_items', 'external_extra'} of the frequency_response small-signal analysis (empty in
     other studies): the host arrays and the complex LU (host SuperLU: superlu_bytes; cuDSS: on the device) beyond the
-    Newton factor (newton_factor_bytes, its own item) that is freed before it. 'linearise' / 'assemble' / 'factor':
-    the labels small_signal_steps' steps create."""
+    Newton factor (newton_factor_bytes, its own item) that is freed before it. 'linearise' / 'assemble' / 'factor' /
+    'noise': the labels small_signal_steps' steps create."""
     if context.spec.study.type != FREQUENCY_RESPONSE_STUDY:
         return {'host_items': [], 'external_items': [], 'external_extra': 0, 'linearise': [], 'assemble': [],
-                'factor': []}
+                'factor': [], 'noise': []}
     host = [('small-signal Jacobian, reaction rows and complex copy', _HOST_BYTES_PER_ENTRY * csr_entries)]
+    noise = noise_memory_items(context.physics_spec, unknowns)
     if linear_solver_cudss(context.solvers):
         permanent, extra = factor_device_bytes(unknowns, csr_entries, COMPLEX128_BYTES,
                                                3 if context.spec.is_3d else 2, False, symmetric=False)
         csr = ('small-signal host CSR (complex128)', COMPLEX128_CSR_ENTRY_BYTES * csr_entries)
         factor = ('cuDSS small-signal complex LU beyond the Newton LU freed before it (outside the cupy pool)',
-                  max(int(permanent - newton_factor_bytes), 0))
-        return {'host_items': host + [csr], 'external_items': [factor], 'external_extra': extra,
-                'linearise': [host[0][0]], 'assemble': [csr[0]], 'factor': [factor[0]]}
+                  max(int(small_signal_factors(context) * permanent - newton_factor_bytes), 0))
+        if noise:   # the index arrays of the transposed matrix and its values
+            csr = (csr[0], csr[1] + (COMPLEX128_CSR_ENTRY_BYTES + 12) * csr_entries)
+        return {'host_items': host + noise + [csr], 'external_items': [factor], 'external_extra': extra,
+                'linearise': [host[0][0]], 'assemble': [csr[0]], 'factor': [factor[0]],
+                'noise': [label for label, _ in noise]}
     factor = ('small-signal complex LU beyond the Newton LU freed before it (SuperLU heuristic)',
               max(int(superlu_bytes - newton_factor_bytes), 0))
-    return {'host_items': host + [factor], 'external_items': [], 'external_extra': 0,
-            'linearise': [host[0][0]], 'assemble': [], 'factor': [factor[0]]}
+    return {'host_items': host + noise + [factor], 'external_items': [], 'external_extra': 0,
+            'linearise': [host[0][0]], 'assemble': [], 'factor': [factor[0]], 'noise': [label for label, _ in noise]}
 
 
 def small_signal_time(context, unknowns, csr_entries, fill_scale=1.0, plan_share=1.0):
@@ -226,21 +242,26 @@ def small_signal_time(context, unknowns, csr_entries, fill_scale=1.0, plan_share
         return te.TimeEstimate(())
     points = frequency_sweep_counts(context)['points']
     cudss = linear_solver_cudss(context.solvers)
+    noise = noise_terminals(context.physics_spec)
+    factors = small_signal_factors(context)
+    solves = (1.0 + driven_terminals(context.physics_spec) if _driven(context, context.physics_spec) else 0.0) + noise
     linear = context.solver_work('linear', unknowns=float(unknowns), nnz=float(csr_entries),
-                                 value_bytes=COMPLEX128_BYTES, rhs=1.0 + driven_terminals(context.physics_spec),
+                                 value_bytes=COMPLEX128_BYTES, rhs=solves / factors,
                                  dimensions=3 if context.spec.is_3d else 2,
-                                 solves=points,
-                                 solves_kind='exact', factorizations=points, factorizations_kind='exact',
+                                 solves=factors * points,
+                                 solves_kind='exact', factorizations=factors * points, factorizations_kind='exact',
+                                 plans=factors,
                                  factor_scale=fill_scale, solve_scale=fill_scale,
                                  **({'device_values': True} if cudss else {'backend': 'cpu'}))
     # the role's counters add up the Newton factors too: no measured count of the (exact) frequency points, plan_share
-    # of the plans
+    # of the plans per system
     linear = replace(linear, items=tuple(
-        replace(item, counter_scale=plan_share) if item.unit == 'plan' else replace(item, counter=())
+        replace(item, counter_scale=factors * plan_share) if item.unit == 'plan' else replace(item, counter=())
         for item in linear.items))
     assembly = te.TimeItem('complex assembly', 'frequency', points, 'exact',
                            (te.HostStream(_ASSEMBLY_BYTES_PER_ENTRY * csr_entries),
-                            te.HostStream(FLOAT64_BYTES * 8 * unknowns)))
+                            te.HostStream(FLOAT64_BYTES * 8 * unknowns),
+                            te.HostStream(noise * (FLOAT64_BYTES * SITE_ARRAYS * unknowns + 24.0 * csr_entries))))
     return te.combine((te.TimeEstimate((assembly,)), linear)).labelled(SMALL_SIGNAL_PART)
 
 
@@ -325,4 +346,6 @@ def small_signal_steps(context, unknowns, back_end, labels, priced) -> tuple:
                             (r'V_{\text{ac}}', 'the AC voltage of the driven contact or gate'),
                             ('G', 'conductance, the real part of Y'),
                             ('C', 'capacitance, the imaginary part of Y over omega'),
-                            (r'j \omega', 'the imaginary unit times the angular frequency'))))
+                            (r'j \omega', 'the imaginary unit times the angular frequency'))),
+        *((noise_method_step(context.physics_spec, points, labels['noise']),)
+          if noise_terminals(context.physics_spec) else ()))

@@ -49,11 +49,13 @@ from .definition_light_emission import (LIGHT_FEATURE, LIGHT_PROFILE, light_memo
                                         light_numpy_calls, light_scalar_names, photon_columns, photon_solves)
 from .definition_quantum_well import QUANTUM_WELL_FEATURE_TYPE, QUANTUM_WELL_FEATURES, well_scalar_names
 from .definition_doping_profiles import DOPING_PROFILE, FOLLOWED as FOLLOWED_PROFILE_PARAMS, PROFILE_FEATURE
+from .definition_noise import NOISE_FEATURES
 from .definition_surface_states import SURFACE_FEATURES, surface_scalar_names
 from .definition_surface_mobility import SURFACE_MOBILITY_FEATURE, SURFACE_MOBILITY_FEATURE_TYPE
 from .definition_tunneling import (LAGGED_RESOLVES_GUESS, NONLOCAL_TUNNELING_FEATURE, SCHOTTKY_FEATURE_TYPE,
                                    lagged_tunneling, schottky_feature, tunneling_issues)
-from .definition_small_signal import (ADMITTANCE_FEATURE, RESPONSE_FEATURE, small_signal_back_end, small_signal_issues,
+from .definition_small_signal import (ADMITTANCE_FEATURE, RESPONSE_FEATURE, small_signal_back_end, small_signal_factors,
+                                      small_signal_issues,
                                       small_signal_memory_items, small_signal_steps, small_signal_time)
 from .definition_transient import (CURRENT_FEATURE, NEWTON_TRANSIENT, PROBE_FEATURE, TRANSIENT_SETTINGS,
                                    constant_waveform, feature_waveform, is_transient, steps_in_time, transient_dt_limit,
@@ -630,7 +632,7 @@ def _validate_physics(vctx, physics_spec, settings_values):
                                  lattice_temperature_couplings(vctx, physics_spec.name)))
     issues.extend(_temperature_issues(vctx, physics_spec, settings_values, path))
     issues.extend(tunneling_issues(vctx, physics_spec, settings_values, path, BAND_EDGES))
-    issues.extend(small_signal_issues(vctx, physics_spec, path, _HELD_FEATURES))
+    issues.extend(small_signal_issues(vctx, physics_spec, path))
     issues.extend(transient_issues(vctx, physics_spec, settings_values, path))
     issues.extend(_transient_lagged_issues(vctx, physics_spec, settings_values, path))
     issues.extend(circuit_issues(vctx, physics_spec, settings_values, path))
@@ -852,7 +854,7 @@ def _newton_estimate(settings_values, context, items, coo_item, inputs_item, sit
     groups['external_items'] = groups['external_items'] + small_signal['external_items']
     labels['circuit'] = [label for label, _ in circuit_items]
     labels['photons'] = [label for label, _ in light_items]
-    labels['small_signal'] = {key: small_signal[key] for key in ('linearise', 'assemble', 'factor')}
+    labels['small_signal'] = {key: small_signal[key] for key in ('linearise', 'assemble', 'factor', 'noise')}
     groups['external_extra'] = max(groups['external_extra'], small_signal['external_extra'])
     method = _newton_method(settings_values, context, sites, back_end, labels, priced)
     return MemoryEstimate.from_items(items, host_items=host_items, methods=(method,), **groups)
@@ -1193,10 +1195,10 @@ def _ramp_steps(settings_values, context):
 
 
 # Newton systems that plan a cuDSS factor per cold solve (equilibrium Poisson n, coupled 3 n: the role's cudss_plans
-# counts both; re-solves refactorise the kept coupled plan); a frequency_response study adds the small-signal one
+# counts both; re-solves refactorise the kept coupled plan); a frequency_response study adds the small-signal ones
 def _planned_systems(context) -> int:
     """Systems that plan a cuDSS factor in one cold run: what the role's cudss_plans counter adds up."""
-    return (2 + (context.study.type == FREQUENCY_RESPONSE_STUDY)
+    return (2 + (context.study.type == FREQUENCY_RESPONSE_STUDY) * small_signal_factors(context)
             + 2 * bool(quantum_count(context.physics_spec)))   # its equilibrium systems
 
 
@@ -1447,6 +1449,8 @@ _DESCRIPTION = (
     'DC solution, (J + j omega M) dx = b per frequency (J the Newton Jacobian, M the carrier storage; ionisation '
     'instantaneous, Poisson quasi-static) driven by the ac_voltage of a contact or gate, one complex LU per frequency '
     'on the linear solver; the small_signal_admittance feature gives Y = G + j omega C (fields stay the DC ones). '
+    'Noise in the same study: device_noise gives the thermal, shot, generation-recombination and 1/f noise of a '
+    'terminal current, dopant_spread the threshold spread from random dopants. '
     'Light: light_emission makes selected layers an LED, an optical amplifier or a laser (spontaneous and stimulated '
     'emission with a gain law or table, one guided mode, tensor meshes; in 3D also with the light changing along the '
     'device, in 3D and axisymmetric models a resonator laser); quantum_well gives such layers the subbands, gain and '
@@ -1754,7 +1758,7 @@ def _features():
         NONLOCAL_TUNNELING_FEATURE,
         LIGHT_FEATURE,
         LIGHT_PROFILE,
-    ) + SURFACE_FEATURES + QUANTUM_WELL_FEATURES + circuit_features()
+    ) + SURFACE_FEATURES + NOISE_FEATURES + QUANTUM_WELL_FEATURES + circuit_features()
 
 
 _FIELD_INFOS = tuple(SEMICONDUCTOR_FIELD_INFOS.values())
@@ -1812,6 +1816,7 @@ def _selftest_cases():
     from .selftests_light_emission import LIGHT_EMISSION_SELFTEST_CASES
     from .selftests_light_emission_3d import LIGHT_EMISSION_3D_SELFTEST_CASES
     from .selftests_doping_profiles import DOPING_PROFILE_SELFTEST_CASES
+    from .selftests_noise import NOISE_SELFTEST_CASES
     from .selftests_quantum_well import QUANTUM_WELL_SELFTEST_CASES
     from .selftests_self_heating import SELF_HEATING_SELFTEST_CASES
     from .selftests_self_heating_transient import MOVING_TEMPERATURE_SELFTEST_CASES
@@ -1829,7 +1834,7 @@ def _selftest_cases():
             + SELF_HEATING_SELFTEST_CASES + MOVING_TEMPERATURE_SELFTEST_CASES + CIRCUIT_SELFTEST_CASES
             + LIGHT_EMISSION_SELFTEST_CASES + LIGHT_EMISSION_3D_SELFTEST_CASES + DENSITY_GRADIENT_SELFTEST_CASES
             + QUANTUM_WELL_SELFTEST_CASES + SURFACE_STATES_SELFTEST_CASES + DOPING_PROFILE_SELFTEST_CASES
-            + HALL_SELFTEST_CASES)
+            + HALL_SELFTEST_CASES + NOISE_SELFTEST_CASES)
 
 
 def register(registry):

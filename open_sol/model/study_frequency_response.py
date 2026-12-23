@@ -275,7 +275,8 @@ _DESCRIPTION = (
     'K_sigma joins K (real, no loss). A free body is allowed (regular at f > 0). membrane: the pressure_load / '
     "line_force / point_force phasors, one complex factor per frequency on its 'linear' sparse_direct solver. "
     'drift_diffusion: small-signal AC about its DC solution (the ac_voltage of a contact or gate; the '
-    'small_signal_admittance feature). Results: '
+    'small_signal_admittance feature) and the noise of its terminal currents (device_noise, dopant_spread; no AC '
+    'drive needed). Results: '
     'the admittance feature (Y = I / V of an electrode versus f, Butterworth-Van Dyke fit); snapshots labelled "f = '
     '<Hz> Hz" holding the real parts (phase 0), u_abs = |u|, u_x_im / u_y_im (/ u_z_im) the imaginary parts, '
     'pressure / pressure_im '

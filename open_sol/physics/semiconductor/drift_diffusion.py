@@ -1625,6 +1625,23 @@ class DriftDiffusionCore:
         self._trap_tunneling = (sites, faces, face_axis, inverse[face_axis, lo[faces]], inverse[face_axis, hi[faces]],
                                 reference)
 
+    def _trap_tunneling_field(self, u):
+        """(gradient (axes, cells) at the sites' faces, |grad psi| [V/m] per site of trap_assisted_tunneling): per axis
+        the mean of the face fields V_T du / length along +axis (sign of -E)."""
+        sites, faces, axis, inverse_lo, inverse_hi, _ = self._trap_tunneling
+        lo, hi = self.face_lo[faces], self.face_hi[faces]
+        cells, axes = self.n_cells, len(self.shape)
+        component = self.vt * (u[hi] - u[lo]) / self.face_field_length[faces]
+        gradient = (np.bincount(axis * cells + lo, component * inverse_lo, axes * cells)
+                    + np.bincount(axis * cells + hi, component * inverse_hi, axes * cells)).reshape(axes, cells)
+        return gradient, np.sqrt(np.sum(gradient[:, sites] ** 2, axis=0))
+
+    def trap_tunneling_enhancement(self, u):
+        """(sites, Gamma_n, Gamma_p) of trap_assisted_tunneling: the lifetimes there are tau / (1 + Gamma)."""
+        _, field = self._trap_tunneling_field(u)
+        reference = self._trap_tunneling[5]
+        return self._trap_tunneling[0], *(trap_tunneling_factor(field, value)[0] for value in reference)
+
     def _trap_tunneling_terms(self, u, n, p, terms):
         """(sites, Delta, dDelta/dn, dDelta/dp, (faces, c_lo, c_hi)) of trap-assisted tunnelling: Delta = volume (R_tat -
         R_srh) / C_s per site, the SRH rate with tau_n / (1 + Gamma_n(E)), tau_p / (1 + Gamma_p(E)) minus the plain one
@@ -1633,12 +1650,9 @@ class DriftDiffusionCore:
         du_hi of each face for its lower / upper site (dDelta / du_lo = -c)."""
         sites, faces, axis, inverse_lo, inverse_hi, reference = self._trap_tunneling
         lo, hi = self.face_lo[faces], self.face_hi[faces]
-        cells, axes = self.n_cells, len(self.shape)
+        cells = self.n_cells
         length = self.face_field_length[faces]
-        component = self.vt * (u[hi] - u[lo]) / length   # face field along +axis [V/m] (sign of -E)
-        gradient = (np.bincount(axis * cells + lo, component * inverse_lo, axes * cells)
-                    + np.bincount(axis * cells + hi, component * inverse_hi, axes * cells)).reshape(axes, cells)
-        field = np.sqrt(np.sum(gradient[:, sites] ** 2, axis=0))
+        gradient, field = self._trap_tunneling_field(u)
         gamma_n, dgamma_n = trap_tunneling_factor(field, reference[0])
         gamma_p, dgamma_p = trap_tunneling_factor(field, reference[1])
         scale = self.scale
@@ -1754,6 +1768,17 @@ class DriftDiffusionCore:
         parts = (slope * ratio[lo], slope * ratio[hi], weight * factor * dratio_dn[lo], weight * factor * dratio_dp[lo],
                  weight * factor * dratio_dn[hi], weight * factor * dratio_dp[hi])
         return faces, q_lo, q_hi, parts
+
+    def tunneling_exchange(self, u):
+        """Integral per control volume [1/s] of A h(E) of band-to-band tunnelling: x the Hurkx factor D the net rate
+        (_tunneling_terms); None without the feature."""
+        if self._tunneling is None:
+            return None
+        faces, length, volume, prefactor, field_b, power = self._tunneling
+        lo, hi = self.face_lo[faces], self.face_hi[faces]
+        half = 0.5 * volume * prefactor * tunneling_field_factor(self.vt * np.abs(u[hi] - u[lo]) / length, field_b,
+                                                                 power)[0]
+        return np.bincount(lo, half, self.n_cells) + np.bincount(hi, half, self.n_cells)
 
     def _tunneling_ratio(self, n, p, terms):
         """(D, dD/dn, dD/dp) per site of the Hurkx band-to-band factor D = (n p - n_i^2 gamma) / ((n + n_i)(p + n_i))

@@ -16,6 +16,7 @@ AC voltages are the circuit's phasors."""
 # the device is I = I_0 + Y V at its driven terminals; the circuit linearised at the operating point closes it for V.
 # Interface traps (surface_states): N j omega df = dU_n - dU_p eliminated per frequency, so the site blocks of J at their
 # sites change with omega (their stationary values are in J).
+# Noise (noise.py): the sensitivities of the terminal currents need one transposed solve per terminal and no drive.
 # Laser (core.light): the photon row c x + (S / s + j omega / v_g) sigma = 0 borders it (sigma = ds / s, column b;
 # light_emission header), one more solve per frequency; solutions then carry sigma as one more entry behind the sites'.
 import math
@@ -26,6 +27,7 @@ from ...core.constants import ELEMENTARY_CHARGE
 from ...solvers.cudss_factor import release_factor
 from .drift_diffusion import COMPONENTS, _PinnedPattern
 from .light_emission import LED, PhotonBorder
+from .noise import TerminalNoise
 
 
 def bandwidth_3db(frequencies, values) -> float:
@@ -48,9 +50,11 @@ def bandwidth_3db(frequencies, values) -> float:
 class SmallSignalAnalysis:
     """Linearisation of `core` (a DriftDiffusionCore with a converged state) for AC drives contact_ac / gate_ac [V] (one
     per contact / gate, in index order), generation_ac (modulation of the pair generation per site [1/(m^3 s)], None:
-    none) and the AC sources of circuit_drive's netlist (None: no circuit); solve(frequency) -> SmallSignalPoint."""
+    none) and the AC sources of circuit_drive's netlist (None: no circuit); noise_terminals: terminals (contacts, then
+    gates) whose current noise each point carries (noise.TerminalNoise; no drive needed); solve(frequency) ->
+    SmallSignalPoint."""
 
-    def __init__(self, core, contact_ac, gate_ac, *, generation_ac=None, circuit_drive=None):
+    def __init__(self, core, contact_ac, gate_ac, *, generation_ac=None, circuit_drive=None, noise_terminals=()):
         self.core = core
         self.circuit_drive = circuit_drive
         state = core._require_state()
@@ -88,7 +92,7 @@ class SmallSignalAnalysis:
             raise ValueError(f'{core.label()}: small-signal drive needs one AC voltage per contact and gate')
         modulated = generation_ac is not None and bool(np.any(generation_ac))
         prescribed = modulated or bool(np.any(contact_ac)) or bool(np.any(gate_ac))
-        if not prescribed and (circuit_drive is None or not circuit_drive.has_ac_source):
+        if not prescribed and not noise_terminals and (circuit_drive is None or not circuit_drive.has_ac_source):
             raise ValueError(f'{core.label()}: no ohmic_contact or gate has an ac_voltage != 0, no generation is '
                              'modulated and no circuit source has an AC value: the small-signal '
                              'analysis has no drive (set one, or leave this physics out of StudySpec.solved_physics to '
@@ -123,6 +127,7 @@ class SmallSignalAnalysis:
             self._light_gradient[-1] = light.report(core, state)['output_power']   # dP / P = sigma
         elif light is not None and light.mode == LED:
             self._light_gradient = light.output_gradient(state, terms, core.n_intrinsic[light.sites] ** 2)
+        self.noise = TerminalNoise(core, state, terms, noise_terminals) if noise_terminals else None
         self._factor = None
         self.factorizations = 0
 
@@ -155,6 +160,8 @@ class SmallSignalAnalysis:
         """Free the kept complex factor."""
         release_factor(self._factor)   # SuperLU factors have no release: freed with the reference
         self._factor = None
+        if self.noise is not None:
+            self.noise.release()
 
     def solve(self, frequency):
         """SmallSignalPoint at `frequency` [Hz] (> 0)."""
@@ -170,10 +177,18 @@ class SmallSignalAnalysis:
         row_norm = np.add.reduceat(np.abs(data), pattern.indptr[:-1])
         row_norm = np.where(row_norm > 0.0, row_norm, 1.0)
         data /= row_norm[pattern.slot_rows]
-        previous, self._factor = self._factor, None
-        self._factor = core.linear_solver.factorize_values(data, pattern.indptr, pattern.indices, real=False,
-                                                           previous=previous, defer_check=False)
-        self.factorizations += 1
+        driven = self.prescribed or bool(self.port_rhs)
+        if driven or self.noise.transposes:   # noise alone on cuDSS factorises only A^T
+            previous, self._factor = self._factor, None
+            self._factor = core.linear_solver.factorize_values(data, pattern.indptr, pattern.indices, real=False,
+                                                               previous=previous, defer_check=False)
+            self.factorizations += 1
+        noise = (None if self.noise is None
+                 else self.noise.solve(self, omega, data, row_norm, self._factor))
+        if not driven:
+            terminals = self.contact_ac.size + self.gate_ac.size
+            return self._point(frequency, np.zeros(self.rhs.size, dtype=np.complex128), np.zeros(terminals),
+                               noise=noise)
 
         border = None
 
@@ -203,7 +218,7 @@ class SmallSignalAnalysis:
         drive = self.circuit_drive
         if drive is None:
             solution = solve(self.rhs)
-            return self._point(frequency, solution, currents_of(solution))
+            return self._point(frequency, solution, currents_of(solution), noise=noise)
         ports = [solve(rhs) for rhs in self.port_rhs]
         responses = np.stack([currents_of(port) for port in ports], axis=1)   # (terminals, ports) [per V]
         if self.prescribed:
@@ -215,7 +230,7 @@ class SmallSignalAnalysis:
         circuit, voltages = drive.close_harmonic(omega, responses[drive.ports], currents[drive.ports])
         for voltage, port in zip(voltages, ports):
             solution = solution + voltage * port
-        return self._point(frequency, solution, currents + responses @ voltages, circuit)
+        return self._point(frequency, solution, currents + responses @ voltages, circuit, noise)
 
     def _reactions(self, solution):
         """J x per row of the unpinned Jacobian (complex)."""
@@ -241,27 +256,30 @@ class SmallSignalAnalysis:
             gate_currents.append(complex(1j * omega * charge * np.sum(area[member] * reaction[member, 0])))
         return np.array(contact_currents + gate_currents, dtype=np.complex128)
 
-    def _point(self, frequency, solution, currents, circuit=None):
+    def _point(self, frequency, solution, currents, circuit=None, noise=None):
         core, contacts = self.core, len(self.core.contact_names)
         output_power = None if self._light_gradient is None else complex(self._light_gradient @ solution)
         solution = solution[:self.rhs.size].reshape(core.n_cells, core.components)
         currents = [complex(value) for value in currents]
         return SmallSignalPoint(float(frequency), currents[:contacts], currents[contacts:],
                                 psi=solution[:, 0] * core.vt, electrons=solution[:, 1] * core.scale,
-                                holes=solution[:, 2] * core.scale, circuit=circuit, output_power=output_power)
+                                holes=solution[:, 2] * core.scale, circuit=circuit, output_power=output_power,
+                                noise=noise)
 
 
 class SmallSignalPoint:
     """One solved frequency: complex terminal currents [A/m; A in (r, z)] per contact / gate (into the device, drawn
     half: the physics applies the mirror factor), the complex per-site amplitudes psi [V], electrons, holes
-    [1/m^3], the circuit's phasors (core.circuit_mna.HarmonicResult; None without a circuit) and the complex amplitude
-    [W] of the light output of a laser or LED (the whole device's; None without one)."""
+    [1/m^3], the circuit's phasors (core.circuit_mna.HarmonicResult; None without a circuit), the complex amplitude
+    [W] of the light output of a laser or LED (the whole device's; None without one) and the noise.NoisePoint of the
+    noise terminals (None without any)."""
 
     def __init__(self, frequency, contact_currents, gate_currents, psi, electrons, holes, circuit=None,
-                 output_power=None):
+                 output_power=None, noise=None):
         self.frequency = frequency
         self.contact_currents = contact_currents
         self.gate_currents = gate_currents
         self.psi, self.electrons, self.holes = psi, electrons, holes
         self.circuit = circuit
         self.output_power = output_power
+        self.noise = noise

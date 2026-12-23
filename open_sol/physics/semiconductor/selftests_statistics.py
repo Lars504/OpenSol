@@ -147,13 +147,13 @@ def _tetrahedron_mesh(spacing, jitter):
     return build_tetrahedron_mesh(base.points + shift, base.tets, window=base.window)
 
 
-def _triangle_test_system(models, mobility=False, tetrahedra=False, hall=None):
+def _triangle_test_system(models, mobility=False, tetrahedra=False, hall=None, second_contact=False):
     """The heterojunction of _test_system on a jittered 3 x 2 triangle plate (12 nodes, 2 nm squares): n+ silicon
     elements left of x = 3 nm, the wider-gap p material right of it, a contact on element 0, Auger; impact ionisation
     (Chynoweth) and band-to-band tunnelling on every element (element-based), with the coefficients of _test_system;
     mobility: Caughey-Thomas saturation on every element too. tetrahedra: the same on the jittered 3 x 2 x 1 Kuhn plate
     of 2 nm cubes (TetDriftDiffusionSystem). hall ((r_n, r_p), B): the hall_effect of every element instead of impact
-    ionisation. Inputs set (no solve)."""
+    ionisation. second_contact: an ohmic contact on the last element too. Inputs set (no solve)."""
     from .carrier_models import CHYNOWETH
     from .drift_diffusion_fem import FEMDriftDiffusionSystem
     from .drift_diffusion_tet import TetDriftDiffusionSystem
@@ -179,6 +179,8 @@ def _triangle_test_system(models, mobility=False, tetrahedra=False, hall=None):
     contact = np.zeros(elements, dtype=bool)
     contact[0] = True
     system.add_contact('corner', contact, 0.0)
+    if second_contact:
+        system.add_contact('opposite', np.arange(elements) == elements - 1, 0.0)
     materials = {'eps_dc_xx': np.full(elements, 11.7), 'eps_dc_yy': np.full(elements, 11.7),
                  'eps_dc_zz': np.full(elements, 11.7),
                  'mobility_n': np.where(left, 0.135, 0.08), 'mobility_p': np.where(left, 0.048, 0.03),
@@ -194,7 +196,7 @@ def _triangle_test_system(models, mobility=False, tetrahedra=False, hall=None):
 
 
 def _test_system(models, mobility=False, field_generation=False, thermionic=False, trap_tunneling=False, rows=1,
-                 schottky=False):
+                 schottky=False, second_contact=False):
     """An 8-cell 1D tensor system (2 nm cells): heterojunction of silicon (cells 0-3) and a wider-gap, lower-affinity
     material (4-7), n+ | p doping, an ohmic contact on cell 0, Auger, generation; inputs set (no solve). field_generation:
     impact ionisation and band-to-band tunnelling on every face, with coefficients that make them comparable to the
@@ -202,7 +204,8 @@ def _test_system(models, mobility=False, field_generation=False, thermionic=Fals
     thermionic_emission on every cell (the heterojunction face 3-4 switches to the Richardson flux). trap_tunneling:
     trap_assisted_tunneling (m* 0.25 / 0.4) on every cell. rows 2: the same 8 cells as 4 x 2 cells of 2 nm (flat
     order, so the state varies along both axes and the site field has two components). schottky: the contact is a
-    schottky_contact (Phi_B 0.6 eV; its face 0-1 switches to the Richardson flux; band_edges only)."""
+    schottky_contact (Phi_B 0.6 eV; its face 0-1 switches to the Richardson flux; band_edges only). second_contact: an
+    ohmic contact on the last cell too."""
     from ...solvers.sparse_direct import SparseDirectSolver
     from .carrier_models import CHYNOWETH
     from .drift_diffusion import DriftDiffusionSystem
@@ -227,6 +230,8 @@ def _test_system(models, mobility=False, field_generation=False, thermionic=Fals
     contact = np.zeros(cells, dtype=bool)
     contact[0] = True
     system.add_contact('left', contact, 0.0)
+    if second_contact:
+        system.add_contact('right', np.arange(cells) == cells - 1, 0.0)
     if schottky:
         system.set_schottky(0, 0.6, 1.12e6, 3.2e5)
     materials = {'eps_dc_xx': np.full(cells, 11.7), 'eps_dc_yy': np.full(cells, 11.7),
