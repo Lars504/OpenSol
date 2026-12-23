@@ -483,7 +483,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   back to double for good. A self-test needing a double cuDSS factor pins a cudss node.
 - solid_fem_kirsch sets h_min: the default dx / 100 floored the hole sizes (1 % low stresses).
 - An x / y body force is one centroid value per element (`ctx.eval_field`), so it caps P2 convergence at O(h^2)
-  (sphere_breathing_viscoelastic_frequency_response); no load is normal to a curved boundary (tractions in model axes).
+  (sphere_breathing_viscoelastic_frequency_response); in 2D no load is normal to a curved boundary (tractions in model
+  axes; the 3D boundary_load has `pressure`).
 - Elastic PML ring (`pml2d.py` header): eigenfrequency and frequency_response, one stretch at 2 pi target_frequency in
   both (a sweep's reference: validation infos / warns on the reflection R^(f_min / target) below it). Every pencil
   term of the ring is stretched through `ElasticFEMSystem.stretch_arguments` (K via `_pencil_stiffness`, K_sigma,
@@ -497,6 +498,15 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - `_create_solid_3d` builds SolidMechanicsFEMPhysics3D on 'tetrahedra' (every feature declares both grids); what runs
   only there: the type description and validation. Conventions per topic: the headers of `solver_fem3d`, `stiffness3d`,
   `piezo_fem3d` / `piezo`, `bloch3d`, `pml3d`, `mode_shapes`, `frequency_response`, `modal`.
+- Curved elements (MeshSpec.geometry_order 2, fem sub file "Curved tetrahedra"): a quadratic solid's `system.full` is
+  isoparametric (`DofMap3D.isoparametric`), a linear one stays on the straight elements. A reader of the solid map at
+  located points converts the locator's affine coordinates (`curved3d.p2_located`; `sampling3d.evaluate_lagrange_3d`
+  does) and takes J^-1 per point (`sampling3d.lagrange_inverses_3d`), never `element_inverse_jacobians_3d` alone.
+  Newton tangents are host-assembled then (`device_tangent` False, `_curved_estimates` in definition3d). Still
+  straight: the fluid side and areas of the acoustics coupling, squeeze-film footprints, coupled surface tractions
+  (ale); SAFE port planes and nonlinear_solid_3d refuse curved faces / meshes.
+- A pressure (`add_surface_pressure`) acts on faces with the solid on exactly one side, along the undeformed normal;
+  an outer face's pressure is a traction (`_apply_boundary_load`), so the tensor solid has it too.
 - Outputs are lazy (`_OUTPUT_GROUPS`, both FEM solids): `_write_outputs` only marks the groups pending. Code that
   changes unknown / potential / stiffness / inputs without a new `_write_outputs` calls `_ensure_outputs()` first, and
   a new reader of `_nodal` or the per-element outputs goes through it.

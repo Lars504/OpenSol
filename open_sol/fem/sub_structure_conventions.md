@@ -357,14 +357,18 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   any dof map of the degree (split maps: the caller picks the side's `face_local_dofs`). Flat faces only (curved rows
   raise: the 1 / area form needs an affine face).
 
-## Curved tetrahedra (`curved3d.py`; P2 isoparametric geometry of the Nedelec path)
+## Curved tetrahedra (`curved3d.py`; P2 isoparametric geometry of the Nedelec path and the quadratic solid)
 - A mesh is curved when `TetrahedronMesh.edge_midpoints` is set and some midpoint leaves its chord
   (`curved_edges` / `curved_elements`, CHORD_RTOL); `curved_mesh` snaps only edges of `surface_faces` (outer boundary
-  or region / mesher-volume interface) whose three nodes lie on one analytic surface (spheres, cylinder mantles of the
-  gmsh Solids) and that are not flat (a cap or clip plane whose nodes all touch the surface stays straight); an edge
-  on two surfaces goes to their intersection (alternating projections, chord kept when they do not settle); a slanted
-  flat interface plane is not detected (open). An interior chord between surface nodes stays straight (bending it
-  folds its elements), and `curved_mesh` returns
+  or region / mesher-volume interface) whose three nodes lie on one analytic surface of the Solids (`solid_surfaces`:
+  spheres, cylinder mantles, `RuledMantle` = the arc sides of prisms: elliptic cylinders, cone frusta, tapered rounded
+  corners) and that are facets of it (`_facets`: an interface face separates the inside from the outside of the
+  surface, so chord and cap faces stay straight; an outer boundary face must not be flat on an axis plane, so a
+  synthetic mesh needs node angles off the axes). A new surface kind gives `tolerance`, `distance`, `on_surface`,
+  `inside` and `project(points, fixed)`. An edge of a face flat on an axis plane (caps, window sides, layer planes)
+  keeps that coordinate; an edge on two surfaces goes to their intersection (alternating projections, chord kept when
+  they do not settle). An interior chord between surface nodes stays straight (bending it folds its elements), and
+  `curved_mesh` returns
   the mesh itself when nothing moves, so straight meshes keep `edge_midpoints` None and every fast path. A copy that
   changes nodes or edges must drop or rebuild the midpoints (build_tetrahedron_mesh does not carry them; `replace`
   does: never `replace` points on a curved mesh).
@@ -377,10 +381,17 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   `PointLocator3D` (which element's P2 image holds a point; it still returns that element's AFFINE coordinates),
   `envelope3d.envelope_blocks_3d` (the beam-envelope curl terms: same split and element order as nedelec_blocks_3d,
   so its blocks add to the curl blocks before the sparse sum).
-  Everything else (Lagrange assembly and sampling, `rule_values_3d`, 3D error indicators, dissection counts) stays
-  affine on a curved
-  mesh: a new Nedelec-path consumer of element geometry must branch on
+  Lagrange maps: only `lagrange_dofs_3d(mesh, 2, geometry_order=2)` (`DofMap3D.isoparametric`; the solid passes it)
+  follows the P2 map, in every assembler, load, face term, point value and sampler of assembly3d / elasticity3d /
+  mixed_elasticity3d / sampling3d; the default map stays affine on a curved mesh (heat, potential, ...), as do the 3D
+  error indicators and dissection counts. A new Lagrange integral loops over `assembly3d.rule_chunks_3d` (points:
+  `point_chunks_3d`): straight elements first with their rule and affine geometry, then curved ones at degree +
+  CURVED_EXTRA_DEGREE with per-point maps; element order changes, so results go to rows by the yielded chunk. A new
+  Nedelec-path consumer of element geometry must branch on
   `mesh.edge_midpoints is not None` once per call (never per element) and use curved3d's maps.
+- Degrees (assembly3d header): cof J grad N has degree 3 and n dA degree 2 on a P2 element, so the uniform-stress
+  patch test, uniform loads and pressures are exact at + 2; a P1 field on a curved element cannot hold a uniform
+  strain and is refused. The device TangentAssembler3D refuses curved elements (one J^-1 per element there).
 - Port faces must be flat (`port_face_mesh` refuses curved rows: the 2D mode mesh is straight, so a curved edge on a
   port plane, e.g. a coax rim, breaks the exact dof map; open). Validity: `check_curved_elements` raises for folded
   elements and counts nearly folded ones (`mesh.thin_elements`), which `model.meshing.make_domain` hands to the

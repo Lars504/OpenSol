@@ -66,8 +66,11 @@ def solid_surface(dofs, solid) -> SolidSurface:
     vertex = used < mesh.n_points
     nodes = np.empty((used.size, 3))
     nodes[vertex] = mesh.points[used[vertex]]
-    edge_nodes = mesh.edges[used[~vertex] - mesh.n_points]
-    nodes[~vertex] = 0.5 * (mesh.points[edge_nodes[:, 0]] + mesh.points[edge_nodes[:, 1]])
+    edge_ids = used[~vertex] - mesh.n_points
+    if getattr(dofs, 'isoparametric', False):   # curved elements: the edge nodes lie on the curved surface
+        nodes[~vertex] = mesh.edge_midpoints[edge_ids]
+    else:
+        nodes[~vertex] = mesh.points[mesh.edges[edge_ids]].mean(axis=1)
     return SolidSurface(dofs=used.astype(np.int64), nodes=nodes,
                         triangles=np.asarray(inverse).reshape(-1, 3).astype(np.int32))
 

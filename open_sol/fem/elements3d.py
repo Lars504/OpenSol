@@ -169,7 +169,9 @@ def tetrahedron_geometry(mesh, elements) -> TetrahedronGeometry:
 
 def piola_vectors_3d(reference_vectors, geometry) -> np.ndarray:
     """Covariant Piola J^-T v: reference (q, n, 3) -> physical (m, q, n, 3) (also Lagrange gradients; rows times
-    J^-1: one GEMM over all elements)."""
+    J^-1: one GEMM over all elements); a curved3d.CurvedGeometry has one J^-1 per point (m, q, 3, 3)."""
+    if geometry.inverse.ndim == 4:
+        return np.einsum('qnk,mqkc->mqnc', np.asarray(reference_vectors), geometry.inverse)
     return _rows_times(np.asarray(reference_vectors), geometry.inverse)
 
 

@@ -26,8 +26,9 @@ object interface face tags (mesh.object_faces from element_membership, the build
 # [x, y, z, h] act through gmsh fields for any object kind; the builtin Kuhn split takes the sizing's graded axis edges
 # (meshing.builtin_axis_edges: refinements, axes options and face_sizes along whole axes, flat object faces snapped).
 # MeshSpec.sweep_axis 'z' dispatches to model.swept_meshing (the 2D footprint swept through z layers).
-# MeshSpec.geometry_order 2 (gmsh only): fem.curved3d.curved_mesh snaps the edge midpoints onto the spheres and
-# cylinder mantles of the same gmsh Solids (TetrahedronMesh.edge_midpoints), after the region tags.
+# MeshSpec.geometry_order 2 (gmsh and swept layers): fem.curved3d.curved_mesh moves the edge midpoints onto the spheres,
+# cylinder mantles and arc sides of the prisms (ellipses, tapers) of the same Solids (TetrahedronMesh.edge_midpoints),
+# after the region tags; swept layers: the vertical walls the footprint conforms to (swept_solids).
 import time
 from dataclasses import replace
 
@@ -90,6 +91,8 @@ def tetrahedralize(spec, parameters, registry=None, mesh=None, *, shapes=None, s
     if getattr(sizing, 'sweep_axis', ''):   # swept prism layers: the 2D mesher (builtin / gmsh) in-plane
         from .swept_meshing import swept_tetrahedra
         built = swept_tetrahedra(spec, parameters, shapes, sizing, names, region_of, timings)
+        if sizing.geometry_order == 2:
+            solids = swept_solids(shapes, sizing, *tetrahedron_box(spec, parameters, sizing), window[5])
     elif sizing.mesher == 'gmsh':
         low, high = tetrahedron_box(spec, parameters, sizing)
         solids = model_solids(shapes, sizing, low, high)
@@ -104,11 +107,6 @@ def tetrahedralize(spec, parameters, registry=None, mesh=None, *, shapes=None, s
         if cad:   # gmsh tagged the CAD solids' elements as untagged: the region rule again with their volumes
             built = replace(built, region=built.by_entity_majority(region_of(built.inset_centroids(),
                                                                              built.cad_volumes)))
-        if sizing.geometry_order == 2:   # module header: curved P2 geometry on the spheres / cylinder mantles
-            curving = time.perf_counter()
-            built = curved_mesh(built, solid_surfaces(solids),   # overridden: make_domain reports it for every build
-                                STRICT if model_check_level(spec) == ERROR else reported_elsewhere())
-            timings['curved_geometry'] = time.perf_counter() - curving
     else:
         raw = structured_box_mesh(*sizing_axis_edges(sizing, sizes), window=window)   # meshing.builtin_axis_edges
         split = time.perf_counter()
@@ -116,6 +114,11 @@ def tetrahedralize(spec, parameters, registry=None, mesh=None, *, shapes=None, s
         timings.update(kuhn_split=split - started, region_tags=time.perf_counter() - split)
         if sheets:   # node planes snapped to the sheets (meshing._sheet_snap_faces); a slanted edge is refused here
             built = replace(built, sheets=sheet_faces(built, sheets))
+    if sizing.geometry_order == 2:   # module header; the builtin Kuhn split is refused by meshing._geometry_order
+        curving = time.perf_counter()
+        built = curved_mesh(built, solid_surfaces(solids),   # overridden: make_domain reports it for every build
+                            STRICT if model_check_level(spec) == ERROR else reported_elsewhere())
+        timings['curved_geometry'] = time.perf_counter() - curving
     faces_started = time.perf_counter()
     object_faces = {name: interface_faces(built, element_membership(built, name, shapes)).astype(np.int32)
                     for name in names}
@@ -199,6 +202,18 @@ def model_solids(shapes, sizing, low, high) -> list:
             solids.append(Solid(name, solid_kind, solid_values, float(sizing.object_sizes.get(name, 0.0)),
                                 float(edge_sizes.get(name, 0.0)), axis=axis, loops=loops))
     return solids
+
+
+def swept_solids(shapes, sizing, low, high, size_z) -> list:
+    """fem.gmsh3d Solids of the primitives whose vertical walls a swept mesh conforms to (the outlined footprint less
+    swept_meshing.unswept_primitives and a polar footprint's polar_unfollowed): the surfaces of its curved elements."""
+    from .swept_meshing import footprint_shapes, unswept_primitives
+    footprint = footprint_shapes(shapes)
+    loose = unswept_primitives(shapes, footprint, np.asarray(sizing.layer_edges, dtype=np.float64), size_z)[0]
+    loose |= set(sizing.polar_unfollowed)
+    overhang = SOLID_OVERHANG * float(np.max(high - low))
+    return [Solid(name, kind, values, axis=axis, loops=loops) for name in footprint.outlined if name not in loose
+            for kind, values, axis, loops in _solids(shapes[name], low - overhang, high + overhang)]
 
 
 def sized_regions(shapes, sizing, low, high) -> tuple:

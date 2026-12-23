@@ -303,6 +303,8 @@ templates, describe. Current state, no changelog.
 - Swept prism layers (MeshSpec.sweep_axis 'z'): `model/swept_meshing.py` (rules in its header, user rules in the
   sweep_axis help, refusals `swept_mesh_problem` / `swept_refinement_problem`), fem `prism_layers`. The footprint
   goes through `triangle_meshing._plain_parts(..., size_field=)`: a change to the 2D mesher path reaches swept meshes.
+  geometry_order 2 bends the walls of `tetrahedral_meshing.swept_solids` (conforming primitives only: a new conforming
+  footprint kind needs its curved surface in `_solids`).
   `polar_segments` N > 0 replaces the footprint by fem `polar_footprint` (swept_meshing "polar" section; module header
   rules): the ring radii are resolved once into the sizing (`polar_sizing`: estimate and mesher read them, exact
   counts, `has_estimated_counts` False), the axis is always z through the window centre (a sliding_interface

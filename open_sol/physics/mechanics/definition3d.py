@@ -12,6 +12,7 @@ from ...core.constants import FACES_3D, TENSOR_MESH, TETRAHEDRON_MESH
 from ...core.mirror import feature_mirror_faces, mirror_faces
 from ...core.memory_estimate import (BOOL_BYTES, EIGEN_SOLVE_PHASE, FLOAT32_BYTES, FLOAT64_BYTES,
                                      FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, MemoryEstimate, combine, host_real_lu_bytes)
+from ...fem.curved3d import curved_estimates
 from ...fem.diffusion import lagrange_entries_per_dof
 from ...core.kernels import numba_available
 from ...fem.elasticity3d import (TANGENT_DEVICE_GEOMETRY_VALUES, TANGENT_GRADIENT_CACHE_BYTES,
@@ -101,6 +102,7 @@ _DISPLACEMENTS = ('u_x', 'u_y', 'u_z')   # load / held value names (follow_load 
 # features whose held values may be non-zero (a tensor ElasticSystem3D keeps held_values only for those: _zero_hold)
 _PRESCRIBING_FEATURES = ('displacement', 'prescribed_displacement_domain')
 _TRACTIONS = ('t_x', 't_y', 't_z')
+_SURFACE_LOADS = _TRACTIONS + ('pressure',)   # boundary_load
 _BODY_FORCES = ('f_x', 'f_y', 'f_z')
 _GRIDS = (TENSOR_MESH, TETRAHEDRON_MESH)   # tetrahedra: solver_fem3d.SolidMechanicsFEMPhysics3D (create dispatches)
 _INTERFACE_FEATURES = ('fixed', 'displacement', 'boundary_load')   # also on object interface faces (tetrahedra)
@@ -362,19 +364,24 @@ def _apply_prescribed_displacement_domain(ctx, solver, feature_spec, values, sel
 
 
 def _apply_boundary_load(ctx, solver, feature_spec, values, selection):
-    """Traction on the selected outer faces and (tetrahedra) object interface faces; follows a reused sweep build (a
-    change is added on the same faces arrays: the FEM solver merges it into their entry)."""
+    """Traction and pressure on the selected outer faces and (tetrahedra) object interface faces; follows a reused sweep
+    build (a change is added on the same faces arrays: the FEM solver merges it into their entry). An outer face is
+    flat, so its pressure p is the traction -p along the face's outward axis on every mesh kind."""
     object_faces = ctx.boundary_faces(selection.objects) if selection.objects else None   # tetrahedra only
 
-    def add_traction(t_x, t_y, t_z):
+    def add_load(t_x, t_y, t_z, pressure):
         for face in selection.outer_faces:
-            solver.add_face_traction(face, t_x, t_y, t_z)
+            traction = [t_x, t_y, t_z]
+            traction[_AXES.index(face[0])] += pressure if face.endswith('_lo') else -pressure
+            solver.add_face_traction(face, *traction)
         if object_faces is not None:
             solver.add_surface_traction(object_faces, t_x, t_y, t_z)
-    values, functions = time_values(ctx, values, _TRACTIONS)   # values of t: the FEM solid re-sets them per step
-    add_traction(*(values[name] for name in _TRACTIONS))
-    if not follow_time_loads(solver, functions, _TRACTIONS, values, add_traction, f"feature '{feature_spec.name}'"):
-        follow_load(ctx, solver, feature_spec, values, _TRACTIONS, add_traction)
+            if pressure:
+                solver.add_surface_pressure(object_faces, pressure)
+    values, functions = time_values(ctx, values, _SURFACE_LOADS)   # values of t: the FEM solid re-sets them per step
+    add_load(*(values[name] for name in _SURFACE_LOADS))
+    if not follow_time_loads(solver, functions, _SURFACE_LOADS, values, add_load, f"feature '{feature_spec.name}'"):
+        follow_load(ctx, solver, feature_spec, values, _SURFACE_LOADS, add_load)
     return None
 
 
@@ -1475,7 +1482,8 @@ def _tetrahedra_time_estimate(settings_values, mesh, context):
             local=10 if order == 2 else 4, factorizations=sweep['factorizations'],
             kind=sweep['factorizations_kind'], field_points=sweep['field_points'],
             back_end=None if linear is None else linear.values.get('back_end'),
-            assembly_bytes_per_coo=FEM_ASSEMBLY_BYTES_PER_COO, assembly_calls=FEM_ASSEMBLY_CALLS,
+            assembly_bytes_per_coo=FEM_ASSEMBLY_BYTES_PER_COO * _curved_estimates(settings_values, mesh)[1],
+            assembly_calls=FEM_ASSEMBLY_CALLS,
             pattern_sum_stream=pattern_sum_stream, output_ops=(),
             loss=bool(context.material_sets(LOSS_ARRAYS[0])))
         # HarmonicSystem keeps a lossless pencil without a resistive load or a frequency term real: a real factor, the
@@ -1543,6 +1551,14 @@ def _squeeze_film_memory(values, n_selected_cells, mesh):
         ('squeeze film complex SuperLU factor (heuristic)', 2 * host_real_lu_bytes(unknowns, dimensions=2))))
 
 
+def _curved_estimates(settings_values, mesh) -> tuple:
+    """(host items, assembly work factor) of curved elements (fem.curved3d.curved_estimates; quadratic solids only:
+    linear ones keep the straight elements); ((), 1.0) without."""
+    if element_order(settings_values) != 2:
+        return (), 1.0
+    return curved_estimates(mesh.sizing.geometry_order, mesh.n_edges)
+
+
 def _newton_time(settings_values, mesh, context, unknowns, scales, solves, kind, per_step):
     """Geometric nonlinearity: per static solve load_steps x _NEWTON_ITERATIONS_PER_STEP Newton iterations of one
     internal-force assembly (a held factor's iteration assembles the force alone: priced as a full tangent pass, an
@@ -1557,10 +1573,12 @@ def _newton_time(settings_values, mesh, context, unknowns, scales, solves, kind,
     count_kind = 'guess' if kind == 'exact' else kind
     coo_entries = float(int(mesh.n_elements) * (3 * local) ** 2)
     points, elements = _TANGENT_RULE_POINTS[order], float(mesh.n_elements)
+    curved_factor = _curved_estimates(settings_values, mesh)[1]   # > 1: curved elements, assembled on the host
     kernel_flops = element_flops(local, points) * elements
     scatter_bytes = _TANGENT_SCATTER_BYTES_PER_COO * coo_entries
     linear = (context.solvers or {}).get('linear')
-    if context.backend == 'gpu' and linear is not None and linear.values.get('back_end') in CUDSS_BACK_ENDS:
+    if (context.backend == 'gpu' and curved_factor == 1.0 and linear is not None
+            and linear.values.get('back_end') in CUDSS_BACK_ENDS):
         # device TangentAssembler3D on the element kernel: per chunk (sized by the chunk byte cap) one CUDA
         # block per element, the block scatter_add, the displacement up and the force down
         chunks = -(-int(mesh.n_elements) // device_tangent_chunk_elements(local, points, element_kernel=True))
@@ -1572,10 +1590,10 @@ def _newton_time(settings_values, mesh, context, unknowns, scales, solves, kind,
                te.Transfer(2.0 * FLOAT64_BYTES * 3 * unknowns), te.PythonCalls(_ELEMENT_KERNEL_LAUNCHES * chunks))
         label = DEVICE_TANGENT_ITEM
     elif numba_available():   # the numba twin of the element kernel, then the host bincount block sums
-        ops = (te.DenseFlops(kernel_flops), te.HostStream(scatter_bytes), te.PythonCalls(60))
+        ops = (te.DenseFlops(kernel_flops * curved_factor), te.HostStream(scatter_bytes), te.PythonCalls(60))
         label = TANGENT_ITEM
     else:
-        ops = (te.HostStream(_TANGENT_BYTES_PER_COO[order] * coo_entries), te.PythonCalls(60))
+        ops = (te.HostStream(_TANGENT_BYTES_PER_COO[order] * coo_entries * curved_factor), te.PythonCalls(60))
         label = TANGENT_ITEM
     assembly = te.TimeItem(label, 'force pass', iterations, count_kind, ops,
                            per_step=per_step)
@@ -1710,7 +1728,8 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
         parts['solve'] += [buffers, kept_solution]
     coupled_csr = (FLOAT64_CSR_ENTRY_BYTES * factored_entries + INT32_BYTES * factored)
     # Newton tangents on the GPU: system_fem3d.device_tangent = gpu backend and a cuDSS 'linear' back end
-    device_tangent = (_newton_static(settings_values) and static_solve
+    curved_items, curved_factor = _curved_estimates(settings_values, mesh)   # curved elements: host tangents
+    device_tangent = (_newton_static(settings_values) and static_solve and curved_factor == 1.0
                       and on_gpu and linear_back_end in CUDSS_BACK_ENDS)
     if device_tangent:
         held, passing = _device_tangent_items(order, elements, scalar_dofs, entries, factored_entries, factored)
@@ -1746,6 +1765,8 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
                    * solid_elements)]
     parts['assembled'] += host_items[:6]
     parts['outputs'] += host_items[6:]
+    host_items.extend(curved_items)
+    parts['assembled'] += list(curved_items)
     if static_solve and eigenfrequency and (_periodic_axes(settings_values) or _pml_faces(settings_values)):
         # the static state's own matrices (system_fem3d): the unstretched K of the PML shell continuation, or the
         # phase-1 prolongation P and K_r = P^T K P of a Bloch cell (its product temporary), kept per assembly
@@ -2431,12 +2452,22 @@ _FEATURES = (
                         Param('t_z', 'float', -1e6, label='Traction z', unit='Pa',
                               help='Along +z (a pressure p on z_hi: t_z = -p). Typical 1e5-1e8.',
                               tip='Force per area along z on the face; on the top face a negative value presses down.'
-                                  '\n\nTypical 0.1 to 100 MPa.')))),
-                summary='Applies a force per area on the selected domain faces.',
-                description='Traction (t_x, t_y, t_z) in model axes (not the face normal) on outer faces as consistent '
-                            'nodal forces [N]; on tetrahedra also on domain objects (their interface faces: between two '
-                            'solid elements a sheet force on both; a tensor mesh refuses objects). Several add; on a '
-                            'held component it only enters the reaction.',
+                                  '\n\nTypical 0.1 to 100 MPa.'),
+                        Param('pressure', 'float', 0.0, label='Pressure', unit='Pa',
+                              help='Along the inward normal of the surface at every point (p > 0 pushes into the '
+                                   'solid), added to t_x, t_y, t_z: set t_z = 0 for a pressure alone. On an object: '
+                                   'only its faces with the solid on exactly one side (a hole: its wall); undeformed '
+                                   'normals and areas, also with geometric_nonlinearity (a dead load, no follower).',
+                              tip='Presses perpendicular to the surface everywhere, also on a curved wall of a hole. '
+                                  'Positive pushes into the solid.\n\nSet the tractions to 0 for a pressure alone.')))),
+                summary='Applies a force per area or a pressure on the selected faces.',
+                description='Traction (t_x, t_y, t_z) in model axes plus a pressure along the inward normal on outer '
+                            'faces as consistent nodal forces [N]; on tetrahedra also on domain objects (their '
+                            'interface faces: a traction between two solid elements is a sheet force on both, a '
+                            'pressure skips those faces and is a build error with no other; a tensor mesh refuses '
+                            'objects). On curved elements (geometry_order 2, quadratic) the normal and area are those '
+                            'of the curved face at every point. Several add; on a held component it only enters the '
+                            'reaction.',
                 apply=_apply_boundary_load, grids=_GRIDS),
     FeatureType('body_force', 'Body force', 'domain_condition', 'domain',
                 params=timed(following((Param('f_x', 'float', 0.0, label='Body force x', unit='N/m^3',
@@ -2554,7 +2585,10 @@ SOLID_MECHANICS_3D = PhysicsType(
                 'Tetrahedron mesh: Lagrange elements (setting discretization; linear P1 locks in bending and toward '
                 'poisson_ratio 0.5) on the elements with stiffness (a PML shell is void), sparse_direct; state() and '
                 'coupled slots one value per element (centroid), displayed fields nodal (strain / stress '
-                'node-averaged: an interface smears over one element). Only there: c_IJ, supports and loads on domain '
+                'node-averaged: an interface smears over one element). MeshSpec geometry_order 2 with quadratic: '
+                'elements at curved surfaces take the P2 map in stiffness, mass, loads, strains and stresses (host '
+                'assembly, also of Newton tangents); linear ones and coupled acoustics keep straight elements. '
+                'Only there: c_IJ, supports and loads on domain '
                 'objects, eigenfrequency about target_frequency (free bodies at target > 0, search targets / band, '
                 'damped modes by mechanical_loss_factor), frequency_response, initial_stress_*, stress_stiffening, '
                 'geometric_nonlinearity, piezoelectric, Bloch cells (periodic_* with bloch_k*, band diagram template '
@@ -2629,6 +2663,7 @@ def _selftest_cases():
     from .selftests_band_kerr import BAND_KERR_3D_CASES
     from .selftests_bloch3d import BLOCH_FEM_3D_CASES
     from .selftests_buckling import BUCKLING_3D_CASES
+    from .selftests_curved_solid3d import CURVED_SOLID_3D_CASES
     from .selftests_dynamics import DYNAMICS_CASES_3D
     from .selftests_duffing import DUFFING_3D_CASES
     from .selftests_eigen_search import EIGEN_SEARCH_3D_CASES
@@ -2651,7 +2686,7 @@ def _selftest_cases():
             + FREQUENCY_RESPONSE_3D_CASES + BLOCH_FEM_3D_CASES + MESH_SYMMETRY_3D_CASES + PML_3D_CASES
             + FREE_MODES_3D_CASES + PRESTRESS_3D_CASES + NONLINEAR_3D_CASES + DUFFING_3D_CASES + SQUEEZE_FILM_CASES
             + SQUEEZE_FILM_MODEL_CASES + SWEPT_PLATE_CASES + THERMOELASTIC_3D_CASES + QUANTUM_BATH_3D_CASES
-            + BUCKLING_3D_CASES + DYNAMICS_CASES_3D + PORTS_3D_CASES + BAND_KERR_3D_CASES)
+            + BUCKLING_3D_CASES + DYNAMICS_CASES_3D + PORTS_3D_CASES + BAND_KERR_3D_CASES + CURVED_SOLID_3D_CASES)
 
 
 def register(registry):

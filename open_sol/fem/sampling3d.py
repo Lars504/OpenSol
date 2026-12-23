@@ -5,10 +5,12 @@ functions."""
 # Curved elements (fem.curved3d): PointLocator3D finds the element whose P2 image holds the point (a point between a
 # chord and its arc belongs to the element bulging over it, also outside the straight mesh) but still returns AFFINE
 # reference coordinates of that element (slightly outside [0, 1] in such a crescent), so every caller keeps one
-# contract; evaluate_nedelec_3d turns them into P2 coordinates by Newton (the same physical point) before the
-# per-point covariant map. Lagrange evaluation stays affine (a crescent point extrapolates its element's polynomial).
+# contract; evaluate_nedelec_3d, and evaluate_lagrange_3d of an isoparametric map (DofMap3D.geometry_order 2: the
+# solid), turn them into P2 coordinates by Newton (curved3d.p2_located: the same physical point) before the per-point
+# map. Every other Lagrange map stays affine (a crescent point extrapolates its element's polynomial).
 import numpy as np
 
+from .curved3d import p2_geometry, p2_located, p2_reference
 from .elements3d import lagrange_basis_3d, nedelec_basis_3d, reference_coordinates, tetrahedron_geometry
 
 FIRST_CANDIDATES = 8          # nearest centroids of the first k-d tree pass (most points of regular meshes)
@@ -109,7 +111,6 @@ class PointLocator3D:
     def _p2_holds(self, points, elements, affine) -> np.ndarray:
         """Bool per point (p, 3): inside its element's P2 image (Newton from the affine coordinates (p, 3); barycentric
         slack INSIDE_TOLERANCE; unconverged rows False)."""
-        from .curved3d import p2_reference
         p2 = p2_reference(self.mesh, elements, points, affine, strict=False)
         smallest = np.minimum(p2.min(axis=1), 1.0 - p2.sum(axis=1))
         return smallest >= -INSIDE_TOLERANCE
@@ -212,13 +213,27 @@ def evaluate_lagrange_3d(dofs, coefficients, elements, reference, gradients=True
     found = np.flatnonzero(elements >= 0)
     if found.size == 0:
         return values, point_gradients
+    reference = np.asarray(reference, dtype=np.float64)
+    if dofs.isoparametric:
+        reference = p2_located(dofs.mesh, elements, reference)
     basis, reference_gradients = lagrange_basis_3d(dofs.order, reference[found], gradients)   # (p, n), (p, n, 3)
     local = coefficients[dofs.element_dofs[elements[found]]]   # (p, n)
     values[found] = np.einsum('pn,pn->p', local, basis)
     if gradients:
-        geometry = tetrahedron_geometry(dofs.mesh, elements[found])
-        point_gradients[found] = np.einsum('pn,pji,pnj->pi', local, geometry.inverse, reference_gradients)
+        inverse = lagrange_inverses_3d(dofs, elements[found], reference[found])
+        point_gradients[found] = np.einsum('pn,pji,pnj->pi', local, inverse, reference_gradients)
     return values, point_gradients
+
+
+def lagrange_inverses_3d(dofs, elements, reference) -> np.ndarray:
+    """(p, 3, 3) J^-1 of a Lagrange map at one point per element: affine, in the curved elements of an isoparametric
+    map the P2 map's at reference (p, 3) (P2 coordinates, curved3d.p2_located)."""
+    inverse = tetrahedron_geometry(dofs.mesh, elements).inverse
+    if dofs.isoparametric:
+        curved = np.flatnonzero(dofs.mesh.curved_elements()[elements])
+        if curved.size:
+            inverse[curved] = p2_geometry(dofs.mesh, elements[curved], reference[curved][:, None, :])[3][:, 0]
+    return inverse
 
 
 def centroid_values_3d(dofs, coefficients, elements=None) -> np.ndarray:
@@ -236,15 +251,7 @@ def evaluate_nedelec_3d(dofs, coefficients, elements, reference) -> tuple:
     mesh = dofs.mesh
     elements = np.asarray(elements, dtype=np.int64)
     reference = np.asarray(reference, dtype=np.float64)
-    if mesh.edge_midpoints is not None:
-        curved = np.flatnonzero((elements >= 0) & mesh.curved_elements()[np.maximum(elements, 0)])
-        if curved.size:
-            from .curved3d import p2_reference
-            geometry = tetrahedron_geometry(mesh, elements[curved])
-            physical = geometry.origin + np.einsum('pcd,pd->pc', geometry.jacobian, reference[curved])
-            reference = reference.copy()
-            reference[curved] = p2_reference(mesh, elements[curved], physical, reference[curved])
-    return nedelec_at_reference(dofs, coefficients, elements, reference)
+    return nedelec_at_reference(dofs, coefficients, elements, p2_located(mesh, elements, reference))
 
 
 def nedelec_at_reference(dofs, coefficients, elements, reference) -> tuple:
@@ -263,7 +270,6 @@ def nedelec_at_reference(dofs, coefficients, elements, reference) -> tuple:
     if mesh.edge_midpoints is not None:
         curved = mesh.curved_elements()[elements[found]]
         if curved.any():
-            from .curved3d import p2_geometry
             rows = found[curved]
             reference_vectors, reference_curls = nedelec_basis_3d(dofs.order, reference[rows])   # (p, n, 3)
             _, jacobian, determinant, inverse = p2_geometry(mesh, elements[rows], reference[rows][:, None, :])

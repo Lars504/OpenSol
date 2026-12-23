@@ -24,7 +24,7 @@ TIME_INTEGRATIONS = (QUASI_STATIC,) + DYNAMIC_SCHEMES   # = nonlinear_solid.TIME
 INITIAL_VALUES_FEATURE = 'initial_values'
 _DYNAMIC_VISIBLE = (('time_integration', DYNAMIC_SCHEMES),)
 # feature params whose values may use time t (load and prescribed-displacement components)
-TIME_VALUE_NAMES = frozenset({'t_x', 't_y', 't_z', 'f_x', 'f_y', 'f_z', 'u_x', 'u_y', 'u_z'})
+TIME_VALUE_NAMES = frozenset({'t_x', 't_y', 't_z', 'pressure', 'f_x', 'f_y', 'f_z', 'u_x', 'u_y', 'u_z'})
 _BRANCH_MODULI = tuple(pair[0] for pair in SHEAR_BRANCH_ARRAYS + BULK_BRANCH_ARRAYS)
 _VECTORS = 14            # host float64 vectors of the unknown size an integrator step holds (u, v, a, f, products)
 _CSR_COPIES = 4          # host CSR copies: M, the J_FF combination and its free-free restriction, held rows (guess)

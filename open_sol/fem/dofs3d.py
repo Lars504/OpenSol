@@ -32,6 +32,9 @@ class DofMap3D:
     copy_origin: np.ndarray | None = None
     # bool per element: the set the sides of that split were grouped on (InterfaceSplit.elements); None without copies
     split_elements: np.ndarray | None = None
+    # Lagrange P2 on a curved mesh: 2 = the P2 geometry map of fem.curved3d in its curved elements (isoparametric), 1 =
+    # straight elements on every mesh (the corner nodes; the Nedelec maps always follow the mesh)
+    geometry_order: int = 1
     face_quadrature: dict = field(default_factory=dict, init=False, repr=False)   # assembly3d's face term cache
     # elasticity3d's host J^-1 per element (element_inverse_jacobians_3d; a device copy is never kept), read-only
     element_geometry: dict = field(default_factory=dict, init=False, repr=False)
@@ -39,6 +42,11 @@ class DofMap3D:
     @property
     def n_local(self) -> int:
         return int(self.element_dofs.shape[1])
+
+    @property
+    def isoparametric(self) -> bool:
+        """True when the Lagrange integrals of this map run through the P2 geometry of its mesh's curved elements."""
+        return self.geometry_order == 2 and self.mesh.curved
 
     @property
     def entity_count(self) -> int:
@@ -107,12 +115,12 @@ class DofMap3D:
         return np.unique(self.element_dofs[np.asarray(elements)].ravel())
 
     def dof_points(self) -> np.ndarray:
-        """(n_dofs, 3) entity centres: nodes, edge midpoints, face centroids (P0: element centroids); an interface copy
-        at its entity."""
+        """(n_dofs, 3) entity centres: nodes, edge midpoints (on the curved edges with geometry_order 2), face centroids
+        (P0: element centroids); an interface copy at its entity."""
         mesh = self.mesh
         if self.family == 'lagrange' and self.order == 0:
             return mesh.centroids()
-        edge_centres = mesh.points[mesh.edges].mean(axis=1)
+        edge_centres = mesh.edge_midpoints if self.isoparametric else mesh.points[mesh.edges].mean(axis=1)
         if self.family == 'lagrange':
             points = mesh.points.copy() if self.order == 1 else np.concatenate([mesh.points, edge_centres])
             return points if self.copy_origin is None else np.concatenate([points, points[self.copy_origin]])
@@ -272,10 +280,15 @@ def bloch_masters(dofs, wavenumbers) -> tuple:
                             lambda axis: periodic_dof_partners(dofs, periodic_node_partners(dofs.mesh, axis)))
 
 
-def lagrange_dofs_3d(mesh, order) -> DofMap3D:
-    """Lagrange P0 (one dof per element: per-element state, D12) / P1 / P2 dofs of every element."""
+def lagrange_dofs_3d(mesh, order, geometry_order=1) -> DofMap3D:
+    """Lagrange P0 (one dof per element: per-element state, D12) / P1 / P2 dofs of every element; geometry_order 2 (P2
+    only: a linear field on a quadratic map cannot hold a uniform gradient): integrals and samples through the mesh's
+    curved elements (DofMap3D.isoparametric)."""
     if order not in LAGRANGE_COUNTS_3D:
         raise ValueError(f'lagrange_dofs_3d: order must be 0, 1 or 2, got {order!r}')
+    if geometry_order not in (1, 2) or (geometry_order == 2 and order != 2):
+        raise ValueError(f'lagrange_dofs_3d: geometry_order must be 1, or 2 with order 2, got {geometry_order!r} with '
+                         f'order {order}')
     if order == 0:
         return DofMap3D(mesh=mesh, family='lagrange', order=0,
                         element_dofs=np.arange(mesh.n_elements, dtype=np.int64)[:, None], n_dofs=mesh.n_elements)
@@ -284,7 +297,8 @@ def lagrange_dofs_3d(mesh, order) -> DofMap3D:
     if order == 2:
         local = np.concatenate([local, mesh.n_points + mesh.element_edges.astype(np.int64)], axis=1)
         n_dofs += mesh.n_edges
-    return DofMap3D(mesh=mesh, family='lagrange', order=order, element_dofs=local, n_dofs=int(n_dofs))
+    return DofMap3D(mesh=mesh, family='lagrange', order=order, element_dofs=local, n_dofs=int(n_dofs),
+                    geometry_order=int(geometry_order))
 
 
 def nedelec_dofs_3d(mesh, degree) -> DofMap3D:

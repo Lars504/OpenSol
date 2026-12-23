@@ -2,8 +2,9 @@
 tensor coefficients at quadrature points (PML stretch tensors, anisotropy, infinite-element layers); Lagrange P1 / P2
 stiffness (full 3 x 3 tensors), mass, volume / point / gradient loads, face (Robin / Neumann) masses and loads, face
 surface-gradient stiffness (tangential Laplacian of a wall), element integrals, field values at rule points or shared
-reference points; Dirichlet elimination (fem.assembly's, dimension-free). Affine elements; the Nedelec blocks also on
-curved (P2 isoparametric) elements. Host numpy, scipy inside functions."""
+reference points; Dirichlet elimination (fem.assembly's, dimension-free). Affine elements; the Nedelec blocks, and the
+Lagrange terms of a dof map with geometry_order 2, also on curved (P2 isoparametric) elements. Host numpy, scipy inside
+functions."""
 # Coefficients: a number, per-element values over the WHOLE mesh ((n_elements,) isotropic, (n_elements, 3) diagonal,
 # Lagrange stiffness and the Nedelec matrices also (n_elements, 3, 3) full), or a callable f(points (m, q, 3), mesh
 # elements (m,)) -> (m, q) / (m, q, 3) / (m, q, 3, 3) at the quadrature points. Nedelec full tensors must be symmetric
@@ -36,8 +37,15 @@ curved (P2 isoparametric) elements. Host numpy, scipy inside functions."""
 # Curved elements (TetrahedronMesh.curved_elements, fem.curved3d): nedelec_blocks_3d splits the element list once per
 # call into straight elements (the affine path, unchanged) and curved ones, integrated point by point with the P2 map
 # (per-point P = J / det J, J^-T; weights |det J| w; callables see the curved points) at the rule degree +
-# CURVED_EXTRA_DEGREE; a straight mesh (edge_midpoints None) never enters the curved path. The Lagrange assemblers stay
-# affine on every mesh (they ignore edge_midpoints).
+# CURVED_EXTRA_DEGREE; a straight mesh (edge_midpoints None) never enters the curved path.
+# The Lagrange assemblers stay affine on every mesh (they ignore edge_midpoints) unless the dof map is isoparametric
+# (DofMap3D.geometry_order 2: the solid). Then rule_chunks_3d lists the straight elements first (unchanged affine
+# path), then the curved ones with a curved3d.CurvedGeometry at the rule degree + CURVED_EXTRA_DEGREE, and a face set
+# with a bent edge is integrated over its P2 faces. Why + 2: det J (J^-T grad N) = cof J grad N is a polynomial of
+# degree 2 x (2 - 1) + 1 = 3 and det J one of degree 3, so with P2 fields the rule of the stiffness (2 -> 4) integrates
+# the virtual work of a uniform stress exactly (the patch test) and those of the loads (4 -> 6) the work of a uniform
+# force density (degree 5); the rest of the integrands is rational, the quadrature error of higher order than the
+# interpolation error (the usual condition: exact for degree 2 (k - 1) on the reference element).
 # Off-diagonal mass tensors (nedelec_off_diagonal_blocks_3d: crystals at an angle, gyrotropic media): blocks of the
 # listed elements only, added by the caller to the diagonal mass blocks, so diagonal elements keep their cost.
 # D_i = sum_{j != i} s_ij E_j (symmetric shear s) + j (E x g)_i (axial vector g, D_i = j e_ijk E_j g_k). Shear: the last
@@ -57,6 +65,7 @@ from .assembly import (PATTERN_MAX_SLOT_BYTES, PATTERN_REUSE_CALLS, DirichletSys
                        SplitCoefficient, _tensor_blocks, _to_csr, append_blocks, blocks_csr, eliminate_dirichlet,
                        restrict)   # DirichletSystem, eliminate_dirichlet, restrict, PATTERN_REUSE_CALLS,
 #                                    SplitCoefficient (one class for 2D and 3D) re-exported
+from .dofs3d import _face_edges
 from .elements3d import (lagrange_basis_3d, nedelec_basis_3d, piola_vectors_3d,
                          tetrahedron_geometry)
 from .fixed_pattern import scatter_add
@@ -77,6 +86,48 @@ def element_chunks_3d(mesh, elements):
     for start in range(0, len(elements), CHUNK_ELEMENTS):
         chunk = elements[start:start + CHUNK_ELEMENTS]
         yield chunk, tetrahedron_geometry(mesh, chunk)
+
+
+def split_curved(dofs, elements) -> tuple:
+    """(straight elements, curved elements) of an int element list as an isoparametric Lagrange map integrates them
+    (list order kept in both); any other map: all straight."""
+    if not dofs.isoparametric:
+        return elements, elements[:0]
+    curved = dofs.mesh.curved_elements()[elements]
+    return elements[~curved], elements[curved]
+
+
+def curved_rule_degree(degree) -> int:
+    """tetrahedron_rule degree on curved elements for the degree of the straight ones (header)."""
+    return min(int(degree) + CURVED_EXTRA_DEGREE, TETRAHEDRON_MAX_DEGREE)
+
+
+def point_chunks_3d(dofs, elements, reference_points):
+    """element_chunks_3d of a Lagrange map at given reference points (q, 3): the straight elements, then the curved
+    ones of an isoparametric map with their curved3d.CurvedGeometry at these points."""
+    straight, curved = split_curved(dofs, elements)
+    yield from element_chunks_3d(dofs.mesh, straight)
+    if len(curved):
+        from .curved3d import curved_geometry
+        for start in range(0, len(curved), CHUNK_ELEMENTS):
+            chunk = curved[start:start + CHUNK_ELEMENTS]
+            yield chunk, curved_geometry(dofs.mesh, chunk, reference_points)
+
+
+def rule_chunks_3d(dofs, elements, degree):
+    """Yield (chunk, geometry, tetrahedron_rule) of the integrals of a Lagrange map over an int element list: straight
+    elements first (affine, rule `degree`), then the curved ones of an isoparametric map (curved3d.CurvedGeometry at the
+    points of rule curved_rule_degree(degree)). Rule tables belong to the yielded rule: read them per chunk."""
+    straight, curved = split_curved(dofs, elements)
+    rule = tetrahedron_rule(degree)
+    for chunk, geometry in element_chunks_3d(dofs.mesh, straight):
+        yield chunk, geometry, rule
+    if len(curved):
+        from .curved3d import curved_geometry
+        rule = tetrahedron_rule(curved_rule_degree(degree))
+        for start in range(0, len(curved), CHUNK_ELEMENTS):
+            chunk = curved[start:start + CHUNK_ELEMENTS]
+            yield chunk, curved_geometry(dofs.mesh, chunk, rule.points), rule
 
 
 def _element_list(mesh, elements) -> np.ndarray:
@@ -792,13 +843,31 @@ def _assemble_lagrange(dofs, elements, parts, kept=None):
 
 
 def _volume_weights(geometry, rule) -> np.ndarray:
-    """(m, q) quadrature weights x |det J|."""
+    """(m, q) quadrature weights x |det J| (of the element, or per point on curved ones)."""
+    if geometry.determinant.ndim == 2:
+        return np.abs(geometry.determinant) * rule.weights[None, :]
     return np.abs(geometry.determinant)[:, None] * rule.weights[None, :]
 
 
-def _coefficient_parts(coefficient, elements, affine, quadrature) -> list:
+def _coefficient_parts(dofs, coefficient, elements, affine, quadrature) -> list:
     """_assemble_lagrange parts of a coefficient: a SplitCoefficient's constant elements by affine(constant), its
-    varying ones by quadrature(function); a callable by quadrature; any other form by affine."""
+    varying ones by quadrature(function); a callable by quadrature; any other form by affine. Curved elements of an
+    isoparametric map: quadrature(any form, curved=True)."""
+    parts = _straight_parts(coefficient, elements, affine, quadrature)
+    if not dofs.isoparametric:
+        return parts
+    curved = dofs.mesh.curved_elements()[elements]
+    if isinstance(coefficient, SplitCoefficient):
+        varying = parts[1][0]
+        bent = [(curved & ~varying, quadrature(coefficient.constant, curved=True)),
+                (curved & varying, quadrature(coefficient.function, curved=True))]
+    else:
+        bent = [(curved, quadrature(coefficient, curved=True))]
+    return [(~curved if selected is None else selected & ~curved, block) for selected, block in parts] + bent
+
+
+def _straight_parts(coefficient, elements, affine, quadrature) -> list:
+    """_coefficient_parts of straight elements."""
     if isinstance(coefficient, SplitCoefficient):
         if callable(coefficient.constant):
             raise ValueError('SplitCoefficient.constant must be a number or per-element values, not a callable')
@@ -812,6 +881,14 @@ def _coefficient_parts(coefficient, elements, affine, quadrature) -> list:
     return [(None, affine(coefficient))]
 
 
+def _map_geometry(mesh, chunk, rule, curved):
+    """tetrahedron_geometry of a chunk, or with curved its curved3d.CurvedGeometry at the rule points."""
+    if curved:
+        from .curved3d import curved_geometry
+        return curved_geometry(mesh, chunk, rule.points)
+    return tetrahedron_geometry(mesh, chunk)
+
+
 # ---- Lagrange volume terms ----
 def assemble_lagrange_stiffness_3d(dofs, coefficient=1.0, elements=None, degree=None):
     """CSR (n_dofs, n_dofs) of int grad phi_i . C grad phi_j dV over `elements`, C scalar / diagonal / full 3 x 3, a
@@ -821,7 +898,6 @@ def assemble_lagrange_stiffness_3d(dofs, coefficient=1.0, elements=None, degree=
     mesh, n_local = dofs.mesh, dofs.n_local
     elements = _element_list(mesh, elements)
     rule_degree = _rule_degree(2 * dofs.order - 2, degree)
-    rule = tetrahedron_rule(rule_degree)
 
     def affine(constant):
         products = _reference_products(dofs.order, rule_degree, 'stiffness')
@@ -834,17 +910,18 @@ def assemble_lagrange_stiffness_3d(dofs, coefficient=1.0, elements=None, degree=
             return (mapped.reshape(len(chunk), 9) @ products).reshape(len(chunk), n_local, n_local)
         return block
 
-    def quadrature(function):
+    def quadrature(function, curved=False):
+        rule = tetrahedron_rule(curved_rule_degree(rule_degree) if curved else rule_degree)
         _, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
 
         def block(chunk):
-            geometry = tetrahedron_geometry(mesh, chunk)
+            geometry = _map_geometry(mesh, chunk, rule, curved)
             gradients = piola_vectors_3d(reference_gradients, geometry)   # (m, q, n, 3)
             points = geometry.points(rule.points) if callable(function) else None
             tensor = tensor_coefficient_at(function, points, chunk, mesh.n_elements, len(rule.weights))
             return _tensor_blocks(gradients, gradients, tensor, _volume_weights(geometry, rule))
         return block
-    return _assemble_lagrange(dofs, elements, _coefficient_parts(coefficient, elements, affine, quadrature))
+    return _assemble_lagrange(dofs, elements, _coefficient_parts(dofs, coefficient, elements, affine, quadrature))
 
 
 def assemble_lagrange_mass_3d(dofs, coefficient=1.0, elements=None, degree=None, kept=None):
@@ -855,7 +932,6 @@ def assemble_lagrange_mass_3d(dofs, coefficient=1.0, elements=None, degree=None,
     mesh, n_local = dofs.mesh, dofs.n_local
     elements = _element_list(mesh, elements)
     rule_degree = _rule_degree(2 * dofs.order, degree)
-    rule = tetrahedron_rule(rule_degree)
 
     def affine(constant):
         products = _reference_products(dofs.order, rule_degree, 'mass')
@@ -867,17 +943,19 @@ def assemble_lagrange_mass_3d(dofs, coefficient=1.0, elements=None, degree=None,
             return (scale[:, None] * products[None, :]).reshape(len(chunk), n_local, n_local)
         return block
 
-    def quadrature(function):
+    def quadrature(function, curved=False):
+        rule = tetrahedron_rule(curved_rule_degree(rule_degree) if curved else rule_degree)
         values, _ = lagrange_basis_3d(dofs.order, rule.points)   # (q, n)
         products = (values[:, :, None] * values[:, None, :]).reshape(len(values), -1)   # (q, n n)
 
         def block(chunk):
-            geometry = tetrahedron_geometry(mesh, chunk)
+            geometry = _map_geometry(mesh, chunk, rule, curved)
             points = geometry.points(rule.points) if callable(function) else None
             scale = scalar_coefficient_at(function, points, chunk, mesh.n_elements, len(rule.weights))
             return ((scale * _volume_weights(geometry, rule)) @ products).reshape(len(chunk), n_local, n_local)
         return block
-    return _assemble_lagrange(dofs, elements, _coefficient_parts(coefficient, elements, affine, quadrature), kept)
+    return _assemble_lagrange(dofs, elements, _coefficient_parts(dofs, coefficient, elements, affine, quadrature),
+                              kept)
 
 
 def assemble_lagrange_load_3d(dofs, source=1.0, elements=None, degree=None) -> np.ndarray:
@@ -886,10 +964,9 @@ def assemble_lagrange_load_3d(dofs, source=1.0, elements=None, degree=None) -> n
     _require_lagrange(dofs, 'assemble_lagrange_load_3d', (0, 1, 2))
     mesh = dofs.mesh
     elements = _element_list(mesh, elements)
-    rule = tetrahedron_rule(_rule_degree(dofs.order + 2, degree))
-    values, _ = lagrange_basis_3d(dofs.order, rule.points)
     result = np.zeros(dofs.n_dofs)
-    for chunk, geometry in element_chunks_3d(mesh, elements):
+    for chunk, geometry, rule in rule_chunks_3d(dofs, elements, _rule_degree(dofs.order + 2, degree)):
+        values, _ = lagrange_basis_3d(dofs.order, rule.points)
         points = geometry.points(rule.points) if callable(source) else None
         scale = scalar_coefficient_at(source, points, chunk, mesh.n_elements, len(rule.weights))
         local = (scale * _volume_weights(geometry, rule)) @ values
@@ -906,7 +983,11 @@ def assemble_point_load_3d(dofs, elements, reference, values) -> np.ndarray:
     elements = np.asarray(elements, dtype=np.int64)
     if (elements < 0).any():
         raise ValueError('assemble_point_load_3d: a point lies outside the mesh (element -1)')
-    basis, _ = lagrange_basis_3d(dofs.order, np.asarray(reference, dtype=np.float64).reshape(-1, 3))   # (p, n)
+    reference = np.asarray(reference, dtype=np.float64).reshape(-1, 3)
+    if dofs.isoparametric:
+        from .curved3d import p2_located
+        reference = p2_located(dofs.mesh, elements, reference)
+    basis, _ = lagrange_basis_3d(dofs.order, reference)   # (p, n)
     weights = np.broadcast_to(np.asarray(values), elements.shape)
     result = np.zeros(dofs.n_dofs, dtype=np.result_type(weights.dtype, np.float64))
     scatter_add(result, dofs.element_dofs[elements], basis * weights[:, None])
@@ -916,20 +997,25 @@ def assemble_point_load_3d(dofs, elements, reference, values) -> np.ndarray:
 def assemble_lagrange_gradient_load_3d(dofs, vector, elements=None, degree=None) -> np.ndarray:
     """(n_dofs,) int grad phi_i . g dV over `elements` (the weak divergence of a vector field: drives of a reduced
     potential); g (n_elements, 3) per element, (m, q, 3) at the tetrahedron_rule(degree) points of the listed elements
-    (rule_values_3d order) or a callable f(points (m, q, 3), elements) -> (m, q, 3); rule degree default the order."""
+    (rule_values_3d order; ValueError on an isoparametric map, whose curved elements take another rule) or a callable
+    f(points (m, q, 3), elements) -> (m, q, 3); rule degree default the order."""
     _require_lagrange(dofs, 'assemble_lagrange_gradient_load_3d')
     mesh = dofs.mesh
     elements = _element_list(mesh, elements)
-    rule = tetrahedron_rule(_rule_degree(dofs.order, degree))
-    n_points = len(rule.weights)
-    _, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
+    rule_degree = _rule_degree(dofs.order, degree)
+    n_points = len(tetrahedron_rule(rule_degree).weights)
     given = None if callable(vector) else np.asarray(vector)
     if given is not None and given.shape not in ((mesh.n_elements, 3), (len(elements), n_points, 3)):
         raise ValueError(f'gradient load vector of shape {given.shape}: expected ({mesh.n_elements}, 3), '
                          f'({len(elements)}, {n_points}, 3) or a callable')
+    if given is not None and given.ndim == 3 and dofs.isoparametric:
+        raise ValueError('assemble_lagrange_gradient_load_3d: values at the rule points of an isoparametric map with '
+                         'curved elements (their rule differs); pass a callable or per-element values')
     result = np.zeros(dofs.n_dofs)
     chunk_offset = 0   # position of the chunk in `elements` (rows of a per-point given)
-    for chunk, geometry in element_chunks_3d(mesh, elements):
+    for chunk, geometry, rule in rule_chunks_3d(dofs, elements, rule_degree):
+        n_points = len(rule.weights)
+        _, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
         if given is None:
             values = np.asarray(vector(geometry.points(rule.points), chunk))
         elif given.ndim == 2:
@@ -986,18 +1072,24 @@ def nedelec_curl_tangent_blocks_3d(dofs, tensor, elements, degree=None) -> np.nd
 def rule_values_3d(dofs, coefficients, elements=None, degree=2) -> tuple:
     """(values, derivatives, weights) of a field at the tetrahedron_rule(degree) points of `elements` (sorted, as the
     assemblers list them; callers chunk large meshes): Lagrange values (m, q) and gradients (m, q, 3), Nedelec vectors
-    and curls (m, q, 3); weights (m, q) = rule weight x |det J|."""
+    and curls (m, q, 3); weights (m, q) = rule weight x |det J|. An isoparametric map: per-point maps in its curved
+    elements, on the same rule (no extra degree)."""
     mesh = dofs.mesh
     elements = _element_list(mesh, elements)
     rule = tetrahedron_rule(_rule_degree(degree, None))
     geometry = tetrahedron_geometry(mesh, elements)
     values, derivatives = _mapped_values(dofs, coefficients, elements, geometry, rule.points)
-    return values, derivatives, _volume_weights(geometry, rule)
+    weights = _volume_weights(geometry, rule)
+    if dofs.isoparametric:
+        rows = np.flatnonzero(mesh.curved_elements()[elements])
+        if rows.size:
+            weights[rows] = _volume_weights(_map_geometry(mesh, elements[rows], rule, True), rule)
+    return values, derivatives, weights
 
 
 def point_values_3d(dofs, coefficients, elements, points) -> tuple:
     """(values, derivatives) of a field at reference points (q, 3) shared by every element of `elements` (int64, kept
-    in their order; callers chunk large meshes), the affine map as rule_values_3d: Lagrange values (m, q) and
+    in their order; callers chunk large meshes), the maps of rule_values_3d: Lagrange values (m, q) and
     gradients (m, q, 3), Nedelec vectors and curls (m, q, 3)."""
     elements = np.asarray(elements, dtype=np.int64)
     geometry = tetrahedron_geometry(dofs.mesh, elements)
@@ -1010,7 +1102,14 @@ def _mapped_values(dofs, coefficients, elements, geometry, points) -> tuple:
     if dofs.family == 'lagrange':
         basis, reference_gradients = lagrange_basis_3d(dofs.order, points)
         values = np.einsum('mn,qn->mq', local, basis)
-        gradients = _rows_mapped(_reference_sum(reference_gradients, local), geometry.inverse)
+        reference_rows = _reference_sum(reference_gradients, local)
+        gradients = _rows_mapped(reference_rows, geometry.inverse)
+        if dofs.isoparametric:
+            rows = np.flatnonzero(dofs.mesh.curved_elements()[elements])
+            if rows.size:
+                from .curved3d import curved_geometry
+                inverse = curved_geometry(dofs.mesh, elements[rows], points).inverse   # (r, q, 3, 3)
+                gradients[rows] = np.einsum('rqa,rqac->rqc', reference_rows[rows], inverse)
         return values, gradients
     reference_vectors, reference_curls = nedelec_basis_3d(dofs.order, points)
     vectors = _rows_mapped(_reference_sum(reference_vectors, local), geometry.inverse)
@@ -1062,15 +1161,35 @@ def _face_entities(dofs, faces) -> tuple:
     return found
 
 
+def curved_faces(dofs, faces) -> bool:
+    """True when a face of the set has a bent edge that an isoparametric map follows (its integrals then run over the
+    P2 faces of fem.curved3d.p2_face_geometry)."""
+    return dofs.isoparametric and bool(dofs.mesh.curved_edges()[_face_edges(dofs.mesh, faces)].any())
+
+
+def curved_face_geometry(dofs, faces, bary) -> tuple:
+    """(points (k, q, 3), dA per unit rule weight (k, q), unit normals (k, q, 3) along (b - a) x (c - a) of the
+    ascending face nodes) of mesh faces on the P2 map at face barycentrics (q, 3)."""
+    from .curved3d import p2_face_geometry
+    points, length, normals = p2_face_geometry(dofs.mesh, dofs.mesh.faces[faces], _face_edges(dofs.mesh, faces), bary)
+    return points, 0.5 * length, normals
+
+
 def _face_terms(dofs, faces, coefficient, degree):
-    """(face-local dofs (k, n), basis (q, n), weights (k, q) = rule weight x area x coefficient) of mesh faces."""
+    """(face-local dofs (k, n), basis (q, n), weights (k, q) = rule weight x area x coefficient) of mesh faces; with
+    curved_faces the area element per point (the caller's degree + CURVED_EXTRA_DEGREE: it is no polynomial)."""
     _require_lagrange(dofs, 'face assembly')
     mesh = dofs.mesh
     faces = np.ascontiguousarray(faces, dtype=np.int64).reshape(-1)
-    bary, rule_weights = triangle_face_rule(degree)
+    curved = curved_faces(dofs, faces)
+    bary, rule_weights = triangle_face_rule(degree + CURVED_EXTRA_DEGREE if curved else degree)
     local, area = _face_entities(dofs, faces)
+    points = None
+    if curved:
+        points, area_elements, _ = curved_face_geometry(dofs, faces, bary)
     if callable(coefficient):
-        points = np.einsum('qi,kic->kqc', bary, mesh.points[mesh.faces[faces]])
+        if points is None:
+            points = np.einsum('qi,kic->kqc', bary, mesh.points[mesh.faces[faces]])
         scale = np.asarray(coefficient(points, faces))
     else:
         scale = np.asarray(coefficient)
@@ -1079,7 +1198,8 @@ def _face_terms(dofs, faces, coefficient, degree):
         elif scale.ndim != 0:
             raise ValueError(f'face coefficient of shape {scale.shape}: expected a number, ({mesh.n_faces},) or a '
                              'callable')
-    weights = np.broadcast_to(scale, (len(faces), len(rule_weights))) * (area[:, None] * rule_weights[None, :])
+    area_weights = (area_elements if curved else area[:, None]) * rule_weights[None, :]
+    weights = np.broadcast_to(scale, (len(faces), len(rule_weights))) * area_weights
     return local, _face_basis(dofs.order, bary), weights
 
 
@@ -1099,6 +1219,32 @@ def assemble_face_load_3d(dofs, faces, source=1.0, degree=None) -> np.ndarray:
     values = np.einsum('qi,kq->ki', basis, weights)
     result = np.zeros(dofs.n_dofs, dtype=values.dtype)
     scatter_add(result, local, values)
+    return result
+
+
+def assemble_face_normal_load_3d(dofs, faces, outward, source=1.0, degree=None) -> np.ndarray:
+    """(n_dofs, 3) int_faces g n phi_i dA with the unit normal n of each point, on the P2 faces of an isoparametric
+    map's curved faces; outward (k,) bool: n along (b - a) x (c - a) of the ascending face nodes (False: against it);
+    source as assemble_face_mass_3d's coefficient. n dA = (x_xi x x_eta) d xi d eta is a polynomial, so with P2 a
+    uniform g is exact at the rule of the curved face loads (degree 4 of 6)."""
+    faces = np.ascontiguousarray(faces, dtype=np.int64).reshape(-1)
+    mesh = dofs.mesh
+    degree = dofs.order + 2 if degree is None else degree
+    local, basis, weights = _face_terms(dofs, faces, source, degree)
+    if curved_faces(dofs, faces):
+        bary, _ = triangle_face_rule(degree + CURVED_EXTRA_DEGREE)
+        normals = curved_face_geometry(dofs, faces, bary)[2]
+    else:
+        corners = mesh.points[mesh.faces[faces]]
+        normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+        normals = (normals / np.linalg.norm(normals, axis=1)[:, None])[:, None, :]
+    signed = np.where(np.asarray(outward, dtype=bool), 1.0, -1.0)[:, None, None] * normals * weights[..., None]
+    values = np.einsum('qi,kqc->kic', basis, signed)
+    result = np.zeros((dofs.n_dofs, 3), dtype=values.dtype)
+    for component in range(3):
+        column = np.zeros(dofs.n_dofs, dtype=values.dtype)
+        scatter_add(column, local, values[..., component])
+        result[:, component] = column
     return result
 
 
@@ -1129,6 +1275,8 @@ def face_stiffness_blocks_3d(dofs, faces, coefficient=1.0, degree=None) -> tuple
     face."""
     mesh = dofs.mesh
     faces = np.ascontiguousarray(faces, dtype=np.int64).reshape(-1)
+    if curved_faces(dofs, faces):
+        raise ValueError('face surface-gradient stiffness: curved faces are not supported (one metric per flat face)')
     rule_degree = max(2 * (dofs.order - 1), 1) if degree is None else degree
     local, _, weights = _face_terms(dofs, faces, coefficient, rule_degree)   # weights: rule x area x h (k, q)
     bary, _ = triangle_face_rule(rule_degree)
@@ -1165,9 +1313,11 @@ def face_areas_3d(mesh, faces) -> np.ndarray:
 def element_basis_integrals_3d(dofs, elements, degree=None) -> tuple:
     """(measure (m,), int phi_n (m, n), int grad phi_n (m, n, 3)) of a Lagrange map on mesh elements (int (m,)) at the
     rule of `degree` (default 2 x order). Affine: |det J| x the reference rule sums (J^-1 is constant per element), so no
-    per-point geometry: cheap enough per call that nothing is cached."""
+    per-point geometry: cheap enough per call that nothing is cached. Curved elements of an isoparametric map: point by
+    point (rule_chunks_3d)."""
     _require_lagrange(dofs, 'element_basis_integrals_3d', (0, 1, 2))
-    rule = tetrahedron_rule(_rule_degree(2 * dofs.order, degree))
+    rule_degree = _rule_degree(2 * dofs.order, degree)
+    rule = tetrahedron_rule(rule_degree)
     basis, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
     volume = np.zeros(0)
     gradients = np.zeros((0, basis.shape[1], 3))
@@ -1176,7 +1326,19 @@ def element_basis_integrals_3d(dofs, elements, degree=None) -> tuple:
         volume = np.abs(geometry.determinant)
         gradient_sums = np.einsum('q,qnk->nk', rule.weights, reference_gradients)   # (n, 3)
         gradients = volume[:, None, None] * piola_vectors_3d(gradient_sums, geometry)
-    return volume * rule.weights.sum(), volume[:, None] * (rule.weights @ basis)[None, :], gradients
+    measure, integrals = volume * rule.weights.sum(), volume[:, None] * (rule.weights @ basis)[None, :]
+    if len(elements) and dofs.isoparametric:
+        rows = np.flatnonzero(dofs.mesh.curved_elements()[elements])
+        rule = tetrahedron_rule(curved_rule_degree(rule_degree))
+        basis, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
+        for start in range(0, rows.size, CHUNK_ELEMENTS):
+            part = rows[start:start + CHUNK_ELEMENTS]
+            geometry = _map_geometry(dofs.mesh, np.asarray(elements)[part], rule, True)
+            weights = _volume_weights(geometry, rule)
+            measure[part] = weights.sum(axis=1)
+            integrals[part] = weights @ basis
+            gradients[part] = np.einsum('mqni,mq->mni', piola_vectors_3d(reference_gradients, geometry), weights)
+    return measure, integrals, gradients
 
 
 def element_integrals_3d(dofs, coefficients, elements=None, tensor=None, degree=None) -> dict:
@@ -1197,9 +1359,8 @@ def element_integrals_3d(dofs, coefficients, elements=None, tensor=None, degree=
         result['gradient'][elements] = np.einsum('mnc,mn->mc', gradient_integrals, local)
         return result
     result['dissipation'] = np.zeros(count)
-    rule = tetrahedron_rule(_rule_degree(2 * dofs.order, degree))
-    basis, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
-    for chunk, geometry in element_chunks_3d(mesh, elements):
+    for chunk, geometry, rule in rule_chunks_3d(dofs, elements, _rule_degree(2 * dofs.order, degree)):
+        basis, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
         weights = _volume_weights(geometry, rule)
         local = coefficients[dofs.element_dofs[chunk]]   # (m, n)
         point_gradients = np.einsum('mqni,mn->mqi', piola_vectors_3d(reference_gradients, geometry), local)

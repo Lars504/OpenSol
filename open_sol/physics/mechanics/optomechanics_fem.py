@@ -487,6 +487,7 @@ class _TetrahedronSolid:
 
     def _ring(self, radius, height):
         """(elements (N,), reference (N, 3), inside (..., n_phi), phi) of rings at (r, z) arrays (...) [m]."""
+        from ...fem.curved3d import p2_located
         points, phi = ring_points(radius, height, RING_POINTS, self.axis_point)
         flat = points.reshape(-1, 3)
         elements = np.full(len(flat), -1, dtype=np.int64)
@@ -495,6 +496,8 @@ class _TetrahedronSolid:
         for start in range(0, len(flat), block):
             found, local = self.finder.locate(flat[start:start + block])
             elements[start:start + block] = found
+            if self.dofs.isoparametric:   # the solid's curved elements: P2 coordinates of the same points
+                local = p2_located(self.dofs.mesh, found, local)
             reference[start:start + block] = np.nan_to_num(local)
         inside = (elements >= 0) & self.solid[np.maximum(elements, 0)]
         return elements, reference, inside.reshape(points.shape[:-1]), phi
@@ -502,7 +505,8 @@ class _TetrahedronSolid:
     def _evaluate(self, mode, elements, reference, gradient=False):
         """Cartesian values (N, 3) and gradients (N, 3, 3) [c, d] (or None) of a mode (n_dofs, 3) at located points (0
         outside the mesh): one basis (and with gradient one geometry) per chunk for all three components."""
-        from ...fem.elements3d import lagrange_basis_3d, tetrahedron_geometry
+        from ...fem.elements3d import lagrange_basis_3d
+        from ...fem.sampling3d import lagrange_inverses_3d
         dofs = self.dofs
         values = np.zeros((len(elements), 3))
         gradients = np.zeros((len(elements), 3, 3)) if gradient else None
@@ -515,7 +519,7 @@ class _TetrahedronSolid:
             local = mode[dofs.element_dofs[elements[found]]]   # (p, n, 3)
             values[found] = np.einsum('pn,pnc->pc', basis, local)
             if gradient:
-                inverse = tetrahedron_geometry(dofs.mesh, elements[found]).inverse
+                inverse = lagrange_inverses_3d(dofs, elements[found], reference[found])
                 physical = np.einsum('pji,pnj->pni', inverse, reference_gradients)
                 gradients[found] = np.einsum('pnc,pni->pci', local, physical)
         return values, gradients

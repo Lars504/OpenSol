@@ -103,9 +103,11 @@ class TetrahedraAccess(ElementAccess):
     def evaluate(self, compiled, selection, operation, point, earlier):
         """The expression at degree-TETRAHEDRA_DERIVED_DEGREE quadrature points of the window elements (or the
         selected ones, build-mask rule) through the renderers' sample(component, points), in element chunks: mean /
-        integral weighted by w |det J|, max / min over the points, 'at' the value at the point; every reduction but
-        'at' also over the mirror images of the selection (the unfolded model, FieldAccess._mirror_images). Not yet:
-        interface selections, fields of physics on other meshes."""
+        integral weighted by w |det J| (curved elements: of their P2 map at every point, whatever map the physics
+        uses), max / min over the points, 'at' the value at the point; every reduction but 'at' also over the mirror
+        images of the selection (the unfolded model, FieldAccess._mirror_images). Not yet: interface selections, fields
+        of physics on other meshes."""
+        from ..fem.curved3d import curved_geometry
         from ..fem.elements3d import tetrahedron_geometry
         from ..fem.quadrature3d import tetrahedron_rule
         if interface_selection(self.view.spec, selection) is not None:
@@ -118,12 +120,21 @@ class TetrahedraAccess(ElementAccess):
         images = self._mirror_images(compiled.names, self._touched_faces(elements), operation, earlier)
         wants_extreme = operation in ('max', 'min') or (operation == 'mode_volume' and not point)
         rule = tetrahedron_rule(TETRAHEDRA_DERIVED_DEGREE)
+        curved = self.domain.mesh.curved_elements() if self.domain.mesh.curved else None
         smallest = operation == 'min'
         extreme, integral, volume = (math.inf if smallest else -math.inf), 0.0, 0.0
         for start in range(0, elements.size, TETRAHEDRA_DERIVED_CHUNK):
-            geometry = tetrahedron_geometry(self.domain.mesh, elements[start:start + TETRAHEDRA_DERIVED_CHUNK])
-            weights = (np.abs(geometry.determinant)[:, None] * rule.weights[None, :]).ravel()
-            points = geometry.points(rule.points).reshape(-1, 3)
+            chunk = elements[start:start + TETRAHEDRA_DERIVED_CHUNK]
+            geometry = tetrahedron_geometry(self.domain.mesh, chunk)
+            weights = np.abs(geometry.determinant)[:, None] * rule.weights[None, :]
+            points = geometry.points(rule.points)
+            if curved is not None:
+                rows = np.flatnonzero(curved[chunk])
+                if rows.size:   # the P2 map (det J is cubic: volumes exact at this degree)
+                    bent = curved_geometry(self.domain.mesh, chunk[rows], rule.points)
+                    weights[rows] = np.abs(bent.determinant) * rule.weights[None, :]
+                    points[rows] = bent.points(rule.points)
+            weights, points = weights.ravel(), points.reshape(-1, 3)
             namespace = self._namespace(compiled.names, points, earlier)
             values = _evaluated(compiled, namespace, len(points))
             missing = int(np.isnan(values).sum())

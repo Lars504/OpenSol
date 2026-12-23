@@ -8,7 +8,8 @@ strains / scalar gradients and their nodal average over an element subset, the s
 geometric stiffness K_sigma (PML stretch capable), initial-stress force, stress sampling of a fem.elasticity StressField
 and the total-Lagrangian Green-Lagrange internal force / tangent (the K6 Newton of physics/mechanics/solver_fem3d; its
 iterations on TangentAssembler3D: fixed pattern, cached rule gradients; device=True runs them on cupy). Affine
-elements; host numpy, scipy / core.backend inside functions."""
+elements, and the P2 map per point in the curved elements of a dof map with geometry_order 2 (fem.assembly3d.
+rule_chunks_3d: rule degree + 2 there); host numpy, scipy / core.backend inside functions."""
 # The matrices keep the full vector numbering (3 x the scalar map's dofs); rows of dofs no listed element touches stay
 # empty, callers restrict to their free dofs (as fem.assembly3d). The elastic stiffness sums its blocks into the block
 # pattern of fem.fixed_pattern.kept_pattern (scalar pattern x dense 3 x 3 blocks, kept per mesh and element set; slots
@@ -19,11 +20,14 @@ elements; host numpy, scipy / core.backend inside functions."""
 # entries per element). Symmetric
 # element products (B^T C B, the tangent) multiply only the column groups on and below the diagonal
 # (_symmetric_operator_blocks, SYMMETRIC_COLUMN_GROUPS) and mirror the rest.
+import math
+
 import numpy as np
 
 from .assembly import CsrAccumulator, element_dof_mean
 from .assembly3d import (CHUNK_ELEMENTS, _element_list, _rule_degree, _volume_weights, assemble_face_load_3d,
-                         assemble_lagrange_load_3d, assemble_lagrange_mass_3d, element_chunks_3d)
+                         assemble_face_normal_load_3d, assemble_lagrange_load_3d, assemble_lagrange_mass_3d,
+                         curved_rule_degree, point_chunks_3d, rule_chunks_3d, split_curved)
 from .elasticity import _fixed_field, as_stress_field, component_dofs, fixed_stress_at, stress_degree
 from .elements3d import LOCAL_EDGES, REFERENCE_VERTICES_3D, lagrange_basis_3d, piola_vectors_3d, tetrahedron_geometry
 from .fixed_pattern import device_pattern_bytes, kept_pattern, kept_pattern_if_any, scatter_add
@@ -203,13 +207,13 @@ def assemble_elastic_stiffness_3d(dofs, material, elements=None, degree=None, st
     if not len(elements):
         import scipy.sparse
         return scipy.sparse.csr_matrix((n_vector, n_vector))
-    rule = tetrahedron_rule(_rule_degree(2 * dofs.order - 2 + (2 if stretch is not None else 0), degree))
-    _, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
+    rule_degree = _rule_degree(2 * dofs.order - 2 + (2 if stretch is not None else 0), degree)
     pattern = kept_pattern(mesh, n_vector, dofs.element_dofs[elements], block=COMPONENTS)
     data = np.zeros(pattern.nnz, dtype=np.float64 if stretch is None else np.complex128)
     kernel = _stiffness_element_kernel(len(elements), stretch, element_kernel)
     zero_displacement = np.zeros((CHUNK_ELEMENTS, dofs.n_local, COMPONENTS)) if kernel else None
-    for chunk, geometry in element_chunks_3d(mesh, elements):
+    for chunk, geometry, rule in rule_chunks_3d(dofs, elements, rule_degree):
+        _, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
         gradients, weights = _stretched(piola_vectors_3d(reference_gradients, geometry), _volume_weights(geometry, rule),
                                         stretch, geometry, rule, chunk)
         if kernel:   # the tangent at u = 0 without S0 = B^T C B (prange over the chunk's elements)
@@ -226,7 +230,7 @@ def assemble_elastic_stiffness_3d(dofs, material, elements=None, degree=None, st
 def assemble_elastic_stiffness_groups_3d(dofs, materials, groups, n_groups, degree=None, stretch=None):
     """[[CSR (3 n, 3 n) of int B^T C_s B dV over the elements of group g for each material C_s (n_elements, 6, 6)] for
     each group g]; groups: int64 per mesh element (-1 = none). The rule and gradients once per chunk
-    (element_chunks_3d, piola_vectors_3d), _symmetric_operator_blocks per set, a CsrAccumulator per (group, set):
+    (rule_chunks_3d, piola_vectors_3d), _symmetric_operator_blocks per set, a CsrAccumulator per (group, set):
     never kept_pattern (group patterns would evict K's kept block pattern). Rule and PML stretch as
     assemble_elastic_stiffness_3d (stretch: complex CSRs; the stretch callable is the identity outside its shell, the
     viscoelastic group terms of the mechanics frequency response)."""
@@ -240,9 +244,9 @@ def assemble_elastic_stiffness_groups_3d(dofs, materials, groups, n_groups, degr
     # booked (estimate): one CsrAccumulator per (group, set): COO batches up to COO_BATCH_ENTRIES each, then the CSRs
     accumulators = [[CsrAccumulator((n_vector, n_vector)) for _ in materials] for _ in range(int(n_groups))]
     elements = np.flatnonzero(groups >= 0).astype(np.int64)
-    rule = tetrahedron_rule(_rule_degree(2 * dofs.order - 2 + (2 if stretch is not None else 0), degree))
-    _, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
-    for chunk, geometry in element_chunks_3d(mesh, elements):
+    rule_degree = _rule_degree(2 * dofs.order - 2 + (2 if stretch is not None else 0), degree)
+    for chunk, geometry, rule in rule_chunks_3d(dofs, elements, rule_degree):
+        _, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
         gradients, weights = _stretched(piola_vectors_3d(reference_gradients, geometry), _volume_weights(geometry, rule),
                                         stretch, geometry, rule, chunk)
         operator = strain_operator_3d(gradients)                                       # (m, q, 6, 3 n)
@@ -266,10 +270,10 @@ def assemble_piezo_coupling_3d(dofs, piezo, elements=None, degree=None, stretch=
     if piezo.shape != (mesh.n_elements, 3, STRAIN_ROWS):
         raise ValueError(f'piezo has shape {piezo.shape}, expected ({mesh.n_elements}, 3, 6)')
     elements = _element_list(mesh, elements)
-    rule = tetrahedron_rule(_rule_degree(2 * dofs.order - 2 + (2 if stretch is not None else 0), degree))
-    _, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
+    rule_degree = _rule_degree(2 * dofs.order - 2 + (2 if stretch is not None else 0), degree)
     accumulator = CsrAccumulator((COMPONENTS * dofs.n_dofs, dofs.n_dofs))
-    for chunk, geometry in element_chunks_3d(mesh, elements):
+    for chunk, geometry, rule in rule_chunks_3d(dofs, elements, rule_degree):
+        _, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
         gradients, weights = _stretched(piola_vectors_3d(reference_gradients, geometry), _volume_weights(geometry, rule),
                                         stretch, geometry, rule, chunk)                # (m, q, n, 3)
         operator = strain_operator_3d(gradients)                                       # (m, q, 6, 3 n)
@@ -328,9 +332,9 @@ def assemble_stress_load_3d(dofs, stress, elements=None) -> np.ndarray:
     result = np.zeros(COMPONENTS * dofs.n_dofs)
     if not stress[elements].any():   # no thermal / fixed stress on the elements (a frequency sweep without dT)
         return result
-    rule = tetrahedron_rule(_rule_degree(dofs.order - 1, None))
-    _, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
-    for chunk, geometry in element_chunks_3d(mesh, elements):
+    # curved elements: degree 1 -> 3, exact for a constant stress (assembly3d header)
+    for chunk, geometry, rule in rule_chunks_3d(dofs, elements, _rule_degree(dofs.order - 1, None)):
+        _, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
         operator = strain_operator_3d(piola_vectors_3d(reference_gradients, geometry))
         local = np.einsum('mqki,mk,mq->mi', operator, stress[chunk], _volume_weights(geometry, rule))
         scatter_add(result, vector_dofs_3d(dofs.element_dofs[chunk]), local)
@@ -347,9 +351,8 @@ def assemble_strain_source_3d(dofs, displacement, beta, elements=None) -> np.nda
     displacement = np.asarray(displacement).reshape(-1)
     elements = _element_list(mesh, elements)
     result = np.zeros(dofs.n_dofs, dtype=np.result_type(displacement, np.float64))
-    rule = tetrahedron_rule(_rule_degree(2 * dofs.order - 1, None))
-    values, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
-    for chunk, geometry in element_chunks_3d(mesh, elements):
+    for chunk, geometry, rule in rule_chunks_3d(dofs, elements, _rule_degree(2 * dofs.order - 1, None)):
+        values, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
         operator = strain_operator_3d(piola_vectors_3d(reference_gradients, geometry))
         local_u = displacement[vector_dofs_3d(dofs.element_dofs[chunk])]
         source = np.einsum('mqki,mi,mk->mq', operator, local_u, beta[chunk])
@@ -384,13 +387,24 @@ def assemble_face_traction_3d(dofs, faces, traction) -> np.ndarray:
     return result
 
 
+def assemble_face_pressure_3d(dofs, faces, outward, pressure) -> np.ndarray:
+    """Vector (3 n,) of -int_faces p n N dA of a pressure p [Pa] pushing against the outward normal n of mesh faces
+    (fem.assembly3d.assemble_face_normal_load_3d: the normal of every point on curved faces); pressure a number, per
+    mesh face or a face callable."""
+    _require_vector(dofs, 'assemble_face_pressure_3d')
+    faces = np.asarray(faces, dtype=np.int64).reshape(-1)
+    if not faces.size or (np.ndim(pressure) == 0 and not callable(pressure) and float(pressure) == 0.0):
+        return np.zeros(COMPONENTS * dofs.n_dofs)
+    return -assemble_face_normal_load_3d(dofs, faces, outward, pressure).reshape(-1)
+
+
 # ---- strains and recovery ----
 def _module_name(xp) -> str:
     return getattr(xp, '__name__', type(xp).__name__)
 
 
 def element_inverse_jacobians_3d(dofs, xp=np):
-    """(n_elements, 3, 3) float64 J^-1 of every mesh element: the host array cached on the dof map
+    """(n_elements, 3, 3) float64 J^-1 of the affine map of every mesh element: the host array cached on the dof map
     (DofMap3D.element_geometry, read-only); on another module (cupy: only self-tests evaluate points on the device,
     the physics outputs stay on the host) an upload per call, never kept beside the dof map."""
     key = ('inverse_jacobians', _module_name(np))
@@ -414,7 +428,8 @@ def _element_dofs_on(dofs, xp):
 def _point_derivative_chunks(dofs, field, reference_points, elements):
     """Yield (rows, values (c, q, k), derivatives (c, k, q, 3) = d f_k / d x_d) of a Lagrange field (n_dofs, k) (numpy
     or cupy) at reference points (q, 3) per chunk of the element list: one GEMM per chunk with the reference tables,
-    then grad = J^-T grad_ref by components from the cached J^-1."""
+    then grad = J^-T grad_ref by components from the cached J^-1; curved elements of an isoparametric map (host fields
+    only) from their J^-1 per point."""
     xp = _array_module(field)
     components = field.shape[1]
     basis, reference_gradients = lagrange_basis_3d(dofs.order, reference_points)    # (q, n), (q, n, 3)
@@ -424,6 +439,11 @@ def _point_derivative_chunks(dofs, field, reference_points, elements):
     inverses = element_inverse_jacobians_3d(dofs, xp)
     element_dofs = _element_dofs_on(dofs, xp)
     element_index = elements if xp is np else xp.asarray(elements)
+    curved = dofs.mesh.curved_elements() if dofs.isoparametric else None
+    if curved is not None:
+        if xp is not np:
+            raise ValueError('point derivatives of an isoparametric map with curved elements run on the host')
+        from .curved3d import curved_geometry
     for start in range(0, len(elements), POINT_CHUNK_ELEMENTS):
         rows = slice(start, start + POINT_CHUNK_ELEMENTS)
         chunk = element_index[rows]
@@ -435,6 +455,12 @@ def _point_derivative_chunks(dofs, field, reference_points, elements):
         derivatives = reference[..., 0, None] * inverse[:, None, None, 0, :]
         for axis in (1, 2):
             derivatives += reference[..., axis, None] * inverse[:, None, None, axis, :]
+        if curved is not None:
+            bent = np.flatnonzero(curved[chunk])
+            for first in range(0, bent.size, CHUNK_ELEMENTS):
+                part = bent[first:first + CHUNK_ELEMENTS]
+                maps = curved_geometry(dofs.mesh, chunk[part], reference_points).inverse     # (r, q, 3, 3) [a, d]
+                derivatives[part] = np.einsum('rkqa,rqad->rkqd', reference[part], maps)
         yield rows, values, derivatives
 
 
@@ -576,14 +602,13 @@ def assemble_geometric_stiffness_3d(dofs, stress, elements=None, degree=None, st
     mesh = dofs.mesh
     elements = _element_list(mesh, elements)
     default = 2 * dofs.order - 2 + stress_degree(field, dofs.order) + (2 if stretch is not None else 0)
-    rule = tetrahedron_rule(_rule_degree(default, degree))
-    _, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
     pattern = (kept_pattern_if_any(mesh, COMPONENTS * dofs.n_dofs, dofs.element_dofs[elements], block=COMPONENTS)
                if len(elements) else None)
     if pattern is not None:
         data = np.zeros(pattern.nnz, dtype=np.float64 if stretch is None else np.complex128)
     accumulator = CsrAccumulator((dofs.n_dofs, dofs.n_dofs))
-    for chunk, geometry in element_chunks_3d(mesh, elements):
+    for chunk, geometry, rule in rule_chunks_3d(dofs, elements, _rule_degree(default, degree)):
+        _, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
         physical = piola_vectors_3d(reference_gradients, geometry)
         stress_values = _stress_at_3d(field, dofs, chunk, geometry.points(rule.points), physical)
         gradients, weights = _stretched(physical, _volume_weights(geometry, rule), stretch, geometry, rule, chunk)
@@ -613,10 +638,10 @@ def initial_stress_force_3d(dofs, stress, elements=None, degree=None) -> np.ndar
     field = as_stress_field(stress)
     mesh = dofs.mesh
     elements = _element_list(mesh, elements)
-    rule = tetrahedron_rule(_rule_degree(dofs.order - 1 + stress_degree(field, dofs.order), degree))
-    _, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
+    rule_degree = _rule_degree(dofs.order - 1 + stress_degree(field, dofs.order), degree)
     result = np.zeros(COMPONENTS * dofs.n_dofs)
-    for chunk, geometry in element_chunks_3d(mesh, elements):
+    for chunk, geometry, rule in rule_chunks_3d(dofs, elements, rule_degree):
+        _, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
         gradients = piola_vectors_3d(reference_gradients, geometry)
         stress_values = _stress_at_3d(field, dofs, chunk, geometry.points(rule.points), gradients)
         local = np.einsum('mqki,mqk,mq->mi', strain_operator_3d(gradients), stress_values,
@@ -636,11 +661,16 @@ def sample_stress_3d(dofs, stress, reference_points, elements=None) -> np.ndarra
     elements = _element_list(mesh, elements)
     reference_points = np.asarray(reference_points, dtype=np.float64).reshape(-1, 3)
     _, reference_gradients = lagrange_basis_3d(dofs.order, reference_points)
-    parts = []
-    for chunk, geometry in element_chunks_3d(mesh, elements):
+    parts, listed = [], []
+    for chunk, geometry in point_chunks_3d(dofs, elements, reference_points):
+        listed.append(chunk)
         parts.append(_stress_at_3d(field, dofs, chunk, geometry.points(reference_points),
                                    piola_vectors_3d(reference_gradients, geometry)))
-    return np.concatenate(parts) if parts else np.zeros((0, len(reference_points), STRAIN_ROWS))
+    if not parts:
+        return np.zeros((0, len(reference_points), STRAIN_ROWS))
+    values = np.concatenate(parts)
+    # straight elements came first on an isoparametric map: back to the order of `elements`
+    return values[np.argsort(np.concatenate(listed), kind='stable')] if dofs.isoparametric else values
 
 
 # ---- Green-Lagrange pieces of the total-Lagrangian form (K6: solver_fem3d's geometrically nonlinear Newton) ----
@@ -704,9 +734,8 @@ def _green_lagrange_chunks_3d(dofs, displacement, material, elements, degree, in
     fixed = _fixed_field(initial_stress)
     displacement = np.asarray(displacement, dtype=np.float64).reshape(dofs.n_dofs, COMPONENTS)
     elements = _element_list(mesh, elements)
-    rule = tetrahedron_rule(_rule_degree(4 * (dofs.order - 1), degree))
-    _, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
-    for chunk, geometry in element_chunks_3d(mesh, elements):
+    for chunk, geometry, rule in rule_chunks_3d(dofs, elements, _rule_degree(4 * (dofs.order - 1), degree)):
+        _, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
         gradients = piola_vectors_3d(reference_gradients, geometry)
         fixed_stress = (None if fixed is None else
                         fixed_stress_at(fixed, geometry.points(rule.points), chunk, mesh.n_elements, STRAIN_ROWS))
@@ -757,7 +786,8 @@ class TangentAssembler3D:
     (device_tangent_chunk_elements), the force returned on the host, tangent data kept on the device; cache_bytes is a
     host setting (ValueError with device). element_kernel (default): per-element force / tangent by
     fem.tangent_kernel3d (CUDA block per element, numba / numpy twins); False, or a device rule too large for the
-    kernel: the batched formulas."""
+    kernel: the batched formulas. An isoparametric map: chunks of straight elements, then of curved ones with their own
+    rule (host only: ValueError with device, whose kept geometry is one J^-1 per element)."""
 
     def __init__(self, dofs, material, elements=None, free=None, degree=None, cache_bytes=None, device=False,
                  element_kernel=True):
@@ -768,16 +798,24 @@ class TangentAssembler3D:
         if self.device and cache_bytes is not None:
             raise ValueError('TangentAssembler3D: cache_bytes is the host rule-gradient cache; a device assembler keeps '
                              'J^-1 and |det J| per element and expands the gradients per chunk')
+        if self.device and dofs.isoparametric:
+            raise ValueError('TangentAssembler3D: curved elements are assembled on the host only (device=False)')
         if cache_bytes is None:
             cache_bytes = TANGENT_GRADIENT_CACHE_BYTES
         self.material = _material_3d(material, mesh.n_elements)
         elements = _element_list(mesh, elements)
-        self.rule = tetrahedron_rule(_rule_degree(4 * (dofs.order - 1), degree))
+        rule_degree = _rule_degree(4 * (dofs.order - 1), degree)
+        self.rule = tetrahedron_rule(rule_degree)                                    # of the straight elements
+        self._curved_rule = tetrahedron_rule(curved_rule_degree(rule_degree)) if dofs.isoparametric else None
         _, self._reference_gradients = lagrange_basis_3d(dofs.order, self.rule.points)
         self.n_vector = COMPONENTS * dofs.n_dofs
         points = len(self.rule.weights)
         self.element_kernel = bool(element_kernel) and (not self.device or kernel_fits(dofs.n_local, points))
-        gradient_bytes = 8 * len(elements) * points * (3 * dofs.n_local + 1)
+        straight, curved = split_curved(dofs, elements)
+        rule_points = len(straight) * points
+        if len(curved):
+            rule_points += len(curved) * len(self._curved_rule.weights)
+        gradient_bytes = 8 * rule_points * (3 * dofs.n_local + 1)
         # host: the expanded rule gradients and weights while within cache_bytes; device: never (the kept J^-1 / |det J|
         # are expanded per chunk, _device_geometry)
         self.gradients_cached = not self.device and gradient_bytes <= cache_bytes
@@ -789,7 +827,8 @@ class TangentAssembler3D:
                               + device_pattern_bytes(dofs.n_local, len(elements)))
             self.chunk_elements = device_tangent_chunk_elements(dofs.n_local, points, available, self.element_kernel)
         step = self.chunk_elements
-        self.chunks = [elements[start:start + step] for start in range(0, len(elements), step)]
+        self.chunks = [part[start:start + step] for part in (straight, curved) for start in range(0, len(part), step)]
+        self._curved_from = int(math.ceil(len(straight) / step))   # chunk index from which the elements are curved
         self._vector_dofs = [vector_dofs_3d(dofs.element_dofs[chunk]) for chunk in self.chunks]
         # the block pattern of the element set, kept per mesh with these groups and free mask (later sweep values)
         self.pattern = kept_pattern(mesh, self.n_vector, dofs.element_dofs[elements], block=COMPONENTS,
@@ -819,15 +858,25 @@ class TangentAssembler3D:
                                        for inverse, determinant in self._geometry))
         else:
             self.xp = np
-            self._geometry = ([self._chunk_geometry(chunk) for chunk in self.chunks] if self.gradients_cached
-                              else None)
+            self._geometry = ([self._chunk_geometry(index) for index in range(len(self.chunks))]
+                              if self.gradients_cached else None)
         self.cached_bytes = (self.pattern.index_bytes + sum(local.nbytes for local in self._vector_dofs)
                              + (gradient_bytes if self.gradients_cached else 0))
 
-    def _chunk_geometry(self, chunk):
-        """Host (physical gradients (m, q, n, 3), weights (m, q)) of mesh elements chunk on the rule."""
-        geometry = tetrahedron_geometry(self.dofs.mesh, chunk)
-        return piola_vectors_3d(self._reference_gradients, geometry), _volume_weights(geometry, self.rule)
+    def _chunk_map(self, index) -> tuple:
+        """Host (element geometry, rule) of chunk index: affine, or the P2 map at the points of the curved rule."""
+        mesh, chunk = self.dofs.mesh, self.chunks[index]
+        if index < self._curved_from:
+            return tetrahedron_geometry(mesh, chunk), self.rule
+        from .curved3d import curved_geometry
+        return curved_geometry(mesh, chunk, self._curved_rule.points), self._curved_rule
+
+    def _chunk_geometry(self, index):
+        """Host (physical gradients (m, q, n, 3), weights (m, q)) of chunk index on its rule."""
+        geometry, rule = self._chunk_map(index)
+        reference_gradients = (self._reference_gradients if rule is self.rule
+                               else lagrange_basis_3d(self.dofs.order, rule.points)[1])
+        return piola_vectors_3d(reference_gradients, geometry), _volume_weights(geometry, rule)
 
     def _device_geometry_rows(self, chunk):
         """Device (J^-1 (m, 3, 3), |det J| (m,)) float64 of mesh elements chunk (the kept device geometry)."""
@@ -844,14 +893,15 @@ class TangentAssembler3D:
         _expand_gradients_kernel()(self._device_reference, inverse, np.int32(points * n_local), gradients)
         return gradients, determinant[:, None] * self._device_rule_weights[None, :]
 
-    def _host_fixed_stress(self, chunk, fixed, element_rows=False):
-        """Host S0 (m, q, 6) of mesh elements chunk at the rule points; element_rows (only for an S0 that is no
-        callable): (m, 1, 6), its value per element."""
-        mesh = self.dofs.mesh
+    def _host_fixed_stress(self, index, fixed, element_rows=False):
+        """Host S0 (m, q, 6) of chunk index at the rule points; element_rows (only for an S0 that is no callable):
+        (m, 1, 6), its value per element."""
+        mesh, chunk = self.dofs.mesh, self.chunks[index]
+        rule = self.rule if index < self._curved_from else self._curved_rule
         if element_rows and callable(fixed.prescribed):
             raise ValueError('TangentAssembler3D: a callable prescribed S0 varies over the rule points: no element rows')
-        shape = (len(chunk), 1 if element_rows else len(self.rule.weights), 3)   # read only by a callable S0
-        points = (tetrahedron_geometry(mesh, chunk).points(self.rule.points) if callable(fixed.prescribed)
+        shape = (len(chunk), 1 if element_rows else len(rule.weights), 3)   # read only by a callable S0
+        points = (self._chunk_map(index)[0].points(rule.points) if callable(fixed.prescribed)
                   else np.broadcast_to(0.0, shape))
         return fixed_stress_at(fixed, points, chunk, mesh.n_elements, STRAIN_ROWS)
 
@@ -859,14 +909,13 @@ class TangentAssembler3D:
         """S0 of chunk index on the assembler's module; the device keeps it per initial_stress object (a Newton solve
         passes one object: a new S0 value needs a new object): its element rows (m, 1, 6) unless the prescribed part
         is a callable of the points (then (m, q, 6)), broadcast over the rule points by the caller."""
-        chunk = self.chunks[index]
         if not self.device:
-            return self._host_fixed_stress(chunk, fixed)
+            return self._host_fixed_stress(index, fixed)
         if self._fixed_cache is None or self._fixed_cache[0] is not initial_stress:
             self._fixed_cache = (initial_stress, {})
         stored = self._fixed_cache[1]
         if index not in stored:
-            rows = self._host_fixed_stress(chunk, fixed, element_rows=not callable(fixed.prescribed))
+            rows = self._host_fixed_stress(index, fixed, element_rows=not callable(fixed.prescribed))
             stored[index] = self.xp.asarray(np.ascontiguousarray(rows, dtype=np.float64))
         return stored[index]
 
@@ -880,7 +929,7 @@ class TangentAssembler3D:
                 fixed_stress = self.xp.broadcast_to(fixed_stress, weights.shape + (STRAIN_ROWS,))
             material_chunk, local = self._materials[index], displacement[self._element_dofs[index]]
         else:
-            gradients, weights = self._geometry[index] if self.gradients_cached else self._chunk_geometry(chunk)
+            gradients, weights = self._geometry[index] if self.gradients_cached else self._chunk_geometry(index)
             material_chunk, local = self.material[chunk], displacement[self.dofs.element_dofs[chunk]]
         return gradients, weights, local, material_chunk, fixed_stress
 

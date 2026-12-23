@@ -12,6 +12,8 @@ structured polar grid instead (segment-periodic: a sliding interface's surface).
 # rule of mesher and estimate), a box ring to the window sides; prisms split by arrow keys (arrow_prism_mesh), never by
 # node order (a closed ring has no node order that is invariant under a turn). Only the centred circles and
 # window-filling boxes conform; everything else is tagged per element (polar_unfollowed).
+# MeshSpec.geometry_order 2: tetrahedral_meshing.swept_solids bends the edges on the conforming curved walls after the
+# split (both footprints: their outline nodes lie on the circles / ellipses / corner arcs).
 import hashlib
 import math
 import time

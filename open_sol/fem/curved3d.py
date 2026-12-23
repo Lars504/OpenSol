@@ -1,17 +1,27 @@
-"""Curved (second-order isoparametric) tetrahedra: analytic surfaces (spheres, cylinder mantles) of the gmsh solids,
-mid-edge geometry nodes snapped onto them (TetrahedronMesh.edge_midpoints) with a validity check, the P2 element map
-with per-point Jacobians, its Newton inverse, and the P2 face map (points, area elements, normals). Host numpy."""
+"""Curved (second-order isoparametric) tetrahedra: analytic surfaces (spheres, cylinder mantles, ruled mantles between
+two parallel ellipses: elliptic cylinders, cone frusta, tapered rounded corners) of the fem.gmsh3d solids, mid-edge
+geometry nodes snapped onto them (TetrahedronMesh.edge_midpoints) with a validity check, the P2 element map with
+per-point Jacobians, its Newton inverse, and the P2 face map (points, area elements, normals). Host numpy."""
 # Geometry: an element maps the reference tetrahedron by the P2 Lagrange basis of elements3d (corners, then the
 # midpoints of LOCAL_EDGES) on its 4 corner nodes and the 6 mesh.edge_midpoints of its edges; x(xi), J = dx / dxi per
 # point. An edge of a boundary / interface face (surface_faces) whose three nodes lie on one analytic surface (within
-# SURFACE_RTOL of its radius) takes the chord midpoint projected onto that surface (interior chords between surface
+# its tolerance) takes the chord midpoint projected onto that surface (interior chords between surface
 # nodes stay straight: bending them folds elements); every other edge keeps its chord midpoint, so its elements stay
 # affine (TetrahedronMesh.curved_elements: the assemblers' straight fast path). Nedelec functions on a curved element
 # map covariantly per point (W = J^-T W_ref, curl W = J curl_ref W / det J; fem.assembly3d, sampling3d,
-# nedelec_faces3d).
-# gmsh puts surface nodes on the CAD surface, so its sphere and cylinder nodes pass the surface test; the mid-edge nodes
+# nedelec_faces3d); Lagrange functions of a DofMap3D with geometry_order 2 (the solid) keep their reference values and
+# take grad N = J^-T grad_ref N per point (CurvedGeometry, fem.assembly3d.rule_chunks_3d).
+# Three nodes on a surface do not make a facet of it: a cylinder cap or a plane cutting the solid has such faces too
+# (its chords cross the disc). A facet between two elements separates the surface's inside from its outside (the
+# centroids decide, whatever the facet's orientation); one on the outer boundary is a facet unless it is flat on an
+# axis plane. Edges of axis-aligned plane faces (caps, window, symmetry and periodic planes) stay in their planes: the
+# projection moves only their free coordinates.
+# gmsh and the swept footprint put surface nodes on the exact surface, so they pass the surface test; the mid-edge nodes
 # come from the exact surface here instead of gmsh's own second-order meshes (exact for the analytic primitives, no
-# change of gmsh's output or cache). Prism lofts (arcs of tapered shapes) and CAD surfaces stay faceted (open).
+# change of gmsh's output or cache). A tapered or elliptic side is the ruled mantle P = c(s) + a(s) cos t e1 +
+# b(s) sin t e2 with c, a, b linear in the height fraction s (RuledMantle; gmsh3d prism arcs): projected onto the
+# closest point of the ellipse at the point's own height, so caps and layer planes keep their height. CAD surfaces and
+# splines (sampled polygons) stay faceted.
 # Validity: det J (cubic) at the CHECK_LATTICE lattice points (corners, edges, faces, inside) and the rule points of
 # tetrahedron_rule(CHECK_DEGREE) of every curved element keeps the affine sign and at least MIN_JACOBIAN_RATIO of the
 # affine |det J|: a folded element (det J <= 0) raises, those below the ratio are counted (mesh.thin_elements) and
@@ -24,13 +34,16 @@ import numpy as np
 
 from ..core.model_check import STRICT
 from .elements3d import lagrange_basis_3d, tetrahedron_geometry
+from .mesh3d import plane_slack
 from .quadrature3d import tetrahedron_rule
 
 SURFACE_RTOL = 1e-6        # x the radius: a node this close to an analytic surface lies on it
+RULED_RTOL = 1e-4          # the same for a ruled mantle (x its smallest semi-axis: CAD section curves are fitted)
 MIN_JACOBIAN_RATIO = 0.2   # curved det J / affine det J at the check points of every curved element (validity)
 CHECK_DEGREE = 4           # tetrahedron_rule of the validity check (plus the lattice points)
 CHECK_LATTICE = 6          # lattice degree of the validity check points (84 points: 5 per edge, 10 per face)
 INTERSECTION_SWEEPS = 50   # alternating projections of an edge midpoint lying on two surfaces
+ELLIPSE_STEPS = 80         # bracketed Newton / bisection steps of the closest point on an ellipse (a few are typical)
 NEWTON_STEPS = 20          # Newton iterations of the inverse P2 map
 NEWTON_TOLERANCE = 1e-12   # |xi step| at which the inverse map stops
 CHUNK_ELEMENTS = 4096      # elements per vectorised block
@@ -46,6 +59,11 @@ class AnalyticSurface:
     radius: float
     axis: int = 2
     length: float = 0.0
+
+    @property
+    def tolerance(self) -> float:
+        """Distance [m] within which a node lies on the surface."""
+        return SURFACE_RTOL * self.radius
 
     def _radial(self, points):
         offsets = np.asarray(points, dtype=np.float64) - self.centre
@@ -66,18 +84,169 @@ class AnalyticSurface:
         offsets, within = self._radial(points)
         return within & (np.abs(np.linalg.norm(offsets, axis=1) - self.radius) <= SURFACE_RTOL * self.radius)
 
-    def project(self, points) -> np.ndarray:
-        """(n, 3) radial projection onto the surface (sphere: from the centre; cylinder: from the axis)."""
+    def inside(self, points) -> np.ndarray:
+        """Bool per point (n, 3): on the centre / axis side of the sphere / the infinite cylinder mantle."""
+        offsets, _ = self._radial(points)
+        return np.linalg.norm(offsets, axis=1) < self.radius
+
+    def project(self, points, fixed=None) -> np.ndarray:
+        """(n, 3) radial projection onto the surface (sphere: from the centre; cylinder: from the axis). fixed (n, 3)
+        bool: coordinates kept (an edge in an axis plane), the free ones scaled onto the surface about the centre; a
+        row the plane allows no such point for stays off the surface (callers test distance)."""
         points = np.asarray(points, dtype=np.float64)
         offsets, _ = self._radial(points)
+        if fixed is not None:
+            held = np.where(fixed, offsets, 0.0)
+            free = offsets - held
+            length = np.linalg.norm(free, axis=1, keepdims=True)
+            wanted = self.radius ** 2 - np.sum(held ** 2, axis=1, keepdims=True)
+            usable = (length > 0.0) & (wanted > 0.0)
+            scale = np.sqrt(np.where(usable, wanted, 0.0)) / np.where(usable, length, 1.0)
+            return points + free * np.where(usable, scale - 1.0, 0.0)
         distance = np.linalg.norm(offsets, axis=1, keepdims=True)
         if not (distance > 0.0).all():
             raise ValueError('curved geometry: a point lies on the centre / axis of its surface')
         return points + offsets * (self.radius / distance - 1.0)
 
 
+def ellipse_angles(first, second, semi_first, semi_second) -> np.ndarray:
+    """(n,) eccentric angle t in [0, pi / 2] of the point (a cos t, b sin t) of the ellipse closest to (u, v), u, v >=
+    0 (first, second), semi-axes a, b (n,) > 0: the root of g(t) = -(a^2 - b^2) sin t cos t + u a sin t - v b cos t
+    (half the derivative of the squared distance; g(0) <= 0 <= g(pi / 2)) by Newton steps from the angle of the scaled
+    point, replaced by a bisection where they leave the bracket. A circle returns atan2(v, u)."""
+    difference = semi_first ** 2 - semi_second ** 2
+    along, across = first * semi_first, second * semi_second
+    angle = np.arctan2(second * semi_first, first * semi_second)
+    circle = semi_first == semi_second
+    angle = np.where(circle, np.arctan2(second, first), angle)
+    low, high = np.zeros_like(angle), np.full_like(angle, 0.5 * np.pi)
+    for _ in range(ELLIPSE_STEPS):
+        sine, cosine = np.sin(angle), np.cos(angle)
+        value = -difference * sine * cosine + along * sine - across * cosine
+        slope = -difference * (cosine ** 2 - sine ** 2) + along * cosine + across * sine
+        low = np.where(value < 0.0, angle, low)
+        high = np.where(value > 0.0, angle, high)
+        newton = angle - value / np.where(slope > 0.0, slope, 1.0)
+        usable = (slope > 0.0) & (newton >= low) & (newton <= high)
+        following = np.where(value == 0.0, angle, np.where(usable, newton, 0.5 * (low + high)))
+        step = np.abs(following - angle)
+        angle = following
+        if not (step > 1e-15).any():
+            break
+    return angle
+
+
+@dataclass(frozen=True, eq=False)
+class RuledMantle:
+    """Ruled side between two parallel ellipses (or quarter ellipses: the first quadrant of e1, e2) of one orientation:
+    along axis 0 / 1 / 2 from start over length [m]; in-plane frame (_FRAME_AXES) centres (2,), unit vectors e1, e2
+    (2,) and semi-axes (a, b) [m] at both ends (each a (2, 2) array [end, component]), linear in between. Covers
+    elliptic cylinders, circular and elliptic cone frusta and the tapered corners of rounded rectangles."""
+    axis: int
+    start: float
+    length: float
+    centres: np.ndarray
+    directions: np.ndarray    # (2, 2): e1, e2 (perpendicular)
+    semi_axes: np.ndarray     # (2, 2): (a, b) at start, at start + length
+    quarter: bool = False
+    kind: str = 'ruled'
+
+    @property
+    def radius(self) -> float:
+        """Smallest semi-axis [m] (the length scale of the tolerances)."""
+        return float(np.min(self.semi_axes))
+
+    @property
+    def tolerance(self) -> float:
+        return RULED_RTOL * self.radius
+
+    def _local(self, points) -> tuple:
+        """(u, v along e1, e2 from the centre at the point's height, a, b there, bool: height within the ends)."""
+        points = np.asarray(points, dtype=np.float64)
+        axes = _FRAME_AXES[self.axis]
+        height = points[:, axes[2]] - self.start
+        fraction = np.clip(height / self.length, 0.0, 1.0)[:, None]
+        centre = self.centres[0] + fraction * (self.centres[1] - self.centres[0])
+        semi = self.semi_axes[0] + fraction * (self.semi_axes[1] - self.semi_axes[0])
+        local = (points[:, list(axes[:2])] - centre) @ self.directions.T
+        within = (height >= -self.tolerance) & (height <= self.length + self.tolerance)
+        return local[:, 0], local[:, 1], semi[:, 0], semi[:, 1], within
+
+    def distance(self, points) -> np.ndarray:
+        """(n,) in-plane distance [m] of points (n, 3) from the ellipse at their height, to first order (|F| / |grad F|
+        of F = u^2 / a^2 + v^2 / b^2 - 1; exact on it)."""
+        u, v, a, b, _ = self._local(points)
+        slope = 2.0 * np.hypot(u / a ** 2, v / b ** 2)
+        return np.abs((u / a) ** 2 + (v / b) ** 2 - 1.0) / np.where(slope > 0.0, slope, 1.0 / self.radius)
+
+    def on_surface(self, points) -> np.ndarray:
+        """Bool per point (n, 3): on the mantle between its ends (a quarter: within its quadrant)."""
+        u, v, _, _, within = self._local(points)
+        if self.quarter:
+            within &= (u >= -self.tolerance) & (v >= -self.tolerance)
+        return within & (self.distance(points) <= self.tolerance)
+
+    def inside(self, points) -> np.ndarray:
+        """Bool per point (n, 3): inside the full ellipse at its height."""
+        u, v, a, b, _ = self._local(points)
+        return (u / a) ** 2 + (v / b) ** 2 < 1.0
+
+    def project(self, points, fixed=None) -> np.ndarray:
+        """(n, 3) closest point of the ellipse at each point's height (ellipse_angles). fixed (n, 3) bool: coordinates
+        kept, by alternating with the projection (at most INTERSECTION_SWEEPS sweeps; callers test distance)."""
+        points = np.asarray(points, dtype=np.float64)
+        axes = _FRAME_AXES[self.axis]
+        current = points.copy()
+        for _ in range(1 if fixed is None else INTERSECTION_SWEEPS):
+            u, v, a, b, _ = self._local(current)
+            if not ((u != 0.0) | (v != 0.0)).all():
+                raise ValueError('curved geometry: a point lies on the centre / axis of its surface')
+            angle = ellipse_angles(np.abs(u), np.abs(v), a, b)
+            shift = np.stack([np.copysign(a * np.cos(angle), u) - u, np.copysign(b * np.sin(angle), v) - v], axis=1)
+            current[:, list(axes[:2])] += shift @ self.directions
+            if fixed is None:
+                break
+            current = np.where(fixed, points, current)
+            if (self.distance(current) <= 1e-3 * SURFACE_RTOL * self.radius).all():
+                break
+        return current
+
+
+def _ruled_mantles(solid) -> list:
+    """RuledMantles of the arc segments of a gmsh3d prism: one full mantle for a loop of four quarter arcs about one
+    centre (circle, ellipse), else one quarter per arc; ValueError when the two ends of an arc are not parallel (the
+    ruled side is then no family of ellipses)."""
+    start, end = (float(value) for value in solid.values)
+    bottom, top = solid.loops
+    count = len(bottom)
+
+    def arc(loop, index):   # centre (2,), radius vectors to the arc's two ends (2, 2)
+        vertex, centre = loop[index]
+        centre = np.asarray(centre, dtype=np.float64)
+        return centre, np.array([np.asarray(vertex, dtype=np.float64) - centre,
+                                 np.asarray(loop[(index + 1) % count][0], dtype=np.float64) - centre])
+    arcs = [index for index in range(count) if bottom[index][1] is not None]
+    full = len(arcs) == 4 == count and all(np.allclose(loop[index][1], loop[0][1], rtol=0.0,
+                                                       atol=1e-12 * (abs(end - start) + np.ptp(
+                                                           [vertex for vertex, _ in loop])))
+                                           for loop in (bottom, top) for index in arcs)
+    mantles = []
+    for index in arcs[:1] if full else arcs:
+        ends = [arc(loop, index) for loop in (bottom, top)]
+        semi_axes = np.array([np.linalg.norm(radii, axis=1) for _, radii in ends])
+        units = [radii / lengths[:, None] for (_, radii), lengths in zip(ends, semi_axes)]
+        if np.abs(units[0] - units[1]).max() > 1e-9:
+            raise ValueError(f"curved geometry: solid '{solid.name}': the radii of arc {index} turn between the two "
+                             'ends of the prism; its side is no ruled mantle of parallel ellipses')
+        mantles.append(RuledMantle(axis=int(solid.axis), start=start, length=end - start,
+                                   centres=np.array([centre for centre, _ in ends]), directions=units[0],
+                                   semi_axes=semi_axes, quarter=not full))
+    return mantles
+
+
 def solid_surfaces(solids) -> tuple:
-    """AnalyticSurfaces of fem.gmsh3d Solids: each sphere, each cylinder's mantle (boxes, prisms: none)."""
+    """Curved surfaces of fem.gmsh3d Solids: each sphere and cylinder mantle (AnalyticSurface), the arcs of each prism
+    (RuledMantle); boxes and the straight sides of prisms have none."""
     surfaces = []
     for solid in solids:
         if solid.kind == 'sphere':
@@ -90,6 +259,8 @@ def solid_surfaces(solids) -> tuple:
             centre[axes[0]], centre[axes[1]], centre[axes[2]] = first, second, start
             surfaces.append(AnalyticSurface('cylinder', centre, float(radius), axis=int(solid.axis),
                                             length=float(length)))
+        elif solid.kind == 'prism':
+            surfaces.extend(_ruled_mantles(solid))
     return tuple(surfaces)
 
 
@@ -107,35 +278,44 @@ def surface_faces(mesh) -> np.ndarray:
 
 
 def curved_mesh(mesh, surfaces, model_check=STRICT):
-    """Copy of a TetrahedronMesh with edge_midpoints: edges of the surface_faces whose three nodes lie on one surface
-    take the projected chord midpoint (on two surfaces: their intersection curve, _intersection_midpoints), the rest
-    the chord midpoint (interior chords stay straight). Axis-aligned flat faces (cylinder caps, the box / window planes
-    clipping a solid) are never curved, though all three nodes may sit on the rim. The mesh itself when nothing curves.
-    Digest updated; validity check: check_curved_elements, refuse_thin_elements."""
+    """Copy of a TetrahedronMesh with edge_midpoints: edges of the surface facets (_facets) take the projected chord
+    midpoint (on two surfaces: their intersection curve, _intersection_midpoints; in an axis plane: within it), the
+    rest the chord midpoint (interior chords stay straight). The mesh itself when nothing curves. Digest updated;
+    validity check: check_curved_elements, refuse_thin_elements."""
     from .dofs3d import _face_edges
-    ends = mesh.points[mesh.edges]                       # (n_edges, 2, 3)
-    midpoints = ends.mean(axis=1)
+    chords = mesh.points[mesh.edges].mean(axis=1)        # (n_edges, 3)
     candidates = np.flatnonzero(surface_faces(mesh))
     corners = mesh.points[mesh.faces[candidates]]        # (k, 3, 3)
     candidate_edges = _face_edges(mesh, candidates)      # (k, 3)
-    # a cap / clip-plane face with its three nodes on the rim is flat: its chords cross the disc (projecting them bends
-    # the plane, or fails on the axis); a true surface face never has three nodes on one axis-aligned plane
-    flat_spread = np.ptp(corners, axis=1).min(axis=1)    # (k,) smallest coordinate spread of each face [m]
+    spread = np.ptp(corners, axis=1)                     # (k, 3) coordinate spreads of each face [m]
+    sides = _side_centroids(mesh, candidates)
     holders = np.zeros((len(surfaces), mesh.n_edges), dtype=bool)
+    facets = np.zeros(len(candidates), dtype=bool)
     for index, surface in enumerate(surfaces):
-        on_face = surface.on_surface(corners.reshape(-1, 3)).reshape(-1, 3).all(axis=1)
-        on_face &= flat_spread > SURFACE_RTOL * surface.radius
+        on_face = _facets(surface, corners, spread, *sides)
         holders[index, candidate_edges[on_face].ravel()] = True
+        facets |= on_face
     holder_count = holders.sum(axis=0)
     if not holder_count.any():
         return mesh
+    slack = plane_slack(mesh.bounds)
+    planes = np.zeros((mesh.n_edges, 3), dtype=bool)     # coordinates an edge keeps: it bounds a face flat on them
+    for axis in range(3):
+        planes[candidate_edges[~facets & (spread[:, axis] <= slack)].ravel(), axis] = True
+    midpoints = chords.copy()
     for index, surface in enumerate(surfaces):
-        single = holders[index] & (holder_count == 1)
-        if single.any():
-            midpoints[single] = surface.project(midpoints[single])
+        single = np.flatnonzero(holders[index] & (holder_count == 1))
+        if not single.size:
+            continue
+        midpoints[single] = surface.project(chords[single])
+        left = single[(planes[single] & (np.abs(midpoints[single] - chords[single]) > slack)).any(axis=1)]
+        if left.size:   # e.g. a sphere cut by a window plane beside its centre: along the cut circle
+            moved = surface.project(chords[left], planes[left])
+            reached = surface.distance(moved) <= SURFACE_RTOL * surface.radius
+            midpoints[left] = np.where(reached[:, None], moved, chords[left])
     shared = np.flatnonzero(holder_count > 1)
     if shared.size:
-        midpoints[shared] = _intersection_midpoints(midpoints[shared], surfaces, holders[:, shared])
+        midpoints[shared] = _intersection_midpoints(chords[shared], surfaces, holders[:, shared], planes[shared])
     digest = hashlib.sha256((mesh.digest + 'p2').encode() + midpoints.tobytes()).hexdigest()
     curved = replace(mesh, edge_midpoints=midpoints, digest=digest)
     curved = replace(curved, thin_elements=check_curved_elements(curved))
@@ -143,16 +323,37 @@ def curved_mesh(mesh, surfaces, model_check=STRICT):
     return curved
 
 
-def _intersection_midpoints(points, surfaces, holders) -> np.ndarray:
+def _side_centroids(mesh, faces) -> tuple:
+    """(centroids of the elements on both sides of mesh faces (k, 3) each, bool (k,): two sides)."""
+    pairs = mesh.face_elements[faces].astype(np.int64)
+    centroids = mesh.centroids()
+    return centroids[pairs[:, 0]], centroids[np.maximum(pairs[:, 1], 0)], pairs[:, 1] >= 0
+
+
+def _facets(surface, corners, spread, first, second, inner) -> np.ndarray:
+    """Bool per face (corners (k, 3, 3), coordinate spreads (k, 3), neighbour centroids, two-sided): a facet of the
+    surface. Its three nodes lie on it and it separates the surface's inside from its outside; on the outer boundary
+    (one side) it is not flat on an axis plane (the caps and the box planes clipping a solid)."""
+    on_face = surface.on_surface(corners.reshape(-1, 3)).reshape(-1, 3).all(axis=1)
+    rows = np.flatnonzero(on_face)
+    separates = surface.inside(first[rows]) != surface.inside(second[rows])
+    slanted = spread[rows].min(axis=1) > SURFACE_RTOL * surface.radius
+    on_face[rows] = np.where(inner[rows], separates, slanted)
+    return on_face
+
+
+def _intersection_midpoints(points, surfaces, holders, planes) -> np.ndarray:
     """(k, 3) chord midpoints of edges on several surfaces (holders (n_surfaces, k) bool) moved onto their intersection
-    curve by alternating projections; rows not within SURFACE_RTOL of every holder after INTERSECTION_SWEEPS keep the
-    chord midpoint (a straight edge: projecting onto one surface alone pulls it off the other)."""
+    curve by alternating projections, the planes coordinates (k, 3) bool kept; rows not within SURFACE_RTOL of every
+    holder after INTERSECTION_SWEEPS keep the chord midpoint (a straight edge: projecting onto one surface alone pulls
+    it off the other)."""
     current = np.array(points, dtype=np.float64)
     settled = np.zeros(len(current), dtype=bool)
     for _ in range(INTERSECTION_SWEEPS):
         for surface, held in zip(surfaces, holders):
             if held.any():
                 current[held] = surface.project(current[held])
+        current = np.where(planes, points, current)
         gap = np.zeros(len(current))
         for surface, held in zip(surfaces, holders):
             if held.any():
@@ -244,6 +445,45 @@ def p2_geometry(mesh, elements, reference) -> tuple:
         jacobian = np.einsum('mqnd,mnc->mqcd', gradients, nodes)
     determinant, inverse = _inverse_3x3(jacobian)
     return points, jacobian, determinant, inverse
+
+
+@dataclass(frozen=True, eq=False)
+class CurvedGeometry:
+    """P2 map of m elements at the q shared reference points it was built for: positions (m, q, 3), Jacobians (m, q, 3,
+    3), signed determinants (m, q), inverses (m, q, 3, 3); the per-point twin of elements3d.TetrahedronGeometry
+    (elements3d.piola_vectors_3d and fem.assembly3d's weights take both)."""
+    reference: np.ndarray
+    positions: np.ndarray
+    jacobian: np.ndarray
+    determinant: np.ndarray
+    inverse: np.ndarray
+
+    def points(self, reference_points) -> np.ndarray:
+        """(m, q, 3) physical points; only of the reference points the geometry was built for (ValueError)."""
+        if reference_points is not self.reference and not np.array_equal(reference_points, self.reference):
+            raise ValueError('CurvedGeometry: its points are those of the rule it was built for')
+        return self.positions
+
+
+def curved_geometry(mesh, elements, reference) -> CurvedGeometry:
+    """CurvedGeometry of mesh elements (m,) at reference points (q, 3)."""
+    return CurvedGeometry(reference, *p2_geometry(mesh, elements, reference))
+
+
+def p2_located(mesh, elements, reference) -> np.ndarray:
+    """(p, 3) reference coordinates of located points (elements (p,), -1 none; reference (p, 3) affine coordinates, the
+    contract of sampling3d.PointLocator3D) under each element's own map: P2 coordinates of the same physical point in
+    curved elements, unchanged elsewhere (the input array itself on a straight mesh)."""
+    if mesh.edge_midpoints is None:
+        return reference
+    curved = np.flatnonzero((elements >= 0) & mesh.curved_elements()[np.maximum(elements, 0)])
+    if not curved.size:
+        return reference
+    geometry = tetrahedron_geometry(mesh, elements[curved])
+    physical = geometry.origin + np.einsum('pcd,pd->pc', geometry.jacobian, reference[curved])
+    reference = reference.copy()
+    reference[curved] = p2_reference(mesh, elements[curved], physical, reference[curved])
+    return reference
 
 
 def p2_reference(mesh, elements, points, start, strict=True) -> np.ndarray:

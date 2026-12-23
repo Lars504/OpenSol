@@ -4,7 +4,9 @@ one factorisation of K_ff per assembly by the 'linear' sparse_direct runtime (th
 diffusion_direct.DiffusionDirectSolver, the operator handed over on the run backend), solves, Newton tangent solves
 (geometric nonlinearity), reactions and the consistent mass. Static solves of an elastic PML take the shell as an
 unstretched clamped elastic continuation (`static_operator`), those of a Bloch cell the phase-1 periodic cell with gauge
-pins on its free rigid motions (the relaxed prestress of the pencils). numpy at module level, scipy inside functions."""
+pins on its free rigid motions (the relaxed prestress of the pencils). A mesh with curved elements (geometry_order 2)
+takes the isoparametric map with P2 displacements; P1 ones keep the straight elements. numpy at module level, scipy
+inside functions."""
 import math
 import time
 
@@ -52,7 +54,9 @@ class ElasticFEMSystem3D(DirectElasticSystem):
         self.order = int(order)
         self.label = label
         self.backend = backend
-        self.full = lagrange_dofs_3d(mesh, self.order)
+        # P2 on the mesh's own P2 map (a straight mesh: the affine elements); a P1 displacement on a curved map would
+        # not hold a uniform strain, so linear solids stay on the straight tetrahedra (validation warns)
+        self.full = lagrange_dofs_3d(mesh, self.order, geometry_order=2 if self.order == 2 and mesh.curved else 1)
         self.n_dofs = self.full.n_dofs
         self.held = np.zeros((self.n_dofs, COMPONENTS), dtype=bool)
         self.held_values = np.zeros((self.n_dofs, COMPONENTS))
@@ -164,9 +168,10 @@ class ElasticFEMSystem3D(DirectElasticSystem):
     @property
     def device_tangent(self) -> bool:
         """Newton tangents assembled and factorised on the GPU: the gpu backend with a cuDSS 'linear' back
-        end (SuperLU factors on the host, so its tangents stay host)."""
+        end (SuperLU factors on the host, so its tangents stay host) and no curved elements (host assembler)."""
         from ...solvers.sparse_direct import CUDSS_BACK_ENDS
-        return self.backend == 'gpu' and self.runtime.back_end in CUDSS_BACK_ENDS
+        return (self.backend == 'gpu' and self.runtime.back_end in CUDSS_BACK_ENDS
+                and not self.full.isoparametric)
 
     def solve_tangent_device(self, values, indptr, indices, rhs) -> np.ndarray:
         """Host free-dof solution x of T_ff x = rhs for the free-free tangent as device values on the host canonical

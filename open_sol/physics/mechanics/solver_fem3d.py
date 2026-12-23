@@ -37,7 +37,7 @@ from ...fem.dofs3d import lagrange_dofs_3d
 from ...fem.elasticity import StressField
 from ...fem.elasticity3d import (CENTROID_3D, COMPONENTS, TangentAssembler3D, assemble_body_load_3d,
                                  assemble_elastic_stiffness_3d, assemble_elastic_stiffness_groups_3d,
-                                 assemble_face_traction_3d,
+                                 assemble_face_pressure_3d, assemble_face_traction_3d,
                                  assemble_geometric_stiffness_3d, assemble_stress_load_3d, element_gradients_3d,
                                  element_strains_3d, initial_stress_force_3d,
                                  local_dof_points_3d, nodal_average_3d)
@@ -263,6 +263,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         self._element_map = lagrange_dofs_3d(domain.mesh, 0)   # P0: inputs, materials, field_dofs
         self._body_force = np.zeros((n_elements, COMPONENTS))   # applied [N/m^3] per element
         self._tractions = []                                     # [(mesh faces, (t_x, t_y, t_z))]
+        self._pressures = []                                     # [(mesh faces, p)] of add_surface_pressure
         self._coupled_traction = None   # (mesh faces, (t_x, t_y, t_z) per mesh face) of set_coupled_traction
         self._stiffness = None                                   # host (n_elements, 6, 6) of the last assembly
         self._drop_host_inputs()
@@ -786,6 +787,41 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         self._loads_dirty = True
         if self.prestressed:   # a loaded static state (K_sigma / K_T, the harmonic factor keyed on it) follows the loads
             self._drop_prestress()
+
+    def add_surface_pressure(self, faces, pressure: float) -> None:
+        """Add a pressure p [Pa] pushing into the solid (traction -p n of the undeformed outward normal n, per point on
+        curved elements) on the mesh faces beside exactly one solid element; faces between two solid elements or away
+        from the solid carry none (ValueError at the load assembly when no face is left). Entries merge as in
+        add_surface_traction."""
+        faces = np.asarray(faces, dtype=np.int64)
+        for index, (entry_faces, entry_pressure) in enumerate(self._pressures):
+            if entry_faces is faces or np.array_equal(entry_faces, faces):
+                self._pressures[index] = (entry_faces, entry_pressure + float(pressure))
+                break
+        else:
+            self._pressures.append((faces, float(pressure)))
+        self._loads_dirty = True
+        if self.prestressed:   # as add_surface_traction
+            self._drop_prestress()
+
+    def _exposed_faces(self, faces) -> tuple:
+        """(faces beside exactly one solid element, bool per face: that solid lies against the normal (b - a) x (c - a)
+        of the ascending face nodes) of mesh faces."""
+        mesh = self.domain.mesh
+        first, second = mesh.face_elements[faces, 0], mesh.face_elements[faces, 1]
+        first_solid = self._solid[first]
+        second_solid = (second >= 0) & self._solid[np.maximum(second, 0)]
+        exposed = first_solid != second_solid
+        faces = faces[exposed]
+        if not faces.size:
+            raise ValueError(f'{self._label()}: a pressure load has no face with the solid on exactly one side (a '
+                             'pressure acts on the surface of the solid): select an object whose surface borders void, '
+                             'or an outer face of the solid')
+        beside = np.where(first_solid, first, second)[exposed]
+        corners = mesh.points[mesh.faces[faces]]
+        normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+        inward = mesh.points[mesh.tets[beside]].mean(axis=1) - corners[:, 0]
+        return faces, np.einsum('kd,kd->k', normals, inward) < 0.0
 
     def set_held_values(self, dof_mask, u_x=None, u_y=None, u_z=None) -> None:
         """Set the held values [m] (None = unchanged) on a hold's dof mask (n_dofs, 3) in place: the held set and the
@@ -1790,8 +1826,9 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             self.system.full, self._initial_stress(), elements=self._solid))
 
     def _external_load(self):
-        """The dead-load part of _total_load (3 n_dofs): tractions on faces beside a solid element and the applied +
-        coupled body forces of the solid elements (no initial-stress or thermal term)."""
+        """The dead-load part of _total_load (3 n_dofs): tractions on faces beside a solid element, pressures on the
+        solid's surface and the applied + coupled body forces of the solid elements (no initial-stress or thermal
+        term)."""
         full = self.system.full
         load = np.zeros(COMPONENTS * full.n_dofs)
         pairs = self.domain.mesh.face_elements
@@ -1802,6 +1839,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             first, second = pairs[faces, 0], pairs[faces, 1]
             beside_solid = self._solid[first] | ((second >= 0) & self._solid[np.maximum(second, 0)])
             load += assemble_face_traction_3d(full, faces[beside_solid], traction)
+        for faces, pressure in self._pressures:
+            load += assemble_face_pressure_3d(full, *self._exposed_faces(faces), pressure)
         coupled = np.stack([_host(getattr(self.fields, name)) for name in ('body_force_x', 'body_force_y',
                                                                             'body_force_z')], axis=1)
         body = np.where(self._solid[:, None], self._body_force + coupled, 0.0)

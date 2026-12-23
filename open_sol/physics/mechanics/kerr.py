@@ -108,11 +108,10 @@ def quadratic_terms(solver, fields, pairs, quartets) -> tuple:
     """([g(a, b) full complex vector (3 n_dofs,) per pair], [Q(a, b, c, d) complex per quartet]) of the full
     displacement fields (n_fields of (3 n_dofs,)); a token (index, conjugate) names fields[index] or its conjugate
     (module header). One pass over the solid elements of the last assembly."""
-    from ...fem.assembly3d import _rule_degree, _volume_weights, element_chunks_3d
+    from ...fem.assembly3d import _rule_degree, _volume_weights, rule_chunks_3d
     from ...fem.elasticity3d import vector_dofs_3d
     from ...fem.elements3d import lagrange_basis_3d, piola_vectors_3d
     from ...fem.fixed_pattern import scatter_add
-    from ...fem.quadrature3d import tetrahedron_rule
     dofs = solver.system.full
     material = solver._stiffness
     solid = solver.solid_elements
@@ -120,14 +119,13 @@ def quadratic_terms(solver, fields, pairs, quartets) -> tuple:
         raise ValueError(f'{solver._label()}: no assembled stiffness (kerr_coefficients needs an eigenfrequency solve)')
     material = np.asarray(material, dtype=np.float64)
     elements = np.flatnonzero(solid).astype(np.int64)
-    rule = tetrahedron_rule(_rule_degree(4 * (dofs.order - 1), None))
-    _, reference = lagrange_basis_3d(dofs.order, rule.points)
     nodal = [np.asarray(field, dtype=np.complex128).reshape(dofs.n_dofs, 3) for field in fields]
     used = sorted({token[0] for pair in pairs for token in pair}
                   | {token[0] for quartet in quartets for token in quartet})
     forces = [np.zeros(3 * dofs.n_dofs, dtype=np.complex128) for _ in pairs]
     totals = np.zeros(len(quartets), dtype=np.complex128)
-    for chunk, geometry in element_chunks_3d(dofs.mesh, elements):
+    for chunk, geometry, rule in rule_chunks_3d(dofs, elements, _rule_degree(4 * (dofs.order - 1), None)):
+        _, reference = lagrange_basis_3d(dofs.order, rule.points)
         gradients = piola_vectors_3d(reference, geometry)   # (m, q, n, 3)
         weights = _volume_weights(geometry, rule)            # (m, q)
         local = dofs.element_dofs[chunk]

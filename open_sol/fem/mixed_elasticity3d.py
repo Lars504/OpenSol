@@ -5,19 +5,19 @@ scipy inside functions."""
 # Weak form, signs and block layout: fem/mixed_elasticity.py header (B_ij = int N_p,i div N_u,j dV, M_p,g = int N_p N_p
 # dV over group g; [[A_uu, -B^T], [-B, -M_p / K*]] in x = [u; p]). Affine tetrahedra: div N_u = the sum of the normal
 # Voigt rows of strain_operator_3d (d N / d x on the x component, ...), built directly from the Piola gradients; the
-# rule of the elastic stiffness (degree 2 (order - 1)) integrates both blocks exactly. The pressure is P1 on the group's
-# nodes, continuous inside a group, duplicated on nodes shared by groups; group g's dofs are offsets[g] + the index of
-# its node in nodes[g].
+# rule of the elastic stiffness (degree 2 (order - 1)) integrates both blocks exactly; curved elements of an
+# isoparametric map take the P2 map of the displacement for the pressure too (rule + 2). The pressure is P1 on the
+# group's nodes, continuous inside a group, duplicated on nodes shared by groups; group g's dofs are offsets[g] + the
+# index of its node in nodes[g].
 from dataclasses import dataclass
 
 import numpy as np
 
 from .assembly import CsrAccumulator
-from .assembly3d import _rule_degree, _volume_weights, element_chunks_3d
+from .assembly3d import _rule_degree, _volume_weights, rule_chunks_3d
 from .elasticity import _basis_product_blocks
 from .elasticity3d import COMPONENTS, vector_dofs_3d
 from .elements3d import lagrange_basis_3d, piola_vectors_3d
-from .quadrature3d import tetrahedron_rule
 
 PRESSURE_LOCAL_3D = 4   # P1 pressure dofs per tetrahedron (its corners, mesh.tets order)
 
@@ -78,25 +78,24 @@ def pressure_space_3d(mesh, groups, n_groups) -> PressureSpace3D:
 
 def assemble_pressure_terms_3d(dofs, space, degree=None) -> tuple:
     """(B (n_p, 3 n_u) CSR, [M_p,g (n_p, n_p) CSR per group]) of a full-mesh vector Lagrange DofMap3D (P2; u rows
-    interleaved 3 d + component) and a PressureSpace3D on its mesh: per group its element chunks (element_chunks_3d),
+    interleaved 3 d + component) and a PressureSpace3D on its mesh: per group its element chunks (rule_chunks_3d),
     the Piola gradients once per chunk, a CsrAccumulator for B and one per group for M_p (never kept_pattern: group
     patterns would evict K's kept block pattern). Rule degree default 2 (order - 1), as the elastic stiffness."""
     if dofs.family != 'lagrange' or dofs.order not in (1, 2):
         raise ValueError('assemble_pressure_terms_3d needs a Lagrange P1 / P2 DofMap3D')
     if space.mesh is not dofs.mesh:
         raise ValueError('assemble_pressure_terms_3d: the pressure space and the displacement map need one mesh')
-    mesh = dofs.mesh
     n_u, n_p = COMPONENTS * dofs.n_dofs, space.n_dofs
-    rule = tetrahedron_rule(_rule_degree(2 * dofs.order - 2, degree))
-    _, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
-    pressure_basis = lagrange_basis_3d(1, rule.points, gradients=False)[0]   # (q, 4), the corners in mesh.tets order
+    rule_degree = _rule_degree(2 * dofs.order - 2, degree)
     # booked (estimate): COO batches of B ((4 x 3 n_local) float64 + 2 int32 per element) and of each M_p,g (16 float64
     # + 2 int32 per element) up to COO_BATCH_ENTRIES each, then the CSRs (float64 + int32 indices), host
     coupling = CsrAccumulator((n_p, n_u))
     masses = []
     for group, members in enumerate(space.elements):
         mass = CsrAccumulator((n_p, n_p))
-        for chunk, geometry in element_chunks_3d(mesh, members):
+        for chunk, geometry, rule in rule_chunks_3d(dofs, members, rule_degree):
+            _, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
+            pressure_basis = lagrange_basis_3d(1, rule.points, gradients=False)[0]   # (q, 4): mesh.tets corners
             gradients = piola_vectors_3d(reference_gradients, geometry)                  # (m, q, n, 3)
             weights = _volume_weights(geometry, rule)                                    # (m, q)
             count, points, n_local, _ = gradients.shape

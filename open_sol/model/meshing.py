@@ -178,7 +178,7 @@ class TriangleSizing:
     # tetrahedra with MeshSpec.sweep_axis 'z' (model.swept_meshing): 'z', and the float64 z node coordinates
     # [m] of the prism layers (graded_window_edges z, PML shell included); repr shows their sha1; '' / () elsewhere
     sweep_axis: str = ''
-    # tetrahedra: 2 = curved P2 element geometry (MeshSpec.geometry_order; mesher gmsh without sweep_axis), else 1
+    # tetrahedra: 2 = curved P2 element geometry (MeshSpec.geometry_order; mesher gmsh or sweep_axis z), else 1
     geometry_order: int = 1
     layer_edges: tuple | np.ndarray = field(default=(), repr=False)
     layer_edges_digest: str = ''
@@ -1611,11 +1611,12 @@ def tetrahedron_sizing(spec, mesh_spec, parameters, registry=None, shapes=None) 
 
 
 def _geometry_order(label, mesh, three_d, swept) -> int:
-    """MeshSpec geometry_order resolved: 2 only on gmsh tetrahedra without sweep_axis (ValueError otherwise), else 1."""
+    """MeshSpec geometry_order resolved: 2 on gmsh tetrahedra and swept layers (their nodes lie on the curved surfaces;
+    ValueError otherwise), else 1."""
     order = int(mesh['geometry_order'])
-    if order == 2 and not (three_d and mesh['mesher'] == 'gmsh' and not swept):
-        raise ValueError(f"{label}: geometry_order 2 (curved elements) needs kind 'tetrahedra' with mesher 'gmsh' and "
-                         "sweep_axis 'none'")
+    if order == 2 and not (three_d and (swept or mesh['mesher'] == 'gmsh')):
+        raise ValueError(f"{label}: geometry_order 2 (curved elements) needs kind 'tetrahedra' with mesher 'gmsh' or "
+                         "sweep_axis 'z' (the builtin split does not follow curved surfaces)")
     return order
 
 

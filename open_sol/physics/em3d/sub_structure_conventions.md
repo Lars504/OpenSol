@@ -410,8 +410,8 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   (untested), material-driven conversion of high-sigma materials into impedance walls.
 
 ## Curved elements (MeshSpec.geometry_order 2; fem sub file "Curved tetrahedra")
-- gmsh tetrahedra only (validate / meshing refuse the rest): `tetrahedral_meshing` snaps edge midpoints onto the
-  spheres and cylinder mantles of the gmsh Solids after the region tags; em_fdfd_3d's assembly (K, M, PML callables
+- gmsh and swept tetrahedra (validate / meshing refuse the builtin split): `tetrahedral_meshing` snaps edge midpoints
+  onto the curved surfaces of the Solids after the region tags; em_fdfd_3d's assembly (K, M, PML callables
   at the curved points), driven sources' moments (per-point maps; a dipole's affine locator coordinates go through
   `curved3d.p2_reference` first), field samples, impedance surfaces / resistive sheets and the far field follow the
   P2 map; flat-only (refused on curved faces): wave-port faces (`port_face_mesh`) and lumped ports

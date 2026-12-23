@@ -65,10 +65,11 @@ _ENTITY_LISTINGS = {'domain': domain_entities, 'boundary': boundary_entities, 'p
 # studies whose physics share one mesh (S7.2 1.2: they combine the physics' solutions on one grid)
 _ONE_MESH_STUDIES = (THERMAL_NOISE_STUDY, *OPTOMECHANICAL_STUDIES, NONLINEAR_STUDY)
 _GMSH_ENVIRONMENT = 'OPEN_SOL_GMSH'   # path of the gmsh program (MeshSpec.mesher 'gmsh'), else the PATH
-# physics types that honour geometry_order 2 (TetrahedronMesh.edge_midpoints): the Nedelec path of fem.assembly3d, and
-# the boundary panels / ray walls of fem.surface_triangles (sub-triangles on the P2 faces); every Lagrange assembler
-# (heat, potential, elasticity, magnetostatics, ...) stays affine
-_CURVED_GEOMETRY_TYPES = ('em_fdfd_3d', 'pressure_acoustics_bem_3d', 'ray_acoustics_3d')
+# physics types that honour geometry_order 2 (TetrahedronMesh.edge_midpoints): the Nedelec path of fem.assembly3d, the
+# quadratic solid on tetrahedra (DofMap3D.isoparametric), and the boundary panels / ray walls of fem.surface_triangles
+# (sub-triangles on the P2 faces); every other Lagrange physics (heat, potential, magnetostatics, ...) stays affine
+_CURVED_SOLID_TYPE = 'solid_mechanics_3d'   # discretization 'linear' stays affine too
+_CURVED_GEOMETRY_TYPES = ('em_fdfd_3d', _CURVED_SOLID_TYPE, 'pressure_acoustics_bem_3d', 'ray_acoustics_3d')
 
 
 def validate(spec, registry=None, mesh_estimate=None, mesh_error=None, memory_budget=None, host_budget=None,
@@ -1328,16 +1329,18 @@ class _Validator:
             self.warning(path, "polar_segments act only on kind 'tetrahedra' with sweep_axis 'z' and are ignored "
                                'here; set them to 0 (or set sweep_axis z for the polar footprint)')
         if mesh_spec.geometry_order not in (1, None) and not (mesh_spec.kind == TETRAHEDRON_MESH
-                                                              and mesh_spec.mesher == 'gmsh'
-                                                              and mesh_spec.sweep_axis != 'z'):
-            self.error(path, "geometry_order 2 (curved elements) needs kind 'tetrahedra' with mesher 'gmsh' and "
-                             "sweep_axis 'none'; set it to 1")
+                                                              and (mesh_spec.mesher == 'gmsh'
+                                                                   or mesh_spec.sweep_axis == 'z')):
+            self.error(path, "geometry_order 2 (curved elements) needs kind 'tetrahedra' with mesher 'gmsh' or "
+                             "sweep_axis 'z'; set it to 1")
         elif mesh_spec.geometry_order not in (1, None):
             affine = [physics.name for physics in self.spec.physics_on(mesh_spec.name)
-                      if physics.type not in _CURVED_GEOMETRY_TYPES]
+                      if physics.type not in _CURVED_GEOMETRY_TYPES
+                      or (physics.type == _CURVED_SOLID_TYPE and physics.settings.get('discretization') == 'linear')]
             if affine:
-                self.warning(path, f"geometry_order 2: only {' / '.join(_CURVED_GEOMETRY_TYPES)} use the "
-                                   f"curved elements; {', '.join(map(repr, affine))} on this mesh run on the straight "
+                self.warning(path, f"geometry_order 2: only {' / '.join(_CURVED_GEOMETRY_TYPES)} (a solid: quadratic "
+                                   f"discretization) use the curved elements; "
+                                   f"{', '.join(map(repr, affine))} on this mesh run on the straight "
                                    'elements (the node polyhedron) and pay for the curved mesh for nothing')
         if mesh_spec.face_sizes:
             if mesh_spec.kind != TETRAHEDRON_MESH:

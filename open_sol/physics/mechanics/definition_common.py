@@ -1514,7 +1514,7 @@ def stiffness_follows_state(context):
 
 
 # ---- reused sweep builds (SweepSpec.reuse_build; model.sweep_reuse) ----
-FOLLOWING_LOAD_NAMES = frozenset({'f_x', 'f_y', 'f_z', 't_x', 't_y', 't_z', 'u_x', 'u_y', 'u_z'})
+FOLLOWING_LOAD_NAMES = frozenset({'f_x', 'f_y', 'f_z', 't_x', 't_y', 't_z', 'pressure', 'u_x', 'u_y', 'u_z'})
 
 
 def following(params, names=FOLLOWING_LOAD_NAMES):

@@ -303,6 +303,11 @@ def tetrahedra_mode_weights(solver, number, weighting):
     geometry = tetrahedron_geometry(mesh, elements)
     points = geometry.points(rule.points)                                   # (m, q, 3)
     weights = rule.weights[None, :] * np.abs(geometry.determinant)[:, None]
+    if system.full.isoparametric:   # the curved elements of the solid: their P2 map at the same rule points
+        from ...fem.curved3d import curved_geometry
+        rows = np.flatnonzero(mesh.curved_elements()[elements])
+        bent = curved_geometry(mesh, elements[rows], rule.points)
+        points[rows], weights[rows] = bent.positions, rule.weights[None, :] * np.abs(bent.determinant)
     n_vector = 3 * system.n_dofs
     parts = []
     for part in _parts(resonance.displacement):

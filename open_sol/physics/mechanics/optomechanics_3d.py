@@ -35,10 +35,11 @@ kernels, the solid sampled by point location and the g0 table (host numpy)."""
 # Solid (modal_overlap_data kind 'tetrahedra'): every point is located in the solid's own mesh (it may be another mesh
 # of the same drawing). A side counts as solid when its side point lies in a stiff element; q_n = u . n at the sample
 # point from the polynomial of that side's element (side 0 when solid, else side 1, else 0; a point just outside the
-# element extrapolates its polynomial, affine Lagrange map as optomechanics_fem); strains at volume samples inside stiff
-# elements (0 elsewhere). Mirror planes (Symmetry features): the solid's modes are even about each plane, so g_om of the
-# drawn part is that of the whole body and m_eff = mirror_factor x Q^T M Q (coupling.mirror_factor, 2 per model mirror
-# plane). Rows as optomechanics_fem.coupling_row (Q = 1 at the peak dof; normalisation 'point' refused).
+# element extrapolates its polynomial, on the solid's own map: P2 in the curved elements of a quadratic solid);
+# strains at volume samples inside stiff elements (0 elsewhere). Mirror planes (Symmetry features): the solid's modes
+# are even about each plane, so g_om of the drawn part is that of the whole body and m_eff = mirror_factor x Q^T M Q
+# (coupling.mirror_factor, 2 per model mirror plane). Rows as optomechanics_fem.coupling_row (Q = 1 at the peak dof;
+# normalisation 'point' refused).
 import math
 from dataclasses import dataclass
 
@@ -454,7 +455,10 @@ class _LocatedLagrange:
     def __init__(self, dofs, elements, reference, gradient):
         self.dofs = dofs
         self.elements = np.asarray(elements, dtype=np.int64)
-        self.reference = np.asarray(reference, dtype=np.float64)
+        self.reference = np.asarray(reference, dtype=np.float64)   # affine coordinates (PointLocator3D)
+        if dofs.isoparametric:
+            from ...fem.curved3d import p2_located
+            self.reference = p2_located(dofs.mesh, self.elements, self.reference)
         self.gradient = bool(gradient)
         self.blocks = [(start, min(start + _CHUNK_POINTS, len(self.elements)))
                        for start in range(0, len(self.elements), _CHUNK_POINTS)]
@@ -470,12 +474,13 @@ class _LocatedLagrange:
             budget -= cost
 
     def _basis(self, start, stop):
-        from ...fem.elements3d import lagrange_basis_3d, tetrahedron_geometry
+        from ...fem.elements3d import lagrange_basis_3d
+        from ...fem.sampling3d import lagrange_inverses_3d
         elements = self.elements[start:stop]
         basis, reference_gradients = lagrange_basis_3d(self.dofs.order, self.reference[start:stop], self.gradient)
         physical = None
         if self.gradient:
-            inverse = tetrahedron_geometry(self.dofs.mesh, elements).inverse
+            inverse = lagrange_inverses_3d(self.dofs, elements, self.reference[start:stop])
             physical = np.einsum('pji,pnj->pni', inverse, reference_gradients)
         return np.array(basis), physical, self.dofs.element_dofs[elements]
 
