@@ -383,7 +383,8 @@ DIFFUSION_DIRECT_BACK_ENDS = ('auto', 'scipy_splu', 'cudss', 'cudss_mixed') + HO
 # DIFFUSION_DIRECT_BACK_ENDS); back_end 'auto' = cudss_mixed there on the gpu backend (B1a: the 3D factor dominates and
 # double runs ~12x the mixed factor time; a failing float32 factor is rejected early and remembered per pattern, H4).
 # preconditioner 'multigrid' (any precision, mixed included): the geometric V-cycle of physics.mechanics.multigrid3d on
-# the brick operator, opt-in until void / bilayer / graded cases pass with it
+# the brick operator, opt-in until void / bilayer / graded cases pass with it; on tetrahedra a pcg node runs static
+# states only, with 'multigrid' and 'double' (solvers.elastic_multigrid; physics.mechanics.definition_iterative_solid)
 CG_ELASTIC_3D_LINEAR_ROLE = SolverRole('spd', 'pcg', precisions=('single', 'double', 'mixed'),
                                        setting_choices={'preconditioner': ('jacobi', 'multigrid'),
                                                         'back_end': DIFFUSION_DIRECT_BACK_ENDS},

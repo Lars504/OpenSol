@@ -610,6 +610,11 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   the frequency response does not;
   mode solvers ask them on top of n + EXTRA_EIGENVALUES and drop them below RIGID_EIGENVALUE_FRACTION. Tensor meshes
   refuse free bodies.
+- Iterative static solve (a pcg 'linear' node with multigrid; `iterative_solid3d.py`, `definition_iterative_solid.py`,
+  solvers sub file "elastic_multigrid"; opt-in, no size limit): real positive definite static states only. A new
+  setting whose matrix is not that, or that asks `system.runtime` for a factor, goes into `refused_settings` and
+  `_refused_settings` (build and validation); a new feature is refused until it is in `_COMPATIBLE`. `system._solution`
+  then holds three values per kept node, not the free dofs.
 
 ## Waveguide ports (feature waveguide_port; `driven_terms3d.py`, `safe_modes3d.py`, `ports_fem3d.py`, `definition_ports3d.py`)
 - Overridable refusals of a port: a solid section that changes behind the plane, ill-conditioned launch loads

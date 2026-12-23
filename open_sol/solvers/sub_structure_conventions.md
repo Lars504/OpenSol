@@ -181,6 +181,20 @@ Root rules: structure_conventions.md "Solver roles".
   independent either: the strip heater (adaptation_tensor_strip_heater, to 1e-12) takes 32 / 42 / 64 / 98 iterations
   at 4e4 / 1.6e5 / 6.4e5 / 2.56e6 cells (not tried: W- or K-cycles). The guess stays a priori, the gap is the solver's.
 
+## elastic_multigrid (`ElasticMultigridSolver`; pcg 'multigrid' of a solid on tetrahedra)
+- Its own hierarchy beside multigrid.py (scalar unknowns, near-kernel = constants): node blocks 3 x 3, then 6 x 6 of the
+  rigid motions per aggregate, float64 throughout; shared are `aggregate_strong_links` and the CG of PCGSolver, which
+  gets the V-cycle as a callback. P2 operators pass the P1 inclusion as first prolongation (aggregating P2 nodes
+  directly would give denser coarse levels and mixes vertex and edge nodes of very different stiffness).
+- Built on the host; `_DeviceLevel` cycles CSR copies of the levels on the gpu, a twin of `_HostLevel`: change both.
+  Pre- and post-smoothing apply the same Chebyshev polynomial, so the V-cycle stays symmetric: CG needs that.
+- Held components of a kept node stay as zero rows with a filled diagonal (`node_block_operator`): vectors are padded
+  to three per node and must be 0 there.
+- Accepting a solve takes the residual computed anew and the energy-norm estimate; not converging raises, never a
+  warning. It stands in for DiffusionDirectSolver, and any factorisation method raises (`_DIRECT_ONLY`): a new method
+  callers ask of a direct runtime belongs in that list. Memory and op counts (`hierarchy_counts`) are guesses; the
+  iteration count of the pcg recipe is that of a scalar problem.
+
 ## line_block (`LineBlockSolver`; SolverType 'line_block', roles 'shifted' and opt-in 'linear')
 - One runtime serves several consumers: each passes `owner=` to set_operator / factorize_operators and re-binds only
   when `solver.owner` is another; any set_operator / factorize_operators / release invalidates the kept LineBlockFactors

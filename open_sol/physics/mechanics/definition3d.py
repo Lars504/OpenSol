@@ -70,6 +70,8 @@ from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALL
 from .definition_frequency_response import ADMITTANCE_FEATURE, FREQUENCY_RESPONSE_STUDY, frequency_response_issues
 from .definition_interface_layer import (SPRING_FEATURE, elastic_layer_feature, spring_held, spring_support_feature,
                                          with_interface_layers)
+from .definition_iterative_solid import (iterative_issues, iterative_memory, iterative_size_issues, iterative_solid,
+                                         iterative_steps, iterative_time)
 from .definition_ports3d import WAVEGUIDE_PORT_FEATURES, waveguide_port_time
 from .definition_gas_film import (FILM_MODEL_PARAMS, SLIDE_FILM, SLIDE_FILM_FEATURE, film_gas, film_model_issues,
                                   film_result, film_study_issues, gas_films, padded_pencil_items, pressure_films)
@@ -700,10 +702,12 @@ def _tensor_issues(vctx, physics_spec, settings_values, path):
     return issues
 
 
-def _linear_type_issues(vctx, physics_spec, path, tetrahedra):
+def _linear_type_issues(vctx, physics_spec, settings_values, path, tetrahedra):
     """Error for a 'linear' node of the type the mesh kind's system refuses at create (both fit the role): a
-    tetrahedron mesh factorises (sparse_direct only: system_fem3d), the rectangular-cell solid iterates matrix-free (pcg
-    only: solver_common)."""
+    tetrahedron mesh factorises (sparse_direct; pcg for static states: definition_iterative_solid), the rectangular-cell
+    solid iterates matrix-free (pcg only: solver_common)."""
+    if tetrahedra and iterative_solid(vctx.solvers(physics_spec)):
+        return iterative_issues(vctx, physics_spec, settings_values, path)
     resolved = (vctx.solvers(physics_spec) or {}).get('linear')
     needed = 'sparse_direct' if tetrahedra else 'pcg'
     if resolved is None or resolved.solver_type.name == needed:
@@ -731,6 +735,12 @@ def _tetrahedra_issues(vctx, physics_spec, settings_values, path):
         library = factor_label(host_direct_back_end(vctx.solvers(physics_spec), role='eigen'))
         where = 'the coupled pencil A - sigma M (eigen)' if piezoelectric else 'K - sigma M (eigen)'
     else:
+        if iterative_solid(vctx.solvers(physics_spec)):   # no factor, no size limit
+            from ...model.schema import solver_backend
+            factor_bytes = _TET_FILL_FACTOR[element_order(settings_values)] * host_real_lu_bytes(unknowns, dimensions=3)
+            return iterative_size_issues(settings_values, mesh, path, unknowns,
+                                         _tetrahedra_entries(settings_values, mesh, vctx.spec), factor_bytes,
+                                         solver_backend(vctx.spec) == 'gpu')
         resolved = (vctx.solvers(physics_spec) or {}).get('linear')
         if resolved is not None and resolved.values.get('back_end') in CUDSS_BACK_ENDS:
             return []   # a cuDSS LDL^T / Cholesky of the 'linear' role guards its own device memory
@@ -1057,7 +1067,7 @@ def _validate_solid_3d_rules(vctx, physics_spec, settings_values, path, tetrahed
     issues.extend(model_mirror_issues(vctx, physics_spec, path, FACES_3D))
     issues.extend(_electrode_edge_issues(vctx, physics_spec, settings_values, path))
     issues.extend(_squeeze_film_issues(vctx, physics_spec, settings_values, tetrahedra))
-    issues.extend(_linear_type_issues(vctx, physics_spec, path, tetrahedra))
+    issues.extend(_linear_type_issues(vctx, physics_spec, settings_values, path, tetrahedra))
     if tetrahedra:
         issues.extend(_tetrahedra_issues(vctx, physics_spec, settings_values, path))
         element_name = f"{settings_values.get('discretization', 'quadratic')} tetrahedron"
@@ -1517,6 +1527,11 @@ def _tetrahedra_time_estimate(settings_values, mesh, context):
     if nonlinear:   # every static solve is a Newton loop: a tangent factor per iteration
         return _newton_time(settings_values, mesh, context, unknowns, scales, solves, kind, per_step)
     refactor = stiffness_follows_state(context)
+    if iterative_solid(context.solvers):
+        return iterative_time(settings_values, mesh, context, unknowns, scales['nnz'], solves=solves, solves_kind=kind,
+                              factorizations=solves if refactor else 1.0,
+                              factorizations_kind=kind if refactor else 'exact', per_step=per_step,
+                              factorizations_per_step=per_step and refactor, warm_start=per_step and not refactor)
     # system_fem3d's DiffusionDirectSolver factorises the host K_ff: planned from it, later ones upload its values
     # (piezoelectric: PiezoSystem's own host route)
     return context.solver_work('linear', unknowns=unknowns, solves=solves, **scales,
@@ -1687,7 +1702,8 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
     frequency_response = context.spec.study.type == FREQUENCY_RESPONSE_STUDY
     # static / Newton solves by the 'linear' runtime: every study but frequency_response, an eigenfrequency study only
     # for the static state of its pencils (geometric nonlinearity, or stress stiffening: solve_static_state)
-    static_solve = not frequency_response and (
+    iterative = iterative_solid(context.solvers)   # static states only: no factor (definition_iterative_solid)
+    static_solve = not frequency_response and not iterative and (
         not eigenfrequency or _newton_static(settings_values)
         or _static_state_solved(settings_values, context, context.spec.study.type == EIGENFREQUENCY_STUDY))
     resolved = (context.solvers or {}).get('linear')
@@ -1937,6 +1953,12 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
             parts['factor'] += factor_items
         parts['reduced'] = reduced_sweep_memory_items(context, factored, factored_entries)   # adaptive / modal
         host_items.extend(parts['reduced'])
+    elif iterative:
+        held, passing, setup, solving = iterative_memory(settings_values, mesh, factored, factored_entries, on_gpu)
+        run_items += held
+        host_items.extend(passing)
+        parts['factor'] += setup
+        parts['solve'] += solving
     elif host_factor:
         what = 'the coupled operator' if piezoelectric else 'K'
         # piezoelectric: the coupled operator is real symmetric indefinite (LDL^T on MUMPS / PARDISO as well)
@@ -2030,6 +2052,9 @@ def _tetrahedra_method(settings_values, context, parts, viscoelastic_steps, *, u
                                    tangent_work=(TANGENT_ITEM, DEVICE_TANGENT_ITEM),
                                    factor=item_labels(parts['factor']), solve=item_labels(parts['solve']),
                                    tangent_update=settings_values['tangent_update'])
+    elif iterative_solid(context.solvers):
+        solve_steps = iterative_steps(context, settings_values, unknowns=unknowns, setup=item_labels(parts['factor']),
+                                      iterate=item_labels(parts['solve']), refactorised=refactorised)
     else:
         solve_steps = direct_static_steps(back_end, factor=item_labels(parts['factor']),
                                           solve=item_labels(parts['solve']), refactorised=refactorised)
@@ -2626,8 +2651,9 @@ SOLID_MECHANICS_3D = PhysicsType(
                 'preconditioned by one multigrid V-cycle (or block Jacobi) per vector and iteration, its own residual '
                 'tolerance setting the accuracy (frequency error ~ its square), 9 system-size vectors per block row. '
                 'Tetrahedron mesh: Lagrange elements (setting discretization; linear P1 locks in bending and toward '
-                'poisson_ratio 0.5) on the elements with stiffness (a PML shell is void), sparse_direct; state() and '
-                'coupled slots one value per element (centroid), displayed fields nodal (strain / stress '
+                'poisson_ratio 0.5) on the elements with stiffness (a PML shell is void), sparse_direct (or, for '
+                'static states whose factor does not fit in memory, a pcg node with preconditioner multigrid); state() '
+                'and coupled slots one value per element (centroid), displayed fields nodal (strain / stress '
                 'node-averaged: an interface smears over one element). MeshSpec geometry_order 2 with quadratic: '
                 'elements at curved surfaces take the P2 map in stiffness, mass, loads, strains and stresses (host '
                 'assembly, also of Newton tangents); linear ones and coupled acoustics keep straight elements. '
@@ -2720,6 +2746,7 @@ def _selftest_cases():
     from .selftests_fem3d import FEM_3D_CASES
     from .selftests_free_modes3d import FREE_MODES_3D_CASES
     from .selftests_frequency_response_3d import FREQUENCY_RESPONSE_3D_CASES
+    from .selftests_large_solids import LARGE_SOLID_CASES
     from .selftests_mesh_symmetry3d import MESH_SYMMETRY_3D_CASES
     from .selftests_nonlinear3d import NONLINEAR_3D_CASES
     from .selftests_piezo_fem3d import PIEZO_FEM_3D_CASES
@@ -2749,6 +2776,7 @@ def _selftest_cases():
             + FRAME_MODAL_CASES_3D
             + PROCESS_STEP_CASES_3D
             + REDUCED_MODEL_CASES_3D
+            + LARGE_SOLID_CASES
             + PIEZO_PML_3D_CASES)
 
 

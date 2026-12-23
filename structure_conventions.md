@@ -42,7 +42,8 @@ open_sol/
 │                    # acoustics, fluid, magnetic, particles (charged_particle_tracing in the static fields of
 │                    # other physics), pde (coefficient_form_pde: equations written as coefficient expressions), ale
 │                    # (moving_mesh)
-├── solvers/         # solver roles, SolverTypes (definition.py) and the role runtimes (pcg + multigrid, line_block,
+├── solvers/         # solver roles, SolverTypes (definition.py) and the role runtimes (pcg + multigrid,
+│                    # elastic_multigrid: static solids on tetrahedra, line_block,
 │                    # sparse_direct + diffusion_direct, banded, arpack_shift_invert, block_eigen, cudss_factor,
 │                    # host_direct, explicit_kernels, reduced_basis of wavelength sweeps, nedelec_krylov: p-multigrid
 │                    # GMRES of the 3D Nedelec driven solves; device_matrices: device copies of host matrices for

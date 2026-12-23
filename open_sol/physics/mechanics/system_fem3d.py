@@ -36,19 +36,26 @@ class ElasticFEMSystem3D(DirectElasticSystem):
 
     def __init__(self, mesh, order, label, linear_solver=None, backend='cpu'):
         from ...solvers.diffusion_direct import DiffusionDirectSolver
+        from ...solvers.pcg import PCGSolver
         from ...solvers.sparse_direct import SparseDirectSolver
         if order not in (1, 2):
             raise ValueError(f'{label()}: element order must be 1 or 2, got {order!r}')
         if linear_solver is None:   # scripts: the tetrahedra Automatic (host SuperLU)
             linear_solver = SparseDirectSolver(backend=backend)
-        if not isinstance(linear_solver, SparseDirectSolver):
-            raise ValueError(f'{label()}: a solid on a tetrahedron mesh solves with the sparse_direct linear solver, got '
-                             f'{type(linear_solver).__name__}: assign Automatic or a sparse_direct node')
+        self.iterative = isinstance(linear_solver, PCGSolver)   # CG with the multigrid of iterative_solid3d
+        if not (self.iterative or isinstance(linear_solver, SparseDirectSolver)):
+            raise ValueError(f'{label()}: a solid on a tetrahedron mesh solves with the sparse_direct linear solver '
+                             f'(or pcg with multigrid), got {type(linear_solver).__name__}: assign Automatic or a '
+                             'sparse_direct node')
         if linear_solver.backend != backend:
             raise ValueError(f'{label()}: the linear solver runs on the {linear_solver.backend} backend, the mesh on the '
                              f'{backend} one')
-        self.runtime = linear_solver
-        self.linear_solver = DiffusionDirectSolver(linear_solver)   # PCGSolver protocol: factorize / solve
+        if self.iterative:
+            from ...solvers.elastic_multigrid import ElasticMultigridSolver
+            self.runtime = self.linear_solver = ElasticMultigridSolver(linear_solver)
+        else:
+            self.runtime = linear_solver
+            self.linear_solver = DiffusionDirectSolver(linear_solver)   # PCGSolver protocol: factorize / solve
         self.linear_solver.label = label
         self.mesh = mesh
         self.order = int(order)
@@ -227,6 +234,12 @@ class ElasticFEMSystem3D(DirectElasticSystem):
     def _static_matrix(self):
         return self.static_operator
 
+    def _solve_free(self, rhs) -> np.ndarray:
+        if not self.iterative:
+            return super()._solve_free(rhs)
+        from .iterative_solid3d import solve_free
+        return solve_free(self, rhs)
+
     def _periodic_layout(self):
         """A Bloch cell (any phase): (P, kept) of the phase-1 periodic static cell (the relaxed prestress is periodic:
         the pencils' phase is that of the vibration, not of the static state), with gauge pins on its free rigid
@@ -318,8 +331,9 @@ class ElasticFEMSystem3D(DirectElasticSystem):
         """One line: elements, free dofs and the factor of the last assembly ('' before one)."""
         if self.free is None:
             return ''
+        solved = self.linear_solver.summary() if self.iterative else factor_text(self.runtime)
         return (f'P{self.order} elasticity on {int(self.solid.sum()):,} tetrahedra: {int(self.free.sum()):,} free dofs, '
-                f'{factor_text(self.runtime)}')
+                f'{solved}')
 
     # ---- rigid-mode check ----
     def _rigid_regions(self, held, bloch):

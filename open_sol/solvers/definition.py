@@ -3,8 +3,8 @@
 after model.study, before the physics definitions."""
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..model.schema import Issue, Param, solver_backend
-from . import (arpack_shift_invert, banded, block_eigen, direct_estimates, explicit_kernels, host_direct, line_block,
-               multigrid, nedelec_krylov, pcg, sparse_direct)
+from . import (arpack_shift_invert, banded, block_eigen, direct_estimates, elastic_multigrid, explicit_kernels,
+               host_direct, line_block, multigrid, nedelec_krylov, pcg, sparse_direct)
 from .roles import SolverType
 
 _TOLERANCE_FLOOR = pcg.FLOAT32_TOLERANCE_FLOOR
@@ -155,14 +155,20 @@ PCG_PARAMS = (
                'jacobi. solid_mechanics_3d on a tensor mesh (any precision; not Automatic): geometric multigrid '
                'V(2,2) on the brick operator, each iteration ~6-8 block-Jacobi iterations, the hierarchy ~1/6 of '
                'the system arrays; a solve that stalls or needs far more iterations than expected (thin solids in '
-               'void, strong stiffness contrast or grading) switches that solid to block Jacobi with a warning.',
+               'void, strong stiffness contrast or grading) switches that solid to block Jacobi with a warning. '
+               'solid_mechanics_3d on tetrahedra (required there, precision double; not Automatic, which factorises): '
+               'algebraic multigrid on the six rigid motions of node groups (quadratic elements: first the linear '
+               'ones on the same mesh), for linear static solves of models whose factor does not fit in memory; a '
+               'solve is accepted on its true residual and an estimated energy-norm error (100 x the tolerance), else '
+               f'the run stops with an error; max_iterations 0 = {elastic_multigrid.AUTO_MAX_ITERATIONS} there. '
+               'Iterations grow for poisson_ratio near 0.5, flat elements and thin parts.',
           tip='How the iterative solver is sped up.\n\n'
               '- Jacobi (diagonal): divides each equation by its diagonal term; light per step; suits small or '
               'uniform meshes and time-stepped heat.\n'
               '- Multigrid: also corrects the solution on coarser copies of the mesh, so far fewer steps on large or '
               'strongly graded meshes and with very different materials; heat and electric or magnetic field models '
-              '(not with mixed precision) and 3D solid mechanics on a regular grid. The automatic solver of the field '
-              'models uses it.'),
+              '(not with mixed precision) and 3D solid mechanics (on a tetrahedron mesh: for large static models, much '
+              'less memory than the automatic solver). The automatic solver of the field models uses it.'),
 )
 
 
@@ -173,6 +179,7 @@ def _create_pcg(ctx, request):
                            label=lambda: f"{request.physics_name} {request.role} solver", backend=request.backend,
                            preconditioner=values['preconditioner'])
     solver.iteration_owner = (request.physics_name, request.role)
+    solver.automatic_limit = not values['max_iterations']   # elastic_multigrid takes its own limit then
     return solver
 
 
@@ -200,8 +207,9 @@ PCG = SolverType(
                 'heat, electric_currents, electrostatics, magnetostatics, solid_mechanics, solid_mechanics_3d), '
                 'warm-started from the previous solve, on both backends. Automatic is pcg with the defaults below '
                 'except the preconditioner (see it); on triangle and tetrahedron meshes Automatic is sparse_direct '
-                'and pcg opt-in (solid_mechanics_3d on tetrahedra: sparse_direct only). To change a setting add a '
-                'pcg node and assign it (physics solvers {"linear": "<node name>"}).',
+                'and pcg opt-in (solid_mechanics_3d on tetrahedra: static states only, with preconditioner multigrid '
+                'and precision double). To change a setting add a pcg node and assign it (physics solvers {"linear": '
+                '"<node name>"}).',
     summary='Iterative solver for diffusion and elasticity problems: fast and memory-light on large meshes.',
     operators=('spd',), backends=('gpu', 'cpu'), precisions=('double', 'single', 'mixed'),
     grids=(TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH),

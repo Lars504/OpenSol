@@ -56,6 +56,7 @@ from .fields3d import (ELECTRIC_OUTPUT_ARRAYS_3D, ENERGY_OUTPUT_ARRAYS_3D, HARMO
 from .driven_terms3d import ElasticBoundaryTerm3D, ElasticTermInputs, scattering_record
 from .frequency_response import REACTION_WORK, FrequencyPoint
 from .gas_film import FilmGeometry, harmonic_system
+from .iterative_solid3d import check_solid
 from .materials import (DENSITY_SCHEMA, ELECTROMECHANICAL_ARRAYS_3D, EXPANSION_ARRAYS, ISOTROPIC_PATTERN_3D,
                         LOSS_ARRAYS, MECHANICAL_SCHEMA, PERMITTIVITY_TENSOR_ARRAYS_3D, PIEZO_DEFAULTS_3D,
                         PIEZO_TENSOR_ARRAYS_3D, PRESTRESS_ARRAYS_3D, PRESTRESS_NAMES, PYROELECTRIC_ARRAYS,
@@ -249,6 +250,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             domain.materials.add_properties(PIEZO_DEFAULTS_3D)   # no-op for the arrays a material allocated
         self.system = ElasticFEMSystem3D(domain.mesh, self.order, self._label, self.linear_solver,
                                          backend=domain.backend.name)
+        check_solid(self)   # an iterative linear solver: static states of a real positive definite stiffness only
         if any(self.periodic):
             try:
                 self.system.bloch = bloch_cell_3d(self.system.full, self.periodic, self.bloch_k)
