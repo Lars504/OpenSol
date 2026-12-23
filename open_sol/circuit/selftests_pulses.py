@@ -9,7 +9,7 @@ import numpy as np
 
 from .selftests import _close, _raises
 
-# Tolerances (relative unless named otherwise) and why; estimated, not yet calibrated by a run:
+# Tolerances (relative unless named otherwise) and why:
 _EXACT = 1e-10          # closed forms the scheme reproduces to round-off (linear propagation, sums)
 _SPLIT_STEP = 1e-4      # the old split step at h = L_D / 400: its own error ~1e-5 of the peak amplitude
 _SOLITON = 1e-6         # fundamental soliton over 2 L_D at 1e-10 per step

@@ -111,6 +111,12 @@ _INDEX_REFERENCES = (
     ('indium_phosphide', 'eps_r', 1.55e-6, 3.167, 5e-3, 'InP at 1.55 um (commonly quoted)'),
     ('germanium_4um', 'eps_r', 10.6e-6, 4.0026, 2e-3, 'Ge at 10.6 um (infrared optics suppliers)'),
     ('pmma', 'eps_r', 587.56e-9, 1.4905, 5e-4, 'PMMA n_d (polymer tables)'),
+    ('kdp_z_cut_1064nm', 'eps_r', 589.3e-9, 1.5095, 5e-4, 'KDP n_o at the sodium D line (crystal tables)'),
+    ('kdp_z_cut_1064nm', 'eps_zz', 589.3e-9, 1.4684, 5e-4, 'KDP n_e at the sodium D line (crystal tables)'),
+    ('zinc_germanium_phosphide_z_cut_4um', 'eps_r', 4.0e-6, 3.1223, 5e-3, 'ZnGeP2 n_o at 4 um (crystal suppliers)'),
+    ('zinc_germanium_phosphide_z_cut_4um', 'eps_zz', 4.0e-6, 3.1608, 5e-3, 'ZnGeP2 n_e at 4 um (crystal suppliers)'),
+    ('gallium_selenide_z_cut', 'eps_r', 10.6e-6, 2.6975, 3e-3, 'GaSe n_o at 10.6 um (crystal suppliers)'),
+    ('gallium_selenide_z_cut', 'eps_zz', 10.6e-6, 2.3745, 5e-3, 'GaSe n_e at 10.6 um (crystal suppliers)'),
 )
 _FORMULA_PROPERTY_TOLERANCE = 1e-4   # |sqrt(library eps) - formula n| at the entry's wavelength (silica: rounded eps_r)
 _FORMULA_TABLE_TOLERANCE = 2e-4      # |table n interpolated at the entry's wavelength - formula n|

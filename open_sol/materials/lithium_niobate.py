@@ -1,6 +1,16 @@
 """Library materials LITHIUM_NIOBATE_Z_CUT / _X_CUT: uniaxial lithium niobate films at 1.55 um (n_o / n_e along the
 optic axis), thermal, elastic and DC data, clamped Pockels coefficients (z cut: for a field along z, 3D models)."""
-from ._base import Material
+from ._base import Material, NonlinearData, SecondOrderData
+
+
+def _nonlinear(optic_axis):
+    """Second-order data of congruent lithium niobate for an entry with its optic axis along `optic_axis`."""
+    return NonlinearData(chi2=SecondOrderData(
+        '3m', {'d22': 2.1e-12, 'd31': -4.6e-12, 'd33': -25.2e-12}, wavelength=1.064e-6, optic_axis=optic_axis,
+        uncertainty='d33 about 10 % (older tables: -27e-12 to -34e-12 m/V); d33 falls to about 20e-12 m/V for SHG of '
+                    '1.31 um and further at 1.55 um',
+        reference='d31, d33: Shoji et al., J. Opt. Soc. Am. B 14, 2268 (1997), congruent, 1.064 um; d22 and the signs '
+                  "(d22 opposite to d31 and d33): handbook values (Nikogosyan, 'Nonlinear Optical Crystals', 2005)"))
 
 
 LITHIUM_NIOBATE_Z_CUT = Material(
@@ -36,6 +46,7 @@ LITHIUM_NIOBATE_Z_CUT = Material(
             "To change the out-of-plane value, edit 'Relative permittivity, z (out of plane)', not 'Relative "
             "permittivity'.\n\n"
             'Carries the electro-optic (Pockels) coefficients for a field applied along z, used in 3D models only.',
+    nonlinear=_nonlinear('z'),
 )
 
 LITHIUM_NIOBATE_X_CUT = Material(
@@ -65,4 +76,5 @@ LITHIUM_NIOBATE_X_CUT = Material(
             'along x, 2.211 along y and z.\n\n'
             'Carries the electro-optic (Pockels) coefficients for a field applied along x, as between electrodes on '
             'either side of a waveguide running along y.',
+    nonlinear=_nonlinear('x'),
 )

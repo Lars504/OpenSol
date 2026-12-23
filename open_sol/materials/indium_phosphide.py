@@ -1,6 +1,6 @@
 """Library material INDIUM_PHOSPHIDE: InP at 1.55 um from the Pettit and Turner 1965 Sellmeier formula (0.95-10 um
 table for nk_fit), with thermal, elastic and drift-diffusion data."""
-from ._base import Material
+from ._base import Material, NonlinearData, ThirdOrderData
 from .index_formulas import IndexFormula, sellmeier
 
 # band edges at 300 K [eV] (Ioffe): the InGaAs(P) entries place theirs against these (ingaasp.lattice_matched_affinity)
@@ -12,6 +12,11 @@ INDIUM_PHOSPHIDE_AFFINITY = 4.38
 INDIUM_PHOSPHIDE_INDEX = IndexFormula(
     sellmeier(7.255, ((2.316, 0.6263 ** 2), (2.765, 32.935 ** 2))), 0.95, 10.0,
     'Pettit and Turner, J. Appl. Phys. 36, 2081 (1965), room temperature')
+INDIUM_PHOSPHIDE_NONLINEAR = NonlinearData(chi3=ThirdOrderData(
+    n2=1.8e-17, tpa_beta=0.0, wavelength=2.0e-6, index=round(INDIUM_PHOSPHIDE_INDEX.index(2.0e-6), 4),
+    uncertainty='a single source (2.4e-17 m^2/W at 3.9 um there); sources for GaAs differ by nearly a factor of two',
+    reference='Ensley and Bambha, Opt. Express 27, 37940 (2019), 2.0 um, 100 fs Z-scan',
+    half_gap_wavelength=1.845e-6))   # 2 h c / 1.344 eV
 
 INDIUM_PHOSPHIDE = Material(
     name='indium_phosphide',
@@ -46,4 +51,5 @@ INDIUM_PHOSPHIDE = Material(
             'For other wavelengths (950 nm to 10 micrometres) add a tabulated-data fit pole. Undoped: set an '
             'electrical conductivity for doped material.',
     nk_table=INDIUM_PHOSPHIDE_INDEX.nk_table(),
+    nonlinear=INDIUM_PHOSPHIDE_NONLINEAR,
 )

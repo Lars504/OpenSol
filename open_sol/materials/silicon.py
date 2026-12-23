@@ -1,8 +1,14 @@
 """Library material SILICON: crystalline silicon at 1.55 um (n = 3.476) with thermal, elastic, photoelastic and
 drift-diffusion data and its Green 2008 n, k table."""
-from ._base import Material
+from ._base import Material, NonlinearData, ThirdOrderData
 from .nk_data import SILICON_GREEN_2008
 
+SILICON_NONLINEAR = NonlinearData(chi3=ThirdOrderData(
+    n2=4.84e-18, tpa_beta=7.9e-12, wavelength=1.55e-6, index=3.476,
+    uncertainty='published n2 near 1.55 um spreads from about 2.4e-18 to 6e-18 m^2/W, tpa_beta by tens of '
+                'percent; both depend on the direction of the field in the cubic crystal',
+    reference='n2: Bristow et al., Appl. Phys. Lett. 90, 191104 (2007), 1.55 um, 200 fs Z-scan; tpa_beta: Dinu et '
+              'al., Appl. Phys. Lett. 82, 2954 (2003), 1.54 um'))
 
 SILICON = Material(
     name='silicon',
@@ -35,4 +41,5 @@ SILICON = Material(
             'silicon (250 to 1450 nm) add a tabulated-data fit pole. Undoped: set an electrical conductivity for '
             'doped silicon.',
     nk_table=SILICON_GREEN_2008,
+    nonlinear=SILICON_NONLINEAR,
 )

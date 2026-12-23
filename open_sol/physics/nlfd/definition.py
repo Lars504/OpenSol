@@ -33,6 +33,8 @@ from ..em.definition_conducting_sheet import sheet_conductivity_from_values
 from ..em.definition_design import design_region_feature
 from ..em.definition_fdfd import EM_FDFD_EZ, EM_FDFD_HZ, direct_solver_issues, fdfd_assembly_ops
 from ..em.definition_feature_validation import bloch_period_line_issues, conducting_sheet_line_issues
+from ..em.library_nonlinear import (MATERIAL_CHOICE, check_library_data, validated_library_values, with_library_chi2,
+                                    with_library_chi3)
 from ..em.materials import EM_MATERIAL_SCHEMAS, GYRATION_Z
 from ..em.memory_estimates import ASSEMBLY_PHASE, fdfd_memory_estimate
 from ..em.placement import PERMITTIVITY_SLOTS
@@ -41,6 +43,9 @@ from .definition_sheets import SHEET_NONLINEARITY, SURFACE_CHI2, sheet_mixing_te
 from .iteration import (ANDERSON_GRAM_CHUNK, GMRES_MAX_ITERATIONS, GMRES_RESTART, ITERATION_METHODS,
                         NEWTON_BUFFERS)
 from .media import CarrierModel
+from .media_params import (CHI3_RATIOS, CLASS_CHOICES, CLASS_FROM_MATERIAL_HELP, CLASS_LABELS, GENERAL, ORIENTED,
+                           STRENGTH_FROM_MATERIAL_HELP, STRENGTH_LABELS, TENSOR_CHOICES, TENSOR_GENERAL_HELP,
+                           TENSOR_LABELS, chi3_in_crystal_axes)
 from .mixing import (POLARIZATIONS, ChannelSpec, MediumTensor, build_mixing_table, describe_mixing,
                      inexact_term_issues, resolve_channels, solve_order, source_text)
 from .renderer import NONLINEAR_FIELD_INFOS
@@ -51,8 +56,8 @@ from .selftests import NLFD_TEMPLATES
 from .selftests_adjoint import ADJOINT_TEMPLATES
 from .selftests_sheets import SHEET_TEMPLATES
 from .solver import COUPLING_MODES, NonlinearHarmonicPhysics
-from .tensors import (CRYSTAL_CLASSES, CUT_ROTATIONS, chi2_from_voigt, chi3_cubic, chi3_from_n2_beta, chi3_isotropic,
-                      euler_rotation, kleinman_asymmetry, n2_beta_from_chi3, rotate_tensor, voigt_matrix)
+from .tensors import (CRYSTAL_CLASSES, CUT_ROTATIONS, chi2_from_voigt, chi3_from_n2_beta, euler_rotation,
+                      kleinman_asymmetry, n2_beta_from_chi3, rotate_tensor, voigt_matrix)
 
 TYPE_NAME = 'em_fdfd_nonlinear'
 _CHANNEL_FEATURE = 'harmonic_channel'
@@ -159,25 +164,33 @@ def _raw_flag(feature, name):
     return bool(feature.params.get(name)) if isinstance(feature.params, dict) else False
 
 
-def _media_tensors(vctx_values, physics_spec, channels):
+def _media_tensors(vctx_values, physics_spec, channels, spec):
     """[MediumTensor] of the enabled chi2 / chi3 media and nonlinear sheets whose values resolve (vctx_values(params,
-    raw) -> dict | None; chi3 n2 / beta at n0 = background_index or 1 (a direct chi3 unscaled, as the build), the
-    reference omega from `channels` when not given)."""
+    raw) -> dict | None; library data of the ModelSpec `spec` filled in; chi3 n2 / beta at n0 = background_index or 1 (a
+    direct chi3 unscaled, as the build), the reference omega from `channels` when not given). A medium whose tensor or
+    library data fail is left out: its own validate reports it."""
     media = []
     for feature in _medium_features(physics_spec):
         raw = feature.params if isinstance(feature.params, dict) else {}
         if feature.type == _CHI2_FEATURE:
             values = vctx_values(CHI2_MEDIUM_PARAMS, raw)
             if values is not None:
-                media.append(MediumTensor.from_tensor(feature.name, 2, chi2_tensor(values)))
+                try:
+                    tensor = chi2_tensor(with_library_chi2(spec, feature.selection, values))
+                except ValueError:
+                    continue
+                media.append(MediumTensor.from_tensor(feature.name, 2, tensor))
             continue
         values = vctx_values(CHI3_MEDIUM_PARAMS, raw)
         if values is not None and channels:
+            try:
+                values = with_library_chi3(spec, feature.selection, values)
+                tensor = chi3_tensor(values, medium_reference_omega(values, channels))
+            except ValueError:
+                continue
             n0 = (values['background_index'] if values['strength'] == 'n2_beta'
                   and values['background_index'] is not None else 1.0)
-            media.append(MediumTensor.from_tensor(
-                feature.name, 3, chi3_tensor(values, medium_reference_omega(values, channels)) * n0 ** 2,
-                chi3_process_scales(values)))
+            media.append(MediumTensor.from_tensor(feature.name, 3, tensor * n0 ** 2, chi3_process_scales(values)))
     return media + sheet_mixing_tensors(vctx_values, physics_spec)   # the solver's order: media, then sheets
 
 
@@ -205,10 +218,8 @@ def chi3_xxxx(values, reference_omega, background_index=1.0):
 
 def chi3_tensor(values, reference_omega):
     """(3, 3, 3, 3) chi(3) [m^2/V^2] in model axes (n2 / beta with n0 = 1: the solver scales by n0^2 per cell)."""
-    chi_xxxx = chi3_xxxx(values, reference_omega)
-    if values['tensor'] == 'isotropic':
-        return chi3_isotropic(chi_xxxx)
-    return rotate_tensor(chi3_cubic(chi_xxxx, values['anisotropy']), _rotation(values))
+    tensor = chi3_in_crystal_axes(values, chi3_xxxx(values, reference_omega))
+    return tensor if values['tensor'] == 'isotropic' else rotate_tensor(tensor, _rotation(values))
 
 
 def _rotation(values):
@@ -217,7 +228,15 @@ def _rotation(values):
     return CUT_ROTATIONS[values['orientation']]
 
 
+def _input_wavelengths(channels):
+    """Vacuum wavelengths [m] of the input channels."""
+    return [2.0 * math.pi * C0 / channel.omega for channel in channels if channel.rank == 0]
+
+
 def _apply_chi3_medium(ctx, solver, feature_spec, values, selection):
+    if values['strength'] == MATERIAL_CHOICE:
+        check_library_data(ctx, feature_spec.selection, 3, _input_wavelengths(solver.channels))
+        values = with_library_chi3(ctx.spec, feature_spec.selection, values)
     mask = ctx.domain_mask(selection.entities)
     reference_omega = medium_reference_omega(values, solver.channels)
     background_index = values['background_index']
@@ -246,19 +265,27 @@ def _complex_text(value):
 
 
 def _validate_chi3_medium(vctx, physics_spec, feature_spec, values):
-    """Warning for chi3 = 0; info with chi_xxxx and its n2 / beta (or the per-cell n0 rule) at the reference, the
-    per-process / Miller factors and the free carriers (warnings: no lifetime, no TPA)."""
+    """Library data and their checks (strength 'material'); error for a bad component table; warning for chi3 = 0; info
+    with chi_xxxx and its n2 / beta (or the per-cell n0 rule) at the reference, the per-process / Miller factors and the
+    free carriers (warnings: no lifetime, no TPA)."""
     path = feature_path(physics_spec, feature_spec)
     channels, _ = _model_channels(physics_spec, vctx.parameters)
-    if not channels:
-        return []
+    values, issues = validated_library_values(
+        vctx.spec, path, feature_spec.selection, values, 3, _input_wavelengths(channels or ()),
+        rescaled=values['miller_scaling'], replaced={'background_index': None, 'reference_wavelength': None})
+    if values is None or not channels:
+        return issues
     omega = medium_reference_omega(values, channels)
     wavelength_nm = 2.0 * math.pi * C0 / omega * 1e9
     n0 = values['background_index']
     chi_xxxx = chi3_xxxx(values, omega, 1.0 if n0 is None else n0)
-    if chi_xxxx == 0:
-        return [Issue('warning', path, 'chi3 is 0 (n2 = tpa_beta = 0, or chi3_real = chi3_imag = 0): the medium '
-                                       'couples nothing')]
+    try:
+        tensor = chi3_tensor(values, omega)
+    except ValueError as exc:
+        return issues + [Issue('error', path, str(exc))]
+    if not abs(tensor).max() > 0.0:
+        return issues + [Issue('warning', path, 'chi3 is 0 (n2 = tpa_beta = 0, chi3_real = chi3_imag = 0, or ratios of '
+                                                '0): the medium couples nothing')]
     if values['strength'] == 'chi3':
         text = f'chi_xxxx = {_complex_text(chi_xxxx)} m^2/V^2'
         if n0 is not None:
@@ -277,15 +304,20 @@ def _validate_chi3_medium(vctx, physics_spec, feature_spec, values):
     if values['miller_scaling']:
         process_text += (f"; Miller's rule relative to SPM at {wavelength_nm:.4g} nm (chi1 per channel evaluated at "
                          'build, the run log lists the scaled factors)')
-    issues = [Issue('info', path, f'{text}; {process_text}')]
-    if chi_xxxx.imag != 0:
+    issues.append(Issue('info', path, f'{text}; {process_text}'))
+    if values['tensor'] == GENERAL and kleinman_asymmetry(tensor) > 1e-12:
+        issues.append(Issue('info', path, 'the chi3 components break Kleinman (full permutation) symmetry, i.e. '
+                                          'chi_ijkl differs from chi_jikl: the power exchange identity (scalar '
+                                          'power_exchange_imbalance) is then inexact for THG and FWM'))
+    absorbing = bool(tensor.imag.any())
+    if absorbing:
         issues.append(Issue('info', path, 'Im chi3 < 0 (two-photon absorption): pump_depleted SPM / XPM / FWM / THG absorb '
                                           '(scalar nonlinear_absorption; q_abs of the channels with the picard '
                                           'iteration), and the power exchange identity is no longer 0'))
     if values['free_carriers']:
         if values['carrier_lifetime'] <= 0.0:
             issues.append(Issue('warning', path, 'free_carriers is on but carrier_lifetime is 0: no carriers'))
-        elif chi_xxxx.imag == 0:
+        elif not absorbing:
             issues.append(Issue('warning', path, 'free_carriers needs two-photon absorption (tpa_beta > 0 or '
                                                  'chi3_imag < 0): without it no carriers are generated'))
         else:
@@ -314,6 +346,9 @@ def _chi3_memory_estimate(values, n_selected_cells, mesh):
 
 
 def _apply_chi2_medium(ctx, solver, feature_spec, values, selection):
+    if values['crystal_class'] == MATERIAL_CHOICE:
+        check_library_data(ctx, feature_spec.selection, 2, c_axis=_rotation(values)[:, 2])
+        values = with_library_chi2(ctx.spec, feature_spec.selection, values)
     mask = ctx.domain_mask(selection.entities)
     poling = ctx.eval_field(values['poling'], mask=mask)
     if not hasattr(poling, 'shape'):   # a constant sign: unpoled, or inverted everywhere
@@ -324,21 +359,26 @@ def _apply_chi2_medium(ctx, solver, feature_spec, values, selection):
 
 
 def _validate_chi2_medium(vctx, physics_spec, feature_spec, values):
-    """Warning for an all-zero tensor; info when the coefficients break Kleinman symmetry (power identity inexact) and
-    on Miller's rule."""
+    """Library data and their checks (crystal_class 'material'); warning for an all-zero tensor; info when the
+    coefficients break Kleinman symmetry (power identity inexact) and on Miller's rule."""
     path = feature_path(physics_spec, feature_spec)
+    channels, _ = _model_channels(physics_spec, vctx.parameters)
+    values, issues = validated_library_values(
+        vctx.spec, path, feature_spec.selection, values, 2, _input_wavelengths(channels or ()),
+        c_axis=_rotation(values)[:, 2], rescaled=values['miller_scaling'],
+        replaced={'reference_wavelength': None} if values['miller_scaling'] else {})
+    if values is None:
+        return issues
     tensor = chi2_tensor(values)
     if not abs(tensor).max() > 0.0:
-        return [Issue('warning', path, f"every d coefficient of crystal class {values['crystal_class']} is 0: the "
-                                       'medium couples nothing')]
-    issues = []
+        return issues + [Issue('warning', path, f"every d coefficient of crystal class {values['crystal_class']} is "
+                                                '0: the medium couples nothing')]
     asymmetry = kleinman_asymmetry(tensor)
     if asymmetry > 1e-12:
         issues.append(Issue('info', path, f'the d coefficients break Kleinman (full permutation) symmetry by '
                                           f'{asymmetry:.3g} relative: the power exchange identity (scalar '
                                           'power_exchange_imbalance) is then inexact, which is physical (dispersive '
                                           'chi2), not a solver error'))
-    channels, _ = _model_channels(physics_spec, vctx.parameters)
     if values['miller_scaling'] and channels:
         wavelength_nm = 2.0 * math.pi * C0 / medium_reference_omega(values, channels) * 1e9
         issues.append(Issue('info', path, f"Miller's rule: d holds for SHG of {wavelength_nm:.4g} nm; every process is "
@@ -691,19 +731,20 @@ def _d_param(name):
 
 
 CHI2_MEDIUM_PARAMS = (
-    Param('crystal_class', 'choice', '3m', label='Crystal class', choices=tuple(CRYSTAL_CLASSES),
-          choice_labels=(('3m', '3m (lithium niobate)'), ('-43m', '-43m (gallium arsenide)'),
-                         ('6mm', '6mm (aluminium or gallium nitride)'),
-                         ('mm2', 'mm2 (KTP, potassium titanyl phosphate)'), ('32', '32 (quartz)'),
-                         ('general', 'General (every coefficient)')),
+    Param('crystal_class', 'choice', '3m', label='Crystal class', choices=CLASS_CHOICES, choice_labels=CLASS_LABELS,
           help='Point group fixing the non-zero d_il (Kleinman symmetry, except general): 3m (LiNbO3, LiTaO3, BBO: '
                'd22, d31 = d15 = d24, d33, d16 = d21 = -d22; LN |d33| ~ 2.5e-11, |d31| ~ 4.6e-12, |d22| ~ 2.1e-12 m/V '
-               'at 1.06 um), -43m (GaAs, GaP, InP, ZnS: d14 = d25 = d36; GaAs ~ 1.2e-10 m/V at 1.55 um), 6mm (AlN, '
-               'GaN, ZnO: d15 = d24, d31 = d32, d33), mm2 (KTP: d15, d24, d31, d32, d33), 32 (quartz: d11, d12 = d26 = '
-               '-d11, d14, d25 = -d14), general (all 18; power exchange exact only for Kleinman-symmetric values). '
-               'Signs follow the crystal axes of orientation.',
+               'at 1.06 um), -43m (GaAs, GaP, InP, ZnS: d14 = d25 = d36; GaAs ~ 1.2e-10 m/V at 1.55 um), -42m (KDP, '
+               'ZnGeP2, AgGaS2: d14 = d25, d36; two-fold axes along crystal x and y; Kleinman d14 = d36), -6m2 (GaSe: '
+               'd22 = -d16 = -d21; mirror perpendicular to crystal x, as 3m), 6mm (AlN, GaN, ZnO: d15 = d24, d31 = '
+               'd32, d33), mm2 (KTP: d15, d24, d31, d32, d33), 32 (quartz: d11, d12 = d26 = -d11, d14, d25 = -d14), '
+               'general (all 18; power exchange exact only for Kleinman-symmetric values). Signs follow the crystal '
+               f'axes of orientation. {CLASS_FROM_MATERIAL_HELP}',
           tip='Symmetry class of the crystal, which decides which nonlinear coefficients exist: 3m for lithium '
-              'niobate, -43m for gallium arsenide, 6mm for aluminium or gallium nitride, mm2 for KTP, 32 for quartz.'),
+              'niobate, -43m for gallium arsenide, -42m for KDP and zinc germanium phosphide, -6m2 for gallium '
+              'selenide, 6mm for aluminium or gallium nitride, mm2 for KTP, 32 for quartz.\n\nFrom the material takes '
+              'the class and the coefficients of the library material in the selected region, measured at one '
+              'wavelength.'),
     *(_d_param(name) for name in CRYSTAL_CLASSES['general']),
 )
 _ORIENTATION_PARAMS = (
@@ -747,7 +788,7 @@ CHI2_MEDIUM_PARAMS = CHI2_MEDIUM_PARAMS + (
     Param('reference_wavelength', 'float', None, label='Reference wavelength', unit='m', min=0.0, min_exclusive=True,
           optional=True, visible_if=(('miller_scaling', (True,)),),
           help="Pump wavelength of the SHG process the d coefficients are given for (Miller's rule reference); empty "
-               '= the first input channel.',
+               '= the first input channel. crystal_class material: that of the library data.',
           tip='Pump wavelength at which the nonlinear coefficients are given; empty means the first input channel.'),
 )
 _CHI2_MEDIUM = FeatureType(
@@ -766,24 +807,25 @@ _N2_BETA = (('strength', ('n2_beta',)),)
 _MILLER = (('miller_scaling', (True,)),)
 _FREE_CARRIERS = (('free_carriers', (True,)),)
 CHI3_MEDIUM_PARAMS = (
-    Param('tensor', 'choice', 'isotropic', label='Tensor', choices=('isotropic', 'cubic'),
-          choice_labels=(('isotropic', 'Isotropic (glass, amorphous)'), ('cubic', 'Cubic crystal (silicon)')),
+    Param('tensor', 'choice', 'isotropic', label='Tensor', choices=TENSOR_CHOICES, choice_labels=TENSOR_LABELS,
           help='isotropic: chi_xxyy = chi_xyxy = chi_xyyx = chi_xxxx / 3 (glasses, amorphous films); cubic: chi_iijj '
                '= chi_ijij = chi_ijji = anisotropy chi_xxxx / 3 in crystal axes (m3m: Si, Ge, GaAs), rotated by '
-               'orientation.',
-          tip='Symmetry of the third-order response: isotropic for glasses, cubic for crystals such as silicon.'),
+               f'orientation; {TENSOR_GENERAL_HELP}',
+          tip='Symmetry of the third-order response: isotropic for glasses, cubic for crystals such as silicon, or a '
+              'table of the components of any crystal.'),
     Param('anisotropy', 'float', 1.0, label='Anisotropy', unit='1', min=0.0, visible_if=(('tensor', ('cubic',)),),
           help='rho = 3 chi_xxyy / chi_xxxx of the cubic tensor (1 = isotropic; silicon ~1.27 at 1.55 um).',
           tip='Cubic anisotropy of the third-order response: 1 is isotropic, silicon about 1.27.'),
-    *(replace(param, visible_if=(('tensor', ('cubic',)),)) if param.name == 'orientation' else param
+    CHI3_RATIOS,
+    *(replace(param, visible_if=ORIENTED) if param.name == 'orientation' else param
       for param in _ORIENTATION_PARAMS),
-    Param('strength', 'choice', 'n2_beta', label='Strength given by', choices=('n2_beta', 'chi3'),
-          choice_labels=(('n2_beta', 'Kerr index and two-photon absorption'), ('chi3', 'Susceptibility chi3 directly')),
+    Param('strength', 'choice', 'n2_beta', label='Strength given by', choices=('n2_beta', 'chi3', MATERIAL_CHOICE),
+          choice_labels=STRENGTH_LABELS,
           help='n2_beta: chi_xxxx = (4 eps0 c n0^2 / 3) (n2 - j c tpa_beta / (2 omega_ref)) (as em_fdtd_* '
                'nonlinear_medium); chi3: chi_xxxx = chi3_real + j chi3_imag. One chi3 serves every process (real '
-               'materials differ: thg_scale, fwm_scale, miller_scaling).',
-          tip='Whether the strength is given as the Kerr index and two-photon absorption, or as the '
-              'susceptibility chi3 itself.'),
+               f'materials differ: thg_scale, fwm_scale, miller_scaling). {STRENGTH_FROM_MATERIAL_HELP}',
+          tip='Whether the strength is given as the Kerr index and two-photon absorption, as the susceptibility chi3 '
+              'itself, or taken from the library material in the selected region (measured at one wavelength).'),
     Param('n2', 'float', 0.0, label='Kerr index n2', unit='m^2/W', visible_if=_N2_BETA,
           help='dn = n2 I, I = n0 c eps0 |E|^2 / 2 (linearly polarised plane wave). Silicon ~4.5e-18 to 6e-18, Si3N4 '
                '~2.5e-19, silica ~2.6e-20 m^2/W at 1.55 um.',
@@ -1120,7 +1162,7 @@ def _mixing_issues(vctx, physics_spec, settings_values, path):
     channels, problem = _model_channels(physics_spec, vctx.parameters)
     if channels is None:
         return [Issue('error', path, f'harmonic channels: {problem}')]
-    media = _media_tensors(vctx.values, physics_spec, channels)
+    media = _media_tensors(vctx.values, physics_spec, channels, vctx.spec)
     if not media:
         return [Issue('error', path, f'no enabled {_CHI2_FEATURE}, {_CHI3_FEATURE}, surface_chi2 or '
                                      'sheet_nonlinearity: nothing couples the channels')]
@@ -1200,7 +1242,7 @@ def _channel_phase_issues(vctx, physics_spec, settings_values, path):
                 axes = bloch_axes.get(feature.params.get('channel'), ())
                 if axes:
                     issues.extend(bloch_period_line_issues(vctx, physics_spec, feature, axes))
-    media = _media_tensors(vctx.values, physics_spec, channels)
+    media = _media_tensors(vctx.values, physics_spec, channels, vctx.spec)
     if not media:
         return issues
     if vctx.mesh is not None:   # periodic axes carry no padding: the grid length is the period
@@ -1283,14 +1325,14 @@ def _create(ctx, physics_spec, settings_values):
     return solver
 
 
-def _mixing_table(physics_spec, parameters, channels):
+def _mixing_table(spec, physics_spec, parameters, channels):
     """mixing.MixingTable of the media that resolve over `channels`, None without one (memory and time estimates)."""
     def resolve(params, raw):
         try:
             return resolve_values(params, raw, parameters)
         except ValueError:
             return None
-    media = _media_tensors(resolve, physics_spec, channels)
+    media = _media_tensors(resolve, physics_spec, channels, spec)
     return build_mixing_table(channels, media) if media else None
 
 
@@ -1328,7 +1370,7 @@ def _time_estimate(settings_values, mesh, context):
     Jacobian products x target channels; plus the polarisation densities."""
     physics_spec = context.physics_spec
     channels, _ = _model_channels(physics_spec, context.parameters)
-    table = _mixing_table(physics_spec, context.parameters, channels) if channels else None
+    table = _mixing_table(context.spec, physics_spec, context.parameters, channels) if channels else None
     if table is None:
         return te.TimeEstimate(not_estimated=('channels or nonlinear media that do not resolve',))
     n_cells = float(mesh.n_cells)
@@ -1475,7 +1517,7 @@ def _memory_estimate(settings_values, mesh, context):
     # solve but alive across the channels' (re)assembly, so not a phase of their own. Transient phases: one density
     # evaluation, take_absorbed_power, the cascade adjoint (after the forward solve, systems assembled)
     run_items, transient_items = [], []
-    table = _mixing_table(physics_spec, context.parameters, channels) if channels else None
+    table = _mixing_table(context.spec, physics_spec, context.parameters, channels) if channels else None
     if table is None:
         return combine(parts + [MemoryEstimate.from_items(items, run_items=run_items, transient_items=transient_items)])
     pump_depleted = settings_values['coupling_mode'] == 'pump_depleted'
@@ -1694,10 +1736,12 @@ def _selftest_cases():
     from .selftests_adjoint import CASCADE_ADJOINT_SELFTESTS
     from .selftests_backend import NLFD_BACKEND_SELFTESTS
     from .selftests_feedback import FEEDBACK_SELFTESTS
+    from .selftests_library import LIBRARY_SELFTESTS
     from .selftests_sheets import SHEET_CPU_SELFTESTS, SHEET_GPU_SELFTESTS
     from .selftests_sheets_bloch import SHEET_BLOCH_SELFTESTS
     return (NLFD_CPU_SELFTESTS + NLFD_GPU_SELFTESTS + FEEDBACK_SELFTESTS + CASCADE_ADJOINT_SELFTESTS
-            + SHEET_CPU_SELFTESTS + SHEET_GPU_SELFTESTS + SHEET_BLOCH_SELFTESTS + NLFD_BACKEND_SELFTESTS)
+            + SHEET_CPU_SELFTESTS + SHEET_GPU_SELFTESTS + SHEET_BLOCH_SELFTESTS + LIBRARY_SELFTESTS
+            + NLFD_BACKEND_SELFTESTS)
 
 
 def register(registry):

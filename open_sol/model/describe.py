@@ -872,6 +872,11 @@ _GEOMETRY_NOTES = (
     'cross-section is sampled in 256 steps.',
 )
 _MATERIAL_NOTES = (
+    'Nonlinear data of a library entry (chi2: crystal class and d_il in m/V in crystal axes; chi3: n2 in m^2/W, '
+    'tpa_beta in m/W; each at one stated wavelength, with uncertainty and source) act only where a medium asks for '
+    "them: crystal_class 'material' (chi2_medium), strength 'material' (chi3_medium), kerr_data 'material' "
+    '(nonlinear_medium). They are no material property and are not rescaled to the wavelength of the run (validation '
+    'warns; em_fdfd_nonlinear: miller_scaling).',
     'MaterialSpec.library takes a library material name below; properties override its values (a null property '
     'keeps the library value); dispersion null inherits the library poles, [] removes them, a list replaces them.',
     'Materials apply in list order, later materials winning overlapping (whole) cells. A material whose selection '
@@ -2438,12 +2443,20 @@ def _materials_section(registry):
                            'properties': _plain(MATERIAL_LIBRARY[name].model_properties()),
                            'tables': {kind: _library_table_entry(table)
                                       for kind, table in (MATERIAL_LIBRARY[name].tables or {}).items()},
+                           'nonlinear': _nonlinear_entry(MATERIAL_LIBRARY[name].nonlinear),
                            'dispersion': _plain(MATERIAL_LIBRARY[name].dispersion_models())}
                     for name in sorted(MATERIAL_LIBRARY)},
         'property_vocabulary': vocabulary,
         'dispersion_models': {model: [_param_entry(param) for param in params]
                               for model, params in DISPERSION_POLE_PARAMS.items()},
     }
+
+
+def _nonlinear_entry(data):
+    """describe() entry of a library NonlinearData: {'chi2' | 'chi3': fields}, {} without data."""
+    return {} if data is None else {order: _plain(vars(part)) for order, part in (('chi2', data.chi2),
+                                                                                  ('chi3', data.chi3))
+                                    if part is not None}
 
 
 def _library_table_entry(table):
@@ -2931,6 +2944,8 @@ def _materials_blocks(section):
                     f"{table['rows']} rows, {table['interpolation']} interpolation, {table['extrapolation']} "
                     f"extrapolation; source: {table['reference']}" for kind, table in entry['tables'].items()]
                    ] if entry['tables'] else []
+        blocks += [[f'- Nonlinear data {order} (on request): {_value_text(data)}'
+                    for order, data in entry['nonlinear'].items()]] if entry['nonlinear'] else []
     blocks.append(['### Material property names by physics type (arrays written, when not the own name)'])
     blocks.append([f'- `{type_name}`: ' + ', '.join(
         name if arrays == [name] else f"{name} ({', '.join(arrays) or 'table, no array'})"

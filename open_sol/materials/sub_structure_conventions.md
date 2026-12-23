@@ -9,7 +9,8 @@ Sub file of the root `structure_conventions.md` (read that first). Library mater
 - Library `optical` dicts hold 1.55 um values: a model at another wavelength overrides eps_r / sigma_e (or uses an
   `nk_fit` entry where the material has an `nk_table`). Library Drude poles are optical (near-IR) fits, never far-IR /
   DC ones (those underestimate the near-IR loss 2-3x; sigma_dc stays separate).
-- The one exception: an entry named for its wavelength (`water_532nm`, `germanium_4um`; the plain `germanium` holds the
+- The one exception: an entry named for its wavelength (`water_532nm`, `germanium_4um`, `kdp_z_cut_1064nm`,
+  `zinc_germanium_phosphide_z_cut_4um`; the plain `germanium` holds the
   absorbing 1.55 um data) holds its optical data at that wavelength (`ingaasp_gap_1100nm` / `_1300nm` name the GAP
   wavelength of the alloy, not this: optical data at 1.55 um). Data for another wavelength or regime (GHz moduli of
   water) goes into such a new entry, never into the plain one (`water`): existing models and examples read the plain
@@ -67,6 +68,14 @@ Sub file of the root `structure_conventions.md` (read that first). Library mater
   `selected_material_sets` (the builder's merge; one except policy, `MATERIAL_MERGE_ERRORS`: an unresolved material
   is listed with None, reported at the material, and each caller decides what it may be), never its own
   `effective_material_data` loop.
+- Nonlinear optical data (`Material.nonlinear`: `NonlinearData` of `SecondOrderData` = class and d_il, `ThirdOrderData`
+  = n2, tpa_beta) are never a model property: only a medium that asks for 'material' reads them
+  (`physics/em/library_nonlinear`), so an entry can gain them without changing a model. Each holds one source at one
+  wavelength with its uncertainty and reference (required), never a mean of sources; no data rather than a guess. An
+  entry gets `optic_axis` exactly when its optical dict is uniaxial, `half_gap_wavelength` when it is a direct-gap
+  semiconductor (data on one side of the two-photon edge are refused on the other). d signs follow the class form of
+  `physics.nlfd.tensors.CRYSTAL_CLASSES`; a sign the source did not measure is said in `uncertainty`. nlfd_library_data
+  checks every entry (class, sizes, index, optic axis): no registration.
 - Crystal entries: conventions (Voigt, Nye optics, SAW Euler angles, model axes per plane) in the `crystal_tensors`
   header comment; a 3D model needs `'plane': 'full'` written out, 2D defaults to 'sagittal' (validation
   `_check_crystal_entries`). 'full' sets the Pockels rows 1-3 by field column group (`FULL_POCKELS_PROPERTIES`: x / y,

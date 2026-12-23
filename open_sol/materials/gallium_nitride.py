@@ -1,6 +1,6 @@
 """Library material GALLIUM_NITRIDE: wurtzite GaN at 1.55 um from the Barker and Ilegems 1973 Sellmeier formula
 (ordinary index; 0.35-10 um table for nk_fit), with thermal and DC data."""
-from ._base import Material
+from ._base import Material, NonlinearData, SecondOrderData
 from .index_formulas import IndexFormula, sellmeier
 
 # A. S. Barker and M. Ilegems, "Infrared lattice vibrations and free-electron dispersion in GaN", Phys. Rev. B 7, 743
@@ -8,6 +8,12 @@ from .index_formulas import IndexFormula, sellmeier
 GALLIUM_NITRIDE_ORDINARY_INDEX = IndexFormula(
     sellmeier(3.6, ((1.75, 0.256 ** 2), (4.1, 17.86 ** 2))), 0.35, 10.0,
     'Barker and Ilegems, Phys. Rev. B 7, 743 (1973), ordinary, room temperature')
+# chi31 = 5.7, chi33 = -10.4 pm/V of the source (d = chi / 2; d15 = d31 by Kleinman symmetry)
+GALLIUM_NITRIDE_NONLINEAR = NonlinearData(chi2=SecondOrderData(
+    '6mm', {'d15': 2.85e-12, 'd31': 2.85e-12, 'd33': -5.2e-12}, wavelength=1.064e-6,
+    uncertainty='d31 +- 8 %, d33 +- 40 %; other measurements (Fujita et al., GaN on sapphire) find about 2.6 '
+                'times larger values',
+    reference='Sanford et al., J. Appl. Phys. 97, 053512 (2005), thin HVPE film, 1.064 um'))
 
 GALLIUM_NITRIDE = Material(
     name='gallium_nitride',
@@ -25,4 +31,5 @@ GALLIUM_NITRIDE = Material(
     summary='Gallium nitride at 1550 nm: refractive index 2.317, no loss.\n\n'
             'For other wavelengths (350 nm to 10 micrometres) add a tabulated-data fit pole.',
     nk_table=GALLIUM_NITRIDE_ORDINARY_INDEX.nk_table(),
+    nonlinear=GALLIUM_NITRIDE_NONLINEAR,
 )

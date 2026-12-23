@@ -285,8 +285,9 @@ type's vocabulary and refusals are in its help texts and validation.
   arrays are rewritten in place only: without a gain medium `store_previous` / `correct` replay inside the E step
   graph (their scalars fixed for the engine's life; `_rebuild` reassigns `components`, whose id is in the key).
 - chi2 = 2 d_eff x per-cell poling sign, NOT scaled by n0; one scalar per component, no tensor / cross terms (crystal
-  tensors: physics/nlfd). hz acts per in-plane component on its own faces (E_i^2, not |E|^2): exact for a field along
-  one axis only. n0^2 (Kerr, TPA, FCA / FCD scale) = the live permittivity array + Re chi of the poles at the pump
+  tensors: physics/nlfd). `kerr_data` 'material' (2D and 3D) fills n2 / tpa_beta from the library entry through
+  `library_nonlinear.with_library_kerr`: a new reader of the feature values does so first. hz acts per in-plane
+  component on its own faces (E_i^2, not |E|^2): exact for a field along one axis only. n0^2 (Kerr, TPA, FCA / FCD scale) = the live permittivity array + Re chi of the poles at the pump
   (`set_dispersive_regions`, called by `EMPhysics.finalize`; stepping with poles before it raises).
 - The TPA conductivity must be time-centred (`_correction_kernel`): a lagged (E^n)^2 gives a Kerr phase error that
   loss-only checks miss. A dispersion-free slab phase-matches the third harmonic, which with TPA cascades back as

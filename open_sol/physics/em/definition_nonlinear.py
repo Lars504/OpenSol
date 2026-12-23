@@ -10,6 +10,7 @@ from ...core.memory_estimate import BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, Me
 from ...model.schema import FeatureType, Issue, Param, feature_path, refusal_issue
 from .definition_bloch import bloch_active_axes
 from .definition_common import FREQUENCY_DOMAIN_STUDY, _source_values, raw_settings
+from .library_nonlinear import MATERIAL_CHOICE, check_library_data, library_issues, with_library_kerr
 from .selftests_nonlinear import TEMPLATE_DESCRIPTION, TEMPLATE_LABEL, nonlinear_silicon_slab_spec
 from .solvers.fdtd_gain import gain_coupling
 
@@ -19,6 +20,7 @@ _ENGINE_PARAMS = ('n2', 'tpa_beta', 'carrier_lifetime', 'fca_cross_section', 'fc
                   'd_eff')
 _GAIN_ENGINE_PARAMS = ('wavelength', 'linewidth', 'density', 'pump_rate', 'tau_32', 'tau_21', 'tau_10',
                        'initial_upper_fraction')
+_TYPED_KERR = (('kerr_data', ('values',)),)   # visible_if of n2 / tpa_beta
 _PUMP_MISMATCH = 0.01   # relative pump / source wavelength difference that gets an info
 _MIN_STEPS_PER_LIFETIME = 10   # gain rate equations: explicit flows, accurate for dt << every lifetime
 _RATE_STEP_CONSEQUENCE = ('the populations relax with an error of about half the share of the lifetime that one step '
@@ -35,7 +37,16 @@ _COMPONENT_TEXT = {
 def _params():
     """n2, TPA beta, carrier lifetime, FCA cross-section, FCD coefficient, pump wavelength, d_eff, poling (SI)."""
     return (
-        Param('n2', 'float', 0.0, label='Kerr index n2', unit='m^2/W',
+        Param('kerr_data', 'choice', 'values', label='Kerr data', choices=('values', MATERIAL_CHOICE),
+              choice_labels=(('values', 'Given here'), (MATERIAL_CHOICE, 'From the material (library data)')),
+              tip='Whether the Kerr index and two-photon absorption are given here or taken from the library material '
+                  'in the selected region, where they were measured at one wavelength.',
+              help="material: n2 and tpa_beta of the library material under the selection (describe('materials') lists "
+                   'them with wavelength, source and uncertainty); d_eff and the carrier values stay as set here. '
+                   'Validation error without such data or with several materials, overridable refusal when a source '
+                   'lies beyond the two-photon edge from the data, warning when no source wavelength is within 10 %. '
+                   'The whole selection takes them, also where a later material covers part of it.'),
+        Param('n2', 'float', 0.0, label='Kerr index n2', unit='m^2/W', visible_if=_TYPED_KERR,
               tip='Intensity-dependent refractive index: the index rises by n2 times the light intensity.\n\n'
                   'Silicon about 6e-18, silicon nitride about 2.5e-19, silica about 2.6e-20 square metres per watt. '
                   '0 switches the Kerr effect off.',
@@ -43,7 +54,7 @@ def _params():
                    'n2 [m^2/V^2], so a cw field also drives its third harmonic. Silicon ~6e-18, Si3N4 ~2.5e-19, silica '
                    '~2.6e-20 m^2/W at 1.55 um; negative = self-defocusing. Keep chi3 E^2 << eps (the implicit update '
                    'assumes a monotonic D(E)).'),
-        Param('tpa_beta', 'float', 0.0, label='Two-photon absorption', unit='m/W', min=0.0,
+        Param('tpa_beta', 'float', 0.0, label='Two-photon absorption', unit='m/W', min=0.0, visible_if=_TYPED_KERR,
               tip='Two-photon absorption coefficient: the loss per length grows with the intensity.\n\n'
                   'Silicon at 1550 nm about 8e-12 metres per watt (0.8 cm/GW). 0 switches it off.',
               help='dI/dz = -beta I^2 (plane wave), stepped as sigma = (2/3) beta (n0 c eps0)^2 E^2. Silicon ~8e-12 m/W '
@@ -90,9 +101,19 @@ def _params():
     )
 
 
+def library_kerr_of_build(ctx, feature_spec, values):
+    """Feature values with n2 / tpa_beta of the library material (kerr_data 'material'; ValueError without data).
+    Two-photon edge backstop: pump_wavelength where it is used (carriers); validation checks every source."""
+    if values.get('kerr_data') == MATERIAL_CHOICE:
+        carriers = float(values['fca_cross_section']) > 0.0 or float(values['fcd_coefficient']) > 0.0
+        check_library_data(ctx, feature_spec.selection, 3, [float(values['pump_wavelength'])] if carriers else None)
+    return with_library_kerr(ctx.spec, feature_spec.selection, values)
+
+
 def _apply(ctx, solver, feature_spec, values, selection):
     """engine.add_nonlinear on the selected cells (PML included under 'all'); a non-constant poling (with d_eff != 0)
     goes as a full-grid array, a constant < 0 as -1 everywhere."""
+    values = library_kerr_of_build(ctx, feature_spec, values)
     mask = ctx.domain_mask(selection.entities)
     poling = None
     if float(values['d_eff']) != 0.0:
@@ -124,12 +145,20 @@ def _time_domain_issues(vctx, physics_spec, path, feature_type):
 
 
 def _validate(vctx, physics_spec, feature_spec, values):
-    """Overridable refusal: frequency_domain study; errors: Bloch k != 0, free-carrier values without a lifetime;
-    warnings / infos for a medium that does nothing, carriers without TPA, an unused lifetime, a pump wavelength off
-    every source."""
+    """Overridable refusal: frequency_domain study; errors: Bloch k != 0, free-carrier values without a lifetime; the
+    library data and their checks (kerr_data 'material'); warnings / infos for a medium that does nothing, carriers
+    without TPA, an unused lifetime, a pump wavelength off every source."""
     path = feature_path(physics_spec, feature_spec)
     issues = _time_domain_issues(vctx, physics_spec, path, FEATURE_NAME)
     physics_type = vctx.registry.physics_type(physics_spec.type)
+    source_wavelengths = [source_values['wavelength']
+                          for _, source_values in _source_values(vctx, physics_spec, physics_type)]
+    if values.get('kerr_data') == MATERIAL_CHOICE:
+        issues += library_issues(vctx.spec, path, feature_spec.selection, 3, source_wavelengths)
+        try:
+            values = with_library_kerr(vctx.spec, feature_spec.selection, values)
+        except ValueError:
+            return issues   # reported by library_issues
     numbers = {name: values.get(name) for name in _ENGINE_PARAMS}
     if not all(isinstance(value, (int, float)) for value in numbers.values()):
         return issues   # reported by the param checks
@@ -146,8 +175,6 @@ def _validate(vctx, physics_spec, feature_spec, values):
         issues.append(Issue('info', path, 'carrier_lifetime is unused: set fca_cross_section and / or '
                                           'fcd_coefficient for free-carrier effects'))
     if carriers and numbers['tpa_beta'] > 0:
-        source_wavelengths = [source_values['wavelength']
-                              for _, source_values in _source_values(vctx, physics_spec, physics_type)]
         pump = numbers['pump_wavelength']
         if source_wavelengths and all(abs(wavelength - pump) > _PUMP_MISMATCH * pump
                                       for wavelength in source_wavelengths):

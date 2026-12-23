@@ -5,7 +5,8 @@ import functools
 
 import numpy as np
 
-from ._base import BH_TABLE, TABLE_KINDS, Material, MaterialTable, NkTable
+from ._base import (BH_TABLE, TABLE_KINDS, Material, MaterialTable, NkTable, NonlinearData, SecondOrderData,
+                    ThirdOrderData)
 from .gold import GOLD
 from .silver import SILVER
 from .aluminum import ALUMINUM
@@ -37,6 +38,12 @@ from .indium_phosphide import INDIUM_PHOSPHIDE, INDIUM_PHOSPHIDE_INDEX
 from .in53_ga47_as import IN53_GA47_AS
 from .ingaasp import INGAASP_GAP_1100NM, INGAASP_GAP_1100NM_INDEX, INGAASP_GAP_1300NM, INGAASP_GAP_1300NM_INDEX
 from .germanium import GERMANIUM, GERMANIUM_4UM, GERMANIUM_INDEX, GERMANIUM_WAVELENGTH
+from .kdp import KDP_WAVELENGTH, KDP_Z_CUT_1064NM, KDP_EXTRAORDINARY_INDEX, KDP_ORDINARY_INDEX
+from .zinc_germanium_phosphide import (ZINC_GERMANIUM_PHOSPHIDE_Z_CUT_4UM, ZINC_GERMANIUM_PHOSPHIDE_WAVELENGTH,
+                                       ZINC_GERMANIUM_PHOSPHIDE_ORDINARY_INDEX,
+                                       ZINC_GERMANIUM_PHOSPHIDE_EXTRAORDINARY_INDEX)
+from .gallium_selenide import (GALLIUM_SELENIDE_Z_CUT, GALLIUM_SELENIDE_ORDINARY_INDEX,
+                               GALLIUM_SELENIDE_EXTRAORDINARY_INDEX)
 from .pmma import PMMA, PMMA_INDEX
 from .indium_tin_oxide import INDIUM_TIN_OXIDE
 from .electrical_steel_m270_35a import ELECTRICAL_STEEL_M270_35A
@@ -70,6 +77,8 @@ REGISTRY = {
                         MAGNESIUM_FLUORIDE_Z_CUT, SAPPHIRE_Z_CUT, RUTILE_Z_CUT, ALUMINUM_NITRIDE_Z_CUT,
                         GALLIUM_NITRIDE, GALLIUM_ARSENIDE, AL30_GA70_AS, INDIUM_PHOSPHIDE, IN53_GA47_AS,
                         INGAASP_GAP_1100NM, INGAASP_GAP_1300NM, GERMANIUM, GERMANIUM_4UM, PMMA, INDIUM_TIN_OXIDE,
+                        # crystals for frequency conversion (nonlinear data)
+                        KDP_Z_CUT_1064NM, ZINC_GERMANIUM_PHOSPHIDE_Z_CUT_4UM, GALLIUM_SELENIDE_Z_CUT,
                         # soft magnetic materials (B-H tables) and conductors
                         ELECTRICAL_STEEL_M270_35A, ELECTRICAL_STEEL_M400_50A, ELECTRICAL_STEEL_M111_30P_RD, PURE_IRON,
                         STEEL_1010, MNZN_FERRITE, NIZN_FERRITE, COBALT_IRON_49, SOFT_MAGNETIC_COMPOSITE, COPPER,
@@ -107,6 +116,12 @@ INDEX_FORMULAS = {
     'ingaasp_gap_1300nm': (REFERENCE_WAVELENGTH, {'eps_r': INGAASP_GAP_1300NM_INDEX}),
     'germanium_4um': (GERMANIUM_WAVELENGTH, {'eps_r': GERMANIUM_INDEX}),
     'pmma': (REFERENCE_WAVELENGTH, {'eps_r': PMMA_INDEX}),
+    'kdp_z_cut_1064nm': (KDP_WAVELENGTH, {'eps_r': KDP_ORDINARY_INDEX, 'eps_zz': KDP_EXTRAORDINARY_INDEX}),
+    'zinc_germanium_phosphide_z_cut_4um': (ZINC_GERMANIUM_PHOSPHIDE_WAVELENGTH,
+                                           {'eps_r': ZINC_GERMANIUM_PHOSPHIDE_ORDINARY_INDEX,
+                                            'eps_zz': ZINC_GERMANIUM_PHOSPHIDE_EXTRAORDINARY_INDEX}),
+    'gallium_selenide_z_cut': (REFERENCE_WAVELENGTH, {'eps_r': GALLIUM_SELENIDE_ORDINARY_INDEX,
+                                                      'eps_zz': GALLIUM_SELENIDE_EXTRAORDINARY_INDEX}),
 }
 
 
@@ -235,7 +250,9 @@ def fitted_library_poles(name, n_lorentz, wavelength_start, wavelength_stop):
 
 
 __all__ = [
-    'Material', 'NkTable', 'MaterialTable', 'TABLE_KINDS', 'BH_TABLE', 'fitted_library_poles',
+    'Material', 'NkTable', 'MaterialTable', 'TABLE_KINDS', 'BH_TABLE', 'fitted_library_poles', 'NonlinearData',
+    'SecondOrderData', 'ThirdOrderData', 'KDP_Z_CUT_1064NM', 'ZINC_GERMANIUM_PHOSPHIDE_Z_CUT_4UM',
+    'GALLIUM_SELENIDE_Z_CUT',
     'GOLD', 'SILVER', 'ALUMINUM', 'SILICON', 'SILICA', 'SILICON_NITRIDE', 'LITHIUM_NIOBATE_Z_CUT',
     'LITHIUM_NIOBATE_X_CUT', 'AIR', 'WATER', 'HEAVY_WATER', 'WATER_532NM', 'GST_225_AMORPHOUS', 'GST_225_CRYSTALLINE',
     'CE_YIG', 'N_BK7', 'CALCIUM_FLUORIDE', 'BARIUM_FLUORIDE', 'MAGNESIUM_FLUORIDE_Z_CUT', 'SAPPHIRE_Z_CUT',

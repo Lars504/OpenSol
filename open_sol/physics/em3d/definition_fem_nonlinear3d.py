@@ -13,10 +13,15 @@ from ...core.constants import C0, FACES_3D, TETRAHEDRON_MESH
 from ...core.memory_estimate import COMPLEX128_BYTES, MemoryEstimate
 from ...model.schema import FREQUENCY_DOMAIN_STUDY, FeatureType, Issue, Param, feature_path, resolve_values
 from ..em.definition_common import object_result
+from ..em.library_nonlinear import (MATERIAL_CHOICE, check_library_data, validated_library_values, with_library_chi2,
+                                    with_library_chi3)
 from ..nlfd.iteration import GMRES_RESTART, ITERATION_METHODS, NEWTON_BUFFERS
+from ..nlfd.media_params import (CHI3_RATIOS, CLASS_CHOICES, CLASS_FROM_MATERIAL_HELP, CLASS_LABELS, ORIENTED,
+                                 STRENGTH_FROM_MATERIAL_HELP, STRENGTH_LABELS, TENSOR_CHOICES, TENSOR_GENERAL_HELP,
+                                 TENSOR_LABELS, chi3_in_crystal_axes)
 from ..nlfd.mixing import MediumTensor, build_mixing_table, describe_mixing
-from ..nlfd.tensors import (CRYSTAL_CLASSES, CUT_ROTATIONS, chi2_from_voigt, chi3_cubic, chi3_from_n2_beta,
-                            chi3_isotropic, euler_rotation, rotate_tensor, voigt_matrix)
+from ..nlfd.tensors import (CRYSTAL_CLASSES, CUT_ROTATIONS, chi2_from_voigt, chi3_from_n2_beta, euler_rotation,
+                            rotate_tensor, voigt_matrix)
 from .boundaries3d import AXES
 from .definition_fem_envelope3d import BEAM_ENVELOPE
 from .fem_mixing3d import (MIXING_ORDERS, MIXING_PROCESSES, SECOND_INPUT, NonlinearMixing3D, channel_names,
@@ -57,10 +62,13 @@ def _d_param(name):
 
 
 _CHI2_PARAMS = (
-    Param('crystal_class', 'choice', '3m', label='Crystal class', choices=tuple(CRYSTAL_CLASSES),
-          help='Point group fixing the non-zero d_il as em_fdfd_nonlinear chi2_medium (3m LiNbO3, -43m GaAs, 6mm '
-               'AlN / GaN, mm2 KTP, 32 quartz, general: all 18).',
-          tip='Symmetry class of the crystal, which decides which nonlinear coefficients exist.'),
+    Param('crystal_class', 'choice', '3m', label='Crystal class', choices=CLASS_CHOICES, choice_labels=CLASS_LABELS,
+          help='Point group fixing the non-zero d_il as em_fdfd_nonlinear chi2_medium (3m LiNbO3, -43m GaAs, -42m KDP '
+               '/ ZnGeP2, -6m2 GaSe with the mirror perpendicular to crystal x, 6mm AlN / GaN, mm2 KTP, 32 quartz, '
+               f'general: all 18). {CLASS_FROM_MATERIAL_HELP}',
+          tip='Symmetry class of the crystal, which decides which nonlinear coefficients exist.\n\nFrom the material '
+              'takes the class and the coefficients of the library material in the selected region, measured at one '
+              'wavelength.'),
     *(_d_param(name) for name in CRYSTAL_CLASSES['general']),
     *_ORIENTATION_PARAMS,
     Param('poling', 'float', 1.0, label='Poling', unit='1', field_dependent=True,
@@ -72,19 +80,24 @@ _CHI2_PARAMS = (
 
 _N2_BETA = (('strength', ('n2_beta',)),)
 _CHI3_PARAMS = (
-    Param('tensor', 'choice', 'isotropic', label='Tensor', choices=('isotropic', 'cubic'),
+    Param('tensor', 'choice', 'isotropic', label='Tensor', choices=TENSOR_CHOICES, choice_labels=TENSOR_LABELS,
           help='isotropic: chi_xxyy = chi_xyxy = chi_xyyx = chi_xxxx / 3; cubic: those = anisotropy chi_xxxx / 3 in '
-               'crystal axes, rotated by orientation.',
-          tip='Symmetry of the third-order response: isotropic for glasses, cubic for crystals such as silicon.'),
+               f'crystal axes, rotated by orientation; {TENSOR_GENERAL_HELP}',
+          tip='Symmetry of the third-order response: isotropic for glasses, cubic for crystals such as silicon, or a '
+              'table of the components of any crystal.'),
     Param('anisotropy', 'float', 1.0, label='Anisotropy', unit='1', min=0.0, visible_if=(('tensor', ('cubic',)),),
           help='rho = 3 chi_xxyy / chi_xxxx of the cubic tensor (silicon ~1.27 at 1.55 um).',
           tip='Cubic anisotropy of the third-order response: 1 is isotropic.'),
-    *(replace(param, visible_if=(('tensor', ('cubic',)),)) if param.name == 'orientation' else param
+    CHI3_RATIOS,
+    *(replace(param, visible_if=ORIENTED) if param.name == 'orientation' else param
       for param in _ORIENTATION_PARAMS),
-    Param('strength', 'choice', 'n2_beta', label='Strength given by', choices=('n2_beta', 'chi3'),
+    Param('strength', 'choice', 'n2_beta', label='Strength given by',
+          choices=('n2_beta', 'chi3', MATERIAL_CHOICE), choice_labels=STRENGTH_LABELS,
           help='n2_beta: chi_xxxx = (4 eps0 c n0^2 / 3) (n2 - j c tpa_beta / (2 omega_ref)) (n0 = background_index, '
-               'omega_ref of reference_wavelength); chi3: chi_xxxx = chi3_real + j chi3_imag.',
-          tip='Whether the strength is given as the Kerr index and two-photon absorption, or as chi3 itself.'),
+               'omega_ref of reference_wavelength); chi3: chi_xxxx = chi3_real + j chi3_imag. '
+               f'{STRENGTH_FROM_MATERIAL_HELP}',
+          tip='Whether the strength is given as the Kerr index and two-photon absorption, as chi3 itself, or taken '
+              'from the library material in the selected region (measured at one wavelength).'),
     Param('n2', 'float', 0.0, label='Kerr index n2', unit='m^2/W', visible_if=_N2_BETA,
           help='dn = n2 I (silicon ~5e-18, Si3N4 ~2.5e-19, silica ~2.6e-20 m^2/W at 1.55 um).',
           tip='Intensity-dependent refractive index, in square metres per watt.'),
@@ -261,9 +274,8 @@ def chi3_tensor(values):
     else:
         chi_xxxx = chi3_from_n2_beta(values['n2'], values['tpa_beta'], values['background_index'],
                                      2.0 * math.pi * C0 / values['reference_wavelength'])
-    if values['tensor'] == 'isotropic':
-        return chi3_isotropic(chi_xxxx)
-    return rotate_tensor(chi3_cubic(chi_xxxx, values['anisotropy']), _rotation(values))
+    tensor = chi3_in_crystal_axes(values, chi_xxxx)
+    return tensor if values['tensor'] == 'isotropic' else rotate_tensor(tensor, _rotation(values))
 
 
 def chi3_process_scales(values):
@@ -274,6 +286,9 @@ def chi3_process_scales(values):
 
 def _apply_chi2_medium(ctx, solver, feature_spec, values, selection):
     from ...core.backend import to_host
+    if values['crystal_class'] == MATERIAL_CHOICE:
+        check_library_data(ctx, feature_spec.selection, 2, c_axis=_rotation(values)[:, 2])
+        values = with_library_chi2(ctx.spec, feature_spec.selection, values)
     mask = _element_mask(ctx, solver, feature_spec, selection)
     poling = ctx.eval_field(values['poling'], mask=None)
     if hasattr(poling, 'shape'):   # per element (tetrahedra: element centroids)
@@ -284,6 +299,7 @@ def _apply_chi2_medium(ctx, solver, feature_spec, values, selection):
 
 
 def _apply_chi3_medium(ctx, solver, feature_spec, values, selection):
+    values = with_library_chi3(ctx.spec, feature_spec.selection, values)   # validation checked the wavelengths
     mask = _element_mask(ctx, solver, feature_spec, selection)
     return solver.add_nonlinear_medium(NonlinearMedium3D(feature_spec.name, 3, chi3_tensor(values), mask,
                                                          process_scales=chi3_process_scales(values)))
@@ -387,10 +403,30 @@ def _values_of(vctx, physics_spec, feature):
         return None
 
 
+def _pump_wavelengths(vctx, physics_spec) -> list:
+    """Pump wavelengths [m] of the study and the second input wavelengths of nonlinear_mixing (inputs of the media)."""
+    from ..em.definition_common import all_solved_wavelengths
+    settings = _physics_settings(vctx, physics_spec)
+    wavelengths = [] if settings is None else list(all_solved_wavelengths(
+        vctx.spec, physics_spec, settings, vctx.parameters, vctx.registry) or ())
+    for feature in _enabled(physics_spec, NONLINEAR_MIXING):
+        values = _values_of(vctx, physics_spec, feature)
+        if values is not None and values['second_pump'] and SECOND_INPUT[values['process']] != 'refused':
+            wavelengths.append(values['second_wavelength'])
+    return wavelengths
+
+
 def _validate_medium(vctx, physics_spec, feature_spec, values):
     path = feature_path(physics_spec, feature_spec)
     issues = _study_issues(vctx, path, feature_spec.type)
     order = MEDIUM_ORDERS[feature_spec.type]
+    values, library = validated_library_values(
+        vctx.spec, path, feature_spec.selection, values, order, _pump_wavelengths(vctx, physics_spec),
+        c_axis=_rotation(values)[:, 2] if order == 2 else None,
+        replaced={} if order == 2 else {'background_index': 1.0, 'reference_wavelength': 1.55e-6})
+    issues += library
+    if values is None:
+        return issues
     try:
         tensor = chi2_tensor(values) if order == 2 else chi3_tensor(values)
     except ValueError as exc:
@@ -474,8 +510,10 @@ def _media_tensors(vctx, physics_spec):
             return None
         try:
             if feature.type == CHI2_MEDIUM:
+                values = with_library_chi2(vctx.spec, feature.selection, values)
                 media.append(MediumTensor.from_tensor(feature.name, 2, chi2_tensor(values)))
             else:
+                values = with_library_chi3(vctx.spec, feature.selection, values)
                 media.append(MediumTensor.from_tensor(feature.name, 3, chi3_tensor(values),
                                                       chi3_process_scales(values)))
         except ValueError:

@@ -1,6 +1,6 @@
 """Material (library dataclass: EM poles, optical, thermal, mechanical, electrical, magnetic, fluid property dicts,
-tables), NkTable (n + j k per wavelength for nk_fit), MaterialTable (a y(x) curve, its axes, units and rules) and
-TABLE_KINDS.
+tables, nonlinear optical data), NkTable (n + j k per wavelength for nk_fit), MaterialTable (a y(x) curve, its axes,
+units and rules), TABLE_KINDS and NonlinearData (SecondOrderData, ThirdOrderData).
 
 NkTable: tabulated complex index for the nk_fit dispersion fit. MaterialTable: a tabulated curve with its source;
 TABLE_KINDS: the curves a Material may carry and the model property each feeds."""
@@ -160,13 +160,77 @@ class MaterialTable:
                                  'optional first row (0, 0)')
 
 
+def _check_nonlinear(name, numbers, uncertainty, reference):
+    """ValueError unless the {name: value} numbers are finite and the uncertainty and source are stated."""
+    bad = [key for key, value in numbers.items() if not math.isfinite(float(value))]
+    if bad:
+        raise ValueError(f'{name}: {bad} must be finite')
+    if not (uncertainty and reference):
+        raise ValueError(f'{name} needs its uncertainty and its source (reference)')
+
+
+@dataclass(frozen=True)
+class SecondOrderData:
+    """Second-order data of one source: d_il = chi2 / 2 [m/V] in crystal axes ({'d33': ..}, a class of
+    physics.nlfd.tensors.CRYSTAL_CLASSES), measured by second-harmonic generation of the vacuum wavelength `wavelength`
+    [m] (d disperses). optic_axis: model axis ('x', 'y', 'z') the entry's index data puts the crystal c axis on, ''
+    when they are isotropic."""
+
+    crystal_class: str
+    coefficients: dict
+    wavelength: float
+    uncertainty: str
+    reference: str
+    optic_axis: str = ''
+
+    def __post_init__(self):
+        _check_nonlinear('SecondOrderData', {**self.coefficients, 'wavelength': self.wavelength}, self.uncertainty,
+                         self.reference)
+        if not self.wavelength > 0.0 or not any(self.coefficients.values()):
+            raise ValueError('SecondOrderData needs a wavelength > 0 and a non-zero coefficient')
+        if self.optic_axis not in ('', 'x', 'y', 'z'):
+            raise ValueError(f"SecondOrderData optic_axis must be '', 'x', 'y' or 'z', got {self.optic_axis!r}")
+
+
+@dataclass(frozen=True)
+class ThirdOrderData:
+    """Third-order data at the vacuum wavelength `wavelength` [m]: Kerr index n2 [m^2/W] and two-photon absorption
+    tpa_beta [m/W] of linearly polarised light (0: assumed for photons below half the band gap, not measured), and the
+    linear index they convert to chi3 with. half_gap_wavelength
+    [m]: a direct-gap semiconductor absorbs two photons below it (None: not stated)."""
+
+    n2: float
+    tpa_beta: float
+    wavelength: float
+    index: float
+    uncertainty: str
+    reference: str
+    half_gap_wavelength: Optional[float] = None
+
+    def __post_init__(self):
+        _check_nonlinear('ThirdOrderData', {name: getattr(self, name) for name in ('n2', 'tpa_beta', 'wavelength',
+                                                                                   'index')},
+                         self.uncertainty, self.reference)
+        if not (self.wavelength > 0.0 and self.index > 0.0 and self.tpa_beta >= 0.0):
+            raise ValueError('ThirdOrderData needs wavelength > 0, index > 0 and tpa_beta >= 0')
+
+
+@dataclass(frozen=True)
+class NonlinearData:
+    """Nonlinear optical data of a library material. Read only on request, by the nonlinear media whose class or
+    strength is 'material' (physics.em.library_nonlinear); never part of model_properties()."""
+
+    chi2: Optional[SecondOrderData] = None
+    chi3: Optional[ThirdOrderData] = None
+
+
 @dataclass(frozen=True)
 class Material:
     """Library material: EM dispersion pole(s), static optical (EM) dict, thermal dict (`cp_` = specific heat),
     mechanical dict (isotropic youngs_modulus / poisson_ratio), electrical dict (DC sigma_dc / eps_dc), magnetic dict
     (mu_dc: the initial relative permeability; beside a 'B-H' table its first-row secant), fluid dict (viscosity),
-    tables ({TABLE_KINDS key: MaterialTable}, e.g. the 'B-H' curve) and the ASCII description describe('materials')
-    shows."""
+    tables ({TABLE_KINDS key: MaterialTable}, e.g. the 'B-H' curve), nonlinear optical data and the ASCII description
+    describe('materials') shows."""
 
     name: str
     em: Optional[object] = None
@@ -180,6 +244,7 @@ class Material:
     fluid: Optional[dict] = None         # laminar_flow data (dynamic viscosity); density stays in thermal
     tables: Optional[dict] = None        # {TABLE_KINDS key: MaterialTable}; each feeds its kind's model property
     magnetic: Optional[dict] = None      # static magnetic data (mu_dc) of the magnetic physics types
+    nonlinear: Optional[NonlinearData] = None   # d / n2 / tpa_beta, read only on request (never a model property)
 
     def __post_init__(self):
         if self.tables is None:

@@ -1,7 +1,12 @@
 """Library material SILICON_NITRIDE: stoichiometric LPCVD silicon nitride (Si3N4) film at 1.55 um (n = 1.996, lossless,
 non-dispersive) with thermal, elastic and DC data."""
-from ._base import Material
+from ._base import Material, NonlinearData, ThirdOrderData
 
+SILICON_NITRIDE_NONLINEAR = NonlinearData(chi3=ThirdOrderData(
+    n2=2.4e-19, tpa_beta=0.0, wavelength=1.55e-6, index=1.996,
+    uncertainty='measured on a plasma-deposited film; values of 2.4e-19 to 2.5e-19 m^2/W are in use for stoichiometric '
+                'low-pressure films too, silicon-rich films reach several times more',
+    reference='Ikeda et al., Opt. Express 16, 12987 (2008), telecom band'))
 
 SILICON_NITRIDE = Material(
     name='silicon_nitride',
@@ -19,4 +24,5 @@ SILICON_NITRIDE = Material(
             "insulator. For group index, ring resonances and spectra use 'silicon_nitride_dispersive'.\n\n"
             'Thermal and elastic data are typical film values: check the conductivity and the '
             'built-in stress of your film.',
+    nonlinear=SILICON_NITRIDE_NONLINEAR,
 )

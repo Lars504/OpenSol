@@ -1,6 +1,6 @@
 """Library material ALUMINUM_NITRIDE_Z_CUT: c-axis-oriented aluminium nitride (wurtzite AlN, uniaxial, optic axis along
 z) at 1.55 um from the Pastrnak and Roskovcova 1966 Sellmeier formulas (n_o, n_e); optical data only."""
-from ._base import Material
+from ._base import Material, NonlinearData, SecondOrderData, ThirdOrderData
 from .index_formulas import IndexFormula, sellmeier
 
 # J. Pastrnak and L. Roskovcova, "Refraction index measurements on AlN single crystals", Phys. Status Solidi 14, K5
@@ -12,6 +12,16 @@ ALUMINUM_NITRIDE_ORDINARY_INDEX = IndexFormula(
 ALUMINUM_NITRIDE_EXTRAORDINARY_INDEX = IndexFormula(
     sellmeier(3.0729, ((1.6173, 0.1746 ** 2), (4.139, 15.03 ** 2))), 0.22, 5.0,
     'Pastrnak and Roskovcova, Phys. Status Solidi 14, K5 (1966), extraordinary, room temperature')
+# d15 = d31 by Kleinman symmetry; d31 = d33 / 45 of the source
+ALUMINUM_NITRIDE_NONLINEAR = NonlinearData(
+    chi2=SecondOrderData(
+        '6mm', {'d15': 0.096e-12, 'd31': 0.096e-12, 'd33': 4.3e-12}, wavelength=1.03e-6, optic_axis='z',
+        uncertainty='d33 +- 0.3e-12 m/V, d31 = d33 / (45 +- 5): magnitudes, the relative sign was not measured (d31 is '
+                    '2 % of d33); deposited films differ',
+        reference='Majkic et al., Phys. Status Solidi B 254 (9) (2017), bulk single crystals, 1.03 um'),
+    chi3=ThirdOrderData(
+        n2=2.3e-19, tpa_beta=0.0, wavelength=1.55e-6, index=2.12, uncertainty='+- 1.5e-19 m^2/W',
+        reference='Jung et al., Opt. Lett. 38, 2810 (2013), from a microring comb threshold near 1.55 um'))
 
 ALUMINUM_NITRIDE_Z_CUT = Material(
     name='aluminum_nitride_z_cut',
@@ -32,4 +42,5 @@ ALUMINUM_NITRIDE_Z_CUT = Material(
     summary='Aluminium nitride film with its crystal axis out of the plane, at 1550 nm: refractive index 2.120 for the '
             'electric field in the plane, 2.160 along z (out of the plane), no loss.\n\n'
             'For its piezoelectric and elastic data add the aluminium nitride crystal entry.',
+    nonlinear=ALUMINUM_NITRIDE_NONLINEAR,
 )

@@ -27,6 +27,16 @@ headers and help texts; this file keeps the cross-file rules.
 - Smoothed surface normals beyond a periodic edge are tested on the periodic image of the drawing (`_folded_test`), as
   the cell mask repeats, never on what is drawn past the edge.
 
+## Media params and library data
+- The params and tensor forms that chi2_medium / chi3_medium share with em_fdfd_3d on tetrahedra (class choices, the
+  component table of a general chi3, the texts on library data) are in `media_params.py`; the other params are own
+  copies in each definition: change both. A new crystal class goes into `tensors.CRYSTAL_CLASSES` / `voigt_matrix` with
+  its axis setting stated there, `media_params.CLASS_LABELS`, both class help texts, and its group generators in
+  selftests_library.
+- crystal_class / strength 'material' are resolved by `physics/em/library_nonlinear` (`with_library_chi2` / `_chi3`)
+  before `chi2_tensor` / `chi3_tensor`, which know neither: every new reader of resolved medium values (d_il, n2,
+  tpa_beta, reference_wavelength) does that first, or sees the hidden typed values.
+
 ## Adding a nonlinear term
 A new term (bulk, sheet or carrier-like) must:
 - collocate / distribute through C / C* (sources.py) or its own exact adjoint pair, never `yee_grid.face_average` (it

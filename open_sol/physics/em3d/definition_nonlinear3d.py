@@ -7,7 +7,8 @@ from ...core.memory_estimate import BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, Me
 from ...model.schema import FeatureType, Issue, feature_path, refusal_issue
 from ..em.definition_common import _q_accum_referenced, raw_settings
 from ..em.definition_nonlinear import (_ENGINE_PARAMS, _GAIN_ENGINE_PARAMS, FEATURE_NAME, GAIN_FEATURE_NAME,
-                                       _gain_params, _params, _validate, _validate_gain)
+                                       _gain_params, _params, _validate, _validate_gain, library_kerr_of_build)
+from ..em.library_nonlinear import MATERIAL_CHOICE, with_library_kerr
 from .definition_design3d import has_design
 from .gain3d import GAIN_BYTES_PER_CELL, GAIN_LAUNCHES
 from .nonlinear3d import STRENGTH_LIMIT, SWEEPS
@@ -33,6 +34,7 @@ NONLINEAR_LAUNCHES_3D = {FEATURE_NAME: 2 + 2 * SWEEPS, GAIN_FEATURE_NAME: GAIN_L
 
 
 def _apply(ctx, solver, feature_spec, values, selection):
+    values = library_kerr_of_build(ctx, feature_spec, values)
     solver.add_nonlinear(ctx.domain_mask(selection.entities),
                          **{name: float(values[name]) for name in _NONLINEAR_NAMES})
     return None
@@ -66,10 +68,14 @@ def _medium_issues(vctx, physics_spec, path, feature_type):
 
 def _validate_nonlinear(vctx, physics_spec, feature_spec, values):
     path = feature_path(physics_spec, feature_spec)
-    n2, tpa, fcd = (values.get(name) for name in ('n2', 'tpa_beta', 'fcd_coefficient'))
     issues = _medium_issues(vctx, physics_spec, path, FEATURE_NAME)
     # the 2D checks (study, Bloch k, carriers, pump); d_eff does not exist here: a value keeps their text about it out
     issues += _validate(vctx, physics_spec, feature_spec, {**values, 'd_eff': 1.0})
+    try:
+        values = with_library_kerr(vctx.spec, feature_spec.selection, values)
+    except ValueError:
+        return issues   # reported by _validate
+    n2, tpa, fcd = (values.get(name) for name in ('n2', 'tpa_beta', 'fcd_coefficient'))
     if not all(isinstance(value, (int, float)) for value in (n2, tpa, fcd)):
         return issues
     if n2 == 0 and tpa == 0:
@@ -98,8 +104,8 @@ def _positive(values, name) -> bool:
 def _nonlinear_memory(values, n_selected_cells, mesh, context):
     """NonlinearMedia3D on the selection's box: P (3), index change, chi3; with two-photon absorption E^n (3),
     conductivity, c_tpa and, while absorption is tracked, its share of the loss box; with carriers four coefficients and
-    the float64 density."""
-    lossy = _positive(values, 'tpa_beta')
+    the float64 density. Library data (kerr_data 'material') count as absorbing."""
+    lossy = _positive(values, 'tpa_beta') or values.get('kerr_data') == MATERIAL_CHOICE
     carriers = lossy and (_positive(values, 'fca_cross_section') or _positive(values, 'fcd_coefficient'))
     cells = int(n_selected_cells)
     per_cell = (5 + 5 * lossy + 4 * carriers) * FLOAT32_BYTES + FLOAT64_BYTES * carriers

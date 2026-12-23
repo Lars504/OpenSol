@@ -1,6 +1,6 @@
 """Library material GALLIUM_ARSENIDE: GaAs at 1.55 um from the Skauli 2003 dispersion formula (0.97-17 um table for
 nk_fit), with thermal, elastic and drift-diffusion data."""
-from ._base import Material
+from ._base import Material, NonlinearData, SecondOrderData, ThirdOrderData
 from .index_formulas import IndexFormula
 
 # T. Skauli et al., "Improved dispersion relations for GaAs and applications to nonlinear optics", J. Appl. Phys. 94,
@@ -18,6 +18,17 @@ def _skauli_n_squared(wavelength):
 
 GALLIUM_ARSENIDE_INDEX = IndexFormula(_skauli_n_squared, 0.97, 17.0,
                                       'Skauli et al., J. Appl. Phys. 94, 6447 (2003), 22 C')
+GALLIUM_ARSENIDE_NONLINEAR = NonlinearData(
+    chi2=SecondOrderData(
+        '-43m', {'d14': 119.0e-12}, wavelength=1.533e-6,
+        uncertainty='disperses strongly near the gap: 170e-12 m/V at 1.064 um from the same source, (94 +- 10)e-12 at '
+                    '4.1 um (Skauli et al., Opt. Lett. 27, 628 (2002))',
+        reference='Shoji et al., J. Opt. Soc. Am. B 14, 2268 (1997), 1.533 um'),
+    chi3=ThirdOrderData(
+        n2=1.4e-17, tpa_beta=0.0, wavelength=2.0e-6, index=round(GALLIUM_ARSENIDE_INDEX.index(2.0e-6), 4),
+        uncertainty='published n2 at 2-4 um spreads over about 0.8e-17 to 1.4e-17 m^2/W',
+        reference='Ensley and Bambha, Opt. Express 27, 37940 (2019), 2.0 um, 100 fs Z-scan',
+        half_gap_wavelength=1.741e-6))   # 2 h c / 1.424 eV
 
 GALLIUM_ARSENIDE = Material(
     name='gallium_arsenide',
@@ -48,4 +59,5 @@ GALLIUM_ARSENIDE = Material(
             'For other wavelengths (970 nm to 17 micrometres) add a tabulated-data fit pole. Undoped: set an '
             'electrical conductivity for doped material.',
     nk_table=GALLIUM_ARSENIDE_INDEX.nk_table(),
+    nonlinear=GALLIUM_ARSENIDE_NONLINEAR,
 )

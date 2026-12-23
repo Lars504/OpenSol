@@ -1,5 +1,5 @@
 """Nonlinear susceptibility tensors (numpy only, GUI-thread safe): crystal-class Voigt d -> rank-3 chi(2), rotations to
-the model axes, isotropic / cubic chi(3) and the n2 / beta_TPA <-> chi(3) conversion."""
+the model axes, isotropic / cubic / general chi(3) and the n2 / beta_TPA <-> chi(3) conversion."""
 # Conventions: exp(+j omega t); P_k = eps0 2^(1-n) sum chi(n) : E..E over ordered signed
 # source tuples, so d [m/V] = chi(2) / 2 and Im chi(3) < 0 is loss. A rotation R maps crystal axes to model axes
 # (column a = crystal axis a in model coordinates): T'_{ij..} = R_ia R_jb .. T_ab..
@@ -15,10 +15,15 @@ VOIGT_PAIRS = ((0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1))
 
 # Independent d_il [m/V] per crystal class (full crystal symmetry; Kleinman holds when the listed values satisfy it,
 # e.g. 6mm d15 = d31, mm2 d15 = d31 and d24 = d32, 32 d14 = 0). 3m ties d15 = d31 (Kleinman) and keeps the mirror
-# perpendicular to crystal x (Boyd's table). 'general' = all 18 d_il.
+# perpendicular to crystal x (Boyd's table). -42m has its two-fold axes along crystal x and y and the mirrors between
+# them (d25 = d14; Kleinman: d36 = d14). -6m2 has the mirror perpendicular to crystal x like 3m, so the in-plane
+# two-fold axis lies along crystal y (d16 = d21 = -d22); the other setting (two-fold axis along x) has d11 instead: turn
+# the crystal by 30 degrees about c. 'general' = all 18 d_il.
 CRYSTAL_CLASSES = {
     '3m': ('d22', 'd31', 'd33'),
     '-43m': ('d14',),
+    '-42m': ('d14', 'd36'),
+    '-6m2': ('d22',),
     '6mm': ('d15', 'd31', 'd33'),
     'mm2': ('d15', 'd24', 'd31', 'd32', 'd33'),
     '32': ('d11', 'd14'),
@@ -55,6 +60,12 @@ def voigt_matrix(crystal_class, coefficients):
         d[2, 2] = value['d33']
     elif crystal_class == '-43m':
         d[0, 3] = d[1, 4] = d[2, 5] = value['d14']
+    elif crystal_class == '-42m':
+        d[0, 3] = d[1, 4] = value['d14']
+        d[2, 5] = value['d36']
+    elif crystal_class == '-6m2':
+        d[0, 5] = d[1, 0] = -value['d22']
+        d[1, 1] = value['d22']
     elif crystal_class == '6mm':
         d[0, 4] = d[1, 3] = value['d15']
         d[2, 0] = d[2, 1] = value['d31']
@@ -136,6 +147,33 @@ def chi3_cubic(chi_xxxx, anisotropy):
                            + np.einsum('il,jk->ijkl', delta, delta))
     for i in range(3):
         tensor[i, i, i, i] = chi_xxxx
+    return tensor if tensor.imag.any() else tensor.real
+
+
+def chi3_general(rows, chi_xxxx):
+    """(3, 3, 3, 3) chi(3) in crystal axes from rows (ijkl, kerr_ratio, tpa_ratio): chi_ijkl = kerr_ratio Re(chi_xxxx) +
+    j tpa_ratio Im(chi_xxxx), ijkl the four-digit number of the axes (1 x, 2 y, 3 z; i the polarisation, e.g. 1122).
+    A row also sets the permutations of j, k, l (intrinsic permutation symmetry); components without a row are 0.
+    ValueError: no such component, two rows that give permutations of one component different values, a negative
+    tpa_ratio of iiii (gain)."""
+    chi_xxxx = complex(chi_xxxx)
+    tensor, given = np.zeros((3, 3, 3, 3), dtype=np.complex128), {}
+    for code, kerr_ratio, tpa_ratio in rows:
+        text = str(int(code)) if float(code).is_integer() else repr(code)
+        if len(text) != 4 or not set(text) <= set('123'):
+            raise ValueError(f'chi3 component {text}: ijkl is a four-digit number of the digits 1 (x), 2 (y) and 3 '
+                             '(z), e.g. 1122')
+        first, *sources = (int(digit) - 1 for digit in text)
+        key, ratios = (first, *sorted(sources)), (float(kerr_ratio), float(tpa_ratio))
+        if first == min(sources) == max(sources) and ratios[1] < 0.0:
+            raise ValueError(f'chi3 component {text}: tpa_ratio must be >= 0 (a negative one amplifies the light)')
+        earlier = given.setdefault(key, (text, ratios))
+        if earlier[1] != ratios:
+            raise ValueError(f'chi3 components {earlier[0]} and {text} differ only in the order of the last three '
+                             'indices, so they are one component (intrinsic permutation symmetry), but the table gives '
+                             f'them the ratios {earlier[1]} and {ratios}')
+        for permutation in itertools.permutations(sources):
+            tensor[(first, *permutation)] = complex(ratios[0] * chi_xxxx.real, ratios[1] * chi_xxxx.imag)
     return tensor if tensor.imag.any() else tensor.real
 
 

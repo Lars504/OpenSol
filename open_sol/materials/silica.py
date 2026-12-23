@@ -1,6 +1,6 @@
 """Library material SILICA: fused silica at 1.55 um (n = 1.444, lossless, non-dispersive) with thermal, elastic,
 photoelastic and DC data and its Malitson 1965 formula table."""
-from ._base import Material
+from ._base import Material, NonlinearData, ThirdOrderData
 from .index_formulas import IndexFormula, sellmeier
 
 # I. H. Malitson, "Interspecimen comparison of the refractive index of fused silica", J. Opt. Soc. Am. 55, 1205
@@ -9,6 +9,11 @@ SILICA_ULTRAVIOLET_TERMS = ((0.6961663, 0.0684043 ** 2), (0.4079426, 0.1162414 *
 SILICA_INFRARED_TERM = (0.8974794, 9.896161 ** 2)
 SILICA_INDEX = IndexFormula(sellmeier(1.0, (*SILICA_ULTRAVIOLET_TERMS, SILICA_INFRARED_TERM)), 0.21, 3.71,
                             'Malitson, J. Opt. Soc. Am. 55, 1205 (1965), 20 C')
+SILICA_NONLINEAR = NonlinearData(chi3=ThirdOrderData(
+    n2=2.42e-20, tpa_beta=0.0, wavelength=1.55e-6, index=1.444,
+    uncertainty='about 10-15 % between sources (Milam, Appl. Opt. 37, 546 (1998), assesses (2.74 +- 0.17)e-20 m^2/W at '
+                '1.053 um); doped fibre glass differs',
+    reference='Flom et al., Appl. Opt. 54, F123 (2015), 1.55 um, 97 fs Z-scan'))
 
 SILICA = Material(
     name='silica',
@@ -24,4 +29,5 @@ SILICA = Material(
             'insulator.\n\n'
             "For group index, spectra or other wavelengths use 'silica_dispersive'.",
     nk_table=SILICA_INDEX.nk_table(),
+    nonlinear=SILICA_NONLINEAR,
 )

@@ -103,6 +103,7 @@ SILICON_DISPERSIVE = Material(
     em=sellmeier_pole(*single_oscillator_term(_SILICON_CONSTANT, _SILICON_SLOPE, REFERENCE_WAVELENGTH * 1e6)),
     optical=dict(eps_r=1.0),   # eps_inf of the oscillator
     thermal=dict(SILICON.thermal),
+    nonlinear=SILICON.nonlinear,
     mechanical=dict(SILICON.mechanical),
     electrical=dict(SILICON.electrical),
     description='Crystalline silicon with its transparent-range dispersion (n = 3.476, group index 3.60 at 1.55 um): '
@@ -122,6 +123,7 @@ SILICA_DISPERSIVE = Material(
     em=(sellmeier_pole(_SILICA_STRENGTH, _SILICA_RESONANCE), sellmeier_pole(*SILICA_INFRARED_TERM)),
     optical=dict(eps_r=1.0 + _SILICA_CONSTANT),
     thermal=dict(SILICA.thermal),
+    nonlinear=SILICA.nonlinear,
     mechanical=dict(SILICA.mechanical),
     electrical=dict(SILICA.electrical),
     description='Fused silica with its dispersion (n = 1.4440, group index 1.4626 at 1.55 um): the Malitson 1965 '
@@ -139,6 +141,7 @@ SILICON_NITRIDE_DISPERSIVE = Material(
     # no optical dict: the background is the eps_inf = 1 of the Drude pole
     em=(far_infrared_pole(*_NITRIDE_INFRARED_TERM, eps_inf=1.0), sellmeier_pole(*_NITRIDE_ULTRAVIOLET_TERM)),
     thermal=dict(SILICON_NITRIDE.thermal),
+    nonlinear=SILICON_NITRIDE.nonlinear,
     mechanical=dict(SILICON_NITRIDE.mechanical),
     electrical=dict(SILICON_NITRIDE.electrical),
     description='Stoichiometric LPCVD silicon nitride (Si3N4) with its dispersion (n = 1.996, group index 2.040 at '
