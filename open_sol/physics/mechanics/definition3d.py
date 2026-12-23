@@ -20,7 +20,8 @@ from ...fem.elasticity3d import (TANGENT_DEVICE_GEOMETRY_VALUES, TANGENT_GRADIEN
 from ...fem.tangent_kernel3d import element_flops
 from ...fem.fixed_pattern import EXPAND_ENTRIES, device_pattern_bytes
 from ...fem.squeeze_film import GAS_TABLE_COLUMNS, GAS_TABLE_UNITS, gas_damping_totals
-from ...model.definition_helpers import (CG_ELASTIC_3D_LINEAR_ROLE, DISCRETIZATION_PARAM, SQUEEZE_FILM_GAS_PARAMS,
+from ...model.definition_gas_film import SQUEEZE_FILM_GAS_STATE_PARAMS
+from ...model.definition_helpers import (CG_ELASTIC_3D_LINEAR_ROLE, DISCRETIZATION_PARAM,
                                          cg_solver_issues, cudss_external, eigen_factorization, eigen_role,
                                          eigen_search_counts, host_direct_back_end,
                                          element_order, linear_solver_mixed, linear_solver_multigrid,
@@ -66,6 +67,8 @@ from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALL
                                    split_eigen_items, split_linear_items)
 from .definition_frequency_response import ADMITTANCE_FEATURE, FREQUENCY_RESPONSE_STUDY, frequency_response_issues
 from .definition_ports3d import WAVEGUIDE_PORT_FEATURES, waveguide_port_time
+from .definition_gas_film import (FILM_MODEL_PARAMS, SLIDE_FILM, SLIDE_FILM_FEATURE, film_gas, film_model_issues,
+                                  film_result, film_study_issues, gas_films, padded_pencil_items, pressure_films)
 from .definition_methods import (DEVICE_TANGENT_ITEM, SQUEEZE_FILM_ITEM, TANGENT_ITEM,
                                  block_modes_method, cg_steps,
                                  coupled_solid, direct_static_steps, formulation_of, item_labels, linear_back_end,
@@ -171,7 +174,6 @@ _FILM_DOFS_PER_FACE_NODE = 4.0
 _FILM_ENTRIES_PER_DOF = 15
 _FILM_LU_TIME_SCALE = 3.0
 _FILM_PYTHON_CALLS = 40         # assembly, conditions and the solve per film and resonance
-_FILM_KNUDSEN_LIMIT = 880.0     # Veijola fit range 0 <= Kn <= 880
 
 _PIEZOELECTRIC_PARAM = Param(
     'piezoelectric', 'bool', False, label='Piezoelectric',
@@ -440,8 +442,8 @@ def _apply_electrode_domain(ctx, solver, feature_spec, values, selection):
 
 def _apply_squeeze_film(ctx, solver, feature_spec, values, selection):
     """squeeze_film.SqueezeFilmDamping on the window faces of the selected outer face and the interface faces of the
-    selected objects, registered with the tetrahedra solver (evaluated per resonance after each eigen solve); the model
-    mirror planes refuse a vented rim on them."""
+    selected objects, registered with the tetrahedra solver (per resonance after each eigen solve, part of the driven
+    solve); the model mirror planes refuse a vented rim on them."""
     from .squeeze_film import SqueezeFilmDamping
     side = values['gap_side']
     if side == 'auto':
@@ -452,16 +454,9 @@ def _apply_squeeze_film(ctx, solver, feature_spec, values, selection):
     faces = [solver.system.face_faces(face) for face in selection.outer_faces]
     if selection.objects:
         faces.append(ctx.boundary_faces(selection.objects))
-    ambient = values['ambient_pressure']
     film = SqueezeFilmDamping(feature_spec.name, np.concatenate(faces) if faces else np.zeros(0, np.int64), side,
-                              values['gap'], values['viscosity'], ambient if ambient > 0.0 else None,
-                              mean_free_path=values['mean_free_path'], slip=values['slip'], vents=values['vents'],
-                              mirror_planes=tuple(mirror_faces(ctx.spec)))
+                              film_gas(values), vents=values['vents'], mirror_planes=tuple(mirror_faces(ctx.spec)))
     return solver.add_squeeze_film(film)
-
-
-def _squeeze_film_result(session, solver, film, feature_spec, options):
-    return film.table()
 
 
 def _resonance_table_result(session, solver, table, feature_spec, options):
@@ -852,7 +847,8 @@ def _pml_issues(vctx, physics_spec, settings_values, path, tetrahedra):
     return issues
 
 
-_FACE_FEATURES = ('fixed', 'roller', 'displacement', 'boundary_load', 'electrode', _SQUEEZE_FILM)   # on outer faces
+_FACE_FEATURES = ('fixed', 'roller', 'displacement', 'boundary_load', 'electrode', _SQUEEZE_FILM,
+                  SLIDE_FILM)   # on outer faces
 _OPTOMECHANICAL_FEATURE = 'optomechanical_coupling'   # = definition_optomechanics._FEATURE
 _RING_OPTICS_TYPE = 'em_fdfd_bor'   # optics whose overlap samples whole rings of the 3D solid (optomechanics_fem)
 
@@ -954,18 +950,19 @@ def _electrode_edge_issues(vctx, physics_spec, settings_values, path):
 
 
 def _squeeze_film_issues(vctx, physics_spec, settings_values, tetrahedra):
-    """squeeze_film_damping features: warning outside the eigenfrequency / optomechanics studies; errors for several outer faces, an
-    outer face with objects, a gap_side contradicting the face (or auto with objects), Bloch cells, a PML face, a closed
-    incompressible film and a sealed axis normal to the film; warning beyond the Veijola Kn range (tetrahedra only)."""
+    """squeeze_film_damping features: warning in a study that ignores them; errors for several outer faces, an outer
+    face with objects, a gap_side contradicting the face (or auto with objects), Bloch cells (slide films too), a PML
+    face, a sealed axis normal to the film and the gas checks (definition_gas_film.film_model_issues; tetrahedra
+    only)."""
     issues = []
-    for feature in physics_spec.features:
-        if not (feature.enabled and feature.type == _SQUEEZE_FILM):
-            continue
+    for feature in gas_films(physics_spec):
         path = feature_path(physics_spec, feature)
-        if vctx.study_type not in MODAL_STUDIES:
-            issues.append(Issue('warning', path, f'squeeze_film_damping is evaluated per resonance by the '
-                                                 f"{' / '.join(MODAL_STUDIES)} studies only; this {vctx.study_type} "
-                                                 'study ignores it'))
+        if tetrahedra and _periodic_axes(settings_values):
+            issues.append(Issue('error', path, f'{feature.type} is not available in a Bloch cell (periodic axes): its '
+                                               'surface matrices are not tied across the cell'))
+        if feature.type != _SQUEEZE_FILM:
+            continue   # SLIDE_FILM_FEATURE.validate has its checks
+        issues.extend(film_study_issues(vctx, physics_spec, path, _SQUEEZE_FILM))
         if not tetrahedra:
             continue   # the feature's grids refuse the tensor mesh
         faces, objects = outer_faces(vctx, feature, FACES_3D), _selected_objects(vctx, feature)
@@ -984,28 +981,15 @@ def _squeeze_film_issues(vctx, physics_spec, settings_values, tetrahedra):
             issues.append(Issue('error', path, 'gap_side auto needs an outer face; for domain objects set the side of '
                                                'the object the gap lies on (e.g. z_lo: a plate over a substrate)'))
         film_side = faces[0] if len(faces) == 1 and side in (None, 'auto') else side
-        if _periodic_axes(settings_values):
-            issues.append(Issue('error', path, 'squeeze_film_damping is not available in a Bloch cell (periodic axes): '
-                                               'its footprint would need periodic vents'))
         if film_side in _pml_faces(settings_values):
             issues.append(Issue('error', path, f'the film face {film_side} carries an elastic PML (the inner side of '
                                                'the absorbing shell): select another face'))
         if values is None:
             continue
-        ambient = plain_value(values['ambient_pressure'], vctx.parameters)
-        if values['vents'] == 'none' and ambient is not None and not ambient > 0.0:
-            issues.append(Issue('error', path, 'vents none with ambient_pressure 0 is a closed incompressible film: the '
-                                               'gas cannot move, the pressure solve is singular; vent the rim or set '
-                                               'the ambient pressure'))
+        issues.extend(film_model_issues(vctx, values, path))
         if film_side not in (None, 'auto') and values['vents'] == f'{film_side[0]}_sealed':
             issues.append(Issue('error', path, f"vents {values['vents']} names the film's normal axis "
                                                f'{film_side[0]}: seal an in-plane axis'))
-        gap = plain_value(values['gap'], vctx.parameters)
-        free_path = plain_value(values['mean_free_path'], vctx.parameters)
-        if (values['slip'] == 'veijola' and gap and free_path is not None
-                and free_path / gap > _FILM_KNUDSEN_LIMIT):
-            issues.append(Issue('warning', path, f'Knudsen number {free_path / gap:.4g} lies beyond the Veijola slip '
-                                                 f'fit range (Kn <= {_FILM_KNUDSEN_LIMIT:g})'))
     return issues
 
 
@@ -1148,10 +1132,11 @@ def _lossy_response(settings_values, context) -> bool:
 def _complex_response_factor(settings_values, context, viscoelastic) -> bool:
     """The factorised frequency-response pencil is complex (HarmonicSystem keeps a real one real: a real factor, the
     complex rhs as two real solves): a loss (_lossy_response), a resistive_load electrode (j b / omega), a
-    viscoelastic frequency term (ViscoelasticCounts.terms: complex coefficients added per frequency) or an elastic PML
-    (stretched, complex K / M)."""
+    viscoelastic frequency term (ViscoelasticCounts.terms: complex coefficients added per frequency), an elastic PML
+    (stretched, complex K / M) or a gas film (its terms are complex)."""
     return (_lossy_response(settings_values, context)
             or _resistive_load(settings_values, getattr(context, 'physics_spec', None)) or viscoelastic.terms > 0
+            or bool(gas_films(getattr(context, 'physics_spec', None)))
             or bool(_pml_faces(settings_values)))
 
 
@@ -1524,9 +1509,10 @@ def _squeeze_film_unknowns(mesh) -> int:
 
 
 def _squeeze_film_time(mesh, context):
-    """Eigenfrequency study with enabled squeeze_film_damping features: per film and resonance one host assembly and
-    complex SuperLU factor + solve of the P2 footprint (2D curves x _FILM_LU_TIME_SCALE); None without films."""
-    films = sum(1 for feature in context.physics_spec.features if feature.enabled and feature.type == _SQUEEZE_FILM)
+    """Eigenfrequency study with enabled squeeze_film_damping features of film_model reynolds: per film and resonance
+    one host assembly and complex SuperLU factor + solve of the P2 footprint (2D curves x _FILM_LU_TIME_SCALE);
+    None without films."""
+    films = pressure_films(context.physics_spec)
     if not films:
         return None
     unknowns = float(_squeeze_film_unknowns(mesh))
@@ -1906,8 +1892,10 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
         operator_copy = ('frequency response complex operator and its factor copy', 2 * complex_csr)
         summed = ('frequency response summed pattern and its aligned complex / mass values', 2 * complex_csr)
         vectors = ('frequency response solution, rhs and product vectors (complex)', 6 * _COMPLEX_BYTES * factored)
-        host_items.extend([reduced_operators, operator_copy, summed, vectors])
-        parts['assembled'] += [reduced_operators, summed]
+        film_copies = padded_pencil_items(context.physics_spec, entries, FLOAT64_BYTES,
+                                          _lossy_response(settings_values, context))
+        host_items.extend([reduced_operators, operator_copy, summed, vectors, *film_copies])
+        parts['assembled'] += [reduced_operators, summed, *film_copies]
         parts['factor'].append(operator_copy)
         parts['solve'].append(vectors)
         if host_factor:   # real for a lossless pencil without a resistive load or frequency term (K kept real)
@@ -2216,8 +2204,8 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
                 'are searched near the eigenfrequency target. Supports, loads and electrodes may also act on the faces '
                 'of drawn objects. Piezoelectric solids solve the deformation and the electric potential together, in '
                 'static solves, vibration modes and frequency responses. Periodic faces make the model one cell of a '
-                'periodic structure for band diagrams. Squeeze-film damping of a thin gas gap under a flat face is '
-                'added to each vibration mode.', [])
+                'periodic structure for band diagrams. A thin gas film under a flat face or beside sliding faces '
+                'damps the vibration modes and the frequency response.', [])
     return ('Brick elements on the rectangular cells, solved iteratively. Vibration modes: the lowest ones only (no '
             'target). Supports and loads act on the outer faces only. No anisotropic or piezoelectric materials.', [])
 
@@ -2260,15 +2248,16 @@ _ELECTRODE_TEXT = (
     'one feature). Its nodes keep their supports and loads (a thin film without stiffness).')
 
 
-# ---- squeeze_film_damping feature (tetrahedra, eigenfrequency study; physics/mechanics/squeeze_film.py runtime on
-# fem/squeeze_film.py) ----
+# ---- squeeze_film_damping feature (tetrahedra, modal and driven studies; physics/mechanics/squeeze_film.py runtime on
+# fem/squeeze_film.py; its triangle twin and slide_film_damping: definition_gas_film) ----
 _GAS_COLUMNS_TEXT = (
     'for the mode shape (peak |u| = 1 m): gas_damping c = -Re F [kg/s] and gas_stiffness k = omega Im F [N/m] of the '
     'modal gas force F = int p conj(w) dA per unit modal velocity (both scale with the normalisation squared), '
     'gamma_gas = c / m_eff [1/s] (energy decay rate = linewidth in rad/s), q_gas = omega m_eff / c, m_eff = int rho '
     '|u|^2 dV (gamma_gas, q_gas normalisation free)')
 _SQUEEZE_FILM_PARAMS = (
-    *SQUEEZE_FILM_GAS_PARAMS,   # gap, viscosity, ambient_pressure, slip, mean_free_path (model.definition_helpers)
+    *SQUEEZE_FILM_GAS_STATE_PARAMS,   # gap, gas state and etch holes (model.definition_gas_film)
+    *FILM_MODEL_PARAMS,
     Param('gap_side', 'choice', 'auto', label='Gap side', choices=GAP_SIDES,
           help='Side of the solid the gap is on: auto = the selected outer face (gap outside the window); domain '
                'objects: the outward normal (z_lo: bottom of a plate over a substrate, z_hi: under a lid); their '
@@ -2284,25 +2273,31 @@ _SQUEEZE_FILM_PARAMS = (
           help='Rim edges venting to the ambient (p = 0; the others sealed, no flux): all; window_sealed = those on '
                'the domain boundary planes sealed (mirror planes of a half / quarter model); x_sealed / y_sealed / '
                "z_sealed = only those on that axis' boundary planes sealed (e.g. a strip vented on two sides); none = "
-               'a closed film (needs ambient_pressure > 0: a gas spring).',
+               'a closed film (needs ambient_pressure > 0, a gas spring, or etch holes). Read by film_model reynolds.',
           tip='Where the gas can escape from the gap. Edges on a symmetry plane of a half or quarter model must be '
               'sealed.'),
 )
 SQUEEZE_FILM_FEATURE = FeatureType(
     _SQUEEZE_FILM, 'Squeeze-film damping', 'monitor', 'boundary', params=_SQUEEZE_FILM_PARAMS, result_kind='table',
-    summary='Estimates how much a thin gas layer between a flat face of the solid and a fixed wall damps each vibration '
-            'mode, as in micromechanical resonators.',
+    summary='Damps the vibration by the thin gas layer between a flat face of the solid and a fixed wall, as in '
+            'micromechanical resonators.',
     description=('Gas damping of a thin film (gap H) between one flat face of the solid and a fixed parallel wall, '
-                 'per resonance after the modal solve (it does not change the modes). Selection: one outer face, or '
+                 'in the driven response and per resonance. Selection: one outer face, or '
                  'domain objects with gap_side (curved or stepped: build error). On the footprint (P2 triangles of the '
-                 'tetrahedron faces) the linearised compressible Reynolds equation div(H^3 / (12 mu_eff) grad p) - j '
-                 'omega (H / p_a) p = j omega w is solved per mode, w = -u . n_out the gap opening, p = 0 on vented rim '
-                 "edges, no flux on sealed ones. Result 'table', one row per mode: resonance_number, frequency [Hz], "
+                 'tetrahedron faces) the linearised compressible Reynolds equation div(H^3 / (12 mu_eff) grad p) - (g '
+                 '+ j omega H / p_a) p = j omega w is solved, w = -u . n_out the gap opening, p = 0 on vented rim '
+                 'edges, no flux on sealed ones, g the leak through etch holes (perforation). frequency_response '
+                 '(sweep_method direct or adaptive): p and u are solved together, so the film damps and stiffens the '
+                 'response, supports carry the gas force and the resonance Q follows; table per frequency: frequency, '
+                 'force_re / _im = int p dA along the opening [N], power taken from the solid [W], pressure_max [Pa]. '
+                 'Modal studies: solved per mode for small damping (the modes do not change); '
+                 "result 'table', one row per mode: resonance_number, frequency [Hz], "
                  f'effective_mass [kg], gas columns {_GAS_COLUMNS_TEXT}; extras area [m^2], gap [m], surface_elements, '
-                 'vent_edges. The Resonance table appends the gas columns summed over the enabled films (select each '
-                 'face once). Complex modes (PML, loss, resistive loads): Re omega and m_eff = Re(u^H M u); Bloch cells '
-                 'refuse it. Not evaluated in frequency_response.'),
-    apply=_apply_squeeze_film, result=_squeeze_film_result, memory_estimate=_squeeze_film_memory,
+                 'vent_edges, film_model, mean_free_path, knudsen_number, leak. The Resonance table appends the gas '
+                 'columns summed over the enabled films (select each face once). Complex modes (PML, loss, resistive '
+                 'loads): Re omega and m_eff = Re(u^H M u); Bloch cells and acoustic couplings in '
+                 'frequency_response refuse it; time_dependent ignores it.'),
+    apply=_apply_squeeze_film, result=film_result, memory_estimate=_squeeze_film_memory,
     grids=(TETRAHEDRON_MESH,))
 
 
@@ -2311,7 +2306,7 @@ def _resonance_table_feature():
     feature = resonance_table_feature('the lowest first on a tensor mesh (target_frequency reads 0), nearest '
                                       'target_frequency first on tetrahedra')
     return replace(feature, grids=_GRIDS, result=_resonance_table_result,
-                   description=(f'{feature.description} With {_SQUEEZE_FILM} features the table appends '
+                   description=(f'{feature.description} With {_SQUEEZE_FILM} / {SLIDE_FILM} features the table appends '
                                 f"{', '.join(GAS_TABLE_COLUMNS)}: the totals over the enabled films (c, k and gamma "
                                 f'add; defined in {_SQUEEZE_FILM}).'))
 
@@ -2513,6 +2508,7 @@ _FEATURES = (
     buckling_table_feature((TETRAHEDRON_MESH,)),
     MODE_SHAPES_FEATURE,
     SQUEEZE_FILM_FEATURE,
+    SLIDE_FILM_FEATURE,
     thermoelastic_damping_feature((TETRAHEDRON_MESH,), 'tetrahedra only (a tensor mesh refuses it: matrix-free modes)'),
     mechanical_bath_feature((TETRAHEDRON_MESH,), 'tetrahedra only (a tensor mesh refuses it: matrix-free modes; no '
                                                  'piezoelectric solid with temperature_physics)'),
@@ -2594,10 +2590,11 @@ SOLID_MECHANICS_3D = PhysicsType(
                 'objects, eigenfrequency about target_frequency (free bodies at target > 0, search targets / band, '
                 'damped modes by mechanical_loss_factor), frequency_response, initial_stress_*, stress_stiffening, '
                 'geometric_nonlinearity, piezoelectric, Bloch cells (periodic_* with bloch_k*, band diagram template '
-                f'{_BAND_TEMPLATE}), pml_<face>, squeeze_film_damping, thermoelastic_damping, mode_shapes, '
-                'frequency_probe, complex support reactions, the electric and energy-density outputs (0 on the tensor '
-                'mesh); sizes and estimates there are uncalibrated. Studies: stationary (after the physics it reads); '
-                'time_dependent quasi-static by default (re-solves when a material, support, load or coupled input '
+                f'{_BAND_TEMPLATE}), pml_<face>, squeeze_film_damping, slide_film_damping, thermoelastic_damping, '
+                'mode_shapes, frequency_probe, complex support reactions, the electric and energy-density outputs (0 '
+                'on the tensor mesh); sizes and estimates there are uncalibrated. Studies: stationary (after the '
+                'physics it reads); time_dependent quasi-static by default (re-solves when a material, support, load '
+                'or coupled input '
                 'changed; no inertia), on tetrahedra structural dynamics with time_integration newmark / '
                 'generalized_alpha (inertia, Rayleigh and viscous damping, initial_values, loads and prescribed '
                 'displacements of t; see time_integration); eigenfrequency: K u = omega^2 M u (consistent mass of '
@@ -2682,13 +2679,15 @@ def _selftest_cases():
     from .selftests_prestress_modes import PRESTRESS_3D_CASES
     from .selftests_squeeze_film import SQUEEZE_FILM_CASES
     from .selftests_squeeze_film_model import SQUEEZE_FILM_MODEL_CASES
+    from .selftests_gas_film import GAS_FILM_3D_CASES
     from .selftests_swept_plate import SWEPT_PLATE_CASES
     from .selftests_quantum import QUANTUM_BATH_3D_CASES
     from .selftests_thermoelastic import THERMOELASTIC_3D_CASES
     return (SELFTEST_CASES_3D + EIGENFREQUENCY_3D_CASES + EIGEN_SEARCH_3D_CASES + FEM_3D_CASES + PIEZO_FEM_3D_CASES
             + FREQUENCY_RESPONSE_3D_CASES + BLOCH_FEM_3D_CASES + MESH_SYMMETRY_3D_CASES + PML_3D_CASES
             + FREE_MODES_3D_CASES + PRESTRESS_3D_CASES + NONLINEAR_3D_CASES + DUFFING_3D_CASES + SQUEEZE_FILM_CASES
-            + SQUEEZE_FILM_MODEL_CASES + SWEPT_PLATE_CASES + THERMOELASTIC_3D_CASES + QUANTUM_BATH_3D_CASES
+            + SQUEEZE_FILM_MODEL_CASES + GAS_FILM_3D_CASES + SWEPT_PLATE_CASES + THERMOELASTIC_3D_CASES
+            + QUANTUM_BATH_3D_CASES
             + BUCKLING_3D_CASES + DYNAMICS_CASES_3D + PORTS_3D_CASES + BAND_KERR_3D_CASES + CURVED_SOLID_3D_CASES
             + ELECTROMECHANICAL_3D_CASES)
 

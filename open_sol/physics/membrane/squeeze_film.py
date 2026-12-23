@@ -27,10 +27,11 @@ BLOCH_FILM_CONSEQUENCE = (
 
 class MembraneSqueezeFilm:
     """One squeeze_film_damping feature of a membrane: footprint (bool per element), gas inputs (ambient None =
-    incompressible), vents; the SqueezeFilm of the current footprint and the rows of the last eigen solve."""
+    incompressible; leak of a perforated membrane [m / (Pa s)]), vents; the SqueezeFilm of the current footprint and the
+    rows of the last eigen solve."""
 
     def __init__(self, name, footprint, gap, viscosity, ambient_pressure=None, *, mean_free_path=0.0,
-                 slip='veijola', vents='open_edges'):
+                 slip='veijola', vents='open_edges', leak=0.0):
         if vents not in MEMBRANE_VENT_CHOICES:
             raise ValueError(f"squeeze film '{name}': vents must be one of {', '.join(MEMBRANE_VENT_CHOICES)}, got "
                              f'{vents!r}')
@@ -38,7 +39,7 @@ class MembraneSqueezeFilm:
         self.footprint = np.asarray(to_host(footprint), dtype=bool).reshape(-1).copy()
         self.inputs = dict(gap=float(gap), viscosity=float(viscosity),
                            ambient_pressure=None if ambient_pressure is None else float(ambient_pressure),
-                           mean_free_path=float(mean_free_path), slip=slip)
+                           mean_free_path=float(mean_free_path), slip=slip, leak=float(leak))
         self.vents = vents
         self.model_check = None   # ModelCheck of a Bloch cell (None: the solver's domain's)
         self.film = None      # fem.squeeze_film.SqueezeFilm of the current footprint
@@ -84,7 +85,8 @@ class MembraneSqueezeFilm:
             return self.film
         self.film = SqueezeFilm(mesh, self.inputs['gap'], self.inputs['viscosity'], self.inputs['ambient_pressure'],
                                 mean_free_path=self.inputs['mean_free_path'], slip=self.inputs['slip'],
-                                vent_edges=vents, active=active, order=order, label=self.label)
+                                vent_edges=vents, active=active, order=order, leak=self.inputs['leak'],
+                                label=self.label)
         self._key = (active.copy(), np.asarray(vents).copy())
         return self.film
 
@@ -102,10 +104,11 @@ class MembraneSqueezeFilm:
         return float(np.abs(self.film.mesh.areas()[self._key[0]]).sum())
 
     def table(self) -> dict:
-        """'table' result (FILM_TABLE_COLUMNS) with extras area [m^2], gap [m], film_elements and vent_edges;
-        ValueError before an evaluation."""
+        """'table' result (FILM_TABLE_COLUMNS) with extras area [m^2], gap [m], film_elements, vent_edges,
+        mean_free_path [m] and leak [m / (Pa s)]; ValueError before an evaluation."""
         if self.rows is None:
             raise ValueError(f'{self.label()}: not evaluated yet: the gas damping is computed per resonance by an '
                              'eigenfrequency study')
         return film_table(self.rows, area=self.area, gap=self.inputs['gap'], film_elements=int(self._key[0].sum()),
-                          vent_edges=int(len(self.film.vent_edges)))
+                          vent_edges=int(len(self.film.vent_edges)), mean_free_path=self.inputs['mean_free_path'],
+                          leak=self.inputs['leak'])

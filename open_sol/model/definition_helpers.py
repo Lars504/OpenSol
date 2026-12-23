@@ -14,7 +14,7 @@ from ..core.fv_diffusion import BCSide
 from ..core.mirror import AXIS_UNFOLD_TYPES, MIRROR_SIGNS, mirror_faces
 from ..core.model_check import ERROR
 from ..core.monitors import probe_result
-from ..fem.squeeze_film import SLIP_MODELS, VEIJOLA_KNUDSEN_LIMIT
+from ..fem.squeeze_film import SLIP_MODELS
 from ..solvers.host_direct import HOST_DIRECT_BACK_ENDS, HOST_DIRECT_DOUBLE_BACK_ENDS, HOST_DIRECT_MIXED_BACK_ENDS
 from ..solvers.pcg import CG_ITERATIONS_PER_AXIS_CELL, SOLVER_DTYPE_NAMES, auto_max_iterations
 from ..solvers.roles import SolverRole, resolved_precision
@@ -1879,7 +1879,7 @@ def mapped_domain_issues(vctx, physics_spec, perimeter_flux_types, cross_prefix)
     return issues
 
 
-# ---- gas Params of the squeeze_film_damping features (fem.squeeze_film; solid_mechanics_3d, membrane) ----
+# ---- gas Params of the gas-film features (fem.squeeze_film; the rest and the checks: definition_gas_film) ----
 FILM_GAP_PARAM = Param(
     'gap', 'float', 2e-6, label='Gap height', unit='m', min=0.0, min_exclusive=True,
     help='Uniform gas gap H to the fixed facing wall, << the footprint (MEMS 0.5-10 um); damping ~ 1 / H^3.',
@@ -1893,7 +1893,7 @@ AMBIENT_PRESSURE_PARAM = Param(
     'ambient_pressure', 'float', 101325.0, label='Ambient pressure', unit='Pa', min=0.0,
     help='p_a, sets the film compressibility H / p_a; 0 = incompressible (pure damping, needs vents). From squeeze '
          'number sigma = 12 mu omega L^2 / (p_a H^2) ~ 1 (L = distance to a vent) damping falls and a gas spring '
-         'appears. mean_free_path does not follow it: set both.',
+         'appears. mean_free_path follows it only with mean_free_path_source pressure.',
     tip='Pressure of the surrounding gas.\n\n0 treats the gas as incompressible (damping only, no spring).')
 GAS_SLIP_PARAM = Param(
     'slip', 'choice', 'veijola', label='Gas slip', choices=SLIP_MODELS,
@@ -1907,21 +1907,3 @@ MEAN_FREE_PATH_PARAM = Param(
     help='At the ambient pressure, ~1 / p_a (air: 68e-9 at 101325 Pa, 6.8e-6 at 1013 Pa).',
     tip='Average distance a gas molecule travels between collisions; about 68 nanometres for air at 1 atm, longer at '
         'lower pressure.')
-SQUEEZE_FILM_GAS_PARAMS = (FILM_GAP_PARAM, GAS_VISCOSITY_PARAM, AMBIENT_PRESSURE_PARAM, GAS_SLIP_PARAM,
-                           MEAN_FREE_PATH_PARAM)
-
-
-def squeeze_film_gas_issues(values, path, closed) -> list:
-    """Squeeze-film gas checks of evaluated feature values: error for a closed (no vent) incompressible film, warning
-    beyond the Veijola Knudsen range."""
-    issues = []
-    ambient, gap, free_path = (values.get(name) for name in ('ambient_pressure', 'gap', 'mean_free_path'))
-    if closed and isinstance(ambient, (int, float)) and not ambient > 0.0:
-        issues.append(Issue('error', path, 'vents none with ambient_pressure 0 is a closed incompressible film: the gas '
-                                           'cannot move, the pressure solve is singular; vent the rim or set the '
-                                           'ambient pressure'))
-    if (values.get('slip') == 'veijola' and isinstance(gap, (int, float)) and gap > 0.0
-            and isinstance(free_path, (int, float)) and free_path / gap > VEIJOLA_KNUDSEN_LIMIT):
-        issues.append(Issue('warning', path, f'Knudsen number {free_path / gap:.4g} lies beyond the Veijola slip fit '
-                                             f'(0 <= Kn <= {VEIJOLA_KNUDSEN_LIMIT:g}): the damping is extrapolated'))
-    return issues

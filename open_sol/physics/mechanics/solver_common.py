@@ -15,6 +15,7 @@ from ...core.solver_base import PhysicsSolver, quasi_static_step
 from ...fem.reduced_outputs import field_policy
 from ...solvers.pcg import SOLVER_DTYPE_NAMES, PCGSolver
 from .duffing import START_FRACTION, fit_mode, sample_mode, solves_per_mode
+from .gas_film import GasFilmSolver
 from .materials import (EXPANSION_ARRAYS, LOSS_ARRAYS, MECHANICAL_SCHEMA, PHOTOELASTIC_ARRAYS, SOLVER_PRECISIONS,
                         STIFFNESS_ARRAYS, lame_coefficients, lame_from_moduli)
 from .nonlinear_start import LAST_START, MAX_STEP_CUTS, solve_from_start
@@ -172,7 +173,7 @@ def _copy_or_none(array):
     return None if array is None else np.array(array)
 
 
-class FEMSolidCommon(HostInputCache):
+class FEMSolidCommon(GasFilmSolver, HostInputCache):
     """The FEM solids' shared layer (SolidMechanicsFEMPhysics on triangles, SolidMechanicsFEMPhysics3D on tetrahedra):
     records and Newton reporting, element masks / values, the temperature change, density and loss reads, the loads
     flag, and the template methods of both kinds (relaxed Lame pair, viscoelastic moduli and group terms, harmonic
@@ -691,6 +692,7 @@ class FEMSolidCommon(HostInputCache):
         self._unpublished_solution = None
         self._record_rows = None
         self._clear_harmonic_plans()
+        self._clear_gas_records()
 
     def plan_frequency_response(self, frequencies, options):
         """ReducedSweepSolver hook (after reset_frequency_response): options {method, tolerance, moments, max_points,

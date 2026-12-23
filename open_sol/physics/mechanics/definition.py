@@ -73,6 +73,8 @@ from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALL
                                    harmonic_pencil_items, host_factor_items, linear_factor_items, pattern_sum_stream,
                                    split_eigen_items, split_linear_items)
 from .definition_material_laws import stress_free_temperature_issues
+from .definition_gas_film import (LINE_SQUEEZE_FILM_FEATURE, SLIDE_FILM, SLIDE_FILM_FEATURE, SQUEEZE_FILM, gas_films,
+                                  padded_pencil_items, triangle_film_issues)
 from .definition_methods import (CONSISTENT_MASS_ITEM, DRIVE_COLUMNS_ITEM, FULL_OUTPUTS_ITEM,
                                  GUIDED_ASSEMBLY_ITEM, HARMONIC_FACTORS_ITEM, HARMONIC_RHS_ITEM, HARMONIC_SOLVE_ITEM,
                                  HARMONIC_STENCILS_ITEM, HARMONIC_TERMS_ITEM, K_SIGMA_ITEM, K_SIGMA_SUM_ITEM,
@@ -637,7 +639,8 @@ def _axis_values(value, parameters, heights):
         return None
 
 
-_FACE_FEATURES = ('fixed', 'roller', 'displacement', 'boundary_load', 'electrode')   # act on selected outer faces
+_FACE_FEATURES = ('fixed', 'roller', 'displacement', 'boundary_load', 'electrode', SQUEEZE_FILM,
+                  SLIDE_FILM)   # act on selected outer faces
 _GPS_TERM_AXES = {1: 'x', 2: 'y'}   # generalized plane strain terms h_1 = x - x_ref, h_2 = y - y_ref (BENDING_TERMS)
 
 
@@ -1102,6 +1105,7 @@ def _validate_solid(vctx, physics_spec, settings_values):
     issues.extend(prestress_issues(vctx, physics_spec, settings_values, path, triangles, refused_zz=refused_zz,
                                    static_refused=static_refused))
     issues.extend(_pml_issues(vctx, physics_spec, settings_values, path, triangles))
+    issues.extend(triangle_film_issues(vctx, physics_spec, settings_values))
     # a Bloch cell's supports are bloch_issues_2d's (a static plain periodic cell keeps the ordinary rules)
     bloch_cell = bool(periodic_axes_2d(settings_values)) and not static_periodic_cell(vctx, settings_values, triangles)
     issues.extend(bloch_issues_2d(vctx, physics_spec, settings_values, path, _held_components,
@@ -1378,6 +1382,10 @@ def _fem_memory_estimate(settings_values, mesh, context):
         solution = ('frequency response solution vectors (complex)', 4 * 16 * unknowns)
         host_items.extend((loss_mass, operator_copies, solution))
         parts['assembled'].append(loss_mass)
+        film_copies = padded_pencil_items(context.physics_spec, pencil_entries, 16 if pml else FLOAT64_BYTES,
+                                          bool(context.material_sets(LOSS_ARRAYS[0])))
+        host_items.extend(film_copies)
+        parts['assembled'] += film_copies
         parts['factor'].append(operator_copies)
         parts['solve'].append(solution)
         if pml and not viscoelastic.mixed:
@@ -1914,11 +1922,12 @@ def _eigen_host_items(context, dofs, entries, rigid_motions=0, pml=False, basis_
 def _harmonic_complexity(settings_values, context, viscoelastic) -> tuple:
     """(lossy, complex_factor) of a triangle solid's frequency_response.HarmonicSystem as its estimators book it:
     lossy = a mechanical loss factor (the j L part of the K term), complex_factor = the factorised pencil is complex:
-    lossy, an elastic PML (stretched, complex K and M) or a frequency term (viscoelastic_counts terms: complex
-    coefficients added per frequency); else every term and the factor are real (real stays real: half the factor,
-    the complex rhs as two real solves)."""
+    lossy, an elastic PML (stretched, complex K and M) or a frequency term (viscoelastic_counts terms, gas films:
+    complex coefficients added per frequency); else every term and the factor are real (real stays real: half the
+    factor, the complex rhs as two real solves)."""
     lossy = bool(context.material_sets(LOSS_ARRAYS[0]))
-    return lossy, lossy or bool(_pml_faces(settings_values)) or viscoelastic.terms > 0
+    return lossy, (lossy or bool(_pml_faces(settings_values)) or viscoelastic.terms > 0
+                   or bool(gas_films(context.physics_spec)))
 
 
 # run-time estimate of the tensor solid's kept frequency_response.HarmonicSystem (solver._kept_harmonic, private host
@@ -2559,6 +2568,8 @@ _FEATURES = (
                 apply=_apply_probe, result=_probe_result, validate=validate_points_inside, grids=_BOTH_GRIDS),
     _FREQUENCY_PROBE_2D,
     replace(resonance_table_feature('nearest target_frequency first'), grids=_BOTH_GRIDS),
+    LINE_SQUEEZE_FILM_FEATURE,
+    SLIDE_FILM_FEATURE,
     buckling_table_feature((TRIANGLE_MESH,)),
     thermoelastic_damping_feature(_BOTH_GRIDS, 'plane strain, plane stress or axisymmetric'),
     mechanical_bath_feature(_BOTH_GRIDS, 'plane strain, plane stress or axisymmetric (tensor meshes: no guided or '
@@ -2648,7 +2659,8 @@ SOLID_MECHANICS = PhysicsType(
                 'branches of a waveguide); optomechanics: the same modes after an optical mode '
                 f"({', '.join(OPTICAL_TYPES)}) for optomechanical_coupling; frequency_response: (K (1 + j "
                 'mechanical_loss_factor) - omega^2 M) u = f per frequency (loads, prescribed displacements and '
-                'electrode voltages are phase-0 amplitudes; a temperature change or coupled temperature is static, '
+                'electrode voltages are phase-0 amplitudes; triangles: with the gas films of squeeze_film_damping and '
+                'slide_film_damping; a temperature change or coupled temperature is static, '
                 'never a drive, with stress_stiffening part of the prestress), one snapshot per frequency (real parts, '
                 'u_abs = |u|; triangles: the shown stresses are Re(C*(omega) eps(u)), the loss part included, with '
                 'pressure / pressure_im = -tr(sigma*) / 3 in Pa; triangles with viscoelastic moduli: G*(omega), '
@@ -2725,7 +2737,8 @@ def _create_thermal_strain(ctx, coupling_spec, values, every):
             ctx.sim.physics[coupling_spec.source].T0, f"'{coupling_spec.source}'")
     return CouplingTerm(coupling_spec.source, 'T', coupling_spec.target, 'temperature_rise',
                         make_temperature_rise_transform(tuple(ctx.domain.materials.shape), ctx.xp), every=every,
-                        name=coupling_spec.name, after_source_step=after_source_step(ctx, coupling_spec, every))
+                        name=coupling_spec.name, after_source_step=after_source_step(ctx, coupling_spec, every),
+                        initial_transfer=nonlinear)
 
 
 def _validate_thermal_strain(vctx, coupling_spec, values):
@@ -2788,6 +2801,7 @@ def _selftest_cases(registry):
     from .selftests_fem import FEM_CASES
     from .selftests_formulations import FORMULATION_CASES
     from .selftests_frequency_response import FREQUENCY_RESPONSE_CASES
+    from .selftests_gas_film import GAS_FILM_2D_CASES
     from .selftests_guided_modes import GUIDED_MODES_CASES
     from .selftests_azimuthal import AZIMUTHAL_CASES
     from .selftests_bloch2d import BLOCH_2D_CASES
@@ -2812,7 +2826,7 @@ def _selftest_cases(registry):
     return (SELFTEST_CASES + SEGMENT_LOAD_CASES + FORMULATION_CASES + EIGENFREQUENCY_CASES + EIGEN_SEARCH_CASES
             + GUIDED_MODES_CASES + PIEZO_CASES + ANISOTROPY_CASES + FREQUENCY_RESPONSE_CASES + FEM_CASES + PRESTRESS_CASES
             + PRESTRESS_STRING_CASES + PML_2D_CASES + AZIMUTHAL_CASES + NONLINEAR_CASES + DUFFING_CASES
-            + REDUCED_SWEEP_CASES + ELECTROMECHANICAL_CASES
+            + REDUCED_SWEEP_CASES + ELECTROMECHANICAL_CASES + GAS_FILM_2D_CASES
             + THERMOELASTIC_CASES + QUANTUM_BATH_CASES + BLOCH_2D_CASES + VISCOELASTIC_CASES + BRILLOUIN_DRIVE_CASES
             + BRILLOUIN_SPECTRUM_CASES + BRILLOUIN_TENSOR_CASES + BUCKLING_CASES + DYNAMICS_CASES_2D
             + optomechanics_cases(em_types)

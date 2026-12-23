@@ -40,7 +40,8 @@ from .fields import (AZIMUTHAL_IMAG_FIELDS, ENERGY_DENSITY_FIELDS, HARMONIC_IMAG
                      PRESSURE_FIELDS, SOURCE_SLOTS)
 from .bath import triangle_mode_weights, triangle_resonance_quality
 from .brillouin_drive import SolidDriveInputs
-from .frequency_response import REACTION_WORK, FrequencyPoint, HarmonicSystem
+from .frequency_response import REACTION_WORK, FrequencyPoint
+from .gas_film import FilmGeometry, harmonic_system
 from .guided_modes import with_group_velocities
 from .generalized_plane_strain import (BENDING_TERMS, condition_matrix, condition_targets, strain_term_values,
                                        terms_about_origin)
@@ -320,6 +321,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         self._element_dofs = None                    # P0 map of the input / material fields (fem_field)
         self._body_force = np.zeros((n_elements, COMPONENTS))   # applied [N/m^3] per element
         self._tractions = []                         # [(mesh edges, t_x, t_y)] of the features
+        self.squeeze_films = []                      # gas_film.GasFilm runtimes (gas_film.GasFilmSolver)
         self._coupled_traction = None                # (mesh edges, t_x, t_y per mesh edge) of set_coupled_traction
         self._stiffness = None                       # host ElementStiffness of the last assembly (every element)
         self._drop_host_inputs()
@@ -993,6 +995,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         self._refuse_mixed('vibration modes')
         if system.operator_dirty:
             self._assemble()
+        self._refuse_gas_films()
         if self.guided:
             return self._guided_pencil(lowest_target)
         if system.n_rigid_motions and lowest_target is not None and lowest_target <= 0.0:
@@ -1018,7 +1021,17 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             pencil = ModalPencil(stiffness, self.modal_mass, system.free, components, self.eigen_solver,
                                  prolongation=prolongation, rigid_motions=system.n_rigid_motions,
                                  bloch_text=bloch_text)
-        return pencil, lambda solve: solve
+        return pencil, self._evaluated_films
+
+    def _film_geometry(self) -> FilmGeometry:
+        return FilmGeometry(self.domain.mesh, self._solid, self.system.dofs, self._axisymmetric)
+
+    def _gas_refused(self) -> str:
+        if self.guided:
+            return 'guided modes (axial_wavenumber)'
+        if self.azimuthal_order:
+            return f'azimuthal_order {self.azimuthal_order} (the film is solved for whole rings of order 0)'
+        return 'periodic axes' if any(self.periodic) else ''
 
     @property
     def guided(self) -> bool:
@@ -1264,10 +1277,11 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         kept = self._harmonic
         if kept is None or any(old is not new for old, new in zip(kept[0], key)):
             operator = self._pencil_stiffness(with_loads=False) if operators.operator is None else operators.operator
-            self._harmonic = (key, HarmonicSystem(operator, operators.loss, operators.mass, operators.free,
-                                                  column_map=operators.column_map, runtime=self.system.runtime,
-                                                  previous=None if kept is None else kept[1].factor,
-                                                  terms=operators.terms, scale_terms=operators.scale_terms))
+            self._harmonic = (key, harmonic_system(self._gas_coupling(), operator, operators.loss, operators.mass,
+                                                   operators.free, column_map=operators.column_map,
+                                                   runtime=self.system.runtime,
+                                                   previous=None if kept is None else kept[1].factor,
+                                                   terms=operators.terms, scale_terms=operators.scale_terms))
         harmonic = self._harmonic[1]
         weights = None if self._drive_columns is None else self._drive_columns[3]
         if harmonic.functionals is not weights:   # bound / dropped physics drives (both None without any drive)
@@ -1288,6 +1302,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         monolithic system (harmonic_coupling): A(omega) = operator + j operators.loss - omega^2 operators.mass + sum_k
         c_k(omega) X_k of operators.terms (host CSR, the unknown numbering of system.dofs x components), the relaxed
         prestress solved first as _harmonic_system does."""
+        self._refuse_gas_films('an acoustic coupling (its monolithic system has no film pressure)')
         load, operators = self._harmonic_inputs()
         if self.prestressed and (self._prestress is None or self._prestress[0]):
             self.solve_static_state(with_loads=False)
@@ -1313,6 +1328,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         for region in self._supports:
             selected = (np.asarray(to_host(region.dof_mask), dtype=bool) & system.held)[ids]
             rows.append(np.flatnonzero(selected.ravel()))
+        rows.append(self._gas_output_rows())
         return np.concatenate(rows) if rows else np.zeros(0, dtype=np.int64)
 
     def _refuse_reduced(self, method) -> None:
@@ -1356,6 +1372,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         displacement, _ = self._split_harmonic(solution, operators)
         residual, _ = self._split_harmonic(product - load, operators)
         self._record_harmonic(frequency, displacement, residual)
+        self._record_gas(omega, solution)
         if self._drive_columns is not None:   # physics drives: every column's readout on this factor
             self._record_drives(frequency, omega)
         if fields:

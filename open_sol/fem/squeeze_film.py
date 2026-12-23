@@ -7,9 +7,9 @@ c_psi, the gas stiffness, gamma_gas = c_psi / m_eff and Q_gas; closed forms (rig
 # solved as -div(a grad p) + j omega c p = f with a = H^3 / (12 mu_eff), c = H / p_a (c = 0: ambient_pressure None, the
 # incompressible film) per unit gap-opening velocity amplitude (j omega q = 1 m/s, so f = -w): pressure in Pa per m/s.
 # The gas pushes the surface along +w, so the modal force per unit velocity is F = int p conj(w) dA [N s/m] = -(c_psi +
-# k_gas / (j omega)): c_psi = -Re F [kg/s], k_gas = omega Im F [N/m] (> 0: the trapped-gas spring). c and k are quadratic
-# in w (the sign of the opening drops out). With w the mode shape in the normalisation of m_eff: gamma_gas = c_psi /
-# m_eff [1/s] (energy decay rate = FWHM in rad/s, Basiri section 3), Q_gas = omega m_eff / c_psi.
+# k_gas / (j omega)): c_psi = -Re F [kg/s], k_gas = omega Im F [N/m] (> 0: the trapped-gas spring). c and k are
+# quadratic in w (the sign of the opening drops out). With w the mode shape in the normalisation of m_eff: gamma_gas =
+# c_psi / m_eff [1/s] (energy decay rate = FWHM in rad/s, Basiri section 3), Q_gas = omega m_eff / c_psi.
 # Element subset (active, default all): the film lives on those elements only; vents default to the boundary edges of
 # the subset (active_boundary_edges), other boundary edges are sealed (no flux); a closed incompressible film is
 # singular (ValueError). w given as coefficients of the film's own full Lagrange numbering (the membrane mode on its own
@@ -17,6 +17,8 @@ c_psi, the gas stiffness, gamma_gas = c_psi / m_eff and Q_gas; closed forms (rig
 # anything else (a number, other coefficients, a callable) through fem.surface_mesh.lagrange_field_function (affine).
 # An incompressible film is omega-independent: one factor serves every mode. Slip: Veijola et al. 1995, mu_eff = mu / (1
 # + 9.638 Kn^1.159), Kn = mean free path at the ambient pressure / H (valid 0 <= Kn <= 880, ~5 %). Planar integrals.
+# leak g [m / (Pa s)] (a perforated plate: fem.gas_film.perforation_leak): the film also loses g p per area, -div(a
+# grad p) + (g + j omega c) p = f. pressure_blocks() hands the matrices to a monolithic solid (mechanics/gas_film).
 import math
 from dataclasses import dataclass
 
@@ -84,7 +86,8 @@ def active_boundary_edges(mesh, active=None) -> np.ndarray:
 
 @dataclass(frozen=True, eq=False)
 class SqueezeFilmResponse:
-    """Film response per unit gap-opening velocity amplitude (module header): pressure coefficients, modal force, c, k."""
+    """Film response per unit gap-opening velocity amplitude (module header): pressure coefficients, modal force, c,
+    k."""
     omega: float            # rad/s
     pressure: np.ndarray    # complex128 full-mesh Lagrange coefficients [Pa per m/s] (0 off the active elements)
     force: complex          # F = int p conj(w) dA [N per m/s]
@@ -104,10 +107,10 @@ class SqueezeFilm:
     """Squeeze-film Reynolds solve on a planar TriangleMesh (module header): gap [m] number or per element, viscosity
     [Pa s], ambient_pressure [Pa] (None = incompressible), mean_free_path [m] at p_a with slip 'veijola' / 'none',
     active = bool per element (None: all), vent_edges = boundary edges of the active set held at p = 0 (None: all),
-    Lagrange order 1 / 2, linear_solver as ScalarHarmonicSystem."""
+    Lagrange order 1 / 2, linear_solver as ScalarHarmonicSystem, leak g [m / (Pa s)] >= 0 through the plate."""
 
     def __init__(self, mesh, gap, viscosity, ambient_pressure=None, *, mean_free_path=0.0, slip='veijola',
-                 vent_edges=None, active=None, order=2, linear_solver=None, label=lambda: 'squeeze film'):
+                 vent_edges=None, active=None, order=2, linear_solver=None, leak=0.0, label=lambda: 'squeeze film'):
         from .harmonic import HarmonicCondition, ScalarHarmonicSystem
         self.mesh = mesh
         self.label = label
@@ -127,18 +130,21 @@ class SqueezeFilm:
         self.viscosity = viscosity
         self.ambient_pressure = ambient_pressure
         self.mean_free_path = mean_free_path
+        self.leak = float(leak)
+        if not (math.isfinite(self.leak) and self.leak >= 0.0):
+            raise ValueError(f'{label()}: the leak must be >= 0 m / (Pa s), got {leak!r}')
         self.effective_viscosity = effective_viscosity(viscosity, self.gap, mean_free_path, slip)
         conductance = _plain(np.asarray(self.gap) ** 3 / (12.0 * np.asarray(self.effective_viscosity)))
         compressibility = 0.0 if ambient_pressure is None else _plain(np.asarray(self.gap) / ambient_pressure)
         system = ScalarHarmonicSystem(mesh, order, linear_solver, label=label)
         system.set_active(self.active)
-        system.set_coefficients(a=conductance, damping=compressibility)
+        system.set_coefficients(a=conductance, b=self.leak, damping=compressibility)
         boundary = active_boundary_edges(mesh, self.active)
         vents = boundary if vent_edges is None else np.unique(np.asarray(vent_edges, dtype=np.int64).ravel())
         if not np.isin(vents, boundary).all():
             raise ValueError(f'{label()}: {int((~np.isin(vents, boundary)).sum())} vent edges are not boundary edges '
                              'of the film')
-        if ambient_pressure is None and not len(vents):
+        if ambient_pressure is None and not len(vents) and not self.leak:
             raise ValueError(f'{label()}: a closed incompressible film (no vent, no ambient pressure) cannot move gas: '
                              'its pressure solve is singular; vent an edge or set the ambient pressure')
         if len(vents):
@@ -193,6 +199,15 @@ class SqueezeFilm:
             from .assembly import assemble_mass
             self._mass = (system.n_assemblies, assemble_mass(system.dofs, 1.0).tocsr())
         return self._mass[1]
+
+    def pressure_blocks(self) -> tuple:
+        """(K_p, C_p, M, free): the real CSR int a grad psi . grad psi + g psi psi and int (H / p_a) psi psi (None:
+        incompressible) on the free film dofs, the film mass over every system dof and the int64 free (not vented) ones;
+        (K_p + j omega C_p) p = -j omega (M w)[free] with w over the system dofs."""
+        mass = self._film_mass()
+        pencil = self.system.pencil
+        compressibility = None if self.ambient_pressure is None else pencil.part('damping')
+        return pencil.part('stiffness'), compressibility, mass, pencil.free
 
     def _solve_pressure(self, omega) -> np.ndarray:
         """System-numbering pressure of the current load at omega; an incompressible film keeps one factor."""

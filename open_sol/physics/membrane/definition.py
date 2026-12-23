@@ -21,14 +21,16 @@ from ...fem.harmonic_resonances import PML_RESONANCE_FRACTION, resonance_table
 from ...fem.mesher import window_inset
 from ...fem.pml import DEFAULT_PML_REFLECTION
 from ...fem.squeeze_film import GAS_TABLE_COLUMNS, GAS_TABLE_UNITS, gas_damping_totals
+from ...model.definition_gas_film import (SQUEEZE_FILM_GAS_STATE_PARAMS, film_gas_issues, film_gas_state,
+                                          plain_values)
 from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZATION_SETTING,
-                                         KEPT_SOLUTION_BYTES_PER_DOF, SQUEEZE_FILM_GAS_PARAMS, cudss_external,
+                                         KEPT_SOLUTION_BYTES_PER_DOF, cudss_external,
                                          eigen_factorization, eigen_role, eigen_search, eigen_search_counts,
                                          element_order, evaluates_to, harmonic_frequency_items, host_direct_back_end,
                                          merged_materials, on_triangles, possible_material_names,
                                          scalar_harmonic_build_items, optional_material_param,
                                          reduced_sweep_memory_items, reports_model_checks, resolved_back_end,
-                                         selected_material_data, squeeze_film_gas_issues, study_frequencies,
+                                         selected_material_data, study_frequencies,
                                          validate_points_inside)
 from ...model.geometry import expand_entities
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY, DomainRequirements,
@@ -351,10 +353,9 @@ def _apply_squeeze_film(ctx, solver, feature_spec, values, selection):
     if ctx.domain.grid_kind != TRIANGLE_MESH:
         raise ValueError(f"squeeze_film_damping '{feature_spec.name}': triangle meshes only")
     from .squeeze_film import MembraneSqueezeFilm
-    ambient = values['ambient_pressure']
     film = MembraneSqueezeFilm(feature_spec.name, ctx.domain_mask(selection.entities), values['gap'],
-                               values['viscosity'], ambient if ambient > 0.0 else None,
-                               mean_free_path=values['mean_free_path'], slip=values['slip'], vents=values['vents'])
+                               values['viscosity'], slip=values['slip'], vents=values['vents'],
+                               **film_gas_state(values))
     film.model_check = reported_elsewhere()   # _validate_squeeze_film judged a Bloch cell
     return solver.add_squeeze_film(film)
 
@@ -958,7 +959,7 @@ def _validate_squeeze_film(vctx, physics_spec, feature_spec, values):
     if _periodic_axes(_settings_of(vctx, physics_spec)):
         issues.append(refusal_issue(vctx.spec, path, 'squeeze_film_damping in a Bloch cell (periodic axes): its '
                                     'footprint has no periodic pressure condition', BLOCH_FILM_CONSEQUENCE))
-    issues.extend(squeeze_film_gas_issues(values, path, closed=values.get('vents') == 'none'))
+    issues.extend(film_gas_issues(plain_values(values, vctx.parameters), path, closed=values.get('vents') == 'none'))
     return issues
 
 
@@ -2322,7 +2323,7 @@ _GAS_COLUMNS_TEXT = (
     '(energy decay rate = linewidth in rad/s) and q_gas = omega m_eff / c, m_eff = int rho_s |w|^2 dA (gamma_gas and '
     'q_gas independent of the normalisation)')
 _SQUEEZE_FILM_PARAMS = (
-    *SQUEEZE_FILM_GAS_PARAMS,   # gap, viscosity, ambient_pressure, slip, mean_free_path (model.definition_helpers)
+    *SQUEEZE_FILM_GAS_STATE_PARAMS,   # gap, gas state and etch holes (model.definition_gas_film)
     Param('vents', 'choice', 'open_edges', label='Vented edges', choices=MEMBRANE_VENT_CHOICES,
           choice_labels=(('open_edges', 'Free edges and holes vented'), ('all', 'Every edge vented'),
                          ('none', 'Closed (no vent)')),
@@ -2331,8 +2332,8 @@ _SQUEEZE_FILM_PARAMS = (
                'edges of clamped / simply_supported / symmetry faces, symmetry outlines and held edges with membrane '
                'on both sides (clamped_line / simply_supported_line, held object outlines inside the film) are sealed '
                '(a clamped outline with a hole outside vents as a hole outline). all: every footprint edge; none: a '
-               'closed film (needs ambient_pressure > 0: a trapped gas spring). Holes vent without perforation flow '
-               'resistance.',
+               'closed film (needs ambient_pressure > 0: a trapped gas spring). Drawn holes vent without flow '
+               'resistance (perforation: undrawn ones with it).',
           tip='Where the gas can escape from the gap: by default at free edges and through holes; clamped edges and '
               'symmetry planes are sealed.'),
 )
@@ -2507,7 +2508,8 @@ _FEATURES = (
                              'fixed parallel wall, per resonance after the eigenfrequency solve (the modes are '
                              'unchanged, a frequency_response is not damped by it; c and k are quadratic in w, so the '
                              'side of the wall does not matter). Per mode the linearised compressible Reynolds '
-                             'equation div(H^3 / (12 mu_eff) grad p) - j omega (H / p_a) p = j omega w is solved on the '
+                             'equation div(H^3 / (12 mu_eff) grad p) - (g + j omega H / p_a) p = j omega w (g: the '
+                             'leak through the etch holes of perforation) is solved on the '
                              "footprint elements (holes excluded) with the membrane's own elements and order, w the "
                              'mode shape (peak 1 m), p = 0 on vented edges, no flux on sealed ones. Columns per mode: '
                              f'resonance_number, frequency [Hz], effective_mass [kg], {_GAS_COLUMNS_TEXT}; extras area '

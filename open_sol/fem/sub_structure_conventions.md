@@ -535,6 +535,9 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   goes through the volume source on the ACTIVE dof map (never the full map: a boundary dof's support outside the film
   would count). An incompressible film factors its K part alone (real conductance: a real factor), never
   `operator(0.0)` (a complex copy).
+- Driven solids take `SqueezeFilm.pressure_blocks` (footprint of tetrahedra) or `film_integrals.line_film_blocks` (edges
+  of triangles, whole rings when axisymmetric); hole leak, slide and free-molecular impedances with their sources and
+  ranges: `gas_film.py` header (pure formulas, no mesh).
 
 ## Reduced sweeps (`reduced_harmonic.py`, `reduced_outputs.py`)
 - Contract: module headers and `HarmonicSystemBase.plan_reduced`. Per-frequency loads / held values go in as

@@ -28,7 +28,7 @@ import numpy as np
 from ...core.constants import EPS0
 from ...fem.assembly import congruence
 from ...solvers.sparse_direct import factorize_host
-from .frequency_response import HarmonicSystem
+from .gas_film import harmonic_system as film_harmonic_system
 from .modal import ModalPencil, ModalSolve
 from .system import LOCAL_NODES, ElasticPattern, mass_stencil, stiffness_stencil
 
@@ -218,6 +218,8 @@ class PiezoSystem:
         self._previous = previous   # an earlier factor the runtime may refactorise (cuDSS plan reuse)
         self._harmonic = None       # frequency_response.HarmonicSystem of (mass, loss) = _harmonic_inputs
         self._harmonic_inputs = (None, None)
+        self.gas = None             # gas_film.GasCoupling of the solver's films (set before a harmonic solve), or None
+        self._harmonic_gas = None   # the one _harmonic holds
 
     @property
     def factor(self):
@@ -294,11 +296,13 @@ class PiezoSystem:
     def harmonic_system(self, mass, loss):
         """The frequency_response.HarmonicSystem of (A, loss, M), kept while mass and loss are the same objects."""
         harmonic = self._harmonic
-        if harmonic is None or self._harmonic_inputs[0] is not mass or self._harmonic_inputs[1] is not loss:
-            harmonic = HarmonicSystem(self.operator, loss, mass, self.free, self.column_map, self._runtime,
-                                      previous=None if harmonic is None else harmonic.factor,
-                                      loads=[(master, value) for _, master, value, _ in self.loads])
-            self._harmonic, self._harmonic_inputs = harmonic, (mass, loss)
+        if (harmonic is None or self._harmonic_inputs[0] is not mass or self._harmonic_inputs[1] is not loss
+                or self._harmonic_gas is not self.gas):
+            harmonic = film_harmonic_system(self.gas, self.operator, loss, mass, self.free, self.column_map,
+                                            runtime=self._runtime,
+                                            previous=None if harmonic is None else harmonic.factor,
+                                            loads=[(master, value) for _, master, value, _ in self.loads])
+            self._harmonic, self._harmonic_inputs, self._harmonic_gas = harmonic, (mass, loss), self.gas
         return harmonic
 
     def _count_harmonic(self, harmonic, before, counters) -> None:

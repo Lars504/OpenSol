@@ -17,7 +17,7 @@ Prestress: initial_stress materials load every static solve; stress_stiffening a
 static state to every pencil. A mechanical_loss_factor damps the modes (complex). Complex probes / reactions per
 frequency. Geometric nonlinearity: total-Lagrangian Newton with load steps, reactions from the internal
 force, pencils on its tangent. Strain / kinetic energy densities. Squeeze-film gas damping per resonance after
-each eigen solve (squeeze_film.SqueezeFilmDamping). Forces in N."""
+each eigen solve and part of the frequency response (gas_film.GasFilmSolver). Forces in N."""
 import math
 import time
 
@@ -54,7 +54,8 @@ from .bloch3d import bloch_cell_3d
 from .fields3d import (ELECTRIC_OUTPUT_ARRAYS_3D, ENERGY_OUTPUT_ARRAYS_3D, HARMONIC_IMAG_FIELDS_3D, INPUT_ARRAYS_3D,
                        OUTPUT_ARRAYS_3D, PRESSURE_FIELDS_3D, SOURCE_SLOTS_3D)
 from .driven_terms3d import ElasticBoundaryTerm3D, ElasticTermInputs, scattering_record
-from .frequency_response import REACTION_WORK, FrequencyPoint, HarmonicSystem
+from .frequency_response import REACTION_WORK, FrequencyPoint
+from .gas_film import FilmGeometry, harmonic_system
 from .materials import (DENSITY_SCHEMA, ELECTROMECHANICAL_ARRAYS_3D, EXPANSION_ARRAYS, ISOTROPIC_PATTERN_3D,
                         LOSS_ARRAYS, MECHANICAL_SCHEMA, PERMITTIVITY_TENSOR_ARRAYS_3D, PIEZO_DEFAULTS_3D,
                         PIEZO_TENSOR_ARRAYS_3D, PRESTRESS_ARRAYS_3D, PRESTRESS_NAMES, PYROELECTRIC_ARRAYS,
@@ -308,7 +309,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         self._supports = []                                      # SupportRegion of the support features
         self._harmonic_reactions = {}                            # support name -> HarmonicProbeRecord (F_x, F_y, F_z)
         self._record_rows = None                                 # (key, probe weights, support rows): _record_layout
-        self.squeeze_films = []                                  # squeeze_film.SqueezeFilmDamping, evaluated per mode
+        self.squeeze_films = []                                  # gas_film.GasFilm runtimes (gas_film.GasFilmSolver)
         self._nonlinear_start = NonlinearStart()                 # Newton start: sweep seed, last converged state
         self._tangent_assembler = None                           # TangentAssembler3D of the last assembly (lazy)
         self._reset_dynamics()                                   # time followers, initial values, the integrator
@@ -1024,10 +1025,11 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         solid.flags.writeable = False
         return solid
 
-    def add_squeeze_film(self, film):
-        """Register a squeeze_film.SqueezeFilmDamping (evaluated after every eigenfrequency solve); returns it."""
-        self.squeeze_films.append(film)
-        return film
+    def _film_geometry(self) -> FilmGeometry:
+        return FilmGeometry(self.domain.mesh, self._solid, self.system.full)
+
+    def _gas_refused(self) -> str:
+        return 'a Bloch cell (periodic axes)' if self.system.bloch is not None else ''
 
     def _modal_pencil(self, lowest_target):
         """(modal.ModalPencil, finish) of K (+ K_sigma) and the consistent mass of the solid elements (supports held at
@@ -1071,14 +1073,6 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
                 pencil.factor = self._take_pencil_factor()
         getattr(self._take_pencil_factor(), 'release', lambda: None)()   # a complex pencil cannot refactorise it
         return pencil, self._evaluated_films
-
-    def _evaluated_films(self, solve):
-        """solve after the gas damping of every squeeze_film_damping feature per resonance."""
-        if self.squeeze_films:
-            n_vector = COMPONENTS * self.system.n_dofs
-            for film in self.squeeze_films:
-                film.evaluate(self.domain.mesh, self._solid, solve.resonances, self.modal_mass, n_vector)
-        return solve
 
     def _stiffness_loss(self, stretched=True):
         """Host CSR eta K of the solid elements (mechanical_loss_factor; an elastic PML shell stretched as K unless
@@ -1222,15 +1216,18 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             load.flags.writeable = False
             self._harmonic_load = (key, load)
         load = self._harmonic_load[1]
-        if not self.piezoelectric:
+        if self.piezoelectric:
+            self._piezo_system.gas = self._gas_coupling()
+        else:
             if self.prestressed and (self._prestress is None or self._prestress[0]):
                 self.solve_static_state(with_loads=False)   # drops _harmonic
             if self._harmonic is None:
                 operator = (self._pencil_stiffness(with_loads=False) if operators.operator is None
                             else operators.operator)
-                self._harmonic = HarmonicSystem(operator, operators.loss, operators.mass, operators.free,
-                                                column_map=operators.column_map, runtime=system.runtime,
-                                                terms=operators.terms, scale_terms=operators.scale_terms)
+                self._harmonic = harmonic_system(self._gas_coupling(), operator, operators.loss, operators.mass,
+                                                 operators.free, column_map=operators.column_map,
+                                                 runtime=system.runtime, terms=operators.terms,
+                                                 scale_terms=operators.scale_terms)
         return load, operators
 
     def _harmonic_solve(self, omega, load, operators, fields=True):
@@ -1251,6 +1248,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         _harmonic_inputs. ValueError with piezoelectric on (its potential rows are no displacement unknowns)."""
         if self.piezoelectric:
             raise ValueError(f'{self._label()}: a piezoelectric solid has no displacement-only harmonic parts')
+        self._refuse_gas_films('an acoustic coupling (its monolithic system has no film pressure)')
         load, operators = self._harmonic_inputs()
         operator = self._pencil_stiffness(with_loads=False) if operators.operator is None else operators.operator
         return load, operators, self._harmonic_fixed(operators), operator
@@ -1274,6 +1272,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         for region in self._supports:
             selected = np.asarray(to_host(region.dof_mask), dtype=bool) & system.held & system.active[:, None]
             rows.append(np.flatnonzero(selected.ravel()))
+        rows.append(self._gas_output_rows())
         return np.concatenate(rows) if rows else np.zeros(0, dtype=np.int64)
 
     def _refuse_reduced(self, method) -> None:
@@ -1330,6 +1329,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         # mixed (x = [u; p]): the reactions are the u rows of A x - f, which hold the coupling -B^T p
         self._record_harmonic(frequency, solution[:n_vector].reshape(-1, COMPONENTS),
                               (product[:n_vector] - load[:n_vector]).reshape(-1, COMPONENTS))
+        self._record_gas(omega, solution)
         if self.boundary_terms:   # the excitation columns on this frequency's factor, S = B A^-1
             self._solve_boundary_terms(omega)
         if fields:

@@ -127,7 +127,7 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Pencil, ranking, rigid modes, several shifts, band search and merge: `modal.py` header. Every solver (tensor 2D,
   triangles, tetrahedra; not the matrix-free solver3d) builds its pencil in `_modal_pencil(lowest_target)` ->
   (ModalPencil, finish), shared by `solve_eigenfrequencies` and `modal.MultiShiftModes`: a new pencil variant goes
-  there once (finish = piezo expansion, on tetrahedra squeeze films). Estimators read `modal_kept_count` and
+  there once (finish = piezo expansion, gas films). Estimators read `modal_kept_count` and
   `definition_helpers.eigen_search_counts`.
 - Modal (and frequency-response) operators are host float64 rebuilt from the ElementStiffness
   (`_build_harmonic_operators`), never the solve-precision device CSR: a single-precision 'linear' node must not
@@ -211,7 +211,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   plain numbers, the solver for expressions): a spatially varying modulus is an error, not N groups.
 - Group terms are `frequency_response.FrequencyTerm`s added at fixed slots of the summed pattern per frequency (pencil
   `extra=`, host route `values[positions]`), never pencil terms of their own nor re-assembled per frequency; reduced
-  sweeps refuse any term (`_refuse_reduced`; validation V7 / V7b). A `SchurScaleTerm` only enters the equilibration
+  sweeps refuse any term without a `power` of omega (`_refuse_reduced`; validation V7 / V7b). A `SchurScaleTerm` only
+  enters the equilibration
   diagonal: A, its products, residual rows and every solution handed out (solve, `_rows_solve`, last_solution) stay
   unscaled.
 - `terms=()` / `scale_terms=()` stay bit-identical to the plain pencil (solid_harmonic_terms compares the bits): every
@@ -436,9 +437,23 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   m = 0 torsion solid (cross-polarised shear peaks of solids); reduced sweeps of several columns (block moment
   matching); anisotropic interface eps (sides isotropic); spatially varying materials (staircase eps fallback).
 
-## Squeeze film (`squeeze_film.py` = the tet runtime; the film itself is `fem/squeeze_film.py`, fem sub file)
-- Films are evaluated in the `_modal_pencil` finish (on the merged list after a search), so every modal path of the
-  tetrahedra keeps that finish; they are not coupled into frequency_response (validation warning).
+## Gas films (`gas_film.py` coupling, `squeeze_film.py` / `slide_film.py` runtimes; numerics fem sub file)
+- Equations, signs and the pressure scaling: `gas_film.py` header. A film is a `GasFilm` with `parts(geometry)` = a
+  `FilmBlock` (own pressure unknowns: Reynolds) or an `ImpedanceTerm` (j omega Z X on the displacement: sliding,
+  free-molecular), registered by `add_squeeze_film` of the mixin `GasFilmSolver` (both FEM solids).
+- Driven: every HarmonicSystem of a FEM solid is built by `gas_film.harmonic_system(gas, ...)` (also PiezoSystem's); gas
+  None gives the plain system, bit for bit. `GasFilmSystem` appends the pressures but keeps the structure's n unknowns
+  in and out of every call: a new HarmonicSystem method taking or giving dof vectors needs its padded override there.
+  Film rows are recorded right after each solve (`_record_gas`), from `film_pressures`.
+- Reduced sweeps: a frequency term with a `power` stays (Reynolds films, constant Z), any other refuses (Stokes);
+  'modal' refuses pressure films. `harmonic_parts` (acoustic couplings), Bloch / periodic cells, guided modes and
+  azimuthal_order >= 1 refuse films; time_dependent ignores them (validation warning).
+- Modal: films are evaluated in the `_modal_pencil` finish (on the merged list after a search), so every modal path
+  keeps that finish. The Resonance table totals exist on tetrahedra only.
+- Params and checks: `model/definition_gas_film.py` (gas state, etch holes; shared with the membrane), film models, the
+  triangle feature and slide_film_damping: `definition_gas_film.py`. A new choice Param goes into its `_CHOICES`.
+- Not built: films in a driven membrane, plate or shell, a moving counter wall (two solids facing each other), pressure
+  in front of comb-finger tips.
 
 ## SolidMechanics3DPhysics / ElasticSystem3D (solid_mechanics_3d)
 - Matrix-free (no CSR): `kernels3d.BrickKernels` products, every CG step a `FusedBrickIteration` and the gpu check

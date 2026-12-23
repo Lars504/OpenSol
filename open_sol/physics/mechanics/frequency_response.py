@@ -42,10 +42,13 @@ class FrequencyTerm:
     """A host CSR X over every dof (the operator's numbering, before the column map; real, or complex symmetric where an
     elastic PML stretches it: the triangle solids' ring, like K and M then) entering A(omega) as
     coefficient(omega) X (complex): an omega-dependent modulus group (the excess G*_g - G0 (1 + j eta) on D_g, the
-    displacement formulation; G*_g D_g in the mixed one) or a mixed pressure block (-1 / K*_g(omega) M_p,g)."""
+    displacement formulation; G*_g D_g in the mixed one) or a mixed pressure block (-1 / K*_g(omega) M_p,g). power
+    (factor, integer exponent): coefficient(omega) = factor omega^exponent exactly, which a reduced sweep can keep (gas
+    films); None: any function of omega (refused by reduced sweeps)."""
     matrix: object
     coefficient: Callable[[float], complex]
     label: str = ''
+    power: tuple | None = None
 
 
 @dataclass(frozen=True, eq=False)
@@ -72,9 +75,10 @@ class HarmonicSystem:
     / omega on that diagonal (a resistive electrode load, piezo.PiezoSystem). Direct solves with fields False after
     set_output_rows (no column map): x and A x only at those rows, the free solution kept (on the device after a cuDSS
     solve) for last_solution (R6). terms: FrequencyTerm list added as c_k(omega) X_k at slots of the summed pattern
-    (module header; reduced sweeps refuse them); scale_terms: SchurScaleTerm list of the equilibration diagonal (also
-    applied by host SuperLU: _factorize). Both empty: exactly the pencil above. set_functionals(W): every solve also
-    gives last_functionals = W^H x, and solve_columns solves extra right-hand sides on the factor of the last direct
+    (module header; reduced sweeps refuse those without a power); scale_terms: SchurScaleTerm list of the equilibration
+    diagonal (also applied by host SuperLU: _factorize). Both empty: exactly the pencil above. set_functionals(W):
+    every solve also gives last_functionals = W^H x, and solve_columns solves extra right-hand sides on the factor of
+    the last direct
     solve (physics drives: one factorisation per frequency for every scan column); without W every path is unchanged."""
 
     def __init__(self, operator, loss, mass, free, column_map=None, runtime=None, previous=None, loads=(), terms=(),
@@ -521,7 +525,7 @@ class HarmonicSystem:
         """(HarmonicTerm list, HarmonicLoad list) of the free-dof problem of solve (fem.reduced_harmonic): K, j L, -omega^2
         M (+ j b / omega) and the rhs G^T (load - A(omega) fixed) - extra_rhs split by its powers of omega."""
         from ...fem.reduced_harmonic import HarmonicLoad, HarmonicTerm, PowerCoefficient
-        self._refuse_reduced('a reduced')
+        self._refuse_reduced('a reduced')   # so every frequency term has a power
         stiffness, loss, mass = self._reduced
         terms = [HarmonicTerm(stiffness, PowerCoefficient(1.0, 0))]
         if loss is not None:
@@ -529,6 +533,8 @@ class HarmonicSystem:
         terms.append(HarmonicTerm(mass, PowerCoefficient(-1.0, 2)))
         if self._load is not None:
             terms.append(HarmonicTerm(self._load, PowerCoefficient(1j, -1)))
+        terms += [HarmonicTerm(matrix, PowerCoefficient(*term.power))
+                  for matrix, term in zip(self._reduced_terms, self._terms)]
         fixed = np.asarray(fixed, dtype=np.complex128)
 
         def reduced(vector):
@@ -541,6 +547,10 @@ class HarmonicSystem:
             loads.append(HarmonicLoad(reduced(self.mass @ fixed)[self.free_dofs], PowerCoefficient(1.0, 2)))
             if self.loss is not None:
                 loads.append(HarmonicLoad(-reduced(self.loss @ fixed)[self.free_dofs], PowerCoefficient(1j, 0)))
+            for matrix, term in zip(self._term_matrices, self._terms):
+                vector = -reduced(matrix @ fixed)[self.free_dofs]
+                if np.any(vector != 0.0):
+                    loads.append(HarmonicLoad(vector, PowerCoefficient(*term.power)))
         return terms, loads
 
     def plan_reduced(self, omegas, method, fixed, load, extra_rhs=(), *, tolerance=1e-6, moments=4, max_points=40,
@@ -586,16 +596,18 @@ class HarmonicSystem:
         return info
 
     def _refuse_reduced(self, what) -> None:
-        """ValueError with frequency terms: a reduced model needs a pencil polynomial in omega (fem.reduced_harmonic
-        HarmonicTerm powers), which the per-frequency terms are not (or not as stored: a zero-coefficient term)."""
-        if self._terms:
-            labels = ', '.join(term.label or 'unnamed' for term in self._terms[:3])
-            more = f' and {len(self._terms) - 3} more' if len(self._terms) > 3 else ''
+        """ValueError with frequency terms without a power: a reduced model needs a pencil of integer powers of omega
+        (fem.reduced_harmonic HarmonicTerm powers), which those terms are not (or not as stored: a zero-coefficient
+        term)."""
+        refused = [term for term in self._terms if term.power is None]
+        if refused:
+            labels = ', '.join(term.label or 'unnamed' for term in refused[:3])
+            more = f' and {len(refused) - 3} more' if len(refused) > 3 else ''
             raise ValueError(f"{what} sweep needs a pencil polynomial in omega, but this system has "
-                             f"{len(self._terms)} per-frequency term(s) ({labels}{more}): frequency-dependent moduli "
-                             "(viscosity, relaxation branches) and, at azimuthal_order 1, the pressure block of an "
-                             "incompressible material of formulation mixed (kept as a zero term through the axis "
-                             "ties) need sweep_method 'direct'")
+                             f"{len(refused)} per-frequency term(s) ({labels}{more}): frequency-dependent moduli "
+                             "(viscosity, relaxation branches), a sliding gas film of Stokes type and, at "
+                             "azimuthal_order 1, the pressure block of an incompressible material of formulation mixed "
+                             "(kept as a zero term through the axis ties) need sweep_method 'direct'")
 
     def set_output_rows(self, rows) -> None:
         """Rows (over every dof) where solve(fields=False) must give x and A x exactly (records: probes, supports,
@@ -615,6 +627,7 @@ class HarmonicSystem:
         terms = [(self.operator, lambda omega: 1.0), (self.mass, lambda omega: -omega * omega)]
         if self.loss is not None:
             terms.append((self.loss, lambda omega: 1j))
+        terms += [(matrix, term.coefficient) for matrix, term in zip(self._term_matrices, self._terms)]
         self._rows = ReducedRows(rows, self._free_prolongation(), model.basis, fixed, terms)
 
     def _free_prolongation(self):
