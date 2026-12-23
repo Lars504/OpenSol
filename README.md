@@ -31,8 +31,9 @@ solved cross-section, junction loading, electro-optic response and bandwidth, an
 Photonic circuits: a JSON file of lasers, modulators, guides, couplers, rings, reflectors, S-parameter files and
 receivers with their connections, run by `api.run_circuit` or `python -m open_sol circuit FILE` as a spectrum (S matrix
 over wavelength) or as a data link (waveforms, eye diagrams, bit errors) with light in both directions and every reflection
-between the parts. One mode and one polarisation per port; lasers do not react to light that comes back, which is
-reported. `api.run_circuit_variation` (`circuit FILE --variation`) runs random chips and corners: process parameters
+between the parts. One mode and one polarisation per port. Light that comes back to a laser is reported or, on request,
+acts on it by rate equations with feedback (shift, power, instability).
+`api.run_circuit_variation` (`circuit FILE --variation`) runs random chips and corners: process parameters
 vary alike on a chip, correlated over distance and from part to part; it reports spread, yield, sensitivities and
 spectra between percentiles. Parts follow the chip temperature and heaters, with heat between them from given thermal
 resistances or through the substrate; `api.tune_circuit_heaters` finds the heater powers for wanted phases and

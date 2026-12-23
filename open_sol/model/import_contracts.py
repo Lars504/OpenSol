@@ -309,10 +309,13 @@ CONTRACTS = (
              'imports only itself, circuit, photonic_link, light core modules and, of model, the descriptor, '
              'expression and parameter classes and the run-free sampling and report of parameter studies: never '
              'physics, api, gui or io', importers=tree('photonic_circuit'),
-             only=('core.constants', 'core.model_check', 'core.sparameters', 'core.host_memory', 'model.schema',
-                   'model.expressions', 'model.spec', 'model.sampling', 'model.parameter_study')
+             only=('core.constants', 'core.model_check', 'core.sparameters', 'core.host_memory', 'core.kernels',
+                   'model.schema', 'model.expressions', 'model.spec', 'model.sampling', 'model.parameter_study')
              + tree('photonic_circuit', 'circuit', 'photonic_link'),
              skip=SELFTEST_MODULES),
+    Contract('photonic_circuit_kernels_lazy', 'open_sol.photonic_circuit imports core.kernels (which imports the '
+             'backend) only inside functions', importers=tree('photonic_circuit'), scope='module',
+             never=('core.kernels',)),
     Contract('photonic_circuit_importers', 'open_sol.photonic_circuit is imported only by api and selftests modules '
              '(front ends call api)', importers=('*',), never=tree('photonic_circuit'),
              skip=tree('photonic_circuit', 'api') + SELFTEST_MODULES),

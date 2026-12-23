@@ -19,7 +19,7 @@ import numpy as np
 from ..circuit import Circuit, termination
 from ..core.constants import C0
 from .components import COMPONENT_TYPES
-from .parts import OUTSIDE, _fixed, ring_modulator_at_bias
+from .parts import OUTSIDE, _fixed, face_sign, ring_modulator_at_bias
 from .validation import evaluated
 
 _CONDITION_LIMIT = 1e12                  # as open_sol.circuit: beyond it light goes round without any loss
@@ -71,7 +71,7 @@ def _reflector(values, frequency):
 
 
 def _face(values, frequency):
-    return _matrix(2, {(0, 0): np.sqrt(values['reflectance']), (0, 1): 1.0, (1, 0): 1.0})
+    return _matrix(2, {(0, 0): face_sign(values) * np.sqrt(values['reflectance']), (0, 1): 1.0, (1, 0): 1.0})
 
 
 def _ring(values, frequency, resonance, loss_db_per_m):

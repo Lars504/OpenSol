@@ -12,8 +12,11 @@ residual of TOLERANCE and never returns an unconverged state. Without a path bac
 one-way chain and ends after as many steps as modulators follow each other.
 
 The state found is the one that repeats with the pattern. Delays longer than the pattern wrap round, as they do for a
-pattern that has run for ever. A build-up from darkness, a laser that reacts to light coming back, and temperatures that
-change meanwhile (heat is far slower than the data: temperature) are not in it."""
+pattern that has run for ever. A build-up from darkness and temperatures that change meanwhile (heat is far slower than
+the data: temperature) are not in it.
+
+A laser that reacts to light coming back (returning_light 'acts') need not repeat with the pattern. feedback.react
+follows it in time together with the same circuit first; its last period is its light in the solve above."""
 import math
 from dataclasses import dataclass
 
@@ -24,7 +27,9 @@ from ..core.host_memory import available_bytes
 from ..photonic_link.eye import count_errors, estimate_ber, eye_diagram, eye_levels
 from ..photonic_link.modulators import continuous_wave, optical_waveform
 from .document import LINK
+from .feedback import march_bytes, react
 from .parts import OUTSIDE
+from .spectrum import laser_estimates
 from .validation import CircuitError, evaluated, issue_dict
 
 TOLERANCE = 1e-10                        # true residual |x - P M x - s| / |s|
@@ -36,11 +41,13 @@ _MOST_TRACES = 200_000                   # of an eye diagram
 # ---- results ----
 @dataclass(frozen=True, eq=False)
 class LaserReport:
-    """returned_power: mean power that arrives at the laser [W]."""
+    """returned_power: mean power that arrives at the laser [W]. reaction: feedback.LaserReaction of a laser that the
+    returning light acts on, else None."""
     name: str
     emitted_power: float
     returned_power: float
     frequency_offset: float              # used, on a spectral line [Hz]
+    reaction: object = None
 
     @property
     def feedback(self) -> float:
@@ -130,8 +137,8 @@ class LinkResult:
         'mean_power', 'power' (n,) [W], 'phase' (n,) [rad]}], 'connections': [{'index', 'first', 'second',
         'forward_power', 'backward_power'}] (mean [W], forward is first to second), 'drives': [{'name', 'symbols',
         'voltage'}], 'lasers': [{'name', 'emitted_power', 'returned_power', 'feedback' [dB] or None,
-        'frequency_offset'}], 'receivers': [ReceiverReport.to_dict()]}, and 'temperature' (TemperatureReport.to_dict)
-        where there is one."""
+        'frequency_offset', of one that reacts also 'reaction' (LaserReaction.to_dict)}], 'receivers':
+        [ReceiverReport.to_dict()]}, and 'temperature' (TemperatureReport.to_dict) where there is one."""
         ports = []
         for name, port in self.external.items():
             wave = self.leaving[port]
@@ -150,7 +157,9 @@ class LinkResult:
                        for name, (symbols, voltages) in self.drives.items()],
             'lasers': [{'name': name, 'emitted_power': report.emitted_power, 'returned_power': report.returned_power,
                         'feedback': report.feedback if report.returned_power > 0.0 else None,
-                        'frequency_offset': report.frequency_offset} for name, report in self.lasers.items()],
+                        'frequency_offset': report.frequency_offset,
+                        **({} if report.reaction is None else {'reaction': report.reaction.to_dict()})}
+                       for name, report in self.lasers.items()],
             'receivers': [report.to_dict() for report in self.receivers.values()],
             **({} if self.temperature is None else {'temperature': self.temperature.to_dict()})}
 
@@ -163,7 +172,7 @@ def _mean_power(wave) -> float:
 def run_link(checked, light=None) -> LinkResult:
     """Of a validation.CheckedCircuit without errors. light: {laser instance: envelope (n,) [sqrt(W)] around the
     reference frequency} instead of its steady light, e.g. of laser.LumpedLaser at the time step of the link; its noise
-    does not repeat with the pattern (`skip`)."""
+    does not repeat with the pattern (`skip`). Not for a laser that reacts to returning light."""
     settings = checked.settings
     samples = settings['samples_per_symbol']
     size = (2 ** settings['pattern_order'] - 1) * samples
@@ -173,12 +182,16 @@ def run_link(checked, light=None) -> LinkResult:
         symbols = pattern.symbols(settings['pattern_order'])
         drives[name] = symbols, pattern.drive(symbols, samples)
     sources, offsets = _sources(checked, size, step, light or {})
-    leaving, arriving, iterations, residual = _waves(checked, drives, sources, size, step)
+    leaving, arriving, iterations, residual, reactions = _waves(checked, drives, sources, size, step)
     lasers = {}
     for name, source in checked.of_kind('light').items():
         report = LaserReport(name, _mean_power(sources[name]), _mean_power(arriving[name, 'out']), offsets[name])
         lasers[name] = report
-        if report.feedback > source.feedback_limit:
+        if name in reactions:
+            offset, reaction = reactions[name]
+            lasers[name] = LaserReport(name, report.emitted_power, report.returned_power, offset, reaction)
+            _judge_reaction(checked, lasers[name])
+        elif report.feedback > source.feedback_limit:
             checked.add('warning', ('instances', name),
                         f'light at {report.feedback:.1f} dB of its power comes back to the laser (reported above '
                         f'{source.feedback_limit:g} dB). The calculation leaves the laser steady; a real one can '
@@ -196,8 +209,22 @@ def run_link(checked, light=None) -> LinkResult:
         drives, lasers, receivers, iterations, residual, checked.issues, checked.temperature)
 
 
+def _judge_reaction(checked, report):
+    if report.reaction.settled is False:
+        estimate = report.reaction.estimate
+        onset = '' if estimate is None or estimate.critical_level is None else (
+            f' Instability is expected above about {estimate.critical_level:.0f} dB.')
+        checked.add('warning', ('instances', report.name),
+                    f'the laser does not settle: the last two periods of the pattern differ by '
+                    f'{100.0 * report.reaction.difference:.2g} %. Light at {report.feedback:.1f} dB of its power comes '
+                    f'back.{onset} Either this feedback makes it unstable, and then the result shows one stretch of a '
+                    'light that keeps changing, or it needs a longer laser run-in. Skip a few symbols: the ends of the '
+                    'stretch do not meet')
+
+
 def _sources(checked, size, step, light):
-    """({laser: envelope (n,) it sends out}, {laser: its frequency offset [Hz], on a spectral line})."""
+    """({laser: envelope (n,) it sends out}, {laser: its frequency offset [Hz], on a spectral line}); of a laser that
+    reacts to returning light what it sends without any."""
     lasers = checked.of_kind('light')
     unknown = sorted(set(light).difference(lasers))
     if unknown:
@@ -206,6 +233,9 @@ def _sources(checked, size, step, light):
     for index, (name, source) in enumerate(lasers.items()):
         line = round(source.frequency_offset * size * step)
         offsets[name] = line / (size * step)
+        if name in light and source.dynamics is not None:
+            raise ValueError(f"light for {name}: returning light acts on this laser, so the link calculates its light. "
+                             "Set its returning_light to 'reported' to give it")
         if name in light:
             envelopes[name] = optical_waveform(light[name])
             if envelopes[name].size != size:
@@ -214,14 +244,16 @@ def _sources(checked, size, step, light):
             if not np.any(envelopes[name]):
                 raise ValueError(f'light for {name}: the envelope is dark')
             continue
-        steady = continuous_wave(source.power, size, step, source.linewidth, seed=(checked.settings['seed'], 0, index))
+        steady = continuous_wave(source.power, size, step, 0.0 if source.dynamics is not None else source.linewidth,
+                                 seed=(checked.settings['seed'], 0, index))
         envelopes[name] = steady * np.exp(2j * math.pi * ((line * np.arange(size)) % size) / size)
     return envelopes, offsets
 
 
 # ---- waves ----
 def _waves(checked, drives, sources, size, step):
-    """({port: envelope out of it}, {port: envelope into it}, iterations, residual)."""
+    """({port: envelope out of it}, {port: envelope into it}, iterations, residual, {laser: (frequency offset [Hz],
+    LaserReaction)} of the lasers that react, whose light in `sources` is replaced)."""
     offsets = np.fft.fftfreq(size, step)
     operators, faces = [], []                    # of the driven modulators; faces: their ports, in the order of x
     for name, pattern in checked.drives.items():
@@ -241,30 +273,40 @@ def _waves(checked, drives, sources, size, step):
                   if part.component is not None and name not in checked.drives}
 
     # the parts between the modulators as one circuit; its external ports: the lasers, then what faces a modulator
-    circuit, face_index = Circuit(checked.circuit.title or 'circuit'), {face: index for index, face in enumerate(faces)}
+    face_index = {face: index for index, face in enumerate(faces)}
     joined = [pair for pair in checked.connections if pair[0] not in face_index and pair[1] not in face_index]
     ends = [port for port in (*checked.loose, *checked.external.values()) if port not in face_index]
     met = [(index, partner[face]) for index, face in enumerate(faces) if partner.get(face, face) not in face_index]
-    _check_memory(checked, components, len(joined) + len(ends), len(sources) + len(met), len(faces), size)
-    order = np.fft.fftshift(offsets)                                                            # ascending
-    for name, component in evaluated(checked, components, checked.frequency + order).items():
-        circuit.add(name, component)
-    for first, second in joined:
-        circuit.connect('.'.join(first), '.'.join(second))
-    for index, port in enumerate(ends):
-        circuit.add(f'end {index}', termination())
-        circuit.connect('.'.join(port), f'end {index}.in')
-    for port in (*((name, OUTSIDE) for name in sources), *(port for _, port in met)):
-        circuit.expose('.'.join(port))
-    try:
-        solved = circuit.solve_waves(checked.frequency + order)
-    except ValueError as error:                                                                 # a loop without loss
-        _fail(checked, str(error), error)
+    _check_memory(checked, components, len(joined) + len(ends), len(sources) + len(met), len(faces), size, step)
 
-    emitted = np.fft.fft(np.stack(list(sources.values())))
+    def solve(order):
+        circuit = Circuit(checked.circuit.title or 'circuit')
+        for name, component in evaluated(checked, components, checked.frequency + order).items():
+            circuit.add(name, component)
+        for first, second in joined:
+            circuit.connect('.'.join(first), '.'.join(second))
+        for index, port in enumerate(ends):
+            circuit.add(f'end {index}', termination())
+            circuit.connect('.'.join(port), f'end {index}.in')
+        for port in (*((name, OUTSIDE) for name in sources), *(port for _, port in met)):
+            circuit.expose('.'.join(port))
+        try:
+            return circuit.solve_waves(checked.frequency + order)
+        except ValueError as error:                                                             # a loop without loss
+            _fail(checked, str(error), error)
+
+    solved = solve(np.fft.fftshift(offsets))                                                    # ascending
     rows, inner = np.array([index for index, _ in met], dtype=np.intp), slice(len(sources), None)
     between = [(index, face_index[partner[face]]) for index, face in enumerate(faces)
                if partner.get(face) in face_index]
+    reactions = {}
+    if checked.reacting_lasers:
+        estimates = laser_estimates(checked)
+        found = react(checked, sources, operators, len(faces), rows, between, np.fft.ifftshift(solved.s, axes=0),
+                      lambda near: solve(near).s, step, estimates)
+        for name, (light, offset, reaction) in found.items():
+            sources[name], reactions[name] = light, (offset, reaction)
+    emitted = np.fft.fft(np.stack(list(sources.values())))
     x = y = np.zeros((0, size), dtype=np.complex128)
     iterations, residual = 0, 0.0
     if faces:
@@ -285,7 +327,7 @@ def _waves(checked, drives, sources, size, step):
     leaving = {port: np.fft.ifft(wave) for port, wave in leaving.items()}
     arriving = {port: leaving[partner[port]] if port in partner else np.zeros(size, dtype=np.complex128)
                 for port in leaving}
-    return leaving, arriving, iterations, residual
+    return leaving, arriving, iterations, residual, reactions
 
 
 def _solve_modulators(checked, operators, s, rows, between, emitted, offsets, count):
@@ -434,17 +476,19 @@ def _check_tables(checked, arriving, offsets):
     checked.raise_errors()
 
 
-def _check_memory(checked, components, connections, external, faces, size):
+def _check_memory(checked, components, connections, external, faces, size, step):
     matrices = sum(len(component.ports) ** 2 for component in components.values())
     inner = 2 * connections
     waves = 16 * size * (matrices + 2 * external ** 2 + inner * external + 2 * (inner + external + 2 * faces)
                          + 3 * faces ** 2 + 12 * faces)
+    if checked.reacting_lasers:
+        waves += march_bytes(checked, len(checked.of_kind('light')), faces, size, step)
     needed = max(waves, 40 * size * checked.settings['noise_repeats'])
     room = available_bytes()
     if room is not None and needed > 0.8 * room:
         checked.add('error', ('analysis', LINK, 'pattern_order'),
                     f'the link needs about {needed / 1e9:.3g} GB of memory, {room / 1e9:.3g} GB are free: use a '
-                    'shorter pattern, fewer samples per symbol or fewer noisy repeats')
+                    'shorter pattern, fewer samples per symbol or fewer noisy repeats, and a shorter laser run-in')
         checked.raise_errors()
 
 

@@ -23,6 +23,8 @@ the scheme and what the models leave out live in the module headers.
 - `open_sol.photonic_link` is the model of modulators, fibre and receiver behind it: one current per sample of its time
   step gives an envelope it takes as it is, a travelling-wave run goes through its `resample`. A photonic circuit takes
   the same envelope (`api.run_circuit(light={instance: envelope})`); light it sends back does not reach the laser model.
+  A laser that reacts to the light a circuit returns is `photonic_circuit.laser_dynamics` (the same rate equations with
+  a linear gain, in the numbers `small_signal` gives; a self-test compares them).
 - The reference frequency is where the cold cavity lies at `reference_gain` (lumped: at threshold), not a prediction of
   the emission wavelength: only shifts from it mean something.
 

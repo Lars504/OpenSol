@@ -2,13 +2,15 @@
 
 Sub file of the root `structure_conventions.md` (read that first). Saved photonic circuits, their two analyses and the
 random chips of either; the method of the link and what it leaves out are in the header of `link`, the models of the
-parts in `parts`, the statistics of the random chips in `variation`, the heat between parts in `temperature`, the choice
-of heater powers in `tuning`.
+parts in `parts`, the laser that returning light acts on in `laser_dynamics` (equations) and `feedback` (how it is
+followed in time), the statistics of the random chips in `variation`, the heat between parts in `temperature`, the
+choice of heater powers in `tuning`.
 
 ## Layout and imports
-- `document` (dataclasses, JSON) <- `parts` (numerical models, built on circuit and photonic_link) <- `components`
-  (catalogue: every type as data) <- `temperature` <- `validation` (`check_circuit` -> `CheckedCircuit`) <- `spectrum`,
-  `link`, `tuning` <- `measures`, `batch` <- `variation`. Only `api` imports the package; front ends use
+- `document` (dataclasses, JSON), `laser_dynamics` <- `parts` (numerical models, built on circuit and photonic_link) <-
+  `components` (catalogue: every type as data), `feedback` <- `temperature` <- `validation` (`check_circuit` ->
+  `CheckedCircuit`) <- `spectrum`, `tuning` <- `link` <- `measures`, `batch` <- `variation`. `feedback` imports
+  core.kernels inside `react` only (it imports the backend). Only `api` imports the package; front ends use
   `api.load_circuit`, `save_circuit`, `check_circuit`, `run_circuit`, `run_circuit_variation`, `tune_circuit_heaters`,
   `photonic_component_catalogue`, an editor
   also the dataclasses and `issue_dict` from `api.photonic_circuits` (contracts photonic_circuit_pure / _importers).
@@ -20,7 +22,8 @@ of heater powers in `tuning`.
   compares them). Its texts
   are the GUI's texts: plain words, no jargon the label does not explain. `model.schema.Param` is the descriptor; a
   param that names an instance or a file is listed in `instance_params` / `file_params`.
-- open_sol.laser is not imported: a laser's own waveform enters through `run_circuit(light={instance: envelope})`.
+- open_sol.laser is not imported (but by a self-test): a laser's own waveform enters through
+  `run_circuit(light={instance: envelope})`, for a laser with returning_light 'reported' only.
 
 ## File
 - Unknown keys, wrong types, another format and a newer version raise in `CircuitSpec.from_dict`, naming the place.
@@ -57,8 +60,13 @@ of heater powers in `tuning`.
 
 ## Physics
 - One mode and one polarisation per port. A port of a multimode S-parameter file is one mode of it.
-- A laser is a steady source behind a reflecting face. Returning light is reported (`LaserReport.feedback`) and warned
-  about, never fed into the laser: do not add a formula for it without a laser model that takes injected light.
+- A laser is a steady source behind a reflecting face; returning light is reported (`LaserReport.feedback`) and warned
+  about. With `returning_light` 'acts' it has rate equations (`parts.LightSource.dynamics`,
+  `CheckedCircuit.reacting_lasers`) and the wave that returns enters them.
+- The face of a laser that reacts reflects with -sqrt(reflectance) (`parts.face_sign`), any other face with +: only
+  this sign goes with injection as +kappa r (energy balance in `laser_dynamics`). `batch._face` follows it.
+- Every echo counts once: S from laser to laser holds all reflections of the circuit and of the face, the rate
+  equations hold those inside the laser only.
 - Modulators act on light from both sides at the voltage of that moment (no length; delays are waveguides). The two
   directions in a ring share the rate, not the light: no backscatter.
 - A driven ring has one resonance (photonic_link.RingModulator); one at rest and the ring filters have all of them.
@@ -87,6 +95,11 @@ of heater powers in `tuning`.
   hold.
 
 ## Link solver
+- A laser that reacts is followed in time by `feedback.react` before the periodic solve, which then takes its last
+  period as given light. Do not put it into the GMRES iteration: an unstable laser has no periodic state, and of several
+  states the one reached from the free-running laser counts.
+- `feedback` has its own time-step form of every driven modulator (`_modulators`): a new operator class in `parts` needs
+  one there (else TypeError). Case photonic_circuit_feedback_modulated compares both forms.
 - Spectra are in FFT order, `Circuit.solve_waves` works in ascending order: shift only at that border.
 - Waves are keyed by (instance, port); `arriving` of a port is `leaving` of its partner. x are the waves into the ports
   of driven modulators; an undriven one is a passive part (all resonances of a ring, not one).
@@ -95,6 +108,6 @@ of heater powers in `tuning`.
 - Memory: `_check_memory` estimates before the solve; a new array over ports x samples belongs into it.
 
 ## Self-tests
-- `selftests`, `selftests_variation` and `selftests_temperature` hold `check_circuit_*(checks)`; the cases
-  photonic_circuit_* live in `model.selftests_analytic`. Tolerances and their reasons: constants at the top of the
-  module.
+- `selftests`, `selftests_variation`, `selftests_temperature` and `selftests_feedback` hold
+  `check_circuit_*(checks)`; the cases photonic_circuit_* live in `model.selftests_analytic`. Tolerances and their
+  reasons: constants at the top of the module.

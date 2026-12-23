@@ -45,10 +45,11 @@ def check_circuit(circuit, analysis=None, with_variation=False) -> dict:
 
 def run_circuit(circuit, analysis=None, light=None):
     """Run a circuit, blocking, on the CPU: photonic_circuit.SpectrumResult (.sparameters, .transmission(output,
-    source)) or LinkResult (.receivers, .lasers, .leaving, .arriving). Both have .issues (the warnings), .temperature
-    (None where the temperature does nothing), .arrays() and .to_dict(), plain values and real numpy arrays for a front
-    end. light: {laser instance: envelope} for the link (photonic_circuit.link.run_link). CircuitError, a ValueError
-    with .issues, when it cannot run."""
+    source), .lasers: estimated feedback of lasers that returning light acts on) or LinkResult (.receivers, .lasers,
+    .leaving, .arriving; .lasers[name].reaction of such a laser: shift, power, settled or not). Both have .issues (the
+    warnings), .temperature (None where the temperature does nothing), .arrays() and .to_dict(), plain values and real
+    numpy arrays for a front end. light: {laser instance: envelope} for the link (photonic_circuit.link.run_link).
+    CircuitError, a ValueError with .issues, when it cannot run."""
     return run(circuit, analysis, light)
 
 

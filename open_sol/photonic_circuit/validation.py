@@ -20,6 +20,7 @@ from ..model.expressions import evaluate_parameters, is_identifier
 from ..model.schema import Issue, check_value, fill_defaults, node_label, param_visible, resolve_values
 from .components import COMPONENT_TYPES, ELECTRICAL, OPTICAL, SETTINGS, PortInfo
 from .document import ANALYSES, LINK, SPECTRUM, CircuitSpec
+from .feedback import check_band
 from .parts import BuildContext, ResonantModulator, read_table
 from .temperature import check_resistances, operate
 
@@ -89,6 +90,11 @@ class CheckedCircuit:
     def of_kind(self, kind) -> dict:
         """{instance: its light, pattern, detector or modulator}, by the name of the field of Part."""
         return {name: getattr(part, kind) for name, part in self.parts.items() if getattr(part, kind) is not None}
+
+    @property
+    def reacting_lasers(self) -> dict:
+        """{laser: its parts.LightSource} of those that returning light acts on."""
+        return {name: light for name, light in self.of_kind('light').items() if light.dynamics is not None}
 
 
 def check_circuit(circuit, analysis=None) -> CheckedCircuit:
@@ -321,6 +327,7 @@ def _check_link(checked):
             checked.add('warning', ('analysis', LINK, 'skip'),
                         f'the phase noise of {name!r} does not repeat with the pattern: skip a few symbols, or the '
                         'jump at the end of the record counts as signal')
+    check_band(checked, 0.5 / half_band)
     if 2 * settings['skip'] > 2 ** settings['pattern_order'] - 1 - 16:
         checked.add('error', ('analysis', LINK, 'skip'), 'leaves fewer than 16 symbols of the pattern')
     for name, modulator in checked.of_kind('modulator').items():

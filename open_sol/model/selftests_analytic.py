@@ -9,8 +9,8 @@ the quantum wells (quantum_well_*, run from quantum_well.selftests), of the disp
 (library_dispersive_materials, run from materials.selftests), of the laser package (laser_*, run from
 laser.selftests), of the optical link package (photonic_link_*, run from photonic_link.selftests,
 selftests_verilog_a and selftests_travelling_wave), of the photonic circuits (photonic_circuit_*, run from
-photonic_circuit.selftests, selftests_variation, selftests_temperature and selftests_feedback), of the circuit view of the
-web GUI (web_circuit_*, run from web.selftests) and of the electrical circuit engine of core (mna_*, run from
+photonic_circuit.selftests, selftests_variation, selftests_temperature and selftests_feedback), of the circuit view of
+the web GUI (web_circuit_*, run from web.selftests) and of the electrical circuit engine of core (mna_*, run from
 core.selftests_circuit)."""
 import copy
 import math
@@ -1377,6 +1377,54 @@ ANALYTIC_SELFTEST_CASES = (
         specs=lambda: {},
         check=_photonic_circuit_check('check_circuit_temperature_variation', 'selftests_temperature'),
         max_wall_time=30.0),
+    SelfTestCase(
+        name='photonic_circuit_feedback_laser',
+        label='Photonic circuits: laser that reacts to light, by itself',
+        description='CPU checks of photonic_circuit.laser_dynamics and feedback (no model run): without an echo the '
+                    'steady laser of any link (1e-9); relaxation oscillation after a weak echo (1 %); compression, '
+                    'damping and emission against laser.LumpedLaser.small_signal; phase and power noise against the '
+                    'linear equations. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_circuit_check('check_circuit_feedback_laser', 'selftests_feedback'),
+        max_wall_time=60.0),
+    SelfTestCase(
+        name='photonic_circuit_feedback_echo',
+        label='Photonic circuits: laser frequency and power behind an echo',
+        description='CPU checks of photonic_circuit.feedback (no model run): frequency shift (1e-3 of the largest) and '
+                    'power (2e-5) against the steady Lang-Kobayashi equation for a long, a short and no delay; two '
+                    'echoes equal to one; strength C, delay, level and phase of the estimate. error = number of failed '
+                    'sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_circuit_check('check_circuit_feedback_echo', 'selftests_feedback'),
+        max_wall_time=90.0),
+    SelfTestCase(
+        name='photonic_circuit_feedback_instability',
+        label='Photonic circuits: laser made unstable by an echo',
+        description='CPU checks of photonic_circuit.feedback (no model run): a laser damped 3 dB below the safe level '
+                    'and undamped above it at the worst phase and delay, with the warning; number, places and kind of '
+                    'the states of a strong echo by direct search. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_circuit_check('check_circuit_feedback_instability', 'selftests_feedback'),
+        max_wall_time=60.0),
+    SelfTestCase(
+        name='photonic_circuit_feedback_modulated',
+        label='Photonic circuits: echo through driven modulators',
+        description='CPU check of photonic_circuit.feedback (no model run): the wave that acts on a laser behind a '
+                    'driven phase modulator and ring modulator, step by step in time, against the periodic link solver '
+                    '(3 % rms). error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_circuit_check('check_circuit_feedback_modulated', 'selftests_feedback'),
+        max_wall_time=60.0),
+    SelfTestCase(
+        name='photonic_circuit_feedback_use',
+        label='Photonic circuits: reacting laser in files, random chips, refusals',
+        description='CPU checks of photonic_circuit (no model run): file round trip and result dicts, a circuit '
+                    'without the option gets no new entries, power and relaxation frequency at a temperature, random '
+                    'chips against single runs, refusals with their places. error = number of failed sub-checks, '
+                    'tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_circuit_check('check_circuit_feedback_use', 'selftests_feedback'),
+        max_wall_time=60.0),
     SelfTestCase(
         name='web_circuit_edits',
         label='Web GUI: photonic circuit view, edits and files',

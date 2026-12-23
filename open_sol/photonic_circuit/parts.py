@@ -35,10 +35,12 @@ from ..photonic_link.modulators import (MachZehnder, PhaseSection, RingResponse,
 from ..photonic_link.propagation import LEAST_POINTS, fibre_transmission, tabulated_transmission
 from ..photonic_link.receiver import Receiver
 from ..photonic_link.signals import bessel_thomson, drive_waveform, first_order, prbs, symbols_from_bits
+from .laser_dynamics import LaserDynamics
 
 # extra port of a light source and of a receiver's face: into it goes light the part sends out by itself, out of it
 # comes all light that arrives at the part
 OUTSIDE = 'outside'
+REPORTED, ACTS = 'reported', 'acts'      # choices of a laser's returning_light
 _GAIN_OF_A_TABLE = 0.02                  # power gain of S-parameter data that is reported (noise of a solver: below)
 
 
@@ -238,27 +240,38 @@ def ring_modulator_part(values, context) -> Part:
 
 
 # ---- sources, patterns, receivers ----
-def _face(reflectance, port, label) -> Component:
+def _face(reflectance, port, label, sign=1.0) -> Component:
     """Reflecting face between a port and OUTSIDE. Its transmission is 1, not sqrt(1 - reflectance): the power of a
-    source is given behind its face, and Detector takes off what its face reflects."""
-    return _fixed([[math.sqrt(reflectance), 1.0], [1.0, 0.0]], (port, OUTSIDE), label)
+    source is given behind its face, and Detector takes off what its face reflects. sign: of its reflected wave."""
+    return _fixed([[sign * math.sqrt(reflectance), 1.0], [1.0, 0.0]], (port, OUTSIDE), label)
+
+
+def face_sign(values) -> float:
+    """-1 for a laser that returning light acts on: it enters as +kappa r, so it is reflected as -r (laser_dynamics)."""
+    return -1.0 if values.get('returning_light') == ACTS else 1.0
 
 
 @dataclass(frozen=True, eq=False)
 class LightSource:
-    """Light at a fixed output, whatever returns to it (`reflectance` sends that part of it back)."""
+    """Light at a fixed output, whatever returns to it (`reflectance` sends that part of it back), or, with dynamics,
+    a laser that returning light acts on."""
     power: float                         # leaving the laser [W]
     linewidth: float                     # [Hz]
     intensity_noise: float               # one-sided relative intensity noise [1/Hz]
     frequency_offset: float              # from the carrier [Hz]
     feedback_limit: float                # returning over emitted power [dB] that is reported
+    dynamics: object = None              # laser_dynamics.LaserDynamics
 
 
 def light_source(values, context) -> Part:
-    noise = values['intensity_noise']
-    return Part(_face(values['reflectance'], 'out', 'laser'),
+    noise, dynamics = values['intensity_noise'], None
+    if values['returning_light'] == ACTS:
+        dynamics = LaserDynamics(**{name: values[name] for name in (
+            'power', 'photon_lifetime', 'carrier_lifetime', 'relaxation_frequency', 'damping_factor',
+            'linewidth_enhancement', 'output_share', 'linewidth')})
+    return Part(_face(values['reflectance'], 'out', 'laser', face_sign(values)),
                 light=LightSource(values['power'], values['linewidth'], 0.0 if noise is None else 10.0 ** (0.1 * noise),
-                                  values['frequency_offset'], values['feedback_limit']))
+                                  values['frequency_offset'], values['feedback_limit'], dynamics))
 
 
 @dataclass(frozen=True, eq=False)
@@ -403,11 +416,16 @@ def _phase_at(values, rise, carrier) -> dict:
 
 
 def _light_at(values, rise, carrier) -> dict:
-    """The line at wavelength + slope x rise, as a frequency offset; the power relative to the given one."""
+    """The line at wavelength + slope x rise, as a frequency offset; the power relative to the given one, and with it
+    the relaxation frequency, as its square root (used only where returning light acts on the laser)."""
     frequency = carrier + values['frequency_offset']
     longer = values['wavelength_per_kelvin'] * rise * frequency / C0                               # relative
-    return {'frequency_offset': values['frequency_offset'] - frequency * longer / (1.0 + longer),
-            'power': values['power'] * (1.0 + values['power_per_kelvin'] * rise)}
+    result = {'frequency_offset': values['frequency_offset'] - frequency * longer / (1.0 + longer),
+              'power': values['power'] * (1.0 + values['power_per_kelvin'] * rise)}
+    if values['returning_light'] == ACTS:
+        result['relaxation_frequency'] = values['relaxation_frequency'] * np.sqrt(
+            np.maximum(1.0 + values['power_per_kelvin'] * rise, 0.0))
+    return result
 
 
 def _detector_at(values, rise, carrier) -> dict:

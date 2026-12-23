@@ -87,6 +87,42 @@ _HEATER = _heat_params('Heater power', 'Steady electrical power of a heater on t
                                        'guide that is heated in one place only.')
 
 
+_WHERE_IT_ACTS = (('returning_light', (parts.ACTS,)),)
+_LASER_DYNAMICS = (
+    Param('returning_light', 'choice', parts.REPORTED, 'Light that comes back', choices=(parts.REPORTED, parts.ACTS),
+          choice_labels=((parts.REPORTED, 'Is only reported'), (parts.ACTS, 'Acts on the laser')),
+          tip='- Only reported: the laser stays steady.\n'
+              '- Acts on the laser: it shifts in wavelength and power, and can become unstable. The data link then '
+              'follows the laser in time. The spectrum estimates where this starts. With a linewidth the laser has '
+              'noise of its own, also in its power: then leave the intensity noise empty.'
+              '\n\nThe values below are those of the laser at the power above. The preset ones are typical for a small '
+              'laser near 1550 nm, not those of a certain product.'),
+    Param('relaxation_frequency', 'float', 5e9, 'Relaxation frequency', 'Hz', min=0.0, min_exclusive=True,
+          visible_if=_WHERE_IT_ACTS,
+          tip='The laser rings at this frequency after a disturbance: the peak of its noise or of its modulation '
+              'response. It grows as the square root of the power.'),
+    Param('damping_factor', 'float', 0.3e-9, 'Damping factor K', 's', min=0.0, min_exclusive=True, optional=True,
+          visible_if=_WHERE_IT_ACTS,
+          tip='How fast this ringing dies out: damping rate = 1/(carrier lifetime) + K f^2, f the relaxation '
+              'frequency. Often 2e-10 to 4e-10 s. A larger one makes the laser more robust. Empty: the smallest one '
+              'possible, about 40 times the photon lifetime.'),
+    Param('linewidth_enhancement', 'float', 3.0, 'Linewidth enhancement factor', min=-20.0, max=20.0,
+          visible_if=_WHERE_IT_ACTS,
+          tip='How strongly the gain pulls the wavelength (alpha factor). Mostly 2 to 6. A larger one makes the laser '
+              'more sensitive.'),
+    Param('photon_lifetime', 'float', 2e-12, 'Photon lifetime', 's', min=0.0, min_exclusive=True,
+          visible_if=_WHERE_IT_ACTS,
+          tip='How long light stays in the laser: 1/(group velocity * (internal loss + mirror loss)). 1 to 3 ps for '
+              'lasers of a few 100 um.'),
+    Param('carrier_lifetime', 'float', 0.5e-9, 'Carrier lifetime', 's', min=0.0, min_exclusive=True,
+          visible_if=_WHERE_IT_ACTS, tip='Of a small change of the carriers while the laser runs. Mostly 0.2 to 1 ns.'),
+    Param('output_share', 'float', 0.4, 'Share of the output', min=0.0, max=1.0, min_exclusive=True,
+          visible_if=_WHERE_IT_ACTS,
+          tip='How much of the light the laser loses leaves through this output. The way in for returning light is as '
+              'wide.\n\nWith two bare facets: half of (mirror loss)/(mirror loss + internal loss). For light lost '
+              'between laser and chip add an attenuator.'))
+
+
 def _section_params(v_pi_tip, table_tip):
     return (
         Param('law', 'choice', 'v_pi', 'Phase from', choices=('v_pi', 'table'),
@@ -141,8 +177,8 @@ _TYPES = (
     # light and signals
     ComponentType(
         'laser', 'Laser', GROUPS[0],
-        'Steady light of one wavelength. Light that comes back is reported and may be reflected, but it does not '
-        'change the laser.',
+        'Steady light of one wavelength. Light that comes back is reported and may be reflected. It changes the laser '
+        'only if you ask for it.',
         (PortInfo('out', 'Out', 'right'),),
         (Param('power', 'float', 1e-3, 'Power', 'W', min=0.0, min_exclusive=True, tip='Power that leaves the laser.'),
          Param('linewidth', 'float', 0.0, 'Linewidth', 'Hz', min=0.0,
@@ -162,6 +198,7 @@ _TYPES = (
                    'feedback lasers near 1550 nm. The data link uses it.'),
          Param('power_per_kelvin', 'float', 0.0, 'Power change per kelvin', '1/K',
                tip='As a fraction of the power given above, usually negative. The data link uses it.'),
+         *_LASER_DYNAMICS,
          *_heat_params('Waste heat', 'Steady electrical power that does not leave as light. It warms the laser and the '
                                      'parts around it.')),
         parts.light_source, temperature=parts.LASER_TEMPERATURE),
@@ -378,6 +415,10 @@ LINK_SETTINGS = (
     Param('skip', 'int', 0, 'Symbols to skip', min=0,
           tip='Left out at both ends of the pattern in eye and bit errors. Needed with laser linewidth, whose noise '
               'does not repeat: a few symbols more than the longest delay.'),
+    Param('laser_run_in', 'float', 20e-9, 'Laser run-in', 's', min=0.0, min_exclusive=True,
+          tip='Only for lasers that returning light acts on: how long they run with the pattern before the part that '
+              'counts. Longer than the longest echo and some 10 periods of the slowest change; a warning tells when '
+              'the laser has not settled.'),
     Param('noise_repeats', 'int', 20, 'Noisy repeats', min=0, max=100_000,
           tip='Repeats of the pattern with new receiver noise, for the eye diagram and the counted errors. 0: only '
               'the calculated error rate.'),

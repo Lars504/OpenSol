@@ -16,6 +16,7 @@ or in Python:
     run(circuit, 'link')
 
 Modules: document (file format), components (catalogue), parts (models), temperature (heat between the parts),
+laser_dynamics (a laser that returning light acts on, its stationary states), feedback (such lasers followed in time),
 validation, spectrum, link; tuning (heater powers for given phases); variation (random chips and corners), batch (their
 spectra at once), measures (the numbers read from them)."""
 from .components import COMPONENT_TYPES, ComponentType, PortInfo, catalogue, port_dict
