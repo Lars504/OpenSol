@@ -32,7 +32,9 @@ Photonic circuits: a JSON file of lasers, modulators, guides, couplers, rings, r
 receivers with their connections, run by `api.run_circuit` or `python -m open_sol circuit FILE` as a spectrum (S matrix
 over wavelength) or as a data link (waveforms, eye diagrams, bit errors) with light in both directions and every reflection
 between the parts. One mode and one polarisation per port; lasers do not react to light that comes back, which is
-reported.
+reported. `api.run_circuit_variation` (`circuit FILE --variation`) runs random chips and corners: process parameters
+vary alike on a chip, correlated over distance and from part to part; it reports spread, yield, sensitivities and
+spectra between percentiles.
 Layout cells: `api.simulate_cell` takes a gdsfactory, kfactory or KLayout cell from memory with a process stack, puts a
 mode port at every layout port of a 3D FDTD model and returns the complete S matrix, referred to the layout ports.
 Electrical circuits: an `external_circuit` feature couples a SPICE-like netlist (R L C K V I E F G H, diodes,
@@ -130,7 +132,7 @@ retired; the browser GUI imports its recent files, last folder and plot styles o
 | Build, check and run models without Python state; agents | CLI `python -m open_sol describe / check / run / show / selftest` |
 | The same from Python, results as arrays | `open_sol.api`: `template`, `load` / `save`, `check`, `run` -> `Results` (parameter sweeps: `examples/multiphysics/tfln_ring_thermo_optic.py`) |
 | S-parameters of a KLayout / gdsfactory cell | `open_sol.api`: `simulate_cell` (`layout_cell_model`: its model) |
-| Photonic circuits: spectrum, or data link with reflections | `open_sol.api`: `run_circuit`, `check_circuit`, `photonic_component_catalogue`; CLI `circuit` |
+| Photonic circuits: spectrum, or data link with reflections | `open_sol.api`: `run_circuit`, `run_circuit_variation` (Monte Carlo, corners, yield), `check_circuit`, `photonic_component_catalogue`; CLI `circuit` |
 | Fast approximate model of a parameter study: yield, sensitivity, optimum | `open_sol.api`: `Results.surrogate`, `fit_surrogate`, `save_surrogate` / `load_surrogate` |
 | Best parameters of a model in few runs (Bayesian optimisation) | `open_sol.api`: `optimize_parameters` |
 | Custom loops over a built model (solver steps the studies do not offer) | `open_sol.build(spec)` -> Session (`physics`, `runner.couplings`, `field`, `derived_values`) |

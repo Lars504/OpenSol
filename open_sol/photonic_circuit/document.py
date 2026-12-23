@@ -1,5 +1,5 @@
 """Saved photonic circuit: the CircuitSpec dataclasses (instances with parameters and canvas positions, connections,
-external ports, analysis settings) and their versioned JSON file.
+external ports, analysis settings, random variation) and their versioned JSON file.
 
 Reading refuses a file whose structure is wrong (ValueError with the place). A file that is well formed but does not
 describe a working circuit (an unknown component type, a loose port, a value out of range) loads, so that an editor can
@@ -13,7 +13,7 @@ import os
 from dataclasses import MISSING, dataclass, field, fields
 from pathlib import Path
 
-from ..model.spec import ParameterSpec
+from ..model.spec import CornerSpec, ParameterSpec
 
 FORMAT = 'open_sol.photonic_circuit'
 VERSION = 1
@@ -24,12 +24,14 @@ ANALYSES = (SPECTRUM, LINK)
 @dataclass
 class InstanceSpec:
     """One component on the canvas. parameters holds only what differs from the defaults of its type; x, y is its
-    position in canvas units, y downwards."""
+    position in canvas units, y downwards. chip_position: [x, y] on the chip [m], numbers or expressions; only the
+    spatially correlated part of a variation reads it (VariedValueSpec.spatial_spread)."""
     name: str
     type: str
     parameters: dict = field(default_factory=dict)
     x: float = 0.0
     y: float = 0.0
+    chip_position: list | None = None
 
 
 @dataclass
@@ -59,6 +61,66 @@ class AnalysisSpec:
 
 
 @dataclass
+class VariedValueSpec:
+    """A value that differs from chip to chip: a parameter of the circuit, or '<component>.<value>', one value of one
+    component. Its nominal value is the one in the circuit; the spreads are standard deviations in its unit, or, with
+    relative, fractions of the nominal value.
+
+    A parameter of the circuit usually is a process quantity (a width, a thickness, an index change), and component
+    values follow from it by expressions: 'effective_index': '2.35 + 1.8e6*dw'. In component i it is
+        nominal + shared + field(x_i, y_i) + local_i,
+    shared: the same in every component of a chip (wafer to wafer and chip to chip), standard deviation `spread`;
+    field: smooth over the chip, standard deviation spatial_spread, correlated over correlation_length between the
+    chip_positions (VariationSpec.correlation); local_i: independent from component to component, local_spread.
+    Circuits that interfere depend on differences: the arms of an interferometer that are varied alike keep their phase
+    difference, so a study with `spread` alone misses most of its error and one with local_spread alone exaggerates it.
+
+    distribution, lower, upper: of the shared part, as in a parameter study of a model (model.sampling); one other than
+    'normal' stands alone. One value of one component takes `spread` only."""
+    name: str
+    spread: float | int | str = 0.0
+    spatial_spread: float | int | str = 0.0
+    correlation_length: float | int | str | None = None    # [m]
+    local_spread: float | int | str = 0.0
+    relative: bool = False
+    distribution: str = 'normal'                   # model.sampling.DISTRIBUTIONS
+    lower: float | int | str | None = None         # truncated_normal: cut, a value or 'k sigma'
+    upper: float | int | str | None = None
+
+
+@dataclass
+class MeasureSpec:
+    """A number read from every run (types: measures.MEASURES) and the limits a good chip keeps, None for none.
+    Spectrum: output, source are ports of the spectrum (external ports, lasers, receivers); link: output is the receiver
+    or the laser."""
+    name: str
+    type: str
+    output: str = ''
+    source: str = ''
+    wavelength: float | int | str | None = None    # [m], 'transmission'; None: the wavelength of the analysis
+    start: float | int | str | None = None         # [m], the part of the spectrum that is searched; None: all of it
+    stop: float | int | str | None = None
+    lower: float | int | str | None = None
+    upper: float | int | str | None = None
+
+
+@dataclass
+class VariationSpec:
+    """Runs of the analysis over random chips ('monte_carlo', 'latin_hypercube') or 'corners' (photonic_circuit.
+    variation). A corner sets the shared part of parameters, values or 'k sigma' of their whole spread; the others stay
+    nominal. correlation: of the fields at distance d, 'gaussian' exp(-d^2 / (2 l^2)) or 'exponential' exp(-d / l).
+    Entries another method or analysis uses are kept, unused."""
+    method: str = 'monte_carlo'
+    samples: int = 1000
+    seed: int = 0
+    parameters: list = field(default_factory=list)         # VariedValueSpec
+    measures: list = field(default_factory=list)           # MeasureSpec
+    correlation: str = 'gaussian'
+    corners: list = field(default_factory=list)            # model.spec.CornerSpec
+    corner_sigma: float | int | None = None                # also every combination of +-k sigma
+
+
+@dataclass
 class CircuitSpec:
     """A photonic circuit. source_folder (not saved): the circuit file's folder, where relative file names start."""
     title: str = ''
@@ -68,6 +130,7 @@ class CircuitSpec:
     connections: list = field(default_factory=list)         # ConnectionSpec
     external_ports: list = field(default_factory=list)      # ExternalPortSpec
     analysis: AnalysisSpec = field(default_factory=AnalysisSpec)
+    variation: VariationSpec | None = None                  # used by run_variation only
 
     source_folder = ''                                      # no annotation: neither a field nor saved
 
@@ -89,7 +152,8 @@ class CircuitSpec:
         return f'{stem}_{number}'
 
     def rename_instance(self, old, new):
-        """Rename an instance and every connection, external port and parameter (a receiver's pattern) that names it."""
+        """Rename an instance and every connection, external port, parameter (a receiver's pattern) and entry of the
+        variation that names it."""
         from .components import COMPONENT_TYPES
         item = self.instance(old)
         if old != new and any(other.name == new for other in self.instances):
@@ -108,13 +172,27 @@ class CircuitSpec:
             for name, _ in getattr(COMPONENT_TYPES.get(other.type), 'instance_params', ()):
                 if other.parameters.get(name) == old:
                     other.parameters[name] = new
+        if self.variation is not None:
+            for varied in self.variation.parameters:
+                varied.name = renamed(varied.name) if '.' in varied.name else varied.name
+            for corner in self.variation.corners:
+                corner.values = {renamed(key) if '.' in key else key: value for key, value in corner.values.items()}
+            for measure in self.variation.measures:
+                for end in ('output', 'source'):
+                    if getattr(measure, end) == old:
+                        setattr(measure, end, new)
 
     def remove_instance(self, name):
-        """Delete an instance with its connections and external ports."""
+        """Delete an instance with its connections, external ports and varied values."""
         self.instances.remove(self.instance(name))
         self.connections = [item for item in self.connections
                             if name not in (item.first.partition('.')[0], item.second.partition('.')[0])]
         self.external_ports = [item for item in self.external_ports if item.port.partition('.')[0] != name]
+        if self.variation is not None:
+            self.variation.parameters = [item for item in self.variation.parameters
+                                         if not item.name.startswith(f'{name}.')]
+            for corner in self.variation.corners:
+                corner.values = {key: value for key, value in corner.values.items() if not key.startswith(f'{name}.')}
 
     def to_dict(self) -> dict:
         """The JSON object of the file."""
@@ -135,12 +213,15 @@ def _plain(value):
     if isinstance(value, list):
         return [_plain(item) for item in value]
     if hasattr(value, '__dataclass_fields__'):
-        return {item.name: _plain(getattr(value, item.name)) for item in fields(value)}
+        return {item.name: _plain(getattr(value, item.name)) for item in fields(value)
+                if item.default is not None or getattr(value, item.name) is not None}    # an unused option is no key
     return copy.deepcopy(value)
 
 
-_ITEMS = {'parameters': ParameterSpec, 'instances': InstanceSpec, 'connections': ConnectionSpec,
-          'external_ports': ExternalPortSpec}                                # lists of CircuitSpec
+_ITEMS = {(CircuitSpec, 'parameters'): ParameterSpec, (CircuitSpec, 'instances'): InstanceSpec,
+          (CircuitSpec, 'connections'): ConnectionSpec, (CircuitSpec, 'external_ports'): ExternalPortSpec,
+          (VariationSpec, 'parameters'): VariedValueSpec, (VariationSpec, 'measures'): MeasureSpec,
+          (VariationSpec, 'corners'): CornerSpec}                             # lists of dataclasses
 
 
 def _read(cls, data, where):
@@ -158,12 +239,16 @@ def _read(cls, data, where):
     values = {}
     for name, value in data.items():
         place, expected = f'{where}.{name}', known[name].type
-        if cls is CircuitSpec and name in _ITEMS:
+        kinds = getattr(expected, '__args__', (expected,))                  # of a union: 'float | int | None'
+        if value is None and type(None) in kinds:
+            pass
+        elif (cls, name) in _ITEMS or kinds[0] is list:
             if not isinstance(value, list):
                 raise ValueError(f'{place}: expected a list, got {type(value).__name__}')
-            value = [_read(_ITEMS[name], item, f'{place}[{index}]') for index, item in enumerate(value)]
-        elif expected is AnalysisSpec:
-            value = _read(AnalysisSpec, value, place)
+            value = ([_read(_ITEMS[cls, name], item, f'{place}[{index}]') for index, item in enumerate(value)]
+                     if (cls, name) in _ITEMS else copy.deepcopy(value))
+        elif kinds[0] in (AnalysisSpec, VariationSpec):
+            value = _read(kinds[0], value, place)
         elif expected is float:
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise ValueError(f'{place}: expected a number, got {value!r}')
@@ -172,7 +257,11 @@ def _read(cls, data, where):
             if not isinstance(value, expected):
                 raise ValueError(f'{place}: expected {"text" if expected is str else "an object"}, got {value!r}')
             value = copy.deepcopy(value)
-        elif isinstance(value, bool) or not isinstance(value, (int, float, str)):    # ParameterSpec.expression
+        elif expected in (bool, int):
+            if type(value) is not expected:
+                raise ValueError(f'{place}: expected {"true or false" if expected is bool else "a whole number"}, got '
+                                 f'{value!r}')
+        elif isinstance(value, bool) or not isinstance(value, (int, float, str)):    # a number or an expression
             raise ValueError(f'{place}: expected a number or an expression, got {value!r}')
         values[name] = value
     return cls(**values)

@@ -1,17 +1,18 @@
 """Photonic circuits from a script or a front end (open_sol.photonic_circuit): load_circuit / save_circuit,
-check_circuit, run_circuit, save_circuit_result, photonic_component_catalogue. A circuit is a CircuitSpec, a dict of the
-file format or a file path. The dataclasses of a circuit are importable from here for an editor (web.circuit_document).
-"""
+check_circuit, run_circuit, run_circuit_variation (random chips and corners), save_circuit_result,
+photonic_component_catalogue. A circuit is a CircuitSpec, a dict of the file format or a file path. The dataclasses of a
+circuit are importable from here for an editor (web.circuit_document)."""
 from pathlib import Path
 
 from ..io.results_io import write_json
-from ..photonic_circuit import CircuitError, document, run, validation
+from ..photonic_circuit import CircuitError, document, run, validation, variation
 from ..photonic_circuit.components import catalogue, port_dict
 from ..photonic_circuit.document import (CircuitSpec, ConnectionSpec, ExternalPortSpec,  # noqa: F401 (for editors: web)
                                          InstanceSpec)
 from ..photonic_circuit.validation import issue_dict
 
 RESULT_FILE = 'circuit_result.json'
+VARIATION_FILE = 'circuit_variation.json'
 
 
 def load_circuit(path):
@@ -25,12 +26,16 @@ def save_circuit(circuit, path):
     return document.save_circuit(document.as_circuit(circuit), path)
 
 
-def check_circuit(circuit, analysis=None) -> dict:
+def check_circuit(circuit, analysis=None, with_variation=False) -> dict:
     """Every problem of a circuit for an analysis ('spectrum' / 'link', default its own), without running it: {'ok',
     'analysis', 'issues': [{'level' (error | warning | info), 'path', 'place', 'message'}], 'ports': {instance:
     [port]}, 'parameters': {name: number}}. path names what to mark: photonic_circuit.validation; ports as in the
-    catalogue, those of a component with an unknown port list missing."""
-    checked = validation.check_circuit(document.as_circuit(circuit), analysis)
+    catalogue, those of a component with an unknown port list missing. with_variation: judge also what
+    run_circuit_variation needs."""
+    if with_variation:
+        checked, _ = variation.check_variation(circuit, analysis)
+    else:
+        checked = validation.check_circuit(document.as_circuit(circuit), analysis)
     return {'ok': not checked.errors, 'analysis': checked.analysis,
             'issues': [issue_dict(issue) for issue in checked.issues],
             'ports': {name: [port_dict(port) for port in ports.values()] for name, ports in checked.ports.items()},
@@ -45,15 +50,31 @@ def run_circuit(circuit, analysis=None, light=None):
     return run(circuit, analysis, light)
 
 
+def run_circuit_variation(circuit, analysis=None, samples=None, seed=None, progress=None):
+    """Run a circuit over random chips or corners as its 'variation' says, blocking, on the CPU: the random spread of
+    parameters, alike on a chip, correlated over distance and independent from part to part, to the spread and yield of
+    the numbers measured. photonic_circuit.VariationResult: .report (statistics, yield, sensitivity, table; the form of
+    a parameter study, model.surrogate_study.surrogate_from_report takes it), .envelope(output, source) (percentiles of
+    a spectrum), .circuit(run) (the CircuitSpec of one run), .issues, .arrays(), .to_dict(). samples, seed: instead of
+    the file's; progress(done, total) is called now and then. CircuitError when it cannot run."""
+    circuit = document.as_circuit(circuit)
+    if circuit.variation is not None:
+        circuit.variation.samples = circuit.variation.samples if samples is None else samples
+        circuit.variation.seed = circuit.variation.seed if seed is None else seed
+    return variation.run_variation(circuit, analysis, progress)
+
+
 def save_circuit_result(result, out_dir) -> list:
     """Write circuit_result.json (numbers; an array as its shape), circuit_result.npz (result.arrays()) and for a
-    spectrum circuit.sNp (Touchstone; it can be an 's_parameter_file' of another circuit). Returns the Paths."""
+    spectrum circuit.sNp (Touchstone; it can be an 's_parameter_file' of another circuit); of a variation
+    circuit_variation.json and .npz. Returns the Paths."""
     import numpy as np
     from ..core.sparameters import write_sparameters
     from ..core.touchstone import touchstone_extension
     folder = Path(out_dir)
     folder.mkdir(parents=True, exist_ok=True)
-    paths = [folder / RESULT_FILE, folder / 'circuit_result.npz']
+    paths = [folder / (VARIATION_FILE if result.analysis == variation.VariationResult.analysis else RESULT_FILE)]
+    paths.append(paths[0].with_suffix('.npz'))
     paths[0].unlink(missing_ok=True)                       # present only with the arrays it belongs to
     np.savez(paths[1], **result.arrays())
     if result.analysis == document.SPECTRUM:
@@ -63,12 +84,12 @@ def save_circuit_result(result, out_dir) -> list:
     return paths
 
 
-def save_circuit_failure(error, analysis, out_dir):
-    """Write circuit_result.json of a CircuitError: {'analysis', 'failed': true, 'issues'}. Returns its dict."""
+def save_circuit_failure(error, analysis, out_dir, file=RESULT_FILE):
+    """Write the result file of a CircuitError: {'analysis', 'failed': true, 'issues'}. Returns its dict."""
     if not isinstance(error, CircuitError):
         raise TypeError(f'expected a CircuitError, got {type(error).__name__}')
     record = {'analysis': analysis, 'failed': True, 'issues': [issue_dict(issue) for issue in error.issues]}
-    write_json(Path(out_dir) / RESULT_FILE, record)
+    write_json(Path(out_dir) / file, record)
     return record
 
 

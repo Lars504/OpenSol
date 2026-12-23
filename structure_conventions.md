@@ -76,7 +76,8 @@ open_sol/
 │                    # fibre, noisy receiver, eye diagram and bit error rate, Verilog-A export; scripting API only;
 │                    # core only
 ├── photonic_circuit/ # saved photonic circuits (JSON): component catalogue, validation, spectrum over wavelength and
-│                    # data link with light in both directions; on circuit + photonic_link; used through api
+│                    # data link with light in both directions, random chips and corners; on circuit + photonic_link;
+│                    # used through api
 ├── viz/             # Qt-free matplotlib figures, HTML field / mode players, the app page (app_page)
 ├── mesh_study/      # the CLI mesh-study (runs, records, gate report)
 ├── app_state/       # Qt-free state both GUIs share: ModelDocument (undo / redo, file state, node paths, cached
@@ -710,7 +711,7 @@ no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); fil
 - `open_sol/photonic_link/`: repeating waveforms and `skip`, where each noise enters, inputs from simulations,
   travelling-wave electrodes and their extraction from cross-sections, Verilog-A export, what raises, self-tests.
 - `open_sol/photonic_circuit/`: file rules, issues and their paths, adding a component, what lasers and modulators leave
-  out, link solver, self-tests.
+  out, link solver, random chips and corners, self-tests.
 - `open_sol/io/`: atomic writes, writer / reader pairs, result file exports, non-finite floats, fab files, fab imports.
 - `open_sol/app_state/`: headless, signals (synchronous, strong references), one thread / no re-entrant edits,
   spec and caches, signal order, node paths, node tables, shared front-end logic, worker jobs and the Iterations

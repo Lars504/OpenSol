@@ -203,22 +203,35 @@ def ring_filter(values, context) -> Part:
                                context.model_check))
 
 
-def ring_modulator_part(values, context) -> Part:
+def _ring_laws(values, context) -> tuple:
+    """(resonance without voltage [Hz], law of its shift [Hz], law of the loss [dB/m]) of a ring modulator."""
     resonance, group_index = C0 / values['resonance_wavelength'], values['group_index']
     if values['law'] == 'shift':
-        shift, loss = (0.0, values['shift_per_volt']), values['loss_db_per_m']
-    else:
-        voltages, index, losses = np.array(values['table']).T
-        shift = voltage_table(voltages, -resonance / group_index * index, context.model_check)
-        loss = voltage_table(voltages, losses, context.model_check)
-    bias, drop = values['bias'], values.get('drop_coupling')
+        return resonance, (0.0, values['shift_per_volt']), values['loss_db_per_m']
+    voltages, index, losses = np.array(values['table']).T
+    return (resonance, voltage_table(voltages, -resonance / group_index * index, context.model_check),
+            voltage_table(voltages, losses, context.model_check))
+
+
+def _at_bias(values, resonance, shift, loss) -> tuple:
+    at_bias = np.asarray(values['bias'], dtype=np.float64)
+    return resonance + float(law_values(shift, at_bias)), float(law_values(loss, at_bias))
+
+
+def ring_modulator_at_bias(values, context) -> tuple:
+    """(resonance [Hz], loss [dB/m]) of a ring modulator without a drive."""
+    return _at_bias(values, *_ring_laws(values, context))
+
+
+def ring_modulator_part(values, context) -> Part:
+    resonance, shift, loss = _ring_laws(values, context)
+    group_index, drop = values['group_index'], values.get('drop_coupling')
     ring = ring_modulator(resonance, shift, values['length'], group_index, values['coupling'], loss, drop or 0.0,
                           _bandwidth(values), context.model_check)
-    at_bias = np.asarray(bias, dtype=np.float64)
-    component = ring_component(resonance + float(law_values(shift, at_bias)), values['length'], group_index,
-                               values['coupling'], drop, float(law_values(loss, at_bias)), 'ring modulator',
-                               context.model_check)
-    return Part(component, modulator=ResonantModulator(ring, bias))
+    at_rest, loss_at_rest = _at_bias(values, resonance, shift, loss)
+    component = ring_component(at_rest, values['length'], group_index, values['coupling'], drop, loss_at_rest,
+                               'ring modulator', context.model_check)
+    return Part(component, modulator=ResonantModulator(ring, values['bias']))
 
 
 # ---- sources, patterns, receivers ----

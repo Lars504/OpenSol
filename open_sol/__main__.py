@@ -6,16 +6,18 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 from . import __version__, api
 from .api.app import APP_RESULT_FILE
 from .api.common import apply_parameters, cells_text
-from .api.photonic_circuits import save_circuit_failure
+from .api.photonic_circuits import RESULT_FILE, VARIATION_FILE, save_circuit_failure
 from .core import host_memory
 from .io.results_io import json_safe, load_summary, write_json
 from .model.describe import UnknownTopicError, reference_files
 from .model.expressions import error_message, evaluate_parameters
+from .model.parameter_study import yield_text
 from .model.process_stack import UNLISTED_CHOICES
 from .model.schema import get_registry
 from .model.structure_index import CONVENTIONS_PATH, STRUCTURE_INDEX_PATH, structure_index_text
@@ -163,6 +165,11 @@ def _build_parser():
     circuit_parser.add_argument('--analysis', choices=('spectrum', 'link'), help="default: the file's own")
     circuit_parser.add_argument('--out', metavar='DIR', help="default '<circuit dir>/<circuit stem>_out'")
     circuit_parser.add_argument('--json', action='store_true', help='print the numbers of the result as JSON')
+    circuit_parser.add_argument('--variation', action='store_true',
+                                help="random chips or corners by the file's 'variation' -> circuit_variation.json, "
+                                     'circuit_variation.npz')
+    circuit_parser.add_argument('--samples', type=int, metavar='N', help="with --variation: instead of the file's")
+    circuit_parser.add_argument('--seed', type=int, metavar='K', help="with --variation: instead of the file's")
     circuit_parser.set_defaults(handler=_circuit)
 
     selftest_parser = commands.add_parser('selftest', help='built-in checks and analytic validation cases '
@@ -646,20 +653,59 @@ def _write_figure(name, draw, target, stream):
         print(f'  wrote {target}', file=stream)
 
 
+def _runs_progress(period=2.0):
+    """progress(done, total) that prints at most every `period` s, with the time left as measured so far."""
+    start = last = time.perf_counter()
+
+    def progress(done, total):
+        nonlocal last
+        now = time.perf_counter()
+        if now - last >= period and done < total:
+            last = now
+            print(f'  {done} of {total} runs, about {(now - start) * (total - done) / done:.0f} s left',
+                  file=sys.stderr)
+    return progress
+
+
+def _print_variation(report):
+    """Message, then per measure its spread, yield and largest sensitivity."""
+    print(report['message'])
+    for name, record in report['statistics'].items():
+        unit = report['units'][name]
+        if not record['n']:
+            print(f'  {name}: no run has it')
+            continue
+        text = f"  {name}: {record['min']:.6g} .. {record['max']:.6g} {unit}".rstrip()
+        if record.get('std') is not None:
+            text += f", mean {record['mean']:.6g}, standard deviation {record['std']:.3g}"
+        limits = ((report['yield'] or {}).get('results') or {}).get(name)
+        if limits is not None:
+            text += f'; within limits {yield_text(limits)}'
+        fitted = ((report['sensitivity'] or {}).get(name) or {}).get('coefficients')
+        if fitted:
+            strongest = max(fitted, key=lambda key: abs(fitted[key]['standardised']))
+            text += f"; strongest: {strongest} ({fitted[strongest]['standardised']:+.2f})"
+        print(text)
+
+
 def _circuit(args):
     """circuit: run a photonic circuit file; exit 1 when it cannot run, with every problem listed."""
     path = Path(args.circuit)
     if not path.is_file():
         return _usage_error(f'no such circuit file: {path}')
+    if not args.variation and (args.samples is not None or args.seed is not None):
+        return _usage_error('--samples and --seed belong to --variation')
     out_dir = _default_out(path, args.out)
     try:
         circuit = api.load_circuit(path)
-        result = api.run_circuit(circuit, args.analysis)
+        result = (api.run_circuit_variation(circuit, args.analysis, args.samples, args.seed, _runs_progress())
+                  if args.variation else api.run_circuit(circuit, args.analysis))
     except ValueError as exc:
         if not hasattr(exc, 'issues'):                                        # no circuit file
             print(f'open_sol circuit: {exc}', file=sys.stderr)
             return 1
-        record = save_circuit_failure(exc, args.analysis or circuit.analysis.type, out_dir)
+        record = save_circuit_failure(exc, args.analysis or circuit.analysis.type, out_dir,
+                                      VARIATION_FILE if args.variation else RESULT_FILE)
         if args.json:
             _print_json(record)
         print('\n'.join(_issue_lines([{**issue, 'node': issue['place']} for issue in record['issues']])),
@@ -672,6 +718,8 @@ def _circuit(args):
     data = result.to_dict()
     for line in _issue_lines([{**issue, 'node': issue['place']} for issue in data['issues']]):
         print(line)
+    if 'variation' in data:
+        _print_variation(data['variation'])
     for laser in data.get('lasers', ()):
         back = 'no light' if laser['feedback'] is None else f"{laser['feedback']:.1f} dB"
         print(f"{laser['name']}: {laser['emitted_power']:.4g} W sent, {back} comes back")

@@ -9,8 +9,8 @@ the quantum wells (quantum_well_*, run from quantum_well.selftests), of the disp
 (library_dispersive_materials, run from materials.selftests), of the laser package (laser_*, run from
 laser.selftests), of the optical link package (photonic_link_*, run from photonic_link.selftests,
 selftests_verilog_a and selftests_travelling_wave), of the photonic circuits (photonic_circuit_*, run from
-photonic_circuit.selftests), of the circuit view of the web GUI (web_circuit_*, run from web.selftests) and of
-the electrical circuit engine of core (mna_*, run from core.selftests_circuit)."""
+photonic_circuit.selftests and selftests_variation), of the circuit view of the web GUI (web_circuit_*, run from
+web.selftests) and of the electrical circuit engine of core (mna_*, run from core.selftests_circuit)."""
 import copy
 import math
 
@@ -459,12 +459,12 @@ def _web_check(name):
     return check
 
 
-def _photonic_circuit_check(name):
-    """Case check running photonic_circuit.selftests.<name> on a SubChecks."""
+def _photonic_circuit_check(name, module='selftests'):
+    """Case check running photonic_circuit.<module>.<name> on a SubChecks."""
     def check(results_by_name):
         import importlib
         checks = SubChecks()
-        getattr(importlib.import_module('..photonic_circuit.selftests', __package__), name)(checks)
+        getattr(importlib.import_module(f'..photonic_circuit.{module}', __package__), name)(checks)
         return checks.result()
     check.__name__ = f'_{name}'
     return check
@@ -1260,6 +1260,44 @@ ANALYTIC_SELFTEST_CASES = (
                     'sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_photonic_circuit_check('check_circuit_one_way'),
+        max_wall_time=30.0),
+    SelfTestCase(
+        name='photonic_circuit_variation_correlation',
+        label='Photonic circuits: correlated variation over a chip',
+        description='CPU checks of photonic_circuit.variation (no model run): variance of the phase between two arms '
+                    'against 2 (k L)^2 (spatial^2 (1 - rho) + local^2) for both correlation functions (4000 chips, '
+                    '12 %), no change by what both arms share, covariance of a field over four places (20000 chips, '
+                    '5 %). error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_circuit_check('check_circuit_variation_correlation', 'selftests_variation'),
+        max_wall_time=30.0),
+    SelfTestCase(
+        name='photonic_circuit_variation_runs',
+        label='Photonic circuits: all random chips at once against single runs',
+        description='CPU checks of photonic_circuit.batch (no model run): a circuit that varies one component of every '
+                    'type, with reflections, loose and external ports: transmissions equal those of single runs of the '
+                    'same values (1e-8 dB). error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_circuit_check('check_circuit_variation_runs', 'selftests_variation'),
+        max_wall_time=30.0),
+    SelfTestCase(
+        name='photonic_circuit_variation_statistics',
+        label='Photonic circuits: resonance shift, yield and corners',
+        description='CPU checks of photonic_circuit.variation (no model run): resonance of a ring at corners against '
+                    'lambda / (1 - dn / n_g) (1e-3 of the shift), yield of a normal loss against the normal '
+                    'distribution, sensitivity, envelope, repeated seed, a data link at corners. error = number of '
+                    'failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_circuit_check('check_circuit_variation_statistics', 'selftests_variation'),
+        max_wall_time=30.0),
+    SelfTestCase(
+        name='photonic_circuit_variation_problems',
+        label='Photonic circuits: variation in the file, failed chips, refusals',
+        description='CPU checks of photonic_circuit.variation (no model run): the file keeps the variation, renaming '
+                    'follows it, chips with a coupling above 1 are counted and named, wrong settings are refused at '
+                    'their place. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_circuit_check('check_circuit_variation_problems', 'selftests_variation'),
         max_wall_time=30.0),
     SelfTestCase(
         name='web_circuit_edits',

@@ -8,7 +8,8 @@ Paths of the issues (model.schema.Issue):
     ('external_ports', name)            an external port
     ('analysis',)                       the circuit as a whole for the chosen analysis
     ('analysis', group, setting)        a setting; group: 'common', 'spectrum', 'link'
-Only the chosen analysis is judged. An 'error' stops the run; a 'warning' says what the result leaves out."""
+Only the chosen analysis is judged, and the 'variation' of a file only when it is run (variation, which adds paths). An
+'error' stops the run; a 'warning' says what the result leaves out."""
 import math
 from dataclasses import dataclass, field, replace
 

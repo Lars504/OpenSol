@@ -1,17 +1,21 @@
 # open_sol/photonic_circuit — conventions & gotchas
 
-Sub file of the root `structure_conventions.md` (read that first). Saved photonic circuits and their two analyses; the
-method of the link and what it leaves out are in the header of `link`, the models of the parts in `parts`.
+Sub file of the root `structure_conventions.md` (read that first). Saved photonic circuits, their two analyses and the
+random chips of either; the method of the link and what it leaves out are in the header of `link`, the models of the
+parts in `parts`, the statistics of the random chips in `variation`.
 
 ## Layout and imports
 - `document` (dataclasses, JSON) <- `parts` (numerical models, built on circuit and photonic_link) <- `components`
-  (catalogue: every type as data) <- `validation` (`check_circuit` -> `CheckedCircuit`) <- `spectrum`, `link`. Only
-  `api` imports the package; front ends use `api.load_circuit`, `save_circuit`, `check_circuit`, `run_circuit`,
-  `photonic_component_catalogue`, an editor also the dataclasses and `issue_dict` from `api.photonic_circuits`
-  (contracts photonic_circuit_pure / _importers).
+  (catalogue: every type as data) <- `validation` (`check_circuit` -> `CheckedCircuit`) <- `spectrum`, `link` <-
+  `measures`, `batch` <- `variation`. Only `api` imports the package; front ends use `api.load_circuit`,
+  `save_circuit`, `check_circuit`, `run_circuit`, `run_circuit_variation`, `photonic_component_catalogue`, an editor
+  also the dataclasses and `issue_dict` from `api.photonic_circuits` (contracts photonic_circuit_pure / _importers).
 - web's circuit view shows labels, tips, summaries, port sides and issue messages as they are here, and turns an issue
   `path` into a place (`web.circuit_forms.issue_place`): a new kind of path needs a branch there.
-- A new component is one ComponentType in `components` and one builder in `parts`; nothing else lists types. Its texts
+- A new component is one ComponentType in `components` and one builder in `parts`; nothing else must list types. A
+  variation builds it run by run, unless `batch._BATCHED` has its S matrix for columns of values, which must equal the
+  one of `parts` (a change of a model in circuit or `parts` changes its twin there; case photonic_circuit_variation_runs
+  compares them). Its texts
   are the GUI's texts: plain words, no jargon the label does not explain. `model.schema.Param` is the descriptor; a
   param that names an instance or a file is listed in `instance_params` / `file_params`.
 - open_sol.laser is not imported: a laser's own waveform enters through `run_circuit(light={instance: envelope})`.
@@ -23,6 +27,8 @@ method of the link and what it leaves out are in the header of `link`, the model
 - Dicts of values hold what differs from the default. Numbers may be expressions (`model.expressions`); nothing in a
   file is ever evaluated another way. File names are relative to `source_folder`, which is not saved: a circuit made
   from a dict resolves them against the working folder unless it is set.
+- None is not written (`_plain`): an optional key needs the default None, and files without it read as before.
+- `InstanceSpec.x, y` are places on the drawing, `chip_position` [m] is the place on the chip; nothing converts them.
 - examples/ holds models only (examples_validate reads every JSON file there): no circuit files in it.
 
 ## Problems
@@ -30,6 +36,19 @@ method of the link and what it leaves out are in the header of `link`, the model
   all. A solver stage that finds one adds it to `checked.issues` and raises CircuitError, never a bare ValueError.
 - Approximations a part refuses go through the instance's own ModelCheck (`checked.model_check(path)`), so that
   'Doubtful settings' = warning turns them into warnings at that part.
+
+- `check_circuit` never looks at 'variation' (the circuit still runs alone, and web has no place for these issues);
+  `variation.check_variation` does.
+
+## Random chips and corners
+- The nominal value of a varied name is its value in the circuit. A varied parameter of the circuit has a value per
+  component, so component values are evaluated in a scope of their own (`_Planner._component`), never from
+  `checked.parameters`. Settings and tables cannot follow a varied parameter: refused.
+- Samples, limits, corners and distributions are those of `model.parameter_study.resolve_parameter_study`, called with
+  the whole spread of a value; `_samples` scales its scores to the shared part and draws field and local parts from a
+  second stream (seed, 1). The report keeps the form surrogate_from_report reads.
+- A run that fails keeps its row, with the place named, and counts as outside the limits. Nothing is clipped.
+- The spectra kept for envelopes are float32 and may be thinned; measures are read from all points in float64.
 
 ## Physics
 - One mode and one polarisation per port. A port of a multimode S-parameter file is one mode of it.
@@ -55,5 +74,5 @@ method of the link and what it leaves out are in the header of `link`, the model
 - Memory: `_check_memory` estimates before the solve; a new array over ports x samples belongs into it.
 
 ## Self-tests
-- `selftests` holds `check_circuit_*(checks)`; the cases photonic_circuit_* live in `model.selftests_analytic`.
-  Tolerances and their reasons: constants at the top of the module.
+- `selftests` and `selftests_variation` hold `check_circuit_*(checks)`; the cases photonic_circuit_* live in
+  `model.selftests_analytic`. Tolerances and their reasons: constants at the top of the module.

@@ -6,24 +6,28 @@ and run as a spectrum (S matrix over wavelength) or as a data link (bit patterns
     result.receivers['receiver'].estimate.ber
     api.check_circuit('link.json')                           # every problem, each with its place
     api.photonic_component_catalogue()                       # palette and forms as plain data
+    api.run_circuit_variation('link.json').report['yield']   # random chips and corners, by the file's 'variation'
 
 or in Python:
     circuit = CircuitSpec(instances=[InstanceSpec('laser', 'laser', {'power': 2e-3}), ...],
                           connections=[ConnectionSpec('laser.out', 'modulator.in'), ...])
     run(circuit, 'link')
 
-Modules: document (file format), components (catalogue), parts (models), validation, spectrum, link."""
+Modules: document (file format), components (catalogue), parts (models), validation, spectrum, link; variation (random
+chips and corners), batch (their spectra at once), measures (the numbers read from them)."""
 from .components import COMPONENT_TYPES, ComponentType, PortInfo, catalogue, port_dict
-from .document import (AnalysisSpec, CircuitSpec, ConnectionSpec, ExternalPortSpec, InstanceSpec, as_circuit,
-                       load_circuit, save_circuit)
+from .document import (AnalysisSpec, CircuitSpec, ConnectionSpec, ExternalPortSpec, InstanceSpec, MeasureSpec,
+                       VariationSpec, VariedValueSpec, as_circuit, load_circuit, save_circuit)
 from .link import LinkResult, run_link
 from .spectrum import SpectrumResult, run_spectrum
 from .validation import CheckedCircuit, CircuitError, check_circuit, issue_dict
+from .variation import VariationResult, check_variation, run_variation
 
 __all__ = ['AnalysisSpec', 'COMPONENT_TYPES', 'CheckedCircuit', 'CircuitError', 'CircuitSpec', 'ComponentType',
-           'ConnectionSpec', 'ExternalPortSpec', 'InstanceSpec', 'LinkResult', 'PortInfo', 'SpectrumResult',
-           'as_circuit', 'catalogue', 'check_circuit', 'issue_dict', 'load_circuit', 'port_dict', 'run', 'run_link',
-           'run_spectrum', 'save_circuit']
+           'ConnectionSpec', 'ExternalPortSpec', 'InstanceSpec', 'LinkResult', 'MeasureSpec', 'PortInfo',
+           'SpectrumResult', 'VariationResult', 'VariationSpec', 'VariedValueSpec', 'as_circuit', 'catalogue',
+           'check_circuit', 'check_variation', 'issue_dict', 'load_circuit', 'port_dict', 'run', 'run_link',
+           'run_spectrum', 'run_variation', 'save_circuit']
 
 
 def run(circuit, analysis=None, light=None):
