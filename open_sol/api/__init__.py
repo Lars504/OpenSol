@@ -1,10 +1,12 @@
 """Headless interface for agents and scripts (no Qt): describe, template / load / save, check, run, selftest, Results,
 export_layout / import_layout (fab files), read_process_stack / write_process_stack, layout_cell_model / simulate_cell
 (the S matrix of a KLayout / gdsfactory cell), load_circuit / save_circuit / check_circuit / run_circuit (a photonic
-circuit file: spectrum or data link).
+circuit file: spectrum or data link), fit_surrogate / save_surrogate / load_surrogate and optimize_parameters (a fast
+approximate model of a parameter study; the best parameters of a model in few runs).
 run and live Results use the GPU on the calling thread: never mix them with a GUI BackendWorker in one process.
 This facade re-exports the public names of the submodules (app, common, check_report, run_pipeline, results, pages,
-photonic_circuits, selftest_runner); code patching one of their internals patches the submodule that looks it up."""
+photonic_circuits, surrogates, selftest_runner); code patching one of their internals patches the submodule that looks it
+up."""
 from ..model.describe import describe
 from ..model.study import (BuildFailed, Built, LogEvent, Progress, StudyFailed, StudyFinished, StudyStarted, SweepStep,
                            SweepValueDone)
@@ -20,12 +22,14 @@ from .results import Results
 from .run_pipeline import ProgressPrinter, RunError, export_session_html, run, save_session_run
 from .selftest_runner import (BUILTIN_SELFTESTS, EXAMPLES_DIR, SELFTEST_REPORT_FILES,  # noqa: F401 (public, not in __all__)
                               selftest, selftest_examples)
+from .surrogates import fit_surrogate, load_surrogate, optimize_parameters, save_surrogate
 
 __all__ = ['API_REFERENCE_PATH', 'API_TEMPLATES_PATH', 'BUILTIN_SELFTESTS', 'describe', 'template', 'template_entries', 'load', 'save', 'check', 'run',
            'save_session_run', 'export_session_html', 'scene_figure', 'export_layout', 'import_layout', 'read_process_stack',
            'write_process_stack', 'layout_cell_model', 'simulate_cell',
            'load_circuit', 'save_circuit', 'check_circuit', 'run_circuit', 'save_circuit_result',
            'photonic_component_catalogue',
+           'fit_surrogate', 'save_surrogate', 'load_surrogate', 'optimize_parameters',
            'selftest', 'selftest_examples', 'profile_machine', 'Results', 'RunError',
            'ProgressPrinter', 'run_app', 'app_page',
            # run() progress events (open_sol.model.study dataclasses)

@@ -27,6 +27,7 @@ from ..model.schema import get_registry
 from ..model.session import VOLUME_MAX_BYTES, analysis_data, display_data
 from ..model.study import LogEvent, release_session, sweep_value_spec
 from ..model.study_sectors import ordered_sector_specs
+from ..model.surrogate_study import surrogate_from_report
 from ..viz.common import line_profile
 from ..viz.result_plots import (VECTOR_STYLES, far_field_wavelengths, save_field_figure, save_line_profile_figure,
                                 save_result_figure)
@@ -336,6 +337,14 @@ class Results(ResultsPages):
         if not report:
             raise KeyError('the run has no parameter study (StudySpec.parameter_study)')
         return copy.deepcopy(report)
+
+    def surrogate(self, results=None, **options):
+        """model.surrogate_study.Surrogate fitted to the runs of a parameter study: a fast approximate model of its
+        derived values (results: names, None = all) with its uncertainty, for .predict, .quality, .yield_estimate,
+        .sensitivity and .optimum; the distributions, correlations and limits of the study are taken over. options:
+        those of model.surrogate_study.fit_surrogate (kernel, trend, noise, log, ...). KeyError without such a study,
+        ValueError when its runs do not determine a fit; a poor fit warns."""
+        return surrogate_from_report(self.parameter_study(), results, **options)
 
     def sweep_field(self, index, name, snapshot=-1, physics=None, plane=None):
         """FieldData of a kept snapshot (SweepSpec.keep_fields) of sweep value index (summary()['sweep']['values']

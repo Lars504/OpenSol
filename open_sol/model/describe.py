@@ -1684,7 +1684,8 @@ _RESULTS_NOTES = (
         'Results: status, spec, out_dir, session (live only), build_summary, log, is_live; summary() -> dict; '
         'field_names(), result_names(); convergence() -> copy of the mesh refinement report of a '
         'StudySpec.adaptation run (KeyError without one); parameter_study() -> copy of the report of a '
-        'StudySpec.parameter_study run (KeyError without one); sparameters(physics, feature) -> '
+        'StudySpec.parameter_study run (KeyError without one); surrogate(results=None, **options) -> '
+        'Surrogate fitted to its runs (see fit_surrogate); sparameters(physics, feature) -> '
         'core.sparameters.SParameters (frequency [Hz], s (f, n, n) complex, ports, modes, reference_planes, normalization power | power_wave, '
         'measured columns; merge_columns joins a port sweep) of an sparameters feature (mode-port EM types, em_eme / '
         'em_eme_3d) or an em_fdfd_3d touchstone feature; network(physics, feature) -> {frequency [Hz], s (f, n, n) '
@@ -1855,6 +1856,37 @@ _RESULTS_NOTES = (
         "directory (no arrays), app/<output>.png and app_result.json = the record {'title', 'status', 'message', "
         "'inputs', 'values': {name: {label, unit, value, reference}}, 'images': {name: {label, path}}, 'errors': "
         "{output or 'run': text}, 'out_dir'}.",
+        "fit_surrogate(parameters, outputs, marginals=None, correlations=(), limits=None, kernel='matern52', "
+        "trend='linear', noise='fit', log=(), starts=5, seed=0, ...) -> Surrogate: Gaussian process regression of "
+        'runs at parameters {name: values} with outputs {result: real values, NaN = failed run}, one per result, on '
+        'the CPU (seconds up to some hundred runs; at most 2000). Of a parameter study: '
+        'Results.surrogate(results=None, **options), which takes over its distributions, correlations and limits. '
+        "About 10 runs per parameter are a usual start (latin_hypercube). kernel 'matern52' | 'squared_exponential' "
+        "(very smooth results only); trend 'linear' | 'constant'; noise 'fit' | 'none'; log: names of results > 0 "
+        'whose logarithm is modelled; marginals {name: (distribution, nominal, spread)}. A Q^2 below 0.9 warns; below'
+        " 0.5 yield and sensitivity are refused (model_check=ModelCheck('warning') of core.model_check overrides).",
+        'Surrogate: quality() -> {result: {q2 (leave-one-out: 1 = exact, 0 = no better than the mean), rms_error, '
+        'standardised_rms (about 1 = the predicted uncertainty is right, larger = it is too small), within_95, '
+        'noise_std, length_scales, samples, left_out (failed runs), ...}}; leave_one_out(result); predict({name: '
+        'number or array}) -> {result: {mean, std, extrapolated (outside the range of the runs)}}; '
+        'gradient(parameters, result); yield_estimate(limits=None, marginals=None, correlations=None, points=100000) '
+        '-> {results {name: {fraction, interval (95 %, the uncertainty of the surrogate and of the sampling), '
+        'model_interval}}, all, outside_samples, q2}; sensitivity(results=None, marginals=None) -> Sobol indices '
+        '{result: {parameters {name: {first, first_error, total, total_error}}, variance, q2}} for independent '
+        "parameters; optimum(result, goal='minimize', limits=None, bounds=None) -> {parameters, results, feasible} of"
+        ' the predicted mean (run the model there). save_surrogate(surrogate, path) / load_surrogate(path): JSON, '
+        'nothing fitted again.',
+        "optimize_parameters(spec, bounds, result, out_dir, goal='minimize', limits=None, evaluations=40, "
+        "initial=None, batch=1, tolerance=0.001, kernel='matern52', log=(), start=None, seed=0, reuse_build=False, "
+        'backend=None, progress=None) -> record: Bayesian optimisation of the derived value result over bounds '
+        '{parameter: (lower, upper)} with at most evaluations full runs, for a few parameters (up to about 10) and no'
+        ' gradient; limits {derived value: (lower or None, upper or None)} are kept in probability while searching '
+        'and exactly for best. After an initial Latin hypercube each run is where a surrogate expects the largest '
+        'gain; it stops when two steps in a row expect less than tolerance x the spread of the runs. start: a '
+        'Results.parameter_study() report or an earlier record whose runs count as done. Writes out_dir/step_<k> run '
+        'directories, search.json (the record: table, best {run, parameters, values}, evaluations, converged, '
+        'stop_reason, expected_gain) after every step and surrogate.json. Density or outline optimisation with '
+        'gradients: the optimization study.',
         'app_page(model, path, points=5, out_dir=None, progress=None, backend=None, max_wall_time=None) -> {path, '
         'runs, n_failed}: run_app over the grid of points values per slider / number input over [min, max] (each '
         'needs both) and every value of a combo / checkbox input (at most 64 runs; run directories out_dir/run_<k>, '

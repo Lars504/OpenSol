@@ -777,6 +777,15 @@ templates, describe. Current state, no changelog.
   starts come from the nominal run, never from the previous sample, and nothing is extrapolated between sets. Only
   derived values are kept per run, and per-run records stay O(1): a study can have thousands of runs. The run-time
   estimate prices every run as the base model (`time_estimate.repeated_runs`); app runs drop the study.
+- Surrogates of a parameter study (`surrogate.py` the regression on scaled numbers, `surrogate_study.py` one regression
+  per derived value in parameter units, `surrogate_search.py` the ask / tell optimisation; no model run in any of them,
+  runs through `api.optimize_parameters`): three coordinate systems meet, so a value crosses only through
+  `Surrogate.scaled` (parameters -> about [0, 1]) and `_Output.modelled` / `limits` / `physical` (result -> its
+  standardised value or logarithm). `extrapolated` tests the range of the runs behind that result, not the search box.
+  The trend is integrated out, so whatever needs y^T Q y or Q y takes `_whitened_fit`, never R^-1 y minus a trend (its
+  cancellation swamps results the trend fits exactly). Yield and Sobol indices need the distributions and refuse a
+  poor Q^2; the search does not (its first fits are poor by nature) and hides the fit warnings. Imputed values of
+  failed and pending runs live only in the extended processes of one proposal, never in the kept runs.
 - Run-time estimate rules (`time_estimate.py`, ops and pricing: core sub file "Run-time estimate"; recipe rules: root
   "Physics definitions"): `PhysicsType.time_estimate(settings, mesh, TimeContext)` counts the physics' own work and
   asks its roles through `context.solver_work(role, ...)`: each op is priced once, by the module doing the work (host

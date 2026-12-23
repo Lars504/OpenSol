@@ -183,6 +183,11 @@ CONTRACTS = (
              'model.analytic, model.expressions and core.solver_base (ResultNotSolved; standard library only) at module '
              'level (GUI-thread safe, no session)', importers=('model.result_views',), scope='module',
              only=('model.analytic', 'model.expressions', 'core.solver_base')),
+    Contract('model_surrogates_light', 'model.surrogate* (regressions of finished runs) import only each other, '
+             'model.sampling, the run-free model.parameter_study and core.model_check: runs go through '
+             'api.optimize_parameters', importers=('model.surrogate', 'model.surrogate_*'),
+             only=('model.surrogate', 'model.surrogate_*', 'model.sampling', 'model.parameter_study',
+                   'core.model_check')),
     Contract('builder_session_no_study', 'model.study imports the builder: builder / session (and the field_access '
              'modules, model.estimates) never import model.study',
              importers=('model.builder', 'model.session', 'model.field_access*', 'model.estimates'),
@@ -331,10 +336,11 @@ CONTRACTS = (
     Contract('gui_on_top', 'gui is imported by nothing outside gui', importers=('*',), never=tree('gui'),
              skip=tree('gui')),
     Contract('api_importers', 'the api package is imported only by the package root, __main__ and mesh_study (gui, '
-             'model.selftests_mesh and model.selftests_time inside functions)', importers=('*',), never=tree('api'),
+             'model.selftests_mesh, _surrogate and _time inside functions)', importers=('*',), never=tree('api'),
              skip=('__init__', '__main__') + tree('api', 'mesh_study'),
              allowed=(('gui.*', 'api.*', 'function'), ('web.*', 'api.*', 'function'),
                       ('model.selftests_mesh', 'api.*', 'function'),
+                      ('model.selftests_surrogate', 'api.*', 'function'),
                       ('model.selftests_time', 'api.*', 'function'))),
     Contract('mesh_study_on_demand', "mesh_study is imported only inside __main__'s mesh-study handler",
              importers=('*',), never=tree('mesh_study'), skip=tree('mesh_study'),
