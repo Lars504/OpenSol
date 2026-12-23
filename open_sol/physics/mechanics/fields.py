@@ -13,6 +13,9 @@ INPUT_ARRAYS = ('temperature_rise', 'temperature_rise_ext', 'body_force_x', 'bod
 # Coupled inputs (inject_source slots, full grid): temperature rise above the stress-free state [K] and body force
 # density [N/m^3] (the Maxwell-stress coupling's target); temperature_rise_ext is written by temperature_change features.
 SOURCE_SLOTS = ('temperature_rise', 'body_force_x', 'body_force_y')
+# One more slot of the FEM solids (triangles, tetrahedra; nonlinear solids): isotropic free swelling strain [1] per
+# element, added to the thermal strain alpha dT. Linear solids make its array at the first transfer.
+SWELLING_SLOT = 'swelling_strain'
 # frequency_response display fields (triangle meshes only, no state() arrays): Im of the complex displacement [m]
 HARMONIC_IMAG_FIELDS = ('u_x_im', 'u_y_im')
 # ... and Im of the U_phi amplitude (field u_z) at an azimuthal order m >= 1 (0 with two components)

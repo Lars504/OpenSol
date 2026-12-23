@@ -44,8 +44,8 @@ reactions)."""
 # + the coupled slot temperature_rise). Stationary: ramped with the load factor; the slot changed after a solve (a
 # coupling iteration) -> the next solve starts again from the reference state, so the result depends on the last
 # temperature alone. time_dependent: features at the time of each increment, the slot linearly from its last step's
-# value. A coupled solid steps before the transfer of the same tick, so its temperature is that of the heat physics one
-# step earlier (first order in dt).
+# value; the slot swelling_strain (an isotropic free strain added to alpha dT) likewise. A coupled solid steps before
+# the transfer of the same tick, so its temperature is that of the heat physics one step earlier (first order in dt).
 import math
 from types import SimpleNamespace
 
@@ -83,7 +83,7 @@ _AXIS_TOLERANCE = 1e-9   # x_lo within this fraction of the window size of r = 0
 ROUND_OFF_STEP = 1e-14   # Newton update / largest node coordinate below which the residual is at round-off (header)
 LINE_SEARCH_BISECTIONS = 8     # bisections of a Newton update that overshoots the potential's minimum (header)
 LINE_SEARCH_CURVATURE = 0.5    # |phi'(alpha)| / |phi'(0)| at which a line-search point is kept (header)
-SOURCE_SLOTS = ('temperature_rise',)
+SOURCE_SLOTS = ('temperature_rise', 'swelling_strain')
 
 FIELD_INFOS = {info.name: info for info in (
     FieldInfo('u_abs', 'Displacement magnitude', unit='m', primary=True),
@@ -255,6 +255,7 @@ class NonlinearSolidPhysics(NonlinearSurfaceTerms, PhysicsSolver):
         self._averages = []         # (FieldProbe, host bool element mask)
         self._average_weights = {}  # index in _averages -> share per element (lazy)
         self._temperature = TemperatureInput(n_elements)
+        self._swelling = TemperatureInput(n_elements, slot='swelling_strain')   # isotropic free strain of a coupling
         self._expansion = None      # (n_elements, 3) alpha_xx, _yy, _zz (lazy: _expansion_coefficients)
         self._loads_dirty = False   # the temperature changed after a stationary solve
         self.n_solves = 0           # converged stationary solves / time steps
@@ -279,11 +280,13 @@ class NonlinearSolidPhysics(NonlinearSurfaceTerms, PhysicsSolver):
             self._dirty = True
 
     def inject_source(self, name: str, array) -> None:
-        """temperature_rise: dT [K] above the stress-free temperature, one value per element (module header)."""
+        """temperature_rise: dT [K] above the stress-free temperature; swelling_strain: the isotropic free strain added
+        to the thermal one; one value per element (module header)."""
         if name not in SOURCE_SLOTS:
             raise ValueError(f"{self._label()} accepts sources {', '.join(SOURCE_SLOTS)}; got '{name}'")
         try:
-            changed = self._temperature.set_coupled(np.array(to_host(array), dtype=np.float64))
+            slot = self._swelling if name == 'swelling_strain' else self._temperature
+            changed = slot.set_coupled(np.array(to_host(array), dtype=np.float64))
         except ValueError as exc:
             raise ValueError(f'{self._label()}: {exc}') from None
         self._loads_dirty = self._loads_dirty or changed
@@ -323,8 +326,10 @@ class NonlinearSolidPhysics(NonlinearSurfaceTerms, PhysicsSolver):
         end = t + float(dt)
         increment = self._dynamic_increment if self.dynamic else self._quasi_static_increment
         self._temperature.open_step(t, end)
+        self._swelling.open_step(t, end)
         self._march(t, end, 0, increment)
         self._temperature.close_step()
+        self._swelling.close_step()
         self.time = end
         self._solved = True
         self.n_solves += 1
@@ -583,6 +588,7 @@ class NonlinearSolidPhysics(NonlinearSurfaceTerms, PhysicsSolver):
         self._cauchy = np.zeros((assembler.n_points, 3, 3))
         self._rise = None   # dT per element of the committed state (None: no temperature input)
         self._temperature.reset()
+        self._swelling.reset()
         self._outputs = None
 
     def _contact_groups(self) -> list:
@@ -646,12 +652,13 @@ class NonlinearSolidPhysics(NonlinearSurfaceTerms, PhysicsSolver):
             self._expansion = values
         return self._expansion
 
-    def _material_step(self, time_step, rise_start, rise_end, relaxed=False):
+    def _material_step(self, time_step, rise_start, rise_end, swelling, relaxed=False):
         """MaterialStep of an increment (time_step [s] advances creep; relaxed: stationary) between two temperature
-        rises per element, with the thermal load of the elastic constants when a thermal strain acts."""
+        rises per element, swelling the coupled free strain per element at its end (None: none), with the thermal
+        load of the elastic constants when a free strain acts."""
         points = self._points
         expansion = None if rise_end is None else self._expansion_coefficients()
-        material = points.step(time_step, rise_start, rise_end, expansion, relaxed)
+        material = points.step(time_step, rise_start, rise_end, expansion, relaxed, swelling)
         if material.expands:
             material.thermal_force = self._assembler.force(points.thermal_stress(self._deformation.shape[1], material))
         return material
@@ -723,9 +730,9 @@ class NonlinearSolidPhysics(NonlinearSurfaceTerms, PhysicsSolver):
         self._set_held(t, scale)
         predicted = self._with_held(self._u)
         self._refresh_contacts(predicted)
-        rise = self._temperature.rise(t)
+        rise, swelling = self._temperature.rise(t), self._swelling.rise(t)
         material = self._material_step(0.0, *(None if rise is None else factor * rise for factor in (start, scale)),
-                                       relaxed=True)
+                                       None if swelling is None else scale * swelling, relaxed=True)
         self._increment(predicted, t, self._external(t, scale), material, None, scale)
 
     def _quasi_static_increment(self, start, end):
@@ -733,7 +740,8 @@ class NonlinearSolidPhysics(NonlinearSurfaceTerms, PhysicsSolver):
         self._set_held(end)
         predicted = self._with_held(self._u)
         self._refresh_contacts(predicted)
-        material = self._material_step(end - start, self._temperature.rise(start), self._temperature.rise(end))
+        material = self._material_step(end - start, self._temperature.rise(start), self._temperature.rise(end),
+                                       self._swelling.rise(end))
         self._increment(predicted, end, self._external(end), material, None, 1.0)
 
     def _dynamic_increment(self, start, end):
@@ -769,7 +777,8 @@ class NonlinearSolidPhysics(NonlinearSurfaceTerms, PhysicsSolver):
 
         external = self._external(end)
         dynamic = SimpleNamespace(terms=terms, base_data=base)
-        material = self._material_step(dt, self._temperature.rise(start), self._temperature.rise(end))
+        material = self._material_step(dt, self._temperature.rise(start), self._temperature.rise(end),
+                                       self._swelling.rise(end))
         self._increment(predicted, end, external, material, dynamic, 1.0)
 
     def _initial_state(self, t0):
@@ -779,7 +788,7 @@ class NonlinearSolidPhysics(NonlinearSurfaceTerms, PhysicsSolver):
         self._u = self._with_held(self._u)
         assembler = self._assembler
         rise = self._temperature.rise(t0)
-        material = self._material_step(0.0, rise, rise)
+        material = self._material_step(0.0, rise, rise, self._swelling.rise(t0))
         if self._elastic is not None:
             self._internal0 = self._elastic[1] @ self._u
             if material.expands:

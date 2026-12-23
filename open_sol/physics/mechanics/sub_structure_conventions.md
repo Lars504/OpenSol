@@ -1229,6 +1229,13 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   is rebuilt per value. A follower's changed held value wins over a later overlapping hold of another feature.
 
 ## Couplings and optics hooks
+- Slot `swelling_strain` (`fields.SWELLING_SLOT`, written by moisture_solid_swelling): an isotropic free strain per
+  element added to alpha dT, on the FEM solids and the nonlinear solids; tensor solids do not have it, piezoelectric
+  ones refuse it. FEM solids: every load and output takes `_free_strain()` / `_free_stress()` (alpha dT + swelling and
+  C : that); `_expansion()`, `_thermal_coefficients()` / `_thermal_stress()` stay per kelvin and `_temperature_change()`
+  the true dT for what means temperature (thermoelastic damping, pyroelectricity, interface openings, process steps).
+  The array exists from the first transfer on (`_slot_array`) and is no state() field; `solution_state` keeps it.
+  Nonlinear solids: a second `TemperatureInput`, handed to `MaterialPoints.step(swelling=)`.
 - heat_solid_thermal_strain, solid_em_strain_optic(_3d) and em_solid_optical_force: formulas, writers and limits in
   their CouplingType descriptions (definition.py, coupling/definitions_mechanics.py, definitions_strain_optic3d.py).
 - `crystal_photoelastic_tensor` gives p in the axes of the entry's plane, as the stiffness ('full' in 3D models:

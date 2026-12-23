@@ -37,7 +37,7 @@ from ...fem.mixed_elasticity import (assemble_pressure_terms, axis_pressure_dofs
 from ...fem.reduced_outputs import wants_fields
 from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
 from .fields import (AZIMUTHAL_IMAG_FIELDS, ENERGY_DENSITY_FIELDS, HARMONIC_IMAG_FIELDS, INPUT_ARRAYS, OUTPUT_ARRAYS,
-                     PRESSURE_FIELDS, SOURCE_SLOTS)
+                     PRESSURE_FIELDS, SOURCE_SLOTS, SWELLING_SLOT)
 from .bath import triangle_mode_weights, triangle_resonance_quality
 from .brillouin_drive import SolidDriveInputs
 from .frequency_response import REACTION_WORK, FrequencyPoint
@@ -86,6 +86,7 @@ class _ElementFields:
         self.shape = (int(n_elements),)
         for name in OUTPUT_ARRAYS + INPUT_ARRAYS:
             setattr(self, name, xp.zeros(self.shape, dtype=DTYPE))
+        self.swelling_strain = None   # coupled slot fields.SWELLING_SLOT (FEMSolidCommon._slot_array)
 
 
 # output groups of the shown solution, each computed on its first read (_ensure_outputs, as in 3D): displacement
@@ -128,7 +129,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
     material_schema = {**MECHANICAL_SCHEMA, **DENSITY_SCHEMA, **SHEAR_PHOTOELASTIC_SCHEMA}
     output_arrays = OUTPUT_ARRAYS
     input_arrays = INPUT_ARRAYS
-    source_slots = SOURCE_SLOTS
+    source_slots = SOURCE_SLOTS + (SWELLING_SLOT,)
     piezoelectric = False   # electrode features are tensor only (validation)
     warm_start_extrapolate = True   # a sweep extrapolates warm_start_fields over the last two values (model.study)
     # an external two-way harmonic coupling that solves this solid inside its own monolithic system (acoustics
@@ -714,12 +715,12 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         return stress
 
     def _thermal_rows(self, axial=False):
-        """(n_elements, k) beta dT of the thermal load in the fem.elasticity Voigt rows (plane stress: reduced beta);
-        axial: the four rows (xx, yy, zz, xy) of a planar guided prestress too."""
-        beta_x, beta_y, beta_z, beta_xy = self._thermal_coefficients(plane_stress=self.out_of_plane == PLANE_STRESS)
-        temperature_change = self._temperature_change()
-        rows = (beta_x, beta_y, beta_z, beta_xy) if self._axisymmetric or axial else (beta_x, beta_y, beta_xy)
-        return np.where(self._solid[:, None], np.stack([_host(row) * temperature_change for row in rows], axis=1), 0.0)
+        """(n_elements, k) beta dT (+ swelling) of the thermal load in the fem.elasticity Voigt rows (plane stress:
+        reduced beta); axial: the four rows (xx, yy, zz, xy) of a planar guided prestress too."""
+        stress_x, stress_y, stress_z, stress_xy = self._free_stress(plane_stress=self.out_of_plane == PLANE_STRESS)
+        rows = ((stress_x, stress_y, stress_z, stress_xy) if self._axisymmetric or axial
+                else (stress_x, stress_y, stress_xy))
+        return np.where(self._solid[:, None], np.stack(rows, axis=1), 0.0)
 
     def inject_source(self, name: str, array) -> None:
         """Write a coupled slot: one value per element (a triangle target of a mesh transfer, or this mesh's own)."""
@@ -729,7 +730,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         self._drop_host_inputs()
         xp = self.domain.xp
         values = xp.asarray(array, dtype=DTYPE).reshape(-1)
-        target = getattr(self.fields, name)
+        target = self._slot_array(name)
         if values.size != target.size:
             raise ValueError(f"{self._label()}: source '{name}' needs one value per element ({target.size}), got "
                              f'{values.size}')
@@ -1903,8 +1904,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         if self._unit_axial is None:
             self._unit_axial = self._unit_axial_solves()
         terms, loads, solutions, matrix = self._unit_axial
-        _, _, beta_z, _ = self._thermal_coefficients()
-        thermal_stress_z = _host(beta_z) * self._temperature_change()
+        thermal_stress_z = self._free_stress()[2]
         targets = condition_targets(self._term_geometry, self.axial_force, *self.bending_moments)
         displacement = system.unknown.reshape(-1)
         values = strain_term_values(matrix, terms, loads, targets,
@@ -1933,10 +1933,30 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         return self._host_input(('beta', plane_stress), lambda: thermal_coefficients(
             self._stiffness, *self._expansion(), plane_stress=plane_stress))
 
+    def _free_strain(self):
+        """Host (x, y, z) free strain alpha dT + the coupled swelling strain per element (cached, read-only)."""
+        def compute():
+            change, swelling = self._temperature_change(), self._swelling()
+            return tuple(alpha * change if swelling is None else alpha * change + swelling
+                         for alpha in self._expansion())
+        return self._host_input('free strain', compute)
+
+    def _free_stress(self, plane_stress=False):
+        """Host (x, y, z, xy) stress C : _free_strain that would hold the free strain back: beta dT + the swelling part
+        (plane_stress: reduced; cached, read-only)."""
+        def compute():
+            change, swelling = self._temperature_change(), self._swelling()
+            stress = tuple(_host(beta) * change for beta in self._thermal_coefficients(plane_stress=plane_stress))
+            if swelling is None:
+                return stress
+            added = thermal_coefficients(self._stiffness, swelling, swelling, swelling, plane_stress=plane_stress)
+            return tuple(thermal + _host(part) for thermal, part in zip(stress, added))
+        return self._host_input(('free stress', plane_stress), compute)
+
     def _total_load(self, dead_loads=True):
         """Load vector of the solid dofs: (dead_loads) tractions and applied + coupled body forces on the solid
-        elements, the thermal stress load int B^T beta dT (plane stress: reduced beta) and the initial-stress force -int B^T
-        sigma0 dV."""
+        elements, the free-strain load int B^T C (alpha dT + swelling) (plane stress: reduced C) and the initial-stress
+        force -int B^T sigma0 dV."""
         system = self.system
         dofs = system.dofs
         axisymmetric = self._axisymmetric
@@ -1944,11 +1964,9 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         initial = self._initial_stress()
         if initial is not None:
             load += initial_stress_force(dofs, initial[:, self._stress_rows()], axisymmetric=axisymmetric)
-        beta_x, beta_y, beta_z, beta_xy = self._thermal_coefficients(plane_stress=self.out_of_plane == PLANE_STRESS)
-        temperature_change = self._temperature_change()
-        rows = (beta_x, beta_y, beta_z, beta_xy) if axisymmetric else (beta_x, beta_y, beta_xy)
-        load += assemble_stress_load(dofs, np.stack([row * temperature_change for row in rows], axis=1),
-                                     axisymmetric=axisymmetric)
+        stress_x, stress_y, stress_z, stress_xy = self._free_stress(plane_stress=self.out_of_plane == PLANE_STRESS)
+        rows = (stress_x, stress_y, stress_z, stress_xy) if axisymmetric else (stress_x, stress_y, stress_xy)
+        load += assemble_stress_load(dofs, np.stack(rows, axis=1), axisymmetric=axisymmetric)
         self._add_opening_load(load)   # heated interface layers
         return load
 
@@ -1987,13 +2005,12 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         """{output: (m, q)} strain / stress values at points (m, q, 2) of mesh elements from Voigt strains (m, q, k; k
         = 6 for an azimuthal order or a guided mode: the outputs are the cos parts at phi = 0): the out-of-plane strain
         of the condition (plane stress sigma_zz = 0, generalized plane strain e0 + e1 x + e2 y, axisymmetric the hoop
-        row, guided k_z W), sigma = C
-        eps - beta dT (thermal False: dT = 0 and eps_zz = 0, a mode shape) + the initial stress sigma0 (prestress: a
-        static solve); strain_energy_density = energy_scale x (C eps_el) : eps_el (no sigma0; azimuthal: + the sin
-        shears mu (g_zt^2 + g_rt^2)); pressure = -tr(sigma) / 3, pressure_im 0. material (C', C'') ElementStiffness
-        (a shown response / damped mode, _harmonic_moduli; thermal and prestress False): _complex_point_outputs of the
-        real strains and imaginary_strains (None = 0) with the pressure unknowns at the points (complex (m, q) or None,
-        the mixed formulation)."""
+        row, guided k_z W), sigma = C eps - C : (alpha dT + swelling) (thermal False: no free strain and eps_zz = 0, a
+        mode shape) + the initial stress sigma0 (prestress: a static solve); strain_energy_density = energy_scale x
+        (C eps_el) : eps_el (no sigma0; azimuthal: + the sin shears mu (g_zt^2 + g_rt^2)); pressure = -tr(sigma) / 3,
+        pressure_im 0. material (C', C'') ElementStiffness (a shown response / damped mode, _harmonic_moduli; thermal
+        and prestress False): _complex_point_outputs of the real strains and imaginary_strains (None = 0) with the
+        pressure unknowns at the points (complex (m, q) or None, the mixed formulation)."""
         if material is not None:
             if thermal or prestress:
                 raise ValueError(f'{self._label()}: complex outputs take no thermal part or initial stress')
@@ -2001,26 +2018,26 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         stiffness = _restricted(self._stiffness, elements)
         rows = strains.shape[-1]
         strain_xx, strain_yy, shear = strains[..., 0], strains[..., 1], strains[..., 2 if rows == 3 else 3]
-        alpha_xx, alpha_yy, alpha_zz = (values[elements][:, None] for values in self._expansion())
-        beta_x, beta_y, beta_z, beta_xy = (values[elements][:, None] for values in self._thermal_coefficients())
-        temperature_change = self._temperature_change()[elements][:, None] if thermal else 0.0
+        free_xx = free_yy = free_zz = held_xx = held_yy = held_zz = held_xy = 0.0   # free strain, C : free strain
+        if thermal:
+            free_xx, free_yy, free_zz = (values[elements][:, None] for values in self._free_strain())
+            held_xx, held_yy, held_zz, held_xy = (values[elements][:, None] for values in self._free_stress())
         if self._axisymmetric or rows == GUIDED_ROWS:   # the hoop row, or zz = k_z W of guided strains (planar)
             strain_zz = strains[..., 2]
         elif self.out_of_plane == PLANE_STRESS:
-            strain_zz = plane_stress_strain(stiffness, strain_xx, strain_yy, shear, beta_z * temperature_change)
+            strain_zz = plane_stress_strain(stiffness, strain_xx, strain_yy, shear, held_zz)
         elif self.out_of_plane == GENERALIZED_PLANE_STRAIN and thermal:
             strain_zz = self._axial_strain_at(points)
         else:
             strain_zz = np.zeros_like(strain_xx)
         stress_xx, stress_yy, stress_zz, stress_xy = elastic_stress(stiffness, strain_xx, strain_yy, strain_zz, shear)
-        stress_xx = stress_xx - beta_x * temperature_change
-        stress_yy = stress_yy - beta_y * temperature_change
-        stress_xy = stress_xy - beta_xy * temperature_change
-        stress_zz = (np.zeros_like(strain_xx) if self.out_of_plane == PLANE_STRESS
-                     else stress_zz - beta_z * temperature_change)
-        elastic_xx = strain_xx - alpha_xx * temperature_change
-        elastic_yy = strain_yy - alpha_yy * temperature_change
-        elastic_zz = strain_zz - alpha_zz * temperature_change   # axisymmetric: the hoop part
+        stress_xx = stress_xx - held_xx
+        stress_yy = stress_yy - held_yy
+        stress_xy = stress_xy - held_xy
+        stress_zz = np.zeros_like(strain_xx) if self.out_of_plane == PLANE_STRESS else stress_zz - held_zz
+        elastic_xx = strain_xx - free_xx
+        elastic_yy = strain_yy - free_yy
+        elastic_zz = strain_zz - free_zz   # axisymmetric: the hoop part
         contraction = stress_xx * elastic_xx + stress_yy * elastic_yy + stress_zz * elastic_zz + stress_xy * shear
         if rows == GUIDED_ROWS:   # the sin-part shears of an azimuthal order / guided mode (isotropic: c44 = c55 = c66)
             contraction = contraction + stiffness['c66'] * (strains[..., 4] ** 2 + strains[..., 5] ** 2)

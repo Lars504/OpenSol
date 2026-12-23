@@ -93,7 +93,7 @@ from .definition_frequency_response import (ADMITTANCE_FEATURE, FREQUENCY_RESPON
 from .definition_viscoelastic import (VISCOELASTIC_WORK, scaled_fill, split_viscoelastic_items, viscoelastic_counts,
                                       viscoelastic_issues, viscoelastic_memory_items, viscoelastic_time_items)
 from .fields import (AZIMUTHAL_IMAG_FIELDS, ENERGY_DENSITY_FIELDS, HARMONIC_IMAG_FIELDS, INPUT_ARRAYS, OUTPUT_ARRAYS,
-                     PRESSURE_FIELDS)
+                     PRESSURE_FIELDS, SWELLING_SLOT)
 from .generalized_plane_strain import BENDING_CHOICES, BENDING_TERMS
 from .materials import (DENSITY_SCHEMA, LOSS_ARRAYS, MECHANICAL_SCHEMA, OPTIONAL_LOSS_SCHEMA, OPTIONAL_PIEZO_SCHEMA,
                         OPTIONAL_PRESTRESS_SCHEMA, OPTIONAL_PYROELECTRIC_SCHEMA, OPTIONAL_STIFFNESS_SCHEMA,
@@ -2616,6 +2616,8 @@ _SLOT_DOCS = {
     'temperature_rise': ('K', f'Coupled temperature above the stress-free state ({THERMAL_STRAIN_COUPLING}: heat T - '
                               'T0), added to the temperature_change features (field temperature_rise_ext); each '
                               'transfer replaces it.'),
+    SWELLING_SLOT: ('1', 'Coupled isotropic free swelling strain (moisture_solid_swelling), added to the thermal '
+                         'strain; each transfer replaces it. Triangle and tetrahedron meshes, no piezoelectric solid.'),
     'body_force_x': ('N/m^3', 'Coupled body force density along x (optical or Lorentz force; such couplings add), '
                               'added to the body_force features; each transfer replaces it; void cells drop it.'),
     'body_force_y': ('N/m^3', 'Coupled body force density along y, as body_force_x.'),

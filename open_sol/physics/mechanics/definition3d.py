@@ -93,6 +93,7 @@ from .definition_safety import derived_field_issues, safety_factor_feature
 from .definition_quantum_mech import feedback_cooling_feature, mechanical_bath_feature
 from .definition_viscoelastic import (VISCOELASTIC_WORK, scaled_fill, split_viscoelastic_items, viscoelastic_counts,
                                       viscoelastic_issues, viscoelastic_memory_items, viscoelastic_time_items)
+from .fields import SWELLING_SLOT
 from .fields3d import (ELECTRIC_OUTPUT_ARRAYS_3D, ENERGY_OUTPUT_ARRAYS_3D, HARMONIC_IMAG_FIELDS_3D, INPUT_ARRAYS_3D,
                        OUTPUT_ARRAYS_3D, PRESSURE_FIELDS_3D)
 from .materials import (DENSITY_SCHEMA, LOSS_ARRAYS, MECHANICAL_SCHEMA, OPTIONAL_LOSS_SCHEMA, OPTIONAL_PIEZO_SCHEMA_3D,
@@ -2612,6 +2613,8 @@ _SLOT_DOCS = {
     'temperature_rise': ('K', f'Coupled temperature above the stress-free state ({THERMAL_STRAIN_COUPLING}: heat T - '
                               'T0), added to the temperature_change features (field temperature_rise_ext); each '
                               'transfer replaces it.'),
+    SWELLING_SLOT: ('1', 'Coupled isotropic free swelling strain (moisture_solid_swelling), added to the thermal '
+                         'strain; each transfer replaces it. Triangle and tetrahedron meshes, no piezoelectric solid.'),
     'body_force_x': ('N/m^3', 'Coupled body force density along x, added to the body_force features; each transfer '
                               'replaces it; void cells drop it.'),
     'body_force_y': ('N/m^3', 'Coupled body force density along y, as body_force_x.'),

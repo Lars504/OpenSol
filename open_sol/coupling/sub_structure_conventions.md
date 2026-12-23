@@ -208,6 +208,11 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   electric_currents_transient 'temperature_rise', one value per element, same element mesh, initial transfer (heat's
   start state is the screened state of the transient). It hands over host float64 `system.centroid_values()`, not
   `temperature_rise()` (float32 T - T0). Self-tests `selftests_pyroelectric.py` (also the piezoelectric solids).
+- Moisture (`definitions_moisture.py`): heat -> moisture_transport 'temperature' (absolute T per element, initial
+  transfer) and moisture -> solids 'swelling_strain' (`solver.swelling_strain()` = beta C, added to alpha dT). Same
+  element mesh; no piezoelectric solid. The swelling term is an initial transfer for nonlinear solids in time_dependent
+  runs only: in a stationary study it would solve the moisture before a coupled temperature arrived, since initial
+  transfers run in coupling order. Self-test `selftests_moisture.py`.
 - Electrostriction (`definitions_electrostriction.py`; law and stress convention in
   `physics/potential/electrostriction.py`): a material writer of the solid's initial_stress_* like magnetostriction,
   with array transfer values (relaxable). Every writer of initial_stress_* keeps the base values it read first, so two

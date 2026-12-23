@@ -51,6 +51,7 @@ from ...fem.sampling3d import centroid_values_3d, evaluate_lagrange_3d
 from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
 from .bath import tetrahedra_mode_weights, tetrahedra_resonance_quality
 from .bloch3d import bloch_cell_3d
+from .fields import SWELLING_SLOT
 from .fields3d import (ELECTRIC_OUTPUT_ARRAYS_3D, ENERGY_OUTPUT_ARRAYS_3D, HARMONIC_IMAG_FIELDS_3D, INPUT_ARRAYS_3D,
                        OUTPUT_ARRAYS_3D, PRESSURE_FIELDS_3D, SOURCE_SLOTS_3D)
 from .driven_terms3d import ElasticBoundaryTerm3D, ElasticTermInputs, scattering_record
@@ -111,6 +112,7 @@ class _ElementFields:
         self.shape = (int(n_elements),)
         for name in OUTPUT_ARRAYS_3D + ELECTRIC_OUTPUT_ARRAYS_3D + ENERGY_OUTPUT_ARRAYS_3D + INPUT_ARRAYS_3D:
             setattr(self, name, xp.zeros(self.shape, dtype=DTYPE))
+        self.swelling_strain = None   # coupled slot fields.SWELLING_SLOT (FEMSolidCommon._slot_array)
 
 
 class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, PhysicsSolver):
@@ -130,7 +132,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
     material_schema = {**MECHANICAL_SCHEMA, **DENSITY_SCHEMA}
     output_arrays = OUTPUT_ARRAYS_3D + ELECTRIC_OUTPUT_ARRAYS_3D + ENERGY_OUTPUT_ARRAYS_3D
     input_arrays = INPUT_ARRAYS_3D
-    source_slots = SOURCE_SLOTS_3D
+    source_slots = SOURCE_SLOTS_3D + (SWELLING_SLOT,)
     warm_start_extrapolate = True   # a sweep extrapolates warm_start_fields over the last two values (model.study)
     # external two-way couplings that solve this solid inside their monolithic systems (acoustics
     # structure_coupling3d, bound by the acoustics; as solver_fem): harmonic_coupling.solid_solution(omega, load,
@@ -479,11 +481,11 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
 
     def _fixed_stress(self, thermal=True):
         """fem.elasticity.StressField of the stress that is no strain response: sigma0 (initial stress) - beta dT
-        (thermal); None when both are 0."""
+        and the swelling part (thermal); None when all are 0."""
         initial = self._initial_stress()
         thermal_stress = None
         if thermal:
-            values = np.where(self._solid[:, None], self._thermal_stress() * self._temperature_change()[:, None], 0.0)
+            values = np.where(self._solid[:, None], self._free_stress(), 0.0)
             thermal_stress = values if values.any() else None
         if initial is None and thermal_stress is None:
             return None
@@ -566,8 +568,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             finally:
                 system.linear_solver.positive_definite = True
             stress = StressField(prescribed=initial, material=self._stiffness, displacement=system.unknown.copy(),
-                                 thermal=np.where(solid[:, None], self._thermal_stress()
-                                                  * self._temperature_change()[:, None], 0.0))
+                                 thermal=np.where(solid[:, None], self._free_stress(), 0.0))
             text = 'stress stiffening: K_sigma of the static state (every load, initial stress and thermal strain)'
         elif (background := self._fixed_stress(thermal=True)) is None:
             stress = None
@@ -716,7 +717,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             raise ValueError(f"{self._label()} accepts sources {', '.join(self.source_slots)}; got '{name}'")
         xp = self.domain.xp
         values = xp.asarray(array, dtype=DTYPE).reshape(-1)
-        target = getattr(self.fields, name)
+        target = self._slot_array(name)
         if values.size != target.size:
             raise ValueError(f"{self._label()}: source '{name}' needs one value per element ({target.size}), got "
                              f'{values.size}')
@@ -1890,16 +1891,33 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         read-only)."""
         return self._host_input('beta', lambda: thermal_stress_3d(self._stiffness, self._expansion()))
 
+    def _free_strain(self):
+        """Host (n_elements, 3) free strain alpha dT + the coupled swelling strain (cached, read-only)."""
+        def compute():
+            thermal, swelling = self._expansion() * self._temperature_change()[:, None], self._swelling()
+            return thermal if swelling is None else thermal + swelling[:, None]
+        return self._host_input('free strain', compute)
+
+    def _free_stress(self):
+        """Host (n_elements, 6) Voigt stress C : _free_strain that would hold the free strain back: beta dT + the
+        swelling part (cached, read-only)."""
+        def compute():
+            thermal, swelling = self._thermal_stress() * self._temperature_change()[:, None], self._swelling()
+            if swelling is None:
+                return thermal
+            return thermal + thermal_stress_3d(self._stiffness, np.repeat(swelling[:, None], 3, axis=1))
+        return self._host_input('free stress', compute)
+
     def _total_load(self, dead_loads=True):
         """Load vector (3 n_dofs): (dead_loads) tractions on faces beside a solid element and the applied + coupled body
-        forces of the solid elements, the thermal stress load int B^T beta dT and the initial-stress force -int B^T
-        sigma0 dV."""
+        forces of the solid elements, the thermal stress load int B^T beta dT (+ swelling) and the initial-stress force
+        -int B^T sigma0 dV."""
         full = self.system.full
         load = self._external_load() if dead_loads else np.zeros(COMPONENTS * full.n_dofs)
         if self._initial_stress() is not None:
             load += self._initial_stress_force()
-        stress = self._thermal_stress() * self._temperature_change()[:, None]
-        load += assemble_stress_load_3d(full, np.where(self._solid[:, None], stress, 0.0), elements=self._solid)
+        load += assemble_stress_load_3d(full, np.where(self._solid[:, None], self._free_stress(), 0.0),
+                                        elements=self._solid)
         self._add_opening_load(load)   # heated interface layers
         return load
 
@@ -1937,16 +1955,16 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
     def _point_outputs(self, elements, strains, thermal, field=None, prestress=False, material=None,
                        imaginary_strains=None, pressure=None, imaginary_field=None):
         """{output: (m, q)} strain / stress values at points of mesh elements from Voigt strains (m, q, 6): T = c S -
-        beta dT (thermal False: dT = 0, a mode shape) - e^T E with the electric field (m, q, 3) at the points (None: no
-        potential) + the initial stress sigma0 (prestress: a static solve); pressure = -tr(T) / 3. material (C', C'')
+        c (alpha dT + swelling) (thermal False: no free strain, a mode shape) - e^T E with the electric field (m, q, 3)
+        at the points (None: no potential) + the initial stress sigma0 (prestress: a static solve); pressure = -tr(T) /
+        3. material (C', C'')
         (n_elements, 6, 6) of a shown complex solution (_harmonic_moduli; thermal and prestress False): Re T* = C' S_r -
         C'' S_i - e^T E_r (- Re p I with the mixed pressure unknowns p (m, q) complex), pressure / pressure_im = -tr(T*)
         / 3 (imaginary_strains / imaginary_field the Im parts, None = 0); material None with imaginary parts (a shown
         complex solution of a real C: a piezoelectric response with dielectric loss only, a resistive electrode):
         Im T = C S_i - e^T E_i. pressure_im is 0 without imaginary parts."""
-        alpha = self._expansion()[elements]
-        beta = self._thermal_stress()[elements]
-        temperature_change = self._temperature_change()[elements][:, None] if thermal else 0.0
+        free_strain = self._free_strain()[elements] if thermal else np.zeros((len(elements), 3))
+        free_stress = self._free_stress()[elements] if thermal else np.zeros((len(elements), 6))
         normal = [strains[..., axis] for axis in range(3)]
         imaginary_voigt = None
         complex_parts = imaginary_strains is not None or imaginary_field is not None or pressure is not None
@@ -1976,7 +1994,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         initial = self._initial_stress() if prestress else None
         if initial is not None:
             voigt = voigt + initial[elements][:, None, :]
-        stresses = [voigt[..., row] - beta[:, row:row + 1] * temperature_change for row in range(6)]
+        stresses = [voigt[..., row] - free_stress[:, row:row + 1] for row in range(6)]
         shear_yz, shear_xz, shear_xy = stresses[3:]
         von_mises = np.sqrt(0.5 * ((stresses[0] - stresses[1]) ** 2 + (stresses[1] - stresses[2]) ** 2
                                    + (stresses[2] - stresses[0]) ** 2)
@@ -1984,7 +2002,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         outputs = {}
         for axis, letter in enumerate('xyz'):
             outputs[f'strain_{letter}{letter}'] = normal[axis]
-            outputs[f'elastic_strain_{letter}{letter}'] = normal[axis] - alpha[:, axis:axis + 1] * temperature_change
+            outputs[f'elastic_strain_{letter}{letter}'] = normal[axis] - free_strain[:, axis:axis + 1]
             outputs[f'stress_{letter}{letter}'] = stresses[axis]
         outputs.update({'strain_xy': 0.5 * strains[..., 5], 'strain_xz': 0.5 * strains[..., 4],
                         'strain_yz': 0.5 * strains[..., 3], 'stress_xy': shear_xy, 'stress_xz': shear_xz,
@@ -2145,7 +2163,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
 
     def _energy_values(self, elements, reference_points):
         """(strain, kinetic) energy densities (m, q) [J/m^3] at reference points of the solid elements (elements =
-        np.flatnonzero(_solid)): static 1/2 eps_el : C eps_el and 0 (eps_el = eps - alpha dT, Green-Lagrange after a
+        np.flatnonzero(_solid)): static 1/2 eps_el : C eps_el and 0 (eps_el = eps - free strain, Green-Lagrange after a
         nonlinear solve); a mode / response at omega the time averages 1/4 (eps_r : C eps_r + eps_i : C eps_i) and
         1/4 rho omega^2 |u|^2 (u = u_r + j u_i); with a (C', C'') pair the storage C' (C itself without
         frequency-dependent moduli; mixed: the deviatoric C' and - 1/4 Re(p conj(tr eps)) of the pressure unknowns p,
@@ -2153,9 +2171,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         stiffness = (self._stiffness if self._output_moduli is None else self._output_moduli[0])[elements]
         values, strains = self._point_values(reference_points)
         if self._output_thermal:
-            change = self._temperature_change()[elements][:, None]
             strains = strains.copy()
-            strains[..., :3] -= self._expansion()[elements][:, None, :] * change[..., None]
+            strains[..., :3] -= self._free_strain()[elements][:, None, :]
         omega = self._output_omega
         factor = 0.5 if omega is None else 0.25
         strain_energy = factor * np.einsum('mqi,mij,mqj->mq', strains, stiffness, strains)

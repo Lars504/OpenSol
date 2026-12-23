@@ -92,7 +92,7 @@ class MaterialGroup:
             return self.law.respond(mechanical, parameters, history, step)
         stretch = 1.0 + strain
         if not np.all(stretch > 0.0):
-            raise ValueError(f'{self.label}: a thermal strain alpha dT <= -1 leaves no material')
+            raise ValueError(f'{self.label}: a free strain (alpha dT + swelling) <= -1 leaves no material')
         columns = stretch[:, layout.columns]                 # theta_J of the pair (i, J)
         volume = stretch[:, 0] * stretch[:, 1] * stretch[:, 2]
         first, tangent, trial, cauchy = self.law.respond(deformation / columns, parameters, history, step)
@@ -101,10 +101,10 @@ class MaterialGroup:
 
 
 class MaterialStep:
-    """One increment for every group: entries (Parameters at the end temperature, LawStep, thermal strain (N, 3) or
-    None) in group order; rise_end: the temperature rise [K] per mesh element at its end (None: no temperature input);
-    expands: a thermal strain acts; thermal_force: int G^T C e dV over the elastic-constant groups [N], set by the
-    owner when it expands."""
+    """One increment for every group: entries (Parameters at the end temperature, LawStep, free strain (N, 3)
+    alpha dT + swelling or None) in group order; rise_end: the temperature rise [K] per mesh element at its end (None:
+    no temperature input); expands: a free strain acts; thermal_force: int G^T C e dV over the elastic-constant
+    groups [N], set by the owner when it expands."""
 
     def __init__(self, entries, rise_end, expands):
         self.entries, self.rise_end, self.expands = entries, rise_end, expands
@@ -124,14 +124,18 @@ class MaterialPoints:
         self.mixed_kinematics = len(kinds) > 1
 
     # ---- one increment ----
-    def step(self, time_step, rise_start=None, rise_end=None, expansion=None, relaxed=False) -> MaterialStep:
+    def step(self, time_step, rise_start=None, rise_end=None, expansion=None, relaxed=False,
+             swelling=None) -> MaterialStep:
         """The increment's data: rise_* the temperature rise [K] per mesh element at its start / end (None: no
         temperature input), expansion (n_elements, 3) the coefficients alpha_x, _y, _z [1/K] (None: no expansion),
-        relaxed: a stationary increment (LawStep.relaxed)."""
+        relaxed: a stationary increment (LawStep.relaxed), swelling the isotropic free swelling strain per mesh element
+        at its end (None: none), added to the thermal strain."""
         strain = None if rise_end is None or expansion is None else expansion * rise_end[:, None]
         if strain is not None and not strain.any():
             strain = None
-        entries, expands = [], strain is not None
+        if swelling is not None and not swelling.any():
+            swelling = None
+        entries, expands = [], strain is not None or swelling is not None
         for group in self.groups:
             start, end = (self.reference_temperature if rise is None else self.reference_temperature
                           + rise[group.elements] for rise in (rise_start, rise_end))
@@ -141,6 +145,9 @@ class MaterialPoints:
                 local = transition_strain(group.constants, expansion[group.elements], rise_end[group.elements],
                                           self.reference_temperature)
                 expands = True
+            if swelling is not None:
+                swollen = swelling[group.elements][:, None]
+                local = np.repeat(swollen, 3, axis=1) if local is None else local + swollen
             entries.append((group.parameters_at(end), LawStep(time_step, start, end, relaxed), local))
         return MaterialStep(entries, rise_end, expands)
 
@@ -242,12 +249,13 @@ class MaterialPoints:
 
 
 class TemperatureInput:
-    """Temperature rise dT [K] above the stress-free temperature per mesh element: features (each a value per element x
-    a function of t, summed) plus the coupled slot. The slot's values arrive between steps: within a step the coupled
-    part goes linearly from the value the last step ended at to the slot's, so a halved step sees its share."""
+    """Temperature rise dT [K] above the stress-free temperature per mesh element (or, of the slot swelling_strain, a
+    free strain [1] without features): features (each a value per element x a function of t, summed) plus the coupled
+    slot. The slot's values arrive between steps: within a step the coupled part goes linearly from the value the last
+    step ended at to the slot's, so a halved step sees its share."""
 
-    def __init__(self, n_elements):
-        self.n_elements = int(n_elements)
+    def __init__(self, n_elements, slot='temperature_rise'):
+        self.n_elements, self.slot = int(n_elements), slot
         self._features = []       # (values per element, function of t or None)
         self._coupled = None      # the slot (n_elements,), None before the first transfer
         self._committed = None    # the coupled part the last accepted step ended at (None = 0)
@@ -265,9 +273,9 @@ class TemperatureInput:
         value."""
         values = np.array(values, dtype=np.float64).reshape(-1)
         if values.size != self.n_elements:
-            raise ValueError(f'temperature_rise has {values.size} values, expected one per element ({self.n_elements})')
+            raise ValueError(f'{self.slot} has {values.size} values, expected one per element ({self.n_elements})')
         if not np.all(np.isfinite(values)):
-            raise ValueError('temperature_rise holds non-finite values')
+            raise ValueError(f'{self.slot} holds non-finite values')
         if self._coupled is None:
             changed = bool(values.any())
         else:

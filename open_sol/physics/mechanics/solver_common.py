@@ -15,6 +15,7 @@ from ...core.solver_base import PhysicsSolver, quasi_static_step
 from ...fem.reduced_outputs import field_policy
 from ...solvers.pcg import SOLVER_DTYPE_NAMES, PCGSolver
 from .duffing import START_FRACTION, fit_mode, sample_mode, solves_per_mode
+from .fields import SWELLING_SLOT
 from .gas_film import GasFilmSolver
 from .interface_solids import LinearSurfaceTerms
 from .materials import (EXPANSION_ARRAYS, LOSS_ARRAYS, MECHANICAL_SCHEMA, PHOTOELASTIC_ARRAYS, SOLVER_PRECISIONS,
@@ -394,7 +395,8 @@ class FEMSolidCommon(LinearSurfaceTerms, GasFilmSolver, HostInputCache):
         settings (_shown_solution; the outputs recompute on read, on this assembly), with materials (couplings may
         re-assemble) the computed outputs, nodal values and E / nu. RuntimeError while a sweep frequency is unpublished."""
         _require_published(self._unpublished_frequency, self._label())
-        state = {'inputs': {name: host_copy(getattr(self.fields, name)) for name in self.input_arrays}}
+        inputs = self.input_arrays + (() if self.fields.swelling_strain is None else (SWELLING_SLOT,))
+        state = {'inputs': {name: host_copy(getattr(self.fields, name)) for name in inputs}}
         if not materials:
             state['assembly'] = self._stiffness   # identity only: restore refuses a state of another assembly
             state['shown'] = None if not (self._pending_outputs or self._nodal) else self._shown_solution()
@@ -409,8 +411,10 @@ class FEMSolidCommon(LinearSurfaceTerms, GasFilmSolver, HostInputCache):
     def restore_solution(self, state) -> None:
         """Write a solution_state back: the input fields in place, then the shown solution marked pending (outputs
         recompute on read) or the computed outputs / E / nu in place; shown None = nothing solved yet (zero outputs)."""
+        if self.fields.swelling_strain is not None and SWELLING_SLOT not in state['inputs']:
+            self.fields.swelling_strain.fill(0.0)   # a state from before the first transfer
         for name, values in state['inputs'].items():
-            write_host_into(getattr(self.fields, name), values)
+            write_host_into(self._slot_array(name), values)
         self._drop_host_inputs()
         if 'outputs' in state:
             self._points_current, self._kept_samples = False, None
@@ -473,6 +477,22 @@ class FEMSolidCommon(LinearSurfaceTerms, GasFilmSolver, HostInputCache):
         """Host dT [K] per element: coupled temperature_rise + applied temperature_rise_ext (cached, read-only)."""
         return self._host_input('temperature_change', lambda: host_array(self.fields.temperature_rise)
                                 + host_array(self.fields.temperature_rise_ext))
+
+    def _slot_array(self, name):
+        """The per-element array of an input field; the swelling slot's is made on its first use. ValueError for a
+        swelling strain on a piezoelectric solid."""
+        if name == SWELLING_SLOT and self.fields.swelling_strain is None:
+            if self.piezoelectric:
+                raise ValueError(f'{self._label()}: a swelling strain on a piezoelectric solid is not supported (the '
+                                 'charge it moves is not modelled)')
+            self.fields.swelling_strain = self.domain.xp.zeros(self.domain.n_elements, dtype=DTYPE)
+        return getattr(self.fields, name)
+
+    def _swelling(self):
+        """Host isotropic free swelling strain per element (cached, read-only), None without one."""
+        if self.fields.swelling_strain is None:
+            return None
+        return self._host_input('swelling', lambda: host_array(self.fields.swelling_strain))
 
     def _loss_values(self, name, elements):
         """Host float64 loss array `name` (LOSS_ARRAYS) on the bool element mask, 0 elsewhere (0 when no material set

@@ -140,6 +140,8 @@ _RHO_PARAM = replace(
 SOURCE_SLOT_DOCS = {
     'temperature_rise': ('K', 'Coupled temperature above the stress-free state (heat_solid_thermal_strain: heat T - '
                               'T0), one value per element, added to the temperature_change features'),
+    'swelling_strain': ('1', 'Coupled isotropic free swelling strain (moisture_solid_swelling), one value per element, '
+                             'added to the thermal strain'),
 }
 if tuple(SOURCE_SLOT_DOCS) != SOURCE_SLOTS:
     raise AssertionError('SOURCE_SLOT_DOCS must describe nonlinear_solid.SOURCE_SLOTS')

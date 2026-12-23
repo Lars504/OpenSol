@@ -221,7 +221,7 @@ class _Tetrahedra(_Triangles):
         from ...fem.elasticity import StressField
         from ...fem.elasticity3d import assemble_geometric_stiffness_3d
         solid = self.solid
-        thermal = np.where(solid._solid[:, None], solid._thermal_stress() * solid._temperature_change()[:, None], 0.0)
+        thermal = np.where(solid._solid[:, None], solid._free_stress(), 0.0)
         stress = StressField(prescribed=solid._initial_stress(), material=solid._stiffness,
                              displacement=self._padded(displacement), thermal=thermal)
         matrix = assemble_geometric_stiffness_3d(self._broken(elements), stress, elements=elements).tocsr()
