@@ -160,6 +160,9 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   elements and cells are alike; a window cell may get none: tensor -> tetrahedra gives it whole to the element at its
   centre, tetrahedra -> tensor leaves it 0, totals stay exact). Locators come from the caller (the domains' kept
   `point_locator()`), never one per call in the build. Elements are affine (Lagrange evaluation on curved meshes).
+- `material_transfer.material_transfer` (any pair of box grids and element meshes, tensor <-> tensor included) is the
+  one that never mixes materials, for fields with jumps at interfaces: rule and error orders in its header. Its targets
+  are a list of cells, and cells it cannot serve come back in `missing`: the caller must refuse or name them.
 - 2D gmsh size view (`gmsh_io.write_size_view`): a grid of at most _VIEW_CELLS per side, cells quartered where the
   size ramps below the cell width (`_refined_view_cells`, RuntimeError above _VIEW_MAX_CELLS); a refinement smaller
   than a cell and invisible at its corners and centre is still missed.

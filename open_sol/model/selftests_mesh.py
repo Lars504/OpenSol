@@ -180,11 +180,11 @@ def _check_per_physics_spec(results_by_name):
                              MeshSpec('other', mode='uniform', dx=_MESH_COARSE_DX)])
     add('split_em_rejected',
         bool(_messages(validate(em_split, registry), 'error', ('physics', 'em2'), 'EM physics share one mesh')))
-    pockels = _meshes_spec([PhysicsSpec('em', 'em_fdfd_ez'), PhysicsSpec('es', 'electrostatics', mesh='other')],
-                           [MeshSpec(mode='uniform', dx=_MESH_FINE_DX),
-                            MeshSpec('other', mode='uniform', dx=_MESH_COARSE_DX)],
-                           couplings=[CouplingSpec('pockels', 'electrostatics_em_pockels', 'es', 'em')])
-    add('one_mesh_coupling_rejected', bool(_messages(validate(pockels, registry), 'error', ('coupling', 'pockels'),
+    pyroelectric = _meshes_spec([PhysicsSpec('heat', 'heat'), PhysicsSpec('es', 'electrostatics', mesh='other')],
+                                [MeshSpec(mode='uniform', dx=_MESH_FINE_DX),
+                                 MeshSpec('other', mode='uniform', dx=_MESH_COARSE_DX)],
+                                couplings=[CouplingSpec('charge', 'heat_electric_pyroelectric', 'heat', 'es')])
+    add('one_mesh_coupling_rejected', bool(_messages(validate(pyroelectric, registry), 'error', ('coupling', 'charge'),
                                                      'within one mesh only')))
     unknown = _meshes_spec([PhysicsSpec('heat', 'heat', mesh='nope')], [MeshSpec(mode='uniform', dx=_MESH_FINE_DX)])
     add('unknown_mesh_rejected', bool(_messages(validate(unknown, registry), 'error', ('physics', 'heat'),
@@ -432,7 +432,7 @@ MESH_SELFTEST_CASES = (
                     'mesh and electric_currents on a 200 nm one give per-mesh estimates of 4000 and 1000 cells, a '
                     'memory estimate equal to the sum of its per-mesh parts, the heat part equal to heat alone on '
                     'that mesh, and no error at ("meshes",) for several meshes; validation errors for two '
-                    'em_fdfd_ez physics on different meshes, an electrostatics_em_pockels coupling across meshes, an '
+                    'em_fdfd_ez physics on different meshes, a heat_electric_pyroelectric coupling across meshes, an '
                     'unknown mesh name, axes on a triangle mesh and laminar_flow (tensor only) on a triangle mesh '
                     '(solver_grid triangles); '
                     'an unused mesh warning; the triangle element estimate of a physics-free model (TRIANGLE_FILL 2.3 '

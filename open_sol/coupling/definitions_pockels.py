@@ -1,20 +1,35 @@
 """Coupling type electrostatics_em_pockels (applied static field -> EM index, an E13 'index' contributor), its
-self-test and the 'ln_phase_modulator' template; discovered and registered by definitions.register."""
+self-test and the 'ln_phase_modulator' template; discovered and registered by definitions.register.
+
+The electrostatics may have a mesh of its own (_pockels_field_view): each optical cell takes the mean field of the
+electrostatics cells of its own material under it (fem.material_transfer: rule and errors), since the applied field
+jumps at every material interface."""
+import numpy as np
+
+from ..core.backend import to_host
+from ..core.constants import TENSOR_MESH
 from ..core.mirror import mirror_faces
+from ..core.model_check import model_check_of
 from ..model.definition_helpers import evaluates_to, selected_material_data
-from ..model.schema import CouplingType, Issue, Param
+from ..model.geometry import bounding_box, expand_entities, z_extent
+from ..model.schema import CouplingType, Issue, Param, refusal_issue
+from ..physics.em.index_reference import in_plane_reference_indices
 from ..physics.potential.pockels import (APPLIED_FIELDS, POCKELS_ARRAYS, POCKELS_SHEAR_ROW, POCKELS_TENSOR_ROWS,
                                          POCKELS_Z_ROWS, make_pockels_transform, pockels_shear_shift)
 from .definitions import INDEX_SUM_TEXT, uncounted_poles, uncounted_poles_text
 from .definitions_acoustics import crystal_off_diagonal_issues
 from .index_terms import (has_off_diagonal_slot, index_contributor, index_slots, target_type,
                           writes_index_and_off_diagonal_slots)
+from .material_field import MaterialFieldTerm, MaterialFieldView
 from .selftests_pockels import (LN_PHASE_MODULATOR_DESCRIPTION, LN_PHASE_MODULATOR_LABEL, LN_PHASE_MODULATOR_SUMMARY,
                                 ln_phase_modulator_spec)
 
 POCKELS_TYPE_NAME = 'electrostatics_em_pockels'   # = selftests_pockels.POCKELS_TYPE_NAME (not imported)
 ELECTROSTATICS_TYPE_NAME = 'electrostatics'   # = physics.potential.definition.ELECTROSTATICS_TYPE_NAME
 _POCKELS_PROPERTIES = {array: ('r', array) for array in POCKELS_ARRAYS.values()}   # array -> (isotropic, component)
+_POCKELS_NAMES = {'r', *POCKELS_ARRAYS.values()}
+_TENSOR_PREFIX = 'pockels_r'               # the tensor entries of a crystal
+_MISSING_CONSEQUENCE = 'its index stays that without a voltage there'
 _Z_FIELD_ERROR = "field_component 'z' needs a 3D model (a 2D electrostatics has no field along z); use 'x' or 'y'"
 
 
@@ -22,11 +37,61 @@ _Z_FIELD_ERROR = "field_component 'z' needs a 3D model (a 2D electrostatics has 
 def _create_pockels(ctx, coupling_spec, values, every):
     """One 'index' contributor per index slot of the target type (dn from the chosen E component; + the 'sum'
     eps_xy_update term of em_fdfd_hz from the tensor xy row), a CouplingGroup when several; validation guarantees
-    index slots."""
+    index slots. Electrostatics on another mesh: the same transforms on a MaterialFieldView."""
     if values['field_component'] == 'z' and not ctx.spec.is_3d:
         raise ValueError(f"coupling '{coupling_spec.name}': {_Z_FIELD_ERROR}")
-    return index_contributor(ctx, coupling_spec, every, APPLIED_FIELDS[values['field_component']],
-                             make_pockels_transform, off_diagonal_transform=pockels_shear_shift)
+    source_field = APPLIED_FIELDS[values['field_component']]
+    source_ctx = ctx.for_physics(coupling_spec.source)
+    if source_ctx is ctx:
+        return index_contributor(ctx, coupling_spec, every, source_field, make_pockels_transform,
+                                 off_diagonal_transform=pockels_shear_shift)
+    view = _pockels_field_view(ctx, source_ctx, coupling_spec)
+    return index_contributor(
+        ctx, coupling_spec, every, source_field,
+        lambda slot: view.on_cells(make_pockels_transform(slot), source_field),
+        off_diagonal_transform=view.on_cells(pockels_shear_shift, source_field, prepare=_record_in_plane_indices),
+        term_class=MaterialFieldTerm)
+
+
+def _record_in_plane_indices(materials):
+    """Record the n0 pockels_shear_shift reads on the whole MaterialGrid (it sees some cells only)."""
+    if all(name in materials.property_names() for name in POCKELS_SHEAR_ROW):
+        in_plane_reference_indices(materials)
+
+
+def _material_labels(ctx) -> np.ndarray:
+    """Host int16 1 + number of the spec material of every cell / element of the context's mesh, flat (0: none)."""
+    if ctx.material_index is not None:   # 3D box grids
+        return np.asarray(to_host(ctx.material_index)).ravel()
+    labels = np.zeros(int(np.prod(ctx.domain.materials.shape)), dtype=np.int16)
+    for index, region in enumerate(ctx.material_regions):
+        labels[np.asarray(to_host(region.mask), dtype=bool).ravel()] = index + 1
+    return labels
+
+
+def _pockels_field_view(ctx, source_ctx, coupling_spec) -> MaterialFieldView:
+    """The electrostatics of another mesh on the Pockels cells of the optical one; refuses a Pockels material the
+    electrostatics mesh does not hold there (overridden: those cells keep their index)."""
+    from ..fem.material_transfer import material_transfer
+
+    # a literal 0 stays 0; any other value may be swept or follow a state during the run
+    labels = [index + 1 for index, region in enumerate(ctx.material_regions)
+              if any(value not in (None, 0) and (name in _POCKELS_NAMES or name.startswith(_TENSOR_PREFIX))
+                     for name, value in region.properties.items())]
+    target_labels = _material_labels(ctx)
+    cells = np.flatnonzero(np.isin(target_labels, labels))
+    transfer = material_transfer(source_ctx.domain, _material_labels(source_ctx), ctx.domain, target_labels, cells)
+    if transfer.missing.size:
+        names = [ctx.material_regions[label - 1].name for label in np.unique(target_labels[transfer.missing])]
+        model_check_of(ctx.domain).refuse(
+            f"coupling '{coupling_spec.name}': the mesh '{source_ctx.domain.mesh_name}' of '{coupling_spec.source}' "
+            f"has no cell of the electro-optic material(s) {', '.join(names)} at {transfer.missing.size} of "
+            f"{cells.size} cells of the mesh '{ctx.domain.mesh_name}' (thinner than its cells?): refine it there",
+            _MISSING_CONSEQUENCE, key=('pockels cells', coupling_spec.name))
+    if transfer.n_nearest:
+        ctx.log('info', f"coupling '{coupling_spec.name}': {transfer.n_nearest} of {cells.size} electro-optic cells "
+                        'have no electrostatics cell of their material under them and take the field of the nearest')
+    return MaterialFieldView(transfer, ctx.domain.materials, ctx.xp)
 
 
 # ---- validation (CPU only) ----
@@ -87,9 +152,54 @@ def _pockels_material_issues(vctx, slots, path, physics_type, field_component, s
     return issues
 
 
+def _holds_centre(estimate, box) -> bool:
+    """Whether the box ((lo, hi) per axis) spans a window cell centre of a box-grid estimate along every axis (True on
+    element meshes, which resolve their objects, on polar grids and without an estimate)."""
+    if estimate is None or estimate.kind != TENSOR_MESH or estimate.domain_map is not None:
+        return True
+    for axis, (lower, upper) in zip('xyz', box):
+        edges = estimate.window_edges(axis)
+        centres = 0.5 * (edges[:-1] + edges[1:])
+        if not np.any((centres >= lower) & (centres <= upper)):
+            return False
+    return True
+
+
+def _mesh_issues(vctx, coupling_spec, path):
+    """Electrostatics on another mesh: an info with the transfer rule, and a refusal for an electro-optic material
+    whose objects all lie between the cell centres of the electrostatics grid (vctx.mesh) but not of the optical one
+    (the build judges every cell)."""
+    source, target = (vctx.spec.find_mesh(name) for name in (coupling_spec.source, coupling_spec.target))
+    if source is None or target is None or source.name == target.name:
+        return []
+    issues = [Issue('info', path, 'the applied field of a cell is the mean over the electrostatics cells of the same '
+                                  'material under it: no value crosses a material interface')]
+    for material, properties, _ in selected_material_data(vctx.spec):
+        if not any(evaluates_to(value, vctx.parameters, lambda number: number != 0.0)
+                   for name, value in properties.items() if name in _POCKELS_NAMES or name.startswith(_TENSOR_PREFIX)):
+            continue
+        try:
+            entities = expand_entities(vctx.spec, material.selection)
+        except (ValueError, KeyError, TypeError):   # reported at the material
+            continue
+        if any(name not in vctx.shapes for name in entities):   # 'all', or an object that failed
+            continue
+        boxes = []
+        for name in entities:
+            x0, y0, x1, y1 = bounding_box(name, vctx.shapes)
+            boxes.append(((x0, x1), (y0, y1)) + ((z_extent(name, vctx.shapes),) if vctx.spec.is_3d else ()))
+        seen = [box for box in boxes if _holds_centre(vctx.meshes.get(target.name), box)]
+        if seen and not any(_holds_centre(vctx.mesh, box) for box in seen):
+            issues.append(refusal_issue(
+                vctx.spec, path, f"the mesh '{source.name}' of '{coupling_spec.source}' has no cell of the "
+                                 f"electro-optic material '{material.name}' (thinner than its cells): refine it there",
+                _MISSING_CONSEQUENCE))
+    return issues
+
+
 def _validate_pockels(vctx, coupling_spec, values):
     """Error for field_component 'z' in a 2D model or when the target type has no index slot; material warnings (no r
-    anywhere, r on a dispersive material).
+    anywhere, r on a dispersive material); two meshes: _mesh_issues.
     The writer rule (E13) is checked by model.validate through `writes`."""
     path = ('coupling', coupling_spec.name)
     physics_type = target_type(vctx, coupling_spec)
@@ -105,7 +215,8 @@ def _validate_pockels(vctx, coupling_spec, values):
                       f"{', '.join(physics_type.source_slots) or 'none'}")]
     return (_pockels_material_issues(vctx, slots, path, physics_type,
                                     values['field_component'], coupling_spec.source)
-            + crystal_off_diagonal_issues(vctx, path, 'pockels', 'Pockels response', physics_type))
+            + crystal_off_diagonal_issues(vctx, path, 'pockels', 'Pockels response', physics_type)
+            + _mesh_issues(vctx, coupling_spec, path))
 
 
 # ---- type ----
@@ -146,7 +257,7 @@ def pockels_coupling_type(em_types):
                     'slow drive of a free crystal sees the larger r^T). em_fdfd_hz also gets Delta eps_xy = -n0_xx^2 '
                     'n0_yy^2 (r_61 E_x + r_62 E_y) in eps_xy_update (r51 of YZ lithium niobate); other in-plane types '
                     'drop it, every type drops the anti-plane change (validation warns for crystals). 3D models '
-                    '(electrostatics on box cells to em_fdtd_3d, em_fdfd_3d or em_eme_3d on the same mesh): xx, yy and '
+                    '(electrostatics to em_fdtd_3d, em_fdfd_3d or em_eme_3d): xx, yy and '
                     'zz are written, and the third column adds -1/2 n0_ii^3 r_i3 E_z (pockels_r13 / _r23 / _r33: '
                     'library lithium_niobate_z_cut, or a crystal entry with "plane": "full"); the yz / xz / xy changes '
                     'are dropped (warning for crystals). em_eme_3d with an index change uniform along z keeps one mode '
@@ -154,10 +265,24 @@ def pockels_coupling_type(em_types):
                     'that of the last electrostatics solve: stationary per fixed-point iteration (one behind, as '
                     'thermo-optic); frequency_domain / mode_analysis / port_sweep once after the background solve. '
                     'eps_dc matters: a high-eps_dc core (lithium niobate eps_c 28) between low-eps_dc cladding (silica '
-                    '3.9) takes only a small share of the voltage.',
+                    '3.9) takes only a small share of the voltage. '
+                    'Meshes: the same or two (box cells, triangles; 3D: box cells, tetrahedra), so the electrodes and '
+                    'the waveguide can each have a suitable grid. The applied field jumps at every material '
+                    'interface, so it is never interpolated: an optical cell takes the mean over the electrostatics '
+                    'cells of its own material under it (box grids: exact overlaps; else samples), or, with none '
+                    'under it (staircase edges), the nearest of its material, no further than about the two source '
+                    'cells. A field uniform in each material is exact. With electrostatics cells h, the field of a '
+                    'finer optical cell is off by up to h / 2 times its gradient but keeps the mean of each source '
+                    'cell, so a mode phase or V_pi is off by O(h^2), like the electrostatic solution itself; a '
+                    'coarser optical cell H gives its centre value to O(H^2). An electro-optic material without a '
+                    'cell on the electrostatics mesh is refused (model_check). The mapping is made once per build and '
+                    'reused for every voltage; it costs, outside the memory estimate, about 20 bytes per overlap on '
+                    'the host, 8 on the device, and 4 per electro-optic cell and field component. One model has one '
+                    'dimension: a 2D cross-section cannot drive a 3D guide.',
         create=_create_pockels,
         validate=_validate_pockels,
         writes=writes_index_and_off_diagonal_slots,
+        mesh_transfer='field', partner_materials=True, tetrahedron_transfer=True,   # n0 and r of the optical mesh
         # em_fdtd_3d / em_fdfd_3d allocate these only on demand (the other types list no such optional arrays): an
         # isotropic guide needs them, its three indices shift differently
         target_material_arrays=('eps_xx', 'eps_yy'))
@@ -165,10 +290,12 @@ def pockels_coupling_type(em_types):
 
 def _selftest_cases():
     """The Pockels SelfTestCases (imported on the first registry.selftests(), not by get_registry): pockels_cpu_gpu
-    (its wrapped pockels_phase_index_sum is not registered alone: examples check both of its parts) and the 3D cases."""
+    (its wrapped pockels_phase_index_sum is not registered alone: examples check both of its parts), the 3D cases and
+    those with two meshes."""
     from .selftests_backend import POCKELS_BACKEND_CASES
     from .selftests_pockels3d import POCKELS_3D_CASES
-    return (*POCKELS_BACKEND_CASES, *POCKELS_3D_CASES)
+    from .selftests_pockels_meshes import POCKELS_MESHES_CASES
+    return (*POCKELS_BACKEND_CASES, *POCKELS_3D_CASES, *POCKELS_MESHES_CASES)
 
 
 def register(registry, physics):

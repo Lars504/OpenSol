@@ -52,19 +52,20 @@ def writes_index_and_off_diagonal_slots(vctx, coupling_spec):
     return writes
 
 
-def index_contributor(ctx, coupling_spec, every, source_field, transform_for_slot, off_diagonal_transform=None):
+def index_contributor(ctx, coupling_spec, every, source_field, transform_for_slot, off_diagonal_transform=None,
+                      term_class=CouplingTerm):
     """'index' CouplingTerm source_field -> each index slot of the target type (transform_for_slot(slot)), plus a 'sum'
     term into eps_xy_update (off_diagonal_transform) when given and the target has that slot: one term with the
     coupling's every, or a CouplingGroup of the terms (every 1 inside the group; the off-diagonal one last, so the
-    diagonal slot sums record n0 first) when several."""
+    diagonal slot sums record n0 first) when several. term_class: a CouplingTerm subclass (material_field)."""
     physics_type = ctx.registry.physics_type(ctx.spec.physics_by_name(coupling_spec.target).type)
     slots = index_slots(physics_type)
     transfers_after_source = after_source_step(ctx, coupling_spec, every)
 
     def term(slot, transform, contribution, term_every, name):
-        return CouplingTerm(coupling_spec.source, source_field, coupling_spec.target, slot, transform,
-                            every=term_every, name=name, after_source_step=transfers_after_source,
-                            contribution=contribution)
+        return term_class(coupling_spec.source, source_field, coupling_spec.target, slot, transform,
+                          every=term_every, name=name, after_source_step=transfers_after_source,
+                          contribution=contribution)
 
     entries = [(slot, transform_for_slot(slot), 'index') for slot in slots]
     if off_diagonal_transform is not None and has_off_diagonal_slot(physics_type):

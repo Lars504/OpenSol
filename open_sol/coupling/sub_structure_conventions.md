@@ -262,6 +262,12 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   (n_elements,) vs (nx, ny, nz); `TransferredPhysics` moves arrays of ndim >= the transfer's `source_ndim`: 3 for a
   3D tensor source, 1 for tetrahedra, so a (d, n_elements) state array raises there). The memory estimate of these
   matrices: `meshing._tetrahedron_transfer_entries` (overlap pairs of a conservative one: uncalibrated).
+- A field that jumps at material interfaces (E, strain) must not go through the builder's transfer, which interpolates
+  across them. electrostatics_em_pockels shows the way: `fem.material_transfer` (mean over the source cells of the
+  target cell's own material; labels = `ctx.material_index` in 3D boxes, else the region masks), read by a
+  `material_field.MaterialFieldView` whose `on_cells` runs the one-mesh transform on the cells of those materials only,
+  in `MaterialFieldTerm`s (`index_contributor(term_class=)`) that drop the builder's transfer. The view's
+  `domain.materials` is read-only and holds those cells only: whatever records into the MaterialGrid goes into `prepare`.
 
 ## Additive source slots (E13, `slot_sum.py`)
 - Contributor API (no builder or validate change): (1) the transform returns the slot's full-grid (nx, ny), 3D (nx,
