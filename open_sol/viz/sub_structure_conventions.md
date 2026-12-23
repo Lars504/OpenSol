@@ -84,6 +84,8 @@ plot, imports of `viz.common` / `DARK_CMAPS`, canvas cell edges) live in the gui
   directly. Opacity 1 is solid: `drawGeometry` / `drawRevolution(view, proj, solid=true)` draw those surfaces opaque
   with depth writes (polygon offset, so edges and rings stay on top) before flow and everything see-through; the
   see-through passes skip them.
+- Mode page mesh lines fade out in the shader where triangles are only a few pixels high (slender members would show
+  nothing but lines). The band panel is titled by its data: plain mode list, band diagram, or a swept parameter.
 - Mirror images of the mode page: `PlayerMirror` planes sit on the result's `window` (outer faces without PML; a result
   saved without it gets a RuntimeWarning and no Mirror button), never on the mesh bounds (a body may end short of the
   plane). The shader images the linear quantities itself: displacement s a u, normal stress / strain s, shear s a_i a_j,

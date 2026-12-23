@@ -181,9 +181,9 @@ body.present .app { padding: 10px; gap: 10px; }
     </div>
   </header>
   <div class="main">
-    <section class="card bands" aria-label="Band diagram">
-      <h2 id="bandstitle">Band diagram</h2>
-      <svg id="bandsvg" role="img" aria-label="Frequency against wavenumber; click a point to show its mode"></svg>
+    <section class="card bands" id="bandscard" aria-label="Mode frequencies">
+      <h2 id="bandstitle">Mode frequencies</h2>
+      <svg id="bandsvg" role="img" aria-label="Frequency of every mode; click a point to show it"></svg>
     </section>
     <section class="card view" aria-label="Mode shape">
       <canvas id="gl"></canvas>
@@ -249,9 +249,9 @@ Drag to rotate · Right- or Shift-drag to pan · Scroll to zoom · Double-click 
   </div>
   <div class="controls">
     <div class="group">
-      <button class="icon" id="prev" title="Previous wavenumber (Left)">&#8592;</button>
+      <button class="icon" id="prev" title="Previous mode (Left)">&#8592;</button>
       <button class="primary" id="play" title="Play / pause (Space)">Pause</button>
-      <button class="icon" id="next" title="Next wavenumber (Right)">&#8594;</button>
+      <button class="icon" id="next" title="Next mode (Right)">&#8594;</button>
     </div>
     <div class="group"><label for="speed">Speed</label><input type="range" id="speed" min="0.05" max="2" step="0.05" value="0.5">
       <span class="val num" id="speedv"></span></div>
@@ -274,7 +274,7 @@ Drag to rotate · Right- or Shift-drag to pan · Scroll to zoom · Double-click 
       <select id="contourn" title="Number of contour levels over the colour range">
         <option value="coarse">Coarse</option><option value="normal" selected>Normal</option><option value="fine">Fine</option></select></div>
     <div class="group"><button id="mirror" aria-pressed="true">Mirror</button>
-      <button id="lines" aria-pressed="true" title="Mesh lines (L)">Mesh</button>
+      <button id="lines" aria-pressed="true" title="Mesh lines (L); not drawn where the triangles are only a few pixels wide: zoom in">Mesh</button>
       <button id="ghost" aria-pressed="false" title="Undeformed outline (G)">Rest shape</button>
       <button id="box" aria-pressed="false" title="Box around the rest shape, or the axis limits (B)">Box</button>
       <button id="axesbtn" aria-pressed="false" title="Coordinate axes with ticks (A)">Axes</button>
@@ -576,7 +576,9 @@ void main() {
     base = mix(base, uCInk, a);
   }
   vec3 col = base * (0.36 + 0.58 * dk + 0.16 * df) + vec3(0.20) * sp + vec3(0.06) * rim;
-  float edge = 1.0 - smoothstep(0.0, edgeWidth * 1.1, e);
+  // mesh lines fade out where the triangles are under ~12 px high (gone at ~5 px): slender members and fine meshes would
+  // show nothing but lines
+  float edge = (1.0 - smoothstep(0.0, edgeWidth * 1.1, e)) * (1.0 - smoothstep(0.08, 0.2, edgeWidth));
   col = mix(col, uLineColor.rgb, edge * uLines * uLineColor.a);
   outColor = vec4(col, 1.0);
 }`;
@@ -1102,6 +1104,14 @@ const SVGNS = 'http://www.w3.org/2000/svg';
 function el(tag, attrs, parent, text) { const e = document.createElementNS(SVGNS, tag);
   for (const k in attrs) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; (parent || svg).appendChild(e); return e; }
 const bands = DATA.bands;
+if (bands) {   // else one solve: the plain mode list the page's markup names
+  const isWave = /wavenumber/i.test(bands.k_label || 'Wavenumber');   // else a swept parameter
+  const against = isWave ? 'wavenumber' : bands.k_symbol || 'value';
+  $('bandstitle').textContent = isWave ? 'Band diagram' : 'Frequencies against ' + against;
+  $('bandscard').setAttribute('aria-label', $('bandstitle').textContent);
+  svg.setAttribute('aria-label', 'Frequency against ' + against + '; click a point to show its mode');
+  $('prev').title = 'Previous ' + against + ' (Left)'; $('next').title = 'Next ' + against + ' (Right)';
+}
 // Bands: each row lists the computed frequencies at one k (a search window may move between k values, e.g. the
 // modes nearest a target). Neighbouring k values are joined greedily by nearest frequency, each point used once per
 // side, never across a jump above 12 % of the plotted range (new or lost bands stay dots).

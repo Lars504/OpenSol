@@ -6,38 +6,38 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 - open_sol/: lines 42-46
 - open_sol/api/: lines 48-57
-- open_sol/app_state/: lines 59-107
-- open_sol/circuit/: lines 109-119
-- open_sol/core/: lines 121-168
-- open_sol/coupling/: lines 170-207
-- open_sol/fem/: lines 209-296
-- open_sol/gui/: lines 298-334
-- open_sol/io/: lines 336-342
-- open_sol/materials/: lines 344-377
-- open_sol/mesh_study/: lines 379-389
-- open_sol/model/: lines 391-489
-- open_sol/physics/: lines 491-495
-- open_sol/physics/acoustics/: lines 497-550
-- open_sol/physics/ale/: lines 552-558
-- open_sol/physics/em/: lines 560-696
-- open_sol/physics/em/solvers/: lines 698-722
-- open_sol/physics/em3d/: lines 724-796
-- open_sol/physics/eme/: lines 798-816
-- open_sol/physics/fluid/: lines 818-849
-- open_sol/physics/heat/: lines 851-886
-- open_sol/physics/magnetic/: lines 888-983
-- open_sol/physics/mechanics/: lines 985-1130
-- open_sol/physics/membrane/: lines 1132-1158
-- open_sol/physics/nlfd/: lines 1160-1180
-- open_sol/physics/pde/: lines 1182-1194
-- open_sol/physics/potential/: lines 1196-1217
-- open_sol/physics/semiconductor/: lines 1219-1256
-- open_sol/quantum/: lines 1258-1268
-- open_sol/rcwa/: lines 1270-1279
-- open_sol/solvers/: lines 1281-1302
-- open_sol/thin_film/: lines 1304-1310
-- open_sol/viz/: lines 1312-1326
-- open_sol/web/: lines 1328-1359
+- open_sol/app_state/: lines 59-108
+- open_sol/circuit/: lines 110-120
+- open_sol/core/: lines 122-169
+- open_sol/coupling/: lines 171-208
+- open_sol/fem/: lines 210-297
+- open_sol/gui/: lines 299-335
+- open_sol/io/: lines 337-343
+- open_sol/materials/: lines 345-378
+- open_sol/mesh_study/: lines 380-390
+- open_sol/model/: lines 392-490
+- open_sol/physics/: lines 492-496
+- open_sol/physics/acoustics/: lines 498-551
+- open_sol/physics/ale/: lines 553-559
+- open_sol/physics/em/: lines 561-697
+- open_sol/physics/em/solvers/: lines 699-723
+- open_sol/physics/em3d/: lines 725-797
+- open_sol/physics/eme/: lines 799-817
+- open_sol/physics/fluid/: lines 819-850
+- open_sol/physics/heat/: lines 852-887
+- open_sol/physics/magnetic/: lines 889-984
+- open_sol/physics/mechanics/: lines 986-1132
+- open_sol/physics/membrane/: lines 1134-1160
+- open_sol/physics/nlfd/: lines 1162-1182
+- open_sol/physics/pde/: lines 1184-1196
+- open_sol/physics/potential/: lines 1198-1219
+- open_sol/physics/semiconductor/: lines 1221-1258
+- open_sol/quantum/: lines 1260-1270
+- open_sol/rcwa/: lines 1272-1281
+- open_sol/solvers/: lines 1283-1304
+- open_sol/thin_film/: lines 1306-1312
+- open_sol/viz/: lines 1314-1328
+- open_sol/web/: lines 1330-1361
 
 ## open_sol/
 
@@ -89,6 +89,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `mesh_store.py`: Element meshes for display, shared by both GUIs (Qt `gui.mesh_preview` wraps it in Qt signals and a QTimer, the browser server `web.mesh_api` drives it from the worker pump): the worker session's built triangle / tetrahedron meshes and ...
 - `mesh_texts.py`: Mesh colours and texts naming the mesh of a physics, coupling or mesh node (which mesh a physics uses must always be clear) and the memory line of an estimate: Qt-free, shared by both GUIs (gui.helpers re-exports them; the model tree, mesh ...
 - `node_forms.py`: Qt-free rules of the node settings forms both GUIs share (gui.settings_panel / mesh_form import them, web.forms_schema describes its forms with them): node titles, tips, the domain Params, Param rewrites (prism axes, feature channels and ...
+- `parameter_units.py`: Units of the model parameters, inferred from their expressions for display only (nothing in a run reads them).
 - `plot_style_form.py`: Settings box of a plot (the Qt PlotPanel tabs Axes / Curves / Labels / Exports and the browser's OSPlot.createControls): the PlotStyle editor groups with labels, ranges and tooltips, the choice labels, the per-curve choices and defaults of ...
 - `result_pages.py`: Field page rules both GUIs share (Qt gui.main_window's View in browser, the web GUI's Results Viewer tab in web.results_api): the page target of a shown field, the page folder and file name, the mode-page size above which the user picks ...
 - `result_settings.py`: Qt-free rules of the result settings forms both GUIs share (gui.result_settings_form aliases them, web.forms_schema describes its forms with them): derived value, analytic curve and derived curve Params, tips and form descriptions, the ...
@@ -1121,6 +1122,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `stiffness3d.py`: Element stiffness of the 3D solid on tetrahedra: the (n_elements, 6, 6) Voigt matrix from the isotropic Lame pair or the 21 c_IJ material arrays (per component, NaN = the isotropic value), its positive definiteness, the thermal stress per ...
 - `strain_optic.py`: Strain-optic index shift of the solid_em_strain_optic coupling (an E13 'index' contributor): photoelastic dn from the elastic strain plus the transformation-optics image of the deformation; the in-plane tensor and eps_xy kernels of ...
 - `structural_dynamics.py`: Linear structural dynamics of the FEM solids (solid_mechanics on triangles, solid_mechanics_3d on tetrahedra) in a time_dependent study: M a + C v + K u = f(t) with the consistent mass of rho (system.mass: the eigenfrequency / ...
+- `structural_modes.py`: Surface mode shapes of the structural types beam, frame, plate and shell (result kind 'mode_shapes'): the display body of their members / mid-surface (tubes, slabs of the plate thickness) and the displacement of every resonance of the last ...
 - `system.py`: 2D linear elasticity on the physical window: bilinear (Q1) elements on the window cells, nodal displacements (u_x, u_y) on the cell corners, constrained dofs eliminated, block-Jacobi PCG
 - `system3d.py`: 3D small-strain linear elasticity on the physical window of a Domain3D: trilinear bricks on the window cells, nodal (u_x, u_y, u_z) on the cell corners, matrix-free stiffness product, constrained dofs eliminated, 3 x 3 block-Jacobi PCG
 - `system_fem.py`: ElasticFEMSystem: the host float64 vector P1 / P2 elasticity of a solid on a triangle mesh: dofs on the solid window elements, holds kept on the full-mesh dof ids (nodes, P2 edge nodes), assembly by fem.elasticity, rigid-mode check per ...

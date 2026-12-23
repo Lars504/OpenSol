@@ -1,0 +1,91 @@
+{
+  "title": "Truss bridge vibration modes (space frame, eigenfrequency)",
+  "description": "A 40 m steel truss bridge as a 3D space frame: the eight lowest vibration modes, animated in a web page. A pattern to copy for the vibration modes of any bridge, tower or roof built from bars.\n\n### Model\n- Two vertical trusses 6 m apart and 6 m high, eight panels of 5 m, joined by floor beams at the bottom and bracing at the top and bottom.\n- The members are rows of start and end points (`member_table` features, one per cross-section): `chords` (box 300 x 300 x 12 mm), `web` and `floor` (200 x 200 x 8 mm), `bracing` (150 x 150 x 6 mm). Members that share an end point are welded together.\n- Supports at the four bearings: `pins` holds the left end in every direction, `rollers` holds the right end up and `guides` holds it sideways, so the bridge can still stretch along its length.\n- The box around the bridge only supplies the material (steel); its cells are not the members' mesh. Each member is cut into three elements.\n- The deck and the traffic are left out: their mass would lower every frequency.\n\n### See the modes\n- In the app: Compute, then View in browser.\n- Command line: `python -m open_sol run truss_bridge_modes.json --html` writes `truss_bridge_modes_out/truss_bridge_modes_modes.html`, a page that animates every mode, turns with the mouse and saves movies.\n- The page draws the members as square tubes, very thin ones a little thicker than they are.\n\n### Results\n- `modes`: the frequency of every mode.\n- `shapes`: the mode shapes that the page animates.\n- Look for sideways sway, up-and-down bending and twisting of the whole bridge; higher modes move single members or panels.",
+  "version": 1,
+  "parameters": [],
+  "domain": {"size_x": 44.0, "size_y": 10.0, "size_z": 10.0},
+  "geometry": [
+    {"name": "left_front", "kind": "point", "params": {"x": 2.0, "y": 2.0, "z": 2.0}},
+    {"name": "left_back", "kind": "point", "params": {"x": 2.0, "y": 8.0, "z": 2.0}},
+    {"name": "right_front", "kind": "point", "params": {"x": 42.0, "y": 2.0, "z": 2.0}},
+    {"name": "right_back", "kind": "point", "params": {"x": 42.0, "y": 8.0, "z": 2.0}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "steel", "library": null,
+     "properties": {"youngs_modulus": 2e11, "poisson_ratio": 0.3, "rho": 7850},
+     "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "frame",
+      "type": "frame",
+      "settings": {"theory": "euler_bernoulli"},
+      "features": [
+        {"name": "chords", "type": "member_table", "selection": [],
+         "params": {"area": 0.01382, "second_moment_y": 0.0001914, "second_moment_z": 0.0001914, "torsion_constant": 0.000287,
+                    "n_elements": 3,
+                    "members": [
+                      [2.0, 2.0, 2.0, 7.0, 2.0, 2.0], [7.0, 2.0, 2.0, 12.0, 2.0, 2.0], [12.0, 2.0, 2.0, 17.0, 2.0, 2.0],
+                      [17.0, 2.0, 2.0, 22.0, 2.0, 2.0], [22.0, 2.0, 2.0, 27.0, 2.0, 2.0], [27.0, 2.0, 2.0, 32.0, 2.0, 2.0],
+                      [32.0, 2.0, 2.0, 37.0, 2.0, 2.0], [37.0, 2.0, 2.0, 42.0, 2.0, 2.0], [7.0, 2.0, 8.0, 12.0, 2.0, 8.0],
+                      [12.0, 2.0, 8.0, 17.0, 2.0, 8.0], [17.0, 2.0, 8.0, 22.0, 2.0, 8.0], [22.0, 2.0, 8.0, 27.0, 2.0, 8.0],
+                      [27.0, 2.0, 8.0, 32.0, 2.0, 8.0], [32.0, 2.0, 8.0, 37.0, 2.0, 8.0], [2.0, 2.0, 2.0, 7.0, 2.0, 8.0],
+                      [37.0, 2.0, 8.0, 42.0, 2.0, 2.0], [2.0, 8.0, 2.0, 7.0, 8.0, 2.0], [7.0, 8.0, 2.0, 12.0, 8.0, 2.0],
+                      [12.0, 8.0, 2.0, 17.0, 8.0, 2.0], [17.0, 8.0, 2.0, 22.0, 8.0, 2.0], [22.0, 8.0, 2.0, 27.0, 8.0, 2.0],
+                      [27.0, 8.0, 2.0, 32.0, 8.0, 2.0], [32.0, 8.0, 2.0, 37.0, 8.0, 2.0], [37.0, 8.0, 2.0, 42.0, 8.0, 2.0],
+                      [7.0, 8.0, 8.0, 12.0, 8.0, 8.0], [12.0, 8.0, 8.0, 17.0, 8.0, 8.0], [17.0, 8.0, 8.0, 22.0, 8.0, 8.0],
+                      [22.0, 8.0, 8.0, 27.0, 8.0, 8.0], [27.0, 8.0, 8.0, 32.0, 8.0, 8.0], [32.0, 8.0, 8.0, 37.0, 8.0, 8.0],
+                      [2.0, 8.0, 2.0, 7.0, 8.0, 8.0], [37.0, 8.0, 8.0, 42.0, 8.0, 2.0]]},
+         "enabled": true},
+        {"name": "web", "type": "member_table", "selection": [],
+         "params": {"area": 0.006144, "second_moment_y": 3.78e-05, "second_moment_z": 3.78e-05, "torsion_constant": 5.66e-05,
+                    "n_elements": 3,
+                    "members": [
+                      [7.0, 2.0, 2.0, 7.0, 2.0, 8.0], [12.0, 2.0, 2.0, 12.0, 2.0, 8.0], [17.0, 2.0, 2.0, 17.0, 2.0, 8.0],
+                      [22.0, 2.0, 2.0, 22.0, 2.0, 8.0], [27.0, 2.0, 2.0, 27.0, 2.0, 8.0], [32.0, 2.0, 2.0, 32.0, 2.0, 8.0],
+                      [37.0, 2.0, 2.0, 37.0, 2.0, 8.0], [7.0, 2.0, 8.0, 12.0, 2.0, 2.0], [12.0, 2.0, 8.0, 17.0, 2.0, 2.0],
+                      [17.0, 2.0, 8.0, 22.0, 2.0, 2.0], [27.0, 2.0, 8.0, 22.0, 2.0, 2.0], [32.0, 2.0, 8.0, 27.0, 2.0, 2.0],
+                      [37.0, 2.0, 8.0, 32.0, 2.0, 2.0], [7.0, 8.0, 2.0, 7.0, 8.0, 8.0], [12.0, 8.0, 2.0, 12.0, 8.0, 8.0],
+                      [17.0, 8.0, 2.0, 17.0, 8.0, 8.0], [22.0, 8.0, 2.0, 22.0, 8.0, 8.0], [27.0, 8.0, 2.0, 27.0, 8.0, 8.0],
+                      [32.0, 8.0, 2.0, 32.0, 8.0, 8.0], [37.0, 8.0, 2.0, 37.0, 8.0, 8.0], [7.0, 8.0, 8.0, 12.0, 8.0, 2.0],
+                      [12.0, 8.0, 8.0, 17.0, 8.0, 2.0], [17.0, 8.0, 8.0, 22.0, 8.0, 2.0], [27.0, 8.0, 8.0, 22.0, 8.0, 2.0],
+                      [32.0, 8.0, 8.0, 27.0, 8.0, 2.0], [37.0, 8.0, 8.0, 32.0, 8.0, 2.0]]},
+         "enabled": true},
+        {"name": "floor", "type": "member_table", "selection": [],
+         "params": {"area": 0.006144, "second_moment_y": 3.78e-05, "second_moment_z": 3.78e-05, "torsion_constant": 5.66e-05,
+                    "n_elements": 3,
+                    "members": [
+                      [2.0, 2.0, 2.0, 2.0, 8.0, 2.0], [7.0, 2.0, 2.0, 7.0, 8.0, 2.0], [12.0, 2.0, 2.0, 12.0, 8.0, 2.0],
+                      [17.0, 2.0, 2.0, 17.0, 8.0, 2.0], [22.0, 2.0, 2.0, 22.0, 8.0, 2.0], [27.0, 2.0, 2.0, 27.0, 8.0, 2.0],
+                      [32.0, 2.0, 2.0, 32.0, 8.0, 2.0], [37.0, 2.0, 2.0, 37.0, 8.0, 2.0], [42.0, 2.0, 2.0, 42.0, 8.0, 2.0]]},
+         "enabled": true},
+        {"name": "bracing", "type": "member_table", "selection": [],
+         "params": {"area": 0.003456, "second_moment_y": 1.196e-05, "second_moment_z": 1.196e-05, "torsion_constant": 1.79e-05,
+                    "n_elements": 3,
+                    "members": [
+                      [2.0, 2.0, 2.0, 7.0, 8.0, 2.0], [7.0, 8.0, 2.0, 12.0, 2.0, 2.0], [12.0, 2.0, 2.0, 17.0, 8.0, 2.0],
+                      [17.0, 8.0, 2.0, 22.0, 2.0, 2.0], [22.0, 2.0, 2.0, 27.0, 8.0, 2.0], [27.0, 8.0, 2.0, 32.0, 2.0, 2.0],
+                      [32.0, 2.0, 2.0, 37.0, 8.0, 2.0], [37.0, 8.0, 2.0, 42.0, 2.0, 2.0], [7.0, 2.0, 8.0, 7.0, 8.0, 8.0],
+                      [12.0, 2.0, 8.0, 12.0, 8.0, 8.0], [17.0, 2.0, 8.0, 17.0, 8.0, 8.0], [22.0, 2.0, 8.0, 22.0, 8.0, 8.0],
+                      [27.0, 2.0, 8.0, 27.0, 8.0, 8.0], [32.0, 2.0, 8.0, 32.0, 8.0, 8.0], [37.0, 2.0, 8.0, 37.0, 8.0, 8.0],
+                      [7.0, 8.0, 8.0, 12.0, 2.0, 8.0], [12.0, 2.0, 8.0, 17.0, 8.0, 8.0], [17.0, 8.0, 8.0, 22.0, 2.0, 8.0],
+                      [22.0, 2.0, 8.0, 27.0, 8.0, 8.0], [27.0, 8.0, 8.0, 32.0, 2.0, 8.0], [32.0, 2.0, 8.0, 37.0, 8.0, 8.0]]},
+         "enabled": true},
+        {"name": "pins", "type": "pinned", "selection": ["left_front", "left_back"], "params": {}, "enabled": true},
+        {"name": "rollers", "type": "roller", "selection": ["right_front", "right_back"], "params": {"normal": "z"},
+         "enabled": true},
+        {"name": "guides", "type": "roller", "selection": ["right_front", "right_back"], "params": {"normal": "y"},
+         "enabled": true},
+        {"name": "modes", "type": "resonance_table", "selection": [], "params": {}, "enabled": true},
+        {"name": "shapes", "type": "mode_shapes", "selection": [], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": 1.0, "max_ratio": 1.15, "wavelength_min": null,
+           "points_per_wavelength": 20.0, "refinements": []},
+  "study": {"type": "eigenfrequency", "settings": {"n_resonances": 8},
+            "stored_fields": ["frame.u_abs"], "sweep": null}
+}

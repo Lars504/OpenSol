@@ -64,8 +64,14 @@ retired; the browser GUI imports its recent files, last folder and plot styles o
    python -c "from open_sol import api; api.save(api.template('dielectric_cylinder'), 'cylinder.json')"
    python -m open_sol check cylinder.json          # CPU: issues, mesh, step estimate -> cylinder_out/check.json
    python -m open_sol run cylinder.json --figures  # GPU -> cylinder_out/summary.json, log.txt, results.npz, figures/
+   python -m open_sol run cylinder.json --html     # also an interactive web page, cylinder_out/cylinder_em_ez.html
    python -m open_sol show cylinder_out            # summary of a results directory
+   python -m open_sol show cylinder_out --html --what em.ez   # a web page of any field the run saved
    ```
+
+   The web page is one self-contained file (no server, works offline). For an eigenfrequency study of a solid, beam,
+   frame (bridges, towers), plate or shell it animates the vibration modes:
+   `python -m open_sol run examples/mechanics/truss_bridge_modes.json --html`.
 
    `python -m open_sol describe templates` lists every template key; `describe <type>` documents one physics,
    feature or study type. Exit codes: 0 ok, 1 model / run failure, 2 usage.

@@ -118,9 +118,36 @@ _BETA_L = (1.8751040687119611, 4.6940911329739303, 7.8547574382376126)
 _MODE_TOLERANCE = 1e-5
 
 
+_SHAPE_TOLERANCE = 1e-4      # mode_shapes: axis displacement / tip displacement
+_VOLUME_TOLERANCE = 1e-6     # mode_shapes: volume inside the drawn surface
+
+
+def surface_volume(shapes) -> float:
+    """Volume [m^3] a mode_shapes surface encloses: > 0 only for a closed one whose triangles all face outward."""
+    a, b, c = np.moveaxis(shapes['nodes'][shapes['triangles']], 1, 0)
+    return float(np.einsum('ij,ij->', a, np.cross(b, c)) / 6.0)
+
+
+def tube_axis(shapes, mode) -> tuple:
+    """(points, displacement), each (n, 3), of the member axes of a tube mode_shapes result: the mean of the four
+    corners of every drawn cross-section."""
+    return tuple(np.asarray(values, dtype=np.float64).reshape(-1, 4, 3).mean(axis=1)
+                 for values in (shapes['nodes'], shapes['displacement_re'][mode]))
+
+
+def cantilever_shape(beta_l, s) -> np.ndarray:
+    """Bending mode of a clamped-free beam at s = x / L, 1 at the tip."""
+    ratio = (math.cosh(beta_l) + math.cos(beta_l)) / (math.sinh(beta_l) + math.sin(beta_l))
+
+    def shape(z):
+        return np.cosh(z) - np.cos(z) - ratio * (np.sinh(z) - np.sin(z))
+    return shape(beta_l * np.asarray(s)) / shape(beta_l)
+
+
 def _modes_specs():
     return {'modes': _spec('beam cantilever natural frequencies', _MODE_CELLS, {},
-                           [FeatureSpec('root', 'fixed', ['x_lo']), FeatureSpec('modes', 'resonance_table')],
+                           [FeatureSpec('root', 'fixed', ['x_lo']), FeatureSpec('modes', 'resonance_table'),
+                            FeatureSpec('shapes', 'mode_shapes')],
                            StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': len(_BETA_L)}))}
 
 
@@ -134,8 +161,17 @@ def _check_modes(results_by_name):
     measured = sorted(float(row[1]) for row in rows)[:len(expected)]
     errors = {f'f_{n}': abs(value / reference - 1.0)
               for n, (value, reference) in enumerate(zip(measured, expected), start=1)}
-    return scaled_worst_result(errors, {name: _MODE_TOLERANCE for name in errors}, frequency_expected=expected,
-                               frequency_measured=measured)
+    tolerances = {name: _MODE_TOLERANCE for name in errors}
+    shapes = results_by_name['modes'].result(_PHYSICS, 'shapes')
+    order = np.argsort(shapes['frequency'])
+    for n, beta_l in enumerate(_BETA_L, start=1):
+        points, motion = tube_axis(shapes, order[n - 1])
+        exact = cantilever_shape(beta_l, points[:, 0] / length)
+        errors[f'shape_{n}'] = float(np.abs(motion[:, 1] * np.sign(motion[-1, 1]) - exact).max())
+        tolerances[f'shape_{n}'] = _SHAPE_TOLERANCE
+    errors['drawn volume'] = abs(surface_volume(shapes) / (_AREA * length) - 1.0)
+    tolerances['drawn volume'] = _VOLUME_TOLERANCE
+    return scaled_worst_result(errors, tolerances, frequency_expected=expected, frequency_measured=measured)
 
 
 # ---- beam_euler_buckling: pinned at x_lo, roller at x_hi, compressed by F_x = -P at x_hi (40 cells): load factors
@@ -244,8 +280,9 @@ BEAM_CASES = (
         name='beam_cantilever_modes',
         label='Beam: cantilever natural frequencies',
         description=('A clamped-free steel beam (40 Hermite cells): the first three bending frequencies against '
-                     f'(beta_n L)^2 sqrt(E I / (rho A L^4)) / (2 pi), within {_MODE_TOLERANCE:g}. measured = error in '
-                     'tolerance units, tolerance 1.'),
+                     f'(beta_n L)^2 sqrt(E I / (rho A L^4)) / (2 pi), within {_MODE_TOLERANCE:g}, and the mode_shapes '
+                     f'surface: its axis against the exact mode shapes, within {_SHAPE_TOLERANCE:g} of the tip '
+                     'displacement, and its enclosed volume A L. measured = error in tolerance units, tolerance 1.'),
         specs=_modes_specs, check=_check_modes),
     SelfTestCase(
         name='beam_euler_buckling',

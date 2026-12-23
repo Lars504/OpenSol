@@ -7,17 +7,17 @@ import re
 from ..core.local_data import local_data_folder
 
 MODE_PAGE_ASK_BYTES = 50e6   # the page of a mode animation: above this much mode data the user picks groups
-VIEW_IN_BROWSER_TIP = ('Open the shown field in the web browser, to turn, zoom and colour it: a 2D map or the 3D cut planes '
-                       'in place; stored snapshots become frames (time snapshots play). A DFT map shown from the DFT tab '
+VIEW_IN_BROWSER_TIP = ('Open the shown field in the web browser, to turn, zoom and colour it: a 2D map or the 3D cut '
+                       'planes in place; stored snapshots become frames (time snapshots play). A DFT map shown from the DFT tab '
                        'opens its intensity at every monitored frequency; a field of a physics that computes mode '
-                       'shapes opens the mode animation beside the band diagram. The page is self-contained; opening '
-                       'the same field again overwrites it, so save a copy from the browser to keep it. Needs a '
+                       'shapes opens the mode animation beside the mode frequencies. The page is self-contained; '
+                       'opening the same field again overwrites it, so save a copy from the browser to keep it. Needs a '
                        'finished run.')   # the Qt canvas button and the Qt Results Field tab's
 # the web GUI: the same page in the Viewer tab of the View column (its canvas and Field tab buttons, the tab's notes)
 RESULTS_VIEWER_TIP = ('Show the shown field in the Viewer tab (left of the Model tab), to turn, zoom, colour and animate '
                       'it: a 2D map or the 3D cut planes in place; stored snapshots become frames (time snapshots '
                       'play). A DFT map shown from the DFT tab shows its intensity at every monitored frequency; a field '
-                      'of a physics that computes mode shapes shows the mode animation beside the band diagram. Needs '
+                      'of a physics that computes mode shapes shows the mode animation beside the mode frequencies. Needs '
                       'a finished run.')
 RESULTS_VIEWER_EMPTY = ('A finished run shows its field here, to turn, zoom, colour and animate: choose another in '
                         'the Field list (or press Show in viewer on the Results Field tab).')

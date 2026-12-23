@@ -1,5 +1,5 @@
 """Headless quickstart (no GUI): template -> check (CPU) -> run (GPU) -> Results, the path agents use. The CLI
-equivalent: python -m open_sol check model.json, then python -m open_sol run model.json --figures."""
+equivalent: python -m open_sol check model.json, then python -m open_sol run model.json --figures --html."""
 
 import os
 import sys
@@ -19,8 +19,10 @@ if report['n_errors']:
                        if issue['level'] == 'error'))
 print(f"check: {report['status']}, {report['mesh']['n_cells']:,} cells, ~{report['study']['n_steps']} steps")
 
-with api.run(spec, out_dir='headless_run_out', figures=True) as results:   # summary.json, log.txt, results.npz
+# summary.json, log.txt, results.npz, figures/ and an interactive web page (animated modes of an eigenfrequency study)
+with api.run(spec, out_dir='headless_run_out', figures=True, html=True) as results:
     print(f'run: {results.status}; fields {results.field_names()}; results {results.result_names()}')
+    print(f"web page: {results.summary()['files']['pages']}")
     flux = results.result('em.transmitted_flux')   # dict: wavelength [m], power ({flux['unit']})
     peak = int(np.argmax(flux['power']))
     print(f"transmitted flux peaks at {flux['wavelength'][peak] * 1e9:.0f} nm ({flux['unit']})")

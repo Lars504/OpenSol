@@ -124,6 +124,7 @@ class ResultsData:
     log_lines: list = field(default_factory=list)
     spec: ModelSpec | None = None
     figure_files: list = field(default_factory=list)    # relative 'figures/<name>.png'
+    page_files: list = field(default_factory=list)      # web pages run(html=) wrote: names in the directory, else paths
     meshes: dict = field(default_factory=dict)          # mesh name -> {kind, arrays} (Session.mesh_arrays; meshes.npz)
 
 
@@ -238,7 +239,8 @@ def save_results(directory, data, save_arrays=True, written_files=None):
     (directory / SUMMARY_FILE).unlink(missing_ok=True)   # until the new one lands, no summary vouches for the files
     files = {'summary': SUMMARY_FILE, 'log': LOG_FILE, 'arrays': _ARRAYS_FILE if save_arrays else None,
              'meshes': _MESHES_FILE if save_arrays and data.meshes else None,
-             'model': _MODEL_FILE if data.spec is not None else None, 'figures': list(data.figure_files)}
+             'model': _MODEL_FILE if data.spec is not None else None, 'figures': list(data.figure_files),
+             'pages': list(data.page_files)}
     files['exports'] = _write_exports(directory, data.results)   # e.g. Touchstone .sNp of a touchstone feature
     if isinstance(data.summary.get('convergence'), dict):   # S7.7 mesh refinement report, also in summary.json
         write_json(directory / _CONVERGENCE_FILE, data.summary['convergence'], atomic=False)
@@ -352,7 +354,8 @@ def load_results(directory):
     directory = Path(directory)
     summary = load_summary(directory)
     files = summary.get('files') if isinstance(summary.get('files'), dict) else {}
-    data = ResultsData(summary=summary, figure_files=list(files.get('figures') or []))
+    data = ResultsData(summary=summary, figure_files=list(files.get('figures') or []),
+                       page_files=list(files.get('pages') or []))
     if files.get('arrays') and (directory / files['arrays']).is_file():
         _read_arrays(directory / files['arrays'], data)
     if files.get('meshes') and (directory / files['meshes']).is_file():

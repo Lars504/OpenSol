@@ -22,7 +22,7 @@ from ..model.analytic import (built_parameters, curve_error, feature_curve_sampl
 from ..model.builder import build as build_model
 from ..model.conservation import conservation_messages, conservation_record
 from ..model.expressions import error_message
-from ..model.schema import Issue, get_registry, node_label, solver_backend
+from ..model.schema import Issue, get_registry, node_label, solver_backend, with_gui_run_features
 from ..model.study import (LIVE_UPDATE_PARAM, BuildFailed, Built, LiveFrame, LiveResults, LogEvent, Progress,
                            RunControl, StudyFailed, StudyFinished, StudyStarted, SweepStep, field_meshes,
                            release_session, run_study, tick_count_text)
@@ -51,11 +51,13 @@ class RunError(Exception):
 
 # ---- run ----
 def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, save_arrays=True,
-        parameters=None, backend=None, snapshots=True) -> 'Results':
+        parameters=None, backend=None, snapshots=True, html=False) -> 'Results':
     """Build + run a spec on this thread, blocking (never next to a GUI BackendWorker in one process) -> Results;
     progress: callable(event) or True (ProgressPrinter to stdout); parameters {name: expression} and backend ('auto' |
     'gpu' | 'cpu': solver_defaults.backend) override the model (kept in model.json); snapshots False stores only the
-    final state (StudyType.final_state_settings, not kept in model.json). With out_dir it always writes
+    final state (StudyType.final_state_settings, not kept in model.json). html True (<out_dir>/<name>.html) or a path:
+    writes the web page of Results.export_html() while the run is live; an eigenfrequency run without a mode_shapes
+    feature gets one (schema.with_gui_run_features, kept in model.json). With out_dir it always writes
     summary.json + log.txt (a failed report write: status 'failed'); without, a failed build re-raises, a failed run raises RunError (no GPU budget: RuntimeError)."""
     if progress is True:
         progress = ProgressPrinter()
@@ -90,6 +92,9 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
             spec_issues = [Issue('error', ('parameters',), error_message(exc))]
             setup_failure = f'invalid parameter override: {spec_issues[0].message}'
             collector.add_line('error', setup_failure)
+        else:
+            if html:
+                input_spec = with_gui_run_features(input_spec, get_registry())
     budget_error = _log_device(collector, solver_backend(input_spec) if input_spec is not None
                                else default_backend_name())
     if budget_error is not None and setup_failure is None:   # never run without a pool limit
@@ -117,7 +122,7 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
         outcome = _RunOutcome(status, message, traceback_text,
                               final.summary if isinstance(final, StudyFinished) else None, issues,
                               _model_file(spec), wall_time)
-        _post_run(results, outcome, collector, figures, save_arrays, written_files)
+        _post_run(results, outcome, collector, figures, save_arrays, written_files, html)
     except KeyboardInterrupt as exc:
         gpu_memory.drop_exception_frames(exc)
         interrupted = exc
@@ -462,9 +467,9 @@ def _log_device(collector, backend='gpu'):
 
 
 # ---- post-run stage: summary, host cache, figures, save ----
-def _post_run(results, outcome, collector, figures, save_arrays, written_files):
-    """Summary + host cache, figures and save. With out_dir a failure here becomes a minimal summary.json + log.txt;
-    without, it propagates after the session was closed."""
+def _post_run(results, outcome, collector, figures, save_arrays, written_files, html=False):
+    """Summary + host cache, figures, web page and save. With out_dir a failure here becomes a minimal summary.json +
+    log.txt; without, it propagates after the session was closed."""
     out_dir = results.out_dir
     stage_exception, failure_text, failure_traceback = None, None, ''
     try:
@@ -473,6 +478,8 @@ def _post_run(results, outcome, collector, figures, save_arrays, written_files):
         results._data.summary = _run_summary(results, outcome, collector, stack_dft)
         if figures:
             _render_figures(results, collector)
+        if html:
+            _write_web_page(results, collector, html)
         if out_dir is not None:
             results._save(out_dir, save_arrays, written_files)
     except Exception as exc:
@@ -871,12 +878,35 @@ def _render_figures(results, collector):
     data.summary['warnings'] = list(collector.warnings)
 
 
+def _write_web_page(results, collector, html):
+    """run(html=): the default page of a live run (Results.export_html without what) to the path html, True:
+    <out_dir>/<Results.page_file_name>; listed in summary files.pages. A failure is logged, not raised."""
+    data = results._data
+    if not results.is_live:
+        collector.add_line('warning', 'web page not written: the run has no results')
+    elif html is True and results.out_dir is None:
+        collector.add_line('warning', 'web page not written: html=True needs out_dir (or give a path)')
+    else:
+        try:
+            what = results.default_page()
+            path = Path(results.out_dir) / results.page_file_name(what) if html is True else Path(html)
+            written = Path(results.export_html(path, what))
+        except Exception as exc:   # a page must not cost the report
+            collector.add_line('warning', f'web page not written: {_error_text(exc)}')
+        else:
+            inside = results.out_dir is not None and written.parent.resolve() == Path(results.out_dir).resolve()
+            data.page_files.append(written.name if inside else str(written.resolve()))
+            collector.add_line('info', f'web page of {what}: {written}')
+    data.summary['warnings'] = list(collector.warnings)
+
+
 def _write_fallback_report(out_dir, status, message, errors, traceback_text, written_files, figure_files,
                            log_lines):
     """Minimal summary.json (plain values only) + log.txt after a post-run failure or an interrupt, returned; 'files'
     lists only what save_results wrote in this run. Never raises: an unwritable out_dir is noted in errors, files None."""
     files = {'summary': SUMMARY_FILE, 'log': LOG_FILE, 'arrays': written_files.get('arrays'),
-             'meshes': written_files.get('meshes'), 'model': written_files.get('model'), 'figures': list(figure_files)}
+             'meshes': written_files.get('meshes'), 'model': written_files.get('model'), 'figures': list(figure_files),
+             'pages': []}
     summary = {'open_sol_version': __version__, 'status': status, 'message': message, 'errors': list(errors),
                'traceback': traceback_text, 'files': files}
     try:   # log.txt first: summary.json names it

@@ -13,7 +13,8 @@ from ...model.definition_helpers import merged_materials, validate_points_inside
 from ...model.geometry import expand_entities
 from ...model.schema import (EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
                              FeatureType, Issue, Param, PhysicsType, feature_path)
-from .definition_beam import _RHO_PARAM, _SETTINGS as _BEAM_SETTINGS, _time_function, resonance_table_feature
+from .definition_beam import (_RHO_PARAM, _SETTINGS as _BEAM_SETTINGS, _time_function, mode_shapes_feature,
+                              resonance_table_feature)
 from .definition_buckling import buckling_table_feature
 from .definition_common import background_context, plain_value, solid_study
 from .frame import (DISPLACEMENT_NAMES, DISPLACEMENT_UNITS, FIELD_INFOS, FORCE_NAMES, FORCE_UNITS, MEMBER_KINDS,
@@ -357,6 +358,9 @@ _FEATURES = (
                             'at the element ends, space, state_label.',
                 apply=_apply_marker, result=_frame_shape_result, grids=(TENSOR_MESH,)),
     resonance_table_feature((TENSOR_MESH,)),
+    mode_shapes_feature((TENSOR_MESH,), 'every element a square tube of the section area, its half width clipped to '
+                                        '0.2 % - 5 % of the frame size so that slender members stay visible; released '
+                                        'ends turn by their own rotation'),
     buckling_table_feature((TENSOR_MESH,)),
 )
 

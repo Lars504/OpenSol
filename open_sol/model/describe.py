@@ -867,13 +867,18 @@ _RESULTS_NOTES = (
         'with coarser curves) -> time_profiles/time_profile_<backend>.json next to the package (OPEN_SOL_PROFILE_DIR '
         'overrides the folder); default every available backend (cpu, and gpu when a CUDA device answers); prints '
         'each task\'s wall time and the stored profile\'s.',
-        'run MODEL.json [--out DIR] [--figures] [--max-wall-time S] [--no-arrays] [--set NAME=EXPR ...] [--backend '
-        'auto|gpu|cpu] [--json]: build and run on the model\'s backend (GPU or CPU) -> summary.json, log.txt, '
+        'run MODEL.json [--out DIR] [--figures] [--html [FILE]] [--max-wall-time S] [--no-arrays] '
+        '[--set NAME=EXPR ...] [--backend auto|gpu|cpu] [--json]: build and run on the model\'s backend (GPU or CPU) -> summary.json, log.txt, '
         'results.npz (not with --no-arrays), model.json (the model as given) and '
         'figures/*.png (with --figures: <key>.png per saved field and feature result, derived_<plot>.png per '
         'derived curve plot, <result>_vs_<column or row>.png per table x_column of its curves, curve_<name>.png per '
         'line curve, scene_3d.png for a 3D model: perspective picture of the objects with the first saved field on '
-        'the x, y and z cut planes through the window middle); --max-wall-time stops cleanly with status timeout and '
+        'the x, y and z cut planes through the window middle); --html writes a self-contained web page to turn, colour '
+        'and animate in a browser (default <out>/<model stem>_modes.html or <model stem>_<field>.html): the animated '
+        'mode shapes of an eigenfrequency study (solid_mechanics_3d on tetrahedra, beam, frame, plate, shell; a '
+        'mode_shapes feature is added when the model has none), else the first stored field, 3D with its volume views; '
+        'exit 1 when no page was written; without --html the last line printed is the command that gives the page; '
+        '--max-wall-time stops cleanly with status timeout and '
         'partial results.',
         'app MODEL.json [--out DIR] [--set NAME=EXPR ...] [--html [FILE]] [--points N] [--max-wall-time S] '
         '[--backend auto|gpu|cpu] [--list] [--json]: the app of a model with an app section (ModelSpec.app; exit 2 '
@@ -898,8 +903,9 @@ _RESULTS_NOTES = (
         'scene_3d.png with its saved cut planes: the mid-height z cut and the stored cuts of the last snapshot) -> '
         'show.json. A 3D model file with --figures gets <out>/figures/scene_3d.png, the objects only (CPU, no run; '
         'api.scene_figure). --html [FILE] (results directory) writes the self-contained web page of --what NAME '
-        '(Results.export_html: a field, a dft_fields or a mode_shapes result; default the only mode_shapes result) '
-        'to <out>/<model stem>_<what>.html (_modes.html without --what; a field page carries the model objects, '
+        '(Results.export_html: a field, a dft_fields or a mode_shapes result; default the only mode_shapes result, else '
+        'the first stored field) to <out>/<model stem>_<what>.html (_modes.html for mode shapes; a field page '
+        'carries the model objects, '
         'shown or hidden on the page, unless --no-geometry; a mode page takes the kept stress / strain, --fields '
         'stress,strain | stress | strain | none choosing them); exit 1 when there is nothing to show.',
         '--set NAME=EXPR (repeatable) replaces the expression of the model parameter NAME for this command only (the '
@@ -1228,7 +1234,8 @@ _RESULTS_NOTES = (
         '(frequency_domain only: null without an em_fdtd_* physics, else {steps, simulated_time [s], stop_reason '
         'decayed | max_duration | cancelled, final_energy_ratio (window field energy / its peak at the end), '
         'source_end [s]} of the harmonic FDTD pulse), files {summary, log, arrays (results.npz or null), meshes '
-        '(meshes.npz or null), model (model.json or null), figures ["figures/<name>.png"], exports [file names written '
+        '(meshes.npz or null), model (model.json or null), figures ["figures/<name>.png"], pages [web pages of run '
+        '--html], exports [file names written '
         'from feature results, e.g. the Touchstone <feature>.sNp of an sparameters feature or of an em_fdfd_3d '
         'touchstone feature]}.',
         'status failed: see message (an out-of-GPU-memory failure says so and names the budget and the remedies), '
@@ -1294,6 +1301,7 @@ _RESULTS_NOTES = (
         'Built-in cases, run first: templates_validate (every template validates without errors), '
         'examples_validate (every examples/**/*.json of a repository checkout loads and validates without errors), '
         f'api_reference_current ({REFERENCE_FILE} and {TEMPLATES_FILE} equal the text describe generates), '
+        'describe_topics (describe answers every topic it lists), '
         'import_contracts (every package import keeps the layering rules of model/import_contracts.py) and '
         'structure_index_current (the repository module index equals the text generated from the module '
         'docstrings); they run in the light, heavy and all subsets and appear in each of their report files; a '
@@ -1478,10 +1486,13 @@ _RESULTS_NOTES = (
         'an aperture macro, several GDS top cells without cell, a DXF or STL without unit) or an option that does '
         'not fit.',
         'run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, save_arrays=True, '
-        'parameters=None, backend=None, snapshots=True) -> Results: '
+        'parameters=None, backend=None, snapshots=True, html=False) -> Results: '
         'blocking, runs on the calling thread on the model\'s backend (backend \'auto\' | \'gpu\' | \'cpu\' overrides '
         'solver_defaults.backend, kept in model.json); snapshots=False stores only the final state (time_dependent: '
-        'output_interval 0, n_snapshots 1; model.json keeps the model\'s values); progress(event) receives every '
+        'output_interval 0, n_snapshots 1; model.json keeps the model\'s values); html=True writes the web '
+        'page of Results.export_html() into out_dir (animated mode shapes of an eigenfrequency run, a mode_shapes '
+        'feature added when the model has none and kept in model.json; else the first stored field), a path to that '
+        'file; listed in summary files.pages, a warning when it could not be written; progress(event) receives every '
         'event except live frames. '
         'With out_dir it always writes summary.json and log.txt and never raises (except KeyboardInterrupt); '
         'without out_dir a failed build re-raises its exception (ModelError with .issues), a failed run raises '
@@ -1556,8 +1567,11 @@ _RESULTS_NOTES = (
         '2D or for an axis no snapshot holds when not live; live Cartesian 3D Results also put the whole field on '
         'the page, up to 60 kept GUI snapshots.',
         "  - what = a dft_fields result 'physics.feature': its intensity map per frequency.",
-        '  - what = a mode_shapes result (None = the only one): the complex mode shapes animated on the solid surface '
-        'beside the band diagram (a sweep: every successful value, abscissa k a / 2 pi of the Bloch wavenumber, '
+        '  - what = None: the only mode_shapes result, else the first stored field (Results.default_page()); ValueError '
+        'when an eigenfrequency run kept no mode shapes it could have (api.run(..., html=True) keeps them).',
+        '  - what = a mode_shapes result: the complex mode shapes animated on the solid surface (beam, frame, plate, '
+        'shell: on the drawn members / slab) beside the mode frequencies or the band diagram (a sweep: every '
+        'successful value, abscissa k a / 2 pi of the Bloch wavenumber, '
         'else the swept parameter), coloured by displacement or, with the kept stress / strain, stress, strain and '
         "energy measures; fields = a list of 'stress' / 'strain' (None = every kept one, ValueError for one not "
         'kept); max_bytes: viz.mode_player.ModePageTooLarge (a ValueError with .sizes per group) when the mode '
@@ -1719,6 +1733,23 @@ def describe(topic=None, as_dict=False, registry=None):
     return _reference_file_text(reference, registry)
 
 
+def topic_failures(registry=None) -> dict:
+    """{topic: error text} of the describe topics whose view cannot be made from the sections describe(topic) builds
+    (selftest describe_topics; the sections are built once, for all topics)."""
+    registry = get_registry() if registry is None else registry
+    reference = _checked_reference(registry)
+    failures = {}
+    for topic in describe_topics(registry):
+        sections = _topic_sections(registry, topic)
+        try:
+            view = _topic_view({key: reference[key] for key in reference if key in sections}, topic)
+            if not _markdown(_view_blocks(view, legend=True)).strip():
+                failures[topic] = 'empty text'
+        except Exception as exc:   # every failing topic is listed, not the first one only
+            failures[topic] = f'{type(exc).__name__}: {exc}'
+    return failures
+
+
 def reference_files(registry=None) -> dict:
     """{REFERENCE_FILE: describe(), TEMPLATES_FILE: the template JSON text}: what --update-reference writes and
     selftest api_reference_current compares."""
@@ -1844,7 +1875,7 @@ def _topic_sections(registry, topic) -> set:
     if topic in ('results', _SELFTESTS_TOPIC):
         return {'results', _SELFTESTS_TOPIC}
     if any(physics_type.name == topic for physics_type in registry.physics_types()):
-        return {'physics_types'}
+        return {'physics_types'}   # a coupling / study type of the same name yields to the physics (describe_topics)
     if '.' in topic:   # '<physics>.<feature>': the feature entry and its result kind's keys
         return {'physics_types', 'results'}
     return {'coupling_types', 'study_types'}
@@ -1853,26 +1884,24 @@ def _topic_sections(registry, topic) -> set:
 def _topic_view(reference, topic):
     """The part of the reference one topic covers, under its top-level key (a feature topic as
     {'physics_types': {physics: {'features': {feature: ...}}}}, its result kind's keys inlined as 'result_keys');
-    'selftests' as {'selftests': the results section's case list}; None for an unknown topic."""
+    'selftests' as {'selftests': the results section's case list}. reference needs only the topic's _topic_sections;
+    KeyError for a topic none of them holds."""
     if topic in _LEADING_TOPICS or topic in _TRAILING_TOPICS:
         return {topic: reference[topic]}
     if topic == _SELFTESTS_TOPIC:
         return {_SELFTESTS_TOPIC: reference['results']['selftests']}
+    for key in ('coupling_types', 'study_types'):
+        if topic in reference.get(key, ()) and topic not in reference.get('physics_types', ()):
+            return {key: {topic: reference[key][topic]}}
     physics_types = reference['physics_types']
     if topic in physics_types:
         return {'physics_types': {topic: physics_types[topic]}}
     physics_name, _, feature_name = topic.partition('.')
-    features = physics_types[physics_name]['features'] if physics_name in physics_types else {}
-    if feature_name in features:
-        feature_entry = dict(features[feature_name])
-        result_kind = feature_entry['result_kind']
-        if result_kind is not None:
-            feature_entry['result_keys'] = reference['results']['result_kinds'][result_kind]['keys']
-        return {'physics_types': {physics_name: {'features': {feature_name: feature_entry}}}}
-    for key in ('coupling_types', 'study_types'):
-        if topic in reference[key]:
-            return {key: {topic: reference[key][topic]}}
-    return None
+    feature_entry = dict(physics_types[physics_name]['features'][feature_name])
+    result_kind = feature_entry['result_kind']
+    if result_kind is not None:
+        feature_entry['result_keys'] = reference['results']['result_kinds'][result_kind]['keys']
+    return {'physics_types': {physics_name: {'features': {feature_name: feature_entry}}}}
 
 
 def _spec_classes():
@@ -2510,7 +2539,8 @@ def _header_blocks(topic_groups):
          'this file differs from it.'],
         ['Workflow: write the closest template (Templates) to a model JSON file with python -m open_sol template KEY '
          'model.json, edit it, run python -m open_sol check model.json (check.json), then python -m open_sol run '
-         'model.json --figures (summary.json, log.txt, figures/); --set NAME=EXPR changes a parameter for one check / '
+         'model.json --figures (summary.json, log.txt, figures/) or --html (a self-contained interactive web page: '
+         'animated vibration modes or the first stored field); --set NAME=EXPR changes a parameter for one check / '
          'run. Units are SI unless a unit says otherwise; every wavelength is a vacuum wavelength.'],
         ['More worked model files, many with an analytic reference, are in examples/<physics area>/*.json beside the '
          'package (examples/README.md; not part of this reference).'],

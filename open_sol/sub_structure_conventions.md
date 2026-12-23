@@ -33,5 +33,8 @@ state, no changelog.
 - Every figure of a run comes from ONE `Results._figure_jobs` (run figures=True and CLI `show <run dir> --figures`):
   a new figure kind goes there. App images are the exception: `model.app_outputs` draws them from the live session
   (shared with the GUI app form, which has no Results); `api.run_app` collects them before closing its Results.
+- Web pages: `run(html=)` writes while the session is live (only then a 3D page has its volume); its failure is a
+  warning, but CLI `run --html` exits 1. `run`, `show --html` and the closing hint share `Results.default_page`,
+  `page_file_name` and `page_hint`: change the choice there.
 - A new argument in `api/` / `__main__.py` is added to `model/describe.py` by hand (`api_reference_current` only
   compares the .md with describe's text), then `describe --update-reference`.

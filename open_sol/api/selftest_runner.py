@@ -14,7 +14,7 @@ from ..core import gpu_memory
 from ..io.model_io import load_model
 from ..io.results_io import json_safe, read_json, write_json
 from ..model.builder import ESTIMATE_FLOOR_BYTES, estimate_gap, estimate_verdict
-from ..model.describe import REFERENCE_FILE, REGENERATE_COMMAND, TEMPLATES_FILE, reference_files
+from ..model.describe import REFERENCE_FILE, REGENERATE_COMMAND, TEMPLATES_FILE, reference_files, topic_failures
 from ..model.estimates import estimate_model
 from ..model.import_contracts import check as check_import_contracts, rule_text
 from ..model.schema import TIME_DEPENDENT_STUDY, Issue, get_registry, solver_backend, solver_grid
@@ -28,8 +28,8 @@ from ..model.validate import validate
 from .common import API_REFERENCE_PATH, _as_spec, _error_text, _issue_record
 from .run_pipeline import _LIVE_RESULTS_WARNING_PATTERN, _final_state_only, run
 
-BUILTIN_SELFTESTS = ('templates_validate', 'examples_validate', 'api_reference_current', 'import_contracts',
-                     'structure_index_current')   # CPU, run first (a named run: only those named)
+BUILTIN_SELFTESTS = ('templates_validate', 'examples_validate', 'api_reference_current', 'describe_topics',
+                     'import_contracts', 'structure_index_current')   # CPU, run first (a named run: only those named)
 # report subset -> report file in out_dir; a run of subset 'all' writes the 'light' and the 'heavy' file, then the
 # examples run once (ANALYTIC_REPORT_FILE).
 SELFTEST_REPORT_FILES = {'light': 'selftest_report_light.json', 'heavy': 'selftest_report_heavy.json',
@@ -449,6 +449,18 @@ def _api_reference_case(registry, record):
     set_outcome(record, n_differing, 0, float(n_differing), 0.0, details)
     if messages:
         record['message'] = '; '.join(messages + [_REGENERATE_REFERENCE])
+
+
+@_builtin_case('describe_topics', 'Describe topics',
+               'describe answers every topic it lists (model sections, physics types and features, couplings, '
+               'studies, templates, results, selftests). error = number of failing topics, tolerance 0.')
+def _describe_topics_case(registry, record):
+    """Built-in case: model.describe.topic_failures is empty."""
+    failures = topic_failures(registry)
+    set_outcome(record, len(failures), 0, float(len(failures)), 0.0, {'failing': failures})
+    if failures:
+        first = next(iter(failures))
+        record['message'] = f'{len(failures)} describe topics fail, first {first}: {failures[first]}'
 
 
 @_builtin_case('import_contracts', 'Import contracts',

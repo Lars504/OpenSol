@@ -18,7 +18,7 @@ from ...model.definition_helpers import validate_points_inside
 from ...model.expressions import Expression, compile_expression
 from ...model.schema import (EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
                              DomainRequirements, FeatureType, Issue, Param, PhysicsType, feature_path)
-from .definition_beam import resonance_table_feature
+from .definition_beam import mode_shapes_feature, resonance_table_feature
 from .definition_buckling import buckling_table_feature
 from .definition_common import DENSITY_PARAM, background_context, plain_value, solid_study
 from .definition_structural_dynamics import (ENERGY_SCALARS_HELP, TIME_FACTOR_PARAM, dynamics_kwargs,
@@ -302,6 +302,8 @@ _FEATURES = tuple(
                 apply=_apply_probe, result=_probe_result, validate=validate_points_inside, grids=(TRIANGLE_MESH,)),
     energy_monitor_feature('shell'),
     resonance_table_feature((TRIANGLE_MESH,)),
+    mode_shapes_feature((TRIANGLE_MESH,), 'a closed slab of the shell thickness around the mapped surface'
+                                          ' (nodal normals)'),
     buckling_table_feature((TRIANGLE_MESH,)),
 )
 

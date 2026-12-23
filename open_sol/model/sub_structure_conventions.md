@@ -595,8 +595,9 @@ templates, describe. Current state, no changelog.
 - StudySpec.stored_fields [] (the default) stores every `session.available_fields()` entry in each snapshot
   (`_stored_field_keys`): a new renderer field must be readable after every study solve its `requires_study` allows,
   else every default run of that type fails at its first snapshot.
-- GUI run features (`FeatureType.gui_run_studies`, `schema.with_gui_run_features`): only a GUI Compute adds them, so
-  a headless run of the same spec has no such result; the tuple must mirror the feature's validate rule, else a GUI
+- GUI run features (`FeatureType.gui_run_studies`, `schema.with_gui_run_features`): a GUI Compute and `api.run(html=)` /
+  `run --html` add them; any other headless run of the same spec has no such result (`Results.default_page` then says
+  how to get it); the tuple must mirror the feature's validate rule, else a GUI
   Compute fails at a feature the tree does not show.
 - Snapshot solutions (`RunControl.keep_solutions`: GUI worker on, `api.run` / CLI / self-tests off): which solution a
   snapshot keeps per physics is `_SnapshotRecorder._solutions`, how it is read back `Session.snapshot_field` /

@@ -325,7 +325,8 @@ def _mode_key(results, key):
         keys = mode_shape_keys(results)
         if not keys:
             raise ValueError('the results hold no mode shapes: add a mode_shapes output feature to the solid '
-                             'physics (eigenfrequency study on a tetrahedron mesh) and compute again')
+                             '(tetrahedron mesh), beam, frame, plate or shell physics (eigenfrequency study) and '
+                             'compute again')
         if len(keys) > 1:
             raise ValueError(f"several mode_shapes results ({', '.join(keys)}): choose one")
         return keys[0]
@@ -441,7 +442,10 @@ def mode_player_from_results(results, path, key=None, title=None, subtitle=None,
         counts = f'{len(entries)} wavenumbers' if by_k else (f'{len(entries)} values of {sweep.get("parameter")}'
                                                               if by_parameter else 'one solve')
         subtitle = f'{physics}: {len(modes)} modes, {counts} (open_sol)'
-    dimensions = 2 if np.ptp(first['nodes'][:, 2]) == 0.0 else 3
+    # seen face-on: a flat body, or one no mode moves out of the x-y plane (a plane frame, a beam)
+    in_plane = np.ptp(first['nodes'][:, 2]) == 0.0 or not any(
+        np.any(entry[f'displacement_{part}'][..., 2]) for _, entry in entries for part in ('re', 'im'))
+    dimensions = 2 if in_plane else 3
     lattice = {} if axis is None else {'lattice_period': float(period[axis]),
                                        'lattice_axis': tuple(float(i == axis) for i in range(3))}
     return write_mode_player(path, first['nodes'], first['triangles'], modes, bands=bands, title=title,

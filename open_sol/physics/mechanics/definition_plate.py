@@ -14,7 +14,7 @@ from ...core.monitors import probe_result
 from ...model.definition_helpers import validate_points_inside
 from ...model.schema import (EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
                              FeatureType, Issue, Param, PhysicsType, feature_path)
-from .definition_beam import resonance_table_feature
+from .definition_beam import mode_shapes_feature, resonance_table_feature
 from .definition_buckling import buckling_table_feature
 from .definition_common import DENSITY_PARAM, background_context, solid_study
 from .definition_structural_dynamics import (ENERGY_SCALARS_HELP, TIME_FACTOR_PARAM, dynamics_kwargs,
@@ -163,6 +163,7 @@ _FEATURES = tuple(
                 apply=_apply_probe, result=_probe_result, validate=validate_points_inside, grids=(TRIANGLE_MESH,)),
     energy_monitor_feature('plate'),
     resonance_table_feature((TRIANGLE_MESH,)),
+    mode_shapes_feature((TRIANGLE_MESH,), 'a closed slab of the plate thickness'),
     buckling_table_feature((TRIANGLE_MESH,)),
 )
 

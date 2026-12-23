@@ -480,8 +480,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   A new static solve must use `_static_correction` / these hooks, never `operator` or `_solve_free` directly, and its
   factor is never handed to a pencil (another pattern). geometric_nonlinearity keeps that state linear there
   (`_linear_static_only`): a phased / stretched pencil has no tangent form.
-- mode_shapes (a GUI Compute adds one in the modal studies: model sub file "GUI run features") has no memory estimate:
-  r x n_surface x 24 B per value, a fraction of the eigenvectors the eigen items count (a sweep keeps one per value in
+- mode_shapes (a GUI Compute and run --html add one in the modal studies: model sub file "GUI run features") has no
+  memory estimate: r x n_surface x 24 B per value, a fraction of the eigenvectors the eigen items count (a sweep keeps one per value in
   results.npz). A new derived quantity belongs on the page (viz mode_player), a new linear field (e.g. E / D) in
   `mode_surface_tensors`. Its `window` (mesh.window, no PML shell) places the page's mirror planes, never the node
   bounds. solid_fem3d_bloch_mode_shapes pins the phase convention (the opposite sign fails by O(1)).
@@ -688,6 +688,14 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   `add_contact_pair` raises, the 3D rigid_contact feature has no such params). Lifting friction to 3D needs a 2D
   tangent basis (s vector, vector return map) in the protocol. No 3D contact refreshes candidates, so the 3D
   assembler never sees `set_extra_groups`; the shared settings' contact help mentions friction for both types.
+
+## Structural mode shapes (`structural_modes.py`: beam, frame, plate, shell)
+- `mode_shapes_feature` (definition_beam) needs a solver with `mode_surface()` and an `eigen_solve` whose resonances
+  hold full solution vectors. The surface is a drawing (tubes, slabs), closed and outward: the mode self-tests check its
+  enclosed volume, and its displacement against the exact shapes.
+- `DISPLAY_HALF_WIDTHS` clips the drawn member width only; never read a section constant back from the surface.
+- Truss bars turn with their chord, not with the node rotations (`line_fem.member_curves(truss=)`, shared with
+  frame_figure).
 
 ## Beam (type beam; `beam.py`, `definition_beam.py`; 1D models)
 - Beam, plate and shell constructors end with `self.prepare(domain)`: features apply right after create (supports
