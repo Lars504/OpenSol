@@ -1,0 +1,89 @@
+{
+  "title": "Photodiode: responsivity, shot noise and noise-equivalent power beside background light and an amplifier (analytic)",
+  "description": "Smallest light power a reverse-biased p-i-n photodiode can detect: one frequency response gives its responsivity and the noise of its current.\n\n### Model\n- 1D p-i-n diode along x, reverse bias `V_R` = 10 V, both kinds of light absorbed uniformly in the intrinsic layer, negligible dark generation. Constant mobilities, illustrative numbers.\n- `signal` (generation of the power `P_s`) has the AC factor 1: `photocurrent` (small_signal_response of the cathode) is the current amplitude for a signal modulated by its full power. `background` (power `P_bg`) is constant.\n- `noise` (device_noise of the cathode) gives the noise of the current of both.\n- `sensor` (noise_equivalent_input) divides noise by responsivity and adds the thermal noise of the load `R_L`.\n- Width: the drawing is a strip of height `Ly`; a detector of the area `A_det` is this strip with the width `W_dev` = A_det / Ly along z. A 2D model gives results per metre of this width: the current in A/m and the power of its noise in A^2/(Hz m), because the noise of independent parts of the width adds in power. So the derived curves multiply **both** by `W_dev` once (the noise power not by its square): `responsivity` = photocurrent x W_dev / P_s [A/W], `current_noise` = series `total` of `noise` x W_dev [A^2/Hz].\n\n### Analytic\n- Every pair is collected: R = eta q / (h f), current I = R (P_s + P_bg).\n- Photons arriving at random give full shot noise 2 q I, the load adds 4 k_B T / R_L.\n- Noise-equivalent power NEP = sqrt(2 q I + 4 k_B T / R_L) / R [W/sqrt(Hz)]; the shot noise of the signal alone would give the quantum limit sqrt(2 h f P_s / eta).\n- Detection limit in the band `f_1` .. `f_2`: 3 NEP sqrt(f_2 - f_1).\n- White far below the inverse transit time of the carriers (2 ps for the holes): the sweep ends at 1 GHz, where the thermal noise of the doped layers through the junction capacitance has added 5e-4.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `I_total` | current of the device [A] | 5e-5 |\n| `R_0` | responsivity at 1 MHz [A/W] | 1e-5 |\n| `nep` | noise-equivalent power at 1 MHz | 1e-5 |\n| `detection_limit` | 3 standard deviations in the band [W] | 1e-5 |\n\n### Sweep tab\n`nep` over `P_bg`: from the noise of the load to the noise of the background, which grows as the square root of its power.\n\n### Derived curves tab\n`current_noise` against 2 q I: 1e-5 at low frequency, 5e-4 at 1 GHz.\n\n### Curves & tables tab\n`sensor`: the parts `from_current_noise` and `from_white` (load) of the noise-equivalent power add as squares.",
+  "version": 1,
+  "parameters": [
+    {"name": "P_bg", "expression": "10*P_s", "description": "absorbed power of the constant background light [W]; swept"},
+    {"name": "P_s", "expression": 1e-6, "description": "power of the signal light [W]"},
+    {"name": "lam", "expression": "850*nm", "description": "wavelength of the light [m]"},
+    {"name": "eta", "expression": 0.8, "description": "fraction of the photons absorbed in the intrinsic layer"},
+    {"name": "A_det", "expression": "(100*um)**2", "description": "area of the detector [m^2]"},
+    {"name": "R_L", "expression": 1e4, "description": "load resistance at the input of the amplifier [ohm]"},
+    {"name": "V_R", "expression": 10.0, "description": "reverse bias [V]"},
+    {"name": "T_lat", "expression": 300.0, "description": "temperature of diode and load [K]"},
+    {"name": "f_1", "expression": "10*MHz", "description": "lowest frequency of the measured band [Hz]"},
+    {"name": "f_2", "expression": "110*MHz", "description": "highest frequency of the measured band [Hz]"},
+    {"name": "dx_cell", "expression": "5*nm", "description": "cell size [m]"},
+    {"name": "Ly", "expression": "2*dx_cell", "description": "height of the drawn strip [m]; two cells, a 1D problem"},
+    {"name": "w_pad", "expression": "2*dx_cell", "description": "width of each contact [m]"},
+    {"name": "w_doped", "expression": "100*nm", "description": "thickness of the p and n layers with their contacts [m]"},
+    {"name": "W_i", "expression": "1*um", "description": "thickness of the intrinsic layer [m]"},
+    {"name": "Lx", "expression": "2*w_doped + W_i", "description": "model length [m]"},
+    {"name": "W_dev", "expression": "A_det/Ly", "description": "width along z that gives the strip the area of the detector [m]"},
+    {"name": "pairs", "expression": "eta*lam/(h_const*c_const*A_det*W_i)", "description": "pairs per volume and joule of light [1/(m^3 J)]"},
+    {"name": "R_ref", "expression": "eta*e_const*lam/(h_const*c_const)", "description": "responsivity eta q / (h f) [A/W]"},
+    {"name": "S_load", "expression": "4*kB_const*T_lat/R_L", "description": "thermal current noise of the load [A^2/Hz]"},
+    {"name": "NEP_ref", "expression": "sqrt(2*e_const*R_ref*(P_s + P_bg) + S_load)/R_ref", "description": "noise-equivalent power [W/sqrt(Hz)]"}
+  ],
+  "domain": {"size_x": "Lx", "size_y": "Ly"},
+  "geometry": [
+    {"name": "p_layer", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "w_doped", "y1": "Ly"}},
+    {"name": "n_layer", "kind": "rectangle", "params": {"x0": "w_doped + W_i", "y0": 0.0, "x1": "Lx", "y1": "Ly"}},
+    {"name": "intrinsic", "kind": "rectangle", "params": {"x0": "w_doped", "y0": 0.0, "x1": "w_doped + W_i", "y1": "Ly"}},
+    {"name": "anode_pad", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "w_pad", "y1": "Ly"}},
+    {"name": "cathode_pad", "kind": "rectangle", "params": {"x0": "Lx - w_pad", "y0": 0.0, "x1": "Lx", "y1": "Ly"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "semiconductor_material", "library": null,
+     "properties": {"n_intrinsic": 1e+16, "mobility_n": 0.135, "mobility_p": 0.048, "eps_dc": 11.7, "lifetime": 1.0},
+     "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {"name": "semiconductor", "type": "drift_diffusion",
+     "settings": {"temperature": "T_lat", "max_bias_step": 1.0, "max_iterations": 100},
+     "features": [
+       {"name": "p_doping", "type": "doping", "selection": ["p_layer"], "params": {"acceptors": 1e+24}, "enabled": true},
+       {"name": "n_doping", "type": "doping", "selection": ["n_layer"], "params": {"donors": 1e+24}, "enabled": true},
+       {"name": "anode", "type": "ohmic_contact", "selection": ["anode_pad"], "params": {"voltage": 0.0}, "enabled": true},
+       {"name": "cathode", "type": "ohmic_contact", "selection": ["cathode_pad"], "params": {"voltage": "V_R"}, "enabled": true},
+       {"name": "signal", "type": "generation", "selection": ["intrinsic"], "params": {"rate": "pairs*P_s", "ac_factor": 1.0}, "enabled": true},
+       {"name": "background", "type": "generation", "selection": ["intrinsic"], "params": {"rate": "pairs*P_bg"}, "enabled": true},
+       {"name": "photocurrent", "type": "small_signal_response", "selection": [], "params": {"quantity": "cathode"}, "enabled": true},
+       {"name": "noise", "type": "device_noise", "selection": [], "params": {"terminal": "cathode"}, "enabled": true},
+       {"name": "sensor", "type": "noise_equivalent_input", "selection": [],
+        "params": {"responsivity_source": "derived_curve", "responsivity_curve": "responsivity", "input_unit": "W",
+                   "output_unit": "A", "noise_curves": ["current_noise"], "white_level": "S_load",
+                   "measurement": "bandwidth", "band_min": "f_1", "band_max": "f_2", "sigma_multiple": 3.0},
+        "enabled": true}
+     ],
+     "every": 1}
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": "dx_cell"},
+  "study": {"type": "frequency_response",
+            "settings": {"frequency_start": "1*MHz", "frequency_stop": "1*GHz", "n_frequencies": 4, "log_spacing": true,
+                         "snapshots": "last"},
+            "stored_fields": ["semiconductor.N"],
+            "sweep": {"parameter": "P_bg", "values": [0.0, 1e-6, 1e-4, 1e-5]}},
+  "derived_values": [
+    {"name": "I_total", "expression": "semiconductor_current_cathode*W_dev", "selection": [], "operation": "mean",
+     "reference": "R_ref*(P_s + P_bg)", "tolerance": 0.0002},
+    {"name": "R_0", "expression": "responsivity", "selection": [], "operation": "at", "source": "semiconductor.sensor",
+     "at": "1*MHz", "reference": "R_ref", "tolerance": 0.0002},
+    {"name": "nep", "expression": "noise_equivalent_input", "selection": [], "operation": "at",
+     "source": "semiconductor.sensor", "at": "1*MHz", "reference": "NEP_ref", "tolerance": 0.0002},
+    {"name": "detection_limit", "expression": "detection_limit", "selection": [], "operation": "last",
+     "source": "semiconductor.sensor", "reference": "3*NEP_ref*sqrt(f_2 - f_1)", "tolerance": 0.0002}
+  ],
+  "derived_curves": [
+    {"name": "responsivity", "inputs": {"H": "semiconductor.photocurrent:abs"}, "expression": "H*W_dev/P_s",
+     "label": "Responsivity", "unit": "A/W", "log_x": true},
+    {"name": "current_noise", "inputs": {"S": "semiconductor.noise:total"}, "expression": "S*W_dev",
+     "label": "Noise power of the current", "unit": "A^2/Hz", "log_x": true, "reference": "2*e_const*R_ref*(P_s + P_bg)",
+     "tolerance": 0.001}
+  ],
+  "analytic_curves": [
+    {"name": "nep_curve", "target": "sweep", "expression": "NEP_ref", "tolerance": 0.0002, "series": "nep"}
+  ]
+}
