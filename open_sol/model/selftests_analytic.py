@@ -1639,6 +1639,17 @@ ANALYTIC_SELFTEST_CASES = (
         check=_core_circuit_check('check_foster_network'),
         max_wall_time=10.0),
     SelfTestCase(
+        name='mna_coupled_lines_export',
+        label='Electrical circuits: coupled transmission lines, S parameters and the ladder subcircuit',
+        description='CPU checks of core.transmission_lines.CoupledLines (no model run): two unlike lossy coupled lines '
+                    'half a wavelength long; the impedances of their S parameters against the matrix exponential of '
+                    'the line equations (1e-9; 1e-6 where the line is nearly open), the modes against the eigenvalue '
+                    'equation, and an AC sweep of the R, L, C, G ladder against the exact scattering (second order in '
+                    'the cell). error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_core_circuit_check('check_coupled_lines'),
+        max_wall_time=10.0),
+    SelfTestCase(
         name='mna_source_breakpoints',
         label='Electrical circuits: PULSE / PWM values, period means, breakpoints and their landing',
         description='CPU checks of core.circuit_sources and circuit_transient (no model run): PULSE values on every '

@@ -386,6 +386,54 @@ def check_foster_network(add):
     add('settles_at_the_resistance', settled <= 1e-14, settled, tolerance=1e-14)
 
 
+_LADDER_TOLERANCE = 1.3e-2   # 10 cells of theta = 2 pi / 20, each theta^3 / 24 off in phase
+
+
+def check_coupled_lines(add):
+    """transmission_lines.CoupledLines of two unlike lossy lines: S parameters against the matrix exponential of the
+    line equations, and the ladder subcircuit's open-circuit impedances against them. add as check_foster_network."""
+    import scipy.linalg
+    from .circuit_transient import ac_sweep
+    from .touchstone import s_to_z
+    from .transmission_lines import CoupledLines
+
+    frequency = np.array([1e6, 1e9, 1e10])
+    root = np.sqrt(frequency / 1e9)[:, None, None]
+    lines = CoupledLines(
+        ('a', 'b'), frequency, root * np.array([[60.0, 12.0], [12.0, 90.0]]),
+        np.array([[4e-7, 1e-7], [1e-7, 5e-7]]) + 1e-8 / root * np.eye(2),
+        (frequency / 1e9)[:, None, None] * np.array([[0.02, -0.004], [-0.004, 0.03]]),
+        np.broadcast_to(np.array([[1.2e-10, -3e-11], [-3e-11, 1.6e-10]]), (3, 2, 2)))
+    length = 4e-3                                                   # half a wavelength at the last frequency
+    impedance = s_to_z(lines.s_parameters(length, 40.0), 40.0)
+    expected = np.empty_like(impedance)
+    zero = np.zeros((2, 2))
+    for f in range(frequency.size):                                 # (V, I)(l) = [[A, B], [C, D]] (V, I)(0)
+        chain = scipy.linalg.expm(-length * np.block([[zero, lines.series[f]], [lines.shunt[f], zero]]))
+        a, b, c, d = chain[:2, :2], chain[:2, 2:], chain[2:, :2], chain[2:, 2:]
+        inverse = np.linalg.inv(c)                                  # I2 = -I(l) flows into the far port
+        expected[f] = np.block([[-inverse @ d, -inverse], [b - a @ inverse @ d, -a @ inverse]])
+    error = _relative_max(impedance[1:], expected[1:])
+    add('s_parameters_against_expm', error <= 1e-9, error, tolerance=1e-9)
+    error = _relative_max(impedance[:1], expected[:1])              # nearly open: S -> Z loses digits
+    add('s_parameters_low_frequency', error <= 1e-6, error, tolerance=1e-6)
+    gamma, voltages = lines.modes
+    error = _relative_max(lines.series @ lines.shunt @ voltages, voltages * gamma[:, None, :] ** 2)
+    add('modes', error <= 1e-12, error, tolerance=1e-12)
+    index = 2
+    text, pins = lines.subckt('tline', length, index), ('a_1', 'b_1', 'a_2', 'b_2')
+    measured = np.empty((4, 4), dtype=np.complex128)
+    for j, driven in enumerate(pins):
+        sweep = ac_sweep(text + f"I1 0 {driven} AC 1\nX1 {' '.join(pins)} 0 tline\n", frequency[index:index + 1],
+                         label='line ladder')
+        measured[:, j] = [sweep['node_voltages'][pin][0] for pin in pins]
+    short = np.linalg.inv(measured), np.linalg.inv(impedance[index])
+    unit = np.eye(4)
+    scattering = [(unit - 40.0 * y) @ np.linalg.inv(unit + 40.0 * y) for y in short]
+    error = float(np.max(np.abs(scattering[0] - scattering[1])))
+    add('ladder_scattering', error <= _LADDER_TOLERANCE, error, tolerance=_LADDER_TOLERANCE, cells=text.count('Xseries'))
+
+
 # --- 4. PULSE / PWM values, means, breakpoints and their landing --------------------------------------------------
 
 _LANDING_NETLIST = """* an ideal-edge PULSE and a PWM with finite edges, each into an RC

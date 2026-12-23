@@ -798,13 +798,16 @@ A new accepted sync joins this list.
   subckts end with the pin `ref` (connect to '0' for ground / infinity); ports named '0', 'gnd' or 'ref' raise.
   An open-circuit resistance matrix goes in as 'node' with `resistance` (series chains to `ref`), never inverted to a
   conductance matrix: its inverse can have negative branches though the network is passive.
-- `foster_network.FosterNetwork`: sum_k g_k g_k^T (1 - exp(-t / tau_k)), passive for any gains; the export holds
-  positive R and C and controlled sources only. Pin names go through `circuit_export.port_tokens`; the inner nodes
-  start with `_`.
   Non-passive matrices are written (negative elements, |K| > 1) once its `model_check=` is overridden: pass
   `model_check_of(solver.domain)`.
   `rename_subckt` swaps only the `.subckt` / `.ends` name of such text (the run-directory clash rule of
   model.definition_helpers.run_export) and raises on any other layout.
+- `foster_network.FosterNetwork`: sum_k g_k g_k^T (1 - exp(-t / tau_k)), passive for any gains; the export holds
+  positive R and C and controlled sources only. Pin names go through `circuit_export.port_tokens`; the inner nodes
+  start with `_`.
+- `transmission_lines.CoupledLines`: per-length matrices (f, n, n) in, modes / Z_c / S of a length / ladder out.
+  Functions of Z Y go through the modes (`_function`); a length is solved by its even and odd halves, never by cosh /
+  sinh of the whole (they overflow on a lossy line). A subcircuit holds one frequency: no fit over frequency.
 
 ## Circuit devices (`circuit_devices`, numpy only, no MNA)
 - Evaluators return terminal currents INTO the device and terminal charges (both sum to zero) with their Jacobians
