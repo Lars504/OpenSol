@@ -609,7 +609,9 @@ A new accepted sync joins this list.
   line (mean of both slopes there). The number of corners never changes, and an outline that is no simple polygon
   raises: no quiet even-odd area. Self-tests shape_cell_shares, shape_outline_chain.
 - `DESIGN_FEATURE_TYPES` (design_density) lists the feature types with design variables: a test for "has a design" uses
-  it, a test for a density setting names design_region.
+  it, a test for a density setting names design_region. `POLING_FEATURE` (poling_design) is not in it: that region
+  writes no material array (`array_names` ()) and may lie on the cells of a design region, so a test for "has a
+  design variable" (the study, the layout export) names both.
 - `fv_adjoint.coefficient_gradients` differentiates the face conductances through `face_lower_shares` (dg/dc_l = g
   s_l / c_l): every new c-dependent operator term (a diagonal in c, a new face formula, the azimuthal diagonal, 3D
   faces) needs its partial there, or the owner refuses the adjoint for it (`_design_refusal`, `_require_design_window`).

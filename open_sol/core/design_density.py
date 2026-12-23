@@ -16,6 +16,11 @@ from .constants import DTYPE
 from .design_layout import DesignLayout
 
 DESIGN_FEATURE_TYPES = ('design_region', 'shape_region')   # features whose variables an optimization study changes
+# design variables that write no material array (em_fdfd_nonlinear: the domain sign of chi(2)); apart from the tuple
+# above because they may lie on the cells of a design region
+POLING_FEATURE = 'poling_design'
+POLING_LENGTHS_TEXT = ('minimum_width / minimum_gap do not apply to a poling_design: its filter_radius sets the '
+                       'narrowest domain. Set both to 0')   # validation and build
 
 
 def _filter_entries(cell_i, cell_j, x_centres, y_centres, x_widths, y_widths, radius, cell_volumes):
@@ -342,8 +347,16 @@ class DesignMap:
 
     def fill_gradient(self, density):
         """d fill_fraction / d rho at densities rho (projection, then the transposed filter)."""
+        return self.physical_gradient(density, self._area_shares)
+
+    def physical_gradient(self, density, gradient):
+        """dJ/d rho of a dJ/d rho_bar per cell at densities rho (projection, then the transposed filter)."""
         _, slope = self.projected(self.filtered(density))
-        return self._filter_transposed(self._area_shares * slope)
+        return self._filter_transposed(gradient * slope)
+
+    def physical_eta_gradient(self, density, gradient) -> float:
+        """dJ/d eta of a dJ/d rho_bar per cell (0 without a projection)."""
+        return float(np.sum(gradient * self.projection_eta_slope(self.filtered(density))))
 
     def physical_density(self, density):
         """rho_bar (filtered, projected) per cell of densities rho; a binary design: its own 0 / 1."""
@@ -374,6 +387,7 @@ class DesignRegion:
 
     has_outline = False   # True: the variables are outline parameters (core.shape_map), not densities
     plane = (0, 1)        # grid axes (first, second) of the planar layout; 3D: across the extruded axis
+    lengths_refusal = ''  # why the study's minimum width / gap cannot act on this kind of region ('': they can)
 
     def __init__(self, domain, mask, array_names, eps_min, eps_max, initial_density=0.5, filter_radius=0.0,
                  projection_beta=0.0, projection_eta=0.5, objective_unit='W/m', penalty=1.0,
@@ -425,6 +439,10 @@ class DesignRegion:
         """True when both regions write a common array on a common cell (of one MaterialGrid: other meshes never)."""
         if self._materials is not other._materials or not set(self.array_names).intersection(other.array_names):
             return False
+        return self.shares_cells(other)
+
+    def shares_cells(self, other) -> bool:
+        """True when both planar regions (of one grid) hold a common cell."""
         start = [max(mine.start, theirs.start) for mine, theirs in zip(self.box, other.box)]
         stop = [min(mine.stop, theirs.stop) for mine, theirs in zip(self.box, other.box)]
         if any(lo >= hi for lo, hi in zip(start, stop)):

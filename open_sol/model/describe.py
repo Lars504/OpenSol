@@ -1570,7 +1570,7 @@ _RESULTS_NOTES = (
         'design (plane formats): a Results or saved run directory of an optimization study of the model; the finished '
         "solid part of every design_region and the final polygon of every shape_region (cut to the region) becomes the "
         "layer '<physics>.<feature>' and the material layers leave its region out (one GDS number for both joins "
-        "them). "
+        "them); a poling_design adds the layer of its + domains over the crystal, whose material layer stays. "
         'cad_solid objects are skipped with a note; notes also list empty layers, drawn shells and polygons that '
         'collapse on the GDS / Gerber grid. A drawn shell on a mirror plane gains a mirrored copy when it lies on the '
         "run's side, none when symmetric about the plane, ValueError when it crosses it otherwise. ValueError for a "

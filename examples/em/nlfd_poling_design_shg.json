@@ -1,0 +1,330 @@
+{
+  "title": "Inverse-designed poling grating for second-harmonic generation (nonlinear FDFD)",
+  "description": "A poling design finds the quasi-phase-matched grating of a second-harmonic generator by itself.\n\n### Model\n- `em_fdfd_nonlinear`, undepleted, an optimization study with a `poling_design` (runs on the CPU).\n- y-periodic strip (4 rows of 20 nm, absorbing cpml layers, perfectly matched layers, along x) filled with one lossless Lorentz (single-resonance) medium: n = 2.0530 at the 1550 nm pump, 2.2572 at 775 nm, so pump and second harmonic run out of phase after a coherence length of 1.81 um on this grid.\n- An E_z line source launches the pump (A_p = 1e7 V/m) into a 17 um 3m z-cut slab (`crystal`, d33 = 25 pm/V).\n- `grating` (`poling_design`) makes the domain sign of every 20 nm strip a design variable d between -1 and +1. It starts from a weak uniform poling (d = 0.1); the filter radius (0.3 um) keeps the domains wide enough to pole, the projection makes the walls sharp.\n- Objective: the second-harmonic power flux behind the slab.\n\n### What to expect\nThe sign must flip once per coherence length: 9 to 10 domains of 1.81 um. The best grating of sharp domains reaches\n\n- |E_2w| = C_sh (2 / pi) N, with C_sh the second harmonic of one cell and N the number of cells (first-order quasi phase matching).\n\nThese numbers are estimates, not results of a run: about 4.9e4 V/m at the probe, a few percent less where the filter and the unfinished projection round the walls, and most of the gain in the first few iterations.\n\n### Where to look\n- Field `nl.poling`: the domains of each iteration.\n- Result of `grating`: objective versus iteration, `domain_walls` (positions of the sign flips).\n- Derived value `E_sh_forward`: the second-harmonic amplitude against the estimate above.\n- `export_layout(design=...)` draws the + domains as a mask layer.",
+  "version": 1,
+  "parameters": [
+    {
+      "name": "lam_p",
+      "expression": "1550*nm",
+      "description": "pump vacuum wavelength [m]"
+    },
+    {
+      "name": "dx_cell",
+      "expression": "20*nm",
+      "description": "uniform cell size [m]"
+    },
+    {
+      "name": "Ly",
+      "expression": "4*dx_cell",
+      "description": "y period of the periodic strip [m] (4 cells)"
+    },
+    {
+      "name": "eps_inf",
+      "expression": 1.0,
+      "description": "background relative permittivity of the medium"
+    },
+    {
+      "name": "d_eps",
+      "expression": 3.0,
+      "description": "Lorentz oscillator strength delta_eps"
+    },
+    {
+      "name": "omega_r",
+      "expression": 4700000000000000.0,
+      "description": "lossless Lorentz resonance omega_0 [rad/s] (401 nm)"
+    },
+    {
+      "name": "omega_p",
+      "expression": "2*pi*c_const/lam_p",
+      "description": "pump angular frequency [rad/s]"
+    },
+    {
+      "name": "k_vac",
+      "expression": "2*pi/lam_p",
+      "description": "pump vacuum wavenumber k0 [rad/m]"
+    },
+    {
+      "name": "d33",
+      "expression": 2.5e-11,
+      "description": "nonlinear coefficient d33 of the 3m z-cut medium [m/V]"
+    },
+    {
+      "name": "A_p",
+      "expression": 10000000.0,
+      "description": "pump amplitude [V/m] the line source launches into the medium"
+    },
+    {
+      "name": "x_src",
+      "expression": "1.01*um",
+      "description": "x position of the pump line source [m] (a cell centre)"
+    },
+    {
+      "name": "x_nl",
+      "expression": "2*um",
+      "description": "x position of the front face of the crystal slab [m] (a cell edge)"
+    },
+    {
+      "name": "L_nl",
+      "expression": "17*um",
+      "description": "slab length [m] (850 cells, about 9 coherence lengths; an even number would start without second harmonic)"
+    },
+    {
+      "name": "x_fwd",
+      "expression": "x_nl + L_nl + 1.01*um",
+      "description": "x position of the objective line and the second-harmonic probe [m] (a cell centre)"
+    },
+    {
+      "name": "Lx",
+      "expression": "x_nl + L_nl + 2*um",
+      "description": "strip length [m] (CPML at both x ends, outside the window)"
+    },
+    {
+      "name": "filter_r",
+      "expression": "0.3*um",
+      "description": "filter radius of the poling design [m]: about the narrowest domain"
+    },
+    {
+      "name": "eps_p",
+      "expression": "eps_inf + d_eps/(1 - (omega_p/omega_r)**2)",
+      "description": "relative permittivity of the medium at the pump (4.2149)"
+    },
+    {
+      "name": "eps_sh",
+      "expression": "eps_inf + d_eps/(1 - (2*omega_p/omega_r)**2)",
+      "description": "relative permittivity of the medium at the second harmonic (5.0951)"
+    },
+    {
+      "name": "K_p",
+      "expression": "2*asin(k_vac*sqrt(eps_p)*dx_cell/2)",
+      "description": "lattice phase per cell of the pump wave [rad]"
+    },
+    {
+      "name": "K_sh",
+      "expression": "2*asin(k_vac*sqrt(eps_sh)*dx_cell)",
+      "description": "lattice phase per cell of the SH wave [rad]"
+    },
+    {
+      "name": "dK",
+      "expression": "K_sh - 2*K_p",
+      "description": "lattice phase mismatch per cell [rad] (3.48e-2)"
+    },
+    {
+      "name": "L_coh",
+      "expression": "pi*dx_cell/dK",
+      "description": "lattice coherence length [m] (1.81 um): the domain length of quasi phase matching"
+    },
+    {
+      "name": "N_nl",
+      "expression": "L_nl/dx_cell",
+      "description": "number of slab cells along x"
+    },
+    {
+      "name": "C_sh",
+      "expression": "2*k_vac**2*dx_cell**2*d33*A_p**2/sin(K_sh)",
+      "description": "second harmonic generated per slab cell [V/m] (91 V/m)"
+    },
+    {
+      "name": "E_sh_ref",
+      "expression": "C_sh*(2/pi)*N_nl",
+      "description": "|E_2w| of the best +1 / -1 grating, first-order quasi phase matching [V/m] (4.9e4)"
+    }
+  ],
+  "domain": {
+    "size_x": "Lx",
+    "size_y": "Ly"
+  },
+  "geometry": [
+    {
+      "name": "source_line",
+      "kind": "line",
+      "params": {
+        "x0": "x_src",
+        "y0": 0.0,
+        "x1": "x_src",
+        "y1": "Ly"
+      }
+    },
+    {
+      "name": "crystal_slab",
+      "kind": "rectangle",
+      "params": {
+        "x0": "x_nl",
+        "y0": 0.0,
+        "x1": "x_nl + L_nl",
+        "y1": "Ly"
+      }
+    },
+    {
+      "name": "output_line",
+      "kind": "line",
+      "params": {
+        "x0": "x_fwd",
+        "y0": 0.0,
+        "x1": "x_fwd",
+        "y1": "Ly"
+      }
+    },
+    {
+      "name": "forward_point",
+      "kind": "point",
+      "params": {
+        "x": "x_fwd",
+        "y": "1.5*dx_cell"
+      }
+    }
+  ],
+  "selections": [],
+  "materials": [
+    {
+      "name": "lorentz_medium",
+      "library": null,
+      "properties": {
+        "eps_r": "eps_inf"
+      },
+      "dispersion": [
+        {
+          "model": "lorentz",
+          "delta_eps": "d_eps",
+          "omega_0": "omega_r",
+          "gamma": 0.0
+        }
+      ],
+      "selection": [
+        "all"
+      ]
+    }
+  ],
+  "physics": [
+    {
+      "name": "nl",
+      "type": "em_fdfd_nonlinear",
+      "settings": {
+        "bc_y_lo": "periodic",
+        "bc_y_hi": "periodic",
+        "coupling_mode": "undepleted"
+      },
+      "features": [
+        {
+          "name": "p",
+          "type": "harmonic_channel",
+          "selection": [],
+          "params": {
+            "definition": "wavelength",
+            "wavelength": "lam_p",
+            "polarization": "ez"
+          },
+          "enabled": true
+        },
+        {
+          "name": "sh",
+          "type": "harmonic_channel",
+          "selection": [],
+          "params": {
+            "definition": "combination",
+            "combination": "2 p",
+            "polarization": "ez"
+          },
+          "enabled": true
+        },
+        {
+          "name": "crystal",
+          "type": "chi2_medium",
+          "selection": [
+            "crystal_slab"
+          ],
+          "params": {
+            "crystal_class": "3m",
+            "d33": "d33",
+            "orientation": "z_cut"
+          },
+          "enabled": true
+        },
+        {
+          "name": "grating",
+          "type": "poling_design",
+          "selection": [
+            "crystal_slab"
+          ],
+          "params": {
+            "domain_walls": "along_y",
+            "pattern": "uniform",
+            "initial_scale": 0.1,
+            "filter_radius": "filter_r",
+            "projection_beta": 8.0,
+            "projection_eta": 0.5
+          },
+          "enabled": true
+        },
+        {
+          "name": "pump",
+          "type": "line_source",
+          "selection": [
+            "source_line"
+          ],
+          "params": {
+            "channel": "p",
+            "amplitude": "A_p",
+            "phase": 0.0
+          },
+          "enabled": true
+        },
+        {
+          "name": "sh_power",
+          "type": "adjoint_objective",
+          "selection": [
+            "output_line"
+          ],
+          "params": {
+            "channel": "sh",
+            "quantity": "flux",
+            "weight": 1.0
+          },
+          "enabled": true
+        },
+        {
+          "name": "sh_forward",
+          "type": "field_probe",
+          "selection": [
+            "forward_point"
+          ],
+          "params": {
+            "channel": "sh",
+            "component": "ez"
+          },
+          "enabled": true
+        }
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "mesh": {
+    "mode": "uniform",
+    "dx": "dx_cell",
+    "max_ratio": 1.15,
+    "wavelength_min": null,
+    "points_per_wavelength": 20.0,
+    "refinements": []
+  },
+  "study": {
+    "type": "optimization",
+    "settings": {
+      "max_iterations": 25
+    }
+  },
+  "solver_defaults": {
+    "backend": "cpu"
+  },
+  "derived_values": [
+    {
+      "name": "E_sh_forward",
+      "expression": "abs",
+      "selection": [],
+      "operation": "mean",
+      "source": "nl.sh_forward",
+      "at": null,
+      "reference": "E_sh_ref",
+      "tolerance": 0.06
+    }
+  ]
+}

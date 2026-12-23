@@ -62,6 +62,8 @@ A new term (bulk, sheet or carrier-like) must:
 - when lossy, reach absorption.py through the phasor's `density()` / `sheet_sites()` (pump_depleted heat = -sum_k
   W_k of every applied term, so FWM / THG Im chi3 counts; method independent); a term outside them needs its own
   density there and in `nonlinear_absorption`;
+- take its strength per cell from `medium.cell_factor` alone, linearly, and join `adjoint.add_factor_gradients` (it
+  covers bulk terms, Raman part included, and carriers): a term scaled elsewhere does not follow a design;
 - keep one process label per interaction (`mixing._process_name`: forward and back-action alike), so a process scale
   or a sheet's THG-only / Kerr-only split never drops half of an interaction;
 - add its buffers to `_memory_estimate` (run items vs phases: its comments) and their labels to the solve-method step
@@ -76,6 +78,21 @@ Carriers from outside (`coupled_carriers.py`): zero-tensor media in `solver.medi
 map (index decrease or absorption, not a density) instead of a lifetime. Code that loops over carrier media and means a
 density or a generation skips them (`FreeCarriers._own_media`). What changes besides the fields between two solves
 calls `ChannelFieldStore.touch()`: every cached density is keyed on the store versions only.
+
+## Design variables of the media (design.py)
+- `link_designs` (start of `_build_mixing`) replaces a medium that follows a density or lies under a poling_design by
+  its linked twin in `nl.media`: look media up by name after the build, never keep the object `add_bulk_medium`
+  returned. Its `cell_factor` is float32, rewritten in place and 0 on some cells: "selected cells" is
+  `medium_designs[name].inside`, not `cell_factor != 0`.
+- n0^2, the carriers' n0 and Miller's chi1 of a following medium come from `medium_permittivity` (the material that
+  carries chi), fixed at the link: a new factor computed from the permittivity goes through it, or the gradient misses
+  its dependence on the density.
+- The study knows dJ/d eps only; a region fetches dJ/d cell_factor itself (`nl.factor_gradient`), which is current as
+  long as `eps_sensitivity` is keyed on the last solve.
+- Sheets never follow a density (warning on design_region); `design_density` shows the permittivity regions, the field
+  `poling` the product of sign, d scale and density factor.
+- `design_response` starts as 'undecided' (= full strength + a validation warning on design cells), so older models
+  keep their result and the choice is asked for; the param defaults to nothing quieter on purpose.
 
 ## Solve method
 - `solve_method.nonlinear_method` (core.solve_method) is fed by `_memory_estimate`; the channels' FDFD items are

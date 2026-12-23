@@ -41,6 +41,8 @@ from ..em.placement import PERMITTIVITY_SLOTS
 from .adjoint import ADJOINT_MAX_PRODUCTS
 from .continuation import SWEEP_BUFFERS
 from .definition_continuation import POWER_SWEEP, sweep_values, sweep_work
+from .definition_design import (DESIGN_RESPONSE_PARAMS, POLING_DESIGN, design_response, follows_design,
+                                with_design_response, with_sheet_checks)
 from .definition_raman import RAMAN_NEEDS_INDEX, RAMAN_PARAMS, instantaneous_chi3, raman_issues, raman_response
 from .definition_sheets import SHEET_NONLINEARITY, SURFACE_CHI2, sheet_mixing_tensors
 from .iteration import (ANDERSON_GRAM_CHUNK, GMRES_MAX_ITERATIONS, GMRES_RESTART, ITERATION_METHODS,
@@ -282,7 +284,9 @@ def _apply_chi3_medium(ctx, solver, feature_spec, values, selection):
     solver.add_bulk_medium(feature_spec.name, 3, chi3_tensor(values, reference_omega), mask, cell_scale=scale,
                            process_scales=chi3_process_scales(values),
                            miller_reference_omega=reference_omega if values['miller_scaling'] else None,
-                           carriers=carriers, carrier_index_squared=carrier_index_squared)
+                           carriers=carriers, carrier_index_squared=carrier_index_squared,
+                           design=design_response(values, reference_omega if background_index is None else None,
+                                                  index_scaled=scale is not None))
     if raman is not None:
         solver.set_raman_response(feature_spec.name, raman)
     return None
@@ -392,7 +396,8 @@ def _apply_chi2_medium(ctx, solver, feature_spec, values, selection):
     if not hasattr(poling, 'shape'):   # a constant sign: unpoled, or inverted everywhere
         poling = None if poling >= 0.0 else mask * -1.0   # -1 on the selection (outside: masked off)
     miller = medium_reference_omega(values, solver.channels) if values['miller_scaling'] else None
-    solver.add_bulk_medium(feature_spec.name, 2, chi2_tensor(values), mask, poling, miller_reference_omega=miller)
+    solver.add_bulk_medium(feature_spec.name, 2, chi2_tensor(values), mask, poling, miller_reference_omega=miller,
+                           design=design_response(values))
     return None
 
 
@@ -655,8 +660,9 @@ _CASCADE_ADJOINT_TEXT = (
     'nonlinear sources, back-action, SPM / XPM, sheet sites and free carriers (newton) back-propagated exactly; an '
     'isotropic change adds the eps_r, eps_xx, eps_yy terms. Not differentiated: pump_depleted picard with a chi3 '
     'medium (use newton) and an em_fdfd_hz eps_xy (error with a weighted objective; validation error in an '
-    'optimization study). Held fixed: chi2 / chi3 / sheet tensors, poling, sheet sites, chi3 n0^2 / Miller factors '
-    '(free carriers: where generation > 0).')
+    'optimization study). eps_sensitivity holds fixed: chi2 / chi3 / sheet tensors, poling, sheet sites, chi3 n0^2 / '
+    'Miller factors (free carriers: where generation > 0); an optimization study adds dJ/d chi of the media that '
+    'follow a density (design_response) and of a poling_design to the gradient of their densities.')
 
 
 _CASCADE_ADJOINT_TEMPORARIES = 16   # complex128 full grids of cascade_sensitivity (adjoint source, adjoint, face terms,
@@ -828,8 +834,8 @@ CHI2_MEDIUM_PARAMS = CHI2_MEDIUM_PARAMS + (
           help="Pump wavelength of the SHG process the d coefficients are given for (Miller's rule reference); empty "
                '= the first input channel. crystal_class material: that of the library data.',
           tip='Pump wavelength at which the nonlinear coefficients are given; empty means the first input channel.'),
-)
-_CHI2_MEDIUM = FeatureType(
+) + DESIGN_RESPONSE_PARAMS
+_CHI2_MEDIUM = with_design_response(FeatureType(
     _CHI2_FEATURE, 'Second-order nonlinear medium', 'domain_condition', 'domain', params=CHI2_MEDIUM_PARAMS,
     description='Bulk chi2 of the selected domains: the crystal-class tensor rotated into model axes, times the '
                 'poling sign per cell. Response (exp(+j omega t) phasors): P(w3) = eps0 2^(1-n) sum over ordered '
@@ -839,7 +845,7 @@ _CHI2_MEDIUM = FeatureType(
                 'per unit z length, so P_2w / P_w^2 is in m/W (multiply by an effective height for a 3D guide).',
     summary='Gives the selected region a second-order optical nonlinearity (second harmonic, sum and difference '
             'frequencies), with crystal class, cut and optional periodic poling.',
-    apply=_apply_chi2_medium, validate=_validate_chi2_medium, memory_estimate=_chi2_memory_estimate)
+    apply=_apply_chi2_medium, validate=_validate_chi2_medium, memory_estimate=_chi2_memory_estimate))
 
 _N2_BETA = (('strength', ('n2_beta',)),)
 _MILLER = (('miller_scaling', (True,)),)
@@ -929,8 +935,9 @@ CHI3_MEDIUM_PARAMS = (
           help='alpha = fca_cross_section N at reference_wavelength; silicon at 1.55 um ~1.45e-21 (equal electron and '
                'hole densities).',
           tip='Absorption per free carrier, in square metres: about 1.45e-21 for silicon at 1550 nm.'),
+    *DESIGN_RESPONSE_PARAMS,
 )
-_CHI3_MEDIUM = FeatureType(
+_CHI3_MEDIUM = with_design_response(FeatureType(
     _CHI3_FEATURE, 'Third-order nonlinear medium', 'domain_condition', 'domain', params=CHI3_MEDIUM_PARAMS,
     description='Bulk chi3 of the selected domains (tensor rotated into model axes, n2 / beta scaled by n0^2 per '
                 'cell). Response (exp(+j omega t) phasors): THG P(3w) = (1/4) eps0 chi3 E^3, SPM P(w) = (3/4) eps0 '
@@ -941,7 +948,7 @@ _CHI3_MEDIUM = FeatureType(
                 'media add; 2D (per unit z length).',
     summary='Gives the selected region a third-order optical nonlinearity: Kerr effect, two-photon absorption, third '
             'harmonic and four-wave mixing.',
-    apply=_apply_chi3_medium, validate=_validate_chi3_medium, memory_estimate=_chi3_memory_estimate)
+    apply=_apply_chi3_medium, validate=_validate_chi3_medium, memory_estimate=_chi3_memory_estimate))
 _PEC_DOMAIN = FeatureType(
     'pec_domain', 'Perfect electric conductor', 'domain_condition', 'domain',
     description='In every channel. E_z channels: '
@@ -959,11 +966,13 @@ _CONDUCTING_SHEET = FeatureType(
     summary=_EZ_SHEET.summary, apply=_apply_conducting_sheet, validate=_validate_conducting_sheet,
     memory_estimate=_EZ_SHEET.memory_estimate)   # run items of one assembly at a time (channels assemble in turn)
 _FDFD_DESIGN_REGION = design_region_feature()
-_DESIGN_REGION = replace(   # the em_fdfd_* feature on NonlinearHarmonicPhysics.add_design_region (same signature)
-    _FDFD_DESIGN_REGION,
+_DESIGN_REGION = with_sheet_checks(replace(   # the em_fdfd_* feature on NonlinearHarmonicPhysics.add_design_region
+    _FDFD_DESIGN_REGION,                      # (same signature)
     description=f'{_FDFD_DESIGN_REGION.description} Here one region writes eps_r, eps_xx, eps_yy (every channel at '
-                'its own frequency); chi2 / chi3 media and poling stay as drawn. Optimization: undepleted (cascade '
-                "adjoint) or pump_depleted (fixed-point adjoint; iteration_method newton with a chi3 medium).")
+                'its own frequency), and the strength of the chi2 / chi3 media on its cells whose design_response is '
+                'solid or void follows the density (the others stay at full strength); poling is designed by '
+                'poling_design; nonlinear sheets stay as drawn (warning). Optimization: undepleted (cascade '
+                'adjoint) or pump_depleted (fixed-point adjoint; iteration_method newton with a chi3 medium).'))
 
 
 # ---- settings and material vocabulary ----
@@ -1527,8 +1536,10 @@ def _time_estimate(settings_values, mesh, context):
 
     not_estimated, adjoint_solves = (), 0.0
     if optimization:   # cascade adjoint: one transposed solve per channel; pump_depleted: GMRES of transposed sweeps
-        items.append(te.TimeItem(ADJOINT_GRADIENTS_ITEM, 'gradient', outer[0] * n_channels, outer[1],
-                                 (te.elementwise(n_cells, 8, 3, COMPLEX128_BYTES, launches=12), te.PythonCalls(40))))
+        gradient_ops = (te.elementwise(n_cells, 8, 3, COMPLEX128_BYTES, launches=12), te.PythonCalls(40))
+        if follows_design(physics_spec):   # adjoint.add_factor_gradients: every term's density once more (per channel)
+            gradient_ops += tuple(_term_ops(term, n_cells / n_channels) for term in applied)
+        items.append(te.TimeItem(ADJOINT_GRADIENTS_ITEM, 'gradient', outer[0] * n_channels, outer[1], gradient_ops))
         sweeps_per_gradient = ADJOINT_PRODUCTS_GUESS + 2.0 if pump_depleted else 1.0
         adjoint_solves = outer[0] * n_channels * sweeps_per_gradient
         if pump_depleted:
@@ -1744,7 +1755,8 @@ _DESCRIPTION = (
     'cavities: newton). Sources and monitors are the em_fdfd_ez / _hz features with a channel param; fields and '
     'powers are absolute and per unit z length (2D SHG efficiency P_2w / P_w^2 in m/W). Each channel factorises its '
     'own operator (host SuperLU, MUMPS or PARDISO memory adds up per channel). Studies: nonlinear_frequency_domain '
-    '(one snapshot per channel), optimization (design_region on the shared permittivity, adjoint_objective on the '
+    '(one snapshot per channel), optimization (design_region on the shared permittivity and, with design_response, the '
+    'strength of the media on its cells; poling_design for the domain signs of chi2 media; adjoint_objective on the '
     'channels; pump_depleted needs newton with a chi3 medium). Output fields of the shown channel: phasors of both '
     'polarisations (the other reads 0), nonlinear_polarization_abs |P_NL|, poling, carrier_density (0 without '
     'carriers), eps_sensitivity (adjoint of the adjoint_objective features), design_density. Couplings: permittivity '
@@ -1768,7 +1780,8 @@ EM_FDFD_NONLINEAR = PhysicsType(
             'matching by periodic poling.',
     settings=_SETTINGS,
     features=(_HARMONIC_CHANNEL, _CHI2_MEDIUM, _CHI3_MEDIUM, SURFACE_CHI2, SHEET_NONLINEARITY, POWER_SWEEP, _PEC_DOMAIN,
-              _CONDUCTING_SHEET, _DESIGN_REGION, *(_channel_feature_type(name) for name in _CHANNEL_FEATURE_NAMES)),
+              _CONDUCTING_SHEET, _DESIGN_REGION, POLING_DESIGN,
+              *(_channel_feature_type(name) for name in _CHANNEL_FEATURE_NAMES)),
     material_properties=_MATERIAL_PROPERTIES,
     material_schema=EM_MATERIAL_SCHEMAS['modes'],
     state_fields=tuple(_Q_ABS_INFO if name == 'q_abs' else replace(NONLINEAR_FIELD_INFOS[name], primary=False)
@@ -1797,6 +1810,7 @@ def _selftest_cases():
     from .selftests_adjoint import CASCADE_ADJOINT_SELFTESTS
     from .selftests_backend import NLFD_BACKEND_SELFTESTS
     from .selftests_continuation import CONTINUATION_SELFTESTS
+    from .selftests_design import DESIGN_SELFTESTS
     from .selftests_feedback import FEEDBACK_SELFTESTS
     from .selftests_library import LIBRARY_SELFTESTS
     from .selftests_raman import RAMAN_SELFTESTS
@@ -1805,7 +1819,7 @@ def _selftest_cases():
     return (NLFD_CPU_SELFTESTS + NLFD_GPU_SELFTESTS + FEEDBACK_SELFTESTS + CASCADE_ADJOINT_SELFTESTS
             + SHEET_CPU_SELFTESTS + SHEET_GPU_SELFTESTS + SHEET_BLOCH_SELFTESTS + LIBRARY_SELFTESTS
             + RAMAN_SELFTESTS
-            + CONTINUATION_SELFTESTS
+            + CONTINUATION_SELFTESTS + DESIGN_SELFTESTS
             + NLFD_BACKEND_SELFTESTS)
 
 

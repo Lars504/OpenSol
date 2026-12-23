@@ -111,8 +111,9 @@ def plane_layout(spec, parameters, layers='material', z=None, tolerance=DEFAULT_
     chord error of curved outlines; unfold: mirror planes add the mirror image of the run's half; clip: cut to the
     simulated window; designs ((physics, feature, layout) ...): finished designs of design / shape regions (layout =
     that entry of their result) as further layers '<physics>.<feature>', the solid part of the drawn region of the
-    feature; material layers then leave that region out (what the design writes there replaces them). ValueError for a
-    1D model, a missing / stray z, a bad option or a design that does not fit the model."""
+    feature; material layers then leave that region out (what the design writes there replaces them) unless the layout
+    entry says overlay (a mask over the material: the domains of a poling design). ValueError for a 1D model, a
+    missing / stray z, a bad option or a design that does not fit the model."""
     geo = _Geometry(spec, parameters, tolerance, unfold, clip, solid=False)
     if geo.three_d:
         if z is None:
@@ -124,7 +125,8 @@ def plane_layout(spec, parameters, layers='material', z=None, tolerance=DEFAULT_
         raise ValueError('z cuts 3D models only: this model is 2D')
     leaf_rings = _section_leaf(geo, z)
     design_entities = [_design_entities(geo, physics, feature) for physics, feature, _ in designs]
-    replaced = [entity for entities in design_entities for entity in entities] if layers == 'material' else []
+    replaced = [entity for entities, (_, _, design) in zip(design_entities, designs) if not design.get('overlay')
+                for entity in entities] if layers == 'material' else []
     regions = [(name, _layer_region(geo, own, higher + replaced, leaf_rings))
                for name, own, higher in _layer_sources(geo, layers, background)]
     regions += [(f'{physics}.{feature}', _design_region(geo, f'{physics}.{feature}', design, entities, leaf_rings))

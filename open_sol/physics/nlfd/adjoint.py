@@ -11,6 +11,8 @@ by real GMRES; the nonlinear sources back-propagated through the exact transpose
 # the centre fields of its source channels and through C^T onto their store fields. Lower-ranked channels never read a
 # higher one, so one reverse pass is exact. Held fixed (as the linear adjoint): source calibrations, TFSF / port incident
 # fields and port modes, the objectives' own face weights, the chi3 n0^2 cell factors and Miller factors of the build.
+# Media linked to design regions (design.py: chi following the density, poling designs): the gradient sweep also adds
+# dJ/df = 2 Re(c . P(f = 1)) of their cell factors f (add_factor_gradients); carriers N = tau max(G, 0), G ~ f.
 # Pump-depleted: the converged store x = G_J(x) (block Jacobi map, every channel solved from x with the plain channel
 # operator; picard's Gauss-Seidel / Anderson reach the same fixed point). With T(c) = the cotangents one transposed
 # sweep of G_J sends back onto x for output cotangents c (the per-channel step above, every term incl. SPM / XPM and
@@ -35,9 +37,9 @@ from ..em.adjoint import (EpsSensitivity, _summed_face_currents, adjoint_source,
 from ..em.harmonic import face_mean_at_centres
 from ..em.yee_grid import cell_row
 from .iteration import _scale_blocks, block_norms, real_gmres
-from .mixing import solve_order
+from .mixing import POLARIZATION_COMPONENTS, solve_order
 from .sheets import sheet_cotangents
-from .sources import centres_to_faces, collocation_weights
+from .sources import _work_density, centres_to_faces, collocation_weights, polarization_density
 
 ADJOINT_MAX_PRODUCTS = 200       # transposed sweeps (N adjoint solves each) of the pump-depleted adjoint GMRES
 ADJOINT_WARNING_RESIDUAL = 1e-4  # relative GMRES residual above which the pump-depleted gradient is a warning
@@ -163,6 +165,40 @@ def carrier_cotangents(free_carriers, target, omega, fields, density_cotangent, 
     return result
 
 
+def add_factor_gradients(factor_gradients, designs, phasor, omega, fields, density_cotangent, channels, xp):
+    """factor_gradients {medium: float64 box} += the part of dJ/d cell_factor of the linked media (design.MediumDesign
+    `designs`) that acts through one channel's source: 2 Re sum_c c_P,c P_c of its terms with factor 1, and with free
+    carriers dJ/dN dN/df, N = tau max(f G(f = 1), 0) (at f = 0 the slope toward f > 0)."""
+    components = tuple(component for component, cotangent in density_cotangent.items() if cotangent is not None)
+    for name, gradient in factor_gradients.items():
+        design = designs[name]
+        medium, unit = design.medium, {name: design.unit}
+        box = medium.box
+        terms = [term for term in phasor.bulk_terms if term.medium == name]
+        if terms:
+            density = polarization_density(terms, fields, unit, components, None, xp, box=box)
+            for component, values in density.items():
+                gradient += 2.0 * (density_cotangent[component][box] * values).real
+        field = fields.get(phasor.target)
+        if phasor.free_carriers is None or medium.carriers is None or field is None:
+            continue
+        factor = EPS0 * medium.carriers.permittivity_factor(omega)
+        coupling = xp.zeros(gradient.shape, dtype=xp.float64)   # dJ/dN / 2 (carrier_cotangents)
+        for component in components:
+            if field[component] is not None:
+                coupling += (((density_cotangent[component][box] * medium.carriers.index) * factor)
+                             * field[component][box]).real
+        generation = xp.zeros(gradient.shape, dtype=xp.float64)
+        kerr_terms = phasor.free_carriers.terms[name]
+        for target in sorted({term.target for term in kerr_terms}):
+            if fields.get(target) is None:
+                continue
+            density = polarization_density([term for term in kerr_terms if term.target == target], fields, unit,
+                                           POLARIZATION_COMPONENTS[channels[target].polarization], None, xp, box=box)
+            generation -= _work_density(fields[target], density, box, xp).imag / (4.0 * HBAR)
+        gradient += (2.0 * medium.carriers.lifetime) * coupling * xp.where(generation > 0.0, generation, 0.0)
+
+
 def _add(parts, index, values):
     """parts[index] += values (None = 0); returns parts."""
     if values is not None:
@@ -181,8 +217,9 @@ def _zero_pinned(adjoint, physics):
 
 def _channel_backward(nl, index, cell_part, objective_faces, received, media, gradients, outgoing):
     """Transposed solve of channel `index` for its output cotangents (objective cell / face parts + `received` store
-    layout, None = 0): gradients (dict, None = skip) += -2 Re(lam^T dA u), and the cotangents its nonlinear sources
-    send to their source channels' store fields are added to outgoing {index: [store-layout parts]}."""
+    layout, None = 0): gradients (dict, None = skip) += -2 Re(lam^T dA u), with them nl.factor_gradients of the
+    linked media, and the cotangents its nonlinear sources send to their source channels' store fields are added to
+    outgoing {index: [store-layout parts]}."""
     shape = nl.store.shape
     physics = nl.channel_physics[index]
     ez = physics.polarization == 'ez'
@@ -213,6 +250,9 @@ def _channel_backward(nl, index, cell_part, objective_faces, received, media, gr
     store, xp = nl.store, nl.store.xp
     density_cotangent, sheet_cotangent = _density_cotangent(physics, adjoint, face_parts, store, index)
     fields = {source: store.centre_vector(source) for source in phasor.source_indices}
+    if gradients is not None and nl.factor_gradients:
+        add_factor_gradients(nl.factor_gradients, nl.medium_designs, phasor, nl.channels[index].omega, fields,
+                             density_cotangent, nl.channels, xp)
     centre_parts = polarization_cotangents(phasor.bulk_terms, fields, density_cotangent, media, shape, xp)
     if phasor.free_carriers is not None:
         carrier_cotangents(phasor.free_carriers, index, nl.channels[index].omega, fields, density_cotangent, media,
@@ -256,9 +296,12 @@ def _check_differentiable(nl):
 def cascade_sensitivity(nonlinear_physics):
     """EpsSensitivity of every channel's objectives at the last solve (gradients summed over channels): undepleted one
     reverse pass, pump_depleted the fixed-point adjoint (depleted_cotangents); NotImplementedError (_check_
-    differentiable) when an objective is weighted."""
+    differentiable) when an objective is weighted. Sets nl.factor_gradients: dJ/d cell_factor (float64 on the medium's
+    box) of every medium linked to a design region."""
     nl = nonlinear_physics
     shape, xp = nl.store.shape, nl.store.xp
+    nl.factor_gradients = {name: xp.zeros(design.drawn.shape, dtype=xp.float64)
+                           for name, design in nl.medium_designs.items()}
     reference_omega = float(nl.reference_omega)
     if nl.cascade is None or any(physics.solution is None or physics.system is None for physics in nl.channel_physics):
         return EpsSensitivity(0.0, None, {}, xp.zeros(shape, dtype=xp.float32))

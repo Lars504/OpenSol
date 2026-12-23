@@ -17,8 +17,10 @@ _MATERIAL_FIELDS = ('eps_r', 'eps_xx', 'eps_yy', 'sigma_e')
 _NONLINEAR_FIELD_INFOS = {
     'nonlinear_polarization_abs': FieldInfo('nonlinear_polarization_abs', '|P_NL| (shown channel)', unit='C/m^2',
                                             cmap='inferno'),
-    # a material map: the unfolded image half holds the reflected crystal with the same domain signs
-    'poling': FieldInfo('poling', 'Poling sign (chi2 media)', unit='1', signed=True, cmap='RdBu_r', parity='even'),
+    # a material map: the unfolded image half holds the reflected crystal with the same domain signs (design cells:
+    # times the d scale of a poling_design and the density factor of a medium that follows the density)
+    'poling': FieldInfo('poling', 'Poling: chi2 sign x design factor', unit='1', signed=True, cmap='RdBu_r',
+                        parity='even'),
     'carrier_density': FieldInfo('carrier_density', 'Free-carrier density (chi3 media)', unit='1/m^3',
                                  cmap='viridis'),
 }

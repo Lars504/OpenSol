@@ -22,12 +22,13 @@ from ..em.boundaries import BCType, solver_boundary_config
 from ..em.harmonic import cell_permittivity
 from ..em.placement import PERMITTIVITY_ARRAYS, PERMITTIVITY_SLOTS, sheet_line
 from ..em.adjoint import is_objective
-from ...core.design_density import DesignRegion, paint_regions
+from ...core.design_density import paint_regions
 from ..em.solvers.fdfd_2d import FDFDPhysics
 from ..em.yee_grid import grid_cell_widths
 from .absorption import absorbed_power_density, carrier_density, raman_exchange
 from .adjoint import cascade_sensitivity
 from .continuation import SWEEP_NEEDS, solve_power_sweep
+from .design import ChiDesignRegion, PolingRegion, link_designs, medium_permittivity
 from .iteration import (ITERATION_METHODS, PumpDepletedSettings, solve_newton_krylov, solve_pump_depleted,
                         solve_undepleted)
 from .media import bulk_medium
@@ -119,7 +120,9 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
         self.media = []               # media.BulkMedium
         self.raman_responses = {}     # chi(3) medium name -> raman.RamanResponse (its delayed part)
         self.sheets = []              # sheets.SheetMedium (surface chi(2), 2D-material sheets)
-        self.design_regions = []      # em design_density.DesignRegion (optimization study; writes the shared arrays)
+        self.design_regions = []      # design.ChiDesignRegion (writes the shared arrays) / PolingRegion
+        self.medium_designs = {}      # medium name -> design.MediumDesign of the media linked to design regions
+        self.factor_gradients = {}    # medium name -> dJ/d cell_factor (float64 box) of the last eps_sensitivity
         self._sensitivity = None      # (key, adjoint.EpsSensitivity): eps_sensitivity() cache
         self.adjoint_record = None    # pump_depleted adjoint GMRES of the last gradient (adjoint.depleted_cotangents)
         self._adjoint_products = 0    # summed transposed sweeps of every pump_depleted gradient (work_counters)
@@ -198,16 +201,17 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
         return channel_plane_signs(self.boundary_config, self.channels[self.channel_index(name)])
 
     def add_bulk_medium(self, name, order, tensor, mask, poling=None, cell_scale=None, process_scales=(),
-                        miller_reference_omega=None, carriers=None, carrier_index_squared=None):
+                        miller_reference_omega=None, carriers=None, carrier_index_squared=None, design=None):
         """chi(n) medium (model-axes tensor [(m/V)^(n-1)]) on a bool full-grid mask (run backend); chi(2) poling =
         full-grid real values (sign per cell) or None; cell_scale = scalar or full-grid real factor per cell (chi(3)
         n0^2) or None; process_scales ((process, factor), ...); Miller's rule relative to miller_reference_omega [rad/s]
-        (None = off); carriers = media.CarrierModel (chi(3), n0^2 = carrier_index_squared); the mixing table is rebuilt
-        at the next solve."""
+        (None = off); carriers = media.CarrierModel (chi(3), n0^2 = carrier_index_squared); design =
+        media.DesignResponse: chi follows the density of the design regions (None = full strength); the mixing table is
+        rebuilt at the next solve."""
         self._check_new_medium(name, mask)
         medium = bulk_medium(name, order, tensor, mask, poling, cell_scale, process_scales=process_scales,
                              miller_reference_omega=miller_reference_omega, carriers=carriers,
-                             carrier_index_squared=carrier_index_squared)
+                             carrier_index_squared=carrier_index_squared, design=design)
         self.media.append(medium)
         self.mixing = None
         self._dirty = True
@@ -290,16 +294,15 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
 
     def _medium_chi1(self, medium, omega):
         """Re chi1 = mean Re eps_r(omega) - 1 over the medium's cells (poles included; host sync): Miller's rule."""
-        materials = self.domain.materials
-        name = 'eps_r' if 'eps_r' in materials.property_names() else 'eps_xx'
         xp = self.xp
-        eps = cell_permittivity(materials, name, self.channel_physics[0].dispersive_regions, float(omega), xp=xp)
-        inside = medium.cell_factor != 0
+        eps = medium_permittivity(self, medium, omega)
+        linked = self.medium_designs.get(medium.name)   # a design may hold factor 0 on some cells
+        inside = (medium.cell_factor if linked is None else linked.drawn) != 0
         n_inside = int(xp.sum(inside))
         if n_inside == 0:   # e.g. an n2 / beta medium on cells with n0^2 = 0 (metal): 0 / 0 otherwise
             raise ValueError(f"nonlinear medium {medium.name!r}: Miller's rule needs cells with a nonzero nonlinear "
                              'factor (n0^2 = (Re sqrt eps)^2 is 0 on every selected cell)')
-        return float(xp.sum(xp.where(inside, eps[medium.box].real, 0.0))) / n_inside - 1.0
+        return float(xp.sum(xp.where(inside, eps.real, 0.0))) / n_inside - 1.0
 
     def _miller_table(self, table):
         """The table with Miller's-rule factors on the terms of media with a Miller reference (chi1 per channel)."""
@@ -320,7 +323,9 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
 
     def _build_mixing(self):
         """Mixing table of the channels and media (Miller factors applied); (re)attach the applied phasors, free
-        carriers and the pump-depleted Kerr operator terms (picard) or the Newton linearisation (newton)."""
+        carriers and the pump-depleted Kerr operator terms (picard) or the Newton linearisation (newton). First the
+        media are linked to the design regions they follow (design.link_designs)."""
+        link_designs(self)
         table = build_mixing_table(self.channels, [
             replace(medium.mixing_tensor(), raman=self.raman_responses.get(medium.name))
             for medium in (*self.media, *self.sheets)])
@@ -553,22 +558,45 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
 
     def add_design_region(self, mask, eps_min, eps_max, initial_density=0.5, filter_radius=0.0, projection_beta=0.0,
                           projection_eta=0.5):
-        """Density design region (em design_density.DesignRegion) on a bool (nx, ny) mask (run backend) writing eps
-        into every permittivity array (eps_r, eps_xx, eps_yy: isotropic); ValueError when it overlaps an earlier
-        region."""
+        """Density design region (design.ChiDesignRegion) on a bool (nx, ny) mask (run backend) writing eps into every
+        permittivity array (eps_r, eps_xx, eps_yy: isotropic) and the strength of the media with a DesignResponse on its
+        cells; ValueError when it overlaps an earlier region."""
         self._check_mask(mask, 'design region mask')
-        region = DesignRegion(self.domain, mask, self.permittivity_arrays, eps_min, eps_max, initial_density,
-                              filter_radius, projection_beta, projection_eta)
+        region = ChiDesignRegion(self, mask, self.permittivity_arrays, eps_min, eps_max,
+                                 initial_density=initial_density, filter_radius=filter_radius,
+                                 projection_beta=projection_beta, projection_eta=projection_eta)
         if any(region.overlaps(other) for other in self.design_regions):
             raise ValueError('design regions of one physics must not share cells')
         self.design_regions.append(region)
         region.write()
         self.materials_changed(self.permittivity_arrays)
+        if any(medium.design is not None for medium in self.media):
+            self.mixing = None   # after a build: link at the next solve
         return region
 
+    def add_poling_region(self, mask, **settings):
+        """design.PolingRegion (its settings as keywords) on a bool (nx, ny) mask (run backend): the domain sign of
+        chi(2) media as a design; linked to them when the mixing table is built. ValueError when it shares cells with an
+        earlier one."""
+        self._check_mask(mask, 'poling design mask')
+        region = PolingRegion(self, mask, **settings)
+        if any(region.overlaps(other) for other in self.design_regions):
+            raise ValueError('poling designs of one physics must not share cells')
+        self.design_regions.append(region)
+        self.mixing = None
+        self._dirty = True
+        return region
+
+    def factor_gradient(self, name):
+        """dJ/d cell_factor of linked medium `name` at the last solve (float64 array on its box, run backend)."""
+        self.eps_sensitivity()
+        return self.factor_gradients[name]
+
     def design_density(self):
-        """float32 (nx, ny) projected density rho_bar of every design region, 0 elsewhere (fresh array)."""
-        return paint_regions(self.design_regions, self._zeros.shape, self.xp)
+        """float32 (nx, ny) projected density rho_bar of every permittivity design region, 0 elsewhere (fresh array); a
+        poling design is the renderer field 'poling'."""
+        return paint_regions([region for region in self.design_regions if region.array_names], self._zeros.shape,
+                             self.xp)
 
     def polarization_magnitude(self, index):
         """float32 full-grid |P_NL| [C/m^2] of the applied source of channel `index` (zeros without one)."""

@@ -624,7 +624,8 @@ no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); fil
 - `open_sol/physics/eme/`: layout, sections / mode cache / normalisation, interfaces and cascade, model layer, meshes
   and cuDSS (decision), cascade adjoint, self-tests.
 - `open_sol/physics/nlfd/`: coupling to em_fdfd, channels (Bloch k, mirror parity), adding a nonlinear term,
-  self-tests, cuDSS / host direct verdict, triangles (decision).
+  design variables of the media (chi following a density, poling), self-tests, cuDSS / host direct verdict, triangles
+  (decision).
 - `open_sol/physics/em3d/`: engine (step graphs, materials, Bloch, mirrors, poles, backends, half_storage),
   nonlinear and gain media in the time domain,
   cylindrical sectors, subpixel smoothing, conformal PEC, off-diagonal permittivity (turned crystals) on the Yee grid

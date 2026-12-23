@@ -86,7 +86,8 @@ def export_layout(spec, path, parameters=None, layers='material', z=None, thickn
     layer_numbers {layer: number or (number, datatype)} (several layers may share one), database_unit [m], cell.
     design (plane formats): a Results or saved run directory of an optimization study of this model: every
     design_region's finished shape (its solid part, the threshold crossing interpolated between the cells) and every
-    shape_region's final polygon becomes the layer '<physics>.<feature>', and the material layers leave its region out.
+    shape_region's final polygon becomes the layer '<physics>.<feature>', and the material layers leave its region out;
+    a poling_design adds the layer of its + domains over the crystal, which stays in its material layer.
     Returns {'files', 'layers': [{layer, file, items, gds_layer (GDS)}], 'notes'}; ValueError for a model or option the
     format cannot take."""
     suffix = fab_format(path)
@@ -116,17 +117,18 @@ def export_layout(spec, path, parameters=None, layers='material', z=None, thickn
 
 
 def _finished_designs(spec, design) -> list:
-    """[(physics, feature, layout)] (fab_layout.plane_layout designs) of the enabled design and shape regions of spec,
-    read from design: a Results or a saved run directory (None: []). ValueError without one or for a free 3D design."""
+    """[(physics, feature, layout)] (fab_layout.plane_layout designs) of the enabled design regions, shape regions and
+    poling designs of spec, read from design: a Results or a saved run directory (None: []). ValueError without one or
+    for a free 3D design."""
     if design is None:
         return []
-    from ..core.design_density import DESIGN_FEATURE_TYPES
+    from ..core.design_density import DESIGN_FEATURE_TYPES, POLING_FEATURE
     from .results import Results   # results imports this module
     results = design if isinstance(design, Results) else Results.load(design)
     designs = []
     for physics in spec.physics:
         for feature in physics.features:
-            if not (feature.enabled and feature.type in DESIGN_FEATURE_TYPES):
+            if not (feature.enabled and feature.type in (*DESIGN_FEATURE_TYPES, POLING_FEATURE)):
                 continue
             layout = results.result(physics.name, feature.name).get('layout')
             if layout is None or ('density' not in layout and 'outline' not in layout):
@@ -134,7 +136,8 @@ def _finished_designs(spec, design) -> list:
                                  "extrude_axis 'z', and a saved run its results.npz (saved with arrays)")
             designs.append((physics.name, feature.name, layout))
     if not designs:
-        raise ValueError('the model has no enabled design_region or shape_region: there is no design to export')
+        raise ValueError('the model has no enabled design_region, shape_region or poling_design: there is no design to '
+                         'export')
     return designs
 
 

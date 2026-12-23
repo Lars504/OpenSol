@@ -9,7 +9,7 @@ import time
 
 import numpy as np
 
-from ..core.design_density import DESIGN_FEATURE_TYPES
+from ..core.design_density import DESIGN_FEATURE_TYPES, POLING_FEATURE, POLING_LENGTHS_TEXT
 from ..core.iteration_log import IterationStream, record as iteration_record
 from ..core.length_scale import LengthScaleConstraint
 from ..core.mirror import unfold_faces
@@ -23,6 +23,7 @@ from .study import (LIVE_UPDATE_PARAM, Cancelled, LogEvent, _count_progress, _Li
 STUDY_NAME = OPTIMIZATION_STUDY
 _DESIGN_FEATURE = 'design_region'          # = physics.em.definition_design feature type (em_eme, nlfd, diffusion too)
 _SHAPE_FEATURE = 'shape_region'            # = model.definition_shape (em_fdfd_ez / _hz, em_fdtd_3d, em_eme_3d)
+_DENSITY_FEATURES = (_DESIGN_FEATURE, POLING_FEATURE)   # with a filter and a projection (poling: em_fdfd_nonlinear)
 _OBJECTIVE_FEATURE = 'adjoint_objective'   # = physics.em.definition_adjoint / eme / model.definition_diffusion_design
 _PHYSICS_TEXT = ('em_fdfd_ez / em_fdfd_hz / em_fdfd_nonlinear / em_eme / em_eme_3d / em_fdfd_3d (tetrahedra) / '
                  'em_fdtd_3d / heat / electric_currents / electrostatics')
@@ -328,7 +329,8 @@ def _design_solvers(runner):
                          'gradient): remove couplings and state-dependent material properties')
     if not any(solver.design_regions for solver in runner.physics.values()):
         raise ValueError(f'no {_DESIGN_FEATURE} feature: add one to an {_PHYSICS_TEXT} physics (or a {_SHAPE_FEATURE} '
-                         'to em_fdfd_ez / em_fdfd_hz / em_fdtd_3d / em_eme_3d)')
+                         f'to em_fdfd_ez / em_fdfd_hz / em_fdtd_3d / em_eme_3d, a {POLING_FEATURE} to '
+                         'em_fdfd_nonlinear)')
     return dict(runner.physics)
 
 
@@ -350,6 +352,8 @@ class _LengthScalePhase:
         for region in problem.regions:
             if region.has_outline:
                 raise ValueError(_SHAPE_LENGTHS_TEXT)
+            if region.lengths_refusal:
+                raise ValueError(region.lengths_refusal)
             if region.map.layout is None:
                 raise ValueError("minimum_width / minimum_gap need a planar design: set the design_region's "
                                  'extrude_axis (one density per column) in a 3D model')
@@ -581,11 +585,11 @@ def _run_optimization(session, values, emit, control, service):
 
 
 def _validate_optimization(vctx, values):
-    """Errors without scipy, without an enabled design / shape region or adjoint_objective feature, and for enabled
-    couplings."""
+    """Errors without scipy, without an enabled design / shape region, poling design or adjoint_objective feature, and
+    for enabled couplings."""
     issues = _scipy_issues(STUDY_NAME, 'L-BFGS-B')
     enabled_types = {feature.type for physics in vctx.spec.physics for feature in physics.features if feature.enabled}
-    for feature_types, role in ((DESIGN_FEATURE_TYPES, 'the cells it may change'),
+    for feature_types, role in (((*DESIGN_FEATURE_TYPES, POLING_FEATURE), 'the cells it may change'),
                                 ((_OBJECTIVE_FEATURE,), 'what it maximises')):
         if enabled_types.isdisjoint(feature_types):
             issues.append(Issue('error', ('study',), f"the optimization study needs an enabled "
@@ -596,10 +600,10 @@ def _validate_optimization(vctx, values):
             issues.append(Issue('error', ('coupling', coupling.name), 'an optimization study runs its physics '
                                                                       'uncoupled: disable this coupling'))
     if values['continuation_stages'] > 1 and not any(
-            feature.enabled and feature.type == _DESIGN_FEATURE and feature.params.get('projection_beta', 0.0) != 0.0
+            feature.enabled and feature.type in _DENSITY_FEATURES and feature.params.get('projection_beta', 0.0) != 0.0
             for physics in vctx.spec.physics for feature in physics.features):
-        issues.append(Issue('info', ('study',), 'continuation_stages > 1 has no effect: no design_region sets a '
-                                                'projection_beta > 0 (the stages only scale it)'))
+        issues.append(Issue('info', ('study',), 'continuation_stages > 1 has no effect: no design_region or '
+                                                'poling_design sets a projection_beta > 0 (the stages only scale it)'))
     if values['robust'] != 'none':
         issues += _robust_issues(vctx, values)
     if values['minimum_width'] > 0.0 or values['minimum_gap'] > 0.0:
@@ -619,6 +623,8 @@ def _length_issues(vctx, values):
         for feature in physics.features:
             if feature.enabled and feature.type == _SHAPE_FEATURE:
                 issues.append(Issue('error', feature_path(physics, feature), _SHAPE_LENGTHS_TEXT))
+            if feature.enabled and feature.type == POLING_FEATURE:
+                issues.append(Issue('error', feature_path(physics, feature), POLING_LENGTHS_TEXT))
             if not (feature.enabled and feature.type == _DESIGN_FEATURE):
                 continue
             path = feature_path(physics, feature)
@@ -651,7 +657,8 @@ def _robust_issues(vctx, values):
     positive (the build checks the shifted outlines)."""
     shift, issues = values['robust_eta_shift'], []
     enabled_types = {feature.type for physics in vctx.spec.physics for feature in physics.features if feature.enabled}
-    for feature_type, name in ((_DESIGN_FEATURE, 'robust_eta_shift'), (_SHAPE_FEATURE, 'robust_edge_shift')):
+    for feature_type, name in (*((density_type, 'robust_eta_shift') for density_type in _DENSITY_FEATURES),
+                               (_SHAPE_FEATURE, 'robust_edge_shift')):
         if feature_type in enabled_types and not values[name] > 0.0:
             issues.append(Issue('error', ('study',), f"robust '{values['robust']}' needs {name} > 0 for a "
                                                      f'{feature_type}'))
@@ -659,7 +666,7 @@ def _robust_issues(vctx, values):
         return issues
     for physics in vctx.spec.physics:
         for feature in physics.features:
-            if not (feature.enabled and feature.type == _DESIGN_FEATURE):
+            if not (feature.enabled and feature.type in _DENSITY_FEATURES):
                 continue
             path = feature_path(physics, feature)
             beta = _plain_number(feature.params.get('projection_beta', 0.0))
@@ -674,9 +681,14 @@ def _robust_issues(vctx, values):
 
 
 def _default_stored_fields(spec):
-    """'<physics>.design_density' of every physics with an enabled design / shape region (snapshots keep the design)."""
-    return [f'{physics.name}.design_density' for physics in spec.physics
-            if any(feature.enabled and feature.type in DESIGN_FEATURE_TYPES for feature in physics.features)]
+    """'<physics>.design_density' of every physics with an enabled design / shape region, '<physics>.poling' with a
+    poling design (snapshots keep the design)."""
+    fields = []
+    for physics in spec.physics:
+        enabled_types = {feature.type for feature in physics.features if feature.enabled}
+        fields += [f'{physics.name}.design_density'] * (not enabled_types.isdisjoint(DESIGN_FEATURE_TYPES))
+        fields += [f'{physics.name}.poling'] * (POLING_FEATURE in enabled_types)
+    return fields
 
 
 _OPTIMIZATION_PARAMS = (
@@ -821,7 +833,9 @@ _DESCRIPTION = (
     'and mu_r of design cells are not optimised. em_fdfd_nonlinear: design_region writes eps_r, eps_xx, eps_yy; '
     'objectives of its channels; the adjoint is one transposed solve per channel in reverse order (undepleted) or the '
     'transposed fixed point by GMRES (pump_depleted; no free carriers, and iteration_method newton with a chi3 '
-    'medium); chi2 / chi3 tensors and poling stay fixed. em_eme (polarization ez or hz, section_tolerance 0): '
+    'medium); the strength of a chi2_medium / chi3_medium follows the density with its design_response, and '
+    'poling_design makes the domain sign of chi2 media a design (densities per strip or cell, no permittivity, no '
+    'minimum lengths; default stored field "<physics>.poling"). em_eme (polarization ez or hz, section_tolerance 0): '
     'design_region (ez: eps_r; hz: eps_xx, eps_yy) and port power fraction objectives (unit 1); each evaluation '
     're-solves the changed sections, dJ/d eps from the cascade adjoint (exact for n_modes 0). em_eme_3d '
     '(section_tolerance 0, no eme_periodic of several periods): design_region per cell or per column along y '
