@@ -171,7 +171,8 @@ def rational_response(response, highest, tolerance=0.02, most_poles=12, delay=0.
     model_check.refuse(
         f'rational_response: {best.poles.size} poles follow the response up to {highest * 1e-9:.6g} GHz within '
         f'{best.error / largest:.3g} of its largest value only, more than the tolerance {tolerance:g} (most_poles '
-        f'{most_poles}): allow more poles, a smaller band or a larger tolerance. If more poles hardly help, the response '
-        'is not causal: a line table with a skin-effect resistance needs the internal inductance that belongs to it',
+        f'{most_poles}): allow more poles, a smaller band or a larger tolerance. If more poles hardly help, the '
+        'response is not causal: a line table with a skin-effect resistance needs the internal inductance that '
+        'belongs to it',
         'the written response differs from the given one by that much')
     return best

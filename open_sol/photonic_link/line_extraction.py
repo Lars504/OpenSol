@@ -83,8 +83,8 @@ def loop_admittance(names, admittance, signal, ground=(), neutral=()) -> complex
 
 def inductance_from_vacuum(vacuum_capacitance):
     """L = 1 / (c^2 C_0) [H/m] of a line of lossless metals and no magnetic media, C_0 [F/m] the capacitance of the same
-    conductors with every permittivity 1. With a skin-effect resistance R add its internal inductance R / omega, else the
-    line is not causal and its Verilog-A fit is refused."""
+    conductors with every permittivity 1. With a skin-effect resistance R add its internal inductance R / omega, else
+    the line is not causal and its Verilog-A fit is refused."""
     return 1.0 / (C0 ** 2 * np.asarray(vacuum_capacitance, dtype=np.float64))
 
 
