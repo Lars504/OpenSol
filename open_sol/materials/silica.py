@@ -1,5 +1,5 @@
 """Library material SILICA: fused silica at 1.55 um (n = 1.444, lossless, non-dispersive) with thermal, elastic,
-photoelastic and DC data and its Malitson 1965 formula table."""
+photoelastic, DC and helium film data and its Malitson 1965 formula table."""
 from ..core.raman import SILICA_RAMAN_FRACTION, SILICA_RAMAN_TIMES
 from ._base import Material, NonlinearData, RamanData, StrengthData, ThirdOrderData
 from .index_formulas import IndexFormula, sellmeier
@@ -22,16 +22,30 @@ SILICA_NONLINEAR = NonlinearData(chi3=ThirdOrderData(
     reference='fraction: Stolen et al., J. Opt. Soc. Am. B 6, 1159 (1989); times: Blow and Wood, IEEE J. Quantum '
               'Electron. 25, 2665 (1989)'))
 
+# Attraction of a helium-4 film to a solid: chemical potential per mass mu = -alpha_vdw / h^3 [J/kg = m^2/s^2] at film
+# thickness h, so alpha_vdw [m^5/s^2]; the non-retarded law, for films up to about 30 nm. Values of the library solids:
+# Baker et al., New J. Phys. (2016), doi 10.1088/1367-2630/aa520d (arXiv:1609.07265), Table 1: silica 2.6e-24, calcium
+# fluoride 2.2e-24, silicon 3.5e-24 (and MgO 2.8e-24, no library entry), which it takes from earlier work not checked
+# here; for silica others use 2.65e-24 (arXiv:1506.04542). Other conventions, to convert before entering a number here:
+#   per atom, gamma [K layers^3] of -k_B gamma / n^3 with n = h / a layers, a = 3.6e-10 m:
+#       alpha = gamma k_B a^3 / m_4 = gamma x 1.380649e-23 x 4.6656e-29 / 6.6465e-27 = gamma x 9.69e-26 m^5/s^2
+#       (silica: gamma = 26.8 K layers^3; in K Angstrom^3: alpha = gamma x 2.077e-27)
+#   Hamaker constant A [J] (energy per area -A / (12 pi h^2), pressure A / (6 pi h^3)) of solid-helium-vapour:
+#       alpha = |A| / (6 pi rho), rho = 145 kg/m^3 (silica: |A| = 7.1e-21 J)
+SILICA_ALPHA_VDW = 2.6e-24
+
 SILICA = Material(
     name='silica',
     optical=dict(eps_r=2.085),   # n = 1.444 at 1.55 um (Malitson 1.44402)
     thermal=dict(k=1.38, rho=2200.0, cp_=746.0, dndT=1.0e-5, alpha=5.5e-7),
     mechanical=dict(youngs_modulus=7.3e10, poisson_ratio=0.17, photoelastic_p11=0.121, photoelastic_p12=0.270),
     electrical=dict(eps_dc=3.9),
+    film=dict(alpha_vdw=SILICA_ALPHA_VDW),
     description='Fused silica (SiO2 glass), n = 1.444 lossless (about 1.46 in the visible), the same at every '
                 'wavelength: silica_dispersive holds the dispersion (group index, spectra, other wavelengths). Its '
                 'table (the Malitson 1965 Sellmeier formula, 20 C, 0.21-3.71 um, k = 0) serves an nk_fit entry. '
-                'Elastic data of bulk fused silica (deposited oxide films are often softer, 60-70 GPa).',
+                'Elastic data of bulk fused silica (deposited oxide films are often softer, 60-70 GPa). '
+                'alpha_vdw: helium-4 film, Baker et al. 2016. Thermal data: room temperature, wrong near 1 K.',
     summary='Fused silica glass at 1550 nm: refractive index 1.444 at every wavelength, no loss, an electrical '
             'insulator.\n\n'
             "For group index, spectra or other wavelengths use 'silica_dispersive'.",

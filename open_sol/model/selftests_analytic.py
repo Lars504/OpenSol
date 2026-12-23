@@ -1055,6 +1055,20 @@ ANALYTIC_SELFTEST_CASES = (
         check=_materials_check('check_elastic_and_strength_data'),
         max_wall_time=10.0),
     SelfTestCase(
+        name='library_film_data',
+        label='Material library: superfluid helium-4 and helium film data',
+        description='CPU checks of the library data (no model run): superfluid fraction (1.5e-3), entropy (3 %, '
+                    'against fountain-pressure measurements), surface tension, vapour pressure (2e-3) and latent heat '
+                    '(5e-3) of liquid helium-4 against rows of the Donnelly and Barenghi tables; the vapour pressure '
+                    'against the ITS-90 formula (0.5 mK); Clausius-Clapeyron below 0.6 K (1e-3); the entropy against '
+                    'that of phonons at 5 mK and 0.1 K (1 % and 3 %); limits at 0 K, continuity, refusal outside '
+                    '0-2.17 K; the entry helium_4 against these functions at 1 K; the helium film coefficients '
+                    'alpha_vdw and their unit conversion; the T^3 specific heat of silicon. error = number of failed '
+                    'sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_materials_check('check_film_data'),
+        max_wall_time=10.0),
+    SelfTestCase(
         name='quantum_well_bands',
         label='Quantum wells: subbands, in-plane hole mass, valence mixing, strain, Stark shift',
         description='CPU checks of quantum_well.solve_bands (no model run): hard-wall electron levels n^2, also with '

@@ -61,6 +61,16 @@ Sub file of the root `structure_conventions.md` (read that first). Library mater
   heat, which a partial dict would hide. Mechanical: youngs_modulus with poisson_ratio. Leave a property out rather
   than guess it (the description says what is missing). Where k or cp has no source, alpha and rho stand in the
   mechanical dict (`underfill_capillary`, `polysilicon`, `fr4_board_*`): all dicts merge into one.
+- `film` dict: `alpha_vdw` [m^5/s^2] of a solid (helium-4 film on it: mu = -alpha_vdw / h^3 per mass) and
+  `surface_tension` [N/m] of a liquid. Conventions differ between papers (K layers^3, K Angstrom^3, Hamaker constant):
+  the conversions stand in `silica.py`; convert before entering a number. An entry derived from another passes the
+  dict on (dispersive, doped). Solids without a sourced value (gold, sapphire, MgF2, nitride) have none.
+- `helium_4` holds the bulk liquid at 1 K and no thermal dict (no conductivity exists): its temperature-dependent data
+  are the functions of `physics/superfluid/helium_data.py` (0-2.17 K); a change there must keep the entry in step (case
+  library_film_data, `materials.selftests.check_film_data`, which imports that module inside the function).
+- Thermal data of the solids are room-temperature values: near 1 K k and cp are wrong by orders of magnitude. Laws for
+  low temperature go into `cryogenic_solids.py` as functions with a range (used through a `heat_T` expression or a
+  number of the user), never into the plain entries.
 - Package polymers and solders scatter by product and process: an entry is one named product or data set at one stated
   condition, never a mean of a class, and its description says so. E(T) is a `heat_T` expression in the description
   for the user to write, not a property. An assumed value (a typical Poisson ratio) or one quoted from memory is

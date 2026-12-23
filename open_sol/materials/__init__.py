@@ -18,6 +18,7 @@ from .lithium_niobate import LITHIUM_NIOBATE_X_CUT, LITHIUM_NIOBATE_Z_CUT
 from .air import AIR
 from .water import WATER
 from .heavy_water import HEAVY_WATER
+from .helium_4 import HELIUM_4
 from .water_532nm import WATER_532NM
 from .water_microwave import WATER_MICROWAVE
 from .gst import GST_225_AMORPHOUS, GST_225_CRYSTALLINE
@@ -100,7 +101,9 @@ REGISTRY = {
                         # package and MEMS materials (elastic, thermal and strength data)
                         TUNGSTEN, MOLYBDENUM, TITANIUM, NICKEL, CHROMIUM, POLYSILICON, SILICON_CARBIDE_4H,
                         SOLDER_SAC305, SOLDER_SN63PB37, SOLDER_AU80SN20, UNDERFILL_CAPILLARY, MOLD_COMPOUND, POLYIMIDE,
-                        BCB, SU8, FR4_BOARD_Z, FR4_BOARD_Y)
+                        BCB, SU8, FR4_BOARD_Z, FR4_BOARD_Y,
+                        # liquid helium (superfluid films, bulk first sound)
+                        HELIUM_4)
 }
 
 # library material -> (wavelength [m] of its optical dict, {optical property: IndexFormula it was evaluated from});
@@ -264,9 +267,9 @@ __all__ = [
     'RamanData', 'SecondOrderData', 'StrengthData', 'ThirdOrderData', 'KDP_Z_CUT_1064NM',
     'ZINC_GERMANIUM_PHOSPHIDE_Z_CUT_4UM', 'GALLIUM_SELENIDE_Z_CUT',
     'GOLD', 'SILVER', 'ALUMINUM', 'SILICON', 'SILICA', 'SILICON_NITRIDE', 'LITHIUM_NIOBATE_Z_CUT',
-    'LITHIUM_NIOBATE_X_CUT', 'AIR', 'WATER', 'HEAVY_WATER', 'WATER_532NM', 'GST_225_AMORPHOUS', 'GST_225_CRYSTALLINE',
-    'CE_YIG', 'N_BK7', 'CALCIUM_FLUORIDE', 'BARIUM_FLUORIDE', 'MAGNESIUM_FLUORIDE_Z_CUT', 'SAPPHIRE_Z_CUT',
-    'RUTILE_Z_CUT', 'ALUMINUM_NITRIDE_Z_CUT', 'GALLIUM_NITRIDE', 'GALLIUM_ARSENIDE', 'AL30_GA70_AS',
+    'LITHIUM_NIOBATE_X_CUT', 'AIR', 'WATER', 'HEAVY_WATER', 'HELIUM_4', 'WATER_532NM', 'GST_225_AMORPHOUS',
+    'GST_225_CRYSTALLINE', 'CE_YIG', 'N_BK7', 'CALCIUM_FLUORIDE', 'BARIUM_FLUORIDE', 'MAGNESIUM_FLUORIDE_Z_CUT',
+    'SAPPHIRE_Z_CUT', 'RUTILE_Z_CUT', 'ALUMINUM_NITRIDE_Z_CUT', 'GALLIUM_NITRIDE', 'GALLIUM_ARSENIDE', 'AL30_GA70_AS',
     'INDIUM_PHOSPHIDE', 'IN53_GA47_AS', 'INGAASP_GAP_1100NM', 'INGAASP_GAP_1300NM', 'GERMANIUM', 'GERMANIUM_4UM',
     'PMMA', 'INDIUM_TIN_OXIDE', 'IndexFormula', 'INDEX_FORMULAS', 'DISPERSIVE_FORMULAS',
     'SILICON_DISPERSIVE', 'SILICA_DISPERSIVE', 'SILICON_NITRIDE_DISPERSIVE',

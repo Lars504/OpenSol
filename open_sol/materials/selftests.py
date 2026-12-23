@@ -1,7 +1,7 @@
 """Self-test checks of the library entries (CPU, no model run): the poles of the dispersive ones against the published
-index formulas and independent reference numbers, and the elastic, thermal and strength data of the crystals and
-entries. The SelfTestCases that run them live in model.selftests_analytic, which passes its SubChecks.add (materials
-imports no model)."""
+index formulas and independent reference numbers, the elastic, thermal and strength data of the crystals and entries,
+and the liquid helium and helium film data. The SelfTestCases that run them live in model.selftests_analytic, which
+passes its SubChecks.add (materials imports no model)."""
 import math
 
 import numpy as np
@@ -161,3 +161,99 @@ def check_elastic_and_strength_data(add):
     strengths = [name for name, material in REGISTRY.items() if material.strength is not None]
     leaked = [name for name in strengths if any(key.endswith('_strength') for key in REGISTRY[name].model_properties())]
     add('strength_data', bool(strengths) and not leaked, value=len(strengths), leaked=leaked)
+
+
+# Rows of the tables of Donnelly and Barenghi, J. Phys. Chem. Ref. Data 27, 1217 (1998) as the authors list them online;
+# the table module holds splines of them, copied from another source, so a wrong digit there shows here
+_HELIUM_TABLES = (   # (function of helium_data, factor to the unit of the row, tolerance, relative?, {T [K]: value})
+    ('superfluid_fraction', 1.0, 1.5e-3, False, {0.85: 0.998, 0.9: 0.997, 0.95: 0.995, 1.0: 0.993, 1.15: 0.981,
+                                                 1.25: 0.966, 1.3: 0.955, 1.35: 0.942, 1.45: 0.909, 1.5: 0.889,
+                                                 1.8: 0.687, 1.85: 0.636, 2.14: 0.158, 2.15: 0.128, 2.16: 0.093}),
+    # entropy from fountain pressure, measured apart from the specific heat that helium_data integrates [J/(g K)]
+    ('entropy', 1e-3, 3e-2, True, {1.2: 0.05059, 1.3: 0.08397, 1.4: 0.1310, 1.5: 0.1940, 1.6: 0.2815, 1.7: 0.3972,
+                                   1.8: 0.5429, 1.95: 0.8367, 2.0: 0.9561, 2.05: 1.103}),
+    ('surface_tension', 1.0, 2e-3, True, {0.1: 3.544e-4, 1.1: 3.451e-4, 1.2: 3.426e-4, 1.5: 3.322e-4}),
+    ('vapour_pressure', 1.0, 2e-3, True, {0.65: 0.1101, 0.7: 0.2923, 0.75: 0.6893}),
+    ('latent_heat', 4.002602e-3, 5e-3, True, {1.5: 89.97}))      # [J/mol]
+# ITS-90 temperature of the vapour pressure p [Pa] of helium-4 below the lambda point (1.25-2.1768 K):
+# T = sum A_i ((ln p - 5.6) / 2.9)^i, the definition of the scale (A_0 first)
+_ITS90 = (1.392408, 0.527153, 0.166756, 0.050988, 0.026514, 0.001975, -0.017976, 0.005409, 0.013259)
+_HELIUM_FUNCTIONS = ('density', 'superfluid_fraction', 'excitation_normal_fraction', 'entropy', 'phonon_entropy',
+                     'specific_heat', 'latent_heat', 'vapour_pressure', 'surface_tension', 'first_sound_speed')
+
+
+def _refused(function, *arguments):
+    try:
+        function(*arguments)
+    except ValueError:
+        return True
+    return False
+
+
+def check_film_data(add):
+    """add(name, passed, value=None, **details) per sub-check of the liquid helium functions
+    (physics.superfluid.helium_data), the entry helium_4, the van der Waals coefficients alpha_vdw and the
+    low-temperature specific heat of silicon."""
+    from ..core.constants import K_B
+    from ..physics.superfluid import helium_data
+    from . import REGISTRY
+    from .cryogenic_solids import silicon_specific_heat
+
+    for name, factor, tolerance, relative, rows in _HELIUM_TABLES:
+        expected = np.array(list(rows.values()))
+        values = factor * getattr(helium_data, name)(np.array(list(rows)))
+        errors = np.abs(values - expected) / (expected if relative else 1.0)
+        add(f'{name}_table', float(errors.max()) <= tolerance, value=float(errors.max()), tolerance=tolerance,
+            worst_temperature=list(rows)[int(np.argmax(errors))])
+
+    temperatures = np.array([1.25, 1.4, 1.5, 1.8, 2.0, 2.15])
+    scale = np.polynomial.polynomial.polyval((np.log(helium_data.vapour_pressure(temperatures)) - 5.6) / 2.9, _ITS90)
+    error = float(np.abs(scale - temperatures).max())
+    add('vapour_pressure_its90', error <= 5e-4, value=error)
+    # ideal-vapour range: Clausius-Clapeyron, d ln p / dT = L / (R T^2), ties p, L and s together
+    cold, step = np.array([0.3, 0.45, 0.6]), 1e-3
+    slope = np.log(helium_data.vapour_pressure(cold + step) / helium_data.vapour_pressure(cold - step)) / (2.0 * step)
+    clapeyron = slope * helium_data.SPECIFIC_GAS_CONSTANT * cold ** 2 / helium_data.latent_heat(cold)
+    add('clausius_clapeyron', float(np.abs(clapeyron - 1.0).max()) <= 1e-3, value=float(np.abs(clapeyron - 1.0).max()))
+    for temperature, tolerance in ((0.005, 1e-2), (0.1, 3e-2)):   # measured specific heat against the speed of sound
+        ratio = float(helium_data.entropy(temperature) / helium_data.phonon_entropy(temperature))
+        add(f'phonon_entropy_{temperature:g}_K', abs(ratio - 1.0) <= tolerance, value=ratio)
+
+    zero = [float(getattr(helium_data, name)(0.0)) for name in
+            ('entropy', 'specific_heat', 'vapour_pressure', 'excitation_normal_fraction')]
+    add('zero_temperature', zero == [0.0] * 4 and float(helium_data.superfluid_fraction(0.0)) == 1.0, value=zero)
+    grid = np.linspace(0.0, helium_data.T_MAX, 2171)
+    add('superfluid_fraction_falls', bool(np.all(np.diff(helium_data.superfluid_fraction(grid)) <= 0.0)))
+    for name, limits in (('density', (1.344,)), ('superfluid_fraction', (1.2,)), ('vapour_pressure', (0.65, 0.85)),
+                         ('specific_heat', (0.01,)), ('entropy', (0.01,))):
+        function = getattr(helium_data, name)
+        jump = max(abs(float(function(limit + 1e-9) / function(limit - 1e-9)) - 1.0) for limit in limits)
+        add(f'{name}_continuous', jump <= 2e-6, value=jump)
+    for name in _HELIUM_FUNCTIONS:
+        function = getattr(helium_data, name)
+        add(f'{name}_range', all(_refused(function, value) for value in (-0.1, 2.2, math.nan, [1.0, 3.0]))
+            and np.all(np.isfinite(function(grid))) and np.shape(function(grid)) == grid.shape)
+    heights = np.array([[2e-9], [2e-8]])
+    add('superfluid_fraction_thickness', _refused(helium_data.superfluid_fraction, 1.0, 0.0)
+        and np.shape(helium_data.superfluid_fraction(np.array([0.5, 1.0, 1.5]), heights)) == (2, 3))
+
+    helium = REGISTRY['helium_4']
+    held = helium.model_properties()
+    for key, function in (('rho', helium_data.density), ('sound_speed', helium_data.first_sound_speed),
+                          ('surface_tension', helium_data.surface_tension)):
+        ratio = held[key] / float(function(1.0))
+        add(f'helium_4_{key}', abs(ratio - 1.0) <= 5e-4, value=ratio)
+    add('helium_4_no_conduction', helium.thermal is None and not {'k', 'cp', 'alpha_vdw'} & set(held))
+    coefficients = {name: material.film['alpha_vdw'] for name, material in REGISTRY.items()
+                    if 'alpha_vdw' in (material.film or {})}
+    add('alpha_vdw_range', bool(coefficients) and all(1e-24 < value < 1e-23 for value in coefficients.values()),
+        value=len(coefficients))
+    for plain, others in (('silica', ('silica_dispersive',)),
+                          ('silicon', ('silicon_dispersive', 'silicon_p_doped', 'silicon_n_doped'))):
+        add(f'{plain}_alpha_vdw_variants', all(coefficients.get(name) == coefficients[plain] for name in others))
+    # 26.8 K layers^3 of 0.36 nm, the unit conversion written in silica.py
+    converted = 26.8 * K_B * 0.36e-9 ** 3 / helium_data.HELIUM_4_MASS
+    add('alpha_vdw_units', abs(converted / coefficients['silica'] - 1.0) <= 5e-3, value=converted)
+    heat = float(silicon_specific_heat(2.0))
+    add('silicon_specific_heat', abs(heat / (8.0 * 2.690e-4) - 1.0) <= 1e-3 and _refused(silicon_specific_heat, 5.0),
+        value=heat)

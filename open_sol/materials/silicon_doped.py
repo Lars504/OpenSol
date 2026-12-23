@@ -18,6 +18,7 @@ SILICON_P_DOPED = Material(
     electrical=dict(eps_dc=11.7, sigma_dc=12.8, pi_11=6.6e-11, pi_12=-1.1e-11, pi_44=138.1e-11),
     thermal=dict(SILICON.thermal),
     mechanical=dict(SILICON.mechanical),
+    film=dict(SILICON.film),
     description=_DESCRIPTION.format(kind='p', resistivity='7.8'),
     summary='Lightly p-doped silicon (7.8 ohm centimetre): conductivity and the stress sensitivity of its resistance '
             '(largest for shear stress), plus the silicon elastic and heat data.\n\nLiterature values, unverified '
@@ -29,6 +30,7 @@ SILICON_N_DOPED = Material(
     electrical=dict(eps_dc=11.7, sigma_dc=8.55, pi_11=-102.2e-11, pi_12=53.4e-11, pi_44=-13.6e-11),
     thermal=dict(SILICON.thermal),
     mechanical=dict(SILICON.mechanical),
+    film=dict(SILICON.film),
     description=_DESCRIPTION.format(kind='n', resistivity='11.7'),
     summary='Lightly n-doped silicon (11.7 ohm centimetre): conductivity and the stress sensitivity of its resistance '
             '(largest along the crystal axes), plus the silicon elastic and heat data.\n\nLiterature values, '

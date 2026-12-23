@@ -107,6 +107,7 @@ SILICON_DISPERSIVE = Material(
     strength=SILICON.strength,
     mechanical=dict(SILICON.mechanical),
     electrical=dict(SILICON.electrical),
+    film=dict(SILICON.film),
     description='Crystalline silicon with its transparent-range dispersion (n = 3.476, group index 3.60 at 1.55 um): '
                 "one lossless Lorentz pole with the index and group index of Li's 1980 formula (293 K, 1.2-14 um) at "
                 '1.55 um. Against that formula n is within 1e-4 over 1.45-1.7 um, 1.1e-3 high at 1.2 um and at most '
@@ -128,6 +129,7 @@ SILICA_DISPERSIVE = Material(
     strength=SILICA.strength,
     mechanical=dict(SILICA.mechanical),
     electrical=dict(SILICA.electrical),
+    film=dict(SILICA.film),
     description='Fused silica with its dispersion (n = 1.4440, group index 1.4626 at 1.55 um): the Malitson 1965 '
                 'Sellmeier formula (20 C, 0.21-3.71 um) as two lossless Lorentz poles, its infrared term unchanged and '
                 'its two ultraviolet terms merged into one (faster, with a larger FDTD time step). n is within 1e-6 '

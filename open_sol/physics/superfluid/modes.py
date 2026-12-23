@@ -1,0 +1,317 @@
+"""Third-sound modes of a LinearFilm: shift-invert eigen solve of its pencil at a target frequency, complete to
+degenerate partners, and the mode data (effective mass, zero-point thickness, energies, equipartition). Host numpy,
+scipy inside functions."""
+# Pencil K z = omega B z (linear.py), T = (K - sigma B)^-1 B with one factorisation, theta = 1 / (omega - sigma).
+# sigma = 2 pi target x (1 + SHIFT_OFFSET), so a target that is a mode is no singular shift.
+#
+# Constants. For a film part of right_null, x0 = (c, 0) has K x0 = 0: T x0 = -x0 / sigma. For volume_conserved parts
+# c^T rho M eta is 0 for every mode with omega != 0, and T keeps that. With Q = "take the mean of phi^ (and of eta) off
+# every such part", T_Q = Q T Q has the modes' theta unchanged and 0 for the constants (their omega = 0 pair, a uniform
+# potential and a uniform thickness, is a 2 x 2 Jordan block: never handed to the Krylov space). Afterwards the mean of
+# phi^ follows from the 'phi' rows summed over the part: c^T K_phi x = omega c^T rho M (phi^ + a c).
+# sigma = 0 (allowed when every constant is taken off both sides): K + one diagonal entry per such part is regular, and
+# solves K x = b exactly for the b of T_Q (c^T b_eta = 0 forces the added term to 0). There +omega and -omega are
+# equally far, so twice as many pairs are asked for.
+#
+# Completeness. A Krylov space from one start vector sees one vector of an exactly degenerate pair (x / y modes of a
+# disk, equal separate films). After the first solve the span P of all vectors found is locked, (1 - P P^H) T_Q is
+# searched again (its other theta are unchanged), and whatever lies nearer to the target than the last mode wanted
+# (or beside it: cut_multiplet) is added to the span, until nothing is.
+# The modes come from the span at the end: Hermitian K, positive on the span: Rayleigh-Ritz in the energy, K-orthonormal
+# vectors w, (w^H B w) y = (1 / omega) y: real omega, second-order accurate, degenerate modes K-orthogonal, real vectors
+# for a real pencil. Else the eigenvalues of P^H T_Q P (one more product per vector).
+#
+# Mode data for eta scaled so that its largest dof value is 1 m (real there). E = (1/4) x^H K x is the total energy of the
+# peak amplitude 1 m (= (1/2) eta^H A eta at rest) = (1/2) m_eff omega^2 |eta_ref|^2, so
+#   m_eff = x^H K x / (2 omega^2 |eta_ref|^2) [kg]   (not int rho d eta^2: the helium moves sideways),
+#   x_zpf = sqrt(hbar / (2 m_eff omega)): <0| eta_ref^2 |0> = x_zpf^2.
+# Outline of order m >= 1: the travelling wave exp(-j m phi); a standing cos(m phi) has half its energy, so half its m_eff.
+import math
+import warnings
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from ...core.constants import HBAR
+
+SHIFT_OFFSET = 1e-4            # relative offset of the shift from the target
+EXTRA_PAIRS = 4                # pairs asked for beyond the wanted modes
+RANK_TOLERANCE = 1e-12         # energy of a direction of the span against the largest: below, it is no direction
+POSITIVE_FRACTION = 1e-6       # |Re omega| above this x |omega|: a wave (else a relaxation, not listed)
+MULTIPLET_TOLERANCE = 1e-3     # relative distance of the first mode left out to the last kept: a cut multiplet
+MAX_COMPLETENESS_ROUNDS = 60
+
+
+@dataclass(frozen=True, eq=False)
+class FilmMode:
+    """One third-sound mode (module header; peak amplitudes for max |eta| = 1 m at a dof)."""
+    omega: complex                 # [rad/s]; Im > 0: damped
+    eta: np.ndarray                # (n_dofs,) thickness change [m]
+    phi_amplitude: np.ndarray      # (n_dofs,) phi^ [m^2/s]: the potential's phasor is j phi^ (velocity_potential)
+    surface_energy: float          # [J] (1/2) eta^H A eta
+    kinetic_energy: float          # [J] (1/2) phi^H L phi^, equal to surface_energy at rest
+    total_energy: float            # [J] (1/4) x^H K x
+    residual: float                # |K x - omega B x| / (|K x| + |omega B x|), scaled pencil
+    extra: dict = field(default_factory=dict)      # added fields
+
+    @property
+    def frequency(self) -> float:
+        """[Hz], real part."""
+        return self.omega.real / (2.0 * math.pi)
+
+    @property
+    def q_factor(self) -> float:
+        """Re omega / (2 Im omega); inf without damping, < 0 for a growing mode."""
+        return math.inf if self.omega.imag == 0.0 else self.omega.real / (2.0 * self.omega.imag)
+
+    @property
+    def velocity_potential(self) -> np.ndarray:
+        """Phasor of phi [m^2/s] belonging to eta (exp(+j omega t))."""
+        return 1j * self.phi_amplitude
+
+    @property
+    def equipartition_error(self) -> float:
+        """|kinetic - surface| / (kinetic + surface): 0 for a film at rest without damping (a check of the solve)."""
+        return abs(self.kinetic_energy - self.surface_energy) / (self.kinetic_energy + self.surface_energy)
+
+    def effective_mass(self, reference=1.0) -> float:
+        """m_eff [kg] for the amplitude at a point: reference = eta there (this mode's scaling; 1: the largest dof
+        value). inf at a node."""
+        size = abs(complex(reference)) ** 2
+        return math.inf if size == 0.0 else 2.0 * self.total_energy / (self.omega.real ** 2 * size)
+
+    def zero_point_thickness(self, reference=1.0) -> float:
+        """x_zpf [m] at that point."""
+        return math.sqrt(HBAR / (2.0 * self.omega.real * self.effective_mass(1.0))) * abs(complex(reference))
+
+
+@dataclass(frozen=True, eq=False)
+class FilmModes:
+    """Modes nearest a target, ascending in frequency."""
+    modes: tuple                   # FilmMode
+    target_frequency: float        # [Hz]
+    cut_multiplet: bool            # the next mode lies within MULTIPLET_TOLERANCE of one kept: ask for one more
+    converged: bool                # the completeness search ended with nothing nearer
+    n_unknowns: int
+    operator_applications: int
+
+    @property
+    def frequencies(self) -> np.ndarray:
+        """(k,) [Hz]."""
+        return np.array([mode.frequency for mode in self.modes])
+
+
+def solve_film_modes(film, target_frequency, n_modes=6, *, eigen_solver=None) -> FilmModes:
+    """FilmModes: the n_modes modes of a LinearFilm nearest target_frequency [Hz] >= 0 (0: the lowest ones; > 0 needed with
+    damping or a reservoir). eigen_solver: an ArpackShiftInvertSolver runtime (None: a host one)."""
+    from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
+    from ...solvers.cudss_factor import release_factor
+    target_frequency, n_modes = float(target_frequency), int(n_modes)
+    if not (math.isfinite(target_frequency) and target_frequency >= 0.0 and n_modes >= 1):
+        raise ValueError(f'{film.name}: need a target frequency >= 0 and at least one mode, got {target_frequency!r} Hz, '
+                         f'{n_modes!r}')
+    system = film.system
+    eigen_solver = ArpackShiftInvertSolver() if eigen_solver is None else eigen_solver
+    search = _Search(system, 2.0 * math.pi * target_frequency * (1.0 + SHIFT_OFFSET), n_modes, eigen_solver)
+    before = eigen_solver.operator_applications
+    try:
+        omegas, vectors, cut, converged = search.run()
+        modes = [_mode(system, omega, search.gauged(omega, vector)) for omega, vector in zip(omegas, vectors.T)]
+    finally:
+        release_factor(search.factor)
+    if not converged:
+        warnings.warn(f'{film.name}: the mode search near {target_frequency:.6g} Hz did not converge; a mode may be missing '
+                      'from the list (move the target frequency or ask for fewer modes)', RuntimeWarning, stacklevel=2)
+    return FilmModes(modes=tuple(modes), target_frequency=target_frequency, cut_multiplet=cut, converged=converged,
+                     n_unknowns=system.size, operator_applications=eigen_solver.operator_applications - before)
+
+
+class _Search:
+    """The Krylov side of solve_film_modes: factor, projected operator, span, reduction (module header)."""
+
+    def __init__(self, system, sigma, n_modes, eigen_solver):
+        self.system, self.sigma, self.n_modes, self.eigen_solver = system, sigma, n_modes, eigen_solver
+        self.label = system.film.name
+        self.random = np.random.default_rng(0)
+        phi, eta = system.slices['phi'], system.slices['eta']
+        self._projections = [self._projection(phi, system.phi_parts, system.phi_weights, system.right_null),
+                             self._projection(eta, system.eta_parts, system.eta_weights, system.volume_conserved)]
+        self.factor = self._factorized(eigen_solver)
+
+    @staticmethod
+    def _projection(block, parts, weights, flags) -> tuple:
+        """(slice, dofs' part, weights normalised to sum 1 per part, 1 on the parts to treat)."""
+        totals = np.bincount(parts, weights, minlength=len(flags))
+        active = flags & (totals != 0.0)
+        normalised = np.where(active, 1.0, 0.0)[parts] * weights / np.where(active, totals, 1.0)[parts]
+        return block, parts, normalised, active
+
+    def _factorized(self, eigen_solver):
+        import scipy.sparse
+        from ...solvers.arpack_shift_invert import pattern_combination
+        system = self.system
+        matrices, coefficients = [system.stiffness, system.capacity], [1.0, -self.sigma]
+        if self.sigma == 0.0:
+            if (system.right_null & ~system.volume_conserved).any() or not (system.hermitian or system.real):
+                raise ValueError(f'{self.label}: with damping or a helium reservoir the modes need a target frequency > 0')
+            pins = [system.slices['phi'].start + int(np.argmax(system.phi_parts == part))
+                    for part in np.flatnonzero(system.right_null)]
+            entries = np.full(len(pins), float(np.abs(system.stiffness.diagonal()).mean()))
+            matrices.append(scipy.sparse.csr_matrix((entries, (pins, pins)), shape=system.stiffness.shape))
+            coefficients.append(1.0)
+        operator = pattern_combination(matrices, coefficients)
+        try:
+            return eigen_solver.factorize_host(operator, real=system.real, symmetric=system.symmetric)
+        except RuntimeError as error:
+            raise ValueError(f'{self.label}: the film operator is singular at the target frequency ({error}); move the '
+                             'target slightly') from error
+
+    def project(self, vector) -> np.ndarray:
+        """Q vector (a new array)."""
+        result = np.array(vector)
+        for block, parts, weights, active in self._projections:
+            if active.any():
+                values = result[block]
+                product = weights * values
+                means = np.bincount(parts, product.real, minlength=len(active))
+                if np.iscomplexobj(product):
+                    means = means + 1j * np.bincount(parts, product.imag, minlength=len(active))
+                result[block] = values - means[parts]
+        return result
+
+    def apply(self, vector) -> np.ndarray:
+        """T_Q vector."""
+        return self.project(self.factor.solve_host(self.system.capacity @ self.project(np.asarray(vector).reshape(-1))))
+
+    def _eigs(self, operator, count) -> tuple:
+        """(theta, vectors) of the `count` largest |theta|, those that vanish left out; whether ARPACK converged."""
+        start = self.project(self.random.standard_normal(self.system.size))
+        theta, vectors, _, converged = self.eigen_solver.eigs(operator, self.system.size, count, start,
+                                                              real=self.system.real)
+        theta = np.asarray(theta)
+        kept = np.abs(theta) > 1e-14 * max(float(np.abs(theta).max()) if theta.size else 0.0, 1e-300)
+        return theta[kept], np.asarray(vectors)[:, kept], converged
+
+    def run(self) -> tuple:
+        """(omega (k,), projected vectors (n, k), cut multiplet, complete) of the wanted modes, ascending in Re omega."""
+        limit = self.system.size - 2
+        if limit < 1:
+            raise ValueError(f'{self.label}: too few free dofs for a mode ({self.system.size}); refine the mesh')
+        count = min((2 if self.sigma == 0.0 else 1) * self.n_modes + EXTRA_PAIRS, limit)
+        while True:
+            theta, vectors, converged = self._eigs(self.apply, count)
+            omega = self.sigma + 1.0 / theta
+            if int(_waves(omega).sum()) >= self.n_modes or count == limit or not converged:
+                break
+            count = min(2 * count, limit)
+        if not theta.size:
+            raise RuntimeError(f'{self.label}: the eigen solve found no mode; move the target frequency')
+
+        span, complete = self._basis(vectors), False
+        for _ in range(MAX_COMPLETENESS_ROUNDS):
+            omega, modes = self._reduced(span)
+            order = self._wanted(omega)
+            reach = np.inf                     # distance from the shift within which every mode must be in the span
+            if len(order) >= self.n_modes:
+                last = omega[order[self.n_modes - 1]]
+                reach = abs(last - self.sigma) + MULTIPLET_TOLERANCE * abs(last)
+            if span.shape[1] >= limit:
+                complete = True
+                break
+            theta, vectors, found_all = self._eigs(lambda vector: self._outside(span, self.apply(vector)),
+                                                   min(max(2, self.n_modes // 2), limit - span.shape[1]))
+            nearer = np.abs(theta) * reach > 1.0
+            if not nearer.any():
+                complete = found_all
+                break
+            grown = self._basis(np.column_stack([span, vectors[:, nearer]]))
+            if grown.shape[1] == span.shape[1]:
+                complete = True
+                break
+            span = grown
+        if not len(order):
+            raise RuntimeError(f'{self.label}: no oscillating mode near the target frequency (only relaxations)')
+        kept, rest = order[:self.n_modes], order[self.n_modes:]
+        cut = bool(len(rest)) and bool((np.abs(omega[rest[:1]] - omega[kept])
+                                        < MULTIPLET_TOLERANCE * np.abs(omega[kept])).any())
+        kept = kept[np.argsort(omega[kept].real)]
+        return omega[kept], modes[:, kept], cut, complete
+
+    @staticmethod
+    def _outside(span, vector) -> np.ndarray:
+        """(1 - P P^H) vector, twice for orthogonality to roundoff."""
+        for _ in range(2):
+            vector = vector - span @ (span.conj().T @ vector)
+        return vector
+
+    def _basis(self, vectors) -> np.ndarray:
+        """Orthonormal (n, r) basis of the span of eigenvectors; a real pencil: of their real and imaginary parts."""
+        vectors = vectors / np.linalg.norm(vectors, axis=0)
+        if self.system.real and np.iscomplexobj(vectors):
+            vectors = np.column_stack([vectors.real, vectors.imag])
+        left, sizes, _ = np.linalg.svd(vectors, full_matrices=False)
+        return left[:, sizes > math.sqrt(RANK_TOLERANCE) * sizes[0]]
+
+    def _reduced(self, span) -> tuple:
+        """(omega (r,), vectors (n, r)) of the pencil on an invariant span (module header)."""
+        import scipy.linalg
+        system = self.system
+        if system.hermitian:
+            energy = span.conj().T @ (system.stiffness @ span)
+            sizes, rotation = np.linalg.eigh(0.5 * (energy + energy.conj().T))
+            if sizes[0] > RANK_TOLERANCE * sizes[-1]:
+                basis = span @ (rotation / np.sqrt(sizes))
+                action = basis.conj().T @ (system.capacity @ basis)
+                inverse, mixing = np.linalg.eigh(0.5 * (action + action.conj().T))
+                kept = np.abs(inverse) > 1e-14 * np.abs(inverse).max()
+                return 1.0 / inverse[kept], basis @ mixing[:, kept]
+        image = np.column_stack([self.apply(column) for column in span.T])
+        theta, mixing = scipy.linalg.eig(span.conj().T @ image)
+        kept = np.abs(theta) > 1e-14 * np.abs(theta).max()
+        return self.sigma + 1.0 / theta[kept], span @ mixing[:, kept]
+
+    def _wanted(self, omega) -> np.ndarray:
+        """Indices of the waves (Re omega > 0), nearest the target first."""
+        waves = np.flatnonzero(_waves(omega))
+        return waves[np.argsort(np.abs(omega[waves] - self.sigma), kind='stable')]
+
+    def gauged(self, omega, vector) -> np.ndarray:
+        """The vector with the mean potential of its film parts that the 'phi' rows demand."""
+        block, parts, _, active = self._projections[0]
+        if not active.any():
+            return vector
+        system, eta = self.system, self.system.slices['eta']
+        demanded = (system.stiffness @ vector)[eta] / omega - (system.capacity @ vector)[eta]
+        sums = np.zeros(len(active), dtype=np.result_type(demanded.dtype, np.float64))
+        np.add.at(sums, system.eta_parts, demanded)
+        totals = np.bincount(parts, system.phi_weights, minlength=len(active))
+        shift = np.where(active, sums, 0.0) / np.where(active, totals, 1.0)
+        result = np.array(vector, dtype=np.result_type(np.asarray(vector).dtype, shift.dtype))
+        result[block] += shift[parts]
+        return result
+
+
+def _waves(omega) -> np.ndarray:
+    return np.real(omega) > POSITIVE_FRACTION * np.abs(omega)
+
+
+def _mode(system, omega, vector) -> FilmMode:
+    """FilmMode of a scaled eigenvector."""
+    film = system.film
+    left, right = system.stiffness @ vector, omega * (system.capacity @ vector)
+    size = np.linalg.norm(left) + np.linalg.norm(right)
+    values = system.to_fields(vector)
+    peak = int(np.argmax(np.abs(values['eta'])))
+    if values['eta'][peak] == 0.0:
+        raise RuntimeError(f'{film.name}: a mode at {complex(omega).real / (2.0 * math.pi):.6g} Hz does not move the film '
+                           'surface')
+    factor = 1.0 / values['eta'][peak]
+    values = {name: factor * array for name, array in values.items()}
+    eta, phi = values.pop('eta'), values.pop('phi')
+    surface = 0.5 * float(np.vdot(eta, film.restoring_matrix @ eta).real)
+    kinetic = 0.5 * float(np.vdot(phi, film.flux_stiffness @ phi).real)
+    moving = slice(0, system.slices['eta'].stop)          # phi^ and eta: the film's own energy
+    own = np.asarray(vector)[moving] * factor
+    total = 0.25 * float(np.vdot(own, system.stiffness[moving][:, moving] @ own).real)
+    return FilmMode(omega=complex(omega), eta=eta, phi_amplitude=phi, surface_energy=surface, kinetic_energy=kinetic,
+                    total_energy=total, residual=float(np.linalg.norm(left - right) / size), extra=values)

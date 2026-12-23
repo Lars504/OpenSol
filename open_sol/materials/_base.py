@@ -1,5 +1,5 @@
-"""Material (library dataclass: EM poles, optical, thermal, mechanical, electrical, magnetic, fluid property dicts,
-tables, nonlinear optical data, strengths), NkTable (n + j k per wavelength for nk_fit), MaterialTable (a y(x)
+"""Material (library dataclass: EM poles, optical, thermal, mechanical, electrical, magnetic, fluid, film property
+dicts, tables, nonlinear optical data, strengths), NkTable (n + j k per wavelength for nk_fit), MaterialTable (a y(x)
 curve, its axes, units and rules), TABLE_KINDS, NonlinearData (SecondOrderData, ThirdOrderData, RamanData) and
 StrengthData.
 
@@ -291,7 +291,8 @@ class StrengthData:
 class Material:
     """Library material: EM dispersion pole(s), static optical (EM) dict, thermal dict (`cp_` = specific heat),
     mechanical dict (isotropic youngs_modulus / poisson_ratio), electrical dict (DC sigma_dc / eps_dc), magnetic dict
-    (mu_dc: the initial relative permeability; beside a 'B-H' table its first-row secant), fluid dict (viscosity),
+    (mu_dc: the initial relative permeability; beside a 'B-H' table its first-row secant), fluid dict (viscosity), film
+    dict (thin liquid films: surface_tension of a liquid, alpha_vdw of a solid under helium-4),
     tables ({TABLE_KINDS key: MaterialTable}, e.g. the 'B-H' curve), nonlinear optical data, strengths and the ASCII
     description describe('materials') shows."""
 
@@ -306,6 +307,9 @@ class Material:
     nk_table: Optional[NkTable] = None   # tabulated n, k for the 'nk_fit' dispersion model; None -> not offered
     fluid: Optional[dict] = None         # laminar_flow data (dynamic viscosity); density stays in thermal
     tables: Optional[dict] = None        # {TABLE_KINDS key: MaterialTable}; each feeds its kind's model property
+    # thin liquid films: surface_tension [N/m] (a liquid); alpha_vdw [m^5/s^2] (a solid): the attraction of a helium-4
+    # film, chemical potential per mass mu = -alpha_vdw / h^3 at thickness h (convention and sources: silica.py)
+    film: Optional[dict] = None
     magnetic: Optional[dict] = None      # static magnetic data (mu_dc) of the magnetic physics types
     nonlinear: Optional[NonlinearData] = None   # d / n2 / tpa_beta, read only on request (never a model property)
     strength: Optional[StrengthData] = None     # yield / tensile / compressive, read only on request (likewise)
@@ -335,11 +339,12 @@ class Material:
         properties.update({key: float(value) for key, value in (self.electrical or {}).items()})
         properties.update({key: float(value) for key, value in (self.magnetic or {}).items()})
         properties.update({key: float(value) for key, value in (self.fluid or {}).items()})
+        properties.update({key: float(value) for key, value in (self.film or {}).items()})
         return properties
 
     def model_properties(self) -> dict:
-        """Model-vocabulary property dict: optical + thermal + mechanical + electrical + magnetic + fluid items as
-        builtin floats (`cp_` renamed `cp`), then each table as its kind's 'table' property (rows [[x, y], ...] of
+        """Model-vocabulary property dict: optical + thermal + mechanical + electrical + magnetic + fluid + film items
+        as builtin floats (`cp_` renamed `cp`), then each table as its kind's 'table' property (rows [[x, y], ...] of
         builtin floats, fresh lists per call)."""
         properties = self._scalar_properties()
         for kind, table in (self.tables or {}).items():
