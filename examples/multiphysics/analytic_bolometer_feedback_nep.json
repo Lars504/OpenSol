@@ -1,0 +1,116 @@
+{
+  "title": "Microbolometer: responsivity with electrothermal feedback and noise-equivalent power (analytic)",
+  "description": "A thin film on a poorly conducting support warms up when it absorbs radiation; its resistance changes and a bias current turns that into a voltage. The run gives responsivity and time constant, the sensor feature the smallest power it can detect.\n\n### Model\n- Square film (side `L_f`, thickness `t_f`), uniform current of `I_b` along x, resistivity 1 + alpha (T - T0), alpha < 0 (semiconductor film; illustrative numbers).\n- `heat` (transient): the support is one thermal conductance `G_th`, spread over the film as a loss `h` = G_th / L_f^2 (`out_of_plane_convection`, one side). The Joule heat of the bias current comes from `currents_heat_joule`: this is the electrothermal feedback.\n- The film starts at its working point; at `t_on` it begins to absorb the power `P_abs` (uniform heat source).\n- `sensor` (Noise-equivalent input) reads the responsivity of the run; noise: exchange of heat with the surroundings (phonon noise), Johnson noise of the film, 1/f noise of the amplifier.\n\n### Analytic\n- With R = R_0 (1 + alpha theta) and a constant current the balance C dtheta/dt = P + P_0 - (G - alpha P_0) theta, P_0 = I_b^2 R_0, is linear: G_eff = G - alpha P_0, tau_eff = C / G_eff, working point theta_0 = P_0 / G_eff.\n- Responsivity R_V(f) = alpha I_b R_0 / (G_eff (1 + i 2 pi f tau_eff)) [V/W]. For alpha < 0 the feedback makes the film faster and less sensitive by the same factor G / G_eff.\n- Noise: phonon 4 k_B T^2 G [W^2/Hz] at the input. The Johnson voltage also works against the bias current and heats the film; referred to the input it is 4 k_B T R (G^2 + (2 pi f C)^2) / (alpha I_b R_0)^2, without feedback in it. The sensor feature divides output noise by R_V, which holds G_eff^2 instead of G^2: the difference is the second part of `S_in`.\n- NEP^2 = 4 k_B T^2 G + (4 k_B T R (G^2 + (2 pi f C)^2) + (h_amp / f) (G_eff^2 + (2 pi f C)^2)) / (alpha I_b R_0)^2\n- Limits: uniform film temperature, theta_0 << T0 (equilibrium form of the phonon noise at T = T0 + theta_0).\n\n### Expected agreement\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `V_dark` | voltage before the light | < 1e-5 |\n| `responsivity` | voltage step / P_abs | < 1e-4 (the step is followed over 10 tau_eff) |\n| `tau_fit` | exponential fit of dV/dt against the exact decay of the time stepping (implicit Euler, Joule heat two steps late) | < 1e-4 |\n| `tau_error` | tau_fit / tau_eff - 1 = 0.16 % (first order in `dt_step`, shown only) | |\n| `nep_10Hz`, `detection_limit` | noise-equivalent power at 10 Hz; 3 standard deviations in the band `f_1` .. `f_2` | < 1e-4 |",
+  "version": 2,
+  "parameters": [
+    {"name": "T0", "expression": 300.0, "description": "temperature of the surroundings [K]"},
+    {"name": "L_f", "expression": "50*um", "description": "side of the square film [m]"},
+    {"name": "t_f", "expression": "0.5*um", "description": "film thickness [m]; the depth of the 2D model"},
+    {"name": "dx_mesh", "expression": "L_f/10", "description": "cell size [m]; the film is uniform"},
+    {"name": "C_vol", "expression": 2.5e6, "description": "volumetric heat capacity [J/(m^3 K)] (illustrative)"},
+    {"name": "G_th", "expression": 2e-7, "description": "thermal conductance of the support [W/K] (illustrative)"},
+    {"name": "alpha", "expression": -0.02, "description": "temperature coefficient of resistance [1/K] (illustrative)"},
+    {"name": "sigma0", "expression": 20.0, "description": "conductivity of the film at T0 [S/m] (illustrative)"},
+    {"name": "I_b", "expression": 4.5e-6, "description": "bias current [A]"},
+    {"name": "P_abs", "expression": 1e-6, "description": "absorbed power of the light [W]"},
+    {"name": "h_amp", "expression": 1e-15, "description": "1/f noise of the amplifier: density at 1 Hz [V^2/Hz] (illustrative)"},
+    {"name": "f_1", "expression": 1.0, "description": "lowest frequency of the detection band [Hz]"},
+    {"name": "f_2", "expression": 30.0, "description": "highest frequency of the detection band [Hz]"},
+    {"name": "R_0", "expression": "1/(sigma0*t_f)", "description": "resistance of the film at T0 [ohm]"},
+    {"name": "C_th", "expression": "C_vol*L_f**2*t_f", "description": "heat capacity of the film [J/K]"},
+    {"name": "P_0", "expression": "I_b**2*R_0", "description": "Joule power at T0 [W]"},
+    {"name": "G_eff", "expression": "G_th - alpha*P_0", "description": "conductance with electrothermal feedback [W/K]"},
+    {"name": "theta_0", "expression": "P_0/G_eff", "description": "self-heating at the working point [K]"},
+    {"name": "tau_eff", "expression": "C_th/G_eff", "description": "time constant with feedback [s]"},
+    {"name": "R_op", "expression": "R_0*(1 + alpha*theta_0)", "description": "resistance at the working point [ohm]"},
+    {"name": "S_V", "expression": "alpha*I_b*R_0", "description": "voltage per kelvin [V/K]"},
+    {"name": "dt_step", "expression": "tau_eff/100", "description": "heat time step [s]"},
+    {"name": "t_on", "expression": "6*tau_eff", "description": "the light is switched on [s]"},
+    {"name": "t_end", "expression": "16*tau_eff", "description": "duration [s]"},
+    {"name": "g_step", "expression": "C_th/dt_step", "description": "C / dt of the time stepping [W/K]"},
+    {"name": "r_step", "expression": "(g_step + sqrt(g_step**2 + 4*alpha*P_0*(g_step + G_th)))/(2*(g_step + G_th))", "description": "decay per time step: r^2 (C/dt + G) = r C/dt + alpha P_0"},
+    {"name": "S_phonon", "expression": "4*kB_const*(T0 + theta_0)**2*G_th", "description": "phonon noise at the input [W^2/Hz]"},
+    {"name": "S_johnson", "expression": "4*kB_const*(T0 + theta_0)*R_op", "description": "Johnson noise at the output [V^2/Hz]"},
+    {"name": "S_in", "expression": "S_phonon + S_johnson*(G_th**2 - G_eff**2)/S_V**2", "description": "white noise given at the input [W^2/Hz]: phonon noise and the feedback part of the Johnson noise"},
+    {"name": "f_c", "expression": "1/(2*pi*tau_eff)", "description": "cutoff frequency [Hz]"}
+  ],
+  "domain": {"size_x": "L_f", "size_y": "L_f"},
+  "geometry": [
+    {"name": "contact_point", "kind": "point", "params": {"x": "dx_mesh/2", "y": "L_f/2 + dx_mesh/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "film", "library": null,
+     "properties": {"sigma_dc": "sigma0/(1 + alpha*(heat_T - T0))", "k": 10.0, "rho": "C_vol/700", "cp": 700.0},
+     "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "currents",
+      "type": "electric_currents",
+      "settings": {},
+      "features": [
+        {"name": "bias", "type": "current_density", "selection": ["x_lo"],
+         "params": {"current_density": "I_b/(L_f*t_f)"}, "enabled": true},
+        {"name": "ground", "type": "voltage", "selection": ["x_hi"], "params": {"voltage": 0.0}, "enabled": true},
+        {"name": "V_probe", "type": "potential_probe", "selection": ["contact_point"], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    },
+    {
+      "name": "heat",
+      "type": "heat",
+      "settings": {"time_mode": "transient", "time_step": "dt_step", "T0": "T0"},
+      "features": [
+        {"name": "support", "type": "out_of_plane_convection", "selection": ["all"],
+         "params": {"h": "G_th/L_f**2", "T_ext": "T0", "thickness": "t_f", "sides": 1}, "enabled": true},
+        {"name": "working_point", "type": "initial_temperature", "selection": ["all"],
+         "params": {"temperature": "T0 + theta_0"}, "enabled": true},
+        {"name": "light", "type": "heat_source", "selection": ["all"],
+         "params": {"Q": "where(t > t_on, P_abs/(L_f**2*t_f), 0)"}, "enabled": true},
+        {"name": "sensor", "type": "noise_equivalent_input", "selection": [],
+         "params": {"responsivity_source": "derived_value", "responsivity_value": "responsivity",
+                    "cutoff_frequency": "f_c", "input_unit": "W", "output_unit": "V", "white_level": "S_johnson",
+                    "flicker_level": "h_amp", "input_white_level": "S_in", "frequency_min": 0.01,
+                    "frequency_max": 1000.0, "measurement": "bandwidth", "band_min": "f_1", "band_max": "f_2",
+                    "sigma_multiple": 3.0}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [
+    {"name": "joule", "type": "currents_heat_joule", "source": "currents", "target": "heat", "every": null,
+     "params": {}, "enabled": true}
+  ],
+  "mesh": {"mode": "uniform", "dx": "dx_mesh"},
+  "study": {"type": "time_dependent", "settings": {"duration": "t_end", "output_interval": "t_end/2"},
+            "stored_fields": ["heat.T"], "sweep": null},
+  "solver_defaults": {"backend": "cpu", "precision": "double"},
+  "derived_values": [
+    {"name": "V_dark", "expression": "values*L_f/(L_f - dx_mesh/2)", "operation": "at", "at": "t_on - dt_step",
+     "source": "currents.V_probe", "reference": "I_b*R_op", "tolerance": 2e-5},
+    {"name": "V_light", "expression": "values*L_f/(L_f - dx_mesh/2)", "operation": "last",
+     "source": "currents.V_probe"},
+    {"name": "responsivity", "expression": "(V_light - V_dark)/P_abs", "operation": "expression",
+     "reference": "S_V/G_eff", "tolerance": 1e-4},
+    {"name": "tau_fit", "expression": "voltage_rate", "operation": "exp_fit", "fit": "decay", "source": "voltage_rate",
+     "window": ["t_on + 5*dt_step", "t_on + 3*tau_eff"], "reference": "-dt_step/log(r_step)", "tolerance": 1e-4},
+    {"name": "tau_error", "expression": "tau_fit/tau_eff - 1", "operation": "expression"},
+    {"name": "nep_10Hz", "expression": "noise_equivalent_input", "operation": "at", "at": 10.0,
+     "source": "heat.sensor",
+     "reference": "sqrt(S_phonon + (S_johnson*(G_th**2 + (20*pi*C_th)**2) + h_amp/10*(G_eff**2 + (20*pi*C_th)**2))/S_V**2)",
+     "tolerance": 1e-4},
+    {"name": "detection_limit", "expression": "detection_limit", "operation": "last", "source": "heat.sensor",
+     "reference": "3*sqrt(S_in*(f_2 - f_1) + (S_johnson*(f_2 - f_1 + (f_2**3 - f_1**3)/(3*f_c**2)) + h_amp*(log(f_2/f_1) + (f_2**2 - f_1**2)/(2*f_c**2)))*(G_eff/S_V)**2)",
+     "tolerance": 1e-4}
+  ],
+  "derived_curves": [
+    {"name": "voltage_rate", "inputs": {"V": "currents.V_probe:values"}, "expression": "gradient(V)",
+     "label": "dV/dt", "unit": "V/s"}
+  ],
+  "analytic_curves": [
+    {"name": "nep_curve", "target": "heat.sensor", "series": "noise_equivalent_input",
+     "expression": "sqrt(S_phonon + (S_johnson*(G_th**2 + (2*pi*x*C_th)**2) + h_amp/x*(G_eff**2 + (2*pi*x*C_th)**2))/S_V**2)",
+     "tolerance": 1e-4}
+  ]
+}

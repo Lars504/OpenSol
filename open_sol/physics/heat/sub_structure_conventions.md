@@ -30,6 +30,12 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
   implicit step solves for t_n + dt: a first-order lag, the convention of every value of t. With every > 1 in a
   multiphysics run heat steps at its window end (coupling sub file "Trailing solvers"), so T is at the runner time.
   A window longer than time_step only warns (`_cadence_issues`: implicit Euler, stable).
+- No frequency-domain heat study: the response to modulated heating is a time_dependent run read by derived values
+  (integral of 2 f T cos / sin over the last period). T and its probe samples are float32 (3e-5 K at 300 K) at any
+  solver precision: drive a linear model hard enough to stand above that.
+- Electrothermal feedback on the tensor meshes (sigma(T) and currents_heat_joule, both staggered): the Joule heat of
+  a step belongs to the temperature two steps back, so the decay r per step solves r^2 (C/dt + G) = r C/dt + dP/dT; the
+  steady state is unaffected (example `analytic_bolometer_feedback_nep`).
 - out_of_plane_convection is a volumetric loss (h sides / thickness): in 1D the fin equation (validation warning), in
   3D an error (the model has the faces).
 - 3D tensor object surfaces: temperature holds `perimeter_mask` cells; heat_flux, convection (`add_perimeter_loss`,

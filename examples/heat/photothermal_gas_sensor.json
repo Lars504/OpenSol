@@ -1,0 +1,92 @@
+{
+  "title": "Photothermal gas sensor: modulated heating, phase signal and detection limit in concentration (analytic)",
+  "description": "A pump beam chopped at `f_mod` is weakly absorbed by a trace gas and warms it; the warmer gas has a lower refractive index, which a probe beam sees as a phase. How little gas can that detect?\n\n### Model\n- Gas in a hollow tube of radius `a_t` (r, z model, uniform along z), the wall is held at `T_w`.\n- Pump beam: uniform intensity `I_p` within the radius `w_p`, modulated as 1 + cos(2 pi f_mod t). The gas absorbs alpha_c c I_p per volume (the pump is not weakened along the tube, which holds for the traces to be detected, alpha_c c L_t << 1). The run uses the larger c = `c_cal`: the response is linear in c, and the temperature then stands well above the rounding of the stored temperature (float32, 3e-5 K).\n- The probe beam is narrow and on the axis: its phase is (2 pi / lambda) L_t dn/dT theta(0), with dn/dT = -(n - 1) / T at constant pressure.\n- Lock-in detection: the derived values `X`, `Y` are the cosine and sine parts of the axis temperature over the last modulation period.\n- `sensor`: noise of the demodulated phase, shot noise of the probe light and a slow 1/f drift of the zero (illustrative). `allan`: detection limit versus averaging time.\n- Sweep over `x_mod` = 2 pi f_mod tau_1.\n\n### Analytic\n- Axis temperature amplitude |q / (k b^2) (1 - b w_p (K1(b w_p) + I1(b w_p) K0(b a_t) / I0(b a_t)))|, b = sqrt(i 2 pi f_mod rho cp / k), q = alpha_c c I_p. The reference `theta_ref` puts the implicit-Euler value (1 - exp(-i 2 pi f_mod dt)) / dt in place of i 2 pi f_mod; `theta_ct` is the continuous one.\n- The gas follows below 1 / (2 pi tau_1), tau_1 = a_t^2 rho cp / (5.783 k); above it the signal falls as 1 / f_mod.\n- Shot noise of a balanced interferometer at quadrature: S_phi = 2 h nu / P_probe [rad^2/Hz]; demodulation gives an amplitude with twice that density: S_A = 4 h nu / P_probe.\n- Mean of readings over T_avg: variance S_A / (2 T_avg) for the white part; Allan deviation sqrt(S_A / (2 tau) + 2 ln2 h_drift) / R_c.\n\n### Expected agreement\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `theta_amp` | temperature amplitude on the axis | < 2e-4 (cell size: 7 times less with half the cells' width) |\n| `R_c` | phase amplitude per concentration [rad] | < 2e-4 |\n| `nei_1Hz`, `c_min` | noise-equivalent concentration at 1 Hz; smallest Allan deviation, reached at long averaging | < 2e-4 |",
+  "version": 2,
+  "parameters": [
+    {"name": "x_mod", "expression": 1.0, "description": "modulation frequency times the thermal time, 2 pi f_mod tau_1; swept"},
+    {"name": "T_w", "expression": 293.15, "description": "wall temperature [K]"},
+    {"name": "k_gas", "expression": 0.026, "description": "thermal conductivity of the gas [W/(m K)] (air-like)"},
+    {"name": "C_gas", "expression": 1210.0, "description": "volumetric heat capacity of the gas [J/(m^3 K)] (air-like)"},
+    {"name": "n_gas_1", "expression": 2.7e-4, "description": "refractive index of the gas minus 1 (air-like)"},
+    {"name": "a_t", "expression": "50*um", "description": "inner radius of the tube [m]"},
+    {"name": "w_p", "expression": "a_t/2", "description": "radius of the pump beam [m]"},
+    {"name": "L_t", "expression": 0.1, "description": "length of the tube [m]"},
+    {"name": "dr", "expression": "a_t/100", "description": "cell size [m]"},
+    {"name": "P_pump", "expression": 0.02, "description": "mean pump power [W]"},
+    {"name": "alpha_c", "expression": 40.0, "description": "absorption coefficient of the pure gas at the line [1/m] (illustrative)"},
+    {"name": "c_cal", "expression": 0.1, "description": "concentration of the run (volume fraction); the response is linear in it"},
+    {"name": "P_probe", "expression": 1e-3, "description": "probe power on the detectors [W]"},
+    {"name": "lambda_p", "expression": "1.55*um", "description": "probe wavelength [m]"},
+    {"name": "h_drift", "expression": 1e-17, "description": "1/f noise of the demodulated phase: density at 1 Hz [rad^2/Hz] (illustrative)"},
+    {"name": "tau_1", "expression": "a_t**2*C_gas/(5.783186*k_gas)", "description": "longest thermal time of the tube [s]"},
+    {"name": "f_mod", "expression": "x_mod/(2*pi*tau_1)", "description": "modulation frequency [Hz]"},
+    {"name": "n_steps", "expression": 200, "description": "time steps per modulation period"},
+    {"name": "n_periods", "expression": "ceil(12*tau_1*f_mod) + 1", "description": "periods of a run: 12 tau_1 to settle, one to read"},
+    {"name": "dt_step", "expression": "1/(n_steps*f_mod)", "description": "heat time step [s]"},
+    {"name": "t_end", "expression": "n_periods/f_mod", "description": "duration [s]"},
+    {"name": "q_gas", "expression": "alpha_c*c_cal*P_pump/(pi*w_p**2)", "description": "mean heating of the gas in the beam [W/m^3]"},
+    {"name": "k_phase", "expression": "2*pi/lambda_p*L_t*n_gas_1/T_w", "description": "phase per kelvin [rad/K] (absolute value)"},
+    {"name": "b2_re", "expression": "(1 - cos(2*pi/n_steps))*n_steps*f_mod*C_gas/k_gas", "description": "real part of b^2 with the implicit-Euler step [1/m^2]"},
+    {"name": "b2_im", "expression": "sin(2*pi/n_steps)*n_steps*f_mod*C_gas/k_gas", "description": "imaginary part of b^2 with the implicit-Euler step [1/m^2]"},
+    {"name": "theta_ref", "expression": "abs(q_gas/(k_gas*(b2_re + 1j*b2_im))*(1 - sqrt(b2_re + 1j*b2_im)*w_p*(besselk(1, sqrt(b2_re + 1j*b2_im)*w_p) + besseli(1, sqrt(b2_re + 1j*b2_im)*w_p)*besselk(0, sqrt(b2_re + 1j*b2_im)*a_t)/besseli(0, sqrt(b2_re + 1j*b2_im)*a_t))))", "description": "temperature amplitude on the axis [K]"},
+    {"name": "b_ct", "expression": "sqrt(2*pi*f_mod*C_gas/k_gas)", "description": "|b| of the continuous solution [1/m]"},
+    {"name": "theta_ct", "expression": "abs(q_gas/(k_gas*b_ct**2)*(1 - sqrt(1j)*b_ct*w_p*(besselk(1, sqrt(1j)*b_ct*w_p) + besseli(1, sqrt(1j)*b_ct*w_p)*besselk(0, sqrt(1j)*b_ct*a_t)/besseli(0, sqrt(1j)*b_ct*a_t))))", "description": "the same without time stepping error [K]"},
+    {"name": "S_A", "expression": "4*h_const*c_const/(lambda_p*P_probe)", "description": "shot noise of the demodulated phase amplitude [rad^2/Hz]"}
+  ],
+  "domain": {"size_x": "a_t", "size_y": "2*dr"},
+  "geometry": [
+    {"name": "beam", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "w_p", "y1": "2*dr"}},
+    {"name": "axis_point", "kind": "point", "params": {"x": "dr/2", "y": "dr/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "gas", "library": null, "properties": {"k": "k_gas", "rho": "C_gas/1005", "cp": 1005.0},
+     "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "heat",
+      "type": "heat",
+      "settings": {"time_mode": "transient", "time_step": "dt_step", "T0": "T_w", "geometry": "axisymmetric"},
+      "features": [
+        {"name": "wall", "type": "temperature", "selection": ["x_hi"], "params": {"temperature": "T_w"},
+         "enabled": true},
+        {"name": "absorption", "type": "heat_source", "selection": ["beam"],
+         "params": {"Q": "q_gas*(1 + cos(2*pi*f_mod*t))"}, "enabled": true},
+        {"name": "axis", "type": "temperature_probe", "selection": ["axis_point"], "params": {}, "enabled": true},
+        {"name": "sensor", "type": "noise_equivalent_input", "selection": [],
+         "params": {"responsivity_source": "derived_value", "responsivity_value": "R_c", "input_unit": "1",
+                    "output_unit": "rad", "white_level": "S_A", "flicker_level": "h_drift", "frequency_min": 1e-3,
+                    "frequency_max": 100.0}, "enabled": true},
+        {"name": "allan", "type": "allan_deviation", "selection": [],
+         "params": {"sensor": "heat.sensor", "time_min": 0.1, "time_max": 1e3, "points": 81}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": "dr"},
+  "study": {"type": "time_dependent", "settings": {"duration": "t_end", "output_interval": "t_end"},
+            "stored_fields": ["heat.T_rise"],
+            "sweep": {"parameter": "x_mod", "values": [0.3, 1.0, 3.0, 10.0]}},
+  "solver_defaults": {"backend": "cpu", "precision": "double"},
+  "derived_values": [
+    {"name": "X", "expression": "2*f_mod*(values - T_w)*cos(2*pi*f_mod*t)", "operation": "integral",
+     "source": "heat.axis", "window": ["t_end - 1/f_mod", "t_end"]},
+    {"name": "Y", "expression": "2*f_mod*(values - T_w)*sin(2*pi*f_mod*t)", "operation": "integral",
+     "source": "heat.axis", "window": ["t_end - 1/f_mod", "t_end"]},
+    {"name": "theta_amp", "expression": "sqrt(X**2 + Y**2)", "operation": "expression", "reference": "theta_ref",
+     "tolerance": 3e-4},
+    {"name": "R_c", "expression": "k_phase*theta_amp/c_cal", "operation": "expression",
+     "reference": "k_phase*theta_ref/c_cal", "tolerance": 3e-4},
+    {"name": "nei_1Hz", "expression": "noise_equivalent_input", "operation": "at", "at": 1.0, "source": "heat.sensor",
+     "reference": "sqrt(S_A + h_drift)*c_cal/(k_phase*theta_ref)", "tolerance": 3e-4},
+    {"name": "c_min", "expression": "minimum_deviation", "operation": "last", "source": "heat.allan",
+     "reference": "sqrt(S_A/2e3 + 2*log(2)*h_drift)*c_cal/(k_phase*theta_ref)", "tolerance": 3e-4}
+  ],
+  "analytic_curves": [
+    {"name": "allan_curve", "target": "heat.allan", "series": "allan_deviation",
+     "expression": "sqrt(S_A/(2*x) + 2*log(2)*h_drift)*c_cal/(k_phase*theta_ref)", "tolerance": 3e-4},
+    {"name": "theta_continuous", "target": "sweep", "series": "theta_amp", "expression": "theta_ct"}
+  ]
+}
