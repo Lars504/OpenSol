@@ -942,7 +942,8 @@ def _summary_lines(summary):
     lines.extend(f'error: {text}' for text in errors[:_MAX_ERROR_LINES])
     lines.extend(_issue_lines(summary.get('issues') or []))
     files = summary.get('files') or {}
-    written = [name for key, name in files.items() if key != 'figures' and name]
+    written = [name for key, value in files.items() if key != 'figures' and value
+               for name in (value if isinstance(value, list) else [value])]   # pages / exports are lists
     figures = files.get('figures') or []
     if written or figures:
         lines.append('files: ' + ', '.join(written + ([f'{len(figures)} figures'] if figures else [])))
