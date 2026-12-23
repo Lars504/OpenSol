@@ -26,6 +26,7 @@ NONLINEAR_COUPLING_FEATURE = 'nonlinear_mode_coupling'
 PARAMETRIC_SOURCE_FEATURE = 'parametric_source'
 MECHANICAL_BATH_FEATURE = 'mechanical_bath'
 FEEDBACK_COOLING_FEATURE = 'feedback_cooling'
+TRANSDUCER_FEATURE = 'microwave_optical_transducer'
 # features on an optical physics: the quantum_noise study eigen- (or mode-) solves every physics carrying an enabled one
 # and every physics a nonlinear_mode_coupling names as its partner (quantum_optical_physics / record_optical_physics:
 # the one rule of validation, estimates and run)
@@ -36,7 +37,7 @@ PARTNER_PHYSICS_PARAM = 'partner_physics'   # nonlinear_mode_coupling: the secon
 # quantum_noise study selects it for display unless an optomechanical_coupling names that physics (its optical_mode)
 OPTICAL_MODE_PARAM = 'optical_mode'
 PARTNER_MODE_PARAM = 'partner_mode'
-QUANTUM_FEATURES = OPTICAL_QUANTUM_FEATURES + (MECHANICAL_BATH_FEATURE, FEEDBACK_COOLING_FEATURE)
+QUANTUM_FEATURES = OPTICAL_QUANTUM_FEATURES + (MECHANICAL_BATH_FEATURE, FEEDBACK_COOLING_FEATURE, TRANSDUCER_FEATURE)
 # the shared Param tuples of the features (detuning, input state, bath, readout) are defined here by the work packages
 # that add the features (WP3 bath, WP4 drive / readout), not before: a Param nobody reads would only drift
 
@@ -76,6 +77,10 @@ DISPLACEMENT_SERIES = (('displacement_imprecision', 'm^2/Hz'), ('displacement_ba
 # feedback_cooling (x = feedback damping [Hz])
 FEEDBACK_SERIES = (('occupation', '1'), ('occupation_rotating_wave', '1'), ('realised_damping', 'Hz'),
                    ('conditional_occupation', '1'))
+# microwave_optical_transducer (x = microwave frequency [Hz]); up = microwave to light, down = light to microwave
+TRANSDUCER_SERIES = (('conversion_efficiency', '1'), ('added_noise_up', '1'), ('added_noise_down', '1'),
+                     ('amplification_noise_up', '1'), ('amplification_noise_down', '1'),
+                     ('microwave_reflection', '1'), ('optical_reflection', '1'))
 # parametric_source (x = analysis frequency [Hz]): PARAMETRIC_SERIES (output_noise / output_noise_db with a fixed-
 # quadrature readout only), PARAMETRIC_PAIR_SERIES for a signal / idler pair
 PARAMETRIC_SERIES = (('squeezed_noise', '1'), ('squeezed_db', 'dB'), ('antisqueezed_noise', '1'),
@@ -558,6 +563,51 @@ FEEDBACK_PARAMS = (
                '= 30 x the mechanical frequency. Lower values shift the frequency and inject less broadband noise.',
           tip='Bandwidth of the electronic filter of the feedback loop, in hertz. 0 chooses a value well above the '
               'vibration frequency.'),
+)
+
+TRANSDUCER_CIRCUIT_RESONATOR, TRANSDUCER_CIRCUIT_LINE = 'resonator', 'line'
+TRANSDUCER_CIRCUITS = (TRANSDUCER_CIRCUIT_RESONATOR, TRANSDUCER_CIRCUIT_LINE)
+ELECTROMECHANICAL_PARAM = 'electromechanical_coupling'   # microwave_optical_transducer: the coupling feature it reads
+_RESONATOR_ONLY = (('circuit', (TRANSDUCER_CIRCUIT_RESONATOR,)),)
+TRANSDUCER_PARAMS = (
+    Param(ELECTROMECHANICAL_PARAM, 'str', '', label='Electromechanical coupling',
+          help='Name of the electromechanical_coupling feature of this solid (the electrode, the circuit capacitance '
+               'or impedance and the line impedance); empty = the only one.',
+          tip='Name of the feature that describes the electrode and its circuit. Leave empty when there is only one.'),
+    Param('circuit', 'choice', TRANSDUCER_CIRCUIT_RESONATOR, label='Microwave side', choices=TRANSDUCER_CIRCUITS,
+          choice_labels=((TRANSDUCER_CIRCUIT_RESONATOR, 'Microwave resonator'),
+                         (TRANSDUCER_CIRCUIT_LINE, 'Line on the electrode')),
+          help='resonator: an LC mode on the electrode (total_capacitance or impedance of the coupling feature), read '
+               'through external_linewidth; line: the transmission line (line_impedance) on the electrode itself.',
+          tip='Whether the electrode is part of a microwave resonator, or connected directly to a microwave cable.'),
+    Param('mechanical_mode', 'int', 1, label='Vibration mode', min=1,
+          help='Vibration mode number that carries the conversion: an empty microwave_frequency of the coupling '
+               'feature tunes the resonator to it, and the closed-form numbers are of this mode alone. Every bathed '
+               'vibration mode coupled to the driven resonance takes part in the solution.',
+          tip='The vibration that passes the signal on.'),
+    Param('external_linewidth', 'float', 0.0, label='Microwave coupling linewidth', unit='Hz', min=0.0,
+          visible_if=_RESONATOR_ONLY,
+          help='Energy decay rate / (2 pi) [Hz] of the microwave resonator into the signal line; > 0 required.',
+          tip='How strongly the microwave resonator is connected to its cable, as a linewidth in hertz.'),
+    Param('internal_linewidth', 'float', 0.0, label='Microwave loss linewidth', unit='Hz', min=0.0,
+          visible_if=_RESONATOR_ONLY,
+          help='Energy decay rate / (2 pi) [Hz] of the microwave resonator into its own losses.',
+          tip='Losses of the microwave resonator itself, as a linewidth in hertz.'),
+    Param('temperature', 'float', 0.0, label='Microwave temperature', unit='K', min=0.0,
+          help='Temperature [K] of the microwave resonator loss and of the photons arriving on the line.',
+          tip='Temperature of the microwave circuit and its cable, in kelvin.'),
+    Param('line_temperature', 'float', None, label='Line temperature', unit='K', min=0.0, optional=True,
+          help='Temperature [K] of the photons arriving on the line when it differs from temperature.',
+          tip='Temperature of the cable, when it is not that of the resonator.'),
+    Param('optical_port', 'str', '', label='Optical port',
+          help='Port of the driven optical resonance that the light signal uses; empty = the port of the cavity_drive.',
+          tip='Port through which the converted light leaves. Leave empty for the port of the laser.'),
+    Param('span', 'float', 0.0, label='Frequency span', unit='Hz', min=0.0,
+          help='Width [Hz] of the frequency axis, centred on the largest conversion; 0 = 10 x the bandwidth.',
+          tip='Width of the plotted frequency range. 0 chooses ten times the bandwidth.'),
+    Param('n_points', 'int', 401, label='Number of frequencies', min=3, max=100001,
+          help='Points of the frequency axis (a small matrix product each; an odd number has one on the peak).',
+          tip='Number of points of the plotted curve.'),
 )
 
 

@@ -1,7 +1,7 @@
 """Quantum package: Gaussian quantum-noise numerics on host numpy (linear open systems, covariances, spectra, conditional
-states, feedback) and assemblers from plain numbers for cavity optomechanics, squeezed-light sources, levitated
-particles and quantum-limited sensing; imports only core.constants and numpy at module level (scipy inside
-functions)."""
+states, feedback) and assemblers from plain numbers for cavity optomechanics, piezo-optomechanical transducers,
+squeezed-light sources, levitated particles and quantum-limited sensing; imports only core.constants and numpy at module
+level (scipy inside functions)."""
 from .feedback import (cold_damping, cold_damping_filter, cold_damping_occupation_rwa, conditional_occupation_rwa,
                        conditional_state, minimum_occupation, optimal_feedback_damping_rwa, transduction)
 from .gaussian import (DecayChannel, GaussianSystem, LinearModel, NoiseInput, UnstableSystemError, input_covariance,
@@ -19,6 +19,8 @@ from .parametric import (LightSource, after_loss, degenerate_parametric_oscillat
                          nondegenerate_threshold, squeezing_after_loss_db, total_efficiency)
 from .sensing import (detection_efficiency, homodyne_fisher_rate, imprecision, intensity_fisher_rate,
                       quantum_fisher_rate, squeezed_fisher_rate, squeezed_noise)
+from .transducer import (MicrowaveResonator, Transducer, TransducerMode, TransmissionLine, coupling_from_frequencies,
+                         electromechanical_coupling, line_coupling, motional_capacitance, resonator_capacitance)
 
 __all__ = [
     'GaussianSystem', 'LinearModel', 'NoiseInput', 'DecayChannel', 'UnstableSystemError',
@@ -37,4 +39,6 @@ __all__ = [
     'LevitatedAxis', 'epstein_damping', 'dipole_recoil_heating', 'dipole_detection_efficiency',
     'quantum_fisher_rate', 'homodyne_fisher_rate', 'intensity_fisher_rate', 'detection_efficiency', 'imprecision',
     'squeezed_noise', 'squeezed_fisher_rate',
+    'Transducer', 'TransducerMode', 'MicrowaveResonator', 'TransmissionLine', 'electromechanical_coupling',
+    'coupling_from_frequencies', 'line_coupling', 'motional_capacitance', 'resonator_capacitance',
 ]

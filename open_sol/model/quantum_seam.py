@@ -874,3 +874,146 @@ def fdt_quantum_weight(omega, temperature):
                          f'{float(np.min(temperature))!r} K)')
     weight = quantum.fdt_energy(omega, temperature) / (2.0 * K_B * temperature)
     return float(weight) if np.ndim(weight) == 0 else weight
+
+
+# ---- piezo-optomechanical transducer (quantum.transducer; Hz there, rad/s here; circuit quantities in SI) ----
+@dataclass(frozen=True, eq=False)
+class ElectromechanicalModeData:
+    """One vibration mode seen by an electrode, with that electrode and every other voltage electrode at 0 V: omega
+    [rad/s], charge [C/m] on the electrode and mass [kg] per unit (squared) amplitude of the same mode shape."""
+    physics: str
+    mode: int                    # 1-based vibration mode number
+    omega: float                 # rad/s
+    charge: float                # C/m, signed
+    mass: float                  # kg
+
+    def __post_init__(self):
+        label = f"vibration mode {self.mode} of '{self.physics}'"
+        _require(_finite(self.omega) and self.omega > 0.0, f'{label}: omega {self.omega!r} rad/s must be finite > 0 (a '
+                                                           'rigid or static mode has no coupling rate)')
+        _require(_finite(self.charge), f'{label}: electrode charge {self.charge!r} C/m must be finite')
+        _require(_finite(self.mass) and self.mass > 0.0, f'{label}: mass {self.mass!r} kg must be finite > 0')
+
+
+@dataclass(frozen=True, eq=False)
+class ElectrodeCircuitData:
+    """What hangs on the electrode: its clamped capacitance [F] (from the solve), total_capacitance [F] of the
+    microwave resonator there (the clamped one included) or its impedance sqrt(L / C) [Ohm] (both None: no resonator),
+    its omega [rad/s] (None: in tune with the mode asked for), line_impedance [Ohm] of a line on the electrode."""
+    clamped_capacitance: float
+    total_capacitance: float | None = None
+    impedance: float | None = None
+    omega: float | None = None
+    line_impedance: float = 50.0
+
+    def __post_init__(self):
+        _require(_finite(self.clamped_capacitance) and self.clamped_capacitance > 0.0,
+                 f'clamped capacitance {self.clamped_capacitance!r} F of the electrode must be finite > 0 (is another '
+                 'electrode held at 0 V, and eps_dc set between them?)')
+        _require(self.total_capacitance is None or self.impedance is None,
+                 'give the total capacitance or the impedance of the microwave resonator, not both')
+
+    @property
+    def has_resonator(self) -> bool:
+        return self.total_capacitance is not None or self.impedance is not None
+
+    def resonator(self, mode) -> tuple:
+        """(omega_a [rad/s], total capacitance [F]) of the resonator, in tune with the ElectromechanicalModeData mode
+        beside it when omega is None; ValueError when the total capacitance is below the electrode's own."""
+        _require(self.has_resonator, 'no microwave resonator: give its total_capacitance or impedance')
+        omega, total = self.omega, self.total_capacitance
+        motional = quantum.motional_capacitance(mode.charge, mode.mass, mode.omega / _TWO_PI)
+        if omega is None and total is None:   # w^2 = w_s^2 (1 + C_m / C) with C = 1 / (w Z)
+            half = 0.5 * mode.omega ** 2 * motional * self.impedance
+            omega = half + math.sqrt(half * half + mode.omega ** 2)
+        elif omega is None:
+            omega = mode.omega * math.sqrt(1.0 + motional / total)
+        if total is None:
+            total = quantum.resonator_capacitance(omega / _TWO_PI, self.impedance)
+        _require(total >= self.clamped_capacitance * (1.0 - 1e-9),
+                 f'the microwave resonator has a total capacitance of {total:.6g} F, less than the '
+                 f'{self.clamped_capacitance:.6g} F of the electrode itself, which is part of it: raise '
+                 'total_capacitance (or lower impedance)')
+        return float(omega), float(total)
+
+
+def electromechanical_numbers(mode, circuit, tuned_to=None) -> dict:
+    """Coupling of one ElectromechanicalModeData to its ElectrodeCircuitData: 'motional_capacitance' [F],
+    'k_eff_squared' = C_m / (C_0 + C_m) (one mode), 'line_rate' [rad/s] into the line on the electrode, 'line_shift'
+    [rad/s], 'capacitive_load' w C_0 Z; with a resonator (NaN without): 'omega_loaded' [rad/s] of the vibration beside
+    it, 'coupling' g_em [rad/s, sign of the charge], 'omega_resonator' [rad/s], 'total_capacitance' [F]. tuned_to: the
+    mode an untuned resonator follows (None: this one)."""
+    frequency = mode.omega / _TWO_PI
+    motional = quantum.motional_capacitance(mode.charge, mode.mass, frequency)
+    line = quantum.line_coupling(motional, frequency, circuit.clamped_capacitance, circuit.line_impedance)
+    numbers = {'motional_capacitance': motional,
+               'k_eff_squared': motional / (circuit.clamped_capacitance + motional),
+               'line_rate': _TWO_PI * line['linewidth'], 'line_shift': _TWO_PI * line['frequency_shift'],
+               'capacitive_load': line['capacitive_load'], 'omega_loaded': math.nan, 'coupling': math.nan,
+               'omega_resonator': math.nan, 'total_capacitance': math.nan}
+    if circuit.has_resonator:
+        omega, total = circuit.resonator(mode if tuned_to is None else tuned_to)
+        point = quantum.electromechanical_coupling(mode.charge, mode.mass, frequency, total, omega / _TWO_PI)
+        numbers.update(omega_loaded=_TWO_PI * point['loaded_frequency'], coupling=_TWO_PI * point['coupling'],
+                       omega_resonator=omega, total_capacitance=total)
+    return numbers
+
+
+@dataclass(frozen=True, eq=False)
+class MicrowaveData:
+    """The microwave side of a transducer: a resonator (omega, kappa_external, kappa_internal [rad/s], temperature [K]
+    of its loss) or, omega None, a line on the electrode (capacitive_load w C_0 Z); line_temperature [K] of the photons
+    on the line."""
+    omega: float | None
+    kappa_external: float = 0.0
+    kappa_internal: float = 0.0
+    temperature: float = 0.0
+    line_temperature: float = 0.0
+    capacitive_load: float = 0.0
+
+
+def transducer(optical, mechanical, electric, microwave, photon_number, detuning, input_covariance, reference=0,
+               optical_port='', span=0.0, n_points=401, model_check=STRICT) -> dict:
+    """Microwave - vibration - light conversion (quantum.transducer) at one operating point: OpticalModeData, its
+    coupled MechanicalModeData with electric = [(omega in the circuit, signed rate) [rad/s]] per mode (g_em with a
+    resonator, the decay into the line with a line), MicrowaveData, photon_number and effective detuning [rad/s] of the
+    drive, the 2 x 2 covariance of the light entering the drive port (phase-insensitive: ValueError for squeezed
+    light). -> {'frequencies' (n_points,) [Hz] around the largest conversion (span [Hz], 0 = 10 x its bandwidth; around
+    mode `reference` without conversion), 'spectra' (Transducer.scattering, (n_points,) arrays), 'summary'
+    (Transducer.summary; frequencies and widths in Hz), 'mode_numbers' (closed forms of mode `reference` (0-based)),
+    'uncertainty_margin', 'commutator_residual', 'output_commutator_error' (at the peak)}. The vibration baths are taken
+    rotating-wave. ValueError for an unstable system."""
+    channels = [quantum.DecayChannel(channel.name, channel.linewidth, channel.kind,
+                                     input_covariance if channel.name == optical.port else None)
+                for channel in _channels(optical)]
+    resonant = microwave.omega is not None
+    root = math.sqrt(photon_number)
+    modes = []
+    for mode, (omega, rate) in zip(mechanical, electric, strict=True):
+        modes.append(quantum.TransducerMode(
+            _mode_name(mode), omega / _TWO_PI, mode.gamma / _TWO_PI, mode.bath_temperature, mode.g0 * root / _TWO_PI,
+            **{'microwave_coupling' if resonant else 'line_linewidth': rate / _TWO_PI}))
+    side = (quantum.MicrowaveResonator(microwave.omega / _TWO_PI, microwave.kappa_external / _TWO_PI,
+                                       microwave.kappa_internal / _TWO_PI, microwave.temperature,
+                                       microwave.line_temperature) if resonant
+            else quantum.TransmissionLine(microwave.line_temperature, microwave.capacitive_load))
+    try:
+        system = quantum.Transducer(side, modes, channels, detuning / _TWO_PI, optical_port or optical.port,
+                                    model_check)
+    except quantum.UnstableSystemError as error:
+        raise ValueError(f'the transducer has no stable steady state at detuning {detuning / _TWO_PI:.6g} Hz: {error}. '
+                         'Tune the laser to the red side or lower its power') from None
+    summary, numbers = system.summary(), system.mode_numbers(_mode_name(mechanical[reference]))
+    if system.connected:
+        centre = summary['peak_frequency']
+        width = float(span) or 10.0 * summary['bandwidth']
+        _require(_finite(width), 'the conversion does not fall to half its peak on both sides: give span')
+    else:
+        centre = float(modes[reference].frequency)
+        width = float(span) or 10.0 * numbers['bandwidth_resolved']
+    frequencies = np.linspace(max(centre - 0.5 * width, 1e-6 * centre), centre + 0.5 * width, int(n_points))
+    return {'frequencies': frequencies, 'spectra': system.scattering(frequencies), 'summary': summary,
+            'mode_numbers': numbers, 'connected': system.connected,
+            'uncertainty_margin': _uncertainty_margin(system.model.steady_covariance()),
+            'commutator_residual': system.system.commutator_residual(),
+            'output_commutator_error': system.model.output_commutator_error([centre])}

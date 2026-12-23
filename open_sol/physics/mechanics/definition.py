@@ -99,6 +99,8 @@ from .piezo import ELECTRODE_CONNECTIONS, PIEZO_COMPONENTS
 from .pml2d import DEFAULT_PML_CELLS, DEFAULT_PML_REFLECTION, pml_padding
 from .definition_optomechanics import (OPTICAL_TYPES, OPTOMECHANICAL_COUPLING_FEATURE, OPTOMECHANICAL_STUDIES,
                                        backward_scattering, optomechanics_cases)
+from .definition_electromechanical import (electromechanical_coupling_feature, piezo_optomechanics_issues,
+                                          transducer_feature)
 from .definition_quantum_mech import feedback_cooling_feature, mechanical_bath_feature
 from .modal import EXTRA_EIGENVALUES
 from .renderer import SolidRenderer
@@ -786,8 +788,9 @@ _ELECTRODE_FEATURES = ('electrode', 'electrode_domain')
 
 
 def _piezo_issues(vctx, physics_spec, settings_values, path):
-    """Electrodes without piezoelectric (warning); with it: errors for the optomechanics study, axial_wavenumber and no
-    voltage electrode; warnings for no material with piezo_e* and per piezo material without youngs_modulus."""
+    """Electrodes without piezoelectric (warning); with it: errors for axial_wavenumber and no voltage electrode; in the
+    optomechanics studies piezo_optomechanics_issues; warnings for no material with piezo_e* and per piezo material
+    without youngs_modulus."""
     electrodes = [feature for feature in physics_spec.features
                   if feature.enabled and feature.type in _ELECTRODE_FEATURES]
     issues = pyroelectric_solid_issues(vctx, physics_spec, path, bool(settings_values.get('piezoelectric')))
@@ -797,9 +800,7 @@ def _piezo_issues(vctx, physics_spec, settings_values, path):
                                                  'are ignored: the piezoelectric setting is off'))
         return issues
     if vctx.study_type in OPTOMECHANICAL_STUDIES:
-        issues.append(Issue('error', path, f'piezoelectric: the {vctx.study_type} study is not modelled for a '
-                                           'piezoelectric solid (its modes carry the potential); turn piezoelectric '
-                                           'off'))
+        issues.extend(piezo_optomechanics_issues(vctx, physics_spec, path))
     if vctx.study_type == EIGENFREQUENCY_STUDY and settings_values.get('axial_wavenumber') is not None:
         issues.append(Issue('error', path, 'piezoelectric has no guided (2.5D) modes: leave axial_wavenumber empty'))
     # a Bloch phase != 1 excludes a constant potential: no ground electrode needed there
@@ -2562,6 +2563,8 @@ _FEATURES = (
     mechanical_bath_feature(_BOTH_GRIDS, 'plane strain, plane stress or axisymmetric (tensor meshes: no guided or '
                                          'piezoelectric modes with temperature_physics)'),
     feedback_cooling_feature(_BOTH_GRIDS),
+    electromechanical_coupling_feature((TENSOR_MESH,)),
+    transducer_feature((TENSOR_MESH,)),
     *duffing_features((TRIANGLE_MESH,), 'triangle meshes: plane strain, plane stress or axisymmetric at azimuthal_order '
                                          '0'),
     OPTOMECHANICAL_COUPLING_FEATURE,
@@ -2763,6 +2766,7 @@ def _selftest_cases(registry):
     from .selftests_backend import backend_cases
     from .selftests_eigen_search import EIGEN_SEARCH_CASES
     from .selftests_eigenfrequency import EIGENFREQUENCY_CASES
+    from .selftests_electromechanical import ELECTROMECHANICAL_CASES
     from .selftests_fem import FEM_CASES
     from .selftests_formulations import FORMULATION_CASES
     from .selftests_frequency_response import FREQUENCY_RESPONSE_CASES
@@ -2790,7 +2794,7 @@ def _selftest_cases(registry):
     return (SELFTEST_CASES + SEGMENT_LOAD_CASES + FORMULATION_CASES + EIGENFREQUENCY_CASES + EIGEN_SEARCH_CASES
             + GUIDED_MODES_CASES + PIEZO_CASES + ANISOTROPY_CASES + FREQUENCY_RESPONSE_CASES + FEM_CASES + PRESTRESS_CASES
             + PRESTRESS_STRING_CASES + PML_2D_CASES + AZIMUTHAL_CASES + NONLINEAR_CASES + DUFFING_CASES
-            + REDUCED_SWEEP_CASES
+            + REDUCED_SWEEP_CASES + ELECTROMECHANICAL_CASES
             + THERMOELASTIC_CASES + QUANTUM_BATH_CASES + BLOCH_2D_CASES + VISCOELASTIC_CASES + BRILLOUIN_DRIVE_CASES
             + BRILLOUIN_SPECTRUM_CASES + BRILLOUIN_TENSOR_CASES + BUCKLING_CASES + DYNAMICS_CASES_2D
             + optomechanics_cases(em_types)

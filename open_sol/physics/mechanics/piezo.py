@@ -340,6 +340,37 @@ class PiezoSystem:
             values[electrode.name] = (scalar(solution[dofs[0]]), scalar(-np.sum(product[dofs])))
         return values
 
+    def clamped_capacitance(self, name):
+        """Capacitance [F/m 2D, F 3D] of voltage electrode `name` with every displacement held (the solid's response far
+        above its vibrations): its charge at 1 V, the other voltage electrodes at 0 V and the floating ones
+        uncharged; one factorisation of the potential block, not kept."""
+        electrode = next((item for item in self.electrodes if item.name == name), None)
+        if electrode is None or electrode.connection != 'voltage':
+            raise ValueError(f"{self._label()}: '{name}' is no electrode with connection voltage")
+        dofs = np.asarray(electrode.dofs, dtype=np.int64)
+        fixed = np.zeros(int(self.operator.shape[0]), dtype=np.float64)
+        fixed[dofs] = 1.0
+        free = np.zeros(fixed.size, dtype=bool)
+        free[self.potential_dofs] = True
+        free = np.flatnonzero(free & self.free)
+        solution = fixed
+        if free.size:
+            load = self.column_map.T @ (self.operator @ fixed)   # the phi block is -K_phiphi: factor its negative
+            matrix = -self.reduced[free][:, free]
+            factor = (factorize_host(matrix, real=True) if self._runtime is None
+                      else self._runtime.factorize_host(matrix, real=True, symmetric=True))
+            reduced = np.zeros(fixed.size, dtype=np.float64)
+            reduced[free] = factor.solve_host(load[free])
+            getattr(factor, 'release', lambda: None)()
+            solution = self.column_map @ reduced + fixed
+        return float(-np.sum((self.operator @ solution)[dofs]))
+
+    def displacement_block(self, mass):
+        """{'mass', 'displacement_dofs'} of modal_overlap_data: the displacement block (host CSR) of the coupled mass
+        and its dofs; optomechanics.displacement_resonances takes the potential off the modes with them."""
+        dofs = self.displacement_dofs
+        return {'mass': mass.tocsr()[dofs][:, dofs], 'displacement_dofs': dofs}
+
     def modal_pencil(self, mass, eigen_solver, prolongation=None, bloch_text='', rigid_motions=0):
         """modal.ModalPencil of the coupled pencil (G^T A G, G^T M G) on the free dofs (short circuit on voltage
         electrodes, open on floating ones, kind 'loaded' with resistive_load electrodes), or on x_G = P x_r of a Bloch

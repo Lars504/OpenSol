@@ -73,6 +73,8 @@ from .definition_methods import (DEVICE_TANGENT_ITEM, SQUEEZE_FILM_ITEM, TANGENT
                                  response_method,
                                  static_method, with_method)
 from .definition_optomechanics import OPTOMECHANICAL_COUPLING_FEATURE, OPTOMECHANICAL_STUDIES
+from .definition_electromechanical import (electromechanical_coupling_feature, piezo_optomechanics_issues,
+                                          transducer_feature)
 from .definition_quantum_mech import feedback_cooling_feature, mechanical_bath_feature
 from .definition_viscoelastic import (VISCOELASTIC_WORK, scaled_fill, split_viscoelastic_items, viscoelastic_counts,
                                       viscoelastic_issues, viscoelastic_memory_items, viscoelastic_time_items)
@@ -572,10 +574,10 @@ def _anisotropic_materials(vctx):
 
 
 def _piezo_issues(vctx, physics_spec, settings_values, path, tetrahedra):
-    """Electrodes without piezoelectric (warning); with it: errors on a rectangular-cell mesh, in the optomechanics
-    study and without a voltage electrode (unless a periodic axis has bloch_k != 0: no constant potential then);
-    warnings for no material with piezo_e*, per piezo material without youngs_modulus / c11 and for unused pyroelectric
-    coefficients."""
+    """Electrodes without piezoelectric (warning); with it: errors on a rectangular-cell mesh and without a
+    voltage electrode (unless a periodic axis has bloch_k != 0: no constant potential then); in the
+    optomechanics studies piezo_optomechanics_issues; warnings for no material with piezo_e*, per piezo material
+    without youngs_modulus / c11 and for unused pyroelectric coefficients."""
     electrodes = [feature for feature in physics_spec.features
                   if feature.enabled and feature.type in _ELECTRODE_FEATURES]
     issues = pyroelectric_solid_issues(vctx, physics_spec, path, bool(settings_values.get('piezoelectric')))
@@ -589,9 +591,7 @@ def _piezo_issues(vctx, physics_spec, settings_values, path, tetrahedra):
                                      "rectangular-cell mesh's iterative solver cannot solve the indefinite coupled "
                                      'operator')]
     if vctx.study_type in OPTOMECHANICAL_STUDIES:
-        issues.append(Issue('error', path, f'piezoelectric: the {vctx.study_type} study is not modelled for a '
-                                           'piezoelectric solid (its modes carry the potential); turn piezoelectric '
-                                           'off'))
+        issues.extend(piezo_optomechanics_issues(vctx, physics_spec, path))
     grounded = False
     for feature in electrodes:
         values = vctx.values(SOLID_MECHANICS_3D.feature_type(feature.type).params, feature.params)
@@ -2517,6 +2517,8 @@ _FEATURES = (
     mechanical_bath_feature((TETRAHEDRON_MESH,), 'tetrahedra only (a tensor mesh refuses it: matrix-free modes; no '
                                                  'piezoelectric solid with temperature_physics)'),
     feedback_cooling_feature((TETRAHEDRON_MESH,)),
+    electromechanical_coupling_feature((TETRAHEDRON_MESH,)),
+    transducer_feature((TETRAHEDRON_MESH,)),
     *duffing_features((TETRAHEDRON_MESH,), 'tetrahedra only (a tensor mesh has no geometric nonlinearity)'),
     band_dispersion_feature(),
     kerr_coefficients_feature(),
@@ -2668,6 +2670,7 @@ def _selftest_cases():
     from .selftests_duffing import DUFFING_3D_CASES
     from .selftests_eigen_search import EIGEN_SEARCH_3D_CASES
     from .selftests_eigenfrequency import EIGENFREQUENCY_3D_CASES
+    from .selftests_electromechanical import ELECTROMECHANICAL_3D_CASES
     from .selftests_fem3d import FEM_3D_CASES
     from .selftests_free_modes3d import FREE_MODES_3D_CASES
     from .selftests_frequency_response_3d import FREQUENCY_RESPONSE_3D_CASES
@@ -2686,7 +2689,8 @@ def _selftest_cases():
             + FREQUENCY_RESPONSE_3D_CASES + BLOCH_FEM_3D_CASES + MESH_SYMMETRY_3D_CASES + PML_3D_CASES
             + FREE_MODES_3D_CASES + PRESTRESS_3D_CASES + NONLINEAR_3D_CASES + DUFFING_3D_CASES + SQUEEZE_FILM_CASES
             + SQUEEZE_FILM_MODEL_CASES + SWEPT_PLATE_CASES + THERMOELASTIC_3D_CASES + QUANTUM_BATH_3D_CASES
-            + BUCKLING_3D_CASES + DYNAMICS_CASES_3D + PORTS_3D_CASES + BAND_KERR_3D_CASES + CURVED_SOLID_3D_CASES)
+            + BUCKLING_3D_CASES + DYNAMICS_CASES_3D + PORTS_3D_CASES + BAND_KERR_3D_CASES + CURVED_SOLID_3D_CASES
+            + ELECTROMECHANICAL_3D_CASES)
 
 
 def register(registry):

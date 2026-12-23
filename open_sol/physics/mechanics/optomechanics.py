@@ -42,6 +42,7 @@ moving-boundary face sums and the photoelastic overlap of the nodal mode shape, 
 # with the 3-component mass; a bulk plane wave gives the classical g_B = 2 pi n^7 p12^2 / (c lambda^2 rho v Delta nu)
 # per area. The g_om / g0 columns then hold the forward-backward coupling rate -(C0 / n_g) Re kappa (x x_zpf).
 import math
+from dataclasses import replace
 
 import numpy as np
 
@@ -564,6 +565,16 @@ def scaled_mode_shape(number, displacement, node_shape, reference_node=None, com
     return nodal / reference
 
 
+def displacement_resonances(solid, data):
+    """Resonances of the solid's last eigen-solve; those of a piezoelectric solid (data 'displacement_dofs') without
+    their electric potential."""
+    resonances = solid.eigen_solve.resonances
+    dofs = data.get('displacement_dofs')
+    if dofs is None:
+        return resonances
+    return [replace(resonance, displacement=np.asarray(resonance.displacement)[dofs]) for resonance in resonances]
+
+
 def moving_boundary_density(overlap, scaled, dx, dy):
     """om_integrand: window (n_x, n_y) density [rad/s/m^3] of the moving-boundary g_om of the scaled nodal shape, each
     face's term split half / half onto its two cells over their area (sum x area = g_om_moving_boundary; the open form
@@ -705,7 +716,7 @@ class OptomechanicalCoupling:
         reference = None
         if self.reference_point is not None:
             reference = nearest_solid_node(data['solid'], data['x_nodes'], data['y_nodes'], *self.reference_point)
-        resonances = solid.eigen_solve.resonances
+        resonances = displacement_resonances(solid, data)
         components = 2 if wavenumber is None else 3
         crystal_regions = [(mask[data['window']], tensor) for mask, tensor in self.crystal_regions]
         shapes = [scaled_mode_shape(number, resonance.displacement, data['node_shape'], reference, components)

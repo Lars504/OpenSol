@@ -198,6 +198,7 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
         # a background solid of StudySpec.solved_physics), so it has no om_integrand (optomechanics.integrand_refusal)
         self.optomechanics_study = bool(optomechanics_study)
         self.thermoelastic_dampings = {}   # feature name -> thermoelastic.ThermoelasticDamping (quality_from)
+        self.electromechanical_couplings = []   # electromechanical.ElectromechanicalCoupling of the features
         self.quantum_features = []   # model.definition_quantum.QuantumFeatureRecord of mechanical_bath (apply order)
         # Bloch / Floquet axes (x, y) and wavenumbers [rad/m]: eigenfrequency modes on P^H K P (bloch2d)
         self.periodic = tuple(bool(value) for value in periodic)
@@ -637,12 +638,10 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
     def modal_overlap_data(self):
         """Host data the g0 overlap (optomechanics) reads after an eigenfrequency solve: window slices, node shape,
         window widths / node edges [m], solid cells, photoelastic p11 / p12 / p44 (NaN = unset), the consistent mass of
-        that solve and its axial_wavenumber (guided modes: 3 dofs per node; None = plane strain)."""
+        that solve and its axial_wavenumber (guided modes: 3 dofs per node; None = plane strain); piezoelectric: the
+        mass of the displacement dofs alone and those dofs (PiezoSystem.displacement_block)."""
         if self.eigen_solve is None or self.modal_mass is None:
             raise ValueError(f'{self.system.label()}: no eigenfrequency solve yet')
-        if self.piezoelectric:
-            raise ValueError(f'{self.system.label()}: the optomechanical overlap of a piezoelectric solid is not '
-                             'modelled (its modes carry the potential as a third dof per node)')
         if self._axisymmetric or self.out_of_plane != PLANE_STRAIN:
             raise ValueError(f'{self.system.label()}: the optomechanical overlap needs planar plane strain')
         system = self.system
@@ -656,7 +655,8 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
                 'p11': to_host(materials.photoelastic_p11[system.window]).astype(np.float64),
                 'p12': to_host(materials.photoelastic_p12[system.window]).astype(np.float64),
                 'p44': to_host(materials.photoelastic_p44[system.window]).astype(np.float64),
-                'mass': self.modal_mass, 'axial_wavenumber': self.axial_wavenumber if self.guided else None}
+                'mass': self.modal_mass, 'axial_wavenumber': self.axial_wavenumber if self.guided else None,
+                **(self._piezo_system.displacement_block(self.modal_mass) if self.piezoelectric else {})}
 
     def mode_weights(self, number, weighting):
         """MechanicalBathSolver hook: (points (n, 2) [m], weights (n,)) of vibration mode `number` on the solid cells

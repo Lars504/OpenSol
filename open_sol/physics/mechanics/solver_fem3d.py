@@ -211,6 +211,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         self.modal_mass = None           # host CSR consistent mass of that solve
         self.optomechanical_couplings = []   # optomechanics.OptomechanicalCoupling of the features (optomechanics study)
         self.thermoelastic_dampings = {}   # feature name -> thermoelastic.ThermoelasticDamping (quality_from)
+        self.electromechanical_couplings = []   # electromechanical.ElectromechanicalCoupling of the features
         self.quantum_features = []   # model.definition_quantum.QuantumFeatureRecord of mechanical_bath (apply order)
         self.duffing_features = []         # duffing.DuffingCoefficients of the duffing_coefficients features
         self.selected_resonance = None   # 1-based mode shown, None = the static solve
@@ -987,12 +988,10 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
 
     def modal_overlap_data(self):
         """Host data the g0 overlap (optomechanics_fem) reads after an eigenfrequency solve: kind 'tetrahedra', the full
-        Lagrange map of the modes, solid elements, p11 / p12 per element and the consistent mass."""
+        Lagrange map of the modes, solid elements, p11 / p12 per element and the consistent mass (piezoelectric: of the
+        displacement dofs alone, with those dofs: PiezoSystem.displacement_block)."""
         if self.eigen_solve is None or self.modal_mass is None:
             raise ValueError(f'{self._label()}: no eigenfrequency solve yet')
-        if self.piezoelectric:
-            raise ValueError(f'{self._label()}: the optomechanical overlap of a piezoelectric solid is not modelled '
-                             '(its modes carry the potential as a fourth dof per node)')
         if self.system.bloch is not None:
             raise ValueError(f'{self._label()}: the optomechanical overlap of a Bloch cell (periodic axes) is not '
                              'modelled')
@@ -1002,7 +1001,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
                 'p11': _host(materials.photoelastic_p11), 'p12': _host(materials.photoelastic_p12),
                 'p44': (_host(materials.photoelastic_p44) if 'photoelastic_p44' in materials.property_names()
                         else None),   # optional array: None = isotropic (p11 - p12) / 2 everywhere
-                'mass': self.modal_mass, 'axial_wavenumber': None}
+                'mass': self.modal_mass, 'axial_wavenumber': None,
+                **(self._piezo_system.displacement_block(self.modal_mass) if self.piezoelectric else {})}
 
     def mode_weights(self, number, weighting):
         """MechanicalBathSolver hook: (points (n, 3) [m], weights (n,)) of vibration mode `number` on the solid window

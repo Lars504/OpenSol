@@ -18,6 +18,8 @@ from .definition_quantum import (COOLING_COLUMNS, COOLING_UNITS, DISPLACEMENT_SE
                                  DRIVE_MODE_SERIES, DRIVE_PORT_PARAM, DRIVE_SERIES, FEEDBACK_COOLING_FEATURE,
                                  FEEDBACK_SERIES, OUTPUT_NOISE_SERIES, QUANTUM_READOUT_FEATURE, READOUT_PARAM,
                                  hz_to_rad, mode_series_name)
+from .definition_quantum import (ELECTROMECHANICAL_PARAM, TRANSDUCER_CIRCUIT_RESONATOR, TRANSDUCER_FEATURE,
+                                 TRANSDUCER_SERIES)
 from .definition_quantum import (COUPLING_PARAM, PARAMETRIC_COUPLING_PROCESS, PARAMETRIC_KERR, PARAMETRIC_KERR_PAIR,
                                  PARAMETRIC_PAIR_PROCESSES, PARAMETRIC_PAIR_SERIES, PARAMETRIC_SERIES,
                                  PARAMETRIC_SOURCE_FEATURE, PUMP_POWER_INPUT)
@@ -489,6 +491,120 @@ def _solve_feedback_cooling(run, records):
     run.summary['feedback'] = entries
 
 
+# --- transducer stage (quantum_seam.transducer) ---
+def _electromechanical_modes(run, record, label):
+    """physics.mechanics.electromechanical.ElectrodeModes of the electromechanical_coupling the record names ('' = the
+    only one of its solid)."""
+    name = record.values[ELECTROMECHANICAL_PARAM]
+    solver = run.solver(record.physics)
+    couplings = [coupling for coupling in getattr(solver, 'electromechanical_couplings', ())
+                 if not name or coupling.name == name]
+    if len(couplings) != 1:
+        raise ValueError(f"{label}: needs {'the' if name else 'one'} {ELECTROMECHANICAL_PARAM} "
+                         f"{repr(name) + ' ' if name else ''}of '{record.physics}' (found {len(couplings)})")
+    return couplings[0].evaluate(solver)
+
+
+def _transducer_circuit(record, electrode, mechanical, label) -> tuple:
+    """(quantum_seam.MicrowaveData, [(omega in the circuit, signed rate)] [rad/s] per coupled vibration mode; other
+    solids: no microwave coupling) of one transducer record."""
+    from .quantum_seam import MicrowaveData, electromechanical_numbers
+    values, number = record.values, int(record.values['mechanical_mode'])
+    resonant = values['circuit'] == TRANSDUCER_CIRCUIT_RESONATOR
+    if resonant and not electrode.circuit.has_resonator:
+        raise ValueError(f'{label}: circuit resonator needs total_capacitance or impedance of the '
+                         f'{ELECTROMECHANICAL_PARAM}')
+    if resonant and not values['external_linewidth'] > 0.0:
+        raise ValueError(f'{label}: circuit resonator needs external_linewidth > 0')
+    rigid = [mode.mode for mode in mechanical if mode.physics == record.physics and mode.mode not in electrode.modes]
+    if rigid:
+        raise ValueError(f"{label}: mode(s) {rigid} of '{record.physics}' are rigid motions: leave them out of the "
+                         f'{MECHANICAL_BATH_FEATURE}')
+    tuned_to = electrode.modes[number]
+    electric = []
+    for mode in mechanical:
+        if mode.physics != record.physics:
+            electric.append((mode.omega, 0.0))
+            continue
+        numbers = electromechanical_numbers(electrode.modes[mode.mode], electrode.circuit, tuned_to)
+        electric.append((numbers['omega_loaded'], numbers['coupling']) if resonant else
+                        (mode.omega + numbers['line_shift'],
+                         math.copysign(numbers['line_rate'], electrode.modes[mode.mode].charge)))
+    reference = electromechanical_numbers(tuned_to, electrode.circuit, tuned_to)
+    temperature = float(values['temperature'])
+    line = values['line_temperature']
+    return MicrowaveData(reference['omega_resonator'] if resonant else None, hz_to_rad(values['external_linewidth']),
+                         hz_to_rad(values['internal_linewidth']), temperature,
+                         temperature if line is None else float(line), reference['capacitive_load']), electric
+
+
+def _solve_transducer(run, records):
+    """Quantum stage of TRANSDUCER_FEATURE: per record model.quantum_seam.transducer of the driven resonance, its bathed
+    vibration modes and the circuit of the solid's electromechanical_coupling at the main detuning; fills the 'xy'
+    result and the summary 'transducers'."""
+    from .quantum_seam import transducer
+    entries = []
+    for record in records:
+        run.checkpoint()
+        values, drive = record.values, run.drive
+        label = f"{TRANSDUCER_FEATURE} '{record.feature}'"
+        if drive is None:
+            raise ValueError(f'{label}: needs an enabled {CAVITY_DRIVE_FEATURE}')
+        mechanical, number = drive['mechanical'], int(values['mechanical_mode'])
+        index = next((position for position, mode in enumerate(mechanical)
+                      if mode.physics == record.physics and mode.mode == number), None)
+        if index is None:
+            raise ValueError(f"{label}: vibration mode {number} of '{record.physics}' is not coupled to the driven "
+                             'resonance (it needs a mechanical_bath row and a g0 row)')
+        microwave, electric = _transducer_circuit(record, _electromechanical_modes(run, record, label), mechanical,
+                                                  label)
+        photons = float(drive['cooling']['photon_number'][0])
+        detuning = float(drive['cooling']['detuning_effective'][0])
+        numbers = transducer(drive['optical'], mechanical, electric, microwave, photons, detuning,
+                             drive['drive'].input_covariance, index, values['optical_port'], float(values['span']),
+                             int(values['n_points']), model_check_of(run.session.domain))
+        spectra, peak, alone = numbers['spectra'], numbers['summary'], numbers['mode_numbers']
+        notes = []
+        if not numbers['connected']:
+            notes.append('nothing is converted: no vibration mode couples to both the light and the electrode (the '
+                         'added noise is infinite)')
+        if detuning > 0.0:
+            notes.append('the laser is above the resonance: conversion_efficiency counts the light at laser + '
+                         'microwave frequency; what the opposite sideband does is amplification noise here')
+        resonant = microwave.omega is not None
+        rate = _hz(electric[index][1])
+        spectra['conversion_efficiency'] = spectra['efficiency_up']   # = efficiency_down
+        record.result = {
+            'kind': 'xy', 'x': numbers['frequencies'], 'x_label': 'Microwave frequency', 'x_unit': 'Hz',
+            'y_label': 'Conversion', 'series': {name: spectra[name] for name, _unit in TRANSDUCER_SERIES},
+            'series_units': dict(TRANSDUCER_SERIES), 'circuit': values['circuit'],
+            'microwave_frequency': _hz(microwave.omega) if resonant else None,
+            'mechanical_mode': {'physics': record.physics, 'mode': number, 'frequency': _hz(electric[index][0])},
+            'optical_port': values['optical_port'] or drive['optical'].port, 'detuning': _hz(detuning),
+            'photon_number': photons, 'peak_frequency': peak['peak_frequency'],
+            'peak_efficiency': peak['peak_efficiency'], 'bandwidth': peak['bandwidth'],
+            'added_noise_up': peak['added_noise_up'], 'added_noise_down': peak['added_noise_down'],
+            'noise_by_input_up': peak.get('noise_by_input_up'), 'noise_by_input_down': peak.get('noise_by_input_down'),
+            'electromechanical_coupling_rate': rate if resonant else None,
+            'line_linewidth': None if resonant else abs(rate),
+            'optomechanical_coupling_rate': _hz(mechanical[index].g0 * math.sqrt(photons)), **alone,
+            'uncertainty_margin': float(numbers['uncertainty_margin']),
+            'commutator_residual': float(numbers['commutator_residual']),
+            'output_commutator_error': float(numbers['output_commutator_error']), 'notes': notes}
+        entries.append({'feature': record.feature, 'physics': record.physics, 'mode': number,
+                        **{key: record.result[key] for key in ('peak_efficiency', 'peak_frequency', 'bandwidth',
+                                                               'added_noise_up', 'added_noise_down')}})
+        run.emit(LogEvent('info', f"{record.physics}: transducer '{record.feature}': conversion efficiency "
+                                  f"{peak['peak_efficiency']:.4g} at {peak['peak_frequency']:.6g} Hz, bandwidth "
+                                  f"{peak['bandwidth']:.4g} Hz, added noise {peak['added_noise_up']:.4g} (to light) / "
+                                  f"{peak['added_noise_down']:.4g} (to microwave) photons; C_em = "
+                                  f"{alone['cooperativity_microwave']:.4g}, C_om = "
+                                  f"{alone['cooperativity_optical']:.4g}"))
+        for note in notes:
+            run.emit(LogEvent('warning', f"{record.physics}: transducer '{record.feature}': {note}"))
+    run.summary['transducers'] = entries
+
+
 # --- parametric source stage (squeezed light; quantum_seam.parametric_squeezing / kerr_squeezing) ---
 def _source_label(record) -> str:
     return f"{PARAMETRIC_SOURCE_FEATURE} '{record.feature}'"
@@ -743,12 +859,13 @@ def _solve_parametric_source(run, records):
 # entries to run.summary, raises ValueError for a run-time impossibility (unstable detuning, missing Q: integration
 # design B4.2) and calls run.checkpoint() between records. Order: the bath first (the bath numbers every later stage
 # reads), then the drive (run.drive: the operating point; it appends the quantum columns to the bath tables), the
-# readout (run.readouts), the feedback (reads both), then the parametric sources (run.parametric: computed once, by the
-# readout stage first when a readout detects a source). The handlers call model.quantum_seam (imported inside them:
-# classical runs never load open_sol.quantum).
+# readout (run.readouts), the feedback (reads both), the transducer (reads the drive), then the parametric sources
+# (run.parametric: computed once, by the readout stage first when a readout detects a source). The handlers call
+# model.quantum_seam (imported inside them: classical runs never load open_sol.quantum).
 _QUANTUM_STAGES = ((MECHANICAL_BATH_FEATURE, _solve_mechanical_bath), (CAVITY_DRIVE_FEATURE, _solve_cavity_drive),
                    (QUANTUM_READOUT_FEATURE, _solve_quantum_readout),
                    (FEEDBACK_COOLING_FEATURE, _solve_feedback_cooling),
+                   (TRANSDUCER_FEATURE, _solve_transducer),
                    (PARAMETRIC_SOURCE_FEATURE, _solve_parametric_source))
 # Kinds whose records the solver (or the feature's result callback) fills without a quantum stage: WP2
 # LOSS_BUDGET_FEATURE (LossBudgetSolver after the optical eigen-solve), WP5a NONLINEAR_COUPLING_FEATURE
@@ -931,7 +1048,8 @@ def _feature_values(vctx, physics, feature):
 
 
 def _drive_relation_issues(vctx, enabled, drive, sourced=None) -> list:
-    """Errors for a quantum_readout / feedback_cooling without a cavity_drive, a readout on another physics, a
+    """Errors for a quantum_readout / feedback_cooling / microwave_optical_transducer without a cavity_drive, a
+    transducer on a solid not coupled to it or under squeezed light, a readout on another physics, a
     feedback naming no (or an ambiguous) readout or a solid not coupled to the drive; for a solid coupled to the
     driven physics through another optical_mode or without a mechanical_bath; for detuning_unit 'mechanical' or a
     readout mechanical_physics without a coupled solid. A readout in sourced (_sourced_readouts: it detects a
@@ -944,9 +1062,10 @@ def _drive_relation_issues(vctx, enabled, drive, sourced=None) -> list:
     # the drive's readouts: what _solve_feedback_cooling resolves from (run.readouts never holds a source's readout)
     readout_names = [feature.name for physics, feature in readouts]
     feedbacks = [(physics, feature) for physics, feature in enabled if feature.type == FEEDBACK_COOLING_FEATURE]
+    transducers = [(physics, feature) for physics, feature in enabled if feature.type == TRANSDUCER_FEATURE]
     issues = []
     if drive is None:
-        for physics, feature in readouts + feedbacks:
+        for physics, feature in readouts + feedbacks + transducers:
             issues.append(Issue('error', feature_path(physics, feature), f'{feature.type} needs an enabled '
                                                                           f'{CAVITY_DRIVE_FEATURE} (the driven '
                                                                           'resonance it reads)'))
@@ -977,6 +1096,15 @@ def _drive_relation_issues(vctx, enabled, drive, sourced=None) -> list:
     if drive_values.get('detuning_unit') == 'mechanical' and not coupled:
         issues.append(Issue('error', feature_path(drive_physics, drive_feature),
                             "detuning_unit 'mechanical' needs a solid coupled to the driven resonance"))
+    for physics, feature in transducers:
+        path = feature_path(physics, feature)
+        if physics.name not in coupled:
+            issues.append(Issue('error', path, f"'{physics.name}' is not coupled to the driven resonance of "
+                                               f"'{drive_physics.name}' (no {_COUPLING_FEATURE} naming it)"))
+        if drive_values.get('input_state') == 'squeezed':
+            issues.append(Issue('error', path, f"the {CAVITY_DRIVE_FEATURE} '{drive_feature.name}' sends squeezed "
+                                               'light: the added noise of a transducer is defined for '
+                                               'phase-insensitive light (input_state coherent or thermal)'))
     for physics, feature in readouts:
         path = feature_path(physics, feature)
         if physics.name != drive_physics.name:
@@ -1127,7 +1255,8 @@ _DESCRIPTION = (
     'nonlinear mode couplings, the vibration modes and g0 table of every coupling with one snapshot per mechanical '
     'mode (labels as optomechanics: "mechanical mode k: f = <Hz> Hz, g0 / 2 pi = <Hz> Hz"; without a mechanical '
     'physics one final snapshot "quantum noise"), then the quantum stages of the features present (bath, drive, '
-    'readout, feedback, squeezing; each fills its feature result table / xy). Units: rates and linewidths in result '
+    'readout, feedback, transducer, squeezing; each fills its feature result table / xy). Units: rates and linewidths '
+    'in result '
     'columns are X / (2 pi) in Hz (kappa / (2 pi) full width at half maximum of the energy decay), occupations in '
     'quanta, noise in shot-noise units (SNU) or dB. Without quantum features the run equals an optomechanics run '
     '(same g0 tables). One cavity_drive per model. ticks = the mechanical snapshots; summary n_resonances, '
@@ -1137,11 +1266,14 @@ _DESCRIPTION = (
     '{feature, physics, optical_mode, frequency, linewidth, external_linewidth [Hz], power [W], main_detuning [Hz], '
     'photon_number, modes [{physics, mode, cooperativity, optical_damping [Hz], occupation}]}, readouts [{feature, '
     'port, min_output_noise_db, frequency_of_min [Hz]}], feedback [{feature, physics, mode, optimal_damping [Hz], '
-    'minimum_occupation, conditional_occupation}], parametric [{feature, physics, process, pump_parameter, '
+    'minimum_occupation, conditional_occupation}], transducers [{feature, physics, mode, peak_efficiency, '
+    'peak_frequency, bandwidth [Hz], added_noise_up, added_noise_down [photons]}], parametric '
+    '[{feature, physics, process, pump_parameter, '
     'threshold_power [W] (None without a pump power), best_squeezing_db, frequency_of_best [Hz]}]}. Quantum stages: '
     'cavity_drive (one; every solid coupled to the driven resonance needs a mechanical_bath; an unstable detuning '
     'fails the run naming it), quantum_readout (on the driven physics, at the main detuning) and feedback_cooling (on '
-    'a coupled solid, from a named readout) need the drive; parametric_source (any number, optical only: no drive '
+    'a coupled solid, from a named readout) need the drive, microwave_optical_transducer (on a coupled piezoelectric '
+    'solid with an electromechanical_coupling) too; parametric_source (any number, optical only: no drive '
     'needed) squeezes its own resonance, a quantum_readout it names detects it instead of a drive (no feedback from '
     'it), a cavity_drive on its resonance or on the pump resonance of its coupling is an error, at or above threshold '
     'fails the run; results are cleared at the start of each run.')

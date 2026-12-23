@@ -9,8 +9,8 @@ the quantum wells (quantum_well_*, run from quantum_well.selftests), of the disp
 (library_dispersive_materials, run from materials.selftests), of the laser package (laser_*, run from
 laser.selftests), of the optical link package (photonic_link_*, run from photonic_link.selftests,
 selftests_verilog_a and selftests_travelling_wave), of the photonic circuits (photonic_circuit_*, run from
-photonic_circuit.selftests, selftests_variation and selftests_temperature), of the circuit view of the web GUI
-(web_circuit_*, run from web.selftests) and of the electrical circuit engine of core (mna_*, run from
+photonic_circuit.selftests, selftests_variation, selftests_temperature and selftests_feedback), of the circuit view of the
+web GUI (web_circuit_*, run from web.selftests) and of the electrical circuit engine of core (mna_*, run from
 core.selftests_circuit)."""
 import copy
 import math
@@ -302,6 +302,14 @@ def _quantum_check(name):
         return checks.result()
     check.__name__ = f'_{name}'
     return check
+
+
+def _check_quantum_transducer(results_by_name):
+    """quantum.selftests_transducer (its own module; quantum imports no model)."""
+    from ..quantum.selftests_transducer import check_quantum_transducer
+    checks = SubChecks()
+    check_quantum_transducer(checks.add)
+    return checks.result()
 
 
 def _check_soft_limits(results_by_name):
@@ -843,6 +851,21 @@ ANALYTIC_SELFTEST_CASES = (
                     'error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_quantum_check('check_quantum_dissipative_coupling'),
+        max_wall_time=10.0),
+    SelfTestCase(
+        name='quantum_transducer',
+        label='Quantum noise: microwave-to-optical transducer (coupling, efficiency, added noise)',
+        description='CPU checks of quantum.transducer (no model run): the vibration - circuit coupling from its '
+                    'zero-point charge against the open / short frequencies (1e-10) and two strongly coupled '
+                    'vibrations against the circuit equation (1e-9), the decay into a 50 Ohm line against the complex '
+                    'resonance of the loaded circuit (1e-3); conversion efficiency eta_e eta_o 4 C_em C_om / (1 + C_em '
+                    '+ C_om)^2 (1e-6) and bandwidth Gamma (1 + C_em + C_om) (2e-2) with a resonator, with a line and '
+                    'from an OptomechanicalSystem; equal conversion both ways and commutators (1e-7) of two vibrations '
+                    'of opposite sign; added noise of the vibration bath, the circuit loss (1e-6) and the wrong '
+                    'optical sideband (1e-5); no light: no conversion; refusals. Tolerances uncalibrated. error = '
+                    'number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_check_quantum_transducer,
         max_wall_time=10.0),
     SelfTestCase(
         name='quantum_squeezing',

@@ -47,7 +47,8 @@ import numpy as np
 
 from ...core.constants import C0, EPS0, TENSOR_MESH, TETRAHEDRON_MESH
 from ...core.model_check import model_check_of
-from .optomechanics import (OPTOMECHANICS_TABLE_COLUMNS, OPTOMECHANICS_TABLE_UNITS, inverse_permittivity_changes,
+from .optomechanics import (OPTOMECHANICS_TABLE_COLUMNS, OPTOMECHANICS_TABLE_UNITS, displacement_resonances,
+                            inverse_permittivity_changes,
                             permittivity_changes, shear_photoelastic_coefficient)
 from .optomechanics_fem import SIDE_SHIFT, coupling_row, prescribed_rates
 from .optomechanics_open import doubled_product, finish_table, nedelec_energy, open_energy, squared, yee_3d_energy
@@ -603,7 +604,7 @@ def coupling_table_3d(coupling, optical, solid, data) -> dict:
     sampler = _SolidSampler3D(data, overlap, coupling.crystal_regions if coupling.photoelastic else ())
     rows = [coupling_row(number, resonance, overlap, sampler, data['mass'], int(data['components']), None,
                          coupling.moving_boundary, coupling.photoelastic, coupling.mirror_factor)
-            for number, resonance in enumerate(solid.eigen_solve.resonances, start=1)]
+            for number, resonance in enumerate(displacement_resonances(solid, data), start=1)]
     prescribed = coupling.prescribed_normal_displacement
     prescribed_rate, prescribed_linewidth_rate = prescribed_rates(prescribed, sampler, overlap)
     table = {'kind': 'table', 'columns': list(OPTOMECHANICS_TABLE_COLUMNS), 'units': list(OPTOMECHANICS_TABLE_UNITS),

@@ -47,7 +47,8 @@ from ...fem.elements import element_geometry
 from ...fem.indicators import edge_sides
 from ...fem.quadrature import triangle_rule
 from ...fem.sampling import LocatedPoints, evaluate, locator
-from .optomechanics import (OPTOMECHANICS_TABLE_COLUMNS, OPTOMECHANICS_TABLE_UNITS, inverse_permittivity_changes,
+from .optomechanics import (OPTOMECHANICS_TABLE_COLUMNS, OPTOMECHANICS_TABLE_UNITS, displacement_resonances,
+                            inverse_permittivity_changes,
                             permittivity_changes, shear_photoelastic_coefficient)
 from .optomechanics_open import body_of_revolution_energy, coupling_rates, finish_table, open_energy, squared
 
@@ -637,7 +638,7 @@ def axisymmetric_coupling_table(coupling, optical, solid, data) -> dict:
     reference = None if coupling.reference_point is None else sampler.nearest_dof(coupling.reference_point)
     rows = [coupling_row(number, resonance, overlap, sampler, data['mass'], int(data['components']), reference,
                           coupling.moving_boundary, coupling.photoelastic, coupling.mirror_factor)
-            for number, resonance in enumerate(solid.eigen_solve.resonances, start=1)]
+            for number, resonance in enumerate(displacement_resonances(solid, data), start=1)]
     prescribed = coupling.prescribed_normal_displacement
     prescribed_rate, prescribed_linewidth_rate = prescribed_rates(prescribed, sampler, overlap)
     table = {'kind': 'table', 'columns': list(OPTOMECHANICS_TABLE_COLUMNS), 'units': list(OPTOMECHANICS_TABLE_UNITS),

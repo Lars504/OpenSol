@@ -58,7 +58,8 @@ open_sol/
 │                    # space and deformed-mesh views), PML stretches
 ├── io/              # model JSON and exports (model_io), run directories (results_io)
 ├── quantum/         # Gaussian quantum-noise numerics on plain numbers (linear open systems, spectra, conditional
-│                    # states, feedback; optomechanics, squeezed light, levitated particles, sensing); core only
+│                    # states, feedback; optomechanics, microwave-optical transducers, squeezed light, levitated
+│                    # particles, sensing); core only
 ├── circuit/         # classical coupled-mode circuits on plain numbers (Kerr resonators, networks with delay lines,
 │                    # NLS envelopes, Lugiato-Lefever microring combs, photonic S-parameter circuits:
 │                    # sparameter_network) fed by solved S / band / Kerr / Duffing / D_int tables; core only

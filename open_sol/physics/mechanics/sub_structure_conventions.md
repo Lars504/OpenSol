@@ -145,6 +145,12 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - The 2D static solve (`_solve_system`) is a private host SuperLU of G^T A G (counted as piezo_*, outside any role):
   A_solve is still assembled, the 'linear' solver never bound. The harmonic system is kept while mass and loss are the
   same objects (`PiezoSystem.harmonic_system`): callers cache them, a new object is a new reduction.
+- Electromechanical coupling (`electromechanical.py`, tensor plane strain and tetrahedra): reads the modes with every
+  voltage electrode at 0 V; the charge and modal mass share one mode shape, so its scale drops out of every rate. 2D
+  charge, mass and capacitance are per metre x the feature's `length`. `PiezoSystem.clamped_capacitance` solves with u
+  held (one factor per electrode and call). A mirror plane is an error (the potential's parity depends on the crystal).
+- Optomechanics of a piezoelectric solid: the g0 evaluators take u only through `optomechanics.displacement_resonances`
+  (a new evaluator must too: the mode vector interleaves the potential). The electro-optic part of g0 is not modelled.
 - Pyroelectricity (plane strain and tetrahedra, static solves only): D = e S + eps E + p dT with the dT of the thermal
   strain (every window element, void ones too). `solve_static(potential_load=)` returns A x minus that load, so
   electrode charges stay -sum int grad N . D; whoever recomputes them must subtract it too. p is the constant-strain

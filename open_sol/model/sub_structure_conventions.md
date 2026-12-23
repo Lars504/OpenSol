@@ -617,7 +617,9 @@ templates, describe. Current state, no changelog.
   The mechanical_bath stage runs first: later stages read `run.mechanical_modes` (`definition_quantum.bath_modes`
   dicts = the `MechanicalModeData` fields, g0 rad/s, NaN without a coupling row), never the solid's tables again.
   Then cavity_drive (sets `run.drive`, appends `COOLING_COLUMNS` to the bath tables), quantum_readout (fills
-  `run.readouts`: feature name -> `ReadoutData`), feedback_cooling (reads a readout by name), parametric_source last.
+  `run.readouts`: feature name -> `ReadoutData`), feedback_cooling (reads a readout by name),
+  microwave_optical_transducer (reads `run.drive` at the main detuning and the solid's `electromechanical_couplings`;
+  only bathed modes take part; the circuit does not act back on the cooling / readout numbers), parametric_source last.
   A source's numbers are computed once (`_parametric_numbers`, cached in `run.parametric`): a quantum_readout named in
   a source's `readout` is filled from them by the readout stage (not put in `run.readouts`, needs no drive), the
   source result by its own stage. The source reuses `_drive_optical_mode` (idler: its number and the idler_* value

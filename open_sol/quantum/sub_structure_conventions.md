@@ -67,7 +67,19 @@ live in each module's header comment.
 - The filter state is scaled to O(1) variance (b_f = sqrt(omega_f)); keep that when adding filters (Lyapunov
   accuracy). The detector loss enters as input '<channel>_detector'.
 
+## Transducer (`transducer.py`; circuit formulas and signs in its header)
+- Everything outside is Hz, as in `optomechanics`. The vibration baths are 'lindblad' (rotating wave) here, so the
+  output commutators hold; a Brownian bath would break them.
+- C_m, C_0 and the tuned frequency belong to the modes with the electrode SHORTED (0 V). The total capacitance includes
+  C_0 and is at least C_0. A resonator raises the vibration to `loaded_frequency` (the capacitor in series), which is
+  what it is tuned to; feeding the short or open frequency detunes it.
+- Added noise is referred to the input and counts everything but the vacuum of the signal itself; without any
+  conversion it is inf, decided by the structure (`Transducer.connected`), never by a round-off efficiency.
+- The signal is one sideband of the laser (laser + microwave frequency): with a blue laser the opposite sideband
+  carries most of it and shows as `amplification_noise_*`, not as efficiency.
+
 ## Self-tests
+- `selftests_transducer.check_quantum_transducer(add)`: case quantum_transducer, loaded like the ones below.
 - `quantum.selftests` holds `check_quantum_*(add)`; the SelfTestCases (quantum_gaussian / optomechanics /
   dissipative_coupling / squeezing / feedback) live in `model.selftests_analytic` (quantum imports no model).
   Tolerances and their reasons: constants at the top of `selftests.py`.
