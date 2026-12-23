@@ -11,7 +11,8 @@ from .measures import (extremes_over_angle, fdt_energy, fdt_prefactor, fdt_sideb
                        logarithmic_negativity, occupation, purity, quadrature_variance, symplectic_eigenvalues,
                        symplectic_form, thermal_occupation, to_db, variance_extremes)
 from .optomechanics import (Drive, MechanicalMode, OptomechanicalSystem, classical_steady_state,
-                            optical_damping_weak, optical_spring_weak, optomechanics, resolved_sideband_limit,
+                            dissipative_force_noise, dissipative_spring_weak, optical_damping_weak,
+                            optical_spring_weak, optomechanics, resolved_sideband_limit,
                             sideband_cooling_occupation, sideband_rates, static_pull)
 from .parametric import (LightSource, after_loss, degenerate_parametric_oscillator, dpo_spectrum_reference,
                          kerr_parametric_pair, kerr_squeezer, nondegenerate_parametric_oscillator,
@@ -27,7 +28,7 @@ __all__ = [
     'fdt_prefactor', 'fdt_sideband_prefactors',
     'optomechanics', 'OptomechanicalSystem', 'MechanicalMode', 'Drive', 'classical_steady_state', 'static_pull',
     'sideband_rates', 'optical_damping_weak', 'optical_spring_weak', 'sideband_cooling_occupation',
-    'resolved_sideband_limit',
+    'resolved_sideband_limit', 'dissipative_force_noise', 'dissipative_spring_weak',
     'cold_damping', 'cold_damping_filter', 'conditional_state', 'transduction', 'cold_damping_occupation_rwa',
     'optimal_feedback_damping_rwa', 'conditional_occupation_rwa', 'minimum_occupation',
     'LightSource', 'degenerate_parametric_oscillator', 'nondegenerate_parametric_oscillator', 'kerr_squeezer',

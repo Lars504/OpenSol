@@ -141,6 +141,9 @@ def solve_mechanical_stage(session, mechanical, values, recorder, live, emit, co
         _log_eigen_solve(name, eigen_solve, emit)
         tables = [coupling.evaluate(runner.physics[coupling.optical_physics], solver)
                   for coupling in solver.optomechanical_couplings]
+        for coupling in solver.optomechanical_couplings:   # open / lossy resonances: normalisation, linewidth coupling
+            for level, text in coupling.messages:
+                emit(LogEvent(level, f"{name}: '{coupling.name}': {text}"))
         g0_column = tables[0]['columns'].index('g0')
         return [f'{resonance.text()}, g0 / 2 pi = {row[g0_column]:.4g} Hz'
                 for resonance, row in zip(eigen_solve.resonances, tables[0]['rows'])]
@@ -192,7 +195,9 @@ _DESCRIPTION = (
     'mechanical mode labelled "mechanical mode k: f = <Hz> Hz, g0 / 2 pi = <Hz> Hz" (the first coupling\'s g0); '
     'default stored fields are the primary fields (mode shape, optical intensity); the solid field om_integrand '
     '(this study and quantum_noise) maps the moving-boundary g_om density of the shown mode; mode 1 stays shown, the '
-    'optical physics keeps its selected mode. ticks = the mechanical snapshots, summary n_resonances.')
+    'optical physics keeps its selected mode. A resonance with a finite Q is normalised as an open or lossy cavity '
+    "(the coupling's optical_normalisation): its table also holds the change of the optical linewidth (dkappa_dx, "
+    'g_kappa). ticks = the mechanical snapshots, summary n_resonances.')
 
 
 def _time_counts(values):

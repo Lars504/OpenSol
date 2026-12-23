@@ -1,9 +1,9 @@
 """Self-test checks of the quantum package (CPU, no model run) against closed forms: linear open systems (damped cavity,
 Lindblad and Brownian oscillators, eigen vs solve spectra, FDT weights, measures), optomechanics (sideband cooling,
-ponderomotive squeezing, noise budget, bistable steady state), squeezing (DPO, two-mode, Kerr, loss, sensing) and
-measurement / feedback (conditional Riccati states, static and cold-damping feedback, levitated closed forms). The
-SelfTestCases that run them live in model.selftests_analytic, which passes its SubChecks.add (quantum imports no
-model)."""
+ponderomotive squeezing, noise budget, bistable steady state; dissipative coupling), squeezing (DPO, two-mode, Kerr,
+loss, sensing) and measurement / feedback (conditional Riccati states, static and cold-damping feedback, levitated
+closed forms). The SelfTestCases that run them live in model.selftests_analytic, which passes its SubChecks.add
+(quantum imports no model)."""
 import math
 import warnings
 
@@ -19,6 +19,7 @@ _ROUND_OFF = 1e-12     # identities exact in exact arithmetic on O(1) numbers (v
 _EXACT = 1e-9          # exact closed forms through eig / Lyapunov solves: eps x largest rate / smallest damping < 1e-11
 _RICCATI = 1e-7        # Schur Riccati solutions vs closed forms: eps x Omega / conditional bandwidth (~1e4) and margin
 _METHODS = 1e-8        # eigen path vs batched solve: both eps x condition (cond(U), |A| / damping <~ 1e6)
+_JACOBIAN = 1e-7       # drift vs central differences: (gamma step / kappa)^2 ~ 1e-10, round-off / step ~ 1e-12
 _SIDEBAND = 1e-3       # weak-coupling cooling vs exact: 4 g^2 / kappa^2, Gamma_eff / kappa, Gamma / Omega: ~2e-4
 _COLD_DAMPING = 1e-2   # filter loop vs rotating-wave n + 1/2: Gamma omega_f / Omega^2 + e^2 + Gamma / Omega ~ 4e-3
 _LOOP_DAMPING = 3e-3   # closed-loop damping vs its first-order value: Gamma_fb / Omega, h(W) across the line <~ 1e-3
@@ -283,6 +284,124 @@ def check_quantum_gaussian(add):
     tmsv = 0.5 * np.array([[c, 0.0, s, 0.0], [0.0, c, 0.0, -s], [s, 0.0, c, 0.0], [0.0, -s, 0.0, c]])
     _close(add, 'two_mode_squeezed_vacuum_log_negativity', logarithmic_negativity(tmsv, 0, 1), 2.0 * r, _EXACT)
     _small(add, 'two_mode_squeezed_vacuum_pure', np.max(np.abs(symplectic_eigenvalues(tmsv) - 0.5)) / 0.5, _EXACT)
+
+
+def _classical_jacobian(system, rates, shifts):
+    """Central-difference Jacobian, in the quadratures (X_a, P_a, X_1, P_1, ...) about the steady state, of the
+    classical motion with kappa_k(x) = kappa_k + sum_j gamma_kj x_j (x = sqrt(2) X from the working point,
+    rotating-wave damping):
+    da/dt = (i Delta - i sum_j g0_j x_j - kappa(x) / 2) a - sqrt(kappa_in(x)) beta, dP_j/dt = -Omega_j X_j - sqrt(2)
+    [g0_j |a|^2 + 2 (d sqrt(kappa_in) / dx_j) Im(beta a*)] minus its steady value; rates = {channel: kappa_k}, shifts =
+    {mode: {channel: gamma_kj}} [rad/s]."""
+    port, delta, modes = system.drive.port, system.detuning_effective, system.modes
+    alpha = math.sqrt(system.n_cav)
+    beta = complex(-0.5 * system.kappa, delta) * alpha / math.sqrt(rates[port])
+
+    def motion(state):
+        field = complex(state[0], state[1]) / math.sqrt(2.0)
+        positions = math.sqrt(2.0) * state[2::2]
+        now = {channel: rate + sum(shifts[mode.name].get(channel, 0.0) * x for mode, x in zip(modes, positions))
+               for channel, rate in rates.items()}
+        shift = sum(mode.g0_angular * x for mode, x in zip(modes, positions))
+        slope = complex(-0.5 * sum(now.values()), delta - shift) * field - math.sqrt(now[port]) * beta
+        out = [math.sqrt(2.0) * slope.real, math.sqrt(2.0) * slope.imag]
+        for index, mode in enumerate(modes):
+            x_quadrature, p_quadrature = state[2 + 2 * index], state[3 + 2 * index]
+            root_slope = 0.5 * shifts[mode.name].get(port, 0.0) / math.sqrt(now[port])
+            force = mode.g0_angular * abs(field) ** 2 + 2.0 * root_slope * (beta * field.conjugate()).imag
+            out.append(mode.omega * p_quadrature - 0.5 * mode.gamma * x_quadrature)
+            out.append(-mode.omega * x_quadrature - math.sqrt(2.0) * force - 0.5 * mode.gamma * p_quadrature)
+        return np.array(out)
+
+    state = np.zeros(2 + 2 * len(modes))
+    state[0] = math.sqrt(2.0) * alpha
+    columns = []
+    for slot in range(state.size):
+        step = np.zeros(state.size)
+        step[slot] = 1e-3
+        columns.append((motion(state + step) - motion(state - step)) / 2e-3)
+    return np.column_stack(columns)
+
+
+def check_quantum_dissipative_coupling(add):
+    """Motion that changes the decay rates (MechanicalMode.linewidth_g0) against the classical equations of motion, the
+    commutators, the weak-coupling rates and the single-port closed form; through add(name, passed, **details)."""
+    from .gaussian import DecayChannel
+    from .optomechanics import (Drive, MechanicalMode, dissipative_force_noise, optomechanics, sideband_rates,
+                                static_pull)
+
+    # the linearised drift = the Jacobian of the classical motion (two ports of loss, two modes, both signs)
+    linewidth, frequency = 1e6, 1e6
+    channels = (DecayChannel('port', 0.7 * linewidth), DecayChannel('loss', 0.3 * linewidth, kind='absorption'))
+    modes = (MechanicalMode('one', frequency, 1e3, 1e4, temperature=0.01, effective_mass=1e-12,
+                            bath='lindblad', linewidth_g0={'port': 6e3, 'loss': -4e3}),
+             MechanicalMode('two', 1.5 * frequency, 1e3, -5e3, temperature=0.01, effective_mass=1e-12,
+                            bath='lindblad', linewidth_g0={'port': 3e3}))
+    rates = {channel.name: channel.kappa for channel in channels}
+    pull = static_pull(modes, 'port', rates['port'], -_TWO_PI * frequency)
+    power = _drive_power(linewidth, 0.7 * linewidth, -frequency, 100.0, pull)
+    strong = optomechanics(_OPTICAL_FREQUENCY, channels, modes, Drive('port', power, -frequency))
+    _close(add, 'photon_number', strong.n_cav, 100.0, _EXACT)
+    drift = strong.system.drift()
+    jacobian = _classical_jacobian(strong, rates, {mode.name: mode.linewidth_g0_angular for mode in modes})
+    _small(add, 'drift_is_the_classical_jacobian', np.max(np.abs(drift - jacobian)) / np.max(np.abs(drift)),
+           _JACOBIAN)
+    _small(add, 'commutator_residual', strong.system.commutator_residual(), _ROUND_OFF)
+    _small(add, 'output_commutators', strong.model.output_commutator_error(frequency * np.array([0.0, 0.5, 1.0, 1.6])),
+           _EXACT)
+    _physical(add, 'state_physical', strong.covariance)
+
+    # exact damping, spring and occupation against the weak-coupling rates (both couplings of similar strength)
+    linewidth = 1e5
+    channels = (DecayChannel('port', 0.8 * linewidth), DecayChannel('loss', 0.2 * linewidth, kind='absorption'))
+    mode = MechanicalMode('m', frequency, 3e5, 30.0, temperature=0.1, effective_mass=1e-12,
+                          linewidth_g0={'port': 2.0, 'loss': -8.0})
+    pull = static_pull((mode,), 'port', channels[0].kappa, -_TWO_PI * frequency)
+    power = _drive_power(linewidth, 0.8 * linewidth, -frequency, 100.0, pull)
+    drive = Drive('port', power, -frequency)
+    results = optomechanics(_OPTICAL_FREQUENCY, channels, mode, drive).mode_results('m')
+    weak = complex(results['optical_spring'], 0.5 * results['optical_damping'])
+    exact = complex(results['optical_spring_exact'], 0.5 * results['optical_damping_exact'])
+    _small(add, 'self_energy_exact_vs_weak', abs(exact - weak) / abs(weak), _SIDEBAND)
+    _close(add, 'occupation_exact_vs_weak', results['occupation'], results['occupation_weak'], _SIDEBAND)
+
+    # one port: S(W) = kappa [g + (Gamma / kappa)(Delta + W / 2)]^2 / (kappa^2 / 4 + (Delta + W)^2)
+    kappa, g, change, delta = 2.0, 0.3, -0.4, 0.7
+    for frequency_now in (1.3, -1.3, 0.0):
+        expected = (kappa * (g + change / kappa * (delta + 0.5 * frequency_now)) ** 2
+                    / (0.25 * kappa ** 2 + (delta + frequency_now) ** 2))
+        _close(add, f'one_port_force_noise_{frequency_now:g}',
+               dissipative_force_noise(g, {'port': change}, {'port': kappa}, 'port', delta, frequency_now), expected,
+               _ROUND_OFF)
+    split = [dissipative_force_noise(g, {}, {'port': 1.5, 'loss': 0.5}, 'port', delta, w) for w in (1.3, -1.3)]
+    _close(add, 'without_linewidth_change_the_sideband_rates', split, sideband_rates(g, kappa, delta, 1.3), _ROUND_OFF)
+
+    # purely dissipative, one port, kappa = 10 Omega, Delta = Omega / 2: the heating rate vanishes, the ground state is
+    # reached where dispersive cooling stops at about kappa / (4 Omega) = 2.5 quanta
+    linewidth = 10.0 * frequency
+    ground = MechanicalMode('m', frequency, 1e9, 0.0, effective_mass=1e-12, bath='lindblad',
+                            linewidth_g0={'port': 1e3})
+    power = _drive_power(linewidth, linewidth, 0.5 * frequency, 1e4, 0.0)
+    cooled = optomechanics(_OPTICAL_FREQUENCY, DecayChannel('port', linewidth), ground,
+                           Drive('port', power, 0.5 * frequency)).mode_results('m')
+    _small(add, 'interference_no_heating', cooled['stokes_rate'] / cooled['anti_stokes_rate'], _ROUND_OFF)
+    _close(add, 'interference_cooling_rate', cooled['anti_stokes_rate'],
+           (1e3 * 1e2) ** 2 / linewidth * frequency ** 2 / (0.25 * linewidth ** 2 + (1.5 * frequency) ** 2), _EXACT)
+    _small(add, 'unresolved_ground_state', abs(cooled['occupation']), 1e-2)
+
+    # a zero change is no change; refusals
+    def cooling(linewidth_g0, detuning=drive, used=channels):
+        return optomechanics(_OPTICAL_FREQUENCY, used, MechanicalMode(
+            'm', frequency, 3e5, 30.0, temperature=0.1, effective_mass=1e-12, linewidth_g0=linewidth_g0),
+            detuning).mode_results('m')
+
+    add('zero_change_is_dispersive', cooling({'port': 0.0})['occupation'] == cooling(None)['occupation'])
+    _raises(add, 'unknown_channel_raises', lambda: cooling({'other': 1.0}))
+    _raises(add, 'not_finite_raises', lambda: cooling({'port': math.nan}))
+    _raises(add, 'bare_detuning_raises',
+            lambda: cooling({'port': 1.0}, Drive('port', power, -frequency, detuning_reference='bare')))
+    _raises(add, 'lossless_channel_raises',
+            lambda: cooling({'none': 1.0}, used=channels + (DecayChannel('none', 0.0, kind='absorption'),)))
 
 
 def check_quantum_optomechanics(add):

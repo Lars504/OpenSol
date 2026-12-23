@@ -21,6 +21,8 @@ resonance against axisymmetric triangle or tetrahedra solids (host numpy)."""
 # through axis_point (3D point = axis_point + (r cos phi, r sin phi, z)); the phi-average of q . n (n = n_r e_r(phi) +
 # n_z e_z) is exact for the travelling resonance, so the crown (m != 0) parts drop out. The uniform phi grid averages a
 # displacement of azimuthal orders up to n_phi - 2 exactly (q . n carries orders m +- 1).
+# A resonance with a finite Q also gets the open-cavity form of both integrals (optomechanics_open.py header), which the
+# table then reports.
 # Model wiring (axisymmetric_coupling_table; OptomechanicalCoupling.evaluate dispatches here for em_fdfd_bor optics and
 # for other non-'tensor' solids; em_fdfd_3d optics go to optomechanics_3d, which shares SIDE_SHIFT and coupling_row): the optical samples come from the solved FEMBORPhysics (its `assembly`, fem_bor.electric_field_at)
 # on the window, non-PEC elements (interfaces touching PEC / the PML ring dropped); the solid is sampled by point
@@ -47,6 +49,7 @@ from ...fem.quadrature import triangle_rule
 from ...fem.sampling import LocatedPoints, evaluate, locator
 from .optomechanics import (OPTOMECHANICS_TABLE_COLUMNS, OPTOMECHANICS_TABLE_UNITS, inverse_permittivity_changes,
                             permittivity_changes, shear_photoelastic_coefficient)
+from .optomechanics_open import body_of_revolution_energy, coupling_rates, finish_table, open_energy, squared
 
 INTERFACE_DEGREE = 6   # Gauss rule along interface edges (+2 on curved edges): |E|^2 of P2 fields times r
 VOLUME_DEGREE = 6      # Dunavant rule of the photoelastic / energy volume samples
@@ -108,10 +111,13 @@ def electric_energy(radius, weights, field, eps) -> complex:
                           * EPS0 * density))
 
 
-def moving_boundary_weights(radius, weights, normals, field_side0, field_side1, eps_side0, eps_side1) -> np.ndarray:
+def moving_boundary_weights(radius, weights, normals, field_side0, field_side1, eps_side0, eps_side1,
+                            conjugate=True) -> np.ndarray:
     """Complex (...) per interface sample 2 pi r w eps0 [Delta eps |E_par|^2 - Delta(1/eps) |D_n / eps0|^2] (header):
     radius / arc weights (...) [m], unit (n_r, n_z) normals (..., 2) out of side 0, cylindrical fields (..., 3) [V/m] of
-    each side at the sample, isotropic relative eps (...) per side; I_mb = sum q_n x weights."""
+    each side at the sample, isotropic relative eps (...) per side; I_mb = sum q_n x weights. conjugate False: the
+    open-cavity products of the orders m and -m (optomechanics_open header: E_phi^2 with a minus sign)."""
+    twin = 1.0 if conjugate else -1.0
     normals = np.asarray(normals, dtype=np.float64)
     normal_r, normal_z = normals[..., 0], normals[..., 1]
     eps_side0 = np.asarray(eps_side0, dtype=np.complex128)
@@ -121,7 +127,8 @@ def moving_boundary_weights(radius, weights, normals, field_side0, field_side1, 
         field = np.asarray(field, dtype=np.complex128)
         normal = normal_r * field[..., 0] + normal_z * field[..., 2]
         tangential = normal_r * field[..., 2] - normal_z * field[..., 0]
-        return np.abs(tangential) ** 2 + np.abs(field[..., 1]) ** 2, np.abs(eps * normal) ** 2
+        return (squared(tangential, conjugate) + twin * squared(field[..., 1], conjugate),
+                squared(eps * normal, conjugate))
 
     parallel_0, displacement_0 = parts(field_side0, eps_side0)
     parallel_1, displacement_1 = parts(field_side1, eps_side1)
@@ -169,16 +176,21 @@ def cylindrical_photoelastic_changes(eps, strains, p11, p12, p44=None) -> tuple:
     return permittivity_changes(eps[..., 0], eps[..., 1], eps[..., 2], inverse)
 
 
-def photoelastic_integral(radius, weights, field, eps, strains, p11, p12, p44=None) -> complex:
+def photoelastic_integral(radius, weights, field, eps, strains, p11, p12, p44=None, conjugate=True) -> complex:
     """I_pe = sum 2 pi r w eps0 E* . Delta eps E (header) of volume samples: radius / area weights (...) [m, m^2],
-    cylindrical field (..., 3) [V/m], eps scalar (...) or diagonal (..., 3), strains (..., 6) (0 off the solid)."""
+    cylindrical field (..., 3) [V/m], eps scalar (...) or diagonal (..., 3), strains (..., 6) (0 off the solid);
+    conjugate False: the open-cavity products of the orders m and -m (their phi-z and r-phi terms cancel)."""
     field = np.asarray(field, dtype=np.complex128)
     change_rr, change_pp, change_zz, change_pz, change_rz, change_rp = cylindrical_photoelastic_changes(
         _diagonal_eps(eps, field.shape), strains, p11, p12, p44)
     e_r, e_phi, e_z = field[..., 0], field[..., 1], field[..., 2]
-    contraction = (change_rr * np.abs(e_r) ** 2 + change_pp * np.abs(e_phi) ** 2 + change_zz * np.abs(e_z) ** 2
-                   + change_pz * 2.0 * (np.conj(e_phi) * e_z).real + change_rz * 2.0 * (np.conj(e_r) * e_z).real
-                   + change_rp * 2.0 * (np.conj(e_r) * e_phi).real)
+    if conjugate:
+        contraction = (change_rr * np.abs(e_r) ** 2 + change_pp * np.abs(e_phi) ** 2 + change_zz * np.abs(e_z) ** 2
+                       + change_pz * 2.0 * (np.conj(e_phi) * e_z).real + change_rz * 2.0 * (np.conj(e_r) * e_z).real
+                       + change_rp * 2.0 * (np.conj(e_r) * e_phi).real)
+    else:
+        contraction = (change_rr * e_r ** 2 - change_pp * e_phi ** 2 + change_zz * e_z ** 2
+                       + change_rz * 2.0 * e_r * e_z)
     return complex(np.sum(_TWO_PI * np.asarray(radius, dtype=np.float64) * np.asarray(weights, dtype=np.float64)
                           * EPS0 * contraction))
 
@@ -238,11 +250,16 @@ def ring_average_strains(ring_strains, phi) -> np.ndarray:
 class AxisymmetricOverlap:
     """Optical side of g_om for one em_fdfd_bor resonance: omega [rad/s], energy U (electric_energy), per-sample
     moving_boundary_weights (None: no interface) and the photoelastic volume samples (radius, weights, field, eps) or
-    None; per mechanical mode only q_n / strains change."""
+    None; per mechanical mode only q_n / strains change. conjugate False: the open-cavity form (optomechanics_open:
+    omega complex, energy its norm); open = that form of the closed one (None: not used, open_reason: why)."""
     omega: float
     energy: complex
     boundary_weights: object = None   # complex (...) of moving_boundary_weights
     volume_samples: tuple = None      # (radius (...), weights (...), field (..., 3), eps (...) or (..., 3))
+    conjugate: bool = True
+    open: object = None
+    open_reason: str = ''
+    q_factor: float = math.inf
 
     def __post_init__(self):
         if complex(self.energy) == 0.0:
@@ -259,11 +276,15 @@ class AxisymmetricOverlap:
         if self.volume_samples is None:
             raise ValueError('AxisymmetricOverlap has no volume samples (volume_samples None)')
         radius, weights, field, eps = self.volume_samples
-        return photoelastic_integral(radius, weights, field, eps, strains, p11, p12, p44)
+        return photoelastic_integral(radius, weights, field, eps, strains, p11, p12, p44, self.conjugate)
+
+    def complex_rate(self, integral) -> complex:
+        """d omega / d alpha = -(omega / 2) I / U [rad/s/m] of an overlap integral I (I_mb, I_pe or their sum)."""
+        return -0.5 * self.omega * complex(integral) / complex(self.energy)
 
     def rate(self, integral) -> float:
         """g_om = -(omega / 2) Re(I / U) [rad/s/m] of an overlap integral I (I_mb, I_pe or their sum)."""
-        return float((-0.5 * self.omega * complex(integral) / complex(self.energy)).real)
+        return float(self.complex_rate(integral).real)
 
 
 # ---- model wiring (O2): the optical side of a solved em_fdfd_bor physics on triangles ----
@@ -282,9 +303,10 @@ class BOROpticalSamples:
     q_factor: float
 
 
-def bor_optical_samples(optical, number) -> BOROpticalSamples:
+def bor_optical_samples(optical, number, optical_normalisation='automatic') -> BOROpticalSamples:
     """BOROpticalSamples of resonance `number` (1-based) of a solved em_fdfd_bor physics on a triangles mesh (duck-typed:
-    `assembly`, `eigen_solve`); ValueError on a tensor mesh or for a missing resonance."""
+    `assembly`, `eigen_solve`); optical_normalisation (optomechanics_open.OPTICAL_NORMALISATIONS): whether the overlap
+    carries the open-cavity form; ValueError on a tensor mesh or for a missing resonance."""
     from ..em.fem_bor import FEMBORAssembly, electric_field_at, resonance_coefficients
     if not isinstance(getattr(optical, 'assembly', None), FEMBORAssembly):
         raise ValueError(f"the optomechanical overlap with em_fdfd_bor '{optical.name}' needs it on a triangles mesh "
@@ -324,22 +346,32 @@ def bor_optical_samples(optical, number) -> BOROpticalSamples:
                                            for name in ('radius', 'weights', 'field', 'eps', 'points'))
     energy = electric_energy(radius, weights, field, eps)
 
+    q_factor = float(resonance.q_factor)
+    open_norm, open_reason = open_energy(optical_normalisation, q_factor,
+                                         lambda: body_of_revolution_energy(optical, number, coefficients))
+    forms = (True,) if open_norm is None else (True, False)   # conjugate: closed form, then the open one
+
     sides = interface_sides(mesh, element_eps[:, 1], excluded=~usable, geometry_order=geometry_order)
     if len(sides.edges):
         side_fields = [electric_field_at(assembly, coefficients, order, sides.elements[:, side],
                                          sides.reference_points(side))[0] for side in (0, 1)]
         side_eps = [np.broadcast_to(element_eps[sides.elements[:, side], 1][:, None], sides.weights.shape)
                     for side in (0, 1)]
-        boundary = moving_boundary_weights(sides.points[..., 0] - axis_x, sides.weights, sides.normals, *side_fields,
-                                           *side_eps)
+        boundaries = [moving_boundary_weights(sides.points[..., 0] - axis_x, sides.weights, sides.normals,
+                                              *side_fields, *side_eps, conjugate=form) for form in forms]
     else:
-        boundary = np.zeros(sides.weights.shape, dtype=np.complex128)
+        boundaries = [np.zeros(sides.weights.shape, dtype=np.complex128) for _ in forms]
     omega = float(complex(resonance.omega).real)
-    overlap = AxisymmetricOverlap(omega=omega, energy=energy, boundary_weights=boundary,
-                                  volume_samples=(radius, weights, field, eps))
+    volume_samples = (radius, weights, field, eps)
+    opened = None if open_norm is None else AxisymmetricOverlap(
+        omega=complex(resonance.omega), energy=open_norm, boundary_weights=boundaries[1],
+        volume_samples=volume_samples, conjugate=False, q_factor=q_factor)
+    overlap = AxisymmetricOverlap(omega=omega, energy=energy, boundary_weights=boundaries[0],
+                                  volume_samples=volume_samples, open=opened, open_reason=open_reason,
+                                  q_factor=q_factor)
     return BOROpticalSamples(overlap=overlap, edge_points=sides.points, edge_normals=sides.normals,
                              edge_lengths=sides.lengths, volume_points=points, axis_x=axis_x, azimuthal_order=order,
-                             wavelength=_TWO_PI * C0 / omega, q_factor=float(resonance.q_factor))
+                             wavelength=_TWO_PI * C0 / omega, q_factor=q_factor)
 
 
 # ---- the solid side: modes of an axisymmetric triangle solid or a tetrahedra solid at the optical samples ----
@@ -412,13 +444,14 @@ class _TriangleSolid:
             result = np.where(inside, normal_displacement(values, self.normals), result)
         return result * ring_factor(self.azimuthal_order) if self.azimuthal_order else result
 
-    def photoelastic(self, mode, overlap) -> complex:
-        """I_pe of a scaled m = 0 mode (axisymmetric strains at the volume samples inside the solid); 0 for m >= 1."""
+    def photoelastic(self, mode, overlaps) -> list:
+        """I_pe per overlap (forms of one resonance) of a scaled m = 0 mode (axisymmetric strains at the volume samples
+        inside the solid); 0 for m >= 1."""
         if self.azimuthal_order:
-            return 0.0j
+            return [0.0j] * len(overlaps)
         values, gradients = self._values(mode, self.volume, self.radius.shape, gradient=True)
         strains = np.where(self.volume_inside[..., None], axisymmetric_strains(self.radius, values, gradients), 0.0)
-        return overlap.photoelastic(strains, *self.photoelastic_coefficients)
+        return [overlap.photoelastic(strains, *self.photoelastic_coefficients) for overlap in overlaps]
 
 
 class _TetrahedronSolid:
@@ -505,11 +538,12 @@ class _TetrahedronSolid:
             result = np.where(inside, normal, result)
         return result.mean(axis=-1)
 
-    def photoelastic(self, mode, overlap) -> complex:
-        """I_pe of a scaled mode: cylindrical strains and p per ring angle inside the solid, averaged over the ring."""
+    def photoelastic(self, mode, overlaps) -> list:
+        """I_pe per overlap (forms of one resonance, the same samples) of a scaled mode: cylindrical strains and p per
+        ring angle inside the solid, averaged over the ring."""
         rows = self.volume_rows
         if not rows.size:
-            return 0.0j
+            return [0.0j] * len(overlaps)
         elements, reference, inside, phi = self.volume
         _, gradients = self._evaluate(mode, elements, reference, gradient=True)
         g = gradients.reshape(inside.shape + (3, 3))
@@ -519,13 +553,14 @@ class _TetrahedronSolid:
         element = np.maximum(elements, 0).reshape(inside.shape)
         p11, p12 = (np.where(inside, values[element], 0.0) for values in (self.p11, self.p12))
         p44 = None if self.p44 is None else np.where(inside, self.p44[element], 0.0)   # NaN cells stay NaN: isotropic
-        radius, weights, field, eps = overlap.volume_samples
+        radius, weights, field, eps = overlaps[0].volume_samples
 
         def selected(values):
             return values.reshape((-1,) + values.shape[radius.ndim:])[rows]
 
-        return photoelastic_integral(selected(radius)[:, None], selected(weights)[:, None] / RING_POINTS,
-                                     selected(field)[:, None, :], selected(eps)[:, None, :], strains, p11, p12, p44)
+        samples = (selected(radius)[:, None], selected(weights)[:, None] / RING_POINTS, selected(field)[:, None, :],
+                   selected(eps)[:, None, :])
+        return [photoelastic_integral(*samples, strains, p11, p12, p44, overlap.conjugate) for overlap in overlaps]
 
 
 # ---- the g0 table ----
@@ -541,24 +576,44 @@ def _real_mode(displacement, components) -> np.ndarray:
 def coupling_row(number, resonance, overlap, sampler, mass, components, reference, moving_boundary, photoelastic,
                   mirror_factor=1.0):
     """OPTOMECHANICS_TABLE_COLUMNS row of one mechanical mode (module header; dn_eff_dx and brillouin_gain NaN); m_eff
-    x mirror_factor (the unfolded body; g_om is a ratio of the drawn-part integrals, unchanged)."""
+    x mirror_factor (the unfolded body; g_om is a ratio of the drawn-part integrals, unchanged). An overlap with `open`
+    gives g_om and g0 by the open-cavity form, with d kappa / dx."""
     mode = _real_mode(resonance.displacement, components)
     norms = np.sqrt(np.sum(mode ** 2, axis=1))
     scale = float(np.max(norms)) if reference is None else float(norms[reference])
     if not scale > 0.0:
         raise ValueError(f'mechanical mode {number} does not move the reference dof: choose another reference point')
     scaled = mode / scale
-    moving = overlap.moving_boundary(sampler.normal_displacements(scaled)) if moving_boundary else 0.0j
-    photo = sampler.photoelastic(scaled, overlap) if photoelastic else 0.0j
+    overlaps = (overlap,) if overlap.open is None else (overlap, overlap.open)
+    normal_motion = sampler.normal_displacements(scaled) if moving_boundary else None
+    moving = [form.moving_boundary(normal_motion) if moving_boundary else 0.0j for form in overlaps]
+    photo = sampler.photoelastic(scaled, overlaps) if photoelastic else [0.0j] * len(overlaps)
+    changes = [(form.complex_rate(moving_part), form.complex_rate(photo_part))
+               for form, moving_part, photo_part in zip(overlaps, moving, photo)]
     flat = scaled.reshape(-1)
     effective_mass = float(mirror_factor) * float(np.real(flat @ (mass @ flat)))
     omega_mechanical = float(complex(resonance.omega).real)
     zero_point = math.sqrt(HBAR / (2.0 * effective_mass * omega_mechanical))
-    rate_moving, rate_photo = overlap.rate(moving), overlap.rate(photo)
+    rate_moving, rate_photo, linewidth_rate, closed_rate = coupling_rates(
+        changes[0], changes[1] if len(changes) > 1 else None, math.isinf(overlap.q_factor))
     rate = rate_moving + rate_photo
     to_hz = zero_point / _TWO_PI
     return [number, omega_mechanical / _TWO_PI, effective_mass, zero_point, rate_moving, rate_photo, rate, math.nan,
-            rate_moving * to_hz, rate_photo * to_hz, rate * to_hz, math.nan]
+            rate_moving * to_hz, rate_photo * to_hz, rate * to_hz, math.nan, linewidth_rate, linewidth_rate * to_hz,
+            closed_rate * to_hz]
+
+
+def prescribed_rates(prescribed, sampler, overlap) -> tuple:
+    """(d omega / d alpha, d kappa / d alpha) [rad/s/m] of a prescribed outward motion of the solid's interfaces
+    (header), the open form when the overlap has one (else d kappa 0 lossless, None unknown)."""
+    if prescribed is None:
+        return None, None
+    side0, side1 = sampler.solid_fractions()
+    motion = float(prescribed) * (side0 - side1)
+    if overlap.open is None:
+        return overlap.rate(overlap.moving_boundary(motion)), 0.0 if math.isinf(overlap.q_factor) else None
+    change = overlap.open.complex_rate(overlap.open.moving_boundary(motion))
+    return float(change.real), 2.0 * float(change.imag)
 
 
 def axisymmetric_coupling_table(coupling, optical, solid, data) -> dict:
@@ -571,7 +626,7 @@ def axisymmetric_coupling_table(coupling, optical, solid, data) -> dict:
     if kind not in FREE_MESH_KINDS:
         raise ValueError(f"optomechanical_coupling '{coupling.name}': em_fdfd_bor optics need the solid on a triangles "
                          f'mesh (geometry axisymmetric) or a tetrahedra mesh, not a {kind} one')
-    samples = bor_optical_samples(optical, coupling.optical_mode)
+    samples = bor_optical_samples(optical, coupling.optical_mode, coupling.optical_normalisation)
     sampler = (_TriangleSolid(data, samples) if kind == TRIANGLE_MESH
                else _TetrahedronSolid(data, samples, coupling.axis_point))
     overlap = samples.overlap
@@ -580,17 +635,16 @@ def axisymmetric_coupling_table(coupling, optical, solid, data) -> dict:
                           coupling.moving_boundary, coupling.photoelastic, coupling.mirror_factor)
             for number, resonance in enumerate(solid.eigen_solve.resonances, start=1)]
     prescribed = coupling.prescribed_normal_displacement
-    prescribed_rate = None
-    if prescribed is not None:
-        side0, side1 = sampler.solid_fractions()
-        prescribed_rate = overlap.rate(overlap.moving_boundary(float(prescribed) * (side0 - side1)))
-    return {'kind': 'table', 'columns': list(OPTOMECHANICS_TABLE_COLUMNS), 'units': list(OPTOMECHANICS_TABLE_UNITS),
+    prescribed_rate, prescribed_linewidth_rate = prescribed_rates(prescribed, sampler, overlap)
+    table = {'kind': 'table', 'columns': list(OPTOMECHANICS_TABLE_COLUMNS), 'units': list(OPTOMECHANICS_TABLE_UNITS),
             'rows': rows, 'optical_physics': coupling.optical_physics, 'optical_mode': coupling.optical_mode,
             'optical_frequency': overlap.omega / _TWO_PI, 'optical_wavelength': samples.wavelength,
-            'optical_azimuthal_order': samples.azimuthal_order, 'optical_q_factor': samples.q_factor,
+            'optical_azimuthal_order': samples.azimuthal_order,
             'n_eff': None, 'n_group': None, 'length': None, 'mirror_factor': coupling.mirror_factor,
             'scattering': 'forward',
             'axial_wavenumber': None, 'normalisation': 'max' if reference is None else 'point',
             'reference_node': reference, 'solid_mesh': kind,
             'mechanical_azimuthal_order': int(data.get('azimuthal_order') or 0),
-            'prescribed_normal_displacement': prescribed, 'prescribed_g_om': prescribed_rate}
+            'prescribed_normal_displacement': prescribed, 'prescribed_g_om': prescribed_rate,
+            'prescribed_dkappa_dx': prescribed_linewidth_rate}
+    return finish_table(table, coupling, overlap)

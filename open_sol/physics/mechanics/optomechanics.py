@@ -16,6 +16,10 @@ moving-boundary face sums and the photoelastic overlap of the nodal mode shape, 
 # paired with E_z as E* . Delta eps E: 2 Re(E_x* E_z) Delta eps_xz forward, 2 i Im(E_x* E_z) backward.
 # Subpixel smoothing: every face jump and photoelastic eps is the unsmoothed staircase cell eps (the build's material
 # assignment; ez subtracts the smoothing deltas from the system eps), fields, D_n and the mode energy are the solve's.
+# Every |E|^2 form of this header is the closed-cavity one (exact without loss and radiation). A resonance of finite Q
+# uses the same integrals with unconjugated products and the norm over the absorbing layers (optomechanics_open.py:
+# derivation, signs, limits); its real part is g_om, 2 x its imaginary part d kappa / d alpha. The overlap of a lossy
+# resonance carries that second form as `open` (same faces and cells, complex weights and scale).
 # In-plane ez resonance: g_om = -(omega / 2) Re[(I_mb + I_pe) / sum eps0 eps |E_z|^2 dA] over the window cells.
 # In-plane hz resonance (E_x on the hi-y, E_y on the hi-x faces): the same with the magnetic energy sum mu0 mu |H_z|^2 dA
 # (= the electric one at a discrete resonance: exact Rayleigh quotient); a material face takes its tangential E on the
@@ -42,6 +46,9 @@ import math
 import numpy as np
 
 from ...core.constants import C0, EPS0, HBAR, TENSOR_MESH
+from .optomechanics_open import (DISSIPATIVE_COLUMNS, DISSIPATIVE_UNITS, OPTICAL_NORMALISATIONS, OpenNormError,
+                                 LOW_Q, coupling_rates, doubled_product, finish_table, open_energy, squared,
+                                 without_image_cells, without_image_faces, yee_2d_energy)
 
 NORMALISATIONS = ('max', 'point')
 BOR_POLARIZATION = 'bor'   # = physics/em solvers.fdfd_bor.BOR_POLARIZATION: em_fdfd_bor optics (optomechanics_fem)
@@ -49,8 +56,9 @@ FDFD_3D_TYPE = 'em_fdfd_3d'   # type_label of 3D optics (FDFDPhysics3D / FEMReso
 SCATTERING = ('forward', 'backward')   # optomechanical_coupling: k_z = 0 plane strain, or k_z = 2 beta guided modes
 OPTOMECHANICS_TABLE_COLUMNS = ('mechanical_mode', 'frequency', 'effective_mass', 'zero_point_motion',
                                'g_om_moving_boundary', 'g_om_photoelastic', 'g_om', 'dn_eff_dx',
-                               'g0_moving_boundary', 'g0_photoelastic', 'g0', 'brillouin_gain')
-OPTOMECHANICS_TABLE_UNITS = ('1', 'Hz', 'kg', 'm', 'rad/s/m', 'rad/s/m', 'rad/s/m', '1/m', 'Hz', 'Hz', 'Hz', '1/(W m)')
+                               'g0_moving_boundary', 'g0_photoelastic', 'g0', 'brillouin_gain') + DISSIPATIVE_COLUMNS
+OPTOMECHANICS_TABLE_UNITS = ('1', 'Hz', 'kg', 'm', 'rad/s/m', 'rad/s/m', 'rad/s/m', '1/m', 'Hz', 'Hz', 'Hz',
+                             '1/(W m)') + DISSIPATIVE_UNITS
 _MIRROR_NAMES = ('symmetric', 'antisymmetric')   # BCType values of the EM mirror faces
 
 
@@ -157,7 +165,13 @@ class OpticalOverlap:
     """Optical side of g0 on the window cells: moving-boundary weights per interior face (I_mb = sum Q_x face_x + sum
     Q_y face_y), the cell eps (xx, yy, zz) the photoelastic change uses, photoelastic(d_xx, d_yy, d_zz, d_xy, d_xz,
     d_yz) -> I_pe, g_om = Re(scale I) [rad/s/m] and, for a cross-section mode, d beta / d alpha = Re(beta_scale
-    I) [1/m^2] (backward: kappa = beta_scale I between the mode and its counter-propagating twin)."""
+    I) [1/m^2] (backward: kappa = beta_scale I between the mode and its counter-propagating twin). open = the overlap of
+    the open-cavity form (optomechanics_open: d omega / d alpha = scale I, complex; None: not used, open_reason why when
+    it was wanted), q_factor of the resonance (inf: lossless)."""
+
+    open = None
+    open_reason = ''
+    q_factor = math.inf
 
     def __init__(self, face_x, face_y, cell_eps, photoelastic, scale, omega, mirror_factor, beta_scale=None,
                  n_eff=None, n_group=None, backward=False):
@@ -174,17 +188,18 @@ class OpticalOverlap:
         self.n_group = n_group
 
 
-def in_plane_ez_overlap(field, eps, dx, dy, omega, mirror_factor=1.0, staircase_eps=None):
+def in_plane_ez_overlap(field, eps, dx, dy, omega, mirror_factor=1.0, staircase_eps=None, open_norm=None):
     """OpticalOverlap of an in-plane E_z resonance: window cell field / complex eps of the solve (n_x, n_y), widths [m],
     omega [rad/s]; mirror_factor only multiplies m_eff (numerator and denominator both lose the mirrored half);
-    staircase_eps = the unsmoothed cell eps of the face jumps / photoelastic changes (None: eps)."""
+    staircase_eps = the unsmoothed cell eps of the face jumps / photoelastic changes (None: eps); open_norm = the energy
+    of optomechanics_open.yee_2d_energy: the open-cavity form, omega then complex."""
     field = np.asarray(field, dtype=np.complex128)
     eps = np.asarray(eps, dtype=np.complex128)
     staircase = eps if staircase_eps is None else np.asarray(staircase_eps, dtype=np.complex128)
     dx, dy = np.asarray(dx, dtype=np.float64), np.asarray(dy, dtype=np.float64)
-    intensity = EPS0 * np.abs(field) ** 2
+    intensity = EPS0 * squared(field, open_norm is None)
     weight = intensity * np.outer(dx, dy)
-    norm = complex(np.sum(eps * weight))
+    norm = complex(np.sum(eps * weight)) if open_norm is None else complex(open_norm)
     if norm == 0.0:
         raise ValueError('the optical resonance field vanishes on the window')
     face_x = face_mean(intensity, 0) * face_jump(staircase, 0) * dy[None, :]
@@ -194,8 +209,13 @@ def in_plane_ez_overlap(field, eps, dx, dy, omega, mirror_factor=1.0, staircase_
         """sum eps0 |E_z|^2 Delta eps_zz dA (no in-plane E: the other changes pair with nothing)."""
         return complex(np.sum(change_zz * weight))
 
-    return OpticalOverlap(face_x, face_y, (staircase, staircase, staircase), photoelastic, -0.5 * float(omega) / norm,
-                          omega, mirror_factor)
+    return OpticalOverlap(face_x, face_y, (staircase, staircase, staircase), photoelastic, _rate_scale(omega, norm),
+                          complex(omega).real, mirror_factor)
+
+
+def _rate_scale(omega, norm):
+    """-(omega / 2) / U: d omega / d alpha per overlap integral (omega real: closed form, complex: open form)."""
+    return -0.5 * (omega if isinstance(omega, complex) else float(omega)) / norm
 
 
 def _lower_faces(face_values, axis, periodic):
@@ -212,10 +232,11 @@ def _lower_faces(face_values, axis, periodic):
 
 
 def in_plane_hz_overlap(field, ex_faces, ey_faces, eps_xx, eps_yy, eps_ex_faces, eps_ey_faces, mu, cell_widths,
-                        window, periodic, omega, mirror_factor=1.0):
+                        window, periodic, omega, mirror_factor=1.0, open_norm=None):
     """OpticalOverlap of an in-plane H_z resonance from full-grid host arrays: H_z cells, E_x on the hi-y and E_y on the
     hi-x faces [V/m at omega], cell eps_xx / eps_yy, eps_xx at the E_x and eps_yy at the E_y faces, mu cells, the
-    (dx_cells, dy_cells) widths [m], window slices, (periodic_x, periodic_y), omega [rad/s]."""
+    (dx_cells, dy_cells) widths [m], window slices, (periodic_x, periodic_y), omega [rad/s]; open_norm = the energy of
+    optomechanics_open.yee_2d_energy: the open-cavity form, omega and the E faces then at the complex frequency."""
     from ..em.yee_grid import face_average, face_partner
     field, ex_faces, ey_faces, eps_xx, eps_yy, eps_ex_faces, eps_ey_faces, mu = (
         np.asarray(values, dtype=np.complex128)
@@ -224,13 +245,15 @@ def in_plane_hz_overlap(field, ex_faces, ey_faces, eps_xx, eps_yy, eps_ex_faces,
     window_x, window_y = window
     periodic_x, periodic_y = periodic
     # magnetic energy over the window; mu0 = 1 / (eps0 C0^2), the constants the curl and the operator's k0 use
-    norm = complex(np.sum(mu[window_x, window_y] * np.abs(field[window_x, window_y]) ** 2
-                          * np.outer(dx_cells[window_x], dy_cells[window_y]))) / (EPS0 * C0 ** 2)
+    conjugate = open_norm is None
+    norm = (complex(np.sum(mu[window_x, window_y] * np.abs(field[window_x, window_y]) ** 2
+                           * np.outer(dx_cells[window_x], dy_cells[window_y]))) / (EPS0 * C0 ** 2)
+            if conjugate else complex(open_norm))
     if norm == 0.0:
         raise ValueError('the optical resonance field vanishes on the window')
-    abs_ex, abs_ey = np.abs(ex_faces) ** 2, np.abs(ey_faces) ** 2
-    normal_x = np.abs(eps_ex_faces * ex_faces) ** 2   # |D_x / eps0|^2 on the E_x faces
-    normal_y = np.abs(eps_ey_faces * ey_faces) ** 2
+    abs_ex, abs_ey = squared(ex_faces, conjugate), squared(ey_faces, conjugate)
+    normal_x = squared(eps_ex_faces * ex_faces, conjugate)   # |D_x / eps0|^2 on the E_x faces
+    normal_y = squared(eps_ey_faces * ey_faces, conjugate)
     centre_normal_x = 0.5 * (normal_x + _lower_faces(normal_x, 1, periodic_y))   # mean of the cell's two y faces
     centre_normal_y = 0.5 * (normal_y + _lower_faces(normal_y, 0, periodic_x))
 
@@ -254,7 +277,7 @@ def in_plane_hz_overlap(field, ex_faces, ey_faces, eps_xx, eps_yy, eps_ex_faces,
     weight_ey = EPS0 * abs_ey * np.outer(dual_x, dy_cells)
     centre_ex = 0.5 * (ex_faces + _lower_faces(ex_faces, 1, periodic_y))   # plain centre means (missing lo face 0)
     centre_ey = 0.5 * (ey_faces + _lower_faces(ey_faces, 0, periodic_x))
-    weight_xy = (EPS0 * 2.0 * (np.conj(centre_ex) * centre_ey).real)[window_x, window_y] * np.outer(
+    weight_xy = (EPS0 * doubled_product(centre_ex, centre_ey, conjugate))[window_x, window_y] * np.outer(
         dx_cells[window_x], dy_cells[window_y])
 
     def photoelastic(change_xx, change_yy, change_zz, change_xy, change_xz=None, change_yz=None):
@@ -269,7 +292,8 @@ def in_plane_hz_overlap(field, ex_faces, ey_faces, eps_xx, eps_yy, eps_ex_faces,
         return total
 
     cell_eps = (eps_xx[window_x, window_y], eps_yy[window_x, window_y], eps_yy[window_x, window_y])   # zz unused
-    return OpticalOverlap(face_x, face_y, cell_eps, photoelastic, -0.5 * float(omega) / norm, omega, mirror_factor)
+    return OpticalOverlap(face_x, face_y, cell_eps, photoelastic, _rate_scale(omega, norm), complex(omega).real,
+                          mirror_factor)
 
 
 def cross_section_overlap(mode, points, window, n_group=None, backward=False):
@@ -406,21 +430,51 @@ def backward_axial_wavenumber(optical, number):
     return 2.0 * beta
 
 
-def optical_overlap(optical, number, window, backward=False):
+def _mode_loss(overlap, mode, optical, number, choice):
+    """Set q_factor = n_group / (2 |Im n_eff|) (the ring at that loss; inf when lossless) and open_reason of a
+    cross-section overlap; ValueError for the 'open' choice: the power norm has no open-cavity form here."""
+    index = complex(mode.n_eff)
+    slowness = overlap.n_group if math.isfinite(complex(overlap.scale).real) else index.real
+    lossless = abs(index.imag) <= 1e-12 * abs(index)
+    overlap.q_factor = math.inf if lossless else abs(slowness / (2.0 * index.imag))
+
+    def missing():
+        raise OpenNormError(f"cross-section mode {number} of '{optical.name}' is normalised by its power (em_modes): "
+                            'the open-cavity form is for resonances (em_fdfd_ez / _hz / _bor / _3d; a ring with bend '
+                            'loss: em_fdfd_bor)')
+
+    _, overlap.open_reason = open_energy(choice, overlap.q_factor, missing)
+    if overlap.q_factor >= LOW_Q:   # waveguide modes in absorbing layers always keep a small leftover loss
+        overlap.open_reason = ''
+    return overlap
+
+
+def _with_open(closed, build, choice, q_factor, energy):
+    """The closed-form overlap with q_factor and, when the open form is wanted (optomechanics_open.open_energy) and
+    exists, open = build(its norm)."""
+    closed.q_factor = float(q_factor)
+    norm, closed.open_reason = open_energy(choice, closed.q_factor, energy)
+    closed.open = None if norm is None else build(norm)
+    return closed
+
+
+def optical_overlap(optical, number, window, backward=False, optical_normalisation='automatic'):
     """OpticalOverlap of mode / resonance `number` (1-based) of a solved em_modes, em_fdfd_ez or em_fdfd_hz physics
     (duck-typed: `modes`, else `eigen_solve`) on the window slices (backward: em_modes only); em_fdfd_bor (polarization
     'bor'): optomechanics_fem.BOROpticalSamples (window unused); ValueError when it was not found. hz: the physics then
-    shows resonance `number` unless another one was selected before (none to restore)."""
+    shows resonance `number` unless another one was selected before (none to restore). optical_normalisation
+    (optomechanics_open.OPTICAL_NORMALISATIONS): whether the overlap carries the open-cavity form."""
     if getattr(optical, 'polarization', None) == BOR_POLARIZATION:
         if backward:
             raise ValueError(f"backward Brillouin scattering needs an em_modes optical physics, '{optical.name}' is not "
                              'one')
         from .optomechanics_fem import bor_optical_samples
-        return bor_optical_samples(optical, number)
+        return bor_optical_samples(optical, number, optical_normalisation)
     if hasattr(optical, 'modes'):
         mode = _cross_section_mode(optical, number)
         n_group = None if mode.n_group is None else complex(mode.n_group).real
-        return cross_section_overlap(mode, optical.point_materials(), window, n_group, backward)
+        overlap = cross_section_overlap(mode, optical.point_materials(), window, n_group, backward)
+        return _mode_loss(overlap, mode, optical, number, optical_normalisation)
     if backward:
         raise ValueError(f"backward Brillouin scattering needs an em_modes optical physics, '{optical.name}' is not one")
     solve = getattr(optical, 'eigen_solve', None)
@@ -430,41 +484,60 @@ def optical_overlap(optical, number, window, backward=False):
         raise ValueError(f"optical resonance {number} of '{optical.name}' does not exist: the eigen-solve found "
                          f'{len(solve.resonances)} (raise n_optical_resonances)')
     resonance = solve.resonances[number - 1]
-    omega = complex(resonance.omega).real
+    omega_complex = complex(resonance.omega)
+    omega = omega_complex.real
     cell_widths = optical.domain.cell_widths()
     n_mirrors = sum(getattr(optical.boundary_config, face).value in _MIRROR_NAMES
                     for face in ('x_lo', 'x_hi', 'y_lo', 'y_hi'))
     system = optical.system
     if optical.polarization == 'ez':
         staircase = _unsmoothed_cell_eps(optical, system.cell_eps, system.omega)
-        return in_plane_ez_overlap(np.asarray(resonance.field)[window], _host(system.cell_eps)[window],
-                                   cell_widths[0][window[0]], cell_widths[1][window[1]], omega, float(2 ** n_mirrors),
-                                   None if staircase is None else staircase[window])
+        staircase = None if staircase is None else staircase[window]
+        field = np.asarray(resonance.field)
+        arguments = (_host(system.cell_eps)[window], cell_widths[0][window[0]], cell_widths[1][window[1]])
+        mirrored = float(2 ** n_mirrors)
+        return _with_open(in_plane_ez_overlap(field[window], *arguments, omega, mirrored, staircase),
+                          lambda norm: in_plane_ez_overlap(without_image_cells(optical, field)[window], *arguments,
+                                                           omega_complex, mirrored, staircase, norm),
+                          optical_normalisation, resonance.q_factor, lambda: yee_2d_energy(optical, number))
     # hz: E faces of the shown resonance (wall rows filled), from the curl at the assembly omega -> at the resonance
     shown = optical.selected_resonance
     if shown != number:
         optical.select_resonance(number)
-    ex_faces, ey_faces = (_host(values) * (system.omega / omega) for values in optical.face_fields())
-    field = _host(optical.solution)
+    shown_faces = [np.array(_host(values)) for values in optical.face_fields()]   # copies: re-selecting rewrites them
+    field = np.array(_host(optical.solution))
     if shown is not None and shown != number:
         optical.select_resonance(shown)
-    return in_plane_hz_overlap(field, ex_faces, ey_faces, _host(system.cell_eps_xx), _host(system.cell_eps_yy),
-                               _host(system.eps_hi_y_faces), _host(system.eps_hi_x_faces), _host(system.cell_mu),
-                               cell_widths, window, (system.periodic_x, system.periodic_y), omega,
-                               float(2 ** n_mirrors))
+    materials = [_host(values) for values in (system.cell_eps_xx, system.cell_eps_yy, system.eps_hi_y_faces,
+                                              system.eps_hi_x_faces, system.cell_mu)]
+
+    def build(frequency, norm=None):
+        faces = shown_faces if norm is None else without_image_faces(optical, *shown_faces)
+        return in_plane_hz_overlap(field, *(values * (system.omega / frequency) for values in faces), *materials,
+                                   cell_widths, window, (system.periodic_x, system.periodic_y), frequency,
+                                   float(2 ** n_mirrors), norm)
+
+    return _with_open(build(omega), lambda norm: build(omega_complex, norm), optical_normalisation, resonance.q_factor,
+                      lambda: yee_2d_energy(optical, number))
 
 
 # ---- g0 ----
 def overlap_integrals(overlap, nodal, solid, p11, p12, dx, dy, p44=None, axial_wavenumber=None, crystal_regions=()):
-    """(I_mb, I_pe) complex of the nodal shape (n_x + 1, n_y + 1, 2) [m] (guided: (u_x, u_y, w), 3 components at k_z =
+    """integral_pairs of the overlap alone: (I_mb, I_pe)."""
+    return integral_pairs((overlap,), nodal, solid, p11, p12, dx, dy, p44, axial_wavenumber, crystal_regions)[0]
+
+
+def integral_pairs(overlaps, nodal, solid, p11, p12, dx, dy, p44=None, axial_wavenumber=None, crystal_regions=()):
+    """Per overlap (forms of one resonance: the same cells and eps) (I_mb, I_pe) complex of the nodal shape (n_x + 1,
+    n_y + 1, 2) [m] (guided: (u_x, u_y, w), 3 components at k_z =
     axial_wavenumber, backward overlaps only): face sum of the moving boundary and the photoelastic overlap of its strain
     on the solid cells (bool (n_x, n_y)) with p11 / p12 / p44 (n_x, n_y; p44 None or NaN cells = isotropic), the cells
     of each (window mask, (6, 6) Voigt p in model axes) crystal region with that full tensor."""
-    if (axial_wavenumber is not None) != overlap.backward:
+    if (axial_wavenumber is not None) != overlaps[0].backward:
         raise ValueError('guided (k_z = 2 beta) vibration modes pair with the backward overlap only, plane-strain modes '
                          'with the forward one')
     q_x, q_y = face_displacements(nodal)
-    moving = complex(np.sum(q_x * overlap.face_x) + np.sum(q_y * overlap.face_y))
+    moving = [complex(np.sum(q_x * overlap.face_x) + np.sum(q_y * overlap.face_y)) for overlap in overlaps]
     strain_xx, strain_yy, strain_xy = element_strains(nodal, dx, dy)
     strain_zz = engineering_yz = engineering_xz = 0.0   # plane strain
     if axial_wavenumber is not None:   # complex shears S_xz = i T_xz, S_yz = i T_yz
@@ -474,8 +547,10 @@ def overlap_integrals(overlap, nodal, solid, p11, p12, dx, dy, p44=None, axial_w
                      (strain_xx, strain_yy, strain_zz, engineering_yz, engineering_xz, 2.0 * strain_xy)]
     inverse = inverse_permittivity_changes(voigt_strains, p11, p12, shear_photoelastic_coefficient(p11, p12, p44),
                                            crystal_regions)
-    change_xx, change_yy, change_zz, change_yz, change_xz, change_xy = permittivity_changes(*overlap.cell_eps, inverse)
-    return moving, overlap.photoelastic(change_xx, change_yy, change_zz, change_xy, change_xz, change_yz)
+    change_xx, change_yy, change_zz, change_yz, change_xz, change_xy = permittivity_changes(*overlaps[0].cell_eps,
+                                                                                            inverse)
+    return [(face_sum, overlap.photoelastic(change_xx, change_yy, change_zz, change_xy, change_xz, change_yz))
+            for face_sum, overlap in zip(moving, overlaps)]
 
 
 def scaled_mode_shape(number, displacement, node_shape, reference_node=None, components=2):
@@ -491,7 +566,9 @@ def scaled_mode_shape(number, displacement, node_shape, reference_node=None, com
 
 def moving_boundary_density(overlap, scaled, dx, dy):
     """om_integrand: window (n_x, n_y) density [rad/s/m^3] of the moving-boundary g_om of the scaled nodal shape, each
-    face's term split half / half onto its two cells over their area (sum x area = g_om_moving_boundary)."""
+    face's term split half / half onto its two cells over their area (sum x area = g_om_moving_boundary; the open form
+    when the overlap has one)."""
+    overlap = overlap.open or overlap
     q_x, q_y = face_displacements(scaled)
     term_x = (overlap.scale * q_x * overlap.face_x).real
     term_y = (overlap.scale * q_y * overlap.face_y).real
@@ -510,17 +587,23 @@ def mode_coupling_row(number, overlap, omega_mechanical, displacement, node_shap
     per node for a guided mode at k_z = axial_wavenumber, backward overlap), mass = host sparse consistent mass of the
     solve [kg/m], length [m]; reference_node None = the peak node; quality_factor = mechanical Q_m of the Brillouin gain
     (None, or an in-plane resonance: NaN); crystal_regions as overlap_integrals; scaled = the caller's
-    scaled_mode_shape of this mode (None: computed here)."""
+    scaled_mode_shape of this mode (None: computed here). An overlap with `open` gives g_om and g0 by the open form."""
     components = 2 if axial_wavenumber is None else 3
     if scaled is None:
         scaled = scaled_mode_shape(number, displacement, node_shape, reference_node, components)
-    moving, photo = overlap_integrals(overlap, scaled, solid, p11, p12, dx, dy, p44, axial_wavenumber, crystal_regions)
-    moving = moving if moving_boundary else 0.0j
-    photo = photo if photoelastic else 0.0j
+    overlaps = (overlap,) if overlap.open is None else (overlap, overlap.open)
+    pairs = [(moving if moving_boundary else 0.0j, photo if photoelastic else 0.0j)
+             for moving, photo in integral_pairs(overlaps, scaled, solid, p11, p12, dx, dy, p44, axial_wavenumber,
+                                                 crystal_regions)]
+    moving, photo = pairs[0]
     flat = scaled.reshape(-1)
     effective_mass = float(length) * overlap.mirror_factor * float(flat @ (mass @ flat))
     zero_point = math.sqrt(HBAR / (2.0 * effective_mass * float(omega_mechanical)))
-    rate_moving, rate_photo = (overlap.scale * moving).real, (overlap.scale * photo).real
+    rates = [(form.scale * moving_part, form.scale * photo_part)
+             for form, (moving_part, photo_part) in zip(overlaps, pairs)]
+    lossless = math.isinf(overlap.q_factor) and not overlap.backward   # backward: a twin coupling, no d kappa
+    rate_moving, rate_photo, linewidth_rate, closed_rate = coupling_rates(
+        rates[0], rates[1] if len(rates) > 1 else None, lossless)
     rate = rate_moving + rate_photo
     gain = math.nan
     if overlap.beta_scale is None:
@@ -536,7 +619,8 @@ def mode_coupling_row(number, overlap, omega_mechanical, displacement, node_shap
                     / (overlap.omega * mass_per_length * float(omega_mechanical) ** 2))
     to_hz = zero_point / (2.0 * math.pi)
     return [number, float(omega_mechanical) / (2.0 * math.pi), effective_mass, zero_point, rate_moving, rate_photo,
-            rate, index_rate, rate_moving * to_hz, rate_photo * to_hz, rate * to_hz, gain]
+            rate, index_rate, rate_moving * to_hz, rate_photo * to_hz, rate * to_hz, gain, linewidth_rate,
+            linewidth_rate * to_hz, closed_rate * to_hz]
 
 
 class OptomechanicalCoupling:
@@ -545,9 +629,15 @@ class OptomechanicalCoupling:
 
     def __init__(self, name, optical_physics, optical_mode, length, moving_boundary=True, photoelastic=True,
                  reference_point=None, quality_factor=None, scattering='forward', crystal_regions=(),
-                 prescribed_normal_displacement=None, axis_point=(0.0, 0.0, 0.0), quality_from=None, mirror_factor=1.0):
+                 prescribed_normal_displacement=None, axis_point=(0.0, 0.0, 0.0), quality_from=None, mirror_factor=1.0,
+                 optical_normalisation='automatic'):
         if scattering not in SCATTERING:
             raise ValueError(f"scattering must be one of {', '.join(SCATTERING)}, got {scattering!r}")
+        if optical_normalisation not in OPTICAL_NORMALISATIONS:
+            raise ValueError(f"optical_normalisation must be one of {', '.join(OPTICAL_NORMALISATIONS)}, got "
+                             f'{optical_normalisation!r}')
+        self.optical_normalisation = optical_normalisation   # optomechanics_open: closed |E|^2 or open E . E form
+        self.messages = []   # (log level, text) of the last evaluate (optomechanics_open.coupling_notes)
         self.name = name
         # em_fdfd_bor optics (optomechanics_fem): q . n [m] of the solid's outward motion for the table's prescribed_g_om
         # (None: none), and the 3D point of the body-of-revolution axis for a tetrahedra solid
@@ -593,6 +683,7 @@ class OptomechanicalCoupling:
         optomechanics_3d.coupling_table_3d, em_fdfd_bor optics or another finite-element solid:
         optomechanics_fem.axisymmetric_coupling_table (neither has an om_integrand)."""
         self.table = self.integrands = None
+        self.messages = []
         data = solid.modal_overlap_data()
         if getattr(optical, 'type_label', None) == FDFD_3D_TYPE:
             from .optomechanics_3d import coupling_table_3d
@@ -610,7 +701,7 @@ class OptomechanicalCoupling:
             raise ValueError(f"optomechanical_coupling '{self.name}': the vibration modes were solved at k_z = "
                              f'{wavenumber} rad/m, its {"backward" if self.backward else "forward"} scattering needs '
                              f'{expected} (None = plane strain)')
-        overlap = optical_overlap(optical, self.optical_mode, data['window'], self.backward)
+        overlap = optical_overlap(optical, self.optical_mode, data['window'], self.backward, self.optical_normalisation)
         reference = None
         if self.reference_point is not None:
             reference = nearest_solid_node(data['solid'], data['x_nodes'], data['y_nodes'], *self.reference_point)
@@ -636,7 +727,7 @@ class OptomechanicalCoupling:
             'scattering': 'backward' if self.backward else 'forward', 'axial_wavenumber': wavenumber,
             'normalisation': 'max' if reference is None else 'point',
             'reference_node': None if reference is None else [int(index) for index in reference]}
-        return self.table
+        return finish_table(self.table, self, overlap)
 
 
 def optomechanical_table_result(coupling) -> dict:

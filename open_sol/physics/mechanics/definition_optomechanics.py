@@ -10,6 +10,7 @@ from ...model.schema import FeatureType, Issue, Param, feature_path, subpixel_sm
 from .definition_common import OPTOMECHANICAL_STUDIES, TED_FEATURE, held_faces, plain_value
 from .optomechanics import (NORMALISATIONS, OPTOMECHANICS_TABLE_COLUMNS, SCATTERING, OptomechanicalCoupling,
                             optomechanical_table_result)
+from .optomechanics_open import OPTICAL_NORMALISATIONS
 from .selftests_optomechanics import (SILICON_DISK_COOLING_DESCRIPTION, SILICON_DISK_COOLING_LABEL,
                                       SILICON_DISK_G0_DESCRIPTION, SILICON_DISK_G0_LABEL, SILICON_RING_G0_DESCRIPTION,
                                       SILICON_RING_G0_LABEL, silicon_disk_sideband_cooling_spec,
@@ -92,6 +93,19 @@ _PARAMS = (
                'moving-boundary d omega / d alpha (q . n = 1 on a sphere: -omega / R). Empty: prescribed_g_om None.',
           tip='Body-of-revolution or 3D light only: a uniform outward motion of the solid surface, whose frequency '
               'shift is reported besides the vibration modes (e.g. 1 m for the shift per metre of a sphere radius).'),
+    Param('optical_normalisation', 'choice', 'automatic', label='Optical normalisation', choices=OPTICAL_NORMALISATIONS,
+          choice_labels=(('automatic', 'Automatic'), ('open', 'Open or lossy cavity'), ('closed', 'Closed cavity')),
+          help='How the optical resonance is normalised. closed: |E|^2 products and the energy of the window (exact '
+               'without loss and radiation, relative error ~1 / Q). open: the first-order change of the COMPLEX '
+               'eigenfrequency, d omega = -(omega / 2) I / U with unconjugated products E . E, D_n^2 and U = eps0 '
+               'x^T M x of the eigenvector over the whole domain with its absorbing layers (quasi-normal mode); real '
+               'part = g_om, 2 x imaginary part = dkappa_dx. automatic: open for a resonance with a finite Q, '
+               'closed for Q = inf (same numbers there), and closed with a note where the open form does not exist '
+               '(em_modes; gyration, Bloch phase or eps_xy; two degenerate resonances), which open refuses with an '
+               'error.',
+          tip='How the light mode is normalised. Automatic uses the formula for leaking or absorbing cavities whenever '
+              'the resonance loses light, which also gives the change of its linewidth with the motion. Closed cavity '
+              'is the simpler formula, accurate only for resonances with little loss.'),
     Param('axis_x', 'float', 0.0, label='Axis x (3D solid)', unit='m',
           help='solid_mechanics_3d with em_fdfd_bor optics: x of the BOR axis point (axis_x, axis_y, 0), axis parallel '
                'to z; optical (r, z) = (x - its x_lo, y) maps to (axis_x + r cos phi, axis_y + r sin phi, z).',
@@ -131,9 +145,15 @@ _DESCRIPTION = (
     'length, kappa = d beta / d alpha (forward; scattering backward: see it), bulk limit g_B / area; em_modes with '
     'mechanical_quality_factor or quality_from only, else NaN. Extras optical_physics, optical_mode, '
     'optical_frequency, optical_wavelength, n_eff, n_group, length, mirror_factor, scattering, axial_wavenumber (None '
-    'forward), normalisation, reference_node. Lossy or open optical modes: |E|^2 forms, real part (no '
-    'quasi-normal-mode correction). An EM mirror face needs a solid roller or symmetry feature on it (odd vibration '
-    'modes do not couple; a solid symmetry face needs the optics to mirror it). '
+    'forward), normalisation, reference_node, optical_normalisation (the form used), optical_q_factor, notes. '
+    'Lossy or open resonances (optical_normalisation automatic or open): the products above without the complex '
+    'conjugate (em_fdfd_bor: E_phi^2 with a minus sign) and the norm over the absorbing layers give the complex d '
+    'omega / d alpha; g_om is its real part and dkappa_dx [rad/s/m] = 2 x its imaginary part, the change of the total '
+    'energy decay rate kappa = 2 Im omega (dissipative coupling; absorption, radiation and ports are not separated); '
+    'g_kappa = dkappa_dx x_zpf / 2 pi [Hz], 0 for a lossless resonance, NaN when not known (em_modes with loss, '
+    'normalisation closed); g0_closed [Hz] = the g0 of the closed-cavity |E|^2 formula for comparison. An EM mirror '
+    'face needs a solid roller or symmetry feature on it (odd vibration modes do not couple; a solid symmetry face '
+    'needs the optics to mirror it). '
     'Field om_integrand (optomechanics and quantum_noise studies): the moving-boundary g_om density of the shown mode '
     '(first coupling) in rad/s/m^3, summing to g_om_moving_boundary. em_fdfd_bor optics (resonance ~ exp(-j m phi) on triangles; solid '
     'axisymmetric on triangles or solid_mechanics_3d on tetrahedra): integrals carry 2 pi r over the window elements '
@@ -146,8 +166,9 @@ _DESCRIPTION = (
     'on a pec / pmc z wall of the optics, extra mirror_factor; a pec / pmc z face the solid holds by a roller only '
     'counts the drawn half), normalisation point: the nearest solid dof (triangles only), no om_integrand, dn_eff_dx and brillouin_gain '
     'NaN; extras optical_azimuthal_order, optical_q_factor, solid_mesh, mechanical_azimuthal_order, '
-    'prescribed_normal_displacement, prescribed_g_om. em_fdfd_3d optics (3D resonance; solid_mechanics_3d on '
-    'tetrahedra, on the same or its own mesh: the solid is sampled by point location; no periodic optical faces): '
+    'prescribed_normal_displacement, prescribed_g_om, prescribed_dkappa_dx. em_fdfd_3d optics (3D '
+    'resonance; solid_mechanics_3d on tetrahedra, on the same or its own mesh: the solid is sampled by point location; '
+    'no periodic optical faces): '
     'Cartesian integrals over the window (PML and PEC left out), U = sum eps0 eps |E|^2 dV; moving boundary per '
     'interface sample q . n [eps0 sum_c Delta eps_c |E_par,c|^2 - Delta(1/eps_nn) |D_n|^2 / eps0] dA (two-side means, '
     'q . n of the solid side, exact for isotropic eps); on tetrahedra the interior faces between elements of '
@@ -157,7 +178,8 @@ _DESCRIPTION = (
     'of the face mass plus the cell-centre shear terms. A Symmetry face of the solid (half / quarter models) needs a '
     'symmetric or antisymmetric face of the optics on it: m_eff x 2 per model mirror plane, g_om of the drawn part '
     '(odd vibration modes do not couple). normalisation point refused, no om_integrand, dn_eff_dx and brillouin_gain '
-    'NaN; extras optical_q_factor, optical_mesh, solid_mesh, prescribed_normal_displacement, prescribed_g_om.')
+    'NaN; extras optical_q_factor, optical_mesh, solid_mesh, prescribed_normal_displacement, prescribed_g_om, '
+    'prescribed_dkappa_dx.')
 
 
 def crystal_photoelastic_tensor(material):
@@ -205,7 +227,8 @@ def _apply(ctx, solver, feature_spec, values, selection):
                                       prescribed_normal_displacement=values['prescribed_normal_displacement'],
                                       axis_point=(values['axis_x'], values['axis_y'], 0.0),
                                       quality_from=values['quality_from'] or None,
-                                      mirror_factor=float(2 ** len(mirror_faces(ctx.spec))))
+                                      mirror_factor=float(2 ** len(mirror_faces(ctx.spec))),
+                                      optical_normalisation=values['optical_normalisation'])
     solver.optomechanical_couplings.append(coupling)
     return coupling
 
@@ -546,6 +569,10 @@ def _validate(vctx, physics_spec, feature_spec, values):
                                               'permittivity, an approximation second order in the mode width / R '
                                               "(bend_model 'exact' has none)"))
         issues.extend(_quality_from_issues(physics_spec, values, path))
+        if values['optical_normalisation'] == 'open':
+            issues.append(Issue('error', path, f"optical_normalisation 'open' needs a resonance (em_fdfd_ez / _hz / "
+                                               f"_bor / _3d): '{name}' is em_modes, whose waveguide modes are "
+                                               "normalised by their power (use 'automatic')"))
     else:
         if values.get('quality_from'):
             issues.append(Issue('info', path, 'quality_from is read only with an em_modes optical physics (waveguide '
@@ -621,7 +648,10 @@ def optomechanics_cases(em_types):
     from .selftests_optomechanics_bor import OPTOMECHANICS_BOR_CASES
     from .selftests_optomechanics_crystal import CRYSTAL_CASES
     from .selftests_optomechanics_fem import OPTOMECHANICS_FEM_CASES
+    from .selftests_optomechanics_open import (OPTOMECHANICS_OPEN_3D_CASES, OPTOMECHANICS_OPEN_BOR_CASES,
+                                               OPTOMECHANICS_OPEN_CASES)
     return (OPTOMECHANICS_CASES + CRYSTAL_CASES + BRILLOUIN_CASES + OPTOMECHANICS_FEM_CASES
             + (OPTOMECHANICS_CHAIN_CASES + BRILLOUIN_CHAIN_CASES if _MODES_TYPE in em_types else ())
-            + (OPTOMECHANICS_BOR_CASES if _BOR_TYPE in em_types else ())
-            + (OPTOMECHANICS_3D_CASES if _FDFD_3D_TYPE in em_types else ()))
+            + (OPTOMECHANICS_OPEN_CASES if _FDFD_HZ_TYPE in em_types else ())
+            + (OPTOMECHANICS_BOR_CASES + OPTOMECHANICS_OPEN_BOR_CASES if _BOR_TYPE in em_types else ())
+            + (OPTOMECHANICS_3D_CASES + OPTOMECHANICS_OPEN_3D_CASES if _FDFD_3D_TYPE in em_types else ()))

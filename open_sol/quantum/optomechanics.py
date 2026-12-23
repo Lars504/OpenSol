@@ -1,7 +1,7 @@
-"""Dispersive cavity optomechanics from plain numbers (host numpy): the classical steady state of one driven optical mode
-with its static mechanical pull, the linearised GaussianSystem with one or several mechanical modes, and named results
-(sideband cooling, optical spring and damping, occupations, spectra, ponderomotive squeezing, entanglement, noise
-budget)."""
+"""Dispersive and dissipative cavity optomechanics from plain numbers (host numpy): the classical steady state of one
+driven optical mode with its static mechanical pull, the linearised GaussianSystem with one or several
+mechanical modes, and named results (sideband cooling, optical spring and damping, occupations, spectra,
+ponderomotive squeezing, entanglement, noise budget)."""
 # H = omega_c a^dag a + sum_j [Omega_j b_j^dag b_j + g0_j a^dag a (b_j + b_j^dag)] (g0 = (d omega_c / dx) x_zpf, sign
 # kept). Static displacement X_j = -sqrt(2) g0_j n / Omega_j pulls the cavity to omega_c - s n, s = sum_j 2 g0_j^2 /
 # Omega_j [rad/s per photon]: Delta_eff = omega_L - omega_c + s n = Delta_bare + s n. Classical field (frame of the
@@ -34,6 +34,24 @@ budget)."""
 # imprecision (2 eta S_dd + 1 - eta) / (eta |h|^2), backaction 2 t_x V_opt t_x^dag, thermal / zero-point the bath's n_th /
 # 1/2 parts, measured = S_yy / (eta |h|^2), cross = the rest; SQL 2 hbar |chi_eff|, chi_eff [m/N] the response to a
 # force on the mode with the optical spring and damping.
+# Dissipative coupling: the motion x_j = b_j + b_j^dag changes decay rates, kappa_k(x) = kappa_k + sum_j gamma_kj x_j,
+# gamma_kj = (d kappa_k / dx) x_zpf [rad/s] (MechanicalMode.linewidth_g0, per channel k: a port and an absorption act
+# differently, only their sum follows from a resonance alone). Every rate is the one at the displaced working point
+# ('effective' detuning only). Channel k: L_k = sqrt(kappa_k(x)) a; the driven port 'in' carries alpha_in = (i Delta -
+# kappa / 2) sqrt(n) / sqrt(kappa_in). To second order in the fluctuations (sqrt(kappa) expanded, constants of L_k moved
+# into H), with Gamma_kj = gamma_kj sqrt(n), x = sqrt(2) X:
+#   L_k = sqrt(kappa_k) a + sum_j Gamma_kj X_j / sqrt(2 kappa_k),
+#   H += [Gamma_in,j Delta / kappa_in] X_a X_j + [Gamma_in,j kappa / (2 kappa_in) - sum_k Gamma_kj / 2] P_a X_j
+#        - (Delta / (2 kappa_in^2)) (sum_j Gamma_in,j X_j)^2,
+# and the static force moves X_j by -sqrt(2) n (g0_j + Delta gamma_in,j / kappa_in) / Omega_j, so the pull is s = sum_j
+# 2 g0_j (g0_j + Delta gamma_in,j / kappa_in) / Omega_j (either sign).
+# Weak coupling with it (g = g0 sqrt(n), chi(W) = 1 / (kappa / 2 - i (Delta + W)), C = g + (Gamma_in / (2 kappa_in))
+# (Delta - i kappa / 2), D = g + Gamma_in Delta / (2 kappa_in) + i (Gamma_in kappa / (4 kappa_in) - sum_k Gamma_k / 2)):
+#   force noise S(W) = sum_k |sqrt(kappa_k) chi(W) C + i Gamma_k / (2 sqrt(kappa_k))|^2, A_-+ = S(+-Omega),
+#   spring = Re[-i C chi(Omega) D + i conj(C chi(-Omega) D)] - Gamma_in^2 Delta / (2 kappa_in^2).
+# One port: S(W) = kappa [g + (Gamma / kappa)(Delta + W / 2)]^2 / (kappa^2 / 4 + (Delta + W)^2): the two couplings
+# interfere, and for g = 0 the Stokes rate vanishes at Delta = Omega / 2, so cooling to n_ba = 0 needs no resolved
+# sidebands (Elste, Girvin, Clerk, PRL 102, 207209 (2009); Weiss, Bruder, Nunnenkamp, New J. Phys. 15, 045017 (2013)).
 import math
 import warnings
 from dataclasses import dataclass
@@ -61,7 +79,8 @@ class MechanicalMode:
     """One mechanical mode: frequency Omega_m / (2 pi) [Hz], quality factor Q_m = Omega_m / Gamma_m, vacuum coupling g0 /
     (2 pi) [Hz] (sign kept), bath temperature [K], effective mass [kg] or zero-point motion x_zpf [m] (0 = from the
     other; both given: a disagreement above _MOTION_RTOL warns, every displacement uses x_zpf), bath
-    'brownian' (default) or 'lindblad' (rotating-wave)."""
+    'brownian' (default) or 'lindblad' (rotating-wave); linewidth_g0 {channel name: (d kappa_k / dx) x_zpf / (2 pi)
+    [Hz], sign kept} of a dissipative coupling (None: purely dispersive)."""
     name: str
     frequency: float
     quality_factor: float
@@ -70,6 +89,7 @@ class MechanicalMode:
     effective_mass: float = 0.0
     zero_point_motion: float = 0.0
     bath: str = 'brownian'
+    linewidth_g0: object = None
 
     def __post_init__(self):
         if not isinstance(self.name, str) or not self.name or self.name == OPTICAL_MODE:
@@ -78,6 +98,10 @@ class MechanicalMode:
         positive(f"quality_factor of mode '{self.name}'", self.quality_factor)
         if not math.isfinite(float(self.g0)):
             raise ValueError(f"g0 of mode '{self.name}' must be finite, got {self.g0!r}")
+        for channel, rate in dict(self.linewidth_g0 or {}).items():
+            if not math.isfinite(float(rate)):
+                raise ValueError(f"linewidth_g0 of mode '{self.name}' for channel {channel!r} must be finite, got "
+                                 f'{rate!r}')
         nonnegative(f"temperature of mode '{self.name}'", self.temperature)
         mass = nonnegative(f"effective_mass of mode '{self.name}'", self.effective_mass)
         motion = nonnegative(f"zero_point_motion of mode '{self.name}'", self.zero_point_motion)
@@ -110,6 +134,12 @@ class MechanicalMode:
     def g0_angular(self):
         """g0 [rad/s]."""
         return _TWO_PI * float(self.g0)
+
+    @property
+    def linewidth_g0_angular(self):
+        """{channel: gamma_k = (d kappa_k / dx) x_zpf [rad/s]} of its non-zero dissipative couplings."""
+        return {channel: _TWO_PI * float(rate) for channel, rate in dict(self.linewidth_g0 or {}).items()
+                if float(rate) != 0.0}
 
     @property
     def n_thermal(self):
@@ -173,9 +203,17 @@ class Drive:
             input_covariance(self.input_covariance)
 
 
-def static_pull(modes):
-    """s = sum_j 2 g0_j^2 / Omega_j [rad/s per photon]: the cavity's static red shift per intracavity photon."""
-    return sum(2.0 * mode.g0_angular ** 2 / mode.omega for mode in modes)
+def static_pull(modes, port=None, kappa_in=0.0, detuning=0.0):
+    """s = sum_j 2 g0_j^2 / Omega_j [rad/s per photon]: the cavity's static red shift per intracavity photon; with the
+    driven port's name, rate and the detuning [rad/s] also its dissipative part (header; s may then be negative)."""
+    total = 0.0
+    for mode in modes:
+        force = mode.g0_angular
+        rate = mode.linewidth_g0_angular.get(port, 0.0)
+        if rate != 0.0:
+            force += detuning * rate / kappa_in
+        total += 2.0 * mode.g0_angular * force / mode.omega
+    return total
 
 
 def _cubic_roots(d, p):
@@ -216,7 +254,10 @@ def classical_steady_state(optical_frequency, kappa, kappa_in, power, detuning, 
     kappa = positive('kappa', kappa)
     kappa_in = nonnegative('kappa of the driven port', kappa_in)
     power = nonnegative('power', power)
-    pull = nonnegative('static pull', pull)
+    if not math.isfinite(float(pull)):
+        raise ValueError(f'the static pull must be finite, got {pull!r}')
+    if reference != 'effective':
+        nonnegative('static pull', pull)   # a negative one (dissipative coupling) is taken at the effective detuning
     delta = _TWO_PI * float(detuning)
     half = 0.5 * kappa
     if reference == 'effective':
@@ -256,6 +297,40 @@ def sideband_rates(g, kappa, detuning, omega_m):
             g * g * kappa / (quarter + (detuning - omega_m) ** 2))
 
 
+def dissipative_force_noise(g, linewidth_gs, kappas, port, detuning, frequency):
+    """S(W) [1/s] (header) of the optical force on x = b + b^dag at the angular frequency W [rad/s]: g = g0 sqrt(n),
+    linewidth_gs {channel: Gamma_k = gamma_k sqrt(n)}, kappas {channel: kappa_k} (all rad/s), port = the driven
+    channel; A_- = S(Omega), A_+ = S(-Omega); without linewidth_gs the sideband_rates."""
+    kappa = sum(kappas.values())
+    chi = 1.0 / complex(0.5 * kappa, -(detuning + frequency))
+    driven = linewidth_gs.get(port, 0.0)
+    amplitude = complex(g)
+    if driven != 0.0:
+        amplitude += driven / (2.0 * kappas[port]) * complex(detuning, -0.5 * kappa)
+    total = 0.0
+    for channel, rate in kappas.items():
+        term = math.sqrt(rate) * chi * amplitude
+        change = linewidth_gs.get(channel, 0.0)
+        if change != 0.0:
+            term += 0.5j * change / math.sqrt(rate)
+        total += abs(term) ** 2
+    return total
+
+
+def dissipative_spring_weak(g, linewidth_gs, kappas, port, detuning, omega_m):
+    """delta_Omega_m [rad/s] (weak coupling, header) with dissipative couplings; arguments as
+    dissipative_force_noise."""
+    kappa = sum(kappas.values())
+    driven, kappa_in = linewidth_gs.get(port, 0.0), kappas[port]
+    share = driven / (2.0 * kappa_in) if driven != 0.0 else 0.0
+    force = g + share * complex(detuning, -0.5 * kappa)
+    response = g + share * complex(detuning, 0.5 * kappa) - 0.5j * sum(linewidth_gs.values())
+    upper = 1.0 / complex(0.5 * kappa, -(detuning + omega_m))
+    lower = 1.0 / complex(0.5 * kappa, -(detuning - omega_m))
+    energy = -1j * force * upper * response + 1j * (force * lower * response).conjugate()
+    return energy.real - 2.0 * share * share * detuning
+
+
 def optical_damping_weak(g, kappa, detuning, omega_m):
     """Gamma_opt = A_- - A_+ [rad/s] (weak coupling, > 0 cools)."""
     cooling, heating = sideband_rates(g, kappa, detuning, omega_m)
@@ -285,8 +360,9 @@ def resolved_sideband_limit(kappa, omega_m):
 
 
 class OptomechanicalSystem:
-    """Linearised dispersive optomechanics about the classical steady state (built by `optomechanics`). Attributes:
+    """Linearised optomechanics about the classical steady state (built by `optomechanics`). Attributes:
     n_cav, kappa [rad/s], detuning_effective / detuning_bare / omega_laser [rad/s], couplings {mode: g [rad/s]},
+    linewidth_couplings {mode: {channel: gamma_k sqrt(n_cav) [rad/s]}} (dissipative, header; {} without),
     system (GaussianSystem), model (LinearModel). Results report rates, couplings and shifts as the angular value / (2
     pi) [Hz]."""
 
@@ -311,7 +387,8 @@ class OptomechanicalSystem:
         if drive.input_covariance is not None and driven.input_covariance is not None:
             raise ValueError(f'channel {drive.port!r} and the drive both give an input state: give it once')
         self.kappa = total_kappa(self.channels)
-        self.pull = static_pull(self.modes)
+        self._check_linewidth_couplings(ports)
+        self.pull = static_pull(self.modes, driven.name, driven.kappa, _TWO_PI * float(drive.detuning))
         state = classical_steady_state(optical_frequency, self.kappa, driven.kappa, drive.power, drive.detuning,
                                        self.pull, drive.detuning_reference, drive.branch)
         self.n_cav = state['n_cav']
@@ -320,12 +397,30 @@ class OptomechanicalSystem:
         self.detuning_bare = state['detuning_bare']
         self.omega_laser = state['omega_laser']
         self.couplings = {mode.name: mode.g0_angular * math.sqrt(self.n_cav) for mode in self.modes}
+        self.linewidth_couplings = {
+            mode.name: {channel: rate * math.sqrt(self.n_cav) for channel, rate in mode.linewidth_g0_angular.items()}
+            for mode in self.modes}
         self.system = self._system(self.modes)
         self.model = self.system.model()
         self.model.check_stable()   # an unstable branch / blue-detuned instability raises here
         self._covariance = None
 
     # -- construction --
+    def _check_linewidth_couplings(self, ports):
+        """ValueError for a dissipative coupling to an unknown or lossless channel, or with a 'bare' detuning (the
+        working point then shifts the rates themselves: give the numbers at the displaced point)."""
+        for mode in self.modes:
+            for name in mode.linewidth_g0_angular:
+                if name not in ports:
+                    raise ValueError(f"linewidth_g0 of mode '{mode.name}' names the unknown channel {name!r}; "
+                                     f'channels: {list(ports)}')
+                if not ports[name].kappa > 0.0:
+                    raise ValueError(f"linewidth_g0 of mode '{mode.name}': channel {name!r} has linewidth 0, its rate "
+                                     'cannot change linearly with the motion (it would become negative)')
+                if self.drive.detuning_reference != 'effective':
+                    raise ValueError(f"linewidth_g0 of mode '{mode.name}' needs detuning_reference 'effective': the "
+                                     'decay rates are those of the displaced working point')
+
     def _input_of(self, channel):
         if channel.name == self.drive.port and self.drive.input_covariance is not None:
             return self.drive.input_covariance
@@ -335,7 +430,17 @@ class OptomechanicalSystem:
         system = GaussianSystem((OPTICAL_MODE,) + tuple(mode.name for mode in modes))
         system.add_frequency(OPTICAL_MODE, -self.detuning_effective)
         for channel in self.channels:
-            system.add_port(channel.name, OPTICAL_MODE, channel.kappa, self._input_of(channel))
+            changes = {mode.name: self.linewidth_couplings[mode.name][channel.name] for mode in modes
+                       if self.linewidth_couplings[mode.name].get(channel.name, 0.0) != 0.0}
+            if not changes:
+                system.add_port(channel.name, OPTICAL_MODE, channel.kappa, self._input_of(channel))
+                continue
+            coupling = np.zeros(2 * system.n_modes, dtype=np.complex128)   # L_k of the header
+            coupling[0], coupling[1] = math.sqrt(0.5 * channel.kappa), 1j * math.sqrt(0.5 * channel.kappa)
+            for name, change in changes.items():
+                coupling[2 * system.index(name)] = change / math.sqrt(2.0 * channel.kappa)
+            system.add_channel(channel.name, coupling, self._input_of(channel))
+        self._add_linewidth_hamiltonian(system, modes)
         for mode in modes:
             system.add_frequency(mode.name, mode.omega)
             if self.couplings[mode.name] != 0.0:
@@ -345,6 +450,24 @@ class OptomechanicalSystem:
             else:
                 system.add_port(mode.bath_name, mode.name, mode.gamma, thermal_input(mode.n_thermal))
         return system
+
+    def _add_linewidth_hamiltonian(self, system, modes):
+        """The Hamiltonian terms of the dissipative couplings (header): X_a X_j, P_a X_j and X_j X_l."""
+        kappa_in, delta = self._channel(self.drive.port).kappa, self.detuning_effective
+        driven = {}
+        for mode in modes:
+            changes = self.linewidth_couplings[mode.name]
+            if not changes:
+                continue
+            driven[mode.name] = changes.get(self.drive.port, 0.0)
+            share = driven[mode.name] / kappa_in if driven[mode.name] != 0.0 else 0.0
+            system.add_hamiltonian_block(OPTICAL_MODE, mode.name, [
+                [share * delta, 0.0], [0.5 * share * self.kappa - 0.5 * sum(changes.values()), 0.0]])
+        names = [name for name, change in driven.items() if change != 0.0]
+        for i, first in enumerate(names):
+            for second in names[i:]:
+                stiffness = -delta * driven[first] * driven[second] / kappa_in ** 2
+                system.add_hamiltonian_block(first, second, [[stiffness, 0.0], [0.0, 0.0]])
 
     def _mode(self, name):
         for mode in self.modes:
@@ -401,7 +524,14 @@ class OptomechanicalSystem:
         mode = self._mode(name)
         g = self.couplings[mode.name]
         delta = self.detuning_effective
-        cooling, heating = sideband_rates(g, self.kappa, delta, mode.omega)
+        changes = self.linewidth_couplings[mode.name]
+        if changes:
+            terms = (g, changes, {channel.name: channel.kappa for channel in self.channels}, self.drive.port, delta)
+            cooling, heating = (dissipative_force_noise(*terms, frequency) for frequency in (mode.omega, -mode.omega))
+            spring_weak = dissipative_spring_weak(*terms, mode.omega)
+        else:
+            cooling, heating = sideband_rates(g, self.kappa, delta, mode.omega)
+            spring_weak = optical_spring_weak(g, self.kappa, delta, mode.omega)
         damping_weak = cooling - heating
         eigenvalue = self.model.mode_eigenvalue(mode.name)
         damping_exact = -2.0 * eigenvalue.real - mode.gamma
@@ -415,10 +545,11 @@ class OptomechanicalSystem:
         return {
             'g': g / _TWO_PI,
             'g0': mode.g0,
+            'linewidth_g0': dict(mode.linewidth_g0 or {}),
             'mechanical_damping': mode.gamma / _TWO_PI,
             'optical_damping': damping_weak / _TWO_PI,
             'optical_damping_exact': damping_exact / _TWO_PI,
-            'optical_spring': optical_spring_weak(g, self.kappa, delta, mode.omega) / _TWO_PI,
+            'optical_spring': spring_weak / _TWO_PI,
             'optical_spring_exact': spring_exact / _TWO_PI,
             'anti_stokes_rate': cooling / _TWO_PI,
             'stokes_rate': heating / _TWO_PI,

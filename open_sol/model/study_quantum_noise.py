@@ -32,6 +32,9 @@ STUDY_NAME = QUANTUM_NOISE_STUDY
 QUANTUM_STAGE = 'Quantum noise'   # progress stage of the quantum stage handlers (only with records they handle)
 _COUPLING_FEATURE = 'optomechanical_coupling'
 _UNCOUPLED_G0_SHARE = 1e-3   # |g0| of a driven bathed mode / the table's largest |g0| below which the drive warns
+# = physics.mechanics.optomechanics_open.DISSIPATIVE_SHARE / LOW_Q (not imported: the model layer stays below physics)
+_DISSIPATIVE_SHARE = 0.05    # |g_kappa| / (2 |g0|) above which the drive notes that the linewidth is not constant
+_LOW_Q = 1e3                 # optical Q below which an unknown linewidth change is noted
 
 
 @dataclass
@@ -172,7 +175,34 @@ def _drive_mechanical_modes(run, record) -> tuple:
                          f"'{couplings[row['physics']]}' (n_mechanical_modes): left out of the drive")
             continue
         modes.append(MechanicalModeData(**row))
-    return modes, notes + _uncoupled_mode_notes(run, couplings, modes)
+    return modes, (notes + _uncoupled_mode_notes(run, couplings, modes)
+                   + _linewidth_coupling_notes(run, couplings, modes))
+
+
+def _linewidth_coupling_notes(run, couplings, modes) -> list:
+    """A note per coupled bathed mode whose dissipative coupling (table column g_kappa, d kappa / dx x_zpf) is not small
+    against 2 |g0|, or not known: the noise model here keeps kappa constant (the split of d kappa / dx over the ports
+    and the absorption, which quantum.MechanicalMode.linewidth_g0 needs, does not follow from the resonance)."""
+    notes = []
+    for name, coupling_name in couplings.items():
+        table = next(item for item in run.solver(name).optomechanical_couplings if item.name == coupling_name).table
+        columns = list(table['columns'])
+        number_column, g_kappa_column = columns.index('mechanical_mode'), columns.index('g_kappa')
+        g_kappa = {int(row[number_column]): float(row[g_kappa_column]) for row in table['rows']}
+        for mode in modes:
+            if mode.physics != name:
+                continue
+            rate, g0_hz = g_kappa[int(mode.mode)], _hz(mode.g0)
+            if math.isfinite(rate) and abs(rate) > 2.0 * _DISSIPATIVE_SHARE * abs(g0_hz):
+                notes.append(f'{_mode_label(mode)} also changes the optical linewidth: g_kappa / 2 pi = {rate:.3g} Hz '
+                             f"against g0 / 2 pi = {g0_hz:.3g} Hz ('{coupling_name}'). The cooling, readout and "
+                             'feedback numbers here take a constant linewidth, so they are approximate; '
+                             'open_sol.quantum.optomechanics takes the change per port (linewidth_g0) once you know '
+                             'which loss channel the motion changes')
+            elif math.isnan(rate) and table['optical_q_factor'] < _LOW_Q:
+                notes.append(f'the change of the optical linewidth with {_mode_label(mode)} is not known '
+                             f"('{coupling_name}', column g_kappa): the noise numbers take a constant linewidth")
+    return notes
 
 
 def _uncoupled_mode_notes(run, couplings, modes) -> list:

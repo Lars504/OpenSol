@@ -303,7 +303,18 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Exact roller-box modes need pairwise coprime cell counts per axis (9 x 5 x 4: equal phases on two axes give
   degenerate pairs); odd N_x has no node at the mode-1 sine peak (expected shape divides by max_i sin(pi i / N_x)).
 
-## Optomechanical g0 (`optomechanics.py`, `optomechanics_fem.py`, `optomechanics_3d.py`)
+## Optomechanical g0 (`optomechanics.py`, `optomechanics_fem.py`, `optomechanics_3d.py`, `optomechanics_open.py`)
+- Open or lossy resonances: `optomechanics_open` (derivation, signs: exp(+j omega t), kappa = +2 Im omega). An overlap
+  is the closed |E|^2 form; `overlap.open` (None: not used, `open_reason` why) is the same class with unconjugated
+  products and U = eps0 x^T M x of the solver's own unknowns. A new overlap needs both: `squared` / `doubled_product`
+  with `conjugate`, never a bare `np.abs(E) ** 2`, and only the unknowns the norm counts (cells and faces of pec / pmc
+  wall images are copies inside the 2D window: `without_image_cells`, `without_image_faces`). Body of revolution: the
+  partner is the order -m, so E_phi^2 enters with a minus sign.
+- `integral_pairs` and the samplers' `photoelastic` take a list of overlaps (forms of one resonance, one strain
+  evaluation). `finish_table` ends every table path. New table columns go at the END of OPTOMECHANICS_TABLE_COLUMNS
+  (models and examples read columns by name, but rows by position exist).
+- dkappa_dx is the change of the TOTAL linewidth; its split over ports and absorption is not a first-order overlap of
+  one field and is not reported. The quantum_noise study therefore keeps kappa constant and says so in a note.
 - Conventions, face rule, overlaps (ez / hz / cross-section / backward / crystal), normalisation, m_eff, Brillouin gain
   and the subpixel staircase: the three module headers; the solid hands its data only through `modal_overlap_data()`.
 - `OptomechanicalCoupling.evaluate` dispatches on the optics first: `type_label` em_fdfd_3d (either mesh) ->

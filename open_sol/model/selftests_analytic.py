@@ -829,6 +829,21 @@ ANALYTIC_SELFTEST_CASES = (
         check=_quantum_check('check_quantum_optomechanics'),
         max_wall_time=10.0),
     SelfTestCase(
+        name='quantum_dissipative_coupling',
+        label='Quantum noise: motion that changes the optical linewidth (dissipative coupling)',
+        description='CPU checks of quantum.optomechanics with MechanicalMode.linewidth_g0 (no model run): the '
+                    'linearised drift of two vibrations changing a port and an absorption against central '
+                    'differences of the classical equations of motion (1e-7), input-output commutators (1e-9), exact '
+                    'optical damping, spring and occupation against the weak-coupling rates (1e-3), the one-port force '
+                    'noise kappa [g + (Gamma / kappa)(Delta + W / 2)]^2 / (kappa^2 / 4 + (Delta + W)^2), its zero '
+                    'heating rate at Delta = Omega / 2 for a purely dissipative coupling (occupation < 0.01 at '
+                    'kappa = 10 Omega), zero change = the dispersive result, refusals (unknown or lossless channel, '
+                    'bare detuning, NaN). '
+                    'error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_quantum_check('check_quantum_dissipative_coupling'),
+        max_wall_time=10.0),
+    SelfTestCase(
         name='quantum_squeezing',
         label='Quantum noise: parametric, two-mode and Kerr squeezing, loss, quantum-limited sensing',
         description='CPU checks of quantum.parametric / sensing (no model run): DPO output spectra (escape and '

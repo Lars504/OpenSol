@@ -15,6 +15,10 @@ live in each module's header comment.
 ## Frames, signs, angles
 - Detuning Delta = omega_L - omega_c (negative = red); an optical mode enters as `add_frequency(mode, -Delta)`.
   Optomechanics 'effective' detuning is from the pulled resonance (static pull s n), 'bare' from the cold one.
+- Dissipative optomechanics (`MechanicalMode.linewidth_g0` {channel: d kappa_k / dx x_zpf / 2 pi}): needs the change per
+  channel, never the total (a port and an absorption act differently), and all rates at the displaced point
+  ('effective' only). L_k then holds X_j and H extra X_a X_j, P_a X_j, X_j X_l terms (header): a new formula written for
+  H = 2 g X_a X_j alone (`sideband_rates`, the cooperativity) is wrong with it; use `dissipative_force_noise`.
 - Quadrature X_t = X cos t + P sin t; angles modulo pi, returned in (-pi/2, pi/2]. Optomechanical angles are measured
   from the intracavity amplitude quadrature (pi/2 = phase quadrature); `carrier_phases` maps output carriers into it.
 - Three angle meanings: `squeezed_input(angle)` names the squeezed quadrature, `add_squeezing(angle)` the amplified
@@ -64,6 +68,6 @@ live in each module's header comment.
   accuracy). The detector loss enters as input '<channel>_detector'.
 
 ## Self-tests
-- `quantum.selftests` holds `check_quantum_*(add)`; the SelfTestCases (quantum_gaussian / optomechanics / squeezing /
-  feedback) live in `model.selftests_analytic` (quantum imports no model). Tolerances and their reasons: constants at
-  the top of `selftests.py`.
+- `quantum.selftests` holds `check_quantum_*(add)`; the SelfTestCases (quantum_gaussian / optomechanics /
+  dissipative_coupling / squeezing / feedback) live in `model.selftests_analytic` (quantum imports no model).
+  Tolerances and their reasons: constants at the top of `selftests.py`.

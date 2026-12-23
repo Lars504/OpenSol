@@ -12,6 +12,8 @@ kernels, the solid sampled by point location and the g0 table (host numpy)."""
 #   optomechanics.permittivity_changes (Nye Delta(1/eps)_I = p_IJ S_J, engineering shear; isotropic p11 / p12 / p44,
 #   crystal regions their rotated (6, 6) p), eps the staircase / element diagonal eps of the sample;
 #   g_om = -(omega / 2) Re(I / U), U = sum eps0 sum_c eps_c |E_c|^2 over the window (PML excluded).
+# A resonance with a finite Q also gets the open-cavity form (optomechanics_open.py header: E_a* E_b -> E_a E_b, complex
+# kernels, U the unconjugated norm with the PML), which the table then reports.
 # Tetrahedra optics (FEMResonancePhysics3D): energy and volume samples on tetrahedron_rule(VOLUME_DEGREE) of the window,
 # non-PEC elements (P2 map on curved ones), kept for the elements whose corner box meets the solid's padded box;
 # interfaces = interior faces whose two usable elements differ in eps, side 0 = face_elements[:, 0], samples on
@@ -46,7 +48,8 @@ from ...core.constants import C0, EPS0, TENSOR_MESH, TETRAHEDRON_MESH
 from ...core.model_check import model_check_of
 from .optomechanics import (OPTOMECHANICS_TABLE_COLUMNS, OPTOMECHANICS_TABLE_UNITS, inverse_permittivity_changes,
                             permittivity_changes, shear_photoelastic_coefficient)
-from .optomechanics_fem import SIDE_SHIFT, coupling_row
+from .optomechanics_fem import SIDE_SHIFT, coupling_row, prescribed_rates
+from .optomechanics_open import doubled_product, finish_table, nedelec_energy, open_energy, squared, yee_3d_energy
 
 VOLUME_DEGREE = 5         # tetrahedron rule of the energy / photoelastic samples (|E|^2 of P2 Nedelec: degree 4)
 INTERFACE_DEGREE = 6      # triangle_face_rule of the interface samples (its cap)
@@ -62,7 +65,8 @@ class Overlap3D:
     """Optical side of g_om for one em_fdfd_3d resonance (module header): omega [rad/s], energy U, interface samples
     (points (k, 3) [m], unit normals (k, 3) out of side 0, side points (2, k, 3) [m] that decide which side is solid,
     complex moving-boundary weights (k,)), volume samples (points (v, 3) [m], diagonal eps (v, 3) complex, real kernels
-    (v, 6)), the wavelength [m] at Re omega, Q and the optical mesh kind."""
+    (v, 6)), the wavelength [m] at Re omega, Q and the optical mesh kind; open = the same samples in the open-cavity
+    form (omega, energy and kernels complex; None: not used, open_reason why when wanted)."""
     omega: float
     energy: complex
     points: np.ndarray
@@ -75,6 +79,8 @@ class Overlap3D:
     wavelength: float
     q_factor: float
     mesh_kind: str
+    open: object = None
+    open_reason: str = ''
 
     def __post_init__(self):
         if not complex(self.energy) != 0.0:
@@ -88,31 +94,48 @@ class Overlap3D:
         """I_pe of the Voigt-ordered Delta eps (r, 6) at the volume samples `rows` (int (r,); 0 at the others)."""
         return complex(np.sum(self.volume_kernels[rows] * changes))
 
+    def complex_rate(self, integral) -> complex:
+        """d omega / d alpha = -(omega / 2) I / U [rad/s/m] of an overlap integral I (I_mb, I_pe or their sum)."""
+        return -0.5 * self.omega * complex(integral) / complex(self.energy)
+
     def rate(self, integral) -> float:
         """g_om = -(omega / 2) Re(I / U) [rad/s/m] of an overlap integral I (I_mb, I_pe or their sum)."""
-        return float((-0.5 * self.omega * complex(integral) / complex(self.energy)).real)
+        return float(self.complex_rate(integral).real)
 
 
-def _kernels(field, weights) -> np.ndarray:
+def _with_open(resonance, energy, open_norm, open_reason, boundaries, kernels, mesh_kind, samples) -> Overlap3D:
+    """The closed Overlap3D on `samples` (its remaining fields), with the open-cavity one as `open` when open_norm is
+    given; boundaries / kernels = the (closed[, open]) weights and volume kernels."""
+    omega = complex(resonance.omega)
+    common = {'wavelength': _TWO_PI * C0 / omega.real, 'q_factor': float(resonance.q_factor), 'mesh_kind': mesh_kind,
+              **samples}
+    opened = None if open_norm is None else Overlap3D(omega=omega, energy=open_norm, boundary_weights=boundaries[1],
+                                                      volume_kernels=kernels[1], **common)
+    return Overlap3D(omega=float(omega.real), energy=energy, boundary_weights=boundaries[0], volume_kernels=kernels[0],
+                     open=opened, open_reason=open_reason, **common)
+
+
+def _kernels(field, weights, conjugate=True) -> np.ndarray:
     """(..., 6) real photoelastic kernels w eps0 (|E_x|^2, |E_y|^2, |E_z|^2, 2 Re(E_y* E_z), 2 Re(E_x* E_z),
-    2 Re(E_x* E_y)) of Cartesian fields (..., 3) and weights (...) [m^3]."""
+    2 Re(E_x* E_y)) of Cartesian fields (..., 3) and weights (...) [m^3]; conjugate False: complex, E_a E_b."""
     e_x, e_y, e_z = field[..., 0], field[..., 1], field[..., 2]
     scale = EPS0 * np.asarray(weights, dtype=np.float64)
-    return scale[..., None] * np.stack([np.abs(e_x) ** 2, np.abs(e_y) ** 2, np.abs(e_z) ** 2,
-                                        2.0 * (np.conj(e_y) * e_z).real, 2.0 * (np.conj(e_x) * e_z).real,
-                                        2.0 * (np.conj(e_x) * e_y).real], axis=-1)
+    return scale[..., None] * np.stack([squared(e_x, conjugate), squared(e_y, conjugate), squared(e_z, conjugate),
+                                        doubled_product(e_y, e_z, conjugate), doubled_product(e_x, e_z, conjugate),
+                                        doubled_product(e_x, e_y, conjugate)], axis=-1)
 
 
-def interface_bracket(normals, field_side0, field_side1, eps_side0, eps_side1) -> np.ndarray:
+def interface_bracket(normals, field_side0, field_side1, eps_side0, eps_side1, conjugate=True) -> np.ndarray:
     """Complex (...) sum_c Delta eps_c |E_par,c|^2 - Delta(1 / eps_nn) |D_n / eps0|^2 (module header) of unit normals
-    (..., 3) out of side 0, each side's Cartesian field (..., 3) [V/m] and diagonal relative eps (..., 3)."""
+    (..., 3) out of side 0, each side's Cartesian field (..., 3) [V/m] and diagonal relative eps (..., 3); conjugate
+    False: the open-cavity products E_par,c^2 and D_n^2."""
     normals = np.asarray(normals, dtype=np.float64)
 
     def parts(field, eps):
         field = np.asarray(field, dtype=np.complex128)
         normal = np.sum(normals * field, axis=-1)
         tangential = field - normal[..., None] * normals
-        return np.abs(tangential) ** 2, np.abs(np.sum(normals * eps * field, axis=-1)) ** 2
+        return squared(tangential, conjugate), squared(np.sum(normals * eps * field, axis=-1), conjugate)
 
     eps_side0 = np.asarray(eps_side0, dtype=np.complex128)
     eps_side1 = np.asarray(eps_side1, dtype=np.complex128)
@@ -120,8 +143,8 @@ def interface_bracket(normals, field_side0, field_side1, eps_side0, eps_side1) -
     parallel_1, displacement_1 = parts(field_side1, eps_side1)
     parallel = 0.5 * (parallel_0 + parallel_1)
     displacement = 0.5 * (displacement_0 + displacement_1)
-    squared = normals ** 2
-    normal_eps0, normal_eps1 = np.sum(squared * eps_side0, axis=-1), np.sum(squared * eps_side1, axis=-1)
+    shares = normals ** 2
+    normal_eps0, normal_eps1 = np.sum(shares * eps_side0, axis=-1), np.sum(shares * eps_side1, axis=-1)
     return (np.sum((eps_side0 - eps_side1) * parallel, axis=-1)
             - (1.0 / normal_eps0 - 1.0 / normal_eps1) * displacement)
 
@@ -174,9 +197,10 @@ def _nedelec_at_points(dofs, coefficients, elements, points) -> np.ndarray:
     return values
 
 
-def nedelec_overlap(optical, number, bounds) -> Overlap3D:
+def nedelec_overlap(optical, number, bounds, optical_normalisation='automatic') -> Overlap3D:
     """Overlap3D of resonance `number` of a solved em_fdfd_3d physics on tetrahedra (FEMResonancePhysics3D: `fem`),
-    volume samples kept inside the solid's box bounds ((3,), (3,)) [m] padded by BOX_PAD."""
+    volume samples kept inside the solid's box bounds ((3,), (3,)) [m] padded by BOX_PAD; optical_normalisation
+    (optomechanics_open.OPTICAL_NORMALISATIONS): whether it carries the open-cavity form."""
     from ...fem.nedelec_faces3d import face_set
     from ...fem.quadrature3d import tetrahedron_rule
     from ...fem.sampling3d import nedelec_at_reference
@@ -203,6 +227,9 @@ def nedelec_overlap(optical, number, bounds) -> Overlap3D:
     elements = np.flatnonzero(usable)
     if not elements.size:
         raise ValueError(f"optical physics '{optical.name}': no window element outside PEC")
+    open_norm, open_reason = open_energy(optical_normalisation, float(resonance.q_factor),
+                                         lambda: nedelec_energy(optical, number))
+    forms = (True,) if open_norm is None else (True, False)   # conjugate: closed form, then the open one
 
     rule = tetrahedron_rule(VOLUME_DEGREE)
     lower, upper = _padded_box(bounds)
@@ -211,7 +238,8 @@ def nedelec_overlap(optical, number, bounds) -> Overlap3D:
     near_mask = np.zeros(len(elements), dtype=bool)
     near_mask[near] = True
     energy = 0.0j
-    parts = {'points': [], 'eps': [], 'kernels': []}
+    parts = {'points': [], 'eps': []}
+    kernels = [[] for _ in forms]
     for start in range(0, len(elements), _CHUNK_ELEMENTS):
         chunk = elements[start:start + _CHUNK_ELEMENTS]
         points, weights = _element_samples(mesh, chunk, rule)
@@ -225,9 +253,10 @@ def nedelec_overlap(optical, number, bounds) -> Overlap3D:
         if keep.any():
             parts['points'].append(points[keep].reshape(-1, 3))
             parts['eps'].append(np.broadcast_to(eps[keep], (int(keep.sum()), count, 3)).reshape(-1, 3))
-            parts['kernels'].append(_kernels(field[keep], weights[keep]).reshape(-1, 6))
-    volume = {name: (np.concatenate(values) if values else np.zeros((0, 6 if name == 'kernels' else 3)))
-              for name, values in parts.items()}
+            for blocks, form in zip(kernels, forms):
+                blocks.append(_kernels(field[keep], weights[keep], form).reshape(-1, 6))
+    volume = {name: (np.concatenate(values) if values else np.zeros((0, 3))) for name, values in parts.items()}
+    kernels = [np.concatenate(blocks) if blocks else np.zeros((0, 6)) for blocks in kernels]
     volume['eps'] = volume['eps'].astype(np.complex128)
 
     pairs = mesh.face_elements.astype(np.int64)
@@ -244,19 +273,17 @@ def nedelec_overlap(optical, number, bounds) -> Overlap3D:
         flat_points, flat_normals = points.reshape(-1, 3), normals.reshape(-1, 3)
         sides = [np.repeat(pairs[keep, side], count) for side in (0, 1)]
         fields = [_nedelec_at_points(dofs, coefficients, side, flat_points) for side in sides]
-        bracket = interface_bracket(flat_normals, *fields, element_eps[sides[0]], element_eps[sides[1]])
-        boundary = EPS0 * weights.reshape(-1) * bracket
+        boundaries = [EPS0 * weights.reshape(-1) * interface_bracket(
+            flat_normals, *fields, element_eps[sides[0]], element_eps[sides[1]], form) for form in forms]
         shift = np.repeat(SIDE_SHIFT * np.sqrt(2.0 * faces.areas), count)[:, None] * flat_normals
         side_points = np.stack([flat_points - shift, flat_points + shift])
     else:
         flat_points = flat_normals = np.zeros((0, 3))
         side_points = np.zeros((2, 0, 3))
-        boundary = np.zeros(0, dtype=np.complex128)
-    omega = float(complex(resonance.omega).real)
-    return Overlap3D(omega=omega, energy=energy, points=flat_points, normals=flat_normals, side_points=side_points,
-                     boundary_weights=boundary, volume_points=volume['points'], volume_eps=volume['eps'],
-                     volume_kernels=volume['kernels'], wavelength=_TWO_PI * C0 / omega,
-                     q_factor=float(resonance.q_factor), mesh_kind=TETRAHEDRON_MESH)
+        boundaries = [np.zeros(0, dtype=np.complex128) for _ in forms]
+    return _with_open(resonance, energy, open_norm, open_reason, boundaries, kernels, TETRAHEDRON_MESH,
+                      {'points': flat_points, 'normals': flat_normals, 'side_points': side_points,
+                       'volume_points': volume['points'], 'volume_eps': volume['eps']})
 
 
 # ---- Yee optics (FDFDPhysics3D) ----
@@ -276,11 +303,41 @@ def _centre_mean(faces, axis):
     return 0.5 * (faces + lower_face_partner(faces, axis, False))
 
 
-def yee_overlap(optical, number, bounds) -> Overlap3D:
-    """Overlap3D of resonance `number` of a solved em_fdfd_3d physics on a tensor grid (FDFDPhysics3D), volume samples
-    at the window cell centres inside the solid's box bounds ((3,), (3,)) [m] padded by BOX_PAD."""
+def _yee_line_kernels(squares, volume_weights, links, pec, widths, mirrors) -> tuple:
+    """(diagonal (3, nx, ny, nz), line_squares alike) of the face squares |E|^2 (or E^2, open form): the photoelastic
+    kernels per cell (eps0 x volume_weights x squares split onto the two cells of a face, ghost cells folded onto their
+    inner image: mirrors [(axis, ghost, inner)]) and per cell int |E_c|^2 dl along c [V^2/m] over its share of the
+    links of its two E_c faces."""
     from ..em.yee_grid import face_partner, face_shares
-    from ..em3d.boundaries3d import along, mirror_planes
+    from ..em3d.boundaries3d import along
+    diagonal = np.empty(squares.shape, dtype=squares.dtype)
+    line_squares = np.empty(squares.shape, dtype=squares.dtype)
+    for axis in range(3):
+        lower_share, upper_share = face_shares(widths[axis], False, np.float64)
+        share_shape = [1, 1, 1]
+        share_shape[axis] = -1
+        pec_upper = face_partner(pec, axis, False)
+        # the PEC rule (kernels3d.pec_face_values): a face touching one PEC cell takes the other cell's eps alone
+        lower_weight = np.where(pec, 0.0, np.where(pec_upper, 1.0, lower_share.reshape(share_shape)))
+        upper_weight = np.where(pec_upper, 0.0, np.where(pec, 1.0, upper_share.reshape(share_shape)))
+        face_energy = EPS0 * volume_weights[axis] * squares[axis]
+        diagonal[axis] = lower_weight * face_energy + _shifted_down(upper_weight * face_energy, axis)
+        face_squares = links[axis].reshape(share_shape) * squares[axis]
+        line_squares[axis] = lower_weight * face_squares + _shifted_down(upper_weight * face_squares, axis)
+    for axis, ghost, inner in mirrors:
+        target = (slice(None),) + along(axis, inner)
+        source = (slice(None),) + along(axis, ghost)
+        diagonal[target] += diagonal[source]
+        diagonal[source] = 0.0
+    return diagonal, line_squares
+
+
+def yee_overlap(optical, number, bounds, optical_normalisation='automatic') -> Overlap3D:
+    """Overlap3D of resonance `number` of a solved em_fdfd_3d physics on a tensor grid (FDFDPhysics3D), volume samples
+    at the window cell centres inside the solid's box bounds ((3,), (3,)) [m] padded by BOX_PAD; optical_normalisation
+    (optomechanics_open.OPTICAL_NORMALISATIONS): whether it carries the open-cavity form."""
+    from ..em.yee_grid import face_partner
+    from ..em3d.boundaries3d import mirror_planes
     from ..em3d.operators3d import face_dual_volumes
     resonance = _resonance(optical, number)
     if any(optical.periodic):
@@ -303,31 +360,15 @@ def yee_overlap(optical, number, bounds) -> Overlap3D:
     weights = np.zeros(3 * n_cells)
     weights[live.full_index] = (dual[live.full_index] * np.where(live.plane_faces, 0.5, 1.0)
                                 * np.asarray(system.in_window, dtype=np.float64))
-    face_energy = EPS0 * weights.reshape((3,) + shape) * np.abs(field) ** 2   # eps0 W |E|^2 per live window face
-    energy = complex(np.sum(face_energy * mass))
-
-    # diagonal kernels per cell (module header), ghost cells folded onto their inner image; line_squares[c] = per cell
-    # int |E_c|^2 dl along c [V^2/m] over its share of the links of its two E_c faces (interfaces below)
-    diagonal = np.empty((3,) + shape)
-    line_squares = np.empty((3,) + shape)
-    for axis in range(3):
-        lower_share, upper_share = face_shares(widths[axis], False, np.float64)
-        share_shape = [1, 1, 1]
-        share_shape[axis] = -1
-        pec_upper = face_partner(pec, axis, False)
-        # the PEC rule (kernels3d.pec_face_values): a face touching one PEC cell takes the other cell's eps alone
-        lower_weight = np.where(pec, 0.0, np.where(pec_upper, 1.0, lower_share.reshape(share_shape)))
-        upper_weight = np.where(pec_upper, 0.0, np.where(pec, 1.0, upper_share.reshape(share_shape)))
-        diagonal[axis] = (lower_weight * face_energy[axis]
-                          + _shifted_down(upper_weight * face_energy[axis], axis))
-        link = 0.5 * (widths[axis] + face_partner(widths[axis], 0, False))   # between the two cell centres
-        face_squares = link.reshape(share_shape) * np.abs(field[axis]) ** 2
-        line_squares[axis] = lower_weight * face_squares + _shifted_down(upper_weight * face_squares, axis)
-    for axis, _, ghost, inner, _ in mirror_planes(optical.boundary_config, window):
-        target = (slice(None),) + along(axis, inner)
-        source = (slice(None),) + along(axis, ghost)
-        diagonal[target] += diagonal[source]
-        diagonal[source] = 0.0
+    weights = weights.reshape((3,) + shape)
+    energy = complex(np.sum(EPS0 * weights * np.abs(field) ** 2 * mass))   # eps0 W eps |E|^2 per live window face
+    open_norm, open_reason = open_energy(optical_normalisation, float(resonance.q_factor),
+                                         lambda: yee_3d_energy(optical, number))
+    forms = (True,) if open_norm is None else (True, False)   # conjugate: closed form, then the open one
+    links = [0.5 * (axis_widths + face_partner(axis_widths, 0, False)) for axis_widths in widths]   # centre to centre
+    mirrors = [(axis, ghost, inner)
+               for axis, _, ghost, inner, _ in mirror_planes(optical.boundary_config, window)]
+    lines = [_yee_line_kernels(squared(field, form), weights, links, pec, widths, mirrors) for form in forms]
 
     lower, upper = _padded_box(bounds)
     selected = []
@@ -341,13 +382,14 @@ def yee_overlap(optical, number, bounds) -> Overlap3D:
     centre_field = np.stack([_centre_mean(field[axis], axis)[grid] for axis in range(3)], axis=-1)
     volumes = (widths[0][selected[0]][:, None, None] * widths[1][selected[1]][None, :, None]
                * widths[2][selected[2]][None, None, :])
-    shear = _kernels(centre_field, volumes)[..., 3:]
-    volume_kernels = np.concatenate([np.stack([diagonal[axis][grid] for axis in range(3)], axis=-1), shear],
-                                    axis=-1).reshape(-1, 6)
+    volume_kernels = [np.concatenate([np.stack([diagonal[axis][grid] for axis in range(3)], axis=-1),
+                                      _kernels(centre_field, volumes, form)[..., 3:]], axis=-1).reshape(-1, 6)
+                      for form, (diagonal, _) in zip(forms, lines)]
     volume_eps = np.stack([cell_eps[axis][grid] for axis in range(3)], axis=-1).reshape(-1, 3)
 
     # interfaces between two window, non-PEC cells of different staircase eps
-    parts = {name: [] for name in ('points', 'normals', 'sides', 'weights')}
+    parts = {name: [] for name in ('points', 'normals', 'sides')}
+    boundaries = [[] for _ in forms]
     for axis in range(3):
         start, stop = window[axis].start, window[axis].stop
         if stop - start < 2:
@@ -369,12 +411,14 @@ def yee_overlap(optical, number, bounds) -> Overlap3D:
         normal[axis] = 1.0
         eps_a = np.stack([cell_eps[component][cell_a] for component in range(3)], axis=-1)
         eps_b = np.stack([cell_eps[component][cell_b] for component in range(3)], axis=-1)
-        displacement = np.abs(mass[axis][cell_a] * field[axis][cell_a]) ** 2   # |D_n / eps0|^2 on the face itself
         across = [widths[other][cell_a[other]] for other in others]
-        parallel = sum((eps_a[:, other] - eps_b[:, other]) * breadth
-                       * 0.5 * (line_squares[other][cell_a] + line_squares[other][cell_b])
-                       for other, breadth in zip(others, reversed(across)))   # int dA [V^2]
-        normal_part = (1.0 / eps_a[:, axis] - 1.0 / eps_b[:, axis]) * displacement * across[0] * across[1]
+        for blocks, form, (_, line_squares) in zip(boundaries, forms, lines):
+            displacement = squared(mass[axis][cell_a] * field[axis][cell_a], form)   # |D_n / eps0|^2 on the face itself
+            parallel = sum((eps_a[:, other] - eps_b[:, other]) * breadth
+                           * 0.5 * (line_squares[other][cell_a] + line_squares[other][cell_b])
+                           for other, breadth in zip(others, reversed(across)))   # int dA [V^2]
+            normal_part = (1.0 / eps_a[:, axis] - 1.0 / eps_b[:, axis]) * displacement * across[0] * across[1]
+            blocks.append(EPS0 * (parallel - normal_part))
         point = np.stack([edges[other][cell_a[other] + 1] if other == axis else centres[other][cell_a[other]]
                           for other in range(3)], axis=-1)
         side_a = np.stack([centres[other][cell_a[other]] for other in range(3)], axis=-1)
@@ -382,26 +426,24 @@ def yee_overlap(optical, number, bounds) -> Overlap3D:
         parts['points'].append(point)
         parts['normals'].append(np.broadcast_to(normal, point.shape))
         parts['sides'].append(np.stack([side_a, side_b]))
-        parts['weights'].append(EPS0 * (parallel - normal_part))
     if parts['points']:
         points, normals = np.concatenate(parts['points']), np.concatenate(parts['normals'])
-        side_points, boundary = np.concatenate(parts['sides'], axis=1), np.concatenate(parts['weights'])
+        side_points = np.concatenate(parts['sides'], axis=1)
+        boundaries = [np.concatenate(blocks).astype(np.complex128) for blocks in boundaries]
     else:
         points = normals = np.zeros((0, 3))
         side_points = np.zeros((2, 0, 3))
-        boundary = np.zeros(0, dtype=np.complex128)
-    omega = float(complex(resonance.omega).real)
-    return Overlap3D(omega=omega, energy=energy, points=points, normals=normals, side_points=side_points,
-                     boundary_weights=boundary.astype(np.complex128), volume_points=volume_points,
-                     volume_eps=volume_eps, volume_kernels=volume_kernels, wavelength=_TWO_PI * C0 / omega,
-                     q_factor=float(resonance.q_factor), mesh_kind=TENSOR_MESH)
+        boundaries = [np.zeros(0, dtype=np.complex128) for _ in forms]
+    return _with_open(resonance, energy, open_norm, open_reason, boundaries, volume_kernels, TENSOR_MESH,
+                      {'points': points, 'normals': normals, 'side_points': side_points,
+                       'volume_points': volume_points, 'volume_eps': volume_eps})
 
 
-def optical_overlap(optical, number, bounds) -> Overlap3D:
+def optical_overlap(optical, number, bounds, optical_normalisation='automatic') -> Overlap3D:
     """Overlap3D of an em_fdfd_3d physics on either mesh (FEMResonancePhysics3D: `fem`; FDFDPhysics3D: tensor)."""
     if getattr(optical, 'fem', None) is not None:
-        return nedelec_overlap(optical, number, bounds)
-    return yee_overlap(optical, number, bounds)
+        return nedelec_overlap(optical, number, bounds, optical_normalisation)
+    return yee_overlap(optical, number, bounds, optical_normalisation)
 
 
 # ---- the solid side ----
@@ -520,17 +562,18 @@ class _SolidSampler3D:
                 result[rows] = np.einsum('kc,kc->k', values.values(mode), self.normals[rows])
         return result
 
-    def photoelastic(self, mode, overlap) -> complex:
-        """I_pe of a scaled mode: Cartesian strains, Nye Delta(1/eps) and Delta eps at the volume samples in the solid."""
+    def photoelastic(self, mode, overlaps) -> list:
+        """I_pe per overlap (forms of one resonance, the same samples) of a scaled mode: Cartesian strains, Nye
+        Delta(1/eps) and Delta eps at the volume samples in the solid."""
         if not self.volume_rows.size:
-            return 0.0j
+            return [0.0j] * len(overlaps)
         g = self.volume.gradients(mode)
         voigt = (g[:, 0, 0], g[:, 1, 1], g[:, 2, 2], g[:, 1, 2] + g[:, 2, 1], g[:, 0, 2] + g[:, 2, 0],
                  g[:, 0, 1] + g[:, 1, 0])   # engineering shear
         inverse = inverse_permittivity_changes(voigt, self.p11, self.p12, self.p44, self.crystal_regions)
         eps = self.volume_eps
         changes = np.stack(permittivity_changes(eps[:, 0], eps[:, 1], eps[:, 2], inverse), axis=-1)
-        return overlap.photoelastic(changes, self.volume_rows)
+        return [overlap.photoelastic(changes, self.volume_rows) for overlap in overlaps]
 
 
 def coupling_table_3d(coupling, optical, solid, data) -> dict:
@@ -550,20 +593,20 @@ def coupling_table_3d(coupling, optical, solid, data) -> dict:
     nodes = mesh.points[np.unique(mesh.tets[np.asarray(data['solid'], dtype=bool)])]
     if not len(nodes):
         raise ValueError('the 3D solid has no element with stiffness')
-    overlap = optical_overlap(optical, coupling.optical_mode, (nodes.min(axis=0), nodes.max(axis=0)))
+    overlap = optical_overlap(optical, coupling.optical_mode, (nodes.min(axis=0), nodes.max(axis=0)),
+                              coupling.optical_normalisation)
     sampler = _SolidSampler3D(data, overlap, coupling.crystal_regions if coupling.photoelastic else ())
     rows = [coupling_row(number, resonance, overlap, sampler, data['mass'], int(data['components']), None,
                          coupling.moving_boundary, coupling.photoelastic, coupling.mirror_factor)
             for number, resonance in enumerate(solid.eigen_solve.resonances, start=1)]
     prescribed = coupling.prescribed_normal_displacement
-    prescribed_rate = None
-    if prescribed is not None:
-        side0, side1 = sampler.solid_fractions()
-        prescribed_rate = overlap.rate(overlap.moving_boundary(float(prescribed) * (side0 - side1)))
-    return {'kind': 'table', 'columns': list(OPTOMECHANICS_TABLE_COLUMNS), 'units': list(OPTOMECHANICS_TABLE_UNITS),
+    prescribed_rate, prescribed_linewidth_rate = prescribed_rates(prescribed, sampler, overlap)
+    table = {'kind': 'table', 'columns': list(OPTOMECHANICS_TABLE_COLUMNS), 'units': list(OPTOMECHANICS_TABLE_UNITS),
             'rows': rows, 'optical_physics': coupling.optical_physics, 'optical_mode': coupling.optical_mode,
             'optical_frequency': overlap.omega / _TWO_PI, 'optical_wavelength': overlap.wavelength,
-            'optical_q_factor': overlap.q_factor, 'optical_mesh': overlap.mesh_kind,
+            'optical_mesh': overlap.mesh_kind,
             'n_eff': None, 'n_group': None, 'length': None, 'mirror_factor': coupling.mirror_factor,
             'scattering': 'forward', 'axial_wavenumber': None, 'normalisation': 'max', 'reference_node': None,
-            'solid_mesh': kind, 'prescribed_normal_displacement': prescribed, 'prescribed_g_om': prescribed_rate}
+            'solid_mesh': kind, 'prescribed_normal_displacement': prescribed, 'prescribed_g_om': prescribed_rate,
+            'prescribed_dkappa_dx': prescribed_linewidth_rate}
+    return finish_table(table, coupling, overlap)
