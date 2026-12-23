@@ -373,6 +373,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         self.electrostatic_bias = None   # electrostatic_bias.ElectrostaticBias (feature electrostatic_transducer)
         self.inertial_loads, self.modal_results = None, ()   # their features (add_frame_load, add_modal_result)
         self.process_steps = None        # process_steps.ProcessSteps (process_sequence)
+        self.cracks = ()                 # fracture.Crack of the crack features (add_crack)
 
     def _hold_axis(self):
         """Regularity on the axis (x_lo): m = 0 u_r = 0; m = 1 u_z = 0 and u_phi = -u_r (tied); m >= 2 every
@@ -877,6 +878,24 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         self._loads_dirty = True
         if self.prestressed:   # as add_edge_traction
             self._prestress = None
+
+    def add_crack(self, crack):
+        """A fracture.Crack on mesh edges doubled before (split_interfaces); every _assemble finds its tips."""
+        label = f"crack '{crack.name}'"
+        self._refuse_surface_terms(label)
+        split = self.system.interface_split
+        if split is None or not np.all(np.isin(crack.facets, split.facets)):
+            raise ValueError(f'{self._label()}: {label}: its mesh edges are not doubled (split_interfaces first)')
+        for other in self.cracks:
+            if np.intersect1d(other.facets, crack.facets).size:
+                raise ValueError(f"{self._label()}: {label} and '{other.name}' share a part of a line")
+        if self.dynamic and crack.results != 'none':
+            raise ValueError(f'{self._label()}: {label}: crack-tip results have no inertia term: integrate '
+                             "quasi-static, or ask for results 'none'")
+        self.cracks = (*self.cracks, crack)
+        self._loads_dirty = True
+        self.system.operator_dirty = True
+        return crack
 
     def set_coupled_traction(self, edges, t_x, t_y) -> None:
         """Replace the coupled boundary traction [Pa per reference length] (a coupling hook, e.g. the Maxwell stress of
@@ -1838,6 +1857,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         if self.pml_faces:
             self.system.pml = self._pml_ring()
         self.system.assemble(coefficients, self._solid)
+        for crack in self.cracks:   # tips and rings on this solid
+            crack.bind(self)
 
     def _pml_ring(self):
         """fem.pml.PMLStretch of the elastic PML ring at target_frequency (the eigenfrequency target; the reference of
@@ -1998,6 +2019,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         load += assemble_body_load(dofs, body[:, 0], body[:, 1], axisymmetric=axisymmetric)
         if self.inertial_loads is not None:   # acceleration_load, centrifugal_load
             load += self.inertial_loads.vector()
+        for crack in self.cracks:   # the pressure on its faces
+            load += crack.load(dofs, axisymmetric)
         return load
 
     def _point_outputs(self, elements, strains, thermal, points=None, prestress=False, energy_scale=0.5,

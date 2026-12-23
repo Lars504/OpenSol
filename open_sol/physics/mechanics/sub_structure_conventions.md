@@ -976,6 +976,18 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - `crack_area` / `interface_area` are plain lengths / areas (axisymmetric too), energies and forces are whole rings.
 - The Kelly refinement indicator reads the traction jump at springs and layers as an error (it refines there).
 
+## Cracks (`fracture.py`, `definition_fracture.py`; triangles, linear solid)
+- Integrals, tip axes and signs: header of fracture.py. The slit is the interface split without a layer:
+  `with_interface_layers(create, facets_of)` puts the crack edges into the one `split_interfaces` call; `solver.cracks`
+  are no surface terms (no matrix), they add the pressure to `_external_load`.
+- `_assemble` ends with `crack.bind`: tips (ends the split left shared) and ring radii follow the solid, the supports
+  and the line loads, so what a ring must not reach raises at the build. Whatever new input puts a force, a strain or a
+  stiffness jump into the solid must enter the integrals (`_body_force`, `_edge_part`, `_obstacles`) or be refused:
+  without its term J depends on the ring. Inertia and process steps are refused.
+- Free strain and initial stress are piecewise constant: their gradient is a jump on the element edges, not an element
+  term. Keep these sums on the values of the elements, never on nodal averages.
+- Not in 3D (no drawable sheet between tetrahedra to split, no front integral), not in the nonlinear solids.
+
 ## Beam (type beam; `beam.py`, `definition_beam.py`; 1D models)
 - Beam, plate and shell constructors end with `self.prepare(domain)`: features apply right after create (supports
   write `held`), before finalize.

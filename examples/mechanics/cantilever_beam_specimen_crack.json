@@ -1,0 +1,66 @@
+{
+  "title": "Crack in a double cantilever beam: energy release rate against beam theory",
+  "description": "A bar split along its middle is pulled open at the split end: the energy release rate and the stress intensity factors at the crack tip are compared with beam theory. Not run yet.\n\n### Model\n- Plane strain bar of height 2 h and length L with a crack of length a along the middle line, open at `x_lo`. The line `crack_line` is the crack; no gap is drawn.\n- Two segment loads pull the ends of the two arms apart, each with the force P per metre of depth. The far end `x_hi` is clamped, many arm heights beyond the tip.\n- Quadratic triangles, refined to `h_tip` by a mesh refinement on the point `tip`.\n- Material constants and load are illustrative (a glass-like solid); `G_c` is an assumed fracture energy, not a measured one.\n\n### Analytic\nEach arm is a cantilever of length a and height h, E' = E / (1 - nu^2):\n- J = 12 P^2 a^2 / (E' h^3) for a rigid clamp at the tip\n- the solid ahead of the tip gives way like an elastic foundation, which adds the factor (1 + 0.64 h / a)^2 (M. F. Kanninen, Int. J. Fracture 9, 83, 1973)\n- K_I = sqrt(E' J), K_II = 0 by symmetry.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `J_tip` | energy release rate vs beam theory with the foundation factor | estimate: 3 % |\n| `K_I_tip` | stress intensity factor vs sqrt(E' J) | estimate: 2 % |\n| `K_to_J` | (K_I^2 + K_II^2) / (E' J), two independent integrals of one field | estimate: 1 % |\n| `J_spread` | difference of J between the rings | below 0.01 |\n| `J_to_G_c` | J / G_c: the crack would grow at 1 | - |\n\n### Sweep\nThe crack length a: J grows with a^2, so a constant force drives the crack faster the longer it is.",
+  "version": 1,
+  "parameters": [
+    {"name": "E_glass", "expression": 7e10, "description": "Young's modulus [Pa]; illustrative"},
+    {"name": "nu_glass", "expression": 0.22, "description": "Poisson ratio; illustrative"},
+    {"name": "h", "expression": "2*mm", "description": "height of one arm [m]"},
+    {"name": "L", "expression": "60*mm", "description": "length of the bar [m]"},
+    {"name": "a", "expression": "20*mm", "description": "crack length [m]"},
+    {"name": "P", "expression": 1000.0, "description": "force on each arm per metre of depth [N/m]"},
+    {"name": "G_c", "expression": 10.0, "description": "fracture energy [J/m^2]; assumed"},
+    {"name": "h_mesh", "expression": "h/4", "description": "triangle size far from the tip [m]"},
+    {"name": "h_tip", "expression": "h/50", "description": "triangle size at the tip [m]"},
+    {"name": "E_strain", "expression": "E_glass/(1 - nu_glass**2)", "description": "plane-strain modulus E' [Pa]"},
+    {"name": "J_beam", "expression": "12*P**2*a**2/(E_strain*h**3)*(1 + 0.64*h/a)**2", "description": "energy release rate of beam theory with the foundation factor [J/m^2]"}
+  ],
+  "domain": {"size_x": "L", "size_y": "2*h"},
+  "geometry": [
+    {"name": "crack_line", "kind": "line", "params": {"x0": 0.0, "y0": "h", "x1": "a", "y1": "h"}},
+    {"name": "tip", "kind": "point", "params": {"x": "a", "y": "h"}},
+    {"name": "upper_end", "kind": "line", "params": {"x0": 0.0, "y0": "h", "x1": 0.0, "y1": "2*h"}},
+    {"name": "lower_end", "kind": "line", "params": {"x0": 0.0, "y0": 0.0, "x1": 0.0, "y1": "h"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "glass", "library": null, "properties": {"youngs_modulus": "E_glass", "poisson_ratio": "nu_glass"},
+     "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "solid",
+      "type": "solid_mechanics",
+      "settings": {"discretization": "quadratic", "out_of_plane": "plane_strain"},
+      "features": [
+        {"name": "clamp", "type": "fixed", "selection": ["x_hi"], "params": {}, "enabled": true},
+        {"name": "pull_up", "type": "segment_load", "selection": ["upper_end"], "params": {"t_x": 0.0, "t_y": "P/h"},
+         "enabled": true},
+        {"name": "pull_down", "type": "segment_load", "selection": ["lower_end"],
+         "params": {"t_x": 0.0, "t_y": "-P/h"}, "enabled": true},
+        {"name": "crack", "type": "crack", "selection": ["crack_line"], "params": {"critical_energy": "G_c"},
+         "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "triangles", "kind": "triangles", "mode": "nonuniform", "dx": "h_mesh", "max_ratio": 1.2,
+     "mesher": "builtin", "refinements": [{"object": "tip", "dx": "h_tip"}]}
+  ],
+  "study": {"type": "stationary", "settings": {},
+            "stored_fields": ["solid.u_abs", "solid.u_y", "solid.stress_yy", "solid.von_mises"],
+            "sweep": {"parameter": "a", "values": ["10*mm", "15*mm", "20*mm", "25*mm"]}},
+  "derived_values": [
+    {"name": "J_tip", "expression": "J", "operation": "last", "source": "solid.crack", "reference": "J_beam",
+     "tolerance": 0.03},
+    {"name": "K_I_tip", "expression": "K_I", "operation": "last", "source": "solid.crack",
+     "reference": "sqrt(E_strain*J_beam)", "tolerance": 0.02},
+    {"name": "K_to_J", "expression": "K_to_J", "operation": "last", "source": "solid.crack", "reference": 1.0,
+     "tolerance": 0.01},
+    {"name": "J_spread", "expression": "J_spread", "operation": "last", "source": "solid.crack"},
+    {"name": "J_to_G_c", "expression": "J_to_critical", "operation": "last", "source": "solid.crack"}
+  ],
+  "analytic_curves": []
+}

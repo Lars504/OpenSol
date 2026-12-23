@@ -87,17 +87,24 @@ def _interface_facets(ctx, solver, feature_spec) -> tuple:
     return facets[decided], inside[decided]
 
 
-def with_interface_layers(create):
+def with_interface_layers(create, facets_of=None):
     """The physics type's create(ctx, physics_spec, values) whose solver has the dofs along the outlines of its enabled
-    interface features doubled (the materials are applied before create, the features after it)."""
+    interface features doubled (the materials are applied before create, the features after it); facets_of {feature
+    type: function(ctx, solver, feature_spec) -> facets}: further features that split the solid (cracks)."""
+    facets_of = dict(facets_of or {})
+
+    def facets(ctx, solver, feature):
+        if feature.type in facets_of:
+            return facets_of[feature.type](ctx, solver, feature)
+        return _interface_facets(ctx, solver, feature)[0]
+
     @functools.wraps(create)
     def created(ctx, physics_spec, values):
         solver = create(ctx, physics_spec, values)
         features = [feature for feature in physics_spec.features
-                    if feature.enabled and feature.type in INTERFACE_FEATURES]
+                    if feature.enabled and (feature.type in INTERFACE_FEATURES or feature.type in facets_of)]
         if features:
-            solver.split_interfaces(np.unique(np.concatenate([_interface_facets(ctx, solver, feature)[0]
-                                                              for feature in features])))
+            solver.split_interfaces(np.unique(np.concatenate([facets(ctx, solver, feature) for feature in features])))
         return solver
     return created
 
@@ -331,6 +338,21 @@ def _validate_spring(vctx, physics_spec, feature_spec, values):
     return issues
 
 
+def two_displacement_issues(vctx, physics_spec, feature_spec, where, allowed=(_THERMAL_COUPLING,)) -> list:
+    """Error naming the couplings and features of other physics that read one displacement `where` the solid has two."""
+    fluids = [physics.name for physics in vctx.spec.physics for feature in physics.features
+              if feature.enabled and feature.type == _STRUCTURE_COUPLING
+              and (feature.params or {}).get('solid_physics') == physics_spec.name]
+    others = fluids + [coupling.name for coupling in vctx.spec.couplings
+                       if coupling.enabled and physics_spec.name in (coupling.source, coupling.target)
+                       and coupling.type not in allowed]
+    if not others:
+        return []
+    return [Issue('error', feature_path(physics_spec, feature_spec),
+                  f'{feature_spec.type}: the solid has two displacements {where}, which {", ".join(others)} cannot '
+                  f'read; only {" and ".join(allowed)} work{"" if len(allowed) > 1 else "s"} with it')]
+
+
 def _interface_issues(vctx, physics_spec, feature_spec, values) -> list:
     path = feature_path(physics_spec, feature_spec)
     issues = _common_issues(vctx, physics_spec, feature_spec)
@@ -342,16 +364,7 @@ def _interface_issues(vctx, physics_spec, feature_spec, values) -> list:
     if shared:
         issues.append(Issue('error', path, f"{', '.join(shared)} is both selected and in against: name the two bodies "
                                            'separately'))
-    fluids = [physics.name for physics in vctx.spec.physics for feature in physics.features
-              if feature.enabled and feature.type == _STRUCTURE_COUPLING
-              and (feature.params or {}).get('solid_physics') == physics_spec.name]
-    others = fluids + [coupling.name for coupling in vctx.spec.couplings
-                       if coupling.enabled and physics_spec.name in (coupling.source, coupling.target)
-                       and coupling.type != _THERMAL_COUPLING]
-    if others:
-        issues.append(Issue('error', path, f'{feature_spec.type}: the solid has two displacements on the interface, '
-                                           f"which {', '.join(others)} cannot read; only {_THERMAL_COUPLING} works "
-                                           'with it'))
+    issues += two_displacement_issues(vctx, physics_spec, feature_spec, 'on the interface')
     if values['specify'] == _TYPED and not (values['k_normal'] or values['k_tangential']):
         issues.append(Issue('error', path, 'k_normal and k_tangential are both 0: the bodies are not connected (leave '
                                            'a gap between them instead)'))

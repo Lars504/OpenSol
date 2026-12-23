@@ -145,6 +145,8 @@ class SurfaceTermSolid:
 class LinearSurfaceTerms(SurfaceTermSolid):
     """FEMSolidCommon's part: every hook returns at once without a term."""
 
+    cracks = ()   # fracture.Crack of the crack features (triangles)
+
     def _interfaces_split(self) -> None:
         origin = self.system.interface_split.origin
         held_axial = getattr(self, '_held_axial', None)   # triangles: the guided modes' W holds
@@ -166,9 +168,9 @@ class LinearSurfaceTerms(SurfaceTermSolid):
 
     def _refuse_newton_terms(self) -> None:
         """Newton tangents of the linear solids know no surface term (geometric nonlinearity, duffing coefficients, an
-        electrostatic transducer)."""
-        if self.system.surface_terms:
-            raise ValueError(f'{self._label()}: spring supports and interface layers are not in the Newton tangent of '
+        electrostatic transducer) and no crack."""
+        if self.system.surface_terms or self.cracks:
+            raise ValueError(f'{self._label()}: springs, interface layers and cracks are not in the Newton tangent of '
                              'this solid (geometric_nonlinearity, duffing_coefficients, electrostatic_transducer): use '
                              'a nonlinear_solid type or remove them')
 

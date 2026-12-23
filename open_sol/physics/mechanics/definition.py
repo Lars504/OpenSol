@@ -72,6 +72,7 @@ from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALL
                                    eigen_basis_counts, eigen_device_items, eigen_host_direct, factor_fill,
                                    harmonic_pencil_items, host_factor_items, linear_factor_items, pattern_sum_stream,
                                    split_eigen_items, split_linear_items)
+from .definition_fracture import CRACK_FEATURE, crack_facets, crack_feature
 from .definition_interface_layer import (SPRING_FEATURE, elastic_layer_feature, spring_held, spring_support_feature,
                                          with_interface_layers)
 from .definition_material_laws import stress_free_temperature_issues
@@ -2586,6 +2587,7 @@ _FEATURES = (
     safety_factor_feature(_BOTH_GRIDS),
     spring_support_feature(TRIANGLE_MESH, _COMPONENT_NAMES),
     elastic_layer_feature(TRIANGLE_MESH),
+    crack_feature(),
     *fatigue_features(TRIANGLE_MESH, 2, _BOTH_GRIDS),
     *frame_features(TRIANGLE_MESH, 2),
     *modal_response_features(TRIANGLE_MESH, 2),
@@ -2721,7 +2723,7 @@ SOLID_MECHANICS = PhysicsType(
                                                                 auto_factorizations={TRIANGLE_MESH: 'cudss'})},
     frequency_sweep_methods=('direct', 'adaptive', 'modal'),   # frequency_response.HarmonicSystem.plan_reduced
     backends=('gpu', 'cpu'),   # cpu: scipy CSR + numpy block-Jacobi twin; modal, guided, piezo solves are host anyway
-    create=with_interface_layers(_create_solid),
+    create=with_interface_layers(_create_solid, {CRACK_FEATURE: crack_facets}),
     validate=_validate_solid,
     memory_estimate=with_dynamics_memory(with_buckling_memory(_memory_estimate, TRIANGLE_MESH, 2), TRIANGLE_MESH, 2),
     time_estimate=with_fatigue_time(with_transducer_time(
@@ -2843,6 +2845,7 @@ def _selftest_cases(registry):
     from .selftests_brillouin_tensor import BRILLOUIN_TENSOR_CASES
     from .selftests_buckling import BUCKLING_CASES
     from .selftests_electrostatic_bias import ELECTROSTATIC_BIAS_CASES
+    from .selftests_fracture import FRACTURE_CASES
     from .selftests_interface_layers import INTERFACE_LAYER_CASES
     from .selftests_modal_response import FRAME_MODAL_CASES_2D
     from .selftests_process_steps import PROCESS_STEP_CASES_2D
@@ -2860,6 +2863,7 @@ def _selftest_cases(registry):
             + STRESS_MEASURE_CASES
             + ELECTROSTATIC_BIAS_CASES
             + INTERFACE_LAYER_CASES
+            + FRACTURE_CASES
             + FRAME_MODAL_CASES_2D
             + PROCESS_STEP_CASES_2D
             + REDUCED_MODEL_CASES_2D
