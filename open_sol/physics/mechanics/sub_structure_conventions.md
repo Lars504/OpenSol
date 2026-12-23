@@ -934,7 +934,7 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   assemblies of `_assemble` (2D: the linear K and the tangent pattern, 3D: the pattern only, K is deferred).
 - Reactions are the end-of-step residual at held dofs (inertia and damping included; `ElasticFEMSystem.accept_solution`
   with `residual=`), never K u - f.
-- 3D (type nonlinear_solid_3d; `nonlinear_solid3d.py`, `contact3d.py`, definition_nonlinear_solid3d.py, registered by
+- 3D (type nonlinear_solid_3d; `nonlinear_solid3d.py`, contact*3d.py, definition_nonlinear_solid3d.py, registered by
   definition_nonlinear_solid.register): a subclass of the 2D physics on tetrahedra (fem.finite_strain3d). Only
   `_assemble`, features, outputs and probes are 3D; `_newton`, `_march`, `_increment`, `_dynamic_increment` and
   `_commit` are the 2D ones (edit them dimension-free: loads are (unit vector, factor) pairs, `system.components`,
@@ -948,12 +948,26 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - 3D contact points are the face nodes with lumped area weights (P2: A / 12 corners, A / 4 edge nodes, not the
   consistent 0 / A / 3: inert corners would leave the front unconstrained); pressure_max is the recovered corner
   pressure, so the P2 corner / edge split never reads as an oscillation.
-- 3D contact is the 2D contact protocol (`RigidPlaneContact3D` only rebinds on faces and writes its own row; extra
-  groups are its scalar `local` dofs, block 3, not `groups`): planes are dimension-free, but friction, disc / bore and
-  contact pairs are 2D only (plane_kernel has no tangent s in 3D; RigidPlaneContact refuses a 3D normal with them,
-  `add_contact_pair` raises, the 3D rigid_contact feature has no such params). Lifting friction to 3D needs a 2D
-  tangent basis (s vector, vector return map) in the protocol. No 3D contact refreshes candidates, so the 3D
-  assembler never sees `set_extra_groups`; the shared settings' contact help mentions friction for both types.
+- 3D contact follows the 2D contact protocol: `RigidPlaneContact3D` (contact3d.py; disc / bore are 2D only) and
+  `MortarContactPair3D` (contact_pair3d.py, search and clipping in contact_search3d.py; `groups` = the pair blocks, then
+  the slave-vertex rows by width). `groups` hold SCALAR dofs (block 3; 2D: vector dofs), blocks are 3 r wide; a pair
+  makes the pattern come from all groups (`coupling_groups`) and lets `set_extra_groups` rebuild it. Features:
+  definition_contact3d.
+- 3D friction is a vector return map (`coulomb_return_3d`, frozen bound): its tangent is symmetric in slip too (D = (b /
+  |q_trial|)(I - e e^T)), so no unsymmetric factorisation; the pressure dependence of the bound stays with the rounds.
+- 3D pairs: multipliers sit on the slave face VERTICES (linear hats) for P1 and P2, and the mean gap divides by the
+  COVERED weight, not the lumped one: a partly covered vertex keeps the pressure of its covered part (2D switches such
+  nodes off). Slip and friction vectors live in the master's reference tangent plane; `accept` carries lambda_T over.
+  Every force term must stay the gradient of a rigid-motion invariant, that is what balances the moment. The mortar
+  cells are frozen in the tangent: finite-difference checks set `frozen_points`.
+- 3D pair geometry: draw a void clearance about one element thick and give it as `contact_offset` (the gap is counted
+  from it). The offset acts like a rigid layer: where the master surface turns by an angle, the bodies slip by offset x
+  angle, so keep it thin with friction. The faces are flat (no averaged normals): the facet sagitta h^2 / (8 R) must be
+  small against the approach. A true overlap beyond the search margin is not seen (it can be the far side of a thin
+  body); an offset larger than the drawn gap by more than the margin stops the solve.
+- Other physics read a pair through `contact_points()` (per integration point: slave / master mesh face, their corner
+  nodes and barycentric coordinates, weight, gap, pressure) and `nodal_state()`; both describe the last converged solve
+  of the run and are not part of `solution_state`.
 
 ## Springs, interface layers, cohesive interfaces (`interface_terms.py`, `interface_solids.py`, `cohesive.py`, `definition_interface_layer.py`; triangles / tetrahedra)
 - Laws, signs and the constrained-film assumption: headers of interface_terms.py and cohesive.py. Side 0 = the

@@ -1,7 +1,7 @@
 """Model-layer definition of the 'nonlinear_solid_3d' physics type (nonlinear_solid3d.NonlinearSolid3DPhysics on
 tetrahedron meshes): the settings of nonlinear_solid without its 2D geometry, 3D features (supports, time-dependent
-prescribed displacements and loads, rigid-plane contact on faces, point probes), validation, estimates and the
-self-test loader. Registered by definition_nonlinear_solid.register."""
+prescribed displacements and loads, contact on faces (definition_contact3d), point probes), validation, estimates and
+the self-test loader. Registered by definition_nonlinear_solid.register."""
 import math
 
 from ...core import time_estimate as te
@@ -16,10 +16,10 @@ from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType
                              SolverRole, feature_path)
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .constitutive import FULL, INELASTIC
-from .contact import CONTACT_METHODS
 from .definition3d import _TET_FILL_FACTOR, _TET_LU_TIME_SCALE, _solid_fraction
 from .definition_common import (background_context, material_issues, plain_value, solid_study, support_result,
                                 union_masks)
+from .definition_contact3d import CONTACT_FEATURES_3D
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, factor_fill, host_factor_items,
                                    linear_factor_items)
 from .definition_interface_layer import (SPRING_FEATURE, cohesive_interface_feature, elastic_layer_feature,
@@ -51,6 +51,11 @@ _POINT_BYTES = 2500                   # host bytes held per quadrature point of 
 _MATERIAL_STREAM_BYTES = 20_000
 _POINT_CALLS = 200                    # numpy calls per Newton iteration and element chunk (guess)
 _CHUNK_ELEMENTS = 1000                # fem.assembly3d.CHUNK_ELEMENTS (the assembler's chunks)
+# contact pairs: scalar dofs coupled to one slave vertex (P1, P2) and slave vertices _PAIR_VERTEX_GUESS x
+# n_elements^(2/3) (guesses: meshes of similar size, a contact face about as large as a side of a cube of the elements)
+_PAIR_ROW_WIDTH = (24, 80)
+_PAIR_VERTEX_GUESS = 0.3
+_PAIR_ROW_PASSES = 6                  # float64 passes over those rows per tangent (blocks, sum into the data; guess)
 _LOCKING_RATIO = 1e3                  # bulk / shear modulus above which P2 tetrahedra lock noticeably (guess)
 
 # 'linear' role: sparse_direct Cholesky of every Newton tangent (symmetric, as nonlinear_solid). 'auto' on the gpu =
@@ -102,27 +107,6 @@ def _apply_body_force(ctx, solver, feature_spec, values, selection):
                           *(_time_function(ctx, values[f'f_{axis}']) for axis in _AXES))
 
 
-def _apply_contact(ctx, solver, feature_spec, values, selection):
-    motions = [_time_function(ctx, values[f'motion_{axis}']) for axis in _AXES]
-    return solver.add_contact(feature_spec.name, ctx.boundary_faces(feature_spec.selection),
-                              tuple(ctx.eval_scalar(values[f'point_{axis}']) for axis in _AXES),
-                              tuple(ctx.eval_scalar(values[f'normal_{axis}']) for axis in _AXES),
-                              lambda t: tuple(motion(t) for motion in motions), values['penalty_factor'],
-                              values['method'])
-
-
-def _contact_result(session, solver, contact, feature_spec, options):
-    return solver.contact_table(contact)
-
-
-def _validate_contact(vctx, physics_spec, feature_spec, values):
-    normal = [plain_value(values.get(f'normal_{axis}'), vctx.parameters) for axis in _AXES]
-    if None not in normal and math.hypot(*normal) == 0.0:
-        return [Issue('error', feature_path(physics_spec, feature_spec), 'the plane normal (normal_x, normal_y, '
-                                                                          'normal_z) is zero')]
-    return []
-
-
 def _validate_displacement(vctx, physics_spec, feature_spec, values):
     if all(values.get(f'u_{axis}') is None for axis in _AXES):
         return [Issue('error', feature_path(physics_spec, feature_spec), 'displacement holds nothing: set u_x, u_y '
@@ -148,11 +132,6 @@ def _time_displacement(axis):
     return Param(f'u_{axis}', 'float', None, label=f'Displacement {axis}', unit='m', optional=True,
                  time_dependent=True, help='Prescribed displacement component (may use t [s]); empty leaves it free.',
                  tip=f'Displacement along {axis} (may vary with time t); empty leaves this direction free.')
-
-
-def _plane_param(name, default, label, help_text, tip):
-    return Param(name, 'float', default, label=label, unit='m' if name.startswith('point') else '1', help=help_text,
-                 tip=tip)
 
 
 _SUPPORT_TEXT = ("Result 'table' [feature, F_x, F_y, F_z] (extras F_x, F_y, F_z): the force the support exerts on the "
@@ -200,41 +179,7 @@ _FEATURES = (
                 description='Body force per reference volume on the selected elements (void elements drop it); '
                             'expressions of t evaluated at the end of each step. Several add.',
                 apply=_apply_body_force, grids=(TETRAHEDRON_MESH,)),
-    FeatureType('rigid_contact', 'Rigid contact (plane)', 'boundary_condition', 'boundary', result_kind='table',
-                params=(*(_plane_param(f'point_{axis}', 0.0, f'Plane point {axis}',
-                                       'A point of the rigid plane at t = 0.', f'Point on the plane, {axis}.')
-                          for axis in _AXES),
-                        *(_plane_param(f'normal_{axis}', 1.0 if axis == 'z' else 0.0, f'Normal {axis}',
-                                       'Plane normal pointing towards the solid (normalised).',
-                                       f'Normal of the plane, towards the solid, {axis}.') for axis in _AXES),
-                        *(_time_param(f'motion_{axis}', f'Plane motion {axis}', 'm', 0.0,
-                                      f'Rigid translation of the plane along {axis} (may use t; stationary: ramped '
-                                      'over load_steps).', f'How far the plane has moved along {axis}.')
-                          for axis in _AXES),
-                        Param('method', 'choice', 'penalty', label='Method', choices=CONTACT_METHODS,
-                              choice_labels=(('penalty', 'Penalty'), ('augmented_lagrangian', 'Augmented Lagrangian')),
-                              help='penalty: p = eps <-g> (penetration p / eps remains); augmented_lagrangian: Uzawa '
-                                   'rounds p = <lambda - eps g> until the pressures settle (contact_iterations, '
-                                   'contact_tolerance): the penetration vanishes.',
-                              tip='How the no-penetration condition is enforced.'),
-                        Param('penalty_factor', 'float', 100.0, label='Penalty factor', unit='1', min=0.0,
-                              min_exclusive=True,
-                              help='eps = penalty_factor x the largest youngs_modulus / the mean size (side of the '
-                                   'equilateral triangle of the same area) of the contact faces at the node [Pa/m]. '
-                                   'Larger: less penetration, harder Newton.',
-                              tip='Stiffness of the contact penalty relative to the material.')),
-                summary='Keeps the selected faces from passing through a rigid plane that may move (frictionless).',
-                description='Frictionless contact of the selected outer faces / object interface faces with the '
-                            'half-space behind a rigid plane through (point_x, point_y, point_z) + motion(t) with '
-                            'normal (normal_x, normal_y, normal_z) towards the solid: gap g = (x - x_plane) . n at the '
-                            'nodes of the deformed faces (lumped area weights: P1 A / 3 per corner, P2 A / 12 per '
-                            'corner and A / 4 per edge node), pressure p = eps <-g> (penalty) or <lambda - eps g> '
-                            '(augmented Lagrangian), traction p n on the solid. A solid held only by contact is '
-                            "refused at assembly: hold or prescribe it elsewhere. Result 'table' [feature, F_x, F_y, "
-                            'F_z, F_n, gap_min, pressure_max, contact_area] of the last solve (the force of the plane '
-                            'on the solid, N; gap m; pressure Pa, the corner pressure recovered from the nodal '
-                            'forces; contact_area the active lumped area, m^2) with the same extras.',
-                apply=_apply_contact, result=_contact_result, validate=_validate_contact, grids=(TETRAHEDRON_MESH,)),
+    *CONTACT_FEATURES_3D,
     *material_features(TETRAHEDRON_MESH, FIELD_INFOS_3D, ELEMENT_OUTPUTS_3D),
     FeatureType('solid_probe', 'Solid probe', 'probe', 'point',
                 params=(Param('component', 'choice', 'u_abs', label='Quantity', choices=tuple(FIELD_INFOS_3D),
@@ -369,10 +314,15 @@ def _dynamic(context, settings_values) -> bool:
             and settings_values.get('time_integration') in DYNAMIC_INTEGRATIONS)
 
 
+def _pair_row_entries(order, mesh) -> float:
+    """Tangent entries of the slave-vertex rows of one contact pair (guess: _PAIR_ROW_WIDTH, _PAIR_VERTEX_GUESS)."""
+    return _PAIR_VERTEX_GUESS * float(mesh.n_elements) ** (2.0 / 3.0) * (3 * _PAIR_ROW_WIDTH[order - 1]) ** 2
+
+
 def _memory_estimate(settings_values, mesh, context):
     """Host: the tangent pattern, its data and the free-dof copy, the block scatter slots of the element chunks, the
-    point data of a Newton iteration (+ the full mass / damping copies of the dynamic schemes) and a host factor; a
-    cuDSS factor (refreshed per Newton tangent) on the device."""
+    rows of contact pairs, the point data of a Newton iteration (+ the full mass / damping copies of the dynamic
+    schemes) and a host factor; a cuDSS factor (refreshed per Newton tangent) on the device."""
     context = background_context(context, context.physics_spec)
     order = element_order(settings_values)
     unknowns, entries, elements, points = _counts(settings_values, mesh, context.spec)
@@ -386,6 +336,10 @@ def _memory_estimate(settings_values, mesh, context):
     if linear_elastic_only(context.physics_spec, settings_values):
         host_items.append(('nonlinear solid 3D: kept elastic stiffness values (host float64)',
                            FLOAT64_BYTES * entries))
+    for feature in _contact_features(context):
+        if feature.type == 'contact_pair':
+            host_items.append((f"nonlinear solid 3D: contact pair '{feature.name}' slave-vertex tangent rows (host, "
+                               'guess)', int((INT32_BYTES + FLOAT64_BYTES) * _pair_row_entries(order, mesh))))
     if _dynamic(context, settings_values):
         host_items.append(('nonlinear solid 3D: mass and damping matrices (host CSR)',
                            4 * FLOAT64_CSR_ENTRY_BYTES * entries))
@@ -428,7 +382,8 @@ def _time_estimate(settings_values, mesh, context):
     """Per increment _NEWTON_ITERATIONS_GUESS host assemblies and 'linear' tangent factorisations with one solve each, x
     _CONTACT_ROUNDS_GUESS when a contact runs rounds; linear_elastic: products of the kept K, without contact one solve
     per increment on the run's one factor. Stationary: load_steps increments, time_dependent: one per time_step
-    (per_step). Step halvings are not counted."""
+    (per_step). A contact pair adds its rows per tangent and a new pattern and cuDSS plan per increment. Step
+    halvings are not counted."""
     context = background_context(context, context.physics_spec)
     order = element_order(settings_values)
     unknowns, entries, elements, points = _counts(settings_values, mesh, context.spec)
@@ -444,14 +399,28 @@ def _time_estimate(settings_values, mesh, context):
                          te.PythonCalls(_POINT_CALLS))
     else:
         iteration_ops = _tangent_ops(order, entries, elements, points)
-    items = (te.TimeItem('nonlinear solid 3D: Newton assembly (material model, internal force, tangent)', 'iteration',
+    items = [te.TimeItem('nonlinear solid 3D: Newton assembly (material model, internal force, tangent)', 'iteration',
                          iterations, 'guess', iteration_ops, per_step=stepping,
-                         counter=('solvers', context.name, 'counters', 'newton_iterations')),)
+                         counter=('solvers', context.name, 'counters', 'newton_iterations'))]
+    n_pairs = sum(feature.type == 'contact_pair' for feature in _contact_features(context))
+    if n_pairs:
+        rows = n_pairs * _pair_row_entries(order, mesh)
+        items.append(te.TimeItem('nonlinear solid 3D: contact pair tangent rows', 'iteration', solves, 'guess',
+                                 (te.HostStream(_PAIR_ROW_PASSES * FLOAT64_BYTES * rows), te.PythonCalls(_POINT_CALLS)),
+                                 per_step=stepping))
+        # changed candidates at the start of an increment (the first pattern is built with the model)
+        ops = (te.HostStream(FEM_ASSEMBLY_BYTES_PER_COO * ((3 * _NODES_PER_ELEMENT[order]) ** 2 * elements + rows)),
+               te.PythonCalls(FEM_ASSEMBLY_CALLS))
+        if elastic:
+            ops += _tangent_ops(order, entries, elements, points)
+        items.append(te.TimeItem('nonlinear solid 3D: tangent pattern of changed contact candidates', 'setup',
+                                 increments, 'guess', ops, per_step=stepping))
     dt_limit = float(settings_values.get('time_step') or math.inf) if stepping else math.inf
-    return te.combine((te.TimeEstimate(items, dt_limit=dt_limit), context.solver_work(
+    return te.combine((te.TimeEstimate(tuple(items), dt_limit=dt_limit), context.solver_work(
         'linear', unknowns=float(unknowns), nnz=float(entries), value_bytes=FLOAT64_BYTES, dimensions=3,
         solves=solves, solves_kind='guess', factorizations=1.0 if linear else solves, factorizations_kind='guess',
-        per_step=stepping, factorizations_per_step=stepping and not linear, factor_scale=_TET_LU_TIME_SCALE[order],
+        per_step=stepping, factorizations_per_step=stepping and not linear, plans=increments if n_pairs else 1.0,
+        plans_per_step=stepping and bool(n_pairs), factor_scale=_TET_LU_TIME_SCALE[order],
         solve_scale=_TET_LU_TIME_SCALE[order])))
 
 
@@ -465,7 +434,7 @@ NONLINEAR_SOLID_3D = PhysicsType(
     default_instance_name='structure',
     group='structural',
     dimensions=(3,),
-    summary='Large deformation, plasticity, creep, thermal expansion, contact with a rigid plane and dynamics with '
+    summary='Large deformation, plasticity, creep, thermal expansion, contact and dynamics with '
             'inertia of a 3D solid on a tetrahedron mesh.',
     description='3D nonlinear solid on tetrahedra, P1 / P2 (straight elements): a material law per domain (setting '
                 'material_model for all, feature material_model for some: linear elastic, neo-Hookean, Mooney-Rivlin, '
@@ -475,7 +444,8 @@ NONLINEAR_SOLID_3D = PhysicsType(
                 'dT and temperature factors of the yield stress, hardening and creep rate (temperature_change '
                 'features, heat_solid_thermal_strain), total-Lagrangian Newton with the consistent tangent on one '
                 'fixed sparse pattern and recursive halving of failed increments; '
-                'frictionless contact of faces with rigid moving planes (penalty or augmented Lagrangian); '
+                'contact of faces with rigid moving planes and between two bodies (mortar), penalty or augmented '
+                'Lagrangian, with Coulomb friction; '
                 'stationary: load_steps increments; time_dependent: quasi-static steps (history, creep) or implicit '
                 'dynamics with the consistent mass and Rayleigh damping (Newmark average acceleration, '
                 'generalized-alpha). Outputs: u (nodal), v (dynamics), Cauchy stress, von Mises, principal stresses, '
@@ -486,7 +456,7 @@ NONLINEAR_SOLID_3D = PhysicsType(
                 'temperature change per element. A coupled time_dependent run uses '
                 'the temperature of the heat physics one step earlier (first order in the time step). No mean '
                 'dilatation or mixed formulation: linear tetrahedra lock in plastic, creep and nearly incompressible '
-                'deformation (quadratic is the default). Not here: friction, self-contact, follower loads, '
+                'deformation (quadratic is the default). Not here: self-contact, adhesion, follower loads, '
                 'anisotropic elasticity, a youngs_modulus of the temperature, the heat of plastic work and curved (P2 '
                 'geometry) elements (solid_mechanics_3d covers the linear small-strain studies, its '
                 'geometric_nonlinearity the elastic large-deflection statics).',
@@ -511,9 +481,10 @@ NONLINEAR_SOLID_3D = PhysicsType(
 
 
 def _selftest_cases():
+    from .selftests_contact3d import CONTACT_3D_CASES
     from .selftests_nonlinear_solid3d import NONLINEAR_SOLID_3D_CASES
     from .selftests_stress_measures import NONLINEAR_STRESS_MEASURE_CASES_3D
-    return NONLINEAR_SOLID_3D_CASES + NONLINEAR_STRESS_MEASURE_CASES_3D
+    return NONLINEAR_SOLID_3D_CASES + CONTACT_3D_CASES + NONLINEAR_STRESS_MEASURE_CASES_3D
 
 
 def register(registry):

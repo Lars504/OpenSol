@@ -28,7 +28,7 @@ class FiniteStrainAssembler3D:
     fixed block tangent pattern restricted to `free` (bool over the 3 n vector dofs); extra_groups: scalar dof arrays
     (k, r) of further blocks (k, 3 r, 3 r) summed on the same pattern (contact faces of solid elements), added by
     add_blocks with group index len(chunks) + j. coupling_groups: some of them join dofs that share no element
-    (interface layers): the pattern is built from every group instead of the kept element pattern."""
+    (interface layers, contact pairs): the pattern is built from every group instead of the kept element pattern."""
 
     def __init__(self, dofs, elements, free=None, extra_groups=(), coupling_groups=False):
         if dofs.family != 'lagrange' or dofs.order not in (1, 2):
@@ -62,12 +62,18 @@ class FiniteStrainAssembler3D:
         self._offsets = np.concatenate([[0], np.cumsum([len(chunk) * self.n_rule for chunk in self.chunks])])
         self.n_points = int(self._offsets[-1])
         self.n_groups = len(self.chunks)
+        self._free = free
+        self.set_extra_groups(extra_groups, coupling_groups)
+
+    def set_extra_groups(self, extra_groups, coupling_groups=True) -> None:
+        """Rebuild only the pattern with other extra groups (constructor arguments; contact candidates changed); the
+        point data stay. Data arrays of the old pattern (stiffness, mass, damping) are invalid afterwards."""
         groups = self._scalar_dofs + [np.asarray(group, dtype=np.int64) for group in extra_groups]
         if coupling_groups:
-            self.pattern = FixedPatternCsr(self.n_vector, groups, free=free, block=COMPONENTS)
+            self.pattern = FixedPatternCsr(self.n_vector, groups, free=self._free, block=COMPONENTS)
         else:
-            self.pattern = kept_pattern(mesh, self.n_vector, dofs.element_dofs[self.elements], block=COMPONENTS,
-                                        groups=groups, free=free)
+            self.pattern = kept_pattern(self.dofs.mesh, self.n_vector, self.dofs.element_dofs[self.elements],
+                                        block=COMPONENTS, groups=groups, free=self._free)
 
     # ---- points ----
     def point_elements(self) -> np.ndarray:

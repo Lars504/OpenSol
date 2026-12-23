@@ -7,7 +7,8 @@ Newton solves (augmented Lagrangian, the owner's loop); traction p grad g + q gr
 traction along the obstacle coordinate s. eps = penalty_factor x E_max / h (h the mean length of the contact edges at
 the node), eps_T = tangential_factor x eps. Also the contact protocol both contact classes (this one and
 contact_pair.MortarContactPair) follow, and ContactSearchStale. Planes are dimension-free: contact3d.RigidPlaneContact3D
-(nonlinear_solid_3d) reuses evaluate / round_update / accept on faces, frictionless (no s in 3D). Host numpy."""
+(nonlinear_solid_3d) reuses evaluate (without friction; with it a vector form of its own: no s in 3D), round_update and
+accept on faces, contact_pair3d.MortarContactPair3D the rounds. Host numpy."""
 # Residual R = f_int - f_ext - f_c, f_c = m_a (p grad g + q grad s) per edge node, m_a = int N_a ds the lumped weight
 # (x 2 pi r axisymmetric, reference ring weights: small sliding); tangent d(-f_c) / du = m_a [act eps grad g grad g^T -
 # p H_g + stick eps_T grad s grad s^T - q H_s] (symmetric: the 'linear' role factorises symmetric tangents only).
@@ -97,7 +98,7 @@ def mean_edge_length(local, chords, n_dofs) -> np.ndarray:
 
 def plane_kernel(current, point, normal) -> tuple:
     """(g, grad g, H_g (None: 0), s, grad s, H_s (None)) of a plane through `point` with unit normal at points (..., d);
-    in 3D (d = 3, nonlinear_solid_3d: frictionless) the plane has no single tangent: s = grad s = None."""
+    in 3D (d = 3, contact3d without friction) the plane has no single tangent: s = grad s = None."""
     relative = current - point
     shape = current.shape
     if normal.size != 2:
@@ -147,9 +148,8 @@ class RigidPlaneContact:
             raise ValueError(f"contact '{name}': the plane normal must be a finite nonzero vector, got {tuple(normal)}")
         if shape != 'plane' and not (radius is not None and math.isfinite(float(radius)) and float(radius) > 0.0):
             raise ValueError(f"contact '{name}': a {shape} needs a finite radius > 0, got {radius!r}")
-        if normal.size != 2 and (shape != 'plane' or float(friction) > 0.0):
-            raise ValueError(f"contact '{name}': friction and disc / bore obstacles are 2D only (3D: frictionless "
-                             'planes)')
+        if normal.size != 2 and shape != 'plane':
+            raise ValueError(f"contact '{name}': disc / bore obstacles are 2D only (3D: planes)")
         if not float(penalty_factor) > 0.0:
             raise ValueError(f"contact '{name}': penalty_factor must be > 0, got {penalty_factor!r}")
         if not (math.isfinite(float(friction)) and float(friction) >= 0.0):

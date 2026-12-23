@@ -2,8 +2,8 @@
 nonlinear_solid.NonlinearSolidPhysics (its Newton, step halving, augmented-Lagrangian rounds, quasi-static / Newmark /
 generalised-alpha marching and commit) on vector Lagrange P1 / P2 tetrahedra with the full F (constitutive.py, 9 rows):
 linear elastic, neo-Hookean, Mooney-Rivlin, J2 plasticity, Norton / Garofalo creep, every other law of
-constitutive.LAWS alike, a law per element group with thermal strain (material_points.py); frictionless rigid-plane
-contact on mesh faces (contact3d.py); total-Lagrangian kernels in
+constitutive.LAWS alike, a law per element group with thermal strain (material_points.py); contact of mesh faces with
+rigid planes (contact3d.py) and between bodies (contact_pair3d.py), with Coulomb friction; total-Lagrangian kernels in
 fem.finite_strain3d on one fixed block pattern. Holds, free set, rigid-motion check, tangent factors and reactions by
 system_fem3d.ElasticFEMSystem3D on the full-mesh map (state, outputs and probes on that map; dofs of no solid element
 are neither free nor loaded). Host numpy."""
@@ -15,7 +15,8 @@ are neither free nor loaded). Host numpy."""
 # dynamic; the load ramp stationary / quasi-static), so the system solves on its held factor (one back substitution)
 # while the key (static or dt within REUSE_RTOL) equals the one of its last factorisation and the factor is still held
 # (_tangent_held: any K_ff solve, mass solve or release clears it). No mean dilatation / F-bar: P1 locks for J2, creep
-# and nearly incompressible hyperelastic models (definition warnings); P2 is the default.
+# and nearly incompressible hyperelastic models (definition warnings); P2 is the default. Contact pairs join dofs of
+# different bodies: the pattern is then built from every group, and again where their candidates changed (2D: the same).
 import math
 
 import numpy as np
@@ -31,6 +32,7 @@ from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_lagrange_3d
 from . import constitutive
 from .contact3d import CONTACT_TABLE_COLUMNS_3D, RigidPlaneContact3D
+from .contact_pair3d import MortarContactPair3D
 from .fatigue import FATIGUE_FIELDS, fatigue_field, record_fatigue
 from .nonlinear_solid import NonlinearSolidPhysics, _constant, _NotConverged
 from .safety import SAFETY_FIELDS, checked_fields, point_stress_samples, require_solution
@@ -117,9 +119,9 @@ class _NonlinearSystem3D(ElasticFEMSystem3D):
 class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
     """See the module docstring. Features: hold_faces (prescribed u_x / u_y / u_z as callables of t, None = free),
     add_traction (nominal, per reference area, fixed direction, on mesh faces), add_body_force (per reference volume),
-    add_contact (RigidPlaneContact3D on mesh faces), add_probe_at and the 2D add_material_model,
-    add_temperature_change, add_average; reaction(region) of a SupportRegion [N]. material_parameters,
-    temperature_factors, reference_temperature: as in 2D."""
+    add_contact (RigidPlaneContact3D on mesh faces), add_contact_pair (MortarContactPair3D), add_probe_at and the 2D
+    add_material_model, add_temperature_change, add_average; reaction(region) of a SupportRegion [N].
+    material_parameters, temperature_factors, reference_temperature: as in 2D."""
 
     element_outputs = ELEMENT_OUTPUTS_3D
 
@@ -210,18 +212,27 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
                                   tuple(value if callable(value) else _constant(value) for value in (f_x, f_y, f_z))))
         self._dirty = True
 
-    def add_contact(self, name, faces, point, normal, motion, penalty_factor, method) -> RigidPlaneContact3D:
+    def add_contact(self, name, faces, point, normal, motion, penalty_factor, method, friction=0.0,
+                    tangential_factor=1.0) -> RigidPlaneContact3D:
         """A rigid plane through `point` with outward normal `normal` (towards the solid), moved by motion(t) -> (dx,
-        dy, dz) [m], against the solid's mesh faces (contact3d.RigidPlaneContact3D)."""
-        contact = RigidPlaneContact3D(name, faces, point, normal, motion, penalty_factor, method)
+        dy, dz) [m], against the solid's mesh faces, Coulomb friction coefficient `friction`
+        (contact3d.RigidPlaneContact3D)."""
+        contact = RigidPlaneContact3D(name, faces, point, normal, motion, penalty_factor, method, friction=friction,
+                                      tangential_factor=tangential_factor)
         self.contacts.append(contact)
         self._dirty = True
         return contact
 
-    def add_contact_pair(self, name, slave_edges, master_edges, penalty_factor, method, friction=0.0,
-                         tangential_factor=1.0, search_distance=None):
-        raise NotImplementedError(f'{self._label()}: contact pairs (mortar) are 2D only; 3D has frictionless rigid '
-                                  'planes (add_contact)')
+    def add_contact_pair(self, name, slave_faces, master_faces, penalty_factor, method, friction=0.0,
+                         tangential_factor=1.0, search_distance=None, contact_offset=0.0) -> MortarContactPair3D:
+        """Mortar contact of the solid's slave mesh faces against its master mesh faces (two bodies of this physics,
+        apart by a void clearance; contact_offset [m]: the gap at which they touch; contact_pair3d)."""
+        contact = MortarContactPair3D(name, slave_faces, master_faces, penalty_factor, method, friction=friction,
+                                      tangential_factor=tangential_factor, search_distance=search_distance,
+                                      contact_offset=contact_offset)
+        self.contacts.append(contact)
+        self._dirty = True
+        return contact
 
     def add_probe_at(self, point, component='u_abs') -> FieldProbe:
         """Record an output at (x, y, z) [m] (nodal fields interpolated, element fields of the containing element) at
@@ -241,10 +252,10 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
         return 'N'
 
     def contact_table(self, contact) -> dict:
-        """Result table of a rigid_contact feature (contact3d.CONTACT_TABLE_COLUMNS_3D)."""
+        """Result table of a rigid_contact / contact_pair feature (contact3d.CONTACT_TABLE_COLUMNS_3D)."""
         row = contact.table_row()
         return {'kind': 'table', 'columns': list(CONTACT_TABLE_COLUMNS_3D),
-                'units': ['', 'N', 'N', 'N', 'N', 'm', 'Pa', 'm^2'], 'rows': [row],
+                'units': ['', 'N', 'N', 'N', 'N', 'm', 'Pa', 'm^2', 'N', 'm^2'], 'rows': [row],
                 **dict(zip(CONTACT_TABLE_COLUMNS_3D[1:], row[1:]))}
 
     # --- assembly ----------------------------------------------------------------
@@ -273,8 +284,8 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
         self._solid, self._youngs_max = solid, float(youngs[solid].max())
         self._bind_contacts()
         assembler = FiniteStrainAssembler3D(full, solid, free=system.free,
-                                            extra_groups=[contact.local for contact in self.contacts],
-                                            coupling_groups=system.interface_split is not None)
+                                            extra_groups=self._contact_groups(),
+                                            coupling_groups=system.interface_split is not None or self._has_pairs)
         self._assembler = assembler
         self._assign_materials(youngs, poisson)
         system.linear_solver.positive_definite = not (self._maybe_indefinite()   # a softening interface: LDL^T
@@ -313,8 +324,15 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
             contact.bind(self.system.full, self._solid, self._youngs_max)
         self._refuse_split_contacts()
 
+    @property
+    def _has_pairs(self) -> bool:
+        return any(isinstance(contact, MortarContactPair3D) for contact in self.contacts)
+
     def _contacts_rebound(self) -> None:
-        """The faces of a rigid plane do not change: the pattern and its matrices stay."""
+        """The faces of rigid planes and interface layers do not change: the pattern and its matrices stay without a
+        contact pair."""
+        if self._has_pairs:
+            super()._contacts_rebound()
 
     # --- solves --------------------------------------------------------------------
 
