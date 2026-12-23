@@ -651,6 +651,7 @@ no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); fil
   tetrahedron meshes, prestress / damped modes / complex records, geometric nonlinearity (held factor, device
   tangents), linear buckling, nonlinear_solid / nonlinear_solid_3d (material laws, dynamics, contact), beam (1D),
   springs to ground, thin elastic layers and cohesive interfaces (doubled dofs),
+  acceleration, centrifugal and Coriolis loads, random vibration and shock from superposed modes,
   frame (2D / 3D), plate (Mindlin), shell (flat facets on flat / cylindrical surfaces, large
   deflection), layered sections of both (film stress, thermal strain, piezoelectric layers), thermoelastic damping,
   fatigue life (cycle counting, life laws),

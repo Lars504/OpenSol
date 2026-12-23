@@ -112,6 +112,8 @@ from .definition_electromechanical import (electromechanical_coupling_feature, p
                                           transducer_feature)
 from .definition_quantum_mech import feedback_cooling_feature, mechanical_bath_feature
 from .definition_fatigue import fatigue_features, fatigue_issues, with_fatigue_time
+from .definition_modal_response import modal_field_issues, modal_response_features
+from .definition_rotating_frame import frame_features
 from .definition_safety import derived_field_issues, safety_factor_feature
 from .modal import EXTRA_EIGENVALUES
 from .renderer import SolidRenderer
@@ -124,6 +126,7 @@ from .solver_common import SupportRegion
 from .solver_fem import DISCRETIZATIONS, SolidMechanicsFEMPhysics
 from .piezo_triangles import PiezoSolidFEMPhysics
 from .fatigue import FATIGUE_FIELD_INFOS
+from .modal_superposition import MODAL_FIELD_INFOS
 from .safety import SAFETY_FIELD_INFOS
 from .stress_measures import STRESS_MEASURES_2D
 from .structural_dynamics import DYNAMIC_FIELD_INFOS_2D, DYNAMIC_FIELDS_2D
@@ -1148,6 +1151,7 @@ def _validate_solid(vctx, physics_spec, settings_values):
                     'guided (2.5D) modes' if axial_wavenumber is not None or guided_by_study else '')
     issues.extend(derived_field_issues(vctx, physics_spec, STRESS_MEASURES_2D, shear_reason))
     issues.extend(fatigue_issues(vctx, physics_spec, shear_reason))
+    issues.extend(modal_field_issues(vctx, physics_spec, 2))
     issues.extend(_formulation_issues(vctx, physics_spec, settings_values, path, axial_wavenumber))
     # azimuthal order 1: the sideways translation and tilt need the planar u_x / u_y rule; m >= 2 and a clamped PML ring
     # leave no rigid motion
@@ -2580,6 +2584,8 @@ _FEATURES = (
     spring_support_feature(TRIANGLE_MESH, _COMPONENT_NAMES),
     elastic_layer_feature(TRIANGLE_MESH),
     *fatigue_features(TRIANGLE_MESH, 2, _BOTH_GRIDS),
+    *frame_features(TRIANGLE_MESH, 2),
+    *modal_response_features(TRIANGLE_MESH, 2),
     thermoelastic_damping_feature(_BOTH_GRIDS, 'plane strain, plane stress or axisymmetric'),
     mechanical_bath_feature(_BOTH_GRIDS, 'plane strain, plane stress or axisymmetric (tensor meshes: no guided or '
                                          'piezoelectric modes with temperature_physics)'),
@@ -2597,7 +2603,7 @@ _FEATURES = (
 )
 
 _FIELD_INFOS = (*SolidRenderer.field_infos.values(), *DYNAMIC_FIELD_INFOS_2D.values(), *SAFETY_FIELD_INFOS.values(),
-                *FATIGUE_FIELD_INFOS.values())
+                *FATIGUE_FIELD_INFOS.values(), *MODAL_FIELD_INFOS[2].values())
 # om_integrand, the imaginary parts, the energy densities and the derived stress measures: not in state()
 _STATE_FIELD_INFOS = tuple(info for info in _FIELD_INFOS
                            if not (info.requires_study or info.on_request) and info.name not in ENERGY_DENSITY_FIELDS)
@@ -2831,6 +2837,7 @@ def _selftest_cases(registry):
     from .selftests_buckling import BUCKLING_CASES
     from .selftests_electrostatic_bias import ELECTROSTATIC_BIAS_CASES
     from .selftests_interface_layers import INTERFACE_LAYER_CASES
+    from .selftests_modal_response import FRAME_MODAL_CASES_2D
     from .selftests_dynamics import DYNAMICS_CASES_2D
     em_types = tuple(sorted(physics_type.name for physics_type in registry.physics_types()
                             if physics_type.family == _EM_FAMILY))
@@ -2844,6 +2851,7 @@ def _selftest_cases(registry):
             + STRESS_MEASURE_CASES
             + ELECTROSTATIC_BIAS_CASES
             + INTERFACE_LAYER_CASES
+            + FRAME_MODAL_CASES_2D
             + optomechanics_cases(em_types)
             + backend_cases(em_types))
 

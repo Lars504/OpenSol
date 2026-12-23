@@ -364,6 +364,8 @@ class DynamicSolid:
         """Density, stiffness, loss or viscosity changes rebuild the dynamic operators at the next step."""
         if set(names) & {*DENSITY_SCHEMA, *STIFFNESS_ARRAYS, *LOSS_ARRAYS, *VISCOELASTIC_ARRAYS}:
             self._dynamics_dirty = True
+        if self.inertial_loads is not None and set(names) & {*DENSITY_SCHEMA}:
+            self.inertial_loads.forget_mass()
 
     @property
     def dynamic(self) -> bool:

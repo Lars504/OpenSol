@@ -54,6 +54,7 @@ from .pml2d import DEFAULT_PML_REFLECTION, check_ring, elastic_pml_ring, ring_on
 from .plate_shell_dynamics import validated_check
 from .renderer import SolidRenderer
 from .fatigue import FATIGUE_FIELDS, fatigue_field, record_fatigue, reset_fatigue
+from .modal_superposition import MODAL_FIELDS, modal_field, shown_modal_fields
 from .safety import SAFETY_FIELDS, StressSamples, shown_field
 from .solver import (GENERALIZED_PLANE_STRAIN, GEOMETRIES, OUT_OF_PLANE_CONDITIONS, PLANE_STRAIN, PLANE_STRESS,
                      PhysicsDriveHooks, refuse_reduced_drive_columns)
@@ -369,6 +370,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             self._held_axial[ids] = True
         self._reset_dynamics()   # time followers, initial values, the integrator
         self.electrostatic_bias = None   # electrostatic_bias.ElectrostaticBias (feature electrostatic_transducer)
+        self.inertial_loads, self.modal_results = None, ()   # their features (add_frame_load, add_modal_result)
 
     def _hold_axis(self):
         """Regularity on the axis (x_lo): m = 0 u_r = 0; m = 1 u_z = 0 and u_phi = -u_r (tied); m >= 2 every
@@ -1682,6 +1684,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             return self._p0_dofs(), shown_field(component, self._utilisation())
         if component in FATIGUE_FIELDS:
             return self._p0_dofs(), fatigue_field(self, component)
+        if component in MODAL_FIELDS:
+            return self.system.full_dofs, modal_field(self, component)
         if (component in OUTPUT_ARRAYS or component in _IMAG_FIELDS or component in _CENTROID_FIELDS
                 or component in DYNAMIC_FIELDS_2D):
             self._ensure_outputs((component,))
@@ -1699,6 +1703,10 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             return xp.asarray(shown_field(component, self._utilisation()), dtype=DTYPE)[self._window_device]
         if component in FATIGUE_FIELDS:
             return xp.asarray(fatigue_field(self, component), dtype=DTYPE)[self._window_device]
+        if component in MODAL_FIELDS:   # of the nodal values
+            centroids = (modal_field(self, component)[self.system.full_dofs.element_dofs]
+                         @ lagrange_basis(self.order, CENTROID)[0][0])
+            return xp.asarray(np.where(self._solid, centroids, 0.0), dtype=DTYPE)[self._window_device]
         if component in STRESS_MEASURES_2D:   # of the centroid stresses
             refuse_missing_shear(self, component)
             self._ensure_outputs(STRESS_COMPONENTS_2D)
@@ -1959,6 +1967,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         # centroid rule; without a ring every member is a window element)
         body = np.where((self._solid & self._window_elements)[:, None], self._body_force + coupled, 0.0)
         load += assemble_body_load(dofs, body[:, 0], body[:, 1], axisymmetric=axisymmetric)
+        if self.inertial_loads is not None:   # acceleration_load, centrifugal_load
+            load += self.inertial_loads.vector()
         return load
 
     def _point_outputs(self, elements, strains, thermal, points=None, prestress=False, energy_scale=0.5,
@@ -2271,6 +2281,7 @@ class SolidFEMRenderer(SolidRenderer):
         super().__init__(physics)
         if physics.dynamic:
             self.field_infos = {**self.field_infos, **DYNAMIC_FIELD_INFOS_2D}
+        self.field_infos = {**self.field_infos, **shown_modal_fields(physics, 2)}
 
     def device_field(self, component: str):
         self.field_info(component)

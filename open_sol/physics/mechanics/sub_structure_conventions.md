@@ -649,6 +649,23 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Complex records: frequency_probe -> `HarmonicProbeRecord` (`_record_harmonic`); while a response is shown a support's
   result is `frequency_response.reaction_table`. u_*_im fields are `requires_study` frequency_response, not in state().
 
+## Accelerated and turning frames, superposed modes (`rotating_frame.py`, `modal_superposition.py`, `random_vibration.py`, `shock_spectrum.py`, `definition_rotating_frame.py`, `definition_modal_response.py`; FEM solids)
+- Equations and signs: file headers. Displacements are relative to the frame, whose supports move with it; the value
+  entered is the acceleration of the FRAME (gravity along -y is a_y = +9.81), the force is -M times the nodal
+  acceleration field.
+- `_external_load` adds `inertial_loads.vector()`: every study that reads the external load (static, harmonic drive,
+  time steps, Newton, prestress) has it at once. `InertialLoads` keeps its own mass until the assembly or the density
+  changes (`forget_mass`). The features enter through `add_frame_load` / `add_modal_result`, which refuse what is not
+  modelled; `definition_rotating_frame.refused_settings` is the validation twin.
+- Spin softening and the Coriolis force are in no stiffness, pencil or time step: centrifugal_load stays refused in
+  every study with inertia until they are. Only `gyroscope_coupling` has them, projected on the solved modes.
+- Superposition works on undamped real modes with one damping ratio. Never square-root a sum over modes by hand:
+  second moments go through `covariance_columns` + `combined_fields`, which keep the cross terms (degenerate modes
+  come in arbitrary combinations, only the cross terms make the result independent of them).
+- The random_* / shock_* fields are on_request, computed at the first read and kept per eigenfrequency solve
+  (`ModalResult.current` compares the solve object); a renderer lists them only with their feature
+  (`shown_modal_fields`).
+
 ## Linear buckling (study linear_buckling, `buckling.py`, `definition_buckling.py`; triangles and tetrahedra)
 - `FEMSolidCommon.solve_buckling` runs `solve_static_state(True)` (whatever stress_stiffening says) and reads K_sigma
   from `_prestress[1]`, so the kept prestress is the buckling one afterwards (an eigen pencil would read the same).

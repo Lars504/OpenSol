@@ -265,6 +265,36 @@ class FEMSolidCommon(LinearSurfaceTerms, GasFilmSolver, HostInputCache):
         transducer: about its biased equilibrium)."""
         return self.stress_stiffening or self.geometric_nonlinearity or self.electrostatic_bias is not None
 
+    # --- frame loads (rotating_frame.py), superposition of modes (modal_superposition.py) ---
+    inertial_loads = None   # rotating_frame.InertialLoads of the acceleration_load / centrifugal_load features
+    modal_results = ()      # the RandomVibration and ShockResponse features, at most one each
+
+    def add_frame_load(self, load):
+        """Add a rotating_frame.AccelerationLoad / CentrifugalLoad; ValueError where its force is not modelled."""
+        from .rotating_frame import CentrifugalLoad, InertialLoads
+        refused = [text for text, flag in (
+            ('an elastic PML', bool(self.pml_faces)), ('azimuthal_order > 0', getattr(self, 'azimuthal_order', 0) > 0),
+            ('guided modes', getattr(self, 'guided', False))) if flag]
+        if load.kind == CentrifugalLoad.kind:   # the spin softening is not in the stiffness, no Coriolis force
+            refused += [text for text, flag in (('stress_stiffening', self.stress_stiffening),
+                                                ('geometric_nonlinearity', self.geometric_nonlinearity),
+                                                ('time integration with inertia', self.dynamic),
+                                                ('an electrostatic_transducer', self.electrostatic_bias is not None))
+                        if flag]
+        if refused:
+            raise ValueError(f"{self._label()}: {load.kind} '{load.name}' is not available with {', '.join(refused)}")
+        if self.inertial_loads is None:
+            self.inertial_loads = InertialLoads(self)
+        self.inertial_loads.add(load)
+        return load
+
+    def add_modal_result(self, result):
+        """Add a modal_superposition.ModalResult (one per kind: its display fields carry the kind's name)."""
+        if any(other.prefix == result.prefix for other in self.modal_results):
+            raise ValueError(f'{self._label()}: only one {result.prefix} response per solid')
+        self.modal_results = (*self.modal_results, result)
+        return result
+
     # --- electrostatic transducer (electrostatic_bias.py) ---
     electrostatic_bias = None   # electrostatic_bias.ElectrostaticBias of the feature electrostatic_transducer
 

@@ -70,6 +70,7 @@ from .plate_shell_dynamics import validated_check
 from .pml3d import DEFAULT_PML_REFLECTION, elastic_pml_shell_3d, ring_only_dofs, ring_wave_speed
 from .renderer3d import SolidRenderer3D
 from .fatigue import FATIGUE_FIELDS, fatigue_field, record_fatigue, reset_fatigue
+from .modal_superposition import MODAL_FIELDS, modal_field, shown_modal_fields
 from .safety import SAFETY_FIELDS, StressSamples, checked_fields, shown_field
 from .solver_common import (MATERIAL_STATE_ARRAYS, FEMSolidCommon, HarmonicOperators, _copy_or_none,
                             host_array as _host, mixed_harmonic_operators)
@@ -318,6 +319,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         self._tangent_assembler = None                           # TangentAssembler3D of the last assembly (lazy)
         self._reset_dynamics()                                   # time followers, initial values, the integrator
         self.electrostatic_bias = None                           # electrostatic_bias.ElectrostaticBias (feature)
+        self.inertial_loads, self.modal_results = None, ()       # add_frame_load, add_modal_result (features)
 
     def finalize(self) -> None:
         """Assemble once (fails early on a solid region that can move as a rigid body); a warning on sliver elements
@@ -754,7 +756,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
     def renderer(self):
         infos = ({**SolidRenderer3D.field_infos, **DYNAMIC_FIELD_INFOS_3D} if self.dynamic
                  else SolidRenderer3D.field_infos)
-        return LagrangeSampleRenderer(self, 'solid', {**infos, **checked_fields(self)}, self._time_label)
+        return LagrangeSampleRenderer(self, 'solid', {**infos, **checked_fields(self), **shown_modal_fields(self, 3)},
+                                      self._time_label)
 
     def _time_label(self):
         return f'solve {self.n_solves}'
@@ -1698,6 +1701,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             return self._element_map, shown_field(component, self._utilisation())
         if component in FATIGUE_FIELDS:
             return self._element_map, fatigue_field(self, component)
+        if component in MODAL_FIELDS:
+            return self.system.full, modal_field(self, component)
         if (component in self.output_arrays or component in PRESSURE_FIELDS_3D   # pressure: nodal, no state() array
                 or component in DYNAMIC_FIELDS_3D):   # v_* / a_* of a dynamic run: nodal, set by _publish_dynamic
             self._ensure_outputs((component,))
@@ -1914,6 +1919,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         body = np.where(self._solid[:, None], self._body_force + coupled, 0.0)
         load += assemble_body_load_3d(full, tuple(body[:, component] for component in range(COMPONENTS)),
                                       elements=self._solid)
+        if self.inertial_loads is not None:   # acceleration_load, centrifugal_load
+            load += self.inertial_loads.vector()
         return load
 
     def _point_outputs(self, elements, strains, thermal, field=None, prestress=False, material=None,

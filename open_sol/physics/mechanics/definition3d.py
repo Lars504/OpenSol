@@ -83,6 +83,8 @@ from .definition_optomechanics import OPTOMECHANICAL_COUPLING_FEATURE, OPTOMECHA
 from .definition_electromechanical import (electromechanical_coupling_feature, piezo_optomechanics_issues,
                                           transducer_feature)
 from .definition_fatigue import fatigue_features, fatigue_issues, with_fatigue_time
+from .definition_modal_response import modal_field_issues, modal_response_features
+from .definition_rotating_frame import frame_features
 from .definition_safety import derived_field_issues, safety_factor_feature
 from .definition_quantum_mech import feedback_cooling_feature, mechanical_bath_feature
 from .definition_viscoelastic import (VISCOELASTIC_WORK, scaled_fill, split_viscoelastic_items, viscoelastic_counts,
@@ -102,6 +104,7 @@ from .pml3d import DEFAULT_PML_CELLS, DEFAULT_PML_REFLECTION, PMLPadding
 from .renderer3d import SolidRenderer3D
 from .squeeze_film import GAP_SIDES, VENT_CHOICES
 from .fatigue import FATIGUE_FIELD_INFOS
+from .modal_superposition import MODAL_FIELD_INFOS
 from .safety import SAFETY_FIELD_INFOS
 from .stress_measures import STRESS_MEASURES_3D
 from .structural_dynamics import DYNAMIC_FIELD_INFOS_3D, DYNAMIC_FIELDS_3D
@@ -1032,6 +1035,7 @@ def _validate_solid_3d(vctx, physics_spec, settings_values):
                       if f'{physics_spec.name}.{name}' in (vctx.spec.study.stored_fields or []))
     issues.extend(derived_field_issues(vctx, physics_spec, STRESS_MEASURES_3D))
     issues.extend(fatigue_issues(vctx, physics_spec))
+    issues.extend(modal_field_issues(vctx, physics_spec, 3))
     issues.extend(dynamics_issues(vctx, physics_spec, settings_values, path, tetrahedra, 'tetrahedron', 3))
     return issues
 
@@ -2532,6 +2536,8 @@ _FEATURES = (
     spring_support_feature(TETRAHEDRON_MESH, _AXES),
     elastic_layer_feature(TETRAHEDRON_MESH),
     *fatigue_features(TETRAHEDRON_MESH, 3, _GRIDS),
+    *frame_features(TETRAHEDRON_MESH, 3),
+    *modal_response_features(TETRAHEDRON_MESH, 3),
     MODE_SHAPES_FEATURE,
     SQUEEZE_FILM_FEATURE,
     SLIDE_FILM_FEATURE,
@@ -2566,7 +2572,7 @@ _FEATURES = (
 )
 
 _FIELD_INFOS = (*SolidRenderer3D.field_infos.values(), *DYNAMIC_FIELD_INFOS_3D.values(), *SAFETY_FIELD_INFOS.values(),
-                *FATIGUE_FIELD_INFOS.values())
+                *FATIGUE_FIELD_INFOS.values(), *MODAL_FIELD_INFOS[3].values())
 # state() of the tensor-mesh solver has no electric / energy arrays (rendered as 0) and none holds the derived stress
 # measures: not usable in expressions
 _STATE_FIELD_INFOS = tuple(info for info in _FIELD_INFOS
@@ -2712,6 +2718,7 @@ def _selftest_cases():
     from .selftests_nonlinear3d import NONLINEAR_3D_CASES
     from .selftests_piezo_fem3d import PIEZO_FEM_3D_CASES
     from .selftests_piezo_triangles import PIEZO_PML_3D_CASES
+    from .selftests_modal_response import FRAME_MODAL_CASES_3D
     from .selftests_pml3d import PML_3D_CASES
     from .selftests_ports3d import PORTS_3D_CASES
     from .selftests_prestress_modes import PRESTRESS_3D_CASES
@@ -2731,6 +2738,7 @@ def _selftest_cases():
             + QUANTUM_BATH_3D_CASES
             + BUCKLING_3D_CASES + DYNAMICS_CASES_3D + PORTS_3D_CASES + BAND_KERR_3D_CASES + CURVED_SOLID_3D_CASES
             + ELECTROMECHANICAL_3D_CASES
+            + FRAME_MODAL_CASES_3D
             + PIEZO_PML_3D_CASES)
 
 
