@@ -1,0 +1,306 @@
+"""Self-test checks of the temperatures of photonic circuits (CPU, no model run): shifts of components and an
+interferometer with a heater against closed forms, heat through the substrate against its two series and an image sum,
+heater powers that restore a circuit, varied temperatures against single runs, files and refusals. The SelfTestCases
+that run them live in model.selftests_analytic."""
+import itertools
+import json
+import math
+
+import numpy as np
+
+from ..core.constants import C0
+from .selftests import _circuit, _close
+from .selftests_variation import _parameter, _vary
+
+# Tolerances and why (reasoned, not calibrated):
+_EXACT = 1e-8            # closed forms with up to 1e4 rad of phase in double precision
+_SERIES = 1e-7           # image sum of 20000 terms with half the last one: about distance / (thickness terms^2)
+_RESTORED = 1e-6         # powers to 1e-9 of a turn, times the steepness of the resonance
+_ROUND_OFF = 1e-8        # dB: as selftests_variation
+_SLOPE = 1.8e-4          # 1/K, index change
+_WAVELENGTH = 1.55e-6
+
+
+def _settings(circuit, **common):
+    circuit.analysis.common.update(common)
+    return circuit
+
+
+def _pairs(circuit, *entries):
+    from .document import ThermalResistanceSpec
+    circuit.thermal_resistances = [ThermalResistanceSpec(*entry) for entry in entries]
+    return circuit
+
+
+def _heated(power, resistance=2000.0, **more):
+    return {'heat_power': power, 'thermal_resistance': resistance, **more}
+
+
+def _interferometer(first, second, **settings):
+    """Two arms of 200 um, equal but for their heaters: T = cos^2 of half the difference of their phases."""
+    arm = {'length': 200e-6, 'index_per_kelvin': _SLOPE, 'loss_db_per_m': 0.0}
+    return _circuit({'split': ('splitter', {}), 'arm_1': ('waveguide', {**arm, **first}),
+                     'arm_2': ('waveguide', {**arm, **second}), 'join': ('splitter', {})},
+                    ['split.out1 arm_1.in', 'split.out2 arm_2.in', 'arm_1.out join.out1', 'arm_2.out join.out2'],
+                    {'left': 'split.in', 'right': 'join.in'}, 'spectrum', points=11, **settings)
+
+
+def _paths(circuit):
+    from .validation import check_circuit
+    return {issue.path for issue in check_circuit(circuit).errors}
+
+
+# ---- what the temperature changes ----
+def check_circuit_temperature_shift(checks):
+    """Ring, guide, phase modulator, laser and receiver at another temperature; a heater in one arm of an interferometer
+    with heat into the other."""
+    from . import run
+    from .validation import check_circuit
+    rise, group, length = 20.0, 4.2, 1e-4
+    values = {'coupling': 0.05, 'length': length, 'group_index': group, 'index_per_kelvin': _SLOPE}
+    ring = _settings(_circuit({'ring': ('ring_filter', values)}, [], {'in': 'ring.in', 'out': 'ring.out'}, 'spectrum',
+                              start=1.549e-6, stop=1.553e-6, points=401), chip_temperature=300.0 + rise)
+    result = run(ring)
+    frequency = result.sparameters.frequency
+    resonance = C0 / _WAVELENGTH * (1.0 - _SLOPE * rise / group)
+    round_trip = 10.0 ** (-200.0 * length / 20.0) * np.exp(
+        -2j * math.pi * group * length / C0 * (frequency - resonance))
+    t = math.sqrt(0.95)
+    _close(checks, 'ring', result.sparameters.s[:, 1, 0], (t - round_trip) / (1.0 - t * round_trip), _EXACT)
+    part = result.temperature.parts['ring']
+    given, used = part.values['resonance_wavelength']
+    checks.add_relative('ring_shift', used - given, given * _SLOPE * rise / group, 1e-3)        # the next order: 9e-4
+    checks.add_relative('ring_phase', part.phase, 2.0 * math.pi * length * _SLOPE * rise / _WAVELENGTH, 1e-12)
+
+    # heater of 10 mW in one arm, 2000 K/W itself, 300 K/W to the other: 17 K between them, whatever the chip has
+    power, itself, between = 10e-3, 2000.0, 300.0
+    circuit = _settings(_pairs(_interferometer(_heated(power, itself), {}), ('arm_1', 'arm_2', between)),
+                        chip_temperature=310.0)
+    result = run(circuit)
+    difference = 2.0 * math.pi * 200e-6 * _SLOPE * (itself - between) * power / _WAVELENGTH
+    _close(checks, 'interferometer', result.transmission('right', 'left'),
+           np.full(11, math.cos(0.5 * difference) ** 2), _EXACT)
+    parts = result.temperature.parts
+    checks.add_error('temperatures', max(abs(parts['arm_1'].temperature - 330.0),
+                                         abs(parts['arm_2'].temperature - 313.0)), 1e-9)
+    checks.add_relative('two_pi_power', parts['arm_1'].two_pi_power, _WAVELENGTH / (200e-6 * _SLOPE * itself), 1e-12)
+    checks.add_relative('total_heat', result.temperature.heat, power, 1e-12)
+
+    link = _settings(_circuit(
+        {'laser': ('laser', {'power': 1e-3, 'wavelength_per_kelvin': 1e-10, 'power_per_kelvin': -0.01,
+                             **_heated(0.05, 40.0)}),
+         'modulator': ('phase_modulator', {'phase': 0.3, 'phase_per_kelvin': 0.05}),
+         'receiver': ('receiver', {'responsivity': 0.8, 'responsivity_per_kelvin': 2e-3})},
+        ['laser.out modulator.in', 'modulator.out receiver.in'], noise_repeats=0),
+        chip_temperature=304.0)
+    result = run(link)                                                       # laser 306 K, the others 304 K
+    laser = result.lasers['laser']
+    line = 25e9 / 127
+    checks.add_error('laser_line', abs(laser.frequency_offset - (C0 / (_WAVELENGTH + 6e-10) - C0 / _WAVELENGTH)) / line,
+                     0.5 + 1e-6)
+    checks.add_relative('laser_power', laser.emitted_power, 0.94e-3, _EXACT)
+    checked = check_circuit(link)
+    checks.add_relative('receiver', checked.parts['receiver'].detector.responsivity, 0.8 * 1.008, 1e-12)
+    checks.add_relative('modulator', -np.angle(checked.parts['modulator'].component.s(np.array([2e14]))[0, 1, 0]), 0.5,
+                        1e-12)
+
+
+# ---- heat between parts ----
+def check_circuit_temperature_network(checks):
+    """The substrate against a half space, both series and the sum of images; three parts by hand; reciprocity; what no
+    body can have and what is missing, each at its place."""
+    from . import run
+    from .temperature import substrate_resistance
+    from .validation import check_circuit
+    k, thickness = 130.0, 725e-6
+    distance = np.array([1e-5, 1e-4, 3e-4, 1e-3])
+    _close(checks, 'half_space', substrate_resistance(distance, k) * 2.0 * math.pi * k * distance, np.ones(4), 1e-14)
+    order = np.arange(1, 20001)
+    signs = np.where(order % 2 == 0, 2.0, -2.0)
+    signs[-1] *= 0.5
+    images = 1.0 / distance + (signs / np.sqrt(distance[:, None] ** 2 + (2.0 * order * thickness) ** 2)).sum(axis=1)
+    _close(checks, 'images', substrate_resistance(distance, k, thickness) / (images / (2.0 * math.pi * k)), np.ones(4),
+           _SERIES)
+    joint = substrate_resistance(0.5 * thickness * np.array([1.0 - 1e-10, 1.0 + 1e-10]), k, thickness)
+    checks.add_relative('series_meet', joint[0], joint[1], 1e-9)
+
+    places = {'a': [0.0, 0.0], 'b': [30e-6, 40e-6], 'c': [0.0, '2*d']}
+    part = ('phase_shifter', {'phase_per_kelvin': 0.1})
+    three = _circuit({'a': ('phase_shifter', {**part[1], **_heated(0.02)}), 'b': ('phase_shifter', {
+        **part[1], **_heated(0.01, 1500.0)}), 'c': part}, ['a.out b.in', 'b.out c.in'], {'in': 'a.in', 'out': 'c.out'},
+        'spectrum', points=3)
+    _parameter(three, 'd', 50e-6)
+    for name, place in places.items():
+        three.instance(name).chip_position = place
+    _settings(three, thermal_crosstalk='substrate')
+    result = run(three)
+
+    def law(d):
+        return float(substrate_resistance(d, k, thickness))
+    expected = {'a': 300.0 + 2000.0 * 0.02 + law(50e-6) * 0.01, 'b': 300.0 + 1500.0 * 0.01 + law(50e-6) * 0.02,
+                'c': 300.0 + law(1e-4) * 0.02 + law(math.hypot(30e-6, 60e-6)) * 0.01}
+    found = {name: part.temperature for name, part in result.temperature.parts.items()}
+    checks.add_error('three_parts', max(abs(found[name] - value) for name, value in expected.items()), 1e-9)
+    matrix = np.nan_to_num(result.temperature.resistances)
+    checks.add('reciprocal', np.array_equal(matrix, matrix.T))
+    phase = 0.1 * (sum(expected.values()) - 900.0)
+    _close(checks, 'three_phases', result.sparameters.s[:, 1, 0], np.full(3, np.exp(-1j * phase)), _EXACT)
+    given = run(_pairs(three.copy(), ('a', 'b', 90.0), ('b', 'a', 110.0)))
+    checks.add_relative('mean_of_both_orders', given.temperature.parts['b'].temperature, 300.0 + 15.0 + 100.0 * 0.02,
+                        1e-12)
+    checks.add('one_sided_reported', any(issue.level == 'warning' and 'reciprocal' in issue.message
+                                         for issue in given.issues))
+
+    def changed(name, pairs=(), place=None, settings=(), **values):
+        circuit = _pairs(three.copy(), *pairs)
+        circuit.instance(name).parameters.update(values)
+        circuit.instance(name).chip_position = place or circuit.instance(name).chip_position
+        return _settings(circuit, **dict(settings))
+    no_place = three.copy()
+    no_place.instance('c').chip_position = None
+    for name, circuit, path in (
+            ('no_resistance', changed('a', thermal_resistance=None), ('a', 'thermal_resistance')),
+            ('no_place', no_place, ('c', 'chip_position')),
+            ('same_place', changed('b', place=[0.0, 0.0]), ('b', 'chip_position')),
+            ('warmer_than_the_source', changed('a', [('a', 'c', 2500.0)]), ('a', 'thermal_resistance')),
+            ('given_twice', changed('a', [('a', 'b', 1.0), ('a', 'b', 1.0)]), ('a',)),
+            ('unknown_part', changed('a', [('a', 'x', 1.0)]), ('a',)),
+            ('negative', changed('a', [('a', 'b', -1.0)]), ('a',))):
+        paths = _paths(circuit)
+        checks.add(f'refused_{name}', paths == {('instances', *path)}, value=sorted(map(str, paths)))
+    # each pair is possible, all three together are not: lowest eigenvalue 1000 - 900 sqrt(2) K/W
+    impossible = changed('c', [('a', 'b', 900.0), ('b', 'c', 900.0), ('a', 'c', 0.0)], **_heated(0.01, 1000.0))
+    for name in ('a', 'b'):
+        impossible.instance(name).parameters['thermal_resistance'] = 1000.0
+    checks.add('refused_matrix', _paths(impossible) == {('instances', 'a', 'thermal_resistance')})
+    checks.add('override', not _paths(_settings(impossible, model_check='warning')))
+    checks.add('nothing_responds', any(issue.level == 'warning' for issue in check_circuit(_settings(
+        _circuit({'loss': ('attenuator', {})}, [], {'in': 'loss.in', 'out': 'loss.out'}, 'spectrum'),
+        chip_temperature=310.0)).issues))
+    far = _circuit({'guide': ('waveguide', {'index_per_kelvin': -0.05})}, [], {'in': 'guide.in', 'out': 'guide.out'},
+                   'spectrum')
+    checks.add('refused_out_of_range', _paths(_settings(far, chip_temperature=350.0))
+               == {('instances', 'guide', 'effective_index')})
+
+
+# ---- heater powers ----
+def check_circuit_temperature_tuning(checks):
+    """Powers that restore a ring and two phases on a warmer chip with a heater nobody tunes, against the lowest total
+    power of all whole turns; the spectrum is the one at the reference temperature."""
+    from . import run, tune_heaters
+    phase = {'phase_per_kelvin': 0.12}
+    parts = {'split': ('splitter', {}), 'one': ('phase_shifter', {'phase': 0.7, **phase, 'thermal_resistance': 1800.0}),
+             'two': ('phase_shifter', {'phase': 0.1, **phase, 'thermal_resistance': 1500.0}), 'join': ('splitter', {}),
+             'ring': ('ring_filter', {'resonance_wavelength': 1.5502e-6, 'length': 2e-4, 'index_per_kelvin': _SLOPE,
+                                      'thermal_resistance': 900.0}),
+             'other': ('waveguide', {'length': 0.0, **_heated(0.03, 700.0)})}
+    wires = ['split.out1 one.in', 'split.out2 two.in', 'one.out join.out1', 'two.out join.out2', 'join.in ring.in',
+             'ring.out other.in']
+    circuit = _circuit(parts, wires, {'left': 'split.in', 'right': 'other.out'}, 'spectrum', start=1.549e-6,
+                       stop=1.551e-6, points=201)
+    cold = circuit.copy()
+    cold.instance('other').parameters['heat_power'] = 0.0
+    pairs = {('one', 'two'): 400.0, ('one', 'ring'): 150.0, ('two', 'ring'): 200.0, ('one', 'other'): 60.0,
+             ('two', 'other'): 80.0, ('ring', 'other'): 120.0}
+    _settings(_pairs(circuit, *((*pair, value) for pair, value in pairs.items())), chip_temperature=307.0)
+    tuned = tune_heaters(circuit, {'one': 0.0, 'two': 0.0, 'ring': 1.5502e-6})
+    names = ('one', 'two', 'ring')
+    powers = np.array([tuned.instance(name).parameters['heat_power'] for name in names])
+    checks.add('no_negative_power', bool(np.all(powers >= 0.0)), value=powers.tolist())
+    checks.add('others_kept', tuned.instance('other').parameters['heat_power'] == 0.03
+               and 'heat_power' not in circuit.instance('one').parameters)
+    result = run(tuned)
+    _close(checks, 'restored', result.transmission('right', 'left'), run(cold).transmission('right', 'left'), _RESTORED)
+
+    # 9.5 K are asked of 'one', a little more than it has, but less than the others then add: it has to go a turn up
+    matrix = np.array([[1800.0, 400.0, 150.0], [400.0, 1500.0, 200.0], [150.0, 200.0, 900.0]])
+    turn = np.array([2.0 * math.pi / 0.12, 2.0 * math.pi / 0.12, 1.5502e-6 / (2e-4 * _SLOPE)])
+    present = 7.0 + 0.03 * np.array([60.0, 80.0, 120.0])
+    turns = np.array(list(itertools.product(range(6), repeat=3)))
+    choices = np.linalg.solve(matrix, (np.array([9.5, 0.0, 0.0]) + turns * turn - present).T).T
+    lowest = choices[np.all(choices >= 0.0, axis=1)].sum(axis=1).min()
+    asked = tune_heaters(circuit, {'one': 0.12 * 9.5, 'two': 0.0, 'ring': 1.5502e-6})
+    checks.add_relative('lowest_power', sum(asked.instance(name).parameters['heat_power'] for name in names), lowest,
+                        1e-9)
+
+    moved = tune_heaters(tuned, {'ring': 1.5512e-6, 'one': 1.0})
+    parts = run(moved).temperature.parts
+    away = (C0 / 1.5512e-6 - C0 / parts['ring'].values['resonance_wavelength'][1]) * 4.2 * 2e-4 / C0    # resonances
+    checks.add_error('ring_on_target', abs(away - round(away)), 1e-6)
+    checks.add_error('phase_on_target', abs(math.remainder(parts['one'].phase - 1.0, 2.0 * math.pi)), 1e-6)
+    for name, targets in (('unknown', {'x': 0.0}), ('no_phase', {'split': 0.0}), ('no_target', {}),
+                          ('no_length', {'other': 0.0}), ('no_wavelength', {'ring': 0.5})):
+        checks.add_raises(f'refused_{name}', lambda targets=targets: tune_heaters(circuit, targets))
+
+
+# ---- random chips, files ----
+def check_circuit_temperature_variation(checks):
+    """Chip temperature, a heater power, a thermal resistance and a change per kelvin varied together: all runs at once
+    against single runs; an unchanged circuit, the file, renaming, refusals."""
+    from . import run, run_variation
+    from .document import CircuitSpec
+    from .variation import check_variation
+    parts = {
+        'laser': ('laser', {}), 'one': ('ring_filter', {'index_per_kelvin': _SLOPE, **_heated('0.01*(1 + p)')}),
+        'two': ('ring_modulator_add_drop', {'resonance_wavelength': 1.551e-6, 'index_per_kelvin': f'{_SLOPE}*(1 + p)'}),
+        'three': ('phase_modulator', {'phase_per_kelvin': 0.1, **_heated(0.02, '1500*(1 + p)')}),
+        'mirror': ('reflector', {'reflectance': 0.2}), 'guide': ('waveguide', {'index_per_kelvin': _SLOPE}),
+        'receiver': ('receiver', {})}
+    wires = ['laser.out one.in', 'one.out two.in', 'two.through three.in', 'three.out mirror.in', 'mirror.out guide.in',
+             'guide.out receiver.in']
+    circuit = _parameter(_parameter(_circuit(parts, wires, (), 'spectrum', start=1.549e-6, stop=1.553e-6, points=81),
+                                    'dT'), 'p')
+    for index, name in enumerate(('one', 'two', 'three', 'guide', 'laser', 'receiver')):
+        circuit.instance(name).chip_position = [index * 60e-6, 0.0]
+    _settings(_pairs(circuit, ('one', 'three', 100.0)), chip_temperature='305 + dT', thermal_crosstalk='substrate')
+    ends = (('receiver', 'laser'), ('laser', 'laser'))
+    measures = {f'{kind} {output}': (kind, output, source, {}) for output, source in ends
+                for kind in ('lowest_transmission', 'highest_transmission')}
+    spreads = {'dT': {'spread': 5.0}, 'p': {'spread': 0.05, 'local_spread': 0.05}}
+    result = run_variation(_vary(circuit, spreads, measures, samples=6))
+    checks.add('all_run', result.report['counts']['completed'] == 6, value=result.report['message'])
+    error, curves = 0.0, 0.0
+    for index in (0, 2, 6):
+        alone = run(result.circuit(index))
+        for output, source in ends:
+            power = alone.transmission(output, source)
+            found = [result.report['table']['derived'][f'{kind} {output}'][index]
+                     for kind in ('lowest_transmission', 'highest_transmission')]
+            error = max(error, float(np.max(np.abs(10.0 * np.log10([power.min(), power.max()]) - found))))
+            curves = max(curves, float(np.max(np.abs(result.spectra[output, source][index] - power[::-1]))))
+    checks.add_error('runs', error, _ROUND_OFF)
+    checks.add_error('spectra', curves, 1e-6)                                                   # float32
+    checks.add_bound('they_differ', np.ptp(result.report['table']['derived']['lowest_transmission receiver']), 1e-2,
+                     at_least=True)
+    alone = _vary(circuit.copy(), {'dT': {'spread': 5.0}}, measures, method='corners', corner_sigma=1.0)
+    alone = run_variation(alone)
+    checks.add_error('chip_temperature_alone', abs(alone.circuit(1).analysis.common['chip_temperature'] - 300.0), 1e-9)
+    spread = {'dT': {'local_spread': 1.0}}
+    checks.add('refused_two_chip_temperatures', {issue.path for issue in check_variation(_vary(
+        circuit.copy(), spread, measures))[0].errors} == {('variation', 'parameters', 'dT')})
+
+    # a thermal resistance that varies below the heat it gives the other arm: only that run fails
+    weak = _pairs(_interferometer(_heated(0.01, 1000.0), {}), ('arm_1', 'arm_2', 960.0))
+    weak = run_variation(_vary(weak, {'arm_1.thermal_resistance': {'spread': 50.0}},
+                               {'power': ('transmission', 'right', 'left', {})}, method='corners', corner_sigma=1.0))
+    checks.add('impossible_run_fails', weak.report['table']['status'][1:] == ['failed', 'completed'],
+               value=weak.report['table']['message'])
+
+    plain = _circuit({'guide': ('waveguide', {}), 'ring': ('ring_filter', {})}, ['guide.out ring.in'],
+                     {'in': 'guide.in', 'out': 'ring.out'}, 'spectrum', points=51)
+    data = plain.to_dict()
+    checks.add('no_new_key', 'thermal_resistances' not in data and run(plain).temperature is None
+               and 'temperature' not in run(plain).to_dict())
+    warm = _settings(plain.copy(), chip_temperature=350.0, reference_temperature=350.0)
+    for name in ('guide', 'ring'):
+        warm.instance(name).parameters.update(index_per_kelvin=_SLOPE)
+    checks.add('identical_at_the_reference', np.array_equal(run(warm).sparameters.s, run(plain).sparameters.s))
+    data = json.loads(json.dumps(circuit.to_dict(), allow_nan=False))
+    checks.add('round_trip', CircuitSpec.from_dict(data).to_dict() == circuit.to_dict())
+    checks.add_raises('refused_unknown_key', lambda: CircuitSpec.from_dict(
+        {**data, 'thermal_resistances': [{'first': 'one', 'second': 'two', 'resistance': 1.0, 'power': 1.0}]}))
+    renamed = circuit.copy()
+    renamed.rename_instance('three', 'heater')
+    checks.add('rename', renamed.thermal_resistances[0].second == 'heater' and not _paths(renamed))
+    renamed.remove_instance('heater')
+    checks.add('remove', renamed.thermal_resistances == [])

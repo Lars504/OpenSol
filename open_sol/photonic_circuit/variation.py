@@ -17,6 +17,9 @@ stationary, so the place of the chip on the wafer does not enter and one run say
 statistics hold for a chip taken at random, not for one wafer. A component is a point: a difference inside it (the arms
 of a Mach-Zehnder modulator) is a value of its own.
 
+The chip temperature varies with a parameter in its expression ('300 + dT'), alike for the whole chip; heater powers,
+thermal resistances and changes per kelvin vary as any value. Temperatures follow in every run (temperature).
+
 The spectrum of all runs is solved together (batch), run by run equal to `run` of that circuit. The link runs once per
 chip. A run whose values leave the range of a component, or that a component refuses, is counted as failed and named;
 no value is cut to its range. The report has the form of a parameter study (model.parameter_study), so
@@ -41,11 +44,12 @@ from ..model.schema import fill_defaults, param_visible
 from ..model.spec import (DerivedValueSpec, ModelSpec, ParameterSpec, ParameterStudySpec, ResultLimitSpec, StudySpec,
                           VariedParameterSpec)
 from . import batch
-from .components import COMPONENT_TYPES, SETTINGS
+from .components import CHIP_TEMPERATURE, COMPONENT_TYPES, SETTINGS
 from .document import LINK, SPECTRUM, as_circuit
 from .link import run_link
 from .measures import (AT_A_WAVELENGTH, LASER_FEEDBACK, LEAST_SEARCHED, MEASURES, SpectrumMeasure, link_measure)
 from .parts import BuildContext
+from .temperature import chip_place, thermal_network
 from .validation import OVERRIDE, CircuitError, check_circuit, issue_dict
 
 METHODS = (*SAMPLING_METHODS, CORNERS)
@@ -94,11 +98,13 @@ class VariationPlan:
     """The runs before any is solved. Row 0 of everything is the nominal circuit."""
     checked: object
     study: object                        # model.parameter_study.ResolvedParameterStudy; names, values: the report's
-    values: dict                         # {component: {value: (runs,)}}: what differs from run to run
+    values: dict                         # {component: {value: (runs,)}}: what differs from run to run, as given
     messages: list                       # per run: why it cannot run, '' for a good one
     failures: dict                       # {(component, value or ''): [runs, first message]}
     measures: list                       # MeasureSpec, those of the analysis
     numbers: dict                        # {measure: {'wavelength', 'start', 'stop': [m] or None}}
+    chip_temperature: np.ndarray = None  # (runs,) [K] where it varies
+    thermal: object = None               # temperature.ThermalNetwork, None where the temperature does nothing
 
     @property
     def runs(self) -> int:
@@ -118,6 +124,8 @@ class VariationPlan:
         circuit.analysis.type = self.checked.analysis
         for name, columns in self.values.items():
             circuit.instance(name).parameters.update({param: float(column[run]) for param, column in columns.items()})
+        if self.chip_temperature is not None:
+            circuit.analysis.common[CHIP_TEMPERATURE] = float(self.chip_temperature[run])
         return circuit
 
 
@@ -141,6 +149,7 @@ class _Planner:
         self.params = {item.name: {param.name: param for param in COMPONENT_TYPES[item.type].params}
                        for item in checked.circuit.instances}
         self.varied, self.behind = {}, {}
+        self.behind_chip = frozenset()                       # varied parameters the chip temperature follows
 
     def error(self, path, message):
         self.checked.add('error', ('variation', *path), message)
@@ -172,6 +181,12 @@ class _Planner:
         plan = VariationPlan(self.checked, study, {}, [''] * len(study.labels), {}, measures, numbers)
         for name, params in users.items():
             self._component(plan, name, params, shared, own)
+        if self.behind_chip:
+            self._chip(plan, shared)
+        plan.thermal = thermal_network(self.checked, plan.values)
+        if self.behind_chip and (plan.thermal is None or not plan.thermal.responding):
+            message = 'varies, but no component has a change per kelvin'
+            self.checked.add('warning' if users else 'error', ('analysis', 'common', CHIP_TEMPERATURE), message)
         return plan
 
     # ---- the values and their spreads ----
@@ -263,10 +278,21 @@ class _Planner:
         for group in ('common', self.checked.analysis):
             for param in SETTINGS[group]:
                 raw = getattr(groups, group).get(param.name)
-                if param.kind in _NUMERIC and raw is not None and self._varied_behind(raw):
+                behind = self._varied_behind(raw) if param.kind in _NUMERIC and raw is not None else ()
+                if behind and param.name == CHIP_TEMPERATURE:
+                    self.behind_chip = behind
+                elif behind:
                     self.checked.add('error', ('analysis', group, param.name),
                                      'depends on a varied parameter: a setting is the same in every run')
-        users, reached = {}, set()
+        for name in self.behind_chip:
+            if self.varied[name].own > 0.0 and self.spec.method != CORNERS:
+                self.error(('parameters', name), 'changes the chip temperature, which is one number per chip: give it '
+                                                 'a spread only')
+        for item in self.checked.circuit.thermal_resistances or ():
+            if self._varied_behind(item.resistance):
+                self.checked.add('error', ('instances', item.first), f'the thermal resistance to {item.second!r} '
+                                 'depends on a varied parameter: it is the same in every run')
+        users, reached = {}, set(self.behind_chip)
         for item in self.checked.circuit.instances:
             raw, found = self._raw(item.name), {}
             for name, param in self.params[item.name].items():
@@ -287,7 +313,7 @@ class _Planner:
         for name in self.varied:
             if name not in reached:
                 self.checked.add('warning', ('variation', 'parameters', name), 'changes no value of a component')
-        if not users:
+        if not users and not self.behind_chip:
             self.error((), f'nothing that varies reaches a part of the {self.checked.analysis}')
         return users
 
@@ -303,17 +329,8 @@ class _Planner:
                 self.varied[name] = replace(varied, users=own, positions=np.array(positions).reshape(-1, 2))
 
     def _position(self, component, name):
-        raw = self.checked.circuit.instance(component).chip_position
-        path = ('instances', component, 'chip_position')
-        if not isinstance(raw, list) or len(raw) != 2:
-            self.checked.add('error', path, f'give the place on the chip as [x, y] in m: the spatial_spread of {name} '
-                                            'needs the distance to the other components')
-            return None
-        try:
-            return [evaluate_scalar(value, self.checked.parameters) for value in raw]
-        except ExpressionError as error:
-            self.checked.add('error', path, error_message(error))
-            return None
+        return chip_place(self.checked, component, f'the spatial_spread of {name} needs the distance to the other '
+                                                   'components')
 
     # ---- measures ----
     def _measures(self) -> tuple:
@@ -462,6 +479,13 @@ class _Planner:
                          else f'must be <= {param.max:g}')
                 plan.fail(int(run), (name, value), f'{column[run]:.6g} {bound}')
 
+    def _chip(self, plan, shared):
+        """The chip temperature of every run."""
+        raw = self.checked.circuit.analysis.common[CHIP_TEMPERATURE]
+        plan.chip_temperature = self._evaluated(raw, dict(shared), plan.runs)
+        for run in np.flatnonzero(~(np.isfinite(plan.chip_temperature) & (plan.chip_temperature > 0.0))):
+            plan.fail(int(run), ('', ''), f'{CHIP_TEMPERATURE} is {plan.chip_temperature[run]:.6g} K')
+
     def _evaluated(self, raw, scope, runs) -> np.ndarray:
         """(runs,) values of an expression; scope {parameter: (runs,)} of this component, extended by those that follow
         from varied ones. A run without a value gives nan."""
@@ -601,13 +625,40 @@ class _Notes:
 
 
 # ---- spectrum ----
+def _operating(plan, notes) -> dict:
+    """{component: {value: (runs,)}}: what differs from run to run in the values at the temperature of each run (of all
+    others: checked.operating). A run whose temperatures cannot be is left out."""
+    checked = plan.checked
+    result = {name: dict(columns) for name, columns in plan.values.items()}
+    if plan.thermal is None:
+        return result
+    state, level = plan.thermal.state(plan.values, plan.chip_temperature), checked.model_check(()).level
+    known = {(issue.path, issue.message) for issue in checked.issues}
+
+    def note(run, path, text):
+        if (path, text) not in known:                        # alike in all runs: check_circuit has said it
+            notes.add(run, path, text)
+    for problem in state.problems:
+        place, path = (problem.name, problem.value), ('instances', problem.name, *filter(None, (problem.value,)))
+        for run in range(plan.runs) if problem.alike else map(int, problem.runs):
+            if not plan.messages[run]:
+                problem.report(ModelCheck(level, lambda text, run=run, path=path: note(run, path, text),
+                                          override=OVERRIDE),
+                               lambda text, run=run, place=place: plan.fail(run, place, text), run)
+    for name, columns in state.values.items():
+        for param, column in columns.items():
+            if name in plan.values or np.any(column != column[0]):
+                result.setdefault(name, {})[param] = np.broadcast_to(column, (plan.runs,))
+    return result
+
+
 def _solve_spectra(plan, results, notes, progress) -> tuple:
     """Fill results {measure: (runs,)}; (wavelengths, spectra) of VariationResult."""
     checked = plan.checked
     settings = checked.settings
     grid = np.sort(C0 / np.linspace(settings['start'], settings['stop'], settings['points']))      # as run_spectrum
     frequency, measures = _measured_points(plan, grid)
-    varied = plan.values
+    varied = _operating(plan, notes)
     outputs, sources = (list(dict.fromkeys(getattr(item, end) for item in measures)) for end in ('output', 'source'))
     try:
         reduced = batch.ReducedCircuit(checked, list(varied), frequency, outputs, sources)
@@ -632,7 +683,7 @@ def _solve_spectra(plan, results, notes, progress) -> tuple:
         matrices = {}
         for name, columns in varied.items():
             matrices[name], refused = batch.component_matrices(
-                types[name], checked.values[name], {param: column[runs] for param, column in columns.items()},
+                types[name], checked.operating[name], {param: column[runs] for param, column in columns.items()},
                 frequency, _contexts(checked, name, runs, notes))
             for index, message in refused.items():
                 plan.fail(int(runs[index]), (name, ''), message)

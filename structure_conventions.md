@@ -712,7 +712,7 @@ no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); fil
 - `open_sol/photonic_link/`: repeating waveforms and `skip`, where each noise enters, inputs from simulations,
   travelling-wave electrodes and their extraction from cross-sections, Verilog-A export, what raises, self-tests.
 - `open_sol/photonic_circuit/`: file rules, issues and their paths, adding a component, what lasers and modulators leave
-  out, link solver, random chips and corners, self-tests.
+  out, link solver, random chips and corners, temperatures, self-tests.
 - `open_sol/io/`: atomic writes, writer / reader pairs, result file exports, non-finite floats, fab files, fab imports.
 - `open_sol/app_state/`: headless, signals (synchronous, strong references), one thread / no re-entrant edits,
   spec and caches, signal order, node paths, node tables, shared front-end logic, worker jobs and the Iterations

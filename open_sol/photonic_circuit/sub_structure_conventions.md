@@ -2,13 +2,15 @@
 
 Sub file of the root `structure_conventions.md` (read that first). Saved photonic circuits, their two analyses and the
 random chips of either; the method of the link and what it leaves out are in the header of `link`, the models of the
-parts in `parts`, the statistics of the random chips in `variation`.
+parts in `parts`, the statistics of the random chips in `variation`, the heat between parts in `temperature`, the choice
+of heater powers in `tuning`.
 
 ## Layout and imports
 - `document` (dataclasses, JSON) <- `parts` (numerical models, built on circuit and photonic_link) <- `components`
-  (catalogue: every type as data) <- `validation` (`check_circuit` -> `CheckedCircuit`) <- `spectrum`, `link` <-
-  `measures`, `batch` <- `variation`. Only `api` imports the package; front ends use `api.load_circuit`,
-  `save_circuit`, `check_circuit`, `run_circuit`, `run_circuit_variation`, `photonic_component_catalogue`, an editor
+  (catalogue: every type as data) <- `temperature` <- `validation` (`check_circuit` -> `CheckedCircuit`) <- `spectrum`,
+  `link`, `tuning` <- `measures`, `batch` <- `variation`. Only `api` imports the package; front ends use
+  `api.load_circuit`, `save_circuit`, `check_circuit`, `run_circuit`, `run_circuit_variation`, `tune_circuit_heaters`,
+  `photonic_component_catalogue`, an editor
   also the dataclasses and `issue_dict` from `api.photonic_circuits` (contracts photonic_circuit_pure / _importers).
 - web's circuit view shows labels, tips, summaries, port sides and issue messages as they are here, and turns an issue
   `path` into a place (`web.circuit_forms.issue_place`): a new kind of path needs a branch there.
@@ -29,6 +31,8 @@ parts in `parts`, the statistics of the random chips in `variation`.
   from a dict resolves them against the working folder unless it is set.
 - None is not written (`_plain`): an optional key needs the default None, and files without it read as before.
 - `InstanceSpec.x, y` are places on the drawing, `chip_position` [m] is the place on the chip; nothing converts them.
+- web keeps `chip_position`, `thermal_resistances` and `variation` of a file but does not show or edit them: problems
+  there are reported at paths it knows (an instance), and renaming a parameter there does not reach their expressions.
 - examples/ holds models only (examples_validate reads every JSON file there): no circuit files in it.
 
 ## Problems
@@ -43,7 +47,8 @@ parts in `parts`, the statistics of the random chips in `variation`.
 ## Random chips and corners
 - The nominal value of a varied name is its value in the circuit. A varied parameter of the circuit has a value per
   component, so component values are evaluated in a scope of their own (`_Planner._component`), never from
-  `checked.parameters`. Settings and tables cannot follow a varied parameter: refused.
+  `checked.parameters`. Settings (but the chip temperature, by a parameter with a spread only), thermal resistances
+  between parts and tables cannot follow a varied parameter: refused.
 - Samples, limits, corners and distributions are those of `model.parameter_study.resolve_parameter_study`, called with
   the whole spread of a value; `_samples` scales its scores to the shared part and draws field and local parts from a
   second stream (seed, 1). The report keeps the form surrogate_from_report reads.
@@ -65,6 +70,22 @@ parts in `parts`, the statistics of the random chips in `variation`.
   The spectrum interpolates them linearly in amplitude and phase, the link by splines without the delay. Light outside
   the data stops the link when it is more than 1e-4 of what arrives at the part.
 
+## Temperature
+- `checked.values` are the values as given, at the reference temperature; `checked.operating` those at the temperature
+  of each component. Builders, link and batch use `operating` for what the temperature may change; a variation varies
+  `values` and makes its own `operating` run by run (`variation._operating`, by `ThermalNetwork.state`, the code of a
+  single run).
+- A component type follows the temperature by its `ComponentType.temperature` (a `parts.TemperatureResponse`) and gets
+  the params of its slopes; defaults 0, so that files without them give the same bits. A type with `heat_power` needs
+  `thermal_resistance` too.
+- An index change leaves the group index alone, as the voltage laws of the modulators do: the thermal phase is the same
+  at all wavelengths, and `tuning` may add whole turns without a change of the spectrum.
+- No temperature response: couplers, splitters, reflectors, fibre, S-parameter files, and the Mach-Zehnder modulator,
+  whose arms share one place: a heater in one arm needs a circuit of splitters and phase modulators.
+- Heats are steady numbers: no feedback of a temperature on a heat (absorbed light, laser efficiency, heater
+  resistance). One would make T a fixed point, and the matrix form, `tuning` and the arrays of runs would no longer
+  hold.
+
 ## Link solver
 - Spectra are in FFT order, `Circuit.solve_waves` works in ascending order: shift only at that border.
 - Waves are keyed by (instance, port); `arriving` of a port is `leaving` of its partner. x are the waves into the ports
@@ -74,5 +95,6 @@ parts in `parts`, the statistics of the random chips in `variation`.
 - Memory: `_check_memory` estimates before the solve; a new array over ports x samples belongs into it.
 
 ## Self-tests
-- `selftests` and `selftests_variation` hold `check_circuit_*(checks)`; the cases photonic_circuit_* live in
-  `model.selftests_analytic`. Tolerances and their reasons: constants at the top of the module.
+- `selftests`, `selftests_variation` and `selftests_temperature` hold `check_circuit_*(checks)`; the cases
+  photonic_circuit_* live in `model.selftests_analytic`. Tolerances and their reasons: constants at the top of the
+  module.

@@ -3,7 +3,8 @@ analyses run on.
 
 Paths of the issues (model.schema.Issue):
     ('parameters', name)                a parameter of the circuit
-    ('instances', name)                 a component as a whole;  ('instances', name, parameter)  one of its values
+    ('instances', name)                 a component as a whole;  ('instances', name, parameter)  one of its values, or
+                                        its 'chip_position'; a thermal resistance is reported at its first component
     ('connections', index)              a connection, by its place in the list
     ('external_ports', name)            an external port
     ('analysis',)                       the circuit as a whole for the chosen analysis
@@ -20,6 +21,7 @@ from ..model.schema import Issue, check_value, fill_defaults, node_label, param_
 from .components import COMPONENT_TYPES, ELECTRICAL, OPTICAL, SETTINGS, PortInfo
 from .document import ANALYSES, LINK, SPECTRUM, CircuitSpec
 from .parts import BuildContext, ResonantModulator, read_table
+from .temperature import check_resistances, operate
 
 OVERRIDE = ("To run it anyway with a warning set 'Doubtful settings' of the analysis to 'warning' "
             '(analysis.common.model_check)')
@@ -50,7 +52,10 @@ class CheckedCircuit:
     issues: list = field(default_factory=list)
     parameters: dict = field(default_factory=dict)       # {name: number}
     settings: dict = field(default_factory=dict)         # common and those of the analysis, {name: value}
-    values: dict = field(default_factory=dict)           # {instance: {param: value}}
+    values: dict = field(default_factory=dict)           # {instance: {param: value}}, as given
+    resistances: dict = field(default_factory=dict)      # {(instance, instance): K/W}, a pair once
+    operating: dict = field(default_factory=dict)        # values at the temperature of each instance: what is built
+    temperature: object = None                           # temperature.TemperatureReport
     ports: dict = field(default_factory=dict)            # {instance: {port: PortInfo}}; none for an unknown port list
     parts: dict = field(default_factory=dict)            # {instance: parts.Part}
     connections: list = field(default_factory=list)      # optical, [(port, port)] in file order
@@ -97,7 +102,10 @@ def check_circuit(circuit, analysis=None) -> CheckedCircuit:
     _check_instances(checked)
     _check_connections(checked)
     _check_external_ports(checked)
+    check_resistances(checked)
     if not checked.errors:                    # these need every value
+        operate(checked)
+    if not checked.errors:
         _build(checked)
     if not checked.errors:
         (_check_spectrum if analysis == SPECTRUM else _check_link)(checked)
@@ -273,14 +281,14 @@ def _build(checked):
     settings = checked.settings
     band = math.inf
     if checked.analysis == LINK:
-        offsets = [abs(checked.values[item.name]['frequency_offset']) for item in checked.circuit.instances
+        offsets = [abs(checked.operating[item.name]['frequency_offset']) for item in checked.circuit.instances
                    if item.type == 'laser']
         band = _CHECKED_BAND * settings['symbol_rate'] + max(offsets, default=0.0)
     for item in checked.circuit.instances:
         path = ('instances', item.name)
         context = BuildContext(checked.frequency, checked.circuit.source_folder, band, checked.model_check(path))
         try:
-            checked.parts[item.name] = COMPONENT_TYPES[item.type].build(checked.values[item.name], context)
+            checked.parts[item.name] = COMPONENT_TYPES[item.type].build(checked.operating[item.name], context)
         except (ValueError, OSError) as error:
             checked.add('error', path, _file_message(error))
 

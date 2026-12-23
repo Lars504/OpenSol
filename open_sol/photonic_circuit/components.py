@@ -11,6 +11,8 @@ from .document import LINK, SPECTRUM
 
 OPTICAL, ELECTRICAL = 'optical', 'electrical'
 SIDES = ('left', 'right', 'top', 'bottom')
+CHIP_TEMPERATURE = 'chip_temperature'    # the one setting a variation may vary
+NO_CROSSTALK, SUBSTRATE = 'given', 'substrate'               # choices of thermal_crosstalk
 GROUPS = ('Light and signals', 'Modulators', 'Guides and couplers', 'Filters', 'Ends and receivers', 'Data')
 
 
@@ -40,10 +42,13 @@ class ComponentType:
     ports_from_file: bool = False
     file_params: tuple = ()              # names of params that hold a file name
     instance_params: tuple = ()          # ((param, component type), ...): params that hold the name of an instance
+    temperature: object = None           # parts.TemperatureResponse; None: it does not follow the temperature
 
     def __post_init__(self):
         if self.group not in GROUPS or any(port.side not in SIDES for port in self.ports):
             raise ValueError(f'component type {self.name!r}: unknown group or side')
+        if self.temperature is not None and set(self.temperature.slopes).difference(item.name for item in self.params):
+            raise ValueError(f'component type {self.name!r}: a slope of its temperature response is no param')
         _check_params(self.params, f'component type {self.name!r}')
 
 
@@ -61,6 +66,25 @@ _BANDWIDTH = Param('bandwidth', 'float', None, 'Electrical bandwidth', 'Hz', min
                    tip='Frequency where the modulation falls by 3 dB (one pole). Empty: no limit.')
 _REFLECTANCE = Param('reflectance', 'float', 0.0, 'Reflectance', min=0.0, max=1.0,
                      tip='Fraction of the arriving power that is sent back. 0.001 is -30 dB.')
+_INDEX_SLOPE = Param('index_per_kelvin', 'float', 0.0, 'Index change per kelvin', '1/K',
+                     tip='Change of the effective index with temperature. A mode analysis at two temperatures gives '
+                         'it. Silicon itself has 1.8e-4 1/K at 1550 nm.\n\nWith 0 the temperature changes nothing '
+                         'here.')
+_PHASE_SLOPE = Param('phase_per_kelvin', 'float', 0.0, 'Phase change per kelvin', 'rad/K',
+                     tip='Phase delay added per kelvin: 2*pi*length*(index change per kelvin)/wavelength.\n\nWith 0 '
+                         'the temperature changes nothing here.')
+
+
+def _heat_params(label, power_tip):
+    return (Param('heat_power', 'float', 0.0, label, 'W', min=0.0, tip=power_tip),
+            Param('thermal_resistance', 'float', None, 'Thermal resistance', 'K/W', min=0.0, min_exclusive=True,
+                  optional=True, tip='How much this part warms up per watt of its own heat, above the temperature of '
+                                     'the chip. Needed as soon as it has a heat of its own.'))
+
+
+_HEATER = _heat_params('Heater power', 'Steady electrical power of a heater on this part. For a voltage on a '
+                                       'resistance write V**2/R.\n\nThe whole part takes one temperature: split a '
+                                       'guide that is heated in one place only.')
 
 
 def _section_params(v_pi_tip, table_tip):
@@ -106,7 +130,7 @@ def _ring_modulator_params(drop):
               columns=(('voltage', 'V'), ('index change', ''), ('loss', 'dB/m')), visible_if=(('law', ('table',)),),
               tip='Rows with rising voltage. The index change is averaged over the whole round trip. The voltages must '
                   'cover the drive and the bias.'),
-        _BIAS, _BANDWIDTH)
+        _BIAS, _BANDWIDTH, _INDEX_SLOPE, *_HEATER)
 
 
 _FOUR_PORTS = (PortInfo('in', 'In', 'left'), PortInfo('through', 'Through', 'right'),
@@ -132,8 +156,15 @@ _TYPES = (
          _REFLECTANCE,
          Param('feedback_limit', 'float', -40.0, 'Report feedback above', 'dB', max=0.0,
                tip='A warning appears when more light than this comes back, relative to the power sent out. Lasers '
-                   'without isolator often become noisy above about -40 dB.')),
-        parts.light_source),
+                   'without isolator often become noisy above about -40 dB.'),
+         Param('wavelength_per_kelvin', 'float', 0.0, 'Wavelength change per kelvin', 'm/K',
+               tip='How the line moves with the temperature of the laser. Around 1e-10 m/K (0.1 nm/K) for distributed '
+                   'feedback lasers near 1550 nm. The data link uses it.'),
+         Param('power_per_kelvin', 'float', 0.0, 'Power change per kelvin', '1/K',
+               tip='As a fraction of the power given above, usually negative. The data link uses it.'),
+         *_heat_params('Waste heat', 'Steady electrical power that does not leave as light. It warms the laser and the '
+                                     'parts around it.')),
+        parts.light_source, temperature=parts.LASER_TEMPERATURE),
     ComponentType(
         'pattern', 'Bit pattern', GROUPS[0],
         'Pseudo-random bits as a drive voltage with two or four levels. One output can drive several modulators.',
@@ -156,8 +187,8 @@ _TYPES = (
         (*_section_params('Voltage that shifts the phase by half a wave.',
                           'Rows with rising voltage. The voltages must cover the drive and the bias.'),
          Param('phase', 'float', 0.0, 'Fixed phase', 'rad', tip='Phase delay without voltage.'),
-         _LOSS, _BIAS, _BANDWIDTH),
-        parts.phase_modulator),
+         _LOSS, _BIAS, _BANDWIDTH, _PHASE_SLOPE, *_HEATER),
+        parts.phase_modulator, temperature=parts.PHASE_TEMPERATURE),
     ComponentType(
         'mach_zehnder_modulator', 'Mach-Zehnder modulator', GROUPS[1],
         'Two arms that interfere: the voltage turns the light up and down.',
@@ -178,11 +209,13 @@ _TYPES = (
     ComponentType(
         'ring_modulator', 'Ring modulator', GROUPS[1],
         'A ring beside a guide. The voltage moves its resonance across the wavelength of the light.',
-        (_IN, _OUT, _DRIVE), _ring_modulator_params(False), parts.ring_modulator_part),
+        (_IN, _OUT, _DRIVE), _ring_modulator_params(False), parts.ring_modulator_part,
+        temperature=parts.RING_TEMPERATURE),
     ComponentType(
         'ring_modulator_add_drop', 'Ring modulator with drop port', GROUPS[1],
         'A ring modulator with a second guide that takes out the light on resonance.',
-        (*_FOUR_PORTS, _DRIVE), _ring_modulator_params(True), parts.ring_modulator_part),
+        (*_FOUR_PORTS, _DRIVE), _ring_modulator_params(True), parts.ring_modulator_part,
+        temperature=parts.RING_TEMPERATURE),
     # guides and couplers
     ComponentType(
         'waveguide', 'Waveguide', GROUPS[2], 'A straight guide: delay, phase and loss.',
@@ -194,8 +227,9 @@ _TYPES = (
          Param('wavelength', 'float', 1.55e-6, 'Wavelength of the indices', 'm', min=0.0, min_exclusive=True),
          _GUIDE_LOSS,
          Param('beta2', 'float', 0.0, 'Dispersion beta2', 's^2/m',
-               tip='Change of the group delay with frequency. It rarely matters over a few millimetres.')),
-        parts.guide),
+               tip='Change of the group delay with frequency. It rarely matters over a few millimetres.'),
+         _INDEX_SLOPE, *_HEATER),
+        parts.guide, temperature=parts.GUIDE_TEMPERATURE),
     ComponentType(
         'fibre', 'Fibre', GROUPS[2],
         'Optical fibre with loss, delay and dispersion. Nonlinear effects at high power are not included.',
@@ -225,8 +259,11 @@ _TYPES = (
         (Param('loss', 'float', 0.0, 'Loss', min=0.0, max=0.999, tip='Power fraction lost besides the splitting.'),),
         parts.splitter),
     ComponentType(
-        'phase_shifter', 'Phase shifter', GROUPS[2], 'A fixed phase, for example a heater.',
-        (_IN, _OUT), (Param('phase', 'float', 0.0, 'Phase', 'rad'), _LOSS), parts.fixed_phase),
+        'phase_shifter', 'Phase shifter', GROUPS[2],
+        'A fixed phase, for example a heater. With a change per kelvin and a heater power it follows the temperature.',
+        (_IN, _OUT), (Param('phase', 'float', 0.0, 'Phase', 'rad', tip='At the reference temperature.'), _LOSS,
+                      _PHASE_SLOPE, *_HEATER),
+        parts.fixed_phase, temperature=parts.PHASE_TEMPERATURE),
     ComponentType(
         'attenuator', 'Attenuator', GROUPS[2], 'Weakens the light in both directions.',
         (_IN, _OUT), (Param('attenuation', 'float', 3.0, 'Attenuation', 'dB', min=0.0),), parts.attenuator),
@@ -247,11 +284,13 @@ _TYPES = (
         parts.reflector),
     ComponentType(
         'ring_filter', 'Ring filter', GROUPS[3], 'A ring beside a guide that removes or delays light on resonance.',
-        (_IN, _OUT), (*_ring_params(1e-4, 0.05, False), _GUIDE_LOSS), parts.ring_filter),
+        (_IN, _OUT), (*_ring_params(1e-4, 0.05, False), _GUIDE_LOSS, _INDEX_SLOPE, *_HEATER), parts.ring_filter,
+        temperature=parts.RING_TEMPERATURE),
     ComponentType(
         'ring_filter_add_drop', 'Ring filter with drop port', GROUPS[3],
         'A ring between two guides that moves light on resonance from one to the other.',
-        _FOUR_PORTS, (*_ring_params(1e-4, 0.05, True), _GUIDE_LOSS), parts.ring_filter),
+        _FOUR_PORTS, (*_ring_params(1e-4, 0.05, True), _GUIDE_LOSS, _INDEX_SLOPE, *_HEATER), parts.ring_filter,
+        temperature=parts.RING_TEMPERATURE),
     # ends and receivers
     ComponentType(
         'receiver', 'Receiver', GROUPS[4],
@@ -266,8 +305,10 @@ _TYPES = (
          Param('noise_current', 'float', 15e-12, 'Amplifier noise', 'A/sqrt(Hz)', min=0.0,
                tip='Noise current at the amplifier input. Shot noise is added by itself.'),
          Param('dark_current', 'float', 0.0, 'Dark current', 'A', min=0.0),
-         _REFLECTANCE),
-        parts.detector, instance_params=(('pattern', 'pattern'),)),
+         _REFLECTANCE,
+         Param('responsivity_per_kelvin', 'float', 0.0, 'Responsivity change per kelvin', '1/K',
+               tip='As a fraction of the responsivity given above.')),
+        parts.detector, instance_params=(('pattern', 'pattern'),), temperature=parts.RECEIVER_TEMPERATURE),
     ComponentType(
         'termination', 'End', GROUPS[4], 'Ends a guide. It absorbs the light, or reflects part of it.',
         (_IN,), (_REFLECTANCE,), parts.end),
@@ -298,6 +339,26 @@ COMMON_SETTINGS = (
     Param('model_check', 'choice', ERROR, 'Doubtful settings', choices=MODEL_CHECKS,
           choice_labels=((ERROR, 'Stop with an error'), (WARNING, 'Run with a warning')),
           tip='What happens when a part is used outside the range its model holds for.'),
+    Param(CHIP_TEMPERATURE, 'float', 300.0, 'Chip temperature', 'K', min=0.0, min_exclusive=True,
+          tip='Temperature under the parts, for example of the cooler the chip sits on. Every part has it, plus what '
+              'heaters add. It acts on parts with a change per kelvin.'),
+    Param('reference_temperature', 'float', 300.0, 'Reference temperature', 'K', min=0.0, min_exclusive=True,
+          tip='Temperature at which the values of the parts are given.'),
+    Param('thermal_crosstalk', 'choice', NO_CROSSTALK, 'Heat between parts', choices=(NO_CROSSTALK, SUBSTRATE),
+          choice_labels=((NO_CROSSTALK, 'Only where given'), (SUBSTRATE, 'Through the substrate')),
+          tip='How a heater warms the other parts.\n\n'
+              "- Only where given: by the thermal resistances listed in the circuit file, else not at all.\n"
+              '- Through the substrate: by the distance between the places on the chip (chip_position in the circuit '
+              'file). Each heater counts as a point, so parts must be further apart than the heaters are long. '
+              'Listed resistances still go first.'),
+    Param('substrate_conductivity', 'float', 130.0, 'Substrate conductivity', 'W/(m K)', min=0.0, min_exclusive=True,
+          visible_if=(('thermal_crosstalk', (SUBSTRATE,)),),
+          tip='Heat conductivity of the wafer under the parts. Silicon: 130 to 150 at room temperature, less when hot '
+              'or heavily doped.'),
+    Param('substrate_thickness', 'float', 725e-6, 'Substrate thickness', 'm', min=0.0, min_exclusive=True,
+          optional=True, visible_if=(('thermal_crosstalk', (SUBSTRATE,)),),
+          tip='From the parts down to the cooler, which holds the chip temperature. Heat hardly spreads further than '
+              'this. A 200 mm silicon wafer has 725e-6 m. Empty: very thick.'),
 )
 SPECTRUM_SETTINGS = (
     Param('start', 'float', 1.54e-6, 'From wavelength', 'm', min=0.0, min_exclusive=True),

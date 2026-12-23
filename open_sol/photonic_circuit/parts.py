@@ -14,7 +14,10 @@ Modulators. While the voltage changes a modulator maps the waves into its ports 
         da/dt = rate(t) a + sqrt(external) a1 - sqrt(drop) a2
         b1 = a1 - sqrt(external) a,   b2 = a2 + sqrt(drop) a
     The signs conserve energy and are those of circuit.ring_add_drop for an odd number of wavelengths round the ring,
-    which `ring_component` therefore takes. Scattering between the two directions inside the ring is not in it."""
+    which `ring_component` therefore takes. Scattering between the two directions inside the ring is not in it.
+
+Temperature. The builders know none: temperature.operate gives them the values a component has at its temperature, by
+its TemperatureResponse (last section)."""
 import math
 from dataclasses import dataclass
 from functools import lru_cache
@@ -347,6 +350,77 @@ def fibre_part(values, context) -> Part:
             values['dispersion_slope'], values['group_index'])
         return s
     return Part(Component(('in', 'out'), evaluate, label='fibre'))
+
+
+# ---- values at a temperature ----
+@dataclass(frozen=True, eq=False)
+class TemperatureResponse:
+    """How the values of a component type follow its temperature, linearly. slopes: names of its changes per kelvin;
+    while all are 0 the temperature does nothing. at(values, rise [K], carrier [Hz]) -> {name: value at the reference
+    temperature + rise}, for numbers and arrays (runs,). phase(values): phase [rad/K] the light gains in one pass, or
+    once round a ring; rise(values, target): the smallest rise [K], of either sign, that reaches a target of
+    tuning.tune_heaters. Both None where light is not delayed."""
+    slopes: tuple
+    at: object
+    phase: object = None
+    rise: object = None
+
+
+_RETUNED = 0.1                           # largest relative distance of a wanted resonance from the given one
+
+
+def _guide_at(values, rise, carrier) -> dict:
+    """The index changes at the wavelength it is given for, the group index stays: the phase added is the same at all
+    frequencies."""
+    return {'effective_index': values['effective_index'] + values['index_per_kelvin'] * rise}
+
+
+def _guide_phase(values):
+    return 2.0 * math.pi * values['length'] / values['wavelength'] * values['index_per_kelvin']
+
+
+def _ring_at(values, rise, carrier) -> dict:
+    """An index change dn at constant group index moves every resonance by -dn / n_g of the frequency of the given one,
+    as in circuit.waveguide: lambda = lambda_0 / (1 - dn / n_g), d lambda / dT = lambda (dn/dT) / n_g."""
+    return {'resonance_wavelength': values['resonance_wavelength']
+            / (1.0 - values['index_per_kelvin'] * rise / values['group_index'])}
+
+
+def _ring_phase(values):
+    return 2.0 * math.pi * values['length'] / values['resonance_wavelength'] * values['index_per_kelvin']
+
+
+def _ring_rise(values, wavelength):
+    given = values['resonance_wavelength']
+    if not abs(wavelength / given - 1.0) <= _RETUNED:
+        raise ValueError(f'the target of a ring is its resonance wavelength [m], near the given {given:.6g} m; got '
+                         f'{wavelength:.6g}')
+    return values['group_index'] * (1.0 - given / wavelength) / values['index_per_kelvin']
+
+
+def _phase_at(values, rise, carrier) -> dict:
+    return {'phase': values['phase'] + values['phase_per_kelvin'] * rise}
+
+
+def _light_at(values, rise, carrier) -> dict:
+    """The line at wavelength + slope x rise, as a frequency offset; the power relative to the given one."""
+    frequency = carrier + values['frequency_offset']
+    longer = values['wavelength_per_kelvin'] * rise * frequency / C0                               # relative
+    return {'frequency_offset': values['frequency_offset'] - frequency * longer / (1.0 + longer),
+            'power': values['power'] * (1.0 + values['power_per_kelvin'] * rise)}
+
+
+def _detector_at(values, rise, carrier) -> dict:
+    return {'responsivity': values['responsivity'] * (1.0 + values['responsivity_per_kelvin'] * rise)}
+
+
+GUIDE_TEMPERATURE = TemperatureResponse(('index_per_kelvin',), _guide_at, _guide_phase,
+                                        lambda values, phase: phase / _guide_phase(values))
+RING_TEMPERATURE = TemperatureResponse(('index_per_kelvin',), _ring_at, _ring_phase, _ring_rise)
+PHASE_TEMPERATURE = TemperatureResponse(('phase_per_kelvin',), _phase_at, lambda values: values['phase_per_kelvin'],
+                                        lambda values, phase: phase / values['phase_per_kelvin'])
+LASER_TEMPERATURE = TemperatureResponse(('wavelength_per_kelvin', 'power_per_kelvin'), _light_at)
+RECEIVER_TEMPERATURE = TemperatureResponse(('responsivity_per_kelvin',), _detector_at)
 
 
 # ---- S-parameter files ----

@@ -9,8 +9,9 @@ the quantum wells (quantum_well_*, run from quantum_well.selftests), of the disp
 (library_dispersive_materials, run from materials.selftests), of the laser package (laser_*, run from
 laser.selftests), of the optical link package (photonic_link_*, run from photonic_link.selftests,
 selftests_verilog_a and selftests_travelling_wave), of the photonic circuits (photonic_circuit_*, run from
-photonic_circuit.selftests and selftests_variation), of the circuit view of the web GUI (web_circuit_*, run from
-web.selftests) and of the electrical circuit engine of core (mna_*, run from core.selftests_circuit)."""
+photonic_circuit.selftests, selftests_variation and selftests_temperature), of the circuit view of the web GUI
+(web_circuit_*, run from web.selftests) and of the electrical circuit engine of core (mna_*, run from
+core.selftests_circuit)."""
 import copy
 import math
 
@@ -1313,6 +1314,45 @@ ANALYTIC_SELFTEST_CASES = (
                     'their place. error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_photonic_circuit_check('check_circuit_variation_problems', 'selftests_variation'),
+        max_wall_time=30.0),
+    SelfTestCase(
+        name='photonic_circuit_temperature_shift',
+        label='Photonic circuits: component temperatures and what they change',
+        description='CPU checks of photonic_circuit.temperature (no model run): a ring on a warmer chip against its '
+                    'closed form (1e-8) and lambda (dn/dT) dT / n_g, a heater in one arm of an interferometer with '
+                    'heat into the other, laser line and power, modulator phase and responsivity at a temperature. '
+                    'error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_circuit_check('check_circuit_temperature_shift', 'selftests_temperature'),
+        max_wall_time=20.0),
+    SelfTestCase(
+        name='photonic_circuit_temperature_network',
+        label='Photonic circuits: heat between components',
+        description='CPU checks of photonic_circuit.temperature (no model run): heat through the substrate against '
+                    '1 / (2 pi k d), a sum of images (1e-7) and between its two series, three phase shifters against '
+                    'temperatures by hand, thermal resistances no body can have, missing and equal places. error = '
+                    'number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_circuit_check('check_circuit_temperature_network', 'selftests_temperature'),
+        max_wall_time=20.0),
+    SelfTestCase(
+        name='photonic_circuit_temperature_tuning',
+        label='Photonic circuits: heater powers for given phases',
+        description='CPU checks of photonic_circuit.tuning (no model run): powers of three heaters that warm each '
+                    'other restore the spectrum of a circuit on a warmer chip (1e-6) and are the lowest of all whole '
+                    'turns, a ring moved to a wavelength, refusals. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_circuit_check('check_circuit_temperature_tuning', 'selftests_temperature'),
+        max_wall_time=20.0),
+    SelfTestCase(
+        name='photonic_circuit_temperature_variation',
+        label='Photonic circuits: varied temperatures, files',
+        description='CPU checks of photonic_circuit.variation (no model run): random chip temperature, heater power, '
+                    'thermal resistance and change per kelvin, all chips at once against single runs (1e-8 dB); a '
+                    'circuit without temperatures gives the same numbers and file as before; round trip and renaming. '
+                    'error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_circuit_check('check_circuit_temperature_variation', 'selftests_temperature'),
         max_wall_time=30.0),
     SelfTestCase(
         name='web_circuit_edits',

@@ -12,7 +12,8 @@ residual of TOLERANCE and never returns an unconverged state. Without a path bac
 one-way chain and ends after as many steps as modulators follow each other.
 
 The state found is the one that repeats with the pattern. Delays longer than the pattern wrap round, as they do for a
-pattern that has run for ever. A build-up from darkness, and a laser that reacts to light coming back, are not in it."""
+pattern that has run for ever. A build-up from darkness, a laser that reacts to light coming back, and temperatures that
+change meanwhile (heat is far slower than the data: temperature) are not in it."""
 import math
 from dataclasses import dataclass
 
@@ -86,7 +87,7 @@ def _levels_dict(levels) -> dict:
 @dataclass(frozen=True, eq=False)
 class LinkResult:
     """leaving, arriving: {'<instance>.<port>': envelope (n,) [sqrt(W)] around reference_frequency} of the light out of
-    and into every optical port."""
+    and into every optical port. temperature: temperature.TemperatureReport, None where it does nothing."""
     time_step: float
     reference_frequency: float
     symbol_rate: float
@@ -101,6 +102,7 @@ class LinkResult:
     iterations: int
     residual: float
     issues: list
+    temperature: object = None
     analysis = LINK
 
     @property
@@ -128,7 +130,8 @@ class LinkResult:
         'mean_power', 'power' (n,) [W], 'phase' (n,) [rad]}], 'connections': [{'index', 'first', 'second',
         'forward_power', 'backward_power'}] (mean [W], forward is first to second), 'drives': [{'name', 'symbols',
         'voltage'}], 'lasers': [{'name', 'emitted_power', 'returned_power', 'feedback' [dB] or None,
-        'frequency_offset'}], 'receivers': [ReceiverReport.to_dict()]}."""
+        'frequency_offset'}], 'receivers': [ReceiverReport.to_dict()]}, and 'temperature' (TemperatureReport.to_dict)
+        where there is one."""
         ports = []
         for name, port in self.external.items():
             wave = self.leaving[port]
@@ -148,7 +151,8 @@ class LinkResult:
             'lasers': [{'name': name, 'emitted_power': report.emitted_power, 'returned_power': report.returned_power,
                         'feedback': report.feedback if report.returned_power > 0.0 else None,
                         'frequency_offset': report.frequency_offset} for name, report in self.lasers.items()],
-            'receivers': [report.to_dict() for report in self.receivers.values()]}
+            'receivers': [report.to_dict() for report in self.receivers.values()],
+            **({} if self.temperature is None else {'temperature': self.temperature.to_dict()})}
 
 
 def _mean_power(wave) -> float:
@@ -189,7 +193,7 @@ def run_link(checked, light=None) -> LinkResult:
         {name: '.'.join(port) for name, port in checked.external.items()},
         [(index, '.'.join(first), '.'.join(second))
          for index, (first, second) in zip(checked.connection_index, checked.connections)],
-        drives, lasers, receivers, iterations, residual, checked.issues)
+        drives, lasers, receivers, iterations, residual, checked.issues, checked.temperature)
 
 
 def _sources(checked, size, step, light):

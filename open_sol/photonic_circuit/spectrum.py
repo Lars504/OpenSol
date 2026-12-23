@@ -20,9 +20,10 @@ from .validation import CircuitError, evaluated, issue_dict
 @dataclass(frozen=True, eq=False)
 class SpectrumResult:
     """sparameters: ascending frequency, power-normalised (core.sparameters: write_sparameters makes a Touchstone file
-    of it, a component of another circuit)."""
+    of it, a component of another circuit). temperature: temperature.TemperatureReport, None where it does nothing."""
     sparameters: SParameters
     issues: list
+    temperature: object = None
     analysis = SPECTRUM
 
     def transmission(self, output, source) -> np.ndarray:
@@ -37,10 +38,12 @@ class SpectrumResult:
 
     def to_dict(self) -> dict:
         """{'analysis', 'issues', 'ports': [name], 'frequency' (f,) [Hz], 'wavelength' (f,) [m], 's_real', 's_imag'
-        (f, n, n), [:, i, j]: out of port i per wave into j}: numpy arrays and plain values."""
+        (f, n, n), [:, i, j]: out of port i per wave into j}: numpy arrays and plain values; 'temperature'
+        (TemperatureReport.to_dict) where there is one."""
         sp = self.sparameters
         return {'analysis': SPECTRUM, 'issues': [issue_dict(issue) for issue in self.issues], 'ports': list(sp.ports),
-                'frequency': sp.frequency, 'wavelength': C0 / sp.frequency, 's_real': sp.s.real, 's_imag': sp.s.imag}
+                'frequency': sp.frequency, 'wavelength': C0 / sp.frequency, 's_real': sp.s.real, 's_imag': sp.s.imag,
+                **({} if self.temperature is None else {'temperature': self.temperature.to_dict()})}
 
 
 def run_spectrum(checked) -> SpectrumResult:
@@ -61,7 +64,7 @@ def run_spectrum(checked) -> SpectrumResult:
     for name in (*checked.of_kind('light'), *checked.of_kind('detector')):
         circuit.expose(f'{name}.{OUTSIDE}', name)
     try:
-        return SpectrumResult(circuit.solve(frequency), checked.issues)
+        return SpectrumResult(circuit.solve(frequency), checked.issues, checked.temperature)
     except ValueError as error:                                              # a loop without loss
         checked.add('error', ('analysis',), str(error))
         raise CircuitError(checked.issues) from error

@@ -1,11 +1,11 @@
 """Photonic circuits from a script or a front end (open_sol.photonic_circuit): load_circuit / save_circuit,
-check_circuit, run_circuit, run_circuit_variation (random chips and corners), save_circuit_result,
+check_circuit, run_circuit, run_circuit_variation (random chips and corners), tune_circuit_heaters, save_circuit_result,
 photonic_component_catalogue. A circuit is a CircuitSpec, a dict of the file format or a file path. The dataclasses of a
 circuit are importable from here for an editor (web.circuit_document)."""
 from pathlib import Path
 
 from ..io.results_io import write_json
-from ..photonic_circuit import CircuitError, document, run, validation, variation
+from ..photonic_circuit import CircuitError, document, run, tuning, validation, variation
 from ..photonic_circuit.components import catalogue, port_dict
 from ..photonic_circuit.document import (CircuitSpec, ConnectionSpec, ExternalPortSpec,  # noqa: F401 (for editors: web)
                                          InstanceSpec)
@@ -29,9 +29,9 @@ def save_circuit(circuit, path):
 def check_circuit(circuit, analysis=None, with_variation=False) -> dict:
     """Every problem of a circuit for an analysis ('spectrum' / 'link', default its own), without running it: {'ok',
     'analysis', 'issues': [{'level' (error | warning | info), 'path', 'place', 'message'}], 'ports': {instance:
-    [port]}, 'parameters': {name: number}}. path names what to mark: photonic_circuit.validation; ports as in the
-    catalogue, those of a component with an unknown port list missing. with_variation: judge also what
-    run_circuit_variation needs."""
+    [port]}, 'parameters': {name: number}, 'temperature': of the components that follow it (TemperatureReport.to_dict)
+    or None}. path names what to mark: photonic_circuit.validation; ports as in the catalogue, those of a component with
+    an unknown port list missing. with_variation: judge also what run_circuit_variation needs."""
     if with_variation:
         checked, _ = variation.check_variation(circuit, analysis)
     else:
@@ -39,14 +39,16 @@ def check_circuit(circuit, analysis=None, with_variation=False) -> dict:
     return {'ok': not checked.errors, 'analysis': checked.analysis,
             'issues': [issue_dict(issue) for issue in checked.issues],
             'ports': {name: [port_dict(port) for port in ports.values()] for name, ports in checked.ports.items()},
-            'parameters': checked.parameters}
+            'parameters': checked.parameters,
+            'temperature': None if checked.temperature is None else checked.temperature.to_dict()}
 
 
 def run_circuit(circuit, analysis=None, light=None):
     """Run a circuit, blocking, on the CPU: photonic_circuit.SpectrumResult (.sparameters, .transmission(output,
-    source)) or LinkResult (.receivers, .lasers, .leaving, .arriving). Both have .issues (the warnings), .arrays() and
-    .to_dict(), plain values and real numpy arrays for a front end. light: {laser instance: envelope} for the link
-    (photonic_circuit.link.run_link). CircuitError, a ValueError with .issues, when it cannot run."""
+    source)) or LinkResult (.receivers, .lasers, .leaving, .arriving). Both have .issues (the warnings), .temperature
+    (None where the temperature does nothing), .arrays() and .to_dict(), plain values and real numpy arrays for a front
+    end. light: {laser instance: envelope} for the link (photonic_circuit.link.run_link). CircuitError, a ValueError
+    with .issues, when it cannot run."""
     return run(circuit, analysis, light)
 
 
@@ -62,6 +64,14 @@ def run_circuit_variation(circuit, analysis=None, samples=None, seed=None, progr
         circuit.variation.samples = circuit.variation.samples if samples is None else samples
         circuit.variation.seed = circuit.variation.seed if seed is None else seed
     return variation.run_variation(circuit, analysis, progress)
+
+
+def tune_circuit_heaters(circuit, targets):
+    """Copy of a circuit whose heaters `targets` {component: target} have the powers that reach the targets at the
+    circuit's chip temperature, with the heat between the parts included: phase [rad] added to the given values (0:
+    restore them) for a phase shifter, waveguide or phase modulator, resonance wavelength [m] for a ring. Powers are >=
+    0 and the lowest that do it up to whole turns. photonic_circuit.tuning."""
+    return tuning.tune_heaters(circuit, targets)
 
 
 def save_circuit_result(result, out_dir) -> list:

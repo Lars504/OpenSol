@@ -1,5 +1,5 @@
 """Saved photonic circuit: the CircuitSpec dataclasses (instances with parameters and canvas positions, connections,
-external ports, analysis settings, random variation) and their versioned JSON file.
+external ports, analysis settings, thermal resistances, random variation) and their versioned JSON file.
 
 Reading refuses a file whose structure is wrong (ValueError with the place). A file that is well formed but does not
 describe a working circuit (an unknown component type, a loose port, a value out of range) loads, so that an editor can
@@ -24,8 +24,9 @@ ANALYSES = (SPECTRUM, LINK)
 @dataclass
 class InstanceSpec:
     """One component on the canvas. parameters holds only what differs from the defaults of its type; x, y is its
-    position in canvas units, y downwards. chip_position: [x, y] on the chip [m], numbers or expressions; only the
-    spatially correlated part of a variation reads it (VariedValueSpec.spatial_spread)."""
+    position in canvas units, y downwards. chip_position: [x, y] on the chip [m], numbers or expressions; read by the
+    spatially correlated part of a variation (VariedValueSpec.spatial_spread) and by the heat between parts through the
+    substrate (setting thermal_crosstalk)."""
     name: str
     type: str
     parameters: dict = field(default_factory=dict)
@@ -48,6 +49,17 @@ class ExternalPortSpec:
     port: str
     x: float = 0.0
     y: float = 0.0
+
+
+@dataclass
+class ThermalResistanceSpec:
+    """Heat between two components: 1 W of heat in one warms the other by `resistance` [K/W], number or expression, and
+    the other way round (heat conduction is reciprocal), so one entry serves both; a pair listed in both orders, as a
+    simulation of every heater gives it, is averaged. It replaces what the substrate gives (temperature). The rise of a
+    component by its own heat is its value thermal_resistance."""
+    first: str
+    second: str
+    resistance: float | int | str
 
 
 @dataclass
@@ -76,7 +88,8 @@ class VariedValueSpec:
     difference, so a study with `spread` alone misses most of its error and one with local_spread alone exaggerates it.
 
     distribution, lower, upper: of the shared part, as in a parameter study of a model (model.sampling); one other than
-    'normal' stands alone. One value of one component takes `spread` only."""
+    'normal' stands alone. One value of one component takes `spread` only, and so does a parameter in the expression of
+    the chip temperature."""
     name: str
     spread: float | int | str = 0.0
     spatial_spread: float | int | str = 0.0
@@ -130,6 +143,7 @@ class CircuitSpec:
     connections: list = field(default_factory=list)         # ConnectionSpec
     external_ports: list = field(default_factory=list)      # ExternalPortSpec
     analysis: AnalysisSpec = field(default_factory=AnalysisSpec)
+    thermal_resistances: list | None = None                 # ThermalResistanceSpec
     variation: VariationSpec | None = None                  # used by run_variation only
 
     source_folder = ''                                      # no annotation: neither a field nor saved
@@ -152,8 +166,8 @@ class CircuitSpec:
         return f'{stem}_{number}'
 
     def rename_instance(self, old, new):
-        """Rename an instance and every connection, external port, parameter (a receiver's pattern) and entry of the
-        variation that names it."""
+        """Rename an instance and every connection, external port, parameter (a receiver's pattern), thermal resistance
+        and entry of the variation that names it."""
         from .components import COMPONENT_TYPES
         item = self.instance(old)
         if old != new and any(other.name == new for other in self.instances):
@@ -172,6 +186,8 @@ class CircuitSpec:
             for name, _ in getattr(COMPONENT_TYPES.get(other.type), 'instance_params', ()):
                 if other.parameters.get(name) == old:
                     other.parameters[name] = new
+        for heat in self.thermal_resistances or ():
+            heat.first, heat.second = (new if name == old else name for name in (heat.first, heat.second))
         if self.variation is not None:
             for varied in self.variation.parameters:
                 varied.name = renamed(varied.name) if '.' in varied.name else varied.name
@@ -183,11 +199,14 @@ class CircuitSpec:
                         setattr(measure, end, new)
 
     def remove_instance(self, name):
-        """Delete an instance with its connections, external ports and varied values."""
+        """Delete an instance with its connections, external ports, thermal resistances and varied values."""
         self.instances.remove(self.instance(name))
         self.connections = [item for item in self.connections
                             if name not in (item.first.partition('.')[0], item.second.partition('.')[0])]
         self.external_ports = [item for item in self.external_ports if item.port.partition('.')[0] != name]
+        if self.thermal_resistances is not None:
+            self.thermal_resistances = [item for item in self.thermal_resistances
+                                        if name not in (item.first, item.second)]
         if self.variation is not None:
             self.variation.parameters = [item for item in self.variation.parameters
                                          if not item.name.startswith(f'{name}.')]
@@ -220,6 +239,7 @@ def _plain(value):
 
 _ITEMS = {(CircuitSpec, 'parameters'): ParameterSpec, (CircuitSpec, 'instances'): InstanceSpec,
           (CircuitSpec, 'connections'): ConnectionSpec, (CircuitSpec, 'external_ports'): ExternalPortSpec,
+          (CircuitSpec, 'thermal_resistances'): ThermalResistanceSpec,
           (VariationSpec, 'parameters'): VariedValueSpec, (VariationSpec, 'measures'): MeasureSpec,
           (VariationSpec, 'corners'): CornerSpec}                             # lists of dataclasses
 
