@@ -69,15 +69,39 @@ def _receiver_rows(report) -> list:
 
 
 def _laser_rows(report) -> list:
+    reaction = report.reaction
     rows = [_row('Light sent out', power_text(report.emitted_power)),
             _row('Light that comes back', power_text(report.returned_power),
-                 'Reflected light that reaches the laser again. The calculation leaves the laser steady.')]
+                 'Reflected light that reaches the laser again. '
+                 + ('It leaves this laser steady; set the laser to react to it to see its effect.' if reaction is None
+                    else 'It acts on this laser.'))]
     if report.returned_power >= 1e-18:
         rows.append(_row('Back over sent', f'{report.feedback:.1f} dB',
                          'Lasers without isolator often become noisy above about -40 dB.'))
     if report.frequency_offset:
         rows.append(_row('Frequency offset', format_quantity(report.frequency_offset, 'Hz', 6),
                          'As calculated: rounded to the repetition rate of the pattern.'))
+    if reaction is not None:
+        rows += [_row('Frequency shift', format_quantity(reaction.frequency_shift, 'Hz', 4),
+                      'How far the returning light moves the laser from its own frequency, on average.'),
+                 _row('Power change', f'{100.0 * (reaction.power_ratio - 1.0):+.3g} %',
+                      'Mean light sent out, against the laser without returning light.'),
+                 _row('Power fluctuation', f'{100.0 * reaction.power_deviation:.3g} %',
+                      'Spread of the light sent out around its mean, caused by the returning light and by noise.')]
+        if reaction.settled is not None:
+            rows.append(_row('Laser', 'steady' if reaction.settled else 'not steady',
+                             'Not steady: the light differs from one repeat of the pattern to the next. The laser is '
+                             'unstable, or needs a longer run-in.'))
+    return rows
+
+
+def _feedback_rows(estimate) -> list:
+    rows = [_row('Back over sent', NONE if estimate.level == -math.inf else f'{estimate.level:.1f} dB',
+                 'Reflected light that reaches the laser again, all modulators at rest.'),
+            _row('Always stable below', f'{estimate.safe_level:.1f} dB',
+                 'Below this the laser stays steady for any length of the path to the reflection.')]
+    if estimate.critical_level is not None:
+        rows.append(_row('Unstable above about', f'{estimate.critical_level:.1f} dB', 'An estimate, for a long path.'))
     return rows
 
 
@@ -86,7 +110,8 @@ def summary(result) -> dict:
     """{'groups': [{'title', 'rows'}], 'views': [{'key', 'label', 'group'}], 'ports': [name] of a spectrum, 'powers':
     [{'first', 'second', 'forward', 'backward', 'tip'}] of a data link}."""
     if result.analysis == 'spectrum':
-        return {'groups': [], 'views': [{'key': 'spectrum', 'label': 'Spectrum', 'group': ''}],
+        groups = [{'title': name, 'rows': _feedback_rows(estimate)} for name, estimate in result.lasers.items()]
+        return {'groups': groups, 'views': [{'key': 'spectrum', 'label': 'Spectrum', 'group': ''}],
                 'ports': list(result.sparameters.ports), 'powers': []}
     groups, views = [], []
     for name, report in result.receivers.items():
