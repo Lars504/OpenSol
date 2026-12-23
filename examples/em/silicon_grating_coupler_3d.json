@@ -1,0 +1,107 @@
+{
+  "title": "Silicon grating coupler: light from a chip into a fibre (3D FDTD)",
+  "description": "A grating in a silicon film sends guided light upwards into an optical fibre; how much enters the fibre is compared with published values.\n\n### Model\n- The film is 220 nm of silicon on 2 um of buried oxide on a silicon wafer. 20 grooves, 70 nm deep, one every 634 nm, are cut across it. Each groove scatters a little light, and all contributions add up in one direction.\n- Oxide covers the film and fills the grooves. It has the index of the fibre glass, so nothing is reflected at the end of the fibre.\n- The guide is as wide as the grating (12 um). A real chip narrows it to 0.5 um over a long taper, whose loss is not included.\n- Finite-difference time-domain method (FDTD): one short light pulse in the lowest mode of the film runs along +x through a grid of cells. Absorbing layers surround the model.\n- `y_lo` is a mirror through the middle of the guide (antisymmetric: E points across the guide and is even), so only one half is computed. All results count both halves.\n- Silicon and oxide have constant indices, 3.476 and 1.444. Cells cut by a wall take an averaged permittivity (`subpixel_smoothing`).\n\n### Reference\nNot a closed form. R. Marchetti, C. Lacava, L. Carroll, K. Gradkowski, P. Minzioni, Coupling strategies for silicon photonics integrated chips, Photonics Research 7(2), 201-239 (2019), doi 10.1364/PRJ.7.000201: a uniform grating in 220 nm silicon on 2 um oxide works best with about 70 nm deep grooves at a fill factor near 0.5, and its efficiency stays below 60 %. One of its examples has 634 nm period. Simulated losses of uniform gratings with a fibre mode of 10.4 um diameter are about 3.6 to 4.7 dB, that is 44 to 34 % of the light.\n\nThe angle of the fibre, the material above the film and the peak wavelength behind these numbers are not known here. Oxide above the film is an assumption, and the script searches for the best angle and position.\n\n### Efficiency\nRun `silicon_grating_coupler_3d.py`: it runs this model and computes the share of the light that enters the fibre mode, for every angle and position of the fibre, from the field on the plane `up`. By reciprocity the same share goes from the fibre into the guide. The efficiency of this model is not known yet. A value between 30 and 60 % agrees with the publication; a closer match would be luck, because angle and material above are assumed.\n\n### Derived values tab\nAt 1.55 um, as shares of the launched light, no references:\n\n| Value | Meaning |\n|---|---|\n| `up_1550` | light going up through the plane `up`, the upper limit of the efficiency |\n| `down_1550` | light going down into the wafer |\n| `reflected_1550` | light returning in the guide |\n| `through_1550` | light still in the guide behind the grating |\n| `rest_1550` | the remainder: light in other modes, light leaving through the sides, numerical errors |\n\nA clearly negative `rest_1550` means that something is wrong.\n\n### Derived curves tab\nThe same shares against wavelength.\n\n### Far field tab\n`pattern`: light per direction in the plane of the picture, as angles from +x towards +z, so straight up is 90 degrees. The upward beam leans forward. Hand estimate from the grating equation, n_clad sin(angle) = n_eff - wavelength/period with a mean n_eff of 2.70: about 10 degrees from the vertical inside the oxide, 15 degrees in air. The result also holds `cone_power`, the light within the acceptance cone of a fibre lying at `cone_angle`. This is not the fibre efficiency: a fibre takes only light whose shape and phase match its own mode, a cone takes everything that points the right way.\n\n### Field tab\nSnapshots of `ey` on the mirror plane (y cut) show the pulse passing the grating.\n\n### Notes\n- About 34 million cells and 19,000 time steps: 11 minutes on a GPU at 1e9 cells per second and roughly 1.5 GB of its memory (estimates).\n- `coarse` = 2 doubles all cells for a first look (about 1 minute, estimated). The model check then warns about cells and growth ratio, and the best angle and wavelength shift.\n- Coarse cells and constant indices shift the peak: an error of 0.01 in the index of the film mode moves it by about 6 nm at a fixed angle, or the angle by 0.4 degrees at a fixed wavelength (hand estimate).\n- Things to change: `n_clad` = 1.0 (air above the film and in the grooves), `etch`, `fill`, `period`, `h_box` (light reflected at the wafer adds to the upward beam or weakens it).",
+  "version": 2,
+  "parameters": [
+    {"name": "lambda0", "expression": "1550*nm", "description": "centre wavelength of the pulse [m]"},
+    {"name": "period", "expression": "634*nm", "description": "distance between grooves [m]"},
+    {"name": "fill", "expression": "0.5", "description": "fill factor: width of a tooth / period"},
+    {"name": "etch", "expression": "70*nm", "description": "depth of the grooves [m]"},
+    {"name": "n_periods", "expression": "20", "description": "number of grooves (whole number)"},
+    {"name": "h_film", "expression": "220*nm", "description": "thickness of the silicon film [m]"},
+    {"name": "h_box", "expression": "2*um", "description": "thickness of the buried oxide [m]"},
+    {"name": "w_guide", "expression": "12*um", "description": "width of guide and grating [m]"},
+    {"name": "n_si", "expression": "3.476", "description": "refractive index of silicon at 1.55 um"},
+    {"name": "n_ox", "expression": "1.444", "description": "refractive index of the buried oxide at 1.55 um"},
+    {"name": "n_clad", "expression": "1.444", "description": "refractive index above the film and in the grooves (assumed: oxide; 1.0 for air)"},
+    {"name": "h_fibre", "expression": "1*um", "description": "height of the plane 'up', where the fibre ends, above the film [m] (assumed)"},
+    {"name": "cone_angle", "expression": "10", "description": "tilt of the cone of 'pattern' from the vertical [deg]; hand estimate"},
+    {"name": "cone_na", "expression": "0.14", "description": "numerical aperture of that cone (assumed, about a standard fibre)"},
+    {"name": "coarse", "expression": "1", "description": "cell size factor; 2 for a first look"},
+    {"name": "h_wafer", "expression": "0.3*um", "description": "part of the silicon wafer in the model [m]; it goes on in the absorbing layer"},
+    {"name": "h_top", "expression": "1.3*um", "description": "part of the material above the film in the model [m]"},
+    {"name": "margin", "expression": "1.6*um", "description": "distance of the guide wall from the model side [m]"},
+    {"name": "x_grating", "expression": "3*period", "description": "x where the first groove begins [m]"},
+    {"name": "z_film", "expression": "h_wafer + h_box", "description": "z of the lower face of the film [m]"},
+    {"name": "z_top", "expression": "z_film + h_film", "description": "z of the upper face of the film [m]"},
+    {"name": "z_port", "expression": "z_film - 1*um", "description": "lower end of the mode planes [m]; keeps the wafer out of them"},
+    {"name": "size_x", "expression": "(n_periods + 6)*period", "description": "length of the model [m]"},
+    {"name": "size_y", "expression": "w_guide/2 + margin", "description": "half width of the model, from the middle of the guide [m]"},
+    {"name": "size_z", "expression": "z_top + h_top", "description": "height of the model [m]"},
+    {"name": "dy_cell", "expression": "40*nm*coarse", "description": "cell size across the guide [m]"},
+    {"name": "cells_period", "expression": "2*floor(15/coarse + 0.5)", "description": "cells along x per period (even: tooth edges on cell faces at fill 0.5)"}
+  ],
+  "domain": {"size_x": "size_x", "size_y": "size_y", "size_z": "size_z"},
+  "geometry": [
+    {"name": "wafer_box", "kind": "box", "params": {"x0": 0.0, "y0": 0.0, "z0": 0.0, "x1": "size_x", "y1": "size_y", "z1": "h_wafer"}},
+    {"name": "top_box", "kind": "box", "params": {"x0": 0.0, "y0": 0.0, "z0": "z_film", "x1": "size_x", "y1": "size_y", "z1": "size_z"}},
+    {"name": "film_box", "kind": "box", "params": {"x0": 0.0, "y0": 0.0, "z0": "z_film", "x1": "size_x", "y1": "w_guide/2", "z1": "z_top"}},
+    {"name": "first_groove", "kind": "box", "params": {"x0": "x_grating", "y0": 0.0, "z0": "z_top - etch", "x1": "x_grating + (1 - fill)*period", "y1": "w_guide/2", "z1": "z_top"}},
+    {"name": "grooves", "kind": "array", "params": {"base": "first_groove", "nx": "n_periods", "ny": 1, "pitch_x": "period", "pitch_y": "w_guide"}},
+    {"name": "beam_box", "kind": "box", "params": {"x0": 0.0, "y0": 0.0, "z0": "h_wafer/2", "x1": "size_x", "y1": "size_y", "z1": "z_top + h_fibre"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "buried_oxide", "library": null, "properties": {"eps_r": "n_ox**2"}, "dispersion": null, "selection": ["all"]},
+    {"name": "cladding", "library": null, "properties": {"eps_r": "n_clad**2"}, "dispersion": null, "selection": ["top_box"]},
+    {"name": "silicon", "library": null, "properties": {"eps_r": "n_si**2"}, "dispersion": null, "selection": ["wafer_box", "film_box"]},
+    {"name": "groove_filling", "library": null, "properties": {"eps_r": "n_clad**2"}, "dispersion": null, "selection": ["grooves"]}
+  ],
+  "physics": [
+    {
+      "name": "em",
+      "type": "em_fdtd_3d",
+      "settings": {"bc_y_lo": "antisymmetric"},
+      "features": [
+        {"name": "launch", "type": "mode_source", "selection": [], "params": {"normal": "x", "position": "0.5*um", "direction": "positive", "mode_number": 1, "waveform": "gaussian", "wavelength": "lambda0", "bandwidth": 0.1, "range_z": ["z_port", "size_z"]}, "enabled": true},
+        {"name": "guide_in", "type": "mode_monitor", "selection": [], "params": {"normal": "x", "position": "1*um", "mode_number": 1, "range_z": ["z_port", "size_z"], "wavelength_start": "1.50*um", "wavelength_stop": "1.60*um", "n_wavelengths": 21}, "enabled": true},
+        {"name": "through", "type": "mode_monitor", "selection": [], "params": {"normal": "x", "position": "size_x - 0.5*um", "mode_number": 1, "range_z": ["z_port", "size_z"], "wavelength_start": "1.50*um", "wavelength_stop": "1.60*um", "n_wavelengths": 21}, "enabled": true},
+        {"name": "up", "type": "flux_plane", "selection": [], "params": {"normal": "z", "position": "z_top + h_fibre", "wavelength_start": "1.50*um", "wavelength_stop": "1.60*um", "n_wavelengths": 21}, "enabled": true},
+        {"name": "down", "type": "flux_plane", "selection": [], "params": {"normal": "z", "position": "h_wafer/2", "wavelength_start": "1.50*um", "wavelength_stop": "1.60*um", "n_wavelengths": 21}, "enabled": true},
+        {"name": "pattern", "type": "far_field", "selection": ["beam_box"], "params": {"wavelength_start": "1.53*um", "wavelength_stop": "1.57*um", "n_wavelengths": 3, "cut_plane": "xz", "n_angles": 1440, "surface": "planes", "background": "materials", "cone_na": "cone_na", "cone_theta": "cone_angle", "cone_phi": 0.0, "n_theta": 181, "n_phi": 360}, "enabled": true},
+        {"name": "spot", "type": "dft_plane", "selection": [], "params": {"position": "z_top + h_fibre", "wavelength_start": "lambda0", "wavelength_stop": "lambda0", "n_wavelengths": 1}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "mesh": {
+    "mode": "nonuniform",
+    "dx": "dy_cell",
+    "max_ratio": 1.15,
+    "refinements": [],
+    "axes": [
+      {"axis": "x", "max_ratio": null, "bands": [], "edges": [], "segments": [
+        {"cells": "(n_periods + 6)*cells_period", "end": null, "profile": "uniform", "ratio": 1.0}
+      ]},
+      {"axis": "y", "max_ratio": null, "bands": [], "edges": [], "segments": [
+        {"cells": "floor(w_guide/2/dy_cell + 0.5)", "end": "w_guide/2", "profile": "uniform", "ratio": 1.0},
+        {"cells": "floor(margin/dy_cell + 0.5)", "end": null, "profile": "uniform", "ratio": 1.0}
+      ]},
+      {"axis": "z", "max_ratio": null, "bands": [], "edges": [], "segments": [
+        {"cells": "2*floor(h_wafer/(50*nm*coarse) + 0.5)", "end": "h_wafer", "profile": "uniform", "ratio": 1.0},
+        {"cells": "floor(h_box/(21.74*nm*coarse) + 0.5)", "end": "z_film", "profile": "geometric", "ratio": 0.6},
+        {"cells": "floor((h_film - etch)/(15*nm*coarse) + 0.5)", "end": "z_top - etch", "profile": "uniform", "ratio": 1.0},
+        {"cells": "floor(etch/(14*nm*coarse) + 0.5)", "end": "z_top", "profile": "uniform", "ratio": 1.0},
+        {"cells": "floor(h_top/(22.4*nm*coarse) + 0.5)", "end": null, "profile": "geometric", "ratio": 2.0}
+      ]}
+    ]
+  },
+  "solver_defaults": {"backend": "gpu", "subpixel_smoothing": true, "conformal_boundaries": false},
+  "study": {"type": "time_dependent", "settings": {"duration": "0.7*ps", "output_interval": "25*fs"},
+            "stored_fields": ["em.ey"], "stored_cuts": [["y", "20*nm"]], "sweep": null},
+  "derived_values": [
+    {"name": "up_1550", "expression": "up_share", "selection": [], "operation": "at", "source": "up_share", "at": "lambda0"},
+    {"name": "down_1550", "expression": "down_share", "selection": [], "operation": "at", "source": "down_share", "at": "lambda0"},
+    {"name": "reflected_1550", "expression": "reflected_share", "selection": [], "operation": "at", "source": "reflected_share", "at": "lambda0"},
+    {"name": "through_1550", "expression": "through_share", "selection": [], "operation": "at", "source": "through_share", "at": "lambda0"},
+    {"name": "rest_1550", "expression": "1 - up_1550 - down_1550 - reflected_1550 - through_1550", "selection": [], "operation": "expression"}
+  ],
+  "analytic_curves": [],
+  "derived_curves": [
+    {"name": "up_share", "inputs": {"Pu": "em.up:power", "Pi": "em.guide_in:power_positive"}, "expression": "Pu/Pi", "plot": "shares", "label": "up, towards the fibre", "unit": "1", "log_x": false, "log_y": false},
+    {"name": "down_share", "inputs": {"Pd": "em.down:power", "Pi": "em.guide_in:power_positive"}, "expression": "-Pd/Pi", "plot": "shares", "label": "down, into the wafer", "unit": "1", "log_x": false, "log_y": false},
+    {"name": "reflected_share", "inputs": {"Pr": "em.guide_in:power_negative", "Pi": "em.guide_in:power_positive"}, "expression": "Pr/Pi", "plot": "shares", "label": "reflected in the guide", "unit": "1", "log_x": false, "log_y": false},
+    {"name": "through_share", "inputs": {"Pt": "em.through:power_positive", "Pi": "em.guide_in:power_positive"}, "expression": "Pt/Pi", "plot": "shares", "label": "still in the guide behind the grating", "unit": "1", "log_x": false, "log_y": false}
+  ]
+}
