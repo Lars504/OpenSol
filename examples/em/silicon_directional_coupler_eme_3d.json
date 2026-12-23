@@ -1,0 +1,80 @@
+{
+  "title": "Silicon directional coupler: crossing length vs wavelength (3D EME)",
+  "description": "Light crossing between two silicon strips 200 nm apart: the crossing length per wavelength against published 3D field simulations.\n\n### Model\n- Two parallel silicon strips, 500 nm wide and 220 nm thick, 200 nm apart, with oxide all around. The film lies in the xz plane: x runs across the strips, y is the film normal and light travels along z.\n- For the first `z_in` = 2 um only strip 1 is there and carries the light. Then strip 2 starts beside it, and both run on past the end of the model.\n- Each strip guides light by itself. Side by side the pair has two modes, an even one (both strips in step) and an odd one (opposite signs), with slightly different effective indices `n_even` and `n_odd`. The input excites both. They drift out of step, and after the crossing length `L_cross` = lambda / (2 (n_even - n_odd)) all light sits in strip 2.\n- Eigenmode expansion (EME) cuts the guide into sections of constant cross-section, solves the modes of each and matches them where the sections meet. This device has two sections, so its length costs almost nothing.\n- Library materials `silicon_dispersive` and `silica_dispersive`: the refractive indices follow the wavelength.\n- Only the upper half is computed: `y_lo` is a mirror through the middle of the film (symmetric: E_x even in y, the usual horizontal polarisation, called quasi-TE). The other three walls are perfect conductors about 1 um from the strips, where the guided light has vanished.\n- The cells shrink to about 2 nm at the side walls of the strips, where E_x jumps. The study repeats the run for five wavelengths (parameter sweep over `lambda0`), 1.55 um last.\n\n### Reference\nNot a closed form. The crossing lengths come from the compact-model library of the SiEPIC EBeam process design kit (University of British Columbia): 3D time-domain S-parameters for 20 coupler lengths, fitted with sin^2(pi (L + L0) / (2 Lx)), where L0 is the share of the input and output bends. The fit gives Lx = 49.21, 42.94, 39.17, 35.96 and 31.59 um at 1.50, 1.53, 1.55, 1.57 and 1.60 um. The parameter `Lx_ref` is a smooth curve through these five values (within 0.2 %).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `n_even`, `n_odd` | effective indices of the two modes | no reference |\n| `L_cross` | crossing length vs `Lx_ref` | 4-5 % shorter |\n| `dn` | n_even - n_odd vs lambda / (2 `Lx_ref`) | 4-5 % larger |\n| `crossed` | share of the light in strip 2 after half the 1.55 um crossing length, vs sin^2(pi L / (2 Lx)) | 0.03-0.04 higher |\n\nThese agreements are estimates from a separate mode calculation. About 1 % of the difference is the cell size, and the remaining 3 % stays on a fine mesh. It may come from the material data and mesh of the published run. For scale: 5 nm more gap makes the crossing length about 4 % longer.\n\n### Sweep tab\n`L_cross`, `dn` and `crossed` against `lambda0`, references dashed. Longer waves reach further into the oxide, so they cross sooner. `crossed` = 0.5 marks a splitter into equal halves (3 dB coupler).\n\n### Field tab\n|E| on the y cut shows the light moving over to strip 2 and starting to return.\n\n### Notes\n- Parameters to change: `gap` and `w_guide`. The references hold for 200 nm and 500 nm only. The cell counts per region stay the same.\n- `crossed` compares the integral of |E|^2 over two slices of the strips, `probe_1` and `probe_2`, 1 um long. A few tenths of a percent of the light are scattered where strip 2 starts.\n- Small and quick: about 16,000 unknowns per cross-section, two cross-sections per wavelength, a few seconds each on the CPU (estimate).",
+  "version": 2,
+  "parameters": [
+    {"name": "lambda0", "expression": "1550*nm", "description": "vacuum wavelength [m]; swept"},
+    {"name": "w_guide", "expression": "500*nm", "description": "width of each strip [m]"},
+    {"name": "gap", "expression": "200*nm", "description": "distance between the strips [m]"},
+    {"name": "h_film", "expression": "220*nm", "description": "thickness of the silicon film [m]"},
+    {"name": "pad_x", "expression": "1.2*um", "description": "oxide beside the strips [m]"},
+    {"name": "pad_y", "expression": "1*um", "description": "oxide above the film [m]"},
+    {"name": "z_in", "expression": "2*um", "description": "length with strip 1 alone, before strip 2 starts [m]"},
+    {"name": "L_half", "expression": "39.17*um/2", "description": "coupled length up to the probes, half the published crossing length at 1.55 um [m]"},
+    {"name": "L_probe", "expression": "1*um", "description": "length of the probe slices along the strips [m]"},
+    {"name": "L_after", "expression": "26*um", "description": "coupled length after the probes, for the field picture [m]"},
+    {"name": "size_z", "expression": "z_in + L_half + L_probe/2 + L_after", "description": "length of the model [m]"},
+    {"name": "x_1", "expression": "pad_x", "description": "left wall of strip 1 [m]"},
+    {"name": "x_2", "expression": "pad_x + w_guide + gap", "description": "left wall of strip 2 [m]"},
+    {"name": "u_ref", "expression": "(lambda0 - 1.55*um)/(50*nm)", "description": "scaled wavelength of the reference curve"},
+    {"name": "Lx_ref", "expression": "exp(3.6693901 - 0.2216443*u_ref + 0.0052195*u_ref**2)*um", "description": "published crossing length, a curve through the five values [m]"}
+  ],
+  "domain": {"size_x": "2*pad_x + 2*w_guide + gap", "size_y": "h_film/2 + pad_y", "size_z": "size_z"},
+  "geometry": [
+    {"name": "strip_1", "kind": "box", "params": {"x0": "x_1", "y0": 0.0, "z0": 0.0, "x1": "x_1 + w_guide", "y1": "h_film/2", "z1": "size_z"}},
+    {"name": "strip_2", "kind": "box", "params": {"x0": "x_2", "y0": 0.0, "z0": "z_in", "x1": "x_2 + w_guide", "y1": "h_film/2", "z1": "size_z"}},
+    {"name": "probe_1", "kind": "box", "params": {"x0": "x_1", "y0": 0.0, "z0": "z_in + L_half - L_probe/2", "x1": "x_1 + w_guide", "y1": "h_film/2", "z1": "z_in + L_half + L_probe/2"}},
+    {"name": "probe_2", "kind": "box", "params": {"x0": "x_2", "y0": 0.0, "z0": "z_in + L_half - L_probe/2", "x1": "x_2 + w_guide", "y1": "h_film/2", "z1": "z_in + L_half + L_probe/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "oxide", "library": "silica_dispersive", "properties": {}, "dispersion": null, "selection": ["all"]},
+    {"name": "silicon", "library": "silicon_dispersive", "properties": {}, "dispersion": null, "selection": ["strip_1", "strip_2"]}
+  ],
+  "physics": [
+    {
+      "name": "eme",
+      "type": "em_eme_3d",
+      "settings": {"wavelength": "lambda0", "n_modes": 20, "bc_x_lo": "pec", "bc_x_hi": "pec", "bc_y_lo": "symmetric", "bc_y_hi": "pec"},
+      "features": [
+        {"name": "ports", "type": "eme_ports", "selection": [], "params": {"input_face": "lo", "input_mode": 1, "n_port_modes": 2}, "enabled": true},
+        {"name": "sections", "type": "eme_section_table", "selection": [], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "mesh": {"mode": "nonuniform", "dx": "0.1*um", "max_ratio": 1.3, "refinements": [],
+    "axes": [
+      {"axis": "x", "max_ratio": null, "bands": [], "edges": [], "segments": [
+        {"cells": 36, "end": "pad_x", "profile": "geometric", "ratio": "1/60"},
+        {"cells": 56, "end": "pad_x + w_guide", "profile": "tanh", "ratio": 8.0},
+        {"cells": 32, "end": "pad_x + w_guide + gap", "profile": "tanh", "ratio": 4.0},
+        {"cells": 56, "end": "pad_x + 2*w_guide + gap", "profile": "tanh", "ratio": 8.0},
+        {"cells": 36, "end": null, "profile": "geometric", "ratio": 60.0}
+      ]},
+      {"axis": "y", "max_ratio": null, "bands": [], "edges": [], "segments": [
+        {"cells": 11, "end": "h_film/2", "profile": "uniform", "ratio": 1.0},
+        {"cells": 24, "end": null, "profile": "geometric", "ratio": 10.0}
+      ]},
+      {"axis": "z", "max_ratio": null, "bands": [], "edges": [], "segments": [
+        {"cells": 4, "end": "z_in", "profile": "uniform", "ratio": 1.0},
+        {"cells": 38, "end": "z_in + L_half - L_probe/2", "profile": "uniform", "ratio": 1.0},
+        {"cells": 2, "end": "z_in + L_half + L_probe/2", "profile": "uniform", "ratio": 1.0},
+        {"cells": 52, "end": null, "profile": "uniform", "ratio": 1.0}
+      ]}
+    ]},
+  "solver_defaults": {"backend": "cpu", "subpixel_smoothing": false, "conformal_boundaries": false},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["eme.e_abs"], "stored_cuts": [["y", "h_film/4"]], "sweep": {"parameter": "lambda0", "values": ["1500*nm", "1530*nm", "1570*nm", "1600*nm", "1550*nm"], "reuse_build": true}},
+  "derived_values": [
+    {"name": "n_even", "expression": "n_eff_1", "selection": [], "operation": "at", "source": "eme.sections", "at": 1},
+    {"name": "n_odd", "expression": "n_eff_2", "selection": [], "operation": "at", "source": "eme.sections", "at": 1},
+    {"name": "L_cross", "expression": "lambda0/(2*(n_even - n_odd))", "selection": [], "operation": "expression", "reference": "Lx_ref", "tolerance": 0.08},
+    {"name": "dn", "expression": "n_even - n_odd", "selection": [], "operation": "expression", "reference": "lambda0/(2*Lx_ref)", "tolerance": 0.08},
+    {"name": "light_1", "expression": "eme_e_intensity", "selection": ["probe_1"], "operation": "integral"},
+    {"name": "light_2", "expression": "eme_e_intensity", "selection": ["probe_2"], "operation": "integral"},
+    {"name": "crossed", "expression": "light_2/(light_1 + light_2)", "selection": [], "operation": "expression", "reference": "sin(pi*L_half/(2*Lx_ref))**2", "tolerance": 0.15}
+  ],
+  "analytic_curves": [],
+  "derived_curves": []
+}

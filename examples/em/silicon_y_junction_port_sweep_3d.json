@@ -1,0 +1,79 @@
+{
+  "title": "Silicon Y junction: insertion and return loss (3D FDTD port sweep)",
+  "description": "Loss and reflection of a compact Y junction that splits light into two equal arms, against published simulated and measured loss.\n\n### Model\n- A silicon strip (500 nm wide, 220 nm thick, oxide all around) runs into a 2 um long taper and leaves as two 500 nm strips 200 nm apart. The width of the taper at 13 equally spaced points is the shape Zhang et al. found by numerical optimisation: 0.5, 0.5, 0.6, 0.7, 0.9, 1.26, 1.4, 1.4, 1.4, 1.4, 1.31, 1.2 and 1.2 um. A cubic spline (a smooth curve through the points, with not-a-knot ends) joins them, drawn here as a polygon with corners every 42 nm. The publication does not name its spline ends; the natural spline differs by at most 12 nm in width.\n- The arms run on straight. The published device bends them apart (S bends), whose small extra loss is not included here.\n- Finite-difference time-domain method (FDTD): a short light pulse passes through a grid of 20 nm cells. Absorbing layers surround the model.\n- Two mirrors leave a quarter of the device to compute. `y_lo` is the plane between the arms (antisymmetric: E_y, which points across the guide, is even), `z_lo` the middle of the film (symmetric).\n- Study `port_sweep`: one pulse into each port, then the complete S matrix, a table of what leaves each port per wave sent into any port. Port 1 is `output`, port 2 is `input`. The mirror ties the arms together, so `output` measures the even mode of the pair: the power in both arms together. Each arm carries half of it.\n- Silicon and oxide have constant indices here (library `silicon` and `silica`, 3.476 and 1.444). The slanted walls need `subpixel_smoothing` (averaged permittivity in cells cut by a wall), which does not act on the varying part of the dispersive materials. Over 1.50-1.60 um the silicon index changes by 0.2 %, which hardly affects this broadband device.\n\n### Reference\nNot a closed form.\n- Y. Zhang et al., Optics Express 21, 1310 (2013): 0.13 dB loss in 3D FDTD, 0.28 +- 0.02 dB measured.\n- S-parameters of this junction (S bends included) in the SiEPIC EBeam process design kit, from 3D FDTD: 0.944, 0.960, 0.962, 0.962 and 0.962 of the power in both arms together at 1.50, 1.53, 1.55, 1.57 and 1.60 um, 0.17 dB loss at 1.55 um, and about 0.001 of the power reflected.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `T_1550` | power in both arms / input power at 1.55 um vs 0.962 | within 0.02 |\n| `IL_1550` | insertion loss in dB, vs 0.13 dB (paper, simulated) | 0.05-0.2 dB, always below the measured 0.28 dB |\n| `RL_1550` | return loss, how far the reflection lies below the input [dB] | about 30 dB, no reference |\n\nEstimates: straight arms should lose a little less than bent ones. Roughness and fabrication errors, which raise the measured loss, are not in the model.\n\n### Derived curves tab\n`T_total` with a smooth curve through the five library values dashed, `insertion_loss` and `return_loss` against wavelength.\n\n### Curves & tables tab\n- `smatrix`: the S matrix, one row per frequency. S1_2 is the wave from `input` to `output` and S2_2 the reflection at the input; power is the square of the magnitude. The run folder also holds `smatrix.s2p`, a Touchstone file that circuit simulators read.\n- `field_map`: |E|^2 at 1.55 um in the middle of the film for the last pulse, launched at `input`.\n\n### Notes\n- About 2 million cells, 0.1 GB, two pulses of some 8000 steps each: about a minute on a GPU (estimate).\n- The loss is small, so small errors count: halve `dx_cell` to 10 nm to see how far it is settled (8 times the cells, twice the steps).",
+  "version": 2,
+  "parameters": [
+    {"name": "lambda0", "expression": "1550*nm", "description": "centre wavelength of the pulse [m]"},
+    {"name": "w_guide", "expression": "500*nm", "description": "width of the input strip and of each arm [m]"},
+    {"name": "gap", "expression": "200*nm", "description": "distance between the two arms [m]"},
+    {"name": "h_film", "expression": "220*nm", "description": "thickness of the silicon film [m]"},
+    {"name": "x_taper", "expression": "1*um", "description": "start of the taper [m]"},
+    {"name": "L_taper", "expression": "2*um", "description": "length of the taper [m]; fixed by its outline"},
+    {"name": "L_arm", "expression": "2.4*um", "description": "length of the arms inside the model [m]"},
+    {"name": "size_y", "expression": "1.6*um", "description": "half width of the model, from the axis outwards [m]"},
+    {"name": "size_z", "expression": "1*um", "description": "half height of the model, from the middle of the film upwards [m]"},
+    {"name": "dx_cell", "expression": "20*nm", "description": "cell size [m]"},
+    {"name": "d_port", "expression": "0.4*um", "description": "distance of the ports from the model ends [m]"},
+    {"name": "T_library", "expression": "0.962", "description": "power in both arms at 1.55 um, SiEPIC library (3D FDTD, with S bends)"},
+    {"name": "IL_paper", "expression": "0.13", "description": "insertion loss at 1.55 um in the paper's 3D FDTD [dB]"}
+  ],
+  "domain": {"size_x": "x_taper + L_taper + L_arm", "size_y": "size_y", "size_z": "size_z"},
+  "geometry": [
+    {"name": "input_strip", "kind": "box", "params": {"x0": 0.0, "y0": 0.0, "z0": 0.0, "x1": "x_taper", "y1": "w_guide/2", "z1": "h_film/2"}},
+    {"name": "taper", "kind": "polygon",
+     "params": {"z0": 0.0, "z1": "h_film/2", "points": [
+       ["x_taper", 0.0], ["x_taper", "0.25000*um"], ["x_taper + 0.04167*um", "0.24133*um"],
+       ["x_taper + 0.08333*um", "0.23920*um"], ["x_taper + 0.125*um", "0.24247*um"], ["x_taper + 0.16667*um", "0.25000*um"],
+       ["x_taper + 0.20833*um", "0.26066*um"], ["x_taper + 0.25*um", "0.27330*um"], ["x_taper + 0.29167*um", "0.28680*um"],
+       ["x_taper + 0.33333*um", "0.30000*um"], ["x_taper + 0.375*um", "0.31213*um"], ["x_taper + 0.41667*um", "0.32384*um"],
+       ["x_taper + 0.45833*um", "0.33612*um"], ["x_taper + 0.5*um", "0.35000*um"], ["x_taper + 0.54167*um", "0.36660*um"],
+       ["x_taper + 0.58333*um", "0.38760*um"], ["x_taper + 0.625*um", "0.41480*um"], ["x_taper + 0.66667*um", "0.45000*um"],
+       ["x_taper + 0.70833*um", "0.49381*um"], ["x_taper + 0.75*um", "0.54201*um"], ["x_taper + 0.79167*um", "0.58921*um"],
+       ["x_taper + 0.83333*um", "0.63000*um"], ["x_taper + 0.875*um", "0.66021*um"], ["x_taper + 0.91667*um", "0.68061*um"],
+       ["x_taper + 0.95833*um", "0.69320*um"], ["x_taper + 1*um", "0.70000*um"], ["x_taper + 1.04167*um", "0.70286*um"],
+       ["x_taper + 1.08333*um", "0.70306*um"], ["x_taper + 1.125*um", "0.70173*um"], ["x_taper + 1.16667*um", "0.70000*um"],
+       ["x_taper + 1.20833*um", "0.69881*um"], ["x_taper + 1.25*um", "0.69839*um"], ["x_taper + 1.29167*um", "0.69877*um"],
+       ["x_taper + 1.33333*um", "0.70000*um"], ["x_taper + 1.375*um", "0.70189*um"], ["x_taper + 1.41667*um", "0.70337*um"],
+       ["x_taper + 1.45833*um", "0.70317*um"], ["x_taper + 1.5*um", "0.70000*um"], ["x_taper + 1.54167*um", "0.69293*um"],
+       ["x_taper + 1.58333*um", "0.68249*um"], ["x_taper + 1.625*um", "0.66955*um"], ["x_taper + 1.66667*um", "0.65500*um"],
+       ["x_taper + 1.70833*um", "0.63974*um"], ["x_taper + 1.75*um", "0.62480*um"], ["x_taper + 1.79167*um", "0.61120*um"],
+       ["x_taper + 1.83333*um", "0.60000*um"], ["x_taper + 1.875*um", "0.59224*um"], ["x_taper + 1.91667*um", "0.58895*um"],
+       ["x_taper + 1.95833*um", "0.59119*um"], ["x_taper + 2*um", "0.60000*um"], ["x_taper + 2*um", 0.0]
+     ]}},
+    {"name": "arm", "kind": "box", "params": {"x0": "x_taper + L_taper", "y0": "gap/2", "z0": 0.0, "x1": "x_taper + L_taper + L_arm", "y1": "gap/2 + w_guide", "z1": "h_film/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "oxide", "library": "silica", "properties": {}, "dispersion": null, "selection": ["all"]},
+    {"name": "silicon", "library": "silicon", "properties": {}, "dispersion": null, "selection": ["input_strip", "taper", "arm"]}
+  ],
+  "physics": [
+    {
+      "name": "em",
+      "type": "em_fdtd_3d",
+      "settings": {"bc_y_lo": "antisymmetric", "bc_z_lo": "symmetric"},
+      "features": [
+        {"name": "smatrix", "type": "sparameters", "selection": [], "params": {"ports": "output:positive, input:negative", "wavelength": "lambda0", "bandwidth": 0.2}, "enabled": true},
+        {"name": "input", "type": "mode_monitor", "selection": [], "params": {"normal": "x", "position": "d_port", "mode_number": 1, "wavelength_start": "1.50*um", "wavelength_stop": "1.60*um", "n_wavelengths": 5}, "enabled": true},
+        {"name": "output", "type": "mode_monitor", "selection": [], "params": {"normal": "x", "position": "x_taper + L_taper + L_arm - d_port", "mode_number": 1, "wavelength_start": "1.50*um", "wavelength_stop": "1.60*um", "n_wavelengths": 5}, "enabled": true},
+        {"name": "field_map", "type": "dft_plane", "selection": [], "params": {"position": "dx_cell/2", "wavelength_start": "lambda0", "wavelength_stop": "lambda0", "n_wavelengths": 1}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": "dx_cell", "refinements": []},
+  "solver_defaults": {"backend": "gpu", "subpixel_smoothing": true, "conformal_boundaries": false},
+  "study": {"type": "port_sweep", "settings": {"auto_shutoff": 1e-05, "max_duration": "2*ps"}, "stored_fields": [], "sweep": null},
+  "derived_values": [
+    {"name": "T_1550", "expression": "T_total", "selection": [], "operation": "at", "source": "T_total", "at": "lambda0", "reference": "T_library", "tolerance": 0.03},
+    {"name": "IL_1550", "expression": "insertion_loss", "selection": [], "operation": "at", "source": "insertion_loss", "at": "lambda0", "reference": "IL_paper"},
+    {"name": "RL_1550", "expression": "return_loss", "selection": [], "operation": "at", "source": "return_loss", "at": "lambda0"}
+  ],
+  "analytic_curves": [],
+  "derived_curves": [
+    {"name": "T_total", "inputs": {"Po": "em.output:power_positive", "Pi": "em.input:power_positive"}, "expression": "Po/Pi", "plot": "T_total", "label": "power in both arms / input power", "unit": "1", "log_x": false, "log_y": false, "reference": "exp(-0.0384165 + 0.0085003*((x - 1.55e-6)/50e-9) - 0.0097376*((x - 1.55e-6)/50e-9)**2)"},
+    {"name": "insertion_loss", "inputs": {"Po": "em.output:power_positive", "Pi": "em.input:power_positive"}, "expression": "-10*log10(Po/Pi)", "plot": "insertion_loss", "label": "insertion loss", "unit": "dB", "log_x": false, "log_y": false},
+    {"name": "return_loss", "inputs": {"Pr": "em.input:power_negative", "Pi": "em.input:power_positive"}, "expression": "-10*log10(Pr/Pi)", "plot": "return_loss", "label": "return loss", "unit": "dB", "log_x": false, "log_y": false}
+  ]
+}
