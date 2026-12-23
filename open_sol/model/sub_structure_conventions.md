@@ -242,6 +242,9 @@ templates, describe. Current state, no changelog.
   in the file share the exact float. Tilted walls are tapered prisms only where the end section of every prism equals
   the region's true offset (`polygon_offset.check_taper`); elsewhere refused in favour of `steps`. A hole is the
   subtracted polygon with the opposite angle, which STL export refuses (a 3D boolean of tapers): `steps` exports.
+- Layout cuts (`layout_lines`: rules in its header; api.layout_lines_model): the 2D section shares `_masked_entries`,
+  `height_window`, `edge_growth` and `_paint` with the 3D builder. Offset regions in layout coordinates and turn them
+  only to cut them: `polygon_booleans` refuses a turned box, whose edges differ from the axes by round-off.
 - Layout cells (`layout_cell.cell_model`: in-memory Layout + LayoutPorts + ProcessStack -> CellModel; cells of layout
   programs through io.layout_tools, run by api.simulate_cell): builds on `process_stack_model(base=)`, never a second
   stack builder. The sections of the used layers at a port line are drawn on past the window edge by more than bias and

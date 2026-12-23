@@ -256,7 +256,8 @@ _DESCRIPTION = (
     'capacitance, the high-frequency limit of L), surface_impedance (per conductor and frequency: replaced by its '
     'surface impedance), skin_depth_resolution (element depth over half a skin depth, > 1: too coarse), asymmetry. '
     'With a line_length also S parameters (ports <line>_1 at the start, then <line>_2) and a file (export). Lines '
-    'that would amplify or break reciprocity are an error. photonic_link.line_extraction.line_from_parameters makes a '
+    'that would amplify or break reciprocity are an error. api.layout_lines_model draws the cross-section from a '
+    'chip layout and its process stack. photonic_link.line_extraction.line_from_parameters makes a '
     'travelling-wave electrode of it.')
 
 

@@ -1,9 +1,14 @@
 """Layout cells simulated from a script: layout_cell_model (a gdsfactory / kfactory / KLayout cell and a process stack
--> the em_fdtd_3d model of its S matrix, CPU only) and simulate_cell (that model run -> SParameters at its ports)."""
+-> the em_fdtd_3d model of its S matrix, CPU only), simulate_cell (that model run -> SParameters at its ports) and
+layout_lines_model (a vertical cut through a layout -> the R, L, G, C model of the metal lines it crosses)."""
 import warnings
 
+from ..io.fab_import import read_layout
 from ..io.layout_tools import read_cell
+from ..io.model_io import save_model
+from ..model.fab_layout import Layout
 from ..model.layout_cell import CellModel, cell_model
+from ..model.layout_lines import LayoutLines, lines_model
 from .common import _as_process_stack
 from .run_pipeline import RunError, run
 
@@ -48,3 +53,23 @@ def simulate_cell(cell, stack=None, out_dir=None, backend=None, progress=None, m
         if run_warnings:   # the Results that hold them end here
             warnings.warn('layout cell: ' + '; '.join(run_warnings), RuntimeWarning, stacklevel=2)
         return model.sparameters(results)
+
+
+def layout_lines_model(layout, stack, start, end, ground, unit=None, cell=None, tolerance=None, out=None,
+                       **options) -> LayoutLines:
+    """The line parameters of the interconnect a layout shows along a vertical cut, as a model: .spec (check, save or
+    run it like any other; its result 'currents' / 'line_parameters' holds R, L, G and C per length over frequency),
+    .conductors (name, role, layers, position), .layers and .notes. layout: a fab file or list of files (unit, cell,
+    tolerance as import_layout) or an in-memory model.fab_layout.Layout; stack: a ProcessStack, dict or stack file with
+    sigma_dc of the metals and eps_dc of the insulators; start, end (x, y) [m] of the layout: the cut, perpendicular to
+    the lines; ground: the return conductor, one name or several, of conductors, stack layers or window sides ('y_lo':
+    a perfect conductor). options: floating, margin, mesh, unlisted, title and the parameters of the line_parameters
+    feature (model.layout_lines.lines_model). out: the model is also saved there."""
+    if not isinstance(layout, Layout):
+        layout, _ = read_layout(layout, unit=unit, cell=cell, tolerance=tolerance)
+    elif unit is not None or cell is not None or tolerance is not None:
+        raise ValueError('layout_lines_model: unit, cell and tolerance are for files')
+    model = lines_model(layout, _as_process_stack(stack), start, end, ground, **options)
+    if out is not None:
+        save_model(model.spec, out)
+    return model

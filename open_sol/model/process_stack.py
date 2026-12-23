@@ -484,10 +484,18 @@ def _new_window(spec, stack, imported, lower, upper, margin, unit) -> tuple:
     if not np.all(size > 0.0):
         raise ValueError(f'the margin ({pad[0]:g}, {pad[1]:g}) m cuts away the whole layout of '
                          f'{upper[0] - lower[0]:g} x {upper[1] - lower[1]:g} m')
+    z_lo, z_hi = height_window(stack, imported, float(pad.max()), unit)
+    spec.domain = DomainSpec(size_x=float(size[0]), size_y=float(size[1]), size_z=float(z_hi - z_lo))
+    return pad - lower, -z_lo
+
+
+def height_window(stack, imported, margin, unit) -> tuple:
+    """(bottom, top) of a new model in stack heights [Decimal m]: the stack's z_window, else every entry plus the margin
+    [m] beyond an end that is no film."""
     if stack.z_window is not None:
         z_lo, z_hi = (_decimal(value) * unit for value in stack.z_window)
     else:
-        beyond = _decimal(max(float(pad.max()), 0.0))
+        beyond = _decimal(max(margin, 0.0))
         bottoms = [(_decimal(item.entry.z) * unit, item.film) for item in imported]
         tops = [((_decimal(item.entry.z) + _decimal(item.entry.thickness)) * unit, item.film) for item in imported]
         z_lo, z_hi = min(z for z, _ in bottoms), max(z for z, _ in tops)
@@ -495,8 +503,15 @@ def _new_window(spec, stack, imported, lower, upper, margin, unit) -> tuple:
             z_lo -= beyond
         if not any(film for z, film in tops if z == z_hi):
             z_hi += beyond
-    spec.domain = DomainSpec(size_x=float(size[0]), size_y=float(size[1]), size_z=float(z_hi - z_lo))
-    return pad - lower, -z_lo
+    return z_lo, z_hi
+
+
+def edge_growth(item, unit):
+    """Function of the height t [m] above an entry's bottom: how far its edges lie outside the drawn ones [m], bias +
+    (width_at thickness - t) tan(sidewall_angle)."""
+    entry, height = item.entry, item.z1 - item.z0
+    bias, slope = float(entry.bias) * unit, math.tan(math.radians(entry.sidewall_angle))
+    return lambda t: bias + (WIDTH_REFERENCES[entry.width_at] * height - t) * slope
 
 
 def _base_window(spec) -> np.ndarray:
@@ -521,17 +536,13 @@ def _film(spec, item, size, taken) -> list:
 
 
 def _patterned(spec, item, shift, size, unit, taken) -> list:
-    """The prisms of an entry with a mask (top-level object names), item.region set to its section at the bottom. A
-    section at the height t has every edge moved outward by bias + (width_at thickness - t) tan(sidewall_angle)."""
+    """The prisms of an entry with a mask (top-level object names), item.region set to its section at the bottom
+    (edge_growth)."""
     entry = item.entry
     if item.z1 <= 0.0 or item.z0 >= size[2]:
         return []
     height, slope = item.z1 - item.z0, math.tan(math.radians(entry.sidewall_angle))
-    bias = float(entry.bias) * unit
-
-    def growth(t):
-        return bias + (WIDTH_REFERENCES[entry.width_at] * height - t) * slope
-
+    bias, growth = float(entry.bias) * unit, edge_growth(item, unit)
     rings = [ring + shift for ring in item.rings]
     if item.outside:   # the window less the shapes; walls at the window's own edge stay beyond it at every height
         reach = 2.0 * max(abs(growth(0.0)), abs(growth(height)))

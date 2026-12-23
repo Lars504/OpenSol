@@ -6,9 +6,9 @@ state, no changelog.
 - `api/__init__.py` is a facade: it re-exports the public names (`__all__`, EXAMPLES_DIR, SELFTEST_REPORT_FILES) of
   common (shared helpers, template / load / save, scene_figure), check_report, run_pipeline, results, pages
   (ResultsPages: export_html and its page builders, a base class of Results), layout_cells (layout_cell_model,
-  simulate_cell), photonic_circuits (load / save / check / run of a photonic circuit file, its catalogue; imports only
-  io.results_io and photonic_circuit), surrogates (save / load of a surrogate, optimize_parameters: runs through `run`
-  as parameter studies of method 'list') and selftest_runner. No submodule shares
+  simulate_cell, layout_lines_model), photonic_circuits (load / save / check / run of a photonic circuit file, its
+  catalogue; imports only io.results_io and photonic_circuit), surrogates (save / load of a surrogate,
+  optimize_parameters: runs through `run` as parameter studies of method 'list') and selftest_runner. No submodule shares
   a name with a facade function (`api.run` / `api.check` / `api.selftest` stay the functions). Dependencies run one
   way: common <- check_report; common <- pages <- results <- run_pipeline <- selftest_runner / layout_cells /
   surrogates. A name used outside the package is public in its submodule (`common.apply_parameters` / `cells_text`,

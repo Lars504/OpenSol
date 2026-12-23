@@ -1,6 +1,6 @@
 """Headless interface for agents and scripts (no Qt): describe, template / load / save, check, run, selftest, Results,
 export_layout / import_layout (fab files), check_layout (their design rules), read_process_stack /
-write_process_stack, layout_cell_model / simulate_cell
+write_process_stack, layout_cell_model / simulate_cell / layout_lines_model
 (the S matrix of a KLayout / gdsfactory cell), load_circuit / save_circuit / check_circuit / run_circuit /
 run_circuit_variation / tune_circuit_heaters (a photonic circuit file: spectrum or data link, random chips and corners,
 heater powers), fit_surrogate /
@@ -19,7 +19,7 @@ from .check_report import check, profile_machine
 from .common import (API_REFERENCE_PATH, API_TEMPLATES_PATH, export_layout, import_layout, load,
                      read_process_stack, save, scene_figure, template, write_process_stack)
 from .layout_check import check_layout
-from .layout_cells import layout_cell_model, simulate_cell
+from .layout_cells import layout_cell_model, layout_lines_model, simulate_cell
 from .photonic_circuits import (check_circuit, load_circuit, photonic_component_catalogue, run_circuit,
                                 run_circuit_variation, save_circuit, save_circuit_result, tune_circuit_heaters)
 from .results import Results
@@ -30,7 +30,7 @@ from .surrogates import fit_surrogate, load_surrogate, optimize_parameters, save
 
 __all__ = ['API_REFERENCE_PATH', 'API_TEMPLATES_PATH', 'BUILTIN_SELFTESTS', 'describe', 'template', 'template_entries', 'load', 'save', 'check', 'run',
            'save_session_run', 'export_session_html', 'scene_figure', 'export_layout', 'import_layout', 'read_process_stack',
-           'write_process_stack', 'check_layout', 'layout_cell_model', 'simulate_cell',
+           'write_process_stack', 'check_layout', 'layout_cell_model', 'layout_lines_model', 'simulate_cell',
            'load_circuit', 'save_circuit', 'check_circuit', 'run_circuit', 'run_circuit_variation',
            'tune_circuit_heaters', 'save_circuit_result', 'photonic_component_catalogue',
            'fit_surrogate', 'save_surrogate', 'load_surrogate', 'optimize_parameters',

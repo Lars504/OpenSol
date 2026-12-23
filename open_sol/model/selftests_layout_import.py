@@ -11,6 +11,7 @@ import numpy as np
 from .schema import SelfTestCase
 from .selftest_helpers import SubChecks
 from .selftests_layout_cell import LAYOUT_CELL_SELFTEST_CASES
+from .selftests_layout_lines import LAYOUT_LINES_SELFTEST_CASES
 from .selftests_process_stack import PROCESS_STACK_SELFTEST_CASES
 from .spec import DomainSpec, GeometrySpec, MaterialSpec, ModelSpec
 
@@ -720,4 +721,5 @@ LAYOUT_IMPORT_SELFTEST_CASES = (
         max_wall_time=300.0),
     *PROCESS_STACK_SELFTEST_CASES,
     *LAYOUT_CELL_SELFTEST_CASES,
+    *LAYOUT_LINES_SELFTEST_CASES,
 )
