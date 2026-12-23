@@ -39,6 +39,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.constants import ELEMENTARY_CHARGE, HBAR, K_B
+from .density_gradient import QUANTUM_MASS_ARRAYS
 from .fermi_dirac import degeneracy_log, inverse_fermi_half
 from .thermal_models import TEMPERATURE_LAW_ARRAYS, TEMPERATURE_LAW_UNSET
 
@@ -53,7 +54,7 @@ IONIZATION_ENERGY_ARRAYS = ('donor_ionization_energy', 'acceptor_ionization_ener
 DEGENERACY_ARRAYS = ('donor_degeneracy', 'acceptor_degeneracy')
 DEFAULT_DEGENERACY = {'donor_degeneracy': 2.0, 'acceptor_degeneracy': 4.0}
 OPTIONAL_ARRAYS = (DENSITY_OF_STATES_ARRAYS + BAND_EDGE_ARRAYS + IONIZATION_ENERGY_ARRAYS + DEGENERACY_ARRAYS
-                   + TEMPERATURE_LAW_ARRAYS)
+                   + TEMPERATURE_LAW_ARRAYS + QUANTUM_MASS_ARRAYS)
 OPTIONAL_ARRAY_DEFAULTS = {**DEFAULT_DEGENERACY, **TEMPERATURE_LAW_UNSET}   # the others 0
 DEFAULT_REFERENCE_WORK_FUNCTION = 4.61   # eV: silicon's intrinsic work function chi + E_g / 2 + (V_T / 2) ln(N_c / N_v)
 _EXP_LIMIT = 700.0   # exp argument clip (float64 overflow at 709.8)
@@ -158,7 +159,9 @@ def _logistic(z):
 class CarrierTerms:
     """State-dependent statistics of one carrier state (scaled densities, per site; arrays 0 off the semiconductor):
     eta_n / eta_p, the degeneracy logs g_n / g_p and lam_n / lam_p = d g / d(scaled density) (None for Boltzmann),
-    ionised donors / acceptors (scaled) and their derivatives d N_D+ / dn, d N_A- / dp (None with full ionisation)."""
+    ionised donors / acceptors (scaled) and their derivatives d N_D+ / dn, d N_A- / dp (None with full ionisation). With
+    the density-gradient correction (density_gradient.DensityGradient.attach) g_n / g_p hold g - lambda and
+    potential_n / _p the quantum potentials lambda = Lambda / kT; eta_n / eta_p are relative to the shifted edges."""
     eta_n: np.ndarray
     eta_p: np.ndarray
     g_n: np.ndarray = None
@@ -169,9 +172,12 @@ class CarrierTerms:
     ionized_acceptors: np.ndarray = None
     d_donors_dn: np.ndarray = None
     d_acceptors_dp: np.ndarray = None
+    potential_n: np.ndarray = None
+    potential_p: np.ndarray = None
 
     def degeneracy_product(self):
-        """gamma_n gamma_p (n p = n_i^2 gamma_n gamma_p at equilibrium), or None for Boltzmann."""
+        """gamma_n gamma_p (n p = n_i^2 gamma_n gamma_p at equilibrium; x exp(-lambda_n - lambda_p) with quantum
+        potentials), or None for Boltzmann."""
         if self.g_n is None:
             return None
         return np.exp(self.g_n + self.g_p)
@@ -324,8 +330,12 @@ class CarrierStatistics:
 
     def quasi_fermi(self, u, terms):
         """(phi_n, phi_p) / V_T per site of a state's potential and carrier terms: u - eta_n + theta_n, eta_p + u -
-        theta_p (0 off the semiconductor; the eta and theta parts times tau with a local temperature)."""
+        theta_p (0 off the semiconductor; the eta and theta parts times tau with a local temperature); - lambda_n, +
+        lambda_p with quantum potentials (uniform temperature only)."""
         semiconductor = self.semiconductor
+        if terms.potential_n is not None:
+            return (np.where(semiconductor, u - terms.eta_n + self.band_n - terms.potential_n, 0.0),
+                    np.where(semiconductor, terms.eta_p + u - self.band_p + terms.potential_p, 0.0))
         if self.tau is None:
             return (np.where(semiconductor, u - terms.eta_n + self.band_n, 0.0),
                     np.where(semiconductor, terms.eta_p + u - self.band_p, 0.0))

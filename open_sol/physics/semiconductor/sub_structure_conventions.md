@@ -160,6 +160,23 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
 - The gain law reads N = sqrt(n p) of the bulk carriers: with Boltzmann statistics that is the quasi-Fermi separation
   alone, and transparency lies at the photon energy only when the well material fits (`_check_transparency` warns,
   `quantum_well.well_material` gives such a material).
+- Density gradient (`density_gradient.DensityGradient` as `core.quantum`, setting quantum_correction; equations, signs
+  and the convergence argument: its header). The quantum potentials lambda = Lambda / kT are unknowns of the Newton
+  system, never of the state: `_state` stays (N, 3) and lambda(n) is recomputed from it. So a solve with J has
+  `core.components` columns and `core.pinned_unknowns` (3 and `core.pinned` without the correction); `COMPONENTS` and
+  `core.pinned` describe the state, and a slice of a residual's or solution's carriers is `[:, 1:COMPONENTS]`, never
+  `[:, 1:]`. The lambda columns hold n dlambda.
+- lambda enters every term through the degeneracy logs (`CarrierTerms.g_n` / `g_p` hold g - lambda): a new term that
+  reads g, `degeneracy_product` or `quasi_fermi` has it, one that reads `eta_n` / `eta_p` or n_i alone sees the
+  classical edges. A term of the latter kind joins `DensityGradient.REFUSED_TERMS` (the validation reads the same
+  table); a new source with the equilibrium product needs its derivative by lambda (`_equilibrium_pair_rate`). A lagged
+  lambda does not converge on 0.1 nm cells: do not take it out of the Newton system.
+- One direct solve with the lambda rows has a backward error of ~1e-3 in rows of small terms: Newton corrects it, a
+  single linear solve whose currents are read must refine once (`SmallSignalAnalysis.solve`).
+- The equilibrium with quantum potentials is its own solver (`DensityGradient.equilibrium_state`, after the classical
+  one); the voltage ramp then starts from it. Tensor meshes only: a node on an element interface has no wall face.
+  Fields Lambda_n / Lambda_p exist only with the setting (`QUANTUM_FIELD_INFOS`), its estimate counts live in
+  `definition_density_gradient.py`.
 - Waveforms (contact / gate voltage, generation time_factor) are evaluated by the physics at every stage, not by
   BuildContext.follow_time (implicit stages need values at any t); the generation waveforms keep their rates on the
   host and rewrite generation_ext only when a factor changed. `site_generation` of the system maps a window /
@@ -235,3 +252,6 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
 - Light emission (`selftests_light_emission.py`): a 1D diode with Boltzmann statistics, whose uniform N makes current,
   threshold and slope closed forms; not covered: mirror planes, axisymmetric and 3D LEDs, the frequency at which the
   response of a laser falls, coupled heat, a mode_intensity expression.
+- Density gradient (`selftests_density_gradient.py`): 1D host systems on scipy_splu; not covered: ramps between two
+  contacts with a current, penetration in the Jacobian case, axisymmetric meshes, masses fitted to a
+  Schroedinger-Poisson solution, the cuDSS / MUMPS / PARDISO factors with 4 or 5 unknowns per cell.

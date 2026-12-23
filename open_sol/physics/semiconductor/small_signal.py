@@ -57,17 +57,18 @@ class SmallSignalAnalysis:
         _, values = core._coupled_system(state, generation)
         if not np.all(np.isfinite(values)):
             raise ValueError(f'{core.label()}: the Jacobian of the DC state is not finite (small-signal analysis)')
-        pinned = core.pinned.ravel()
-        self.pattern = core._pattern(layout, COMPONENTS, pinned)
+        components = core.components   # 3, + the quantum potentials of the density-gradient correction
+        pinned = core.pinned_unknowns.ravel()
+        self.pattern = core._pattern(layout, components, pinned)
         self.jacobian = self.pattern.csr_values(values)
         # reactions of the held rows need their own (unreplaced) Jacobian rows: the same values on the unpinned pattern
-        reaction = _PinnedPattern(core._site_graph(), layout, COMPONENTS, np.zeros_like(pinned))   # not cached
+        reaction = _PinnedPattern(core._site_graph(), layout, components, np.zeros_like(pinned))   # not cached
         self.reaction_values = np.bincount(reaction.slots, values, reaction.nnz + 1)[:reaction.nnz]
         self.reaction_rows, self.reaction_columns = reaction.slot_rows, reaction.indices
         # carrier storage on the diagonal slots of the free carrier rows
         terms = core._carrier_terms(state[:, 1], state[:, 2])
         volume = core.cell_area * core.charge_fraction
-        storage = np.zeros((core.n_cells, COMPONENTS))
+        storage = np.zeros((core.n_cells, components))
         storage[:, 1] = volume if terms is None or terms.d_donors_dn is None else volume * (1.0 - terms.d_donors_dn)
         storage[:, 2] = volume if terms is None or terms.d_acceptors_dp is None else volume * (1.0 - terms.d_acceptors_dp)
         storage = storage.ravel()
@@ -89,7 +90,7 @@ class SmallSignalAnalysis:
                              'modulated and no circuit source has an AC value: the small-signal '
                              'analysis has no drive (set one, or leave this physics out of StudySpec.solved_physics to '
                              'run it as a stationary background physics)')
-        rhs = np.zeros((core.n_cells, COMPONENTS))
+        rhs = np.zeros((core.n_cells, components))
         contacts, gates = core.contact_cells, core.gate_cells
         if contact_ac.size:
             rhs[contacts, 0] = contact_ac[core.contact_index[contacts]] / core.vt
@@ -97,7 +98,7 @@ class SmallSignalAnalysis:
             rhs[gates, 0] = gate_ac[core.gate_index[gates]] / core.vt
         if modulated:
             source = core.cell_area * np.asarray(generation_ac, dtype=np.float64) / core.scale
-            rhs[:, 1:] += np.where(core.pinned[:, 1:], 0.0, source[:, None])
+            rhs[:, 1:COMPONENTS] += np.where(core.pinned[:, 1:], 0.0, source[:, None])
         self.rhs = rhs.ravel().astype(np.complex128)
         self.prescribed = prescribed
         self.port_rhs = []   # 1 V on each circuit-driven terminal
@@ -145,6 +146,13 @@ class SmallSignalAnalysis:
 
         def solve(rhs):
             solution = np.asarray(self._factor.solve_host(rhs / row_norm), dtype=np.complex128)
+            if core.quantum is not None:
+                # one refinement: the quantum potential rows (L^2 / w^2 >> 1) leave a backward error of ~1e-3 in rows of
+                # small terms, a false contact current that hides the true one at low frequency
+                product = data * solution[pattern.indices]
+                image = (np.bincount(pattern.slot_rows, product.real, solution.size)
+                         + 1j * np.bincount(pattern.slot_rows, product.imag, solution.size))
+                solution = solution + self._factor.solve_host(rhs / row_norm - image)
             if border is not None:
                 solution, sigma = border.correct(solution)
                 solution = np.append(solution, sigma)
@@ -157,7 +165,7 @@ class SmallSignalAnalysis:
             border = PhotonBorder(row, solve(column), diagonal + 1j * omega / core.light.group_velocity, guard=False)
 
         def currents_of(solution):
-            return self._terminal_currents(omega, self._reactions(solution).reshape(core.n_cells, COMPONENTS))
+            return self._terminal_currents(omega, self._reactions(solution).reshape(core.n_cells, core.components))
 
         drive = self.circuit_drive
         if drive is None:
@@ -184,7 +192,8 @@ class SmallSignalAnalysis:
                 + 1j * np.bincount(self.reaction_rows, products.imag, size))
 
     def _terminal_currents(self, omega, reaction):
-        """Complex current into the device per terminal (contacts, then gates) of the held-row reactions (N, 3)."""
+        """Complex current into the device per terminal (contacts, then gates) of the held-row reactions (N,
+        components)."""
         core = self.core
         charge = ELEMENTARY_CHARGE * core.scale
         area = core.cell_area
@@ -202,7 +211,7 @@ class SmallSignalAnalysis:
     def _point(self, frequency, solution, currents, circuit=None):
         core, contacts = self.core, len(self.core.contact_names)
         output_power = None if self._light_gradient is None else complex(self._light_gradient @ solution)
-        solution = solution[:self.rhs.size].reshape(core.n_cells, COMPONENTS)
+        solution = solution[:self.rhs.size].reshape(core.n_cells, core.components)
         currents = [complex(value) for value in currents]
         return SmallSignalPoint(float(frequency), currents[:contacts], currents[contacts:],
                                 psi=solution[:, 0] * core.vt, electrons=solution[:, 1] * core.scale,

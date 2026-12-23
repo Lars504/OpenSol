@@ -37,6 +37,10 @@ from .definition_circuit import (AC_FACTOR_PARAM, CIRCUIT_ROUNDS_GUESS, CIRCUIT_
                                  STAGE_ROUNDS_GUESS, VOLTAGE_DRIVEN, circuit_features, circuit_issues,
                                  circuit_iterations, circuit_memory_items, circuit_method_step, driven_terminals,
                                  largest_source_voltage, validate_terminal_drive)
+from .definition_density_gradient import (EQUILIBRIUM_ITERATIONS_GUESS, QUANTUM_COO_PER_FACE, QUANTUM_COO_PER_SITE,
+                                          QUANTUM_HOST_ARRAYS, QUANTUM_MASS_PROPERTIES, QUANTUM_SETTINGS,
+                                          equilibrium_entries, profile_iterations, quantum_count, quantum_csr_entries,
+                                          quantum_issues, quantum_method_step, quantum_model, quantum_numpy_calls)
 from .definition_field_generation import (IMPACT_FEATURE, TRAP_TUNNELING_FEATURE, TRAP_TUNNELING_FEATURE_TYPE,
                                           TUNNELING_FEATURE)
 from .definition_interfaces import THERMIONIC_FEATURE, THERMIONIC_FEATURE_TYPE
@@ -52,7 +56,7 @@ from .definition_transient import (CURRENT_FEATURE, NEWTON_TRANSIENT, PROBE_FEAT
                                    transient_issues, transient_iterations, transient_memory_items,
                                    transient_method_step, validate_waveform, waveform_params)
 from .drift_diffusion import COMPONENTS
-from .renderer import SEMICONDUCTOR_3D_FIELD_INFOS, SEMICONDUCTOR_FIELD_INFOS
+from .renderer import QUANTUM_FIELD_INFOS, SEMICONDUCTOR_3D_FIELD_INFOS, SEMICONDUCTOR_FIELD_INFOS
 from .selftests import (PN_DIODE_DESCRIPTION, PN_DIODE_LABEL, PN_DIODE_SUMMARY, SELF_HEATING_DESCRIPTION,
                         SELF_HEATING_LABEL, SELF_HEATING_SUMMARY, self_heating_diode_spec, silicon_pn_photodiode_spec)
 from .solver import (CONTACT_CURRENT_PREFIX, GATE_CHARGE_PREFIX, GENERATION_SLOT, LATTICE_TEMPERATURE_SLOT,
@@ -158,7 +162,7 @@ _SETTINGS = (
                'intrinsic-level meaning of the intrinsic_density model in silicon. Shifts V only (not currents).',
           tip='Energy below the vacuum level that the zero of the potential refers to; the default makes zero the '
               'intrinsic level of silicon.'),
-) + TRANSIENT_SETTINGS + CIRCUIT_SETTINGS
+) + QUANTUM_SETTINGS + TRANSIENT_SETTINGS + CIRCUIT_SETTINGS
 
 
 # ---- material vocabulary ----
@@ -278,7 +282,8 @@ _MATERIAL_PROPERTIES = (
     _material_property('mobility_p_exponent', 'Hole mobility temperature exponent', '1', 0.0,
                        'As mobility_n_exponent for mobility_p. Lightly doped silicon ~2.2.',
                        tip='How fast the hole mobility falls when the material warms up; 2.2 for pure silicon.'),
-)
+) + tuple(_material_property(name, label, '1', 0.0, text, tip=tip, min_exclusive=True)   # quantum_correction
+          for name, label, text, tip in QUANTUM_MASS_PROPERTIES)
 
 
 # ---- feature callbacks (worker thread, GPU) ----
@@ -536,8 +541,8 @@ def _temperature_issues(vctx, physics_spec, settings_values, path):
 
 
 def _linear_solver_issues(vctx, physics_spec, settings_values, path):
-    """The back end's size limit on the 3-unknown window system (scipy availability: the sparse_direct node, or
-    Automatic falling back to cusolver_qr)."""
+    """The back end's size limit on the window system (3 unknowns, + the quantum potentials; scipy availability:
+    the sparse_direct node, or Automatic falling back to cusolver_qr)."""
     back_end = resolved_back_end(vctx.solvers(physics_spec))
     mesh = vctx.mesh
     if mesh is None or back_end is None:
@@ -548,7 +553,8 @@ def _linear_solver_issues(vctx, physics_spec, settings_values, path):
     if mesh.kind == TETRAHEDRON_MESH:   # the same in 3D (the n^(4/3) host rule)
         issue = tet_linear_size_issue(back_end, mesh.n_nodes)
         return [] if issue is None else [Issue(issue[0], path, issue[1])]
-    issue = linear_size_issue(back_end, *mesh.window_axis_cells)   # 3D: (wx, wy, wz)
+    issue = linear_size_issue(back_end, *mesh.window_axis_cells,   # 3D: (wx, wy, wz)
+                              components=COMPONENTS + quantum_count(physics_spec))
     return [] if issue is None else [Issue(issue[0], path, issue[1])]
 
 
@@ -608,6 +614,8 @@ def _validate_physics(vctx, physics_spec, settings_values):
     issues.extend(_material_issues(vctx, physics_spec, path))
     issues.extend(_carrier_model_issues(vctx, settings_values, path))
     issues.extend(_interface_issues(physics_spec, settings_values, path))
+    issues.extend(quantum_issues(vctx, physics_spec, settings_values, path,
+                                 lattice_temperature_couplings(vctx, physics_spec.name)))
     issues.extend(_temperature_issues(vctx, physics_spec, settings_values, path))
     issues.extend(tunneling_issues(vctx, physics_spec, settings_values, path, BAND_EDGES))
     issues.extend(small_signal_issues(vctx, physics_spec, path, _HELD_FEATURES))
@@ -640,7 +648,7 @@ def _create(ctx, physics_spec, values):
                             time_tolerance=values['time_tolerance'], absolute_density=values['absolute_density'],
                             initial_time_step=values['initial_time_step'],
                             temperature_laws=bool(values['temperature_laws']), thickness=values['thickness'],
-                            ac_generation_factor=values['ac_generation_factor'])
+                            ac_generation_factor=values['ac_generation_factor'], quantum_model=quantum_model(values))
     physics.set_mirror_faces(mirror_faces(ctx.spec))   # contact currents / gate charges of the unfolded structure
     return physics
 
@@ -669,7 +677,10 @@ def _coupled_entries(physics_spec, dimensions=2) -> tuple:
     trap = TRAP_TUNNELING_FEATURE_TYPE in types
     coo = dimensions * (_COO_ENTRIES_PER_FACE + impact * _IMPACT_COO_PER_FACE + tunneling * _TUNNELING_COO_PER_FACE
                         + trap * _TRAP_TUNNELING_COO_PER_FACE)
-    return coo + _COO_ENTRIES_PER_SITE, _base_csr_entries(dimensions) + impact * dimensions * _IMPACT_CSR_PER_FACE
+    quantum = quantum_count(physics_spec)
+    coo += quantum * (dimensions * QUANTUM_COO_PER_FACE + QUANTUM_COO_PER_SITE)
+    return (coo + _COO_ENTRIES_PER_SITE, _base_csr_entries(dimensions) + impact * dimensions * _IMPACT_CSR_PER_FACE
+            + quantum * quantum_csr_entries(dimensions))
 
 
 def _base_csr_entries(dimensions) -> int:
@@ -686,7 +697,8 @@ def _dimensions(context) -> int:
 
 class _NewtonSystem(NamedTuple):
     """Counts of the Newton systems on one mesh, read by the memory and the run-time estimate: potential sites (3
-    unknowns each when coupled), Jacobian entries, host bytes of the element-based generation terms per iteration."""
+    unknowns each when coupled, + the quantum potentials), Jacobian entries, host bytes of the element-based generation
+    terms per iteration."""
     sites: int
     coupled_coo: int
     coupled_csr: int
@@ -839,7 +851,9 @@ def _newton_method(settings_values, context, sites, back_end, labels, priced) ->
     factors are freed before them); the run-time items of _time_estimate when priced (not for cusolver_qr). labels:
     memory item labels by step ('small_signal': small_signal_memory_items' step labels)."""
     count, where = sites
-    unknowns = COMPONENTS * int(count)
+    quantum = quantum_count(context.physics_spec)
+    per_site = COMPONENTS + quantum
+    unknowns = per_site * int(count)
     ramp = _ramp_steps(settings_values, context) or 1
     time_dependent = context.spec.study.type == TIME_DEPENDENT_STUDY
     driven = (any(coupling.enabled and coupling.target == context.physics_spec.name
@@ -860,6 +874,8 @@ def _newton_method(settings_values, context, sites, back_end, labels, priced) ->
     equilibrium_work = (work(_JACOBIAN_ASSEMBLY, (_EQUILIBRIUM_NEWTON,))
                         + work((time_labels['factorisations'], time_labels['solves']) + time_labels['factor_extras'],
                                (_EQUILIBRIUM_NEWTON,)))
+    quantum_work = (work((_JACOBIAN_ASSEMBLY, time_labels['factorisations'], time_labels['solves'])
+                         + time_labels['factor_extras'], (_QUANTUM_EQUILIBRIUM, _QUANTUM_PROFILES)) if quantum else ())
     tolerance = float(settings_values['tolerance'])
     again = ''
     if driven:
@@ -897,6 +913,7 @@ def _newton_method(settings_values, context, sites, back_end, labels, priced) ->
                             (r'n_{i} \mathrm{e}^{-\psi / V_{T}}', 'holes in equilibrium'),
                             ('n_{i}', 'intrinsic carrier density of the material')),
                    diagram='drift_diffusion:bias=0'),
+        *((quantum_method_step(quantum_work),) if quantum else ()),
         MethodStep('ramp', 'Raise the voltages in steps (continuation)',
                    f'The contact and gate voltages rise from 0 to their values in {ramp} step(s) of at most '
                    f"{max_step:g} V. Each step runs Newton from the last solution until "
@@ -920,7 +937,7 @@ def _newton_method(settings_values, context, sites, back_end, labels, priced) ->
           if labels['circuit'] else ()),
         *((light_method_step(labels['photons']),) if has_laser(context.physics_spec) else ()),
         MethodStep('assemble', 'Turn the equations into one matrix (Scharfetter-Gummel)',
-                   f'Poisson\'s equation and the electron and hole currents link the {COMPONENTS} unknowns of each of '
+                   f'Poisson\'s equation and the electron and hole currents link the {per_site} unknowns of each of '
                    f'the {int(count):,} {where} to their neighbours: one matrix of {unknowns:,} rows, rebuilt at every '
                    'Newton step from the latest solution.',
                    terms=('scharfetter_gummel',),
@@ -957,7 +974,8 @@ def _newton_method(settings_values, context, sites, back_end, labels, priced) ->
                                        'device (per metre of depth in 2D)'),
                             (r'\mathbf{n}_{c}', 'normal of the contact edge, pointing into the device'))),
         *small_signal)
-    set_up = (f'The potential and the electron and hole densities are {COMPONENTS} unknowns on each of the '
+    set_up = (f'The potential{"," if quantum else " and"} the electron and hole densities'
+              f'{" and the quantum potentials" if quantum else ""} are {per_site} unknowns on each of the '
               f'{int(count):,} {where}: {unknowns:,} unknowns. The build places doping, contacts and gates; no matrix '
               'is built yet.')
     return SolveMethod(steps, set_up=set_up, diagram=f'drift_diffusion:unknowns={int(unknowns)}',
@@ -1065,16 +1083,19 @@ def _memory_estimate(settings_values, mesh, context):
         return _tetrahedron_memory_estimate(settings_values, mesh, context)
     dimensions = _dimensions(context)
     window_cells = math.prod(mesh.window_axis_cells)   # 3D: voxels
-    unknowns = COMPONENTS * window_cells
+    quantum = quantum_count(context.physics_spec)
+    unknowns = (COMPONENTS + quantum) * window_cells
     coo_per_cell, csr_per_cell = _coupled_entries(context.physics_spec, dimensions)
     base_csr = _base_csr_entries(dimensions)
     entries = coo_per_cell * window_cells
-    field_count = len(SEMICONDUCTOR_FIELD_INFOS) + (len(SEMICONDUCTOR_3D_FIELD_INFOS) if dimensions == 3 else 0)
+    field_count = (len(SEMICONDUCTOR_FIELD_INFOS) + (len(SEMICONDUCTOR_3D_FIELD_INFOS) if dimensions == 3 else 0)
+                   + (len(QUANTUM_FIELD_INFOS) if quantum else 0))
     items = [(f'fields ({field_count} x float32)', field_count * FLOAT32_BYTES * int(mesh.n_cells))]
     coo_item = ('Newton COO arrays', _COO_ARRAYS * FLOAT64_BYTES * entries)
     inputs_item = ('state, inputs and face arrays (float64)',
                    (_SOLVE_HOST_ARRAYS + 8 * (dimensions - 2)
-                    + _THERMAL_HOST_ARRAYS * bool(settings_values['temperature_laws'])) * FLOAT64_BYTES * window_cells)
+                    + _THERMAL_HOST_ARRAYS * bool(settings_values['temperature_laws'])
+                    + QUANTUM_HOST_ARRAYS * quantum) * FLOAT64_BYTES * window_cells)
     # cuDSS Poisson: the 5-point (3D: 7-point) window system; host LU: dense 3 x 3 cell blocks, ~9 entries per scalar
     # fill entry of the window grid, i.e. ~3x the scalar heuristic at 3 unknowns per cell (3D: the n^(4/3) curve)
     label = ('SuperLU L + U factors (heuristic)' if dimensions == 2 else
@@ -1122,6 +1143,8 @@ _THERMAL_HOST_ARRAYS = 16           # more with temperature_laws: coefficients, 
 # run-time item labels (_time_estimate's Newton parts prefix theirs '<part>: '; the solve method names them)
 _EQUILIBRIUM_NEWTON, _NEWTON, _NEWTON_RAMP, _NEWTON_RE_SOLVE = ('equilibrium Newton', 'Newton', 'Newton ramp',
                                                                 'Newton re-solve')
+# cold start with the density-gradient correction: Poisson + the density profiles, and the profiles at one potential
+_QUANTUM_EQUILIBRIUM, _QUANTUM_PROFILES = 'quantum equilibrium', 'quantum profiles'
 _JACOBIAN_ASSEMBLY = 'Jacobian assembly'
 _INPUTS_OUTPUTS = 'inputs and outputs'
 _MATERIAL_PROPERTY_NAMES = tuple(param.name for param in _MATERIAL_PROPERTIES)
@@ -1149,7 +1172,8 @@ def _ramp_steps(settings_values, context):
 # counts both; re-solves refactorise the kept coupled plan); a frequency_response study adds the small-signal one
 def _planned_systems(context) -> int:
     """Systems that plan a cuDSS factor in one cold run: what the role's cudss_plans counter adds up."""
-    return 2 + (context.study.type == FREQUENCY_RESPONSE_STUDY)
+    return (2 + (context.study.type == FREQUENCY_RESPONSE_STUDY)
+            + 2 * bool(quantum_count(context.physics_spec)))   # its equilibrium systems
 
 
 def _counted(estimate, counter, plan_share, factorized_share=1.0):
@@ -1180,7 +1204,7 @@ def _newton_part(context, label, system, components, iterations, chord_steps, li
     solve of the 'linear' role each, the host Jacobian assembly and one factorisation for all but the chord steps (a
     real LU: sparse_direct SuperLU or cuDSS, one plan per part unless plans=False: a re-solve on the kept plan);
     extra_calls: numpy calls of the carrier models per coupled iteration (_model_numpy_calls)."""
-    coupled = components == COMPONENTS
+    coupled = components > 1
     dimensions = _dimensions(context)
     coo_entries = float(system.coupled_coo if coupled else system.poisson_coo)
     factorizations = max(iterations - chord_steps, min(iterations, 1.0))
@@ -1276,23 +1300,33 @@ def _time_estimate(settings_values, mesh, context):
     parts = [] if continued else [
         _newton_part(context, _EQUILIBRIUM_NEWTON, system, 1, float(EQUILIBRIUM_NEWTON_ITERATIONS_GUESS),
                      float(EQUILIBRIUM_CHORD_STEPS_GUESS), newton_limit, False, ())]
-    extra_calls = _model_numpy_calls(settings_values) + light_numpy_calls(context.physics_spec)
+    extra_calls = (_model_numpy_calls(settings_values) + light_numpy_calls(context.physics_spec)
+                   + quantum_numpy_calls(context.physics_spec))
+    quantum = quantum_count(context.physics_spec)
+    components = COMPONENTS + quantum
+    if quantum and not continued:   # the quantum-confined equilibrium of a cold start (iteration counts: guesses)
+        coo, csr = equilibrium_entries(quantum, _dimensions(context))
+        profiles = float(profile_iterations(quantum))
+        parts += [_newton_part(context, _QUANTUM_EQUILIBRIUM,
+                               system._replace(coupled_coo=coo * system.sites, coupled_csr=csr * system.sites),
+                               1 + quantum, float(EQUILIBRIUM_ITERATIONS_GUESS), 0.0, newton_limit, False, ()),
+                  _newton_part(context, _QUANTUM_PROFILES, system, 1, profiles, 0.0, 10 * profiles, False, ())]
     if transient:   # time steps: definition_transient.transient_iterations per runner step (time_step)
         iterations, chord_steps, stage_steps = transient_iterations(settings_values)
         if ports:
             iterations, chord_steps = circuit_iterations(ports - 1, stage_steps, iterations, chord_steps,
                                                          STAGE_ROUNDS_GUESS)
             stage_steps *= STAGE_ROUNDS_GUESS + 1
-        parts += [_newton_part(context, _NEWTON_RAMP, system, COMPONENTS, float(cold), float(cold_chord),
+        parts += [_newton_part(context, _NEWTON_RAMP, system, components, float(cold), float(cold_chord),
                                ramp_limit * newton_limit, False, (), extra_calls=extra_calls),
-                  _newton_part(context, NEWTON_TRANSIENT, system, COMPONENTS, iterations, chord_steps,
+                  _newton_part(context, NEWTON_TRANSIENT, system, components, iterations, chord_steps,
                                stage_steps * newton_limit, True, (), plans=False, extra_calls=extra_calls),
                   te.TimeEstimate((te.TimeItem(_INPUTS_OUTPUTS, 'solve', 1.0, 'bounded', io_ops, per_step=True),)),
                   transient_dt_limit(settings_values)]
     elif per_step:   # newton_iterations then counts the cold and the per-step iterations together: no counter
-        parts += [_newton_part(context, _NEWTON_RAMP, system, COMPONENTS, float(cold), float(cold_chord),
+        parts += [_newton_part(context, _NEWTON_RAMP, system, components, float(cold), float(cold_chord),
                                ramp_limit * newton_limit, False, (), extra_calls=extra_calls),
-                  _newton_part(context, _NEWTON_RE_SOLVE, system, COMPONENTS,
+                  _newton_part(context, _NEWTON_RE_SOLVE, system, components,
                                float((1 + lagged) * re_solve_counts[0]),
                                float((1 + lagged) * re_solve_counts[1]), (1 + lagged) * newton_limit, True,
                                (), plans=False, extra_calls=extra_calls),
@@ -1300,12 +1334,12 @@ def _time_estimate(settings_values, mesh, context):
     else:
         iterations = cold + re_solves * (1 + lagged) * re_solve_counts[0]
         chord_steps = cold_chord + re_solves * (1 + lagged) * re_solve_counts[1]
-        parts += [_newton_part(context, _NEWTON, system, COMPONENTS, float(iterations), float(chord_steps),
+        parts += [_newton_part(context, _NEWTON, system, components, float(iterations), float(chord_steps),
                                (ramp_limit + re_solves * (1 + lagged)) * newton_limit, False, newton_counter,
                                extra_calls=extra_calls),
                   te.TimeEstimate((te.TimeItem(_INPUTS_OUTPUTS, 'solve', 1.0 + re_solves,
                                                'exact' if re_solves == 0 else 'guess', io_ops),))]
-    parts.append(small_signal_time(context, COMPONENTS * system.sites, system.coupled_csr,   # frequency_response
+    parts.append(small_signal_time(context, components * system.sites, system.coupled_csr,   # frequency_response
                                    system.fill_scale, 1.0 / _planned_systems(context)))
     estimate = te.combine(parts)
     if ports and transient:   # the steps the corners of the circuit's sources add
@@ -1322,7 +1356,8 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
     if mesh_kind == TRIANGLE_MESH:
         return ('Charge and current balance in small cells around the triangle corners, with currents along every '
                 'triangle edge that stay accurate across steep density changes (linear elements; curved outlines '
-                'become straight segments between nodes). Every setting works here, and every feature except '
+                'become straight segments between nodes). Every setting except the quantum correction works here, and '
+                'every feature except '
                 'trap-assisted tunnelling, thermionic emission, Schottky contacts, light emission and non-local '
                 'tunnelling; the linear solver must be the direct solver on the '
                 'CPU or cuDSS on the GPU.', [])
@@ -1332,7 +1367,8 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
                 'that stay accurate across steep density changes (curved outlines become flat faces). The builtin '
                 'mesher (cubes split into six tetrahedra) is always admissible; swept prisms need a Delaunay '
                 'footprint per material; a gmsh mesh may have obtuse elements, which give negative edge '
-                'coefficients (a run warning) or a refused node. Every setting works here, and every feature except '
+                'coefficients (a run warning) or a refused node. Every setting except the quantum correction works '
+                'here, and every feature except '
                 'trap-assisted tunnelling, thermionic emission, Schottky contacts, light emission, non-local '
                 'tunnelling and the semiconductor probe; no EM couplings; permittivity anisotropic only on '
                 "axis-aligned edges (a rough approximation elsewhere, with model_check 'warning'); "
@@ -1375,7 +1411,10 @@ _DESCRIPTION = (
     'Light: light_emission makes selected layers an LED, an optical amplifier or a laser (spontaneous and stimulated '
     'emission with a gain law or table, one guided mode, tensor meshes). '
     'Heterojunctions: graded bands, or thermionic_emission (Richardson flux on abrupt band-offset faces, tensor '
-    'meshes). LIMITS: no tunnelling through a heterobarrier, mobility models: doping (Arora / Masetti / Caughey-Thomas) '
+    'meshes). Quantum confinement: quantum_correction density_gradient adds quantum potentials to the band edges next '
+    'to insulators and in thin layers (outputs Lambda_n, Lambda_p; tensor meshes; fully coupled, also in the '
+    'small-signal, transient and circuit solves). '
+    'LIMITS: no tunnelling through a heterobarrier, mobility models: doping (Arora / Masetti / Caughey-Thomas) '
     'and high-field saturation along faces, Lombardi surface mobility with a lagged normal field (no d mu / d E_perp '
     'in the Jacobian or the AC analysis), impact ionisation and local '
     'band-to-band tunnelling (Hurkx or Kane) edge-based on tensor meshes and element-based on triangles and '
@@ -1683,7 +1722,8 @@ DRIFT_DIFFUSION = PhysicsType(
     material_schema=SEMICONDUCTOR_SCHEMA,
     optional_material_schema=dict(OPTIONAL_SEMICONDUCTOR_SCHEMA),
     state_fields=_FIELD_INFOS,
-    output_fields=_FIELD_INFOS + tuple(SEMICONDUCTOR_3D_FIELD_INFOS.values()),   # E_z, J_z, Jn_z, Jp_z: 3D only
+    output_fields=_FIELD_INFOS + tuple(SEMICONDUCTOR_3D_FIELD_INFOS.values())   # E_z, J_z, Jn_z, Jp_z: 3D only
+    + tuple(QUANTUM_FIELD_INFOS.values()),   # Lambda_n, Lambda_p: with quantum_correction only
     dimensions=(2, 3),   # 3D: DriftDiffusionSystem3D on a tensor Domain3D, TetDriftDiffusionSystem on tetrahedra
     source_slots=_SLOT_DOCS,
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FREQUENCY_RESPONSE_STUDY),
@@ -1707,6 +1747,7 @@ def _selftest_cases():
     from .selftests_backend import BACKEND_SELFTEST_CASES
     from .selftests_circuit import CIRCUIT_SELFTEST_CASES
     from .selftests_cudss import CUDSS_SELFTEST_CASES
+    from .selftests_density_gradient import DENSITY_GRADIENT_SELFTEST_CASES
     from .selftests_fem import FEM_SELFTEST_CASES
     from .selftests_generation import GENERATION_SELFTEST_CASES
     from .selftests_interfaces import INTERFACE_SELFTEST_CASES
@@ -1723,7 +1764,8 @@ def _selftest_cases():
             + SMALL_SIGNAL_SELFTEST_CASES + GENERATION_SELFTEST_CASES + THREE_D_SELFTEST_CASES
             + INTERFACE_SELFTEST_CASES + SURFACE_MOBILITY_SELFTEST_CASES + TRANSIENT_SELFTEST_CASES
             + TUNNELING_SELFTEST_CASES + TETRAHEDRA_SELFTEST_CASES + LIBRARY_MATERIAL_SELFTEST_CASES
-            + SELF_HEATING_SELFTEST_CASES + CIRCUIT_SELFTEST_CASES + LIGHT_EMISSION_SELFTEST_CASES)
+            + SELF_HEATING_SELFTEST_CASES + CIRCUIT_SELFTEST_CASES + LIGHT_EMISSION_SELFTEST_CASES
+            + DENSITY_GRADIENT_SELFTEST_CASES)
 
 
 def register(registry):

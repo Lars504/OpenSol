@@ -42,6 +42,8 @@ class SemiconductorRenderer(PhysicsRenderer):
 
     def __init__(self, physics):
         self.physics = physics
+        if physics.quantum_model is not None:
+            self.field_infos = {**self.field_infos, **QUANTUM_FIELD_INFOS}
 
     def device_field(self, component: str):
         self.field_info(component)
@@ -58,6 +60,15 @@ SEMICONDUCTOR_3D_FIELD_INFOS = {
     'Jn_z': FieldInfo('Jn_z', 'Electron current density z', unit='A/m^2', signed=True, cmap='RdBu_r',
                       parity='polar_z'),
     'Jp_z': FieldInfo('Jp_z', 'Hole current density z', unit='A/m^2', signed=True, cmap='RdBu_r', parity='polar_z'),
+}
+
+
+# quantum potentials of the density-gradient correction (output fields only of a physics with quantum_correction)
+QUANTUM_FIELD_INFOS = {
+    'Lambda_n': FieldInfo('Lambda_n', 'Electron quantum potential', unit='eV', signed=True, cmap='RdBu_r',
+                          parity='scalar'),
+    'Lambda_p': FieldInfo('Lambda_p', 'Hole quantum potential', unit='eV', signed=True, cmap='RdBu_r',
+                          parity='scalar'),
 }
 
 

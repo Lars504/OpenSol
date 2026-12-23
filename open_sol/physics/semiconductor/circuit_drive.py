@@ -40,8 +40,8 @@ _REFRESH = 0.1                # a stage keeps its linearisation while a round ch
 @dataclass(eq=False)
 class Linearisation:
     """The device's terminals at one state: conductance (n_terminals, n_ports) = dI / dV [core current unit / V], the
-    held-row residual and per port the state change per volt (n_sites, 3), scaled; base / base_currents: the same for
-    the prescribed change (undriven voltages, generation), None without one."""
+    held-row residual and per port the unknowns' change per volt (n_sites, core.components), scaled; base /
+    base_currents: the same for the prescribed change (undriven voltages, generation), None without one."""
     conductance: np.ndarray
     residual: np.ndarray
     responses: list
@@ -93,11 +93,12 @@ class CircuitDrive:
         terminal = self.terminal_sites()
         kept = self._selected_for
         if kept is None or kept[0] is not core.newton_layout or not np.array_equal(kept[1], terminal):
-            pattern = _PinnedPattern(core._site_graph(), core.newton_layout, COMPONENTS,
-                                     np.zeros(COMPONENTS * core.n_cells, dtype=bool))
+            pattern = _PinnedPattern(core._site_graph(), core.newton_layout, core.components,
+                                     np.zeros(core.components * core.n_cells, dtype=bool))
             rows = pattern.slot_rows[pattern.slots]
-            site, component = np.divmod(rows, COMPONENTS)
-            entries = np.flatnonzero((terminal[site] >= 0) & ((component == 0) | core.contact_cells[site]))
+            site, component = np.divmod(rows, core.components)   # rows past n, p (quantum potentials) carry no current
+            entries = np.flatnonzero((terminal[site] >= 0) & ((component == 0) | core.contact_cells[site])
+                                     & (component < COMPONENTS))
             site, component = site[entries], component[entries]
             self._selection = (entries, pattern.indices[pattern.slots[entries]].astype(np.int64), terminal[site],
                                np.array([0.0, -1.0, 1.0])[component],
@@ -106,8 +107,8 @@ class CircuitDrive:
         return self._selection
 
     def _currents_of(self, values, change, rate):
-        """dI per terminal [core current unit] of a scaled state change (n_sites, 3): the held rows of J x change,
-        `rate` c [1/s] of the displacement current (0: stationary)."""
+        """dI per terminal [core current unit] of a scaled change of the unknowns (n_sites, core.components): the held
+        rows of J x change, `rate` c [1/s] of the displacement current (0: stationary)."""
         entries, columns, terminal, conduction, displacement = self._held_entries()
         weight = conduction if rate == 0.0 else conduction + rate * displacement
         product = values[entries] * change.ravel()[columns] * weight
@@ -121,11 +122,11 @@ class CircuitDrive:
             core.contact_index[held], residual[held, 2] - residual[held, 1], self.driven.size)
 
     def held_change(self, voltages):
-        """(n_sites, 3) scaled right-hand side of terminal voltage changes [V] on the held potentials."""
+        """(n_sites, core.components) scaled right-hand side of terminal voltage changes [V] on the held potentials."""
         core = self.core
         terminal = self.terminal_sites()
         held = terminal >= 0
-        rhs = np.zeros((core.n_cells, COMPONENTS))
+        rhs = np.zeros((core.n_cells, core.components))
         rhs[held, 0] = np.asarray(voltages, dtype=np.float64)[terminal[held]] / core.vt
         return rhs
 
@@ -137,28 +138,28 @@ class CircuitDrive:
         residual, values = core._coupled_system(state, generation)
         if not (np.all(np.isfinite(residual)) and np.all(np.isfinite(values))):
             raise ContinuationFailed('the device Jacobian at the circuit terminals is not finite')
-        pinned = core.pinned
+        pinned, components = core.pinned, core.components
         unit = np.eye(self.driven.size)
         columns = [self.held_change(unit[port]) for port in self.ports]
         if voltage_change is not None:
             base = self.held_change(voltage_change)
             source = core.cell_area * generation_change
-            base[:, 1:] += np.where(pinned[:, 1:], 0.0, source[:, None])
+            base[:, 1:COMPONENTS] += np.where(pinned[:, 1:], 0.0, source[:, None])
             columns.append(base)
         solutions, chord = [], None
         for column in columns:
             solution = None if chord is None else core._chord_solve(chord, column.ravel())
             if solution is None:
-                solution, chord = core._linear_solve(values, core.newton_layout, pinned.ravel(), column.ravel(),
-                                                     COMPONENTS)
+                solution, chord = core._linear_solve(values, core.newton_layout, core.pinned_unknowns.ravel(),
+                                                     column.ravel(), components)
             if not np.all(np.isfinite(solution)):
                 raise ContinuationFailed('the device response at the circuit terminals is not finite')
-            solutions.append(np.asarray(solution, dtype=np.float64).reshape(core.n_cells, COMPONENTS))
+            solutions.append(np.asarray(solution, dtype=np.float64).reshape(core.n_cells, components))
         light = core.light
         if light is not None and light.solved:   # a laser: the photons answer to every column (light_emission header)
             _, row, column, diagonal = light.photon_system(state)
             border, _ = core._photon_border(values, chord, column, row, diagonal)
-            solutions = [border.correct(solution.ravel())[0].reshape(core.n_cells, COMPONENTS)
+            solutions = [border.correct(solution.ravel())[0].reshape(core.n_cells, components)
                          for solution in solutions]
         self.rounds += 1
         ports = solutions[:self.ports.size]
@@ -177,7 +178,7 @@ class CircuitDrive:
         predicted[:, 0] += change[:, 0]
         carriers = state[:, 1:]
         present = carriers > 0.0
-        relative = change[:, 1:] / np.where(present, carriers, 1.0)
+        relative = change[:, 1:COMPONENTS] / np.where(present, carriers, 1.0)
         bound = 2.0 * largest_step / self.core.vt
         factor = np.where(relative > bound, 1.0 + relative, np.exp(np.minimum(relative, bound)))
         predicted[:, 1:] = np.where(present, np.maximum(carriers * factor, _CARRIER_FLOOR), carriers)

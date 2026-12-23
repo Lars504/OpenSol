@@ -20,6 +20,7 @@ from .carrier_models import (BAND_EDGES, CAUGHEY_THOMAS, CHYNOWETH, DOPING_MOBIL
                              VAN_OVERSTRAETEN, CarrierModels, CarrierStatistics, band_parameters, doping_mobility,
                              impact_coefficients, ionization_rate, saturation_factor, trap_tunneling_factor,
                              trap_tunneling_field, tunneling_field_factor)
+from .density_gradient import QUANTUM_FIELDS, DensityGradient
 from .light_emission import PhotonBorder
 from .nonlocal_tunneling import NonlocalBandToBand, SchottkyBarriers
 from .thermal_models import (REFERENCE_TEMPERATURE, check_law_values, mobility_ratio, reciprocal_log_mean,
@@ -28,7 +29,9 @@ from .thermal_models import (REFERENCE_TEMPERATURE, check_law_values, mobility_r
 # back ends whose factor is kept per unknown count and refactorised through previous= (cuDSS plan / MUMPS / PARDISO
 # analysis reuse); the others (scipy_splu, cusolver_qr) factorise afresh per Newton step
 KEPT_FACTOR_BACK_ENDS = CUDSS_BACK_ENDS + HOST_DIRECT_BACK_ENDS
-COMPONENTS = 3                   # unknowns per cell, interleaved: index 3 * cell + (0 u, 1 n, 2 p)
+# state columns per cell (0 u, 1 n, 2 p). The unknowns of the coupled system are interleaved: index components * cell +
+# component, with core.components = 3, or 3 + the quantum potentials of the density-gradient correction
+COMPONENTS = 3
 PERMITTIVITY_ARRAYS = ('eps_dc_xx', 'eps_dc_yy', 'eps_dc_zz')   # per face axis (tensor meshes: the first 2 in 2D)
 _SERIES_LIMIT = 1e-4              # |x| below which B(x) and B'(x) use their Taylor series
 _MIN_STEP_FRACTION = 1.0 / 64.0   # continuation step (fraction of the first one) below which a continuation fails
@@ -242,6 +245,12 @@ class DriftDiffusionCore:
         self.site_temperature = None
         self.absolute_bands = False
         self.face_slope = None   # 1 / tau_f per face (None: uniform temperature)
+        # density-gradient quantum correction: its density_gradient.QuantumModel (None: off, set before set_inputs), the
+        # {material array: m* / m_0 per site} set_inputs hands over, and the DensityGradient of those inputs
+        self.quantum_model = None
+        self.quantum_masses = {}
+        self.quantum = None
+        self.components = COMPONENTS   # unknowns per site of the coupled system
 
     def set_carrier_models(self, models) -> None:
         """carrier_models.CarrierModels of the next set_inputs (the physics settings)."""
@@ -293,7 +302,8 @@ class DriftDiffusionCore:
                              'cell')
         for name, active in (('thermionic_emission', self.thermionic_features),
                              ('schottky_contact', self.schottky_contacts),
-                             ('nonlocal_band_to_band_tunneling', self.nonlocal_tunneling_features)):
+                             ('nonlocal_band_to_band_tunneling', self.nonlocal_tunneling_features),
+                             ('the density-gradient correction', self.quantum_model)):
             if active:
                 raise ValueError(f'{self.label()}: {name} takes one uniform temperature, no coupled lattice '
                                  'temperature')
@@ -365,6 +375,13 @@ class DriftDiffusionCore:
         self.pinned[self.contact_cells, :] = True
         self.pinned[self.gate_cells, 0] = True
         self.pinned[~self.semiconductor, 1:] = True
+        self.quantum, self.components, self.pinned_unknowns = None, COMPONENTS, self.pinned
+        if self.quantum_model is not None:   # lambda per site beside u, n, p (held at 0 where the carriers are held)
+            self.quantum = DensityGradient(self, self.quantum_model, self.quantum_masses)
+            self.components = COMPONENTS + self.quantum.count
+            self.newton_layout += self.quantum.layout
+            held = np.repeat(~self.quantum.free[:, None], self.quantum.count, axis=1)
+            self.pinned_unknowns = np.hstack([self.pinned, held])
         if self.light is not None:
             if not self.supports_light_emission:
                 raise ValueError(f'{self.label()}: light_emission works on tensor meshes only')
@@ -462,6 +479,8 @@ class DriftDiffusionCore:
         start_voltages = np.zeros_like(end_voltages)
         try:
             state = self._equilibrium_state()
+            if self.quantum is not None:
+                state = self.quantum.equilibrium_state(state)
         finally:
             self.release_kept_factors(self.n_cells)   # the Poisson factor serves the cold start only
         if self.light is not None:
@@ -714,53 +733,63 @@ class DriftDiffusionCore:
         over the free unknowns are <= tolerance (n_i: carrier_error_floor, below it for a minority carrier); a non-finite
         system or update is not converged. Chord steps (the last factor, no Jacobian) once an update is <= _CHORD_START.
         A laser's photons are one more unknown (bordered row, light_emission header; |ds| / s joins the error).
-        max_iterations: None = max_newton_iterations."""
+        max_iterations: None = max_newton_iterations. The quantum potentials of the density-gradient correction start at
+        lambda(n) and take log-damped updates as u (|dlambda| n / (n + n_i) joins the error); the state is u, n, p."""
         laser = self.light if self.light is not None and self.light.solved else None
         border, sigma = None, 0.0
-        pinned = self.pinned
+        pinned, pinned_unknowns = self.pinned, self.pinned_unknowns
         error_floor = self.carrier_error_floor
         state = state.copy()
         state[pinned] = targets[pinned]
+        quantum = self.quantum
+        potentials = None if quantum is None else quantum.potentials(state[:, 1], state[:, 2])
+        potential_scale = None   # densities of the last factorised Jacobian (its unknown is n dlambda)
         chord, last_error = None, math.inf   # (factor, row norms) of the last factorised Jacobian; its update size
         log = active_log()
         stream = self._iteration_stream('newton') if log is not None else None
         for iteration in range(1, (self.max_newton_iterations if max_iterations is None else max_iterations) + 1):
             delta, chord_step = None, chord is not None and last_error <= _CHORD_START
             if chord_step:
-                residual, _ = self._coupled_system(state, generation, jacobian=False)
+                residual, _ = self._coupled_system(state, generation, jacobian=False, potentials=potentials)
                 if not np.all(np.isfinite(residual)):
                     return False, state
-                residual[pinned] = 0.0
+                residual[pinned_unknowns] = 0.0
                 delta = self._chord_solve(chord, -residual.ravel())
                 chord_step = delta is not None
                 if chord_step and laser is not None:
                     delta, sigma = border.correct(delta.ravel(), laser.photon_residual(state))
             if delta is None:
                 chord = None   # dropped before the next factorisation: one SuperLU factor alive at a time
-                residual, values = self._coupled_system(state, generation)
+                residual, values = self._coupled_system(state, generation, potentials=potentials)
                 if not (np.all(np.isfinite(residual)) and np.all(np.isfinite(values))):
                     return False, state   # never factorise NaN / inf (SuperLU reports it as singular)
-                residual[pinned] = 0.0
-                delta, chord = self._linear_solve(values, self.newton_layout, pinned.ravel(), -residual.ravel(),
-                                                  COMPONENTS)
+                residual[pinned_unknowns] = 0.0
+                delta, chord = self._linear_solve(values, self.newton_layout, pinned_unknowns.ravel(),
+                                                  -residual.ravel(), self.components)
+                if quantum is not None:
+                    potential_scale = quantum.densities(state)
                 if laser is not None:
                     photon_residual, row, column, diagonal = laser.photon_system(state)
                     border, chord = self._photon_border(values, chord, column, row, diagonal)
                     delta, sigma = border.correct(np.asarray(delta).ravel(), photon_residual)
             self.newton_iterations += 1
             self.chord_steps += int(chord_step)
-            delta = delta.reshape(self.n_cells, COMPONENTS)
+            delta = delta.reshape(self.n_cells, self.components)
             if not (np.all(np.isfinite(delta)) and math.isfinite(sigma)):
                 if chord_step:
                     chord = None
                     continue
                 return False, state
-            delta[pinned] = 0.0
+            delta[pinned_unknowns] = 0.0
             carriers = state[:, 1:]
-            relative = delta[:, 1:] / np.where(carriers > 0.0, carriers, 1.0)
+            carrier_delta = delta[:, 1:COMPONENTS]
+            relative = carrier_delta / np.where(carriers > 0.0, carriers, 1.0)
             reference = carriers + error_floor
             error = max(float(np.max(np.abs(delta[:, 0]))),
-                        float(np.max(np.abs(delta[:, 1:]) / np.where(reference > 0.0, reference, 1.0))))
+                        float(np.max(np.abs(carrier_delta) / np.where(reference > 0.0, reference, 1.0))))
+            if quantum is not None:
+                potential_delta = delta[:, COMPONENTS:] / potential_scale
+                error = max(error, quantum.update_error(potential_delta, state, error_floor))
             if laser is not None:
                 error = max(error, abs(sigma))
             if log is not None:
@@ -782,6 +811,8 @@ class DriftDiffusionCore:
             state[:, 0] += _log_damped(delta[:, 0])
             state[:, 1:] = carriers_updated
             state[pinned] = targets[pinned]
+            if quantum is not None:
+                potentials = potentials + _log_damped(potential_delta)
             if laser is not None:
                 laser.advance(sigma)
             last_error = error
@@ -789,15 +820,16 @@ class DriftDiffusionCore:
                 return True, state
         return False, state
 
-    def _coupled_system(self, state, generation, jacobian=True):
-        """(residual (N, 3), COO values in _COUPLED_LAYOUT order) of the scaled coupled system: Poisson rows (charge per
-        control volume), electron / hole continuity rows (SG face terms + volume (R - G)); pinned rows are replaced by
-        the caller. Values None without jacobian (a chord step)."""
+    def _coupled_system(self, state, generation, jacobian=True, potentials=None):
+        """(residual (N, components), COO values in newton_layout order) of the scaled coupled system: Poisson rows
+        (charge per control volume), electron / hole continuity rows (SG face terms + volume (R - G)), then the quantum
+        potential rows (density_gradient; potentials (N, count): lambda of a Newton iterate, None: lambda(n), whose rows
+        are then 0); pinned rows are replaced by the caller. Values None without jacobian (a chord step)."""
         u, n, p = state[:, 0], state[:, 1], state[:, 2]
         lo, hi = self.face_lo, self.face_hi
         area = self.cell_area
         fraction = self.charge_fraction
-        terms = self._carrier_terms(n, p)
+        terms = self._carrier_terms(n, p, potentials)
         g = self.poisson_conductance * self.vt / (ELEMENTARY_CHARGE * self.scale)
         flux_u = g * (u[lo] - u[hi])
         d_n, d_p = self._sg_arguments(u, terms)
@@ -814,7 +846,7 @@ class DriftDiffusionCore:
         recombination, dr_dn, dr_dp = self._recombination(n, p, terms=terms)
         source = area * (recombination - generation)
 
-        residual = np.empty((self.n_cells, COMPONENTS))
+        residual = np.empty((self.n_cells, self.components))
         residual[:, 0] = _face_sum(lo, hi, flux_u, self.n_cells) / area - fraction * self._charge(n, p, terms)
         residual[:, 1] = _face_sum(lo, hi, flux_n, self.n_cells) + source
         residual[:, 2] = _face_sum(lo, hi, flux_p, self.n_cells) + source
@@ -823,19 +855,21 @@ class DriftDiffusionCore:
         tunneling = None if self._tunneling is None else self._tunneling_terms(u, n, p, terms)
         trap = None if self._trap_tunneling is None else self._trap_tunneling_terms(u, n, p, terms)
         if impact is not None or tunneling is not None or trap is not None:
-            residual[:, 1:] += self._site_source(impact, tunneling, trap)[:, None]
+            residual[:, 1:COMPONENTS] += self._site_source(impact, tunneling, trap)[:, None]
         if self._lagged_sources is not None:   # lagged non-local band-to-band tunnelling: no Jacobian term
             residual[:, 1] -= self._lagged_sources[:, 0]
             residual[:, 2] -= self._lagged_sources[:, 1]
         element = (None if self._element_field is None
                    else self._element_field_terms(u, n, p, terms, jacobian=jacobian))
         if element is not None:
-            residual[:, 1:] += element[0][:, None]
+            residual[:, 1:COMPONENTS] += element[0][:, None]
         storage_slope = None
         if self.time_term is not None:   # transient step: + c S(x) + h on both continuity rows
             time_coefficient, history = self.time_term
             stored, storage_slope = self.carrier_storage(n, p, terms)
-            residual[:, 1:] += time_coefficient * stored + history
+            residual[:, 1:COMPONENTS] += time_coefficient * stored + history
+        if self.quantum is not None:
+            residual[:, COMPONENTS:] = 0.0 if potentials is None else self.quantum.rows(n, p, potentials)
         if not jacobian:
             return residual, None
 
@@ -902,6 +936,8 @@ class DriftDiffusionCore:
         if element is not None:   # _ELEMENT_FIELD_BLOCKS: the same values on the n and p rows
             _, own, lower, upper = element
             blocks += (*lower, *upper, own[0]) * 2
+        if self.quantum is not None:
+            blocks += self.quantum.blocks(n, p, k_n, k_p, area * self._equilibrium_pair_rate(n, p, terms))
         return residual, self._layout_values(self.newton_layout, blocks)
 
     def _impact_blocks(self, impact, flux_n, flux_p, flux_derivatives):
@@ -1177,6 +1213,7 @@ class DriftDiffusionCore:
     # nodes sit on the interface (one node, mixed material: no face across it)
     supports_interface_emission = False
     supports_light_emission = False   # active region and mode profile are given per cell (tensor meshes)
+    supports_density_gradient = False   # quantum correction: interface nodes of elements would need their own wall term
 
     def set_thermionic_emission(self, mask, richardson_n, richardson_p):
         """A thermionic_emission feature on the mask (per cell; a later feature takes shared cells): Richardson
@@ -1709,10 +1746,19 @@ class DriftDiffusionCore:
             self._thermionic_override(n, p, d_n, d_p, flux_n, flux_p)
         return flux_n, flux_p
 
-    def _carrier_terms(self, n, p):
+    def _carrier_terms(self, n, p, potentials=None):
         """carrier_models.CarrierTerms of scaled n, p, or None under Boltzmann statistics with full ionisation (the
-        classic terms: no per-iteration work)."""
+        classic terms: no per-iteration work). With the density-gradient correction always terms, which hold its
+        quantum potentials (N, count): `potentials`, or lambda(n) of the densities."""
+        if self.quantum is not None:
+            return self.quantum.attach(self.statistics.terms(n, p),
+                                       self.quantum.potentials(n, p) if potentials is None else potentials)
         return None if self.statistics.trivial else self.statistics.terms(n, p)
+
+    def _full_terms(self, n, p):
+        """_carrier_terms, with plain statistics.terms where those are None (outputs: eta, quasi-Fermi potentials)."""
+        terms = self._carrier_terms(n, p)
+        return self.statistics.terms(n, p) if terms is None else terms
 
     def _face_carriers(self, n, p):
         """(n_lo, n_hi, p_lo, p_hi) per face as the Scharfetter-Gummel terms take them: the densities, x tau with a
@@ -1770,10 +1816,7 @@ class DriftDiffusionCore:
         degeneracy = None if terms is None else terms.degeneracy_product()
         equilibrium = n_i * n_i if degeneracy is None else n_i * n_i * degeneracy
         excess = electrons * holes - equilibrium
-        denominator = self.lifetime_p * (electrons + n_i) + self.lifetime_n * (holes + n_i)
-        denominator = np.where(self.semiconductor, denominator, 1.0)
-        auger = self.auger_n * electrons + self.auger_p * holes
-        rate = 1.0 / denominator + self.radiative + auger
+        rate, denominator = self._pair_rate(electrons, holes)
         weight = self.charge_fraction if weight is None else weight
         recombination = weight * excess * rate
         dexcess_dn, dexcess_dp = holes, electrons
@@ -1788,6 +1831,20 @@ class DriftDiffusionCore:
             self.light.add_recombination(electrons, holes, excess, (dexcess_dn, dexcess_dp), recombination, dr_dn,
                                          dr_dp, weight)
         return recombination / scale, dr_dn, dr_dp
+
+    def _pair_rate(self, electrons, holes):
+        """(rate [m^3/s], SRH denominator [s/m^3]) of _recombination for physical densities: R = excess x rate."""
+        n_i = self.n_intrinsic
+        denominator = self.lifetime_p * (electrons + n_i) + self.lifetime_n * (holes + n_i)
+        denominator = np.where(self.semiconductor, denominator, 1.0)
+        auger = self.auger_n * electrons + self.auger_p * holes
+        return 1.0 / denominator + self.radiative + auger, denominator
+
+    def _equilibrium_pair_rate(self, n, p, terms):
+        """n_i^2 gamma_n gamma_p x rate / C_s per control volume: d(R / C_s) / d lambda of either quantum potential (the
+        equilibrium product falls as exp(-lambda))."""
+        rate, _ = self._pair_rate(n * self.scale, p * self.scale)
+        return self.charge_fraction * self.n_intrinsic ** 2 * terms.degeneracy_product() * rate / self.scale
 
     def _site_graph(self):
         """_SiteGraph of the sites and faces (built on first use; faces are fixed at construction)."""
@@ -1905,10 +1962,12 @@ class DriftDiffusionCore:
     def site_outputs(self) -> dict:
         """{name: per-site float64} of the last state: V, N, P, phi_n, phi_p [V], the band edges E_c, E_v [eV] (0 off the
         semiconductor, and everywhere when the models read no density of states: CarrierModels.needs_densities_of_states)
-        and the space-charge density rho / q = P - N + N_D+ - N_A- [1/m^3] (0 off the semiconductor)."""
+        and the space-charge density rho / q = P - N + N_D+ - N_A- [1/m^3] (0 off the semiconductor); with the
+        density-gradient correction also Lambda_n, Lambda_p [eV] (0 for a carrier without it): the carriers see E_c +
+        Lambda_n and E_v - Lambda_p."""
         state = self._require_state()
         u = state[:, 0]
-        terms = self.statistics.terms(state[:, 1], state[:, 2])
+        terms = self._full_terms(state[:, 1], state[:, 2])
         semiconductor = self.semiconductor
         phi_n, phi_p = self.statistics.quasi_fermi(u, terms)
         psi = u * self.vt
@@ -1921,8 +1980,11 @@ class DriftDiffusionCore:
         else:
             band_c = band_v = np.zeros(self.n_cells)
         charge = np.where(semiconductor, self._charge(state[:, 1], state[:, 2], terms) * self.scale, 0.0)
-        return {'V': psi, 'N': state[:, 1] * self.scale, 'P': state[:, 2] * self.scale, 'phi_n': phi_n * self.vt,
-                'phi_p': phi_p * self.vt, 'E_c': band_c, 'E_v': band_v, 'charge_density': charge}
+        outputs = {'V': psi, 'N': state[:, 1] * self.scale, 'P': state[:, 2] * self.scale, 'phi_n': phi_n * self.vt,
+                   'phi_p': phi_p * self.vt, 'E_c': band_c, 'E_v': band_v, 'charge_density': charge}
+        if self.quantum is not None:
+            outputs.update({'Lambda_n': terms.potential_n * self.vt, 'Lambda_p': terms.potential_p * self.vt})
+        return outputs
 
     def contact_currents(self, index):
         """(electron, hole) current [A/m per unit z length; A of the whole ring in (r, z)] flowing out of ohmic contact
@@ -1960,7 +2022,7 @@ class DriftDiffusionCore:
         heat between the sites, its sum is 0; needs absolute_bands or a local temperature."""
         state = self._require_state()
         u, scale = state[:, 0], self.scale
-        terms = self.statistics.terms(state[:, 1], state[:, 2])
+        terms = self._full_terms(state[:, 1], state[:, 2])
         phi_n, phi_p = (phi * self.vt for phi in self.statistics.quasi_fermi(u, terms))
         flux_n, flux_p = self._face_fluxes()
         lo, hi, cells = self.face_lo, self.face_hi, self.n_cells
@@ -2069,6 +2131,7 @@ class DriftDiffusionSystem(DriftDiffusionCore):
     supports_field_generation = True
     supports_interface_emission = True   # a material interface lies on cell faces (3D: inherited)
     supports_light_emission = True
+    supports_density_gradient = True     # needs insulators that end on cell faces, and face widths
 
     def __init__(self, dx_window, dy_window, label, tolerance=1e-8, max_newton_iterations=50, max_bias_step=0.1,
                  axisymmetric=False, linear_solver=None):
@@ -2170,6 +2233,8 @@ class DriftDiffusionSystem(DriftDiffusionCore):
         self.charge_fraction = semiconductor.astype(np.float64)   # a cell is wholly semiconductor or insulator
         temperature = self._checked_lattice_temperature(self.lattice_temperature, semiconductor)
         self._set_bands(materials, semiconductor, temperature)
+        if self.quantum_model is not None:
+            self.quantum_masses = {name: materials.get(name) for name in self.quantum_model.required_arrays()}
         self.donors, self.acceptors = self.doping_parts.copy()
         self.contact_cells = (self.contact_index >= 0) & semiconductor
         self.gate_cells = self.gate_index >= 0
@@ -2239,6 +2304,8 @@ class DriftDiffusionSystem(DriftDiffusionCore):
         if self._has_field_source() or self._lagged_sources is not None:
             recombination = recombination + self.field_generation()
         outputs = {name: sites[name] for name in ('V', 'N', 'P', 'phi_n', 'phi_p', 'E_c', 'E_v')}
+        if self.quantum is not None:
+            outputs.update({name: sites[name] for name in QUANTUM_FIELDS})
         outputs.update({'net_doping': self.doping, 'space_charge': ELEMENTARY_CHARGE * sites['charge_density'],
                         'recombination': np.where(free, recombination, 0.0)})
         outputs = {name: values.reshape(shape) for name, values in outputs.items()}

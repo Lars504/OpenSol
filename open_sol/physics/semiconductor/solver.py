@@ -23,8 +23,8 @@ from .circuit_drive import CircuitDrive
 from .drift_diffusion import COMPONENTS, DriftDiffusionSystem, thermal_voltage
 from .drift_diffusion_3d import DriftDiffusionSystem3D
 from .light_emission import AMPLIFIER, LED, LightEmission, mode_axis
-from .renderer import (SEMICONDUCTOR_3D_FIELD_INFOS, SEMICONDUCTOR_FIELD_INFOS, SemiconductorRenderer,
-                       SemiconductorRenderer3D)
+from .renderer import (QUANTUM_FIELD_INFOS, SEMICONDUCTOR_3D_FIELD_INFOS, SEMICONDUCTOR_FIELD_INFOS,
+                       SemiconductorRenderer, SemiconductorRenderer3D)
 from .small_signal import SmallSignalAnalysis
 from .transient import TIME_SCHEMES, TransientIntegrator
 
@@ -93,8 +93,9 @@ def _masked_doping(mask_window, donors, acceptors):
             np.where(mask_window, np.ravel(np.asarray(acceptors, dtype=np.float64)), 0.0))
 
 
-def linear_size_issue(back_end, window_cells_x, window_cells_y, window_cells_z=None):
-    """direct_estimates.size_issue of the coupled system (3 unknowns per window cell; cusolver_qr sized as a (wx, 3 wy)
+def linear_size_issue(back_end, window_cells_x, window_cells_y, window_cells_z=None, components=COMPONENTS):
+    """direct_estimates.size_issue of the coupled system (components = 3 unknowns per window cell, + 1 per quantum
+    potential; cusolver_qr sized as a (wx, 3 wy)
     grid, the interleaved index order, so its band estimate can be up to 3x low; MUMPS / PARDISO take the SuperLU rule
     (unknowns_per_cell 3: size_issue would otherwise size them as a cusolver_qr grid), uncalibrated); 3D (window_cells_z
     given): cusolver_qr refused, the host back ends' 3D rule on the 3 n unknowns (diffusion_size_issue: n^(4/3) fill),
@@ -105,13 +106,14 @@ def linear_size_issue(back_end, window_cells_x, window_cells_y, window_cells_z=N
                              "3D use Automatic or back_end 'auto' / 'scipy_splu' / cuDSS")
         if back_end not in HOST_FACTOR_BACK_ENDS:
             return None
-        unknowns = COMPONENTS * window_cells_x * window_cells_y * window_cells_z
+        unknowns = components * window_cells_x * window_cells_y * window_cells_z
         return diffusion_size_issue(unknowns, dimensions=3, back_end=back_end,
-                                    unknowns_label='unknowns (3 per window voxel: potential, electrons, holes)')
+                                    unknowns_label=f'unknowns ({components} per window voxel: potential, electrons, '
+                                                   f"holes{', quantum potentials' if components > COMPONENTS else ''})")
     if back_end in HOST_FACTOR_BACK_ENDS:
-        return size_issue(back_end, window_cells_x, window_cells_y, False, False, unknowns_per_cell=COMPONENTS,
+        return size_issue(back_end, window_cells_x, window_cells_y, False, False, unknowns_per_cell=components,
                           remedy=_SMALLER_MODEL)
-    return size_issue(back_end, window_cells_x, COMPONENTS * window_cells_y, False, False)
+    return size_issue(back_end, window_cells_x, components * window_cells_y, False, False)
 
 
 @dataclass(frozen=True, eq=False)
@@ -152,7 +154,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
     def __init__(self, domain, temperature=300.0, linear_solver='auto', tolerance=1e-8, max_newton_iterations=50,
                  max_bias_step=0.1, axisymmetric=False, carrier_models=None, time_stepping='quasi_static',
                  time_scheme='bdf2', time_step=0.0, time_tolerance=1e-3, absolute_density=0.0, initial_time_step=0.0,
-                 temperature_laws=False, thickness=None, ac_generation_factor=0.0):
+                 temperature_laws=False, thickness=None, ac_generation_factor=0.0, quantum_model=None):
         if not (tolerance > 0.0 and int(max_newton_iterations) >= 1 and max_bias_step > 0.0):
             raise ValueError(f'need tolerance > 0, max_newton_iterations >= 1 and max_bias_step > 0, got {tolerance}, '
                              f'{max_newton_iterations}, {max_bias_step}')
@@ -198,6 +200,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self.thermal_voltage = thermal_voltage(self.temperature)
         # statistics / ionisation / band model (carrier_models.CarrierModels; None: Boltzmann, full ionisation, n_i)
         self.carrier_models = CarrierModels() if carrier_models is None else carrier_models
+        self.quantum_model = quantum_model   # density_gradient.QuantumModel, None: no quantum correction
         # thermal_models laws at the lattice temperature: `temperature`, or the coupled lattice_temperature slot (host
         # float32 K on the full grid / per element, None before the first transfer)
         self.temperature_laws = bool(temperature_laws)
@@ -228,6 +231,11 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self.prepare(domain)
         self.system.set_carrier_models(self.carrier_models)
         self.system.temperature_laws = self.temperature_laws
+        if quantum_model is not None:
+            if not self.system.supports_density_gradient:
+                raise ValueError(f"drift_diffusion '{self.name}': the density-gradient quantum correction works on "
+                                 'tensor meshes only')
+            self.system.quantum_model = quantum_model
 
     # --- PhysicsSolver contract ---------------------------------------------
 
@@ -248,7 +256,8 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self.window = tuple(slice(*window.indices(count)[:2]) for window, count in
                             zip(domain.physical_window(), self.grid_shape))
         self.window_shape = tuple(window.stop - window.start for window in self.window)
-        infos = {**SEMICONDUCTOR_FIELD_INFOS, **(SEMICONDUCTOR_3D_FIELD_INFOS if self.dimensions == 3 else {})}
+        infos = {**SEMICONDUCTOR_FIELD_INFOS, **(SEMICONDUCTOR_3D_FIELD_INFOS if self.dimensions == 3 else {}),
+                 **({} if self.quantum_model is None else QUANTUM_FIELD_INFOS)}
         self.fields = {name: self.xp.zeros(self.grid_shape, dtype=DTYPE) for name in infos}
         widths = [np.asarray(width)[window] for width, window in zip(domain.cell_widths(), self.window)]
         tolerance, max_iterations, max_bias_step = self._newton_settings
@@ -264,17 +273,25 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self.system.iteration_physics = lambda: self.name
         self.system.model_check = model_check_of(domain)
         solved = SOLVED_FIELDS_3D if self.dimensions == 3 else SOLVED_FIELDS
+        if self.quantum_model is not None:
+            solved += tuple(QUANTUM_FIELD_INFOS)
         self._pml_copies = [pair for name in solved for pair in edge_extension_views_3d(self.fields[name], self.window)]
         self._dirty = True
 
     def finalize(self) -> None:
         """Resolve the linear back end (ValueError for 'scipy_splu' without scipy, or a window over its size limit)."""
-        issue = linear_size_issue(self.linear_solver.back_end, *self.system.shape)   # 3D: (wx, wy, wz)
+        issue = linear_size_issue(self.linear_solver.back_end, *self.system.shape,   # 3D: (wx, wy, wz)
+                                  components=self._unknowns_per_site)
         if issue is not None and issue[0] == 'error':
             raise ValueError(issue[1])
         self._connect_circuit()
         self._finalized = True
         self._dirty = True
+
+    @property
+    def _unknowns_per_site(self) -> int:
+        """Unknowns per site of the coupled system: potential, electrons, holes and the quantum potentials."""
+        return COMPONENTS + (0 if self.quantum_model is None else len(self.quantum_model.suffixes))
 
     def materials_changed(self, names) -> None:
         if not (set(self.material_schema).isdisjoint(names) and set(OPTIONAL_ARRAYS).isdisjoint(names)):
@@ -604,8 +621,8 @@ class DriftDiffusionPhysics(PhysicsSolver):
 
     @property
     def runtime_warnings(self) -> list:
-        """Append-only run warnings of the system (thermionic-field emission cut off at the Fermi level); the studies
-        log new entries."""
+        """Append-only run warnings of the system (thermionic-field emission cut off at the Fermi level, a
+        coarse mesh for the density-gradient correction); the studies log new entries."""
         return self.system.runtime_warnings
 
     def add_gate(self, name, mask, voltage, work_function_difference=0.0, ac_voltage=0.0, waveform=None,
@@ -1199,7 +1216,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
             factor = (f", {counters['factorizations']} cuDSS factorisations on {counters['cudss_plans']} plan(s), "
                       f"last factor {format_bytes(counters['cudss_factor_device_bytes'])} on the GPU")
         back_end = counters['back_end'] or self.linear_solver.back_end_choice
-        return (f'{back_end}, {COMPONENTS * self.system.n_cells:,} unknowns, '
+        return (f'{back_end}, {self._unknowns_per_site * self.system.n_cells:,} unknowns, '
                 f'{self.n_solves} solves, {self.system.newton_iterations} Newton iterations, '
                 f'{self.system.continuation_steps} continuation steps{factor}')
 
