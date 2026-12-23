@@ -12,11 +12,12 @@ garofalo_creep (small strain, deviatoric creep rate A q^n / A sinh(q / sigma_ref
 tangent), anand (small strain, viscoplastic flow with an evolving deformation resistance and a rate that follows the
 absolute temperature: backward Euler, consistent tangent), chaboche_plasticity (small strain, von Mises with linear +
 Voce isotropic hardening and up to three Armstrong-Frederick back stresses: backward Euler, symmetrised tangent); the
-equations of the last two: inelastic_laws.py. Small-strain models are geometrically linear (eps = sym grad u, P :=
-sigma); the hyperelastic ones are total Lagrangian at any strain, their tangent by complex-step differentiation of the
-analytic P(F) (one complex evaluation per component: exact to round-off). LAWS holds one Law per model (its constants,
-history arrays, response function); material_points.py assigns laws to points and adds thermal strain and
-temperature-dependent constants."""
+equations of the last two: inelastic_laws.py; viscoelastic (small strain, generalised Maxwell solid with temperature
+shift and cure: exact update of a linear strain path; viscoelastic_laws.py). Small-strain models are geometrically
+linear (eps = sym grad u, P := sigma); the hyperelastic ones are total Lagrangian at any strain, their tangent by
+complex-step differentiation of the analytic P(F) (one complex evaluation per component: exact to round-off). LAWS
+holds one Law per model (its constants, history arrays, response function); material_points.py assigns laws to points
+and adds thermal strain and temperature-dependent constants."""
 # Small-strain kinematics: eps = sym(F - I) with eps_zz = F_zz - 1 (0 in plane strain, u_r / R hoop), eps_xz = eps_yz
 # = 0, so sigma is the 3D state (plane strain sigma_zz from the model). Tangents C_iJkL at the five index pairs (C has
 # minor symmetry, so dP / dH = C). J2 (Simo-Hughes box 3.1): xi = s_trial - beta, f = |xi| - sqrt(2/3) (sigma_y + H_i
@@ -38,7 +39,9 @@ temperature-dependent constants."""
 # SYMMETRIC consistent tangent, FloatingPointError on a local failure (a step cut), a LAWS entry, and its Params in
 # definition_material_laws (LAW_CONSTANT_PARAMS, law_constants). deformation is already free of thermal strain,
 # step a LawStep. `equivalent` names the history array of its accumulated equivalent inelastic strain and it keeps
-# 'inelastic_work'.
+# 'inelastic_work'. Constants that are no plain numbers come from Law.convert, history arrays whose size or start value
+# follows the constants from Law.start; what depends on the step and the committed history alone may be kept in
+# LawStep.cache, keyed by the identity of that history.
 import math
 from dataclasses import dataclass, field
 from functools import partial
@@ -46,6 +49,8 @@ from types import MappingProxyType
 from typing import Callable
 
 import numpy as np
+
+from . import viscoelastic_laws
 
 REDUCED = 5   # F_xx, F_xy, F_yx, F_yy, F_zz
 FULL = 9      # F_iJ at 3 i + J (3D)
@@ -154,12 +159,15 @@ class Parameters:
 
 @dataclass(frozen=True)
 class LawStep:
-    """One increment as a law sees it at its points: its length [s] (0: no creep, the elastic response) and the
-    absolute temperature [K] at its start and end ((N,) arrays or numbers; None: unknown, a law that reads it
-    raises)."""
+    """One increment as a law sees it at its points: its length [s] (0: no creep, the elastic response), the absolute
+    temperature [K] at its start and end ((N,) arrays or numbers; None: unknown, a law that reads it raises), relaxed: a
+    stationary increment, whose viscoelastic branches carry no stress, and cache: what a law keeps over the Newton
+    iterations of the increment."""
     time_step: float = 0.0
     temperature_start: object = None
     temperature_end: object = None
+    relaxed: bool = False
+    cache: dict = field(default_factory=dict, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -170,7 +178,9 @@ class Law:
     strain ('' = none); finite: total Lagrangian at any strain (else small strain); factors: {constant: name of the
     temperature factor that may multiply it}; check(constants, refuse): ValueError for constants out of range,
     refuse(message, consequence) for those that can still be computed; elastic_constants: E and nu give its stress;
-    reads_temperature: needs LawStep.temperature_end whatever its factors."""
+    reads_temperature: needs the temperatures of LawStep whatever its factors (a function of the constants: with some
+    of them); convert(values) -> constants for a law whose constants are not all numbers (it fills in and checks them);
+    start(constants, count) -> further history arrays, not all 0 at rest."""
     respond: Callable
     constants: tuple = ()
     history: tuple = ()
@@ -179,14 +189,28 @@ class Law:
     factors: MappingProxyType = field(default_factory=lambda: MappingProxyType({}))
     check: Callable | None = None
     elastic_constants: bool = True
-    reads_temperature: bool = False
+    reads_temperature: bool | Callable = False
+    convert: Callable | None = None
+    start: Callable | None = None
 
 
-def initial_history(model, count) -> dict:
+def initial_history(model, count, constants=None) -> dict:
     """Committed history of `count` points at rest (Law.history: inelastic strain (N, 3, 3), its accumulated equivalent
     (N,), back stress or back strains (N, 3, 3), Anand's s - s0 [Pa] (N,), inelastic work [J/m^3] (N,); only what the
-    model keeps)."""
-    return {name: np.zeros((count,) + shape) for name, shape in LAWS[model].history}
+    model keeps, with Law.start's arrays of its checked constants)."""
+    law = LAWS[model]
+    history = {name: np.zeros((count,) + shape) for name, shape in law.history}
+    if law.start is not None:
+        if constants is None:
+            raise ValueError(f'the history of {model} depends on its constants')
+        history.update(law.start(constants, count))
+    return history
+
+
+def reads_temperature(model, constants) -> bool:
+    """The law needs the absolute temperature with these constants (raw values do), its factors aside."""
+    reads = LAWS[model].reads_temperature
+    return bool(reads(constants)) if callable(reads) else reads
 
 
 def evaluate(model, deformation, parameters, history, time_step) -> tuple:
@@ -202,10 +226,13 @@ def evaluate(model, deformation, parameters, history, time_step) -> tuple:
 
 def checked_constants(model, values, refuse) -> dict:
     """The constants of `model` picked from values as floats; ValueError for a missing, non-finite or out-of-range one,
-    refuse(message, consequence) for softening (hardening < 0) and a negative Mooney-Rivlin constant."""
+    refuse(message, consequence) for softening (hardening < 0) and a negative Mooney-Rivlin constant. A law with
+    Law.convert fills in and checks its own."""
     law = LAWS.get(model)
     if law is None:
         raise ValueError(f"material_model must be one of {', '.join(MODELS)}, got {model!r}")
+    if law.convert is not None:
+        return law.convert(values)
     missing = [name for name in law.constants if values.get(name) is None]
     if missing:
         raise ValueError(f"material_model {model} needs {', '.join(missing)}")
@@ -285,6 +312,16 @@ def _chaboche_law(deformation, parameters, history, step) -> tuple:
                          + (double * normal_factor)[:, None, None] * normal[:, :, None] * normal[:, None, :]
                          - (0.5 * double * coupling)[:, None, None] * (mixed + np.swapaxes(mixed, 1, 2)))
     return _pairs(stress, layout), tangent, trial, stress
+
+
+def _viscoelastic_law(deformation, parameters, history, step) -> tuple:
+    layout = _layout(deformation)
+    stress, increment, trial = viscoelastic_laws.viscoelastic_response(
+        small_strain(deformation), *_small_strain_moduli(parameters), parameters, history, step)
+    if increment.tangent is None:   # the same for every iteration of the increment
+        increment.tangent = _elastic_tangent(increment.bulk, increment.shear, len(stress), layout)
+        increment.tangent.flags.writeable = False
+    return _pairs(stress, layout), increment.tangent, trial, stress
 
 
 def _check_mooney(constants, refuse) -> None:
@@ -721,6 +758,11 @@ LAWS = MappingProxyType({
                                   **dict.fromkeys(('isotropic_hardening', 'voce_stress', 'kinematic_modulus_1',
                                                    'kinematic_modulus_2', 'kinematic_modulus_3'),
                                                   'hardening_factor')})),
+    'viscoelastic': Law(
+        _viscoelastic_law, constants=tuple(viscoelastic_laws.DEFAULTS),
+        history=(('mechanical_strain', (6,)), ('inelastic_work', ())),
+        reads_temperature=viscoelastic_laws.follows_temperature, convert=viscoelastic_laws.checked_viscoelastic,
+        start=viscoelastic_laws.start_history),
 })
 MODELS = tuple(LAWS)
 HYPERELASTIC = tuple(name for name, law in LAWS.items() if law.finite)

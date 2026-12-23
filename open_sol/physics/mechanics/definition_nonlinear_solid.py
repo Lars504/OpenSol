@@ -27,7 +27,8 @@ from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALL
 from .definition_interface_layer import (SPRING_FEATURE, cohesive_interface_feature, elastic_layer_feature,
                                          spring_support_feature, with_interface_layers)
 from .definition_material_laws import (EXPANSION_PROPERTIES, EXPANSION_SCHEMA, LAW_SETTINGS, law_assignment,
-                                       law_issues, linear_elastic_only, material_features, used_laws)
+                                       law_issues, linear_elastic_only, material_features, relaxation_items,
+                                       used_laws)
 from .definition_methods import linear_back_end
 from .definition_fatigue import fatigue_features, fatigue_issues, with_fatigue_time
 from .definition_safety import derived_field_issues, safety_factor_feature
@@ -373,11 +374,13 @@ def _contact_rounds(context) -> bool:
 
 def group_point_items(physics_spec, settings_values, columns, points) -> list:
     """Host items of the per-group copies of F, P, A and the stress (`columns` F columns) of a solid with several
-    material laws; one law runs without them."""
-    if len(used_laws(physics_spec, settings_values)) == 1:
-        return []
-    return [('nonlinear solid: point data gathered per material law (host)',
-             FLOAT64_BYTES * (2 * columns + columns * columns + 9) * points)]
+    material laws (one law runs without them) and of the branch stresses of viscoelastic ones."""
+    laws = used_laws(physics_spec, settings_values)
+    items = relaxation_items(laws, points)
+    if len(laws) > 1:
+        items.append(('nonlinear solid: point data gathered per material law (host)',
+                      FLOAT64_BYTES * (2 * columns + columns * columns + 9) * points))
+    return items
 
 
 def _memory_estimate(settings_values, mesh, context):
@@ -478,11 +481,11 @@ NONLINEAR_SOLID = PhysicsType(
     description='2D nonlinear solid (plane strain or axisymmetric (r, z)) on triangles, P1 / P2: a material law per '
                 'domain (setting material_model for all, feature material_model for some: linear elastic, '
                 'neo-Hookean, Mooney-Rivlin, J2 plasticity with isotropic and kinematic hardening, Norton / Garofalo '
-                'creep, Anand viscoplasticity, Chaboche plasticity (Voce and Armstrong-Frederick hardening), or '
-                'published constants of a solder), thermal strain alpha dT and temperature factors of the yield '
-                'stress, hardening and creep rate (temperature_change features, heat_solid_thermal_strain), '
-                'total-Lagrangian Newton with the consistent tangent on one fixed sparse pattern and recursive '
-                'halving of failed increments; contact '
+                'creep, Anand viscoplasticity, Chaboche plasticity (Voce and Armstrong-Frederick hardening), '
+                'viscoelasticity with temperature shift and cure, or published constants of a solder), thermal strain '
+                'alpha dT and temperature factors of the yield stress, hardening and creep rate (temperature_change '
+                'features, heat_solid_thermal_strain), total-Lagrangian Newton with the consistent tangent on one '
+                'fixed sparse pattern and recursive halving of failed increments; contact '
                 '(penalty or augmented Lagrangian, optional Coulomb friction) with rigid moving planes, discs and '
                 'bores (rigid_contact) and between bodies of the physics (contact_pair: mortar, bodies apart by a '
                 'void clearance); stationary: load_steps increments; time_dependent: quasi-static steps (history, '
@@ -491,7 +494,8 @@ NONLINEAR_SOLID = PhysicsType(
                 'principal stresses, pressure, strain (Green-Lagrange for the hyperelastic models, sym(F - I) '
                 'otherwise; thermal part included), the equivalent plastic / creep / inelastic strain, the inelastic '
                 'work density int sigma : d eps_in (solid_average: its mean over domains; with kinematic hardening '
-                'the stored part counts) and the temperature change per element; fatigue life '
+                'the stored part counts; viscoelastic: the energy its branches dissipate), the degree of cure and the '
+                'temperature change per element; fatigue life '
                 '(cycle_fatigue, stress_fatigue, history_fatigue). A coupled time_dependent run uses '
                 'the temperature of the heat physics one step earlier (first order in the time step). Not here: plane '
                 'stress, self-contact, polygon obstacles, follower loads, anisotropic elasticity, a youngs_modulus of '
@@ -524,8 +528,9 @@ def _selftest_cases():
     from .selftests_nonlinear_solid import NONLINEAR_SOLID_CASES
     from .selftests_nonlinear_thermal import NONLINEAR_THERMAL_CASES
     from .selftests_stress_measures import NONLINEAR_STRESS_MEASURE_CASES
+    from .selftests_viscoelastic_time import VISCOELASTIC_TIME_CASES
     return (NONLINEAR_SOLID_CASES + CONTACT_CASES + NONLINEAR_THERMAL_CASES + NONLINEAR_STRESS_MEASURE_CASES
-            + INELASTIC_LAW_CASES + FATIGUE_CASES)
+            + INELASTIC_LAW_CASES + FATIGUE_CASES + VISCOELASTIC_TIME_CASES)
 
 
 def register(registry):

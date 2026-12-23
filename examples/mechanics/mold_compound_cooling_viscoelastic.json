@@ -1,0 +1,72 @@
+{
+  "title": "Mould compound on silicon: cooling through the glass transition (viscoelastic, thermal strain)",
+  "description": "A mould compound layer on silicon cools from its moulding temperature through its glass transition and rests at room temperature: the `viscoelastic` law of the nonlinear solid with a temperature shift and two thermal expansion coefficients. Not run yet: the expected values below are hand estimates.\n\n### Model\n- Right half of a stack in plane strain (symmetry roller on `x_lo`, free end on `x_hi`): silicon 0.5 mm, compound 0.3 mm thick, half width 2 mm. The silicon sits on a flat stiff plate (roller on `y_lo`), so the stack does not bow.\n- **Every constant of the compound is illustrative**: round numbers of the usual size for a highly filled epoxy, no measured material. Take relaxation times, moduli, glass transition and expansion from a measurement of your product. Only the two WLF constants have a source (the \"universal\" values of amorphous polymers, Williams, Landel and Ferry 1955), and filled epoxies deviate from them.\n- Feature `mold_law`: five relaxation branches in shear on top of the relaxed shear modulus `G_r`; the bulk modulus `K_b` does not relax. The material `compound` holds the RELAXED E and nu (`E_relaxed`, `nu_relaxed`, close to 0.5), derived from `G_r` and `K_b`. At once the compound answers with 20 GPa and a Poisson ratio of 0.3.\n- Shift `wlf_arrhenius`: WLF above the glass transition `T_g` = 150 C, Arrhenius below. The thermal expansion is `a_1` below `T_g` and `a_2` above it.\n- Feature `cooling`: from the stress-free temperature 175 C to 25 C in 600 s, then 600 s of rest.\n- P2 triangles of 0.05 mm, 120 quasi-static steps of 10 s (2.5 K each while cooling). Expected run time: a minute or two on a CPU (a guess).\n\n### Hand estimates\n- Above `T_g` the compound is soft: 25 K of cooling leave about 1 MPa. Below it the branches freeze within some 10 K and the compound shrinks as a glass. With one common in-plane strain and no net force: eps = sum(t E' (1 + nu) alpha) / sum(t E') dT, E' = E / (1 - nu^2) for plane strain, and sigma = E' ((1 + nu) alpha - eps / dT)(T_g - 25 C) = about 25 MPa of tension in the compound (parameter `sigma_ref`). What relaxes close below `T_g` lowers it by some percent.\n- At 25 C the relaxation times are longer than at `T_g` by a factor of about 1e15: the stress stays through the rest.\n\n### What to look at\n- `mold_stress` (timeseries): nearly nothing above 150 C, then a rise that is almost linear in temperature, constant during the rest.\n- `mold_loss`: the energy density the branches dissipate; it grows mainly while the compound passes its glass transition.\n- Field `stack.stress_xx`: tension in the compound, compression in the silicon; at the free end the shear stress at the interface grows with a finer mesh (a stress singularity).\n\n### Derived values tab\n| Value | Meaning | Expected |\n|---|---|---|\n| `sigma_mold` | sigma_xx in the middle of the compound at the symmetry axis, end of the rest | `sigma_ref` within about 15 % |\n\n### Notes\nTo include the cure, set `cure_model` in `mold_law` to `kamal` with the rate constants and the volume shrinkage of your compound and add a hold at the moulding temperature before the cooling. A stationary study would give the relaxed (rubbery) stress, not this one.",
+  "version": 1,
+  "parameters": [
+    {"name": "W_half", "expression": "2*mm", "description": "half width of the stack [m]"},
+    {"name": "t_si", "expression": "0.5*mm", "description": "silicon thickness [m]"},
+    {"name": "t_mold", "expression": "0.3*mm", "description": "compound thickness [m]"},
+    {"name": "E_si", "expression": 165000000000.0, "description": "silicon Young's modulus, isotropic average [Pa]"},
+    {"name": "nu_si", "expression": 0.22, "description": "silicon Poisson ratio"},
+    {"name": "a_si", "expression": 2.6e-06, "description": "silicon thermal expansion [1/K]"},
+    {"name": "G_r", "expression": 230000000.0, "description": "relaxed shear modulus of the compound, illustrative [Pa]"},
+    {"name": "K_b", "expression": 16670000000.0, "description": "bulk modulus of the compound, illustrative [Pa]"},
+    {"name": "G_1", "expression": 1500000000.0, "description": "branch shear modulus, relaxation time 0.01 s at T_g, illustrative [Pa]"},
+    {"name": "G_2", "expression": 2000000000.0, "description": "branch shear modulus, 1 s, illustrative [Pa]"},
+    {"name": "G_3", "expression": 2000000000.0, "description": "branch shear modulus, 100 s, illustrative [Pa]"},
+    {"name": "G_4", "expression": 1200000000.0, "description": "branch shear modulus, 1e4 s, illustrative [Pa]"},
+    {"name": "G_5", "expression": 760000000.0, "description": "branch shear modulus, 1e6 s, illustrative [Pa]"},
+    {"name": "E_relaxed", "expression": "9*K_b*G_r/(3*K_b + G_r)", "description": "relaxed Young's modulus of the compound [Pa]"},
+    {"name": "nu_relaxed", "expression": "(3*K_b - 2*G_r)/(6*K_b + 2*G_r)", "description": "relaxed Poisson ratio of the compound"},
+    {"name": "G_glass", "expression": "G_r + G_1 + G_2 + G_3 + G_4 + G_5", "description": "instantaneous shear modulus of the compound [Pa]"},
+    {"name": "E_glass", "expression": "9*K_b*G_glass/(3*K_b + G_glass)", "description": "instantaneous Young's modulus of the compound [Pa]"},
+    {"name": "nu_glass", "expression": "(3*K_b - 2*G_glass)/(6*K_b + 2*G_glass)", "description": "instantaneous Poisson ratio of the compound"},
+    {"name": "a_1", "expression": 1e-05, "description": "compound thermal expansion below T_g, illustrative [1/K]"},
+    {"name": "a_2", "expression": 4e-05, "description": "compound thermal expansion above T_g, illustrative [1/K]"},
+    {"name": "T_g", "expression": 423.15, "description": "glass transition and reference temperature of the shift, illustrative [K]"},
+    {"name": "Q_R", "expression": 35000, "description": "activation temperature of the shift below T_g, illustrative [K]"},
+    {"name": "T_free", "expression": 448.15, "description": "stress-free moulding temperature [K]"},
+    {"name": "dT_c", "expression": 150, "description": "cooling [K]"},
+    {"name": "t_cool", "expression": 600, "description": "cooling time [s]"},
+    {"name": "dt_c", "expression": "t_cool/60", "description": "time step [s]"},
+    {"name": "h_mesh", "expression": "0.05*mm", "description": "uniform triangle size [m]"},
+    {"name": "Ep_si", "expression": "E_si/(1 - nu_si**2)", "description": "plane-strain modulus of silicon [Pa]"},
+    {"name": "Ep_mold", "expression": "E_glass/(1 - nu_glass**2)", "description": "plane-strain modulus of the glassy compound [Pa]"},
+    {"name": "a_common", "expression": "(t_si*Ep_si*(1 + nu_si)*a_si + t_mold*Ep_mold*(1 + nu_glass)*a_1)/(t_si*Ep_si + t_mold*Ep_mold)", "description": "common in-plane expansion below T_g [1/K]"},
+    {"name": "sigma_ref", "expression": "Ep_mold*((1 + nu_glass)*a_1 - a_common)*(T_g - T_free + dT_c)", "description": "estimated stress of the compound after cooling [Pa]"}
+  ],
+  "domain": {"size_x": "W_half", "size_y": "t_si + t_mold"},
+  "geometry": [
+    {"name": "compound", "kind": "rectangle", "params": {"x0": 0, "y0": "t_si", "x1": "W_half", "y1": "t_si + t_mold"}},
+    {"name": "mold_axis", "kind": "point", "params": {"x": 0, "y": "t_si + t_mold/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "silicon", "library": null, "properties": {"youngs_modulus": "E_si", "poisson_ratio": "nu_si", "alpha": "a_si"}, "dispersion": null, "selection": ["all"]},
+    {"name": "mold", "library": null, "properties": {"youngs_modulus": "E_relaxed", "poisson_ratio": "nu_relaxed", "alpha": "a_1"}, "dispersion": null, "selection": ["compound"]}
+  ],
+  "physics": [
+    {
+      "name": "stack",
+      "type": "nonlinear_solid",
+      "settings": {"discretization": "quadratic", "material_model": "linear_elastic", "reference_temperature": "T_free", "time_integration": "quasi_static", "time_step": "dt_c"},
+      "features": [
+        {"name": "symmetry", "type": "roller", "selection": ["x_lo"], "params": {}, "enabled": true},
+        {"name": "plate", "type": "roller", "selection": ["y_lo"], "params": {}, "enabled": true},
+        {"name": "mold_law", "type": "material_model", "selection": ["compound"], "params": {"material_model": "viscoelastic", "relaxation_branches": [[0.01, "G_1", 0], [1, "G_2", 0], [100, "G_3", 0], [10000.0, "G_4", 0], [1000000.0, "G_5", 0]], "shift_model": "wlf_arrhenius", "shift_reference_temperature": "T_g", "shift_q_over_r": "Q_R", "glass_transition_temperature": "T_g", "expansion_above_transition": "a_2"}, "enabled": true},
+        {"name": "cooling", "type": "temperature_change", "selection": ["all"], "params": {"delta_T": "-dT_c", "time_factor": "min(t/t_cool, 1)"}, "enabled": true},
+        {"name": "mold_stress", "type": "solid_average", "selection": ["compound"], "params": {"component": "stress_xx"}, "enabled": true},
+        {"name": "mold_loss", "type": "solid_average", "selection": ["compound"], "params": {"component": "inelastic_work_density"}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_mesh", "mesher": "builtin"}
+  ],
+  "study": {"type": "time_dependent", "settings": {"duration": "2*t_cool", "output_interval": "t_cool/6"}, "stored_fields": ["stack.u_abs", "stack.u_x", "stack.stress_xx", "stack.stress_xy", "stack.von_mises", "stack.inelastic_work_density", "stack.temperature_rise"], "sweep": null},
+  "derived_values": [
+    {"name": "sigma_mold", "expression": "stack_stress_xx", "selection": [], "operation": "at", "point": "mold_axis", "reference": "sigma_ref", "tolerance": 0.15}
+  ]
+}

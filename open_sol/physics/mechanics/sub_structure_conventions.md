@@ -771,14 +771,14 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   self-tests hold mid-plane / mid-line nodes through the API and take k from a linear-load solve (fitting k too trades
   ~1 % against alpha).
 
-## Nonlinear solid (type nonlinear_solid; `nonlinear_solid.py`, `constitutive.py`, `material_points.py`, `contact.py`, `contact_pair.py`, `contact_search.py`, `inelastic_laws.py`, `inelastic_data.py`, definition_nonlinear_solid.py, definition_material_laws.py, definition_contact.py)
+## Nonlinear solid (type nonlinear_solid; `nonlinear_solid.py`, `constitutive.py`, `material_points.py`, `contact.py`, `contact_pair.py`, `contact_search.py`, `inelastic_laws.py`, `inelastic_data.py`, `viscoelastic_laws.py`, `cure.py`, definition_nonlinear_solid.py, definition_material_laws.py, definition_contact.py)
 - Separate 2D type on triangles only (P1 / P2, plane strain or axisymmetric; no plane stress, no tensor meshes; 3D is
   the type nonlinear_solid_3d, last bullets):
   a material law per domain (`constitutive.LAWS`): the physics settings give the law of every element no
   `material_model` feature names (the last feature wins); the constants are Params of settings and feature
-  (definition_material_laws), E / nu / rho / alpha material properties. Plasticity, creep and anand are small strain
-  (F -> eps = sym(F) - I, P = sigma); neo_hookean / mooney_rivlin are total Lagrangian. Equations, sign conventions and
-  the generalised-alpha residual: module headers.
+  (definition_material_laws), E / nu / rho / alpha material properties. Plasticity, creep, anand and
+  viscoelastic are small strain (F -> eps = sym(F) - I, P = sigma); neo_hookean / mooney_rivlin are total Lagrangian.
+  Equations, sign conventions and the generalised-alpha residual: module headers.
 - Material models take reduced F rows (fem sub file "Total-Lagrangian kernels") and return (P, A, trial history,
   Cauchy); history is committed only by `_commit`, so a failed or cut increment never touches it. A new model returns
   a symmetric A (the 'linear' factor is the symmetric one) or the factorisation must change; it raises
@@ -788,15 +788,27 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   the help's formula). `respond(F rows, Parameters, history, LawStep)`: LawStep has dt and the point temperatures [K] at
   the start and end of the step; a new constant is a field of `Parameters`; every inelastic law keeps
   `inelastic_work` [J/m^3] in its history (the solid_average feature reads it). A law without E / nu sets
-  elastic_constants False; one that needs T itself (anand) sets reads_temperature, so the reference-temperature checks
-  judge it like a law with a factor. Nothing in the solver, the assembler or the features names a law; use the tuples
-  CREEP / RATE_DEPENDENT / INELASTIC, not lists of names.
+  elastic_constants False; one that needs T itself (anand; viscoelastic for some constants: a function of them) sets
+  reads_temperature, so the reference-temperature checks judge it like a law with a factor (ask
+  `constitutive.reads_temperature`, not the field). Constants that are no plain floats (tables, choices) come from
+  Law.convert, history arrays sized or started by the constants from Law.start. Nothing in the solver, the assembler or
+  the features names a law; use the tuples CREEP / RATE_DEPENDENT / INELASTIC, not lists of names.
 - `inelastic_laws.py` holds the point equations of anand and chaboche_plasticity (derivation, tangents and their proofs
   in its header) and `falling_root`, the bracketed Newton for a new scalar return. Laws that flow along the trial
   deviator (creep, anand) only supply d(q_trial) and its slope to `constitutive._radial_flow`. The Armstrong-Frederick
   tangent is unsymmetric; its symmetric part is returned (positive definite for constants >= 0), so Newton converges
   linearly where the loading direction turns: compare it with symmetrised differences, never raw ones. The kept state is
   the back STRAIN (X_i = 2/3 C_i a_i), so that C_i(T) needs no rate term.
+- `viscoelastic` (viscoelastic_laws.py, cure.py) uses the frequency-domain convention: E, nu are the RELAXED moduli, the
+  relaxation_branches add on top (its own table Param, any number of rows with a pair G_i, K_i per time; the material
+  properties shear_ / bulk_relaxation_modulus_i belong to the linear solids). A stationary increment sets
+  LawStep.relaxed and gives the relaxed response (omega -> 0); dt = 0 alone is the instantaneous one (starting state of
+  dynamics, Rayleigh K0). All stress is kept incrementally per branch (row 0 = the relaxed part): that is what lets the
+  moduli grow with the cure without making stress. What does not depend on the strain is computed once per increment
+  (LawStep.cache, keyed by the committed history object): never mutate a committed history. The strain is linear over
+  the step: a load applied at once is seen as a ramp over the first time step, so resolve that step where its fast
+  branches matter. T at the START of a step counts too (rise_start), unlike the temperature factors. The contact
+  penalty scales with youngs_modulus, here the relaxed one: raise penalty_factor for a glassy contact.
 - Published constants: `inelastic_data.INELASTIC_DATA`, chosen by material_model 'library' + library_law. Read a law
   through `resolved_law` / `law_assignment`, never `values['material_model']`: 'library' is no constitutive.LAWS name.
   A record holds only published numbers, their reference and what is not known about the fit; its numbers
@@ -805,7 +817,9 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - `MaterialPoints` dispatches by group (points of one law with one set of constants); history = a tuple of one dict per
   group. One group runs without gather / scatter; keep it so. `linear_elastic` there means EVERY group (the kept-K path).
 - Temperature: `TemperatureInput` = temperature_change features (delta_T x factor(t)) + the coupled slot temperature_rise,
-  dT per element above the stress-free state. Small-strain laws subtract alpha_i dT from the diagonal strain;
+  dT per element above the stress-free state. Small-strain laws subtract alpha_i dT from the diagonal strain
+  (viscoelastic with expansion_above_transition: the two-slope strain of `transition_strain`, formed in
+  `MaterialPoints.step`);
   hyperelastic laws split F = F_e diag(1 + alpha_i dT) (P and A pulled back in `MaterialGroup.respond`, so a law never
   sees the thermal part). Temperature factors multiply constants (`Law.factors`: constant -> factor name) at the END
   temperature, once per increment; T = reference_temperature + dT, so heat's T0 must equal it
@@ -817,7 +831,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Laws of both kinematics in one body share the weak form int P : grad du; a small-strain law is not objective, so
   `_commit` warns above ROTATION_LIMIT in a mixed body.
 - `strain_*` outputs are total (thermal part included), `inelastic_work_density` counts the energy stored by kinematic
-  hardening. No heat comes back from plastic work.
+  hardening; for viscoelastic it is the dissipated energy alone. No heat comes back from plastic work, relaxation or
+  cure.
 - Time functions: features hand callables of t evaluated at the END of each step (`_time_function`, Param
   time_dependent), never follow_time setters (those set start-of-step values, wrong for an implicit step).
 - Stationary: everything at t is ramped over load_steps (load factor scales loads, held values and plane motions);

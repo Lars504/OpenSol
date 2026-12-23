@@ -1,8 +1,8 @@
 """Nonlinear 2D solid on triangle meshes (type nonlinear_solid, definition_nonlinear_solid.py): vector Lagrange P1 / P2,
 planar plane strain or axisymmetric (r, z), a material law per element group (constitutive.py: linear elastic,
 compressible neo-Hookean, Mooney-Rivlin, J2 plasticity with isotropic + kinematic hardening, Norton / Garofalo creep,
-Anand viscoplasticity, Chaboche plasticity; material_points.py: the groups, thermal strain, temperature-dependent
-constants), total-Lagrangian Newton on one fixed
+Anand viscoplasticity, Chaboche plasticity, viscoelasticity with temperature shift and cure; material_points.py: the
+groups, thermal strain, temperature-dependent constants), total-Lagrangian Newton on one fixed
 tangent pattern (fem.finite_strain) with recursive step halving, contact with rigid planes and circles (contact.py) and
 between deformable boundaries (contact_pair.py, mortar), with Coulomb friction, and time integration: quasi-static
 (history and creep advance with t) or implicit dynamics with the consistent mass and Rayleigh damping by Newmark
@@ -10,8 +10,9 @@ between deformable boundaries (contact_pair.py, mortar), with Coulomb friction, 
 the 'linear' sparse_direct runtime through system_fem.ElasticFEMSystem (holds, free set, rigid-motion check,
 reactions)."""
 # Stationary: the loads, prescribed displacements and plane motions at t are ramped over load_steps increments (load
-# factor s = k / load_steps; creep inactive: dt = 0). time_dependent: one step per runner step [t, t + dt] (t + dt values
-# of every time function: an implicit step needs its end loads; features hand callables of t, not follow_time setters).
+# factor s = k / load_steps; creep inactive: dt = 0; viscoelastic: relaxed, LawStep.relaxed). time_dependent: one step
+# per runner step [t, t + dt] (t + dt values of every time function: an implicit step needs its end loads; features hand
+# callables of t, not follow_time setters).
 # Dynamics (generalised-alpha, Newmark: alpha_m = alpha_f = 0, gamma 1/2, beta 1/4): unknown u1, a1 and v1 by the
 # Newmark relations, R = M a_(1-am) + C v_(1-af) + (1 - af)(f_int - f_c)(u1) + af (f_int - f_c)_0 - [(1 - af) f_ext1
 # + af f_ext0], J = (1 - am) / (beta dt^2) M + (1 - af) gamma / (beta dt) C + (1 - af)(K_T + K_c); C = alpha_M M +
@@ -105,6 +106,7 @@ FIELD_INFOS = {info.name: info for info in (
     FieldInfo('equivalent_creep_strain', 'Equivalent creep strain', unit='1', cmap='inferno'),
     FieldInfo('equivalent_inelastic_strain', 'Equivalent inelastic strain', unit='1', cmap='inferno'),
     FieldInfo('inelastic_work_density', 'Inelastic work density', unit='J/m^3', cmap='inferno'),
+    FieldInfo('degree_of_cure', 'Degree of cure', unit='1'),
     FieldInfo('temperature_rise', 'Temperature change', unit='K', signed=True, cmap='RdBu_r'),
 )}
 NODAL_OUTPUTS = ('u_abs', 'u_x', 'u_y', 'v_x', 'v_y')
@@ -115,7 +117,7 @@ _STRAIN_PAIRS = {'strain_xx': (0, 0), 'strain_yy': (1, 1), 'strain_xy': (0, 1), 
 HISTORY_OUTPUTS = {'equivalent_plastic_strain': 'equivalent_plastic_strain',   # output -> MaterialPoints.history_values
                    'equivalent_creep_strain': 'equivalent_creep_strain',
                    'equivalent_inelastic_strain': 'equivalent_inelastic_strain',
-                   'inelastic_work_density': 'inelastic_work'}
+                   'inelastic_work_density': 'inelastic_work', 'degree_of_cure': 'degree_of_cure'}
 
 
 def time_parameters(time_integration, rho_infinity) -> tuple:
@@ -211,8 +213,9 @@ class NonlinearSolidPhysics(NonlinearSurfaceTerms, PhysicsSolver):
     def _maybe_indefinite(self) -> bool:
         """A negative (overridden) hardening modulus, Mooney-Rivlin constant or Rayleigh coefficient: the tangent may
         be indefinite, so it is factorised as LDL^T."""
-        return min(self.rayleigh) < 0.0 or any(min(group.constants.values(), default=0.0) < 0.0
-                                               for group in self._points.groups)
+        return min(self.rayleigh) < 0.0 or any(
+            min((value for value in group.constants.values() if isinstance(value, float)), default=0.0) < 0.0
+            for group in self._points.groups)
 
     def _label(self):
         return f"nonlinear solid '{self.name}'"
@@ -290,8 +293,8 @@ class NonlinearSolidPhysics(NonlinearSurfaceTerms, PhysicsSolver):
         temperature_rise counts dT from another temperature [K] than reference_temperature: the laws would see a
         shifted T."""
         laws = [self._default_material] + [entry[2:] for entry in self._materials]   # (model, constants, factors)
-        if not any(constitutive.LAWS[model].reads_temperature
-                   or any(function is not None for function in factors.values()) for model, _, factors in laws):
+        if not any(constitutive.reads_temperature(model, constants)
+                   or any(function is not None for function in factors.values()) for model, constants, factors in laws):
             return
         if not math.isclose(float(temperature), self.reference_temperature, rel_tol=1e-9, abs_tol=0.0):
             raise ValueError(f"{self._label()}: its temperature-dependent laws take T = reference_temperature + dT "
@@ -643,12 +646,12 @@ class NonlinearSolidPhysics(NonlinearSurfaceTerms, PhysicsSolver):
             self._expansion = values
         return self._expansion
 
-    def _material_step(self, time_step, rise_start, rise_end):
-        """MaterialStep of an increment (time_step [s] advances creep) between two temperature rises per element, with
-        the thermal load of the elastic constants when a thermal strain acts."""
+    def _material_step(self, time_step, rise_start, rise_end, relaxed=False):
+        """MaterialStep of an increment (time_step [s] advances creep; relaxed: stationary) between two temperature
+        rises per element, with the thermal load of the elastic constants when a thermal strain acts."""
         points = self._points
         expansion = None if rise_end is None else self._expansion_coefficients()
-        material = points.step(time_step, rise_start, rise_end, expansion)
+        material = points.step(time_step, rise_start, rise_end, expansion, relaxed)
         if material.expands:
             material.thermal_force = self._assembler.force(points.thermal_stress(self._deformation.shape[1], material))
         return material
@@ -716,12 +719,13 @@ class NonlinearSolidPhysics(NonlinearSurfaceTerms, PhysicsSolver):
             self._march(middle, end, depth + 1, increment)
 
     def _load_increment(self, t, start, scale):
-        """Stationary increment from load factor `start` to `scale` (creep inactive)."""
+        """Stationary increment from load factor `start` to `scale` (creep inactive, viscoelastic branches relaxed)."""
         self._set_held(t, scale)
         predicted = self._with_held(self._u)
         self._refresh_contacts(predicted)
         rise = self._temperature.rise(t)
-        material = self._material_step(0.0, *(None if rise is None else factor * rise for factor in (start, scale)))
+        material = self._material_step(0.0, *(None if rise is None else factor * rise for factor in (start, scale)),
+                                       relaxed=True)
         self._increment(predicted, t, self._external(t, scale), material, None, scale)
 
     def _quasi_static_increment(self, start, end):

@@ -10,11 +10,13 @@ import numpy as np
 from ...core.monitors import probe_result
 from ...model.definition_helpers import merged_materials, uses_time
 from ...model.expressions import Expression, ExpressionError, compile_expression, evaluate_scalar
-from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path
+from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path, resolve_values
+from . import constitutive
 from .constitutive import (CREEP, HYPERELASTIC, LAWS, MODELS, MOONEY_CONSEQUENCE, RATE_DEPENDENT,
                            SOFTENING_CONSEQUENCE)
 from .definition_common import MATERIAL_PROPERTIES, plain_value
 from .inelastic_data import INELASTIC_DATA
+from .viscoelastic_laws import CURE_MODELS, DEFAULTS, GROWTH_MODELS, SHIFT_MODELS
 
 MATERIAL_MODEL_FEATURE = 'material_model'
 DEFAULT_MODEL = 'linear_elastic'
@@ -33,13 +35,20 @@ _PLASTIC = (('material_model', ('j2_plasticity', 'chaboche_plasticity')),)
 _MOONEY = (('material_model', ('mooney_rivlin',)),)
 _CREEP_VISIBLE = (('material_model', CREEP),)
 _ANAND = (('material_model', ('anand',)),)
+_VISCOELASTIC = (('material_model', ('viscoelastic',)),)
+_SHIFTED = (('shift_model', SHIFT_MODELS[1:]),)
+_WLF = (('shift_model', ('wlf', 'wlf_arrhenius')),)
+_ARRHENIUS = (('shift_model', ('arrhenius', 'wlf_arrhenius')),)
+_CURED = (('cure_model', CURE_MODELS[1:]),)
+_GROWING = (('modulus_growth', GROWTH_MODELS[1:]),)
+_OWN_DATA = 'No default: take it from the data sheet or a measurement of your product.'
 _LAW_TEXT = (
-    'linear_elastic, the plasticity models, the creep models and anand are small strain (geometrically linear: eps = '
-    'sym grad u, stress = sigma(eps)); neo_hookean (mu = G, lambda = K - 2G/3 of youngs_modulus / poisson_ratio: '
-    'P = mu (F - F^-T) + lambda ln J F^-T) and mooney_rivlin (W = c10 (I1b - 3) + c01 (I2b - 3) + kappa / 2 (J - '
-    '1)^2, its own constants) are total Lagrangian at any strain. j2_plasticity: von Mises yield, linear isotropic and '
-    'kinematic hardening, radial return with the consistent tangent (uniaxial: sigma = yield_stress + (H_iso + H_kin) '
-    'eps_p). '
+    'linear_elastic, the plasticity models, the creep models, anand and viscoelastic are small strain (geometrically '
+    'linear: eps = sym grad u, stress = sigma(eps)); neo_hookean (mu = G, lambda = K - 2G/3 of youngs_modulus / '
+    'poisson_ratio: P = mu (F - F^-T) + lambda ln J F^-T) and mooney_rivlin (W = c10 (I1b - 3) + c01 (I2b - 3) + kappa '
+    '/ 2 (J - 1)^2, its own constants) are total Lagrangian at any strain. j2_plasticity: von Mises yield, linear '
+    'isotropic and kinematic hardening, radial return with the consistent tangent (uniaxial: sigma = yield_stress + '
+    '(H_iso + H_kin) eps_p). '
     'norton_creep: deviatoric creep rate A q^n (q von Mises), garofalo_creep: A sinh(q / sigma_ref)^n; backward Euler, '
     'creep only advances in a time_dependent study (stationary: the elastic response). anand (solders, hot metals; '
     'time_dependent only, like creep): inelastic rate r = A exp(-(Q/R) / T) sinh(xi q / s)^(1/m) without a yield '
@@ -49,8 +58,16 @@ _LAW_TEXT = (
     'chaboche_plasticity: von Mises yield at yield_stress + H_iso p + Q (1 - exp(-b p)) (Voce; p the accumulated '
     'plastic strain) about the sum of up to three back stresses, dX = 2/3 C d eps_p - gamma X dp each (Armstrong-'
     'Frederick; uniaxial saturation C / gamma, gamma 0: linear kinematic hardening); its tangent is symmetrised, so '
-    'Newton converges linearly, not quadratically, where the loading direction turns. library: law and constants of '
-    'a published fit for one alloy (library_law). ')
+    'Newton converges linearly, not quadratically, where the loading direction turns. '
+    'viscoelastic (underfill, mould compound; needs a time_dependent study): generalised Maxwell solid, G(t) = G_0 + '
+    'sum G_i exp(-t / tau_i), K(t) = K_0 + sum K_i exp(-t / tau_i) with the RELAXED moduli G_0, K_0 of youngs_modulus '
+    '/ poisson_ratio and the rows of relaxation_branches on top, as the frequency-domain viscoelastic material of the '
+    'linear solids; the update of a step is exact for a strain linear in the reduced time int dt / a_T, so steps may '
+    'be longer than the relaxation times; shift_model shifts all times by a_T(T), expansion_above_transition adds the '
+    'second thermal expansion above the glass transition, cure_model a degree of cure with shrinkage and, by '
+    'modulus_growth, stiffening. A stationary solve gives the relaxed response (G_0, K_0; no cure, no shrinkage), the '
+    'limit of zero frequency; a step of a time_dependent study starts from the instantaneous moduli. library: law and '
+    'constants of a published fit for one alloy (library_law). ')
 
 
 def _factor_param(name, label, visible, help_text, tip):
@@ -59,6 +76,119 @@ def _factor_param(name, label, visible, help_text, tip):
                       'exp(-Q / R_gas * (1/T - 1/T_0)) with parameters Q, R_gas, T_0; empty = 1. T = '
                       'reference_temperature + the temperature change of the element at the end of the step.', tip=tip)
 
+
+def _viscoelastic_param(name, label, unit, visible, help_text, tip, **options):
+    """Float Param of the viscoelastic law with the default of viscoelastic_laws.DEFAULTS (None: optional)."""
+    return Param(name, 'float', DEFAULTS[name], label=label, unit=unit, visible_if=visible,
+                 optional=DEFAULTS[name] is None, help=help_text, tip=tip, **options)
+
+
+_VISCOELASTIC_PARAMS = (
+    Param('relaxation_branches', 'table', None, label='Relaxation branches', optional=True, visible_if=_VISCOELASTIC,
+          columns=(('relaxation_time', 's'), ('shear_modulus', 'Pa'), ('bulk_modulus', 'Pa')), min=0.0,
+          help='viscoelastic: rows (tau_i, G_i, K_i) of the Prony series of the shear and the bulk modulus, any '
+               'number, at shift_reference_temperature; tau_i > 0, moduli >= 0 with one > 0 (K_i = 0: the bulk part of '
+               'this time does not relax). The moduli are absolute and come on top of the relaxed ones of '
+               'youngs_modulus / poisson_ratio: data given as fractions g_i of the instantaneous modulus G_g mean G_i '
+               '= g_i G_g and G_0 = G_g (1 - sum g_i). A bulk modulus that does not relax is K_0 itself: poisson_ratio '
+               'is then that of the relaxed state, close to 0.5 (nu = (3 K_0 - 2 G_0) / (6 K_0 + 2 G_0)).',
+          tip='How stiff the material is at once and how fast that extra stiffness fades. Each row holds a time and '
+              'the stiffness that is lost around that time, in shear and in compression.'),
+    Param('shift_model', 'choice', DEFAULTS['shift_model'], label='Temperature shift', choices=SHIFT_MODELS,
+          choice_labels=(('none', 'None'), ('wlf', 'WLF'), ('arrhenius', 'Arrhenius'),
+                         ('wlf_arrhenius', 'WLF above, Arrhenius below')),
+          visible_if=_VISCOELASTIC,
+          help='viscoelastic: time-temperature superposition, every relaxation time becomes tau_i a_T(T). wlf: log10 '
+               'a_T = -C1 (T - T_r) / (C2 + T - T_r), meant for T_r = about the glass transition up to some 100 K '
+               'above it; below T_r it soon overestimates the times and at T <= T_r - C2 it has no value (the run '
+               'refuses). arrhenius: ln a_T = (Q/R) (1/T - 1/T_r). wlf_arrhenius: WLF at and above T_r, Arrhenius '
+               'below. The reduced time of a step integrates 1 / a_T over the temperature course of the step in pieces '
+               'of about 2 K, at most 64 (logarithmic mean of the end values of a piece), not from its end value. T = '
+               'reference_temperature + the temperature change.',
+          tip='How temperature speeds up the relaxation. Choose the last entry for a part that is cooled from above to '
+              'below its glass transition.'),
+    _viscoelastic_param('shift_reference_temperature', 'Reference temperature of the shift', 'K', _SHIFTED,
+                        'T_r, the temperature the relaxation times of relaxation_branches belong to (a_T = 1); needed '
+                        'by every shift_model but none. For the WLF constants of a glass transition: that transition.',
+                        'Temperature at which the relaxation times in the table hold.', min=0.0, min_exclusive=True),
+    _viscoelastic_param('wlf_c1', 'WLF constant C1', '1', _WLF,
+                        'C1 of the wlf shift (base-10 logarithm). The defaults 17.44 and 51.6 K are the "universal" '
+                        'constants of amorphous polymers with T_r = glass transition (Williams, Landel, Ferry, J. Am. '
+                        'Chem. Soc. 77 (1955) 3701): a first guess, filled epoxies deviate.',
+                        'First constant of the shift law. The default is an average over many polymers: measure yours.',
+                        min=0.0, min_exclusive=True),
+    _viscoelastic_param('wlf_c2', 'WLF constant C2', 'K', _WLF, 'C2 of the wlf shift; see wlf_c1.',
+                        'Second constant of the shift law.', min=0.0, min_exclusive=True),
+    _viscoelastic_param('shift_q_over_r', 'Activation temperature of the shift', 'K', _ARRHENIUS,
+                        f'Q/R (activation energy over gas constant) of the arrhenius part. {_OWN_DATA}',
+                        'How strongly the relaxation speeds up with temperature, as a temperature in kelvin.', min=0.0),
+    _viscoelastic_param('glass_transition_temperature', 'Glass transition temperature', 'K', _VISCOELASTIC,
+                        'T_g of the thermal expansion (read only with expansion_above_transition); it does not follow '
+                        'the cooling rate or the cure.',
+                        'Temperature above which the material expands faster.', min=0.0, min_exclusive=True),
+    _viscoelastic_param('expansion_above_transition', 'Thermal expansion above the transition', '1/K', _VISCOELASTIC,
+                        'alpha_2: slope of the thermal strain above glass_transition_temperature, the same along every '
+                        'axis; the alpha of the material is then the slope below it (alpha_1), and the strain is the '
+                        'integral of the slope from reference_temperature. Empty: alpha at every temperature.',
+                        'Thermal expansion coefficient above the glass transition, usually two to four times the one '
+                        'below. Empty: one coefficient at all temperatures.'),
+    Param('cure_model', 'choice', DEFAULTS['cure_model'], label='Cure', choices=CURE_MODELS,
+          choice_labels=(('none', 'None (fully cured)'), ('kamal', 'Autocatalytic (Kamal)')), visible_if=_VISCOELASTIC,
+          help='viscoelastic: degree of cure p in [0, 1] of every element, output degree_of_cure. kamal: dp/dt = (k1 + '
+               'k2 p^m)(1 - p)^n, k_i = cure_rate_i exp(-cure_q_over_r_i / T), integrated over the temperature course '
+               'of the step with its own sub-steps (cure_rate_2 = 0: n-th order kinetics). It advances in a '
+               'time_dependent study only. The heat of the reaction, a glass transition that rises with the cure and '
+               'relaxation times that depend on it are not modelled.',
+          tip='Lets the material harden while it is hot: it shrinks and, if you ask for it, stiffens on the way.'),
+    _viscoelastic_param('cure_rate_1', 'Cure rate prefactor 1', '1/s', _CURED,
+                        f'A_1 of the uncatalysed rate k1. {_OWN_DATA}', 'Scale of the cure rate at its start.',
+                        min=0.0),
+    _viscoelastic_param('cure_q_over_r_1', 'Cure activation temperature 1', 'K', _CURED,
+                        'Activation energy over gas constant of k1.',
+                        'How strongly the start of the cure speeds up with temperature.', min=0.0),
+    _viscoelastic_param('cure_rate_2', 'Cure rate prefactor 2', '1/s', _CURED,
+                        f'A_2 of the autocatalytic rate k2 p^m; 0: n-th order kinetics. {_OWN_DATA}',
+                        'Scale of the part of the cure rate that grows with the cure itself.', min=0.0),
+    _viscoelastic_param('cure_q_over_r_2', 'Cure activation temperature 2', 'K', _CURED,
+                        'Activation energy over gas constant of k2.',
+                        'How strongly the self-accelerating part speeds up with temperature.', min=0.0),
+    _viscoelastic_param('cure_order_m', 'Autocatalytic order', '1', _CURED, 'm of p^m.',
+                        'How the self-acceleration depends on the cure reached.', min=0.0),
+    _viscoelastic_param('cure_order_n', 'Reaction order', '1', _CURED, 'n of (1 - p)^n (> 0).',
+                        'How the cure slows down when little is left to react.', min=0.0, min_exclusive=True),
+    _viscoelastic_param('initial_degree_of_cure', 'Degree of cure at the start', '1', _CURED,
+                        'p_0, 0 <= p_0 < 1; shrinkage counts from it. With cure_rate_1 = 0 it must be > 0.',
+                        'How far the material has reacted before the calculation starts.', min=0.0, max=1.0),
+    _viscoelastic_param('cure_shrinkage', 'Volume shrinkage of the full cure', '1', _CURED,
+                        's: share of the volume lost from p = 0 to 1; free shrinkage strain -(s / 3)(p - p_0) in every '
+                        'direction. Shrinkage before the gel point hardly loads the parts: with a constant modulus '
+                        '(modulus_growth none) start at the gel point or give only the part after it.',
+                        'Share of its volume the material loses while it cures, e.g. 0.01 for one percent.', min=0.0,
+                        max=1.0),
+    Param('modulus_growth', 'choice', DEFAULTS['modulus_growth'], label='Stiffening by cure', choices=GROWTH_MODELS,
+          choice_labels=(('none', 'None'), ('shear', 'Shear stiffness'),
+                         ('shear_and_bulk', 'Shear and bulk stiffness')),
+          visible_if=_CURED,
+          help='The moduli (relaxed ones and branches) of the full cure are multiplied by g(p) = g_0 + (1 - g_0) (<p^2 '
+               '- p_gel^2> / (1 - p_gel^2))^e: in shear only, or in shear and bulk. Incremental: a strain increment '
+               'meets the moduli of its time, existing stress is not rescaled, so stiffening alone makes no stress and '
+               'the strain taken up while soft stays without stress. e = 8/3: Adolf and Martin, J. Compos. Mater. 30 '
+               '(1996) 13, stated there for the relaxed shear modulus of a gel; an assumption for the other moduli.',
+          tip='Lets the stiffness grow from that of the uncured resin to the full value as the cure proceeds.'),
+    _viscoelastic_param('gel_degree_of_cure', 'Degree of cure at the gel point', '1', _GROWING,
+                        'p_gel, 0 <= p_gel < 1: below it the moduli stay at g_0 times the full values. 0.5 is a '
+                        'placeholder, not a measured value.',
+                        'How far the cure must go before the resin turns from a liquid into a solid.', min=0.0,
+                        max=1.0),
+    _viscoelastic_param('uncured_modulus_fraction', 'Stiffness before the gel point', '1', _GROWING,
+                        'g_0, 0 < g_0 <= 1: share of the full moduli below the gel point. A liquid has none; a very '
+                        'small value makes the equations badly conditioned.',
+                        'Remaining stiffness of the uncured resin as a share of the full one. Small, but not zero.',
+                        min=0.0, max=1.0, min_exclusive=True),
+    _viscoelastic_param('modulus_growth_exponent', 'Exponent of the stiffening', '1', _GROWING,
+                        'e of g(p); see modulus_growth.', 'How late the stiffness builds up after the gel point.',
+                        min=0.0, min_exclusive=True),
+)
 
 # the constants of the laws, shared by the physics settings and the material_model feature (same names)
 LAW_CONSTANT_PARAMS = (
@@ -144,6 +274,7 @@ LAW_CONSTANT_PARAMS = (
     Param('anand_a', 'float', 1.5, label='Hardening exponent', unit='1', min=1.0, visible_if=_ANAND,
           help='a of anand (>= 1; below 1 the implicit update has no tangent at saturation).',
           tip='How early the hardening slows down on its way to saturation.'),
+    *_VISCOELASTIC_PARAMS,
     _factor_param('yield_stress_factor', 'Yield stress factor of T', _PLASTIC,
                   'Multiplies yield_stress at the temperature of the element (> 0).',
                   'How the yield stress changes with temperature: a factor written with T in kelvin. Empty: '
@@ -195,6 +326,7 @@ def _model_param(help_text, tip):
                                 ('norton_creep', 'Norton creep'), ('garofalo_creep', 'Garofalo creep'),
                                 ('anand', 'Anand viscoplasticity (solders)'),
                                 ('chaboche_plasticity', 'Chaboche plasticity (saturating hardening)'),
+                                ('viscoelastic', 'Viscoelastic (polymers, cure)'),
                                 (LIBRARY_LAW, 'Published constants of an alloy')),
                  help=help_text, tip=tip)
 
@@ -203,15 +335,15 @@ LAW_SETTINGS = (
     _model_param('Material law of every solid element that no material_model feature names. ' + _LAW_TEXT +
                  'youngs_modulus > 0 marks the solid elements in every model (and sets the contact penalty scale; '
                  'elements of youngs_modulus 0 are void, e.g. the clearance between two contacting bodies).',
-                 'How the material responds: elastic, rubber-like at large strain, metal plasticity, or creep. Add a '
-                 'Material model feature to give some domains another law.'),
+                 'How the material responds: elastic, rubber-like at large strain, metal plasticity, creep, or a '
+                 'polymer whose stress relaxes. Add a Material model feature to give some domains another law.'),
     LIBRARY_LAW_PARAM,
     *LAW_CONSTANT_PARAMS,
     Param('reference_temperature', 'float', DEFAULT_REFERENCE_TEMPERATURE, label='Stress-free temperature', unit='K',
           min=0.0, min_exclusive=True,
-          help='Temperature [K] of the undeformed, stress-free body: the temperature factors and anand see T = '
-               'reference_temperature + dT (temperature_change features + the coupled temperature_rise). Read only by '
-               'them; with heat_solid_thermal_strain it must equal the T0 of the heat physics.',
+          help='Temperature [K] of the undeformed, stress-free body: the temperature factors, anand and viscoelastic '
+               'see T = reference_temperature + dT (temperature_change features + the coupled temperature_rise). Read '
+               'only by them; with heat_solid_thermal_strain it must equal the T0 of the heat physics.',
           tip='Temperature at which the body is stress free. Only the temperature-dependent constants read it.'),
 )
 
@@ -292,9 +424,96 @@ def linear_elastic_only(physics_spec, settings_values) -> bool:
     return all(model == 'linear_elastic' for model, _, _ in used_laws(physics_spec, settings_values))
 
 
+def _viscoelastic_constants(values, parameters):
+    """The checked constants of a viscoelastic law from raw values; None when a value does not resolve (its Param check
+    reports it), ValueError as viscoelastic_laws.checked_viscoelastic."""
+    params = (LAW_SETTINGS[0], *_VISCOELASTIC_PARAMS)
+    raw = {param.name: values[param.name] for param in params if param.name in values}
+    try:
+        resolved = resolve_values(params, raw, parameters)
+    except (ArithmeticError, KeyError, TypeError, ValueError):
+        return None
+    return constitutive.checked_constants('viscoelastic', resolved, None)
+
+
+def _viscoelastic_issues(path, values, parameters) -> list:
+    """Error for constants the law refuses."""
+    try:
+        _viscoelastic_constants(values, parameters)
+    except ValueError as error:
+        return [Issue('error', path, str(error))]
+    return []
+
+
+def _viscoelastic_law_issues(vctx, laws, temperature, path) -> list:
+    """Over the viscoelastic laws of a physics: the WLF shift below its range at the stress-free temperature [K], what a
+    stationary study leaves out, and materials whose instantaneous Poisson ratio is negative (relaxed moduli mistaken
+    for the instantaneous ones, or a bulk part forgotten)."""
+    issues, checked = [], []
+    for model, values, feature in laws:
+        if model != 'viscoelastic':
+            continue
+        try:
+            constants = _viscoelastic_constants(values, vctx.parameters)
+        except ValueError:   # reported by _viscoelastic_issues
+            continue
+        if constants is not None:
+            checked.append((constants, '' if feature is None else f"'{feature.name}': "))
+    for constants, label in checked:
+        reference = constants['shift_reference_temperature']
+        if constants['shift_model'] != 'wlf' or temperature is None or temperature >= reference:
+            continue
+        pole = reference - constants['wlf_c2']
+        if temperature <= pole:
+            issues.append(Issue('error', path, f'{label}the wlf shift has no value at the stress-free temperature '
+                                               f'{temperature:g} K (its pole lies at {pole:g} K): use shift_model '
+                                               'wlf_arrhenius'))
+        else:
+            issues.append(Issue('warning', path, f'{label}the stress-free temperature {temperature:g} K lies below '
+                                                 f'shift_reference_temperature {reference:g} K, where the wlf shift '
+                                                 'overestimates the relaxation times; shift_model wlf_arrhenius goes '
+                                                 'over to the Arrhenius law there'))
+    if checked and vctx.study_type != TIME_DEPENDENT_STUDY:
+        issues.append(Issue('info', path, 'viscoelastic: a stationary solve gives the relaxed response '
+                                          '(youngs_modulus, poisson_ratio without the relaxation branches, as after an '
+                                          'infinite time); the cure stays at its start and nothing shrinks. Use a '
+                                          f'{TIME_DEPENDENT_STUDY} study for the course in time'))
+    for constants, label in checked:
+        added_shear, added_bulk = (sum(row[column] for row in constants['relaxation_branches']) for column in (1, 2))
+        for material, properties, _ in merged_materials(vctx):
+            if properties is None or not material.selection:
+                continue
+            youngs, poisson = (plain_value(properties.get(name), vctx.parameters)
+                               for name in ('youngs_modulus', 'poisson_ratio'))
+            if youngs is None or poisson is None or not (youngs > 0.0 and -1.0 < poisson < 0.5):
+                continue
+            bulk, shear = (float(value) for value in constitutive.lame(youngs, poisson))
+            bulk, shear = bulk + added_bulk, shear + added_shear
+            instantaneous = (3.0 * bulk - 2.0 * shear) / (6.0 * bulk + 2.0 * shear)
+            if instantaneous < 0.0:
+                issues.append(Issue('warning', ('material', material.name),
+                                    f"{label}with the relaxation branches the instantaneous Poisson ratio of "
+                                    f"'{material.name}' is {instantaneous:.3g} (bulk {bulk:.4g} Pa, shear {shear:.4g} "
+                                    'Pa) if the viscoelastic law covers it: youngs_modulus and poisson_ratio are the '
+                                    'relaxed values here; give a poisson_ratio near 0.5, or bulk moduli in '
+                                    'relaxation_branches'))
+    return issues
+
+
+def relaxation_items(laws, points) -> list:
+    """[(label, bytes)] of the branch stresses of the viscoelastic laws among `laws` (used_laws) at `points` points: the
+    committed and the trial history and three working copies (guess)."""
+    rows = [1 + len(values.get('relaxation_branches') or ()) for model, values, _ in laws if model == 'viscoelastic']
+    if not rows:
+        return []
+    return [('nonlinear solid: stresses of the relaxation branches (host, guess)', 5 * 8 * 7 * max(rows) * points)]
+
+
 def _constant_issues(path, values, parameters) -> list:
-    """Error for a Voce part that takes the whole yield stress; info with the numbers and the source of a library
-    law."""
+    """Error for a Voce part that takes the whole yield stress and for viscoelastic constants the law refuses; info with
+    the numbers and the source of a library law."""
+    if values.get('material_model') == 'viscoelastic':
+        return _viscoelastic_issues(path, values, parameters)
     if values.get('material_model') == 'chaboche_plasticity':
         yield_stress, voce_stress = (plain_value(values.get(name, LAW_DEFAULTS[name]), parameters)
                                      for name in ('yield_stress', 'voce_stress'))
@@ -343,8 +562,8 @@ def _factor_issues(path, model, values, parameters, temperature) -> list:
 
 def law_issues(vctx, physics_spec, settings_values, path) -> list:
     """What the laws of a physics do not do in this study or model: factor errors of the physics' own law (a feature
-    reports its own), creep without time, Mooney-Rivlin's constants, small-strain laws beside hyperelastic ones,
-    factors without a temperature."""
+    reports its own), creep without time, the viscoelastic laws (_viscoelastic_law_issues), Mooney-Rivlin's constants,
+    small-strain laws beside hyperelastic ones, factors without a temperature."""
     laws = used_laws(physics_spec, settings_values)
     models = list(dict.fromkeys(model for model, _, _ in laws))
     temperature = plain_value(settings_values.get('reference_temperature'), vctx.parameters)
@@ -355,6 +574,7 @@ def law_issues(vctx, physics_spec, settings_values, path) -> list:
         issues.append(Issue('info', path, f"{', '.join(creep)}: the flow advances only in a "
                                           f'{TIME_DEPENDENT_STUDY} study; a stationary solve gives the elastic '
                                           'response'))
+    issues += _viscoelastic_law_issues(vctx, laws, temperature, path)
     if 'mooney_rivlin' in models:
         issues.append(Issue('info', path, 'mooney_rivlin: its stress comes from c10, c01 and kappa; youngs_modulus '
                                           'only marks the solid elements and scales the contact penalty'))
@@ -372,8 +592,9 @@ def law_issues(vctx, physics_spec, settings_values, path) -> list:
 
 
 def reads_temperature(physics_spec, settings_values) -> bool:
-    """A law of the physics reads the absolute temperature (anand) or a non-empty temperature factor."""
-    return any((model in LAWS and LAWS[model].reads_temperature)
+    """A law of the physics reads the absolute temperature (anand; viscoelastic with a shift, a cure or a second
+    expansion) or a non-empty temperature factor."""
+    return any((model in LAWS and constitutive.reads_temperature(model, values))
                or any(str(values.get(name) or '').strip() for name in _factor_names(model))
                for model, values, _ in used_laws(physics_spec, settings_values))
 
@@ -476,8 +697,8 @@ def material_features(grid, field_infos, element_outputs) -> tuple:
                                 'the coupled temperature_rise (heat_solid_thermal_strain): thermal strain alpha_i dT '
                                 'per axis (secant alpha; axisymmetric: alpha_zz along the hoop direction; plane '
                                 'strain: alpha_zz dT is held back out of the plane) and T = reference_temperature + '
-                                'dT of the temperature factors and of anand. Small-strain laws subtract it from the '
-                                'strain; '
+                                'dT of the temperature factors, of anand and of viscoelastic. Small-strain laws '
+                                'subtract it from the strain; '
                                 'hyperelastic laws split F = F_e diag(1 + alpha_i dT). A stationary solve ramps it '
                                 'with the loads.',
                     apply=_apply_temperature_change, validate=_validate_temperature_change, grids=(grid,)),

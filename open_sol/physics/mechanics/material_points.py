@@ -9,6 +9,8 @@ TemperatureInput (the temperature rise per element: coupled values and features 
 # where the small-strain bodies turn little; MaterialPoints.small_strain_rotation measures it.
 # Thermal strain e_i = alpha_i dT (axes x, y, z of the drawing; axisymmetric: z = hoop; dT above the stress-free
 # temperature, secant alpha), dT per mesh element. Small-strain laws see sym(F - I) - diag(e), as solid_mechanics.
+# viscoelastic with expansion_above_transition: the material's alpha up to the glass transition T_g and the second slope
+# above it, e_i = alpha_i dT + (alpha_2 - alpha_i)(<T - T_g> - <T_ref - T_g>) (viscoelastic_laws.transition_strain).
 # Hyperelastic laws: F = F_e F_th, F_th = diag(theta_i), theta_i = 1 + e_i, energy per volume of the freely expanded
 # body: P = J_th P_e F_th^-T, A_iJkL = J_th A_e,iJkL / (theta_J theta_L), sigma = P_e F_e^T / J_e. A free body then
 # takes F = F_th with no stress at any dT.
@@ -20,6 +22,7 @@ import numpy as np
 
 from . import constitutive
 from .constitutive import LAWS, LawStep, Parameters
+from .viscoelastic_laws import transition_strain
 
 ROTATION_LIMIT = 0.05   # [rad] of a small-strain body beside a hyperelastic one; spurious strain theta^2 / 2 ~ 1.3e-3
 POSITIVE_FACTORS = ('yield_stress_factor',)   # > 0 at every temperature met; the other factors >= 0
@@ -121,22 +124,28 @@ class MaterialPoints:
         self.mixed_kinematics = len(kinds) > 1
 
     # ---- one increment ----
-    def step(self, time_step, rise_start=None, rise_end=None, expansion=None) -> MaterialStep:
+    def step(self, time_step, rise_start=None, rise_end=None, expansion=None, relaxed=False) -> MaterialStep:
         """The increment's data: rise_* the temperature rise [K] per mesh element at its start / end (None: no
-        temperature input), expansion (n_elements, 3) the coefficients alpha_x, _y, _z [1/K] (None: no expansion)."""
+        temperature input), expansion (n_elements, 3) the coefficients alpha_x, _y, _z [1/K] (None: no expansion),
+        relaxed: a stationary increment (LawStep.relaxed)."""
         strain = None if rise_end is None or expansion is None else expansion * rise_end[:, None]
         if strain is not None and not strain.any():
             strain = None
-        entries = []
+        entries, expands = [], strain is not None
         for group in self.groups:
             start, end = (self.reference_temperature if rise is None else self.reference_temperature
                           + rise[group.elements] for rise in (rise_start, rise_end))
-            entries.append((group.parameters_at(end), LawStep(time_step, start, end),
-                            None if strain is None else strain[group.elements]))
-        return MaterialStep(entries, rise_end, strain is not None)
+            local = None if strain is None else strain[group.elements]
+            if (group.constants.get('expansion_above_transition') is not None and rise_end is not None
+                    and expansion is not None):
+                local = transition_strain(group.constants, expansion[group.elements], rise_end[group.elements],
+                                          self.reference_temperature)
+                expands = True
+            entries.append((group.parameters_at(end), LawStep(time_step, start, end, relaxed), local))
+        return MaterialStep(entries, rise_end, expands)
 
     def initial_history(self) -> tuple:
-        return tuple(constitutive.initial_history(group.model, group.count) for group in self.groups)
+        return tuple(constitutive.initial_history(group.model, group.count, group.constants) for group in self.groups)
 
     def evaluate(self, deformation, history, step) -> tuple:
         """(P (N, k), A (N, k, k), trial history, Cauchy (N, 3, 3)) of every point at F rows (N, k)."""

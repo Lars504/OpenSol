@@ -1,8 +1,9 @@
 """Nonlinear 3D solid on tetrahedron meshes (type nonlinear_solid_3d, definition_nonlinear_solid3d.py): the 2D
 nonlinear_solid.NonlinearSolidPhysics (its Newton, step halving, augmented-Lagrangian rounds, quasi-static / Newmark /
 generalised-alpha marching and commit) on vector Lagrange P1 / P2 tetrahedra with the full F (constitutive.py, 9 rows):
-linear elastic, neo-Hookean, Mooney-Rivlin, J2 plasticity, Norton / Garofalo creep, a law per element group with thermal
-strain (material_points.py); frictionless rigid-plane contact on mesh faces (contact3d.py); total-Lagrangian kernels in
+linear elastic, neo-Hookean, Mooney-Rivlin, J2 plasticity, Norton / Garofalo creep, every other law of
+constitutive.LAWS alike, a law per element group with thermal strain (material_points.py); frictionless rigid-plane
+contact on mesh faces (contact3d.py); total-Lagrangian kernels in
 fem.finite_strain3d on one fixed block pattern. Holds, free set, rigid-motion check, tangent factors and reactions by
 system_fem3d.ElasticFEMSystem3D on the full-mesh map (state, outputs and probes on that map; dofs of no solid element
 are neither free nor loaded). Host numpy."""
@@ -65,6 +66,7 @@ FIELD_INFOS_3D = {info.name: info for info in (
     FieldInfo('equivalent_creep_strain', 'Equivalent creep strain', unit='1', cmap='inferno'),
     FieldInfo('equivalent_inelastic_strain', 'Equivalent inelastic strain', unit='1', cmap='inferno'),
     FieldInfo('inelastic_work_density', 'Inelastic work density', unit='J/m^3', cmap='inferno'),
+    FieldInfo('degree_of_cure', 'Degree of cure', unit='1'),
     FieldInfo('temperature_rise', 'Temperature change', unit='K', signed=True, cmap='RdBu_r'),
 )}
 NODAL_OUTPUTS_3D = ('u_abs', 'u_x', 'u_y', 'u_z', 'v_x', 'v_y', 'v_z')
