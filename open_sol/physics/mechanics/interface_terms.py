@@ -174,7 +174,9 @@ class SurfaceTerm:
 
     @property
     def groups(self) -> list:
-        return [self.vector_local]
+        """Dof groups of the nonlinear solids' tangent pattern (contact protocol): vector dofs in 2D, scalar dofs in 3D
+        (its pattern has blocks of 3)."""
+        return [self.vector_local if self.rule.dimension == 2 else self.local]
 
     def _csr(self, blocks):
         rows, columns, values = [], [], []

@@ -984,9 +984,9 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   pressure, so the P2 corner / edge split never reads as an oscillation.
 - 3D contact follows the 2D contact protocol: `RigidPlaneContact3D` (contact3d.py; disc / bore are 2D only) and
   `MortarContactPair3D` (contact_pair3d.py, search and clipping in contact_search3d.py; `groups` = the pair blocks, then
-  the slave-vertex rows by width). `groups` hold SCALAR dofs (block 3; 2D: vector dofs), blocks are 3 r wide; a pair
-  makes the pattern come from all groups (`coupling_groups`) and lets `set_extra_groups` rebuild it. Features:
-  definition_contact3d.
+  the slave-vertex rows by width). `groups` hold SCALAR dofs (block 3; 2D: vector dofs), blocks are 3 r wide; springs
+  and interface layers on the `contacts` list follow the same rule (interface_terms). A pair makes the pattern come from
+  all groups (`coupling_groups`) and lets `set_extra_groups` rebuild it. Features: definition_contact3d.
 - 3D friction is a vector return map (`coulomb_return_3d`, frozen bound): its tangent is symmetric in slip too (D = (b /
   |q_trial|)(I - e e^T)), so no unsymmetric factorisation; the pressure dependence of the bound stays with the rounds.
 - 3D pairs: multipliers sit on the slave face VERTICES (linear hats) for P1 and P2, and the mean gap divides by the
