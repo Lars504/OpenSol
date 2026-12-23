@@ -313,6 +313,34 @@ class FEMSolidCommon(LinearSurfaceTerms, GasFilmSolver, HostInputCache):
             if self._frequency_elements is not None:
                 self._frequency_elements = self._frequency_elements & self._solid
 
+    # --- rigid connectors (rigid_connector.py) ---
+    def add_rigid_connector(self, connector):
+        """Let the nodes of a rigid_connector.RigidConnector move as one body."""
+        self.system.add_connector(connector)
+        self._loads_dirty = True
+        return connector
+
+    def _check_connectors(self) -> None:
+        """Every _assemble: ValueError when the solid has something its rigid connectors do not carry."""
+        if self.system.connectors:
+            from .rigid_connector import refused_by_solid
+            refused = refused_by_solid(self)
+            if refused:
+                raise ValueError(f"{self._label()}: a rigid connector is not available with {', '.join(refused)}")
+
+    def _refuse_connectors(self, what) -> None:
+        if self.system.connectors:
+            raise ValueError(f'{self._label()}: {what} is not available with a rigid connector')
+
+    def _record_connectors(self, frequency, displacement, residual) -> None:
+        for connector in self.system.connectors:
+            connector.record(frequency, displacement.reshape(-1), residual.reshape(-1))
+
+    def _connector_rows(self) -> np.ndarray:
+        """Displacement dofs their harmonic records read."""
+        rows = [connector.rows for connector in self.system.connectors]
+        return np.concatenate(rows) if rows else np.zeros(0, dtype=np.int64)
+
     # --- electrostatic transducer (electrostatic_bias.py) ---
     electrostatic_bias = None   # electrostatic_bias.ElectrostaticBias of the feature electrostatic_transducer
 
@@ -803,6 +831,8 @@ class FEMSolidCommon(LinearSurfaceTerms, GasFilmSolver, HostInputCache):
             record.clear()
         for record in self._harmonic_reactions.values():
             record.clear()
+        for connector in self.system.connectors:
+            connector.clear()
         self.reduced_sweep, self._field_policy, self._unpublished_frequency = None, None, None
         self._unpublished_solution = None
         self._record_rows = None
@@ -821,6 +851,8 @@ class FEMSolidCommon(LinearSurfaceTerms, GasFilmSolver, HostInputCache):
             self._field_policy = field_policy(options, frequencies)
             return None
         self._refuse_reduced(method)
+        if method == 'modal':
+            self._refuse_connectors("sweep_method 'modal' (use 'adaptive' or 'direct')")
         frequencies = np.asarray(frequencies, dtype=np.float64).ravel()
         if not (frequencies.size and np.all(np.isfinite(frequencies)) and np.all(frequencies > 0.0)):
             raise ValueError(f'{self._label()}: a reduced frequency sweep needs frequencies > 0 Hz')
@@ -876,6 +908,7 @@ class FEMSolidCommon(LinearSurfaceTerms, GasFilmSolver, HostInputCache):
         self.buckling_solve = None
         self.selected_buckling_mode = None
         self._refuse_mixed('a linear buckling study')
+        self._refuse_connectors('a linear buckling study')
         refused = ('an electrostatic_transducer (its pull-in: electrostatic_pull_in study)'
                    if self.electrostatic_bias is not None else
                    'process steps' if self.process_steps is not None else self._buckling_refused())

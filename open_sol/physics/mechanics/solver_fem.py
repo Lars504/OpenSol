@@ -962,6 +962,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
                              'frequency response)')
         if self.process_steps is not None:
             raise ValueError(f'{self._label()}: the error indicator does not know process steps')
+        self._refuse_connectors('the error indicator')
         solid = self._solid
         diagonal = 0.5 * (_host(self._stiffness['c11']) + _host(self._stiffness['c22']))
         compliance = np.where(solid & (diagonal > 0.0), 1.0 / np.where(diagonal > 0.0, diagonal, 1.0), 0.0)
@@ -1350,6 +1351,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         c_k(omega) X_k of operators.terms (host CSR, the unknown numbering of system.dofs x components), the relaxed
         prestress solved first as _harmonic_system does."""
         self._refuse_gas_films('an acoustic coupling (its monolithic system has no film pressure)')
+        self._refuse_connectors('an acoustic coupling')
         load, operators = self._harmonic_inputs()
         if self.prestressed and (self._prestress is None or self._prestress[0]):
             self.solve_static_state(with_loads=False)
@@ -1379,6 +1381,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         if self.electrostatic_bias is not None:
             rows.append(self.electrostatic_bias.output_rows())
         rows.append(self._surface_rows())   # spring supports, interface layers
+        rows.append(self._connector_rows())
         return np.concatenate(rows) if rows else np.zeros(0, dtype=np.int64)
 
     def _refuse_reduced(self, method) -> None:
@@ -1525,6 +1528,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             self._harmonic_reactions[region.name].record(frequency, {'F_x': totals[0], 'F_y': totals[1],
                                                                      REACTION_WORK: work})
         self._record_surface_terms(frequency, displacement)
+        self._record_connectors(frequency, displacement, residual)
 
     def _record_layout(self):
         """([solid-map row of each frequency probe node, -1 off the solid], [(held dof rows per component)] per
@@ -1832,6 +1836,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         strain = plane strain; axisymmetric with the hoop terms) and the system assembly (the factor follows lazily);
         the members of the formulation (viscoelastic.member_mask) and the omega-dependent ones."""
         self._ensure_outputs()   # pending outputs read the stiffness, dof map and unknown of their solve
+        self._check_connectors()
         stiffness, moduli = self._element_stiffness()
         self._drop_host_inputs()   # beta and the solid-masked inputs follow the new stiffness
         self._stiffness = stiffness
@@ -2021,6 +2026,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             load += self.inertial_loads.vector()
         for crack in self.cracks:   # the pressure on its faces
             load += crack.load(dofs, axisymmetric)
+        for connector in self.system.connectors:   # force and moment on its reference point
+            connector.add_load(load)
         return load
 
     def _point_outputs(self, elements, strains, thermal, points=None, prestress=False, energy_scale=0.5,

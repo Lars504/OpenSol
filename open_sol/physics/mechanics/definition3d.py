@@ -49,7 +49,7 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 FORMULATION_PARAM, GEOMETRIC_NONLINEARITY_PARAMS, INITIAL_STRESS_PROPERTIES_3D,
                                 LOSS_PROPERTIES, MATERIAL_PROPERTIES, MODAL_STUDIES, PHOTOELASTIC_P44_PARAM,
                                 PIEZO_MATERIAL_PROPERTIES_3D, PML_FACE_CONSEQUENCE,
-                                PYROELECTRIC_PROPERTIES, ROLLER_FEATURES,
+                                PYROELECTRIC_PROPERTIES, RIGID_CONNECTOR_FEATURE, ROLLER_FEATURES,
                                 STIFFNESS_TENSOR_PROPERTIES_3D, STRESS_STIFFENING_PARAM,
                                 SUPPORT_FEATURES, SYMMETRY_FEATURE, SYMMETRY_HELP, TED_MATERIAL_PROPERTIES,
                                 VISCOELASTIC_PROPERTIES, apply_body_force, apply_temperature_change, background_context,
@@ -82,12 +82,15 @@ from .definition_methods import (DEVICE_TANGENT_ITEM, SQUEEZE_FILM_ITEM, TANGENT
                                  response_method,
                                  static_method, with_method)
 from .definition_optomechanics import OPTOMECHANICAL_COUPLING_FEATURE, OPTOMECHANICAL_STUDIES
+from .definition_effective_cell import (effective_cell_issues, effective_properties_feature, has_effective_cell,
+                                        with_effective_cell_time)
 from .definition_electromechanical import (electromechanical_coupling_feature, piezo_optomechanics_issues,
                                           transducer_feature)
 from .definition_fatigue import fatigue_features, fatigue_issues, with_fatigue_time
 from .definition_modal_response import modal_field_issues, modal_response_features
 from .definition_process_steps import process_features, process_issues, with_process_time
 from .definition_reduced_model import reduced_model_features
+from .definition_rigid_connector import connector_held, connector_issues, rigid_connector_feature
 from .definition_rotating_frame import frame_features
 from .definition_safety import derived_field_issues, safety_factor_feature
 from .definition_quantum_mech import feedback_cooling_feature, mechanical_bath_feature
@@ -288,10 +291,12 @@ def _pml_faces(settings_values) -> tuple:
 
 
 def _periodic_params():
-    """periodic_x / _y / _z and bloch_kx / _ky / _kz (Bloch / Floquet unit cells: tetrahedra, eigenfrequency)."""
+    """periodic_x / _y / _z and bloch_kx / _ky / _kz (Bloch / Floquet unit cells: tetrahedra, eigenfrequency; the
+    cells of effective_properties: stationary)."""
     periodic = tuple(Param(
         f'periodic_{axis}', 'bool', False, label=f'Periodic {axis}',
-        help=('Tetrahedron mesh, eigenfrequency study: the lo and hi faces of this axis are one Bloch-periodic pair, '
+        help=('Tetrahedron mesh; eigenfrequency study, or a stationary one with an effective_properties feature '
+              '(bloch_k 0, no targets): the lo and hi faces of this axis are one Bloch-periodic pair, '
               'u and phi on hi = on lo times exp(-j k L) (k its bloch_k, L the mesh extent along it, exp(+j omega t)). '
               'The faces must be meshed alike node for node (the builtin mesher does; gmsh writes periodic surfaces); '
               'supports and electrodes stay off them. Modes of P^H K P, P^H M P (complex Hermitian; real when every k '
@@ -300,7 +305,8 @@ def _periodic_params():
               'set target_frequency > 0 (drops them) or hold it; piezoelectric then needs a ground electrode (k != 0: '
               'none).'),
         tip=(f'Makes the {axis} faces periodic: the model is one cell of an infinite periodic structure, such as a '
-             'phononic crystal.\n\nOnly for an eigenfrequency study on a tetrahedron mesh.')) for axis in _AXES)
+             'phononic crystal or a wiring layer.\n\nOnly on a tetrahedron mesh, for an eigenfrequency study or the '
+             'effective material of a cell.')) for axis in _AXES)
     bloch = tuple(Param(
         f'bloch_k{axis}', 'float', 0.0, label=f'Bloch wave vector {axis}', unit='rad/m',
         visible_if=((f'periodic_{axis}', (True,)),),
@@ -514,6 +520,8 @@ def _held_components(vctx, feature):
         return [('domain', axis) for axis in _AXES]
     if feature.type == SPRING_FEATURE:
         return spring_held(vctx, SOLID_MECHANICS_3D, feature, _AXES)
+    if feature.type == RIGID_CONNECTOR_FEATURE:
+        return connector_held(vctx, SOLID_MECHANICS_3D, feature, _AXES)
     if feature.type == 'prescribed_displacement_domain':
         values = vctx.values(SOLID_MECHANICS_3D.feature_type(feature.type).params, feature.params)
         return [] if values is None else [('domain', axis) for axis in _AXES if values[f'u_{axis}'] is not None]
@@ -801,7 +809,8 @@ def _tetrahedra_factor_scales(settings_values, mesh, context) -> tuple:
 def _bloch_issues(vctx, physics_spec, settings_values, path, tetrahedra):
     """Periodic axes (Bloch cells): warning per bloch_k on a non-periodic axis (ignored); errors on a rectangular-cell
     mesh, outside the eigenfrequency study, per support / electrode on a periodic face and for a cell free to slide
-    with every periodic bloch_k 0 at target_frequency 0 (singular K - 0 M)."""
+    with every periodic bloch_k 0 at target_frequency 0 (singular K - 0 M); a unit cell of effective_properties:
+    effective_cell_issues instead."""
     periodic = _periodic_axes(settings_values)
     issues = [Issue('warning', path, f'bloch_k{axis} = {_bloch_wavenumber(settings_values, axis):.4g} rad/m is '
                                      f'ignored: periodic_{axis} is off')
@@ -813,10 +822,14 @@ def _bloch_issues(vctx, physics_spec, settings_values, path, tetrahedra):
         issues.append(Issue('error', path, f"periodic axes ({names}) need a tetrahedron mesh (MeshSpec kind "
                                            "'tetrahedra'): the rectangular-cell mesh has no Bloch cells"))
         return issues
+    if has_effective_cell(physics_spec):
+        return issues
     if vctx.study_type != EIGENFREQUENCY_STUDY:
         issues.append(Issue('error', path, f'periodic axes ({names}) are solved by the {EIGENFREQUENCY_STUDY} study '
-                                           f'only (Bloch bands per k); the {vctx.study_type} study of a periodic cell '
-                                           'is not available: turn periodic_* off'))
+                                           '(Bloch bands per k) and, for the uniform material a cell stands for, by a '
+                                           f'stationary study with an effective_properties feature; the '
+                                           f'{vctx.study_type} study of a periodic cell is not available: turn '
+                                           'periodic_* off'))
     for feature in physics_spec.features:
         if not (feature.enabled and (feature.type in SUPPORT_FEATURES or feature.type in _ELECTRODE_FEATURES)):
             continue
@@ -1051,6 +1064,8 @@ def _validate_solid_3d(vctx, physics_spec, settings_values):
     issues.extend(modal_field_issues(vctx, physics_spec, 3))
     issues.extend(dynamics_issues(vctx, physics_spec, settings_values, path, tetrahedra, 'tetrahedron', 3))
     issues.extend(process_issues(vctx, physics_spec, settings_values, path, tetrahedra))
+    issues.extend(connector_issues(vctx, physics_spec, settings_values, path, tetrahedra))
+    issues.extend(effective_cell_issues(vctx, physics_spec, settings_values, path, tetrahedra))
     return issues
 
 
@@ -2568,6 +2583,8 @@ _FEATURES = (
     *frame_features(TETRAHEDRON_MESH, 3),
     *modal_response_features(TETRAHEDRON_MESH, 3),
     *process_features(TETRAHEDRON_MESH, 3),
+    rigid_connector_feature(TETRAHEDRON_MESH, 3),
+    effective_properties_feature(),
     *reduced_model_features(TETRAHEDRON_MESH, 3),
     MODE_SHAPES_FEATURE,
     SQUEEZE_FILM_FEATURE,
@@ -2720,7 +2737,8 @@ SOLID_MECHANICS_3D = PhysicsType(
     memory_estimate=with_dynamics_memory(with_buckling_memory(_memory_estimate, TETRAHEDRON_MESH, 3),
                                          TETRAHEDRON_MESH, 3),
     time_estimate=with_fatigue_time(with_transducer_time(
-        with_dynamics_time(with_buckling_time(with_process_time(_time_estimate, TETRAHEDRON_MESH, 3),
+        with_dynamics_time(with_buckling_time(with_process_time(with_effective_cell_time(_time_estimate),
+                                                                TETRAHEDRON_MESH, 3),
                                               TETRAHEDRON_MESH, 3), TETRAHEDRON_MESH, 3),
         TETRAHEDRON_MESH, 3), TETRAHEDRON_MESH, 3),
     steps_in_time=steps_in_time,   # time_integration newmark / generalized_alpha (dt_limit time_step)
@@ -2743,6 +2761,7 @@ def _selftest_cases():
     from .selftests_curved_solid3d import CURVED_SOLID_3D_CASES
     from .selftests_dynamics import DYNAMICS_CASES_3D
     from .selftests_duffing import DUFFING_3D_CASES
+    from .selftests_effective_cell import EFFECTIVE_CELL_CASES
     from .selftests_eigen_search import EIGEN_SEARCH_3D_CASES
     from .selftests_eigenfrequency import EIGENFREQUENCY_3D_CASES
     from .selftests_electromechanical import ELECTROMECHANICAL_3D_CASES
@@ -2757,6 +2776,7 @@ def _selftest_cases():
     from .selftests_modal_response import FRAME_MODAL_CASES_3D
     from .selftests_process_steps import PROCESS_STEP_CASES_3D
     from .selftests_reduced_model import REDUCED_MODEL_CASES_3D
+    from .selftests_rigid_connector import RIGID_CONNECTOR_CASES_3D
     from .selftests_pml3d import PML_3D_CASES
     from .selftests_ports3d import PORTS_3D_CASES
     from .selftests_prestress_modes import PRESTRESS_3D_CASES
@@ -2776,9 +2796,11 @@ def _selftest_cases():
             + QUANTUM_BATH_3D_CASES
             + BUCKLING_3D_CASES + DYNAMICS_CASES_3D + PORTS_3D_CASES + BAND_KERR_3D_CASES + CURVED_SOLID_3D_CASES
             + ELECTROMECHANICAL_3D_CASES
+            + EFFECTIVE_CELL_CASES
             + FRAME_MODAL_CASES_3D
             + PROCESS_STEP_CASES_3D
             + REDUCED_MODEL_CASES_3D
+            + RIGID_CONNECTOR_CASES_3D
             + LARGE_SOLID_CASES
             + PIEZO_PML_3D_CASES)
 

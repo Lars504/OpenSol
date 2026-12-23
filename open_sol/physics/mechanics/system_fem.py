@@ -43,6 +43,7 @@ class DirectElasticSystem:
     GAUGE_BALANCE_TOLERANCE = 1e-6
     interface_split = None      # fem.interface_layers.InterfaceSplit of the doubled interface dofs (split_interfaces)
     all_held_allowed = False    # process_steps: a structure without a free dof may be assembled (never solved)
+    connectors = ()             # rigid_connector.RigidConnector (add_connector): eliminated by `prolongation`
 
     def _split_interfaces(self, facets, elements):
         """InterfaceSplit of the interior facets (doubled dofs, sides grouped on the bool element mask `elements`: the
@@ -78,6 +79,25 @@ class DirectElasticSystem:
                for side in (0, 1) if inside[:, side].any()]
         return np.unique(np.concatenate(ids)) if ids else np.zeros(0, dtype=np.int64)
 
+    def add_connector(self, connector) -> None:
+        """Nodes that move as one rigid body (rigid_connector.RigidConnector); the free set changes."""
+        self.connectors = (*self.connectors, connector)
+        self.operator_dirty = True
+
+    def _place_connectors(self, numbers, points, held) -> None:
+        """Connectors on the dof map of this assembly (before the rigid-mode check)."""
+        if self.connectors:
+            from .rigid_connector import attach_connectors
+            attach_connectors(self.connectors, numbers, points, held, self.label())
+
+    def _eliminate_connectors(self) -> None:
+        """free without the connector nodes and `prolongation` P: x = P x_r + fixed_values()."""
+        if self.connectors:
+            from .rigid_connector import connector_prolongation
+            self.free, self.prolongation = connector_prolongation(self.connectors, self.free)
+            if not self.prolongation.shape[1]:
+                raise ValueError(f'{self.label()}: every displacement is held, nothing is solved')
+
     def _attach_surface_terms(self, dofs, solid) -> None:
         for term in self.surface_terms:
             term.attach(dofs, solid, getattr(self, 'axisymmetric', False))
@@ -89,7 +109,7 @@ class DirectElasticSystem:
     def _periodic_layout(self):
         """Hook: (P host real CSR (c n, n_r) over the free dofs, kept bool (n_r,) or None = every column) of a
         phase-1 periodic static solve (forces on a hi-side dof join its master; columns not kept: the gauge pins of a
-        free cell, held at 0); None = no periodic cell."""
+        free cell, held at 0); None = no periodic cell. Rigid connectors: their P."""
         return None
 
     def _operator_missing(self) -> bool:
@@ -285,8 +305,9 @@ class ElasticFEMSystem(DirectElasticSystem):
     the order (P1: nodes; P2: nodes, then n_points + edge; c = `components`: 2, or 3 for an azimuthal order m >= 1:
     U_r, U_z, U_phi), the solid dof map `dofs` (DofMap of the last assembly), `operator` K (host real CSR, c dof +
     component; with a PML ring the ring as an unstretched elastic continuation: the static prestress state), `free`
-    (bool over the vector dofs), `prolongation` (m = 1 axis ties u_phi = -u_r: CSR x = P x_r over the free dofs, else
-    None), `unknown` (host (n_dofs, c) of the last solve or shown mode). K_ff is factorised by the first solve after an
+    (bool over the vector dofs), `prolongation` (m = 1 axis ties u_phi = -u_r or rigid connectors: CSR x = P x_r over
+    the free dofs and the free connector motions, else None), `unknown` (host (n_dofs, c) of the last solve or shown
+    mode). K_ff is factorised by the first solve after an
     assembly (an eigenfrequency or frequency-response study never factorises K alone). `pml` (fem.pml.PMLStretch, set
     by the caller) stretches the pencil operators (stiffness(stretched=True), mass, geometric_stiffness; the caller's
     viscoelastic group and mixed u-p terms through stretch_arguments). `periodic`
@@ -468,23 +489,31 @@ class ElasticFEMSystem(DirectElasticSystem):
             self._attach_surface_terms(self.dofs, np.asarray(solid, dtype=bool))
             self.operator = pattern_sum([self.operator, *(term.matrix() for term in self.surface_terms)])
         held = self.held[self.dofs.global_ids]
+        if self.connectors:
+            numbers = np.full(self.n_global, -1, dtype=np.int64)
+            numbers[self.dofs.global_ids] = np.arange(self.dofs.n_dofs)
+            self._place_connectors(numbers, self.dofs.dof_points(), held)
         self._check_rigid_modes(held)
         self.free = ~held.reshape(-1)
         self.prolongation = self._tie_prolongation()
         if not (self.free.any() or self.all_held_allowed):
             raise ValueError(f'{self.label()}: every displacement is held, nothing is solved')
+        self._eliminate_connectors()
         self._solution = None
         self._factor_holds_operator = False
         self.unknown = self.fixed_values().reshape(-1, self.components)
         self.operator_dirty = False
 
     def fixed_values(self) -> np.ndarray:
-        """Flat (c n_dofs,) held values of the solid dofs (0 on free ones)."""
+        """Flat (c n_dofs,) held values of the solid dofs and prescribed connector motions (0 on free ones)."""
         ids = self.dofs.global_ids
-        return np.where(self.held[ids], self.held_values[ids], 0.0).reshape(-1)
+        values = np.where(self.held[ids], self.held_values[ids], 0.0).reshape(-1)
+        for connector in self.connectors:
+            connector.add_prescribed(values)
+        return values
 
     def _check_static(self) -> None:
-        if self.prolongation is not None:
+        if self.prolongation is not None and not self.connectors:
             raise RuntimeError(f'{self.label()}: an azimuthal order has no static solve')
         if self.bloch is not None and not self.bloch.trivial:
             raise RuntimeError(f'{self.label()}: periodic axes with a bloch_k != 0 (a Bloch phase) have no static '
@@ -492,7 +521,9 @@ class ElasticFEMSystem(DirectElasticSystem):
 
     def _periodic_layout(self):
         """A plain periodic cell (bloch trivial, _check_static): (P, None), the static solves on K_r = P^T K P of the
-        periodic masters (supports required by the rigid-mode check: no gauge)."""
+        periodic masters (supports required by the rigid-mode check: no gauge). Rigid connectors: their P."""
+        if self.connectors:
+            return self.prolongation, None
         return None if self.bloch is None else (self._periodic_prolongation(), None)
 
     def _periodic_prolongation(self):
@@ -515,7 +546,11 @@ class ElasticFEMSystem(DirectElasticSystem):
         stretch = self.stretch_arguments()
         if self.azimuthal_order:
             return assemble_azimuthal_mass(self.dofs, density, **stretch)
-        return assemble_elastic_mass(self.dofs, density, axisymmetric=self.axisymmetric, **stretch)
+        mass = assemble_elastic_mass(self.dofs, density, axisymmetric=self.axisymmetric, **stretch)
+        if self.connectors:   # with the point masses they carry
+            from .rigid_connector import with_connector_masses
+            return with_connector_masses(mass, self.connectors)
+        return mass
 
     def geometric_stiffness(self, stress):
         """Host CSR K_sigma of a fem.elasticity.StressField on the solid map (with `pml` the ring stretched as K; an
@@ -599,6 +634,8 @@ class ElasticFEMSystem(DirectElasticSystem):
             joined = [term.joined_dofs() for term in self.surface_terms]
             first = np.concatenate([first, *(pair[0] for pair in joined)])
             second = np.concatenate([second, *(pair[1] for pair in joined)])
+        for connector in self.connectors:   # joins the regions of its nodes
+            first, second = (np.concatenate(parts) for parts in zip((first, second), connector.joined_dofs()))
         graph = coo_matrix((np.ones(first.size, dtype=np.int8), (first, second)),
                            shape=(dofs.n_dofs, dofs.n_dofs))
         n_regions, labels = connected_components(graph, directed=False)
@@ -656,8 +693,14 @@ class ElasticFEMSystem(DirectElasticSystem):
                     raise ValueError(f'{self.label()}: the solid region {where} holds no u_z (u_y), so it can slide '
                                      f'along the axis: add a support holding u_y on it{remedy}')
                 continue
+            guides = [connector for connector in self.connectors
+                      if labels[connector.anchor] == region and not connector.free.all()]
             rank = 0
-            if any(len(along) for _, along in spring):
+            if guides:
+                from .rigid_connector import planar_guided_rank
+                rank = planar_guided_rank(points, held_x, held_y, spring, guides, points[members].mean(axis=0), scale,
+                                          _RANK_TOLERANCE)
+            elif any(len(along) for _, along in spring):
                 rank = self._sprung_rank(points, held_x, held_y, spring, scale)
             elif held_x.size or held_y.size:
                 held_points = np.concatenate([points[held_x], points[held_y]])
@@ -675,6 +718,10 @@ class ElasticFEMSystem(DirectElasticSystem):
             if self.rigid_motions_allowed:
                 self.n_rigid_motions += 3 - rank
                 continue
+            if guides:
+                raise ValueError(f'{self.label()}: the supports and the prescribed motions of the rigid connectors on '
+                                 f'the solid region {where} leave {3 - rank} rigid motion(s) free: prescribe more '
+                                 f'components of the connector or add a support{remedy}')
             if any(len(along) for _, along in spring):
                 raise ValueError(f'{self.label()}: the springs and supports of the solid region {where} leave '
                                  f'{3 - rank} rigid motion(s) free (a spring holds only along its stiffness): give the '

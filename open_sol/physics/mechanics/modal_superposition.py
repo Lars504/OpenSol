@@ -133,6 +133,8 @@ def superposition_refusal(physics) -> str:
         return 'periodic axes'
     if physics.pml_faces:
         return 'an elastic PML'
+    if getattr(getattr(physics, 'system', None), 'connectors', ()):
+        return 'a rigid connector'
     if getattr(physics, 'azimuthal_order', 0):
         return f'azimuthal order {physics.azimuthal_order}'
     if getattr(physics, 'guided', False):

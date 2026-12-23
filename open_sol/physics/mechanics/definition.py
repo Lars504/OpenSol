@@ -53,7 +53,7 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY,
                                 FORMULATION_PARAM, GEOMETRIC_NONLINEARITY_PARAMS, INITIAL_STRESS_PROPERTIES,
                                 LOSS_PROPERTIES, MATERIAL_PROPERTIES, MODAL_STUDIES, PHOTOELASTIC_P44_PARAM,
                                 PIEZO_MATERIAL_PROPERTIES, PML_FACE_CONSEQUENCE, PYROELECTRIC_PROPERTIES,
-                                ROLLER_FEATURES,
+                                RIGID_CONNECTOR_FEATURE, ROLLER_FEATURES,
                                 STIFFNESS_TENSOR_PROPERTIES, STRESS_STIFFENING_PARAM, SUPPORT_FEATURES,
                                 SYMMETRY_FEATURE, SYMMETRY_HELP,
                                 TED_MATERIAL_PROPERTIES, VISCOELASTIC_PROPERTIES, apply_body_force,
@@ -116,6 +116,7 @@ from .definition_fatigue import fatigue_features, fatigue_issues, with_fatigue_t
 from .definition_modal_response import modal_field_issues, modal_response_features
 from .definition_process_steps import process_features, process_issues, with_process_time
 from .definition_reduced_model import reduced_model_features
+from .definition_rigid_connector import connector_held, connector_issues, rigid_connector_feature
 from .definition_rotating_frame import frame_features
 from .definition_safety import derived_field_issues, safety_factor_feature
 from .modal import EXTRA_EIGENVALUES
@@ -727,6 +728,8 @@ def _held_components(vctx, feature):
         return [('domain', 'x'), ('domain', 'y')]
     if feature.type == SPRING_FEATURE:
         return spring_held(vctx, SOLID_MECHANICS, feature, _COMPONENT_NAMES)
+    if feature.type == RIGID_CONNECTOR_FEATURE:
+        return connector_held(vctx, SOLID_MECHANICS, feature, _COMPONENT_NAMES)
     if feature.type == 'prescribed_displacement_domain':
         values = vctx.values(SOLID_MECHANICS.feature_type(feature.type).params, feature.params)
         return [] if values is None else [('domain', component) for component in _HELD_COMPONENT_NAMES
@@ -1193,6 +1196,7 @@ def _validate_solid(vctx, physics_spec, settings_values):
     issues.extend(viscoelastic_issues(vctx, physics_spec, settings_values, path, triangles, 2))
     issues.extend(dynamics_issues(vctx, physics_spec, settings_values, path, triangles, 'triangle', 2))
     issues.extend(process_issues(vctx, physics_spec, settings_values, path, triangles))
+    issues.extend(connector_issues(vctx, physics_spec, settings_values, path, triangles))
     return issues
 
 
@@ -2592,6 +2596,7 @@ _FEATURES = (
     *frame_features(TRIANGLE_MESH, 2),
     *modal_response_features(TRIANGLE_MESH, 2),
     *process_features(TRIANGLE_MESH, 2),
+    rigid_connector_feature(TRIANGLE_MESH, 2),
     *reduced_model_features(TRIANGLE_MESH, 2),
     thermoelastic_damping_feature(_BOTH_GRIDS, 'plane strain, plane stress or axisymmetric'),
     mechanical_bath_feature(_BOTH_GRIDS, 'plane strain, plane stress or axisymmetric (tensor meshes: no guided or '
@@ -2850,6 +2855,7 @@ def _selftest_cases(registry):
     from .selftests_modal_response import FRAME_MODAL_CASES_2D
     from .selftests_process_steps import PROCESS_STEP_CASES_2D
     from .selftests_reduced_model import REDUCED_MODEL_CASES_2D
+    from .selftests_rigid_connector import RIGID_CONNECTOR_CASES_2D
     from .selftests_dynamics import DYNAMICS_CASES_2D
     em_types = tuple(sorted(physics_type.name for physics_type in registry.physics_types()
                             if physics_type.family == _EM_FAMILY))
@@ -2867,6 +2873,7 @@ def _selftest_cases(registry):
             + FRAME_MODAL_CASES_2D
             + PROCESS_STEP_CASES_2D
             + REDUCED_MODEL_CASES_2D
+            + RIGID_CONNECTOR_CASES_2D
             + optomechanics_cases(em_types)
             + backend_cases(em_types))
 

@@ -325,6 +325,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         self.electrostatic_bias = None                           # electrostatic_bias.ElectrostaticBias (feature)
         self.inertial_loads, self.modal_results = None, ()       # add_frame_load, add_modal_result (features)
         self.process_steps = None                                # process_steps.ProcessSteps (process_sequence)
+        self.effective_cell = None                               # effective_cell.EffectiveCell (its feature)
 
     def finalize(self) -> None:
         """Assemble once (fails early on a solid region that can move as a rigid body); a warning on sliver elements
@@ -333,7 +334,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         seconds = self._assembly_seconds
         self.finalize_notes = [f"assembly {sum(seconds.values()):.3g} s: "
                                + ', '.join(f'{part} {value:.2f} s' for part, value in seconds.items())]
-        if self.system.n_rigid_motions:
+        if self.system.n_rigid_motions and self.effective_cell is None:
             self.finalize_notes.append(f'{self.system.n_rigid_motions} free rigid motion(s) (free body): the '
                                        'eigenfrequency study drops their 0 Hz modes; static solves are refused')
         quality = self.domain.mesh.quality
@@ -417,7 +418,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         if self._dynamic_step(t, dt):
             return
         system = self.system
-        if system.bloch is not None or self.pml_faces:
+        if (system.bloch is not None or self.pml_faces) and self.effective_cell is None:
             what = 'periodic axes (Bloch cells)' if system.bloch is not None else 'an elastic PML'
             raise ValueError(f'{self._label()}: {what} is solved by the eigenfrequency study only (its static state '
                              'relaxes the prestress of the pencils), not by stationary / time_dependent steps')
@@ -465,6 +466,9 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             system.accept_solution(*self.electrostatic_bias.solve_static())
         elif self.process_steps is not None:
             self.process_steps.solve()
+        elif self.effective_cell is not None:   # writes its own state (no thermal part or initial stress)
+            self.effective_cell.solve()
+            return
         elif self.piezoelectric:
             self._solve_piezo(self._total_load())
         elif nonlinear:
@@ -614,6 +618,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         back_end = self.system.runtime.back_end
         return (back_end in CUDSS_BACK_ENDS + HOST_DIRECT_BACK_ENDS
                 and self.system.bloch is None and self.system.pml is None   # a K_r / unstretched K: another pattern
+                and not self.system.connectors
                 and getattr(self.eigen_solver, 'factorization', None) == back_end and not self.piezoelectric
                 and not self._loss_factors().any())
 
@@ -1086,7 +1091,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             return pencil, lambda solve: self._evaluated_films(piezo.expanded(solve))
         stiffness = self._pencil_stiffness(with_loads=True)
         loss = self._stiffness_loss()   # eta K of the elastic stiffness only (K_sigma carries no loss)
-        prolongation = None if bloch is None else bloch_prolongation(*bloch.vector_masters(), system.free)[1]
+        prolongation = (system.prolongation if bloch is None   # rigid connectors, else None
+                        else bloch_prolongation(*bloch.vector_masters(), system.free)[1])
         if system.pml is not None or loss is not None:   # complex pencil: radiation and / or material Q
             if loss is not None:
                 stiffness = pattern_sum([stiffness.astype(np.complex128), 1j * loss])
@@ -1302,6 +1308,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         if self.piezoelectric:
             raise ValueError(f'{self._label()}: a piezoelectric solid has no displacement-only harmonic parts')
         self._refuse_gas_films('an acoustic coupling (its monolithic system has no film pressure)')
+        self._refuse_connectors('an acoustic coupling')
         load, operators = self._harmonic_inputs()
         operator = self._pencil_stiffness(with_loads=False) if operators.operator is None else operators.operator
         return load, operators, self._harmonic_fixed(operators), operator
@@ -1329,6 +1336,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         if self.electrostatic_bias is not None:
             rows.append(self.electrostatic_bias.output_rows())
         rows.append(self._surface_rows())   # spring supports, interface layers
+        rows.append(self._connector_rows())
         return np.concatenate(rows) if rows else np.zeros(0, dtype=np.int64)
 
     def _refuse_reduced(self, method) -> None:
@@ -1525,6 +1533,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             self._harmonic_reactions[region.name].record(frequency, {'F_x': totals[0], 'F_y': totals[1],
                                                                      'F_z': totals[2], REACTION_WORK: work})
         self._record_surface_terms(frequency, displacement)
+        self._record_connectors(frequency, displacement, residual)
 
     def _record_layout(self):
         """([(element dofs, basis weights at the point, 0 on inactive dofs)] per frequency probe, [(held active dof
@@ -1564,7 +1573,10 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         if not self.piezoelectric:
             terms, groups = self._viscoelastic_terms()
             terms = tuple(terms) + self._spring_frequency_terms()
-            return HarmonicOperators(None, stiffness_loss, mass, system.free, n_unknowns, terms=terms, groups=groups)
+            column_map = system.prolongation   # rigid connectors: free over its columns
+            free = system.free if column_map is None else np.ones(column_map.shape[1], dtype=bool)
+            return HarmonicOperators(None, stiffness_loss, mass, free, n_unknowns, column_map=column_map, terms=terms,
+                                     groups=groups)
         self._viscoelastic_moduli()   # refreshes _frequency_elements
         if self._frequency_elements is not None and self._frequency_elements.any():
             raise ValueError(f'{self._label()}: frequency-dependent moduli (viscosity, relaxation branches) are not '
@@ -1766,6 +1778,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         viscoelastic moduli in one element), the members of the formulation (viscoelastic.member_mask) and the
         omega-dependent ones, then the system assembly (the factor follows lazily)."""
         self._ensure_outputs()   # pending outputs read the stiffness of their solve
+        self._check_connectors()
         started = time.perf_counter()
         materials = self.domain.materials
         window = self._elastic_elements
@@ -1950,6 +1963,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
                                       elements=self._solid)
         if self.inertial_loads is not None:   # acceleration_load, centrifugal_load
             load += self.inertial_loads.vector()
+        for connector in self.system.connectors:   # force and moment on its reference point
+            connector.add_load(load)
         return load
 
     def _point_outputs(self, elements, strains, thermal, field=None, prestress=False, material=None,

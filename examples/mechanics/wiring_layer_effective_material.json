@@ -1,0 +1,64 @@
+{
+  "title": "Effective material of a wiring layer: copper lines in oxide (effective_properties)",
+  "description": "One period of copper lines in oxide is replaced by a uniform material: all 21 stiffness entries, thermal expansion and density for a coarse model of the chip, over the width of the lines. Not run yet.\n\n### Model\n- `solid_mechanics_3d` on P2 tetrahedra of 20 nm: one line of width `w_line` in a cell of pitch `p_line`, a 40 nm slice along the line, periodic along x and y. The z faces are open: `effective_properties` with uniform_traction there (soft neighbours above and below).\n- No supports and no loads: the feature applies six unit mean strains itself.\n- Material values are round, illustrative numbers; copper is taken as isotropic.\n\n### Analytic\n- Density: average over the volume.\n- Stiffness along the lines: all materials stretch alike, so Young's modulus along y is close to the average over the cross-section (rule of mixtures; the different Poisson's ratios add a little).\n- The other entries have no formula: the table lists the averages of stiffness (upper bound) and compliance (lower bound) beside the diagonal entries.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `rho_cell` | density of the cell against the average | ~1e-6 |\n| `E_along` | Young's modulus along the lines against the average | ~5e-3 (estimate) |\n| `E_across`, `E_up` | Young's modulus across the lines and through the layer | no reference |\n\n### Results\n- `cell` (Results tab): the table; its file `cell.json` holds the material properties c11 .. c66, alpha_xx, alpha_yy, alpha_zz and rho for the uniform block of the coarse model (tetrahedra: only they take c_ij).\n- Switch `open_faces` to uniform_displacement: if the entries change much, the layer cannot be described without its neighbours.\n- `shown_strain` picks the load case the fields show (here: stretched across the lines).",
+  "version": 1,
+  "parameters": [
+    {"name": "p_line", "expression": "200*nm", "description": "pitch of the lines [m]"},
+    {"name": "w_line", "expression": "100*nm", "description": "width of a line [m]"},
+    {"name": "h_line", "expression": "120*nm", "description": "height of a line [m]"},
+    {"name": "t_layer", "expression": "200*nm", "description": "thickness of the layer [m]"},
+    {"name": "h_mesh", "expression": "20*nm", "description": "tetrahedron size [m]"},
+    {"name": "E_copper", "expression": 120e9, "description": "Young's modulus of copper [Pa]"},
+    {"name": "nu_copper", "expression": 0.34, "description": "Poisson ratio of copper"},
+    {"name": "alpha_copper", "expression": 16.5e-6, "description": "thermal expansion of copper [1/K]"},
+    {"name": "rho_copper", "expression": 8960.0, "description": "density of copper [kg/m^3]"},
+    {"name": "E_oxide", "expression": 72e9, "description": "Young's modulus of silicon dioxide [Pa]"},
+    {"name": "nu_oxide", "expression": 0.17, "description": "Poisson ratio of silicon dioxide"},
+    {"name": "alpha_oxide", "expression": 0.5e-6, "description": "thermal expansion of silicon dioxide [1/K]"},
+    {"name": "rho_oxide", "expression": 2200.0, "description": "density of silicon dioxide [kg/m^3]"},
+    {"name": "f_copper", "expression": "w_line*h_line/(p_line*t_layer)", "description": "volume share of copper"},
+    {"name": "rho_ref", "expression": "f_copper*rho_copper + (1 - f_copper)*rho_oxide", "description": "mean density [kg/m^3]"},
+    {"name": "E_along_ref", "expression": "f_copper*E_copper + (1 - f_copper)*E_oxide", "description": "Young's modulus along the lines, rule of mixtures [Pa]"}
+  ],
+  "domain": {"size_x": "p_line", "size_y": "2*h_mesh", "size_z": "t_layer"},
+  "geometry": [
+    {"name": "line", "kind": "box", "params": {"x0": "40*nm", "x1": "40*nm + w_line", "y0": 0.0, "y1": "2*h_mesh", "z0": "40*nm", "z1": "40*nm + h_line"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "oxide", "library": null,
+     "properties": {"youngs_modulus": "E_oxide", "poisson_ratio": "nu_oxide", "alpha": "alpha_oxide", "rho": "rho_oxide"},
+     "dispersion": null, "selection": ["all"]},
+    {"name": "copper", "library": null,
+     "properties": {"youngs_modulus": "E_copper", "poisson_ratio": "nu_copper", "alpha": "alpha_copper", "rho": "rho_copper"},
+     "dispersion": null, "selection": ["line"]}
+  ],
+  "physics": [
+    {
+      "name": "solid",
+      "type": "solid_mechanics_3d",
+      "settings": {"discretization": "quadratic", "periodic_x": true, "periodic_y": true},
+      "features": [
+        {"name": "cell", "type": "effective_properties", "selection": [],
+         "params": {"open_faces": "uniform_traction", "shown_strain": "xx", "shown_amount": 1e-3}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "tetrahedra", "kind": "tetrahedra", "mode": "uniform", "dx": "h_mesh", "mesher": "builtin"}
+  ],
+  "study": {"type": "stationary", "settings": {},
+            "stored_fields": ["solid.u_abs", "solid.u_x", "solid.stress_xx", "solid.von_mises"],
+            "sweep": {"parameter": "w_line", "values": [60e-9, 100e-9, 140e-9]}},
+  "derived_values": [
+    {"name": "rho_cell", "expression": "rho", "selection": [], "operation": "last", "source": "solid.cell",
+     "reference": "rho_ref", "tolerance": 1e-5},
+    {"name": "E_along", "expression": "youngs_modulus_y", "selection": [], "operation": "last", "source": "solid.cell",
+     "reference": "E_along_ref", "tolerance": 1e-2},
+    {"name": "E_across", "expression": "youngs_modulus_x", "selection": [], "operation": "last", "source": "solid.cell"},
+    {"name": "E_up", "expression": "youngs_modulus_z", "selection": [], "operation": "last", "source": "solid.cell"}
+  ],
+  "analytic_curves": []
+}

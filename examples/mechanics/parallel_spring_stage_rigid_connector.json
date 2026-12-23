@@ -1,0 +1,59 @@
+{
+  "title": "Stage on two leaf springs, the stage as a rigid connector",
+  "description": "A stiff stage on two parallel leaf springs sways sideways. The stage is not drawn: a rigid connector joins the free ends of the springs and carries its mass and moment of inertia. Sway frequency against beam theory, over the length of the springs. Not run yet.\n\n### Model\n- Plane stress with a thickness, P2 triangles of 10 um: two leaves of `h_leaf` x `L_leaf` at the distance `d_leaf`, held at `y_lo`, void between them.\n- `rigid_connector` `stage` on `y_hi`: the ends of both leaves follow one rigid body, across the gap too. mass, mass_centre_y and inertia_z are those of a silicon block of `w_stage` x `h_stage` above the leaves (whole body, as the setting thickness is set).\n- Material values are round, illustrative numbers.\n\n### Analytic\nEach leaf is a beam clamped at the ground and guided at the stage, k = 2 x 12 E I / L^3; its own mass counts with 13 / 35 (kinetic energy of the static shape):\n- f = sqrt(k / (m_stage + 2 x 13/35 m_leaf)) / (2 pi). The leaves hardly stretch, so the stage hardly turns (left out, ~2e-3), as is the shear of the leaves (~1e-3).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `f_sway` | lowest frequency against beam theory | ~3e-3 (estimate) |\n\n### Results\n- `modes`: the frequencies; the second mode is a vibration of the leaves themselves, far above.\n- `stage`: displacement and rotation of the stage in the shown mode.\n- For the stiffness instead: stationary study, set force_x on the stage and read connector_u_x.",
+  "version": 1,
+  "parameters": [
+    {"name": "L_leaf", "expression": "1000*um", "description": "length of a leaf spring [m]"},
+    {"name": "h_leaf", "expression": "20*um", "description": "thickness of a leaf spring [m]"},
+    {"name": "d_leaf", "expression": "500*um", "description": "distance of the leaves, middle to middle [m]"},
+    {"name": "t_plate", "expression": "100*um", "description": "thickness of the silicon plate [m]"},
+    {"name": "w_stage", "expression": "1000*um", "description": "width of the stage [m]"},
+    {"name": "h_stage", "expression": "500*um", "description": "height of the stage [m]"},
+    {"name": "E_si", "expression": 169e9, "description": "Young's modulus along the leaves [Pa]"},
+    {"name": "nu_si", "expression": 0.22, "description": "Poisson ratio"},
+    {"name": "rho_si", "expression": 2330.0, "description": "density [kg/m^3]"},
+    {"name": "h_mesh", "expression": "10*um", "description": "triangle size [m]"},
+    {"name": "m_stage", "expression": "rho_si*w_stage*h_stage*t_plate", "description": "mass of the stage [kg]"},
+    {"name": "J_stage", "expression": "m_stage*(w_stage**2 + h_stage**2)/12", "description": "moment of inertia of the stage about its middle [kg m^2]"},
+    {"name": "m_leaf", "expression": "rho_si*L_leaf*h_leaf*t_plate", "description": "mass of a leaf [kg]"},
+    {"name": "k_sway", "expression": "2*E_si*t_plate*h_leaf**3/L_leaf**3", "description": "sway stiffness of both leaves [N/m]"},
+    {"name": "f_ref", "expression": "sqrt(k_sway/(m_stage + 26/35*m_leaf))/(2*pi)", "description": "sway frequency, beam theory [Hz]"}
+  ],
+  "domain": {"size_x": "d_leaf + h_leaf", "size_y": "L_leaf"},
+  "geometry": [
+    {"name": "left_leaf", "kind": "rectangle", "params": {"x0": 0.0, "x1": "h_leaf", "y0": 0.0, "y1": "L_leaf"}},
+    {"name": "right_leaf", "kind": "rectangle", "params": {"x0": "d_leaf", "x1": "d_leaf + h_leaf", "y0": 0.0, "y1": "L_leaf"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "silicon_leaf", "library": null,
+     "properties": {"youngs_modulus": "E_si", "poisson_ratio": "nu_si", "rho": "rho_si"}, "dispersion": null,
+     "selection": ["left_leaf", "right_leaf"]}
+  ],
+  "physics": [
+    {
+      "name": "solid",
+      "type": "solid_mechanics",
+      "settings": {"discretization": "quadratic", "out_of_plane": "plane_stress", "thickness": "t_plate"},
+      "features": [
+        {"name": "ground", "type": "fixed", "selection": ["y_lo"], "params": {}, "enabled": true},
+        {"name": "stage", "type": "rigid_connector", "selection": ["y_hi"],
+         "params": {"mass": "m_stage", "mass_centre_y": "L_leaf + h_stage/2", "inertia_z": "J_stage"}, "enabled": true},
+        {"name": "modes", "type": "resonance_table", "selection": [], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_mesh", "mesher": "builtin"}
+  ],
+  "study": {"type": "eigenfrequency", "settings": {"n_resonances": 2},
+            "stored_fields": ["solid.u_abs", "solid.u_x", "solid.u_y"],
+            "sweep": {"parameter": "L_leaf", "values": [600e-6, 800e-6, 1000e-6]}},
+  "derived_values": [
+    {"name": "f_sway", "expression": "frequency", "selection": [], "operation": "min", "source": "solid.modes",
+     "reference": "f_ref", "tolerance": 1e-2}
+  ],
+  "analytic_curves": []
+}

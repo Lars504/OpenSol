@@ -89,6 +89,7 @@ class ElasticFEMSystem3D(DirectElasticSystem):
         self._material = None                # (n_elements, 6, 6) of the last assembly (the caller keeps it unchanged)
         self._static_operator = None         # PML: real unstretched K of the static solves (lazy, per assembly)
         self._periodic_static = None         # Bloch: (P, kept) of the phase-1 static cell (lazy, per assembly)
+        self.prolongation = None             # rigid connectors: CSR x = P x_r of the last assembly (not Bloch cells)
 
     # ---- interfaces ----
     def split_interfaces(self, facets, elements) -> None:
@@ -187,6 +188,9 @@ class ElasticFEMSystem3D(DirectElasticSystem):
         active = np.zeros(self.n_dofs, dtype=bool)
         active[full.element_dofs[solid].ravel()] = True
         self.active = active
+        if self.connectors:
+            self._place_connectors(np.where(active, np.arange(self.n_dofs), -1), full.dof_points(),
+                                   self.held & active[:, None])
         self._check_rigid_modes(self.held & active[:, None])
         self.assembly_seconds = ({} if defer_operator else {'stiffness K': assembled - started})
         self.assembly_seconds['rigid-mode check'] = time.perf_counter() - assembled
@@ -194,6 +198,7 @@ class ElasticFEMSystem3D(DirectElasticSystem):
         if not (free.any() or self.all_held_allowed):
             raise ValueError(f'{self.label()}: every displacement is held, nothing is solved')
         self.free = free
+        self._eliminate_connectors()
         self._solution = None   # factorised by the first solve (an eigenfrequency study never factorises K alone)
         self.unknown = self.fixed_values().reshape(-1, COMPONENTS)
         self.operator_dirty = False
@@ -244,8 +249,8 @@ class ElasticFEMSystem3D(DirectElasticSystem):
         """A Bloch cell (any phase): (P, kept) of the phase-1 periodic static cell (the relaxed prestress is periodic:
         the pencils' phase is that of the vibration, not of the static state), with gauge pins on its free rigid
         motions (built at first use per assembly)."""
-        if self.bloch is None:
-            return None
+        if self.bloch is None:   # rigid connectors: x = P x_r, every column kept
+            return (self.prolongation, None) if self.connectors else None
         if self._periodic_static is None:
             self._require_assembled()
             cell = bloch_cell_3d(self.full, self.bloch.periodic, (0.0, 0.0, 0.0))
@@ -294,8 +299,11 @@ class ElasticFEMSystem3D(DirectElasticSystem):
         return np.concatenate(pins) if pins else np.zeros(0, dtype=np.int64)
 
     def fixed_values(self) -> np.ndarray:
-        """Flat (3 n_dofs,) held values on the held active dofs, 0 elsewhere."""
-        return np.where(self.held & self.active[:, None], self.held_values, 0.0).reshape(-1)
+        """Flat (3 n_dofs,) held values on the held active dofs and prescribed connector motions, 0 elsewhere."""
+        values = np.where(self.held & self.active[:, None], self.held_values, 0.0).reshape(-1)
+        for connector in self.connectors:
+            connector.add_prescribed(values)
+        return values
 
     def _reaction_mask(self, dof_mask) -> np.ndarray:
         return np.asarray(dof_mask, dtype=bool) & self.held & self.active[:, None]
@@ -310,7 +318,11 @@ class ElasticFEMSystem3D(DirectElasticSystem):
         """Host CSR consistent mass of the solid elements (density per mesh element [kg/m^3]); with `pml` the shell's
         part weighted by the stretch Jacobian s_x s_y s_z (complex)."""
         if self.pml is None:
-            return assemble_elastic_mass_3d(self.full, density, elements=self.solid)
+            mass = assemble_elastic_mass_3d(self.full, density, elements=self.solid)
+            if self.connectors:   # with the point masses they carry
+                from .rigid_connector import with_connector_masses
+                return with_connector_masses(mass, self.connectors)
+            return mass
         window = self.mesh.window_elements()
         density = np.asarray(density, dtype=np.float64)
 
@@ -340,7 +352,8 @@ class ElasticFEMSystem3D(DirectElasticSystem):
         """Per solid region (solid elements joined through shared dofs and the periodic partners of bloch): (member
         scalar dofs, null basis (6, r) of its free rigid motions (t, w) at the scaled points (x - centroid) / scale,
         centroid, scale); the 6 x 6 Gram matrix of the rows (e_a, x~ x e_a) at its held dofs plus the rows the periodic
-        axes exclude (bloch3d.rigid_rows) and those of springs to ground (bonded interface layers join regions); r = 0:
+        axes exclude (bloch3d.rigid_rows) and those of springs to ground and of prescribed connector motions (bonded
+        interface layers and rigid connectors join regions); r = 0:
         none free, a region without any support or periodic axis: all 6."""
         from scipy.sparse import coo_matrix
         from scipy.sparse.csgraph import connected_components
@@ -355,6 +368,8 @@ class ElasticFEMSystem3D(DirectElasticSystem):
             joined = [term.joined_dofs() for term in self.surface_terms]
             first = np.concatenate([first, *(pair[0] for pair in joined)])
             second = np.concatenate([second, *(pair[1] for pair in joined)])
+        for connector in self.connectors:   # joins the regions of its nodes
+            first, second = (np.concatenate(parts) for parts in zip((first, second), connector.joined_dofs()))
         springs = [rows for rows in (term.support_rows() for term in self.surface_terms) if rows is not None]
         graph = coo_matrix((np.ones(first.size, dtype=np.int8), (first, second)), shape=(self.n_dofs, self.n_dofs))
         _, labels = connected_components(graph, directed=False)
@@ -369,10 +384,12 @@ class ElasticFEMSystem3D(DirectElasticSystem):
             node = members[node]
             spring = [(at[labels[anchor] == labels[members[0]]], along[labels[anchor] == labels[members[0]]])
                       for anchor, at, along in springs]
+            guides = [connector for connector in self.connectors
+                      if labels[connector.anchor] == labels[members[0]] and not connector.free.all()]
             position = points[node] if node.size else points[members]
             centroid = position.mean(axis=0)
             scale = float(np.sqrt(np.mean(np.sum((position - centroid) ** 2, axis=1)))) or 1.0
-            if node.size == 0 and not periodic_rows.size and not any(len(along) for _, along in spring):
+            if node.size == 0 and not (periodic_rows.size or guides) and not any(len(along) for _, along in spring):
                 yield members, np.eye(6), centroid, scale
                 continue
             relative = (points[node] - centroid) / scale
@@ -383,6 +400,9 @@ class ElasticFEMSystem3D(DirectElasticSystem):
             if spring:
                 rows = np.concatenate([rows, *(np.hstack([along, np.cross((at - centroid) / scale, along)])
                                                for at, along in spring)])
+            if guides:   # the prescribed components of rigid connectors
+                rows = np.concatenate([rows, *(math.sqrt(max(node.size, 1)) * connector.guide_rows(centroid, scale)
+                                               for connector in guides)])
             eigenvalues, eigenvectors = np.linalg.eigh(rows.T @ rows)
             threshold = RIGID_RANK_TOLERANCE * eigenvalues[-1]
             yield members, eigenvectors[:, eigenvalues <= threshold], centroid, scale

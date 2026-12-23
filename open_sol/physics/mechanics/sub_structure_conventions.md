@@ -592,8 +592,9 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   the stretch too, or the shell reflects. Mixed + PML stays refused (V22: `mixed_elasticity3d` has no stretched form);
   modal reduced sweeps refused (complex pencil). The sweep reflection check is `definition_common.pml_sweep_issues`
   (both definitions); the estimators count K / M complex with a PML (`_complex_response_factor`, `stretched=`).
-- Not built: stationary / time_dependent steps of a Bloch cell or a PML (`step` refuses them); piezoelectric with
-  periodic axes and a PML together, stress_stiffening, driven Bloch cells or time steps (triangles have them).
+- Not built: stationary / time_dependent steps of a Bloch cell or a PML (`step` refuses them; only the unit strains of
+  effective_properties run on a cell: section "Effective properties of a unit cell"); piezoelectric with periodic axes
+  and a PML together, stress_stiffening, driven Bloch cells or time steps (triangles have them).
 - Static state of a PML / Bloch cell (only `solve_static_state`, the prestress of the pencils): every static path goes
   through the `DirectElasticSystem` hooks `_static_matrix()` (PML: `static_operator`, the unstretched real K of every
   solid element; `operator` stays the stretched pencil K) and `_periodic_layout()` (Bloch, any k: the phase-1 cell
@@ -707,6 +708,38 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   neighbour, hence only on outer faces and lasting domains.
 - The shown displacement of a film counts from the drawing and contains the extension at birth, a free choice away from
   the face it was laid on: test stresses, or the shape of a lasting domain or of that face.
+
+## Effective properties of a unit cell (feature effective_properties; `effective_cell.py`, `definition_effective_cell.py`; tetrahedra)
+- Equations, the two choices at open faces and Levin's shortcut for the expansion: file header. `EffectiveCell.solve`
+  replaces the whole static solve (`_static_solve`), so no load, support or initial stress of the solid enters; the
+  feature whitelist `_COMPATIBLE` and `_refused` keep them out. A new kind of load needs an entry there.
+- Averages are over the box (`mesh.window`), voids included, and are nodal work `load . (E x)`, never sums over element
+  volumes: only that is exact on curved elements and equals the mean stress.
+- `bloch3d.rigid_rows` takes the rotations of a periodic cell as excluded, whether or not the solid continues across the
+  faces: a loose piece leaves K singular. `EffectiveCell._check_pieces` finds such pieces and a solid that meets a
+  periodic face opposite a void (`bloch_prolongation` holds it at 0 there); the modes and the prestress state of a Bloch
+  cell have neither check.
+- The exported file has the material's property names; shear expansion has none and is left out with a warning.
+- Not built: triangles (a plane cell gives only part of C: draw a slice one or two elements thick, periodic along it),
+  piezoelectric constants, viscoelastic or temperature-dependent cells.
+
+## Rigid connectors (feature rigid_connector; `rigid_connector.py`, `definition_rigid_connector.py`; triangles and tetrahedra)
+- Exact elimination x = P x_r + prescribed motion: `system.prolongation` (free dofs, then the free motions of each
+  connector) with `system.free` already without the connector nodes. Whoever solves on the system takes both:
+  `_static_correction` (through `_periodic_layout`), `ModalPencil(prolongation=)`, `HarmonicSystem(column_map=)` with
+  free = every column. Code that slices K by `system.free` alone would drop the connector without a word: refuse
+  (`_refuse_connectors`) or use P.
+- `prolongation` is also the axis tie of azimuthal orders and exclusive with it and with Bloch cells; the refused
+  settings are listed twice, `connector_issues` (validation) and `refused_by_solid` (every `_assemble`).
+- A node follows one body: nodes shared with a support, a symmetry plane or another connector raise in `attach` (faces
+  that only touch along an edge too). So a connector cannot reach a mirror plane.
+- The unknowns are scaled (rotations by the rms distance); `basis`, `scale` and the reference point belong to one
+  assembly. Loads and point masses are spread over the nodes so that the resultant is exact, and in 2D divided by
+  `depth` (the thickness), as the system is per metre.
+- Point masses are in `system.mass`, so modes, frequency response and acceleration_load see them; a spinning mass would
+  need the spin softening too: refused with centrifugal_load.
+- stress_stiffening and buckling are refused: nodal forces that turn with the body add a second-order term that
+  K_sigma of the elements does not have.
 
 ## Linear buckling (study linear_buckling, `buckling.py`, `definition_buckling.py`; triangles and tetrahedra)
 - `FEMSolidCommon.solve_buckling` runs `solve_static_state(True)` (whatever stress_stiffening says) and reads K_sigma

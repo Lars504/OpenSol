@@ -36,6 +36,7 @@ PML_FACE_CONSEQUENCE = ('the hold or load acts at the interface between the soli
                         'straight into the layer')
 SUPPORT_FEATURES = frozenset({'fixed', 'roller', SYMMETRY_FEATURE, 'displacement', 'fixed_domain',
                               'prescribed_displacement_domain', 'spring_support'})
+RIGID_CONNECTOR_FEATURE = 'rigid_connector'   # its prescribed components hold the solid too (support_holders)
 LOAD_FEATURES = frozenset({'boundary_load', 'body_force', 'temperature_change', 'acceleration_load',
                            'centrifugal_load'})
 BACKGROUND_STUDY = STATIONARY_STUDY       # the background study of the modal / response studies
@@ -594,10 +595,11 @@ def outer_faces(vctx, feature, faces) -> list:
 
 
 def support_holders(vctx, physics_spec, held_components):
-    """{(face or object, axis): [feature names]} of the enabled support features (held_components(vctx, feature))."""
+    """{(face or object, axis): [feature names]} of the enabled support features and rigid connectors
+    (held_components(vctx, feature))."""
     holders = {}
     for feature in physics_spec.features:
-        if feature.enabled and feature.type in SUPPORT_FEATURES:
+        if feature.enabled and (feature.type in SUPPORT_FEATURES or feature.type == RIGID_CONNECTOR_FEATURE):
             for key in held_components(vctx, feature):
                 holders.setdefault(key, []).append(feature.name)
     return holders
