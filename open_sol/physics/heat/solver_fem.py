@@ -14,6 +14,8 @@ from ...fem.diffusion import EdgeCondition, FEMDiffusionPhysicsBase, coefficient
 from ...fem.indicators import diffusion_indicator
 from ...fem.renderer import FEMFieldRenderer
 from ..em.index_reference import record_reference_index
+from .contact_layers import (CONTACT_TOLERANCE, ContactLaw, InterfaceTemperatures, constant_conductance,
+                             contact_stream, contact_unconverged)
 from .fields import heat_state
 from .materials import THERMAL_SCHEMA
 from .renderer import FEM_FIELD_INFOS
@@ -72,8 +74,11 @@ class FEMHeatMixin:
         self.phase_iterations = 0     # enthalpy Newton solves beyond the first of each step (work counter)
         # contact layers (add_contact_layer; fem.interface_layers): per layer {'facets', 'inside', 'outside' (mesh
         # elements per facet), 'h', 'version', 'handle' (system interface handle, None until finalize registers it),
-        # 'traces' (the cached result traces of contact_layer_totals)}
+        # 'traces' (the cached traces of _layer_traces), 'law' (a contact_layers.ContactLaw h(T), else None) and
+        # 'facet_h' (its value per facet at the last evaluation, read by the 'h' callable)}
         self._contact_layers = []
+        self._interface = InterfaceTemperatures()   # where the laws were last evaluated
+        self.contact_iterations = 0     # steady R(T) rounds of the contact layers solved (work counter)
         # S J of the THERMOELECTRIC_SLOT (float32 (d, n_elements) run backend), None until a currents_heat_peltier
         # transfer: the Peltier load int S T J . grad w, T of the values before the solve (lagged one solve)
         self._thermoelectric_flux = None
@@ -120,20 +125,32 @@ class FEMHeatMixin:
         # radiation: Newton-linearised at the current T (transient: lagged one step); steady: re-linearised and
         # re-solved until the radiating entities' T settles (each re-linearisation re-assembles: h changes)
         radiating = bool(self._radiation or self._s2s_sets)
-        iterations = RADIATION_MAX_ITERATIONS if (radiating and not transient) else 1
+        # contact layers with R(T): the temperatures of the step start (transient), iterated with the radiation (steady)
+        contacts_follow = any(layer['law'] is not None for layer in self._contact_layers)
+        contact_loop = contacts_follow and not transient
+        if contacts_follow and transient:
+            self._update_contacts()
+        iterations = RADIATION_MAX_ITERATIONS if ((radiating or contact_loop) and not transient) else 1
         log = active_log() if iterations > 1 else None
+        change = contact_change = 0.0
         for iteration in range(iterations):
+            if contact_loop:
+                contact_change = self._update_contacts(keep_settled=iteration > 0, accelerate=True)
+                if log is not None and iteration:
+                    log.add(contact_stream(self.name), iteration, contact_change)
             if radiating:
                 change, coldest = self._linearise_radiation(keep_settled=iteration > 0, accelerate=not transient)
                 if log is not None and iteration:
                     log.add(radiation_stream(self.name), iteration, change)
-                settled = iteration > 0 and change <= RADIATION_TOLERANCE
-                if transient or settled:   # the T of the last step / the settled solve
+            if radiating or contact_loop:
+                settled = (iteration > 0 and change <= RADIATION_TOLERANCE and contact_change <= CONTACT_TOLERANCE)
+                if radiating and (transient or settled):   # the T of the last step / the settled solve
                     check_radiating_temperature(self.name, coldest, 'boundaries')
                 if settled:
                     break
                 if iteration:
-                    self.radiation_iterations += 1
+                    self.radiation_iterations += int(radiating)
+                    self.contact_iterations += int(contact_loop)
             if transient and self._phase is not None:
                 self._solve_phase_change(time_step)   # assembles per Newton iterate
             else:
@@ -142,8 +159,10 @@ class FEMHeatMixin:
                     self._assemble(time_step)
                 self.system.solve(self._source(), self._thermoelectric_load())
         else:
-            if iterations > 1:
+            if iterations > 1 and radiating and not change <= RADIATION_TOLERANCE:
                 self.runtime_warnings.append(radiation_unconverged(self.name, iterations, 'boundaries'))
+            if iterations > 1 and contact_loop and not contact_change <= CONTACT_TOLERANCE:
+                self.runtime_warnings.append(contact_unconverged(self.name, iterations))
         self._publish()
         record_time = t + time_step if transient else t
         if transient:
@@ -365,6 +384,9 @@ class FEMHeatMixin:
         per element and time; materials: the k tensor of that solve (replaced, never written, per assembly)."""
         state = {'values': self.system.values.copy(), 'arrays': host_copies(self._solution_arrays()),
                  'time': self.time}
+        laws = [layer['facet_h'] for layer in self._contact_layers]   # replaced, never written in place
+        if any(values is not None for values in laws):
+            state['contacts'] = (laws, self._interface.point)
         if materials:
             state['flux_tensor'] = self._flux_tensor
         return state
@@ -375,6 +397,11 @@ class FEMHeatMixin:
         write_host_into(self.system.values, state['values'])
         write_host_copies(self._solution_arrays(), state['arrays'])
         self.time = state['time']
+        if 'contacts' in state:
+            laws, self._interface.point = state['contacts']
+            for layer, values in zip(self._contact_layers, laws):
+                if values is not None and not np.array_equal(values, layer['facet_h']):
+                    self._set_facet_conductance(layer, values)   # the operator the live solution has re-assembles
         if 'flux_tensor' in state:
             self._flux_tensor = state['flux_tensor']
         self._flux_stale = True
@@ -485,7 +512,8 @@ class FEMHeatMixin:
     # --- contact layers (feature contact_layer; fem.interface_layers) ------------
     def add_contact_layer(self, facets, h, inside=None) -> int:
         """Thin layer of conductance h [W/(m^2 K)] (a film's k_film / d, or 1 / R_c of a contact resistance; > 0: a
-        number or a callable f(points (k, q, d), facets (k,)), checked at every assembly) on interior mesh facets
+        number, a callable f(points (k, q, d), facets (k,)) checked at every assembly, or a contact_layers.ContactLaw
+        h(T) evaluated per facet at the mean T of its two traces, _update_contacts) on interior mesh facets
         (triangles: edges, tetrahedra: faces) across which T jumps: the flux h (T_in - T_out) crosses it, no heat is
         stored in it. inside: (k,) the mesh element on the 'in' side of each facet (heat flow > 0 leaves it; default
         the first of edge_elements / face_elements). Registered at finalize (system.add_interface_layer, sides grouped
@@ -503,16 +531,71 @@ class FEMHeatMixin:
                              'facet')
         facets, first = np.unique(facets, return_index=True)   # each facet once (the traces sum over them)
         inside = inside[first]
-        self._contact_layers.append({'facets': facets, 'inside': inside, 'outside': None,
-                                     'h': _contact_coefficient(self.name, h), 'version': 0, 'handle': None,
-                                     'traces': None})
+        layer = {'facets': facets, 'inside': inside, 'outside': None, 'version': 0, 'handle': None, 'traces': None}
+        self._set_layer_conductance(layer, h)
+        self._contact_layers.append(layer)
         return len(self._contact_layers) - 1
+
+    def _set_layer_conductance(self, layer, h) -> None:
+        """The layer's 'h' for the assembly, 'law' and 'facet_h' of a conductance h of any accepted form."""
+        law = h if isinstance(h, ContactLaw) else None
+        # read on the traces of the coefficient still in place
+        temperature = self._facet_temperature(layer) if law is not None and layer['handle'] is not None else None
+        layer['law'], layer['facet_h'] = law, None
+        if law is None:
+            layer['h'] = _contact_coefficient(self.name, h)
+            return
+
+        def facet_conductance(points, facets):   # 'facets' stays sorted and unique; the assembly asks for its own
+            return layer['facet_h'][np.searchsorted(layer['facets'], facets)][:, None]
+        layer['h'] = facet_conductance
+        if temperature is not None:
+            layer['facet_h'] = law(temperature)
+            self._interface = InterfaceTemperatures()
+
+    def _set_facet_conductance(self, layer, values) -> None:
+        """New per-facet values of a layer with a law; its term is re-assembled."""
+        layer['facet_h'] = values
+        layer['version'] += 1
+        self.system.set_interface_coefficient(layer['handle'], layer['h'])
+
+    def _facet_temperature(self, layer) -> np.ndarray:
+        """Mean interface temperature T_m = (T_in + T_out) / 2 [K] per facet, the facet averages of the two traces;
+        before the first assembly the mean of the two elements' T."""
+        if self._contact_trace_map() is None or self._assembled_time_step is None:
+            return self._facet_element_temperature(layer)
+        inner, outer, unit, _ = self._layer_traces(layer)
+        values = self.system.values
+        return self.T0 + 0.5 * np.sum(unit * (values[inner] + values[outer]), axis=1) / np.sum(unit, axis=1)
+
+    def _facet_element_temperature(self, layer) -> np.ndarray:
+        """Mean T [K] of the two elements beside each facet of a layer."""
+        element = np.asarray(to_host(self.T), dtype=np.float64)
+        return 0.5 * (element[layer['inside']] + element[layer['outside']])
+
+    def _update_contacts(self, keep_settled=False, accelerate=False) -> float:
+        """ContactDiffusionSystem.update_contacts on the mesh facets: every law at the interface temperatures of the
+        current solution (or their Anderson point); returns their largest relative change."""
+        layers = [layer for layer in self._contact_layers if layer['law'] is not None]
+        temperature = np.concatenate([self._facet_temperature(layer) for layer in layers])
+        change = self._interface.change(temperature)
+        if keep_settled and change <= CONTACT_TOLERANCE:
+            return change
+        point = self._interface.advance(temperature, accelerate and keep_settled)
+        start = 0
+        for layer in layers:
+            count = layer['facets'].size
+            values = layer['law'](point[start:start + count])
+            start += count
+            if not np.array_equal(values, layer['facet_h']):
+                self._set_facet_conductance(layer, values)
+        return change
 
     def set_contact_coefficient(self, handle, h) -> None:
         """New conductance h [W/(m^2 K)] (> 0) of an add_contact_layer handle (same facets): re-assembled at the next
         step (a reused sweep build of a contact_layer feature)."""
         layer = self._contact_layers[handle]
-        layer['h'] = _contact_coefficient(self.name, h)
+        self._set_layer_conductance(layer, h)
         layer['version'] += 1
         if layer['handle'] is not None:
             self.system.set_interface_coefficient(layer['handle'], layer['h'])
@@ -531,16 +614,20 @@ class FEMHeatMixin:
         layer = self._contact_layers[handle]
         if layer['handle'] is None:
             raise RuntimeError(f"heat '{self.name}': contact layer {handle} is registered at finalize")
-        trace_map = self._contact_trace_map()
-        cached = layer['traces']
-        if cached is None or cached[0] is not trace_map or cached[1] != layer['version']:
-            cached = (trace_map, layer['version']) + self._contact_traces(trace_map, layer)
-            layer['traces'] = cached
-        _, _, inner, outer, unit, weighted = cached
+        inner, outer, unit, weighted = self._layer_traces(layer)
         values = self.system.values
         jump = values[inner] - values[outer]
         scale = self.ring_angle if getattr(self, 'axisymmetric', False) else 1.0
         return float(np.sum(weighted * jump)) * scale, float(np.sum(unit * jump)) / float(np.sum(unit))
+
+    def _layer_traces(self, layer) -> tuple:
+        """_contact_traces of a registered layer, cached per assembly map and coefficient version."""
+        trace_map = self._contact_trace_map()
+        cached = layer['traces']
+        if cached is None or cached[0] is not trace_map or cached[1] != layer['version']:
+            cached = (trace_map, layer['version'], self._contact_traces(trace_map, layer))
+            layer['traces'] = cached
+        return cached[2]
 
     def _register_contact_layers(self) -> None:
         """system.add_interface_layer of every contact layer not yet registered, sides grouped on the window elements
@@ -568,6 +655,8 @@ class FEMHeatMixin:
             claimed[facets] = True
             layer['facets'], layer['inside'] = facets, inside
             layer['outside'] = np.where(pairs[:, 0] == inside, pairs[:, 1], pairs[:, 0])
+            if layer['law'] is not None:
+                layer['facet_h'] = layer['law'](self._facet_element_temperature(layer))   # no copies yet
             layer['handle'] = system.add_interface_layer(facets, layer['h'], elements=elements)
         split = system.interface_split
         if self._phase is not None and split is not None:   # a copy carries its original node's transition
@@ -836,8 +925,4 @@ def _contact_coefficient(name, h):
                                  'finite and > 0 (thickness, k_film and R_c must stay > 0)')
             return values.astype(np.float64, copy=False)
         return checked
-    value = float(h)
-    if not (math.isfinite(value) and value > 0.0):
-        raise ValueError(f"heat '{name}': a contact layer needs a conductance h > 0 (k_film / d or 1 / R_c, both > 0), "
-                         f'got {value!r}')
-    return value
+    return constant_conductance(name, h)

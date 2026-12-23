@@ -84,7 +84,7 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
   Phase change runs there unchanged (heat_fluid FEM is always P1, so `_validate_phase_change`'s linear-element rule
   checks only types with a discretization setting): its lumped capacity and the convection are separate assembly
   terms, and `reduced_residual` (the step halving) reads the reduced operator including `extra_operator`.
-- contact_layer (triangles / tetrahedra; `FEMHeatMixin.add_contact_layer`, fem sub file "Interface layers"): the
+- contact_layer on element meshes (`FEMHeatMixin.add_contact_layer`, fem sub file "Interface layers"): the
   apply only records facets and their 'in' elements; `finalize` registers every layer with
   `system.add_interface_layer` before its first assembly, because the sides are grouped on the window elements that
   conduct after the dynamic material updates' `apply_now` (a k(T) material is not yet painted at apply) and every
@@ -92,14 +92,28 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
   copy dof ids) between a contact_layer apply and finalize, and a full-numbering array the solver keeps (the phase
   change `centre` / `width`) is extended by the copies there: a new one must be too. Outline facets on the window
   edge or beside a k = 0 element are dropped at finalize; a layer bordering an element whose k later drops to 0
-  raises at assembly (one solved side). h is constant per layer (a sweep parameter follows through
-  `set_contact_coefficient`); a k(T) film would re-set it per nonlinear iteration (the system keeps the term while
-  the coefficient object and version repeat). Its scalars (`ContactLayer.feature_scalars`) read cached traces keyed
-  on the assembly map (2D `system.dofs`, 3D `system.full`) and the coefficient version, and take the mirror
+  raises at assembly (one solved side). A constant h follows a sweep parameter through
+  `set_contact_coefficient`; a h(T) re-sets its per-facet values per steady round / transient step (the system keeps the
+  term while the coefficient object and version repeat). Its scalars (`ContactLayer.feature_scalars`) read cached
+  traces keyed on the assembly map (2D `system.dofs`, 3D `system.full`) and the coefficient version, and take the mirror
   touch_factor of the planes the facets reach. heat_fluid excludes the feature (its convection operator and scalar
   outputs are not wired). A radiating facet that meets the layer at its rim reads T on its conducting element's side
   (`_entity_rise`), never by node id (the originals may be the other block's). Covered by
-  `examples/heat/contact_resistance_slabs` (2D flow and jump) and `heat_contact_layer_gap_radiation` (both meshes).
+  `examples/heat/contact_resistance_slabs` (2D flow and jump), `heat_contact_layer_gap_radiation` (both meshes) and
+  `heat_contact_layer_slabs` (every mesh kind, h(T)).
+- contact_layer on tensor meshes (`contact_layers.ContactDiffusionSystem`, the system of every HeatPhysics; without a
+  layer it is DiffusionSystem itself): the layer sits on cell faces; an assembly scales the face area by s = r / (r + R)
+  so core's series formula gives A / (r_l + R + r_u), then restores the plain `FaceGeometry` (flux densities divide by
+  true areas). Every later reader takes the kept face conductances, so anything new that rebuilds a face conductance
+  from k and the geometry (as heat_fluid's `convection_rows`, refused) would lose the layer. The fused re-assembly is
+  off (`_fused_pattern`). Held cells: the value sits on the face, so the layer lies outside a held object (element
+  meshes: a held outline holds both sides). Refused: k_xy, cut cells, a layer on the angle-wrap seam, design regions.
+- A contact resistance of T (`contact_layers.ContactLaw`, both meshes) is read at the mean interface temperature
+  (T_in + T_out) / 2 per face / facet, not at cell values: steady rounds share the radiation loop (each has its own
+  tolerance and warning), a transient step reads it once, before the capacity refresh. The law validates its own
+  values (finite, > 0); the point and the resistances in use are part of `solution_state`.
+- The staircase check of tensor contact layers (`definition_contact_layers.staircase_factor`) compares exposed cell faces
+  with the smoothed outline of `perimeter_weights`: one cell thin or one cell stepped parts count as aligned.
 - The 'velocity' slot value (tensor and FEM) is ONE float32 array (n_axes + 1, *cells): the components, then the
   flowing row (> 0.5 = fluid); one array so relaxed / Anderson stationary loops can mix it (`velocity_slot_parts`).
   `velocity_axes` (2 / 3) is what fluid_heat_fluid_velocity checks against the flow.

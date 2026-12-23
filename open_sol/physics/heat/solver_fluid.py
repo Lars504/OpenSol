@@ -219,6 +219,11 @@ class HeatFluidPhysics(HeatPhysics):
         self.velocity_given[window] |= mask_window
         self.system.operator_dirty = True
 
+    def add_contact_layer(self, masks, h) -> int:
+        """Refused: convection_rows fits its face fluxes to the conductance of the two half cells alone."""
+        raise NotImplementedError(f"heat_fluid '{self.name}': contact layers are available in heat only (the "
+                                  'convection scheme does not include their resistance)')
+
     @property
     def velocity_axes(self) -> int:
         """Velocity components the 'velocity' slot takes (2 planar, 3 in 3D)."""

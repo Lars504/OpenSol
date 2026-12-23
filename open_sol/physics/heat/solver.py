@@ -9,7 +9,7 @@ from ...core.box_values import BoxValues
 from ...core.constants import DTYPE, STEFAN_BOLTZMANN
 from ...core.cut_cells import locate_held_edges
 from ...core.fv_adjoint import DiffusionDesignMixin
-from ...core.fv_diffusion import DiffusionPhysicsBase, DiffusionSystem, host_copies, write_host_copies
+from ...core.fv_diffusion import DiffusionPhysicsBase, host_copies, write_host_copies
 from ...core.iteration_log import IterationStream, active_log
 from ...core.kernels import twin
 from ...solvers.line_block import LineBlockSolver
@@ -17,6 +17,8 @@ from ...solvers.sparse_direct import SparseDirectSolver
 
 from .fields import TemperatureField2D, TemperatureField3D, heat_state
 from .boundaries import HeatBoundaryConfig
+from .contact_layers import (CONTACT_TOLERANCE, ContactDiffusionSystem, ContactLaw, constant_conductance,
+                             contact_stream, contact_unconverged)
 from ..em.index_reference import record_reference_index
 from .materials import THERMAL_SCHEMA
 from .renderer import HeatRenderer
@@ -185,7 +187,7 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
         check_time_settings(time_mode, time_step)
         # precision, tol and max_iter are validated by the DiffusionSystem below (a linear_solver replaces them)
 
-        system = DiffusionSystem(
+        system = ContactDiffusionSystem(   # DiffusionSystem itself without a contact layer
             domain, precision, float(tol), int(max_iter),
             label=lambda: f"heat '{self.name}'", unknown_name='temperature',
             anchor_text=ANCHOR_TEXT.format(boundary='boundary', held='cell'), remedy_text=REMEDY_TEXT,
@@ -205,7 +207,8 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
         # T of the linearisation] (device arrays of the system dtype; float64 values)
         self._radiation = []
         self.radiation_iterations = 0   # steady re-linearisations solved (work counter)
-        self.runtime_warnings = []      # append-only study log (an unconverged radiation / phase-change loop)
+        self.contact_iterations = 0     # steady R(T) rounds of the contact layers solved (work counter)
+        self.runtime_warnings = []      # append-only study log (an unconverged radiation / contact / phase-change loop)
         # phase change (add_phase_change; transient steps only): {'cells' flat window, 'grid_cells' flat full grid,
         # 'centre' T_pc, 'width' dT, 'latent' L} per-cell device arrays (float64), the window bool 'mask'; None = none
         self._phase = None
@@ -282,6 +285,12 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
             raise ValueError(f"heat '{self.name}': transient step needs dt > 0, got {dt}")
 
         system = self.system
+        # contact layers with R(T): the mean interface temperature of the step start (transient, lagged as k(T)); a
+        # steady solve iterates it together with the radiation below
+        contacts_follow = system.contacts_follow_temperature
+        if contacts_follow and transient:
+            self._current_rise()   # resync a stale rise: the layers read it
+            system.update_contacts(self.T0)
         capacity_changed = transient and (self._capacity_stale or solve_time_step != self._assembled_time_step)
         # only rho / cp or the step length changed: replace C/dt (False: no transient assembly yet, or the cells it
         # pins / anchors changed)
@@ -293,20 +302,29 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
         # re-solved until the radiating cells' T settles (the settled linearisation is not written: the system stays
         # the solved one, so heat_balance can judge it)
         radiating = bool(self._radiation or self._s2s_sets)
-        iterations = RADIATION_MAX_ITERATIONS if (radiating and not transient) else 1
+        contact_loop = contacts_follow and not transient
+        iterations = RADIATION_MAX_ITERATIONS if ((radiating or contact_loop) and not transient) else 1
         log = active_log() if iterations > 1 else None
+        change = contact_change = 0.0
         for iteration in range(iterations):
+            if contact_loop:
+                self._current_rise()
+                contact_change = system.update_contacts(self.T0, keep_settled=iteration > 0, accelerate=True)
+                if log is not None and iteration:
+                    log.add(contact_stream(self.name), iteration, contact_change)
             if radiating:
                 change, coldest = self._linearise_radiation(keep_settled=iteration > 0, accelerate=not transient)
                 if log is not None and iteration:
                     log.add(radiation_stream(self.name), iteration, change)
-                settled = iteration > 0 and change <= RADIATION_TOLERANCE
-                if transient or settled:   # the T of the last step / the settled solve
+            if radiating or contact_loop:
+                settled = (iteration > 0 and change <= RADIATION_TOLERANCE and contact_change <= CONTACT_TOLERANCE)
+                if radiating and (transient or settled):   # the T of the last step / the settled solve
                     check_radiating_temperature(self.name, coldest, 'cells')
                 if settled:
                     break
                 if iteration:
-                    self.radiation_iterations += 1
+                    self.radiation_iterations += int(radiating)
+                    self.contact_iterations += int(contact_loop)
             if (radiating and system.operator_dirty and solve_time_step == self._assembled_time_step
                     and not (transient and self._capacity_stale)):
                 system.refresh_diagonal()   # only the losses changed: no re-assembly when it succeeds
@@ -319,8 +337,10 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
                 system.build_rhs(self._Q_window, self._applied_source_window)
                 system.solve()
         else:
-            if iterations > 1:
+            if iterations > 1 and radiating and not change <= RADIATION_TOLERANCE:
                 self.runtime_warnings.append(radiation_unconverged(self.name, iterations, 'cells'))
+            if iterations > 1 and contact_loop and not contact_change <= CONTACT_TOLERANCE:
+                self.runtime_warnings.append(contact_unconverged(self.name, iterations))
         _rise_to_temperature(system.unknown2d, self.T0, self._T_window)
         self._extend_into_pml()
 
@@ -385,6 +405,8 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
             return 'radiation makes the steady solve nonlinear, which the adjoint does not cover'
         if self.time_mode == 'transient':
             return 'the adjoint covers the steady solve only (time_mode stationary)'
+        if self.system.has_contact_layers:
+            return 'the adjoint derivative of a face with a contact layer is not implemented'
         return None
 
     # --- heat-specific API (shared settings, set_face_bc, add_boundary_flux, probes: DiffusionPhysicsBase) ---
@@ -609,6 +631,37 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
         drive = self.xp.asarray(drive, dtype=system.dtype)
         system.add_cell_loss(s2s['cells'], conductance - s2s['conductance'], drive - s2s['drive'])
         s2s['conductance'], s2s['drive'] = conductance, drive
+
+    def add_contact_layer(self, masks, h) -> int:
+        """Contact layer of conductance h [W/(m^2 K)] (k_film / d or 1 / R_c: a number > 0, or a contact_layers.
+        ContactLaw h(T) at the mean interface temperature) on the cell faces of the outlines of `masks` (full-grid
+        bool arrays, one per object): heat (T_l - T_u) A / (r_l + 1 / h + r_u) per face, counted > 0 out of the first
+        mask holding exactly one of its two cells. Returns the handle of the methods below. ValueError for no face, a
+        face another layer has, and (at assembly) no face between two conducting cells."""
+        members = [self.system.window_mask(mask, 'contact layer') for mask in masks]
+        return self.system.add_contact_layer(members, self._contact_conductance(h))
+
+    def set_contact_coefficient(self, handle, h) -> None:
+        """New conductance h (as add_contact_layer) of a layer: re-assembled at the next step (a reused sweep
+        build)."""
+        self.system.set_contact_conductance(handle, self._contact_conductance(h))
+
+    def contact_layer_totals(self, handle) -> tuple:
+        """(heat flow out of the 'in' side [W; planar 2D: W/m; axisymmetric: the whole ring], area-weighted mean jump
+        T_in - T_out [K]) of the last solve. Mirror images are the caller's (contact_layer_reached_faces)."""
+        return self.system.contact_layer_totals(handle)
+
+    def contact_layer_reached_faces(self, handle) -> set:
+        """The outer faces ('x_lo', ...) the rim of a layer touches."""
+        return self.system.contact_layer_reached_faces(handle)
+
+    def _contact_conductance(self, h):
+        if not isinstance(h, ContactLaw):
+            return constant_conductance(self.name, h)
+        if self.system.azimuthal_order:
+            raise ValueError(f"heat '{self.name}': a temperature-dependent contact resistance needs azimuthal_order 0 "
+                             '(at an order m != 0 the unknown is the amplitude of cos(m phi), not a temperature)')
+        return h
 
     def add_heat_source(self, mask, Q) -> None:
         """Add Q [W/m^3] (scalar or full-grid array) to Q_ext on window cells under mask; 3D: also an (nx, ny, 1)
