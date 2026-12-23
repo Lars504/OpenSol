@@ -104,12 +104,18 @@ HALL_FEATURE_TYPE = FeatureType(
             _flux_param('B_z', 'z', 'Planar 2D: out of the plane. Axisymmetric: B_phi, around the axis.'),
             _factor_param('hall_factor_n', 'electrons'), _factor_param('hall_factor_p', 'holes')),
     summary='A magnetic field pushes electrons and holes sideways: Hall voltage, magnetoresistance and carriers piling '
-            'up at one edge, in Hall sensors, magnetotransistors and magnetodiodes.',
+            'up at one edge, in Hall sensors, magnetotransistors and magnetodiodes. A voltmeter shows the difference '
+            'of the quasi-Fermi potentials of the two edges; the electric potential alone gives too small a Hall '
+            'voltage.',
     description='Per carrier J = (J0 + J0 x b + (b . J0) b) / (1 + b^2), J0 the drift and diffusion current without a '
                 'field, b = mu_s B, mu_s = + hall_factor_p mu_p for holes and - hall_factor_n mu_n for electrons (the '
                 'mobility of each element incl. doping_dependent_mobility and temperature_laws). Exact in B for this '
                 'law (one relaxation time per carrier, no quantisation). J along +x and B along +z push both carriers '
-                'towards -y; a long n-type bar of thickness t has V(lower edge) - V(upper edge) = - r_n I B / (q n t). '
+                'towards -y; a long n-type bar of thickness t has phi_n(lower edge) - phi_n(upper edge) = - r_n I B / '
+                '(q n t). Read a Hall voltage at the probes from the quasi-Fermi potential of the majority carriers '
+                '(phi_n; phi_p in p-type), which a contact measures, never from V: the charge of the Hall field bends '
+                'V within a few Debye lengths of the edge, so V reads low (7 % in a bar 1 um wide with a Debye length '
+                'of 41 nm). '
                 'At a flat Fermi level no current flows in any field. Discretisation: Scharfetter-Gummel edge terms '
                 'with mu / (1 + b^2) plus the cross part of the current vector of each element, as fluxes between its '
                 'nodes, so contact currents, heat and charge balance stay exact; in Newton with the exact Jacobian, so '
