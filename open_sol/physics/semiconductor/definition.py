@@ -47,6 +47,7 @@ from .definition_interfaces import THERMIONIC_FEATURE, THERMIONIC_FEATURE_TYPE
 from .definition_light_emission import (LIGHT_FEATURE, LIGHT_PROFILE, light_memory_items, light_method_step,
                                         light_numpy_calls, light_scalar_names, photon_columns, photon_solves)
 from .definition_quantum_well import QUANTUM_WELL_FEATURE_TYPE, QUANTUM_WELL_FEATURES, well_scalar_names
+from .definition_surface_states import SURFACE_FEATURES, surface_scalar_names
 from .definition_surface_mobility import SURFACE_MOBILITY_FEATURE, SURFACE_MOBILITY_FEATURE_TYPE
 from .definition_tunneling import (LAGGED_RESOLVES_GUESS, NONLOCAL_TUNNELING_FEATURE, SCHOTTKY_FEATURE_TYPE,
                                    lagged_tunneling, schottky_feature, tunneling_issues)
@@ -396,6 +397,7 @@ def _scalar_outputs(settings_values, physics_spec):
         names.extend(THERMAL_SCALARS)
     names.extend(light_scalar_names(physics_spec))
     names.extend(well_scalar_names(physics_spec))
+    names.extend(surface_scalar_names(physics_spec))
     return tuple(names)
 
 
@@ -414,7 +416,10 @@ _SCALAR_OUTPUTS_HELP = (
     'modal_gain_<feature> (1/m; laser and '
     'amplifier), quantum_efficiency_<feature> (q x emitted photons / injected current) and, with travelling light, '
     'amplifier_gain_<feature> (output / input power). With a quantum_well feature transition_energy_<feature> (eV), '
-    'transition_wavelength_<feature> (m) and transparency_density_<feature> (1/m^3 of the wells). Example '
+    'transition_wavelength_<feature> (m) and transparency_density_<feature> (1/m^3 of the wells). '
+    'With a surface_recombination feature surface_current_<feature> (q x pairs recombining per second, A/m), with '
+    'interface_traps trapped_charge_<feature> (C/m) and trap_current_<feature> (q x electrons captured per second, '
+    'A/m): the whole device, x 2 per mirror plane. Example '
     'derived value {"name": "I_anode", "expression": "semiconductor_current_anode"}; a sweep of a contact voltage '
     'gives the I-V curve (with reuse_build each point continues from the previous state).')
 
@@ -1447,6 +1452,9 @@ _DESCRIPTION = (
     'meshes). Quantum confinement: quantum_correction density_gradient adds quantum potentials to the band edges next '
     'to insulators and in thin layers (outputs Lambda_n, Lambda_p; tensor meshes; fully coupled, also in the '
     'small-signal, transient and circuit solves). '
+    'Surfaces: interface_charge (fixed charge of an oxide), surface_recombination (velocities S_n, S_p) and '
+    'interface_traps (levels with their own occupation: charge, recombination and delay in the stationary, '
+    'small-signal and transient solves) on the faces to an insulator or the outer boundary. '
     'Stress: the coupling solid_semiconductor_stress takes the stress of a solid_mechanics physics on the same planar '
     'triangle mesh and gives band edge shifts (deformation potentials), a direction-dependent mobility '
     '(piezoresistance) and the polarisation charge of nitrides. '
@@ -1740,7 +1748,7 @@ def _features():
         NONLOCAL_TUNNELING_FEATURE,
         LIGHT_FEATURE,
         LIGHT_PROFILE,
-    ) + QUANTUM_WELL_FEATURES + circuit_features()
+    ) + SURFACE_FEATURES + QUANTUM_WELL_FEATURES + circuit_features()
 
 
 _FIELD_INFOS = tuple(SEMICONDUCTOR_FIELD_INFOS.values())
@@ -1802,6 +1810,7 @@ def _selftest_cases():
     from .selftests_small_signal import SMALL_SIGNAL_SELFTEST_CASES
     from .selftests_statistics import STATISTICS_SELFTEST_CASES
     from .selftests_surface_mobility import SURFACE_MOBILITY_SELFTEST_CASES
+    from .selftests_surface_states import SURFACE_STATES_SELFTEST_CASES
     from .selftests_tetrahedra import TETRAHEDRA_SELFTEST_CASES
     from .selftests_transient import TRANSIENT_SELFTEST_CASES
     from .selftests_tunneling import TUNNELING_SELFTEST_CASES
@@ -1811,7 +1820,7 @@ def _selftest_cases():
             + TUNNELING_SELFTEST_CASES + TETRAHEDRA_SELFTEST_CASES + LIBRARY_MATERIAL_SELFTEST_CASES
             + SELF_HEATING_SELFTEST_CASES + MOVING_TEMPERATURE_SELFTEST_CASES + CIRCUIT_SELFTEST_CASES
             + LIGHT_EMISSION_SELFTEST_CASES + LIGHT_EMISSION_3D_SELFTEST_CASES + DENSITY_GRADIENT_SELFTEST_CASES
-            + QUANTUM_WELL_SELFTEST_CASES)
+            + QUANTUM_WELL_SELFTEST_CASES + SURFACE_STATES_SELFTEST_CASES)
 
 
 def register(registry):

@@ -14,6 +14,8 @@ AC voltages are the circuit's phasors."""
 # Generation: a modulation dG of the pair generation puts +V dG on both free carrier rows. Circuit: the solution is x =
 # x_0 + sum_k V_k x_k, x_0 for the prescribed drives (driven terminals at 0) and x_k for 1 V on driven terminal k, so
 # the device is I = I_0 + Y V at its driven terminals; the circuit linearised at the operating point closes it for V.
+# Interface traps (surface_states): N j omega df = dU_n - dU_p eliminated per frequency, so the site blocks of J at their
+# sites change with omega (their stationary values are in J).
 # Laser (core.light): the photon row c x + (S / s + j omega / v_g) sigma = 0 borders it (sigma = ds / s, column b;
 # light_emission header), one more solve per frequency; solutions then carry sigma as one more entry behind the sites'.
 import math
@@ -78,6 +80,7 @@ class SmallSignalAnalysis:
             raise RuntimeError(f'{core.label()}: small-signal pattern without a diagonal entry per row')
         self.storage_slots = diagonal[storage[self.pattern.slot_rows[diagonal]] != 0.0]
         self.storage = storage[self.pattern.slot_rows[self.storage_slots]]
+        self._prepare_traps(state, terms)
         # right-hand side: the AC values of the held potentials
         contact_ac = np.asarray(contact_ac, dtype=np.float64)
         gate_ac = np.asarray(gate_ac, dtype=np.float64)
@@ -123,6 +126,31 @@ class SmallSignalAnalysis:
         self._factor = None
         self.factorizations = 0
 
+    def _prepare_traps(self, state, terms) -> None:
+        """CSR slots of the interface traps' site blocks (rows psi, n, p x columns n, p) and their stationary values."""
+        core = self.core
+        self._traps = None if core.surfaces is None else core.surfaces.traps
+        if self._traps is None:
+            return
+        self._trap_state = (state[:, 1], state[:, 2], terms)
+        components, base = core.components, self._traps.cells * core.components
+        keys = self.pattern.slot_rows.astype(np.int64) * self.pattern.size + self.pattern.indices
+        order = np.argsort(keys, kind='stable')
+        wanted = np.stack([(base + row) * self.pattern.size + base + column for row in range(COMPONENTS)
+                           for column in (1, 2)])
+        self._trap_slots = order[np.searchsorted(keys, wanted, sorter=order)]
+        if components < COMPONENTS or not np.array_equal(keys[self._trap_slots], wanted):
+            raise RuntimeError(f'{core.label()}: small-signal pattern without the site blocks of the interface traps')
+        self._trap_dc = self._trap_blocks(None)
+
+    def _trap_blocks(self, omega):
+        """(6, cells) Jacobian values of the interface traps at omega [1/s] (None: stationary) on _trap_slots."""
+        core, (n, p, terms) = self.core, self._trap_state
+        time = None if omega is None else (1j * omega, -1j * omega * core.trap_occupation)
+        _, _, _, charge, slope_n, slope_p = self._traps.evaluate(core, n, p, terms, time)
+        volume = core.cell_area[self._traps.cells]
+        return np.stack([-charge[0], -charge[1], *(volume * value for value in (*slope_n, *slope_p))])
+
     def release(self) -> None:
         """Free the kept complex factor."""
         release_factor(self._factor)   # SuperLU factors have no release: freed with the reference
@@ -137,6 +165,8 @@ class SmallSignalAnalysis:
         pattern = self.pattern
         data = self.jacobian.astype(np.complex128)
         data[self.storage_slots] += 1j * omega * self.storage
+        if self._traps is not None:
+            data[self._trap_slots] += self._trap_blocks(omega) - self._trap_dc
         row_norm = np.add.reduceat(np.abs(data), pattern.indptr[:-1])
         row_norm = np.where(row_norm > 0.0, row_norm, 1.0)
         data /= row_norm[pattern.slot_rows]

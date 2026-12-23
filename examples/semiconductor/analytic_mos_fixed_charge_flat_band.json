@@ -1,0 +1,50 @@
+{
+  "title": "MOS capacitor with fixed oxide charge: flat-band voltage shift (analytic)",
+  "description": "A gate / oxide / p-silicon stack with a fixed charge at the oxide interface: the gate voltage that undoes the charge, -q N_f / C_ox from the ideal one, leaves flat bands in the silicon.\n\n### Model\n- 1D metal-oxide-semiconductor (MOS) stack along x: ohmic `body` contact, p-silicon (`N_A` = 1e22 1/m^3), 10 nm oxide, mid-gap `gate`.\n- `oxide_charge` (feature interface_charge): `N_f` elementary charges per area on the silicon / oxide interface, swept -4e15..4e15 1/m^2 (4e11 cm^-2).\n- The gate voltage is V_bulk - q N_f / C_ox, V_bulk = -V_T asinh(N_A / 2 n_i) the flat-band voltage without charge.\n\n### Analytic\nThe field of the interface charge ends on the gate, so the silicon stays neutral: the gate charge is -q N_f per area, and the hole density next to the oxide is the bulk one. Exact on any mesh: the charge lies on the cell faces.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `gate_charge` | `semiconductor_charge_gate / Ly` against -q N_f | 1e-8 |\n| `hole_density` | mean hole density of the 5 nm next to the oxide against the bulk p0 | 1e-7 (without the shift of the gate voltage, 4e15 1/m^2 changes it by orders of magnitude) |\n\n### Sweep tab\nThe gate charge falls linearly with `N_f`.",
+  "version": 1,
+  "parameters": [
+    {"name": "N_f", "expression": 2000000000000000.0, "description": "fixed interface charges per area, positive for positive charge [1/m^2]; swept -4e15..4e15"},
+    {"name": "q_e", "expression": 1.602176634e-19, "description": "elementary charge [C]"},
+    {"name": "k_B", "expression": 1.380649e-23, "description": "Boltzmann constant [J/K]"},
+    {"name": "T_lat", "expression": 300.0, "description": "temperature [K]"},
+    {"name": "V_T", "expression": "k_B*T_lat/q_e", "description": "thermal voltage [V]; 25.85 mV"},
+    {"name": "n_i", "expression": 1e+16, "description": "intrinsic density [1/m^3]"},
+    {"name": "N_A", "expression": 1e+22, "description": "acceptor doping [1/m^3]"},
+    {"name": "t_ox", "expression": "10*nm", "description": "oxide thickness [m]"},
+    {"name": "t_si", "expression": "200*nm", "description": "silicon thickness [m]"},
+    {"name": "t_pad", "expression": "5*nm", "description": "thickness of the contact and gate layers [m]"},
+    {"name": "dx_cell", "expression": "2.5*nm", "description": "cell size [m]"},
+    {"name": "Lx", "expression": "t_si + t_ox + t_pad", "description": "model length [m]"},
+    {"name": "Ly", "expression": "2*dx_cell", "description": "model height [m]; two cells, a 1D problem"},
+    {"name": "C_ox", "expression": "eps0_const*3.9/t_ox", "description": "oxide capacitance per area [F/m^2]; 3.45e-3"},
+    {"name": "p0", "expression": "N_A/2 + sqrt(N_A**2/4 + n_i**2)", "description": "bulk hole density [1/m^3]"},
+    {"name": "V_bulk", "expression": "-V_T*log(N_A/(2*n_i) + sqrt((N_A/(2*n_i))**2 + 1))", "description": "flat-band voltage without interface charge [V]; -0.357 V"},
+    {"name": "V_flat", "expression": "V_bulk - q_e*N_f/C_ox", "description": "flat-band voltage with the charge [V]"}
+  ],
+  "domain": {"size_x": "Lx", "size_y": "Ly"},
+  "geometry": [
+    {"name": "silicon_block", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "t_si", "y1": "Ly"}},
+    {"name": "body_pad", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "t_pad", "y1": "Ly"}},
+    {"name": "oxide", "kind": "rectangle", "params": {"x0": "t_si", "y0": 0.0, "x1": "t_si + t_ox", "y1": "Ly"}},
+    {"name": "gate_layer", "kind": "rectangle", "params": {"x0": "t_si + t_ox", "y0": 0.0, "x1": "Lx", "y1": "Ly"}},
+    {"name": "surface_layer", "kind": "rectangle", "params": {"x0": "t_si - 5*nm", "y0": 0.0, "x1": "t_si", "y1": "Ly"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "silicon", "library": null, "properties": {"n_intrinsic": "n_i", "mobility_n": 0.135, "mobility_p": 0.048, "eps_dc": 11.7, "lifetime": 1e-09}, "dispersion": null, "selection": ["silicon_block"]},
+    {"name": "gate_oxide", "library": null, "properties": {"eps_dc": 3.9}, "dispersion": null, "selection": ["oxide", "gate_layer"]}
+  ],
+  "physics": [
+    {"name": "semiconductor", "type": "drift_diffusion", "settings": {"temperature": "T_lat", "tolerance": 1e-09, "max_iterations": 100}, "features": [{"name": "acceptors", "type": "doping", "selection": ["silicon_block"], "params": {"acceptors": "N_A"}, "enabled": true}, {"name": "body", "type": "ohmic_contact", "selection": ["body_pad"], "params": {"voltage": 0.0}, "enabled": true}, {"name": "gate", "type": "gate", "selection": ["gate_layer"], "params": {"voltage": "V_flat", "work_function_difference": 0.0}, "enabled": true}, {"name": "oxide_charge", "type": "interface_charge", "selection": ["silicon_block"], "params": {"density": "N_f"}, "enabled": true}], "every": 1}
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": "dx_cell"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["semiconductor.V", "semiconductor.P"], "sweep": {"parameter": "N_f", "values": [-4000000000000000.0, -2000000000000000.0, 2000000000000000.0, 4000000000000000.0]}},
+  "derived_values": [
+    {"name": "gate_charge", "expression": "semiconductor_charge_gate/Ly", "selection": [], "operation": "mean", "reference": "-q_e*N_f", "tolerance": 1e-06},
+    {"name": "hole_density", "expression": "semiconductor_P", "selection": ["surface_layer"], "operation": "mean", "reference": "p0", "tolerance": 1e-06}
+  ],
+  "analytic_curves": [
+    {"name": "gate_charge_curve", "target": "sweep", "expression": "-q_e*N_f", "tolerance": 1e-06, "series": "gate_charge"}
+  ]
+}

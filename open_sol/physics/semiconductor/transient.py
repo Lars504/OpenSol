@@ -138,6 +138,8 @@ class _Point:
     carrier_reactions: tuple = None   # (electron, hole) carrier-row reactions per contact (scaled)
     rate: np.ndarray = None
     reaction_rate: np.ndarray = None
+    traps: np.ndarray = None          # interface traps: occupation per entry and its rate [1/s] (surface_states)
+    trap_rate: np.ndarray = None
 
 
 @dataclass(eq=False)
@@ -237,6 +239,12 @@ class TransientIntegrator:
         _, generation = self.inputs(self.t)
         voltages = np.array(core.converged_state()['voltages'], dtype=np.float64)
         self.history = [self._point(self.t, state, generation / core.scale, voltages)]
+        if core.surfaces is not None and core.surfaces.traps is not None:
+            occupation = core.trap_occupation   # the converged state's: a restart does not fill the traps
+            if occupation is None or occupation.size != core.surfaces.traps.sites.size:
+                raise RuntimeError(f'{core.label()}: the interface traps changed during a transient (another surface or '
+                                   'number of levels); start it again')
+            self.history[-1].traps = occupation.copy()
         self.dt = None
         self.restarts += 1
 
@@ -315,7 +323,7 @@ class TransientIntegrator:
             accepted, factor = self._attempt(dt, target if lands else self.t + dt)
             if accepted and lands and at_breakpoint:   # an input kink or jump: restart here (BDF1, the initial step)
                 self.history = self.history[-1:]
-                self.history[-1].rate = self.history[-1].reaction_rate = None
+                self.history[-1].rate = self.history[-1].reaction_rate = self.history[-1].trap_rate = None
                 self.dt = None
                 self.restarts += 1
             else:
@@ -429,6 +437,12 @@ class TransientIntegrator:
             weight, point = derivative
             history = history + weight * point.rate
             reaction_history = reaction_history + weight * point.reaction_rate
+        traps = None if core.surfaces is None else core.surfaces.traps
+        if traps is not None:
+            trap_history = sum(weight * point.traps for weight, point in weights)
+            if derivative is not None:
+                trap_history = trap_history + derivative[0] * derivative[1].trap_rate
+            core.trap_time = (c, trap_history)
         targets = core._targets(np.asarray(voltages, dtype=np.float64))
         latest = self.history[-1]
         guess = None if guess is None else guess.state
@@ -452,10 +466,14 @@ class TransientIntegrator:
         except ValueError:   # a singular linear solve of this step (_linear_solve): a Newton failure
             converged = False
         finally:
-            core.time_term = None
+            core.time_term = core.trap_time = None
         if not converged:
             return None
         point = self._point(t, state, scaled_generation, np.array(voltages, dtype=np.float64))
+        if traps is not None:
+            point.traps = traps.occupation(core, state[:, 1], state[:, 2],
+                                           core._carrier_terms(state[:, 1], state[:, 2]), (c, trap_history))
+            point.trap_rate = c * point.traps + trap_history
         point.rate = c * point.stored + history
         point.reaction_rate = c * point.reactions + reaction_history
         return point, voltages, generation, None
@@ -518,44 +536,59 @@ class TransientIntegrator:
             return None
         point, voltages, generation, _ = final
         # Bank et al.: LTE of S ~ 2 k dt (S'_n / gamma - S'_g / (gamma (1 - gamma)) + S'_n+1 / (1 - gamma)), in carriers
-        estimate = 2.0 * _TR_ERROR * dt * (latest.rate / gamma - middle.rate / (gamma * (1.0 - gamma))
-                                           + point.rate / (1.0 - gamma))
+        def embedded(rate_of):
+            return 2.0 * _TR_ERROR * dt * (rate_of(latest) / gamma - rate_of(middle) / (gamma * (1.0 - gamma))
+                                           + rate_of(point) / (1.0 - gamma))
+
+        estimate = embedded(lambda entry: entry.rate)
         core = self.core
         terms = core._carrier_terms(point.state[:, 1], point.state[:, 2])
         _, slope = core.carrier_storage(point.state[:, 1], point.state[:, 2], terms)
         carriers = np.where(slope > 0.0, estimate / np.where(slope > 0.0, slope, 1.0), 0.0)
-        return point, voltages, generation, self._norm(carriers, point.state, latest.state)
+        error = self._norm(carriers, point.state, latest.state)
+        if point.traps is not None:
+            error = max(error, self._trap_norm(embedded(lambda entry: entry.trap_rate)))
+        return point, voltages, generation, error
 
     def _error(self, point, order, dt) -> float:
         """Weighted max-norm local error of the carriers of `point` (one step of dt from the latest point; BDF of
-        `order`); the pessimistic |x_n+1 - x_n| without enough history."""
+        `order`) and of the occupation of its interface traps."""
+        carriers = self._local_error(lambda entry: entry.state[:, 1:], point, order, dt)
+        error = self._norm(carriers, point.state, self.history[-1].state)
+        if point.traps is not None:
+            error = max(error, self._trap_norm(self._local_error(lambda entry: entry.traps, point, order, dt)))
+        return error
+
+    def _local_error(self, value, point, order, dt):
+        """Local error of the quantity value(_Point) by divided differences over the history; the pessimistic |x_n+1 -
+        x_n| without enough of it."""
         history = self.history
-        new = point.state[:, 1:]
-        latest = history[-1].state[:, 1:]
-        if order == 1:
-            if len(history) < 2:
-                return self._norm(new - latest, point.state, history[-1].state)
+        new = value(point)
+        latest = value(history[-1])
+        if order == 1 and len(history) < 2:
+            return new - latest
+        if order == 1 or len(history) < 3:   # BDF2 from two points: the BDF1-type estimate of the step (conservative)
             previous = history[-2]
             h1 = history[-1].t - previous.t
-            second = ((new - latest) / dt - (latest - previous.state[:, 1:]) / h1) / (dt + h1)
-            return self._norm(dt * dt * second, point.state, history[-1].state)
-        if len(history) < 3:   # BDF2 from two points: the BDF1-type estimate of the step (conservative)
-            previous = history[-2]
-            h1 = history[-1].t - previous.t
-            second = ((new - latest) / dt - (latest - previous.state[:, 1:]) / h1) / (dt + h1)
-            return self._norm(dt * dt * second, point.state, history[-1].state)
+            second = ((new - latest) / dt - (latest - value(previous)) / h1) / (dt + h1)
+            return dt * dt * second
         one, two = history[-2], history[-3]
         t0, t1, t2 = history[-1].t, one.t, two.t
         t_new = point.t
-        d01 = (latest - one.state[:, 1:]) / (t0 - t1)
-        d12 = (one.state[:, 1:] - two.state[:, 1:]) / (t1 - t2)
+        d01 = (latest - value(one)) / (t0 - t1)
+        d12 = (value(one) - value(two)) / (t1 - t2)
         dn0 = (new - latest) / (t_new - t0)
         second_new = (dn0 - d01) / (t_new - t1)
         second_old = (d01 - d12) / (t0 - t2)
         third = (second_new - second_old) / (t_new - t2)
         omega = dt / (t0 - t1)
         constant = (1.0 + omega) ** 2 / (omega * (1.0 + 2.0 * omega))
-        return self._norm(constant * dt ** 3 * third, point.state, history[-1].state)
+        return constant * dt ** 3 * third
+
+    def _trap_norm(self, error) -> float:
+        """max |error of a trap occupation| / tolerance (an occupation is 0 to 1)."""
+        value = float(np.max(np.abs(error))) / self.tolerance
+        return value if math.isfinite(value) else math.inf
 
     def _norm(self, error, new_state, old_state) -> float:
         """max over the free carrier unknowns of |error| / (tolerance max(|x_new|, |x_old|) + absolute) (scaled)."""
@@ -577,6 +610,8 @@ class TransientIntegrator:
         self.accepted_steps += 1
         core.generation = np.asarray(generation, dtype=np.float64)   # physical per site (contact_currents, outputs)
         core._finish(point.state, np.asarray(voltages, dtype=np.float64), core.generation)
+        if point.traps is not None:
+            core.trap_occupation, core.trap_rate = point.traps, point.trap_rate
         if self.drive is not None:
             self.drive.publish(point.voltages)
         self._record(point, point.reaction_rate)

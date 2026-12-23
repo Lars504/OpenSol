@@ -33,6 +33,7 @@ class TetDriftDiffusionSystem(FEMDriftDiffusionSystem):
         if axisymmetric:
             raise ValueError(f'{label()}: a tetrahedron mesh is Cartesian 3D, not axisymmetric')
         super().__init__(mesh, label, tolerance, max_newton_iterations, max_bias_step, False, linear_solver)
+        self._facets = None   # _element_facets
 
     @staticmethod
     def _window_corners(mesh) -> tuple:
@@ -74,6 +75,21 @@ class TetDriftDiffusionSystem(FEMDriftDiffusionSystem):
                 'each edge takes the permittivity along its own direction, so the potential there is only roughly '
                 'right and does not converge with the mesh (the error grows with the ratio of the components)')
         return EPS0 * np.einsum('mec,mc->me', self._edge_axis_squares, components) * self.unit_weights
+
+    def _element_facets(self):
+        """The triangular faces of the window elements, a third of the area per node (built once)."""
+        if self._facets is None:
+            sites = np.sort(self.element_sites, axis=1)
+            if not np.array_equal(sites, self.element_sites):
+                raise RuntimeError(f'{self.label()}: tetrahedra with unsorted nodes')
+            corners = [[other for other in range(4) if other != corner] for corner in range(4)]
+            triples = sites[:, corners].reshape(-1, 3)
+            nodes, facet = np.unique(triples, axis=0, return_inverse=True)
+            points = self.mesh.points[self.nodes[nodes]]
+            normal = np.cross(points[:, 1] - points[:, 0], points[:, 2] - points[:, 0])
+            areas = np.repeat(np.linalg.norm(normal, axis=1)[:, None] / 6.0, 3, axis=1)
+            self._facets = (facet.reshape(-1, 4), nodes, areas)
+        return self._facets
 
     def set_inputs(self, materials, generation, thermal_voltage):
         """FEMDriftDiffusionSystem.set_inputs after the sign policy (module header): ValueError for a node with dual

@@ -1,0 +1,54 @@
+{
+  "title": "Illuminated slab with a recombining surface: carriers lost at the surface against the contact (analytic)",
+  "description": "Light generates carriers uniformly in an n-type slab with an ohmic contact on one side and a recombining surface to oxide on the other; the minority carriers are shared between the two.\n\n### Model\n- 1D n-type slab (`N_D` = 1e22 1/m^3) of thickness `W` = 2 um along x, ohmic `contact` at x < 0, oxide at x > W, generation `G` = 1e25 1/(m^3 s), bulk lifetime long enough to matter less than 1e-5.\n- `surface` (feature surface_recombination): velocity `S` for both carriers on the faces between slab and oxide, swept from 10 to 1e4 m/s.\n\n### Analytic\nLow injection, holes diffuse without a field: D p'' = -G, p(0) = 0 at the contact, -D p'(W) = S p(W):\n- p(x) = G / (2 D) (a x - x^2), a = W (2 D + S W) / (D + S W)\n- holes lost at the surface per area: S p(W) = G W (S W / 2) / (D + S W), from 0 to half of the generated ones.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `surface_loss` | `semiconductor_surface_current_surface / Ly` against q S p(W) | 2.3e-3 at 1e4 m/s, better below: the rate takes the density of the first cell, 5 nm from the surface |\n| `holes_mean` | mean excess hole density of the slab against G W (a / 4 - W / 6) / D | 1e-3 to 3e-3 |\n\n### Sweep tab\n`surface_loss` versus `S` with its closed form: proportional to S below D / W = 620 m/s, limited by diffusion above.\n\n### Line profile tab\nThe hole density of the last sweep value along the slab.",
+  "version": 1,
+  "parameters": [
+    {"name": "S", "expression": 620.0, "description": "surface recombination velocity of both carriers [m/s]; swept 10..1e4"},
+    {"name": "q_e", "expression": 1.602176634e-19, "description": "elementary charge [C]"},
+    {"name": "k_B", "expression": 1.380649e-23, "description": "Boltzmann constant [J/K]"},
+    {"name": "T_lat", "expression": 300.0, "description": "temperature [K]"},
+    {"name": "V_T", "expression": "k_B*T_lat/q_e", "description": "thermal voltage [V]; 25.85 mV"},
+    {"name": "n_i", "expression": 1e+16, "description": "intrinsic density [1/m^3]"},
+    {"name": "N_D", "expression": 1e+22, "description": "donor doping [1/m^3]"},
+    {"name": "G", "expression": 1e+25, "description": "generation rate [1/(m^3 s)]"},
+    {"name": "mu_p", "expression": 0.048, "description": "hole mobility [m^2/(V s)]"},
+    {"name": "D", "expression": "mu_p*V_T", "description": "hole diffusion coefficient [m^2/s]; 1.24e-3"},
+    {"name": "W", "expression": "2*um", "description": "slab thickness between contact and surface [m]"},
+    {"name": "dx_cell", "expression": "10*nm", "description": "cell size [m]"},
+    {"name": "w_pad", "expression": "2*dx_cell", "description": "thickness of the contact and oxide layers [m]"},
+    {"name": "Lx", "expression": "W + 2*w_pad", "description": "model length [m]"},
+    {"name": "Ly", "expression": "2*dx_cell", "description": "model height [m]; two cells, a 1D problem"},
+    {"name": "x_0", "expression": "w_pad - dx_cell/2", "description": "where the hole density is held: the centre of the last contact cell [m]"},
+    {"name": "L", "expression": "w_pad + W - x_0", "description": "distance from there to the surface [m]"},
+    {"name": "a", "expression": "L*(2*D + S*L)/(D + S*L)", "description": "length a of the parabola [m]"},
+    {"name": "loss_ref", "expression": "q_e*G*L*(S*L/2)/(D + S*L)", "description": "current density of holes lost at the surface [A/m^2]"},
+    {"name": "mean_ref", "expression": "G*L*(a/4 - L/6)/D", "description": "mean excess hole density [1/m^3]"},
+    {"name": "p_0", "expression": "n_i**2/N_D", "description": "hole density without light [1/m^3]"}
+  ],
+  "domain": {"size_x": "Lx", "size_y": "Ly"},
+  "geometry": [
+    {"name": "slab", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "w_pad + W", "y1": "Ly"}},
+    {"name": "pad", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "w_pad", "y1": "Ly"}},
+    {"name": "bulk", "kind": "rectangle", "params": {"x0": "w_pad", "y0": 0.0, "x1": "w_pad + W", "y1": "Ly"}},
+    {"name": "oxide", "kind": "rectangle", "params": {"x0": "w_pad + W", "y0": 0.0, "x1": "Lx", "y1": "Ly"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "silicon", "library": null, "properties": {"n_intrinsic": "n_i", "mobility_n": 0.135, "mobility_p": "mu_p", "eps_dc": 11.7, "lifetime": 1.0}, "dispersion": null, "selection": ["slab"]},
+    {"name": "oxide_layer", "library": null, "properties": {"eps_dc": 3.9}, "dispersion": null, "selection": ["oxide"]}
+  ],
+  "physics": [
+    {"name": "semiconductor", "type": "drift_diffusion", "settings": {"temperature": "T_lat", "max_iterations": 100}, "features": [{"name": "donors", "type": "doping", "selection": ["slab"], "params": {"donors": "N_D"}, "enabled": true}, {"name": "contact", "type": "ohmic_contact", "selection": ["pad"], "params": {"voltage": 0.0}, "enabled": true}, {"name": "light", "type": "generation", "selection": ["bulk"], "params": {"rate": "G"}, "enabled": true}, {"name": "surface", "type": "surface_recombination", "selection": ["bulk"], "params": {"velocity_n": "S", "velocity_p": "S"}, "enabled": true}], "every": 1}
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": "dx_cell"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["semiconductor.P"], "sweep": {"parameter": "S", "values": [10.0, 100.0, 620.0, 3000.0, 10000.0], "reuse_build": true}},
+  "derived_values": [
+    {"name": "surface_loss", "expression": "semiconductor_surface_current_surface/Ly", "selection": [], "operation": "mean", "reference": "loss_ref", "tolerance": 0.005},
+    {"name": "holes_mean", "expression": "semiconductor_P - p_0", "selection": ["bulk"], "operation": "mean", "reference": "mean_ref", "tolerance": 0.01}
+  ],
+  "analytic_curves": [
+    {"name": "surface_loss_curve", "target": "sweep", "expression": "loss_ref", "tolerance": 0.005, "series": "surface_loss"},
+    {"name": "hole_profile", "target": "line", "expression": "p_0 + G*(a*(x - x_0) - (x - x_0)**2)/(2*D)", "tolerance": 0.02, "line": ["w_pad + dx_cell/2", "dx_cell/2", "w_pad + W - dx_cell/2", "dx_cell/2"], "field": "semiconductor.P"}
+  ]
+}

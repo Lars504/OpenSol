@@ -166,6 +166,8 @@ class DensityGradient:
                      'trap_tunneling_features': 'trap_assisted_tunneling', 'thermionic_features': 'thermionic_emission',
                      'schottky_contacts': 'schottky_contact',
                      'nonlocal_tunneling_features': 'nonlocal_band_to_band_tunneling', 'light': 'light_emission',
+                     'surface_recombination_features': 'surface_recombination',
+                     'interface_trap_features': 'interface_traps',
                      'site_temperature': 'a coupled lattice temperature'}
 
     def __init__(self, core, model, masses):
@@ -363,6 +365,8 @@ class DensityGradient:
         residual = np.zeros((core.n_cells, 1 + self.count))
         residual[:, 0] = ((np.bincount(lo, flux, core.n_cells) - np.bincount(hi, flux, core.n_cells)) / area
                           - fraction * core._charge(n, p, terms))
+        if core._bound_density is not None:   # fixed interface charge
+            residual[:, 0] -= core._bound_density
         classical = np.zeros(core.n_cells)
         for slope, charge_slope in ((n_slope, charge_dn), (p_slope, charge_dp)):
             if slope is not None:

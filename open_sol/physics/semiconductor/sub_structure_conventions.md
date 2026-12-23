@@ -65,6 +65,19 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   its own blocks to `newton_layout` (only when a face has it: impact ionisation widens the carrier rows by the
   neighbour's other carrier, +8 CSR entries per cell, `definition._coupled_entries`); the blocks of `_coupled_system`
   are appended in the layout's order.
+- Surfaces (`surface_states.py`: interface_charge, surface_recombination, interface_traps) are flat (site, area, level)
+  entries rebuilt by every `_finish_inputs` from `_surface_facets` (one per mesh kind; tensor meshes split a sheet charge
+  over the two half cells of its face, traps and rates sit at the first semiconductor cell). Held sites, faces to a gate
+  and mirror planes carry none, which keeps `contact_currents` and `gate_charge` exact face sums.
+  - Fixed charge joins `_bound_density` (every Poisson residual must subtract it, the density-gradient equilibrium has its
+    own); surface recombination joins `_recombination` per control volume only (a caller with its own `weight` gets the
+    bulk rate).
+  - A trap occupation is eliminated, never an unknown: `InterfaceTraps.captures` with (c, h) serves the steady state
+    (0, 0), a transient stage (`core.trap_time`, set and cleared beside `time_term`) and the AC (j omega, -j omega f_0:
+    `SmallSignalAnalysis._trap_blocks` replaces the stationary site blocks per frequency). An analysis that uses J at
+    another frequency must do the same. Electron and hole capture differ while the traps fill: use
+    `core.state_trap_time` for the last state (heat, scalars), never the steady rate.
+  - `trap_occupation` / `trap_rate` belong to the last state; a transient restart keeps them, a stationary solve resets.
 - surface_mobility (Lombardi) is lagged, not in Newton: `solve` wraps `_solve_state` in a re-solve loop that applies
   the normal field of each converged state (`_update_surface_mobility`) until the factors settle; carrier_n / _p then
   hold bulk x factor and `bulk_carrier_n / _p` the material values. Anything that needs a mobility relative to the

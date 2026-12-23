@@ -22,6 +22,7 @@ from .carrier_models import (BAND_EDGES, CAUGHEY_THOMAS, CHYNOWETH, DOPING_MOBIL
                              trap_tunneling_field, tunneling_field_factor)
 from .density_gradient import QUANTUM_FIELDS, DensityGradient
 from .nonlocal_tunneling import NonlocalBandToBand, SchottkyBarriers
+from .surface_states import INTERFACE_TRAPS, SURFACE_RECOMBINATION, SurfaceFeature, SurfaceStates
 from .thermal_models import (REFERENCE_TEMPERATURE, check_law_values, mobility_ratio, reciprocal_log_mean,
                              scaled_band_values)
 
@@ -261,6 +262,34 @@ class DriftDiffusionCore:
         self.bound_charge = None
         self._bound_density = None
         self.components = COMPONENTS   # unknowns per site of the coupled system
+        # interface charge, surface recombination and interface traps (surface_states): the features, their SurfaceStates
+        # at the current inputs (None without any) and the window edges that are mirror planes (no surface there); per
+        # trap entry the occupation f and rate df/dt [1/s] of the last state (rate None: steady), and in a transient
+        # stage trap_time = (c, h) beside time_term, df/dt = c f + h
+        self.surface_features = []
+        self.surfaces = None
+        self.mirror_faces = frozenset()
+        self.trap_occupation = self.trap_rate = None
+        self.trap_time = None
+
+    @property
+    def surface_recombination_features(self) -> list:
+        return [feature for feature in self.surface_features if feature.kind == SURFACE_RECOMBINATION]
+
+    @property
+    def interface_trap_features(self) -> list:
+        return [feature for feature in self.surface_features if feature.kind == INTERFACE_TRAPS]
+
+    def add_surface_feature(self, kind, name, mask, outer, values) -> SurfaceFeature:
+        """Register a surface_states.SurfaceFeature (applied by the next set_inputs; its values may be replaced)."""
+        feature = SurfaceFeature(kind, name, np.asarray(mask, dtype=bool), bool(outer), dict(values))
+        self.surface_features.append(feature)
+        return feature
+
+    @property
+    def state_trap_time(self):
+        """(c, h) of the interface traps in the last state: (0, df/dt), None when steady."""
+        return None if self.trap_rate is None else (0.0, self.trap_rate)
 
     def set_carrier_models(self, models) -> None:
         """carrier_models.CarrierModels of the next set_inputs (the physics settings)."""
@@ -363,6 +392,10 @@ class DriftDiffusionCore:
                                else self.bound_charge / (ELEMENTARY_CHARGE * self.scale * self.cell_area))
         self.statistics = CarrierStatistics(self.models, self.bands, self.donors, self.acceptors, semiconductor,
                                             self.scale, self.label)
+        self.surfaces = SurfaceStates(self, self.surface_features) if self.surface_features else None
+        if self.surfaces is not None and self.surfaces.fixed_charge is not None:
+            self._bound_density = self.surfaces.fixed_charge + (0.0 if self._bound_density is None
+                                                                else self._bound_density)
         u_neutral, n_neutral, p_neutral = self.statistics.neutral()
         self.u_equilibrium = u_neutral
         self.n_equilibrium, self.p_equilibrium = n_neutral * self.scale, p_neutral * self.scale
@@ -543,6 +576,10 @@ class DriftDiffusionCore:
                            'voltages': voltages.copy(), 'generation': generation.copy()}
         if self.light is not None:
             self._converged['photons'] = np.array(self.light.photons)
+        traps = None if self.surfaces is None else self.surfaces.traps
+        self.trap_rate = None   # steady; a transient step sets its own afterwards
+        self.trap_occupation = (None if traps is None else traps.occupation(
+            self, state[:, 1], state[:, 2], self._carrier_terms(state[:, 1], state[:, 2])))
 
     def converged_state(self):
         """Copy of the last converged state {'psi', 'n', 'p', 'generation'} (per site, physical) + 'voltages' (contacts
@@ -722,10 +759,17 @@ class DriftDiffusionCore:
         residual = _face_sum(lo, hi, flux, self.n_cells) / area - fraction * charge
         if self._bound_density is not None:
             residual -= self._bound_density
+        traps = None if self.surfaces is None else self.surfaces.traps
+        if traps is not None:
+            cells, trapped, trapped_slope = traps.equilibrium_charge(self, u)
+            residual[cells] -= trapped
         if not jacobian:
             return residual, None
+        diagonal = -fraction * charge_slope
+        if traps is not None:
+            diagonal[cells] -= trapped_slope
         g_lo, g_hi = g / area[lo], g / area[hi]
-        return residual, self._layout_values(_POISSON_LAYOUT, (g_lo, -g_lo, g_hi, -g_hi, -fraction * charge_slope))
+        return residual, self._layout_values(_POISSON_LAYOUT, (g_lo, -g_lo, g_hi, -g_hi, diagonal))
 
     def _layout_values(self, layout, blocks):
         """Concatenated COO values of `blocks` (an array or scalar per layout block: per face, or per site), written by
@@ -884,7 +928,7 @@ class DriftDiffusionCore:
 
         residual = np.empty((self.n_cells, self.components))
         residual[:, 0] = _face_sum(lo, hi, flux_u, self.n_cells) / area - fraction * self._charge(n, p, terms)
-        if self._bound_density is not None:   # polarisation: a constant charge, no Jacobian term
+        if self._bound_density is not None:   # polarisation, interface charge: constant, no Jacobian term
             residual[:, 0] -= self._bound_density
         residual[:, 1] = _face_sum(lo, hi, flux_n, self.n_cells) + source
         residual[:, 2] = _face_sum(lo, hi, flux_p, self.n_cells) + source
@@ -901,6 +945,14 @@ class DriftDiffusionCore:
                    else self._element_field_terms(u, n, p, terms, jacobian=jacobian))
         if element is not None:
             residual[:, 1:COMPONENTS] += element[0][:, None]
+        traps = None if self.surfaces is None else self.surfaces.traps
+        if traps is not None:   # own electron and hole captures: a transient stage fills or empties them
+            trapped, captured_n, captured_p, trap_charge, trap_n, trap_p = traps.evaluate(
+                self, n, p, terms, None if self.time_term is None else self.trap_time, slopes=jacobian)
+            cells = traps.cells
+            residual[cells, 0] -= trapped
+            residual[cells, 1] += area[cells] * captured_n
+            residual[cells, 2] += area[cells] * captured_p
         storage_slope = None
         if self.time_term is not None:   # transient step: + c S(x) + h on both continuity rows
             time_coefficient, history = self.time_term
@@ -947,7 +999,7 @@ class DriftDiffusionCore:
             charge_n = fraction * (1.0 - terms.d_donors_dn)
             charge_p = -fraction * (1.0 - terms.d_acceptors_dp)
         g_lo, g_hi = g / area[lo], g / area[hi]
-        volume_dr_dn, volume_dr_dp = area * dr_dn, area * dr_dp
+        volume_dr_dn, volume_dr_dp = area * dr_dn, area * dr_dp   # n row, both columns
         if trap is not None:   # the trap-assisted tunnelling excess joins the SRH site derivatives
             sites, _, trap_dn, trap_dp, _ = trap
             volume_dr_dn[sites] += trap_dn
@@ -959,11 +1011,19 @@ class DriftDiffusionCore:
         if storage_slope is not None:   # transient step: c dS / dx on the own-carrier diagonal
             own_n = volume_dr_dn + time_coefficient * storage_slope[:, 0]
             own_p = volume_dr_dp + time_coefficient * storage_slope[:, 1]
+        cross_n, cross_p = volume_dr_dp, volume_dr_dn   # the n row's p column, the p row's n column
+        if traps is not None:
+            charge_n, charge_p = np.array(charge_n), np.array(charge_p)
+            charge_n[cells] -= trap_charge[0]
+            charge_p[cells] -= trap_charge[1]
+            own_n, cross_n, cross_p, own_p = (np.array(values) for values in (own_n, cross_n, cross_p, own_p))
+            for values, slope in ((own_n, trap_n[0]), (cross_n, trap_n[1]), (cross_p, trap_p[0]), (own_p, trap_p[1])):
+                values[cells] += area[cells] * slope
         blocks = (   # _COUPLED_LAYOUT order
             g_lo, -g_lo, g_hi, -g_hi, charge_n, charge_p,
             dn_dnlo, dn_dnhi, dn_duhi, -dn_duhi, -dn_dnlo, -dn_dnhi, -dn_duhi, dn_duhi,
             dp_dplo, dp_dphi, dp_duhi, -dp_duhi, -dp_dplo, -dp_dphi, -dp_duhi, dp_duhi,
-            own_n, volume_dr_dp, volume_dr_dn, own_p, 0.0,
+            own_n, cross_n, cross_p, own_p, 0.0,
         )
         if impact is not None:
             blocks += self._impact_blocks(impact, flux_n, flux_p, (dn_duhi, dn_dnlo, dn_dnhi, dp_duhi, dp_dplo, dp_dphi))
@@ -1886,15 +1946,17 @@ class DriftDiffusionCore:
         """(R / C_s, dR/dn, dR/dp) of SRH (mid-gap trap) + radiative + Auger recombination, R = (n p - n_i^2 gamma_n
         gamma_p) (1 / (tau_p (n + n_i) + tau_n (p + n_i)) + B + C_n n + C_p p) (gamma: the Fermi-Dirac degeneracy
         factors of `terms`, 1 for Boltzmann: zero at equilibrium); scaled n, p in, times weight (default
-        charge_fraction: per control volume). Physical float64 products (C ~1e-43 m^6/s stays normal). `light` adds the
-        spontaneous (instead of B) and stimulated emission of its active region."""
+        charge_fraction: per control volume; only then with the surface_recombination of its surface). Physical
+        float64 products (C ~1e-43 m^6/s stays normal). `light` adds the spontaneous (instead of B) and stimulated
+        emission of its active region."""
         scale = self.scale
         electrons, holes, n_i = n * scale, p * scale, self.n_intrinsic
         degeneracy = None if terms is None else terms.degeneracy_product()
         equilibrium = n_i * n_i if degeneracy is None else n_i * n_i * degeneracy
         excess = electrons * holes - equilibrium
         rate, denominator = self._pair_rate(electrons, holes)
-        weight = self.charge_fraction if weight is None else weight
+        per_volume = weight is None
+        weight = self.charge_fraction if per_volume else weight
         recombination = weight * excess * rate
         dexcess_dn, dexcess_dp = holes, electrons
         if degeneracy is not None:   # d(n_i^2 gamma) / d(physical n) = n_i^2 gamma lam_n / C_s
@@ -1907,7 +1969,10 @@ class DriftDiffusionCore:
         if self.light is not None:
             self.light.add_recombination(electrons, holes, excess, (dexcess_dn, dexcess_dp), recombination, dr_dn,
                                          dr_dp, weight)
-        return recombination / scale, dr_dn, dr_dp
+        recombination = recombination / scale
+        if per_volume and self.surfaces is not None:
+            self.surfaces.add_recombination(self, n, p, terms, recombination, dr_dn, dr_dp)
+        return recombination, dr_dn, dr_dp
 
     def _pair_rate(self, electrons, holes):
         """(rate [m^3/s], SRH denominator [s/m^3]) of _recombination for physical densities: R = excess x rate."""
@@ -2113,6 +2178,12 @@ class DriftDiffusionCore:
             source = source + field * scale
         split = phi_p - phi_n
         heat += source * split
+        if self.surfaces is not None and self.surfaces.traps is not None:   # each capture at its own Fermi level
+            traps = self.surfaces.traps
+            _, captured_n, captured_p, _, _, _ = traps.evaluate(self, state[:, 1], state[:, 2], carrier_terms,
+                                                                self.state_trap_time, slopes=False)
+            cells = traps.cells
+            heat[cells] += self.cell_area[cells] * scale * (phi_p[cells] * captured_p - phi_n[cells] * captured_n)
         if self._lagged_sources is not None:   # non-local tunnelling: electrons and holes appear at different sites
             heat += scale * (phi_n * self._lagged_sources[:, 0] - phi_p * self._lagged_sources[:, 1])
         light = 0.0
@@ -2217,6 +2288,13 @@ class DriftDiffusionCore:
         out_of_hi = member[self.face_hi] & ~member[self.face_lo]
         bound = 0.0 if self.bound_charge is None else float(np.sum(self.bound_charge[member]))
         return float(np.sum(flux[out_of_lo])) - float(np.sum(flux[out_of_hi])) - bound
+
+    def surface_totals(self) -> dict:
+        """SurfaceStates.totals of the last state ({} without surface features)."""
+        state = self._require_state()
+        if self.surfaces is None:
+            return {}
+        return self.surfaces.totals(self, state[:, 1], state[:, 2], self._carrier_terms(state[:, 1], state[:, 2]))
 
     def _require_state(self):
         if self._state is None:
@@ -2382,6 +2460,41 @@ class DriftDiffusionSystem(DriftDiffusionCore):
         """Per-site generation [1/(m^3 s)] of a flat window array as set_inputs takes it (free semiconductor cells only;
         transient generation waveforms)."""
         return np.where(self.semiconductor & ~self.contact_cells, np.asarray(generation, dtype=np.float64), 0.0)
+
+    def _surface_facets(self, mask, outer):
+        """(site, other, area, share) of the surface pieces of a feature mask (surface_states header): the faces between
+        a selected semiconductor cell and an insulator (only the selected ones when the mask holds any), and with
+        `outer` the selected cells' outer window faces (other -1) that are no mirror plane."""
+        semiconductor, lo, hi = self.semiconductor, self.face_lo, self.face_hi
+        chosen, insulator = mask & semiconductor, ~semiconductor
+        if np.any(mask & insulator):
+            insulator = mask & insulator
+        sites, others, areas, shares = [], [], [], []
+        for own, other, width, other_width in ((lo, hi, self.face_width_lo, self.face_width_hi),
+                                               (hi, lo, self.face_width_hi, self.face_width_lo)):
+            faces = np.flatnonzero(chosen[own] & insulator[other])
+            own, other, axis = own[faces], other[faces], self.face_axis[faces]
+            near = self.site_permittivity[axis, own] / width[faces]
+            far = self.site_permittivity[axis, other] / other_width[faces]
+            sites.append(own)
+            others.append(other)
+            areas.append(self.face_length[faces])
+            shares.append(near / (near + far))
+        if outer:
+            for face, (cells, area) in self._outer_faces().items():
+                selected = chosen[cells] & (face not in self.mirror_faces)
+                sites.append(cells[selected])
+                others.append(np.full(int(np.count_nonzero(selected)), -1))
+                areas.append(area[selected])
+                shares.append(np.ones(int(np.count_nonzero(selected))))
+        return tuple(np.concatenate(parts) for parts in (sites, others, areas, shares))
+
+    def _outer_faces(self) -> dict:
+        """{window face name: (flat cells, face areas)} of the outer window faces."""
+        index = np.arange(self.n_cells).reshape(self.shape)
+        x_area, y_area = self.metric.x_face_area.full(), self.metric.y_face_area.full()
+        return {'x_lo': (index[0], x_area[0]), 'x_hi': (index[-1], x_area[-1]),
+                'y_lo': (index[:, 0], y_area[:, 0]), 'y_hi': (index[:, -1], y_area[:, -1])}
 
     # --- outputs --------------------------------------------------------------------
 

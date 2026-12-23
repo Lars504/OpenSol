@@ -8,6 +8,7 @@ import numpy as np
 from ...core.constants import ELEMENTARY_CHARGE, EPS0
 from ...fem.assembly import p1_edge_weights, p1_gradients, p1_lumped_weights
 from ...fem.diffusion import RING_ANGLE
+from ...fem.mesher import MERGE_TOLERANCE
 from .carrier_models import OPTIONAL_ARRAYS, ionization_rate, tunneling_field_factor
 from .drift_diffusion import DriftDiffusionCore, sg_bernoulli
 from .thermal_models import check_law_values
@@ -258,6 +259,47 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         free_weight = np.where((self.semiconductor_elements & ~self.contact_elements)[:, None], self.lumped, 0.0)
         element_generation = np.asarray(generation, dtype=np.float64)[self.elements]
         return self._site_sum(free_weight * element_generation[:, None]) / self.cell_area
+
+    # --- surfaces (surface_states) ----------------------------------------------------------------
+
+    def _surface_facets(self, mask, outer):
+        """DriftDiffusionSystem._surface_facets on the element facets (triangle edges, tetrahedron faces) between a
+        selected semiconductor element and an insulator element: one entry per facet node (the node lies on the
+        interface: share 1) with its P1 share of the facet area (whole rings when axisymmetric)."""
+        chosen, semiconductor = mask[self.elements], self.semiconductor_elements
+        insulator = ~semiconductor
+        if np.any(chosen & insulator):
+            insulator = chosen & insulator
+        facets, nodes, areas = self._element_facets()
+        count = nodes.shape[0]
+        own = np.bincount(facets[chosen & semiconductor].ravel(), minlength=count)
+        member = (own == 1) & (np.bincount(facets[insulator].ravel(), minlength=count) > 0)
+        if outer:
+            member |= (own == 1) & (np.bincount(facets.ravel(), minlength=count) == 1) & ~self._mirrored_facets(nodes)
+        sites = nodes[member].ravel()
+        return sites, np.full(sites.size, -1), areas[member].ravel(), np.ones(sites.size)
+
+    def _element_facets(self):
+        """(facet per (element, opposite corner), (facets, corners - 1) sites, P1 area shares): the mesh edges here."""
+        nodes = np.stack([self.face_lo, self.face_hi], axis=1)
+        areas = np.repeat(0.5 * self.face_length[:, None], 2, axis=1)
+        if self.axisymmetric:   # int r phi_i ds = L (2 r_i + r_j) / 6
+            radii = self.mesh.points[self.nodes[nodes], 0]
+            areas = self.ring_factor * self.face_length[:, None] * (radii + radii.sum(axis=1)[:, None]) / 6.0
+        return self.element_faces, nodes, areas
+
+    def _mirrored_facets(self, nodes):
+        """bool per facet: every node on one of the mirror planes of the window edge."""
+        window = np.asarray(self.mesh.window, dtype=np.float64)
+        dimensions = window.size // 2
+        slack = MERGE_TOLERANCE * float(np.max(window[dimensions:] - window[:dimensions]))
+        points = self.mesh.points[self.nodes[nodes]]
+        mirrored = np.zeros(nodes.shape[0], dtype=bool)
+        for face in self.mirror_faces:
+            axis = 'xyz'.index(face[0])
+            plane = window[axis + (dimensions if face.endswith('hi') else 0)]
+            mirrored |= np.all(np.abs(points[..., axis] - plane) <= slack, axis=1)
+        return mirrored
 
     # --- surface (Lombardi) mobility -----------------------------------------------------------
 

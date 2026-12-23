@@ -28,6 +28,7 @@ from .renderer import (QUANTUM_FIELD_INFOS, SEMICONDUCTOR_3D_FIELD_INFOS, SEMICO
                        SemiconductorRenderer, SemiconductorRenderer3D)
 from .small_signal import SmallSignalAnalysis
 from .stress_effects import STRESS_ARRAYS, STRESS_SLOT_ROWS
+from .surface_states import INTERFACE_TRAPS, SURFACE_RECOMBINATION
 from .transient import TIME_SCHEMES, TransientIntegrator
 from .travelling_light import TravellingLight
 
@@ -70,6 +71,8 @@ LIGHT_SCALARS = {'light_power_': 'output_power', 'modal_gain_': 'modal_gain',
 # scalars <prefix><quantum_well feature>: prefix -> key of QuantumWellLayer.report
 WELL_SCALARS = {'transition_energy_': 'transition_energy', 'transition_wavelength_': 'transition_wavelength',
                 'transparency_density_': 'transparency_density'}
+# scalars <prefix><surface feature> per feature type (surface_states): q x pairs per second; trapped charge, q x captures
+SURFACE_SCALARS = {SURFACE_RECOMBINATION: ('surface_current_',), INTERFACE_TRAPS: ('trapped_charge_', 'trap_current_')}
 SOLVED_FIELDS = tuple(name for name in SEMICONDUCTOR_FIELD_INFOS if not name.startswith('generation'))
 SOLVED_FIELDS_3D = SOLVED_FIELDS + tuple(SEMICONDUCTOR_3D_FIELD_INFOS)
 TIME_STEPPING_MODES = ('quasi_static', 'transient')
@@ -269,6 +272,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self._small_signal_seconds = 0.0
         # per add_doping: [flat window mask, donors, acceptors, (N_D, N_A) window arrays] (host; set_doping)
         self._doping_parts = []
+        self._surfaces = []   # surface_states.SurfaceFeature per add_surface
         self.n_solves = 0
         self.fields = None
         self.system = None
@@ -494,6 +498,19 @@ class DriftDiffusionPhysics(PhysicsSolver):
         for _, _, _, arrays in self._doping_parts:
             self.system.add_doping(*arrays)
         self.system.forget_converged_state()
+        self._dirty = True
+
+    def add_surface(self, kind, name, mask, outer_faces, values) -> int:
+        """Add a surface feature (surface_states: interface_charge, surface_recombination, interface_traps with its
+        values) on the surface of the semiconductor under mask; returns the handle for set_surface."""
+        self._surfaces.append(self.system.add_surface_feature(
+            kind, name, self._host_window_mask(mask, kind).ravel(), outer_faces, values))
+        self._dirty = True
+        return len(self._surfaces) - 1
+
+    def set_surface(self, handle, **values) -> None:
+        """New values of an add_surface handle (a reused sweep build; None keeps the build value)."""
+        self._surfaces[handle].values.update({name: value for name, value in values.items() if value is not None})
         self._dirty = True
 
     def set_auger_recombination(self, mask, electron_coefficient, hole_coefficient) -> None:
@@ -1314,7 +1331,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
         """Mirror planes of the model on the window edge (core.mirror.mirror_faces: EM mirror faces, symmetry feature
         faces; the insulating outer face there is the even mirror): contact currents and gate charges of a region
         whose held cells reach one count its image too (x 2 per face)."""
-        self.mirror_faces = frozenset(faces)
+        self.mirror_faces = self.system.mirror_faces = frozenset(faces)
 
     def contact_currents(self, region: ContactRegion):
         """(electron, hole) current [current_unit] out of the contact into the domain, from the last solve; x
@@ -1400,6 +1417,13 @@ class DriftDiffusionPhysics(PhysicsSolver):
         if self.system.well is not None:
             report = self.system.well.report()
             values.update({f'{prefix}{self.well_name}': float(report[key]) for prefix, key in WELL_SCALARS.items()})
+        if self._surfaces:
+            totals = self.system.surface_totals()
+            factor = ELEMENTARY_CHARGE * (touch_factor(self.mirror_faces, self.mirror_faces) if self.mirror_faces
+                                          else 1.0)
+            for feature in self._surfaces:
+                for prefix, total in zip(SURFACE_SCALARS.get(feature.kind, ()), totals.get(feature.name, ())):
+                    values[f'{prefix}{feature.name}'] = factor * total
         return values
 
     # --- self-heating ---------------------------------------------------------------------------------------------

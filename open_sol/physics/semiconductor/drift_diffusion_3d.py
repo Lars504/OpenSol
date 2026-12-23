@@ -59,3 +59,13 @@ class DriftDiffusionSystem3D(DriftDiffusionSystem):
         self.face_width_lo, self.face_width_hi = np.concatenate(width_lo), np.concatenate(width_hi)
         self.face_distance = 0.5 * (self.face_width_lo + self.face_width_hi)
         self.face_axis = np.concatenate(axes)
+
+    def _outer_faces(self) -> dict:
+        index = np.arange(self.n_cells).reshape(self.shape)
+        widths, faces = (self.dx, self.dy, self.dz), {}
+        for axis, name in enumerate('xyz'):
+            first, second = (widths[other] for other in range(3) if other != axis)
+            area = np.multiply.outer(first, second).ravel()
+            for side, position in (('lo', 0), ('hi', -1)):
+                faces[f'{name}_{side}'] = (np.take(index, position, axis=axis).ravel(), area)
+        return faces
