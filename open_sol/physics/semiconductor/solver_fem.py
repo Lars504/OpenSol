@@ -20,10 +20,13 @@ from .drift_diffusion import COMPONENTS
 from .drift_diffusion_fem import NODAL_OUTPUTS, FEMDriftDiffusionSystem
 from .renderer import SEMICONDUCTOR_FIELD_INFOS
 from .solver import LATTICE_TEMPERATURE_SLOT, DriftDiffusionPhysics
+from .stress_effects import BAND_EDGE_SHIFT_SLOT, MOBILITY_CHANGE_SLOT, STRESS_SLOT_ROWS
 
 NODAL_FIELDS = NODAL_OUTPUTS   # P1 nodal in fem_field; their state arrays = centroid means
 _CARRIER_FIELDS = ('N', 'P', 'phi_n', 'phi_p', 'E_c', 'E_v')   # 0 in insulator elements
 _SMALLER_MODEL = 'coarsen the triangle mesh (larger elements away from junctions) or shrink the domain'
+_SAME_STRESS = 1e-6   # a stress effect that moved by less than this x its largest value keeps the solution (float32)
+_TENSOR_CAUSE = ' or a mobility tensor turned against the mesh edges (shear stress)'
 
 
 def fem_linear_size_issue(back_end, n_nodes):
@@ -79,6 +82,7 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
         self.full, self.element_map = self._dof_maps(mesh)   # nodal (P1) fields; per-element fields and slots
         self.nodal = {name: np.zeros(mesh.n_points) for name in NODAL_FIELDS}
         self._ring = None
+        self._stress_effects = {}   # slot of STRESS_SLOT_ROWS -> its last accepted host float64 values
         # runtime_warnings (DriftDiffusionPhysics property: the system's list) gets one entry per new count of negative
         # edge coefficients
         self._reported_negative_faces = 0
@@ -123,6 +127,39 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
             raise ValueError(f"drift_diffusion '{self.name}' has no state field or source slot '{name}'")
         return self.element_map
 
+    def _inject_stress_effect(self, name, array) -> None:
+        """Band edge shift, mobility change or polarisation per element (stress_effects slots) of the next solves; an
+        unchanged one keeps the solution. RuntimeError for a change during a running transient: the charge a moving
+        strain displaces is not modelled."""
+        if self._grid_kind != TRIANGLE_MESH or self.axisymmetric:
+            super()._inject_stress_effect(name, array)
+        values = np.array(to_host(array), dtype=np.float64)
+        expected = (STRESS_SLOT_ROWS[name], self.domain.mesh.n_elements)
+        if values.shape != expected or not np.all(np.isfinite(values)):
+            raise ValueError(f"drift_diffusion '{self.name}': source '{name}' must be a finite array of shape "
+                             f'{expected}, got shape {values.shape}')
+        previous = self._stress_effects.get(name)
+        if previous is not None and np.max(np.abs(values - previous)) <= _SAME_STRESS * np.max(np.abs(previous)):
+            return
+        if self.integrator is not None:
+            raise RuntimeError(f"drift_diffusion '{self.name}': the stress changed during the carrier transient. "
+                               "time_stepping 'transient' takes a stress that is constant in time; use 'quasi_static' "
+                               'for a stress that changes slowly')
+        self._stress_effects[name] = values
+        system = self.system
+        if name == BAND_EDGE_SHIFT_SLOT:
+            system.band_edge_shift = values
+        elif name == MOBILITY_CHANGE_SLOT:   # xx, yy, xy per carrier -> (2, n, 2, 2)
+            system.mobility_change = values.reshape(2, 3, -1)[:, [0, 2, 2, 1]].transpose(0, 2, 1).reshape(2, -1, 2, 2)
+        else:
+            system.polarization = values
+        self._dirty = True
+
+    def set_compensated_polarization(self, compensated) -> None:
+        """Whether a surface charge cancels the bound charge P . n where the polar region ends."""
+        self.system.compensated_polarization = bool(compensated)
+        self._dirty = True
+
     def fem_field(self, component) -> tuple:
         """(DofMap, host float64 coefficients): NODAL_FIELDS nodal (P1), the rest per element."""
         if component in self.nodal:
@@ -158,7 +195,7 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
             if not system.negative_faces:
                 raise
             raise RuntimeError(f'{error} ({system.negative_faces} mesh edge coefficient(s) are negative: '
-                               f'{self._negative_cause}; refine the mesh)') from error
+                               f'{self._negative_reason()}; refine the mesh)') from error
         self._write_outputs()
         self.n_solves += 1
         self._dirty = False
@@ -215,8 +252,11 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
             self._reported_negative_faces = system.negative_faces
             if system.negative_faces:
                 self.runtime_warnings.append(
-                    f'{system.negative_faces} mesh edge coefficient(s) are negative ({self._negative_cause}): '
+                    f'{system.negative_faces} mesh edge coefficient(s) are negative ({self._negative_reason()}): '
                     'carrier densities may undershoot there; refine the mesh')
+
+    def _negative_reason(self) -> str:
+        return self._negative_cause + ('' if self.system.mobility_change is None else _TENSOR_CAUSE)
 
     def _touched_faces(self, member) -> set:
         """Mirror faces whose window line holds a `member` node (bool per site; MERGE_TOLERANCE x the longest window

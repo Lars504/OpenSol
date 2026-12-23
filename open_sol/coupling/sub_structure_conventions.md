@@ -231,6 +231,16 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   (`build_refusal_issues`), the transform / writer reports the overridden run. One-way; targets electric_currents,
   _ac (static strain, admittivity tensor) and _transient (per-axis sigma made a tensor by
   `piezoresistive.strained_conductivity`: the pi arrays are allocated only on a type whose optional schema lists them).
+- Stress effects in semiconductors (`definitions_semiconductor_stress.py`; laws, signs and transforms in
+  `physics/semiconductor/stress_effects.py`): solid_semiconductor_stress (solid_mechanics -> drift_diffusion, one planar
+  triangle mesh) is one CouplingGroup of up to three slots behind switches, so they share one crystal orientation. The
+  strain is C^-1 sigma of the solid's stress outputs with its `_stiffness` of the last assembly, not the strain_*
+  outputs: a misfit given as initial_stress_* counts, free thermal expansion does not. A solid whose stress is not
+  C : strain (piezoelectric, nonlinear_solid) must stay refused. The material constants have no default (NaN = unset;
+  validation and the transform both refuse a missing one). The group sets `initial_transfer` itself (a group has no such
+  argument). A new effect is a transform class plus an entry of `_EFFECTS`. Self-test
+  `selftests_semiconductor_stress.py`; not covered: a mobility tensor with an off-diagonal part, transients,
+  frequency_response, mirror planes in a run.
 - Inductionless MHD (`definitions_mhd.py`, model and staggered scheme in its header; solver side
   `physics/potential/mhd.py`): flow_currents_motional_emf (laminar_flow / fluid_flow_3d -> electric_currents
   'motional_drive', one float32 slot of u x B rows and B rows, (6, nx, ny) on 2D tensor meshes, (6, n_elements) on

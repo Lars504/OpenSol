@@ -27,6 +27,7 @@ from .quantum_well_layer import QuantumWellLayer, WellLaw, spectra, subbands
 from .renderer import (QUANTUM_FIELD_INFOS, SEMICONDUCTOR_3D_FIELD_INFOS, SEMICONDUCTOR_FIELD_INFOS,
                        SemiconductorRenderer, SemiconductorRenderer3D)
 from .small_signal import SmallSignalAnalysis
+from .stress_effects import STRESS_ARRAYS, STRESS_SLOT_ROWS
 from .transient import TIME_SCHEMES, TransientIntegrator
 from .travelling_light import TravellingLight
 
@@ -45,6 +46,7 @@ SEMICONDUCTOR_PROPERTY_ARRAYS = {
     'lifetime': ('lifetime_n', 'lifetime_p'), 'lifetime_n': ('lifetime_n',), 'lifetime_p': ('lifetime_p',),
     'radiative_recombination': ('radiative_recombination',),
     **{name: (name,) for name in OPTIONAL_ARRAYS},   # carrier-model arrays (optional_material_schema)
+    **{name: (name,) for name in STRESS_ARRAYS},   # read by the coupling solid_semiconductor_stress alone
 }
 # optional_material_schema of drift_diffusion: array -> (default, trigger properties); allocated only when a material sets
 # it. Densities of states default 0 and band gaps 0 (rejected where the models read them: carrier_models.band_parameters);
@@ -381,11 +383,18 @@ class DriftDiffusionPhysics(PhysicsSolver):
         if name == LATTICE_TEMPERATURE_SLOT:
             self._inject_lattice_temperature(array)
             return
+        if name in STRESS_SLOT_ROWS:
+            self._inject_stress_effect(name, array)
+            return
         if name != GENERATION_SLOT:
-            raise ValueError(f"drift_diffusion '{self.name}' accepts sources '{GENERATION_SLOT}' and "
-                             f"'{LATTICE_TEMPERATURE_SLOT}'; got '{name}'")
+            raise ValueError(f"drift_diffusion '{self.name}' accepts sources '{GENERATION_SLOT}', "
+                             f"'{LATTICE_TEMPERATURE_SLOT}' and, on triangles, {', '.join(STRESS_SLOT_ROWS)}; got "
+                             f"'{name}'")
         self.xp.copyto(self.fields[GENERATION_SLOT], self.xp.asarray(array, dtype=DTYPE))
         self._dirty = True
+
+    def _inject_stress_effect(self, name, array) -> None:
+        raise ValueError(f"drift_diffusion '{self.name}': stress effects ('{name}') need a planar triangle mesh")
 
     def _inject_lattice_temperature(self, array) -> None:
         """Lattice temperature [K] of the next solves (full grid / per element); an unchanged one keeps the solution. In

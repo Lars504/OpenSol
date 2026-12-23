@@ -43,6 +43,13 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   (time_term, carrier_storage, `site_generation`,
   `_set_system_inputs` / `_write_outputs` of FEMDriftDiffusionPhysics) is mesh-generic and runs there, with
   transient_current; only its Jacobian term is self-tested on tetrahedra (no model transient run).
+- Stress effects (`stress_effects.py`; slots of the coupling solid_semiconductor_stress, planar triangles only, None
+  until written): the band edge shifts enter in `_set_bands` alone (theta_n, theta_p and n_i of the node means), so
+  every consumer of the bands and the zero current at equilibrium follow: never shift n_i or a contact potential on its
+  own. A mobility tensor replaces the scalar edge weights in `_carrier_weights`; a term that needs one mobility per
+  element or edge must be refused there. The polarisation is a constant charge of the Poisson rows (`bound_charge`: no
+  Jacobian, small-signal or displacement term, so a strain that moves in a running transient is refused); a new sum of
+  Poisson fluxes that stands for a free charge subtracts it (`gate_charge` does), `charge_density` leaves it out.
 - Face coefficients: a flux reads `_face_coefficients(u)` (carrier_n / _p times the field_dependent_mobility factor
   and its du derivative), never carrier_n / _p directly; `face_mobility_factors` gives the factors to per-element
   outputs (triangles). doping_dependent_mobility is applied in set_inputs (`_mobility_overrides`, of N_D + N_A) before

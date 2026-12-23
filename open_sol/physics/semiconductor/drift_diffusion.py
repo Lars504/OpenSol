@@ -256,6 +256,10 @@ class DriftDiffusionCore:
         # quantum_well_layer.QuantumWellLayer: the band data of its cells and the laws of `light` there (None: no wells;
         # set before set_inputs, tensor meshes)
         self.well = None
+        # stress effects (stress_effects; set before set_inputs, triangle meshes): bound charge -div P of a polarisation
+        # integrated over each control volume [C/m] (None: no polarisation) and the same in the scaled Poisson rows
+        self.bound_charge = None
+        self._bound_density = None
         self.components = COMPONENTS   # unknowns per site of the coupled system
 
     def set_carrier_models(self, models) -> None:
@@ -272,11 +276,13 @@ class DriftDiffusionCore:
         """Temperature [K] of the scaling voltage vt: the lattice temperature unless site_temperature is set."""
         return self.vt * ELEMENTARY_CHARGE / K_B
 
-    def _set_bands(self, site_values, semiconductor, temperature=None):
+    def _set_bands(self, site_values, semiconductor, temperature=None, edge_shift=None):
         """n_intrinsic and the band parameters per site (carrier_models.band_parameters of the site values {material
         array: float64 per site} under self.models; ValueError for a missing / invalid required array), after the
         temperature laws (thermal_models) at `temperature`, the local lattice temperature per site [K] (None: the
-        uniform reference_temperature), and with the band data of the quantum wells (`well`) in their cells."""
+        uniform reference_temperature), and with the band data of the quantum wells (`well`) in their cells.
+        edge_shift: (2, sites) shifts dE_c, dE_v [eV] of the band edges by strain (0 off the semiconductor); the dopant
+        levels move with their band edge."""
         self.site_temperature = temperature
         self._material_edges = None
         if temperature is not None and self.thermionic_features and self.models.band_model == BAND_EDGES:
@@ -302,6 +308,12 @@ class DriftDiffusionCore:
                                          absolute=True)
             growth = 1.5 * np.log(np.where(semiconductor, temperature, REFERENCE_TEMPERATURE) / REFERENCE_TEMPERATURE)
             self.bands.update({'tau': tau, 'dos_growth_log': growth})
+        if edge_shift is not None:   # theta_n = -E_c / kT, theta_p = E_v / kT, n_i^2 = N_c N_v exp(theta_n + theta_p)
+            thermal = self.vt if temperature is None else self.vt * tau
+            shift_n, shift_p = -edge_shift[0] / thermal, edge_shift[1] / thermal
+            self.bands['band_n'] = self.bands['band_n'] + shift_n
+            self.bands['band_p'] = self.bands['band_p'] + shift_p
+            self.bands['n_intrinsic'] = self.bands['n_intrinsic'] * np.exp(0.5 * (shift_n + shift_p))
         self.n_intrinsic = self.bands['n_intrinsic']
 
     def _checked_lattice_temperature(self, values, semiconductor):
@@ -347,6 +359,8 @@ class DriftDiffusionCore:
         self.doping = self.donors - self.acceptors
         self.scale = (float(max(np.max(self.donors), np.max(self.acceptors), np.max(self.n_intrinsic)))
                       if self.held_scale is None else self.held_scale)
+        self._bound_density = (None if self.bound_charge is None
+                               else self.bound_charge / (ELEMENTARY_CHARGE * self.scale * self.cell_area))
         self.statistics = CarrierStatistics(self.models, self.bands, self.donors, self.acceptors, semiconductor,
                                             self.scale, self.label)
         u_neutral, n_neutral, p_neutral = self.statistics.neutral()
@@ -706,6 +720,8 @@ class DriftDiffusionCore:
         fraction = self.charge_fraction
         _, _, charge, charge_slope = self.statistics.equilibrium(u)
         residual = _face_sum(lo, hi, flux, self.n_cells) / area - fraction * charge
+        if self._bound_density is not None:
+            residual -= self._bound_density
         if not jacobian:
             return residual, None
         g_lo, g_hi = g / area[lo], g / area[hi]
@@ -868,6 +884,8 @@ class DriftDiffusionCore:
 
         residual = np.empty((self.n_cells, self.components))
         residual[:, 0] = _face_sum(lo, hi, flux_u, self.n_cells) / area - fraction * self._charge(n, p, terms)
+        if self._bound_density is not None:   # polarisation: a constant charge, no Jacobian term
+            residual[:, 0] -= self._bound_density
         residual[:, 1] = _face_sum(lo, hi, flux_n, self.n_cells) + source
         residual[:, 2] = _face_sum(lo, hi, flux_p, self.n_cells) + source
         # field-driven generation (impact ionisation, band-to-band tunnelling): same source on both continuity rows
@@ -2190,14 +2208,15 @@ class DriftDiffusionCore:
 
     def gate_charge(self, index):
         """Free charge [C/m per unit z length; C of the whole ring in (r, z)] on gate `index`: the D flux out of its
-        sites (Gauss)."""
+        sites (Gauss), D with the polarisation of the elements at the gate."""
         state = self._require_state()
         psi = state[:, 0] * self.vt
         flux = self.poisson_conductance * (psi[self.face_lo] - psi[self.face_hi])
         member = self.gate_cells & (self.gate_index == index)
         out_of_lo = member[self.face_lo] & ~member[self.face_hi]
         out_of_hi = member[self.face_hi] & ~member[self.face_lo]
-        return float(np.sum(flux[out_of_lo])) - float(np.sum(flux[out_of_hi]))
+        bound = 0.0 if self.bound_charge is None else float(np.sum(self.bound_charge[member]))
+        return float(np.sum(flux[out_of_lo])) - float(np.sum(flux[out_of_hi])) - bound
 
     def _require_state(self):
         if self._state is None:

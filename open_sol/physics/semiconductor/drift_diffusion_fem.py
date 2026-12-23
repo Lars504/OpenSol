@@ -55,6 +55,13 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         self.saturation_inputs = np.zeros((4, mesh.n_elements))   # field_dependent_mobility v_sat,n / _p, beta_n / _p
         self._held = []          # ('contact' | 'gate', index, host bool per mesh element), later entries win shared nodes
         self.negative_faces = 0  # faces with a negative Poisson or carrier coefficient at the last set_inputs
+        # stress effects (stress_effects, planar triangles; host float64 per mesh element, None: none), read by
+        # set_inputs: band edge shifts (2, n) dE_c, dE_v [eV]; mobility over its unstrained value (2 carriers, n, 2, 2);
+        # polarisation (2, n) [C/m^2], and whether surface charge cancels its bound charge where the polar region ends
+        self.band_edge_shift = None
+        self.mobility_change = None
+        self.polarization = None
+        self.compensated_polarization = False
 
     # --- setup ------------------------------------------------------------------
 
@@ -165,7 +172,9 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         self._set_bands({name: node_mean(values[name]) for name in ('n_intrinsic', *OPTIONAL_ARRAYS) if name in values},
                         semiconductor,
                         None if self.element_temperature is None else np.where(
-                            semiconductor, node_mean(self.element_temperature), self.reference_temperature))
+                            semiconductor, node_mean(self.element_temperature), self.reference_temperature),
+                        None if self.band_edge_shift is None else np.stack(
+                            [node_mean(shift[elements]) for shift in self.band_edge_shift]))
         self.donors, self.acceptors = (node_mean(part[elements]) for part in self.element_doping)
         self.lifetime_n = np.where(semiconductor, node_mean(values['lifetime_n']), 1.0)
         self.lifetime_p = np.where(semiconductor, node_mean(values['lifetime_p']), 1.0)
@@ -179,8 +188,9 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         self.mobility_n, self.mobility_p = self._mobility_overrides(
             *self._law_mobilities(values, semiconductor_elements, self.element_temperature), element_doping,
             semiconductor_elements, index=elements, temperature=self.element_temperature)
-        self.carrier_n = self.vt * self._face_sum_of(self.mobility_n[:, None] * self.unit_weights)
-        self.carrier_p = self.vt * self._face_sum_of(self.mobility_p[:, None] * self.unit_weights)
+        self.carrier_n = self.vt * self._face_sum_of(self._carrier_weights(self.mobility_n, 0))
+        self.carrier_p = self.vt * self._face_sum_of(self._carrier_weights(self.mobility_p, 1))
+        self.bound_charge = self._polarization_charge()
         # field_dependent_mobility: a node saturates when every semiconductor element at it has the feature (values:
         # their means); mu0 = c / (V_T sum of the edge weights), E = V_T |du| / edge length
         inputs = self.saturation_inputs[:, elements]
@@ -195,6 +205,42 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         element_generation = np.asarray(generation, dtype=np.float64)[elements]
         self.generation = self._site_sum(free_weight * element_generation[:, None]) / self.cell_area
         self._finish_inputs()
+
+    # --- stress effects (stress_effects) ----------------------------------------------------------
+
+    def _carrier_weights(self, mobility, carrier):
+        """(m, edges) edge coefficients of the element mobilities [m^2/(V s)] of carrier 0 (electrons) / 1 (holes): the
+        P1 stiffness, with mobility_change of the full tensor mobility x change (exact for a uniform field). ValueError
+        for a tensor beside a feature that needs one mobility per element or edge."""
+        if self.mobility_change is None:
+            return mobility[:, None] * self.unit_weights
+        for name, active in (('impact_ionization', bool(self.impact_features)),
+                             ('field_dependent_mobility', bool(np.any(self.saturation_inputs))),
+                             ('surface_mobility', bool(self.surface_mobility_features))):
+            if active:
+                raise ValueError(f'{self.label()}: {name} takes one mobility, not the direction-dependent mobility of '
+                                 'a stressed crystal; drop the feature or the mobility part of the stress coupling')
+        tensor = mobility[:, None, None] * self.mobility_change[carrier][self.elements]
+        return self.ring_factor * p1_edge_weights(self.mesh, self.elements, tensor, axisymmetric=self.axisymmetric)
+
+    def _polarization_charge(self):
+        """Bound charge [C/m] per site of the element polarisation P, sum over K of |K| P . grad phi_i (weak -div P: its
+        sum is 0, the sheet charge P . n lies on the nodes where P ends), or None without one.
+        compensated_polarization: a surface charge cancels P . n on every edge of the polar elements without a polar
+        element behind it (|K| P . grad phi_k more on both nodes of an edge opposite node k). Planar meshes."""
+        if self.polarization is None:
+            return None
+        vector = self.polarization[:, self.elements].T
+        area = self.lumped.sum(axis=1)
+        local = area[:, None] * np.einsum('mc,mkc->mk', vector, self.gradients)
+        if self.compensated_polarization:
+            polar = np.any(vector != 0.0, axis=1)
+            neighbours = np.bincount(self.element_faces[polar].ravel(), minlength=self.n_faces)
+            ends = np.where(polar[:, None] & (neighbours[self.element_faces] == 1), local, 0.0)   # per local edge
+            local = local.copy()
+            for edge, nodes in enumerate(self._local_edge_nodes):
+                local[:, nodes] += ends[:, edge, None]
+        return self._site_sum(local)
 
     def element_heat(self, site_heat):
         """Heat density [W/m^3] per mesh element of heat_power's site values [W/m; W]: each site's heat spread over the
@@ -430,6 +476,10 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         flux_p = self.vt * self.mobility_p[:, None] * factor_p * (holes[lo] * bp_plus - holes[hi] * bp_minus) / length
         current_n = -ELEMENTARY_CHARGE * np.einsum('mck,mk->mc', self._tangent_solve, flux_n)
         current_p = ELEMENTARY_CHARGE * np.einsum('mck,mk->mc', self._tangent_solve, flux_p)
+        if self.mobility_change is not None:   # J = mu0 (mu / mu0) . G, G the driving force of the edge terms
+            change_n, change_p = (change[self.elements] for change in self.mobility_change)
+            current_n = np.einsum('mcd,md->mc', change_n, current_n)
+            current_p = np.einsum('mcd,md->mc', change_p, current_p)
         rate, _, _ = self._recombination(state[:, 1], state[:, 2], weight=self.semiconductor.astype(np.float64),
                                          terms=self._carrier_terms(state[:, 1], state[:, 2]))
         if self._has_field_source():   # + band-to-band tunnelling - impact ionisation, per semiconductor volume

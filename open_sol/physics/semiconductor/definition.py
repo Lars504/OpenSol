@@ -63,8 +63,10 @@ from .selftests import (PN_DIODE_DESCRIPTION, PN_DIODE_LABEL, PN_DIODE_SUMMARY, 
 from .solver import (CONTACT_CURRENT_PREFIX, GATE_CHARGE_PREFIX, GENERATION_SLOT, LATTICE_TEMPERATURE_SLOT,
                      OPTIONAL_SEMICONDUCTOR_SCHEMA, SEMICONDUCTOR_PROPERTY_ARRAYS, SEMICONDUCTOR_SCHEMA,
                      THERMAL_SCALARS, DriftDiffusionPhysics, linear_size_issue)
+from .definition_stress_effects import STRESS_PROPERTIES, STRESS_SLOT_DOCS, stress_constant_issues
 from .solver_fem import FEMDriftDiffusionPhysics, fem_linear_size_issue
 from .solver_tet import TetDriftDiffusionPhysics, tet_linear_size_issue
+from .stress_effects import OPTIONAL_STRESS_SCHEMA
 from .thermal_models import MOBILITY_EXPONENT_ARRAYS, TEMPERATURE_LAW_REQUIRED
 
 DRIFT_DIFFUSION_TYPE_NAME = 'drift_diffusion'
@@ -284,7 +286,9 @@ _MATERIAL_PROPERTIES = (
                        'As mobility_n_exponent for mobility_p. Lightly doped silicon ~2.2.',
                        tip='How fast the hole mobility falls when the material warms up; 2.2 for pure silicon.'),
 ) + tuple(_material_property(name, label, '1', 0.0, text, tip=tip, min_exclusive=True)   # quantum_correction
-          for name, label, text, tip in QUANTUM_MASS_PROPERTIES)
+          for name, label, text, tip in QUANTUM_MASS_PROPERTIES) + tuple(
+    _material_property(name, label, unit, help_text=text, tip=tip)   # coupling solid_semiconductor_stress
+    for name, label, unit, text, tip in STRESS_PROPERTIES)
 
 
 # ---- feature callbacks (worker thread, GPU) ----
@@ -623,6 +627,8 @@ def _validate_physics(vctx, physics_spec, settings_values):
     issues.extend(transient_issues(vctx, physics_spec, settings_values, path))
     issues.extend(_transient_lagged_issues(vctx, physics_spec, settings_values, path))
     issues.extend(circuit_issues(vctx, physics_spec, settings_values, path))
+    if reports_model_checks(vctx, physics_spec, DRIFT_DIFFUSION_TYPE_NAME):
+        issues.extend(stress_constant_issues(vctx, path))
     if vctx.spec.is_3d:
         issues.extend(_three_d_issues(vctx, physics_spec, settings_values, path))
     elif is_axisymmetric(settings_values):
@@ -1441,6 +1447,9 @@ _DESCRIPTION = (
     'meshes). Quantum confinement: quantum_correction density_gradient adds quantum potentials to the band edges next '
     'to insulators and in thin layers (outputs Lambda_n, Lambda_p; tensor meshes; fully coupled, also in the '
     'small-signal, transient and circuit solves). '
+    'Stress: the coupling solid_semiconductor_stress takes the stress of a solid_mechanics physics on the same planar '
+    'triangle mesh and gives band edge shifts (deformation potentials), a direction-dependent mobility '
+    '(piezoresistance) and the polarisation charge of nitrides. '
     'LIMITS: no tunnelling through a heterobarrier, mobility models: doping (Arora / Masetti / Caughey-Thomas) '
     'and high-field saturation along faces, Lombardi surface mobility with a lagged normal field (no d mu / d E_perp '
     'in the Jacobian or the AC analysis), impact ionisation and local '
@@ -1496,7 +1505,8 @@ _SLOT_DOCS = {GENERATION_SLOT: ('1/(m^3 s)', 'Pair generation G (field generatio
                                              'generation_ext; free semiconductor cells only.'),
               LATTICE_TEMPERATURE_SLOT: ('K', 'Absolute local lattice temperature written by '
                                               'heat_semiconductor_temperature (heat T); needs temperature_laws, '
-                                              'replaces the setting temperature (no output field: see heat T).')}
+                                              'replaces the setting temperature (no output field: see heat T).'),
+              **STRESS_SLOT_DOCS}
 _CONTACT_RESULT = (
     "Result 'table', one row [feature, voltage, current, electron_current, hole_current] (units '', V, A/m x 3; A "
     'when axisymmetric) and the same extras: the current out of the contact into the device (positive = '
@@ -1752,7 +1762,7 @@ DRIFT_DIFFUSION = PhysicsType(
     mesh_method=_mesh_method,
     material_properties=_MATERIAL_PROPERTIES,
     material_schema=SEMICONDUCTOR_SCHEMA,
-    optional_material_schema=dict(OPTIONAL_SEMICONDUCTOR_SCHEMA),
+    optional_material_schema={**OPTIONAL_SEMICONDUCTOR_SCHEMA, **OPTIONAL_STRESS_SCHEMA},
     state_fields=_FIELD_INFOS,
     output_fields=_FIELD_INFOS + tuple(SEMICONDUCTOR_3D_FIELD_INFOS.values())   # E_z, J_z, Jn_z, Jp_z: 3D only
     + tuple(QUANTUM_FIELD_INFOS.values()),   # Lambda_n, Lambda_p: with quantum_correction only
