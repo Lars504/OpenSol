@@ -80,6 +80,7 @@ from .definition_methods import (DEVICE_TANGENT_ITEM, SQUEEZE_FILM_ITEM, TANGENT
 from .definition_optomechanics import OPTOMECHANICAL_COUPLING_FEATURE, OPTOMECHANICAL_STUDIES
 from .definition_electromechanical import (electromechanical_coupling_feature, piezo_optomechanics_issues,
                                           transducer_feature)
+from .definition_fatigue import fatigue_features, fatigue_issues, with_fatigue_time
 from .definition_safety import derived_field_issues, safety_factor_feature
 from .definition_quantum_mech import feedback_cooling_feature, mechanical_bath_feature
 from .definition_viscoelastic import (VISCOELASTIC_WORK, scaled_fill, split_viscoelastic_items, viscoelastic_counts,
@@ -98,6 +99,7 @@ from .multigrid3d import (CHEBYSHEV_DEGREE, POWER_ITERATIONS, block_cycle_bytes,
 from .pml3d import DEFAULT_PML_CELLS, DEFAULT_PML_REFLECTION, PMLPadding
 from .renderer3d import SolidRenderer3D
 from .squeeze_film import GAP_SIDES, VENT_CHOICES
+from .fatigue import FATIGUE_FIELD_INFOS
 from .safety import SAFETY_FIELD_INFOS
 from .stress_measures import STRESS_MEASURES_3D
 from .structural_dynamics import DYNAMIC_FIELD_INFOS_3D, DYNAMIC_FIELDS_3D
@@ -1023,6 +1025,7 @@ def _validate_solid_3d(vctx, physics_spec, settings_values):
                       for name in HARMONIC_IMAG_FIELDS_3D + PRESSURE_FIELDS_3D
                       if f'{physics_spec.name}.{name}' in (vctx.spec.study.stored_fields or []))
     issues.extend(derived_field_issues(vctx, physics_spec, STRESS_MEASURES_3D))
+    issues.extend(fatigue_issues(vctx, physics_spec))
     issues.extend(dynamics_issues(vctx, physics_spec, settings_values, path, tetrahedra, 'tetrahedron', 3))
     return issues
 
@@ -2515,6 +2518,7 @@ _FEATURES = (
     buckling_table_feature((TETRAHEDRON_MESH,)),
     electrostatic_transducer_feature((TETRAHEDRON_MESH,)),
     safety_factor_feature(_GRIDS),
+    *fatigue_features(TETRAHEDRON_MESH, 3, _GRIDS),
     MODE_SHAPES_FEATURE,
     SQUEEZE_FILM_FEATURE,
     SLIDE_FILM_FEATURE,
@@ -2548,7 +2552,8 @@ _FEATURES = (
     *WAVEGUIDE_PORT_FEATURES,   # elastic waveguide ports of the frequency response (definition_ports3d)
 )
 
-_FIELD_INFOS = (*SolidRenderer3D.field_infos.values(), *DYNAMIC_FIELD_INFOS_3D.values(), *SAFETY_FIELD_INFOS.values())
+_FIELD_INFOS = (*SolidRenderer3D.field_infos.values(), *DYNAMIC_FIELD_INFOS_3D.values(), *SAFETY_FIELD_INFOS.values(),
+                *FATIGUE_FIELD_INFOS.values())
 # state() of the tensor-mesh solver has no electric / energy arrays (rendered as 0) and none holds the derived stress
 # measures: not usable in expressions
 _STATE_FIELD_INFOS = tuple(info for info in _FIELD_INFOS
@@ -2661,9 +2666,9 @@ SOLID_MECHANICS_3D = PhysicsType(
     validate=_validate_solid_3d,
     memory_estimate=with_dynamics_memory(with_buckling_memory(_memory_estimate, TETRAHEDRON_MESH, 3),
                                          TETRAHEDRON_MESH, 3),
-    time_estimate=with_transducer_time(
+    time_estimate=with_fatigue_time(with_transducer_time(
         with_dynamics_time(with_buckling_time(_time_estimate, TETRAHEDRON_MESH, 3), TETRAHEDRON_MESH, 3),
-        TETRAHEDRON_MESH, 3),
+        TETRAHEDRON_MESH, 3), TETRAHEDRON_MESH, 3),
     steps_in_time=steps_in_time,   # time_integration newmark / generalized_alpha (dt_limit time_step)
     scalar_outputs=scalar_outputs,
     scalar_outputs_help=SCALARS_HELP,

@@ -52,6 +52,23 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   state has output fields only: safety factors raise there).
 - Mode shapes and harmonic amplitudes have no safety factor (`SAFETY_STUDIES`).
 
+## Fatigue
+- `fatigue_laws.py` (numpy only) holds the counting and every life law, `fatigue.py` the checks a solver carries in
+  `fatigue_checks`, `definition_fatigue.py` the features. N counts cycles, 2 N reversals; exponents carry their sign;
+  Darveaux constants take the energy unit they were fitted in as `reference_energy`, so K3 is in m per cycle whatever
+  K4. No life constant has a default or a library entry: a new one needs its source, temperature, joint and, for
+  energy laws, the element thickness and constitutive law of the fit.
+- A solid with the features calls `record_fatigue(self, t)` first in its own `_record_probes` (after an accepted step
+  only: the histories cannot go back in time) and `reset_fatigue(self)` in `reset_records`. A repeated time replaces
+  the last sample, so a check keeps it apart from what it has counted. `cycle_fatigue` also needs `element_history` and
+  `element_volumes` (nonlinear solids).
+- Fatigue fields belong to the run, not to the shown snapshot: they are neither in `solution_state` nor cached with
+  the outputs. They exist only on triangles and tetrahedra (tensor-mesh stresses at staircase outlines are no fatigue
+  stresses).
+- Never count an unsigned or accumulated scalar (von Mises, equivalent inelastic strain). The signed scalars of
+  `signed_stress` are ambiguous near pure shear; the check records it and the table warns.
+- A static state is cycled with `load_ratio` only where the stress is proportional to the load (`_not_proportional`).
+
 ## Overridable refusals (`core.model_check`, root rule)
 - Values with a soft range are judged by the validation (Param `soft_min` / `soft_max`, `refusal_issue`); the solver's
   own check of them goes through `plate_shell_dynamics.validated_check(domain)`, silent on an overridden model build

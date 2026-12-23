@@ -25,6 +25,7 @@ from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALL
 from .definition_material_laws import (EXPANSION_PROPERTIES, EXPANSION_SCHEMA, law_assignment, law_issues,
                                        linear_elastic_only, material_features, used_laws)
 from .definition_methods import linear_back_end
+from .definition_fatigue import fatigue_features, fatigue_issues, with_fatigue_time
 from .definition_safety import derived_field_issues, safety_factor_feature
 from .definition_nonlinear_solid import (_CONTACT_ROUNDS_GUESS, _ELASTIC_ENTRY_PASSES, _RHO_PARAM, _SETTINGS,
                                          SOURCE_SLOT_DOCS, _contact_features, _contact_rounds, _time_function,
@@ -32,6 +33,7 @@ from .definition_nonlinear_solid import (_CONTACT_ROUNDS_GUESS, _ELASTIC_ENTRY_P
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 from .nonlinear_solid import DYNAMIC_INTEGRATIONS
 from .nonlinear_solid3d import ELEMENT_OUTPUTS_3D, FIELD_INFOS_3D, NonlinearSolid3DPhysics
+from .fatigue import FATIGUE_FIELD_INFOS
 from .safety import SAFETY_FIELD_INFOS
 from .solver_common import SupportRegion
 
@@ -245,6 +247,7 @@ _FEATURES = (
                 apply=_apply_probe, result=_probe_result, validate=validate_points_inside,
                 grids=(TETRAHEDRON_MESH,)),
     safety_factor_feature((TETRAHEDRON_MESH,)),
+    *fatigue_features(TETRAHEDRON_MESH, 3, nonlinear=True),
 )
 
 
@@ -295,6 +298,7 @@ def _validate(vctx, physics_spec, settings_values):
     element_name = f"{settings_values.get('discretization', 'quadratic')} tetrahedron"
     issues.extend(material_issues(vctx, physics_spec, path, NONLINEAR_SOLID_3D_TYPE_NAME, element_name))
     issues.extend(derived_field_issues(vctx, physics_spec, ()))
+    issues.extend(fatigue_issues(vctx, physics_spec))
     issues.extend(cg_solver_issues(vctx, physics_spec, path))
     time_integration = settings_values.get('time_integration')
     if vctx.study_type == TIME_DEPENDENT_STUDY and time_integration in DYNAMIC_INTEGRATIONS:
@@ -485,7 +489,7 @@ NONLINEAR_SOLID_3D = PhysicsType(
     material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, _RHO_PARAM, *EXPANSION_PROPERTIES),
     material_schema={'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0, **EXPANSION_SCHEMA},
     source_slots=SOURCE_SLOT_DOCS,
-    output_fields=(*FIELD_INFOS_3D.values(), *SAFETY_FIELD_INFOS.values()),
+    output_fields=(*FIELD_INFOS_3D.values(), *SAFETY_FIELD_INFOS.values(), *FATIGUE_FIELD_INFOS.values()),
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY),
     default_study={'type': STATIONARY_STUDY},
     solver_roles={'linear': NONLINEAR_SOLID_3D_LINEAR_ROLE},
@@ -493,7 +497,7 @@ NONLINEAR_SOLID_3D = PhysicsType(
     create=_create,
     validate=_validate,
     memory_estimate=_memory_estimate,
-    time_estimate=_time_estimate,
+    time_estimate=with_fatigue_time(_time_estimate, TETRAHEDRON_MESH, 3, nonlinear=True),
     build_time_estimate=_build_time_estimate,
     steps_in_time=_steps_in_time,
     grids=(TETRAHEDRON_MESH,),

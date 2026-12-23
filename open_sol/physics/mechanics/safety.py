@@ -21,6 +21,7 @@ from ...core.backend import array_module_of
 from ...core.constants import DTYPE
 from ...core.renderer import FieldInfo
 from ...core.solver_base import ResultNotSolved
+from .fatigue import fatigue_fields
 from .stress_measures import CRITERIA, equivalent_stress, in_slices
 
 UTILISATION, SAFETY_FACTOR = 'strength_utilisation', 'safety_factor'
@@ -160,8 +161,9 @@ def point_stress_samples(domain, cauchy, elements, pairs) -> StressSamples:
 
 
 def checked_fields(physics) -> dict:
-    """The SAFETY_FIELD_INFOS a renderer of `physics` lists: those of a solid with a safety_factor feature."""
-    return SAFETY_FIELD_INFOS if getattr(physics, 'safety_checks', None) else {}
+    """The result fields a renderer of `physics` lists only with their feature: SAFETY_FIELD_INFOS (safety_factor) and
+    fatigue.FATIGUE_FIELD_INFOS (cycle_fatigue per element, stress_fatigue)."""
+    return {**(SAFETY_FIELD_INFOS if getattr(physics, 'safety_checks', None) else {}), **fatigue_fields(physics)}
 
 
 def safety_result(physics, check) -> dict:

@@ -652,6 +652,7 @@ no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); fil
   tangents), linear buckling, nonlinear_solid / nonlinear_solid_3d (material laws, dynamics, contact), beam (1D),
   frame (2D / 3D), plate (Mindlin), shell (flat facets on flat / cylindrical surfaces, large
   deflection), layered sections of both (film stress, thermal strain, piezoelectric layers), thermoelastic damping,
+  fatigue life (cycle counting, life laws),
   mechanical bath (quantum
   features, mode numbering), viscoelastic moduli and the
   N-term harmonic system, mixed u-p formulation, reused sweep builds, couplings and optics hooks, memory estimates,

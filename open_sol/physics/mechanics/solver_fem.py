@@ -53,6 +53,7 @@ from .nonlinear_start import NonlinearStart
 from .pml2d import DEFAULT_PML_REFLECTION, check_ring, elastic_pml_ring, ring_only_dofs, ring_wave_speed
 from .plate_shell_dynamics import validated_check
 from .renderer import SolidRenderer
+from .fatigue import FATIGUE_FIELDS, fatigue_field, record_fatigue, reset_fatigue
 from .safety import SAFETY_FIELDS, StressSamples, shown_field
 from .solver import (GENERALIZED_PLANE_STRAIN, GEOMETRIES, OUT_OF_PLANE_CONDITIONS, PLANE_STRAIN, PLANE_STRESS,
                      PhysicsDriveHooks, refuse_reduced_drive_columns)
@@ -849,6 +850,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         Newton start."""
         for probe in self.probes:
             probe.clear()
+        reset_fatigue(self)
         self.reset_frequency_response()
         self._drive_columns = None   # the next frequency_response run binds its physics drives afresh
         if self.prestressed:
@@ -1675,6 +1677,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             return self.system.full_dofs, self._nodal[component]
         if component in SAFETY_FIELDS:   # per element (P0)
             return self._p0_dofs(), shown_field(component, self._utilisation())
+        if component in FATIGUE_FIELDS:
+            return self._p0_dofs(), fatigue_field(self, component)
         if (component in OUTPUT_ARRAYS or component in _IMAG_FIELDS or component in _CENTROID_FIELDS
                 or component in DYNAMIC_FIELDS_2D):
             self._ensure_outputs((component,))
@@ -1690,6 +1694,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         xp = self.domain.xp
         if component in SAFETY_FIELDS:
             return xp.asarray(shown_field(component, self._utilisation()), dtype=DTYPE)[self._window_device]
+        if component in FATIGUE_FIELDS:
+            return xp.asarray(fatigue_field(self, component), dtype=DTYPE)[self._window_device]
         if component in STRESS_MEASURES_2D:   # of the centroid stresses
             refuse_missing_shear(self, component)
             self._ensure_outputs(STRESS_COMPONENTS_2D)
@@ -2234,6 +2240,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             self._derived_centroids[name] = values
 
     def _record_probes(self, t, replace_same_time):
+        record_fatigue(self, t)
         names = {probe.field_component for probe in self.probes}
         measured = names.intersection(STRESS_MEASURES_2D)
         self._ensure_outputs(names.union(STRESS_COMPONENTS_2D) if measured else names)

@@ -69,6 +69,7 @@ from .piezo_fem3d import (block_layout, check_permittivity_3d, coupled_mass_3d, 
 from .plate_shell_dynamics import validated_check
 from .pml3d import DEFAULT_PML_REFLECTION, elastic_pml_shell_3d, ring_wave_speed
 from .renderer3d import SolidRenderer3D
+from .fatigue import FATIGUE_FIELDS, fatigue_field, record_fatigue, reset_fatigue
 from .safety import SAFETY_FIELDS, StressSamples, checked_fields, shown_field
 from .solver_common import (MATERIAL_STATE_ARRAYS, FEMSolidCommon, HarmonicOperators, _copy_or_none,
                             host_array as _host, mixed_harmonic_operators)
@@ -850,6 +851,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         Newton start."""
         for probe, _, _ in self.probes:
             probe.clear()
+        reset_fatigue(self)
         self.reset_frequency_response()
         if self.prestressed:
             self._drop_prestress()
@@ -1659,6 +1661,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             return self.system.full, self._nodal[component]
         if component in SAFETY_FIELDS:   # per element (P0)
             return self._element_map, shown_field(component, self._utilisation())
+        if component in FATIGUE_FIELDS:
+            return self._element_map, fatigue_field(self, component)
         if (component in self.output_arrays or component in PRESSURE_FIELDS_3D   # pressure: nodal, no state() array
                 or component in DYNAMIC_FIELDS_3D):   # v_* / a_* of a dynamic run: nodal, set by _publish_dynamic
             self._ensure_outputs((component,))
@@ -2172,6 +2176,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         self._release_point_values('electric')
 
     def _record_probes(self, t, replace_same_time):
+        record_fatigue(self, t)
         names = {probe.field_component for probe, _, _ in self.probes}
         measured = names.intersection(STRESS_MEASURES_3D)
         self._ensure_outputs(names.union(STRESS_COMPONENTS_3D) if measured else names)

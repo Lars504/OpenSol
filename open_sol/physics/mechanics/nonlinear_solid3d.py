@@ -30,6 +30,7 @@ from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_lagrange_3d
 from . import constitutive
 from .contact3d import CONTACT_TABLE_COLUMNS_3D, RigidPlaneContact3D
+from .fatigue import FATIGUE_FIELDS, fatigue_field, record_fatigue
 from .nonlinear_solid import NonlinearSolidPhysics, _constant, _NotConverged
 from .safety import SAFETY_FIELDS, checked_fields, point_stress_samples, require_solution
 from .stress_measures import PRINCIPAL_DIRECTIONS, STRESS_COMPONENTS_3D, STRESS_MEASURES_3D, measure_field_infos
@@ -368,8 +369,11 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
             raise ValueError(f"{self._label()} has no field '{component}'")
         if self._assembler is None:
             raise RuntimeError(f'{self._label()}: not assembled yet')
-        values = (self._derived_output(component, 3) if component in STRESS_MEASURES_3D + SAFETY_FIELDS
-                  else self._ensure_outputs()[component])
+        if component in FATIGUE_FIELDS:   # of the whole run, never kept with the shown state
+            values = fatigue_field(self, component)
+        else:
+            values = (self._derived_output(component, 3) if component in STRESS_MEASURES_3D + SAFETY_FIELDS
+                      else self._ensure_outputs()[component])
         if component in NODAL_OUTPUTS_3D:
             return self.system.full, values
         if self._element_map is None:
@@ -379,6 +383,8 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
     fem_field = lagrange_field
 
     def _record_probes(self, t, replace_same_time):
+        if self._solved:
+            record_fatigue(self, t)
         if self._averages and self._assembler is not None:
             self._record_averages(t, replace_same_time)
         if not self.probes or self._assembler is None:

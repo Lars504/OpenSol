@@ -62,6 +62,7 @@ from ...fem.finite_strain import FiniteStrainAssembler
 from ...fem.renderer import FEMFieldRenderer
 from . import constitutive
 from .material_points import ROTATION_LIMIT, MaterialGroup, MaterialPoints, TemperatureInput
+from .fatigue import FATIGUE_FIELDS, fatigue_field, record_fatigue
 from .materials import EXPANSION_ARRAYS
 from .contact import ContactSearchStale, RigidPlaneContact
 from .contact_pair import MortarContactPair
@@ -988,10 +989,8 @@ class NonlinearSolidPhysics(PhysicsSolver):
 
     def _add_material_outputs(self, outputs) -> None:
         """The history outputs (0 where a law keeps no such history) and the temperature change, per element."""
-        for output, name in HISTORY_OUTPUTS.items():
-            values = self._points.history_values(self._shown_history, name)
-            outputs[output] = (np.zeros(self.domain.n_elements) if values is None
-                               else self._assembler.element_means(values))
+        for output in HISTORY_OUTPUTS:
+            outputs[output] = self.element_history(output)
         outputs['temperature_rise'] = (np.zeros(self.domain.n_elements) if self._rise is None
                                        else np.where(self._solid, self._rise, 0.0))
 
@@ -1001,8 +1000,11 @@ class NonlinearSolidPhysics(PhysicsSolver):
             raise ValueError(f"{self._label()} has no field '{component}'")
         if self._assembler is None:
             raise RuntimeError(f'{self._label()}: not assembled yet')
-        values = (self._derived_output(component, 2) if component in STRESS_MEASURES_2D + SAFETY_FIELDS
-                  else self._ensure_outputs()[component])
+        if component in FATIGUE_FIELDS:   # of the whole run, never kept with the shown state
+            values = fatigue_field(self, component)
+        else:
+            values = (self._derived_output(component, 2) if component in STRESS_MEASURES_2D + SAFETY_FIELDS
+                      else self._ensure_outputs()[component])
         if component in NODAL_OUTPUTS:
             return self.system.full_dofs, values
         if self._element_map is None:
@@ -1022,7 +1024,19 @@ class NonlinearSolidPhysics(PhysicsSolver):
             values = self.fem_field(probe.field_component)[1]
             probe.record_value(np.float32(weights @ values), t, replace_same_time)
 
+    def element_history(self, output) -> np.ndarray:
+        """(n_elements,) element means of a HISTORY_OUTPUTS field, 0 off the solid and where a law keeps no such
+        history."""
+        values = self._points.history_values(self._shown_history, HISTORY_OUTPUTS[output])
+        return np.zeros(self.domain.n_elements) if values is None else self._assembler.element_means(values)
+
+    def element_volumes(self) -> np.ndarray:
+        """(n_elements,) volume of the undeformed solid elements (planar: per m of depth), 0 elsewhere."""
+        return self._assembler.element_volumes()
+
     def _record_probes(self, t, replace_same_time):
+        if self._solved:
+            record_fatigue(self, t)
         if self._averages and self._assembler is not None:
             self._record_averages(t, replace_same_time)
         if not self.probes or self._assembler is None:

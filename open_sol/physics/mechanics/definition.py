@@ -107,6 +107,7 @@ from .definition_electrostatic_bias import (PULL_IN_STUDIES, electrostatic_trans
 from .definition_electromechanical import (electromechanical_coupling_feature, piezo_optomechanics_issues,
                                           transducer_feature)
 from .definition_quantum_mech import feedback_cooling_feature, mechanical_bath_feature
+from .definition_fatigue import fatigue_features, fatigue_issues, with_fatigue_time
 from .definition_safety import derived_field_issues, safety_factor_feature
 from .modal import EXTRA_EIGENVALUES
 from .renderer import SolidRenderer
@@ -117,6 +118,7 @@ from .solver import (GENERALIZED_PLANE_STRAIN, OUT_OF_PLANE_CONDITIONS, PLANE_ST
                      SolidMechanicsPhysics)
 from .solver_common import SupportRegion
 from .solver_fem import DISCRETIZATIONS, SolidMechanicsFEMPhysics
+from .fatigue import FATIGUE_FIELD_INFOS
 from .safety import SAFETY_FIELD_INFOS
 from .stress_measures import STRESS_MEASURES_2D
 from .structural_dynamics import DYNAMIC_FIELD_INFOS_2D, DYNAMIC_FIELDS_2D
@@ -1137,9 +1139,10 @@ def _validate_solid(vctx, physics_spec, settings_values):
                                               f'the {vctx.study_type} study ignores it'))
         axial_wavenumber = None
     guided_by_study = vctx.study_type in OPTOMECHANICAL_STUDIES and backward_scattering(physics_spec)
-    issues.extend(derived_field_issues(
-        vctx, physics_spec, STRESS_MEASURES_2D, f'azimuthal order {order}' if order else
-        'guided (2.5D) modes' if axial_wavenumber is not None or guided_by_study else ''))
+    shear_reason = (f'azimuthal order {order}' if order else
+                    'guided (2.5D) modes' if axial_wavenumber is not None or guided_by_study else '')
+    issues.extend(derived_field_issues(vctx, physics_spec, STRESS_MEASURES_2D, shear_reason))
+    issues.extend(fatigue_issues(vctx, physics_spec, shear_reason))
     issues.extend(_formulation_issues(vctx, physics_spec, settings_values, path, axial_wavenumber))
     # azimuthal order 1: the sideways translation and tilt need the planar u_x / u_y rule; m >= 2 and a clamped PML ring
     # leave no rigid motion
@@ -2582,6 +2585,7 @@ _FEATURES = (
     buckling_table_feature((TRIANGLE_MESH,)),
     electrostatic_transducer_feature((TRIANGLE_MESH,)),
     safety_factor_feature(_BOTH_GRIDS),
+    *fatigue_features(TRIANGLE_MESH, 2, _BOTH_GRIDS),
     thermoelastic_damping_feature(_BOTH_GRIDS, 'plane strain, plane stress or axisymmetric'),
     mechanical_bath_feature(_BOTH_GRIDS, 'plane strain, plane stress or axisymmetric (tensor meshes: no guided or '
                                          'piezoelectric modes with temperature_physics)'),
@@ -2610,7 +2614,8 @@ _FEATURES = (
     initial_values_feature((TRIANGLE_MESH,), 'xy'),
 )
 
-_FIELD_INFOS = (*SolidRenderer.field_infos.values(), *DYNAMIC_FIELD_INFOS_2D.values(), *SAFETY_FIELD_INFOS.values())
+_FIELD_INFOS = (*SolidRenderer.field_infos.values(), *DYNAMIC_FIELD_INFOS_2D.values(), *SAFETY_FIELD_INFOS.values(),
+                *FATIGUE_FIELD_INFOS.values())
 # om_integrand, the imaginary parts, the energy densities and the derived stress measures: not in state()
 _STATE_FIELD_INFOS = tuple(info for info in _FIELD_INFOS
                            if not (info.requires_study or info.on_request) and info.name not in ENERGY_DENSITY_FIELDS)
@@ -2722,8 +2727,9 @@ SOLID_MECHANICS = PhysicsType(
     create=_create_solid,
     validate=_validate_solid,
     memory_estimate=with_dynamics_memory(with_buckling_memory(_memory_estimate, TRIANGLE_MESH, 2), TRIANGLE_MESH, 2),
-    time_estimate=with_transducer_time(
+    time_estimate=with_fatigue_time(with_transducer_time(
         with_dynamics_time(with_buckling_time(_time_estimate, TRIANGLE_MESH, 2), TRIANGLE_MESH, 2), TRIANGLE_MESH, 2),
+        TRIANGLE_MESH, 2),
     steps_in_time=steps_in_time,   # time_integration newmark / generalized_alpha (dt_limit time_step)
     scalar_outputs=scalar_outputs,
     scalar_outputs_help=SCALARS_HELP,
