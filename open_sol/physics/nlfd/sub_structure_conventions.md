@@ -21,7 +21,11 @@ headers and help texts; this file keeps the cross-file rules.
   selected channel's `plane_signs` where they differ from the shared faces, so even channels unfold with their own
   parity.
 - Bloch wrap: C of a channel's field takes its own wrap factor, C* of a target density the target's (sources.py
-  header); sheet sites take none, so sheets refuse k != 0 (`_check_sheet_bloch`).
+  header). Sheet sites alike (sheets.py header): every sheets.py evaluation takes `wrap_factors` (the store's, per
+  source channel) or `wrap` (the target's), default None = k 0, so a new caller that drops it is quietly wrong at k != 0
+  (selftests_sheets_bloch). A new site sampling a cell across a periodic wrap fills `tap_periods`.
+- Smoothed surface normals beyond a periodic edge are tested on the periodic image of the drawing (`_folded_test`), as
+  the cell mask repeats, never on what is drawn past the edge.
 
 ## Adding a nonlinear term
 A new term (bulk, sheet or carrier-like) must:

@@ -10,7 +10,8 @@ and the C / C* collocation that keeps the discrete power exchange exact."""
 # (w_k + w_(k+1)) / 2 of yee_inverse_spacings): sum_c A_c (C f)_c p_c = sum_f A_f f_f (C* p)_f, so the centre work below
 # equals the face work of the distributed current exactly (uniform periodic grids: C* = C^T, the plain face mean).
 # Bloch k != 0: C of a channel's field takes its wrap factor e^{+j k L} on cell 0's wrapped lo face, C* of a target
-# density its conjugate on the last face (ChannelFieldStore.wrap_factors), so C* stays the adjoint of C.
+# density its conjugate on the last face (ChannelFieldStore.wrap_factors), so C* stays the adjoint of C; the sheet sites
+# likewise (sheets.py header): sampling with the source channel's factors, deposit with the target's.
 # Power delivered by P_k to channel k: W_k = (omega_k / 2) sum_c A_c Im(conj(E_k) . P_k) [W/m] (2D: per unit length in
 # z). For a real tensor with full permutation symmetry, sum_k W_k = 0 for any fields once every term of the table acts.
 # Sources never read a channel's FDFDPhysics directly: they read the ChannelFieldStore snapshot (ez E_z, hz E_x / E_y
@@ -409,9 +410,10 @@ class NonlinearPolarizationPhasor:
             if self.sheet_terms:
                 grids = {index: self._store.grid_fields(index) for index in self.source_indices}
                 self._sheet_sites = sheet_site_polarizations(self.sheet_terms, grids, self._sheets, self.components,
-                                                             self._store.channels[self.target].omega, xp)
+                                                             self._store.channels[self.target].omega, xp,
+                                                             wrap_factors=self._store.wrap_factors)
                 self._sheet_density = sheet_grid_density(self._sheet_sites, self._sheets, self.components,
-                                                         self._store.shape, xp)
+                                                         self._store.shape, xp, self._store.wrap_factors[self.target])
             self._density_key = key
         return self._density
 
@@ -452,7 +454,8 @@ class NonlinearPolarizationPhasor:
         xp = self._store.xp
         work = delivered_power(omega, field, self.density(), cell_area, xp)
         if self._sheet_sites:
-            work += sheet_site_work(self._sheet_sites, self._sheets, self._store.grid_fields(self.target), omega, xp)
+            work += sheet_site_work(self._sheet_sites, self._sheets, self._store.grid_fields(self.target), omega, xp,
+                                    self._store.wrap_factors[self.target])
         return work
 
     def magnitude(self):
@@ -719,8 +722,10 @@ class NewtonLinearization:
         face_density = None
         if phasor.sheet_terms:
             sites = sheet_site_polarizations(phasor.sheet_terms, grid_fields, self._sheets, phasor.components,
-                                             self._store.channels[target].omega, xp, grid_tangents)
-            sheet_density = sheet_grid_density(sites, self._sheets, phasor.components, self._store.shape, xp)
+                                             self._store.channels[target].omega, xp, grid_tangents,
+                                             self._store.wrap_factors)
+            sheet_density = sheet_grid_density(sites, self._sheets, phasor.components, self._store.shape, xp,
+                                               self._store.wrap_factors[target])
             if phasor.polarization == 'ez':
                 density[2] += sheet_density[2]
             else:

@@ -78,7 +78,8 @@ def nonlinear_absorption_density(nonlinear_physics):
         _add_work_density(total, channel.omega, field, source.density())   # bulk terms + carriers
         sites = source.sheet_sites()
         if sites:
-            total += sheet_site_absorption(sites, sheets, store.grid_fields(target), channel.omega, nl.cell_area, xp)
+            total += sheet_site_absorption(sites, sheets, store.grid_fields(target), channel.omega, nl.cell_area, xp,
+                                           store.wrap_factors[target])
     return total
 
 

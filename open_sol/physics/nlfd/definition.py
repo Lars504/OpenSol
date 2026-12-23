@@ -656,8 +656,9 @@ HARMONIC_CHANNEL_PARAMS = (
                  f'F({axis} + L) = F({axis}) exp(-j k{axis} L) per meshed period L, as em_fdfd_* bloch_k{axis} '
                  '(oblique incidence: k0 sin(theta)). A generated channel carries the combination of its inputs\' k '
                  '(2 p: 2 k_p); an input reached by frequency only must match k modulo 2 pi / L (validation error). '
-                 'k != 0 on any channel: no surface_chi2 / sheet_nonlinearity (error), no port line spanning that '
-                 'period.',
+                 'k != 0: no port line of that channel spanning the period (error); surface_chi2 and '
+                 'sheet_nonlinearity take the phase, so k = (omega / c) n sin(theta) as a swept parameter is an angle '
+                 'sweep.',
             tip=f'Phase step of this input wave from one period to the next along {axis}, in radians per metre, for '
                 'periodic edges.\n\n0 means no phase step, as at normal incidence. Generated channels take the '
                 'matching phase step themselves.')
@@ -1174,13 +1175,10 @@ def _mixing_issues(vctx, physics_spec, settings_values, path):
     return issues + _undepleted_validity_issues(vctx, physics_spec, channels, applied, path)
 
 
-_NONLINEAR_SHEET_FEATURES = (SURFACE_CHI2.name, SHEET_NONLINEARITY.name)
-
-
 def _channel_phase_issues(vctx, physics_spec, settings_values, path):
     """Per-channel Bloch k and mirror parity: an input k on a non-periodic axis (warning, ignored); a process landing by
-    frequency only with a mismatched k or parity (error, mixing.inexact_term_issues); with k != 0 on a channel the
-    nonlinear sheets (error) and port lines spanning that Bloch period (error)."""
+    frequency only with a mismatched k or parity (error, mixing.inexact_term_issues); with k != 0 on a channel its
+    port lines spanning that Bloch period (error)."""
     channels, _ = _model_channels(physics_spec, vctx.parameters)
     if not channels:
         return []   # reported by _mixing_issues
@@ -1198,11 +1196,7 @@ def _channel_phase_issues(vctx, physics_spec, settings_values, path):
                                       if periodic[axis] and wavenumber != 0.0) for channel in channels}
     if any(bloch_axes.values()):
         for feature in physics_spec.features:
-            if feature.enabled and feature.type in _NONLINEAR_SHEET_FEATURES:
-                issues.append(Issue('error', feature_path(physics_spec, feature),
-                                    f'{feature.type} needs Bloch k = 0 on every channel (its sites take no Bloch wrap '
-                                    'phase); set the input bloch_kx / bloch_ky to 0'))
-            elif feature.enabled and is_fdfd_port_feature(feature) and isinstance(feature.params, dict):
+            if feature.enabled and is_fdfd_port_feature(feature) and isinstance(feature.params, dict):
                 axes = bloch_axes.get(feature.params.get('channel'), ())
                 if axes:
                     issues.extend(bloch_period_line_issues(vctx, physics_spec, feature, axes))
@@ -1701,8 +1695,9 @@ def _selftest_cases():
     from .selftests_backend import NLFD_BACKEND_SELFTESTS
     from .selftests_feedback import FEEDBACK_SELFTESTS
     from .selftests_sheets import SHEET_CPU_SELFTESTS, SHEET_GPU_SELFTESTS
+    from .selftests_sheets_bloch import SHEET_BLOCH_SELFTESTS
     return (NLFD_CPU_SELFTESTS + NLFD_GPU_SELFTESTS + FEEDBACK_SELFTESTS + CASCADE_ADJOINT_SELFTESTS
-            + SHEET_CPU_SELFTESTS + SHEET_GPU_SELFTESTS + NLFD_BACKEND_SELFTESTS)
+            + SHEET_CPU_SELFTESTS + SHEET_GPU_SELFTESTS + SHEET_BLOCH_SELFTESTS + NLFD_BACKEND_SELFTESTS)
 
 
 def register(registry):

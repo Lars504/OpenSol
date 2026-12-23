@@ -218,13 +218,6 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
     def _check_mask(self, mask, what):
         check_backend_array(mask, self._zeros.shape, self.xp.bool_, what, xp=self.xp)
 
-    def _check_sheet_bloch(self, name):
-        """NotImplementedError when a channel carries a Bloch phase: the sheet sites sample and deposit across the
-        periodic wrap without it."""
-        if any(physics.boundary_config.has_bloch_phase for physics in self.channel_physics):
-            raise NotImplementedError(f'nonlinear sheet {name!r}: sheets need Bloch k = 0 on every channel (their '
-                                      'sites take no Bloch wrap phase)')
-
     def _add_sheet(self, sheet):
         self.sheets.append(sheet)
         self.mixing = None
@@ -237,7 +230,6 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
         -> bool of the mask's drawn shape in Domain coordinates (smoothed normals and lengths) or None (staircase);
         selvedge 'inside' | 'outside' = the cell whose normal E the sites sample and receive."""
         self._check_new_medium(name, mask, *(() if outside_mask is None else (outside_mask,)))
-        self._check_sheet_bloch(name)
         config = self.boundary_config
         x_edges, y_edges = self.domain.cell_edges()
         return self._add_sheet(surface_sheet(
@@ -251,7 +243,6 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
         order-n sheet-frame tensor (sheets.sheet_chi2_local [m^2/V], response 'polarization'; sheet_sigma3_local [S
         m^2/V^2], response 'current': K = sigma E E E, P_s = K / (j omega)); sites as conducting_sheet."""
         self._check_new_medium(name)
-        self._check_sheet_bloch(name)
         polarization = 'hz' if 'hz' in self.polarizations else 'ez'   # hz: refuses the outer grid wall
         line = sheet_line(self.domain, self.boundary_config, polarization, axis, position, span,
                           f'Nonlinear sheet {name}')

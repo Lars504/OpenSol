@@ -19,10 +19,16 @@ the channel grid fields and deposit their surface polarisation back by the exact
 # percent of length, which keeps a curved surface's SH power from converging.
 # Line sites (2D materials) = the line cells: E_z at their centres and the in-plane tangent E on their hi faces (the
 # conducting_sheet / H_z line-source sites), L = the cell width along the line; the normal E does not enter.
+# Bloch k != 0: a site is read in the frame of its face's lower cell. A tap whose stored cell stands for the one p
+# periods below (p = 1: the lo face of cell 0; p = -1: cell 0 above the last face) takes w^p, w = e^{+j k L} of the
+# channel per axis (FDFDPhysics.lower_wrap_factors): E_s,d = sum_t a_t w^p E_d[k_t] with the sampled channel's w,
+# P_d[k_t] += conj(w^p) L_s a_t P_s,d / A_k with the target's, so the deposit stays the adjoint of the sampling and
+# sum_k W_k = 0 holds at any k. Line sites have no such tap. wrap = (1, 1), None or a sheet without wrapped taps: no
+# factor at all.
 # sheet_site_absorption books the site work per tap in the tap's cell (the em_heat_joule density of sheet SPM / XPM);
 # sheet_cotangents is the transpose of deposit o site polynomial o sampling (the adjoint of nlfd/adjoint.py).
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -143,6 +149,23 @@ class SheetMedium:
     positions: np.ndarray     # host (n_sites, 2) face midpoint / line-cell centre [m] from the first grid edge
     response: str = 'polarization'
     process_scales: tuple = ()
+    tap_periods: tuple = (None, None, None)   # per component: host int8 (n, 2 taps, 2 axes) periods p below, None = 0
+    phases: dict = field(default_factory=dict, repr=False)   # tap_phases per (component, wrap factors)
+
+    def tap_phases(self, component, wrap, xp):
+        """xp complex128 (n, 2) w_x^p_x w_y^p_y of the taps of `component` for a channel's unit wrap factors (w_x, w_y)
+        (kept per channel k), None when every factor is 1."""
+        periods = self.tap_periods[component]
+        if periods is None or wrap is None or all(factor == 1.0 for factor in wrap):
+            return None
+        key = (component, *(complex(factor) for factor in wrap))
+        if key not in self.phases:
+            phase = np.ones(periods.shape[:2], dtype=np.complex128)
+            for axis, factor in enumerate(key[1:]):
+                phase[periods[:, :, axis] > 0] *= factor
+                phase[periods[:, :, axis] < 0] *= factor.conjugate()
+            self.phases[key] = xp.asarray(phase)
+        return self.phases[key]
 
     @property
     def n_sites(self) -> int:
@@ -210,7 +233,8 @@ def _smoothed_normal(boundary_test, axis, inner, outer, along):
 
 def _surface_axis_sites(axis, inside, outside, widths, periodic, selvedge, boundary_test, origin):
     """Host sites of the faces normal to model axis `axis` (0: x-normal faces): dict with normals (n, 2), positions
-    (n, 2), length (n,) and taps {component: (index (n, 2), sample (n, 2), grid-site area (n, 2))}."""
+    (n, 2), length (n,), taps {component: (index (n, 2), sample (n, 2), grid-site area (n, 2))} and periods
+    {component: int8 (n, 2, 2) SheetMedium.tap_periods}."""
     shape = inside.shape
     transpose = (lambda array: array) if axis == 0 else (lambda array: array.T)
     inside_t, outside_t = transpose(inside), transpose(outside)
@@ -246,6 +270,12 @@ def _surface_axis_sites(axis, inside, outside, widths, periodic, selvedge, bound
                  across_widths[selvedge_cell][:, None] * np.stack((along_dual[along], along_dual[along_lower]),
                                                                   axis=1)),
     }
+    wrapped = upper < lower   # the periodic wrap face: its upper cell 0 lies one period above the last cell
+    periods = {component: np.zeros((face.size, 2, 2), dtype=np.int8) for component in range(3)}
+    periods[2][:, 1, axis] = -wrapped.astype(np.int8)
+    periods[normal][:, :, axis] = -(wrapped & (selvedge_cell == upper)).astype(np.int8)[:, None]
+    if along_periodic:
+        periods[normal][:, 1, 1 - axis] = along == 0   # the lo face of cell 0
     across_position = np.cumsum(across_widths)[lower]                     # the hi edge of the lower cell
     along_position = np.cumsum(along_widths)[along] - 0.5 * along_widths[along]
     if boundary_test is None:
@@ -260,12 +290,13 @@ def _surface_axis_sites(axis, inside, outside, widths, periodic, selvedge, bound
     length = along_widths[along] * np.abs(normal_across)
     normals = np.stack((normal_across, normal_along) if axis == 0 else (normal_along, normal_across), axis=1)
     positions = np.stack((across_position, along_position) if axis == 0 else (along_position, across_position), axis=1)
-    return {'normals': normals, 'length': length, 'taps': taps, 'positions': positions}
+    return {'normals': normals, 'length': length, 'taps': taps, 'positions': positions, 'periods': periods}
 
 
 def _device_medium(name, order, local, representative, frames, normals, positions, length, taps, response,
-                   process_scales, xp):
-    """SheetMedium with per-site tensors rotate_sites(local, frames) and deposit weights L a / A on the device."""
+                   process_scales, xp, periods=None):
+    """SheetMedium with per-site tensors rotate_sites(local, frames) and deposit weights L a / A on the device
+    (periods {component: int8 (n, 2, 2)} of the taps across a periodic wrap, None = none)."""
     if length.size == 0:
         raise ValueError(f"nonlinear sheet {name!r}: no site (the selection has no interface face, or the line no "
                          'cell)')
@@ -284,7 +315,21 @@ def _device_medium(name, order, local, representative, frames, normals, position
                        site_tensor=xp.asarray(site_tensor), site_length=xp.asarray(length, dtype=xp.float64),
                        taps=tuple(device_taps), normals=np.asarray(normals, dtype=np.float64),
                        positions=np.asarray(positions, dtype=np.float64), response=response,
-                       process_scales=tensor.process_scales)
+                       process_scales=tensor.process_scales,
+                       tap_periods=tuple(None if periods is None or not periods[component].any()
+                                         else periods[component] for component in range(3)))
+
+
+def _folded_test(boundary_test, origin, widths, periodic):
+    """boundary_test with the points beyond a periodic edge moved into the period (what the cell masks simulate there:
+    the shape as drawn inside the domain, repeated); points inside pass unchanged."""
+    def fold(values, axis):
+        if not periodic[axis]:
+            return values
+        period = float(np.sum(widths[axis]))
+        below, above = values < origin[axis], values >= origin[axis] + period
+        return np.where(below, values + period, np.where(above, values - period, values))
+    return lambda x, y: boundary_test(fold(np.asarray(x), 0), fold(np.asarray(y), 1))
 
 
 def surface_sheet(name, local, inside, outside, cell_widths, periodic, selvedge='inside', boundary_test=None,
@@ -292,22 +337,26 @@ def surface_sheet(name, local, inside, outside, cell_widths, periodic, selvedge=
     """Surface chi(2) SheetMedium of a host bool (nx, ny) selection on the faces to `outside` cells (host bool; None
     = every unselected cell); local = surface_local_tensor; cell_widths = Yee (dx, dy); periodic = (x, y) flags;
     boundary_test = host (x, y) -> bool of the selection's drawn shape (smoothed normals) or None (staircase), in
-    coordinates whose first grid edge is `origin`."""
+    coordinates whose first grid edge is `origin` (beyond a periodic edge: the periodic image of the drawing inside the
+    domain, as the cell mask repeats)."""
     if selvedge not in SELVEDGES:
         raise ValueError(f"selvedge must be one of {', '.join(SELVEDGES)}, got {selvedge!r}")
     inside = np.asarray(inside, dtype=bool)
     outside = ~inside if outside is None else np.asarray(outside, dtype=bool) & ~inside
     widths = tuple(np.asarray(width, dtype=np.float64) for width in cell_widths)
     origin = tuple(float(value) for value in origin)
+    if boundary_test is not None and any(periodic):
+        boundary_test = _folded_test(boundary_test, origin, widths, tuple(periodic))
     parts = [_surface_axis_sites(axis, inside, outside, widths, tuple(periodic), selvedge, boundary_test, origin)
              for axis in (0, 1)]
     normals, positions, length = (np.concatenate([part[key] for part in parts])
                                   for key in ('normals', 'positions', 'length'))
     taps = {component: tuple(np.concatenate([part['taps'][component][item] for part in parts])
                              for item in range(3)) for component in range(3)}
+    periods = {component: np.concatenate([part['periods'][component] for part in parts]) for component in range(3)}
     return _device_medium(name, 2, local, surface_mixing_tensor(local),
                           surface_frames(normals[:, 0], normals[:, 1]), normals, positions, length, taps,
-                          'polarization', (), xp)
+                          'polarization', (), xp, periods)
 
 
 def line_sheet(name, order, local, axis, line_cell, along, shape, cell_widths, response='polarization',
@@ -336,16 +385,33 @@ def line_sheet(name, order, local, axis, line_cell, along, shape, cell_widths, r
 
 
 # ---- evaluation (xp = numpy or cupy) ----
-def site_fields(sheet, grid_fields, xp):
+def _channel_wrap(wrap_factors, index):
+    """(w_x, w_y) of channel `index` of ChannelFieldStore.wrap_factors, None without them (k = 0)."""
+    return None if wrap_factors is None else wrap_factors[index]
+
+
+def _tap_fields(sheet, component, field_values, wrap, xp):
+    """(n_sites, 2) grid field values at the taps of `component` in the site's frame (Bloch phases of `wrap`)."""
+    values = field_values.ravel()[sheet.taps[component][0]]
+    phases = sheet.tap_phases(component, wrap, xp)
+    return values if phases is None else values * phases
+
+
+def _deposit_weights(sheet, component, wrap, xp):
+    """(n_sites, 2) deposit weights L a / A of `component`, times conj of the target's Bloch phases."""
+    deposit = sheet.taps[component][2]
+    phases = sheet.tap_phases(component, wrap, xp)
+    return deposit if phases is None else deposit * xp.conj(phases)
+
+
+def site_fields(sheet, grid_fields, xp, wrap=None):
     """(n_sites, 3) complex128 site vectors E_s of one channel's grid fields (E_x hi-y faces | None, E_y hi-x faces
-    | None, E_z centres | None)."""
+    | None, E_z centres | None); wrap = that channel's Bloch factors (w_x, w_y), None = 1."""
     values = xp.zeros((sheet.n_sites, 3), dtype=xp.complex128)
     for component, taps in enumerate(sheet.taps):
-        field = grid_fields[component]
-        if taps is None or field is None:
+        if taps is None or grid_fields[component] is None:
             continue
-        index, sample, _ = taps
-        values[:, component] = (field.ravel()[index] * sample).sum(axis=1)
+        values[:, component] = (_tap_fields(sheet, component, grid_fields[component], wrap, xp) * taps[1]).sum(axis=1)
     return values
 
 
@@ -384,9 +450,11 @@ def site_polarization(terms, fields, sheet, components, omega, xp, tangents=None
     return density
 
 
-def sheet_site_polarizations(terms, grid_fields, sheets, components, omega, xp, grid_tangents=None):
+def sheet_site_polarizations(terms, grid_fields, sheets, components, omega, xp, grid_tangents=None,
+                             wrap_factors=None):
     """{sheet name: (n_sites, 3) site P_s} of the sheet terms of one target; grid_fields {channel index: (E_x faces,
-    E_y faces, E_z) | None} (grid_tangents alike: the derivative along them, Newton-Krylov)."""
+    E_y faces, E_z) | None} (grid_tangents alike: the derivative along them, Newton-Krylov); wrap_factors: the
+    channels' Bloch factors (ChannelFieldStore.wrap_factors; None = k 0)."""
     result = {}
     for name, sheet in sheets.items():
         own = [term for term in terms if term.medium == name]
@@ -395,8 +463,8 @@ def sheet_site_polarizations(terms, grid_fields, sheets, components, omega, xp, 
         indices = sorted({index for term in own for index, _ in term.sources})
 
         def sampled(grids):
-            return {index: None if grids.get(index) is None else site_fields(sheet, grids[index], xp)
-                    for index in indices}
+            return {index: None if grids.get(index) is None
+                    else site_fields(sheet, grids[index], xp, _channel_wrap(wrap_factors, index)) for index in indices}
         result[name] = site_polarization(own, sampled(grid_fields), sheet, components, omega, xp,
                                          None if grid_tangents is None else sampled(grid_tangents))
     return result
@@ -417,66 +485,71 @@ def _scatter_add(target, index, values, xp):
     cupyx.scatter_add(target.view(xp.float64), interleaved, parts)
 
 
-def sheet_grid_density(site_polarizations, sheets, components, shape, xp):
+def sheet_grid_density(site_polarizations, sheets, components, shape, xp, wrap=None):
     """{component: complex128 full-grid density [C/m^2]} of deposited site P_s (ez {2: centres}; hz {0: E_x hi-y
-    faces, 1: E_y hi-x faces})."""
+    faces, 1: E_y hi-x faces}); wrap = the target channel's Bloch factors."""
     density = {component: xp.zeros(shape[0] * shape[1], dtype=xp.complex128) for component in components}
     for name, values in site_polarizations.items():
         sheet = sheets[name]
         for component in components:
             taps = sheet.taps[component]
             if taps is not None:
-                index, _, deposit = taps
-                _scatter_add(density[component], index, deposit * values[:, component:component + 1], xp)
+                deposit = _deposit_weights(sheet, component, wrap, xp)
+                _scatter_add(density[component], taps[0], deposit * values[:, component:component + 1], xp)
     return {component: grid.reshape(shape) for component, grid in density.items()}
 
 
-def sheet_site_work(site_polarizations, sheets, target_grid_fields, omega, xp):
-    """W [W/m] = (omega / 2) sum_s L_s Im(conj(E_s) . P_s) of site densities on the target's grid fields (host sync)."""
+def sheet_site_work(site_polarizations, sheets, target_grid_fields, omega, xp, wrap=None):
+    """W [W/m] = (omega / 2) sum_s L_s Im(conj(E_s) . P_s) of site densities on the target's grid fields (wrap: its
+    Bloch factors; host sync)."""
     total = 0.0
     for name, values in site_polarizations.items():
         sheet = sheets[name]
-        field = site_fields(sheet, target_grid_fields, xp)
-        total += float(xp.sum(sheet.site_length * (xp.conj(field) * values).sum(axis=1).imag))
+        site_field = site_fields(sheet, target_grid_fields, xp, wrap)
+        total += float(xp.sum(sheet.site_length * (xp.conj(site_field) * values).sum(axis=1).imag))
     return 0.5 * float(omega) * total
 
 
-def sheet_site_absorption(site_polarizations, sheets, target_grid_fields, omega, cell_area, xp):
+def sheet_site_absorption(site_polarizations, sheets, target_grid_fields, omega, cell_area, xp, wrap=None):
     """float64 full-grid [W/m^3] -(omega / 2) L_s a_t Im(conj(E[k_t]) P_s) per tap, in the cell owning tap k_t (a face:
-    the cell whose hi face it is) over its area (cell_area: sources.CellAreas): sum A q = -sheet_site_work exactly."""
+    the cell whose hi face it is) over its area (cell_area: sources.CellAreas): sum A q = -sheet_site_work exactly
+    (wrap: the target's Bloch factors, as there)."""
     shape = cell_area.shape
     flat = xp.zeros(shape[0] * shape[1], dtype=xp.complex128)
     for name, values in site_polarizations.items():
         sheet = sheets[name]
         for component, taps in enumerate(sheet.taps):
-            field = target_grid_fields[component]
-            if taps is None or field is None:
+            if taps is None or target_grid_fields[component] is None:
                 continue
             index, sample, _ = taps
             weights = sheet.site_length[:, None] * sample
-            _scatter_add(flat, index, weights * xp.conj(field.ravel()[index]) * values[:, component:component + 1], xp)
+            tap_fields = _tap_fields(sheet, component, target_grid_fields[component], wrap, xp)
+            _scatter_add(flat, index, weights * xp.conj(tap_fields) * values[:, component:component + 1], xp)
     return cell_area.divided((-0.5 * float(omega)) * flat.imag.reshape(shape))
 
 
-def sheet_cotangents(terms, grid_fields, sheets, components, omega, grid_cotangent, shape, xp):
+def sheet_cotangents(terms, grid_fields, sheets, components, omega, grid_cotangent, shape, xp, wrap_factors=None):
     """{source channel index: [E_x hi-y faces, E_y hi-x faces, E_z centres] complex128 cotangents (None = 0)} of the
     deposited sheet density of one target's sheet terms for dJ = 2 Re(c . dD), grid_cotangent {component: c of D}
     (ez {2: centres}, hz {0, 1: faces}): deposit gathered onto the sites, each slot transposed (a conjugated slot
-    conjugated), sampling taps scattered back; the exact adjoint of sheet_grid_density o sheet_site_polarizations."""
+    conjugated), sampling taps scattered back; the exact transpose of sheet_grid_density o sheet_site_polarizations
+    (wrap_factors: the channels' Bloch factors; plain transpose: conj(w) of the deposit, w of the sampling)."""
     result = {}
     n_cells = shape[0] * shape[1]
     for name, sheet in sheets.items():
         own = [term for term in terms if term.medium == name]
         if not own:
             continue
+        target_wrap = _channel_wrap(wrap_factors, own[0].target)   # one target's terms
         site_cotangent = xp.zeros((sheet.n_sites, 3), dtype=xp.complex128)   # c of P_s per component
         for component in components:
             taps, cotangent = sheet.taps[component], grid_cotangent.get(component)
             if taps is not None and cotangent is not None:
-                index, _, deposit = taps
-                site_cotangent[:, component] = (cotangent.ravel()[index] * deposit).sum(axis=1)
+                deposit = _deposit_weights(sheet, component, target_wrap, xp)
+                site_cotangent[:, component] = (cotangent.ravel()[taps[0]] * deposit).sum(axis=1)
         indices = sorted({index for term in own for index, _ in term.sources})
-        fields = {index: None if grid_fields.get(index) is None else site_fields(sheet, grid_fields[index], xp)
+        fields = {index: None if grid_fields.get(index) is None
+                  else site_fields(sheet, grid_fields[index], xp, _channel_wrap(wrap_factors, index))
                   for index in indices}
         scale = EPS0 if sheet.response == 'polarization' else 1.0 / (1j * float(omega))
         site_result = {}   # source index -> (n_sites, 3) c of E_s
@@ -501,8 +574,10 @@ def sheet_cotangents(terms, grid_fields, sheets, components, omega, grid_cotange
                 if taps is None or grid_fields[index][component] is None:
                     continue
                 tap_index, sample, _ = taps
+                phases = sheet.tap_phases(component, _channel_wrap(wrap_factors, index), xp)
+                weights = sample if phases is None else sample * phases
                 flat = xp.zeros(n_cells, dtype=xp.complex128)
-                _scatter_add(flat, tap_index, sample * gradient[:, component:component + 1], xp)
+                _scatter_add(flat, tap_index, weights * gradient[:, component:component + 1], xp)
                 grid = flat.reshape(shape)
                 parts[component] = grid if parts[component] is None else parts[component] + grid
     return result

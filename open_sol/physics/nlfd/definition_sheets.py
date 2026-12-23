@@ -26,6 +26,8 @@ _MODEL_COEFFICIENTS = {'D3h': SHEET_CHI2_COEFFICIENTS['D3h'], 'chi2_general': SH
 _CURVED_KINDS = ('circle', 'ellipse', 'spline')
 _SMOOTHED_SITE_BYTES = 32 * FLOAT64_BYTES   # host crossing search per site (brackets, circle points, test temporaries)
 _SITE_TAP_BYTES = 3 * 2 * (8 + 2 * FLOAT64_BYTES)   # per site: index, sample, deposit of two taps per component
+_SITE_PHASE_BYTES = 3 * 2 * COMPLEX128_BYTES        # per site and channel k != 0 with taps across a wrap: their phases
+_PHASED_CHANNELS = 2                                # channels assumed for them (a pump and its harmonic)
 
 
 # ---- surface_chi2 ----
@@ -60,7 +62,7 @@ SURFACE_CHI2_PARAMS = (
                'for axis-aligned sides, a curve up to 4 / pi too long with axis normals. smoothed: same faces with the '
                'normal of the drawn shape where it crosses the line between the two cells (point tests at build) and '
                'length face x |n . face normal|: true curve length and normal (sites stay on faces: first order; '
-               'corners rounded over ~a cell).',
+               'corners rounded over ~a cell). Beyond a periodic edge the shape is its periodic image.',
           tip='How the surface follows curved shapes: along the cell faces, or with the normal direction and length '
               'corrected from the exact shape (better for disks, ellipses and slanted sides).'),
     Param('interface_with', 'names', (), label='Only facing', ref_kind='geometry',
@@ -76,7 +78,8 @@ _SURFACE_DESCRIPTION = (
     'face, E_z the mean of its two cells, E_n at the selvedge cell), P_s returned by the exact adjoint (discrete power '
     'exchange exact). Its terms join the chi2 media in the mixing table (hz channels carry E_n / E_t, ez channels '
     'E_z). Normal-incidence SHG of a flat interface vanishes by symmetry: curvature, corners or oblique fields are '
-    'needed. 2D: powers per unit z length.')
+    'needed (oblique incidence on a periodic cell: harmonic_channel bloch_kx / bloch_ky). 2D: powers per unit z '
+    'length.')
 
 # ---- sheet_nonlinearity ----
 _D3H = (('sheet_model', ('D3h',)),)
@@ -139,7 +142,8 @@ _LINE_DESCRIPTION = (
     "feature name, SPM / XPM / FWM as '<name>:kerr'). Add conducting_sheet on the same line for the linear response. "
     'pump_depleted: sheet terms stay in the rhs; their absorption (Re sigma3 > 0) is in nonlinear_absorption and '
     'absorbed_power (line cells, heated by em_heat_joule). The adjoint differentiates the sheet terms. The line covers '
-    'cells [cell(start), cell(end) + 1); a span end on a cpml edge continues through the PML.')
+    'cells [cell(start), cell(end) + 1); a span end on a cpml edge continues through the PML. Oblique incidence on a '
+    'periodic cell: harmonic_channel bloch_kx / bloch_ky (conducting_sheet alike).')
 
 
 def sheet_media(feature_type, name, values):
@@ -301,7 +305,8 @@ def _surface_memory_estimate(values, n_selected_cells, mesh):
     if values.get('interface') == 'smoothed':
         build_extra += _SMOOTHED_SITE_BYTES * n_sites
     run_items, transient_items = _sheet_run_parts(n_sites, n_cells)
-    return MemoryEstimate.from_items((('surface chi2 sites (approximate)', n_sites * _site_bytes(2)),),
+    site_bytes = _site_bytes(2) + _PHASED_CHANNELS * _SITE_PHASE_BYTES
+    return MemoryEstimate.from_items((('surface chi2 sites (approximate)', n_sites * site_bytes),),
                                      build_extra=build_extra, run_items=run_items, transient_items=transient_items)
 
 

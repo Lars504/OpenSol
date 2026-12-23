@@ -227,11 +227,12 @@ def _channel_backward(nl, index, cell_part, objective_faces, received, media, gr
                 _add(target, 0, collocation_transpose(parts[0], 1, store.periodic_y, wrap_y))
             if parts[1] is not None:
                 _add(target, 1, collocation_transpose(parts[1], 0, store.periodic_x, wrap_x))
-    if phasor.sheet_terms:   # sites sample the store layout itself (no C)
+    if phasor.sheet_terms:   # sites sample the store layout itself (no C; their own Bloch wrap factors)
         grids = {source: store.grid_fields(source) for source in range(len(nl.channels))}
         sheets = {sheet.name: sheet for sheet in nl.sheets}
         for source, parts in sheet_cotangents(phasor.sheet_terms, grids, sheets, phasor.components,
-                                              nl.channels[index].omega, sheet_cotangent, shape, xp).items():
+                                              nl.channels[index].omega, sheet_cotangent, shape, xp,
+                                              store.wrap_factors).items():
             target = outgoing.setdefault(source, [None, None] if nl.channels[source].polarization == 'hz' else [None])
             if nl.channels[source].polarization == 'ez':
                 _add(target, 0, parts[2])
