@@ -1,0 +1,194 @@
+{
+  "title": "Cyclic voltammogram of a dissolved molecule (Randles-Sevcik peak, analytic)",
+  "description": "The voltage of an electrode is swept down and back up while a dissolved molecule takes up and returns one electron (`species_transport`): the current shows the two peaks of a cyclic voltammogram, the first one checked against theory.\n\n### Model\n- Strip of resting liquid, electrode on the left; species 1 (oxidised form, `c0` at the start) turns into species 2 (reduced form, none at the start).\n- The electrode voltage falls from `E_0` + `E_span` with `sweep_rate`, turns around at `E_0` - `E_span` and comes back.\n- `electrode`: surface reaction with Butler-Volmer rates (rates that depend exponentially on the voltage), k = `k_0` exp(-+ (E - E_0) F / (2 R T)). `k_0` is large, so the surface is always close to equilibrium (a reversible couple).\n- `bulk` holds the start concentration at the far end.\n\n### Analytic\n- Peak current density of a reversible couple (Randles-Sevcik equation): 0.4463 F c0 sqrt(F v D / (R T)), v the sweep rate.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `peak_current` | largest reduction current density [A/m^2] | 0.01 (time step, finite `k_0`) |\n\n### Probes tab\n`electrode`: `inflow_1` (negative while species 1 is used up) over time; time runs with the voltage. The return peak is the reduced form giving its electron back.\n\n### Notes\nLower `k_0` to 1e-5 and the peaks move apart: the reaction becomes slow. Resistance of the solution and charging current of the electrode are not included.",
+  "version": 1,
+  "parameters": [
+    {
+      "name": "L",
+      "expression": "0.5*mm",
+      "description": "thickness of the liquid layer [m]"
+    },
+    {
+      "name": "dx_mesh",
+      "expression": "L/200",
+      "description": "element size [m]"
+    },
+    {
+      "name": "H",
+      "expression": "dx_mesh",
+      "description": "height of the strip in the drawing [m]"
+    },
+    {
+      "name": "D",
+      "expression": "1e-9",
+      "description": "diffusivity of both forms [m^2/s]"
+    },
+    {
+      "name": "c0",
+      "expression": 1.0,
+      "description": "start concentration of the oxidised form [mol/m^3]"
+    },
+    {
+      "name": "T_w",
+      "expression": 298.15,
+      "description": "temperature [K]"
+    },
+    {
+      "name": "F_c",
+      "expression": "e_const*NA_const",
+      "description": "Faraday constant: charge per mole of electrons [C/mol]"
+    },
+    {
+      "name": "f_T",
+      "expression": "e_const/(kB_const*T_w)",
+      "description": "F / (R T) [1/V]"
+    },
+    {
+      "name": "sweep_rate",
+      "expression": 0.1,
+      "description": "sweep rate of the voltage [V/s]"
+    },
+    {
+      "name": "E_span",
+      "expression": 0.3,
+      "description": "half the voltage range [V]"
+    },
+    {
+      "name": "t_turn",
+      "expression": "2*E_span/sweep_rate",
+      "description": "time at which the sweep turns around [s]"
+    },
+    {
+      "name": "k_0",
+      "expression": 0.01,
+      "description": "standard rate constant of the electrode reaction [m/s]"
+    },
+    {
+      "name": "dt_step",
+      "expression": "t_turn/600",
+      "description": "time step [s], 1 mV"
+    }
+  ],
+  "domain": {
+    "size_x": "L",
+    "size_y": "H"
+  },
+  "geometry": [],
+  "selections": [],
+  "materials": [],
+  "physics": [
+    {
+      "name": "species",
+      "type": "species_transport",
+      "settings": {
+        "n_species": 2,
+        "time_step": "dt_step"
+      },
+      "features": [
+        {
+          "name": "oxidised",
+          "type": "species",
+          "selection": [
+            "all"
+          ],
+          "params": {
+            "species": 1,
+            "diffusivity": "D",
+            "initial_concentration": "c0"
+          },
+          "enabled": true
+        },
+        {
+          "name": "reduced",
+          "type": "species",
+          "selection": [
+            "all"
+          ],
+          "params": {
+            "species": 2,
+            "diffusivity": "D"
+          },
+          "enabled": true
+        },
+        {
+          "name": "electrode",
+          "type": "surface_reaction",
+          "selection": [
+            "x_lo"
+          ],
+          "params": {
+            "species": 1,
+            "product": 2,
+            "forward_rate": "k_0*exp(-0.5*f_T*(E_span - sweep_rate*(t_turn - abs(t - t_turn))))",
+            "backward_rate": "k_0*exp(0.5*f_T*(E_span - sweep_rate*(t_turn - abs(t - t_turn))))"
+          },
+          "enabled": true
+        },
+        {
+          "name": "bulk_oxidised",
+          "type": "concentration",
+          "selection": [
+            "x_hi"
+          ],
+          "params": {
+            "species": 1,
+            "concentration": "c0"
+          },
+          "enabled": true
+        },
+        {
+          "name": "bulk_reduced",
+          "type": "concentration",
+          "selection": [
+            "x_hi"
+          ],
+          "params": {
+            "species": 2,
+            "concentration": 0.0
+          },
+          "enabled": true
+        }
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {
+      "name": "triangles",
+      "kind": "triangles",
+      "mode": "uniform",
+      "dx": "dx_mesh",
+      "mesher": "builtin"
+    }
+  ],
+  "solvers": [],
+  "solver_defaults": {
+    "backend": "auto"
+  },
+  "study": {
+    "type": "time_dependent",
+    "settings": {
+      "duration": "2*t_turn",
+      "output_interval": "t_turn/5"
+    },
+    "stored_fields": [
+      "species.concentration_1",
+      "species.concentration_2"
+    ],
+    "sweep": null
+  },
+  "derived_values": [
+    {
+      "name": "peak_current",
+      "expression": "-F_c*values/H",
+      "selection": [],
+      "operation": "max",
+      "source": "species.electrode",
+      "reference": "0.4463*F_c*c0*sqrt(f_T*sweep_rate*D)",
+      "tolerance": 0.02
+    }
+  ],
+  "analytic_curves": []
+}

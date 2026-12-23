@@ -42,7 +42,7 @@ open_sol/
 │                    # acoustics, fluid, magnetic, particles (charged_particle_tracing in the static fields of
 │                    # other physics), pde (coefficient_form_pde: equations written as coefficient expressions), ale
 │                    # (moving_mesh), moisture (moisture_transport: water in polymers), migration (electromigration:
-│                    # stress and voids in metal lines)
+│                    # stress and voids in metal lines), species (species_transport: dissolved molecules and ions)
 ├── solvers/         # solver roles, SolverTypes (definition.py) and the role runtimes (pcg + multigrid,
 │                    # elastic_multigrid: static solids on tetrahedra, line_block,
 │                    # sparse_direct + diffusion_direct, banded, arpack_shift_invert, block_eigen, cudss_factor,
@@ -671,6 +671,8 @@ no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); fil
   ambient outlines, climate steps, temperature sources, records.
 - `open_sol/physics/migration/`: electromigration signs, two-stage time step, steady state of closed metal,
   void surfaces.
+- `open_sol/physics/species/`: box scheme of dissolved species, balanced flow, terms and their booking, steady states,
+  what is not built (Poisson-Nernst-Planck).
 - `open_sol/physics/ale/`: moving_mesh contracts (triangles and tetrahedra, reference mesh kept, hook couplings,
   deformed-geometry consumers), electrostatic force, one factor, constraint owners, inverted-element error.
 - `open_sol/physics/acoustics/`: elastic_waves (step graphs, kernel / numpy mirrors, parked material arrays, adjoint

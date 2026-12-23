@@ -1,0 +1,228 @@
+{
+  "title": "Reaction and diffusion in an enzyme layer of a biosensor (analytic)",
+  "description": "A substrate diffuses into a gel with enzymes that turn it into a product, which diffuses back out (`species_transport`): steady profiles and the amount converted, checked against closed forms.\n\n### Model\n- Gel of thickness `L` in contact with a stirred solution on the left, on a sealed support on the right.\n- `conversion`: first-order reaction with the rate constant `k`, each substrate molecule (species 1) becomes one product molecule (species 2).\n- `solution_substrate` holds `c0`, `solution_product` holds 0 (stirred away).\n\n### Analytic\n- Thiele modulus (reaction against diffusion): m = L sqrt(k / D1) = `modulus`.\n- Substrate: c1 = c0 cosh(m (1 - x / L)) / cosh(m); amount taken up per area and time: D1 c0 m tanh(m) / L.\n- Product: D1 c1 + D2 c2 is constant, so c2 = (D1 / D2) (c0 - c1).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `uptake` | substrate entering the gel per time [mol/(m s)] | 1e-3 (element size) |\n| `released` | product leaving over substrate entering | 1e-9 (nothing gets lost) |\n| `product_at_support` | product concentration at the support [mol/m^3] | 1e-3 |\n\n### Line profile tab\n`substrate` and `product` along the gel.\n\n### Notes\nRaise `modulus`: beyond about 3 only a thin layer at the solution works, and the sensor depends on diffusion instead of the amount of enzyme.",
+  "version": 1,
+  "parameters": [
+    {
+      "name": "L",
+      "expression": "100*um",
+      "description": "thickness of the gel [m]"
+    },
+    {
+      "name": "dx_mesh",
+      "expression": "L/50",
+      "description": "element size [m]"
+    },
+    {
+      "name": "H",
+      "expression": "2*dx_mesh",
+      "description": "height of the strip in the drawing [m]"
+    },
+    {
+      "name": "D1",
+      "expression": "5e-10",
+      "description": "diffusivity of the substrate in the gel [m^2/s]"
+    },
+    {
+      "name": "D2",
+      "expression": "1e-9",
+      "description": "diffusivity of the product in the gel [m^2/s]"
+    },
+    {
+      "name": "modulus",
+      "expression": 3.0,
+      "description": "Thiele modulus L sqrt(k / D1)"
+    },
+    {
+      "name": "k",
+      "expression": "D1*(modulus/L)**2",
+      "description": "rate constant of the enzyme reaction [1/s]"
+    },
+    {
+      "name": "c0",
+      "expression": 1.0,
+      "description": "substrate concentration of the solution [mol/m^3]"
+    }
+  ],
+  "domain": {
+    "size_x": "L",
+    "size_y": "H"
+  },
+  "geometry": [
+    {
+      "name": "support_point",
+      "kind": "point",
+      "params": {
+        "x": "L",
+        "y": "dx_mesh"
+      }
+    }
+  ],
+  "selections": [],
+  "materials": [],
+  "physics": [
+    {
+      "name": "species",
+      "type": "species_transport",
+      "settings": {
+        "n_species": 2
+      },
+      "features": [
+        {
+          "name": "substrate",
+          "type": "species",
+          "selection": [
+            "all"
+          ],
+          "params": {
+            "species": 1,
+            "diffusivity": "D1"
+          },
+          "enabled": true
+        },
+        {
+          "name": "product",
+          "type": "species",
+          "selection": [
+            "all"
+          ],
+          "params": {
+            "species": 2,
+            "diffusivity": "D2"
+          },
+          "enabled": true
+        },
+        {
+          "name": "conversion",
+          "type": "reaction",
+          "selection": [
+            "all"
+          ],
+          "params": {
+            "kinetics": "first_order",
+            "reactant": 1,
+            "rate_first": "k",
+            "change_2": 1
+          },
+          "enabled": true
+        },
+        {
+          "name": "solution_substrate",
+          "type": "concentration",
+          "selection": [
+            "x_lo"
+          ],
+          "params": {
+            "species": 1,
+            "concentration": "c0"
+          },
+          "enabled": true
+        },
+        {
+          "name": "solution_product",
+          "type": "concentration",
+          "selection": [
+            "x_lo"
+          ],
+          "params": {
+            "species": 2,
+            "concentration": 0.0
+          },
+          "enabled": true
+        },
+        {
+          "name": "support",
+          "type": "concentration_probe",
+          "selection": [
+            "support_point"
+          ],
+          "params": {
+            "species": 2
+          },
+          "enabled": true
+        }
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {
+      "name": "triangles",
+      "kind": "triangles",
+      "mode": "uniform",
+      "dx": "dx_mesh",
+      "mesher": "builtin"
+    }
+  ],
+  "solvers": [],
+  "solver_defaults": {
+    "backend": "auto"
+  },
+  "study": {
+    "type": "stationary",
+    "settings": {},
+    "stored_fields": [
+      "species.concentration_1",
+      "species.concentration_2"
+    ],
+    "sweep": null
+  },
+  "derived_values": [
+    {
+      "name": "uptake",
+      "expression": "values",
+      "selection": [],
+      "operation": "last",
+      "source": "species.solution_substrate",
+      "reference": "H*D1*c0*modulus*tanh(modulus)/L",
+      "tolerance": 0.003
+    },
+    {
+      "name": "released",
+      "expression": "-species_solution_product_inflow_2/species_solution_substrate_inflow_1",
+      "selection": [],
+      "operation": "expression",
+      "reference": "1",
+      "tolerance": 1e-07
+    },
+    {
+      "name": "product_at_support",
+      "expression": "values",
+      "selection": [],
+      "operation": "last",
+      "source": "species.support",
+      "reference": "D1/D2*c0*(1 - 1/cosh(modulus))",
+      "tolerance": 0.003
+    }
+  ],
+  "analytic_curves": [
+    {
+      "name": "substrate",
+      "target": "line",
+      "expression": "c0*cosh(modulus*(1 - x/L))/cosh(modulus)",
+      "line": [
+        0.0,
+        "H/2",
+        "L",
+        "H/2"
+      ],
+      "field": "species.concentration_1",
+      "tolerance": 0.005
+    },
+    {
+      "name": "product",
+      "target": "line",
+      "expression": "D1/D2*c0*(1 - cosh(modulus*(1 - x/L))/cosh(modulus))",
+      "line": [
+        0.0,
+        "H/2",
+        "L",
+        "H/2"
+      ],
+      "field": "species.concentration_2",
+      "tolerance": 0.005
+    }
+  ]
+}

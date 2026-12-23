@@ -38,6 +38,8 @@ CHECKS = {
                                             'losses (time-stepped pressure acoustics)'),
     'ray_energy_balance': (1e-9, 1e-6, 'emitted ray energy = wall + air absorption + escaped + leaked + remaining + '
                                        'dropped (ray acoustics)'),
+    'species_balance': (1e-6, 1e-3, 'change of the dissolved and surface-bound amount = inflow + production (species '
+                                    'transport; steady: the rates)'),
     # PML artefacts give growing modes in passive structures too: a warning, never a failure
     'resonance_q_positive': (1e-6, None, 'passive resonances decay: max over rows of -1/Q (0 when every Q > 0)'),
     # loss_budget tables (physics/em/resonance_budget; warn_above = its LOSS_BUDGET_TOLERANCE): the identity is exact,

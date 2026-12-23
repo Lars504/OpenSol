@@ -1,0 +1,228 @@
+{
+  "title": "Ions in the electric potential of a charged wall (Boltzmann distribution, analytic)",
+  "description": "Positive and negative ions near a negatively charged wall settle where drift in the electric field balances diffusion (`species_transport`), checked against the Boltzmann distribution.\n\n### Model\n- Layer of liquid of thickness `L` beside a wall at x = 0. The potential phi = `phi_wall` exp(-x / `debye`) is prescribed.\n- Two species with charge numbers +1 and -1; `reservoir_plus` and `reservoir_minus` hold `c0` at the far edge, the wall lets nothing through.\n- The potential is given, not computed: the ions do not act back on it.\n\n### Analytic\n- At rest every flux is zero and c = c0 exp(-z (phi - phi_far) / V_T), with V_T = R T / F = 25.7 mV at 25 degC and phi_far the potential at the reservoir.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `cations` | c / c0 of the positive ions at the wall | 1e-5 |\n| `anions` | c / c0 of the negative ions at the wall | 1e-5 |\n\nThe agreement does not depend on the mesh: the scheme keeps this balance exactly at its nodes.",
+  "version": 1,
+  "parameters": [
+    {
+      "name": "L",
+      "expression": "60*nm",
+      "description": "thickness of the liquid layer [m]"
+    },
+    {
+      "name": "dx_mesh",
+      "expression": "L/60",
+      "description": "element size [m]"
+    },
+    {
+      "name": "H",
+      "expression": "2*dx_mesh",
+      "description": "height of the strip in the drawing [m]"
+    },
+    {
+      "name": "T_w",
+      "expression": 298.15,
+      "description": "temperature [K]"
+    },
+    {
+      "name": "V_T",
+      "expression": "kB_const*T_w/e_const",
+      "description": "thermal voltage [V]"
+    },
+    {
+      "name": "phi_wall",
+      "expression": -0.1,
+      "description": "potential at the wall [V]"
+    },
+    {
+      "name": "debye",
+      "expression": "10*nm",
+      "description": "decay length of the potential [m]"
+    },
+    {
+      "name": "phi_far",
+      "expression": "phi_wall*exp(-L/debye)",
+      "description": "potential at the reservoir [V]"
+    },
+    {
+      "name": "c0",
+      "expression": 1.0,
+      "description": "concentration of the reservoir [mol/m^3]"
+    },
+    {
+      "name": "D",
+      "expression": "1e-9",
+      "description": "diffusivity of both ions [m^2/s]"
+    }
+  ],
+  "domain": {
+    "size_x": "L",
+    "size_y": "H"
+  },
+  "geometry": [
+    {
+      "name": "wall_point",
+      "kind": "point",
+      "params": {
+        "x": 0.0,
+        "y": "dx_mesh"
+      }
+    }
+  ],
+  "selections": [],
+  "materials": [],
+  "physics": [
+    {
+      "name": "species",
+      "type": "species_transport",
+      "settings": {
+        "n_species": 2,
+        "temperature": "T_w"
+      },
+      "features": [
+        {
+          "name": "cation",
+          "type": "species",
+          "selection": [
+            "all"
+          ],
+          "params": {
+            "species": 1,
+            "diffusivity": "D",
+            "charge_number": 1
+          },
+          "enabled": true
+        },
+        {
+          "name": "anion",
+          "type": "species",
+          "selection": [
+            "all"
+          ],
+          "params": {
+            "species": 2,
+            "diffusivity": "D",
+            "charge_number": -1
+          },
+          "enabled": true
+        },
+        {
+          "name": "wall_charge",
+          "type": "electric_potential",
+          "selection": [
+            "all"
+          ],
+          "params": {
+            "potential": "phi_wall*exp(-x/debye)"
+          },
+          "enabled": true
+        },
+        {
+          "name": "reservoir_plus",
+          "type": "concentration",
+          "selection": [
+            "x_hi"
+          ],
+          "params": {
+            "species": 1,
+            "concentration": "c0"
+          },
+          "enabled": true
+        },
+        {
+          "name": "reservoir_minus",
+          "type": "concentration",
+          "selection": [
+            "x_hi"
+          ],
+          "params": {
+            "species": 2,
+            "concentration": "c0"
+          },
+          "enabled": true
+        },
+        {
+          "name": "wall_plus",
+          "type": "concentration_probe",
+          "selection": [
+            "wall_point"
+          ],
+          "params": {
+            "species": 1
+          },
+          "enabled": true
+        },
+        {
+          "name": "wall_minus",
+          "type": "concentration_probe",
+          "selection": [
+            "wall_point"
+          ],
+          "params": {
+            "species": 2
+          },
+          "enabled": true
+        }
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {
+      "name": "triangles",
+      "kind": "triangles",
+      "mode": "uniform",
+      "dx": "dx_mesh",
+      "mesher": "builtin"
+    }
+  ],
+  "solvers": [],
+  "solver_defaults": {
+    "backend": "auto"
+  },
+  "study": {
+    "type": "stationary",
+    "settings": {},
+    "stored_fields": [
+      "species.concentration_1",
+      "species.concentration_2"
+    ],
+    "sweep": null
+  },
+  "derived_values": [
+    {
+      "name": "cations",
+      "expression": "values/c0",
+      "selection": [],
+      "operation": "last",
+      "source": "species.wall_plus",
+      "reference": "exp(-(phi_wall - phi_far)/V_T)",
+      "tolerance": 0.0001
+    },
+    {
+      "name": "anions",
+      "expression": "values/c0",
+      "selection": [],
+      "operation": "last",
+      "source": "species.wall_minus",
+      "reference": "exp((phi_wall - phi_far)/V_T)",
+      "tolerance": 0.0001
+    }
+  ],
+  "analytic_curves": [
+    {
+      "name": "cation_profile",
+      "target": "line",
+      "expression": "c0*exp(-(phi_wall*exp(-x/debye) - phi_far)/V_T)",
+      "line": [
+        0.0,
+        "H/2",
+        "L",
+        "H/2"
+      ],
+      "field": "species.concentration_1",
+      "tolerance": 0.02
+    }
+  ]
+}

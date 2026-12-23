@@ -1,0 +1,166 @@
+{
+  "title": "Molecules carried by a uniform flow: boundary layer at the outlet (analytic)",
+  "description": "A fast uniform flow carries molecules to a surface that holds another concentration (`species_transport`): diffusion only wins in a thin layer there, checked against the exact exponential profile.\n\n### Model\n- Strip of length `L`; the liquid moves to the right with `U`, chosen so that the Peclet number U L / D (flow against diffusion) is `Pe` = 100.\n- `inlet` holds `c_in`, `outlet` holds 0.\n- Only 20 elements along the strip: the flow over one element is five times stronger than the diffusion (cell Peclet number 5), where ordinary linear elements would oscillate.\n\n### Analytic\n- c(x) = c_in (1 - (exp(Pe x / L) - 1) / (exp(Pe) - 1)), falling to 0 within about L / Pe of the outlet.\n- Flux: U c_in (1 + 1 / (exp(Pe) - 1)).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `last_node` | c / c_in one element before the outlet | 1e-6 (the fluxes of the scheme are exact in 1D) |\n| `carried` | amount entering per time through the inlet [mol/(m s)] | 1e-6 |\n\n### Notes\nLower `Pe` to 1 to see the nearly linear profile of slow flow.",
+  "version": 1,
+  "parameters": [
+    {
+      "name": "L",
+      "expression": "1*mm",
+      "description": "length of the strip [m]"
+    },
+    {
+      "name": "dx_mesh",
+      "expression": "L/20",
+      "description": "element size [m]"
+    },
+    {
+      "name": "H",
+      "expression": "2*dx_mesh",
+      "description": "height of the strip in the drawing [m]"
+    },
+    {
+      "name": "D",
+      "expression": "1e-9",
+      "description": "diffusivity [m^2/s]"
+    },
+    {
+      "name": "Pe",
+      "expression": 100.0,
+      "description": "Peclet number U L / D"
+    },
+    {
+      "name": "U",
+      "expression": "Pe*D/L",
+      "description": "speed of the liquid [m/s]"
+    },
+    {
+      "name": "c_in",
+      "expression": 1.0,
+      "description": "concentration at the inlet [mol/m^3]"
+    }
+  ],
+  "domain": {
+    "size_x": "L",
+    "size_y": "H"
+  },
+  "geometry": [
+    {
+      "name": "probe_point",
+      "kind": "point",
+      "params": {
+        "x": "L-dx_mesh",
+        "y": "dx_mesh"
+      }
+    }
+  ],
+  "selections": [],
+  "materials": [],
+  "physics": [
+    {
+      "name": "species",
+      "type": "species_transport",
+      "settings": {},
+      "features": [
+        {
+          "name": "molecule",
+          "type": "species",
+          "selection": [
+            "all"
+          ],
+          "params": {
+            "diffusivity": "D"
+          },
+          "enabled": true
+        },
+        {
+          "name": "flow",
+          "type": "velocity",
+          "selection": [
+            "all"
+          ],
+          "params": {
+            "u_x": "U",
+            "u_y": 0.0
+          },
+          "enabled": true
+        },
+        {
+          "name": "inlet",
+          "type": "concentration",
+          "selection": [
+            "x_lo"
+          ],
+          "params": {
+            "concentration": "c_in"
+          },
+          "enabled": true
+        },
+        {
+          "name": "outlet",
+          "type": "concentration",
+          "selection": [
+            "x_hi"
+          ],
+          "params": {
+            "concentration": 0.0
+          },
+          "enabled": true
+        },
+        {
+          "name": "probe",
+          "type": "concentration_probe",
+          "selection": [
+            "probe_point"
+          ],
+          "params": {},
+          "enabled": true
+        }
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {
+      "name": "triangles",
+      "kind": "triangles",
+      "mode": "uniform",
+      "dx": "dx_mesh",
+      "mesher": "builtin"
+    }
+  ],
+  "solvers": [],
+  "solver_defaults": {
+    "backend": "auto"
+  },
+  "study": {
+    "type": "stationary",
+    "settings": {},
+    "stored_fields": [
+      "species.concentration_1"
+    ],
+    "sweep": null
+  },
+  "derived_values": [
+    {
+      "name": "last_node",
+      "expression": "values/c_in",
+      "selection": [],
+      "operation": "last",
+      "source": "species.probe",
+      "reference": "1 - (exp(Pe*(1 - dx_mesh/L)) - 1)/(exp(Pe) - 1)",
+      "tolerance": 1e-05
+    },
+    {
+      "name": "carried",
+      "expression": "values",
+      "selection": [],
+      "operation": "last",
+      "source": "species.inlet",
+      "reference": "H*U*c_in*(1 + 1/(exp(Pe) - 1))",
+      "tolerance": 1e-05
+    }
+  ],
+  "analytic_curves": []
+}
