@@ -632,6 +632,37 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   `definition_methods.buckling_method` (static steps, K_sigma, K factor, Lanczos, modes): the base method must be one
   with the static keys (assemble / loads / factorise / solve / fields, ValueError otherwise).
 
+## Electrostatic bias (feature electrostatic_transducer; `electrostatic_bias.py`, `definition_electrostatic_bias.py`; FEM solids)
+- `solid.electrostatic_bias` (one per solid, None in prepare, set by the feature) couples solid and electrostatics
+  inside the solid's own solves; no moving_mesh physics. The partner is found by name at the first solve and used by
+  duck typing (`electrode_field(name)`): mechanics never imports physics.potential. Never combine it with
+  electrostatic_solid_force on the same solid (validation refuses: the force would count twice).
+- Force = exact derivative of the discrete field energy (`fem/shape_derivative.py`) pulled back by the transpose of
+  the mesh motion (`fem/mesh_extension.py`): u -> vertices (`BodyTrace`) -> gap (`MeshExtension`). Force, K_e and eta
+  are consistent only while all three use the same two maps; a change of one side needs its transpose.
+- Signs: F = +dU/dX at fixed voltage; pencil K - K_e (K_e > 0 softens), + eta eta^T / C_0 at constant charge; eta =
+  dQ/du = dF/dV; q = C_0 v + eta . u, i = j omega q (exp(+j omega t)). Capacitance, charge and eta are kept for the
+  drawn half and per metre; `field.scale` x `_duffing_depth()[0]` is applied once, in the records and results.
+- Equilibria are solved at a given deflection of one control vertex, the voltage follows: a solve at a given voltage
+  (stationary, modes) searches along that curve, which is how it knows it is above pull-in. The iteration stalls near
+  the fold at fixed voltage: do not replace it by a Picard loop.
+- `_static_solve`, `solve_static_state`, the harmonic load (+ ac_voltage eta), its output rows, the frequency record
+  and `_dynamic_step` each have one bias branch; `prestressed` is True with a bias, so ask `stress_stiffening or
+  geometric_nonlinearity` where the stress itself matters. A new solve path of the FEM solids needs its own branch or
+  a refusal (buckling, Duffing coefficients and waveguide ports refuse).
+- The electrostatics is left solved at the shown position with its electrode voltage put back to the nominal value
+  (the bias): its scalars read the live operator, so a point is shown again by a new solve, not by restore_solution.
+- frequency_response linearises about the field, initial stress and thermal strain only (as stress_stiffening there):
+  a static load that matters for the bias point is not in it.
+- Dynamics: `ElectrostaticBias.step` repeats `LinearDynamics.step` from saved attributes until the force is that of the
+  end position; an attribute added to LinearDynamics that step() changes must join its `names`.
+- K_e is dense over the displacements the field acts on (`MAX_FORCE_DOFS`): a dielectric solid counts every node.
+- Release voltage: rigid frictionless plane, linear solid, voltage over the total contact force; no adhesion. The path
+  starts at the first touch, so it needs that open state to exist: a face whose own ripple is softer than K_e there
+  diverges ("no release voltage" warning). No contact in time: a closing gap ends the run.
+- Surface vertices on an outer face of the window neither move nor carry force along its normal (`MeshExtension.walls`,
+  applied to motion, force and K_e alike): the field energy grows with the window, which would pull the corner outwards.
+
 ## Structural dynamics (setting time_integration; `structural_dynamics.py`, `definition_dynamics.py`; FEM solids)
 - `DynamicSolid` is the FIRST base of SolidMechanicsFEMPhysics / SolidMechanicsFEMPhysics3D. A mixin cannot override a
   method the solver class defines itself, so each solver calls the hooks explicitly: `_init_dynamics(dynamics)` before

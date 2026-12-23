@@ -42,4 +42,7 @@ tetrahedra): features and settings in `definition.py`, numerics in the `solver.p
   stays clamped. A corner node on another default-fixed face stays held.
 - Every solve checks the signed measure ratio (area / volume) of the window elements and raises on <= 0: past MEMS
   pull-in the stationary fixed point therefore ends in an error, not a warning.
+- Electrostatics + electrostatic_solid_force with a dynamic solid is staggered: the force lags the motion by one step,
+  which damps or drives the vibration to first order in the step. The solid's electrostatic_transducer feature
+  (mechanics sub file) iterates each step and also covers modes, frequency response and pull-in.
 - 3D probes interpolate the P1 displacement at the located point (fixed element and reference coordinates).

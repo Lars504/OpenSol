@@ -300,6 +300,9 @@ docstrings of `solver.py`, `solver_fem.py` and `solver_fem3d.py`.
 - Moving mesh (moving_mesh_deformation, physics/ale): the FEM solvers re-assemble on the deformed view
   (fem sub file "Diffusion systems on a moving mesh"); held fluxes / charges come from the deformed assembly.
   `operator_tensor()` (sigma or eps0 eps_dc of the last assembly) feeds electrostatic_solid_force.
+- `electrode_field(name)` (`electrode_field.ElectrodeField`) is what the solids' electrostatic_transducer reads: the
+  potential split V0 + v V1 on the moved mesh, charge and capacitance of the drawn half, the response at held drives.
+  It needs a potential linear in the voltages: a new nonlinear or charge-carrying feature joins its `_refuse` list.
 - Moving mesh in the AC and transient solvers (`moving_geometry.MovingMeshHost`): `set_mesh_displacement` only stores
   the displacement; the next host build replaces `self.dofs` by a map on the deformed view (same numbering), so results
   read after a run still belong to the geometry they were solved on. Whatever is cached per geometry must be keyed by

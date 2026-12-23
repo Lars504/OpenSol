@@ -685,6 +685,10 @@ templates, describe. Current state, no changelog.
   study.
 - Linear buckling (`study_buckling`, `solver_hooks.BucklingSolver`): the hook solves its own static state inside
   `solve_buckling` (no `_solve_static_states` call), the eigen phases of the memory estimate are reused.
+- Pull-in (`study_pull_in`, `solver_hooks.PullInSolver`): the solid's hook moves the electrostatics itself, so the
+  study takes the names in the curve's `moved` out of `recorder.fixed_physics` (they were solved as background); a
+  hook that re-solves a background physics per point must report it the same way. Every FEM solid has the methods;
+  one without an electrostatic_transducer raises, validation says it first (mechanics `pull_in_issues`).
 - Periodic steady state (`study_periodic`, `solver_hooks.PeriodicSteadyStateSolver`; the harmonic balance of
   magnetic_fields_transient and magnetic_fields_transient_3d): a study run on a type whose `steps_in_time` is True
   without stepping it; the hook starts from rest (it calls the solver's `reset_records`) and its samples are

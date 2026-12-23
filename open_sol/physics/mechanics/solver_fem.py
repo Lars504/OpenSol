@@ -367,6 +367,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             self.system.hold(ids, 0.0, 0.0, 0.0)
             self._held_axial[ids] = True
         self._reset_dynamics()   # time followers, initial values, the integrator
+        self.electrostatic_bias = None   # electrostatic_bias.ElectrostaticBias (feature electrostatic_transducer)
 
     def _hold_axis(self):
         """Regularity on the axis (x_lo): m = 0 u_r = 0; m = 1 u_z = 0 and u_phi = -u_r (tied); m >= 2 every
@@ -475,7 +476,9 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
                              '(supports missing; allowed only for the vibration modes about a target_frequency > 0 and '
                              'for a frequency response), so a static solve is not available: add supports that stop '
                              'every rigid motion')
-        if self.geometric_nonlinearity:
+        if self.electrostatic_bias is not None:
+            system.accept_solution(*self.electrostatic_bias.solve_static())
+        elif self.geometric_nonlinearity:
             displacement, residual = self._nonlinear_state(with_loads=True)
             system.accept_solution(displacement, self._external_load(), residual=residual)
         else:
@@ -576,7 +579,10 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         hold at 0 (a frequency response, whose loads are its drive; dT is static, never a drive). A free body or an
         azimuthal order m >= 1: the initial stress alone, unrelaxed. An elastic PML ring: the static state with the ring
         as a clamped elastic continuation, K_sigma of the ring stretched. Geometric nonlinearity: the pencil stiffness
-        is the tangent K_T of the nonlinear static state instead."""
+        is the tangent K_T of the nonlinear static state instead. An electrostatic transducer: its biased equilibrium
+        (electrostatic_bias.solve_static_state)."""
+        if self.electrostatic_bias is not None:
+            return self.electrostatic_bias.solve_static_state(with_loads)
         system = self.system
         if system.operator_dirty:
             self._assemble()
@@ -847,6 +853,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         self._drive_columns = None   # the next frequency_response run binds its physics drives afresh
         if self.prestressed:
             self._prestress = None
+        if self.electrostatic_bias is not None:
+            self.electrostatic_bias.reset()
         self._loads_dirty = True
         self._reset_dynamic_state()   # a rerun starts its dynamics afresh
 
@@ -1226,6 +1234,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
                 load = self._drive_load(system.dofs, operators.n_unknowns)
             else:
                 load = self._external_load()
+                if self.electrostatic_bias is not None:   # the small voltage on top of the bias
+                    load = load + self.electrostatic_bias.drive_load(load.size)
                 if load.size < operators.n_unknowns:
                     # booked (estimate): the padded mixed load, float64 (c n_u + n_p,), host (kept per sweep)
                     load = np.concatenate([load, np.zeros(operators.n_unknowns - load.size)])
@@ -1335,6 +1345,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             selected = (np.asarray(to_host(region.dof_mask), dtype=bool) & system.held)[ids]
             rows.append(np.flatnonzero(selected.ravel()))
         rows.append(self._gas_output_rows())
+        if self.electrostatic_bias is not None:
+            rows.append(self.electrostatic_bias.output_rows())
         return np.concatenate(rows) if rows else np.zeros(0, dtype=np.int64)
 
     def _refuse_reduced(self, method) -> None:
@@ -1379,6 +1391,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         residual, _ = self._split_harmonic(product - load, operators)
         self._record_harmonic(frequency, displacement, residual)
         self._record_gas(omega, solution)
+        if self.electrostatic_bias is not None:
+            self.electrostatic_bias.record_response(frequency, displacement)
         if self._drive_columns is not None:   # physics drives: every column's readout on this factor
             self._record_drives(frequency, omega)
         if fields:

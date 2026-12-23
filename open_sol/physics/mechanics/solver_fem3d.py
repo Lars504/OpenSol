@@ -315,6 +315,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         self._nonlinear_start = NonlinearStart()                 # Newton start: sweep seed, last converged state
         self._tangent_assembler = None                           # TangentAssembler3D of the last assembly (lazy)
         self._reset_dynamics()                                   # time followers, initial values, the integrator
+        self.electrostatic_bias = None                           # electrostatic_bias.ElectrostaticBias (feature)
 
     def finalize(self) -> None:
         """Assemble once (fails early on a solid region that can move as a rigid body); a warning on sliver elements
@@ -451,7 +452,9 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         if system.bloch is None:
             self._refuse_free_body('a static solve')
         nonlinear = self.geometric_nonlinearity and not self._linear_static_only()
-        if self.piezoelectric:
+        if self.electrostatic_bias is not None:
+            system.accept_solution(*self.electrostatic_bias.solve_static())
+        elif self.piezoelectric:
             self._solve_piezo(self._total_load())
         elif nonlinear:
             displacement, residual = self._nonlinear_state(with_loads=True)
@@ -520,7 +523,10 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         alone, unrelaxed. A Bloch cell: relaxed on the phase-1 periodic cell (gauge pins on its free rigid motions); an
         elastic PML: the shell solved as a clamped elastic continuation, its K_sigma stretched as its K. Geometric
         nonlinearity: the pencil stiffness is the tangent K_T of the nonlinear static state instead (a Bloch cell or a
-        PML: K + K_sigma of the linear static state)."""
+        PML: K + K_sigma of the linear static state). An electrostatic transducer: its biased equilibrium
+        (electrostatic_bias.solve_static_state)."""
+        if self.electrostatic_bias is not None:
+            return self.electrostatic_bias.solve_static_state(with_loads)
         system = self.system
         if system.operator_dirty:
             self._assemble()
@@ -847,6 +853,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         self.reset_frequency_response()
         if self.prestressed:
             self._drop_prestress()
+        if self.electrostatic_bias is not None:
+            self.electrostatic_bias.reset()
         self._loads_dirty = True
         self._reset_dynamic_state()   # a rerun starts its dynamics afresh
 
@@ -1212,6 +1220,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         n_load = operators.n_unknowns if operators.pressure is not None else COMPONENTS * system.n_dofs
         if kept is None or any(old is not new for old, new in zip(kept[0], key)) or kept[1].size != n_load:
             load = self._external_load()
+            if self.electrostatic_bias is not None:   # the small voltage on top of the bias
+                load = load + self.electrostatic_bias.drive_load(load.size)
             if load.size < n_load:
                 # booked (estimate): the padded mixed load, float64 (3 n_u + n_p,), host (kept per sweep)
                 load = np.concatenate([load, np.zeros(n_load - load.size)])
@@ -1275,6 +1285,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             selected = np.asarray(to_host(region.dof_mask), dtype=bool) & system.held & system.active[:, None]
             rows.append(np.flatnonzero(selected.ravel()))
         rows.append(self._gas_output_rows())
+        if self.electrostatic_bias is not None:
+            rows.append(self.electrostatic_bias.output_rows())
         return np.concatenate(rows) if rows else np.zeros(0, dtype=np.int64)
 
     def _refuse_reduced(self, method) -> None:
@@ -1332,6 +1344,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         self._record_harmonic(frequency, solution[:n_vector].reshape(-1, COMPONENTS),
                               (product[:n_vector] - load[:n_vector]).reshape(-1, COMPONENTS))
         self._record_gas(omega, solution)
+        if self.electrostatic_bias is not None:
+            self.electrostatic_bias.record_response(frequency, solution)
         if self.boundary_terms:   # the excitation columns on this frequency's factor, S = B A^-1
             self._solve_boundary_terms(omega)
         if fields:
@@ -1353,6 +1367,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         refused = [text for text, flag in (
             ('piezoelectric', self.piezoelectric), ('formulation mixed', self.formulation == MIXED),
             ('periodic axes', any(self.periodic)), ('stress_stiffening', self.stress_stiffening),
+            ('an electrostatic_transducer', self.electrostatic_bias is not None),
             ('geometric_nonlinearity', self.geometric_nonlinearity)) if flag]
         if refused:
             raise ValueError(f"{self._label()}: boundary term '{term.label}' is not available with "

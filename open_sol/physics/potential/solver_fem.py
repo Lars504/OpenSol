@@ -516,6 +516,12 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, Ele
         """terminal_matrix of electric currents [S/m; (r, z) and 3D S]; ValueError for electrostatics."""
         return kind_matrix(self, 'currents')
 
+    def electrode_field(self, electrode):
+        """electrode_field.ElectrodeField of the voltage / terminal region named `electrode` on this mesh as it moves:
+        the solids' electrostatic_transducer feature reads it."""
+        from .electrode_field import ElectrodeField
+        return ElectrodeField(self, electrode)
+
     # --- open boundaries (open_boundaries.py) --------------------------------
     def set_face_bc(self, face, bc, keep_sequence=False) -> None:
         """FEMDiffusionPhysicsBase[3D].set_face_bc; a face of a periodic condition or of the BEM exterior takes no

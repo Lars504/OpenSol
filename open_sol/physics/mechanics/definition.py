@@ -102,6 +102,8 @@ from .piezo import ELECTRODE_CONNECTIONS, PIEZO_COMPONENTS
 from .pml2d import DEFAULT_PML_CELLS, DEFAULT_PML_REFLECTION, pml_padding
 from .definition_optomechanics import (OPTICAL_TYPES, OPTOMECHANICAL_COUPLING_FEATURE, OPTOMECHANICAL_STUDIES,
                                        backward_scattering, optomechanics_cases)
+from .definition_electrostatic_bias import (PULL_IN_STUDIES, electrostatic_transducer_feature, pull_in_issues,
+                                            with_transducer_time)
 from .definition_electromechanical import (electromechanical_coupling_feature, piezo_optomechanics_issues,
                                           transducer_feature)
 from .definition_quantum_mech import feedback_cooling_feature, mechanical_bath_feature
@@ -139,7 +141,7 @@ _PROBE_INFOS = {**SolidRenderer.field_infos, **DYNAMIC_FIELD_INFOS_2D}
 _PROBE_FIELDS = OUTPUT_ARRAYS + STRESS_MEASURES_2D + ENERGY_DENSITY_FIELDS + DYNAMIC_FIELDS_2D
 _BOTH_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)   # features the triangle solid (solver_fem) runs too
 _FEM_STUDIES = (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, EIGENFREQUENCY_STUDY,   # studies of the solid on a triangle mesh
-                FREQUENCY_RESPONSE_STUDY, *OPTOMECHANICAL_STUDIES, LINEAR_BUCKLING_STUDY)
+                FREQUENCY_RESPONSE_STUDY, *OPTOMECHANICAL_STUDIES, LINEAR_BUCKLING_STUDY, *PULL_IN_STUDIES)
 
 # The 'linear' SolverRole of solid_mechanics (local: no other type uses it): tensor
 # mesh = block-Jacobi CSR pcg (no scalar multigrid: it does not fit the vector problem), 'mixed' = float32 inner CG on
@@ -1169,6 +1171,7 @@ def _validate_solid(vctx, physics_spec, settings_values):
     issues.extend(_piezo_issues(vctx, physics_spec, settings_values, path))
     issues.extend(eigen_search_issues(vctx, path, bool(settings_values.get('piezoelectric'))))
     issues.extend(buckling_issues(vctx, physics_spec, settings_values, path, triangles, 'triangle'))
+    issues.extend(pull_in_issues(vctx, physics_spec, path, triangles, 'triangle'))
     issues.extend(anisotropy_issues(vctx, physics_spec, settings_values, path,
                                     guided=axial_wavenumber is not None or guided_by_study))
     issues.extend(frequency_response_issues(vctx, physics_spec, settings_values, path, THERMAL_STRAIN_COUPLING))
@@ -2577,6 +2580,7 @@ _FEATURES = (
     LINE_SQUEEZE_FILM_FEATURE,
     SLIDE_FILM_FEATURE,
     buckling_table_feature((TRIANGLE_MESH,)),
+    electrostatic_transducer_feature((TRIANGLE_MESH,)),
     safety_factor_feature(_BOTH_GRIDS),
     thermoelastic_damping_feature(_BOTH_GRIDS, 'plane strain, plane stress or axisymmetric'),
     mechanical_bath_feature(_BOTH_GRIDS, 'plane strain, plane stress or axisymmetric (tensor meshes: no guided or '
@@ -2707,7 +2711,7 @@ SOLID_MECHANICS = PhysicsType(
     output_fields=_FIELD_INFOS,
     source_slots=_SLOT_DOCS,
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES,
-                       FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY),
+                       FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY, *PULL_IN_STUDIES),
     default_study={'type': STATIONARY_STUDY},
     # eigen: the real symmetric eigsh_shifted pencil (piezo: indefinite), cudss_mixed refined to full accuracy per solve
     solver_roles={'linear': SOLID_LINEAR_ROLE, 'eigen': eigen_role(MODAL_STUDIES + BUCKLING_STUDIES,
@@ -2718,7 +2722,8 @@ SOLID_MECHANICS = PhysicsType(
     create=_create_solid,
     validate=_validate_solid,
     memory_estimate=with_dynamics_memory(with_buckling_memory(_memory_estimate, TRIANGLE_MESH, 2), TRIANGLE_MESH, 2),
-    time_estimate=with_dynamics_time(with_buckling_time(_time_estimate, TRIANGLE_MESH, 2), TRIANGLE_MESH, 2),
+    time_estimate=with_transducer_time(
+        with_dynamics_time(with_buckling_time(_time_estimate, TRIANGLE_MESH, 2), TRIANGLE_MESH, 2), TRIANGLE_MESH, 2),
     steps_in_time=steps_in_time,   # time_integration newmark / generalized_alpha (dt_limit time_step)
     scalar_outputs=scalar_outputs,
     scalar_outputs_help=SCALARS_HELP,
@@ -2833,6 +2838,7 @@ def _selftest_cases(registry):
     from .selftests_brillouin_spectrum import BRILLOUIN_SPECTRUM_CASES
     from .selftests_brillouin_tensor import BRILLOUIN_TENSOR_CASES
     from .selftests_buckling import BUCKLING_CASES
+    from .selftests_electrostatic_bias import ELECTROSTATIC_BIAS_CASES
     from .selftests_dynamics import DYNAMICS_CASES_2D
     em_types = tuple(sorted(physics_type.name for physics_type in registry.physics_types()
                             if physics_type.family == _EM_FAMILY))
@@ -2843,6 +2849,7 @@ def _selftest_cases(registry):
             + THERMOELASTIC_CASES + QUANTUM_BATH_CASES + BLOCH_2D_CASES + VISCOELASTIC_CASES + BRILLOUIN_DRIVE_CASES
             + BRILLOUIN_SPECTRUM_CASES + BRILLOUIN_TENSOR_CASES + BUCKLING_CASES + DYNAMICS_CASES_2D
             + STRESS_MEASURE_CASES
+            + ELECTROSTATIC_BIAS_CASES
             + optomechanics_cases(em_types)
             + backend_cases(em_types))
 

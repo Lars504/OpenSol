@@ -109,7 +109,10 @@ def _study_issues(vctx, path):
     if vctx.study_type in _QUASI_STATIC_STUDIES:
         return []
     return [Issue('error', path, f'the moving-mesh couplings need a stationary or time_dependent study (quasi-static '
-                                 f'mesh motion), not {vctx.study_type}')]
+                                 f'mesh motion), not {vctx.study_type}. Vibrations and pull-in of a solid under a '
+                                 "bias voltage: remove these couplings and give the solid an electrostatic_transducer "
+                                 'feature, which moves the field with it in the eigenfrequency, frequency_response and '
+                                 'electrostatic_pull_in studies')]
 
 
 def _partners(vctx, coupling_spec):

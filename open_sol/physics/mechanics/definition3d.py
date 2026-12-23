@@ -40,6 +40,8 @@ from .definition_band_kerr import (BAND_ITEM, KERR_ITEM, band_dispersion_feature
                                    kerr_coefficients_feature)
 from .definition_buckling import (BUCKLING_STUDIES, buckling_issues, buckling_table_feature, with_buckling_memory,
                                   with_buckling_time)
+from .definition_electrostatic_bias import (PULL_IN_STUDIES, electrostatic_transducer_feature, pull_in_issues,
+                                            with_transducer_time)
 from .definition_dynamics import (DYNAMICS_PARAMS, SCALARS_HELP, dynamics_issues, dynamics_settings,
                                  follow_time_held, follow_time_loads, initial_values_feature, scalar_outputs,
                                  steps_in_time, time_values, timed, with_dynamics_memory, with_dynamics_time)
@@ -1058,6 +1060,7 @@ def _validate_solid_3d_rules(vctx, physics_spec, settings_values, path, tetrahed
     issues.extend(eigen_search_issues(vctx, path, bool(settings_values.get('piezoelectric')),
                                       tensor_mesh_3d=not tetrahedra))
     issues.extend(buckling_issues(vctx, physics_spec, settings_values, path, tetrahedra, 'tetrahedron'))
+    issues.extend(pull_in_issues(vctx, physics_spec, path, tetrahedra, 'tetrahedron'))
     return issues
 
 
@@ -2510,6 +2513,7 @@ _FEATURES = (
     frequency_probe_feature(_apply_frequency_probe, ('u_x', 'u_y', 'u_z'), (TETRAHEDRON_MESH,)),
     _resonance_table_feature(),
     buckling_table_feature((TETRAHEDRON_MESH,)),
+    electrostatic_transducer_feature((TETRAHEDRON_MESH,)),
     safety_factor_feature(_GRIDS),
     MODE_SHAPES_FEATURE,
     SQUEEZE_FILM_FEATURE,
@@ -2640,7 +2644,7 @@ SOLID_MECHANICS_3D = PhysicsType(
     output_fields=_FIELD_INFOS,
     source_slots=_SLOT_DOCS,
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY,
-                       *OPTOMECHANICAL_STUDIES, LINEAR_BUCKLING_STUDY),
+                       *OPTOMECHANICAL_STUDIES, LINEAR_BUCKLING_STUDY, *PULL_IN_STUDIES),
     default_study={'type': STATIONARY_STUDY},
     # eigen: the factor-free eigsh_inverse on tensor meshes; on tetrahedra eigsh_shifted (SuperLU or cuDSS LDL^T of the
     # real SPD / symmetric pencil; cudss_mixed refines every solve to full accuracy). Automatic is the double factor:
@@ -2657,7 +2661,9 @@ SOLID_MECHANICS_3D = PhysicsType(
     validate=_validate_solid_3d,
     memory_estimate=with_dynamics_memory(with_buckling_memory(_memory_estimate, TETRAHEDRON_MESH, 3),
                                          TETRAHEDRON_MESH, 3),
-    time_estimate=with_dynamics_time(with_buckling_time(_time_estimate, TETRAHEDRON_MESH, 3), TETRAHEDRON_MESH, 3),
+    time_estimate=with_transducer_time(
+        with_dynamics_time(with_buckling_time(_time_estimate, TETRAHEDRON_MESH, 3), TETRAHEDRON_MESH, 3),
+        TETRAHEDRON_MESH, 3),
     steps_in_time=steps_in_time,   # time_integration newmark / generalized_alpha (dt_limit time_step)
     scalar_outputs=scalar_outputs,
     scalar_outputs_help=SCALARS_HELP,
@@ -2674,6 +2680,7 @@ def _selftest_cases():
     from .selftests_band_kerr import BAND_KERR_3D_CASES
     from .selftests_bloch3d import BLOCH_FEM_3D_CASES
     from .selftests_buckling import BUCKLING_3D_CASES
+    from .selftests_electrostatic_bias import ELECTROSTATIC_BIAS_3D_CASES
     from .selftests_curved_solid3d import CURVED_SOLID_3D_CASES
     from .selftests_dynamics import DYNAMICS_CASES_3D
     from .selftests_duffing import DUFFING_3D_CASES
@@ -2696,7 +2703,8 @@ def _selftest_cases():
     from .selftests_swept_plate import SWEPT_PLATE_CASES
     from .selftests_quantum import QUANTUM_BATH_3D_CASES
     from .selftests_thermoelastic import THERMOELASTIC_3D_CASES
-    return (SELFTEST_CASES_3D + EIGENFREQUENCY_3D_CASES + EIGEN_SEARCH_3D_CASES + FEM_3D_CASES + PIEZO_FEM_3D_CASES
+    return (ELECTROSTATIC_BIAS_3D_CASES
+            + SELFTEST_CASES_3D + EIGENFREQUENCY_3D_CASES + EIGEN_SEARCH_3D_CASES + FEM_3D_CASES + PIEZO_FEM_3D_CASES
             + FREQUENCY_RESPONSE_3D_CASES + BLOCH_FEM_3D_CASES + MESH_SYMMETRY_3D_CASES + PML_3D_CASES
             + FREE_MODES_3D_CASES + PRESTRESS_3D_CASES + NONLINEAR_3D_CASES + DUFFING_3D_CASES + SQUEEZE_FILM_CASES
             + SQUEEZE_FILM_MODEL_CASES + GAS_FILM_3D_CASES + SWEPT_PLATE_CASES + THERMOELASTIC_3D_CASES

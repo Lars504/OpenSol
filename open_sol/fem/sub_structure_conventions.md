@@ -819,6 +819,14 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   exterior trace is then an unknown of its own (magnetic `edge_exterior3d.py`), not a FEM trace, so no P2 trace is
   replaced by hats there. The build order of the exterior surface must equal the Nedelec degree.
 
+## Shape derivatives and mesh extension (`shape_derivative.py`, `mesh_extension.py`)
+- `FieldElements` differentiates 1/2 int grad phi . eps grad phi with respect to the vertices of straight P1 / P2
+  simplices at fixed coefficients of phi; curved edges count as straight, eps does not rotate with the element.
+  `move` raises `InvertedElements` before anything is evaluated on a turned-over element.
+- `MeshExtension` / `BodyTrace` are linear and built on the reference mesh; `pull_back` / `transpose` are the exact
+  transposes. Vertices slide only in axis-parallel outer faces; every other outline vertex is held. Both hold factors:
+  the owner calls `release`.
+
 ## Self-tests
 - Most fem cases are CPU `check({})` cases with first-estimate tolerances; error = number of failed sub-checks; gmsh
   parts skip without gmsh. Shared helpers: selftests_mesh_sizes3d (.geo field trees, refusal text, ring specs; grep its

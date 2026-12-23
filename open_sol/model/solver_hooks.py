@@ -68,6 +68,16 @@ class BucklingSolver(Protocol):
 
 
 @runtime_checkable
+class PullInSolver(Protocol):
+    """electrostatic_pull_in: solve_pull_in(options) (the study's param dict) -> a curve with labels() (one text per
+    equilibrium), summary(), warnings and moved (names of the physics it solves along); then equilibrium k selected
+    (None: the pull-in point, or the last one), here and in those physics -> its number. Solids without an
+    electrostatic_transducer feature raise."""
+    def solve_pull_in(self, options): ...
+    def select_pull_in_point(self, number): ...
+
+
+@runtime_checkable
 class PeriodicSteadyStateSolver(Protocol):
     """periodic_steady_state: solve_periodic_steady_state(options) -> an outcome with .labels (one text per stored
     sample of the period) and .summary (log line), from rest (the study's param dict: period, highest_order,

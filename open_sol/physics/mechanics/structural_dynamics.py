@@ -447,8 +447,13 @@ class DynamicSolid:
         end = t + float(dt)
         self._follow_time(end)
         self._refresh_dynamic_operators()
-        load = self._total_load() if self._loads_dirty else integrator.load
-        integrator.step(dt, load, self.system.fixed_values()[integrator.operators.held])
+        held_values = self.system.fixed_values()[integrator.operators.held]
+        if self.electrostatic_bias is not None:   # iterates the step with the electrostatic load of its end
+            self.electrostatic_bias.step(integrator, dt, self._total_load() if self._loads_dirty else None,
+                                         held_values)
+        else:
+            load = self._total_load() if self._loads_dirty else integrator.load
+            integrator.step(dt, load, held_values)
         integrator.time = end   # the runner's clock (no drift of the summed steps)
         self._publish_dynamic()
         return True
@@ -481,6 +486,9 @@ class DynamicSolid:
         else:
             displacement = self._initial_vector(self._initial_u)
             displacement[held] = fixed[held]
+        if self.electrostatic_bias is not None:
+            displacement, load = self.electrostatic_bias.start_dynamics(
+                t0, displacement, load, settings.initial_state == 'static_equilibrium')
         velocity = self._initial_vector(self._initial_v)
         velocity[held] = 0.0
         self._integrator = integrator

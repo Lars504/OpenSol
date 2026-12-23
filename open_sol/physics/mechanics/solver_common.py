@@ -260,8 +260,27 @@ class FEMSolidCommon(GasFilmSolver, HostInputCache):
     @property
     def prestressed(self) -> bool:
         """PrestressSolver: the studies call solve_static_state first (setting stress_stiffening or
-        geometric_nonlinearity: the pencils then linearise about the nonlinear static state)."""
-        return self.stress_stiffening or self.geometric_nonlinearity
+        geometric_nonlinearity: the pencils then linearise about the nonlinear static state; an electrostatic
+        transducer: about its biased equilibrium)."""
+        return self.stress_stiffening or self.geometric_nonlinearity or self.electrostatic_bias is not None
+
+    # --- electrostatic transducer (electrostatic_bias.py) ---
+    electrostatic_bias = None   # electrostatic_bias.ElectrostaticBias of the feature electrostatic_transducer
+
+    def _required_bias(self):
+        if self.electrostatic_bias is None:
+            raise ValueError(f'{self._label()}: an electrostatic_pull_in study needs an electrostatic_transducer '
+                             "feature on the solid (or leave this physics out of the study's solved physics)")
+        return self.electrostatic_bias
+
+    def solve_pull_in(self, options):
+        """PullInSolver hook: the electrostatic_bias.PullInCurve of voltage over deflection through pull-in."""
+        return self._required_bias().solve_pull_in(options)
+
+    def select_pull_in_point(self, number=None) -> int:
+        """PullInSolver hook: show equilibrium `number` (1-based; None: the pull-in point, else the last one) of that
+        curve, here and in its electrostatics -> its number."""
+        return self._required_bias().select_point(number)
 
     def dt_limit(self) -> float:
         return math.inf
@@ -494,7 +513,7 @@ class FEMSolidCommon(GasFilmSolver, HostInputCache):
         if moduli is None or elements is None or not elements.any():
             return (), ()
         self._refuse_frequency_moduli()
-        if self.prestressed:
+        if self.stress_stiffening or self.geometric_nonlinearity:
             raise ValueError(f'{self._label()}: frequency-dependent moduli are not available with stress_stiffening or '
                              'geometric_nonlinearity')
         groups = parameter_groups(moduli, elements, self._label)
@@ -691,6 +710,9 @@ class FEMSolidCommon(GasFilmSolver, HostInputCache):
             raise ValueError(f'{label}: duffing_coefficients does not model a piezoelectric solid')
         if self.eigen_solve is None or self.modal_mass is None:
             raise ValueError(f'{label}: duffing_coefficients needs an eigenfrequency solve first')
+        if self.electrostatic_bias is not None:
+            raise ValueError(f'{label}: duffing_coefficients knows the elastic nonlinearity only, not that of the '
+                             'electrostatic force of an electrostatic_transducer')
         prestress = self._prestress
         if prestress is None or not prestress[0] or prestress[3] is None:
             raise ValueError(f'{label}: duffing_coefficients needs the modes about the nonlinear static state of every '
@@ -717,6 +739,8 @@ class FEMSolidCommon(GasFilmSolver, HostInputCache):
         self._record_rows = None
         self._clear_harmonic_plans()
         self._clear_gas_records()
+        if self.electrostatic_bias is not None:
+            self.electrostatic_bias.records = []
 
     def plan_frequency_response(self, frequencies, options):
         """ReducedSweepSolver hook (after reset_frequency_response): options {method, tolerance, moments, max_points,
@@ -783,7 +807,8 @@ class FEMSolidCommon(GasFilmSolver, HostInputCache):
         self.buckling_solve = None
         self.selected_buckling_mode = None
         self._refuse_mixed('a linear buckling study')
-        refused = self._buckling_refused()
+        refused = ('an electrostatic_transducer (its pull-in: electrostatic_pull_in study)'
+                   if self.electrostatic_bias is not None else self._buckling_refused())
         if refused:
             raise ValueError(f'{self._label()}: a linear buckling study is not available with {refused}')
         system = self.system

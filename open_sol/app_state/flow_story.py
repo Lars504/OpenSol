@@ -35,6 +35,7 @@ PROGRESS_STAGES = {
     'Mode solve': 'Mode solve',
     'Resonance solve': 'Eigen solve',
     'Buckling solve': 'Buckling solve',
+    'Pull-in curve': 'Pull-in curve',
     'Nonlinear mode coefficients': 'Nonlinear mode coefficients',
     'Frequency solves': 'Frequency loop',
     'Optical drives': 'Optical drives',
