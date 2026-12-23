@@ -30,6 +30,7 @@ from .near_to_far3d import NearToFar3D
 from .renderer3d import EMRenderer3D
 from .sources3d import DIPOLE_ORIENTATIONS, DipoleSource3D, nearest_face
 from .subpixel_smoothing3d import SubpixelSmoothing3D
+from .tensor_update3d import SHEAR_ARRAYS, refuse_tensor_faces
 from .tfsf3d import PLANE_WAVE_DIRECTIONS, PlaneWaveSource3D
 
 # MaterialGrid arrays the engine may read: eps_r, sigma_e, mu_r always (material_schema), eps_xx / eps_yy / sigma_m when
@@ -183,6 +184,7 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         self._flux_boxes = {}          # (edge bounds, frequencies, face normals) -> FluxBox3D shared by flux boxes and
         #                                far fields
         self._layered_far_fields = []  # layered_near_to_far3d.LayeredNearToFar3D (they read the layers at finalize)
+        self.far_field_surfaces = []   # [(FluxBox3D, {(axis, edge)} of its mirror planes)] of every far field
         self.dispersive_regions = []   # [(pole, window slices, cropped bool mask)]
         self.finalize_warnings = []
         self.runtime_warnings = []
@@ -294,7 +296,7 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
                                       'probes, DFT layers, PEC, dispersive / lossy media and harmonic FDTD')
 
     def materials_changed(self, names):
-        if not set(MATERIAL_ARRAYS).isdisjoint(names):
+        if not set(MATERIAL_ARRAYS + SHEAR_ARRAYS).isdisjoint(names):   # eps_xy / _xz / _yz: tensor_update3d
             self._materials_dirty = True
             if self.design is not None:
                 self.design.changed_arrays.update(name for name in names if name in MATERIAL_ARRAYS)
@@ -315,6 +317,7 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         """Rebuild the material index and recalibrate the sources; returns a note per array newly re-quantised."""
         engine = self.engine
         engine.rebuild_materials()
+        refuse_tensor_faces(self)
         self.port_mode_solves = {}   # ports on equal layers share a mode solve per omega (this round only)
         try:
             for source in self.sources:
@@ -566,6 +569,11 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         """ConformalPEC3D of the conformal regions on their bounding box grown by the stability check's band (host: one
         transfer of the box's material ids and masks), handed to the engine."""
         engine = self.engine
+        if engine.tensor_update is not None:
+            raise ValueError('em_fdtd_3d: conformal conductors (solver_defaults.conformal_boundaries with a '
+                             'pec_domain) cannot be combined with off-diagonal permittivity (eps_xy, eps_xz, eps_yz): '
+                             'the stability floor of their cut faces knows diagonal media only; switch '
+                             'conformal_boundaries off (staircased conductors may touch the crystal)')
         windows = [window for window, _, _ in self._conformal_regions]
         margin = STABILITY_BAND_CELLS + 3
         box = tuple(slice(max(min(window[axis].start for window in windows) - margin, 0),
@@ -909,9 +917,13 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
                     1 if getattr(self.boundary_config, face) == 'symmetric' else -1)
                    for face in self.boundary_config.ghost_faces]
         bounds, frequencies = self._box_edges(lo, hi, 'far-field box'), _resolve_frequencies(wavelengths, frequencies)
+        mirror_edges = {(axis, edge) for axis, edge, _ in mirrors}
+        if self.engine.tensor_update is not None:   # added late: judged by the next refuse_tensor_faces
+            self._materials_dirty = True
         if exterior is None or not exterior.extended:
-            return NearToFar3D(self._shared_flux_box(bounds, frequencies), domain.cell_edges(), domain.cell_centers(),
-                               mirrors=mirrors)
+            box = self._shared_flux_box(bounds, frequencies)
+            self.far_field_surfaces.append((box, mirror_edges))
+            return NearToFar3D(box, domain.cell_edges(), domain.cell_centers(), mirrors=mirrors)
         for face, kind, text in exterior_face_problems({face: getattr(self.boundary_config, face)
                                                         for face in FACES_3D}, exterior):
             raise ValueError(f'far field: the {face} face is {kind}: {text}')
@@ -919,5 +931,6 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         monitor = LayeredNearToFar3D(box, domain.cell_edges(), domain.cell_centers(), exterior, mirrors=mirrors,
                                      physics=self)
         self._layered_far_fields.append(monitor)
+        self.far_field_surfaces.append((box, mirror_edges))
         return monitor
 

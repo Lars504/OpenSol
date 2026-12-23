@@ -39,11 +39,14 @@ from .definition_sources3d import (SOURCE_FEATURES, SPECTRUM_BLOCK_ITEM, box_cor
                                    nearest_window_edge, open_plane_features, plane_cells, plane_edge_message,
                                    resolved_spectrum_precision, spectra_memory, window_axes)
 from .definition_sparameters3d import SPARAMETER_FEATURE
+from .definition_tensor3d import (SHEAR_PARAMS, SHEAR_SCHEMA, TENSOR_ITEM_LABEL, fdtd_tensor_issues,
+                                  tensor_update_cells)
 from .engine3d import _INDEX_CHUNK_CELLS, COMPONENT_AXES, STEP_GRAPHS   # the chunk the estimate books
 from .harmonic3d import ENERGY_CHUNK_CELLS
 from .monitors3d import DFT_PLANE_QUANTITY, SPECTRUM_BLOCK_SAMPLES, dft_plane_result, flux_result
 from .physics3d import EMPhysics3D, MATERIAL_ARRAYS, PERMITTIVITY_SLOTS
 from .renderer3d import EMRenderer3D
+from .tensor_update3d import SHEAR_ARRAYS, TENSOR_BYTES_PER_CELL, TENSOR_LAUNCHES
 
 TYPE_NAME = 'em_fdtd_3d'
 _SLOT_ARRAYS = dict(PERMITTIVITY_SLOTS)   # eps_xx_update / eps_yy_update only when those arrays are allocated
@@ -230,8 +233,8 @@ _MATERIAL_HELPS = {   # shared by em_fdfd_3d (definition_fdfd3d imports _MATERIA
               '(stored in the eps_r array, which holds eps_zz). Each E face takes the width-weighted mean of its two '
               'cells (solver_defaults.subpixel_smoothing: anisotropic average on interface faces, in a uint16 face '
               f'index). May also use z. {_INDEX_TEXT} Dispersive material: the background eps_inf.'),
-    'eps_zz': (f'The only component E_z sees; overrides eps_r for E_z. Diagonal anisotropy only (crystal axes along x, '
-               f'y, z). {_COMPONENT_TEXT}'),
+    'eps_zz': ('The only component E_z sees; overrides eps_r for E_z. A crystal turned against x, y, z also needs '
+               f'eps_xy, eps_xz, eps_yz. {_COMPONENT_TEXT}'),
     'eps_xx': (f'The only component E_x sees; overrides eps_r for E_x, e.g. a uniaxial crystal with its optic axis '
                f'along x: eps_xx = n_e^2, eps_r = n_o^2. {_COMPONENT_TEXT}'),
     'eps_yy': f'The only component E_y sees; overrides eps_r for E_y. {_COMPONENT_TEXT}',
@@ -252,6 +255,9 @@ _MATERIAL_SCHEMA = {'eps_r': 1.0, 'sigma_e': 0.0, 'mu_r': 1.0}
 _ANISOTROPY_TRIGGERS = ('eps_xx', 'eps_yy', 'eps_zz', 'dndT_xx', 'dndT_yy', 'dndT_zz')
 _OPTIONAL_MATERIAL_SCHEMA = {'eps_xx': (1.0, _ANISOTROPY_TRIGGERS), 'eps_yy': (1.0, _ANISOTROPY_TRIGGERS),
                              'sigma_m': (0.0, ('sigma_m',))}
+# em_fdtd_3d alone: plus the off-diagonal entries of turned crystals (tensor_update3d; em_fdfd_3d adds its own set)
+_FDTD_MATERIAL_PROPERTIES = _MATERIAL_PROPERTIES + SHEAR_PARAMS
+_FDTD_OPTIONAL_MATERIAL_SCHEMA = {**_OPTIONAL_MATERIAL_SCHEMA, **SHEAR_SCHEMA}
 _Q_ACCUM_INFO = FieldInfo('q_accum', 'Absorbed energy density', unit='J/m^3', cmap='magma')
 _TRACK_ABSORPTION = next(param for param in settings_params(_BC_HELP, 'unused', (
     'Accumulate J.E losses also without an em_heat_joule coupling: output absorbed_power [W/m^3], state q_accum '
@@ -265,13 +271,14 @@ _TRACK_ABSORPTION = next(param for param in settings_params(_BC_HELP, 'unused', 
 # ---- parked material arrays ----
 def _parked_material_arrays(spec, registry, physics_spec, parameters) -> tuple:
     """MaterialGrid arrays em_fdtd_3d moves to the host after its finalize (FDTDEngine3D.park_arrays: the uint16 index
-    and tables hold them; its field arrays are allocated only after): MATERIAL_ARRAYS under the shared rule
-    (definition_helpers.parkable_material_arrays over the em material properties); none with a design / shape region,
-    which rewrites them."""
+    and tables hold them; its field arrays are allocated only after): MATERIAL_ARRAYS + SHEAR_ARRAYS under the shared
+    rule (definition_helpers.parkable_material_arrays over the em material properties); none with a design / shape
+    region, which rewrites them."""
     if has_design(physics_spec):
         return ()
     return parkable_material_arrays(spec, registry, physics_spec, parameters,
-                                    {param.name for param in _MATERIAL_PROPERTIES}, MATERIAL_ARRAYS)
+                                    {param.name for param in _FDTD_MATERIAL_PROPERTIES},
+                                    MATERIAL_ARRAYS + SHEAR_ARRAYS)
 
 
 # ---- create ----
@@ -613,6 +620,9 @@ def _validate(vctx, physics_spec, settings_values):
             + optimization_issues(vctx, physics_spec, settings_values, path)
             + list(_VALIDATE_EM(vctx, physics_spec, settings_values))
             + _half_storage_issues(vctx, physics_spec, settings_values, path)
+            + fdtd_tensor_issues(vctx, physics_spec, settings_values, path,
+                                 resolved_stepper_precision(vctx.solvers(physics_spec)) == 'half_storage',
+                                 has_design(physics_spec))
             + _bloch_issues(vctx, physics_spec, settings_values, path))
 
 
@@ -690,6 +700,7 @@ def _step_launches(settings_values, context, n_sets):
     numba_launches = weight * n_sets * 2
     memory_items = context.memory.items if context.memory is not None else ()
     poles = any(label.endswith(_POLE_ITEM_LABEL) and size > 0 for label, size in memory_items)
+    tensors = any(label.endswith(TENSOR_ITEM_LABEL) for label, _ in memory_items)
     # gpu: field probes / resonance monitors (FieldProbes) are recorded inside the E graph (core.monitors.FieldProbeRows;
     # the eager re-sample after an active source, pole or mirror row is not booked)
     graphed = ('field_probe', 'resonance_monitor') if context.backend == 'gpu' and STEP_GRAPHS else ()
@@ -699,7 +710,8 @@ def _step_launches(settings_values, context, n_sets):
                            else 2 * _FEATURE_LAUNCHES['flux_plane'] if feature.name in open_planes
                            else _FEATURE_LAUNCHES.get(feature.type, _DEFAULT_FEATURE_LAUNCHES) for feature in features)
     launches = (numba_launches + weight * n_sets * (1 if conformal else 0)
-                + (n_sets * _POLE_LAUNCHES if poles else 0) + feature_launches)
+                + (n_sets * _POLE_LAUNCHES if poles else 0) + (weight * n_sets * TENSOR_LAUNCHES if tensors else 0)
+                + feature_launches)
     return launches, numba_launches
 
 
@@ -810,6 +822,9 @@ def _memory_estimate(settings_values, mesh, context):
             pole_bytes += (per_cell * FLOAT32_BYTES * _pole_box_cells(region, shape, periodic)
                            + _pole_box_cells(region, shape, periodic, padded=True))
     items.append((_POLE_ITEM_LABEL, pole_bytes))
+    tensor_cells = tensor_update_cells(context, shape, periodic)
+    if tensor_cells:   # tensor_update3d: the box of the turned crystals
+        items.append((TENSOR_ITEM_LABEL, (2 + n_sets * TENSOR_BYTES_PER_CELL) * tensor_cells))
     loss_cells = _loss_box_cells(context, n_cells) if q_accum else 0
     if q_accum:
         items.append(('absorption accumulator (q_accum, float32 on the loss box)', FLOAT32_BYTES * loss_cells))
@@ -875,7 +890,7 @@ def _allocated_arrays(context) -> frozenset:
         except (ValueError, TypeError):   # reported by validate
             continue
         set_names.update(name for name, value in properties.items() if value is not None)
-    return frozenset(_MATERIAL_SCHEMA) | {array for array, (_, triggers) in _OPTIONAL_MATERIAL_SCHEMA.items()
+    return frozenset(_MATERIAL_SCHEMA) | {array for array, (_, triggers) in _FDTD_OPTIONAL_MATERIAL_SCHEMA.items()
                                           if not set_names.isdisjoint(triggers)}
 
 
@@ -888,7 +903,10 @@ EM_FDTD_3D = PhysicsType(
     description=('3D finite-difference time-domain (Yee): E_x, E_y, E_z on the +x / +y / +z cell faces, H_x, H_y, H_z '
                  'on the (+y +z) / (+x +z) / (+x +y) edges, H half a step earlier. Materials eps_r or diagonal eps_xx '
                  '/ eps_yy / eps_zz, sigma_e, mu_r, sigma_m, Drude / Lorentz poles (on their material bounding box), '
-                 'stored as a uint16 material index (see eps_r). Periodic faces take an optional Bloch k (a second, '
+                 'stored as a uint16 material index (see eps_r); lossless crystals at any angle by eps_xy / eps_xz / '
+                 'eps_yz or a crystal entry with refractive_index (what they cannot be combined with: see eps_xy). '
+                 'Magneto-optic media (gyration) and complex off-diagonal terms: em_fdfd_3d on a tetrahedra mesh. '
+                 'Periodic faces take an optional Bloch k (a second, '
                  'imaginary field set). Outputs the raw components, e_abs, e_intensity, h_abs (cell centres), eps_r '
                  '(the eps_zz array) and absorbed_power, shown as z cut planes. Couplings: heat_em_thermo_optic (index '
                  'slots of the allocated permittivity arrays), electrostatics_em_pockels and '
@@ -908,9 +926,9 @@ EM_FDTD_3D = PhysicsType(
              'structures that are not uniform along any axis, for example antennas, particles and waveguide ends.'),
     settings=_settings(),
     features=_FEATURES,
-    material_properties=_MATERIAL_PROPERTIES,
+    material_properties=_FDTD_MATERIAL_PROPERTIES,
     material_schema=_MATERIAL_SCHEMA,
-    optional_material_schema=_OPTIONAL_MATERIAL_SCHEMA,
+    optional_material_schema=_FDTD_OPTIONAL_MATERIAL_SCHEMA,
     state_fields=(*(EMRenderer3D.field_infos[name] for name in ('ex', 'ey', 'ez', 'hx', 'hy', 'hz', 'eps_r')),
                   _Q_ACCUM_INFO),
     output_fields=tuple(EMRenderer3D.field_infos.values()),
@@ -967,6 +985,7 @@ def _selftest_cases():
     from .selftests_resonance3d import RESONANCE_3D_CASES
     from .selftests_sheets3d import SHEETS_3D_CASES
     from .selftests_sources3d import SOURCE_CASES
+    from .selftests_tensor3d import FDTD_TENSOR_3D_CASES
     fdtd_cases = (*SELFTEST_CASES, *MATERIAL_CASES, *SOURCE_CASES, *RESONANCE_3D_CASES, *MIRROR_3D_CASES,
                   *BLOCH_3D_CASES, *PORT_SWEEP_3D_CASES)
     return (*(case for case in fdtd_cases if case.name not in PARITY_ONLY_CASES), *EM3D_BACKEND_SELFTEST_CASES,
@@ -975,7 +994,7 @@ def _selftest_cases():
             *LAYERED_FAR_FIELD_3D_CASES,
             *CURVED_FEM_3D_CASES, *FEM_KRYLOV_3D_CASES, *FEM_ENVELOPE_3D_CASES, *FEM_NONLINEAR_3D_CASES,
             *FEM_MIXING_3D_CASES, *FEM_ABSORPTION_3D_CASES, *FEM_FLOQUET_3D_CASES, *FEM_TENSOR_3D_CASES,
-            *BEAM_3D_CASES, *FEM_DESIGN_3D_CASES, *FDTD_DESIGN_3D_CASES)
+            *BEAM_3D_CASES, *FEM_DESIGN_3D_CASES, *FDTD_DESIGN_3D_CASES, *FDTD_TENSOR_3D_CASES)
 
 
 def register(registry):

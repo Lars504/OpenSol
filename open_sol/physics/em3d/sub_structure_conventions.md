@@ -247,8 +247,9 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
 
 ## Full permittivity tensors on tetrahedra (fem_tensor3d)
 - One convention for every EM type: symmetric `eps_xy` / `eps_xz` / `eps_yz` plus the gyration vector, D = eps E + j E
-  x g for exp(+j omega t) (eps_xy = +j g_z, eps_yz = +j g_x, eps_zx = +j g_y; fem_tensor3d header). A later reader
-  (em_fdtd_3d has none: validation refuses the names there) takes the same material names.
+  x g for exp(+j omega t) (eps_xy = +j g_z, eps_yz = +j g_x, eps_zx = +j g_y; fem_tensor3d header). em_fdtd_3d reads
+  the same eps_* names (next section) and no gyration (validation refuses the names there); the shear Params are one
+  object for both types (`definition_tensor3d.SHEAR_PARAMS`).
 - The off-diagonal terms live BESIDE the diagonal `element_materials` (`FEMPhysics3D.element_tensors(omega)` ->
   `TensorMaterials3D` or None, only the elements that have any; the MaterialGrid arrays `TENSOR_ARRAYS` exist only when
   a material sets them) and are not in `MATERIAL_ARRAYS` / `permittivity_arrays`. So every reader of
@@ -270,6 +271,25 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   is sigma_e.
 - Self-tests `selftests_fem_tensor3d`: blocks vs direct quadrature, plane waves vs the 2 x 2 closed form, losses and
   indicator, crystal entry and refusals.
+
+## Off-diagonal permittivity on the Yee grid (tensor_update3d, definition_tensor3d)
+- `FDTDEngine3D.tensor_update` (`TensorUpdate3D`, None without a cell with |eps_ij| > `ROUND_OFF_SHEAR`: no array, no
+  launch) adds the off-diagonal part of E right after the unchanged diagonal E update, on the bounding box of its cells
+  plus one lower cell per axis. Operator, proof, time-step bound and layer estimate: tensor_update3d header.
+- Everything that adds to D (a current, a curl correction) must go through the same operator: `F` of the update holds
+  the curl and the CPML psi only. DipoleSource3D adds its `TensorUpdate3D.column`; pole and sigma terms, TFSF / mode /
+  beam corrections do not, so they are refused in or beside tensor cells. A new source or loss term does one of the two.
+- The object is rebuilt with every `rebuild_materials` (new tables, the row and scratch arrays reused on an equal box):
+  the E step graph and the host caches are keyed on it, never write its tables in place.
+- The shear arrays are in neither `MATERIAL_ARRAYS` nor `permittivity_arrays` (couplings write the diagonal); they park
+  like the others. A reader of the engine's eps tables sees the diagonal only.
+- F reads psi AFTER update_e_3d stepped it and must stay the exact curl of that kernel (same wraps, same signs): change
+  both together. The stability rule is the smallest principal value x mu_r; dt is never lowered silently.
+- Waves of sources, port planes and far fields know diagonal media: `refuse_tensor_faces` (overridable) judges their
+  planes at every material refresh; `EMPhysics3D.far_field_surfaces` lists the far-field boxes for it.
+- Faces that touch a tensor cell average 1 / eps, all others eps (or the subpixel value): a vanishing off-diagonal entry
+  in one of two different materials therefore changes their interface face at second order in the cell size.
+- Self-tests `selftests_tensor3d` (CPU only: the three kernels have no GPU case).
 
 ## Periodic ports on tetrahedra (fem_floquet_ports3d, definition_fem_floquet3d)
 - Formulation (harmonics, admittances, B = U D conj(U)^T, loads, power-wave scale, energy identity): the
@@ -570,7 +590,8 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   p = 2-3 without local time stepping. FETD rejected (a solve per step: minutes vs ~1 s Yee). Tet-conforming
   frequency-domain answers belong in the em_fdfd_3d FEM path.
 - Cheaper Yee options by value / cost: 3D cut-cell pole weights (as 2D `physics/em/conformal_poles`), S-M; full-tensor
-  Kottke averaging, M; subgridding, L (late-time instability risk).
+  Kottke averaging (tensor_update3d takes a tensor per cell; its interface faces are cell-wise), M; subgridding, L
+  (late-time instability risk).
 - Mode ports have no 'eigen' role (`solve_port_modes`: a private ArpackShiftInvertSolver; planes <= ~2e5 unknowns, 2D
   SuperLU takes seconds). Revisit when cuDSS plans are reused across monitor wavelengths and n_wavelengths x factor
   seconds dominate a run: then an `eigen_role(('time_dependent', 'frequency_domain'))` gated so it does not show on

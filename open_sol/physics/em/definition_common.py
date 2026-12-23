@@ -1541,8 +1541,8 @@ def _material_issues(vctx, em_types):
             if ignoring and evaluates_to(properties.get(name), vctx.parameters, lambda value: value != 0.0):
                 issues.append(refusal_issue(
                     vctx.spec, path, f"{name} (a crystal turned against the axes) is not read by "
-                                     f"{', '.join(ignoring)}: use em_fdfd_3d on a tetrahedra mesh, or turn the crystal "
-                                     'so that its axes follow x, y, z',
+                                     f"{', '.join(ignoring)}: use em_fdtd_3d, or em_fdfd_3d on a tetrahedra mesh, or "
+                                     'turn the crystal so that its axes follow x, y, z',
                     'only the diagonal entries of the permittivity tensor count there: polarisation coupling and '
                     'walk-off are missing, and the index along the turned axes is off'))
         for name, value in user_properties.items():

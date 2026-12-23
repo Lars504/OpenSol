@@ -16,7 +16,8 @@ poles on region boxes and the J.E loss accounting (q_accum) of the EM loss proto
 # normal E on that face are pinned to 0; antisymmetric (E odd): the ghost's tangential E = -its inner neighbour's, so
 # the plane's tangential H and normal E update with the PEC image. Re-pinned after the H injections and the E sources.
 # Step: H Yee with the fused H CPML (+ the sparse Dey-Mittra faces of conformal PEC, conformal_pec3d), source inject_magnetic at t (TFSF / mode-port H corrections), H mirror rows, pole J / P from
-# E^n (+ their E^n work half), E Yee with the fused E CPML, pole corrections, E sources at t + dt/2, E mirror rows, loss accounting
+# E^n (+ their E^n work half), E Yee with the fused E CPML (+ the off-diagonal part of turned crystals on their box,
+# tensor_update3d), pole corrections, E sources at t + dt/2, E mirror rows, loss accounting
 # (pole E^{n+1} work half, ohmic sigma E^2), monitors at t + dt (E at t + dt, H at t + dt/2).
 # Bloch k != 0 on a periodic axis (symmetry 2.8, as 2D A6): F(x + L) = F(x) e^{-j k L}, L = the meshed period; a second,
 # imaginary set fields.imag (own CPML psi and pole states) steps with the same kernels, the wraps mix the two
@@ -55,6 +56,7 @@ from .design_index3d import DesignIndex3D
 from .kernels3d import (box_face_cb_3d, field_kernels, launch, pole_correct_3d, pole_drive_3d, pole_face_weights,
                         pole_work_half)
 from .material_index3d import build_material_index
+from .tensor_update3d import TensorUpdate3D
 
 MAX_MATERIAL_IDS = 65535       # uint16 index; the last id is the PEC entry
 # gpu: the fixed-argument launches of a step (H Yee with its CPML + conformal; E Yee with its CPML) replay as two
@@ -318,6 +320,9 @@ class FDTDEngine3D:
         # rebuild_materials; the kernels read its face index through _face_args (1-element placeholders when off; the
         # face id one is 3D like the real index, else the numba twins indexing fid[i, j, k] fail to type)
         self.subpixel_smoothing = None
+        # tensor_update3d.TensorUpdate3D of the cells with eps_xy / eps_xz / eps_yz (refreshed by every
+        # rebuild_materials), None without any: no array and no launch then
+        self.tensor_update = None
         # design_index3d.DesignIndex3D of the design regions (set_design_regions): own ids, refreshed by refresh_design
         self.design_index = None
         self._first_design_id = 0
@@ -401,7 +406,8 @@ class FDTDEngine3D:
 
     def rebuild_materials(self):
         """Material index + tables (material_index3d: continuous values re-quantised to fit the uint16 index, errors
-        in quantisation_errors), PEC regions and pec walls, the subpixel face overrides, then the ohmic loss box (the
+        in quantisation_errors), PEC regions and pec walls, the subpixel face overrides, the off-diagonal update of
+        turned crystals, then the ohmic loss box (the
         pole corrections read the new index and tables directly). Parked arrays are read chunk by chunk from the
         host; after the first build the park_arrays go to the host and the field arrays are allocated. The cells of
         set_design_regions take their own ids after the others (design_index3d)."""
@@ -446,6 +452,7 @@ class FDTDEngine3D:
             self.subpixel_smoothing.refresh(self)
             if self.subpixel_smoothing.quantisation_error is not None:
                 self.quantisation_errors['subpixel-smoothed face eps'] = self.subpixel_smoothing.quantisation_error
+        self.tensor_update = TensorUpdate3D.build(self, self.tensor_update)
         if self._enable_q_accum:
             self._refresh_ohmic_box()
         del arrays
@@ -638,7 +645,8 @@ class FDTDEngine3D:
         e_tables = (self.table_eps_x, self.table_eps_y, self.table_eps_z, self.table_sigma)
         # the probe launch (None without probes) joins the key and the kept inputs (replaced when its table grows)
         self._fixed_block(('e', *map(id, e_tables), id(face_args[0]), id(face_args[1]), int(face_args[2]),
-                           float(self._h_to_e), id(probe_launch)), (*e_tables, face_args, probe_launch),
+                           float(self._h_to_e), id(probe_launch), id(self.tensor_update)),
+                          (*e_tables, face_args, probe_launch, self.tensor_update),
                           lambda: self._e_block(sets, face_args, probe_launch))
         for region in self.pole_regions:
             self._pole_correct(region)
@@ -718,7 +726,7 @@ class FDTDEngine3D:
             kernel(grid, block, args)
 
     def _e_updates(self, sets, face_args):
-        """E Yee with the fused E CPML of every field set."""
+        """E Yee with the fused E CPML of every field set, then the off-diagonal part of turned crystals."""
         nx, ny, nz = self._ints
         grid, block = self._grid_launch
         for field_set, partner, cpml_args, (_, e_wrap) in sets:
@@ -728,6 +736,8 @@ class FDTDEngine3D:
                 self.table_sigma, *face_args, *self.inv_e, *self._radial_e, *self.shares[0], *self.shares[1],
                 *self.shares[2], nx, ny, nz,
                 *self._periodic_ints, self._dt32, self._h_to_e, *e_wrap, *cpml_args['e']))
+        if self.tensor_update is not None:
+            self.tensor_update.step(self, sets, face_args)
 
     def _fixed_block(self, key, kept, block):
         """Run block() (launches with fixed arguments) through the step-graph cache (core.step_graphs): key holds the
@@ -1071,6 +1081,12 @@ class FDTDEngine3D:
         if worst < 1.0 - 1e-6:
             text = (f'min(eps_xx, eps_yy, eps_zz) * mu_r = {worst * requirement:.4g} is below (C0 dt)^2 sum(1/d^2) = '
                     f'{requirement:.4g}')
+        if self.tensor_update is not None:   # the smallest principal value bounds the operator (tensor_update3d)
+            margin = self.tensor_update.stability_margin(self)
+            if margin / requirement < min(worst, 1.0 - 1e-6):
+                worst = margin / requirement
+                text = (f'the smallest principal permittivity x mu_r of a crystal with off-diagonal entries = '
+                        f'{margin:.4g} is below (C0 dt)^2 sum(1/d^2) = {requirement:.4g}')
         for region, pole_term in pole_terms:
             ids = self.material_id[region.box]
             weights = self.pole_weights(region)

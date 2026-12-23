@@ -66,6 +66,7 @@ from .definition_fem_floquet3d import PERIODIC_PORT, PERIODIC_PORT_FEATURES, per
 from .definition_fem_nonlinear3d import HARMONIC_GENERATION, NONLINEAR_FEATURES, mixing_time_counts
 from .definition_fem_ports3d import WAVE_PORT, WAVE_PORT_FEATURES
 from .definition_fem_surface3d import SURFACE_FEATURES
+from .definition_tensor3d import SHEAR_PARAMS
 from .fdfd3d import ARNOLDI_BASIS_PER_WANTED, ARPACK_TOLERANCE_FLOOR, FDFDPhysics3D
 from .fem3d import YEE_EQUIVALENT_UNKNOWNS
 from .fem_absorption3d import ABSORPTION_CHUNK_ELEMENTS
@@ -235,22 +236,6 @@ def _parked_material_arrays(spec, registry, physics_spec, parameters) -> tuple:
 
 
 # ---- off-diagonal permittivity (fem_tensor3d header; tetrahedra only) ----
-_SHEAR_HELP = (
-    '{name} = eps_{swapped} (real, relative) of a crystal whose axes are turned against x, y, z: the symmetric tensor '
-    'eps = R diag(n^2) R^T, e.g. a uniaxial crystal with optic axis unit vector c: eps_ij = n_o^2 delta_ij + (n_e^2 - '
-    'n_o^2) c_i c_j. A "crystal" dispersion entry with plane "full" and refractive_index sets all six entries from the '
-    'Euler angles. em_fdfd_3d on a tetrahedra mesh only (tensor mesh and em_fdtd_3d: refused): full 3 x 3 tensor per '
-    'element in the mass matrix and, stretched, in the PML shell; the matrix stays complex symmetric (S = S^T). No '
-    'dispersion; heat_em_thermo_optic and electrostatics_em_pockels change the diagonal only, solid_em_strain_optic_3d '
-    'also adds the shear changes of a strained solid to these entries (kept apart: no material has to set them, mirror '
-    'faces stay allowed, port and far_field faces in a strained medium warn). Refused where a feature '
-    'knows diagonal media only: wave_port, periodic_port and far_field faces lying in the material, design_region '
-    'objects made of it, symmetric / antisymmetric faces normal to {first} or {second}, optomechanical_coupling. '
-    'Allocated only when a material sets it.')
-_SHEAR_TIP = (
-    'Cross term of the permittivity of a crystal whose axes are turned: an electric field along {first} then also '
-    'polarises the material along {second}. Usually empty; needs a tetrahedron mesh.\n\n'
-    'Together the six values must describe a real crystal, so keep each cross term below the values along the axes.')
 _GYRATION_HELP = (
     'Component g_{axis} (real) of the gyration vector g of a magneto-optic material, parallel to its magnetisation: D '
     '= eps E + j E x g (exp(+j omega t)), i.e. eps_ij += j e_ijk g_k: eps_xy = +j g_z, eps_yz = +j g_x, eps_zx = +j '
@@ -266,12 +251,7 @@ _GYRATION_TIP = (
     'garnet. Light then travels differently forward and backward, as in optical isolators and circulators. Usually '
     'empty; needs a tetrahedron mesh.\n\n'
     'About 0.009 for cerium-doped garnet at 1550 nm; reversing the magnetisation flips its sign.')
-_FEM_MATERIAL_PROPERTIES = _MATERIAL_PROPERTIES + tuple(
-    Param(name, 'float', 0.0, label=f'Relative permittivity, {name[-2:]} (off-diagonal)', unit='1',
-          field_dependent=True, expands_to=(name,),
-          help=_SHEAR_HELP.format(name=name, swapped=name[-1] + name[-2], first=name[-2], second=name[-1]),
-          tip=_SHEAR_TIP.format(first=name[-2], second=name[-1]))
-    for name in SHEAR_ARRAYS) + tuple(
+_FEM_MATERIAL_PROPERTIES = _MATERIAL_PROPERTIES + SHEAR_PARAMS + tuple(   # eps_xy / _xz / _yz: definition_tensor3d
     Param(name, 'float', 0.0, label=f'Gyration, {name[-1]} (magneto-optic)', unit='1', field_dependent=True,
           expands_to=(name,), help=_GYRATION_HELP.format(axis=name[-1]), tip=_GYRATION_TIP.format(axis=name[-1]))
     for name in GYRATION_ARRAYS_3D)
@@ -306,8 +286,9 @@ def _tensor_issues(vctx, physics_spec, settings_values, path):
     names = [name for name in TENSOR_ARRAYS if any(name in listed for _, listed in found.values())]
     where = f"{', '.join(names)} of {', '.join(repr(name) for name in found)}"
     if kind != TETRAHEDRON_MESH:
-        return [Issue('error', path, f'{where}: the Yee grid (mesh kind {kind}) holds a diagonal permittivity only; '
-                                     "use a 'tetrahedra' mesh for a turned crystal or a magneto-optic material")]
+        return [Issue('error', path, f'{where}: the Yee grid (mesh kind {kind}) of em_fdfd_3d holds a diagonal '
+                                     "permittivity only; use a 'tetrahedra' mesh for a turned crystal or a "
+                                     'magneto-optic material (em_fdtd_3d steps a turned crystal in time)')]
     issues = []
     refusal = mirror_refusal(names, {face: settings_values[f'bc_{face}'] for face in FACES_3D})
     if refusal is not None:

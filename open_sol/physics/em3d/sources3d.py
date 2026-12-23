@@ -12,6 +12,7 @@ from ...core.half_storage import STORED_ACCESS, half_bits
 from ...core.kernels import twin
 from ...core.sources import _add_scaled_profile
 from .engine3d import COMPONENT_AXES
+from .tensor_update3d import add_points
 
 DIPOLE_ORIENTATIONS = ('x', 'y', 'z')
 
@@ -41,7 +42,9 @@ def nearest_face(edges, coordinate, window):
 class DipoleSource3D:
     """E_component += weight * s(t) on cell `cell`; weight = cb (I l) / (A_perp L) with L the face (dual) spacing
     along the dipole, so the impressed current density integrates to the moment (calibrate after material changes);
-    weight on the engine's array module (allocated by the first calibrate)."""
+    weight on the engine's array module (allocated by the first calibrate). In a crystal with off-diagonal permittivity
+    the current also drives the E faces around its two cells (tensor_update3d TensorUpdate3D.column): the source sees
+    the symmetric operator of the field update."""
 
     def __init__(self, component, cell, temporal, moment, volume):
         if component not in ('ex', 'ey', 'ez'):
@@ -52,6 +55,7 @@ class DipoleSource3D:
         self.moment = float(moment)
         self.volume = float(volume)
         self.weight = None
+        self._spread = ()   # crystal: [(imaginary field set?, component, flat faces int64, float32 weights)]
 
     def calibrate(self, engine):
         """weight = live cb of the face (box_face_cb_3d) x moment / volume (in stored field units), on the device."""
@@ -59,6 +63,25 @@ class DipoleSource3D:
             self.weight = engine.xp.zeros(1, dtype=DTYPE)
         engine.face_cb_into(self.weight, COMPONENT_AXES[self.component], self.cell, (1, 1, 1))
         self.weight *= DTYPE(self.moment / self.volume / engine.e_scale)
+        self._spread = () if engine.tensor_update is None else self._tensor_spread(engine)
+
+    def _tensor_spread(self, engine):
+        """The faces the current drives besides (and at its own face, on top of) `weight` through an off-diagonal
+        permittivity; () away from such cells."""
+        column = engine.tensor_update.column(engine, COMPONENT_AXES[self.component], self.cell)
+        scale = engine.dt / EPS0 * self.moment / self.volume
+        xp, spread = engine.xp, []
+        for imaginary in (False, True) if engine.fields.imag is not None else (False,):
+            for axis, name in enumerate(('ex', 'ey', 'ez')):
+                entries = [(int(np.ravel_multi_index(cell, engine.shape)),
+                            (value.imag if imaginary else value.real) * scale)
+                           for (component, cell), value in column.items() if component == axis]
+                entries = [entry for entry in entries if entry[1] != 0.0]
+                if entries:
+                    faces, weights = zip(*entries)
+                    spread.append((imaginary, name, xp.asarray(np.array(faces, dtype=np.int64)),
+                                   xp.asarray(np.array(weights, dtype=DTYPE))))
+        return tuple(spread)
 
     def peak_field(self) -> float:
         """Order of the largest E it drives [V/m]: the charge of a quarter period on its face, moment / (eps0 omega
@@ -73,3 +96,6 @@ class DipoleSource3D:
             _add_scaled_profile(self.weight, DTYPE(self.temporal(t)), target)
         else:   # half_storage fields
             _add_scaled_stored(self.weight, DTYPE(self.temporal(t)), half_bits(target))
+        for imaginary, component, faces, weights in self._spread:   # single precision only (TensorUpdate3D)
+            add_points(faces, weights, DTYPE(self.temporal(t)),
+                       getattr(fields.imag if imaginary else fields, component).ravel())

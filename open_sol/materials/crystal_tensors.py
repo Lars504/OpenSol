@@ -11,7 +11,8 @@ crystal entry."""
 # 'full' (3D models): model (x, y, z) = (X1', X2', X3'), the film in the xy plane with z the surface normal.
 # Optical permittivity ('full' only, entry key refractive_index = [n_o, n_e] or the three principal indices along the
 # crystal X, Y, Z at the model's wavelength; no index data is kept here): eps = R diag(n^2) R^T into eps_xx / _yy / _zz
-# and the non-zero of eps_xy / _xz / _yz (em_fdfd_3d on tetrahedra). Without the key no optical index is set.
+# and the non-zero of eps_xy / _xz / _yz (em_fdtd_3d, em_fdfd_3d on tetrahedra). Without the key no optical index is
+# set.
 import functools
 import math
 from dataclasses import dataclass, replace

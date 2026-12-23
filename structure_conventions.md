@@ -622,7 +622,8 @@ no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); fil
 - `open_sol/physics/nlfd/`: coupling to em_fdfd, channels (Bloch k, mirror parity), adding a nonlinear term,
   self-tests, cuDSS / host direct verdict, triangles (decision).
 - `open_sol/physics/em3d/`: engine (step graphs, materials, Bloch, mirrors, poles, backends, half_storage),
-  cylindrical sectors, subpixel smoothing, conformal PEC, em_fdfd_3d (tensor and tetrahedra), the driven solve on
+  cylindrical sectors, subpixel smoothing, conformal PEC, off-diagonal permittivity (turned crystals) on the Yee grid
+  and on tetrahedra, em_fdfd_3d (tensor and tetrahedra), the driven solve on
   tetrahedra (boundary-term contract for ports / impedances, add_boundary_term hook, S matrix), RF surface terms
   (impedance walls, resistive sheets, lumped ports, Touchstone), periodic (Floquet) ports and diffraction orders,
   far field in a layer stack, beam envelope and undepleted harmonic generation on tetrahedra, inverse design on
