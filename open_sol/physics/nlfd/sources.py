@@ -25,6 +25,7 @@ from ...core.backend import array_module_of
 from ...core.constants import C0, DTYPE, EPS0, HBAR, MU0
 from ..em.harmonic import face_current_rhs, face_mean_at_centres
 from ..em.yee_grid import face_average, grid_cell_widths
+from .coupled_carriers import CoupledCarrierModel
 from .media import union_box
 from .mixing import POLARIZATION_COMPONENTS
 from .sheets import sheet_grid_density, sheet_site_polarizations, sheet_site_work
@@ -162,6 +163,11 @@ class ChannelFieldStore:
         if self.values is not None:
             self.values.fill(0)
             self.versions = [version + 1 for version in self.versions]
+
+    def touch(self):
+        """Bump the version of every captured channel with its field unchanged: what the sources computed from it also
+        read something that changed (the density of coupled_carriers)."""
+        self.versions = [version + 1 if version else 0 for version in self.versions]
 
     def key(self, indices):
         """Versions of channels `indices`: the cache key of what the sources computed from them."""
@@ -553,7 +559,8 @@ class FreeCarriers:
     """Steady-state carrier density N [1/m^3] of the chi(3) media with a CarrierModel (pump-depleted, no diffusion):
     N = lifetime max(G, 0), G = -(1 / (4 hbar)) sum_k Im(conj(E_k) . P_kerr,k) per cell (q_k / (2 hbar omega_k): one
     pair per two absorbed photons) from the medium's applied SPM / XPM terms on the stored fields; every channel then
-    sees delta_eps_k = n0 N CarrierModel.permittivity_factor(omega_k) on the medium's box (xp None = store.xp)."""
+    sees delta_eps_k = n0 N CarrierModel.permittivity_factor(omega_k) on the medium's box (xp None = store.xp).
+    A CoupledCarrierModel medium takes its `density` for N and generates nothing (coupled_carriers.py)."""
 
     def __init__(self, kerr_terms, store, media, xp=None):
         self._store = store
@@ -579,6 +586,10 @@ class FreeCarriers:
         xp = self._xp
         self._state = {}
         for medium in self.media:
+            if isinstance(medium.carriers, CoupledCarrierModel):   # held during the solve: no generation, no tangent
+                density = medium.carriers.density
+                self._state[medium.name] = (density, xp.zeros(density.shape, dtype=xp.bool_), {})
+                continue
             terms = self.terms[medium.name]
             generation = xp.zeros(tuple(part.stop - part.start for part in medium.box), dtype=xp.float64)
             densities = {}
@@ -665,15 +676,19 @@ class FreeCarriers:
                 density[component][box] += (medium.carriers.index * change) * factor
 
     def peak_density(self):
-        """Largest N [1/m^3] of the stored fields (host sync)."""
+        """Largest N [1/m^3] the media generate themselves on the stored fields (host sync)."""
         self.refresh_from_store()
-        return max((float(state[0].max()) for state in self._state.values()), default=0.0)
+        return max((float(self._state[medium.name][0].max()) for medium in self._own_media()), default=0.0)
+
+    def _own_media(self):
+        """The media with a density of their own (the maps of a CoupledCarrierModel are no densities)."""
+        return [medium for medium in self.media if not isinstance(medium.carriers, CoupledCarrierModel)]
 
     def density_map(self, shape):
         """float32 full-grid N [1/m^3] of the stored fields (renderer 'carrier_density'; media add)."""
         self.refresh_from_store()
         total = self._xp.zeros(shape, dtype=DTYPE)
-        for medium in self.media:
+        for medium in self._own_media():
             total[medium.box] += self._state[medium.name][0].astype(DTYPE)
         return total
 

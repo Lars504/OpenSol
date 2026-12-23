@@ -63,6 +63,7 @@ TYPE_NAME = 'em_fdfd_nonlinear'
 _CHANNEL_FEATURE = 'harmonic_channel'
 _CHI2_FEATURE = 'chi2_medium'
 _CHI3_FEATURE = 'chi3_medium'
+_CARRIER_COUPLING = 'semiconductor_em_free_carriers'   # coupling.definitions_two_photon (not imported here)
 _MEDIUM_ORDERS = {_CHI2_FEATURE: 2, _CHI3_FEATURE: 3}
 _PORT_FEATURES = ('mode_source', 'mode_monitor')   # their slab modes miss the Kerr permittivity
 _ANDERSON_BUFFERS = 5   # complex128 store-size vectors besides the complex64 2 x depth history (iteration
@@ -162,6 +163,18 @@ def _medium_features(physics_spec):
 def _raw_flag(feature, name):
     """A bool param of a feature as written (False when absent or not a dict)."""
     return bool(feature.params.get(name)) if isinstance(feature.params, dict) else False
+
+
+def _coupled_carriers(context):
+    """Whether an enabled coupling gives this physics the carriers of a semiconductor (coupled_carriers; estimates)."""
+    return any(coupling.enabled and coupling.type == _CARRIER_COUPLING and coupling.target == context.physics_spec.name
+               for coupling in context.spec.couplings)
+
+
+def _with_free_carriers(physics_spec, context):
+    """Whether free-carrier terms act on every channel in pump_depleted: a chi3 medium's own or a coupling's."""
+    return _coupled_carriers(context) or any(_raw_flag(feature, 'free_carriers')
+                                             for feature in _enabled_features(physics_spec, _CHI3_FEATURE))
 
 
 def _media_tensors(vctx_values, physics_spec, channels, spec):
@@ -869,7 +882,10 @@ CHI3_MEDIUM_PARAMS = (
                'carrier_lifetime G per cell, G = TPA power density of the SPM / XPM terms / (2 hbar omega) (no '
                'diffusion: N follows the local I^2); every channel sees dn = -fcd_coefficient N and alpha = '
                'fca_cross_section N, both x (lambda / reference_wavelength)^2, as delta eps = 2 n0 dn - j n0 c alpha / '
-               'omega. Linear in N. Field carrier_density, scalars free_carrier_absorption, peak_carrier_density.',
+               'omega. Linear in N. Diffusion, contacts and junction sweep-out instead of a fixed lifetime: off here, '
+               'with drift_diffusion and the couplings em_semiconductor_two_photon_generation and '
+               'semiconductor_em_free_carriers. Field carrier_density, scalars free_carrier_absorption, '
+               'peak_carrier_density.',
           tip='Adds the absorption and index change of free carriers created by two-photon absorption (silicon); '
               'only in the self-consistent (pump depleted) mode.'),
     Param('carrier_lifetime', 'float', 1e-9, label='Carrier lifetime', unit='s', min=0.0, visible_if=_FREE_CARRIERS,
@@ -1379,8 +1395,7 @@ def _time_estimate(settings_values, mesh, context):
     pump_depleted = settings_values['coupling_mode'] == 'pump_depleted'
     newton = pump_depleted and settings_values['iteration_method'] == 'newton'
     applied = table.terms if pump_depleted else table.undepleted_terms()
-    carriers = pump_depleted and any(_raw_flag(feature, 'free_carriers')
-                                     for feature in _enabled_features(physics_spec, _CHI3_FEATURE))
+    carriers = pump_depleted and _with_free_carriers(physics_spec, context)
     every_channel = set(range(n_channels))
     targets = every_channel if carriers else {term.target for term in applied}
     kerr = set()
@@ -1516,6 +1531,9 @@ def _memory_estimate(settings_values, mesh, context):
     # history + Kerr operator terms (picard), Krylov basis + Newton vectors + tangent fields (newton)): freed after the
     # solve but alive across the channels' (re)assembly, so not a phase of their own. Transient phases: one density
     # evaluation, take_absorbed_power, the cascade adjoint (after the forward solve, systems assembled)
+    if _coupled_carriers(context):   # two maps: float64 values, float32 n0, int8 factor, bool G > 0
+        items.append(('coupled free carriers (2 x (float64 + float32 + int8 + bool))',
+                      2 * (FLOAT64_BYTES + FLOAT32_BYTES + 2 * BOOL_BYTES) * n_cells))
     run_items, transient_items = [], []
     table = _mixing_table(context.spec, physics_spec, context.parameters, channels) if channels else None
     if table is None:
@@ -1561,7 +1579,7 @@ def _memory_estimate(settings_values, mesh, context):
         depth = int(settings_values['anderson_depth'])
         gram_chunk = depth * FLOAT64_BYTES * min(2 * store_elements, ANDERSON_GRAM_CHUNK) if depth else 0
         kerr_targets = {term.target for term in table.terms if term.kerr}
-        if any(_raw_flag(feature, 'free_carriers') for feature in _enabled_features(physics_spec, _CHI3_FEATURE)):
+        if _with_free_carriers(physics_spec, context):
             kerr_targets = set(range(len(channels)))   # carriers: an operator term on every channel
         kerr_arrays = sum(_KERR_ARRAYS[channels[target].polarization] for target in kerr_targets)
         iteration_items = [(f'Anderson mixing (history {2 * depth} x the store, complex64; {_ANDERSON_BUFFERS} '
@@ -1672,7 +1690,8 @@ _SCALAR_OUTPUTS_HELP = (
     'chi3 and carriers, where the sum is the nonlinear loss). nonlinear_absorption (W/m): -sum_k W_k of every applied '
     'mixing term of the media and sheets (TPA, incl. Im chi3 of FWM / THG; a non-symmetric tensor adds its imbalance; '
     '0 undepleted). free_carrier_absorption (W/m): -W of the carrier '
-    'polarisation over every channel (> 0 absorbs). peak_carrier_density (1/m^3): the largest steady-state N. '
+    'polarisation over every channel (> 0 absorbs; also of carriers a semiconductor_em_free_carriers coupling '
+    'brings). peak_carrier_density (1/m^3): the largest steady-state N of the media with free_carriers. '
     'iterations (1): sweeps or Newton steps of the last solve (1 undepleted, summed over continuation steps); '
     "residual (1): the last iterate's largest relative channel change (0 undepleted).")
 _DESCRIPTION = (
@@ -1691,7 +1710,9 @@ _DESCRIPTION = (
     'carriers), eps_sensitivity (adjoint of the adjoint_objective features), design_density. Couplings: permittivity '
     'writers (thermo-optic) act on every channel; em_heat_joule reads the absorbed power of every channel (linear '
     'q_abs plus the exact TPA and free-carrier absorption, the same for picard and newton) into a background heat '
-    'physics (solution feedback rounds). Bloch phase and mirror parity per channel: see harmonic_channel. Instance '
+    'physics (solution feedback rounds); em_semiconductor_two_photon_generation hands the pairs of two-photon '
+    'absorption to drift_diffusion and semiconductor_em_free_carriers brings its N, P back as index and loss of every '
+    'channel. Bloch phase and mirror parity per channel: see harmonic_channel. Instance '
     "usually 'nl'.")
 
 EM_FDFD_NONLINEAR = PhysicsType(

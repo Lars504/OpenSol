@@ -1427,7 +1427,9 @@ _DESCRIPTION = (
     'edge-extended into an EM PML ring. Contact '
     'currents are exact face sums; the electron currents into all contacts sum to q times the integral of G - R. '
     'Optics: semiconductor_em_plasma_dispersion (carriers -> EM index contribution) and em_semiconductor_generation '
-    '(absorption -> G), iterated by a stationary study. frequency_response study: small-signal AC analysis about the '
+    '(absorption -> G), iterated by a stationary study; with em_fdfd_nonlinear '
+    'em_semiconductor_two_photon_generation (one pair per two photons -> G) and semiconductor_em_free_carriers (N, P '
+    '-> index and loss per wavelength), iterated by a nonlinear_frequency_domain study. frequency_response study: small-signal AC analysis about the '
     'DC solution, (J + j omega M) dx = b per frequency (J the Newton Jacobian, M the carrier storage; ionisation '
     'instantaneous, Poisson quasi-static) driven by the ac_voltage of a contact or gate, one complex LU per frequency '
     'on the linear solver; the small_signal_admittance feature gives Y = G + j omega C (fields stay the DC ones). '
@@ -1489,7 +1491,8 @@ _DESCRIPTION = (
     'to host SuperLU, with a warning), else host SuperLU; cudss_mixed falls back to double when float64 refinement '
     'misses 1e-12; MUMPS / PARDISO (opt-in) keep the host SuperLU size limits and raise on a refusal.')
 _SLOT_DOCS = {GENERATION_SLOT: ('1/(m^3 s)', 'Pair generation G (field generation) written by '
-                                             'em_semiconductor_generation (absorbed power / photon energy), added to '
+                                             'em_semiconductor_generation (absorbed power / photon energy) or '
+                                             'em_semiconductor_two_photon_generation (two photons per pair), added to '
                                              'generation_ext; free semiconductor cells only.'),
               LATTICE_TEMPERATURE_SLOT: ('K', 'Absolute local lattice temperature written by '
                                               'heat_semiconductor_temperature (heat T); needs temperature_laws, '

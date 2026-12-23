@@ -1,6 +1,7 @@
 """Absorbed power density of NonlinearHarmonicPhysics for the EM loss protocol (em_heat_joule): the channels' linear
 q_abs without their lagged Kerr / carrier permittivity part, plus the exact nonlinear (TPA) and free-carrier absorption
-of the applied bulk and sheet terms on the stored fields (arrays of the run backend)."""
+of the applied bulk and sheet terms on the stored fields (arrays of the run backend); and the rate of the electron-hole
+pairs that two-photon absorption makes (em_semiconductor_two_photon_generation)."""
 # Picard puts the bulk Kerr / carrier diagonal into each channel operator lagged (FDFDPhysics.extra_permittivity), so
 # a channel q_abs holds -Im(delta eps) |E|^2 of the face-collocated fields; newton keeps those terms in the rhs and
 # q_abs holds none. Both are replaced by q_nl = -sum_k (omega_k / 2) Im(conj(E_k) . P_k) per cell of every applied term
@@ -10,11 +11,20 @@ of the applied bulk and sheet terms on the stored fields (arrays of the run back
 # cells times the cell areas is exactly -sum_k W_k = nonlinear_absorption + free_carrier_absorption (the scalars),
 # whatever the iteration method; a tensor without full permutation symmetry (power_exchange_imbalance > 0) adds its
 # non-conserved exchange to it. Undepleted: 0 (no back-action, so -sum W would count the generated power).
+#
+# Pair rate: a two-photon transition takes two photons, whichever channels they come from, so
+#   G = sum_k q_k / (2 hbar omega_k),   q_k = -(omega_k / 2) Im(conj(E_k) . P_k) over the photon-pair terms only:
+# degenerate q / (2 hbar omega); a pair of one photon of channel a and one of b: q_a = G hbar omega_a, q_b = G hbar
+# omega_b, so G = (q_a + q_b) / (hbar omega_a + hbar omega_b). Photon-pair terms = chi(3) terms with exactly one
+# conjugated source (two photons in, two out: SPM, XPM, FWM). Their real parts keep the photon number and cancel in the
+# sum over channels, as does any response that only moves photons between channels. THG / TFG (three in, one out) keep
+# no such count, and linear, free-carrier and chi(2) loss make no pairs: none of them enters.
 from ...core.backend import array_module_of
-from ...core.constants import DTYPE
+from ...core.constants import DTYPE, HBAR
 from ..em.harmonic import absorbed_power_ez, absorbed_power_hz
 from .mixing import POLARIZATION_COMPONENTS
 from .sheets import sheet_site_absorption
+from .sources import polarization_density
 
 
 def extra_permittivity_loss(physics):
@@ -96,4 +106,45 @@ def absorbed_power_density(nonlinear_physics, out):
         if lagged is not None:
             out -= lagged
     out += nonlinear_absorption_density(nonlinear_physics).astype(DTYPE)
+    return out
+
+
+def photon_pair_terms(terms):
+    """The chi(3) terms among MixingTerms that take two photons and give two (exactly one conjugated source)."""
+    return tuple(term for term in terms
+                 if term.order == 3 and sum(1 for _, conjugate in term.sources if conjugate) == 1)
+
+
+def makes_pairs(nonlinear_physics):
+    """True when an applied photon-pair term of a bulk medium has a complex chi(3) (two-photon absorption)."""
+    return nonlinear_physics.coupling_mode == 'pump_depleted' and any(
+        complex(value).imag != 0.0 for source in nonlinear_physics._sources.values()
+        for term in photon_pair_terms(source.bulk_terms) for _, _, value in term.components)
+
+
+def pair_rate(terms_by_target, channels, fields, media, shape, xp):
+    """float64 full-grid [1/(m^3 s)] sum_k q_k / (2 hbar omega_k) of {target channel index: photon_pair_terms} from the
+    centre vectors fields[channel index] and media {name: BulkMedium} (header comment; not clipped)."""
+    total = xp.zeros(shape, dtype=xp.float64)
+    for target, terms in terms_by_target.items():
+        field = fields.get(target)
+        if field is None or not terms:
+            continue
+        density = polarization_density(terms, fields, media, POLARIZATION_COMPONENTS[channels[target].polarization],
+                                       shape, xp)
+        _add_work_density(total, 0.5 / HBAR, field, density)   # (omega / 2) / (2 hbar omega) = 1 / (4 hbar)
+    return total
+
+
+def pair_generation_density(nonlinear_physics, out):
+    """Fill float32 full-grid `out` with the electron-hole pair rate [1/(m^3 s)] of the bulk media's two-photon
+    absorption on the stored fields; 0 where the sum is negative (round-off; a process factor != 1 can also make the
+    interference of FWM exceed the direct terms)."""
+    nl = nonlinear_physics
+    store = nl.store
+    terms = {target: photon_pair_terms(source.bulk_terms) for target, source in nl._sources.items()}
+    indices = {index for group in terms.values() for term in group for index, _ in term.sources} | set(terms)
+    fields = {index: store.centre_vector(index) for index in indices}
+    rate = pair_rate(terms, nl.channels, fields, {medium.name: medium for medium in nl.media}, store.shape, store.xp)
+    out[...] = store.xp.maximum(rate, 0.0)
     return out

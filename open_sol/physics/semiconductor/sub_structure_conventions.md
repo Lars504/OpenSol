@@ -156,6 +156,8 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   and is set by the physics before each solve. Amperes = the drawn current x thickness (planar 2D) x mirror factor, set
   after `set_inputs` (`_set_circuit_scale`); results stay per metre. The device and circuit histories commit, drop and
   restart together: a new place that shortens `TransientIntegrator.history` must leave the circuit's dt_previous None.
+- The slot 'generation' has one overwriting writer: em_semiconductor_generation (one pair per photon) or
+  em_semiconductor_two_photon_generation (one per two); light absorbed both ways needs a writer that sums them.
 - AC drives: ac_voltage, generation (`generation_ac`: ac_factor x rate, ac_generation_factor x the coupled slot; +V dG
   on both free carrier rows) and the netlist's AC sources; `small_signal_admittance` takes the first alone,
   `small_signal_response` reports all together.

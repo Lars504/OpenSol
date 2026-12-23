@@ -5,6 +5,7 @@ heat_semiconductor_temperature (local lattice temperature); discovered and regis
 from ..model.definition_helpers import evaluates_to, merged_materials
 from ..model.schema import (TIME_DEPENDENT_STUDY, CouplingType, Issue, Param, effective_coupling_every,
                             valid_every)
+from ..physics.em.library_nonlinear import with_library_chi3
 from ..physics.semiconductor.couplings import (PLASMA_ELECTRON_COEFFICIENT, PLASMA_HOLE_COEFFICIENT,
                                                PLASMA_HOLE_EXPONENT, make_generation_transform, make_plasma_transform)
 from ..physics.semiconductor.solver import DEFAULT_MAXIMUM_TEMPERATURE, LATTICE_TEMPERATURE_SLOT
@@ -17,6 +18,8 @@ from .index_terms import (after_source_step, index_contributor, index_slots, phy
 DRIFT_DIFFUSION_TYPE_NAME = 'drift_diffusion'   # = physics.semiconductor.definition.DRIFT_DIFFUSION_TYPE_NAME
 GENERATION_TYPE_NAME = 'em_semiconductor_generation'
 PLASMA_TYPE_NAME = 'semiconductor_em_plasma_dispersion'
+TWO_PHOTON_TYPE_NAME = 'em_semiconductor_two_photon_generation'   # definitions_two_photon
+NONLINEAR_OPTICS_TYPE_NAME = 'em_fdfd_nonlinear'   # = physics.nlfd.definition.TYPE_NAME (not imported here)
 DISSIPATION_TYPE_NAME = 'semiconductor_heat_dissipation'
 TEMPERATURE_TYPE_NAME = 'heat_semiconductor_temperature'
 _EM_HEAT_TYPE_NAME = 'em_heat_joule'          # = definitions' coupling type name
@@ -26,6 +29,11 @@ _GENERATION_SLOT = 'generation'
 # ---- create callbacks (worker thread, the run backend) ----
 def _create_generation(ctx, coupling_spec, values, every):
     """Overwriting CouplingTerm q_accum -> generation (q_accum only makes the runner enable FDTD loss accounting)."""
+    source = ctx.sim.physics[coupling_spec.source]
+    if ctx.spec.physics_by_name(coupling_spec.source).type == NONLINEAR_OPTICS_TYPE_NAME:
+        from ..physics.nlfd.absorption import makes_pairs
+        if source.free_carriers is not None or makes_pairs(source):
+            raise ValueError(f"coupling '{coupling_spec.name}': {_ONE_PAIR_PER_PHOTON.format(source.name)}")
     transform = make_generation_transform(values['photon_wavelength'], values['quantum_efficiency'],
                                           ctx.domain.materials.shape, ctx.xp)   # (nx, ny), or (n_elements,)
     return CouplingTerm(coupling_spec.source, 'q_accum', coupling_spec.target, _GENERATION_SLOT, transform,
@@ -58,6 +66,57 @@ def _create_temperature(ctx, coupling_spec, values, every):
 
 
 # ---- validation (CPU only) ----
+_ONE_PAIR_PER_PHOTON = (
+    "the absorbed power of '{0}' holds two-photon and free-carrier absorption, but this coupling counts one pair per "
+    'absorbed photon (two photons make one pair, free-carrier absorption none): use ' + TWO_PHOTON_TYPE_NAME)
+
+
+def two_photon_media(vctx, physics_spec, physics_type):
+    """(absorbing, own_carriers): names of the enabled chi3_medium features of an em_fdfd_nonlinear physics that absorb
+    two photons (Im chi_xxxx != 0: every tensor form scales its loss with it; library data filled in) and of those with
+    fixed-lifetime free carriers; a feature whose values or library data do not resolve is reported there and
+    skipped."""
+    params = next((feature.params for feature in physics_type.features if feature.name == 'chi3_medium'), ())
+    absorbing, own_carriers = [], []
+    for feature in physics_spec.features:
+        if not (feature.enabled and feature.type == 'chi3_medium'):
+            continue
+        values = vctx.values(params, feature.params)
+        if values is None:
+            continue
+        try:
+            values = with_library_chi3(vctx.spec, feature.selection, values)
+        except ValueError:
+            continue
+        if values['tpa_beta' if values['strength'] == 'n2_beta' else 'chi3_imag'] != 0.0:
+            absorbing.append(feature.name)
+        if values['free_carriers'] and values['carrier_lifetime'] > 0.0:
+            own_carriers.append(feature.name)
+    return absorbing, own_carriers
+
+
+def _nonlinear_source_issues(vctx, coupling_spec, source_spec, photon_wavelength):
+    """em_semiconductor_generation from em_fdfd_nonlinear. Errors: two-photon or free-carrier absorption in its
+    absorbed power, no photon_wavelength (the channels have several); warning: several channels, one photon energy."""
+    path = ('coupling', coupling_spec.name)
+    source_type = physics_and_type(vctx, coupling_spec.source)[1]
+    settings = vctx.values(source_type.settings, source_spec.settings) or {}
+    issues = []
+    if settings.get('coupling_mode') == 'pump_depleted' and any(two_photon_media(vctx, source_spec, source_type)):
+        issues.append(Issue('error', path, _ONE_PAIR_PER_PHOTON.format(source_spec.name)))
+    if photon_wavelength is None:
+        issues.append(Issue('error', path, f"'{source_spec.name}' has a frequency per channel: set photon_wavelength "
+                                           '(the vacuum wavelength of the channel that is absorbed)'))
+    elif _channel_count(source_spec) > 1:
+        issues.append(Issue('warning', path, f"every channel of '{source_spec.name}' counts with the photon energy of "
+                                             'photon_wavelength: right only when one channel is absorbed'))
+    return issues
+
+
+def _channel_count(physics_spec):
+    return sum(1 for feature in physics_spec.features if feature.enabled and feature.type == 'harmonic_channel')
+
+
 def _partner_missing(vctx, coupling_spec, partner_type) -> bool:
     """True without an enabled partner_type coupling the other way between the two physics."""
     return not any(other.enabled and other.type == partner_type and other.source == coupling_spec.target
@@ -88,7 +147,8 @@ def _validate_dissipation(vctx, coupling_spec, values):
                                     f"the Peltier heat of '{coupling_spec.name}' reads them; set them or turn "
                                     'peltier_heat off'))
     for other in vctx.spec.couplings:
-        if (other.enabled and other.type == GENERATION_TYPE_NAME and other.target == coupling_spec.source
+        if (other.enabled and other.type in (GENERATION_TYPE_NAME, TWO_PHOTON_TYPE_NAME)
+                and other.target == coupling_spec.source
                 and not any(joule.enabled and joule.type == _EM_HEAT_TYPE_NAME and joule.source == other.source
                             and joule.target == coupling_spec.target for joule in vctx.spec.couplings)):
             issues.append(Issue('warning', path,
@@ -132,7 +192,8 @@ def _validate_temperature(vctx, coupling_spec, values):
 
 def _validate_generation(vctx, coupling_spec, values):
     """Errors: a time-stepped (FDTD) source without photon_wavelength, or whose absorbed power another coupling also
-    takes (definitions.absorbed_power_reader_issues). The writer rule is model.validate's (`writes`)."""
+    takes (definitions.absorbed_power_reader_issues), or nonlinear optics (_nonlinear_source_issues). The writer rule
+    is model.validate's (`writes`)."""
     try:
         source_spec = vctx.spec.physics_by_name(coupling_spec.source)
     except KeyError:
@@ -142,21 +203,31 @@ def _validate_generation(vctx, coupling_spec, values):
         issues.append(Issue('error', ('coupling', coupling_spec.name),
                             f"source '{source_spec.name}' steps in time and has no single solve frequency: set "
                             'photon_wavelength (the vacuum wavelength of the light)'))
+    if source_spec.type == NONLINEAR_OPTICS_TYPE_NAME:
+        issues.extend(_nonlinear_source_issues(vctx, coupling_spec, source_spec, values['photon_wavelength']))
     return issues + absorbed_power_reader_issues(vctx, coupling_spec)
 
 
 def _validate_plasma(vctx, coupling_spec, values):
     """Error when the target type has no index slot (the writer rule is model.validate's, through `writes`); warnings
-    for dispersive semiconductors."""
+    for dispersive semiconductors and for the channels of a nonlinear target at several wavelengths."""
     path = ('coupling', coupling_spec.name)
     physics_type = target_type(vctx, coupling_spec)
     if physics_type is None:
         return []
     if index_slots(physics_type):
-        return dispersive_background_issues(
+        issues = dispersive_background_issues(
             vctx, path, 'the plasma-dispersion transfer shifts',
             'an index change too small by about n(omega) / n0: scale electron_coefficient and hole_coefficient by '
             'that ratio at the wavelength of interest', ('n_intrinsic',), target_type=physics_type)
+        target_spec = vctx.spec.physics_by_name(coupling_spec.target)
+        if physics_type.name == NONLINEAR_OPTICS_TYPE_NAME and _channel_count(target_spec) > 1:
+            issues.append(Issue('warning', path,
+                                f"every channel of '{target_spec.name}' gets the same dn, although free carriers act "
+                                'as the wavelength squared: right only for channels near the wavelength of the '
+                                'coefficients; with a chi3 medium in pump_depleted, semiconductor_em_free_carriers '
+                                'scales dn and the absorption per channel'))
+        return issues
     return [Issue('error', path,
                   f"target physics '{coupling_spec.target}' ({physics_type.name}) has no permittivity slot; its source "
                   f"slots: {', '.join(physics_type.source_slots) or 'none'}")]
@@ -196,7 +267,9 @@ def _generation_type(absorbing_em_types):
                     'separately), only on free semiconductor cells (n_intrinsic > 0, not held by an ohmic contact). '
                     'Every absorbing cell counts: give the semiconductor its band-to-band loss (sigma_e / Im eps) at '
                     'the wavelength (library germanium and in53_ga47_as hold theirs at 1.55 um; library silicon is '
-                    'lossless). Use a stationary study (with a plasma-dispersion coupling back it iterates to the '
+                    'lossless). Two-photon absorption makes one pair per two photons: not from em_fdfd_nonlinear with '
+                    'two-photon or free-carrier absorption (validation error; use ' + TWO_PHOTON_TYPE_NAME + '). '
+                    'Use a stationary study (with a plasma-dispersion coupling back it iterates to the '
                     'fixed point); frequency_domain is a validation error.',
         create=_create_generation, validate=_validate_generation, writes=_writes_generation,
         mesh_transfer='value', reads_absorbed_power=True)
@@ -226,10 +299,12 @@ def _plasma_type(em_types):
         description='dn = -(electron_coefficient N + hole_coefficient P^hole_exponent) from the electron / hole '
                     'densities of the last drift_diffusion solve (0 outside the semiconductor; edge-extended into '
                     'the PML ring), the same for every permittivity component (E_z: eps_r_update; H_z: eps_xx_update '
-                    '/ eps_yy_update; em_modes: all three). ' + INDEX_SUM_TEXT + ' Densities are absolute (dn '
-                    'relative to carrier-free material; library silicon is undoped). Free-carrier absorption '
-                    '(Soref-Bennett dalpha = 8.5e-18 N + 6.0e-18 P [1/cm], N, P in 1/cm^3) is not included (no loss '
-                    'slot): give the material a state-dependent sigma_e = n eps0 c0 dalpha, for silicon at 1.55 um '
+                    '/ eps_yy_update; em_modes: all three; em_fdfd_nonlinear: one dn for every channel, see '
+                    'semiconductor_em_free_carriers for one per wavelength with its loss). ' + INDEX_SUM_TEXT
+                    + ' Densities are absolute (dn relative to carrier-free material; library silicon is undoped). '
+                    'Free-carrier absorption (Soref-Bennett dalpha = 8.5e-18 N + 6.0e-18 P [1/cm], N, P in 1/cm^3) is '
+                    'not included (no loss slot): give the material a state-dependent sigma_e = n eps0 c0 dalpha, for '
+                    'silicon at 1.55 um '
                     'sigma_e = 7.85e-24 * semiconductor_N + 5.54e-24 * semiconductor_P [S/m] (N, P in 1/m^3; plus any '
                     'background loss). Stationary study: one fixed-point iteration behind; mode_analysis / '
                     'frequency_domain: once after the background solve.',

@@ -1,0 +1,90 @@
+{
+  "title": "Silicon waveguide with a lateral p-i-n diode: sweeping out two-photon carriers",
+  "description": "Strong 1550 nm light in a silicon ridge makes electron-hole pairs by two-photon absorption; a reverse-biased p-i-n diode across the ridge pulls them out, and with them the free-carrier loss.\n\n### Model\n- Top view of the ridge: light travels along x, the diode lies across it along y (p contact at the bottom, n contact at the top), everything per metre of height. The slab beside the ridge is represented by a lower index `n_slab` = 2.8, a hand choice.\n- Light `nl` (`em_fdfd_nonlinear`, self-consistent mode): slab mode of power `P_in` = 2.5 MW/m, i.e. 0.55 W in a 220 nm high ridge. The Kerr and two-photon medium fills 2 um of the ridge; its own fixed-lifetime carriers (`free_carriers`) are off.\n- Carriers `semiconductor` (`drift_diffusion`): p+ and n+ regions of 1e24 1/m^3 a quarter micrometre from the ridge, 1 ns carrier lifetime, field-dependent mobility (saturating drift speed).\n- Coupling `pairs` (`em_semiconductor_two_photon_generation`): one pair per two absorbed photons, G = beta I^2 / (2 hbar omega).\n- Coupling `carrier_response` (`semiconductor_em_free_carriers`): N and P back into the light as a lower index and an absorption (Soref-Bennett silicon at 1550 nm). The feedback rounds of the study repeat both until light and carriers agree.\n- The sweep raises the reverse bias `V_reverse` from 0 to 10 V.\n\n### What to expect\nHand estimates of the order of magnitude, not computed references:\n- Core intensity ~4e12 W/m^2, so G ~5e32 1/(m^3 s) in the ridge. A fixed 1 ns lifetime would give N = 5e23 1/m^3 and ~30 dB/cm of free-carrier loss.\n- With the carriers drifting out at their saturated speed (~1e5 m/s) N ~ G w / (2 v) ~ 1e21 1/m^3 for the 0.48 um ridge, a few hundred times less.\n- At 0 V the separated carriers screen the built-in field, so N and the loss lie clearly above their values at 10 V.\n- Nearly every pair is collected once the bias wins over the screening: `I_photo` approaches `I_pairs`, the current of one electron per generated pair.\n\n### Derived values and Sweep tab\n| Value | Meaning |\n|---|---|\n| `N_core`, `P_core` | mean electron and hole density in the two-photon part of the ridge |\n| `loss_fca` | free-carrier loss of that mean density, 8.5e-22 N + 6.0e-22 P [m^2 x 1/m^3], in dB/cm |\n| `I_photo` | current of the n contact per metre of height |\n| `I_pairs` | elementary charge times the integral of G |\n| `I_from_power` | elementary charge times the two-photon absorbed power over two photon energies: equals `I_pairs` |\n| `P_tpa`, `P_fca` | power absorbed by two photons, and by free carriers everywhere (also those of the doped regions in the tail of the mode) |\n\n### Field tab\n`nl.e_abs`, `semiconductor.generation`, `semiconductor.N`, `semiconductor.P`, `semiconductor.V`.\n\n### Data\nbeta = 7.9e-12 m/W: Dinu, Quochi and Garcia, Appl. Phys. Lett. 82, 2954 (2003). n2 = 4.5e-18 m^2/W: middle of the published range. Carrier index and absorption: Soref and Bennett, IEEE J. Quantum Electron. 23, 123 (1987).",
+  "version": 1,
+  "parameters": [
+    {"name": "V_reverse", "expression": 10.0, "description": "reverse bias of the n contact, p contact at 0 V [V]; swept 0..10"},
+    {"name": "P_in", "expression": 2.5e6, "description": "power of the launched waveguide mode per metre of height [W/m]"},
+    {"name": "lambda0", "expression": "1550*nm", "description": "vacuum wavelength of the light [m]"},
+    {"name": "beta_tpa", "expression": 7.9e-12, "description": "two-photon absorption coefficient of silicon [m/W]"},
+    {"name": "n2_si", "expression": 4.5e-18, "description": "nonlinear (Kerr) index of silicon [m^2/W]"},
+    {"name": "tau", "expression": 1e-9, "description": "recombination lifetime of electrons and holes [s]"},
+    {"name": "doping", "expression": 1e24, "description": "doping of the p+ and n+ regions [1/m^3]"},
+    {"name": "n_core", "expression": 3.476, "description": "refractive index of the ridge (silicon at 1550 nm)"},
+    {"name": "n_slab", "expression": 2.8, "description": "refractive index standing for the thinner slab beside the ridge"},
+    {"name": "Lx", "expression": "3*um", "description": "model length along the light [m]"},
+    {"name": "Ly", "expression": "2.4*um", "description": "model width across the diode, contact to contact [m]"},
+    {"name": "w_core", "expression": "0.48*um", "description": "width of the ridge [m]"},
+    {"name": "gap", "expression": "0.26*um", "description": "distance between the ridge and each doped region [m]"},
+    {"name": "pad", "expression": "0.1*um", "description": "width of each contact [m]"},
+    {"name": "y_lo", "expression": "Ly/2 - w_core/2", "description": "lower edge of the ridge [m]"},
+    {"name": "y_hi", "expression": "Ly/2 + w_core/2", "description": "upper edge of the ridge [m]"},
+    {"name": "dx_cell", "expression": "20*nm", "description": "uniform cell size [m]"},
+    {"name": "q_e", "expression": 1.602176634e-19, "description": "elementary charge [C]"},
+    {"name": "h_planck", "expression": 6.62607015e-34, "description": "Planck constant [J s]"}
+  ],
+  "domain": {"size_x": "Lx", "size_y": "Ly"},
+  "geometry": [
+    {"name": "ridge", "kind": "rectangle", "params": {"x0": 0.0, "y0": "y_lo", "x1": "Lx", "y1": "y_hi"}},
+    {"name": "two_photon_part", "kind": "rectangle", "params": {"x0": "0.6*um", "y0": "y_lo", "x1": "2.6*um", "y1": "y_hi"}},
+    {"name": "p_region", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "Lx", "y1": "y_lo - gap"}},
+    {"name": "n_region", "kind": "rectangle", "params": {"x0": 0.0, "y0": "y_hi + gap", "x1": "Lx", "y1": "Ly"}},
+    {"name": "p_pad", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "Lx", "y1": "pad"}},
+    {"name": "n_pad", "kind": "rectangle", "params": {"x0": 0.0, "y0": "Ly - pad", "x1": "Lx", "y1": "Ly"}},
+    {"name": "source_line", "kind": "line", "params": {"x0": "0.31*um", "y0": "0.2*um", "x1": "0.31*um", "y1": "Ly - 0.2*um"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "silicon_slab", "library": "silicon", "properties": {"eps_r": "n_slab**2", "lifetime": "tau"}, "dispersion": [], "selection": ["all"]},
+    {"name": "silicon_ridge", "library": "silicon", "properties": {"eps_r": "n_core**2", "lifetime": "tau"}, "dispersion": [], "selection": ["ridge"]}
+  ],
+  "physics": [
+    {
+      "name": "nl",
+      "type": "em_fdfd_nonlinear",
+      "settings": {"coupling_mode": "pump_depleted", "tolerance": 1e-7, "max_iterations": 60},
+      "features": [
+        {"name": "p", "type": "harmonic_channel", "selection": [], "params": {"definition": "wavelength", "wavelength": "lambda0", "polarization": "ez"}, "enabled": true},
+        {"name": "kerr", "type": "chi3_medium", "selection": ["two_photon_part"], "params": {"tensor": "isotropic", "strength": "n2_beta", "n2": "n2_si", "tpa_beta": "beta_tpa"}, "enabled": true},
+        {"name": "source", "type": "mode_source", "selection": ["source_line"], "params": {"channel": "p", "mode_number": 1, "direction": "positive", "power": "P_in", "phase": 0.0}, "enabled": true}
+      ],
+      "every": 1
+    },
+    {
+      "name": "semiconductor",
+      "type": "drift_diffusion",
+      "settings": {"max_bias_step": 0.5, "max_iterations": 100},
+      "features": [
+        {"name": "speed_limit", "type": "field_dependent_mobility", "selection": ["all"], "params": {}, "enabled": true},
+        {"name": "background", "type": "doping", "selection": ["all"], "params": {"donors": 1e21}, "enabled": true},
+        {"name": "p_plus", "type": "doping", "selection": ["p_region"], "params": {"acceptors": "doping"}, "enabled": true},
+        {"name": "n_plus", "type": "doping", "selection": ["n_region"], "params": {"donors": "doping"}, "enabled": true},
+        {"name": "p_contact", "type": "ohmic_contact", "selection": ["p_pad"], "params": {"voltage": 0.0}, "enabled": true},
+        {"name": "n_contact", "type": "ohmic_contact", "selection": ["n_pad"], "params": {"voltage": "V_reverse"}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [
+    {"name": "pairs", "type": "em_semiconductor_two_photon_generation", "source": "nl", "target": "semiconductor", "every": null, "params": {}, "enabled": true},
+    {"name": "carrier_response", "type": "semiconductor_em_free_carriers", "source": "semiconductor", "target": "nl", "every": null, "params": {"reference_wavelength": "lambda0"}, "enabled": true}
+  ],
+  "mesh": {"mode": "uniform", "dx": "dx_cell", "max_ratio": 1.15, "wavelength_min": null, "points_per_wavelength": 20.0, "refinements": []},
+  "study": {
+    "type": "nonlinear_frequency_domain",
+    "settings": {"tolerance": 1e-4, "feedback_rounds": 15, "max_iterations": 30},
+    "stored_fields": ["nl.e_abs", "semiconductor.generation", "semiconductor.N", "semiconductor.P", "semiconductor.V"],
+    "sweep": {"parameter": "V_reverse", "values": [0.0, 1.0, 2.0, 5.0, 10.0]}
+  },
+  "derived_values": [
+    {"name": "N_core", "expression": "semiconductor_N", "selection": ["two_photon_part"], "operation": "mean"},
+    {"name": "P_core", "expression": "semiconductor_P", "selection": ["two_photon_part"], "operation": "mean"},
+    {"name": "loss_fca", "expression": "4.343e-2*(8.5e-22*semiconductor_N + 6.0e-22*semiconductor_P)", "selection": ["two_photon_part"], "operation": "mean"},
+    {"name": "I_photo", "expression": "current", "operation": "last", "source": "semiconductor.n_contact"},
+    {"name": "I_pairs", "expression": "q_e*semiconductor_generation", "selection": [], "operation": "integral"},
+    {"name": "I_from_power", "expression": "q_e*nl_nonlinear_absorption*lambda0/(2*h_planck*c_const)", "selection": [], "operation": "mean"},
+    {"name": "P_tpa", "expression": "nl_nonlinear_absorption", "selection": [], "operation": "mean"},
+    {"name": "P_fca", "expression": "nl_free_carrier_absorption", "selection": [], "operation": "mean"}
+  ],
+  "analytic_curves": []
+}

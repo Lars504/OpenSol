@@ -42,6 +42,12 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   takes the mean heat since the last one and empties it (one reader; `every` not below the heat's). Runaway raises in
   drift_diffusion above `maximum_temperature`. frequency_response refuses the dissipation one (it reads the solved
   physics).
+- Carriers of nonlinear optics (`definitions_two_photon.py`): em_semiconductor_two_photon_generation takes pairs from
+  the fields (`nlfd.absorption.pair_generation_density`), never from an absorbed power: that also holds linear and
+  free-carrier loss and counts one pair per photon, so em_semiconductor_generation refuses a two-photon absorber.
+  semiconductor_em_free_carriers is a hook coupling into `nlfd.coupled_carriers`. Three things may model the same
+  carriers in the light (chi3_medium free_carriers, plasma dispersion, a material following N / P) and each excludes it:
+  a new one joins its validate. The feedback monitor sees V and e_abs, not N.
 - `prepare`'s stride-cost `prepare_warnings` are warned only by `Simulation.run` (the model path validates strides).
   every * dt_sync above a solver's `dt_limit` follows its `long_step` (root "Solver contract"): the warnings of the
   implicit ones (`long_step_warnings`) reach the build log and summary, except where validation gave them (heat).

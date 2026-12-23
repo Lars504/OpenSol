@@ -58,6 +58,11 @@ A new term (bulk, sheet or carrier-like) must:
 The time recipe's channel assemblies are `definition_fdfd.fdfd_assembly_ops` (the mean channel's gpu transfer): a
 change of the FDFD assembly's ops reaches nlfd through it.
 
+Carriers from outside (`coupled_carriers.py`): zero-tensor media in `solver.media` whose `CoupledCarrierModel` holds a
+map (index decrease or absorption, not a density) instead of a lifetime. Code that loops over carrier media and means a
+density or a generation skips them (`FreeCarriers._own_media`). What changes besides the fields between two solves
+calls `ChannelFieldStore.touch()`: every cached density is keyed on the store versions only.
+
 ## Solve method
 - `solve_method.nonlinear_method` (core.solve_method) is fed by `_memory_estimate`; the channels' FDFD items are
   sorted into its steps by what they hold (`_channel_step_labels`: the 'linear' tag, the run phase, and the solution
