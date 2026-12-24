@@ -377,8 +377,8 @@ def adaptive_tetrahedron_spec(spec, frozen, mesh, eta_squared, element_order, gr
 
 
 def snap_refinements(spec, shapes, mesh_spec) -> list:
-    """RefinementSpecs at SNAP_DX_FRACTION x dx (margin 0) of every domain object with flat x / y (3D: z) faces that the mesh
-    does not refine yet, so its faces stay cell edges once bands grade the grid."""
+    """RefinementSpecs at SNAP_DX_FRACTION x dx (margin 0) of every domain object with flat x / y (3D: z) faces that
+    the mesh does not refine yet, so its faces stay cell edges once bands grade the grid."""
     refined = {refinement.object for refinement in mesh_spec.refinements}
     snaps = []
     for obj in spec.geometry:

@@ -294,11 +294,11 @@ def _memory_problem(spec, memory):
 
 # ---- error indicator ----
 def mesh_indicator(session, spec, mesh_name, estimate, registry, emit, totals=None):
-    """eta^2 of one mesh, tensor: parts (n_axes, *window shape) (2 axes, 3 in 3D), triangles / tetrahedra: per element (n_elements,) of the
-    built mesh; per physics on it its solver's error_indicator() (optional hook, same layout; the only source on element
-    meshes) or the interpolation indicator of its PhysicsType.indicator_fields (() = the primary output field),
-    each physics scaled to a unit total; a physics that gives none is skipped (warning). totals (a dict): the raw sum
-    per (mesh, physics) before the scaling (the convergence rows' indicator_total)."""
+    """eta^2 of one mesh, tensor: parts (n_axes, *window shape) (2 axes, 3 in 3D), triangles / tetrahedra: per element
+    (n_elements,) of the built mesh; per physics on it its solver's error_indicator() (optional hook, same layout; the
+    only source on element meshes) or the interpolation indicator of its PhysicsType.indicator_fields (() = the primary
+    output field), each physics scaled to a unit total; a physics that gives none is skipped (warning). totals (a
+    dict): the raw sum per (mesh, physics) before the scaling (the convergence rows' indicator_total)."""
     if estimate.kind in (TRIANGLE_MESH, TETRAHEDRON_MESH):
         widths, shape = None, (session.domains[mesh_name].mesh.n_elements,)
     else:
