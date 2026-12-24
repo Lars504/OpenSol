@@ -43,6 +43,7 @@ class DirectElasticSystem:
     GAUGE_BALANCE_TOLERANCE = 1e-6
     interface_split = None      # fem.interface_layers.InterfaceSplit of the doubled interface dofs (split_interfaces)
     all_held_allowed = False    # process_steps: a structure without a free dof may be assembled (never solved)
+    constant_held = None        # held_values of the constant loads alone (a linear buckling solve with some)
     connectors = ()             # rigid_connector.RigidConnector (add_connector): eliminated by `prolongation`
 
     def _split_interfaces(self, facets, elements):
@@ -126,6 +127,12 @@ class DirectElasticSystem:
     def _reaction_mask(self, dof_mask) -> np.ndarray:
         """Hook: bool (solid dofs, c) of the held dofs of dof_mask a reaction sums over."""
         raise NotImplementedError
+
+    def drop_constant_hold(self, dofs, component) -> None:
+        """A support set new values on these dofs (rows of held_values): their constant part in a linear buckling solve
+        (constant_held, buckling_loads) is 0 again, unless that part itself is being set."""
+        if self.constant_held is not None and self.constant_held is not self.held_values:
+            self.constant_held[dofs, component] = 0.0
 
     def release_factor(self) -> None:
         """Free the linear solver's factor (K_ff or a tangent; cuDSS device memory) before another large factorisation;
@@ -445,6 +452,7 @@ class ElasticFEMSystem(DirectElasticSystem):
                 values = float(value)
             dof_mask[global_ids, component] = True
             self.held_values[global_ids, component] = values
+            self.drop_constant_hold(global_ids, component)
         self.held |= dof_mask
         self.operator_dirty = True   # the free set changes
         return dof_mask

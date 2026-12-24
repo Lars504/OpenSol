@@ -617,8 +617,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
                     f'(every load, initial stress and thermal strain; {self._nonlinear_text()})')
         elif with_loads:
             self._static_solve()
-            stress = StressField(prescribed=None if initial is None else initial[:, rows], material=self._coefficients,
-                                 displacement=system.unknown.copy(), thermal=self._thermal_rows())
+            stress = self._static_stress()
             text = 'stress stiffening: K_sigma of the static state (every load, initial stress and thermal strain)'
             if system.pml is not None:
                 text += '; the PML ring solved as a clamped elastic continuation'
@@ -651,6 +650,19 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         if not refused:   # the pencil / harmonic factorisations follow: free the static factor (cuDSS: device memory)
             system.release_factor()
         return text
+
+    def _static_stress(self) -> StressField:
+        """The total stress of the linear static state in system.unknown."""
+        initial = self._initial_stress()
+        return StressField(prescribed=None if initial is None else initial[:, self._stress_rows()],
+                           material=self._coefficients, displacement=self.system.unknown.copy(),
+                           thermal=self._thermal_rows())
+
+    def _static_geometric(self):
+        return self.system.geometric_stiffness(self._static_stress())
+
+    def _no_pressures(self):
+        return EdgePressures(self)
 
     def _guided_field(self, stress) -> StressField:
         """The plane StressField of a static state in the guided rows (xx, yy, zz, xy): initial stress with its zz,
@@ -876,6 +888,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         for component, value in tuple(enumerate((u_x, u_y, u_z)))[:mask.shape[1]]:
             if value is not None:
                 held_values[mask[:, component], component] = float(value)
+                self.system.drop_constant_hold(mask[:, component], component)
         self._loads_dirty = True
         if self.prestressed:   # K_sigma / K_T of the static state follow the held values
             self._prestress = None

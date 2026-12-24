@@ -15,10 +15,12 @@ from ...model.geometry import expand_entities
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY, STATIONARY_STUDY,
                              TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path)
 from .definition_beam import (_RHO_PARAM, _SETTINGS as _BEAM_SETTINGS, LINE_OPTIONAL_SCHEMA, LOSS_FACTOR_PARAM,
-                              _time_function, frequency_time_items, resonance_table_feature)
+                              _time_function, frequency_time_items, line_constant_issues, resonance_table_feature)
 from .definition_buckling import buckling_table_feature
 from .definition_common import (background_context, frequency_probe_feature, harmonic_support_result, plain_value,
                                 solid_study)
+from .definition_constant_loads import (constant_memory_items, constant_time_items, with_constant_loads,
+                                        with_constant_settings)
 from .definition_line_settlement import (SETTLEMENT_TEXT, settlement_issues, settlement_params,
                                          settlement_values)
 from .definition_line_thermal import (EXPANSION_PARAM, HEAT_BEAM_THERMAL_STRAIN,
@@ -428,6 +430,8 @@ _FEATURES = (
     resonance_table_feature((TENSOR_MESH,)),
     buckling_table_feature((TENSOR_MESH,)),
 )
+_FEATURES = with_constant_loads(_FEATURES, ('nodal_load', 'member_load', 'self_weight', 'thermal_load'),
+                                supports=tuple(_SETTLEMENTS))
 
 
 # ---- validation ----
@@ -526,6 +530,7 @@ def _validate(vctx, physics_spec, settings_values):
         issues += _large_rotation_issues(vctx, physics_spec, settings_values, members)
     issues += settlement_issues(vctx, physics_spec, settings_values, tuple(_SETTLEMENTS),
                                 lambda raw: _plain(raw, vctx))
+    issues += line_constant_issues(vctx, physics_spec, settings_values, _SETTLEMENTS)
     return issues + validate_thermal(vctx, physics_spec, settings_values)
 
 
@@ -633,6 +638,7 @@ def _memory_estimate(settings_values, mesh, context):
     if context.spec.study.type in (EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY):
         dense = min(dofs, _DENSE_EIGEN_DOFS)
         items.append(('frame: dense eigen pencil (small frames)', 2 * FLOAT64_BYTES * dense * dense))
+    items += constant_memory_items('frame', context, settings_values, entries)
     if context.spec.study.type == FREQUENCY_RESPONSE_STUDY:   # K_eta, scaled free blocks of K, K_eta, M, C, A(omega)
         items += [('frame: loss and scaled harmonic matrices (host CSR)', 8 * FLOAT64_CSR_ENTRY_BYTES * entries),
                   ('frame: complex harmonic factor (SuperLU, host)',
@@ -661,6 +667,8 @@ def _time_estimate(settings_values, mesh, context):
                                                          + 10 * _FACTOR_FILL * FLOAT64_CSR_ENTRY_BYTES * entries),
                                            te.PythonCalls(4 * _PYTHON_CALLS_PER_SOLVE)), per_step=stepping))
     items += frequency_time_items('frame', context, 10 * _FACTOR_FILL * FLOAT64_CSR_ENTRY_BYTES * entries)
+    items += constant_time_items('frame', context, settings_values, entries, (   # the factor of K + K_sigma
+        te.HostStream(10 * _FACTOR_FILL * FLOAT64_CSR_ENTRY_BYTES * entries), te.PythonCalls(_PYTHON_CALLS_PER_SOLVE)))
     dt_limit = float(settings_values.get('time_step') or math.inf) if stepping else math.inf
     return te.TimeEstimate(tuple(items), dt_limit=dt_limit)
 
@@ -691,7 +699,8 @@ FRAME = PhysicsType(
                 'cell at each element midpoint. large_rotation: equilibrium of the deformed frame with rotations of '
                 'any size (corotational, dead loads, small strains; stationary and quasi_static). Studies: stationary, '
                 'eigenfrequency (consistent mass with torsional and optional rotary inertia; prestressed_modes: about '
-                'the loaded state), linear_buckling (geometric stiffness of the static axial forces, with the torsional term), '
+                'the loaded state), linear_buckling (geometric stiffness of the static axial forces, with the torsional '
+                'term; loads ticked constant_load stay while the load factor multiplies the others), '
                 'time_dependent (quasi_static, Newmark, generalized-alpha, Rayleigh damping), frequency_response '
                 '(complex amplitudes at every frequency; mechanical_loss_factor and Rayleigh damping). Outputs: '
                 'support reaction tables, member end forces (member_forces), node displacements with a 3D line drawing '
@@ -713,7 +722,7 @@ FRAME = PhysicsType(
                        FREQUENCY_RESPONSE_STUDY),
     default_study={'type': STATIONARY_STUDY},
     backends=('gpu', 'cpu'),   # host numpy / scipy on both; the shown fields on the run backend
-    create=_create,
+    create=with_constant_settings(_create),
     validate=_validate,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
