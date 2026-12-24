@@ -240,6 +240,11 @@ class LargeDeflection:
         local = self.area[:, None] * np.einsum('mai,ma->mi', self.operator, initial)
         return scatter_local(self.n_dofs, self.dofs, local)
 
+    def stress_forces(self, u, resultants) -> np.ndarray:
+        """Nodal forces int C(u)^T (N, M) dA of resultants (m, 6) alone on the shell deformed to u."""
+        local = self.area[:, None] * np.einsum('mai,ma->mi', self.tangent_operator(u), resultants)
+        return scatter_local(self.n_dofs, self.dofs, local)
+
     def _solve_tangent(self, operator, resultants, residual) -> np.ndarray:
         matrix = self.pattern.reduced(self.tangent_data(operator, resultants))
         try:

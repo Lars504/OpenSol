@@ -1,7 +1,8 @@
 """Model-layer definition of the 'plate' physics type (plate.MindlinPlatePhysics: Reissner-Mindlin MITC3 on 2D triangle
 meshes): settings (thickness, shear correction, eigen target, in-plane prestress, time integration), features
 (supports, pressure, point force, initial values, probe, energy monitor, resonance and buckling tables), validation,
-estimates and the self-test loader; layered sections: definition_laminate. Registered by definition.register
+estimates and the self-test loader; layered sections: definition_laminate, frequency response:
+definition_plate_shell_response. Registered by definition.register
 (mechanics)."""
 from dataclasses import replace
 
@@ -13,22 +14,26 @@ from ...core.constants import FACES, TRIANGLE_MESH
 from ...core.memory_estimate import FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate, host_real_lu_bytes
 from ...core.monitors import probe_result
 from ...model.definition_helpers import validate_points_inside
-from ...model.schema import (EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
-                             FeatureType, Issue, Param, PhysicsType, feature_path)
+from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY,
+                             STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
+                             feature_path)
 from .definition_beam import resonance_table_feature
 from .definition_buckling import buckling_table_feature
 from .definition_common import DENSITY_PARAM, background_context, solid_study
 from .definition_laminate import (TEMPERATURE_SLOT_DOC, in_plane_note, layer_features, layer_memory_items,
                                   layer_time_items, layers_carry_mass, stack_issues, stack_kwargs, stack_settings)
 from .definition_plate_film import FILM_FEATURE_TYPES, film_issues, film_memory_items, film_time_items
+from .definition_plate_shell_response import (LOSS_FACTOR_PARAM, LOSS_SCHEMA, response_features, response_issues,
+                                              response_memory_items, response_support_result, response_time_items)
 from .definition_structural_dynamics import (ENERGY_SCALARS_HELP, TIME_FACTOR_PARAM, dynamics_kwargs,
                                              energy_monitor_feature, energy_scalar_outputs, initial_values_feature,
                                              mass_issues, node_values, selected_nodes, steps_in_time, time_function,
                                              time_param, time_settings, time_step_items)
 from .laminate import LAYER_FIELD_INFOS, TEMPERATURE_SLOT
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
-from .plate import FIELD_INFOS, SUPPORT_KINDS, MindlinPlatePhysics
+from .plate import FIELD_INFOS, RESPONSE_FIELD_INFOS, SUPPORT_KINDS, MindlinPlatePhysics
 from .plate_film import FILM_FIELD_INFOS
+from .plate_shell_response import SWEEP_METHODS
 
 PLATE_TYPE_NAME = 'plate'
 _ALL_FIELDS = {**FIELD_INFOS, **LAYER_FIELD_INFOS, **FILM_FIELD_INFOS}
@@ -38,8 +43,8 @@ _PRESTRESS = ('prestress_n_xx', 'prestress_n_yy', 'prestress_n_xy')
 _SLOT_DOCS = {
     'coupled_pressure': ('Pa', 'Force per area along +z from couplings (currents_sheet_lorentz_force), one value per '
                                'mesh element, added to the pressure features; each transfer replaces it, elements '
-                               'off the plate drop it. Enters the stationary and time_dependent solves, not the '
-                               'eigenfrequency and buckling ones.'),
+                               'off the plate drop it. Enters the stationary and time_dependent solves and, as '
+                               'an amplitude, the frequency_response, not the eigenfrequency and buckling ones.'),
     TEMPERATURE_SLOT: TEMPERATURE_SLOT_DOC}
 _INITIAL_DOFS = (('w', 'Deflection w', 'm'), ('rotation_x', 'Rotation beta_x', 'rad'),
                  ('rotation_y', 'Rotation beta_y', 'rad'))
@@ -67,7 +72,8 @@ _SETTINGS = (
     *stack_settings('plate'),
 )
 _RHO_PARAM = replace(DENSITY_PARAM, help='Mass density: rho h per area and rho h^3 / 12 rotary inertia in the '
-                                         'eigenfrequency study and the dynamic time integrations, where every plate '
+                                         'eigenfrequency and frequency_response studies and the dynamic time '
+                                         'integrations, where every plate '
                                          'element needs rho > 0.',
                      tip='Mass density, used by eigenfrequencies and dynamics.')
 
@@ -82,6 +88,9 @@ def _support_apply(kind):
 
 
 def _support_result(session, solver, support, feature_spec, options):
+    response = response_support_result(solver, support)
+    if response is not None:
+        return response
     force = solver.reaction(support)
     return {'kind': 'table', 'columns': ['feature', 'F_z'], 'units': ['', 'N'], 'rows': [[support.name, force]],
             'F_z': force}
@@ -128,7 +137,8 @@ def _validate_symmetry(vctx, physics_spec, feature_spec, values):
 
 
 _SUPPORT_TEXT = (" Result 'table' [feature, F_z] (extra F_z): the transverse force the support exerts on the plate in "
-                 'the last stationary solve or time step (dynamics: inertia and damping forces included).')
+                 'the last stationary solve or time step (dynamics: inertia and damping forces included); '
+                 'frequency_response: its complex amplitude per frequency.')
 _HOLDS = {'clamped': ('Clamped', 'Holds the selected edges: no deflection, no rotation.',
                       'w, beta_x and beta_y on every node of the selected edges.'),
           'simply_supported': ('Simply supported', 'Holds the selected edges in place but lets the plate rotate '
@@ -181,6 +191,7 @@ _FEATURES = tuple(
     energy_monitor_feature('plate'),
     resonance_table_feature((TRIANGLE_MESH,)),
     buckling_table_feature((TRIANGLE_MESH,)),
+    *response_features('plate', ('w',), ('z',), lambda solver, functions: solver.add_base_acceleration(functions[0])),
 )
 
 
@@ -219,6 +230,7 @@ def _validate(vctx, physics_spec, settings_values):
     issues.extend(stack_issues(vctx, physics_spec, settings_values, 'plate_probe'))
     issues.extend(in_plane_note(vctx, physics_spec))
     issues.extend(film_issues(vctx, physics_spec, settings_values))
+    issues.extend(response_issues(vctx, physics_spec, ('plate_probe', 'energy_monitor')))
     return issues
 
 
@@ -247,7 +259,8 @@ def _memory_estimate(settings_values, mesh, context):
     items = (('plate: K, M, K_sigma (C, effective) and their free-dof copies (host CSR)',
               matrices * FLOAT64_CSR_ENTRY_BYTES * entries),
              ('plate: SuperLU factors (host heuristic)', (6 if stepping else 3) * host_real_lu_bytes(unknowns, 2)),
-             *film_memory_items(context.physics_spec, mesh), *layer_memory_items('plate', context.physics_spec, mesh))
+             *film_memory_items(context.physics_spec, mesh), *layer_memory_items('plate', context.physics_spec, mesh),
+             *response_memory_items('plate', context, settings_values, unknowns, entries, 3))
     return MemoryEstimate.from_items(host_items=items)
 
 
@@ -265,6 +278,10 @@ def _time_estimate(settings_values, mesh, context):
     if stepping:
         step_items, dt_limit = time_step_items('plate', unknowns, 3.0, settings_values, True)
         return te.TimeEstimate(items + step_items, dt_limit=dt_limit)
+    response = response_time_items('plate', context, settings_values, unknowns, _ENTRIES_PER_NODE * int(mesh.n_nodes),
+                                   3.0)
+    if response:
+        return te.TimeEstimate(items + response)
     items += (te.TimeItem('plate: sparse LU and solve', 'solve', 1.0, 'guess',
                           (te.HostLU(unknowns, dimensions=2, scale=3.0), te.HostSolve(unknowns, dimensions=2,
                                                                                       scale=3.0))),)
@@ -277,7 +294,7 @@ PLATE = PhysicsType(
     default_instance_name='plate',
     group='structural',
     summary='Bending of a flat plate of any thickness drawn in the x, y plane: deflection, moments, shear forces, '
-            'natural frequencies, buckling under in-plane forces and vibrations in time.',
+            'natural frequencies, buckling under in-plane forces, vibrations in time and at given frequencies.',
     description='Reissner-Mindlin plate on a triangle mesh: deflection w along z and the normal rotations beta_x, '
                 'beta_y per node, MITC3 elements (transverse shear interpolated by its edge tangential values: no '
                 'shear locking for thin plates), the thickness and shear correction as settings, E, nu, rho per '
@@ -286,7 +303,9 @@ PLATE = PhysicsType(
                 'stiffness enters every study). Studies: stationary, eigenfrequency (consistent mass with rotary '
                 'inertia), linear_buckling (the prestress times the load factor) and time_dependent (quasi_static, '
                 'Newmark average acceleration, generalized-alpha, Rayleigh damping; initial values, energy '
-                'monitors). Outputs per element: w, rotations, dw/dt, moments M_xx, M_yy, M_xy (N m / m) and shear '
+                'monitors) and frequency_response (loads, base acceleration and layer voltages as amplitudes; loss '
+                'factors and Rayleigh damping; film stress, temperature and bias voltages do not drive). Outputs per '
+                'element: w, rotations, dw/dt, moments M_xx, M_yy, M_xy (N m / m) and shear '
                 'forces Q_x, Q_y (N / m); scalars kinetic, strain and total energy. Layered '
                 'sections (layer features: films, plies, piezoelectric sheets with film stress and thermal expansion) '
                 'bend the plate as a stack whose edges move freely in the plane, with the stiffness D - B A^-1 B '
@@ -298,11 +317,15 @@ PLATE = PhysicsType(
                 'foundations, higher-order elements.',
     settings=_SETTINGS,
     features=_FEATURES,
-    material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, _RHO_PARAM),
+    material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, _RHO_PARAM, LOSS_FACTOR_PARAM),
     material_schema={'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0},
-    output_fields=tuple(_ALL_FIELDS.values()),   # layer stresses, film fields: only with their features (renderer)
+    optional_material_schema=LOSS_SCHEMA,
+    # layer stresses, film fields: only with their features (renderer)
+    output_fields=(*_ALL_FIELDS.values(), *RESPONSE_FIELD_INFOS.values()),
     source_slots=_SLOT_DOCS,
-    supported_studies=(STATIONARY_STUDY, EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, TIME_DEPENDENT_STUDY),
+    supported_studies=(STATIONARY_STUDY, EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, TIME_DEPENDENT_STUDY,
+                       FREQUENCY_RESPONSE_STUDY),
+    frequency_sweep_methods=SWEEP_METHODS,
     default_study={'type': STATIONARY_STUDY},
     backends=('gpu', 'cpu'),   # host numpy / scipy on both
     create=_create,

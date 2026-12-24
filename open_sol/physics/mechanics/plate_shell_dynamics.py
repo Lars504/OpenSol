@@ -2,9 +2,9 @@
 acceleration: alpha_m = alpha_f = 0) steps of M a + C v + K u = f(t) on the free dofs with Rayleigh damping C = alpha
 M + beta K, one host SuperLU factor of the effective matrix kept per step size, the rest-start acceleration, energies
 and end-of-step reactions. Also the coupled force-per-area source slots of the plate and shell types (CoupledLoads),
-the equilibrated host SuperLU of the plate, shell and frame types (plate / shell factors
-refused below PIVOT_FLOOR), the shift-invert modes and the rigid-motion check of plates and shells and the checks of values with a soft range (negative
-Rayleigh coefficients, poisson_ratio >= 0.5) shared by the mechanics solvers."""
+the equilibrated host SuperLU of the plate, shell and frame types (plate / shell factors refused below PIVOT_FLOOR), the
+shift-invert modes, the load of a base acceleration and the rigid-motion check of plates and shells and the checks of
+values with a soft range (negative Rayleigh coefficients, poisson_ratio >= 0.5) shared by the mechanics solvers."""
 # The scheme is the beam's (beam.BeamPhysics._dynamic_step) with nonlinear_solid.time_parameters: unknown u1, a1 =
 # (u1 - u0 - dt v0) / (beta dt^2) - (1 / (2 beta) - 1) a0, v1 = v0 + dt ((1 - gamma) a0 + gamma a1), residual R(u1) =
 # M ((1 - am) a1 + am a0) + C ((1 - af) v1 + af v0) + K ((1 - af) u1 + af u0) - ((1 - af) f1 + af f0), linear in u1,
@@ -27,15 +27,15 @@ _KEPT_FACTORS = 2   # step sizes whose effective-matrix factor is kept (a runner
 # primary test), several 1e-15 .. 7e-13; supported shells and plates >= 1e-3 at dx ~ 3 h, 9e-8 at dx = 300 h (the
 # pivots fall as (h / dx)^2: refused beyond dx ~ 3000 h). The frame keeps its own floor (frame.PIVOT_FLOOR).
 PIVOT_FLOOR = 1e-9
-# shift_invert_modes: relative moves of a shift > 0 tried in turn when it sits on a mode; |omega^2 / shift - 1| of a mode
-# below SHIFT_GUARD counts as sitting on it (its factor amplifies that mode ~1 / SHIFT_GUARD times more than the others,
-# whose digits are lost at the same rate); largest scaled residual of an accepted mode, relative to the forces K x and
-# omega^2 M x + shift M x (its omega^2 is wrong by far less: the error is of second order)
+# shift_invert_modes: relative moves of a shift > 0 tried in turn when it sits on a mode; |omega^2 / shift - 1| of a
+# mode below SHIFT_GUARD counts as sitting on it (its factor amplifies that mode ~1 / SHIFT_GUARD times more than the
+# others, whose digits are lost at the same rate); largest scaled residual of an accepted mode, relative to the forces
+# K x and omega^2 M x + shift M x (its omega^2 is wrong by far less: the error is of second order)
 SHIFT_MOVES = (0.0, 1e-4, -2.3e-4, 5.1e-4)
 SHIFT_GUARD = 1e-6
 MODE_RESIDUAL = 1e-6
-INDEFINITE_CONSEQUENCE = ('the listed frequencies are those of the motions with a positive stiffness: a motion that grows '
-                          'instead of vibrating is left out unless it is among the modes asked for')
+INDEFINITE_CONSEQUENCE = ('the listed frequencies are those of the motions with a positive stiffness: a motion that '
+                          'grows instead of vibrating is left out unless it is among the modes asked for')
 PIVOT_CONSEQUENCE = ('the solution may hold an arbitrary share of a nearly free motion, and about as many digits are '
                      'lost as the pivot ratio has zeros: compare with stiffer supports or other element sizes')
 MAX_STRUCTURE_POISSON = 1.0      # plane-stress constants of plates, shells, frames and beams: 1 / (1 - nu^2)
@@ -176,8 +176,9 @@ def shift_invert_modes(stiffness, mass, count, shift, label, cause, model_check=
             except RuntimeError:   # 'Factor is exactly singular'
                 continue
         else:
-            factor = host_superlu(stiffness, label, f'stiffness for the modes nearest 0 Hz ({cause}; a target_frequency '
-                                                    '> 0 finds the modes of a free structure)', model_check)
+            factor = host_superlu(stiffness, label, f'stiffness for the modes nearest 0 Hz ({cause}; a '
+                                                    'target_frequency > 0 finds the modes of a free structure)',
+                                  model_check)
             inertia = superlu_inertia(factor.lu)
             if inertia is not None and inertia[1]:
                 model_check.refuse(f'{label}: {inertia[1]} motion(s) with a negative stiffness, omega^2 < 0: {cause}',
@@ -196,8 +197,8 @@ def shift_invert_modes(stiffness, mass, count, shift, label, cause, model_check=
             order = np.argsort(np.abs(values - shift), kind='stable')
             return values[order], vectors[:, order]
         refused = f'the largest relative residual is {residual:.1e} (> {MODE_RESIDUAL:g})'
-    raise ValueError(f'{label}: no reliable modes near omega^2 = {shift:.6g} 1/s^2: {refused}; change target_frequency, '
-                     'or check for elements thousands of times wider than the thickness')
+    raise ValueError(f'{label}: no reliable modes near omega^2 = {shift:.6g} 1/s^2: {refused}; change '
+                     'target_frequency, or check for elements thousands of times wider than the thickness')
 
 
 def _unused_operator(vector):
@@ -247,6 +248,17 @@ def check_rigid_motions(label, positions, corners, held, motion_rows, embedding,
                 f'the part at {where} (one of {len(regions)} unconnected parts)')
         raise ValueError(f'{label}: free rigid-body motion, so the stiffness is singular: {part} {reason}. Add '
                          f'supports or point constraints ({remedy})')
+
+
+def base_acceleration_load(mass, component, components, label) -> np.ndarray:
+    """Load vector (n_dofs,) -M r of a unit acceleration [m/s^2] of all supports together along node dof `component`,
+    seen from the supports (the displacement is relative to them); ValueError without mass."""
+    rigid = np.zeros(mass.shape[0])
+    rigid[component::components] = 1.0
+    load = -(mass @ rigid)
+    if not np.any(load):
+        raise ValueError(f'{label}: a base acceleration acts on the mass: set rho > 0')
+    return load
 
 
 def restrict(matrix, free):

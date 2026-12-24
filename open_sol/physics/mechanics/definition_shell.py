@@ -3,8 +3,8 @@ cylindrical, spherical or explicit z = f(x, y) surface mapped from the 2D triang
 height, closed seam, thickness, shear correction, drilling factor, eigen target, time integration), features
 (supports, edge and point constraints, pressure, surface / edge loads, point force, initial values, probe, energy
 monitor, resonance and buckling tables), validation, domain requirements (the periodic mesh of a closed seam),
-estimates and the self-test loader; layered sections: definition_laminate. Registered by definition.register
-(mechanics)."""
+estimates and the self-test loader; layered sections: definition_laminate, frequency response:
+definition_plate_shell_response. Registered by definition.register (mechanics)."""
 import math
 from dataclasses import replace
 
@@ -17,21 +17,26 @@ from ...core.memory_estimate import FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate, hos
 from ...core.monitors import probe_result
 from ...model.definition_helpers import validate_points_inside
 from ...model.expressions import Expression, compile_expression
-from ...model.schema import (EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
-                             DomainRequirements, FeatureType, Issue, Param, PhysicsType, feature_path)
+from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY,
+                             STATIONARY_STUDY, TIME_DEPENDENT_STUDY, DomainRequirements, FeatureType, Issue, Param,
+                             PhysicsType, feature_path)
 from .definition_beam import resonance_table_feature
 from .definition_buckling import buckling_table_feature
 from .definition_common import DENSITY_PARAM, background_context, plain_value, solid_study
 from .definition_laminate import (HEAT_LAYERED_THERMAL_STRAIN, TEMPERATURE_SLOT_DOC, initial_stress_sources,
                                   layer_features, layer_memory_items, layer_time_items, layers_carry_mass, stack_issues,
                                   stack_kwargs, stack_settings)
+from .definition_plate_shell_response import (CONSTANT_LOAD_PARAM, LOSS_FACTOR_PARAM, LOSS_SCHEMA,
+                                              constant_load_issues, response_features, response_issues,
+                                              response_memory_items, response_support_result, response_time_items)
 from .definition_structural_dynamics import (DYNAMIC_INTEGRATIONS, ENERGY_SCALARS_HELP, TIME_FACTOR_PARAM,
                                              dynamics_kwargs, energy_monitor_feature, energy_scalar_outputs,
                                              initial_values_feature, mass_issues, node_values, selected_nodes,
                                              steps_in_time, time_function, time_param, time_settings, time_step_items)
 from .laminate import LAYER_FIELD_INFOS, TEMPERATURE_SLOT
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
-from .shell import CLOSABLE_SURFACES, DOF_NAMES, FIELD_INFOS, SURFACES, ShellPhysics
+from .plate_shell_response import SWEEP_METHODS
+from .shell import CLOSABLE_SURFACES, DOF_NAMES, FIELD_INFOS, RESPONSE_FIELD_INFOS, SURFACES, ShellPhysics
 
 SHELL_TYPE_NAME = 'shell'
 _ALL_FIELDS = {**FIELD_INFOS, **LAYER_FIELD_INFOS}
@@ -52,8 +57,8 @@ _SLOT_DOCS = {f'coupled_load_{axis}': (
           + (', magnetic_shell_maxwell_force' if axis != 'z' else '')
           + '), one value per mesh element and per area of the drawn mesh (= the mid-surface area on a flat sheet or a '
             'cylinder), added to the load features; each transfer replaces it, elements off the shell drop it. Enters '
-            'the stationary, linear_buckling (its static state) and time_dependent solves, not the eigenfrequency '
-            'one.') for axis in 'xyz'}
+            'the stationary, linear_buckling (its static state) and time_dependent solves and, as an amplitude, the '
+            'frequency_response, not the eigenfrequency one.') for axis in 'xyz'}
 _SLOT_DOCS[TEMPERATURE_SLOT] = TEMPERATURE_SLOT_DOC
 
 _SETTINGS = (
@@ -100,7 +105,8 @@ _SETTINGS = (
           tip='The eigenfrequency study finds the modes closest to this frequency; 0 gives the lowest ones.'),
     Param('large_deflection', 'bool', False, label='Large deflection',
           help='Geometrically nonlinear statics (stationary, quasi_static time steps, the static state of the '
-               'eigenfrequency study): Green-Lagrange membrane strains (stretching at any rotation) with a curvature '
+               'eigenfrequency and frequency_response studies): Green-Lagrange membrane strains (stretching at any '
+               'rotation) with a curvature '
                'linear in the rotations (error about 1 - cos(rotation): 4.5 % at 0.3 rad, reported there), Newton with '
                'the exact tangent. Loads keep their direction. Not with newmark / generalized_alpha or '
                'linear_buckling.',
@@ -126,13 +132,16 @@ _SETTINGS = (
           help='Eigenfrequency study: solve the static state of the loads, film stresses and thermal loads first (at t '
                '= 0) and add the geometric stiffness of its membrane forces, so tension raises and compression lowers '
                'the frequencies. large_deflection always does so, with the tangent stiffness of the deformed shell. '
-               'Off: the modes of the unloaded shell.',
-          tip='Tick to include the tightening effect of loads and film stress on the natural frequencies.'),
+               'Off: the modes of the unloaded shell. frequency_response: the same stiffness, of the static state of '
+               'what does not drive (loads ticked constant_load, film stress, thermal loads, bias voltages).',
+          tip='Tick to include the tightening effect of loads and film stress on the natural frequencies and on the '
+              'frequency response.'),
     *time_settings('shell'),
     *stack_settings('shell'),
 )
 _RHO_PARAM = replace(DENSITY_PARAM, help='Mass density: rho h per area and rho h^3 / 12 rotary inertia in the '
-                                         'eigenfrequency study and the dynamic time integrations, where every shell '
+                                         'eigenfrequency and frequency_response studies and the dynamic time '
+                                         'integrations, where every shell '
                                          'element needs rho > 0.',
                      tip='Mass density, used by eigenfrequencies and dynamics.')
 
@@ -157,6 +166,9 @@ def _apply_point_constraint(ctx, solver, feature_spec, values, selection):
 
 
 def _support_result(session, solver, support, feature_spec, options):
+    response = response_support_result(solver, support)
+    if response is not None:
+        return response
     force = [float(value) for value in solver.reaction(support)]
     return {'kind': 'table', 'columns': ['feature', 'F_x', 'F_y', 'F_z'], 'units': ['', 'N', 'N', 'N'],
             'rows': [[support.name, *force]], 'F_x': force[0], 'F_y': force[1], 'F_z': force[2]}
@@ -172,7 +184,7 @@ def _apply_pressure(ctx, solver, feature_spec, values, selection):
     mask = ctx.domain_mask(selection.entities)
     cells = np.asarray(to_host(mask), dtype=bool).reshape(-1)
     solver.add_pressure(_element_field(ctx, values['pressure'], mask, cells),
-                        time_function(ctx, values['time_factor']))
+                        time_function(ctx, values['time_factor']), constant=values['constant_load'])
 
 
 def _apply_surface_load(ctx, solver, feature_spec, values, selection):
@@ -180,18 +192,19 @@ def _apply_surface_load(ctx, solver, feature_spec, values, selection):
     cells = np.asarray(to_host(mask), dtype=bool).reshape(-1)
     solver.add_surface_load(np.stack([_element_field(ctx, values[name], mask, cells)
                                       for name in ('f_x', 'f_y', 'f_z')], axis=1),
-                            time_function(ctx, values['time_factor']))
+                            time_function(ctx, values['time_factor']), constant=values['constant_load'])
 
 
 def _apply_edge_load(ctx, solver, feature_spec, values, selection):
     solver.add_edge_load(ctx.boundary_edges(selection.entities), [time_function(ctx, values[name])
-                                                                  for name in ('f_x', 'f_y', 'f_z')])
+                                                                  for name in ('f_x', 'f_y', 'f_z')],
+                         constant=values['constant_load'])
 
 
 def _apply_point_force(ctx, solver, feature_spec, values, selection):
     force = [time_function(ctx, values[name]) for name in ('f_x', 'f_y', 'f_z')]
     for name in selection.objects:
-        solver.add_point_force(ctx.point_node(name), force)
+        solver.add_point_force(ctx.point_node(name), force, constant=values['constant_load'])
 
 
 def _apply_initial_values(ctx, solver, feature_spec, values, selection):
@@ -247,7 +260,8 @@ def _validate_point_constraint(vctx, physics_spec, feature_spec, values):
 
 
 _SUPPORT_TEXT = (" Result 'table' [feature, F_x, F_y, F_z] (extras F_x, F_y, F_z): the global force the support exerts "
-                 'on the shell in the last stationary solve or time step (dynamics: inertia and damping included).')
+                 'on the shell in the last stationary solve or time step (dynamics: inertia and damping included); '
+                 'frequency_response: its complex amplitude per frequency.')
 _HOLDS = {'fixed': ('Fixed', 'Clamps the selected edges: no displacement, no rotation.',
                     'all six dofs (u_X, u_Y, u_Z, theta_X, theta_Y, theta_Z) on every node of the selected edges.'),
           'pinned': ('Pinned', 'Holds the selected edges in place but lets the shell rotate about them.',
@@ -311,26 +325,27 @@ _FEATURES = tuple(
                                    'explicit: upward; may use the parameter coordinates x, y; per element at its '
                                    'centroid).',
                               tip='Force per area pushing the shell along its normal (outward on a cylinder).'),
-                        TIME_FACTOR_PARAM),
+                        TIME_FACTOR_PARAM, CONSTANT_LOAD_PARAM),
                 summary='Applies a pressure normal to the selected domains of the shell.',
                 description='Pressure p x time_factor(t) [Pa] along the facet normal on the selected elements (p A / 3 '
                             'per node, the undeformed normal). Several add.',
                 apply=_apply_pressure, grids=(TRIANGLE_MESH,)),
     FeatureType('surface_load', 'Surface load', 'domain_condition', 'domain',
-                params=(*_vector_params('Force per area', 'Pa', -1e3, field_dependent=True), TIME_FACTOR_PARAM),
+                params=(*_vector_params('Force per area', 'Pa', -1e3, field_dependent=True), TIME_FACTOR_PARAM,
+                        CONSTANT_LOAD_PARAM),
                 summary='Applies a force per area in a fixed global direction (self-weight, snow) on the shell.',
                 description='Global force per area (f_x, f_y, f_z) x time_factor(t) [Pa] on the selected elements '
                             '(per facet area, f A / 3 per node; may use x, y). Several add.',
                 apply=_apply_surface_load, grids=(TRIANGLE_MESH,)),
     FeatureType('edge_load', 'Edge load', 'boundary_condition', 'boundary',
-                params=_vector_params('Force per length', 'N/m', -1e3, time_dependent=True),
+                params=(*_vector_params('Force per length', 'N/m', -1e3, time_dependent=True), CONSTANT_LOAD_PARAM),
                 summary='Applies a force per length on edges of the shell.',
                 description='Global force per length (f_x, f_y, f_z) [N/m] on the selected edges (outer faces, object '
                             'outlines, lines; the length measured on the surface, half per edge end; expressions of t '
                             'evaluated at the end of each time step). Several add.',
                 apply=_apply_edge_load, grids=(TRIANGLE_MESH,)),
     FeatureType('point_force', 'Point force', 'source', 'point', object_kinds=('point',),
-                params=_vector_params('Force', 'N', -1.0, time_dependent=True),
+                params=(*_vector_params('Force', 'N', -1.0, time_dependent=True), CONSTANT_LOAD_PARAM),
                 summary='Applies a force at points of the shell.',
                 description='Global force (f_x, f_y, f_z) [N] at the mesh node of each selected point (expressions of '
                             't evaluated at the end of each time step).',
@@ -353,6 +368,8 @@ _FEATURES = tuple(
     energy_monitor_feature('shell'),
     resonance_table_feature((TRIANGLE_MESH,)),
     buckling_table_feature((TRIANGLE_MESH,)),
+    *response_features('shell', ('u_x', 'u_y', 'u_z'), ('x', 'y', 'z'),
+                       lambda solver, functions: solver.add_base_acceleration(functions)),
 )
 
 
@@ -390,6 +407,9 @@ def _validate(vctx, physics_spec, settings_values):
         issues.extend(mass_issues(vctx, settings_values, 'shell'))
     issues.extend(stack_issues(vctx, physics_spec, settings_values, 'shell_probe'))
     issues.extend(_nonlinear_issues(vctx, physics_spec, settings_values, path))
+    issues.extend(response_issues(vctx, physics_spec, ('shell_probe', 'energy_monitor')))
+    issues.extend(constant_load_issues(vctx, physics_spec, settings_values.get('prestressed_modes')
+                                       or settings_values.get('large_deflection')))
     return issues
 
 
@@ -404,11 +424,13 @@ def _nonlinear_issues(vctx, physics_spec, settings_values, path) -> list:
     if (large and vctx.study_type == TIME_DEPENDENT_STUDY
             and settings_values.get('time_integration') in DYNAMIC_INTEGRATIONS):
         issues.append(Issue('error', path, 'large_deflection has no inertia: set time_integration quasi_static'))
-    if vctx.study_type == EIGENFREQUENCY_STUDY and not large and not settings_values.get('prestressed_modes'):
+    if (vctx.study_type in (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY) and not large
+            and not settings_values.get('prestressed_modes')):
+        what = 'modes' if vctx.study_type == EIGENFREQUENCY_STUDY else 'frequency response'
         sources = initial_stress_sources(vctx, physics_spec)
         if sources:
             issues.append(Issue('warning', path, f"the initial stress of {', '.join(sources)} does not enter the "
-                                                 'modes: tick prestressed_modes to include its stiffening'))
+                                                 f'{what}: tick prestressed_modes to include its stiffening'))
     return issues
 
 
@@ -444,7 +466,8 @@ def _memory_estimate(settings_values, mesh, context):
     items = (('shell: K, M / K_sigma (C, effective) and their free-dof copies (host CSR)',
               (6 if stepping else 4) * FLOAT64_CSR_ENTRY_BYTES * entries),
              ('shell: SuperLU factors (host heuristic)', (12 if stepping else 6) * host_real_lu_bytes(unknowns, 2)),
-             *layer_memory_items('shell', context.physics_spec, mesh))
+             *layer_memory_items('shell', context.physics_spec, mesh),
+             *response_memory_items('shell', context, settings_values, unknowns, entries, 6))
     if settings_values.get('large_deflection'):   # rest, operator, tangent blocks and their slots per element
         items += (('shell: large-deflection element arrays (host)',
                    2 * int(mesh.n_nodes) * 8 * (4 * 18 * 18 + 3 * 6 * 18)),)
@@ -465,6 +488,11 @@ def _time_estimate(settings_values, mesh, context):
         if settings_values.get('large_deflection'):
             step_items += (_newton_item(unknowns, _NEWTON_ITERATIONS, True),)
         return te.TimeEstimate(items + step_items, dt_limit=dt_limit)
+    response = response_time_items('shell', context, settings_values, unknowns, _ENTRIES_PER_NODE * int(mesh.n_nodes),
+                                   6.0)
+    items += response
+    if response and not (settings_values.get('prestressed_modes') or settings_values.get('large_deflection')):
+        return te.TimeEstimate(items)   # no static state
     items += (te.TimeItem('shell: sparse LU and solve', 'solve', 1.0, 'guess',
                           (te.HostLU(unknowns, dimensions=2, scale=6.0), te.HostSolve(unknowns, dimensions=2,
                                                                                       scale=6.0))),)
@@ -489,7 +517,7 @@ SHELL = PhysicsType(
     group='structural',
     summary='Thin and thick shells: a flat sheet, a cylindrical or spherical panel or tube, or a height field, drawn '
             'as its unrolled 2D outline; displacements, rotations, membrane forces, moments, natural frequencies, '
-            'buckling loads and vibrations in time.',
+            'buckling loads, vibrations in time and at given frequencies.',
     description='Reissner-Mindlin shell of flat triangular facets: the 2D triangle mesh is the parameter domain of a '
                 'flat surface, a cylinder about the Y axis (x = arc length), a sphere (x, y = longitude and latitude '
                 'arcs, poles excluded) or an explicit height field Z = f(x, y) (slopes by central differences); a '
@@ -500,8 +528,10 @@ SHELL = PhysicsType(
                 'global dofs on edges or points), symmetry (axis-aligned mirror planes); normal pressure, global '
                 'surface loads (self-weight), edge loads and point forces (time-dependent). Studies: stationary, '
                 'eigenfrequency (consistent mass with rotary inertia), linear_buckling (geometric stiffness of the '
-                'membrane forces) and time_dependent (quasi_static, Newmark, generalized-alpha, Rayleigh damping; '
-                'initial values, energy monitors). Outputs per element: u_X, u_Y, u_Z, |u|, u . n, rotations, '
+                'membrane forces), time_dependent (quasi_static, Newmark, generalized-alpha, Rayleigh damping; '
+                'initial values, energy monitors) and frequency_response (loads, base acceleration and layer voltages '
+                'as amplitudes about the unloaded, prestressed or deformed shell; loss factors, Rayleigh damping). '
+                'Outputs per element: u_X, u_Y, u_Z, |u|, u . n, rotations, '
                 'velocities, membrane forces N_11, N_22, N_12 (N/m), moments M_11, M_22, M_12 (N m / m) and shear '
                 'forces Q_1, Q_2 in the facet frame (1: mesh x, hoop on the cylinder); scalars kinetic, strain and '
                 'total energy. Flat with pinned edges and theta held along them it is exactly the plate type. Not '
@@ -514,11 +544,15 @@ SHELL = PhysicsType(
                 'frequencies of the loaded shell.',
     settings=_SETTINGS,
     features=_FEATURES,
-    material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, _RHO_PARAM),
+    material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, _RHO_PARAM, LOSS_FACTOR_PARAM),
     material_schema={'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0},
-    output_fields=tuple(_ALL_FIELDS.values()),   # the layer stresses only with layer features (renderer)
+    optional_material_schema=LOSS_SCHEMA,
+    # the layer stresses only with layer features (renderer)
+    output_fields=(*_ALL_FIELDS.values(), *RESPONSE_FIELD_INFOS.values()),
     source_slots=_SLOT_DOCS,
-    supported_studies=(STATIONARY_STUDY, EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, TIME_DEPENDENT_STUDY),
+    supported_studies=(STATIONARY_STUDY, EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, TIME_DEPENDENT_STUDY,
+                       FREQUENCY_RESPONSE_STUDY),
+    frequency_sweep_methods=SWEEP_METHODS,
     default_study={'type': STATIONARY_STUDY},
     backends=('gpu', 'cpu'),   # host numpy / scipy on both
     create=_create,
