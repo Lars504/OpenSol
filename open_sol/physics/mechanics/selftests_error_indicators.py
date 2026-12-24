@@ -66,16 +66,21 @@ def _plane_contact(axes):
     return values
 
 
-def _rubber_spec(type_name, discretization):
+def _rubber_spec(type_name, discretization, radius=None):
+    """radius: the press is a sphere of that radius, as good as a plane when far larger than the block."""
     axes = 'xyz' if type_name.endswith('_3d') else 'xy'
     top = f'{axes[-1]}_hi'
     settings = {'material_model': 'neo_hookean', 'discretization': discretization, 'load_steps': 2, 'tolerance': 1e-11,
                 'contact_tolerance': 1e-9, 'max_iterations': 30, 'contact_iterations': 60}
+    press = _plane_contact(axes)
+    if radius is not None:
+        press.update(shape='sphere', radius=radius, point_z=press['point_z'] + radius)
+        settings.update(tolerance=1e-8, contact_tolerance=1e-6)   # above the round-off of a gap |y - centre| - radius
     return _block('rubber block squeezed by gas and a rigid plane', type_name, (_SIDE,) * len(axes), 0.5 * _SIDE,
                   settings, [
                       FeatureSpec('symmetry', 'roller', [f'{axis}_lo' for axis in axes]),
                       FeatureSpec('gas', 'pressure_load', ['x_hi'], {'pressure': _LOAD, 'surface': 'deformed'}),
-                      FeatureSpec('press', 'rigid_contact', [top], _plane_contact(axes))])
+                      FeatureSpec('press', 'rigid_contact', [top], press)])
 
 
 def _check_patch(_results):
@@ -91,6 +96,18 @@ def _check_patch(_results):
                          eta.sum() / _scale(solver, _LOAD, 0.5 * _SIDE), 1e-10)
         checks.add_bound(f'{type_name} {discretization}: contact pressure',
                          float(solver.contacts[1].state['pressure'].max()), 0.1 * _LOAD, at_least=True)
+    eta, solver = _solved(_rubber_spec('nonlinear_solid_3d', 'linear', radius=1e5 * _SIDE))   # sagitta 1e-5 sides
+    checks.add_error('nonlinear_solid_3d: contact with a large sphere',
+                     eta.sum() / _scale(solver, _LOAD, 0.5 * _SIDE), 1e-6)
+    hole = GeometrySpec('hole', 'rectangle', {'x0': 0.25 * _SIDE, 'y0': 0.25 * _SIDE, 'x1': 0.75 * _SIDE,
+                                              'y1': 0.5 * _SIDE})
+    spec = _block('block with a hole under pressure all round', 'solid_mechanics', (_SIDE, _SIDE), 0.25 * _SIDE, {}, [
+        FeatureSpec('floor', 'roller', ['x_lo', 'y_lo']),
+        FeatureSpec('gas', 'boundary_load', ['x_hi', 'y_hi', 'hole'], {'t_x': 0.0, 't_y': 0.0, 'pressure': _LOAD})],
+        geometry=[hole])
+    spec.materials.append(MaterialSpec('void', properties={'youngs_modulus': 0.0}, selection=['hole']))
+    eta, solver = _solved(spec)
+    checks.add_error('pressure on the outline of a hole', eta.sum() / _scale(solver, _LOAD, 0.25 * _SIDE), _EXACT)
     heat = [FeatureSpec('floor', 'fixed', ['y_lo']),
             FeatureSpec('heat', 'temperature_change', ['all'], {'delta_T': 10.0})]
     eta, solver = _solved(_block('heated periodic strip', 'solid_mechanics', (_SIDE, _SIDE), 0.25 * _SIDE,
@@ -298,8 +315,9 @@ ERROR_INDICATOR_CASES = (
         description='Uniform stress states the elements hold exactly, so the traction-jump indicator must vanish '
                     'relative to h / E x traction^2 x surface: blocks on springs across a heated elastic layer under '
                     'tension and shear (the four element-mesh solids), a neo-Hookean block between mirror planes '
-                    'squeezed by a following pressure and a rigid plane (2D P2, 3D P1 and P2), a heated strip with '
-                    'periodic sides, a crack whose faces carry the pressure of the uniform state.',
+                    'squeezed by a following pressure and a rigid plane (2D P2, 3D P1 and P2) or a very large '
+                    'sphere (1e-6), a block with a hole under pressure all round, a heated strip with periodic '
+                    'sides, a crack whose faces carry the pressure of the uniform state.',
         specs=lambda: {}, check=_check_patch),
     SelfTestCase(
         name='solid_indicator_rates',

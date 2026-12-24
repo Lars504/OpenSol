@@ -20,9 +20,10 @@ from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType
                              SolverRole, feature_path)
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .constitutive import HYPERELASTIC, REDUCED
+from .contact import CONTACT_TOLERANCE
 from .definition_common import (CIJ_ONLY, DENSITY_PARAM, STIFFNESS_TENSOR_PROPERTIES, background_context,
                                 material_issues, plain_value, solid_study, support_result, union_masks)
-from .definition_contact import CONTACT_FEATURES
+from .definition_contact import CONTACT_FEATURES, PAIR_FEATURES
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, factor_fill, host_factor_items,
                                    linear_factor_items)
 from .definition_interface_layer import (SPRING_FEATURE, cohesive_interface_feature, elastic_layer_feature,
@@ -127,7 +128,8 @@ _SETTINGS = (
                'pressures and updates of the frozen friction bound mu p; error when they still change by more than '
                'contact_tolerance.',
           tip='Rounds of the contact loop (augmented Lagrangian, friction).'),
-    Param('contact_tolerance', 'float', 1e-3, label='Contact tolerance', unit='1', min=0.0, min_exclusive=True,
+    Param('contact_tolerance', 'float', CONTACT_TOLERANCE, label='Contact tolerance', unit='1', min=0.0,
+          min_exclusive=True,
           help='Largest change of the contact pressures and friction tractions between rounds, relative to the '
                'largest pressure, that ends the rounds (friction: |F_t| / F_n of gross sliding is mu to about this).',
           tip='Relative pressure change at which the contact loop stops.'),
@@ -367,7 +369,7 @@ def _stepping(context, settings_values) -> bool:
 
 
 def _contact_features(context) -> list:
-    """Enabled contact features (rigid_contact, contact_pair) of the estimated physics."""
+    """Enabled contact features (rigid_contact, contact_pair, self_contact) of the estimated physics."""
     names = {feature.name for feature in CONTACT_FEATURES}
     return [feature for feature in context.physics_spec.features if feature.enabled and feature.type in names]
 
@@ -413,7 +415,7 @@ def _memory_estimate(settings_values, mesh, context):
                            4 * FLOAT64_CSR_ENTRY_BYTES * entries))
     width = _PAIR_ROW_WIDTH[order - 1]
     for feature in _contact_features(context):
-        if feature.type == 'contact_pair':
+        if feature.type in PAIR_FEATURES:
             rows = _PAIR_ROW_GUESS * math.sqrt(float(mesh.n_elements))
             host_items.append((f"nonlinear solid: contact pair '{feature.name}' node-row slots (host int32, guess)",
                                int(rows * width * width * INT32_BYTES)))
@@ -447,7 +449,7 @@ def _time_estimate(settings_values, mesh, context):
     items = [te.TimeItem('nonlinear solid: Newton assembly (material model, internal force, tangent)', 'iteration',
                          iterations, 'guess', (te.HostStream(iteration_bytes), te.PythonCalls(_POINT_CALLS)),
                          per_step=stepping, counter=('solvers', context.name, 'counters', 'newton_iterations'))]
-    pairs = any(feature.type == 'contact_pair' for feature in _contact_features(context))
+    pairs = any(feature.type in PAIR_FEATURES for feature in _contact_features(context))
     if pairs:   # changed candidates at the start of an increment (the first pattern is built with the model)
         block_entries = (6 * order) ** 2 * elements
         rebuild_bytes = (FEM_ASSEMBLY_BYTES_PER_COO * block_entries
@@ -499,7 +501,7 @@ NONLINEAR_SOLID = PhysicsType(
                 'fixed sparse pattern and recursive halving of failed increments; contact '
                 '(penalty or augmented Lagrangian, optional Coulomb friction) with rigid moving planes, discs and '
                 'bores (rigid_contact) and between bodies of the physics (contact_pair: mortar, bodies apart by a '
-                'void clearance); pressure that follows the deformed surface (pressure_load); stationary: load_steps '
+                'void clearance; self_contact: an outline against itself); pressure that follows the deformed surface (pressure_load); stationary: load_steps '
                 'increments; time_dependent: quasi-static steps (history, creep) or implicit dynamics with the '
                 'consistent mass and Rayleigh damping (Newmark average acceleration, generalized-alpha). Outputs: '
                 'u (nodal), v (dynamics), Cauchy stress, von Mises, '
@@ -511,7 +513,7 @@ NONLINEAR_SOLID = PhysicsType(
                 '(cycle_fatigue, stress_fatigue, history_fatigue). A coupled time_dependent run uses '
                 'the temperature of the heat physics one step earlier (first order in the time step); the coupling '
                 'solid_heat_inelastic_work returns the heat of the inelastic work. Not here: plane '
-                'stress, self-contact, polygon obstacles, anisotropic elasticity of the inelastic and '
+                'stress, polygon obstacles, anisotropic elasticity of the inelastic and '
                 'hyperelastic laws (solid_mechanics covers the linear small-strain '
                 'studies, its geometric_nonlinearity the elastic large-deflection statics).',
     settings=_SETTINGS,
@@ -538,6 +540,7 @@ NONLINEAR_SOLID = PhysicsType(
 
 def _selftest_cases():
     from .selftests_contact import CONTACT_CASES
+    from .selftests_self_contact import SELF_CONTACT_CASES
     from .selftests_fatigue import FATIGUE_CASES
     from .selftests_inelastic_laws import INELASTIC_LAW_CASES
     from .selftests_nonlinear_materials import NONLINEAR_MATERIAL_CASES
@@ -546,9 +549,9 @@ def _selftest_cases():
     from .selftests_pressure_load import PRESSURE_LOAD_CASES
     from .selftests_stress_measures import NONLINEAR_STRESS_MEASURE_CASES
     from .selftests_viscoelastic_time import VISCOELASTIC_TIME_CASES
-    return (NONLINEAR_SOLID_CASES + CONTACT_CASES + NONLINEAR_THERMAL_CASES + NONLINEAR_STRESS_MEASURE_CASES
-            + INELASTIC_LAW_CASES + FATIGUE_CASES + VISCOELASTIC_TIME_CASES + PRESSURE_LOAD_CASES
-            + NONLINEAR_MATERIAL_CASES)
+    return (NONLINEAR_SOLID_CASES + CONTACT_CASES + SELF_CONTACT_CASES + NONLINEAR_THERMAL_CASES
+            + NONLINEAR_STRESS_MEASURE_CASES + INELASTIC_LAW_CASES + FATIGUE_CASES + VISCOELASTIC_TIME_CASES
+            + PRESSURE_LOAD_CASES + NONLINEAR_MATERIAL_CASES)
 
 
 def register(registry):

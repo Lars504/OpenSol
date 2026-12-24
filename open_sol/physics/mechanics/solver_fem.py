@@ -2,7 +2,8 @@
 industry-standard quadratic) or P1 elements on the solid window elements, isoparametric on curved boundaries; plane
 strain / plane stress / generalized plane strain or axisymmetric (r, z) whole rings; isotropic or anisotropic c_ij
 (stiffness.ElementStiffness, per element: D12), thermal strain, initial stress, supports, tractions on outer faces /
-lines, body forces; one factor of K per assembly (system_fem.ElasticFEMSystem); vibration modes (modal.solve_modes; a
+lines / object outlines, pressure along the normal (edge_pressure.py), body forces; one factor of K per
+assembly (system_fem.ElasticFEMSystem); vibration modes (modal.solve_modes; a
 loss factor: damped modes; stress stiffening: K + K_sigma of the static state; a free body about a target > 0; an
 elastic PML ring: radiation Q; an azimuthal order m >= 1 of the axisymmetric solid) and the elastic frequency response
 with complex probes / reactions per frequency; strain / kinetic energy densities. Geometric nonlinearity
@@ -42,6 +43,7 @@ from .brillouin_drive import SolidDriveInputs
 from .frequency_response import REACTION_WORK, FrequencyPoint
 from .gas_film import FilmGeometry, harmonic_system
 from .guided_modes import with_group_velocities
+from .edge_pressure import EdgePressures, surface_edges
 from .generalized_plane_strain import (BENDING_TERMS, condition_matrix, condition_targets, strain_term_values,
                                        terms_about_origin)
 from .materials import (DENSITY_SCHEMA, EXPANSION_ARRAYS, LOSS_ARRAYS, MECHANICAL_SCHEMA, PRESTRESS_ARRAYS,
@@ -327,6 +329,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         self._element_dofs = None                    # P0 map of the input / material fields (fem_field)
         self._body_force = np.zeros((n_elements, COMPONENTS))   # applied [N/m^3] per element
         self._tractions = []                         # [(mesh edges, t_x, t_y)] of the features
+        self._pressures = EdgePressures(self)        # along the normal (add_edge_pressure)
         self.squeeze_films = []                      # gas_film.GasFilm runtimes (gas_film.GasFilmSolver)
         self._coupled_traction = None                # (mesh edges, t_x, t_y per mesh edge) of set_coupled_traction
         self._stiffness = None                       # host ElementStiffness of the last assembly (every element)
@@ -804,6 +807,15 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         self._hold_axial(ids, u_z)
         return system.hold(ids, u_x, u_y, u_z)
 
+    def hold_outline(self, edges, u_x=None, u_y=None, u_z=None):
+        """hold_face on the dofs of an object's outline (mesh edges; those in an absorbing ring or on a periodic side
+        left out: edge_pressure.surface_edges); returns the held dof mask."""
+        if u_z not in (None, 0.0) and not self.azimuthal_order:
+            raise ValueError(f'hold_outline: u_z (U_phi) needs an azimuthal order >= 1 to be held != 0, got {u_z!r}')
+        ids = self.system.global_ids_of_edges(surface_edges(self, edges))
+        self._hold_axial(ids, u_z)
+        return self.system.hold(ids, u_x, u_y, u_z)
+
     def hold_cells(self, mask, u_x=0.0, u_y=0.0, u_z=0.0):
         """Hold components [m] (None = free; u_z = u_phi of an azimuthal order m >= 1, any value there, else only None
         or 0) on every dof of the window elements under the element mask (n_elements,); a value may be a callable of
@@ -841,6 +853,20 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         self._loads_dirty = True
         if self.prestressed:   # a loaded static state (K_sigma / K_T, the harmonic factor keyed on it) follows the loads
             self._prestress = None
+
+    def add_edge_pressure(self, edges, pressure: float) -> None:
+        """Add a pressure p [Pa] pushing into the solid, along its undeformed normal, on the mesh edges with the solid on
+        exactly one side (edge_pressure.py; ValueError at the load assembly when none is left); an entry on the same
+        edges takes the sum, as in add_edge_traction."""
+        self._pressures.add(edges, pressure)
+        self._loads_dirty = True
+        if self.prestressed:   # as add_edge_traction
+            self._prestress = None
+
+    def loaded_edges(self) -> list:
+        """The mesh edges of every applied traction and pressure, one array per load (also a load that is 0 now: it may
+        follow the time or a sweep)."""
+        return [entry[0] for entry in (*self._tractions, *self._pressures.entries)]
 
     def set_held_values(self, dof_mask, u_x=None, u_y=None, u_z=None) -> None:
         """Set the held values [m] (None = unchanged) on a hold's dof mask (n_global, components) in place: the held set
@@ -970,6 +996,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         known = KnownTractions(dofs, system.unknown)
         for edges, t_x, t_y in self._tractions:   # an edge listed twice in one traction counts twice
             known.add_traction(edges, (t_x, t_y))
+        for edges, pressure in self._pressures.entries:
+            known.add_pressure(self._pressures.exposed(edges)[0], pressure)
         if self._coupled_traction is not None:
             edges, t_x, t_y = self._coupled_traction
             known.add_traction(edges, np.stack([t_x, t_y], axis=1))
@@ -2010,8 +2038,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         if self.azimuthal_order:
             coupled = (np.any(_host(self.fields.body_force_x)[self._solid] != 0.0)
                        or np.any(_host(self.fields.body_force_y)[self._solid] != 0.0))
-            if (any(t_x or t_y for _, t_x, t_y in self._tractions) or self._body_force[self._solid].any() or coupled
-                    or self._coupled_traction is not None):
+            if (any(t_x or t_y for _, t_x, t_y in self._tractions) or self._pressures.loaded
+                    or self._body_force[self._solid].any() or coupled or self._coupled_traction is not None):
                 raise ValueError(f'{self._label()}: azimuthal order {self.azimuthal_order}: cos(m phi) tractions and '
                                  'body forces are not modelled; drive the frequency response by prescribed '
                                  'displacements')
@@ -2019,6 +2047,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         load = np.zeros(COMPONENTS * dofs.n_dofs)
         for edges, t_x, t_y in self._tractions:
             load += assemble_edge_traction(dofs, edges, t_x, t_y, axisymmetric=axisymmetric)
+        self._pressures.add_load(load)
         if self._coupled_traction is not None:
             load += assemble_edge_traction(dofs, *self._coupled_traction, axisymmetric=axisymmetric)
         coupled = np.stack([_host(self.fields.body_force_x), _host(self.fields.body_force_y)], axis=1)

@@ -102,6 +102,7 @@ from .materials import (DENSITY_SCHEMA, LOSS_ARRAYS, MECHANICAL_SCHEMA, OPTIONAL
                         OPTIONAL_TED_SCHEMA,
                         OPTIONAL_VISCOELASTIC_SCHEMA, PIEZO_ARRAYS, PIEZO_DEFAULTS, PRESTRESS_ARRAYS,
                         SHEAR_PHOTOELASTIC_SCHEMA, SOLVER_PRECISIONS, STIFFNESS_TENSOR_ARRAYS)
+from .edge_pressure import surface_edges
 from .definition_piezo import (ELECTRODE_FEATURE_NAMES, ELECTRODE_FEATURES_2D, ELECTRODE_SIGNAL, coupled_memory_items,
                                electrode_issues_2d, triangle_piezo_issues)
 from .piezo import PIEZO_COMPONENTS
@@ -151,6 +152,8 @@ _HELD_COMPONENT_NAMES = ('x', 'y', 'z')   # held components of the displacement 
 _HELD_DISPLACEMENTS = ('u_x', 'u_y', 'u_z')
 _AZIMUTHAL_LOAD_FEATURES = ('boundary_load', 'segment_load', 'body_force')   # refused in a frequency response at m >= 1
 _PLANE_TRACTIONS = ('t_x', 't_y')
+_SURFACE_LOADS = _PLANE_TRACTIONS + ('pressure',)   # boundary_load
+_OUTLINE_FEATURES = ('fixed', 'displacement', 'boundary_load')   # also on object outlines (triangle meshes)
 _PLANE_BODY_FORCES = ('f_x', 'f_y')
 # probe quantities: the outputs, the energy densities (triangles) and the rates of a dynamic solid (triangles)
 _PROBE_INFOS = {**SolidRenderer.field_infos, **DYNAMIC_FIELD_INFOS_2D}
@@ -423,6 +426,8 @@ _U_PHI_PARAM = replace(
          'translation by X along x (phi = 0) is u_x = X, u_z = -X at m = 1. Empty leaves it free.',
     tip='Only with an azimuthal order of 1 or more: the displacement around the axis. Empty leaves it free.')
 _FACE_ONLY_TEXT = 'Outer faces only (on an object boundary use Fixed (domain)); every node of the face, corners included.'
+_OUTLINE_TEXT = ('Outer faces, on a triangle mesh also domain objects (every node of their outline, e.g. the wall of a '
+                 'hole); a rectangular-cell mesh refuses objects (Fixed (domain) holds a region there).')
 
 
 # ---- feature apply / result callbacks (worker thread, GPU) ----
@@ -432,9 +437,16 @@ def _support(solver, feature_spec, mask):
 
 
 def _apply_fixed(ctx, solver, feature_spec, values, selection):
-    """u = 0 on the selected outer faces (u_z too in a guided modal solve)."""
-    return _support(solver, feature_spec, union_masks([solver.hold_face(face, 0.0, 0.0, u_z=0.0)
-                                                       for face in selection.outer_faces]))
+    """u = 0 on the selected outer faces and (triangles) object outlines (u_z too in a guided modal solve)."""
+    return _support(solver, feature_spec, _hold_selection(ctx, solver, selection, 0.0, 0.0, 0.0))
+
+
+def _hold_selection(ctx, solver, selection, u_x, u_y, u_z):
+    """Held dof mask of the selected outer faces and (triangles) the outlines of the selected objects."""
+    masks = [solver.hold_face(face, u_x, u_y, u_z=u_z) for face in selection.outer_faces]
+    if selection.objects:
+        masks.append(solver.hold_outline(ctx.boundary_edges(selection.objects), u_x, u_y, u_z))
+    return union_masks(masks)
 
 
 def _apply_roller(ctx, solver, feature_spec, values, selection):
@@ -446,10 +458,9 @@ def _apply_roller(ctx, solver, feature_spec, values, selection):
 
 def _apply_displacement(ctx, solver, feature_spec, values, selection):
     """Prescribed u_x and / or u_y (None = free; u_z = U_phi of an azimuthal order m >= 1, validated) on the selected
-    outer faces; the held values follow a reused sweep build (triangle meshes), values of t the time steps."""
+    outer faces and (triangles) object outlines; the held values follow a reused sweep build (triangle meshes), values of t the time steps."""
     values, functions = time_values(ctx, values, _HELD_DISPLACEMENTS)
-    held = union_masks([solver.hold_face(face, values['u_x'], values['u_y'], u_z=values['u_z'])
-                        for face in selection.outer_faces])
+    held = _hold_selection(ctx, solver, selection, values['u_x'], values['u_y'], values['u_z'])
     _follow_held(ctx, solver, feature_spec, values, functions, held)
     return _support(solver, feature_spec, held)
 
@@ -489,22 +500,30 @@ def _held_value(parameters, value):
 
 
 def _apply_boundary_load(ctx, solver, feature_spec, values, selection):
-    """Traction on the selected outer faces; follows a reused sweep build (triangle meshes: the change merges into the
-    faces' traction entry); values of t follow the time steps (triangles)."""
-    def add_traction(t_x, t_y):
+    """Traction and pressure on the selected outer faces and (triangles) object outlines; follows a reused sweep build
+    (triangles: the change merges into the entry of the same edges); values of t follow the time steps (triangles). An
+    outer face is straight, so its pressure p is the traction -p along the face's outward axis on both mesh kinds."""
+    outline = surface_edges(solver, ctx.boundary_edges(selection.objects)) if selection.objects else None
+
+    def add_load(t_x, t_y, pressure):
         for face in selection.outer_faces:
-            solver.add_face_traction(face, t_x, t_y)
-    values, functions = time_values(ctx, values, _PLANE_TRACTIONS)
-    add_traction(values['t_x'], values['t_y'])
-    _follow_traction(ctx, solver, feature_spec, values, functions, add_traction)
+            traction = [t_x, t_y]
+            traction[_COMPONENT_NAMES.index(face[0])] += pressure if face.endswith('_lo') else -pressure
+            solver.add_face_traction(face, *traction)
+        if outline is not None:
+            solver.add_edge_traction(outline, t_x, t_y)
+            if pressure:
+                solver.add_edge_pressure(outline, pressure)
+    values, functions = time_values(ctx, values, _SURFACE_LOADS)
+    add_load(*(values[name] for name in _SURFACE_LOADS))
+    _follow_loads(ctx, solver, feature_spec, values, functions, add_load, _SURFACE_LOADS)
     return None
 
 
-def _follow_traction(ctx, solver, feature_spec, values, functions, add_traction):
+def _follow_loads(ctx, solver, feature_spec, values, functions, add_load, names):
     """Values of t: the FEM solid adds their changes per step (definition_dynamics); else the reused-sweep follower."""
-    if not follow_time_loads(solver, functions, _PLANE_TRACTIONS, values, add_traction,
-                             f"feature '{feature_spec.name}'"):
-        follow_load(ctx, solver, feature_spec, values, _PLANE_TRACTIONS, add_traction)
+    if not follow_time_loads(solver, functions, names, values, add_load, f"feature '{feature_spec.name}'"):
+        follow_load(ctx, solver, feature_spec, values, names, add_load)
 
 
 def _apply_segment_load(ctx, solver, feature_spec, values, selection):
@@ -523,7 +542,7 @@ def _apply_segment_load(ctx, solver, feature_spec, values, selection):
                 solver.add_segment_traction((x0, y0), (x1, y1), t_x, t_y)
     values, functions = time_values(ctx, values, _PLANE_TRACTIONS)
     add_traction(values['t_x'], values['t_y'])
-    _follow_traction(ctx, solver, feature_spec, values, functions, add_traction)
+    _follow_loads(ctx, solver, feature_spec, values, functions, add_traction, _PLANE_TRACTIONS)
     return None
 
 
@@ -724,9 +743,9 @@ def _segment_plane_issues(vctx, physics_spec, own_mirrors):
 
 
 def _held_components(vctx, feature):
-    """[(face, component)] an enabled support feature holds on outer faces ([('domain', 'x'), ('domain', 'y')] for
-    fixed_domain, per set component for prescribed_displacement_domain); [] when its values or selection do not resolve
-    (reported elsewhere)."""
+    """[(face or object, component)] an enabled support feature holds on outer faces and object outlines ([('domain',
+    'x'), ('domain', 'y')] for fixed_domain, per set component for prescribed_displacement_domain); [] when its values or
+    selection do not resolve (reported elsewhere)."""
     if feature.type == 'fixed_domain':
         return [('domain', 'x'), ('domain', 'y')]
     if feature.type == SPRING_FEATURE:
@@ -741,6 +760,8 @@ def _held_components(vctx, feature):
         faces = [entity for entity in expand_entities(vctx.spec, feature.selection) if entity in FACES]
     except (ValueError, TypeError):
         return []
+    if feature.type in _OUTLINE_FEATURES:
+        faces += vctx.objects(feature.selection)
     if feature.type == 'fixed':
         return [(face, component) for face in faces for component in _COMPONENT_NAMES]
     if feature.type in ROLLER_FEATURES:
@@ -796,7 +817,7 @@ def _support_issues(vctx, physics_spec, path, axial_wavenumber=None, guided_by_s
                             f'no support holds u_{free}, so the solid can slide along {free}: add a Roller on a '
                             f"{free}_lo / {free}_hi face, a Fixed face or a Displacement with u_{free} set"))
     for (face, component), names in sorted(holders.items()):
-        if face != 'domain' and len(names) > 1:
+        if face in FACES and len(names) > 1:
             issues.append(Issue('warning', path,
                                 f"u_{component} on outer face {face} is held by features {', '.join(names)}; the last "
                                 f"one ('{names[-1]}') sets its value"))
@@ -961,6 +982,16 @@ def _tensor_probe_issues(physics_spec):
             for feature in physics_spec.features
             if feature.enabled and feature.type == 'solid_probe'
             and feature.params.get('component') in ENERGY_DENSITY_FIELDS]
+
+
+def _tensor_outline_issues(vctx, physics_spec):
+    """Rectangular-cell mesh: an error per support or load on an object outline (triangle meshes only)."""
+    return [Issue('error', feature_path(physics_spec, feature),
+                  f"{feature.type} on the outline of an object ({', '.join(vctx.objects(feature.selection))}) needs a "
+                  "triangle mesh (MeshSpec kind 'triangles'); on this rectangular-cell mesh select outer faces (inside "
+                  'the domain: Fixed (domain) holds an object, a segment load acts on a drawn line)')
+            for feature in physics_spec.features
+            if feature.enabled and feature.type in _OUTLINE_FEATURES and vctx.objects(feature.selection)]
 
 
 def _pml_issues(vctx, physics_spec, settings_values, path, triangles):
@@ -1181,6 +1212,7 @@ def _validate_solid(vctx, physics_spec, settings_values):
     else:
         issues.extend(cg_solver_issues(vctx, physics_spec, path))
         issues.extend(_tensor_probe_issues(physics_spec))
+        issues.extend(_tensor_outline_issues(vctx, physics_spec))
         element_name = 'bilinear'
     issues.extend(drive_issues)
     issues.extend(material_issues(vctx, physics_spec, path, SOLID_TYPE_NAME, element_name, tensor=True,
@@ -2442,9 +2474,9 @@ _FREQUENCY_PROBE_2D = replace(_FREQUENCY_PROBE_BASE, description=_FREQUENCY_PROB
 
 # ---- type ----
 _FEATURES = (
-    FeatureType('fixed', 'Fixed', 'boundary_condition', 'boundary', allow_interior=False, result_kind='table',
-                summary='Clamps the selected domain edges: they cannot move in any direction.',
-                description=f'u_x = u_y = 0 (and u_z of guided modes). {_FACE_ONLY_TEXT} {_SUPPORT_RESULT_TEXT}',
+    FeatureType('fixed', 'Fixed', 'boundary_condition', 'boundary', result_kind='table',
+                summary='Clamps the selected edges: they cannot move in any direction.',
+                description=f'u_x = u_y = 0 (and u_z of guided modes). {_OUTLINE_TEXT} {_SUPPORT_RESULT_TEXT}',
                 apply=_apply_fixed, result=_support_result, grids=_BOTH_GRIDS),
     FeatureType('roller', 'Roller', 'boundary_condition', 'boundary', allow_interior=False, result_kind='table',
                 summary='Lets the selected domain edges slide along themselves but not move away from or into the '
@@ -2481,14 +2513,14 @@ _FEATURES = (
                                            'em_fdfd_bor optics a mirror plane without a pec / pmc optical wall')
                             + f' {_SUPPORT_RESULT_TEXT}',
                 apply=_apply_roller, result=_support_result, validate=_validate_symmetry, grids=_BOTH_GRIDS),
-    FeatureType('displacement', 'Displacement', 'boundary_condition', 'boundary', allow_interior=False,
+    FeatureType('displacement', 'Displacement', 'boundary_condition', 'boundary',
                 params=timed(following((displacement_param('u_x', 'x'), displacement_param('u_y', 'y'),
                                         _U_PHI_PARAM))),
                 result_kind='table',
-                summary='Moves the selected domain edges by a given displacement, for example to stretch a sample.',
+                summary='Moves the selected edges by a given displacement, for example to stretch a sample.',
                 description='Prescribed u_x and / or u_y (and u_z = U_phi of an azimuthal_order m >= 1); an empty '
                             'component stays free (all empty: validation error; u_z of guided modes free). A later '
-                            f'support on the same component sets its value (warning). {_FACE_ONLY_TEXT} '
+                            f'support on the same component sets its value (warning). {_OUTLINE_TEXT} '
                             f'{_SUPPORT_RESULT_REF}',
                 apply=_apply_displacement, result=_support_result, validate=_validate_displacement,
                 grids=_BOTH_GRIDS),
@@ -2523,7 +2555,7 @@ _FEATURES = (
                             f'component sets its value. {_SUPPORT_RESULT_REF}',
                 apply=_apply_prescribed_displacement_domain, result=_support_result, validate=_validate_displacement,
                 grids=(TRIANGLE_MESH,)),
-    FeatureType('boundary_load', 'Boundary load', 'boundary_condition', 'boundary', allow_interior=False,
+    FeatureType('boundary_load', 'Boundary load', 'boundary_condition', 'boundary',
                 params=timed(following((Param('t_x', 'float', 0.0, label='Traction x', unit='Pa',
                               help='Along +x (a pressure p pushing into x_hi: t_x = -p).',
                               tip='Force per area along x on the face; on the right edge a negative value pushes '
@@ -2531,11 +2563,24 @@ _FEATURES = (
                         Param('t_y', 'float', -1e6, label='Traction y', unit='Pa',
                               help='Along +y (a pressure p on y_hi: t_y = -p). Typical 1e5-1e8.',
                               tip='Force per area along y on the face; on the top edge a negative value presses down.'
-                                  '\n\nTypical 0.1 to 100 MPa.')))),
-                summary='Applies a force per area on the selected domain edges.',
-                description='Traction (t_x, t_y) in model axes (not the face normal) on outer faces as consistent nodal '
-                            'forces, per m of depth (axisymmetric: whole rings in N; x_hi the cylinder r = R, a y face '
-                            'the annulus). Several add; on a held component it only enters the reaction.',
+                                  '\n\nTypical 0.1 to 100 MPa.'),
+                        Param('pressure', 'float', 0.0, label='Pressure', unit='Pa',
+                              help='Along the inward normal of the surface at every point (p > 0 pushes into the '
+                                   'solid), added to t_x, t_y: set t_y = 0 for a pressure alone. On an object: only '
+                                   'the edges of its outline with the solid on exactly one side (a hole: its wall); '
+                                   'undeformed normals and lengths, also with geometric_nonlinearity (a dead load, no '
+                                   'follower).',
+                              tip='Presses perpendicular to the surface everywhere, also on the curved wall of a '
+                                  'hole. Positive pushes into the solid.\n\nSet the tractions to 0 for a pressure '
+                                  'alone.')))),
+                summary='Applies a force per area or a pressure on the selected edges.',
+                description='Traction (t_x, t_y) in model axes plus a pressure along the inward normal on outer faces '
+                            'as consistent nodal forces, per m of depth (axisymmetric: whole rings in N; x_hi the '
+                            'cylinder r = R, a y face the annulus); on a triangle mesh also on domain objects (their '
+                            'outline: a traction between two solid elements is a line force on both, a pressure skips '
+                            'those edges and is a build error with no other; a rectangular-cell mesh refuses objects). '
+                            'With quadratic elements the normal and length are those of the curved outline at every '
+                            'point. Several add; on a held component it only enters the reaction.',
                 apply=_apply_boundary_load, grids=_BOTH_GRIDS),
     FeatureType('segment_load', 'Boundary load (segment)', 'boundary_condition', 'line', object_kinds=('line',),
                 params=timed(following((Param('t_x', 'float', 0.0, label='Traction x', unit='Pa',
@@ -2852,6 +2897,7 @@ def _selftest_cases(registry):
     from .selftests_prestress_string import PRESTRESS_STRING_CASES
     from .selftests_reduced_sweep import REDUCED_SWEEP_CASES
     from .selftests_segment_load import SEGMENT_LOAD_CASES
+    from .selftests_edge_pressure import EDGE_PRESSURE_CASES
     from .selftests_stress_measures import STRESS_MEASURE_CASES
     from .selftests_quantum import QUANTUM_BATH_CASES
     from .selftests_thermoelastic import THERMOELASTIC_CASES
@@ -2879,7 +2925,7 @@ def _selftest_cases(registry):
             + REDUCED_SWEEP_CASES + ELECTROMECHANICAL_CASES + GAS_FILM_2D_CASES
             + THERMOELASTIC_CASES + QUANTUM_BATH_CASES + BLOCH_2D_CASES + VISCOELASTIC_CASES + BRILLOUIN_DRIVE_CASES
             + BRILLOUIN_SPECTRUM_CASES + BRILLOUIN_TENSOR_CASES + BUCKLING_CASES + DYNAMICS_CASES_2D
-            + STRESS_MEASURE_CASES
+            + STRESS_MEASURE_CASES + EDGE_PRESSURE_CASES
             + ELECTROSTATIC_BIAS_CASES
             + INTERFACE_LAYER_CASES
             + ERROR_INDICATOR_CASES

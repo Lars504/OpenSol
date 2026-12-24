@@ -152,9 +152,9 @@ class _Triangles:
         return element_areas(self.solid.system.dofs, self.solid.axisymmetric)
 
     def loaded_facets(self) -> list:
-        """(edges, their elements (k, 2)) of the applied tractions."""
+        """(edges, their elements (k, 2)) of the applied tractions and pressures."""
         pairs = self.solid.domain.mesh.edge_elements
-        return [(edges, pairs[np.asarray(edges, dtype=np.int64)]) for edges, _, _ in self.solid._tractions]
+        return [(edges, pairs[edges]) for edges in self.solid.loaded_edges()]
 
 
 class _Tetrahedra(_Triangles):

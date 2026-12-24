@@ -557,8 +557,12 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   back to double for good. A self-test needing a double cuDSS factor pins a cudss node.
 - solid_fem_kirsch sets h_min: the default dx / 100 floored the hole sizes (1 % low stresses).
 - An x / y body force is one centroid value per element (`ctx.eval_field`), so it caps P2 convergence at O(h^2)
-  (sphere_breathing_viscoelastic_frequency_response); in 2D no load is normal to a curved boundary (tractions in model
-  axes; the 3D boundary_load has `pressure`).
+  (sphere_breathing_viscoelastic_frequency_response).
+- Pressure along the normal (`edge_pressure.py`, `boundary_load` `pressure`; the 3D rule in 2D): kept beside the
+  tractions, applied only on edges with the solid on exactly one side, with the undeformed normal. A rule that asks where
+  a load acts reads `solver.loaded_edges()`, not `_tractions`. On an outer face both meshes turn it into a traction.
+  `fixed`, `displacement` and `boundary_load` take object outlines on triangles only (`_tensor_outline_issues`);
+  `surface_edges` drops the edges on periodic sides and inside an absorbing ring; tractions act on interior edges too.
 - Elastic PML ring (`pml2d.py` header): eigenfrequency and frequency_response, one stretch at 2 pi target_frequency in
   both (a sweep's reference: validation infos / warns on the reflection R^(f_min / target) below it). Every pencil
   term of the ring is stretched through `ElasticFEMSystem.stretch_arguments` (K via `_pencil_stiffness`, K_sigma,
@@ -983,6 +987,13 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   MAX_MASTERS_PER_NODE bounds the node rows (distinct dofs of a node's candidate pairs): strongly graded meshes need an
   explicit search_distance, and so does an outline with long edges far from the contact (the default margin follows
   the longest outline edge). Outline edges along a thin clearance can be about half the requested size.
+- Self-contact (`self_contact.py`, feature self_contact, 2D only): `MortarContactPair` with one edge set as slave and
+  master. Each opposing edge pair is used in one direction (rank along the outline, slave = lower), never both: two
+  directions constrain one gap twice. `_select_pairs` also drops shared-node neighbours and wall pairs (each edge behind
+  the other: the two faces of a thin wall have opposed normals too); an accepted overlap beyond `_THROUGH` raises, since
+  the next search would read it as a wall. The outline's origin moves only until the first touch (multipliers sit on
+  the slave nodes). P2 cover is frozen within a Newton solve and settled by the rounds (live cover flips at slot ends
+  and costs iterations). Faces that land all at once (seen on a flat elliptic hole, P2) take many step cuts.
 - Mortar segments: a slave segment is cut by the master segment ends projected along the averaged master vertex
   normals, except at a master corner (normals more than 30 deg apart), which keeps each edge's own normal (an averaged
   corner normal tilts the end and puts a 6e-5 relative pressure error on a patch). P2 corner basis functions are
@@ -1029,13 +1040,18 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - 3D contact points are the face nodes with lumped area weights (P2: A / 12 corners, A / 4 edge nodes, not the
   consistent 0 / A / 3: inert corners would leave the front unconstrained); pressure_max is the recovered corner
   pressure, so the P2 corner / edge split never reads as an oscillation.
-- 3D contact follows the 2D contact protocol: `RigidPlaneContact3D` (contact3d.py; disc / bore are 2D only) and
+- 3D contact follows the 2D contact protocol: `RigidPlaneContact3D` (contact3d.py, planes and round shapes) and
   `MortarContactPair3D` (contact_pair3d.py, search and clipping in contact_search3d.py; `groups` = the pair blocks, then
   the slave-vertex rows by width). `groups` hold SCALAR dofs (block 3; 2D: vector dofs), blocks are 3 r wide; springs
   and interface layers on the `contacts` list follow the same rule (interface_terms). A pair makes the pattern come from
   all groups (`coupling_groups`) and lets `set_extra_groups` rebuild it. Features: definition_contact3d.
 - 3D friction is a vector return map (`coulomb_return_3d`, frozen bound): its tangent is symmetric in slip too (D = (b /
   |q_trial|)(I - e e^T)), so no unsymmetric factorisation; the pressure dependence of the bound stays with the rounds.
+- 3D round obstacles (`round_obstacles3d.py`: sphere, socket, cylinder, bore): the friction force is J^T q of a slip
+  vector w(y), never a traction projected afterwards: only the gradient of a potential of w keeps the tangent symmetric.
+  `accept` carries lambda_T to the new tangent plane; `tangential` and the record's 'traction' are in the coordinates
+  of w ('friction' is the vector on the solid). A pressed point beyond a quarter turn round a sphere in one increment is
+  a step cut (ContactSearchStale). F_n / F_t of round shapes are sums of nodal sizes, of a plane the parts of the sum.
 - 3D pairs: multipliers sit on the slave face VERTICES (linear hats) for P1 and P2, and the mean gap divides by the
   COVERED weight, not the lumped one: a partly covered vertex keeps the pressure of its covered part (2D switches such
   nodes off). Slip and friction vectors live in the master's reference tangent plane; `accept` carries lambda_T over.

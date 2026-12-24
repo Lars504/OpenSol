@@ -192,12 +192,9 @@ class KnownTractions:
         """(k, r, d) nominal contact tractions at the trace nodes (P2 faces: at the corners)."""
         pressure, friction = contact.state['pressure'], contact.state['traction']
         if self.dimension == 3:
-            if contact.shape != 'plane':
-                raise ValueError(f"contact '{contact.name}': the error indicator knows 3D contact with planes only, "
-                                 f'not {contact.shape!r}')
-            nodal = pressure[..., None] * contact.normal
-            if contact.friction > 0.0:
-                nodal = nodal + friction
+            nodal = pressure[..., None] * contact.surface_normals(self.displacement, t)
+            if contact.friction > 0.0:   # round shapes keep 'traction' in slip coordinates, 'friction' in space
+                nodal = nodal + (contact.state['friction'] if contact.curved else friction)
             if self.dofs.order == 1:
                 return nodal
             corners = contact.local[:, :3]

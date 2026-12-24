@@ -3,7 +3,7 @@ nonlinear_solid.NonlinearSolidPhysics (its Newton, step halving, augmented-Lagra
 generalised-alpha marching and commit) on vector Lagrange P1 / P2 tetrahedra with the full F (constitutive.py, 9 rows):
 linear elastic, neo-Hookean, Mooney-Rivlin, J2 plasticity, Norton / Garofalo creep, every other law of
 constitutive.LAWS alike, a law per element group with thermal strain (material_points.py); contact of mesh faces with
-rigid planes (contact3d.py) and between bodies (contact_pair3d.py), with Coulomb friction; total-Lagrangian kernels in
+rigid obstacles (contact3d.py) and between bodies (contact_pair3d.py), with Coulomb friction; total-Lagrangian kernels in
 fem.finite_strain3d on one fixed block pattern. Holds, free set, rigid-motion check, tangent factors and reactions by
 system_fem3d.ElasticFEMSystem3D on the full-mesh map (state, outputs and probes on that map; dofs of no solid element
 are neither free nor loaded). Host numpy."""
@@ -34,6 +34,7 @@ from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_lagrange_3d
 from . import constitutive
 from .anisotropic_elasticity import solid_elasticity_3d
+from .contact import CONTACT_TOLERANCE
 from .contact3d import CONTACT_TABLE_COLUMNS_3D, RigidPlaneContact3D
 from .contact_pair3d import MortarContactPair3D
 from .fatigue import FATIGUE_FIELDS, fatigue_field, record_fatigue
@@ -135,8 +136,8 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
     def __init__(self, domain, material_model='linear_elastic', material_parameters=None, discretization='quadratic',
                  stepping=False, time_integration='quasi_static', time_step=1e-3, rho_infinity=0.8, rayleigh_alpha=0.0,
                  rayleigh_beta=0.0, load_steps=1, tolerance=1e-8, max_iterations=25, max_cuts=6,
-                 contact_iterations=20, contact_tolerance=1e-4, linear_solver=None, reference_temperature=293.15,
-                 temperature_factors=None):
+                 contact_iterations=20, contact_tolerance=CONTACT_TOLERANCE, linear_solver=None,
+                 reference_temperature=293.15, temperature_factors=None):
         super().__init__(domain, material_model=material_model, material_parameters=material_parameters,
                          geometry='planar', discretization=discretization, stepping=stepping,
                          time_integration=time_integration, time_step=time_step, rho_infinity=rho_infinity,
@@ -220,12 +221,12 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
         self._dirty = True
 
     def add_contact(self, name, faces, point, normal, motion, penalty_factor, method, friction=0.0,
-                    tangential_factor=1.0) -> RigidPlaneContact3D:
-        """A rigid plane through `point` with outward normal `normal` (towards the solid), moved by motion(t) -> (dx,
-        dy, dz) [m], against the solid's mesh faces, Coulomb friction coefficient `friction`
-        (contact3d.RigidPlaneContact3D)."""
+                    tangential_factor=1.0, shape='plane', radius=None, axis=None) -> RigidPlaneContact3D:
+        """A rigid plane through `point` with outward normal `normal` (towards the solid), or a sphere, socket, cylinder
+        or bore of radius [m] about `point` (cylinder / bore: along `axis`), moved by motion(t) -> (dx, dy, dz) [m],
+        against the solid's mesh faces, Coulomb friction coefficient `friction` (contact3d.RigidPlaneContact3D)."""
         contact = RigidPlaneContact3D(name, faces, point, normal, motion, penalty_factor, method, friction=friction,
-                                      tangential_factor=tangential_factor)
+                                      tangential_factor=tangential_factor, shape=shape, radius=radius, axis=axis)
         self.contacts.append(contact)
         self._dirty = True
         return contact

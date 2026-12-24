@@ -450,8 +450,8 @@ NONLINEAR_SOLID_3D = PhysicsType(
                 'yield stress, hardening and creep rate (temperature_change '
                 'features, heat_solid_thermal_strain), total-Lagrangian Newton with the consistent tangent on one '
                 'fixed sparse pattern and recursive halving of failed increments; '
-                'contact of faces with rigid moving planes and between two bodies (mortar), penalty or augmented '
-                'Lagrangian, with Coulomb friction; pressure that follows the deformed faces (pressure_load); '
+                'contact of faces with rigid moving planes, spheres and cylinders (solid outside or inside) and '
+                'between two bodies (mortar), penalty or augmented Lagrangian, with Coulomb friction; pressure that follows the deformed faces (pressure_load); '
                 'stationary: load_steps increments; time_dependent: quasi-static steps (history, creep) or implicit '
                 'dynamics with the consistent mass and Rayleigh damping (Newmark average acceleration, '
                 'generalized-alpha). Outputs: u (nodal), v (dynamics), Cauchy stress, von Mises, principal stresses, '
@@ -491,10 +491,11 @@ NONLINEAR_SOLID_3D = PhysicsType(
 
 def _selftest_cases():
     from .selftests_contact3d import CONTACT_3D_CASES
+    from .selftests_round_contact3d import ROUND_CONTACT_3D_CASES
     from .selftests_nonlinear_solid3d import NONLINEAR_SOLID_3D_CASES
     from .selftests_pressure_load import PRESSURE_LOAD_CASES_3D
     from .selftests_stress_measures import NONLINEAR_STRESS_MEASURE_CASES_3D
-    return (NONLINEAR_SOLID_3D_CASES + CONTACT_3D_CASES + NONLINEAR_STRESS_MEASURE_CASES_3D
+    return (NONLINEAR_SOLID_3D_CASES + CONTACT_3D_CASES + ROUND_CONTACT_3D_CASES + NONLINEAR_STRESS_MEASURE_CASES_3D
             + PRESSURE_LOAD_CASES_3D)
 
 
