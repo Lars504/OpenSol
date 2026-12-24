@@ -268,6 +268,9 @@ def _check_bent(checks, results_by_name):
 # low to tip over sideways first (that needs H > 2.345 x 2 sqrt(I / A) = 1.35 thickness). Neglected: (k H)^2 = 1e-3, the
 # shear strain (2e-4), and the 16 flat pieces, (k h)^2 / 12 = 3e-3. Exact: a point before the limit is the state of the
 # ordinary static solve at its load, and the reactions grow with the load factor alone.
+# 'roof', 'roof_frame': two flat strips drawn apart, placed as a shallow roof, clamped at the eaves and joined at the
+# ridge (matching nodes), and the same roof as a plane frame: other kinematics, other elements, the same limit loads
+# within the error of 8 facets per slope, (0.5 / 8 / 0.5)^2 pi^2 / 12 = 1.3e-2 of the bending part.
 _ARCH = (1.0, 0.125)
 _ARCH_THICKNESS = 0.01
 _ARCH_HEIGHT = _ARCH_THICKNESS
@@ -286,6 +289,77 @@ _ARCH_LIMIT_HEIGHT = math.sqrt((_ARCH_HEIGHT ** 2 - _ARCH_THICKNESS ** 2 / 3.0) 
 _ARCH_LOAD = 1.5 * _arch_pressure(_ARCH_LIMIT_HEIGHT)
 
 
+_ROOF = (0.5, 0.02, 0.125)      # half span, rise, width
+_ROOF_THICKNESS = 0.01
+_ROOF_LOAD = 6e4                # N/m along the ridge: about twice its snap-through load
+_ROOF_TOLERANCE = 1.5e-2
+
+
+def _roof_specs():
+    span, rise, width = _ROOF
+    slope, study = math.hypot(span, rise), _path_study(largest_load_step=0.05)
+    pieces, gap = {'left': 0.0, 'right': 1.0}, 1.0
+    direction = {'left': (span / slope, rise / slope), 'right': (span / slope, -rise / slope)}
+    start = {'left': (0.0, 0.0), 'right': (span, rise)}
+    lines = {'eave_left': 0.0, 'ridge_left': slope, 'ridge_right': gap, 'eave_right': gap + slope}
+    clamped = dict.fromkeys(('u_x', 'u_y', 'u_z', 'theta_x', 'theta_y', 'theta_z'), True)
+    shell = ModelSpec(
+        title='Self-test: roof of two strips', domain=DomainSpec(size_x=gap + slope, size_y=width),
+        geometry=[*(GeometrySpec(name, 'rectangle', {'x0': x, 'x1': x + slope, 'y0': 0.0, 'y1': width})
+                    for name, x in pieces.items()),
+                  *(GeometrySpec(name, 'line', {'x0': x, 'y0': 0.0, 'x1': x, 'y1': width})
+                    for name, x in lines.items()),
+                  GeometrySpec('ridge', 'point', {'x': slope, 'y': 0.0})],
+        materials=[MaterialSpec('base', properties={'youngs_modulus': _YOUNGS, 'poisson_ratio': 0.0, 'rho': _RHO},
+                                selection=list(pieces))],
+        physics=[PhysicsSpec(_PHYSICS, 'shell', settings={
+            'thickness': _ROOF_THICKNESS, 'large_deflection': True}, features=[
+                *(FeatureSpec(f'place_{name}', 'patch', [name], {
+                    'drawn_x': x, 'drawn_y': 0.0, 'position_x': start[name][0], 'position_y': 0.0,
+                    'position_z': start[name][1], 'x_axis_x': direction[name][0], 'x_axis_y': 0.0,
+                    'x_axis_z': direction[name][1], 'y_axis_x': 0.0, 'y_axis_y': 1.0, 'y_axis_z': 0.0})
+                  for name, x in pieces.items()),
+                FeatureSpec('weld', 'joint', ['ridge_left', 'ridge_right']),
+                FeatureSpec('feet', 'line_constraint', ['eave_left', 'eave_right'], clamped),
+                FeatureSpec('push', 'line_load', ['ridge_left'], {'f_x': 0.0, 'f_y': 0.0, 'f_z': -_ROOF_LOAD}),
+                FeatureSpec('u', 'shell_probe', ['ridge'], {'component': 'u_z'}),
+                FeatureSpec('path', 'equilibrium_path')])],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=slope / 8.0, mesher='builtin')],
+        solver_defaults=cpu_defaults(), study=study)
+    ends = [(0.0, 0.1), (span, 0.1 + rise), (2.0 * span, 0.1)]
+    frame = ModelSpec(
+        title='Self-test: roof as a frame', domain=DomainSpec(size_x=2.0 * span, size_y=0.2),
+        geometry=[GeometrySpec(name, 'point', {'x': x, 'y': y}) for name, (x, y) in zip(('a', 'ridge', 'b'), ends)],
+        materials=[MaterialSpec('base', properties={'youngs_modulus': _YOUNGS, 'poisson_ratio': 0.0, 'rho': _RHO},
+                                selection=['all'])],
+        physics=[PhysicsSpec(_PHYSICS, 'frame', settings={'large_rotation': True}, features=[
+            FeatureSpec('beams', 'member_table', params={
+                'members': [[*a, 0.0, *b, 0.0] for a, b in zip(ends[:-1], ends[1:])], 'n_elements': 8,
+                'area': _ROOF_THICKNESS * width, 'second_moment_z': _ROOF_THICKNESS ** 3 * width / 12.0}),
+            FeatureSpec('feet', 'fixed', ['a', 'b']),
+            FeatureSpec('push', 'nodal_load', ['ridge'], {'F_y': -_ROOF_LOAD * width}),
+            FeatureSpec('u', 'frame_probe', ['ridge'], {'component': 'u_y'}),
+            FeatureSpec('path', 'equilibrium_path')])],
+        meshes=[MeshSpec(name='cells', kind='tensor', mode='uniform', dx=0.05)], solver_defaults=cpu_defaults(),
+        study=study)
+    return {'roof': shell, 'roof_frame': frame}
+
+
+def _check_roof(checks, results_by_name):
+    limits = []
+    for name in ('roof', 'roof_frame'):
+        table, columns = _columns(results_by_name[name])
+        limits.append(table['limit_load_factors'])
+        checks.add(f'{name}: a maximum and a minimum', len(limits[-1]) == 2 and table['last_load_factor'] == 1.0,
+                   (limits[-1], table['ended']))
+    solver = results_by_name['roof'].session.physics[_PHYSICS]
+    checks.add('roof: matching nodes', solver._ties is None and solver._seam_nodes.size > 0,
+               int(solver._seam_nodes.size))
+    if len(limits[0]) == len(limits[1]) == 2:
+        checks.add_error('roof: limit loads of shell and frame', float(np.abs(np.subtract(*limits)).max())
+                         / limits[1][0], _ROOF_TOLERANCE)
+
+
 def _arch_specs():
     def spec(factor, study, *more):
         wave = f'sin({_ARCH_WAVE!r}*x)'
@@ -297,7 +371,7 @@ def _arch_specs():
         settings = {'surface': 'explicit', 'surface_height': f'{_ARCH_HEIGHT!r}*{wave}', 'newton_tolerance': 1e-9}
         return _shell_spec('shallow arch', _ARCH, 16, _ARCH_THICKNESS, features, study, settings,
                            {'centre': (0.5 * _ARCH[0], 0.0)})
-    return {'path': spec(1.0, _path_study(), FeatureSpec('path', 'equilibrium_path')),
+    return {**_roof_specs(), 'path': spec(1.0, _path_study(), FeatureSpec('path', 'equilibrium_path')),
             'static': spec(_ARCH_STATIC_FACTOR, StudySpec(type=STATIONARY_STUDY))}
 
 
@@ -336,6 +410,7 @@ def _check_arch(results_by_name):
     checks.add_error('reactions grow with the load', float(
         np.abs(columns['hinges_F_z'] - total * columns['load_factor']).max()) / total, _ARCH_EXACT_TOLERANCE)
     checks.add_error('total reaction', abs(total / (2.0 / _ARCH_WAVE * _ARCH[1] * _ARCH_LOAD) - 1.0), _ARCH_TOLERANCE)
+    _check_roof(checks, results_by_name)
     return checks.result()
 
 
@@ -392,7 +467,8 @@ LOAD_PATH_CASES = (
         description=('A load_path study of a hinged sine arch strip under a sine pressure, 16 cells long: limit loads '
                      f'and points against the shallow-arch solution ({_ARCH_TOLERANCE:g}), one unstable motion between '
                      'the limit points, the end exactly at the full load, the state before the maximum equal to the '
-                     f'ordinary static solve ({_ARCH_EXACT_TOLERANCE:g}), and the support reactions. error = number of '
+                     f'ordinary static solve ({_ARCH_EXACT_TOLERANCE:g}), and the support reactions; a roof of two '
+                     f'joined strips against the same frame ({_ROOF_TOLERANCE:g}). error = number of '
                      'failed sub-checks, tolerance 0.'),
         specs=_arch_specs, check=_check_arch),
     SelfTestCase(

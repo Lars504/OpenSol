@@ -1106,7 +1106,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Formulas, weights and what is left out: the module headers. eta^2 per mesh element, energies; face pairing and facets
   are `fem/indicators.edge_sides` / `indicators3d.face_sides`. Solids (triangles, tetrahedra, nonlinear solids, 3D
   bricks interior faces only) jump sigma . n, or P . N on the reference faces; plate and shell jump edge moments and
-  forces, facets paired by the dof-owning nodes (`_node_map`: a closed seam is an interior edge).
+  forces, facets paired by the dof-owning nodes (`_node_map`: a closed seam is an interior edge, a joint of shell
+  pieces one with any number of facets; lines of a joint with hanging nodes count nothing, `_left_out_edges`).
 - A new load, support or surface law on a solid must enter `KnownTractions` (add_traction / add_pressure /
   add_surface_term / add_contact), else its traction reads as an error; one that cannot be evaluated goes to `left_out`
   (that surface counts nothing, warned once). An unknown contact class raises. A new shell edge load goes to
@@ -1334,6 +1335,40 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Prestress enters modes only with prestressed_modes (K + K_sigma of the linear static state, refused past buckling) or
   large_deflection (K_T of the deformed state); the linear static solve itself never sees K_sigma. linear_buckling
   scales every load of the static state, film stress, thermal strain and voltages included, with lambda.
+
+## Shells of several pieces (`shell_patches.py`, `definition_shell_structure.py`; features patch, joint)
+- Pieces are domains of the one parameter mesh, separated by strips without material; formulas, joint rules and what is
+  refused: header of shell_patches.py. `ShellPhysics.structure` is None without patches and joints: keep that path free
+  of their cost. The two features have no `apply`: `placement` reads them in `_create`, because supports, loads and
+  probes fold onto `_node_map` while features apply. What needs the material (which elements are shell) waits for
+  `ShellStructure.check` in `_assemble`; symmetry faces are held there too (`_hold_mirrors`, one plane per piece).
+- Joints with matching nodes are `_node_map` classes (owner = the lowest node), so every solve, the Newton solver
+  included, sees one shell. `_seam_nodes` are all nodes without own dofs that copy their owner's values.
+- Joints with other nodes: `_ties` (E). Every matrix goes through `reduce_matrix` and every load vector through
+  `_tied` after its assembly; a new matrix or load that skips them leaves force on unused dofs, i.e. silently lost. Read
+  nodal values from `_expand`ed vectors only. The Newton solver assembles by itself and has no ties (refused).
+- The mesher promises no matching nodes: two lines of equal length on a uniform mesh usually match, a line inside a
+  piece or near a small gap may be split once more, and a circle is meshed by its curvature too. So hanging nodes
+  appear in ordinary models; for large_deflection leave gaps of at least the element size and keep the lines simple.
+  On curved lines hanging nodes lie off the chords; `Ties.offsets` carries them rigidly.
+- A node of a fold has one `_node_normals` (the first piece's), a corner of an element its own piece's
+  (`corner_normals`): element fields use the latter, nodal values and probes of u_normal the former.
+- Boundary selections hold faces and whole outlines; one edge of a piece is a line object (line_constraint, line_load).
+- The magnetic couplings refuse pieces placed in space (their forces are computed in the drawn plane); a new coupling
+  that uses the drawing as geometry must do the same. Slots coupled_load_x / _y / _z stay global.
+- Curved pieces: flat facets on an uneven mesh are wavy; a pressurised cylinder needs about 24 elements per quarter turn
+  for 1 % in every element (the mean is far better).
+
+## Ribs of the shell (`shell_ribs.py`; feature rib)
+- Beams on mesh edges of line objects, welded to the shell nodes with a rigid offset along the normal; element matrices
+  and section forces come from `frame.local_blocks` / `section_forces` / `frame_section` (a change of their signs or
+  arguments changes the ribs). What is exact and what is O(h^2) against the facets: header of shell_ribs.py.
+- `_rib_sums` (None without ribs) adds K and M in `_assemble` before the joints are eliminated, K_sigma in
+  `_geometric_stiffness` and the loss operator in `_loss_stiffness`: call those two, never `_geometric` or
+  `_facet_loss_stiffness`, for a total. The Newton solver has no ribs (refused); a rib there is a piece on a joint.
+- A rib on one side couples bending and stretching: in-plane supports of the shell then change its bending stiffness, and
+  the resultants N, M of the shell alone do not balance the load (the rib table has the rest). The error indicator
+  leaves out the edges under ribs.
 
 ## Layered sections of plate and shell (`laminate.py`, `definition_laminate.py`)
 - `LayerStack` (layers, thermal loads, injected temperature; falsy without a layer) and `LaminateSection` (integrals
