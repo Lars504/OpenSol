@@ -68,10 +68,10 @@ class VortexArray:
     """The vortices at one instant: positions (n, 2) [m], quanta (n,) int != 0, numbers (n,) (1-based, ascending, kept
     when others vanish), held (n,) int (vortex_pinning: FREE, SURFACE or the site that holds it), origins (n,) edge line
     that released it (-1: drawn), rests (n, 2) [m] Pinning.shake's last places of rest; hole_quanta (h,) int circulation
-    around each hole; next_number of the next new vortex. lost: [(time, 'pair' | 'edge' | 'hole', numbers)]. events: all
-    changes, [{'time' [s], 'kind': 'capture' | 'release' | 'hole_release' | 'nucleation' | 'pair' | 'edge' | 'hole',
-    'vortex': number, 'partner': number of the other of a pair, 'site' or 'hole': 1-based (no site: held by the rough
-    surface)}]."""
+    around each hole; next_number of the next new vortex; quanta_of {number: quanta} of every one that ever was. lost:
+    [(time, 'pair' | 'edge' | 'hole', numbers)]. events: all changes, [{'time' [s],
+    'kind': 'capture' | 'release' | 'hole_release' | 'nucleation' | 'pair' | 'edge' | 'hole', 'vortex': number,
+    'partner': number of the other of a pair, 'site' or 'hole': 1-based (no site: held by the rough surface)}]."""
     _ROWS = ('positions', 'quanta', 'numbers', 'held', 'origins', 'rests')
 
     def __init__(self, positions, quanta, hole_quanta=()):
@@ -84,19 +84,21 @@ class VortexArray:
         self.rests = np.full((count, 2), np.nan)
         self.hole_quanta = np.array(hole_quanta, dtype=np.int64).reshape(-1)
         self.next_number = count + 1
+        self.quanta_of = dict(zip(self.numbers.tolist(), self.quanta.tolist()))
         self.lost, self.events = [], []
 
     def copy(self) -> 'VortexArray':
         other = VortexArray(self.positions, self.quanta, self.hole_quanta)
         for name in self._ROWS:
             setattr(other, name, getattr(self, name).copy())
-        other.next_number, other.lost = self.next_number, list(self.lost)
+        other.next_number, other.quanta_of, other.lost = self.next_number, dict(self.quanta_of), list(self.lost)
         other.events = [dict(event) for event in self.events]
         return other
 
     def add(self, position, quantum, origin=-1) -> int:
         """Number of a new free vortex."""
         number, self.next_number = self.next_number, self.next_number + 1
+        self.quanta_of[number] = int(quantum)
         for name, value in zip(self._ROWS, (position, quantum, number, FREE, origin, (np.nan, np.nan))):
             old = getattr(self, name)
             setattr(self, name, np.concatenate([old, np.array([value], dtype=old.dtype)]))
@@ -492,20 +494,20 @@ class VortexMotion:
 class VortexHistory:
     """Recorded motion: times [s]; positions (count, 2) and held (count,) of every vortex that ever was (NaN and FREE
     while it is not there; earlier records grow with new vortices), numbers: how many there are; energies [J] of the
-    flow, pin_energies [J], momenta [kg m^2/s], hole_quanta (h,), ledgers (VortexMotion.ledger); lost and events as in
-    VortexArray, up to the last record."""
+    flow, pin_energies [J], momenta [kg m^2/s], hole_quanta (h,), ledgers (VortexMotion.ledger); lost, events and
+    quanta_of as in VortexArray, up to the last record."""
     _OWN = ('times', 'positions', 'held', 'energies', 'pin_energies', 'momenta', 'numbers', 'hole_quanta', 'ledgers')
 
     def __init__(self, count):
         self.count, self.stride, self._skipped = int(count), 1, 0
-        self.lost, self.events = [], []
+        self.lost, self.events, self.quanta_of = [], [], {}
         for name in self._OWN:
             setattr(self, name, [])
 
     def copy(self) -> 'VortexHistory':
         other = VortexHistory(self.count)
         other.stride, other._skipped, other.lost = self.stride, self._skipped, list(self.lost)
-        other.events = [dict(event) for event in self.events]
+        other.events, other.quanta_of = [dict(event) for event in self.events], dict(self.quanta_of)
         for name in self._OWN:                                 # the entries are never changed in place
             setattr(other, name, list(getattr(self, name)))
         return other
@@ -521,7 +523,7 @@ class VortexHistory:
         and the ledger; without it only vortices that no pin holds can be recorded."""
         if motion is None and (vortices.held != FREE).any():
             raise ValueError(f'{flow.name}: a history of pinned vortices needs the VortexMotion with their pins')
-        self.lost, self.events = vortices.lost, vortices.events
+        self.lost, self.events, self.quanta_of = vortices.lost, vortices.events, vortices.quanta_of
         if self.times and not last:
             self._skipped += 1
             if self._skipped < self.stride:

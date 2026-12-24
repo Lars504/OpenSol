@@ -383,6 +383,9 @@ class Session:
             result_kind = self._feature_type(physics_name, feature_name).result_kind
             if result_kind is not None:
                 feature_results.append((physics_name, feature_name, result_kind))
+        feature_results += [(name, automatic.name, automatic.result_kind) for name in self.physics
+                            for automatic in self._physics_type(name).automatic_results
+                            if (name, automatic.name) not in self.features]
         used_bytes = pool_used_bytes()
         baseline_bytes = self.pool_baseline_bytes
         memory = self.build_memory or {}
@@ -609,12 +612,17 @@ class Session:
         return values
 
     def feature_result(self, physics, feature, **options) -> dict:
-        """FeatureType.result of an enabled, built feature (options passed through as a dict); the callback gets the
+        """FeatureType.result of an enabled, built feature, or of a PhysicsType.automatic_results entry (a model feature
+        of that name wins; options passed through as a dict); the callback gets the
         mesh view of the physics (session.domain = its mesh's). An 'export_file' is made unique across the run's
         physics here (definition_helpers.run_export: a SPICE .sub's subckt name follows the file), so live, saved and
         loaded results name the written file."""
         self._require_open()
         key = (physics, feature)
+        automatic = (self._physics_type(physics).automatic_result(feature)
+                     if key not in self.features and physics in self.physics else None)
+        if automatic is not None:
+            return automatic.result(self._physics_view(physics), self.physics[physics], None, None, dict(options))
         if key not in self.features:
             built = ', '.join(f'{p}.{f}' for p, f in self.features) or 'none'
             raise KeyError(f"no built feature '{feature}' in physics '{physics}'; built features: {built}")

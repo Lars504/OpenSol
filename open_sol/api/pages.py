@@ -19,6 +19,7 @@ from ..viz.field_viewer import (MAX_VOLUME_FRAMES, ViewerFlow, ViewerFrame, View
                                 ViewerMotion, ViewerQuantity, ViewerRevolution, ViewerVectors, ViewerVolume,
                                 layer_from_field, mirror_plane, plan_frames, reduced_volume, snap_to_mirrors,
                                 strided_layer, time_label, write_field_viewer)
+from ..viz.film_viewer import FILM_VIEW_KIND, film_viewer_from_results
 from ..viz.mode_player import mode_player_from_results
 from ..viz.page_common import figure_settings
 
@@ -281,7 +282,10 @@ class ResultsPages:
         displacement, stress and strain); fields (mode_shapes pages; ValueError elsewhere): the kept groups to put on
         the page, a list of 'stress' / 'strain' (None = every kept one; the potential goes with the stress);
         max_bytes (mode_shapes pages): viz.mode_player.ModePageTooLarge, nothing written, when the mode data would
-        pass it (its sizes per group let a caller choose fields). None = the only mode_shapes result. geometry (field pages):
+        pass it (its sizes per group let a caller choose fields). A film_view result ('physics.film_view', every helium
+        film has one): viz.film_viewer, the film as a lit liquid on its solid with its waves, vortices, flow and
+        thickness (figure: film_viewer.FILM_FIGURE_KEYS and 'view', what the page opens on; its Copy view writes them).
+        None = the only film_view result, without one the only mode_shapes result. geometry (field pages):
         the model objects (built parameters) go on the page, the outlines on every map / cut plane and in 3D the
         object edges and surfaces, shown or hidden there. A model with mirror planes (field pages:
         core.mirror.unfold_faces, also the rotation axis of an axisymmetric field; 2D DFT maps; mode_shapes pages):
@@ -304,7 +308,7 @@ class ResultsPages:
                                              planes=planes, figure=figure)
         kinds = self._result_kinds()
         if what is None:
-            keys = [key for key, kind in kinds.items() if kind == 'mode_shapes']
+            keys = self._results_of(kinds, FILM_VIEW_KIND) or self._results_of(kinds, 'mode_shapes')
             if len(keys) != 1:
                 raise ValueError('choose what to export: ' + self._html_choices())
             what = keys[0]
@@ -320,6 +324,8 @@ class ResultsPages:
             if fields is not None or max_bytes is not None:
                 raise ValueError(f'fields= / max_bytes= choose the kept groups of a mode_shapes page; {what!r} is a '
                                  f'{kind} result')
+            if kind == FILM_VIEW_KIND:
+                return film_viewer_from_results(self, path, what, title=title or self._page_title(None), figure=figure)
             if kind == 'dft_fields':
                 return self._dft_viewer(path, what, title, geometry, figure)
             raise ValueError(f'{what!r} is a {kind} result (curves or a table): export it as a figure (figure()); '
@@ -343,11 +349,19 @@ class ResultsPages:
             return {f'{physics}.{feature}': kind for physics, feature, kind in self.build_summary.feature_results}
         return {key: stored.get('kind') for key, stored in self._data.results.items()}
 
+    @staticmethod
+    def _results_of(kinds, wanted):
+        return [key for key, kind in kinds.items() if kind == wanted]
+
+    def default_page_suffix(self):
+        """File-name ending of the page that export_html writes without `what`."""
+        return 'film' if self._results_of(self._result_kinds(), FILM_VIEW_KIND) else 'modes'
+
     def _html_choices(self):
         """'fields ...; results ...' that export_html takes."""
         results = [f'{key} ({kind})' for key, kind in self._result_kinds().items()
-                   if kind in ('mode_shapes', 'dft_fields')]
-        return (f"fields {', '.join(self.field_names()) or 'none'}; dft_fields / mode_shapes results "
+                   if kind in ('mode_shapes', 'dft_fields', FILM_VIEW_KIND)]
+        return (f"fields {', '.join(self.field_names()) or 'none'}; film_view / dft_fields / mode_shapes results "
                 f"{', '.join(results) or 'none'}")
 
     def _page_title(self, title):

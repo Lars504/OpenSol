@@ -38,4 +38,4 @@ include = ["open_sol*"]
 
 [tool.setuptools.package-data]
 open_sol = ["api_reference.md", "api_templates.md", "mesh_study/models/*.json", "viz/mode_player.html", "viz/field_viewer.html",
-            "viz/page_common.js", "web/static/*"]
+            "viz/film_viewer.html", "viz/page_common.js", "web/static/*"]

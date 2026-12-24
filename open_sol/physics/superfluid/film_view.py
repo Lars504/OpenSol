@@ -1,0 +1,615 @@
+"""The picture of a solved film: core.film_scene.FilmScene of any film solver (strip, plane, outline, faces of a 3D
+solid) with its thickness, waves, stored states of a run in time, flow, vortices, helium in corners and holes, and the
+solid. Host numpy; nothing is solved here."""
+# Places are the film's own dofs, a quadratic element in halves (curves) or four triangles. An outline goes from the
+# drawing (x, y) to (r, 0, z) with r = x - axis, its arc components (s, phi) to (radial, azimuthal, axial). Lift
+# directions v solve n_i . v = 1 for the faces i around a dof (least squares with the shares N^2 dA of the faces): the
+# surfaces lifted by h on both sides of an edge then meet. Directions that the faces hardly tell apart are left out. A
+# dof on a mirror plane counts the images of its faces too.
+# Velocities are averages of v_s = grad phi around each dof (FilmSpace.nodal_average); on the rim of a full hole of
+# the faces.
+import math
+
+import numpy as np
+
+from ...core.backend import to_host
+from ...core.film_scene import (ABSENT, ROUGH, FilmBody, FilmCorner, FilmCurrent, FilmMirror, FilmMovingFlow, FilmPin,
+                                FilmScene, FilmSnapshots, FilmVortex, FilmWave, wave_direction)
+from ...core.solver_base import ResultNotSolved
+from .laws import CIRCULATION_QUANTUM
+from .vortex_pinning import FREE, SURFACE
+
+KINDS = {'line': 'strip', 'planar': 'planar', 'outline': 'outline', 'surface': 'surface'}
+MAX_BYTES = 64e6               # of waves, and of the stored states of a run in time; what is left out: a note
+FEWEST_STATES, MOST_STATES = 24, 240
+PATH_POINTS = 400              # kept places along the path of one vortex
+MOVING_BYTES = 24e6            # of the flow while vortices move, kept at
+FEWEST_FLOWS, MOST_FLOWS = 4, 32
+LONGEST_LIFT = 2.0             # length of a lift direction (a corner of three walls: 3^(1/2))
+SAME_FACE = 0.02               # eigenvalue of sum n n^T against the largest: below, the faces are one (16 deg)
+SHARP_EDGE = 30.0              # [deg] turn between two faces of a body that is drawn as an edge
+SOLID_COLORS = ('#b9b4ab', '#cfc8b8', '#9c978f', '#d9d4ca', '#a8a294')
+HELIUM_COLOR = '#a9cdf5'
+
+
+# ---- frames ----
+def _axis(solver) -> float:
+    return float(solver.mesh.window[0]) if solver.static_space.kind == 'outline' else 0.0
+
+
+def _placed(kind, points, axis=0.0) -> np.ndarray:
+    """(.., 3) scene places of drawing places (.., d)."""
+    result = np.zeros(points.shape[:-1] + (3,))
+    if kind == 'outline':
+        result[..., 0], result[..., 2] = points[..., 0] - axis, points[..., 1]
+    else:
+        result[..., :points.shape[-1]] = points
+    return result
+
+
+def _directions(space, vectors) -> np.ndarray:
+    """(m, q, 3) of vectors (m, q, c) in the components gradient_names."""
+    if space.kind == 'outline':                          # arc direction t = (-n_z, n_r) for the outward n
+        along, normals = vectors[..., 0], space.normals
+        return np.stack([-normals[..., 1] * along, vectors[..., 1], normals[..., 0] * along], axis=-1)
+    result = np.zeros(vectors.shape[:-1] + (3,), dtype=vectors.dtype)
+    result[..., :vectors.shape[-1]] = vectors
+    return result
+
+
+def film_cells(solver) -> tuple:
+    """(cells, free_surface per cell) of the scene."""
+    space = solver.static_space
+    local, pieces = space.element_dofs, 1 if space.order == 1 else (2 if space.kind in ('line', 'outline') else 4)
+    if space.kind in ('line', 'outline'):
+        first = np.where(space.forward, local[:, 0], local[:, 1])
+        last = np.where(space.forward, local[:, 1], local[:, 0])
+        cells = [(first, last)] if pieces == 1 else [(first, local[:, 2]), (local[:, 2], last)]
+    elif space.kind == 'planar':                         # local 3, 4, 5: the edges opposite to the corners 0, 1, 2
+        cells = ([tuple(local.T)] if pieces == 1 else
+                 [tuple(local[:, k] for k in corners) for corners in ((0, 5, 4), (5, 1, 3), (4, 3, 2), (3, 4, 5))])
+    else:
+        return solver.surface_geometry()['triangles'], np.tile(space.free_surface, pieces)
+    return np.concatenate([np.stack(cell, axis=1) for cell in cells]), np.tile(space.free_surface, pieces)
+
+
+def _nodal(space, density) -> np.ndarray:
+    """(n,) average around each dof over the film proper, on mouths alone over the mouth."""
+    film = ~space.free_surface
+    values = space.nodal_average(density, film)
+    if not film.all():
+        lone = ~space.film_dofs
+        values[lone] = space.nodal_average(density, ~film)[lone]
+    return values
+
+
+def nodal_vectors(space, vectors) -> np.ndarray:
+    """(n, 3) of vectors (m, q, c) at the quadrature points."""
+    vectors = _directions(space, vectors)
+    return np.stack([_nodal(space, vectors[..., axis]) for axis in range(3)], axis=-1)
+
+
+def lift_directions(solver, positions, mirrors=()) -> np.ndarray:
+    """(n, 3) module header."""
+    space = solver.static_space
+    if space.kind in ('line', 'planar'):
+        return np.tile([0.0, 0.0, 1.0], (space.n_dofs, 1))
+    normals = _placed(space.kind, space.normals)
+    right = np.stack([_nodal(space, normals[..., a]) for a in range(3)], axis=-1)
+    matrix = np.empty((space.n_dofs, 3, 3))
+    for a in range(3):
+        for b in range(a, 3):
+            matrix[:, a, b] = matrix[:, b, a] = _nodal(space, normals[..., a] * normals[..., b])
+    near = 1e-9 * np.ptp(positions, axis=0).max()
+    planes = [(mirror.axis, np.abs(positions[:, mirror.axis] - mirror.position) <= near) for mirror in mirrors]
+    if space.kind == 'outline':
+        planes.append((0, np.abs(positions[:, 0]) <= near))                     # the axis: the other side of the body
+    for axis, on in planes:                                                     # with the image: odd parts cancel
+        right[on, axis] = 0.0
+        for other in range(3):
+            if other != axis:
+                matrix[on, axis, other] = matrix[on, other, axis] = 0.0
+    sizes, frames = np.linalg.eigh(matrix)
+    kept = sizes > SAME_FACE * sizes[:, -1:]
+    parts = np.einsum('nki,nk->ni', frames, right) * kept / np.where(kept, sizes, 1.0)
+    result = np.einsum('nki,ni->nk', frames, parts)
+    length = np.linalg.norm(result, axis=1)
+    return result / np.maximum(length / LONGEST_LIFT, 1.0)[:, None]
+
+
+# ---- bodies ----
+def _compact(cells, points) -> tuple:
+    used, inverse = np.unique(cells, return_inverse=True)
+    return points[used], np.asarray(inverse).reshape(cells.shape).astype(np.int32), used
+
+
+def _flat_body(mesh, elements, axis, kind, planes) -> dict:
+    """Cross-section of mesh elements (bool): triangles in four, so that curved edges follow the film; planes: (axis,
+    position) where the body goes on, no edge of it."""
+    corners = mesh.triangles[elements].astype(np.int64)
+    middles = mesh.n_points + mesh.element_edges[elements].astype(np.int64)     # opposite to the corners 0, 1, 2
+    cells = np.concatenate([np.stack(entry, axis=1) for entry in (
+        (corners[:, 0], middles[:, 2], middles[:, 1]), (middles[:, 2], corners[:, 1], middles[:, 0]),
+        (middles[:, 1], middles[:, 0], corners[:, 2]), (middles[:, 0], middles[:, 1], middles[:, 2]))])
+    pairs = mesh.edge_elements
+    rim = np.flatnonzero(elements[pairs[:, 0]] != (elements[pairs[:, 1]] & (pairs[:, 1] >= 0)))
+    ends, middle = mesh.edges[rim].astype(np.int64), mesh.n_points + rim
+    edges = np.concatenate([np.stack([ends[:, 0], middle], axis=1), np.stack([middle, ends[:, 1]], axis=1)])
+    places = _placed(kind, np.concatenate([mesh.points, mesh.midside_points]), axis)
+    for across, position in planes:
+        on = np.abs(places[:, across] - position) <= 1e-9 * np.ptp(places, axis=0).max()
+        edges = edges[~on[edges].all(axis=1)]
+    points, cells, used = _compact(cells, places)
+    return {'positions': points, 'cells': cells, 'edges': np.searchsorted(used, edges).astype(np.int32)}
+
+
+def _solid_body(mesh, elements, order, sides) -> dict:
+    """Surface of mesh elements (bool) of a tetrahedron mesh, triangles counter-clockwise seen from outside; sides:
+    names of the outer faces that are cuts of the drawing (mirror planes), left open."""
+    from ...fem.dofs3d import face_entities
+    pairs = mesh.face_elements
+    first, second = elements[pairs[:, 0]], elements[pairs[:, 1]] & (pairs[:, 1] >= 0)
+    chosen = first != second
+    for side in sides:
+        chosen[mesh.face_tags[side]] = False
+    faces = np.flatnonzero(chosen)
+    inner = np.where(first[faces], pairs[faces, 0], pairs[faces, 1])
+    corners = mesh.points[mesh.faces[faces]]
+    normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    flip = np.einsum('fc,fc->f', normals, corners[:, 0] - mesh.centroids(inner)) < 0.0
+    normals *= (np.where(flip, -1.0, 1.0) / np.linalg.norm(normals, axis=1))[:, None]
+    curved = order == 2 and mesh.edge_midpoints is not None
+    local = face_entities(mesh, 2 if curved else 1, faces)
+    a, b, c = local[:, 0], np.where(flip, local[:, 2], local[:, 1]), np.where(flip, local[:, 1], local[:, 2])
+    if curved:
+        ab, ca, bc = np.where(flip, local[:, 4], local[:, 3]), np.where(flip, local[:, 3], local[:, 4]), local[:, 5]
+        cells = np.concatenate([np.stack(entry, axis=1)
+                                for entry in ((a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca))])
+        points = np.concatenate([mesh.points, mesh.edge_midpoints])
+    else:
+        cells, points = np.stack([a, b, c], axis=1), mesh.points
+    nodes = mesh.faces[faces].astype(np.int64)                                  # sharp edges: two faces that turn
+    ends = np.concatenate([nodes[:, [0, 1]], nodes[:, [0, 2]], nodes[:, [1, 2]]])
+    keys = ends[:, 0] * mesh.n_points + ends[:, 1]
+    order_of, owners = np.argsort(keys, kind='stable'), np.tile(np.arange(len(faces)), 3)
+    ranked = keys[order_of]
+    twice = np.flatnonzero(ranked[1:] == ranked[:-1])
+    one, two = owners[order_of[twice]], owners[order_of[twice + 1]]
+    sharp = np.einsum('ec,ec->e', normals[one], normals[two]) < math.cos(math.radians(SHARP_EDGE))
+    edges = ends[order_of[twice[sharp]]]
+    positions, cells, used = _compact(cells, points)
+    return {'positions': positions, 'cells': cells, 'edges': np.searchsorted(used, edges).astype(np.int32)}
+
+
+def _strip_body(solver, cells) -> dict:
+    """Runs of masked cells of a 1D model, as intervals along x."""
+    padded = np.concatenate([[False], cells, [False]]).astype(np.int8)
+    steps = np.diff(padded)
+    ends = np.stack([np.flatnonzero(steps > 0), np.flatnonzero(steps < 0)], axis=1)
+    return {'positions': _placed('line', solver.edges[ends].reshape(-1, 1)),
+            'cells': np.arange(ends.size, dtype=np.int32).reshape(-1, 2)}
+
+
+def film_bodies(solver, mirrors) -> list:
+    """FilmBody of every material that is a solid or carries the film, and of every full hole."""
+    kind = solver.static_space.kind
+    window = True if kind == 'line' else np.asarray(to_host(solver.domain.window_elements()), dtype=bool)
+    taken = np.zeros(solver.n_grid_elements, dtype=bool)
+    if solver.filled is not None:
+        taken[solver.filled.bulk.elements] = True
+    sides = solver.mirror_sides if mirrors else ()
+
+    def shape(elements):
+        if kind == 'line':
+            return _strip_body(solver, elements)
+        if kind == 'surface':
+            return _solid_body(solver.mesh, elements, solver.order, sides)
+        planes = [(mirror.axis, mirror.position) for mirror in mirrors] + ([(0, 0.0)] if kind == 'outline' else [])
+        return _flat_body(solver.mesh, elements, _axis(solver), kind, planes)
+    bodies, seen = [], []
+    for name, mask, solid in solver.view_materials:
+        coated = solver.region_mask & mask
+        elements = (mask if solid else coated) & window & ~taken
+        if elements.any():
+            if name not in seen:
+                seen.append(name)
+            bodies.append(FilmBody(name=name, material=name, color=SOLID_COLORS[seen.index(name) % len(SOLID_COLORS)],
+                                   coated=bool(coated.any()), **shape(elements)))
+    if solver.filled is not None:
+        bulk = solver.filled.bulk
+        body_of = bulk.body_of_dof[bulk.element_dofs[:, 0]]
+        for number, name in enumerate(solver.filled.names):
+            elements = np.zeros(solver.n_grid_elements, dtype=bool)
+            elements[bulk.elements[body_of == number]] = True
+            bodies.append(FilmBody(name=f'helium in {name}', material='helium', color=HELIUM_COLOR, kind='helium',
+                                   coated=False, **shape(elements)))
+    return bodies
+
+
+# ---- waves ----
+def _light(solver) -> tuple:
+    """({resonance number: g0 / 2 pi [Hz]}, stands: the light sees standing waves)."""
+    rates, standing = {}, False
+    for coupling in solver.optomechanical_couplings:
+        table = coupling.table
+        if table is None:
+            continue
+        names = list(table['columns'])
+        number, rate = names.index('mechanical_mode'), names.index(table.get('rate_column', 'g0'))
+        for row in table['rows']:
+            value = row[rate]
+            if value is not None and math.isfinite(abs(value)):
+                rates.setdefault(int(row[number]), float(abs(value)))
+        standing |= table.get('film_wave') == 'standing'
+    return rates, standing
+
+
+def _wave(space, number, frequency, eta, potential, label, velocities, **more) -> FilmWave:
+    peak = float(np.abs(eta).max())
+    velocity = None
+    if velocities:
+        velocity = (nodal_vectors(space, space.gradients_at_quadrature(potential)) / peak).astype(np.complex64)
+    return FilmWave(number=int(number), frequency=float(frequency), eta=(eta / peak).astype(np.complex128), label=label,
+                    velocity=velocity, **more)
+
+
+def film_waves(solver, notes) -> tuple:
+    """([FilmWave] of every resonance of the last eigen solve and of the driven response, the change of the helium in
+    corners in each as film_corners takes it)."""
+    space, resonances = solver.space, [] if solver.eigen_solve is None else list(solver.eigen_solve.resonances)
+    driven = solver.response if solver.response is not None and np.abs(solver.response.eta).max() > 0.0 else None
+    size, total = 8.0 * space.n_dofs, len(resonances) + (driven is not None)
+    room = max(int(MAX_BYTES / size), 1)
+    if total > room:
+        notes.append(f'The {room} of {total} film waves nearest the wanted frequency are kept (large film)')
+        resonances = resonances[:room - (driven is not None)]
+    kept = len(resonances) + (driven is not None)
+    moving = int((MAX_BYTES - kept * size) / (3.0 * size))
+    if 0 <= moving < kept:
+        notes.append(f'The velocity of {max(moving, 0)} of {kept} film waves is kept (large film)')
+    rates, standing = _light(solver)
+    pattern = 'standing' if standing else 'travelling'
+    whole, strip, waves, changes = solver.mirror_factor, space.kind == 'line', [], []
+    if driven is not None:
+        size = float(np.abs(driven.eta).max())
+        frequency = driven.omega / (2.0 * math.pi)
+        waves.append(_wave(space, 1, frequency, driven.eta, driven.velocity_potential, 'driven wave', moving > 0,
+                           amplitude=size, amplitude_text='driven'))
+        changes.append(driven.extra['corner'] / size if 'corner' in driven.extra else None)
+    for resonance in resonances:
+        mode = resonance.mode
+        peak = float(np.abs(mode.eta).max())
+        if not peak > 0.0:
+            notes.append(f'Mode {resonance.number} moves the solid alone: no wave to draw')
+            continue
+        mass, quality = mode.effective_mass(peak) * whole, resonance.q_factor
+        waves.append(_wave(
+            space, resonance.number, resonance.frequency, mode.eta, mode.velocity_potential, f'wave {resonance.number}',
+            len(waves) < moving, q_factor=float(quality) if math.isfinite(quality) else None,
+            effective_mass=float(mass), g0=rates.get(resonance.number), pattern=pattern,
+            amplitude=None if strip else float(mode.zero_point_thickness(peak) / math.sqrt(whole)),
+            amplitude_text='' if strip else 'zero-point motion'))
+        changes.append(mode.extra['corner'] / peak if 'corner' in mode.extra else None)
+    if any(resonance.mode.solid_share > 0.0 for resonance in resonances):
+        notes.append('The solid vibrates with these waves; its own motion is not drawn')
+    if strip and waves:
+        notes.append('Effective masses are per metre across the strip')
+    return waves, changes
+
+
+# ---- runs in time ----
+class FilmStates:
+    """States of a run in time, a record of nonlinear.FilmTimeStepper: changes of the height and
+    velocities (float32) of at most
+    MOST_STATES moments; when full, every second one goes and the stride doubles."""
+
+    def __init__(self):
+        self._clear()
+
+    def _clear(self) -> None:
+        self.times, self.changes, self.velocity = [], [], []
+        self.stride, self._waiting = 1, 0
+
+    def sample(self, stepper, time) -> None:
+        if self.times and time <= self.times[-1] and self.times[-1] > 0.0:      # the run starts again or goes back
+            self._drop(time)
+        self._waiting -= 1
+        if self._waiting >= 0:
+            return
+        self._waiting = self.stride - 1
+        self._add(stepper, time)
+        most = int(np.clip(MAX_BYTES / (16.0 * len(self.changes[-1])), FEWEST_STATES, MOST_STATES))
+        if len(self.times) > most:
+            self.stride, self._waiting = 2 * self.stride, 2 * self.stride - 1
+            for kept in (self.times, self.changes, self.velocity):
+                del kept[1::2]
+
+    def _drop(self, time) -> None:
+        count = int(np.searchsorted(self.times, time))
+        if not count:
+            self._clear()
+        for kept in (self.times, self.changes, self.velocity):
+            del kept[count:]
+
+    def _add(self, stepper, time) -> None:
+        self.times.append(float(time))
+        self.changes.append(stepper.thickness_change.astype(np.float32))
+        self.velocity.append(self.speeds(stepper).astype(np.float32))
+
+    @staticmethod
+    def speeds(stepper) -> np.ndarray:
+        space = stepper.solver.static_space
+        total = space.gradients_at_quadrature(stepper.velocity_potential)
+        if stepper.background_velocity is not None:
+            total = total + stepper.background_velocity
+        return nodal_vectors(space, total)
+
+    def snapshots(self, stepper):
+        """FilmSnapshots with the state now as the last one; None before the first step."""
+        if not self.times:
+            return None
+        if stepper.time > self.times[-1]:
+            self._add(stepper, stepper.time)
+        changes = np.array(self.changes, dtype=np.float64)
+        return FilmSnapshots(np.array(self.times), stepper.solver.profile.thickness + changes, np.array(self.velocity))
+
+
+# ---- vortices and currents ----
+def _kept_moments(history) -> np.ndarray:
+    """Indices of the records drawn: PATH_POINTS spread evenly and those around a change (_changes)."""
+    total = len(history.times)
+    even = np.linspace(0, total - 1, min(total, PATH_POINTS)).round().astype(int)
+    changes = _changes(history, np.arange(total))
+    return np.unique(np.concatenate([even, changes[:PATH_POINTS]]))
+
+
+def _states(history, moments) -> tuple:
+    """(places (k, v, 2), held (k, v)) of all vortices that ever were at records `moments`."""
+    places, held = np.array([history.positions[k] for k in moments]), np.array([history.held[k] for k in moments])
+    return places, np.where(np.isfinite(places[..., 0]), np.where(held == SURFACE, ROUGH, held), ABSENT)
+
+
+def _changes(history, moments) -> np.ndarray:
+    """Those of the records `moments` next to a change: a vortex caught, let go, new or gone, other quanta in a hole."""
+    held = _states(history, moments)[1]
+    quanta = np.array([history.hole_quanta[k] for k in moments]).reshape(len(moments), -1)
+    changed = np.flatnonzero((held[1:] != held[:-1]).any(axis=1) | (quanta[1:] != quanta[:-1]).any(axis=1))
+    return moments[np.unique(np.concatenate([changed, changed + 1]))]
+
+
+def _flow_moments(history, moments, most) -> np.ndarray:
+    """At most about `most` of the records `moments` for the flow: first, last, those at changes, the others at equal
+    steps of the way of the vortices (the farthest at each step)."""
+    places, _ = _states(history, moments)
+    ways = np.linalg.norm(np.diff(places, axis=0), axis=-1)
+    way = np.concatenate([[0.0], np.cumsum(np.where(np.isfinite(ways), ways, 0.0).max(axis=1))])
+    changes = _changes(history, moments)
+    if len(changes) > most // 2:
+        changes = changes[np.linspace(0, len(changes) - 1, most // 2).round().astype(int)]
+    steps = np.linspace(0.0, way[-1], most - len(changes))
+    return np.unique(np.concatenate([moments[np.searchsorted(way, steps * (1.0 - 1e-12))], moments[[0, -1]], changes]))
+
+
+def _quanta_at(history, time) -> np.ndarray:
+    """(v,) quanta of all vortices at a time: a pair of unequal ones leaves the stronger with the rest."""
+    quanta = np.array([history.quanta_of[number] for number in range(1, history.count + 1)], dtype=np.int64)
+    for event in history.events:
+        if event['kind'] == 'pair' and event['time'] <= time * (1.0 + 1e-12):
+            pair = sorted((event['vortex'] - 1, event['partner'] - 1), key=lambda index: -abs(quanta[index]))
+            quanta[pair] = quanta[pair].sum(), 0
+    return quanta
+
+
+def _moving_flow(solver, history, moments, holes, kept, notes) -> FilmMovingFlow:
+    """The flow at a few of the records `moments`: one back-solve each with the factor at hand. holes: those of the
+    scene's currents, kept: indices of the scene's vortices in the history."""
+    vortices, space = solver.vortices, solver.static_space
+    most = int(np.clip(MOVING_BYTES / (12.0 * space.n_dofs), FEWEST_FLOWS, MOST_FLOWS))
+    chosen = _flow_moments(history, moments, most)
+    if len(chosen) < len(history.times):
+        notes.append(f'The flow is kept at {len(chosen)} of {len(history.times)} moments of the moving vortices')
+    places, held = _states(history, chosen)
+    velocity, count = np.empty((len(chosen), space.n_dofs, 3), dtype=np.float32), vortices.flow.n_solves
+    for row, moment in enumerate(chosen):
+        there = held[row] != ABSENT
+        solution = vortices.flow.solve(places[row, there], _quanta_at(history, history.times[moment])[there],
+                                       CIRCULATION_QUANTUM * history.hole_quanta[moment])
+        if solution is None:
+            raise RuntimeError(f'{solver.label}: a recorded place of a vortex lies off the film')
+        velocity[row] = nodal_vectors(space, solution.velocity(vortices._cores(solution.elements, solution.quanta)))
+    vortices.flow.n_solves = count                                              # of the run, not of its picture
+    around = np.array([history.hole_quanta[moment] for moment in chosen]).reshape(len(chosen), -1)[:, holes]
+    return FilmMovingFlow(np.array(history.times)[chosen], velocity, _placed('planar', places[:, kept]), held[:, kept],
+                          around)
+
+
+def _pin_names(sites) -> list:
+    """The feature of every site, numbered where it has several."""
+    names = [site.feature for site in sites]
+    return [f'{name} {names[:index].count(name) + 1}' if names.count(name) > 1 else name
+            for index, name in enumerate(names)]
+
+
+def _planar_vortices(solver, history, notes) -> tuple:
+    """(vortices, pins, currents, FilmMovingFlow | None) of a planar film."""
+    vortices, present = solver.vortices, solver.vortices.present
+    if present is None:
+        return [], [], [], None
+    if history is not None and len(history.times) < 2:
+        history = None
+    names, now = _pin_names(vortices._sites), {int(number): index for index, number in enumerate(present.numbers)}
+    pins = [FilmPin(_placed('planar', site.position), float(site.radius), name)
+            for site, name in zip(vortices._sites, names)]
+    quanta_of = {**present.quanta_of, **({} if history is None else history.quanta_of)}
+    quanta_of.update(zip(present.numbers.tolist(), present.quanta.tolist()))
+    if history is not None:
+        moments = _kept_moments(history)
+        places, states = _states(history, moments)
+        times = np.array(history.times)[moments]
+    result, kept, moves = [], [], False
+    for number, quanta in sorted(quanta_of.items()):
+        index, path = now.get(number), {}
+        if history is not None and number <= history.count:
+            own, state = places[:, number - 1], states[:, number - 1]
+            there = own[state != ABSENT]
+            if len(there) and (np.ptp(there, axis=0).max() > 0.0 or len(there) < len(own)):
+                path = {'path': _placed('planar', own), 'path_times': times, 'path_held': state}
+                moves = True
+        if index is None and not path:
+            continue
+        held = FREE if index is None else int(present.held[index])
+        hole = '' if held == FREE else 'rough surface' if held == SURFACE else names[held]
+        result.append(FilmVortex(
+            position=np.full(3, np.nan) if index is None else _placed('planar', present.positions[index]),
+            quanta=int(quanta), pinned=held != FREE, hole=hole, label=f'vortex {number}', **path))
+        kept.append(number - 1)
+    currents, edges, holes = [], vortices.edges, []
+    ever = present.hole_quanta != 0
+    if history is not None:
+        ever = ever | (np.array(history.hole_quanta).reshape(len(history.times), -1) != 0).any(axis=0)
+    for hole in np.flatnonzero(ever).tolist():
+        quanta, loop = int(present.hole_quanta[hole]), edges.holes[hole]
+        rim = edges.rim_points[edges.loop_of_edge == loop]
+        currents.append(FilmCurrent(
+            f'{_quanta(quanta)} around hole {hole + 1}', quanta, quanta * CIRCULATION_QUANTUM,
+            _placed('planar', 0.5 * (rim.min(axis=0) + rim.max(axis=0))),
+            math.sqrt(abs(float(edges.areas[loop])) / math.pi)))
+        holes.append(hole)
+    moving = _moving_flow(solver, history, moments, holes, kept, notes) if moves and max(kept) < history.count else None
+    return result, pins, currents, moving
+
+
+def _quanta(count) -> str:
+    return f"{abs(count)} {'quantum' if abs(count) == 1 else 'quanta'}"
+
+
+def _ring_currents(solver, positions) -> list:
+    """FilmCurrent of the currents and the vortices spread around the axis of an outline."""
+    vortices, space = solver.vortices, solver.static_space
+    result = []
+    for (_, quanta, radii, part), middle in zip(vortices._rings, vortices.rings.radii):
+        own = positions[space.component_of_dof == part - 1]
+        if radii is None:
+            radius, text = float(own[:, 0].min()), f'{_quanta(quanta)} around the axis'
+        else:
+            low, high = (f'{1e6 * float(value):.4g}' for value in radii)
+            radius = float(middle)
+            text = (f'{_quanta(quanta)} of vortices spread '
+                    + (f'around r = {low} um' if low == high else f'over r = {low} to {high} um'))
+        near = np.abs(own[:, 0] - radius) <= 0.05 * own[:, 0].max()
+        height = float(own[near, 2].max()) if near.any() else float(own[:, 2].max())
+        result.append(FilmCurrent(text, int(quanta), quanta * CIRCULATION_QUANTUM, np.array([0.0, 0.0, height]),
+                                  radius))
+    return result
+
+
+# ---- helium in corners ----
+def _walk(pairs) -> tuple:
+    """(nodes in order, elements in order, closed) of line elements (first, second node) that form one line."""
+    at = {}
+    for element, ends in enumerate(pairs.tolist()):
+        for node in ends:
+            at.setdefault(node, []).append(element)
+    loose = [node for node, elements in at.items() if len(elements) == 1]
+    node = min(loose) if loose else int(pairs[0, 0])
+    nodes, elements, used = [node], [], set()
+    while True:
+        following = [element for element in at[node] if element not in used]
+        if not following:
+            return np.array(nodes), np.array(elements), not loose
+        used.add(following[0])
+        elements.append(following[0])
+        first, second = pairs[following[0]]
+        node = int(second if node == first else first)
+        nodes.append(node)
+
+
+def film_corners(solver, positions, changes=()) -> list:
+    """FilmCorner of every inner corner that holds helium; along a line in 3D the values of both elements at a node are
+    averaged. changes: per wave the change (corner dofs,) [m^2] of its cross-section, per metre of the largest height
+    of the film."""
+    helium = solver.corner_helium()
+    if helium is None:
+        return []
+    lines, fillet, kind = helium.lines, helium.fillet, solver.static_space.kind
+    first, second = lines.normals[:, 0], lines.normals[:, 1]
+    turn = (first * second).sum(axis=1)[:, None]
+    sides = np.stack([second - turn * first, first - turn * second], axis=1)
+    sides = _placed(kind, sides / np.linalg.norm(sides, axis=-1, keepdims=True))                      # (e, 2, 3)
+    radius, foot = fillet.radius.mean(axis=1), fillet.foot.mean(axis=(1, 2))
+    arc = radius * (np.pi - lines.opening)                                      # length of the round surface
+
+    def rise(dofs, length):
+        return np.stack([change[dofs] / length for change in changes]) if len(changes) else None
+    if kind == 'outline':
+        return [FilmCorner(place[None], radius[e:e + 1], foot[e:e + 1], sides[e:e + 1],
+                           rise=rise(lines.local[e, :1], arc[e:e + 1]))
+                for e, place in enumerate(positions[lines.dofs[lines.local[:, 0]]])]
+    result, ends = [], lines.local[:, :2]
+    for number in range(lines.count):
+        own = np.flatnonzero(lines.line == number)
+        nodes, order, closed = _walk(ends[own])
+        order = own[order]
+        before = np.concatenate([order[-1:] if closed else order[:1], order])                  # elements at both sides
+        after = np.concatenate([order, order[:1] if closed else order[-1:]])
+        walls = sides[order]
+        for k in range(1, len(order)):                                          # the same wall first all along
+            if (walls[k, 0] * walls[k - 1, 0]).sum() < (walls[k, 1] * walls[k - 1, 0]).sum():
+                walls[k] = walls[k, ::-1]
+        own_sides = np.concatenate([walls[:1], walls, walls[-1:]])
+        own_sides = own_sides[:-1] + own_sides[1:]
+        own_sides /= np.linalg.norm(own_sides, axis=-1, keepdims=True)
+        result.append(FilmCorner(positions[lines.dofs[nodes]], 0.5 * (radius[before] + radius[after]),
+                                 0.5 * (foot[before] + foot[after]), own_sides, closed,
+                                 rise(nodes, 0.5 * (arc[before] + arc[after]))))
+    return result
+
+
+# ---- the scene ----
+def film_scene(solver, title='', vortex_history=None) -> FilmScene:
+    """FilmScene of a solved film solver; vortex_history: the vortex_motion.VortexHistory to draw paths from (None: that
+    of a run in time). ResultNotSolved before a solve."""
+    if solver._profile is None:
+        raise ResultNotSolved(f'{solver.label}: the picture of the film needs a solve first')
+    space, notes = solver.static_space, []
+    kind, axis = space.kind, _axis(solver)
+    positions = _placed(kind, space.dof_points, axis)
+    mirrors = []
+    if solver.mirror_axes:
+        low, high = (_placed(kind, reach(solver.mesh.points, axis=0), axis) for reach in (np.min, np.max))
+        for side in solver.mirror_sides:
+            across = 'xzy'.index(side[0]) if kind == 'outline' else 'xyz'.index(side[0])
+            mirrors.append(FilmMirror(across, float((low if side.endswith('_lo') else high)[across])))
+    cells, free = film_cells(solver)
+    stepper, waves, changes, snapshots, moving = solver.time_stepper, [], [], None, None
+    if stepper is None:
+        waves, changes = film_waves(solver, notes)
+    elif solver.view_states is not None:
+        snapshots = solver.view_states.snapshots(stepper)
+        if snapshots is not None and solver.view_states.stride > 1:
+            notes.append(f'{len(snapshots.times)} moments of the run are kept')
+    background = solver.background_velocity(space)
+    flow = None if background is None else nodal_vectors(space, background)
+    vortices, pins, currents = [], [], []
+    if solver.vortices is not None and kind == 'outline':
+        currents = _ring_currents(solver, positions)
+        if any(radii is not None for _, _, radii, _ in solver.vortices._rings):
+            notes.append('An axisymmetric model spreads its vortices evenly around the axis')
+    elif solver.vortices is not None:
+        history = vortex_history
+        if history is None and stepper is not None:
+            history = solver.vortices.history
+        vortices, pins, currents, moving = _planar_vortices(solver, history, notes)
+    corners = film_corners(solver, positions, changes)
+    speeds = np.asarray(solver.sound_speed())[~space.free_surface]
+    scene = FilmScene(
+        kind=KINDS[kind], positions=positions, cells=cells, free_surface=free,
+        normals=lift_directions(solver, positions, mirrors), thickness=solver.profile.thickness,
+        azimuthal_order=int(solver.azimuthal_order), bodies=film_bodies(solver, mirrors), waves=waves,
+        snapshots=snapshots, flow=flow, moving_flow=moving,
+        critical_speed=float(speeds.min()), vortices=vortices, pins=pins,
+        currents=currents, corners=corners, mirrors=mirrors, title=title, notes=notes)
+    for wave in scene.waves:
+        wave.direction, wave.direction_text = wave_direction(scene, wave)
+    return scene
+

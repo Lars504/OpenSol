@@ -8,45 +8,45 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/api/: lines 57-70
 - open_sol/app_state/: lines 72-122
 - open_sol/circuit/: lines 124-137
-- open_sol/core/: lines 139-213
-- open_sol/coupling/: lines 215-291
-- open_sol/fem/: lines 293-404
-- open_sol/gui/: lines 406-442
-- open_sol/io/: lines 444-452
-- open_sol/laser/: lines 454-461
-- open_sol/materials/: lines 463-531
-- open_sol/mesh_study/: lines 533-543
-- open_sol/model/: lines 545-678
-- open_sol/photonic_circuit/: lines 680-699
-- open_sol/photonic_link/: lines 701-715
-- open_sol/physics/: lines 717-721
-- open_sol/physics/acoustics/: lines 723-776
-- open_sol/physics/ale/: lines 778-784
-- open_sol/physics/em/: lines 786-928
-- open_sol/physics/em/solvers/: lines 930-954
-- open_sol/physics/em3d/: lines 956-1050
-- open_sol/physics/eme/: lines 1052-1073
-- open_sol/physics/fluid/: lines 1075-1106
-- open_sol/physics/heat/: lines 1108-1151
-- open_sol/physics/magnetic/: lines 1153-1318
-- open_sol/physics/mechanics/: lines 1320-1592
-- open_sol/physics/membrane/: lines 1594-1620
-- open_sol/physics/migration/: lines 1622-1630
-- open_sol/physics/moisture/: lines 1632-1640
-- open_sol/physics/nlfd/: lines 1642-1675
-- open_sol/physics/particles/: lines 1677-1685
-- open_sol/physics/pde/: lines 1687-1699
-- open_sol/physics/potential/: lines 1701-1793
-- open_sol/physics/semiconductor/: lines 1795-1867
-- open_sol/physics/species/: lines 1869-1878
-- open_sol/physics/superfluid/: lines 1880-1941
-- open_sol/quantum/: lines 1943-1955
-- open_sol/quantum_well/: lines 1957-1964
-- open_sol/rcwa/: lines 1966-1975
-- open_sol/solvers/: lines 1977-1999
-- open_sol/thin_film/: lines 2001-2007
-- open_sol/viz/: lines 2009-2023
-- open_sol/web/: lines 2025-2062
+- open_sol/core/: lines 139-214
+- open_sol/coupling/: lines 216-292
+- open_sol/fem/: lines 294-405
+- open_sol/gui/: lines 407-443
+- open_sol/io/: lines 445-453
+- open_sol/laser/: lines 455-462
+- open_sol/materials/: lines 464-532
+- open_sol/mesh_study/: lines 534-544
+- open_sol/model/: lines 546-680
+- open_sol/photonic_circuit/: lines 682-701
+- open_sol/photonic_link/: lines 703-717
+- open_sol/physics/: lines 719-723
+- open_sol/physics/acoustics/: lines 725-778
+- open_sol/physics/ale/: lines 780-786
+- open_sol/physics/em/: lines 788-930
+- open_sol/physics/em/solvers/: lines 932-956
+- open_sol/physics/em3d/: lines 958-1052
+- open_sol/physics/eme/: lines 1054-1075
+- open_sol/physics/fluid/: lines 1077-1108
+- open_sol/physics/heat/: lines 1110-1153
+- open_sol/physics/magnetic/: lines 1155-1320
+- open_sol/physics/mechanics/: lines 1322-1594
+- open_sol/physics/membrane/: lines 1596-1622
+- open_sol/physics/migration/: lines 1624-1632
+- open_sol/physics/moisture/: lines 1634-1642
+- open_sol/physics/nlfd/: lines 1644-1677
+- open_sol/physics/particles/: lines 1679-1687
+- open_sol/physics/pde/: lines 1689-1701
+- open_sol/physics/potential/: lines 1703-1795
+- open_sol/physics/semiconductor/: lines 1797-1869
+- open_sol/physics/species/: lines 1871-1880
+- open_sol/physics/superfluid/: lines 1882-1946
+- open_sol/quantum/: lines 1948-1960
+- open_sol/quantum_well/: lines 1962-1969
+- open_sol/rcwa/: lines 1971-1980
+- open_sol/solvers/: lines 1982-2004
+- open_sol/thin_film/: lines 2006-2012
+- open_sol/viz/: lines 2014-2032
+- open_sol/web/: lines 2034-2071
 
 ## open_sol/
 
@@ -161,6 +161,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `domain3d.py`: 3D Domain (B1): Grid3D + MaterialGrid (nx, ny, nz) + per-face PML padding over FACES_3D; the 2D Domain's coordinate rules per axis (physical origin at the window's lower corner, float64 read-only widths / edges / centres).
 - `error_indicators.py`: Mesh error indicators of the S7.7 refinement levels (host numpy, no cupy): the default interpolation-error indicator eta^2 = sum_axis (h_axis^2 d2u / d axis^2)^2 V on graded tensor cells, split per axis; the A2 physics indicators: Kelly ...
 - `field_lines.py`: Field lines of a 2D / 3D vector field traced from seed points (adaptive Dormand-Prince 5(4) on arc length, many lines at once) and the Townsend ionisation integral K = int (alpha - eta)^+ ds along them: a pressure-scaled Townsend gas model ...
+- `film_scene.py`: What a picture of a helium film shows: FilmScene (the film, its waves, snapshots, flow, vortices, corners and the solid under it) as plain arrays in SI units, filled by the film physics, stored with the results, drawn by the print figures ...
 - `foster_network.py`: Passive multiport Foster networks (numpy only): the step response Z(t) = sum_k g_k g_k^T (1 - exp(-t / tau_k)) of a reduced symmetric diffusion model (thermal impedances between heat sources) and its SPICE subcircuit.
 - `fv_adjoint.py`: Adjoint sensitivity of the steady DiffusionSystem physics (heat, electric currents, electrostatics) on 2D tensor windows: cell objectives (mean or p-norm of the unknown over a mask), one solve of the symmetric eliminated system for the ...
 - `fv_diffusion.py`: Finite-volume scalar diffusion on the physical window: -div(c grad u) = s with Dirichlet / Neumann / Robin outer faces, fixed cells eliminated, Jacobi-PCG (solvers.pcg)
@@ -612,6 +613,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_display.py`: Self-tests of the display reduction (viz.display_reduce) and its users: the block reduction rules on uniform and graded cells (peak, signed peak, area mean, NaN, nearest = the old sampling, shapes, detail windows, element-mesh nodes with ...
 - `selftests_estimation.py`: Self-tests of the parameter estimation (StudySpec.estimation): CPU checks of its parts (curve interpolation, residuals, fit statistics, validation refusals, JSON round trip, renames) and 1D heat slab runs recovering the conductivity and ...
 - `selftests_fab_layout.py`: Self-tests of the fab exports (CPU, specs() empty, check({}) directly): exact polygon booleans (model.polygon_booleans) against closed-form areas, loop orientation and vertex counts, keyholes and bisection, watertight extrusions; layouts ...
+- `selftests_film_page.py`: Self-test of the helium film page (viz.film_viewer): the written page holds the scene's own numbers, large films are thinned to real nodes, wrong settings are refused
 - `selftests_geometry_3d.py`: Self-test of the 3D prism extensions (extrusion axis x / y, sidewall angle): rasterised volumes against closed forms, an x / y extrusion against the equivalent slab stack, sections, mesh snap faces and the validation errors
 - `selftests_geometry_array.py`: Self-tests of the array geometry kind (CPU, specs() empty, check({}) directly): resolved copies, bucketed rasters against the union of the copies, validation messages, 3D copies, and a 3 x 2 array of circles meshed like the same six ...
 - `selftests_geometry_spline.py`: Self-tests of the spline geometry kind (CPU, specs() empty, check({}) directly): the sampled curves against closed forms (Catmull-Rom through points on a circle, B-spline joints of a regular polygon), rasters / outlines / bounding box of ...
@@ -1888,6 +1890,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_corners.py`: Helium that gathers in the inner corners of the coated solid (corners.py), in the film types on a drawn solid ((r, z) outlines, 3D): the feature that includes it, its table, and what does not go together with it.
 - `definition_estimates.py`: Memory and run-time estimates of the superfluid film types and the solve methods built on them, counted from static_profile (Newton on n film points), linear and modes (pencil of 2 n unknowns, 3 n with a film temperature).
 - `definition_filling.py`: Helium that fills holes, slots and gaps, in the film types that have a volume mesh ((r, z) outlines, 3D): the feature that says which objects are full, holes that fill and empty by themselves, the curvature energy of films on bent walls, ...
+- `definition_film_view.py`: The automatic result 'film_view' of every film type: what a picture of the solved film needs (film_view.py).
 - `definition_nonlinear.py`: The superfluid film at finite wave heights: the time-dependent study of the full film (settings, pressure signals, initial states, records) and the table of how the frequency of a wave shifts with its height.
 - `definition_optomechanics.py`: Topic 'light' of the superfluid film types: the features optomechanical_coupling (shift and scattering of an optical resonance by film waves), optical_deformation (the film at rest under stored light) and mechanical_bath, their validation ...
 - `definition_thermal.py`: The temperature of the superfluid film types: features that let a wave change the temperature of the film (entropy, evaporation, heat into the substrate), a heat drive, the loss table, and the slot through which a heat physics sets the ...
@@ -1895,6 +1898,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_vortices.py`: The vortex features of the superfluid film types: vortices, random clusters, persistent currents, pins that hold vortices, their tables, the splitting of waves that run with and against the flow, and the motion of vortices.
 - `evaporation.py`: Steady evaporation of a superfluid film that a warm solid heats: the heat the film takes from the solid at every place as a law q(T) for a heat physics (heat.surface_law), the mass that evaporates, and the superflow that brings it back
 - `filling.py`: Helium that fills holes, slots and gaps: when an open hole fills and a filled one empties (closed forms), the filled volumes of a model with their free surfaces ("mouths"), the check that these lie flush in the coated faces, and the walls ...
+- `film_view.py`: The picture of a solved film: core.film_scene.FilmScene of any film solver (strip, plane, outline, faces of a 3D solid) with its thickness, waves, stored states of a run in time, flow, vortices, helium in corners and holes, and the solid
 - `helium_cell.py`: A closed cell with a given amount of helium-4: doses of gas from a known volume at room temperature shared between the films on all walls, the gas and a pool at the bottom; plain formulas for the chemical potential of the film on a sample
 - `helium_data.py`: Bulk properties of liquid helium-4 at saturated vapour pressure against temperature (superfluid fraction, density, entropy, specific heat, latent heat, vapour pressure, surface tension, first sound), numpy in / out.
 - `hole_states.py`: HoleStates: holes that fill and empty by themselves (hole_filling 'automatic')
@@ -1921,6 +1925,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_pinning.py`: Self-tests of vortex pinning on superfluid films: places of rest, critical flow, capture and the energy balance of pinning sites, release from holes and edges, vortices torn off by waves, rough surfaces, snapshots, marks of holes.
 - `selftests_surface.py`: Self-tests of the superfluid film on faces of 3D solids: waves around a sphere (curved ball mesh without gmsh, and the model path with it), a flat square against the closed form and the planar type, a held side, and which faces carry film; ...
 - `selftests_thermal.py`: Self-tests of the film temperature (thermal): standing waves of a strip against the 3 x 3 dispersion matrix with each loss alone and all together, their limits, the loss budget, the balances of a film driven by heat, and the features.
+- `selftests_view.py`: Self-tests of the picture data of a film (result 'film_view'): places, lift directions, thickness, waves and their turning pattern, states of a run in time, vortices and currents against hand values; storage; depth order of the lit ...
 - `selftests_volume.py`: Self-tests of superfluid helium that fills holes (volume.BulkPotential, LinearFilm.extend_potential): ripples of a well in (r, z) and of a box, a plug between two free surfaces with its driven, damped and turning forms, and a meniscus that ...
 - `selftests_vortices.py`: Self-tests of vortices and persistent currents on superfluid films: drift, energy and angular momentum against closed forms, a current around a hole, the splitting of waves on a disk (plane and outline), pairs in motion, refusals.
 - `selftests_wall_motion.py`: Self-tests of a superfluid film on a vibrating solid (wall_motion.py, coupling solid_superfluid_motion): bodies on springs that carry all their helium along, elastic spheres in (r, z) with a crossing of film and solid, their losses and ...
@@ -2014,10 +2019,14 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `curve_figure.py`: Article-quality export of a 2D curve plot (pyplot-free matplotlib Figure): PlotStyle (fonts, ticks, line widths, legend; the GUI preview follows it on screen) and save_curve_figure of plain curve data at a given physical size, optionally ...
 - `display_reduce.py`: Display reduction of 2D fields onto uniform display pixels, the one rule of Session.display_field (on the worker's backend: reduced before the host copy), the canvas display grid and detail images (app_state.canvas_scene) and the ...
 - `field_viewer.py`: Self-contained HTML field viewer: scalar fields on 2D maps or 3D cut planes, turned and coloured in the browser.
+- `film_figure.py`: Print figures of a helium film (film_scene.FilmScene): thickness, waves, flow with vortices, moments of a run in time; a strip as its section, a plane, a turned outline (with its section) and faces in 3D as lit surfaces (film_render).
+- `film_render.py`: Lit pictures of triangle surfaces for print figures: orthographic camera, one depth buffer, colours by a value per corner. matplotlib's own 3D axes sort whole faces and fail where a film lies close to its solid. numpy only.
+- `film_scene.py`: How a picture of a helium film looks, for the print figures and the film page alike: colours, vortex marks, the lifted and turned surface; the scene itself (core.film_scene, exported from here too) and two made-up ones. numpy only.
+- `film_viewer.py`: Self-contained HTML page of a helium film (film_scene.FilmScene): the free surface as a lit translucent liquid on its solid, coloured by thickness, by the moving wave or by the speed of the flow, with vortices, persistent currents and ...
 - `frame_figure.py`: PNG line drawing of a frame_shape result (extras figure 'frame', physics/mechanics/definition_frame.py): the undeformed members grey and the deformed shape (Hermite cubic curves through the element end displacements and rotations, linear ...
 - `mode_player.py`: Self-contained HTML mode player: animated complex mode shapes on a surface mesh beside their band diagram.
 - `network_figures.py`: Matplotlib figures of S-parameter sweeps (pyplot-free Figures): |S_ij| in dB versus frequency and a Smith chart of reflection coefficients (api Results.network, core.touchstone data).
-- `page_common.py`: Writing the self-contained web pages (mode_player.html, field_viewer.html): `render_page` splices page_common.js (the JavaScript both pages share) and the page data into a page template; `write_page` writes the page in one step; ...
+- `page_common.py`: Writing the self-contained web pages (mode_player.html, field_viewer.html, film_viewer.html): `render_page` splices page_common.js (the JavaScript the pages share) and the page data into a page template; `write_page` writes the page in one ...
 - `result_plots.py`: PNG report figures of fields and feature-result dicts (pyplot-free Figures); ASCII text, never prints.
 - `scene_figure.py`: Perspective 3D picture of a model.scene_3d.Scene3D on a pyplot-free matplotlib Axes3D (view_3d C): translucent material faces in one depth-sorted collection, rim edges, dashed composite inputs, point / line glyphs; optionally field cut ...
 - `visualization.py`: Matplotlib plots of open_sol simulations (pyplot-free Figures): geometry, mesh, fields and EM monitor results (FDFD: annotations, plot_flux / plot_transmission, plot_radiation_pattern; FDFD probes have no time series).

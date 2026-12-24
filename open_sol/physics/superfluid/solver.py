@@ -191,6 +191,7 @@ class SuperfluidFilmBase(PhysicsSolver):
     azimuthal_order = 0
     mirror_factor = 1.0        # whole film / drawn part (2 per mirror plane): effective masses of the whole film take it
     mirror_axes = ()           # axes of the drawing across those planes, one entry per plane
+    mirror_sides = ()          # sides of the drawing on mirror planes ('x_lo', ..), for pictures (film_view)
     wall_curvature = True      # the curvature energy of films on bent walls (laws.SurfaceLaw; flat films have none)
     holds_volumes = False      # families with a volume mesh take add_filled
     space_parts = ('static_space', 'space', 'filled', 'element_sizes', 'display', 'corners')  # change with holes
@@ -236,6 +237,8 @@ class SuperfluidFilmBase(PhysicsSolver):
         self.solid_modes = self.wall_motion = None       # wall_motion.SolidModes of this study, WallMotion of the present film
         self.film_heat = None                  # thermal.FilmHeatModel, set by definition_thermal before the features
         self.evaporation = None                # evaporation.FilmEvaporation of a coupled heat physics
+        self.view_materials = ()               # film_view: (name, bool per element, is a solid) of the drawn materials
+        self.view_states = None                # film_view.FilmStates of a time-dependent run
         self.quantum_features = []             # definition_quantum.QuantumFeatureRecord of the quantum features
         self.optical_loads = []                # optomechanics.OpticalDeformation: static potentials made by light
         self.static_space = self.space = None

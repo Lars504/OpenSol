@@ -2426,6 +2426,7 @@ def _selftest_cases():
     from .selftests_estimation import ESTIMATION_SELFTEST_CASES   # StudySpec.estimation (parameter estimation)
     from .selftests_sampling import SAMPLING_SELFTEST_CASES   # StudySpec.parameter_study (samples, corners, yield)
     from .selftests_fab_layout import FAB_LAYOUT_SELFTEST_CASES   # fab exports: booleans, layouts, files
+    from .selftests_film_page import FILM_PAGE_SELFTEST_CASES   # viz.film_viewer (no model run)
     from .selftests_layout_import import LAYOUT_IMPORT_SELFTEST_CASES   # fab imports: readers, model geometry
     from .selftests_layout_rules import LAYOUT_RULES_SELFTEST_CASES   # design rules of a layout
     from .selftests_geometry_3d import GEOMETRY_3D_SELFTEST_CASES
@@ -2448,7 +2449,7 @@ def _selftest_cases():
     from .selftests_symmetry_check import SYMMETRY_CHECK_SELFTEST_CASES
     from .selftests_time import TIME_SELFTEST_CASES
     return (*CORE_3D_SELFTEST_CASES, *GEOMETRY_3D_SELFTEST_CASES, *GEOMETRY_ARRAY_SELFTEST_CASES,
-            *GEOMETRY_SPLINE_SELFTEST_CASES,
+            *GEOMETRY_SPLINE_SELFTEST_CASES, *FILM_PAGE_SELFTEST_CASES,
             *ANALYTIC_SELFTEST_CASES, *MESH_SELFTEST_CASES,
             *SUBPIXEL_SELFTEST_CASES, *SYMMETRY_CHECK_SELFTEST_CASES, *CONFORMAL_SELFTEST_CASES,
             *CONFORMAL_CUT_SELFTEST_CASES, *CONFORMAL_POLAR_SELFTEST_CASES, *SWEEP_SELFTEST_CASES,

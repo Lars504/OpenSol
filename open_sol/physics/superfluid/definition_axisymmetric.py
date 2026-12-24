@@ -10,6 +10,7 @@ from .definition_common import (AXISYMMETRIC_TYPE_NAME, AZIMUTHAL_ORDER, COMMON_
                                 film_feature, film_validation, held_edge_feature, scalar_names,
                                 scalars_help, solver_settings, substrate_masks)
 from .definition_estimates import memory_estimate, time_estimate
+from .definition_film_view import AUTOMATIC_RESULTS
 from .definition_topics import (set_up_topics, topic_features, topic_issues, topic_scalars, topic_settings,
                                 topic_slots, topic_studies)
 from .renderer import STATE_FIELD_NAMES, film_field_infos
@@ -139,6 +140,7 @@ AXISYMMETRIC_FILM = PhysicsType(
     group='fluid',
     settings=(_GEOMETRY, AZIMUTHAL_ORDER, *COMMON_SETTINGS, *topic_settings(AXISYMMETRIC_TYPE_NAME)),
     features=FEATURES,
+    automatic_results=AUTOMATIC_RESULTS,
     material_properties=MATERIAL_PROPERTIES,
     material_schema={ALPHA_ARRAY: 0.0},
     state_fields=tuple(_FIELDS[name] for name in STATE_FIELD_NAMES),

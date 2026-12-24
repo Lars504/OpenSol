@@ -2732,6 +2732,8 @@ def _results_section(registry, physics_types, shared_features, with_selftests=Tr
         for feature in physics_type.features:
             if feature.result_kind in producers and feature.name not in shared_names:
                 producers[feature.result_kind].append(f'{physics_type.name}.{feature.name}')
+        for feature in physics_type.automatic_results:
+            producers[feature.result_kind].append(f'{physics_type.name}.{feature.name} (always, no feature needed)')
     return {
         'about': 'The user runs the commands; every command writes report files, which agents read instead of '
                  'terminal output: check.json, summary.json, log.txt and figures/*.png. Arrays stay in results.npz '

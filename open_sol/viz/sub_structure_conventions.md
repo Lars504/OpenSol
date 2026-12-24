@@ -4,7 +4,7 @@ Sub file of the root `structure_conventions.md` (read that first). What each mod
 its docstring / block comment; this file keeps the rules that span files. GUI-side rules (PlotStyle sharing, Export
 plot, imports of `viz.common` / `DARK_CMAPS`, canvas cell edges) live in the gui sub file.
 
-## Matplotlib figures (visualization, result_plots, curve_figure, scene_figure, frame_figure)
+## Matplotlib figures (visualization, result_plots, curve_figure, scene_figure, frame_figure; films: below)
 
 - A table result carrying extras `figure: 'frame'` (frame_shape) saves as frame_figure's line drawing, not as a table
   (`save_result_figure` branches on it first); its extras are the frame type's (mechanics sub file, Frame).
@@ -40,10 +40,35 @@ plot, imports of `viz.common` / `DARK_CMAPS`, canvas cell edges) live in the gui
   objects; painter's sorting can still fail on interpenetrating faces and ~1e4 faces is the practical ceiling (what
   `model.scene_3d.build_scene`'s automatic n_segments aims below).
 
-## HTML pages (mode_player, field_viewer)
+## Film figures (film_figure, film_render, film_scene)
 
-- Both pages are self-contained on purpose (hand-written WebGL2, data embedded at `DATA_MARKER`, work offline in a
-  talk): no external scripts, fonts or CDNs. JavaScript both pages run lives once in `page_common.js` (base64
+- One `film_view` result gives several pictures: `film_pictures(scene)` names them, `Results._film_figure_jobs` files them as
+  `<physics>.film_view_<picture>`. They stand for the field figures of a film on an outline or 3D faces, whose grid cells
+  are slivers (`Results._figure_jobs` leaves those fields out). A new picture joins `film_pictures` and `_DRAWERS`.
+- `film_scene.py` holds the look (colours, vortex marks) for figures and page; the data class is `core.film_scene`.
+- mplot3d cannot draw a thin film over its solid: `film_render.render` is a depth buffer in numpy (3 to 4 s per picture, the
+  time goes with the triangles). Body faces under the film are dropped (`_uncovered`) by matching centres of cells.
+- Enlargement (`_lift`) is one round factor per picture, limited by the free space over the film (`_free_space`) so films
+  across a gap or hole do not touch, and always written in the caption, as is the drawn peak of a wave.
+- Nothing off the scale may wear a colour of the scale: helium in bulk (holes full of it, the enlarged corner) is
+  `BULK_COLOR` (the page's teal: change both), in wave figures as ring and dot on the mouth (`_mouth_marks`); where a film
+  ends a wave figure is grey (`CUT`), other figures take the value there.
+- The cut along the axis (`_cut`) has one outline round all helium: surfaces as broad lines first, fillings over their inner
+  halves, the solid last; raised films of an inner corner meet at the line that halves it (`_joined`). A fillet to scale
+  mostly hides in the raised film, so `_corner_inset` shows it at one scale with the film, walls straight like the solver.
+- Arrows are drawn by `_arrow`, not matplotlib's arrow styles: their head leaves a curved line.
+- Text is ASCII (um, g0/2pi) like all figures here. A sheet is 4.6 inches wide with no text under `TEXT` = 9 pt (6.2 pt at
+  8 cm width); a wider sheet needs larger text. Axes are placed in the shares of the picture's own height (`room`);
+  `_Sheet.save` adds heading, facts, legend and captions above and below it, so they never run into the picture.
+- Marks and arrows are sized in points (`_points`, after the limits of the axes are set), not in shares of the film.
+- Helium in a corner wears the last colour of a thickness, in a wave the colour of its own rise, which clips; how far beyond
+  the bar it goes stands under the bar.
+- A field with one row of cells (1D models) is drawn as a curve by `save_field_figure`.
+
+## HTML pages (mode_player, field_viewer, film_viewer)
+
+- The pages are self-contained on purpose (hand-written WebGL2, data embedded at `DATA_MARKER`, work offline in a
+  talk): no external scripts, fonts or CDNs. JavaScript they share lives once in `page_common.js` (base64
   helpers, `CMAPS` / `CMAP_CHOICES`, vector math and the camera matrices, `mirrorImages`, the Plot settings store and
   panel glue, bounds / axis limits / stretch, axes, heading, colour bar, movable overlay parts, the MP4 encoder and
   muxer with `video`), spliced in at each page's `/*__PAGE_COMMON__*/` line by `page_common.render_page` when the page
@@ -56,7 +81,7 @@ plot, imports of `viz.common` / `DARK_CMAPS`, canvas cell edges) live in the gui
   The web GUI serves page_common.js too, wrapped in a function as /static/video.js (web.animation_api: its MP4
   recorder for canvas movies; `recordVideo` awaits `step`, which may return a Promise): its top-level rule holds there.
   CSS (theme variables, `.empty[hidden]`) is still per page: change both.
-- Embedded: the web GUI shows both pages in an iframe of its Viewer panel (same origin). Each page takes the
+- Embedded: the web GUI shows the pages in an iframe of its Viewer panel (same origin). Each page takes the
   app theme from a `message` {open_sol_theme: 'light' | 'dark'} of its parent (same origin only; not stored, so a page
   opened on its own keeps its own choice); a new theme-dependent drawing redraws there as in its Theme button.
 - Page choices (`store`: colormap, plot settings, part offsets, 3D, flow, contours) are sessionStorage: they last
@@ -68,7 +93,7 @@ plot, imports of `viz.common` / `DARK_CMAPS`, canvas cell edges) live in the gui
   `keptView` / `restoreView`; dropped after `VIEW3D_HOURS`). A new view control (camera, what is drawn) joins
   `currentView` and `restoreView`; what belongs to the field (levels, colours, limits, frame) stays out. Without a kept
   view a volume page opens on 'cloud', signed or not.
-- Plot settings (both pages): a page takes the keys and checks from `DATA.figure_rules` (`FIGURE_CHOICES` /
+- Plot settings (every page): a page takes the keys and checks from `DATA.figure_rules` (`FIGURE_CHOICES` /
   `_RANGES` / `_LIMITS` / `_LENGTHS` / `_VALUES` / `_COLORS` of page_common.py; `_COLORS` keys take a word or '#rrggbb'
   (a select with 'Custom' beside a colour picker); `_VALUES` and colour limits are in the field unit (mode_player:
   normalised, fractions of the mode's largest value)
@@ -115,6 +140,8 @@ plot, imports of `viz.common` / `DARK_CMAPS`, canvas cell edges) live in the gui
 - Key bindings live in each block's own keydown listener; taken: V flow, Shift+V arrows / particles (2D flow pages)
   and view cycling (3D volume pages; never on the same page), C contours, R 3D (revolution pages), D deform animation,
   G objects, M mirror. mode_player (one listener): M, C, B box, A axes, T stretch, S spin, L mesh, G rest shape.
+  film_viewer: 1 / 2 / 3 colour by, arrows waves, + / - film height, X cut, V vortices, W flow, M, G solid, C, A, S,
+  P present, F full screen, O corner inset.
 - Planar maps have no value relief (removed: it never earned its place); the only lifted / lit planar map is the
   deformed shape (motion: Deform amplitude, an out-of-plane membrane lit by `uShade`). The 3D button exists only on
   revolution pages and is the revolve turn. A revolution page opens on the drawn half (Mirror off), then mirrors and
@@ -129,6 +156,43 @@ plot, imports of `viz.common` / `DARK_CMAPS`, canvas cell edges) live in the gui
   only ((r, theta) components keep their sign under the rotation, no reflection sign does that). viewer_data refuses x mirrors off the axis on a revolution page (no part of the body). While revolved
   the camera orbits in another frame (`setOrbitFrame`: UP / E1 / E2 are `let`): code reading UP assumes nothing about
   z being up; the bodies skip the axis image (whole revolutions) but take the other mirror images.
+
+## Film page (film_viewer; data contract core.film_scene, look film_scene)
+
+- It draws two families in one vertex shader: triangles (planar, surface; a strip is widened into a ribbon by the page)
+  and an outline, one mesh of the half plane drawn as instanced pieces in phi. A mesh of a cut face carries `cap: true`
+  (drawn at the two sides of the opening only); without it, it is drawn at every piece.
+- Every enlargement of the picture (film height, wave height, whirls as symbols) is written into the
+  picture by `statement()` and explained by `syncNotes()`: a new one joins both. Colour bar and tooltip give true
+  values.
+- What moves (`state.move`: a wave index, 'run', 'rest') and what is coloured (`state.show`) are independent. The page
+  says nothing it was not given: `flowKnown()` hides speed and particles while vortices drift and the scene keeps no
+  velocity in time. With `FilmScene.moving_flow` the page takes the 1/r flow of each vortex out of the stored times,
+  interpolates the rest and adds that flow back at the present place (`movingFlow`); plain interpolation would show
+  two half vortices. State and place of a vortex at a time come from `holdText` / `vortexPlace`, never from `pinned`.
+- Wave heights reach 1e-18 m: colour limits and values are divided by the upper limit before the shader (`uValue`,
+  `uEtaUnit`), and the colour bar takes its unit from `barUnits`, not from page_common's `barScale` alone.
+- A wave often is highest on few nodes (the liquid surface in a filled hole). `waveReach` is the height 99 % of the
+  film's own nodes stay under: colour range and drawn height follow it, the rest takes the last colour (said at the bar
+  by `barLabel`) and is drawn compressed (`now.bend`). A wave is first shown at `crestPhase`, held for `STILL` seconds.
+- Holes full of helium in 3D are drawn as liquid (`drawDeepHoles`, uKind 5): the far wall seen from the mouth, darker
+  the longer the way through the liquid, in a teal no colour bar uses; the mouth over it is more transparent than film.
+- Helium in an inner corner (fillet) is drawn at its true size on the lifted film and is easily missed or misread there,
+  so `drawInset` shows the deepest corner with film and fillet at one scale (in the PNG too; its room is in
+  `insetSize` / `fitDistance`). On an outline the fillet replaces the film cells under it (`underFillet`). In a wave it
+  has the corner's own rise (`FilmCorner.rise`): that colour all over, the motion largest in its middle and limited by
+  its radius, because its ends sit on the walls (`fillWaves`).
+- What lies beyond the colour bar is said there: `beyondBar` gives value and place, the bar gets a pointed end
+  (`drawColorbar(beyond=)`). The colouring by flow speed is the steady flow: it leaves the chosen wave (`show`).
+- "Print, 8 / 17 cm" (`printed`) lays the picture out anew through page_common's `printSize` (text of 7 pt, 600 dpi in
+  the file), at the height the object needs (`fitDistance` returns the height left over). Heading and statement count
+  their lines in `headingRoom` / `footRoom`; a new text of the picture joins them. Line widths are px times
+  `pixelRatio`; WebGL lines are thickened by `eachLine`.
+- `bendLifts` tilts the lift of nodes next to an inner corner of an outline, so the lifted films of its walls do not
+  cross; it depends on the drawn height, so `setLift` rebuilds the film meshes.
+- A mirror image turns a vortex round: marks and arrows of an image take the sign times the image's determinant.
+- A view setting (`figure['view']`) is checked in film_viewer.py (`VIEW_*`, `_view_fits`), read into `state` / `cam` by
+  the page and written by `currentView`: change the three together.
 
 ## App page (app_page)
 - `app_page.py` is a third, deliberately simple page: no WebGL, no page_common.js, its template inline in the module

@@ -38,7 +38,7 @@ INTERFACE_SIDES = ('inside', 'outside')   # SelectionSpec.side of an 'interface'
 INTERFACE_VARIABLES = ('normal_x', 'normal_y', 'tangent_x', 'tangent_y')
 INTERFACE_OPERATIONS = ('mean', 'max', 'min', 'integral')   # field operations over an interface selection
 INTERFACE_PROJECTIONS = ('normal', 'tangential')   # AnalyticCurveSpec.projection of an interface line curve
-RESULT_KINDS = ('timeseries', 'flux_spectrum', 'dft_fields', 'far_field', 'xy', 'table', 'mode_shapes')
+RESULT_KINDS = ('timeseries', 'flux_spectrum', 'dft_fields', 'far_field', 'xy', 'table', 'mode_shapes', 'film_view')
 ISSUE_LEVELS = ('error', 'warning', 'info')
 FIELD_DERIVED_OPERATIONS = ('mean', 'max', 'min', 'integral', 'mode_volume', 'at')   # source None (fields)
 SOURCE_DERIVED_OPERATIONS = ('mean', 'max', 'min', 'integral', 'last', 'at', 'argmax', 'fwhm', 'polyfit', 'exp_fit',
@@ -305,6 +305,10 @@ class PhysicsType:
     family: str = ''                   # physics family shared by interchangeable types ('em'); '' = none
     settings: tuple = ()
     features: tuple = ()               # FeatureType, ordered
+    # FeatureTypes without selection or params whose result every built physics of the type gives without a feature in
+    # the model ('<physics>.<name>'; runtime and feature_spec are None): pictures of the solved state. Kept for the
+    # last value of a sweep only
+    automatic_results: tuple = ()
     material_properties: tuple = ()    # Param with expands_to; isotropic before component entries
     material_schema: dict = field(default_factory=dict)
     state_fields: tuple = ()           # FieldInfo of arrays in solver.state() usable in material/coupling exprs
@@ -467,7 +471,11 @@ class PhysicsType:
         if self.scalar_outputs is not None and not self.scalar_outputs_help:
             raise ValueError(f'{owner}: scalar_outputs needs a scalar_outputs_help text (units and meaning)')
         _require_unique_names(self.settings, 'setting', owner)
-        _require_unique_names(self.features, 'feature', owner)
+        _require_unique_names((*self.features, *self.automatic_results), 'feature', owner)
+        for feature in self.automatic_results:
+            if feature.result_kind is None or feature.result is None or feature.selection_kind or feature.params:
+                raise ValueError(f"{owner}: automatic result '{feature.name}' needs a result and result_kind, and "
+                                 'takes neither a selection nor params')
         _require_unique_names(self.material_properties, 'material property', owner)
         _check_params(self.settings, owner)
         _check_params(self.material_properties, owner)
@@ -496,6 +504,10 @@ class PhysicsType:
                 return feature
         valid = ', '.join(feature.name for feature in self.features) or 'none'
         raise KeyError(f"physics type '{self.name}' has no feature type '{name}'; valid: {valid}")
+
+    def automatic_result(self, name):
+        """FeatureType of the automatic result called `name`, None without one."""
+        return next((feature for feature in self.automatic_results if feature.name == name), None)
 
 
 def type_spaces(physics_type) -> tuple:
@@ -1771,6 +1783,14 @@ RESULT_KIND_DOCS = {
         ('potential_re', "piezoelectric with fields 'stress' / 'stress_strain' only: real part of the complex "
                          'electric potential at the nodes, float32 (r, n), V'),
         ('potential_im', 'imaginary part of the same, float32 (r, n), V'),
+    ),
+    'film_view': (
+        ('kind', "'film_view', str"),
+        ('scene', 'the helium film as a picture shows it, dict of arrays that open_sol.viz.film_scene.FilmScene.'
+                  'from_arrays turns into a FilmScene: surface, thickness at rest, waves (height, velocity, frequency, Q, '
+                  'mass, g0), stored heights of a run in time, steady flow, vortices with their paths, persistent '
+                  'currents, helium in corners and full holes, the solid. SI units; frames and signs in the header of '
+                  'open_sol/core/film_scene.py'),
     ),
 }
 

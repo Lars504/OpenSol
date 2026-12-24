@@ -1,0 +1,112 @@
+"""Self-test of the helium film page (viz.film_viewer): the written page holds the scene's own numbers, large films are
+thinned to real nodes, wrong settings are refused. A made-up scene, no model run, no picture."""
+import base64
+import dataclasses
+import json
+import re
+import tempfile
+from pathlib import Path
+
+import numpy as np
+
+from .schema import SelfTestCase
+from .selftest_helpers import SubChecks
+
+
+def _check_page(_results):
+    from ..viz import film_viewer
+    from ..viz.film_scene import FilmCorner, FilmMovingFlow, synthetic_disk, synthetic_sphere
+    checks = SubChecks()
+
+    def decoded(text, dtype):
+        return np.frombuffer(base64.b64decode(text), dtype=dtype)
+
+    def refused(name, words, **figure):
+        try:
+            film_viewer.film_page_data(scene, figure=figure)
+        except ValueError as exc:
+            checks.add(name, words in str(exc), str(exc))
+        else:
+            checks.add(name, False, 'accepted')
+
+    scene = synthetic_disk()
+    n = len(scene.positions)
+    with tempfile.TemporaryDirectory() as folder:
+        path = film_viewer.write_film_viewer(Path(folder) / 'film', scene, title='</script> & film',
+                                             figure={'view': {'show': 'thickness', 'zoom': 2.0}})
+        text = Path(path).read_text(encoding='utf-8')
+    data = json.loads(re.search(r'id="film-data"[^>]*>(.*?)</script>', text, re.S).group(1))
+    checks.add('title kept, html added', path.endswith('film.html') and data['title'] == '</script> & film', path)
+    checks.add('no address of another site', not re.search(r'(src|href)\s*=\s*["\']?(https?:)?//', text))
+    checks.add('opening view', data['figure']['view'] == {'show': 'thickness', 'zoom': 2.0}, str(data['figure']))
+    scale = data['length_scale']
+    film = data['film']
+    places = decoded(film['positions'], '<f4').reshape(n, 3) * scale
+    checks.add_error('positions', np.abs(places - scene.positions).max() / scene.size(), 1e-6)
+    checks.add('cells', np.array_equal(decoded(film['cells'], '<u4').reshape(-1, 3), scene.cells))
+    checks.add_error('thickness', np.abs(decoded(film['thickness'], '<f4') / scene.thickness - 1.0).max(), 1e-6)
+    wave = data['waves'][0]
+    eta = decoded(wave['eta']['data'], '<i2').reshape(n, 2) * wave['eta']['scale'] / 32767
+    checks.add_error('wave', np.abs(eta[:, 0] + 1j * eta[:, 1] - scene.waves[0].eta).max(), 1e-4)
+    stored = data['snapshots']['change']
+    change, given = decoded(stored['data'], '<i2').reshape(-1, n) * stored['scale'] / 32767, scene.snapshots.thickness
+    checks.add_error('run in time', np.abs(change - (given - scene.thickness)).max() / np.abs(change).max(), 1e-4)
+    checks.add('vortices', [vortex['quanta'] for vortex in data['vortices']] == [1, -1]
+                and len(data['vortices'][0]['path']) == len(scene.vortices[0].path), str(data['vortices'])[:80])
+
+    path = np.asarray(scene.vortices[0].path)[[0, -1]]
+    flow = FilmMovingFlow(np.array([0.0, 1.0]), np.stack([scene.flow, 0.5 * scene.flow]),
+                          np.stack([path, np.full((2, 3), np.nan)], axis=1), np.full((2, 2), -1), np.zeros((2, 0)))
+    still = dataclasses.replace(scene, snapshots=None, moving_flow=flow)
+    moving = film_viewer.film_page_data(still)['moving_flow']
+    speeds = decoded(moving['velocity']['data'], '<i2').reshape(2, n, 3) * moving['velocity']['scale'] / 32767
+    checks.add_error('flow of moving vortices', np.abs(speeds - flow.velocity).max() / np.abs(scene.flow).max(), 1e-4)
+    checks.add('places of its vortices', moving['positions'][1][1] == [None] * 3
+                and np.allclose(np.array(moving['positions'][1][0]) * scale, path[1]), str(moving['positions']))
+
+    refused('unknown setting', 'axis_font', axis_font=3)
+    refused('unknown view setting', 'colour', view={'colour': 'wave'})
+    refused('wave that is not there', 'waves [1]', view={'wave': 7})
+    refused('view out of range', 'zoom', view={'zoom': 0.0})
+
+    limit, film_viewer.MAX_FILM_NODES = film_viewer.MAX_FILM_NODES, n // 4
+    try:
+        thin = film_viewer.film_page_data(scene)
+    finally:
+        film_viewer.MAX_FILM_NODES = limit
+    places = decoded(thin['film']['positions'], '<f4').reshape(-1, 3) * thin['length_scale']
+    nearest = np.abs(places[:, None] - scene.positions[None]).max(axis=2).min(axis=1)
+    cells = decoded(thin['film']['cells'], '<u4').reshape(-1, 3)
+    corners = places[cells][:, :, :2]
+    first, second = corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]
+    area = 0.5 * np.abs(first[:, 0] * second[:, 1] - first[:, 1] * second[:, 0]).sum()
+    checks.add('thinned to real nodes, said so', len(places) <= n // 4 and nearest.max() < 1e-6 * scene.size()
+                and any('film nodes' in note for note in thin['notes']), f'{len(places)} of {n}, {thin["notes"]}')
+    checks.add_relative('area of the thinned film', area, np.pi * (0.5 * scene.size()) ** 2, 0.2)
+
+    ring = film_viewer.film_page_data(synthetic_sphere(order=2))
+    checks.add('outline', ring['kind'] == 'outline' and ring['order'] == 2 and ring['film']['corners'] == 2,
+                str((ring['kind'], ring['order'])))
+    sphere = synthetic_sphere(order=2)
+    rise = np.arange(1.0, 1.0 + len(sphere.waves))[:, None] * (3.0 - 4.0j)
+    corner = FilmCorner(sphere.positions[:1], np.array([1e-6]), np.array([1e-6]), np.eye(3)[None, [0, 2]], rise=rise)
+    given = film_viewer.film_page_data(dataclasses.replace(sphere, corners=[corner]))['corners'][0]
+    found = decoded(given['rise'], '<f4').reshape(-1, 1, 2)
+    checks.add_error('depth of a square corner', decoded(given['depth'], '<f4')[0] / 1e-6 - (np.sqrt(2.0) - 1.0), 1e-6)
+    checks.add_error('its rise in the waves', np.abs(found[..., 0] + 1j * found[..., 1] - rise).max(), 1e-6)
+    return checks.result()
+
+
+FILM_PAGE_SELFTEST_CASES = (
+    SelfTestCase(
+        name='film_page',
+        label='Helium film page: the scene arrives unchanged, thinning, refused settings',
+        description='CPU checks of viz.film_viewer on made-up scenes (no model run, no picture): the written page is '
+                    'one file without outside addresses whose data give back the positions, cells, thickness (1e-6), '
+                    'the wave, the run in time and the flow of moving vortices (int16, 1e-4), the vortices, depth and '
+                    'rise of a corner; a film above the node limit keeps real nodes, its area to 20 % and says so; '
+                    'unknown settings, a wave that is not there and values out of range are refused. error = number '
+                    'of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_check_page),
+)

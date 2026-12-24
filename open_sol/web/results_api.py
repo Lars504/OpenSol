@@ -38,7 +38,8 @@ from ..app_state.mesh_texts import field_mesh_name
 from ..app_state import results_field, results_plots, results_tabs
 from ..app_state.result_pages import (MODE_DEFAULT_GROUPS, MODE_PAGE_ASK_BYTES, MODE_PAGE_TITLE, RESULTS_VIEWER_EMPTY,
                                       RESULTS_VIEWER_LARGE, RESULTS_VIEWER_STALE, RESULTS_VIEWER_TIP,
-                                      RESULTS_VIEWER_WRITING, file_stem, mode_page_groups, mode_shape_keys, page_path, page_target)
+                                      RESULTS_VIEWER_WRITING, file_stem, film_view_keys, mode_page_groups,
+                                      mode_shape_keys, page_path, page_target)
 from ..app_state.results_field import (COLORMAPS, FIELD_DEFAULT_COLORMAP, colormap_table,
                                        derived_export_table, derived_rows, evaluate_derived_with_definitions,
                                        field_color_levels, field_export_text,
@@ -251,7 +252,8 @@ class _ResultsRoutes:
                  **_study_views(study, names_spec)}
         if build is None:
             reply.update(message=lost_reason and out_of_date_text(None, lost_reason) or _NO_BUILD, message_error=False,
-                         physics=[], fields=[], planes=None, snapshots=None, kept_values=[], far_field={}, dft={})
+                         physics=[], fields=[], film_views=[], planes=None, snapshots=None,
+                         kept_values=[], far_field={}, dft={})
             return reply
         message = study_finished_text(study) if study is not None else built_text(build)
         if errors:   # replaces the report, in red (gui results _on_feature_results)
@@ -267,6 +269,8 @@ class _ResultsRoutes:
             fields=[{'physics': physics, 'name': info.name, 'text': field_choice_text(info), 'unit': info.unit,
                      'signed': bool(info.signed), 'cmap': info.cmap, 'primary': bool(info.primary)}
                     for physics, info in build.fields],
+            film_views=[{'key': key, 'text': f"Helium film '{split_key(key)[0]}': waves, vortices, thickness"}
+                        for key in film_view_keys(build.feature_results)],
             planes=None if not centres['z'] else _plane_json(centres),
             snapshots=None if study is None else _snapshots_json(study.get('snapshot_times') or [],
                                                                  study.get('snapshot_labels') or [],
@@ -770,8 +774,9 @@ class _ResultsRoutes:
         """Write the Results Viewer tab's page (api.export_session_html on the worker, as the Qt
         MainWindow._view_in_browser) and serve it at /page/<id> (the tab's iframe); a mode page past
         MODE_PAGE_ASK_BYTES comes back unwritten with its groups to choose (result_pages.mode_page_groups) unless
-        `fields` names the groups to keep. The page is written where the Qt GUI writes it (result_pages.page_path),
-        never to a path from the request."""
+        `fields` names the groups to keep. field: 'physics.component', or a film view's key (film_views
+        of /api/results). The page is written where the Qt GUI writes it (result_pages.page_path), never to a path
+        from the request."""
         body = req.json or {}
         if 'path' in body:
             raise ValueError('export_html takes no path: the page is written beside the model file (page_path)')
@@ -784,8 +789,10 @@ class _ResultsRoutes:
             raise _Refused(out_of_date_text(None, reason) if reason else
                            'Nothing to show in the viewer: compute first, then show a field.')
         field_key = body.get('field')
-        what = body.get('what') or (page_target(build.feature_results, *split_key(field_key, 'physics.component'),
-                                                body.get('dft')) if field_key else None)
+        film_keys = film_view_keys(build.feature_results)
+        what = body.get('what') or (field_key if field_key in film_keys else None) or (
+            page_target(build.feature_results, *split_key(field_key, 'physics.component'), body.get('dft'), film=False)
+            if field_key else None)
         if not what:
             raise ValueError("export_html needs what='physics.component' | 'physics.feature' or field=")
         mode_keys = set(mode_shape_keys(build.feature_results))
@@ -793,6 +800,8 @@ class _ResultsRoutes:
         if what in mode_keys:
             kept = None   # a mode page holds every sweep value already
         if kept is not None:
+            if what in film_keys:
+                raise _Refused('The film view is kept for the last sweep value only: choose the current results.')
             if what != field_key:
                 raise _Refused('DFT maps are kept for the last sweep value only: choose the current results.')
             if not kept_snapshots(study, int(kept)):

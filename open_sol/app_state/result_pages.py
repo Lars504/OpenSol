@@ -6,18 +6,21 @@ import re
 
 from ..core.local_data import local_data_folder
 
+PAGE_ONLY_KINDS = ('mode_shapes', 'film_view')   # result kinds only a page shows: the result panels never fetch them
 MODE_PAGE_ASK_BYTES = 50e6   # the page of a mode animation: above this much mode data the user picks groups
 VIEW_IN_BROWSER_TIP = ('Open the shown field in the web browser, to turn, zoom and colour it: a 2D map or the 3D cut planes '
                        'in place; stored snapshots become frames (time snapshots play). A DFT map shown from the DFT tab '
                        'opens its intensity at every monitored frequency; a field of a physics that computes mode '
-                       'shapes opens the mode animation beside the band diagram. The page is self-contained; opening '
+                       'shapes opens the mode animation beside the band diagram, one of a helium film the film with '
+                       'its waves, vortices and thickness. The page is self-contained; opening '
                        'the same field again overwrites it, so save a copy from the browser to keep it. Needs a '
                        'finished run.')   # the Qt canvas button and the Qt Results Field tab's
 # the web GUI: the same page in the Viewer tab of the View column (its canvas and Field tab buttons, the tab's notes)
 RESULTS_VIEWER_TIP = ('Show the shown field in the Viewer tab (left of the Model tab), to turn, zoom, colour and animate '
                       'it: a 2D map or the 3D cut planes in place; stored snapshots become frames (time snapshots '
                       'play). A DFT map shown from the DFT tab shows its intensity at every monitored frequency; a field '
-                      'of a physics that computes mode shapes shows the mode animation beside the band diagram. Needs '
+                      'of a physics that computes mode shapes shows the mode animation beside the band diagram. A '
+                      'helium film is first in the Field list: the film with its waves, vortices and thickness. Needs '
                       'a finished run.')
 RESULTS_VIEWER_EMPTY = ('A finished run shows its field here, to turn, zoom, colour and animate: choose another in '
                         'the Field list (or press Show in viewer on the Results Field tab).')
@@ -50,10 +53,19 @@ def mode_shape_keys(feature_results):
     return [f'{physics}.{feature}' for physics, feature, kind in feature_results if kind == 'mode_shapes']
 
 
-def page_target(feature_results, physics, component, dft_key=None):
+def film_view_keys(feature_results):
+    """'physics.feature' keys of the film_view results (helium films) of a BuildSummary.feature_results list."""
+    return [f'{physics}.{feature}' for physics, feature, kind in feature_results if kind == 'film_view']
+
+
+def page_target(feature_results, physics, component, dft_key=None, film=True):
     """export_session_html's what of a shown field (physics, component; feature_results: BuildSummary.feature_results):
+    the film view of a helium film (film=False: the field itself; the web Viewer lists the film view beside the fields),
     its physics' only mode_shapes result (the animation), the DFT monitor dft_key of a DFT map ('dft_*' component),
     else 'physics.component'."""
+    films = [key for key in film_view_keys(feature_results) if key.partition('.')[0] == physics]
+    if film and films:
+        return films[0]
     modes = [f'{name}.{feature}' for name, feature, kind in feature_results
              if kind == 'mode_shapes' and name == physics]
     if len(modes) == 1:   # a mode of this physics: the animation shows it in motion

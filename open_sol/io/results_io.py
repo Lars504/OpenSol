@@ -8,6 +8,7 @@ from pathlib import Path, PurePath
 import numpy as np
 
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ..core.film_scene import FilmScene
 from ..core.renderer import FieldInfo
 from ..viz.display_reduce import DisplayReduction
 from ..model.parameter_study import table_rows
@@ -224,6 +225,14 @@ def result_digest(result, max_intensity=None):
         return {'kind': kind, 'n_nodes': int(np.shape(result['nodes'])[0]),
                 'n_triangles': int(np.shape(result['triangles'])[0]), 'n_resonances': int(frequency.size),
                 'frequencies': frequency.tolist(), 'bloch_k': _float_vector(result['bloch_k']).tolist()}
+    if kind == 'film_view':
+        scene = FilmScene.from_arrays(result['scene'])
+        smallest, largest = scene.thickness_range()
+        return {'kind': kind, 'film': scene.kind, 'n_nodes': len(scene.positions), 'n_cells': len(scene.cells),
+                'smallest_thickness': smallest, 'largest_thickness': largest,
+                'frequencies': [wave.frequency for wave in scene.waves],
+                'n_snapshots': 0 if scene.snapshots is None else len(scene.snapshots.times),
+                'n_vortices': len(scene.vortices), 'n_currents': len(scene.currents), 'notes': list(scene.notes)}
     return {'kind': kind, 'keys': sorted(str(key) for key in result)}
 
 

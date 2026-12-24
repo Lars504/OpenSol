@@ -743,7 +743,7 @@ no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); fil
   windows, documents and node paths, physics menu, memory budget, meshes and mesh refinement / estimation forms,
   element meshes, solver fits, snapshots, GUI texts, colours, polar domains, 3D views, mesh form, solve flow window.
 - `open_sol/viz/`: matplotlib figures (visualization (open: BOR annotations), result_plots, curve_figure, scene_figure,
-  frame_figure), HTML pages (mode_player, field_viewer: self-contained, plot settings, layers, clocks, start-up,
+  frame_figure, film_figure with film_render), HTML pages (mode_player, field_viewer, film_viewer: self-contained, plot settings, layers, clocks, start-up,
   overlay, key bindings).
 - `experiments/`: paper experiments (`<paper><year>/`, run_all), link to `build_experiments_guide.md` (layout, time
   estimates, cuDSS, model gotchas).

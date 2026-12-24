@@ -849,3 +849,14 @@ A new accepted sync joins this list.
   runs' are referred to the source line: `phase_reference` says which, never merge the two kinds.
 - Frequencies outside an FDTD source spectrum (NaN fractions) are dropped by `mode_monitor_column`, counted in the
   source text; a NaN in a measured column of an SParameters raises.
+
+## Film scene (film_scene)
+- `FilmScene` is the contract between the film solvers and every picture of a film (print figures, page): plain numpy arrays,
+  SI, no solver and no drawing; it checks its shapes when made. A new field joins the class, its checks and
+  `to_arrays` / `from_arrays`, else it is lost in results.npz.
+- Stored states in time keep the change of the thickness as float32 (a wave of 1e-15 m on 1e-8 m would vanish in the
+  thickness itself); `from_arrays` gives the thickness back as float64.
+- `FilmCorner.rise` is the mean rise of the round surface, per wave, in the unit and phase of `eta`: the solver's change of the
+  cross-section over the length of the arc, some 100 times the film beside it, so it never fits the scale of a wave.
+- `wave_direction` needs a `middle`: the axis, or a planar film about as wide as long. Elsewhere it says 'standing' when eta
+  has one phase and otherwise nothing: '' is no statement, not "standing".

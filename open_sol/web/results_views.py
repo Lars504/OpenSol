@@ -17,7 +17,7 @@ import numpy as np
 from ..app_state.canvas_scene import display_grid
 from ..app_state.parameter_study import (PARAMETER_STUDY_EMPTY, parameter_study_plots,
                                          parameter_study_report)
-from ..app_state.result_pages import file_stem
+from ..app_state.result_pages import PAGE_ONLY_KINDS, file_stem
 from ..app_state.mesh_texts import field_mesh_name, several_meshes
 from ..app_state.results_field import curves_by_name, derived_definition
 from ..app_state.results_plots import (COMPARED_DASHES, POINT_MARKER, REFERENCE_COLOR, SERIES_COLORS, axis_label,
@@ -215,7 +215,7 @@ class ResultsState:
                     fetched = self.fetched_for
                 if fetched is None or fetched[0] is not build or fetched[1] is not study:
                     keys = tuple((physics, feature) for physics, feature, kind in build.feature_results
-                                 if kind != 'mode_shapes')
+                                 if kind not in PAGE_ONLY_KINDS)
                     results, parameters = self._app.worker_call(_results_and_parameters, keys)
                     with self.lock:
                         self.fetched_for, self.parameters = (build, study), parameters

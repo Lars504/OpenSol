@@ -82,6 +82,8 @@ def save_field_figure(field_data, path, title='', show_mesh=False, contours=0, v
     mesh = getattr(field_data, 'mesh', '')
     parts = [info.label] + [text for text in (field_data.time_label, f'mesh {mesh}' if show_mesh and mesh else '')
                             if text]
+    if np.ndim(field_data.values) == 2 and np.shape(field_data.values)[1] == 1:   # a 1D model: a curve, not a sliver
+        return _save_field_curve(field_data, path, title or '  |  '.join(parts))
     fig = _new_figure(_STYLE['figsize_single'])
     _draw_map(fig.subplots(), field_data.values, extent, _ascii_unit(_extent_length_unit(extent)), info.cmap,
               color_limits(field_data.values, info.signed), _field_label(info), title or '  |  '.join(parts),
@@ -96,21 +98,50 @@ def save_field_figure(field_data, path, title='', show_mesh=False, contours=0, v
     return _save_png(fig, path)
 
 
-def save_result_figure(result, path, title='', freq_index=None, curves=()):
-    """PNG of a feature-result dict: timeseries, flux spectrum, far-field polar plot, DFT intensity map (freq_index
-    picks a frequency of 'intensity_all'), xy curves, table (a frame_shape table, extras figure 'frame': its line
-    drawing, viz.frame_figure) or the frequency table of a mode_shapes result (the shapes animate in viz.mode_player);
-    curves [(label, abscissa in the result's units, values, series)] are drawn dashed (far
-    field: normalised, curve k in the colour of far_field_wavelengths(result)[k % n]; a table draws none: plot
-    analytic.table_xy of it instead). Creates the parent directory; returns str(path)."""
+def _save_field_curve(field_data, path, title):
+    """Image of a field with one row of cells: its values over the first axis."""
+    info = field_data.info
+    values = np.asarray(field_data.values, dtype=np.float64)[:, 0]
+    x0, x1 = (float(edge) for edge in field_data.extent[:2])
+    centres = getattr(field_data, 'x_centers', None)
+    if centres is None:
+        centres = x0 + (np.arange(len(values)) + 0.5) * (x1 - x0) / len(values)
+    scale, unit = _ascii_unit(length_unit(x1 - x0))
+    value_scale, value_unit = _ascii_unit(length_unit(float(np.nanmax(np.abs(values))))) \
+        if info.unit == 'm' and np.any(np.abs(values) > 0.0) else (1.0, info.unit)
+    fig = _new_figure((9, 4))
+    ax = fig.add_subplot()
+    ax.plot(np.asarray(centres) / scale, values / value_scale, '-', linewidth=1.4, color='#2166AC')
+    ax.set_xlim(x0 / scale, x1 / scale)
+    ax.set_xlabel(f'x ({unit})')
+    ax.set_ylabel(_with_unit(info.label, value_unit))
+    ax.set_title(title)
+    ax.ticklabel_format(axis='y', useOffset=False)
+    ax.grid(True, alpha=0.2)
+    return _save_png(fig, path)
+
+
+def save_result_figure(result, path, title='', freq_index=None, curves=(), picture='thickness'):
+    """Image (format of the path's suffix, PNG as a rule) of a feature-result dict: timeseries, flux spectrum,
+    far-field polar plot, DFT intensity map (freq_index picks a frequency of 'intensity_all'), xy curves, table (a
+    frame_shape table, extras figure 'frame': its line drawing, viz.frame_figure), film_view (film_figure: `picture`
+    of film_pictures) or the frequency table of a mode_shapes result (the shapes animate in viz.mode_player); curves
+    [(label, abscissa in the result's units, values, series)] are drawn dashed (far field: normalised, curve k in the
+    colour of far_field_wavelengths(result)[k % n]; a table draws none: plot analytic.table_xy of it instead). Creates
+    the parent directory; returns str(path)."""
     if not isinstance(result, dict):
         raise TypeError(f'result must be a dict, got {type(result).__name__}')
     kind = result.get('kind')
+    if kind == 'film_view':
+        from .film_figure import save_film_figure
+        from .film_scene import FilmScene
+        return save_film_figure(FilmScene.from_arrays(result['scene']), path, picture, title)
     if kind == 'mode_shapes':
         result, kind = _mode_shapes_table(result), 'table'
         title = title or 'Mode shapes'
     if kind not in _RESULT_FIGURE_SIZES:
-        raise ValueError(f"cannot plot result kind {kind!r}; supported kinds: {', '.join(_RESULT_FIGURE_SIZES)}")
+        raise ValueError(f"cannot plot result kind {kind!r}; supported kinds: film_view, "
+                         f"{', '.join(_RESULT_FIGURE_SIZES)}")
     if freq_index is not None and kind != 'dft_fields':
         raise ValueError(f'freq_index applies to dft_fields results only, not to {kind}')
     if kind == 'table' and result.get('figure') == 'frame':   # frame_shape: the line drawing, not its node table

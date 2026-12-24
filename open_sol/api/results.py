@@ -30,6 +30,8 @@ from ..model.study import LogEvent, release_session, sweep_value_spec
 from ..model.study_sectors import ordered_sector_specs
 from ..model.surrogate_study import surrogate_from_report
 from ..viz.common import line_profile
+from ..viz.film_figure import film_pictures, save_film_figure
+from ..viz.film_scene import FilmScene
 from ..viz.result_plots import (VECTOR_STYLES, far_field_wavelengths, save_field_figure, save_line_profile_figure,
                                 save_result_figure)
 from .common import (_dft_intensity_stack, _dft_max_intensity, _error_text, _host_field_record, _log_line,
@@ -411,7 +413,8 @@ class Results(ResultsPages):
 
     def _figure_jobs(self, series=None, vectors=None):
         """[(figure stem, render(path))] of every figure of a run (api.run figures=True, CLI show --figures): saved
-        fields and feature results, derived_series, the sweep overlays, spread_<derived
+        fields and feature results (a helium film: one per picture, which stand for the fields of a film on an
+        outline or 3D faces), derived_series, the sweep overlays, spread_<derived
         value> per histogram of a parameter study, derived_<plot> per derived curve plot,
         <key>_vs_<x> per table curve, curve_<name> per line curve, a 3D run's scene_3d; series (CLI --series): only
         that series of the xy results and sweep overlays that have it; vectors (CLI --vectors): 'streamlines' /
@@ -422,6 +425,9 @@ class Results(ResultsPages):
                          and flow_plan(self.spec, key, available, any_type=True) is not None else None
                          for key in data.fields}
         curves = [] if self.spec is None else self.spec.analytic_curves
+        on_faces = {key.partition('.')[0] for key, result in data.results.items()   # films on an outline or 3D faces:
+                    if result.get('kind') == 'film_view'                            # their cells give no picture
+                    and FilmScene.from_arrays(result['scene']).kind in ('outline', 'surface')}
         line_curves = [curve for curve in curves if curve.target == 'line'
                        and (self.session is not None or curve.snapshot is not None)]
         table_plots = list(dict.fromkeys(   # (result key, x column) of the curves on a table result, in curve order
@@ -432,9 +438,12 @@ class Results(ResultsPages):
         xy_with_series = {key for key, result in data.results.items()
                           if series and result.get('kind') == 'xy' and series in result.get('series', {})}
         return ([(key, lambda path, key=key: self._field_figure(key, path, vectors=field_vectors[key]))
-                 for key in data.fields]
+                 for key in data.fields if key.partition('.')[0] not in on_faces]
                 + [(key, lambda path, key=key: self._result_figure(
-                    key, path, series=series if key in xy_with_series else None)) for key in data.results]
+                    key, path, series=series if key in xy_with_series else None))
+                   for key, result in data.results.items() if result.get('kind') != 'film_view']
+                + [(stem, lambda path, key=key, picture=picture: self._film_figure(key, picture, path))
+                   for stem, key, picture in self._film_figure_jobs()]
                 + ([('derived_series', lambda path, xy=derived_series: save_result_figure(
                     xy, path, title='Derived values along the study'))] if derived_series else [])
                 + [(stem, lambda path, quantity=quantity, sweep_series=sweep_series: self.sweep_figure(
@@ -451,6 +460,19 @@ class Results(ResultsPages):
                    for curve in line_curves]
                 + [(stem, lambda path, stem=stem, render=render: render(stem, path))
                    for stem, render in _scene_figure_jobs(self)])
+
+    def _film_figure_jobs(self):
+        """[(figure stem '<physics>.film_view_<picture>', result key, picture)] of the helium films."""
+        return [(f'{key}_{picture}', key, picture) for key, result in self._data.results.items()
+                if result.get('kind') == 'film_view'
+                for picture in film_pictures(FilmScene.from_arrays(result['scene']))]
+
+    def _film_figure(self, key, picture, path, title=''):
+        """One picture of a film_view result; its heading names the physics where a model has several films."""
+        result = self._cached_result(key)
+        several = sum(stored.get('kind') == 'film_view' for stored in self._data.results.values()) > 1
+        return save_film_figure(FilmScene.from_arrays(result['scene']), path, picture, title,
+                                subject=key.partition('.')[0] if several else '')
 
     def _spread_plots(self):
         """[(derived value, histogram 'xy' with its limits)] of a parameter study's random samples, [] without."""
@@ -509,10 +531,12 @@ class Results(ResultsPages):
     def figure(self, what, path, title='', freq_index=None, series=None, vectors=None) -> str:
         """PNG (viz.result_plots) of a field ('physics.component' or a unique component; fields win) or a feature
         result 'physics.feature' (freq_index: DFT frequency, default the brightest; series: only that series of an xy
-        result); returns the path. vectors (2D Cartesian field figures): 'streamlines' or 'arrows' of the field's
-        in-plane vector over the map (the components of its own base, '<base>_x' / '_y', or of the vector the web
-        page's flow follows: api.pages.flow_plan; heat: -grad T scaled to the heat flux), on the same state;
-        ValueError when the field has none. Sweep overlays: sweep_figure."""
+        result). A helium film's result 'physics.film_view' has several pictures (viz.film_figure.film_pictures):
+        'physics.film_view_thickness' (the plain name too), '.._flow', '.._wave_<number>', '.._time'. The format
+        follows the path's suffix (.png, .svg, .pdf); returns the path. vectors (2D Cartesian field figures):
+        'streamlines' or 'arrows' of the field's in-plane vector over the map (the components of its own base,
+        '<base>_x' / '_y', or of the vector the web page's flow follows: api.pages.flow_plan; heat: -grad T scaled to
+        the heat flux), on the same state; ValueError when the field has none. Sweep overlays: sweep_figure."""
         matches = self._field_matches(what, None)
         if len(matches) > 1:
             raise self._field_lookup_error(what, None, matches)
@@ -524,6 +548,11 @@ class Results(ResultsPages):
             raise ValueError(f'vectors applies to field figures, not to the result {what!r}')
         if what in self.result_names():
             return self._result_figure(what, path, title, freq_index, series)
+        film, found, picture = what.partition('.film_view_')
+        if found and f'{film}.film_view' in self.result_names():
+            if freq_index is not None or series is not None:
+                raise ValueError(f'freq_index and series do not apply to the film picture {what!r}')
+            return self._film_figure(f'{film}.film_view', picture, path, title)
         raise KeyError(f"no field or feature result {what!r}; fields: {', '.join(self.field_names()) or 'none'}; "
                        f"results: {', '.join(self.result_names()) or 'none'}")
 
@@ -773,6 +802,8 @@ class Results(ResultsPages):
         if result is None:
             result = self.session.feature_result(physics, feature)
         kind = result.get('kind')
+        if kind == 'film_view' and freq_index is None and series is None:
+            return self._film_figure(key, 'thickness', path, title)
         if freq_index is not None and kind != 'dft_fields':
             raise ValueError(f'freq_index applies to dft_fields results; {key!r} is a {kind} result')
         if series is not None:

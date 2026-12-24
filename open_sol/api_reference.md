@@ -749,7 +749,7 @@ Line ranges in api_reference.md (Read with offset / limit; Grep '^## ' lists the
 - lines 27386-27409: Study type `thermal_noise` - Thermal noise
 - lines 27411-27426: Study type `time_dependent` - Time dependent
 - lines 27428-27505: Templates
-- lines 27507-27790: Results, reports and files
+- lines 27507-27797: Results, reports and files
 
 ## Model spec
 
@@ -27788,3 +27788,10 @@ Produced by: solid_mechanics_3d.mode_shapes, superfluid_film_3d.mode_shapes
 - `strain_im`: imaginary part of the same, float32 (r, n, 6), 1
 - `potential_re`: piezoelectric with fields 'stress' / 'stress_strain' only: real part of the complex electric potential at the nodes, float32 (r, n), V
 - `potential_im`: imaginary part of the same, float32 (r, n), V
+
+#### Result kind `film_view`
+
+Produced by: superfluid_film.film_view (always, no feature needed), superfluid_film_3d.film_view (always, no feature needed), superfluid_film_axisymmetric.film_view (always, no feature needed)
+
+- `kind`: 'film_view', str
+- `scene`: the helium film as a picture shows it, dict of arrays that open_sol.viz.film_scene.FilmScene.from_arrays turns into a FilmScene: surface, thickness at rest, waves (height, velocity, frequency, Q, mass, g0), stored heights of a run in time, steady flow, vortices with their paths, persistent currents, helium in corners and full holes, the solid. SI units; frames and signs in the header of open_sol/core/film_scene.py

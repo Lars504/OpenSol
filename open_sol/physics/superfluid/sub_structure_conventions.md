@@ -39,6 +39,9 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
 - `optics.py`, `optics_bor.py`, `optics_3d.py`: surface samples of an optical resonance, pull, coupling, optical potential.
 - `optomechanics.py` where light meets the waves (`FilmOptomechanicalCoupling`, `OpticalDeformation`, `film_mode_weights`);
   `definition_optomechanics.py`, `selftests_optomechanics.py`.
+- Pictures: `film_view.py` makes a `core.film_scene.FilmScene` of any solved film (its lists of arrays: places, lift
+  directions, waves, states in time, flow, vortices, corners, bodies); `definition_film_view.py` gives it as the automatic
+  result `film_view`; `selftests_view.py`. Print figures and the page are in `viz` (`film_figure.py`, `film_viewer.py`).
 - `solver.py` `SuperfluidFilmBase` (static thickness, resonances, driven response, shown fields, registration points),
   `solver_flat.py` planar and 1D films, `solver_outline.py` (r, z) outlines and `solver_surface.py` faces of 3D solids (which
   faces are free, closed gaps; 3D also point reads, surface triangles, VTK text),
@@ -341,3 +344,16 @@ values when called, never at registration.
   shifts between two different waves (cross-Kerr), shifts with damping or flow, a dry spot that opens and closes, moving
   contact lines.
 - Reduced frequency sweeps (`ReducedSweepSolver`); expressions of coupled fields in the pressures of a feature.
+
+## Pictures (film_view)
+- The scene is made when the result is asked for, never during a run; only `FilmStates` (heights and velocities of a run in
+  time) records along the way. Nothing it does may change the solver: it solves flows with `FilmFlow.solve`, the factor at
+  hand, and puts `n_solves` back.
+- What a film gains in future (a new source of flow, a new body of helium) is invisible until `film_scene` fills the matching
+  part of the scene. Leave out what the solver does not know and say so in `notes`; how something is drawn is for the
+  picture to say, not for `notes`.
+- Moving vortices: `moving_flow` holds the flow at up to 32 recorded moments (`_flow_moments`: equal steps of the way,
+  and both sides of every catch, release, loss). The history names vortices by number (row number - 1), the scene lists only
+  those that ever show. `VortexHistory.quanta_of` has the first quanta of each; `_quanta_at` replays unequal pairs.
+- Bounds: `MAX_BYTES` for waves and for states in time, `MOVING_BYTES` for the flow of moving vortices; every cut leaves a
+  note in the scene.

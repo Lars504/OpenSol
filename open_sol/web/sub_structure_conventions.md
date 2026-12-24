@@ -77,7 +77,8 @@ there and in `static/` together.
   page inside the app, no new browser tab, no `window.open`). Two views: 'Result page' (an iframe) and '3D model'
   (canvas.js's 3D preview, `OS.preview3d.mount / update / dimensions`; it has no tab of its own; View > 3D preview
   is `OS.showViewer('model')`). The switch shows for a 3D model only (`model_dimensions` event); else the page alone.
-  The page has its own Field list (every physics' fields, grouped; a choice writes that page). A missing or stale page
+  The page has its own Field list (`film_views` of /api/results first: the film views of helium films, shown unless the
+  user chose a field, `VW.chosen`; then every physics' fields, grouped; a choice writes that page). A missing or stale page
   is written when it is looked at (`refreshViewer`: panel raised, view switched, results loaded); the Show / Update
   button appears only for what is left (`VW.held`: refused, cancelled, or a mode page too large to write unasked).
   Show in viewer (Field tab; the canvas button emits the local event `viewer_requested`) sets the list to the Field
@@ -92,7 +93,7 @@ there and in `static/` together.
   a Sweep value list, the Viewer a slider under its page (`viewerStops`: the value the session holds, `kept_values[].session`,
   reads the session); both hidden without kept fields, back to the session on new results. Field reads of
   a chosen value go through `showChosen`, never `showState` alone (it would show the last value under another label).
-  The Viewer's page of a value is `export_html(sweep_index=)`: stored fields only, no DFT maps; a mode page holds every
+  The Viewer's page of a value is `export_html(sweep_index=)`: stored fields only, no DFT maps, no film view; a mode page holds every
   value already. In the canvas field view the sweep slider (`rows[].results`) is that same choice: canvas.js emits
   `results_sweep_requested` {parameter, value}, matched by value (the document's sweep may differ from the run's);
   `results_sweep_refused` puts the slider back. The other views' sliders stay canvas.js' own `choices.sweep`.

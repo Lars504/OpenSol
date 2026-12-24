@@ -66,6 +66,10 @@ templates, describe. Current state, no changelog.
   every consumer (summaries, sweeps, series, references, parity-sector recomputes) takes it unchanged. Figures of merit
   (stored energy, Purcell, n_eff, perturbative shift) are recipes over the operations (describe
   DerivedValueSpec.expression), no own code.
+- Automatic results (`PhysicsType.automatic_results`): FeatureTypes without selection and parameters whose result every
+  physics of the type gives as '<physics>.<name>' with no feature in the model (`Session.summary` / `feature_result`; the
+  callback gets runtime and feature_spec None). A model feature of the same name
+  wins. Example: the films' `film_view`.
 - Shared features (`Registry.register_shared_feature`): a FeatureType every physics type has, for a result computed only
   from other results of the run; no apply, no selection, every mesh kind. `describe` lists them once ('Features of every
   physics type', topic = the feature name), not under each type. The model holds them on one physics by convention only.

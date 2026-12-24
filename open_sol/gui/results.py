@@ -11,6 +11,7 @@ from PySide6 import QtCore, QtWidgets
 
 from ..app_state.canvas_model import preview_cut_planes
 from ..app_state.canvas_texts import CUT_PLANES_BUSY_TEXT, CUT_PLANES_NO_FIELD_TEXT, cut_planes_title
+from ..app_state.result_pages import PAGE_ONLY_KINDS
 from ..app_state.results_field import DERIVED_HEADERS, EXPORT_TABLE_TIP, curves_by_name as _curves_by_name
 from ..app_state.results_field import derived_definition as _derived_definition
 from ..app_state.results_field import (derived_export_table, derived_rows, labelled_field, raw_result_problem,
@@ -184,11 +185,12 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
 
     def refresh(self):
         """Fetch every feature result of the current session (dft_fields: metadata only) via bridge.call; mode_shapes
-        results are left to View in browser (no panel shows them; their surface stress costs a pass per resonance)."""
+        and film_view results are left to View in browser (no panel shows them; surface stress costs a pass per
+        resonance, a film view holds the whole surface)."""
         if self._summary is None:
             return
         keys = tuple((physics, feature) for physics, feature, kind in self._summary.feature_results
-                     if kind != 'mode_shapes')
+                     if kind not in PAGE_ONLY_KINDS)
         if keys:
             self._call(lambda session, keys=keys: fetch_feature_results(session, keys), self._on_feature_results)
 

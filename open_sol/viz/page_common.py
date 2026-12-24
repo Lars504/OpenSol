@@ -1,6 +1,6 @@
-"""Writing the self-contained web pages (mode_player.html, field_viewer.html): `render_page` splices page_common.js (the
-JavaScript both pages share) and the page data into a page template; `write_page` writes the page in one step;
-`common_script` is page_common.js's text for other users (the web GUI serves its video recorder as /static/video.js);
+"""Writing the self-contained web pages (mode_player.html, field_viewer.html, film_viewer.html): `render_page`
+splices page_common.js (the JavaScript the pages share) and the page data into a page template; `write_page` writes the
+page in one step; `common_script` is page_common.js's text for other users (the web GUI serves its video recorder as /static/video.js);
 `figure_settings` checks the Plot settings a page opens with, `figure_rules` hands the same rules to the page."""
 import json
 import math

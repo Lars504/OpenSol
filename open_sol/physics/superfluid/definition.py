@@ -13,6 +13,7 @@ from .definition_common import (COMMON_SETTINGS, FILM_GRIDS, FILM_TYPE_NAME, LOA
                                 film_feature, film_validation, held_edge_feature, scalar_names, scalars_help,
                                 solver_settings)
 from .definition_estimates import memory_estimate, time_estimate
+from .definition_film_view import AUTOMATIC_RESULTS
 from .definition_topics import (set_up_topics, topic_features, topic_issues, topic_scalars, topic_settings,
                                 topic_slots, topic_studies)
 from .renderer import STATE_FIELD_NAMES, film_field_infos
@@ -101,6 +102,7 @@ SUPERFLUID_FILM = PhysicsType(
     group='fluid',
     settings=(_UP_DIRECTION, *COMMON_SETTINGS, *topic_settings(FILM_TYPE_NAME)),
     features=FEATURES,
+    automatic_results=AUTOMATIC_RESULTS,
     material_properties=MATERIAL_PROPERTIES,
     material_schema={ALPHA_ARRAY: 0.0},
     state_fields=tuple(_FIELDS[name] for name in STATE_FIELD_NAMES),
@@ -139,12 +141,13 @@ def _selftest_cases():
     from .selftests_pinning import PINNING_CASES
     from .selftests_surface import SURFACE_FILM_CASES
     from .selftests_thermal import THERMAL_FILM_CASES
+    from .selftests_view import VIEW_CASES
     from .selftests_volume import SUPERFLUID_VOLUME_CASES
     from .selftests_vortices import VORTEX_CASES
     return (SUPERFLUID_FILM_CASES + SURFACE_FILM_CASES + THERMAL_FILM_CASES + VORTEX_CASES
             + PINNING_CASES + SUPERFLUID_LIGHT_CASES + NONLINEAR_FILM_CASES + SUPERFLUID_VOLUME_CASES + FILLING_CASES
             + FILLED_CASES + AUTO_FILLING_CASES + CELL_CASES + DOSE_CASES + CORNER_CASES
-            + COUPLED_CORNER_CASES)
+            + COUPLED_CORNER_CASES + VIEW_CASES)
 
 
 def register(registry):

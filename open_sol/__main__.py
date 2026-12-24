@@ -140,12 +140,14 @@ def _build_parser():
     show_parser.add_argument('--html', metavar='FILE', nargs='?', const='',
                              help='results directory: load results.npz and write a self-contained web page to turn '
                                   'and colour in a browser (Results.export_html) of --what; default '
-                                  '<out>/<model stem>_<what>.html (<model stem>_modes.html without --what)')
+                                  '<out>/<model stem>_<what>.html (without --what: <model stem>_film.html of a helium film, else '
+                                  '<model stem>_modes.html)')
     show_parser.add_argument('--what', metavar='NAME',
                              help='with --html: a field (physics.component or a unique component: its snapshots as '
                                   'frames, 3D on its saved cut planes), a dft_fields result (intensity per '
                                   'frequency) or a mode_shapes result (animated mode shapes beside the band '
-                                  'diagram); default the only mode_shapes result')
+                                  'diagram) or a film_view result (a helium film with its waves, vortices and '
+                                  'thickness); default the only film_view result, else the only mode_shapes result')
     show_parser.add_argument('--fields', metavar='LIST',
                              help="with --html of a mode_shapes result: the kept fields the page colours by besides "
                                   "the displacement, comma-separated stress / strain, or 'none' (default every "
@@ -641,7 +643,7 @@ def _show_results(path, args):
     status = 0
     if args.html is not None:
         stem = Path(((summary.get('model') or {}).get('file')) or 'model').stem
-        suffix = 'modes' if args.what is None else re.sub(r'[^\w.-]+', '_', args.what).replace('.', '_')
+        suffix = results.default_page_suffix() if args.what is None else re.sub(r'[^\w.-]+', '_', args.what).replace('.', '_')
         html_path = Path(args.html) if args.html else out_dir / f'{stem}_{suffix}.html'
         try:
             fields = None if args.fields is None else [name.strip() for name in args.fields.split(',')

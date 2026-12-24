@@ -1208,7 +1208,7 @@
   /* The Viewer panel (View column, left of the Model tab; the 3D preview's tab before). 'Result page': the chosen
      field's self-contained page (the Qt GUI's View in browser page: viz field_viewer / mode_player) in an iframe of
      /page/<id>; '3D model': canvas.js's 3D preview (3D models only: else the page alone, no switch). The Viewer has
-     its own Field list (every physics' fields; a choice there writes that page); Show in viewer (Field tab, canvas)
+     its own Field list (the film views of helium films, then every physics' fields; a choice there writes that page); Show in viewer (Field tab, canvas)
      sets it to the Field tab's shown field and writes the page (one write in flight: the latest wins); failures show
      in red on the Viewer's line. A new run marks the page stale; a finished study writes the Viewer's field and
      lands on it (VW.land: set by 'study_finished', used by the reload that follows); New / Open clears it.
@@ -1222,13 +1222,14 @@
   const VW = { frame: null, note: null, field: null, sweepRow: null, slider: null, sweepName: null, sweepText: null,
                stops: [], kept: null, sweepTimer: 0, write: null, page: null, model: null, switch: null, modes: {},
                mode: 'model', wanted: 'model', body: null, stale: false, writing: false, held: false,
+               chosen: false,   // the user picked the field (else a helium film shows its film view)
                loading: 0, version: 0, land: false };
 
   function mountViewer(root) {
     VW.note = el('span', { class: 'res-note' });
     // the Viewer's own field choice (every physics' fields): choosing one shows its page
     VW.field = el('select', { title: 'Field whose page the Viewer shows', disabled: true,
-                              onchange: () => showViewerChoice() });
+                              onchange: () => { VW.chosen = true; showViewerChoice(); } });
     // a sweep that kept its fields: the value whose page the Viewer shows
     VW.sweepName = el('span', { style: 'white-space: nowrap' });
     VW.slider = el('input', { type: 'range', min: '0', step: '1', title: 'Sweep value whose results the Viewer shows',
@@ -1342,7 +1343,8 @@
     VW.sweepText.textContent = VW.stops[at].text;
   }
 
-  // every physics' fields of the views, grouped by physics; the choice kept, else the Field tab's shown field
+  // the film views, then every physics' fields grouped by physics; the choice kept, else the first film view, else the
+  // Field tab's shown field
   function fillViewerFields(newResults) {
     if (!VW.field || !R.views) return;
     if (newResults) clearTimeout(VW.sweepTimer);   // a move over the earlier run's values
@@ -1352,10 +1354,11 @@
     VW.sweepName.textContent = VW.stops.length ? `Sweep ${VW.stops[0].parameter}:` : '';
     setViewerKept(!newResults && VW.stops.some((stop) => stop.kept === VW.kept) ? VW.kept : null);
     const v = R.views, before = VW.field.value, key = (f) => `${f.physics}.${f.name}`;
-    VW.field.replaceChildren(...v.physics.map((p) => el('optgroup', { label: p.text },
+    const films = v.film_views.map((f) => el('option', { value: f.key, text: f.text }));
+    VW.field.replaceChildren(...films, ...v.physics.map((p) => el('optgroup', { label: p.text },
       ...v.fields.filter((f) => f.physics === p.name).map((f) => el('option', { value: key(f), text: f.text })))));
-    const keys = v.fields.map(key), shown = viewerBody();
-    VW.field.value = keys.includes(before) ? before : shown && keys.includes(shown.field) ? shown.field : keys[0] || '';
+    const keys = [...v.film_views.map((f) => f.key), ...v.fields.map(key)], shown = viewerBody();
+    VW.field.value = keys.includes(before) && (VW.chosen || !films.length) ? before : films.length ? films[0].value : shown && keys.includes(shown.field) ? shown.field : keys[0] || '';
     VW.field.disabled = !keys.length;
   }
 
@@ -1390,7 +1393,7 @@
   function showInViewer() {
     const body = viewerBody();
     if (!body) { setMessage('Nothing to show in the viewer: show a field first.', true); return; }
-    if (VW.field && [...VW.field.options].some((o) => o.value === body.field)) VW.field.value = body.field;
+    if (VW.field && [...VW.field.options].some((o) => o.value === body.field)) { VW.field.value = body.field; VW.chosen = true; }
     if (VW.slider) { clearTimeout(VW.sweepTimer); setViewerKept(body.kept ?? null); }
     writeViewer(body);         // before the panel is raised: that would write a missing page itself
     OS.showViewer('page');
@@ -1472,6 +1475,7 @@
     ++VW.loading;
     clearTimeout(VW.sweepTimer);
     VW.body = null;
+    VW.chosen = false;
     VW.stale = false;
     VW.writing = false;
     VW.held = false;

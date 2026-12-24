@@ -1,5 +1,5 @@
-// open_sol page_common.js: the JavaScript viz/mode_player.html and viz/field_viewer.html share. viz/page_common.py
-// (render_page) splices it into each page at its PAGE_COMMON marker line when it writes the page, so a written page
+// open_sol page_common.js: the JavaScript viz/mode_player.html, field_viewer.html and film_viewer.html share.
+// viz/page_common.py (render_page) splices it into each page at its PAGE_COMMON marker line when it writes the page, so a written page
 // stays one self-contained file. A classic script, not a module: its top level only declares functions, constants and
 // state with plain start values (video, pixelRatio, the bounds ...), reading nothing of the page; the functions read the
 // page's own globals when called. Each page declares, before it first calls them: $, store, canvas, gl, ready, cam, UP /
@@ -256,9 +256,10 @@ function writeBox() { if (!gl || !ready) return; gl.bindBuffer(gl.ARRAY_BUFFER, 
 // ---------- the canvases: the GL view and the 2D overlay (axes, heading, colour bar) above it ----------
 let pixelRatio = 1;                          // device px per CSS px of the canvases
 let renderScale = 1;                         // > 1 while a PNG is drawn (Plot settings PNG size): texts and lines scale too
+let printSize = null;                        // { width, height, ratio }: CSS px and device px per CSS px of a picture with a layout of its own
 function resize() {
-  const r = canvas.getBoundingClientRect();
-  const dpr = Math.min(Math.min(window.devicePixelRatio || 1, 2.5) * renderScale, MAX_DRAW / Math.max(r.width, r.height, 1));
+  const r = printSize || canvas.getBoundingClientRect();
+  const dpr = printSize ? printSize.ratio : Math.min(Math.min(window.devicePixelRatio || 1, 2.5) * renderScale, MAX_DRAW / Math.max(r.width, r.height, 1));
   const w = Math.max(1, Math.round(r.width * dpr)), h = Math.max(1, Math.round(r.height * dpr));
   pixelRatio = dpr;
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
@@ -287,7 +288,7 @@ const BAR_FONT_SCALE = 1.3;   // the colour bar's text over the Plot settings fo
 function barMetrics() {
   // colour bar: F text px, bar thickness, tick length; height of a horizontal bar (name, bar, ticks, labels) and
   // width of an upright one (bar, ticks, labels over `labels` px, turned name)
-  const F = BAR_FONT_SCALE * fig.font_size * pixelRatio, thick = Math.round(0.9 * F), tick = Math.round(0.4 * F);
+  const F = (printSize ? 1 : BAR_FONT_SCALE) * fig.font_size * pixelRatio, thick = Math.round(0.9 * F), tick = Math.round(0.4 * F);
   const labels = 4.2 * F;
   return { F, thick, tick, labels, height: 1.4 * F + thick + tick + 1.25 * F, width: thick + tick + 0.3 * F + labels + 1.6 * F };
 }
@@ -427,21 +428,23 @@ function drawHeading(c) {
   c.font = 0.5 * size + 'px ' + themeColors.font; c.fillStyle = themeColors.axisText;
   c.fillText(heading.meta, x, pad + 1.2 * size);
 }
-function drawColorbar(c, { lo, hi, logScale, label, unit, stops }) {
+function drawColorbar(c, { lo, hi, logScale, label, unit, stops, named = false, beyond = [false, false] }) {
   // the bar of the limits [lo, hi], its name (label, unit) and colour stops; home = the Plot settings place; dragged
-  // like the other MOVABLE parts (its offset is relative to that home)
+  // like the other MOVABLE parts (its offset is relative to that home); beyond: [values below lo, above hi], a pointed end
   const where = fig.colorbar;
   MOVABLE.colorbar.box = null;
   if (where === 'off') return;
   const px = pixelRatio, W = canvas.width, H = canvas.height, pad = PAD * px, B = barMetrics(), F = B.F, gap = 0.6 * F;
   const decadeTicks = logScale && Math.floor(Math.log10(hi) + 1e-9) - Math.ceil(Math.log10(lo) - 1e-9) >= 1;
   const S = decadeTicks ? { factor: 1, unit: unit || '' } : barScale(lo, hi, unit);   // decades: labelled 10ⁿ
-  const name = label + (S.unit ? ' (' + S.unit + ')' : '') + (logScale ? ', log scale' : '');
+  const name = named ? label : label + (S.unit ? ' (' + S.unit + ')' : '') + (logScale ? ', log scale' : '');
   const upright = where === 'left' || where === 'right', centred = where === 'top' || where === 'bottom';
   const length = Math.min(fig.colorbar_length !== null ? fig.colorbar_length * (upright ? H : W)
     : (upright ? 0.7 * H : centred ? 0.5 * W : Math.min(18 * F, 0.45 * W)), (upright ? H : W) - 2 * pad);
   const ticks = barTicks(lo, hi, logScale, S.factor, Math.max(2, Math.min(8, Math.round(length / (5 * F)))));
   const [cx, cy] = overlayCentre(), taken = [];
+  const point = (x, y, dx, dy, colour) => { const w = 0.5 * B.thick;       // the pointed end at the middle (x, y) of a side
+    c.beginPath(); c.moveTo(x + w * dy, y + w * dx); c.lineTo(x + 2 * w * dx, y + 2 * w * dy); c.lineTo(x - w * dy, y - w * dx); c.closePath(); c.fillStyle = colour; c.fill(); c.stroke(); };
   const free = (a, b, margin) => !taken.some(([p, q]) => a < q + margin && b > p - margin);
   c.font = F + 'px ' + themeColors.font; c.lineWidth = px; c.strokeStyle = themeColors.axisTick;
   if (!upright) {
@@ -456,6 +459,8 @@ function drawColorbar(c, { lo, hi, logScale, label, unit, stops }) {
     const gradient = c.createLinearGradient(x0, 0, x0 + length, 0);
     stops.forEach((s, i) => gradient.addColorStop(i / (stops.length - 1), s));
     c.fillStyle = gradient; c.fillRect(x0, barY, length, B.thick); c.strokeRect(x0, barY, length, B.thick);
+    if (beyond[0]) point(x0, barY + 0.5 * B.thick, -1, 0, stops[0]);
+    if (beyond[1]) point(x0 + length, barY + 0.5 * B.thick, 1, 0, stops[stops.length - 1]);
     c.fillStyle = themeColors.axisText; c.textAlign = 'left'; c.textBaseline = 'top';
     c.fillText(name, x0, y0);
     c.beginPath();
@@ -479,6 +484,8 @@ function drawColorbar(c, { lo, hi, logScale, label, unit, stops }) {
   const gradient = c.createLinearGradient(0, y1, 0, y0);
   stops.forEach((s, i) => gradient.addColorStop(i / (stops.length - 1), s));
   c.fillStyle = gradient; c.fillRect(barX, y0, B.thick, length); c.strokeRect(barX, y0, B.thick, length);
+  if (beyond[0]) point(barX + 0.5 * B.thick, y1, 0, 1, stops[0]);
+  if (beyond[1]) point(barX + 0.5 * B.thick, y0, 0, -1, stops[stops.length - 1]);
   c.fillStyle = themeColors.axisText; c.textAlign = right ? 'left' : 'right'; c.textBaseline = 'top';
   let widest = 0;
   c.beginPath();
