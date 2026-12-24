@@ -246,15 +246,17 @@ def symmetry_feature(grid, apply, result, support_text) -> FeatureType:
                     'and a model mirror plane (core.mirror). Fields unfold across it (Unfold mirror planes, '
                     'Results.field(unfold=True)): the normal displacement and velocity and the shear components with '
                     'one index along the normal flip, everything else keeps; field derived values reaching the plane '
-                    'add the signed image. Loads, supports, springs and pressures on objects leave out the part of '
-                    'the outline on the plane. Every load, obstacle and body of the drawn part has its mirror image, '
-                    'so an obstacle must be symmetric about the plane where it meets it; contact with the mirror '
-                    'image itself is not seen (a rigid_contact plane there stops the body). Results the solid reports '
-                    'itself are those of the drawn part: support reactions (this one: the normal force across the '
-                    'plane), contact, spring and pressure forces and areas, volume_change. Errors: another face '
-                    'feature of this solid on the same face, a crystal that changes under the reflection, x_lo / x_hi '
-                    'of geometry axisymmetric (the axis needs no feature), a polar domain, another physics with mirror '
-                    'bc settings (EM) that does not mirror the face, parity_sectors. Warning: a uniform body force '
+                    'add the signed image. Loads, supports, springs, pressures and contacts on objects leave out the '
+                    'part of the outline on the plane. Every load, obstacle and body of the drawn part has its mirror '
+                    'image, so an obstacle must be symmetric about the plane where it meets it; contact with the '
+                    'mirror image itself is not seen: a rigid_contact plane on the mirror plane stops the body there. '
+                    'Draw a small gap between such a surface and the plane: what touches the plane as drawn is held on '
+                    'it, joined to its image. Results the solid reports itself are those of the drawn part: support '
+                    'reactions (this one: the normal force across the plane), contact, spring and pressure forces and '
+                    'areas, volume_change. Errors: another face feature of this solid on the same face, a crystal that '
+                    'changes under the reflection, x_lo / x_hi of geometry axisymmetric (the axis needs no feature), a '
+                    'polar domain, another physics with mirror bc settings (EM) that does not mirror the face, '
+                    'parity_sectors. Warning: a uniform body force '
                     f'normal to the plane (its image points the other way). {support_text}',
         apply=apply, result=result, validate=_validate_symmetry, grids=(grid,))
 
@@ -591,6 +593,7 @@ NONLINEAR_SOLID = PhysicsType(
 
 def _selftest_cases():
     from .selftests_contact import CONTACT_CASES
+    from .selftests_contact_cuts import CONTACT_CUT_CASES
     from .selftests_self_contact import SELF_CONTACT_CASES
     from .selftests_fatigue import FATIGUE_CASES
     from .selftests_inelastic_laws import INELASTIC_LAW_CASES
@@ -602,7 +605,7 @@ def _selftest_cases():
     from .selftests_viscoelastic_time import VISCOELASTIC_TIME_CASES
     return (NONLINEAR_SOLID_CASES + CONTACT_CASES + SELF_CONTACT_CASES + NONLINEAR_THERMAL_CASES
             + NONLINEAR_STRESS_MEASURE_CASES + INELASTIC_LAW_CASES + FATIGUE_CASES + VISCOELASTIC_TIME_CASES
-            + PRESSURE_LOAD_CASES + NONLINEAR_MATERIAL_CASES)
+            + PRESSURE_LOAD_CASES + NONLINEAR_MATERIAL_CASES + CONTACT_CUT_CASES)
 
 
 def register(registry):

@@ -1,6 +1,7 @@
-"""Which mesh facets of drawn objects (2D edges, 3D faces) a condition on their surface acts on: loads, supports and
-springs of the solids, temperatures and heat exchange, moisture records. The tags of an object's outline include every
-place where the drawn part of the model cuts through it; the body goes on there, so a cut is no surface. Host numpy."""
+"""Which mesh facets of drawn objects (2D edges, 3D faces) a condition on their surface acts on: loads, supports,
+springs, contacts and gas films of the solids, temperatures and heat exchange, moisture records. The tags of an object's
+outline include every place where the drawn part of the model cuts through it; the body goes on there, so a cut is no
+surface. Host numpy."""
 import numpy as np
 
 from ..core.backend import to_host
