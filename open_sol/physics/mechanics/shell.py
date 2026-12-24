@@ -40,7 +40,13 @@ eigenfrequency (consistent mass), linear_buckling (geometric stiffness of the me
 # the linear static solve has no stress stiffening; prestressed_modes adds K_sigma of the static membrane forces (N0
 # included) to K for the modes, linear_buckling scales every load, N0 and M0 included, with lambda. large_deflection:
 # shell_large_deflection.py replaces the static solve, the modes are those of its tangent at the static state. The
-# frequency response vibrates about the same static states, but of the constant loads alone (constant=True). Not
+# frequency response vibrates about the same static states, but of the constant loads alone (constant=True). Several
+# patches (shell_patches: `structure`, None for one surface): each drawn patch has its own placement; joined lines share
+# dof-owning nodes through _node_map like a closed seam, or hang on each other (`_ties`): then K, M, K_sigma, the loss
+# operator and every load vector are reduced by E^T . E right after their assembly, hanging dofs count as unused and
+# _expand gives their values, so all solves see the reduced system only. No penalty and no extra drilling stiffness at a
+# joint: a rotation about the normal of one patch is a bending rotation of the other, whose stiffness holds it; the
+# moment about a facet's normal goes through its in-plane forces, not through the drilling penalty. Not
 # here: shells meshed in 3D (tetrahedral models' sheets are planar zero-thickness EM conditions), curved / higher-order
 # (MITC6) elements, Allman membrane (the CST membrane locks in bending-dominated curved shells: refine), large-
 # deflection dynamics, finite curvature, follower pressure.
@@ -67,6 +73,7 @@ from .plate_shell_dynamics import (TIME_INTEGRATIONS, CoupledLoads, LinearDynami
 from .plate_shell_dynamics import energies as state_energies
 from .plate_shell_response import FrequencyResponse, ShownResponse, element_loss_factors, response_field
 from .shell_large_deflection import LargeDeflection, ShellElements
+from .shell_patches import ShellStructure
 
 COMPONENTS = 6            # u_X, u_Y, u_Z, theta_X, theta_Y, theta_Z per node
 SURFACES = ('flat', 'cylinder', 'sphere', 'explicit')
@@ -105,8 +112,12 @@ FIELD_INFOS = {info.name: info for info in (
     FieldInfo('v_y', 'Velocity v_Y', unit='m/s', signed=True, cmap='RdBu_r'),
     FieldInfo('v_z', 'Velocity v_Z', unit='m/s', signed=True, cmap='RdBu_r'),
     FieldInfo('v_normal', 'Normal velocity v . n', unit='m/s', signed=True, cmap='RdBu_r'),
+    FieldInfo('position_x', 'Position X of the undeformed surface', unit='m', signed=True, cmap='viridis'),
+    FieldInfo('position_y', 'Position Y of the undeformed surface', unit='m', signed=True, cmap='viridis'),
+    FieldInfo('position_z', 'Position Z of the undeformed surface', unit='m', signed=True, cmap='viridis'),
 )}
 _VELOCITY = {'velocity': 'displacement', 'v_x': 'u_x', 'v_y': 'u_y', 'v_z': 'u_z', 'v_normal': 'u_normal'}
+_POSITIONS = {'position_x': 0, 'position_y': 1, 'position_z': 2}
 _NODAL = {name: index for index, name in enumerate(DOF_NAMES)}
 RESPONSE_FIELD_INFOS = {info.name: info for info in (
     response_field('u_x_im', 'Displacement u_X, imaginary part', 'm'),
@@ -138,10 +149,10 @@ class ShellEigenSolve:
                 f"Hz: {info['n_free']:,} free dofs ({info['eigen_seconds']:.3g} s)")
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(eq=False)
 class ShellSupport:
     name: str
-    dofs: np.ndarray    # flat held dof indices
+    dofs: np.ndarray    # flat held dof indices (symmetry planes of a shell of patches: from the first assembly on)
 
 
 def _height_values(height, x, y) -> np.ndarray:
@@ -240,7 +251,9 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
                  time_integration='newmark', time_step=1e-4, rho_infinity=0.8, rayleigh_alpha=0.0, rayleigh_beta=0.0,
                  stack_reference='middle', stack_offset=0.0, stress_layer='', stress_position='extreme',
                  large_deflection=False, load_steps=1, newton_tolerance=1e-6, max_iterations=30, max_cuts=6,
-                 prestressed_modes=False):
+                 prestressed_modes=False, patches=(), joints=()):
+        """patches (shell_patches.ShellPatch), joints (shell_patches.Joint): the placement in space, known before any
+        feature applies."""
         if surface not in SURFACES:
             raise ValueError(f"shell: surface must be one of {', '.join(SURFACES)}, got {surface!r}")
         for label, value in (('radius', radius), ('thickness', thickness), ('shear_correction', shear_correction),
@@ -284,6 +297,7 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
                                          domain)
                          if self.dynamic else None)
         self.material_schema = {'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0}
+        self._placement = tuple(patches), tuple(joints)
         self.prepare(domain)   # features add supports / loads right after create, before finalize
 
     def _label(self):
@@ -308,6 +322,9 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
         self._xyz = surface_points(self.surface, self.radius, points, self.height)
         self._tangent_x, self._tangent_y, self._node_normals = surface_frames(self.surface, self.radius, points,
                                                                               self.height)
+        self.structure = self._ties = None    # ShellStructure and its hanging nodes (None: one surface, no joint)
+        if any(self._placement):
+            self._place(mesh)
         self._window = np.asarray(to_host(domain.window_elements()), dtype=bool)
         self.held = np.zeros(self.n_dofs, dtype=bool)
         self.supports = []
@@ -316,6 +333,7 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
         self._surface_loads = []  # (per-element (n_elements, 3) global force per area [Pa], factor(t), constant)
         self._edge_loads = []     # (node pairs (k, 2), three force-per-length callables of t [N/m], constant)
         self._point_forces = []   # (node, three force callables of t [N], constant)
+        self._mirrors = []        # symmetry supports of a shell of patches: (support, face, its mesh edges)
         self._base_accelerations = []   # three callables a_X, a_Y, a_Z of t [m/s^2] of the supports
         self._load_terms = []     # (load vector (n_dofs,), factor(t)), built by _assemble
         self._constant_terms = []   # per load term: constant
@@ -373,9 +391,28 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
         identity[seam] = partners[seam]
         return identity, seam
 
+    def _place(self, mesh):
+        """The ShellStructure of the patches and joints: node positions, frames, the dof-owning nodes and the ties."""
+        structure = ShellStructure(self._label(), mesh,
+                                   (self._xyz, self._tangent_x, self._tangent_y, self._node_normals), self._node_map,
+                                   *self._placement, self.large_deflection)
+        self.structure, self._ties = structure, structure.ties
+        self._xyz, self._node_normals = structure.xyz, structure.normals
+        self._tangent_x, self._tangent_y = structure.tangent_x, structure.tangent_y
+        self._node_map = structure.node_map
+        self._seam_nodes = np.flatnonzero(self._node_map != np.arange(self.n_points))
+        self.finalize_notes = structure.notes
+
+    def _tied(self, vector) -> np.ndarray:
+        """A load vector with the hanging nodes of joints eliminated (E^T f; unchanged without them)."""
+        return vector if self._ties is None else self._ties.reduce_vector(vector)
+
     def _expand(self, full) -> np.ndarray:
-        """Copy of a vector over every dof with the x_hi seam nodes set to their x_lo partners' values."""
+        """Copy of a vector over every dof with the values of the nodes without dofs of their own: hanging nodes from
+        their main line, x_hi seam nodes and joint partners from the dof-owning node."""
         full = np.array(full, dtype=np.float64)
+        if self._ties is not None:
+            self._ties.expand(full.reshape(-1, COMPONENTS))
         if self._seam_nodes.size:
             nodes = full.reshape(-1, COMPONENTS)
             nodes[self._seam_nodes] = nodes[self._node_map[self._seam_nodes]]
@@ -522,11 +559,10 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
         self.layers.add_thermal_load(temperature, gradient, time_callable(1.0 if factor is None else factor))
         self._dirty = True
 
-    def _symmetry_components(self, name, face, nodes):
-        """Held components of a symmetry plane on an outer face: the plane normal is the surface tangent across the
-        face (x faces: along x); it must be one global axis a on every node -> (a, the two rotations about the other
-        axes)."""
-        tangent = (self._tangent_x if face in ('x_lo', 'x_hi') else self._tangent_y)[nodes]
+    def _symmetry_components(self, name, face, tangent):
+        """Held components of a symmetry plane on an outer face: the plane normal is the surface tangent (n, 3) across
+        the face (x faces: along x); it must be one global axis a on every node -> (a, the two rotations about the
+        other axes)."""
         axis = int(np.argmax(np.abs(tangent[0])))
         if np.any(np.abs(tangent[:, axis]) < 1.0 - _AXIS_TOLERANCE):
             raise ValueError(f"{self._label()}: symmetry '{name}' on {face}: the mirror plane is not normal to one "
@@ -549,11 +585,16 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
             components = {'fixed': tuple(range(COMPONENTS)), 'pinned': (0, 1, 2), 'symmetry': None}[kind]
         edges = self.domain.mesh.edges
         held = []
+        mirrored = kind == 'symmetry' and self.structure is not None
         for face, face_edge_ids in face_edges.items():
             nodes = np.unique(edges[np.asarray(face_edge_ids, dtype=np.int64)].ravel())
             if not nodes.size:
                 continue
-            chosen = self._symmetry_components(name, face, nodes) if kind == 'symmetry' else components
+            if mirrored:   # the patches beside the face are known at the assembly (_hold_mirrors)
+                continue
+            chosen = (self._symmetry_components(name, face, (self._tangent_x if face in ('x_lo', 'x_hi') else
+                                                             self._tangent_y)[nodes])
+                      if kind == 'symmetry' else components)
             held.append((COMPONENTS * nodes[:, None] + np.asarray(chosen)[None, :]).ravel())
         if len(outline_edges):
             if kind == 'symmetry':
@@ -566,13 +607,29 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
             nodes = np.unique(np.asarray(point_nodes, dtype=np.int64))
             held.append((COMPONENTS * nodes[:, None] + np.asarray(components)[None, :]).ravel())
         dofs = np.unique(self._fold(np.concatenate(held))) if held else np.zeros(0, np.int64)
-        if not dofs.size:
+        if not dofs.size and not mirrored:
             raise ValueError(f"{self._label()}: support '{name}' selects no mesh edge or point")
         self.held[dofs] = True
         support = ShellSupport(name, dofs)
         self.supports.append(support)
+        if mirrored:
+            self._mirrors += [(support, face, ids) for face, ids in face_edges.items()]
         self._dirty = True
         return support
+
+    def _hold_mirrors(self):
+        """Hold the symmetry planes of a shell of patches: per face and patch the plane normal to that patch there."""
+        mirrors, self._mirrors = self._mirrors, []
+        for support, face, edge_ids in mirrors:
+            for nodes, tangent in self.structure.face_groups(edge_ids, self.domain.mesh.edges, self.elements,
+                                                             face in ('x_lo', 'x_hi')):
+                chosen = np.asarray(self._symmetry_components(support.name, face, tangent))
+                dofs = self._fold((COMPONENTS * nodes[:, None] + chosen).ravel())
+                support.dofs = np.union1d(support.dofs, dofs)
+                self.held[dofs] = True
+        for support, _, _ in mirrors:
+            if not support.dofs.size:
+                raise ValueError(f"{self._label()}: symmetry '{support.name}' lies on no edge of the shell")
 
     def _fold(self, dofs) -> np.ndarray:
         """Flat dof indices moved to the dof-owning node of a closed seam (unchanged without one)."""
@@ -685,6 +742,9 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
         check_structure_poisson(self.domain, self._label(), poisson[shell], 'every shell element')
         self.elements = np.flatnonzero(shell)
         mesh = self.domain.mesh
+        if self.structure is not None:
+            self.structure.check(self.elements, self.domain)
+            self._hold_mirrors()
         corners = mesh.triangles[self.elements][:, :3].astype(np.int64)
         m = len(self.elements)
         label = self._label()
@@ -773,11 +833,17 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
         shape = (self.n_dofs, self.n_dofs)
         self.stiffness = scipy.sparse.csr_matrix((stiffness.ravel(), (self._rows, self._columns)), shape=shape)
         self.mass = scipy.sparse.csr_matrix((mass.ravel(), (self._rows, self._columns)), shape=shape)
+        if self._ties is not None:
+            self.stiffness, self.mass = (self._ties.reduce_matrix(matrix) for matrix in (self.stiffness, self.mass))
         self._load_terms = self._build_load_terms(owners, area, e3)
         self._coupled.bind(self.elements, owners, 0.5 * np.linalg.det(parameter_edges), self.n_dofs)
         used = np.zeros(self.n_points, dtype=bool)
         used[owners.ravel()] = True
-        self._unused = np.repeat(~used, COMPONENTS)   # off-shell and x_hi seam nodes: held at 0 (no element dofs)
+        if self._ties is not None:
+            used[self._ties.nodes] = False
+            self._check_tied_supports()
+        # off-shell, x_hi seam and joined or hanging nodes: held at 0 (no dofs of their own)
+        self._unused = np.repeat(~used, COMPONENTS)
         self._static_factor = None
         if self.large_deflection:
             self._bind_newton(owners, drilling)
@@ -789,6 +855,17 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
         self._a = None   # a re-assembly restarts the dynamics from the current (u, v) at rest acceleration
         self._outputs = self._layer_outputs = None
         self._dirty = False
+
+    def _check_tied_supports(self):
+        """A dof held on a hanging node is held through its main line: both nodes there must be held in it."""
+        held, ties = self.held.reshape(-1, COMPONENTS), self._ties
+        free = held[ties.nodes] & ~held[ties.masters].all(axis=1)
+        if free.any():
+            node, component = np.argwhere(free)[0]
+            place = ', '.join(f'{value:.6g}' for value in self._xyz[ties.nodes[node]])
+            raise ValueError(f'{self._label()}: a support holds {DOF_NAMES[component]} at ({place}) m on a joint whose '
+                             'nodes do not match, where the node follows the other line: put the support on that line '
+                             'too, or give the lines the same length and element size')
 
     def _bind_newton(self, owners, drilling):
         """The LargeDeflection solver of this assembly (its first solve starts from the unloaded shell)."""
@@ -854,6 +931,8 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
                 unit[COMPONENTS * self._node_map[node] + component] = 1.0
                 terms.append((unit, factor))
                 constants.append(constant)
+        if self._ties is not None:
+            terms = [(self._tied(vector), factor) for vector, factor in terms]
         for functions in self._base_accelerations:
             for component, factor in enumerate(functions):
                 terms.append((base_acceleration_load(self.mass, component, COMPONENTS, self._label()), factor))
@@ -874,7 +953,7 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
                  + np.einsum('mai,ma->mi', self._curvature_operator, resultants[:, 3:]))
         m = len(local)
         turned = np.einsum('mji,maj->mai', self._rotation, local.reshape(m, 6, 3)).reshape(m, 18)
-        return scatter_local(self.n_dofs, self._element_dofs, -self._area[:, None] * turned)
+        return self._tied(scatter_local(self.n_dofs, self._element_dofs, -self._area[:, None] * turned))
 
     def _external(self, t, constant=False) -> np.ndarray:
         """Load vector (n_dofs,) at time t, the coupled loads as last injected, with the initial stress of the layers
@@ -886,7 +965,7 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
                 loads += float(factor(t)) * vector
         coupled = None if constant else self._coupled.vector()
         if coupled is not None:
-            loads += coupled
+            loads += self._tied(coupled)
         if self.layers:
             self._update_initial(t, constant)
             if not self.large_deflection:
@@ -906,7 +985,10 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
             motion[translation, 3:] = np.cross(relative[translation], np.eye(3)[component[translation]])
             return motion
 
-        check_rigid_motions(self._label(), self._xyz, self._element_dofs[:, ::COMPONENTS] // COMPONENTS,
+        corners = self._element_dofs[:, ::COMPONENTS] // COMPONENTS
+        if self._ties is not None:
+            corners = np.concatenate([corners, self.structure.tie_corners()])
+        check_rigid_motions(self._label(), self._xyz, corners,
                             self.held.reshape(-1, COMPONENTS), rows, np.eye(6),
                             'a closed seam leaves the two translations across the axis and the rotation about it to '
                             'tangential holds at three points' if self.closed_seam else
@@ -1018,7 +1100,7 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
             return self._newton.tangent(self._u, self._newton.accepted[2])
         from ...fem.line_fem import _equilibration, _scaled
         from ...solvers.sparse_direct import superlu_counting_inertia
-        stiffness = (self.stiffness + self._geometric(self._membrane_forces(self._u))).tocsr()
+        stiffness = (self.stiffness + self._geometric_stiffness(self._u)).tocsr()
         block = restrict(stiffness, self._free())
         inertia = superlu_counting_inertia(_scaled(block, _equilibration(block)))
         self.n_static_factorizations += 1
@@ -1041,7 +1123,7 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
                 load += float(factor(0.0)) * vector
         coupled = self._coupled.vector()
         if coupled is not None:
-            load += coupled
+            load += self._tied(coupled)
         if self.layers:
             driven = np.concatenate(self._section.initial_resultants(self.layers.drive_conditions(0.0)), axis=1)
             load += (-self._newton.stress_forces(self._u, driven) if self.large_deflection
@@ -1051,6 +1133,11 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
     def _loss_stiffness(self):
         """Loss operator L (n_dofs, n_dofs) of the loss factors on the shell as deformed (None without one): the
         elastic tangent with the loss section, at no stress."""
+        loss = self._facet_loss_stiffness()
+        return loss if loss is None or self._ties is None else self._ties.reduce_matrix(loss)
+
+    def _facet_loss_stiffness(self):
+        """The loss operator of the facets (hanging nodes with their own dofs), None without a loss factor."""
         drawn = element_loss_factors(self.domain.materials, self.elements)
         section = self._section
         if section is not None:
@@ -1073,6 +1160,11 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
 
     def _response_node(self, node) -> int:
         return int(self._node_map[node])
+
+    def _record_response(self, frequency, displacement, reaction):
+        if self._ties is not None:   # a probe may sit on a hanging node
+            displacement = self._expand(displacement.real) + 1j * self._expand(displacement.imag)
+        super()._record_response(frequency, displacement, reaction)
 
     def _show_response(self, displacement, omega, frequency):
         """The response u (n_dofs,) complex as shown state: its real part, the velocity Re(j omega u) and the drive's
@@ -1101,9 +1193,13 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
         """(n_elements,) means of a RESPONSE_FIELD_INFOS field (0 before the first solved frequency)."""
         full = np.zeros(self.domain.n_elements)
         if self.shown_response is not None:
-            values = self._nodal(self.shown_response.imaginary, component.removesuffix('_im'))
-            full[self.elements] = values[self._corners].mean(axis=1)
+            full[self.elements] = self._element_means(self.shown_response.imaginary, component.removesuffix('_im'))
         return full
+
+    def _geometric_stiffness(self, displacement):
+        """K_sigma (n_dofs, n_dofs) of the membrane forces of a static state."""
+        geometric = self._geometric(self._membrane_forces(displacement))
+        return geometric if self._ties is None else self._ties.reduce_matrix(geometric)
 
     def _geometric(self, forces):
         """K_sigma (n_dofs, n_dofs) of membrane forces (m, 3) N_11, N_22, N_12."""
@@ -1144,6 +1240,8 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
 
     def _local_dofs(self, displacement):
         m = len(self.elements)
+        if self._ties is not None:
+            displacement = self._expand(displacement)
         nodal = displacement[self._element_dofs].reshape(m, 6, 3)
         return np.einsum('mij,maj->mai', self._rotation, nodal).reshape(m, 18)
 
@@ -1162,7 +1260,7 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
             raise ValueError(f'{self._label()}: n_modes must be >= 1, got {n_modes!r}')
         started = time.perf_counter()
         self._static_solve()
-        geometric = self._geometric(self._membrane_forces(self._u))
+        geometric = self._geometric_stiffness(self._u)
         free = self._free()
         wanted = min(count, free.size - 1)
         stiffness = self.stiffness[free][:, free].tocsr()
@@ -1210,7 +1308,8 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
     # --- outputs ------------------------------------------------------------------
 
     def _nodal(self, displacement, component) -> np.ndarray:
-        """(n_points,) nodal value of a DOF_NAMES component, 'displacement' or 'u_normal'."""
+        """(n_points,) nodal value of a DOF_NAMES component, 'displacement' or 'u_normal' (on a fold: along the normal
+        of the first of its patches)."""
         nodes = displacement.reshape(-1, COMPONENTS)
         if component == 'displacement':
             size = np.linalg.norm(nodes[:, :3], axis=1)
@@ -1223,6 +1322,14 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
         if component == 'u_normal':
             return np.einsum('ni,ni->n', nodes[:, :3], self._node_normals)
         return nodes[:, _NODAL[component]]
+
+    def _element_means(self, displacement, component) -> np.ndarray:
+        """(m,) corner means of a nodal component; u_normal of a shell of patches along the normal of the element's
+        own patch."""
+        if component == 'u_normal' and self.structure is not None:
+            translations = displacement.reshape(-1, COMPONENTS)[self._corners, :3]
+            return np.einsum('mki,mki->m', translations, self.structure.corner_normals(self.elements)) / 3.0
+        return self._nodal(displacement, component)[self._corners].mean(axis=1)
 
     def _ensure_outputs(self) -> dict:
         """{field: (n_elements,) values}: element means of the nodal fields, the constant membrane forces and moments
@@ -1242,10 +1349,9 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
                 membrane, moments = self._section_resultants()
             shear = (self._shear[:, None] * shear_strain if self._shear.ndim == 1
                      else np.einsum('mde,me->md', self._shear, shear_strain)) / 3.0
-            columns = {name: self._nodal(shown, name)[self._corners].mean(axis=1)
-                       for name in ('displacement', 'u_normal', *DOF_NAMES)}
-            columns.update({name: self._nodal(self._shown_v, source)[self._corners].mean(axis=1)
-                            for name, source in _VELOCITY.items()})
+            columns = {name: self._element_means(shown, name) for name in ('displacement', 'u_normal', *DOF_NAMES)}
+            columns.update({name: self._element_means(self._shown_v, source) for name, source in _VELOCITY.items()})
+            columns.update({name: self._xyz[self._corners, axis].mean(axis=1) for name, axis in _POSITIONS.items()})
             columns.update({'membrane_11': membrane[:, 0], 'membrane_22': membrane[:, 1],
                             'membrane_12': membrane[:, 2], 'moment_11': moments[:, 0], 'moment_22': moments[:, 1],
                             'moment_12': moments[:, 2], 'shear_1': shear[:, 0], 'shear_2': shear[:, 1]})
@@ -1370,6 +1476,8 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
             return float(self._nodal(self._shown, component)[node])
         if component in _VELOCITY:
             return float(self._nodal(self._shown_v, _VELOCITY[component])[node])
+        if component in _POSITIONS:
+            return float(self._xyz[node, _POSITIONS[component]])
         touching = np.flatnonzero(np.any(self._corners == node, axis=1))
         if not touching.size:
             raise ValueError(f'{self._label()}: probe node {node} touches no shell element')
