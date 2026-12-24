@@ -579,7 +579,7 @@ def _reusable_parameters(spec, registry, emit) -> frozenset:
 def _build_takes_every_value(built, spec, registry, live_parameters, emit) -> bool:
     """Whether the first build of a reuse_build sweep or parameter study can take every later value; the reason goes to
     the log."""
-    from .sweep_reuse import non_rerun_physics, unfollowed_values, varied_study   # reused sweeps only
+    from .sweep_reuse import design_repaints, non_rerun_physics, unfollowed_values, varied_study   # reused sweeps only
     varied, word = varied_study(spec)
     cannot_rerun = non_rerun_physics(built)
     if cannot_rerun:   # their solvers cannot rerun a kept build: one build per value, as without reuse
@@ -591,6 +591,12 @@ def _build_takes_every_value(built, spec, registry, live_parameters, emit) -> bo
         emit(LogEvent('warning', f"{word} reuse_build: {'; '.join(unfollowed)} follows parameters but this "
                                  'build re-sets nothing for it (its apply calls no follow_parameters here: '
                                  f'a definition gap); every {word} value is built'))
+        return False
+    repainted = design_repaints(built)
+    if repainted:
+        emit(LogEvent('warning', f"{word} reuse_build: {'; '.join(repainted)} changes a material the design has scaled "
+                                 f'by its density: every {word} value is built (the results are right, only the reuse '
+                                 'is lost)'))
         return False
     emit(LogEvent('info', f"{word} reuse_build: this build takes every value of {', '.join(varied.varied_names())} "
                           '(the following feature values are re-set per value)'))

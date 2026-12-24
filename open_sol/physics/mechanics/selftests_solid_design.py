@@ -7,10 +7,10 @@ import copy
 import numpy as np
 
 from ...core.constants import AXISYMMETRIC, TETRAHEDRON_MESH, TRIANGLE_MESH
-from ...model.schema import EIGENFREQUENCY_STUDY, OPTIMIZATION_STUDY, SelfTestCase
+from ...model.schema import EIGENFREQUENCY_STUDY, OPTIMIZATION_STUDY, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks, cpu_defaults, float32_value, no_runs
-from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
-                           StudySpec)
+from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, ParameterSpec,
+                           PhysicsSpec, StudySpec, SweepSpec)
 
 _PHYSICS, _DESIGN, _MATERIAL = 'solid', 'design', 'steel'
 _YOUNGS, _DENSITY, _EXPANSION = 200e9, 8000.0, 1e-5
@@ -140,8 +140,31 @@ def _gradient_checks(checks, label, spec, rng):
             derivative = float(gradient @ direction)
             checks.add_error(f'{label}: {name}', abs(derivative - difference) / max(abs(difference), 0.1 * size),
                              _GRADIENT_TOLERANCE, derivative=derivative, difference=difference)
+        _shown_density_checks(checks, label, solver, region, density)
     finally:
         session.close()
+
+
+def _shown_density_checks(checks, label, solver, region, density):
+    """design_density belongs to the shown solution: a restored one shows its own and leaves the design variables; with
+    the live one back, the next design shows itself, written before or after the restore."""
+    _solve(solver, region, density)
+    first, shown = solver.solution_state(materials=True), solver.design_density()
+    _solve(solver, region, 1.0 - density)
+    live, second = solver.solution_state(materials=True), solver.design_density()
+    solver.restore_solution(first)
+    checks.add(f'{label}: a restored solution shows its density', np.array_equal(solver.design_density(), shown)
+               and not np.array_equal(shown, second) and np.array_equal(region.density, 1.0 - density))
+    again = solver.solution_state(materials=True)
+    checks.add(f'{label}: and keeps it in a state taken then', np.array_equal(again['design'], shown))
+    solver.restore_solution(live)
+    back = np.array_equal(solver.design_density(), second)
+    region.set_density(density)
+    checks.add(f'{label}: the live density follows the design again', back
+               and np.array_equal(solver.design_density(), shown))
+    solver.restore_solution(live)   # not the density of the regions any more
+    _solve(solver, region, density)
+    checks.add(f'{label}: a new solve shows its own density', np.array_equal(solver.design_density(), shown))
 
 
 def _check_gradients(_):
@@ -295,8 +318,98 @@ def _check_rules(_):
     def build_void():
         build(void, log=lambda level, message: None).close()
     checks.add_raises('a design drawn as void', build_void, ModelError)
+    _changing_material_checks(checks)
     _estimate_checks(checks)
     return checks.result()
+
+
+def _stationary_bar(**properties):
+    """The pulled bar of _bar_model with nu 0.3, its left half the design at density 0.5, in a stationary study; the
+    material of the right half ('rest') and the design's ('steel') take expressions of the parameters e, nu, a, r."""
+    spec = _bar_model('force')
+    spec.geometry = [_rectangle('left', 0.0, 0.0, 1.0, _HEIGHT), _rectangle('right', 1.0, 0.0, _LENGTH, _HEIGHT)]
+    solid = spec.physics[0]
+    solid.features = [feature for feature in solid.features if feature.type not in ('design_region',
+                                                                                    'adjoint_objective')]
+    solid.features += [_region(['left'], initial_density=_BAR_DENSITY),
+                       FeatureSpec('heat', 'temperature_change', ['all'], {'delta_T': 20.0})]
+    own = dict(spec.materials[0].properties)
+    spec.materials = [MaterialSpec('rest', selection=['right'], properties=dict(own)),
+                      MaterialSpec(_MATERIAL, selection=['left'], properties=dict(own))]
+    for name, (material, expression) in properties.items():
+        spec.materials[0 if material == 'rest' else 1].properties[name] = expression
+    spec.parameters = [ParameterSpec('e', _YOUNGS), ParameterSpec('nu', 0.3), ParameterSpec('a', _EXPANSION),
+                       ParameterSpec('r', _DENSITY)]
+    spec.study = StudySpec(type=STATIONARY_STUDY)
+    return spec
+
+
+def _changing_material_checks(checks):
+    """Material values that change after the build under a stationary design (scaled once): E and rho of the design
+    make a reuse_build sweep build every value; nu and alpha of the design and E beside it follow the kept build."""
+    from ...model.builder import ModelError, build
+    from ...model.schema import get_registry
+    from ...model.study import _build_takes_every_value
+
+    def quiet(level, message):
+        return None
+
+    def displacement(session):
+        solver = session.sim.physics[_PHYSICS]
+        solver.step(0.0, float('inf'))
+        return np.array(solver.system.unknown)
+
+    follows = {'E beside the design': ('youngs_modulus', 'rest', 'e', 2.0 * _YOUNGS),
+               'nu of the design': ('poisson_ratio', _MATERIAL, 'nu', 0.1),
+               'alpha of the design': ('alpha', _MATERIAL, 'a', 3.0 * _EXPANSION)}
+    rebuilt = {'E of the design': ('youngs_modulus', _MATERIAL, 'e', 2.0 * _YOUNGS),
+               'rho of the design': ('rho', _MATERIAL, 'r', 2.0 * _DENSITY)}
+    for name, (quantity, material, parameter, value) in (follows | rebuilt).items():
+        spec, events = _stationary_bar(**{quantity: (material, parameter)}), []
+        spec.study.sweep = SweepSpec(parameter, [spec.parameter(parameter).expression, value], reuse_build=True)
+        session = build(spec, log=quiet, live_parameters=(parameter,))
+        try:
+            kept = _build_takes_every_value(session, spec, get_registry(), frozenset({parameter}), events.append)
+            texts = [event.message for event in events if event.level == 'warning']
+            if name in rebuilt:
+                checks.add(f'a sweep of {name} builds every value', not kept and len(texts) == 1
+                           and f"material '{_MATERIAL}' {quantity}" in texts[0], texts)
+                continue
+            before = displacement(session)
+            session.set_parameter_values({parameter: value})
+            session.reset_run_records()
+            after = displacement(session)
+        finally:
+            session.close()
+        spec.study.sweep = None
+        spec.parameter(parameter).expression = value
+        fresh = build(spec, log=quiet)
+        try:
+            expected = displacement(fresh)
+        finally:
+            fresh.close()
+        size = np.abs(expected).max()
+        checks.add(f'a sweep of {name} keeps the build', kept and not texts, texts)
+        checks.add_bound(f'{name}: matters', np.abs(expected - before).max() / size, 1e-2, at_least=True)
+        checks.add_error(f'{name}: as built anew', np.abs(after - expected).max() / size, 1e-10)
+    heated = {'youngs_modulus': f'{_YOUNGS!r}*(1 - 1e-4*heat_T)', 'rho': f'{_DENSITY!r}*(1 - 1e-4*heat_T)',
+              'poisson_ratio': '0.3 + 1e-4*heat_T'}
+    for quantity, expression in heated.items():
+        for material in (_MATERIAL, 'rest'):
+            spec = _stationary_bar(**{quantity: (material, expression)})
+            for entry in spec.materials:
+                entry.properties['k'] = 1.0
+            spec.physics.append(PhysicsSpec('heat', 'heat', features=[
+                FeatureSpec('end', 'temperature', ['x_lo'], {})]))
+            message = ''
+            try:
+                build(spec, log=quiet).close()
+            except ModelError as error:
+                message = str(error)
+            refused = material == _MATERIAL and quantity != 'poisson_ratio'
+            checks.add(f'{quantity} of the temperature, {"under" if material == _MATERIAL else "beside"} the design',
+                       f"material '{_MATERIAL}' has a {quantity} that changes during the run" in message if refused
+                       else not message, message)
 
 
 def _estimate_checks(checks):
@@ -325,7 +438,7 @@ def _estimate_checks(checks):
 
 _GRADIENT_TEXT = ('dJ / d density of the compliance, a mean displacement and the p-norm von Mises stress, through the '
                   'filter, against central differences along one random direction; the mixture of all by one adjoint '
-                  'solve is the sum of the single gradients. ')
+                  'solve is the sum of the single gradients. A restored solution shows its own density. ')
 SOLID_DESIGN_CASES_2D = (
     SelfTestCase(name='solid_design_gradient', label='Design of a solid: gradients in 2D',
                  description=f'{_GRADIENT_TEXT}Plane stress (P2, SIMP, projection) with traction, body force, heat, '
@@ -346,7 +459,10 @@ SOLID_DESIGN_CASES_2D = (
     SelfTestCase(name='solid_design_rules', label='Design of a solid: refusals',
                  description='Settings and features off the allow-list, a second solid, a rectangular mesh, a '
                              'displacement objective without a place, minimum widths on triangles, another study, a '
-                             'design area drawn as void. The run-time estimate grows with the iterations and with an '
+                             'design area drawn as void. In a stationary study a youngs_modulus or rho that a sweep '
+                             'changes under the design makes reuse_build build every value and one of the temperature '
+                             'is refused, while poisson_ratio, alpha and materials beside the design follow the kept '
+                             'build. The run-time estimate grows with the iterations and with an '
                              'objective that needs an adjoint solve.', specs=no_runs, check=_check_rules,
                  max_wall_time=60.0),
 )

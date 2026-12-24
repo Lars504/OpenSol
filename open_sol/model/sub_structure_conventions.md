@@ -593,7 +593,8 @@ templates, describe. Current state, no changelog.
   `builder._follow_material`. Followers keep host data only. The session is kept only when every physics is a
   RerunSolver (`non_rerun_physics`, else an info line and one build per value) and every following value a live
   parameter reaches got a follower (`unfollowed_values`, matched by its raw spec dict: an apply skipping
-  follow_parameters on some grid kind / study gets a warning and one build per value): per later value
+  follow_parameters on some grid kind / study gets a warning and one build per value) and no material repaint would
+  overwrite a design region (`design_repaints`, likewise): per later value
   `Session.set_sweep_value` + `reset_run_records` (take kept snapshots before), then `_run_built`; a failed run drops
   it (the next value builds anew); table `builds` counts builds. Feature values / settings are not range-checked per
   value (material values are, by their Param): flag only unbounded params, or check the bounds in the setter (EME

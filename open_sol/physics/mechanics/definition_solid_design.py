@@ -8,7 +8,7 @@ from ...core.memory_estimate import FLOAT64_BYTES, MemoryEstimate
 from ...core.mirror import mirror_faces, touch_factor
 from ...model.definition_diffusion_design import (DESIGN_FEATURE, OBJECTIVE_FEATURE, density_params, design_result,
                                                   earlier_design_masks, objective_result)
-from ...model.definition_helpers import optimization_evaluations, preview_selection_mask
+from ...model.definition_helpers import dynamic_material_values, optimization_evaluations, preview_selection_mask
 from ...model.geometry import GEOMETRY_KINDS
 from ...model.schema import (OPTIMIZATION_STUDY, STATIONARY_STUDY, FeatureType, Issue, Param, feature_path,
                              fill_defaults, param_visible)
@@ -229,7 +229,22 @@ def _validate_objective(dimensions):
 
 
 # ---- apply ----
+def _refuse_changing_material(ctx, mask) -> None:
+    """ValueError for a youngs_modulus or rho of a state field or t under the design: every update would write the full
+    material over the values scaled by the density."""
+    from .solid_design import SolidDesignRegion   # lazy: numpy solver module
+    regions = {region.name: region for region in ctx.material_regions}
+    for material, name in dynamic_material_values(ctx.spec, ctx.registry, SolidDesignRegion.kept_arrays):
+        region = regions.get(material.name)
+        if region is not None and bool((region.mask & mask).any()):
+            raise ValueError(f"design_region: material '{material.name}' has a {name} that changes during the run "
+                             f'({material.properties[name]!r}), but a design scales the {name} of its material once: '
+                             'give it a number there, or draw the changing material outside the design (poisson_ratio '
+                             'and alpha may change)')
+
+
 def _apply_design(ctx, solver, feature_spec, values, selection):
+    _refuse_changing_material(ctx, ctx.domain_mask(selection.entities))
     ramp = values['interpolation'] == 'ramp'
     return solver.add_design_region(
         ctx.domain_mask(selection.entities), interpolation=values['interpolation'],
