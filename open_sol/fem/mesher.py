@@ -202,11 +202,10 @@ def build_pslg(window, size_field, *, straight=(), curves=(), points=None, curva
                 curve_breaks[first].append((t_first, tuple(xy)))
                 curve_breaks[second].append((t_second, tuple(xy)))
 
-    chains = []   # (float64 (k, 2) sampled points, curve index or -1, tags)
-    for index in range(len(lines)):
-        for start, end in _line_pieces(starts[index], ends[index], line_breaks[index], tolerance):
-            if inside_window(0.5 * (start + end)[None])[0]:
-                chains.append((_sample_line(start, end, size_field), -1, line_tags[index]))
+    pieces = [(start, end, line_tags[index]) for index in range(len(lines))
+              for start, end in _line_pieces(starts[index], ends[index], line_breaks[index], tolerance)
+              if inside_window(0.5 * (start + end)[None])[0]]
+    chains = _sample_pieces(pieces, size_field, tolerance)   # (float64 (k, 2) points, curve index or -1, tags)
     for index, curve in enumerate(curve_list):
         for t_start, t_end, start, end in _curve_pieces(curve, curve_breaks[index], tolerance, curve_arcs[index]):
             if inside_window(curve.points([0.5 * (t_start + t_end)]))[0]:
@@ -465,8 +464,8 @@ def _sample_counts(parameters, density) -> np.ndarray:
 
 
 def _dense_count(length, smallest_size) -> int:
-    """Dense grid points of a piece; the -1e-9 keeps an integer ratio (0.3 / 0.06) from rounding up on one copy of an
-    overlapping piece only (ulp-different ends), which would sample the copies apart."""
+    """Dense grid points of a piece; the -1e-9 keeps an integer ratio (0.3 / 0.06) from rounding up on only one of two
+    equal pieces with ulp-different ends (opposite window sides)."""
     return int(min(50_001, max(65, math.ceil(16.0 * length / smallest_size - 1e-9) + 1)))
 
 
@@ -481,6 +480,21 @@ def _sample_line(start, end, size_field) -> np.ndarray:
     density = length / size_field(start + s[:, None] * (end - start))
     interior = _sample_counts(s, density)
     return np.vstack([start, start + interior[:, None] * (end - start), end])
+
+
+def _sample_pieces(pieces, size_field, tolerance) -> list:
+    """[(points, -1, tags)] of straight pieces (start, end, tags). Pieces with the same ends (within tolerance: touching
+    objects, mirror images, window sides) take the samples of the first: the size field may jump between lines one
+    round-off apart (a sized object's edge), and copies sampled apart overlap with different nodes."""
+    ends = np.array([point for start, end, _ in pieces for point in (start, end)], dtype=np.float64)
+    sampled, chains = {}, []
+    for (start, end, tags), (first, last) in zip(pieces, _merged_points(ends, tolerance).reshape(-1, 2).tolist()):
+        key = (min(first, last), max(first, last))
+        if key not in sampled:
+            sampled[key] = (first, _sample_line(start, end, size_field))
+        chain_first, chain = sampled[key]
+        chains.append((chain if first == chain_first else chain[::-1], -1, tags))
+    return chains
 
 
 def _sample_arc(curve, t_start, t_end, start, end, size_field, curvature_factor, h_min) -> np.ndarray:
@@ -498,22 +512,26 @@ def _sample_arc(curve, t_start, t_end, start, end, size_field, curvature_factor,
     return np.vstack([start, curve.points(interior), end])
 
 
-def _assemble_pslg(window, chains, point_items, curve_list, tolerance) -> PSLG:
-    """Merge coincident chain points, dedup segments (tags joined) and flag small input angles."""
+def _merged_points(coordinates, tolerance) -> np.ndarray:
+    """Per (n, 2) point the lowest index among the points linked to it by steps within tolerance (itself: distinct)."""
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
     from scipy.spatial import cKDTree
 
-    blocks = [np.array([xy for _, xy in point_items], dtype=np.float64).reshape(-1, 2)]
-    blocks += [chain for chain, _, _ in chains]
-    coordinates = np.concatenate(blocks)
     pairs = cKDTree(coordinates).query_pairs(tolerance, output_type='ndarray')
     graph = coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(len(coordinates),) * 2)
     _, component = connected_components(graph, directed=False)
     first_of_component = np.full(component.max(initial=-1) + 1, len(coordinates))
     np.minimum.at(first_of_component, component, np.arange(len(coordinates)))
-    representative = first_of_component[component]
-    used, new_index = np.unique(representative, return_inverse=True)
+    return first_of_component[component]
+
+
+def _assemble_pslg(window, chains, point_items, curve_list, tolerance) -> PSLG:
+    """Merge coincident chain points, dedup segments (tags joined) and flag small input angles."""
+    blocks = [np.array([xy for _, xy in point_items], dtype=np.float64).reshape(-1, 2)]
+    blocks += [chain for chain, _, _ in chains]
+    coordinates = np.concatenate(blocks)
+    used, new_index = np.unique(_merged_points(coordinates, tolerance), return_inverse=True)
     vertices = coordinates[used]
 
     segments, curve_of, tags_of, piece_of, piece_ends = {}, {}, {}, {}, []
@@ -785,7 +803,15 @@ class _RefineState:
         self._triangulated = n_points
         if update is None:
             self._circles = None
-            return _delaunay(self.points)
+            try:
+                return _delaunay(self.points)
+            except _DroppedPoint as error:
+                count, point, distance = error.args
+                x, y = point * self.scale + self.origin
+                raise RuntimeError(f'triangle mesher: Qhull dropped {count} coincident or degenerate points, the first '
+                                   f'at ({x:.9g}, {y:.9g}) m, {distance * self.scale:.3g} m from another node: '
+                                   'outlines nearly on top of each other there? Let them share the edge or move them '
+                                   'apart') from None
         triangles, kept, self._circles = update
         if previous_quality is not None:
             self._carried = tuple(values[kept] for values in previous_quality)
@@ -983,6 +1009,11 @@ class _RefineState:
         self.partner[half_a], self.partner[mate_of_half_a] = mate_of_half_a, half_a
 
 
+class _DroppedPoint(RuntimeError):
+    """args (count, point, distance): Qhull left out `count` points, the first `distance` from the nearest other one
+    (the points' own units; _RefineState._triangulate names the place in metres)."""
+
+
 def _delaunay(points, cover_hull=True) -> np.ndarray:
     """Int64 (m, 3) counter-clockwise Delaunay triangles (Qhull with a far frame when _QHULL_FRAME, else or when the
     framed result does not cover the hull plain Qhull; cover_hull=False: hull triangles may be missing)."""
@@ -998,13 +1029,14 @@ def _delaunay(points, cover_hull=True) -> np.ndarray:
 
 
 def _qhull_simplices(points) -> np.ndarray:
-    """Int64 Qhull Delaunay simplices (any orientation, flat ones included); RuntimeError when Qhull drops a point."""
+    """Int64 Qhull Delaunay simplices (any orientation, flat ones included); _DroppedPoint when Qhull drops one."""
     from scipy.spatial import Delaunay
 
     triangulation = Delaunay(points, qhull_options=_QHULL_OPTIONS)
     if len(triangulation.coplanar):
-        raise RuntimeError(f'triangle mesher: Qhull dropped {len(triangulation.coplanar)} coincident or degenerate '
-                           f'points')
+        dropped, _, nearest = triangulation.coplanar[0]
+        raise _DroppedPoint(len(triangulation.coplanar), points[dropped],
+                            float(np.linalg.norm(points[dropped] - points[nearest])))
     return triangulation.simplices.astype(np.int64)
 
 

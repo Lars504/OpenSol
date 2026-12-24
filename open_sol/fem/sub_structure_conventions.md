@@ -26,8 +26,9 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 
 ## Mesher (built-in)
 - Algorithm: `mesher.py` docstrings (build_pslg, mesh_pslg, _RefineState, _delaunay, smooth). Traps:
-  - every count / ceil on a PSLG piece takes a round-off guard (`_dense_count`, `_sample_counts`): overlapping copies
-    with ulp-different ends (a mirror image) must sample identical vertices, or Qhull later drops coincident points;
+  - coincident straight pieces (touching objects, mirror images, window sides) are sampled once (`_sample_pieces`):
+    size regions end at an object's edge, so copies one round-off apart see different sizes, and separate samples put
+    nearly coincident nodes on one line (Qhull drops them and the mesher raises). New straight chains go through it;
   - a local Delaunay update returns kept rows first and `_RefineState` carries their circumcircles and last round's
     bad / size_bad flags, so a round evaluates only new rows: a new per-triangle quantity is carried the same way or
     computed for all rows;

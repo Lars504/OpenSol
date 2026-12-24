@@ -30,6 +30,10 @@ _PERIMETER_RTOL = 1e-2                         # composite outline length vs exa
 _LAYER_SLAB = (0.5 * _UM, 0.5 * _UM, 1.5 * _UM, 1.5 * _UM)   # layered rectangle in a 2 x 2 um window [m]
 _LAYERS = (0.01 * _UM, 1.3, 5)                 # first thickness [m], growth, rows (both sides of the slab outline)
 
+_MIRROR_WINDOW = (3.0 * _UM, 1.4 * _UM)        # window of the mirrored refined box [m]
+_MIRROR_BOX = (1.5 * _UM, 0.5 * _UM)           # its box on x = 0, centred in y: x extent, height [m]
+_MIRROR_SIZES = (0.2 * _UM, 0.1 * _UM)         # element size outside / inside the box [m]
+
 
 def mesher_spec() -> ModelSpec:
     """2D spec of the main mesh: refined rectangle, circle crossing a diamond, a plate with a hole (difference), an
@@ -316,6 +320,49 @@ def _boundary_layer_checks(add):
     add('boundary_layers_no_straddling', region_checks.get('no_element_straddles_an_outline', False), region_checks)
 
 
+def _coincident_outline_checks(add):
+    """A refined box centred on the line of a mirror_y mesh whose upper side's image lies one round-off below its lower
+    side (just outside the sized region): one row of nodes on the two copies (area, angles, node spacing). A vertex
+    doubled on purpose is refused with its place."""
+    from dataclasses import replace
+
+    from scipy.spatial import cKDTree
+
+    from ..fem.mesher import SizeField, build_pslg, mesh_pslg
+    from ..fem.quality import element_angles
+    from ..model.triangle_meshing import triangulate
+
+    (size_x, size_y), (width, height), (h_max, h_box) = _MIRROR_WINDOW, _MIRROR_BOX, _MIRROR_SIZES
+    y0 = 0.5 * (size_y - height)
+    y1 = float(np.nextafter(size_y - y0, size_y))
+    while size_y - y1 >= y0:   # the image one round-off off the lower side
+        y1 = float(np.nextafter(y1, size_y))
+    spec = ModelSpec(title='Self-test: mirrored refined box', domain=DomainSpec(size_x=size_x, size_y=size_y))
+    spec.geometry = [GeometrySpec('box', 'rectangle', {'x0': 0.0, 'y0': y0, 'x1': width, 'y1': y1})]
+    spec.meshes = [MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='nonuniform', dx=h_max, mirror_y=True,
+                            refinements=[RefinementSpec('box', h_box)])]
+    try:
+        mesh = triangulate(spec, {})
+    except (ValueError, RuntimeError) as exc:
+        add('mirrored_box_meshes', False, str(exc))
+    else:
+        area_error = abs(float(mesh.areas().sum()) / (size_x * size_y) - 1.0)
+        smallest = float(element_angles(mesh.points, mesh.triangles).min())
+        spacing = float(cKDTree(mesh.points).query(mesh.points, k=2)[0][:, 1].min())
+        add('mirrored_box_meshes', area_error <= _AREA_RTOL and smallest >= _MIN_ANGLE and spacing >= 0.2 * h_box,
+            {'area_error': area_error, 'min_angle': smallest, 'node_spacing': spacing})
+
+    size_field = SizeField(h_max, _GROWTH)
+    pslg = build_pslg((0.0, 0.0, size_x, size_y), size_field, points={'inner': (width, 0.5 * size_y)})
+    inner = pslg.vertices[pslg.vertex_tags['inner']]
+    try:
+        mesh_pslg(replace(pslg, vertices=np.vstack([pslg.vertices, inner])), size_field, h_min=0.01 * h_max)
+        message = 'meshed'
+    except RuntimeError as exc:
+        message = str(exc)
+    add('coincident_nodes_refused_with_place', f'({inner[0]:.9g}, {inner[1]:.9g}) m' in message, message)
+
+
 def _check_mesher(results_by_name):
     """Every sub-check pass / fail; error = number of failed sub-checks, tolerance 0."""
     from ..model.schema import get_registry
@@ -330,6 +377,7 @@ def _check_mesher(results_by_name):
     _model_path_checks(mesh, add)
     _gmsh_checks(spec, add)
     _boundary_layer_checks(add)
+    _coincident_outline_checks(add)
     return checks_result(checks)
 
 
@@ -352,7 +400,9 @@ MESHER_SELFTEST_CASES = (
                     '(1.3 x its size); the gmsh variant runs only when gmsh is found; graded boundary layers (first 0.01 um, growth 1.3, 5 rows) '
                     'inside a rectangle and on the bottom window face: area kept (1e-12), nodes at every '
                     'cumulative row height (1e-9 um) and only there in the layer band, no element straddles the '
-                    'outline. error = number of failed '
+                    'outline; a refined box across the line of a mirrored mesh, its image one round-off off its own '
+                    'side: area (1e-12), smallest angle >= 25 deg, nodes at least 0.2 h apart; a doubled vertex is '
+                    'refused with its place. error = number of failed '
                     'sub-checks, tolerance 0. The checks run on the MeshSpec-path mesh (no explicit-sizing '
                     'triangulate) and the disc meshes are shared (cached).',
         specs=lambda: {},
