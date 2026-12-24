@@ -16,6 +16,7 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, Cou
                              feature_path)
 from .coupling import make_temperature_rise_transform
 from .definition_common import plain_value
+from .definition_constant_loads import CONSTANT_LAYER_PARAM, CONSTANT_LOAD, CONSTANT_LOAD_PARAM
 from .definition_structural_dynamics import TIME_FACTOR_PARAM, time_function
 from .laminate import LAYER_FIELD_INFOS, REFERENCES, STRESS_POSITIONS, TEMPERATURE_SLOT, Layer, plane_stress_stiffness
 
@@ -215,6 +216,17 @@ def _pair(first, second) -> tuple:
     return (first, first if second is None else second)
 
 
+# the switch constant_load (shell only: the plate's linear buckling scales its given prestress, not the film stress)
+_SHELL_LAYER_PARAMS = (*_LAYER_PARAMS, CONSTANT_LAYER_PARAM)
+
+
+def layer_without_load(feature) -> bool:
+    """A layer feature without film stress and voltage, as entered (constant_load_issues, no_load)."""
+    params = feature.params or {}
+    return feature.type == LAYER_FEATURE and params.get('piezoelectric', 'none') == 'none' and not any(
+        params.get(name) for name in ('stress_1', 'stress_2', 'stress_12'))
+
+
 def _layer(spec, name, values, parameters, cells, voltage) -> Layer:
     """laminate.Layer of the resolved values of a layer feature."""
     source = values['constants']
@@ -243,7 +255,7 @@ def _layer(spec, name, values, parameters, cells, voltage) -> Layer:
     return Layer(name, cells, values['thickness'], elastic, rho, math.radians(values['angle']), expansion,
                  (*_pair(values['stress_1'], values['stress_2']), values['stress_12']), piezo, coefficients,
                  voltage if piezo else None, values['relative_permittivity'],
-                 values['bias_voltage'] if piezo else 0.0, loss)
+                 values['bias_voltage'] if piezo else 0.0, loss, bool(values.get(CONSTANT_LOAD)))
 
 
 def _cells(ctx, selection):
@@ -264,7 +276,8 @@ def _apply_thermal_load(ctx, solver, feature_spec, values, selection):
         field = np.asarray(to_host(ctx.eval_field(values[name], mask)), dtype=np.float64)
         field = np.broadcast_to(field.reshape(-1) if field.ndim else field, cells.shape)
         fields.append(np.where(cells, field, 0.0))
-    solver.add_thermal_load(*fields, time_function(ctx, values['time_factor']))
+    constant = {'constant': True} if values.get(CONSTANT_LOAD) else {}   # the shell's switch
+    solver.add_thermal_load(*fields, time_function(ctx, values['time_factor']), **constant)
 
 
 # ---- result features ----
@@ -521,7 +534,8 @@ def layer_features(what) -> tuple:
                                          'deflection is the normal displacement.')
     return (
         FeatureType(
-            LAYER_FEATURE, 'Layer', 'domain_condition', 'domain', params=_LAYER_PARAMS,
+            LAYER_FEATURE, 'Layer', 'domain_condition', 'domain',
+            params=_LAYER_PARAMS if what == 'plate' else _SHELL_LAYER_PARAMS,
             summary=f'Adds a layer on top of the {what} section on the selected domains: a film, a ply or a '
                     'piezoelectric sheet, with its own stiffness, built-in stress and thermal expansion.',
             description=f'Layers are stacked along {normal} in the order of the features (the first is the lowest); '
@@ -544,7 +558,7 @@ def layer_features(what) -> tuple:
                     Param('temperature_gradient', 'float', 0.0, label='Gradient through the thickness', unit='K/m',
                           field_dependent=True, help=f'dT/dz along {normal} (may use x, y).',
                           tip='How much hotter it gets per metre towards the top.'),
-                    TIME_FACTOR_PARAM),
+                    TIME_FACTOR_PARAM, *(() if what == 'plate' else (CONSTANT_LOAD_PARAM,))),
             summary=f'Heats or cools the layers of the {what}: layers of different expansion bend it.',
             description='Temperature change dT(z) = (temperature_change + z temperature_gradient) x time_factor(t) of '
                         'every layer on the selected elements; the thermal strain is alpha dT. Several add, also to '

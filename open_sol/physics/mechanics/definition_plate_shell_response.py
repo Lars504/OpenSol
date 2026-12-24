@@ -1,6 +1,6 @@
 """Model-layer pieces the plate and shell definitions share for their frequency_response study
 (plate_shell_response.FrequencyResponse): the loss factor of the materials, the frequency_probe and base_acceleration
-features, the constant_load switch of the shell's loads, validation and estimate items."""
+features, validation and estimate items."""
 from dataclasses import replace
 
 from ...core import time_estimate as te
@@ -8,7 +8,7 @@ from ...core.constants import TRIANGLE_MESH
 from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, FLOAT64_CSR_ENTRY_BYTES, host_lu_bytes,
                                     host_real_lu_bytes)
 from ...model.definition_helpers import frequency_sweep_counts, reduced_sweep_memory_items
-from ...model.schema import FREQUENCY_RESPONSE_STUDY, FeatureType, Issue, Param, feature_path
+from ...model.schema import FREQUENCY_RESPONSE_STUDY, FeatureType, Issue, feature_path
 from .definition_common import LOSS_PROPERTIES, frequency_probe_feature
 from .definition_structural_dynamics import time_function, time_param
 from .materials import OPTIONAL_LOSS_SCHEMA
@@ -22,13 +22,6 @@ LOSS_FACTOR_PARAM = replace(
     tip='Damping of the vibration as a fraction of the stiffness; the quality factor of a resonance is about 1 divided '
         'by it. Used by the frequency response study.')
 LOSS_SCHEMA = {'mechanical_loss_factor': OPTIONAL_LOSS_SCHEMA['mechanical_loss_factor']}
-CONSTANT_LOAD_PARAM = Param(
-    'constant_load', 'bool', False, label='Constant load (frequency response)',
-    help='frequency_response study: the load does not vibrate; it only shapes and prestresses the shell about which '
-         'the other loads drive the vibration (needs prestressed_modes or large_deflection). The other studies ignore '
-         'the switch.',
-    tip='Tick for a load that stays constant while the others vibrate, such as weight or an overpressure. Only used by '
-        'the frequency response study.')
 _RATE_UNIT = 'm/s^2'
 
 
@@ -40,16 +33,16 @@ def _apply_frequency_probe(ctx, solver, feature_spec, values, selection):
     return solver.add_frequency_probe(ctx.point_node(selection.objects[0]), feature_spec.name)
 
 
-def base_acceleration_feature(what, axes, apply) -> FeatureType:
-    """The base_acceleration FeatureType with a parameter a_<axis> per axis; apply(solver, [callables of t])."""
+def base_acceleration_feature(what, axes, apply, extra_params=()) -> FeatureType:
+    """The base_acceleration FeatureType with a parameter a_<axis> per axis; apply(solver, [callables of t], values)."""
     def apply_values(ctx, solver, feature_spec, values, selection):
-        apply(solver, [time_function(ctx, values[f'a_{axis}']) for axis in axes])
+        apply(solver, [time_function(ctx, values[f'a_{axis}']) for axis in axes], values)
     return FeatureType(
         'base_acceleration', 'Base acceleration', 'domain_condition', None,
-        params=tuple(time_param(f'a_{axis}', f'Acceleration along {axis}', _RATE_UNIT,
+        params=(*(time_param(f'a_{axis}', f'Acceleration along {axis}', _RATE_UNIT,
                                 f'Acceleration of all supports together along global {axis} (may use t).',
                                 f'How strongly the supports are shaken along {axis}.',
-                                default=1.0 if axis == 'z' else 0.0) for axis in axes),
+                                default=1.0 if axis == 'z' else 0.0) for axis in axes), *extra_params),
         summary=f'Shakes all supports of the {what} together (shaker table, vibrating housing, seismic mass).',
         description=(f'Every support accelerates with a: the {what} feels the load -M a on its mass and the '
                      'displacements, velocities and probes are relative to the '
@@ -59,8 +52,8 @@ def base_acceleration_feature(what, axes, apply) -> FeatureType:
         apply=apply_values, grids=(TRIANGLE_MESH,))
 
 
-def response_features(what, components, axes, apply_base) -> tuple:
-    return (base_acceleration_feature(what, axes, apply_base),
+def response_features(what, components, axes, apply_base, base_params=()) -> tuple:
+    return (base_acceleration_feature(what, axes, apply_base, base_params),
             frequency_probe_feature(_apply_frequency_probe, components, (TRIANGLE_MESH,)))
 
 
@@ -78,16 +71,6 @@ def response_issues(vctx, physics_spec, probe_types) -> list:
                   f"{feature.type} '{feature.name}' records solves and time steps, not frequencies: its result will be "
                   'missing (use a frequency_probe)')
             for feature in physics_spec.features if feature.enabled and feature.type in probe_types]
-
-
-def constant_load_issues(vctx, physics_spec, has_static_state) -> list:
-    """Errors for constant loads of a frequency response without a static state for them to act on."""
-    if vctx.study_type != FREQUENCY_RESPONSE_STUDY or has_static_state:
-        return []
-    return [Issue('error', feature_path(physics_spec, feature),
-                  f"the constant load '{feature.name}' changes nothing here: tick prestressed_modes or "
-                  'large_deflection (the vibration of the loaded shell), or switch the feature off')
-            for feature in physics_spec.features if feature.enabled and (feature.params or {}).get('constant_load')]
 
 
 # ---- estimates ----

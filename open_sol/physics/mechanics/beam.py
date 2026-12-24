@@ -173,6 +173,7 @@ class BeamPhysics(SplitLoads, LineFrequencyResponse, PhysicsSolver):
         if domain.grid_kind != TENSOR_MESH or not getattr(coordinates, 'line', False):
             raise ValueError(f'{self._label()}: needs a 1D model (DomainSpec size_y null)')
         self.domain = domain
+        self.constant_loads = None   # buckling_loads: rebuilt by the features
         self.xp = domain.xp
         domain.materials.add_properties(self.material_schema)
         window_x, window_y = domain.physical_window()

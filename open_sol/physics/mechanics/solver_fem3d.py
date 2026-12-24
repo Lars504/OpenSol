@@ -249,6 +249,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             raise ValueError(f'{self._label()}: SolidMechanicsFEMPhysics3D needs a tetrahedron mesh (fem '
                              'TetrahedronDomain); a tensor grid uses SolidMechanics3DPhysics')
         self.domain = domain
+        self.constant_loads = None   # buckling_loads: rebuilt by the features
         domain.materials.add_properties(self.material_schema)
         if self.piezoelectric:
             domain.materials.add_properties(PIEZO_DEFAULTS_3D)   # no-op for the arrays a material allocated

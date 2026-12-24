@@ -4,7 +4,8 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, TIM
                              feature_path)
 
 SETTLEMENT_TEXT = (' at the prescribed values (0 = held in place; stationary and quasi_static states, may use t; also '
-                   'the static state of linear_buckling and prestressed_modes)')
+                   'the static state of linear_buckling, scaled with the loads unless constant_load is ticked, and of '
+                   'prestressed_modes)')
 _DYNAMIC = ('newmark', 'generalized_alpha')
 _LABELS = {'u_x': ('Displacement x', 'm', 'along global x'), 'u_y': ('Displacement y', 'm', 'along global y'),
            'u_z': ('Displacement z', 'm', 'along global z'),

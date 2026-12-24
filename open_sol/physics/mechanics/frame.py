@@ -401,6 +401,7 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, PhysicsSolver):
                 or coordinates.grid != 'cartesian'):
             raise ValueError(f'{self._label()}: needs a 2D or 3D Cartesian model on rectangular cells')
         self.domain = domain
+        self.constant_loads = None   # buckling_loads: rebuilt by the features
         self.xp = domain.xp
         self.space = int(getattr(domain, 'dimensions', 2)) == 3
         self.components = SPACE_COMPONENTS if self.space else PLANE_COMPONENTS
@@ -762,13 +763,14 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, PhysicsSolver):
         for (label, position), node in zip(points, point_node):
             if not used[node]:
                 raise ValueError(f"{self._label()}: point '{label}' at {self._where(position)} lies on no member")
-        self._point_nodes = {id(position): int(node) for (_, position), node in zip(points, point_node)}
+        self._point_nodes = {tuple(position.tolist()): int(node)
+                             for (_, position), node in zip(points, point_node)}
         self.n_nodes, self.n_elements = len(self.node_xyz), m
         self.n_dofs = self.per_node * self.n_nodes
         self.tolerance = tolerance
 
     def _node_of(self, position) -> int:
-        return self._point_nodes[id(position)]
+        return self._point_nodes[tuple(position.tolist())]
 
     def _where(self, position) -> str:
         values = position if self.space else position[:2]
@@ -1131,7 +1133,7 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, PhysicsSolver):
     def _empty_loads(self) -> dict:
         """buckling_loads.SplitLoads hook."""
         return {**{name: [] for name in ('_supports', '_nodal_loads', '_distributed', '_self_weight', '_thermal_loads',
-                                         '_load_terms', 'temperature.terms')}, 'temperature.injected': None}
+                                         'temperature.terms')}, 'temperature.injected': None}
 
     def _constant_geometric(self):
         """K_sigma of the static state of the constant loads alone (buckling_loads); None without any."""
@@ -1140,7 +1142,10 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, PhysicsSolver):
         inputs = self.constant_load_inputs()
         if self.constant_coupled_loads:
             inputs.share(('temperature.injected',))
+        inputs.put('_load_terms', [])   # rebuilt inside
         with inputs.active():
+            for support in self._supports:
+                support.nodes = np.array([self._node_of(position) for _, position in support.points], dtype=np.int64)
             self._assemble_loads()
             loads, element_loads = self._external(self.time)
             return self._geometric_stiffness(self._solve_static(loads, self.time), element_loads)

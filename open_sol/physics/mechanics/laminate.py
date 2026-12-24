@@ -93,7 +93,8 @@ class Layer:
     axis 1; expansion (alpha_1, alpha_2) [1/K]; stress (s_1, s_2, s_12) [Pa] of the unstrained layer, all in layer axes;
     piezo '' (none), 'strain' (coefficients d31, d32 [m/V]) or 'stress' (e31,f, e32,f [C/m^2]); voltage callable t ->
     phi(top) - phi(bottom) [V]; permittivity eps_33 / eps_0 at constant in-plane strain; bias: constant voltage [V] on
-    top of `voltage`; loss: structural loss factor, None = that of the drawn material."""
+    top of `voltage`; loss: structural loss factor, None = that of the drawn material; constant: a linear buckling solve
+    does not scale its film stress and voltages (constant_conditions)."""
     name: str
     cells: np.ndarray
     thickness: float
@@ -108,21 +109,25 @@ class Layer:
     permittivity: float = 1.0
     bias: float = 0.0
     loss: float | None = None
+    constant: bool = False
 
 
 @dataclass(frozen=True, eq=False)
 class Conditions:
     """The values the initial stress depends on at one time: a voltage [V] per layer, the temperature change [K] on the
     drawn surface and its gradient along +z [K/m] per mesh element (None: 0). driven: the amplitudes of a harmonic
-    drive, so without film stress and the given in-plane force of a plate (both constant)."""
+    drive, so without film stress and the given in-plane force of a plate (both constant). film: the numbers of the
+    layers whose film stress counts (None: every one)."""
     voltages: tuple
     temperature: np.ndarray | None = None
     gradient: np.ndarray | None = None
     driven: bool = False
+    film: tuple | None = None
 
     def copied(self):
         return Conditions(self.voltages, *(None if values is None else values.copy()
-                                           for values in (self.temperature, self.gradient)), self.driven)
+                                           for values in (self.temperature, self.gradient)), self.driven,
+                          self.film)
 
 
 class LayerStack:
@@ -140,7 +145,7 @@ class LayerStack:
         self.reference, self.offset = reference, float(offset)
         self.stress_layer, self.stress_position = str(stress_layer or ''), stress_position
         self.layers = []
-        self.thermal_loads = []       # (temperature (n_elements,), gradient (n_elements,), factor(t))
+        self.thermal_loads = []       # (temperature (n_elements,), gradient (n_elements,), factor(t), constant)
         self.injected = None          # float64 temperature change per element of the source slot
         self.changed = False
 
@@ -188,13 +193,13 @@ class LayerStack:
         self.layers.append(layer)
         return layer
 
-    def add_thermal_load(self, temperature, gradient, factor) -> None:
+    def add_thermal_load(self, temperature, gradient, factor, constant=False) -> None:
         values = [np.array(np.broadcast_to(np.asarray(to_host(array), dtype=np.float64).reshape(-1)
                                            if np.ndim(array) else np.float64(array), (self.n_elements,)))
                   for array in (temperature, gradient)]
         if not all(np.all(np.isfinite(array)) for array in values):
             raise ValueError('a thermal load must be finite on every element')
-        self.thermal_loads.append((*values, factor))
+        self.thermal_loads.append((*values, factor, bool(constant)))
 
     def inject(self, label, array) -> None:
         """The temperature change of the source slot, one value [K] per mesh element."""
@@ -221,13 +226,32 @@ class LayerStack:
         self.changed = False
         voltages = self._voltages(t) if driven else (0.0,) * len(self.layers)
         voltages = tuple(voltage + layer.bias for voltage, layer in zip(voltages, self.layers))
-        temperature = None if self.injected is None else self.injected.copy()
+        return Conditions(voltages, *self._temperatures(t, self.thermal_loads, self.injected))
+
+    @staticmethod
+    def _temperatures(t, loads, injected) -> tuple:
+        """(temperature, gradient) per mesh element of thermal loads at t on top of an injected temperature; None: 0."""
+        temperature = None if injected is None else injected.copy()
         gradient = None
-        for load_temperature, load_gradient, factor in self.thermal_loads:
+        for load_temperature, load_gradient, factor, _ in loads:
             scale = float(factor(t))
             temperature = scale * load_temperature + (0.0 if temperature is None else temperature)
             gradient = scale * load_gradient + (0.0 if gradient is None else gradient)
-        return Conditions(voltages, temperature, gradient)
+        return temperature, gradient
+
+    @property
+    def has_constant(self) -> bool:
+        """A layer or thermal load is marked constant (constant_conditions)."""
+        return any(layer.constant for layer in self.layers) or any(load[-1] for load in self.thermal_loads)
+
+    def constant_conditions(self, t, coupled) -> Conditions:
+        """The part of conditions(t) that a linear buckling solve does not scale: film stress and voltages of the layers
+        marked constant, the thermal loads marked so and, with coupled, the injected temperature."""
+        voltages = tuple(voltage + layer.bias if layer.constant else 0.0
+                         for voltage, layer in zip(self._voltages(t), self.layers))
+        loads = [load for load in self.thermal_loads if load[-1]]
+        return Conditions(voltages, *self._temperatures(t, loads, self.injected if coupled else None),
+                          film=tuple(number for number, layer in enumerate(self.layers) if layer.constant))
 
     def index(self, name) -> int:
         for index, layer in enumerate(self.layers):
@@ -430,6 +454,13 @@ class LaminateSection:
         """(N0 (m, 3) [N/m], M0 (m, 3) [N]) of film stress, thermal strain and voltages."""
         if conditions.driven:
             force, moment = np.zeros((self.m, 3)), np.zeros((self.m, 3))
+        elif conditions.film is not None:
+            force, moment = np.zeros((self.m, 3)), np.zeros((self.m, 3))
+            for piece in self.pieces:
+                if piece.number in conditions.film:
+                    w0, w1, _ = _moments(piece)
+                    force += w0[:, None] * piece.residual
+                    moment += w1[:, None] * piece.residual
         else:
             force, moment = self._film_force.copy(), self._film_moment.copy()
         thermal = conditions.temperature is not None or conditions.gradient is not None

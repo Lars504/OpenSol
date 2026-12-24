@@ -131,22 +131,24 @@ def without_displacement(types, names, parameters):
 
 
 def constant_load_issues(vctx, physics_spec, settings_values, *, constant_settings=(), scaled_elsewhere=False,
-                         no_load=lambda feature: False, study_types=(LINEAR_BUCKLING_STUDY,)) -> list:
+                         no_load=lambda feature: False, response_types=()) -> list:
     """linear_buckling: an error when every load is constant, for the model data that show it (scaled_elsewhere: other
     inputs that scale, e.g. an initial stress; couplings are taken as loads; no_load(feature): a load feature without a
-    load, e.g. a support at 0); the solve refuses the rest. Other studies than study_types: an info for the ticked
-    switches (constant_settings: names of the physics settings that are such switches)."""
+    load, e.g. a support at 0); the solve refuses the rest. Other studies: an info for the ticked switches
+    (constant_settings: names of the physics settings that are such switches; response_types: the feature types whose
+    switch the frequency_response study reads too)."""
     path = ('physics', physics_spec.name)
     switches = _constant_settings(settings_values, constant_settings)
     enabled = [feature for feature in physics_spec.features if feature.enabled]
     ticked = [feature for feature in enabled if (feature.params or {}).get(CONSTANT_LOAD)]
-    if vctx.study_type not in study_types:
+    if vctx.study_type != LINEAR_BUCKLING_STUDY:
+        read = response_types if vctx.study_type == FREQUENCY_RESPONSE_STUDY else ()
         return ([Issue('info', feature_path(physics_spec, feature),
                        f"constant_load of '{feature.name}' has no effect in this {vctx.study_type} study")
-                 for feature in ticked]
+                 for feature in ticked if feature.type not in read]
                 + [Issue('info', path, f'{name} has no effect in this {vctx.study_type} study (it is read by '
                                        f'{LINEAR_BUCKLING_STUDY})') for name in switches])
-    if vctx.study_type != LINEAR_BUCKLING_STUDY or not ticked or scaled_elsewhere:
+    if not ticked or scaled_elsewhere:
         return []
     coupled = any(coupling.enabled and coupling.target == physics_spec.name for coupling in vctx.spec.couplings)
     if coupled and not settings_values.get(CONSTANT_COUPLED):
@@ -180,9 +182,9 @@ def has_constant_part(physics_spec, settings_values, study_type, settings=(CONST
         or any(feature.enabled and (feature.params or {}).get(CONSTANT_LOAD) for feature in physics_spec.features))
 
 
-def constant_memory_items(what, context, settings_values, entries) -> tuple:
+def constant_memory_items(what, context, settings_values, entries, settings=(CONSTANT_COUPLED,)) -> tuple:
     """Host CSR of K_sigma of the constant loads, of the scaled ones and K + the first; () without constant loads."""
-    if not has_constant_part(context.physics_spec, settings_values, context.spec.study.type):
+    if not has_constant_part(context.physics_spec, settings_values, context.spec.study.type, settings):
         return ()
     return ((f'{what}: K_sigma of the constant and the scaled loads (host CSR)', 3 * FLOAT64_CSR_ENTRY_BYTES * entries),)
 

@@ -491,10 +491,11 @@ BEAM = PhysicsType(
 
 def _selftest_cases():
     from .selftests_beam import BEAM_CASES
+    from .selftests_buckling_loads import CONSTANT_LINE_CASES   # beam and frame
     from .selftests_line_dynamics import LINE_DYNAMICS_CASES   # beam and frame
     from .selftests_line_settlement import LINE_SETTLEMENT_CASES
     from .selftests_line_thermal import LINE_THERMAL_CASES
-    return BEAM_CASES + LINE_THERMAL_CASES + LINE_DYNAMICS_CASES + LINE_SETTLEMENT_CASES
+    return BEAM_CASES + LINE_THERMAL_CASES + LINE_DYNAMICS_CASES + LINE_SETTLEMENT_CASES + CONSTANT_LINE_CASES
 
 
 def register(registry):

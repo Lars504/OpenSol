@@ -2912,6 +2912,7 @@ def _selftest_cases(registry):
     from .selftests_brillouin_spectrum import BRILLOUIN_SPECTRUM_CASES
     from .selftests_brillouin_tensor import BRILLOUIN_TENSOR_CASES
     from .selftests_buckling import BUCKLING_CASES
+    from .selftests_buckling_loads import CONSTANT_SOLID_CASES   # triangles and tetrahedra
     from .selftests_electrostatic_bias import ELECTROSTATIC_BIAS_CASES
     from .selftests_error_indicators import ERROR_INDICATOR_CASES
     from .selftests_fracture import FRACTURE_CASES
@@ -2930,7 +2931,8 @@ def _selftest_cases(registry):
             + PRESTRESS_STRING_CASES + PML_2D_CASES + AZIMUTHAL_CASES + NONLINEAR_CASES + DUFFING_CASES
             + REDUCED_SWEEP_CASES + ELECTROMECHANICAL_CASES + GAS_FILM_2D_CASES
             + THERMOELASTIC_CASES + QUANTUM_BATH_CASES + BLOCH_2D_CASES + VISCOELASTIC_CASES + BRILLOUIN_DRIVE_CASES
-            + BRILLOUIN_SPECTRUM_CASES + BRILLOUIN_TENSOR_CASES + BUCKLING_CASES + DYNAMICS_CASES_2D
+            + BRILLOUIN_SPECTRUM_CASES + BRILLOUIN_TENSOR_CASES + BUCKLING_CASES + CONSTANT_SOLID_CASES
+            + DYNAMICS_CASES_2D
             + STRESS_MEASURE_CASES + EDGE_PRESSURE_CASES
             + ELECTROSTATIC_BIAS_CASES
             + INTERFACE_LAYER_CASES

@@ -299,6 +299,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             raise ValueError(f'{self._label()}: SolidMechanicsFEMPhysics needs a triangle mesh (fem TriangleDomain); a '
                              'tensor grid uses SolidMechanicsPhysics')
         self.domain = domain
+        self.constant_loads = None   # buckling_loads: rebuilt by the features
         domain.materials.add_properties(self.material_schema)
         self.system = ElasticFEMSystem(domain.mesh, self.order, self._axisymmetric, self._label, self.linear_solver,
                                        backend=domain.backend.name, azimuthal_order=self.azimuthal_order)

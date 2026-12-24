@@ -38,7 +38,8 @@ eigenfrequency (consistent mass), linear_buckling (geometric stiffness of the me
 # u_1 with theta_2: +m1, u_2 with theta_1: -m1), m2 on all three rotations, the drilling scale from A; the initial
 # resultants N0, M0 (film stress, thermal strain, voltages) are the load f = -int (B_m^T N0 + B_b^T M0) dA. Prestress:
 # the linear static solve has no stress stiffening; prestressed_modes adds K_sigma of the static membrane forces (N0
-# included) to K for the modes, linear_buckling scales every load, N0 and M0 included, with lambda. large_deflection:
+# included) to K for the modes, linear_buckling scales every load, N0 and M0 included, with lambda, but those marked
+# constant (constant=True, buckling_loads). large_deflection:
 # shell_large_deflection.py replaces the static solve, the modes are those of its tangent at the static state. The
 # frequency response vibrates about the same static states, but of the constant loads alone (constant=True). Several
 # patches (shell_patches: `structure`, None for one surface): each drawn patch has its own placement; joined lines share
@@ -66,6 +67,7 @@ from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
 from ...fem.assembly import scatter_local
 from ...fem.renderer import FEMFieldRenderer
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
+from .buckling_loads import require_stable, split_pencil
 from .laminate import LAYER_FIELD_INFOS, TEMPERATURE_SLOT, LaminateSection, LayerStack, curvature_fit
 from .plate import mitc3_blocks
 from .plate_shell_dynamics import (TIME_INTEGRATIONS, CoupledLoads, LinearDynamics, check_rigid_motions,
@@ -247,6 +249,7 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
     long_step = ONE_LONG_STEP
     response_components, response_forces = COMPONENTS, {'F_x': 0, 'F_y': 1, 'F_z': 2}
     response_displacements = {'u_x': 0, 'u_y': 1, 'u_z': 2}
+    constant_coupled_loads = False   # setting: a linear buckling solve does not scale the source slots
 
     def __init__(self, domain, surface='flat', radius=1.0, thickness=1e-3, shear_correction=5.0 / 6.0,
                  drilling_factor=1e-3, target_frequency=0.0, height=None, closed_seam=False, stepping=False,
@@ -330,7 +333,8 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
         self._window = np.asarray(to_host(domain.window_elements()), dtype=bool)
         self.held = np.zeros(self.n_dofs, dtype=bool)
         self.supports = []
-        # loads, each with `constant` last: no drive of a frequency response, part of the static state under it
+        # loads, each with `constant` last: no drive of a frequency response, part of the static state under it; not
+        # scaled by a linear buckling solve
         self._pressures = []      # (per-element array [Pa] along the facet normal, factor(t), constant)
         self._surface_loads = []  # (per-element (n_elements, 3) global force per area [Pa], factor(t), constant)
         self._edge_loads = []     # (node pairs (k, 2), three force-per-length callables of t [N/m], constant)
@@ -338,7 +342,7 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
         self.ribs = []            # shell_ribs.ShellRib; _rib_sums: their matrices on this assembly (None: no rib)
         self._rib_sums = None
         self._mirrors = []        # symmetry supports of a shell of patches: (support, face, its mesh edges)
-        self._base_accelerations = []   # three callables a_X, a_Y, a_Z of t [m/s^2] of the supports
+        self._base_accelerations = []   # (three callables a_X, a_Y, a_Z of t [m/s^2] of the supports, constant)
         self._load_terms = []     # (load vector (n_dofs,), factor(t)), built by _assemble
         self._constant_terms = []   # per load term: constant
         self._coupled = CoupledLoads(COUPLED_LOAD_SLOTS, COMPONENTS, domain.n_elements)
@@ -557,10 +561,11 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
         self._dirty = True
         return layer
 
-    def add_thermal_load(self, temperature, gradient, factor=None) -> None:
+    def add_thermal_load(self, temperature, gradient, factor=None, constant=False) -> None:
         """Temperature change [K] on the drawn surface and its gradient [K/m] along the facet normal (numbers or
-        per-element arrays) times factor(t), acting on every layer with a thermal expansion."""
-        self.layers.add_thermal_load(temperature, gradient, time_callable(1.0 if factor is None else factor))
+        per-element arrays) times factor(t), acting on every layer with a thermal expansion. constant: not
+        scaled by a linear buckling solve."""
+        self.layers.add_thermal_load(temperature, gradient, time_callable(1.0 if factor is None else factor), constant)
         self._dirty = True
 
     def _symmetry_components(self, name, face, tangent):
@@ -650,7 +655,8 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
     def add_pressure(self, pressure, factor=None, constant=False) -> None:
         """Pressure along the facet normal e3 [Pa] (outward on the cylinder and sphere, upward explicit, +Z flat): a
         per-element array (0 off the selection) or a number, times factor(t) (callable or number; None = 1). constant
-        (every load): not a drive of the frequency response but part of the static state it vibrates about."""
+        (every load): not a drive of the frequency response but part of the static state it vibrates about, and not
+        scaled by a linear buckling solve."""
         values = np.asarray(to_host(pressure), dtype=np.float64)
         values = values.reshape(-1) if values.ndim else np.full(self.domain.n_elements, float(values))
         self._pressures.append((self._element_values(values, 1, 'pressure'),
@@ -664,10 +670,10 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
                                     time_callable(1.0 if factor is None else factor), bool(constant)))
         self._dirty = True
 
-    def add_base_acceleration(self, acceleration) -> None:
+    def add_base_acceleration(self, acceleration, constant=False) -> None:
         """Global acceleration [m/s^2] (three numbers or callables of t) of all supports together: the load -M a, the
         displacement relative to the supports."""
-        self._base_accelerations.append(self._force_functions(acceleration, 'base acceleration'))
+        self._base_accelerations.append((self._force_functions(acceleration, 'base acceleration'), bool(constant)))
         self._dirty = True
 
     def _force_functions(self, force, what):
@@ -965,10 +971,10 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
                 constants.append(constant)
         if self._ties is not None:
             terms = [(self._tied(vector), factor) for vector, factor in terms]
-        for functions in self._base_accelerations:
+        for functions, constant in self._base_accelerations:
             for component, factor in enumerate(functions):
                 terms.append((base_acceleration_load(self.mass, component, COMPONENTS, self._label()), factor))
-                constants.append(False)
+                constants.append(constant)
         self._constant_terms = constants
         return terms
 
@@ -1232,9 +1238,10 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
             full[self.elements] = self._element_means(self.shown_response.imaginary, component.removesuffix('_im'))
         return full
 
-    def _geometric_stiffness(self, displacement):
-        """K_sigma (n_dofs, n_dofs) of the membrane forces, and the axial forces of the ribs, of a static state."""
-        geometric = self._geometric(self._membrane_forces(displacement))
+    def _geometric_stiffness(self, displacement, initial=None):
+        """K_sigma (n_dofs, n_dofs) of the membrane forces, and the axial forces of the ribs, of a static state (initial:
+        as _membrane_forces)."""
+        geometric = self._geometric(self._membrane_forces(displacement, initial))
         if self._rib_sums is not None:
             geometric = geometric + self._rib_sums.geometric(self._expand(displacement))
         return geometric if self._ties is None else self._ties.reduce_matrix(geometric)
@@ -1266,15 +1273,16 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
         self.selected_resonance = int(number)
         self._show(self.eigen_solve.resonances[number - 1].displacement, None)
 
-    def _membrane_forces(self, displacement):
+    def _membrane_forces(self, displacement, initial=None):
         """(m, 3) N_11, N_22, N_12 [N/m] of a global static displacement over every dof, with the initial stress of the
-        layers of the last solve (linear kinematics)."""
+        layers of the last solve, or initial (m, 6) (linear kinematics)."""
         local = self._local_dofs(displacement)
         forces = np.einsum('mab,mbi,mi->ma', self._membrane_modulus, self._membrane, local)
         if self._section is None:
             return forces
         curvature = np.einsum('mai,mi->ma', self._curvature_operator, local)
-        return forces + np.einsum('mab,mb->ma', self._section.coupling, curvature) + self._initial[:, :3]
+        return forces + np.einsum('mab,mb->ma', self._section.coupling, curvature) + (
+            self._initial if initial is None else initial)[:, :3]
 
     def _local_dofs(self, displacement):
         m = len(self.elements)
@@ -1283,10 +1291,33 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
         nodal = displacement[self._element_dofs].reshape(m, 6, 3)
         return np.einsum('mij,maj->mai', self._rotation, nodal).reshape(m, 18)
 
+    def _constant_geometric(self):
+        """K_sigma of the static state of the constant loads alone, on the kept factor of K_ff (buckling_loads); None
+        without any."""
+        if not (any(self._constant_terms) or self.layers.has_constant or self.constant_coupled_loads):
+            return None
+        loads, initial = np.zeros(self.n_dofs), None
+        for (vector, factor), is_constant in zip(self._load_terms, self._constant_terms):
+            if is_constant:
+                loads += float(factor(0.0)) * vector
+        coupled = self._coupled.vector() if self.constant_coupled_loads else None
+        if coupled is not None:
+            loads += self._tied(coupled)
+        if self.layers:
+            conditions = self.layers.constant_conditions(0.0, self.constant_coupled_loads)
+            initial = np.concatenate(self._section.initial_resultants(conditions), axis=1)
+            loads += self._resultant_load(initial)
+        free = self._free()
+        solution = np.zeros(self.n_dofs)
+        solution[free] = host_solve(self._static_factor, loads[free], self._label())
+        self.n_static_solves += 1
+        return self._geometric_stiffness(solution, initial)
+
     def solve_buckling(self, n_modes):
         """BucklingSolve: the static state of every load, K_sigma of its membrane forces, then the smallest positive
         lambda of (K + lambda K_sigma) phi = 0 (-K_sigma phi = mu K phi, lambda = 1 / mu: ARPACK regular mode, 'LA',
-        K^-1 by one LU of the symmetrically scaled K); mode 1 shown."""
+        K^-1 by one LU of the symmetrically scaled K); mode 1 shown. Constant loads: K + K_sigma of their state in place
+        of K, K_sigma that of the others (buckling_loads)."""
         import scipy.sparse.linalg
 
         from ...fem.line_fem import _equilibration, _scaled
@@ -1298,10 +1329,13 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
             raise ValueError(f'{self._label()}: n_modes must be >= 1, got {n_modes!r}')
         started = time.perf_counter()
         self._static_solve()
-        geometric = self._geometric_stiffness(self._u)
+        elastic, geometric = self.stiffness, self._geometric_stiffness(self._u)
+        constant = self._constant_geometric()
+        if constant is not None:
+            elastic, geometric = split_pencil(self._label(), elastic, geometric, constant)
         free = self._free()
         wanted = min(count, free.size - 1)
-        stiffness = self.stiffness[free][:, free].tocsr()
+        stiffness = elastic[free][:, free].tocsr()
         scale = _equilibration(stiffness)
         stiffness = _scaled(stiffness, scale).tocsc()
         pencil = _scaled(-geometric[free][:, free].tocsr(), scale)
@@ -1309,6 +1343,8 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
             raise ValueError(f'{self._label()}: no membrane force in the static state: apply an in-plane load')
         factor = host_superlu(stiffness, self._label(), 'shell stiffness (the supports leave a rigid motion)',
                               model_check_of(self.domain))
+        if constant is not None:
+            require_stable(self._label(), stiffness, factor.lu)
         shape = stiffness.shape
         inverse = scipy.sparse.linalg.LinearOperator(shape, matvec=factor.solve, dtype=np.float64)
         mu, vectors = scipy.sparse.linalg.eigsh(pencil, k=wanted, M=stiffness, Minv=inverse, which='LA')
@@ -1320,7 +1356,8 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
             full = np.zeros(self.n_dofs)
             full[free] = scale * vectors[:, index]
             modes.append(BucklingMode(load_factor=float(1.0 / mu[index]),
-                                      displacement=self._peak_normalised(self._expand(full))))
+                                      displacement=self._peak_normalised(self._expand(full)),
+                                      scaled_only=constant is not None))
         warnings = []
         if len(modes) < count:
             warnings.append(f'{len(modes)} of {count} positive buckling load factors found: the shell is mostly in '
@@ -1330,7 +1367,7 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
             'n_requested': count, 'n_free': int(free.size), 'eigenvalues_requested': int(wanted),
             'eigenvalues_converged': int(mu.size), 'negative': int(mu.size - positive.size),
             'operator_applications': 0, 'factor_seconds': 0.0, 'eigen_seconds': seconds, 'wall_seconds': seconds,
-            'warnings': warnings})
+            'warnings': warnings, **({} if constant is None else {'constant_loads': True})})
         self.n_buckling_solves += 1
         self.selected_resonance = None
         if modes:
