@@ -427,6 +427,8 @@ class FEMSolidCommon(SplitLoads, LinearSurfaceTerms, GasFilmSolver, SolidDesign,
         _require_published(self._unpublished_frequency, self._label())
         inputs = self.input_arrays + (() if self.fields.swelling_strain is None else (SWELLING_SLOT,))
         state = {'inputs': {name: host_copy(getattr(self.fields, name)) for name in inputs}}
+        if self.design_regions:
+            state['design'] = self.design_density().copy()
         if not materials:
             state['assembly'] = self._stiffness   # identity only: restore refuses a state of another assembly
             state['shown'] = None if not (self._pending_outputs or self._nodal) else self._shown_solution()
@@ -446,6 +448,8 @@ class FEMSolidCommon(SplitLoads, LinearSurfaceTerms, GasFilmSolver, SolidDesign,
         for name, values in state['inputs'].items():
             write_host_into(self._slot_array(name), values)
         self._drop_host_inputs()
+        if self.design_regions:
+            self._restore_design_density(state['design'])
         if 'outputs' in state:
             self._points_current, self._kept_samples = False, None
             for name, values in state['outputs'].items():

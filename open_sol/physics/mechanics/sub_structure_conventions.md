@@ -562,7 +562,11 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   tractions, applied only on edges with the solid on exactly one side, with the undeformed normal. A rule that asks where
   a load acts reads `solver.loaded_edges()`, not `_tractions`. On an outer face both meshes turn it into a traction.
   `fixed`, `displacement` and `boundary_load` take object outlines on triangles only (`_tensor_outline_issues`);
-  `surface_edges` drops the edges on periodic sides and inside an absorbing ring; tractions act on interior edges too.
+  `surface_edges` drops the edges inside an absorbing ring and on every cut through the body: periodic sides, the axis
+  and the mirror planes of the whole model (`core.mirror.mirror_faces`: whichever physics makes them, in any feature
+  order; a Roller face is no mirror and stays surface); a new outline feature takes its edges from
+  `definition._outline_edges`. Tractions act on interior edges too. Object faces on tetrahedra, `spring_support` and the
+  nonlinear solids still take the whole outline, cuts included.
 - Elastic PML ring (`pml2d.py` header): eigenfrequency and frequency_response, one stretch at 2 pi target_frequency in
   both (a sweep's reference: validation infos / warns on the reflection R^(f_min / target) below it). Every pencil
   term of the ring is stretched through `ElasticFEMSystem.stretch_arguments` (K via `_pencil_stiffness`, K_sigma,
@@ -884,6 +888,12 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - The design scales youngs_modulus and rho of the drawn material and body forces through `_designed_body_force`
   (every body load goes through it before assembly). Drawn void, c_ij, the moduli route and viscoelastic elements under
   a design are refused at build: there is no youngs_modulus to scale.
+- The drawn youngs_modulus and rho are read once (`SolidDesignRegion.kept_arrays`), and `materials_changed` cannot tell
+  a repaint from the design's own write. So one of a state field or t under a design is refused at build, and a reused
+  sweep build that would repaint one builds every value (`sweep_reuse.design_repaints`). poisson_ratio, alpha and
+  materials beside the design may change.
+- `design_density()` is that of the shown solution (`solution_state` 'design'); restoring one never writes the regions'
+  design variables.
 - `ElementWork` repeats the quadrature degrees of the assembler: change them together, or the gradient is no longer
   that of the assembled matrix.
 - Triangles have one density per element and no `map.layout`: no minimum widths, no layout export. Tetrahedra get both
@@ -1129,8 +1139,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   pieces one with any number of facets; lines of a joint with hanging nodes count nothing, `_left_out_edges`).
 - A new load, support or surface law on a solid must enter `KnownTractions` (add_traction / add_pressure /
   add_surface_term / add_contact), else its traction reads as an error; one that cannot be evaluated goes to `left_out`
-  (that surface counts nothing, warned once). An unknown contact class raises. A new shell edge load goes to
-  `_edge_loads`; the plate has none.
+  (that surface counts nothing, warned once: every indicator ends with `KnownTractions.report_left_out`). An
+  unknown contact class raises. A new shell edge load goes to `_edge_loads`; the plate has none.
 - Loads that depend on t are taken at `_load_time` (set by the static solve): a new solve path must set it.
 - Refused (ValueError): modes, buckling shapes and frequency responses shown, piezoelectric, Bloch cells, process steps,
   rigid connectors, effective cells, electrostatic transducers.

@@ -43,7 +43,7 @@ from .brillouin_drive import SolidDriveInputs
 from .frequency_response import REACTION_WORK, FrequencyPoint
 from .gas_film import FilmGeometry, harmonic_system
 from .guided_modes import with_group_velocities
-from .edge_pressure import EdgePressures, surface_edges
+from .edge_pressure import EdgePressures
 from .generalized_plane_strain import (BENDING_TERMS, condition_matrix, condition_targets, strain_term_values,
                                        terms_about_origin)
 from .materials import (DENSITY_SCHEMA, EXPANSION_ARRAYS, LOSS_ARRAYS, MECHANICAL_SCHEMA, PRESTRESS_ARRAYS,
@@ -821,11 +821,11 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         return system.hold(ids, u_x, u_y, u_z)
 
     def hold_outline(self, edges, u_x=None, u_y=None, u_z=None):
-        """hold_face on the dofs of an object's outline (mesh edges; those in an absorbing ring or on a periodic side
-        left out: edge_pressure.surface_edges); returns the held dof mask."""
+        """hold_face on the dofs of an object's outline (mesh edges, the surface part: edge_pressure.surface_edges);
+        returns the held dof mask."""
         if u_z not in (None, 0.0) and not self.azimuthal_order:
             raise ValueError(f'hold_outline: u_z (U_phi) needs an azimuthal order >= 1 to be held != 0, got {u_z!r}')
-        ids = self.system.global_ids_of_edges(surface_edges(self, edges))
+        ids = self.system.global_ids_of_edges(edges)
         self._hold_axial(ids, u_z)
         return self.system.hold(ids, u_x, u_y, u_z)
 
@@ -1019,10 +1019,12 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             known.add_surface_term(term, self._temperature_change())
         for crack in self.cracks:
             known.add_pressure(crack.facets, crack.pressure_at)
-        return traction_indicator(dofs, solid, np.where(solid, compliance(diagonal), 0.0), self._edge_tractions, known,
-                                  system.held[dofs.global_ids], split=system.interface_split,
-                                  axisymmetric=self._axisymmetric,
-                                  periodic_axes=[axis for axis in (0, 1) if self.periodic[axis]])
+        result = traction_indicator(dofs, solid, np.where(solid, compliance(diagonal), 0.0), self._edge_tractions,
+                                    known, system.held[dofs.global_ids], split=system.interface_split,
+                                    axisymmetric=self._axisymmetric,
+                                    periodic_axes=[axis for axis in (0, 1) if self.periodic[axis]])
+        known.report_left_out(self)
+        return result
 
     def _edge_tractions(self, sides, side, rows):
         """(k, q, 2) traction sigma n (n out of side 0, thermal stress included) at the edge points of `rows` from the

@@ -10,7 +10,7 @@ import numpy as np
 
 from ...core import time_estimate as te
 from ...core.constants import FACES, TENSOR_MESH, TRIANGLE_MESH
-from ...core.mirror import feature_mirror_faces
+from ...core.mirror import feature_mirror_faces, mirror_faces
 from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, INT32_BYTES, MemoryEstimate, combine,
                                      host_real_lu_bytes, solver_item)
 from ...core.monitors import probe_result
@@ -429,7 +429,8 @@ _U_PHI_PARAM = replace(
     tip='Only with an azimuthal order of 1 or more: the displacement around the axis. Empty leaves it free.')
 _FACE_ONLY_TEXT = 'Outer faces only (on an object boundary use Fixed (domain)); every node of the face, corners included.'
 _OUTLINE_TEXT = ('Outer faces, on a triangle mesh also domain objects (every node of their outline, e.g. the wall of a '
-                 'hole); a rectangular-cell mesh refuses objects (Fixed (domain) holds a region there).')
+                 'hole), without the parts on a mirror plane (Symmetry feature) or the axis, where the body is only '
+                 'cut; a rectangular-cell mesh refuses objects (Fixed (domain) holds a region there).')
 
 
 # ---- feature apply / result callbacks (worker thread, GPU) ----
@@ -447,8 +448,13 @@ def _hold_selection(ctx, solver, selection, u_x, u_y, u_z):
     """Held dof mask of the selected outer faces and (triangles) the outlines of the selected objects."""
     masks = [solver.hold_face(face, u_x, u_y, u_z=u_z) for face in selection.outer_faces]
     if selection.objects:
-        masks.append(solver.hold_outline(ctx.boundary_edges(selection.objects), u_x, u_y, u_z))
+        masks.append(solver.hold_outline(_outline_edges(ctx, solver, selection), u_x, u_y, u_z))
     return union_masks(masks)
+
+
+def _outline_edges(ctx, solver, selection):
+    """The surface part of the selected objects' outlines (triangles): off the mirror planes of the whole model."""
+    return surface_edges(solver, ctx.boundary_edges(selection.objects), mirror_faces(ctx.spec))
 
 
 def _apply_roller(ctx, solver, feature_spec, values, selection):
@@ -505,7 +511,7 @@ def _apply_boundary_load(ctx, solver, feature_spec, values, selection):
     """Traction and pressure on the selected outer faces and (triangles) object outlines; follows a reused sweep build
     (triangles: the change merges into the entry of the same edges); values of t follow the time steps (triangles). An
     outer face is straight, so its pressure p is the traction -p along the face's outward axis on both mesh kinds."""
-    outline = surface_edges(solver, ctx.boundary_edges(selection.objects)) if selection.objects else None
+    outline = _outline_edges(ctx, solver, selection) if selection.objects else None
 
     def add_load(t_x, t_y, pressure):
         for face in selection.outer_faces:
@@ -2580,7 +2586,9 @@ _FEATURES = (
                             'as consistent nodal forces, per m of depth (axisymmetric: whole rings in N; x_hi the '
                             'cylinder r = R, a y face the annulus); on a triangle mesh also on domain objects (their '
                             'outline: a traction between two solid elements is a line force on both, a pressure skips '
-                            'those edges and is a build error with no other; a rectangular-cell mesh refuses objects). '
+                            'those edges and is a build error with no other; the parts of an outline on a mirror plane '
+                            '(Symmetry feature) or the axis are cuts and carry no load, a roller face counts as '
+                            'surface; a rectangular-cell mesh refuses objects). '
                             'With quadratic elements the normal and length are those of the curved outline at every '
                             'point. Several add; on a held component it only enters the reaction.',
                 apply=_apply_boundary_load, grids=_BOTH_GRIDS),

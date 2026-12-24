@@ -82,6 +82,8 @@ class SolidDesignRegion(ElementDesignRegion):
                          bound_names=('void_stiffness', 'solid_stiffness'), material_cost=material_cost,
                          extruded=extruded)
 
+    kept_arrays = ('youngs_modulus', 'rho')   # `drawn` is read once; nu and alpha are not scaled and may change
+
     def stiffness_scale(self) -> tuple:
         """(s, ds / d rho_bar) of the design elements at the current densities."""
         density, strength, span = self.physical_density(), self.stiffness_penalty, 1.0 - self.void_stiffness
@@ -197,9 +199,10 @@ class SolidDesign:
     design_objectives = ()
     _drawn_body_force = None       # (n_elements, d) body force of the drawn solid in the last load assembly
     _design_sensitivity = None
+    _shown_density = None          # design_density of a restored solution, None: that of the regions
 
     def _init_design(self) -> None:
-        self.design_regions, self.design_objectives = [], []
+        self.design_regions, self.design_objectives, self._shown_density = [], [], None
         self._drawn_body_force = self._design_sensitivity = None
 
     # ---- features ----
@@ -260,7 +263,16 @@ class SolidDesign:
         return units.pop() if len(units) == 1 else '1'
 
     def design_density(self) -> np.ndarray:
-        """Host float32 (n_elements,) rho_bar of the design regions, 0 elsewhere."""
+        """Host float32 (n_elements,) rho_bar of the shown solution (a restored one keeps its own), 0 off the design
+        regions."""
+        return self._region_density() if self._shown_density is None else self._shown_density
+
+    def _restore_design_density(self, density) -> None:
+        """Show the density of a solution_state; the regions, the design variables of a running study, stay. The live
+        state restored: the regions are read again, so a later design shows itself."""
+        self._shown_density = None if np.array_equal(density, self._region_density()) else density.copy()
+
+    def _region_density(self) -> np.ndarray:
         density = np.zeros(self.domain.n_elements, dtype=np.float32)
         for region in self.design_regions:
             density[region.elements] = region.physical_density()
@@ -279,7 +291,7 @@ class SolidDesign:
     # ---- solver_hooks.DesignAdjointSolver ----
     def solve_design(self) -> None:
         """The static state of the written design, the objectives and dJ/d rho_bar."""
-        self._design_sensitivity = None
+        self._design_sensitivity = self._shown_density = None
         self._refuse_design()
         self.step(0.0, math.inf)
         if self.system.load is None or self.system.residual is not None:

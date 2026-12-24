@@ -24,6 +24,7 @@ import math
 
 import numpy as np
 
+from ...core.model_check import model_check_of
 from ...fem.assembly3d import _face_basis_derivatives
 from ...fem.fixed_pattern import scatter_rows
 from ...fem.indicators import CHUNK_ITEMS, EDGE_DEGREE, add_edge_terms, edge_sides, split_sides
@@ -108,6 +109,14 @@ class KnownTractions:
         else:
             raise ValueError(f"contact '{contact.name}' ({type(contact).__name__}): the error indicator does not know "
                              'its traction')
+
+    def report_left_out(self, solver) -> None:
+        """Warn once per solver which surfaces the indicator does not judge (after traction_indicator)."""
+        if self.left_out:
+            model_check_of(solver.domain).warn(
+                f"{solver._label()}: the error indicator leaves out the surfaces of {', '.join(self.left_out)}",
+                'the traction there is not known on the mesh facets: the elements beside them are judged by their '
+                'other edges or faces; give that surface its own mesh size', key=(solver.name, 'error indicator'))
 
     def residual(self, jump, sides) -> np.ndarray:
         """jump (k, q, d) minus the known tractions at the points of `sides` (EdgeSides / FaceSides after split_sides),

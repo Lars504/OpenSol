@@ -441,6 +441,17 @@ class DesignRegion:
             return False
         return self.shares_cells(other)
 
+    @property
+    def kept_arrays(self) -> tuple:
+        """The arrays nothing else may write on the design cells after the build (the next write() would not know)."""
+        return self.array_names
+
+    def repainted_by(self, materials, names, mask) -> bool:
+        """True when writing the arrays `names` of a MaterialGrid under `mask` (its shape, run backend) would replace
+        values of the design."""
+        return (self._materials is materials and not set(names).isdisjoint(self.kept_arrays)
+                and bool((mask[self.box] & self.box_mask).any()))
+
     def shares_cells(self, other) -> bool:
         """True when both planar regions (of one grid) hold a common cell."""
         start = [max(mine.start, theirs.start) for mine, theirs in zip(self.box, other.box)]
