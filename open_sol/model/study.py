@@ -37,8 +37,8 @@ from ..core import host_memory
 from .session import (LIVE_SOLUTION, SelectedSolution, Snapshot, StoredSolution, blank_field, earlier_derived_names,
                       live_snapshot_index, snapshot_solution_names, solution_bytes)
 from .result_views import count_text
-from .solver_hooks import (BiasedSolver, HarmonicFrequencyPlanner, HarmonicSolver, ModeSolver, PrestressSolver,
-                           PulsedHarmonicSolver, ReducedWavelengthSolver, SolutionStateSolver, SourceReadingSolver,
+from .solver_hooks import (BiasedSolver, HarmonicFrequencyPlanner, HarmonicSolver, JointModeSolver, ModeSolver,
+                           PrestressSolver, PulsedHarmonicSolver, ReducedWavelengthSolver, SolutionStateSolver, SourceReadingSolver,
                            SteadyStateStopSolver, WarmStartSolver, hook_names)
 from ..solvers.reduced_basis import SWEEP_METHODS as WAVELENGTH_SWEEP_METHODS
 
@@ -1569,6 +1569,34 @@ def _refuse_solution_readers(couplings, solved, kind, reason, allowed=()):
             continue                       # the eigen solve of its target reads it (CouplingType.joint_modes)
         if read and not any(coupling is other for other in allowed):
             raise ValueError(f"coupling '{coupling.name}' reads the {kind} physics {', '.join(read)}: {reason}")
+
+
+def joint_order(couplings, solved) -> list:
+    """The solved physics, sources of joint_modes couplings (schema.CouplingType) before their targets; ValueError when one of
+    a pair is not solved."""
+    pairs = [(coupling.source, coupling.target, coupling.name) for coupling in couplings
+             if getattr(coupling, 'joint_modes', False)]
+    for source, target, name in pairs:
+        missing = [physics for physics in (source, target) if physics not in solved]
+        if missing:
+            raise ValueError(f"coupling '{name}' joins the modes of {source} and {target}: the study must solve both "
+                             f"({', '.join(missing)} is left out of solved_physics)")
+    sources = {source for source, _, _ in pairs}
+    return [name for name in solved if name in sources] + [name for name in solved if name not in sources]
+
+
+def joint_sources(couplings) -> frozenset:
+    """Physics whose modes are unknowns of another one's (CouplingType.joint_modes): their own modes no longer exist beside the
+    joint ones, so nothing that counts modes may count them too."""
+    return frozenset(coupling.source for coupling in couplings if getattr(coupling, 'joint_modes', False))
+
+
+def join_modes(name, solver, physics, emit) -> None:
+    """Hand a JointModeSolver the modes its joint_modes coupling joins to its own, right before its eigen solve; its messages
+    to the log."""
+    if isinstance(solver, JointModeSolver):
+        for level, text in solver.join_modes(physics):
+            emit(LogEvent(level, f'{name}: {text}'))
 
 
 def _feedback_couplings(couplings, solved, background):

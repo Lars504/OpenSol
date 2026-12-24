@@ -420,7 +420,8 @@ def _mode(system, omega, vector) -> FilmMode:
         share = (elastic + moving) / (surface + kinetic)
     own = np.asarray(vector) * factor
     own[system.own_size:] = 0.0                         # without the added fields: the film's (and the solid's) own energy
-    total = 0.25 * float(np.vdot(own, system.stiffness @ own).real)
+    total = (0.25 * float(np.vdot(own, system.stiffness @ own).real) if wall is None else
+             0.5 * (surface + kinetic))                 # the same without damping, whose terms are no energy
     return FilmMode(omega=complex(omega), eta=eta, phi_amplitude=phi, surface_energy=surface, kinetic_energy=kinetic,
                     total_energy=total, residual=float(np.linalg.norm(left - right) / size), extra=values,
                     solid_share=share)

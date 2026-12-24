@@ -1,0 +1,229 @@
+{
+  "title": "A swaying silica sphere meets a wave of its helium film (superfluid_film_axisymmetric, solid_mechanics, joint modes)",
+  "description": "A glass sphere on a thin stem sways from side to side under superfluid helium. A thicker film has slower waves: at one thickness a wave of the film is as slow as the swaying, and the two move as one.\n\n### Model\n- Drawing: half of a cut through a round object, axis on the left. A silica sphere of radius `R_sphere` = 1 um on a silica stem 2 um long and 0.24 um thick, held at its foot, in vacuum.\n- `solid`: vibrations of sphere and stem with one crest around the axis (azimuthal order 1): the lowest is the swaying.\n- `film`: helium at 0.5 K on the sphere. The stem is left dry: with one crest around a stem this thin the waves are far too fast to matter.\n- `ride`: the coupling. The film study takes the vibrations of the solid as further unknowns and returns joint modes, part wave, part swaying.\n- The swaying sphere pushes the helium aside like a body in a frictionless liquid: thicker film in front, thinner behind. That is the shape of the slowest wave on a sphere.\n- The study sweeps the mean thickness `d_film`.\n\n### Sweep tab\n\n| Value | Meaning |\n|---|---|\n| `f_bare` | the swaying without helium |\n| `f_lower`, `f_upper` | the two joint modes |\n| `gap` | distance of the two, relative; smallest at the crossing |\n| `solid_part` | share of the energy in the solid, for the joint mode that has more of it: near 1 one mode is glass and one is helium, near 0.5 they are mixed |\n\n### What to expect (estimated by hand, a rigid sphere on a bending beam; the solver was not used for these numbers)\n- Swaying without helium: 1.86 MHz. The joint of stem and sphere gives way a little, so expect up to 5 % less.\n- Film alone: f = sqrt(6 alpha / (d^3 R^2)) / (2 pi), 1.78 MHz at 5 nm.\n- The two meet near 4.85 nm (at 5.0 nm if the swaying is 5 % slower). They do not cross: they stay 2.4 % apart, sqrt(2/3 x mass of the helium / mass of the sphere).\n\n| `d_film` [nm] | `f_lower` [MHz] | `f_upper` [MHz] | `solid_part` |\n|---|---|---|---|\n| 4.4 | 1.861 (glass) | 2.156 | 0.99 |\n| 4.7 | 1.858 | 1.957 | 0.94 |\n| 4.8 | 1.850 | 1.903 | 0.75 |\n| 4.9 | 1.821 | 1.875 | 0.78 |\n| 5.0 | 1.773 | 1.869 | 0.94 |\n| 5.6 | 1.499 | 1.864 (glass) | 1.00 |\n\n- Below the crossing the wave comes down from above and pushes the swaying down: by 2 kHz at 4.4 nm, 6 kHz at 4.7 nm, 13 kHz at 4.8 nm. Beyond it the wave pushes from below and the swaying is faster than without helium.\n- The weight of the helium alone (0.1 % of the sphere) would change the frequency by 0.05 %, 1 kHz.\n- Not run yet. A few hundred elements, estimated at well under a minute for all 13 values on the cpu.\n\n### Notes\n- Light that circles the sphere does not see these modes: thicker in front and thinner behind cancel around the ring, g0 = 0. Modes without crests around the axis shift light: give `solid` and `film` an `optomechanical_coupling` each to the same light resonance; the table of the film then holds g0 of the joint modes with the parts of glass and helium.\n- Stiff glass meets waves of a film this slow only where it bends on something thin, as here.\n- Losses: `mechanical_loss_factor` of the glass and the damping features of the film (`linear_damping`, `film_temperature` with `evaporation`) give the quality factors of the joint modes.\n- `n_resonances` counts for both: 2 vibrations of the solid (the next one, near 24 MHz, hardly bends the result) and 2 joint modes.\n",
+  "version": 2,
+  "parameters": [
+    {
+      "name": "R_sphere",
+      "expression": "1*um",
+      "description": "radius of the silica sphere [m]"
+    },
+    {
+      "name": "r_stem",
+      "expression": "0.12*um",
+      "description": "radius of the silica stem [m]"
+    },
+    {
+      "name": "h_stem",
+      "expression": "2*um",
+      "description": "length of the stem [m]"
+    },
+    {
+      "name": "d_film",
+      "expression": "5*nm",
+      "description": "mean thickness of the helium film [m]; swept"
+    },
+    {
+      "name": "f_target",
+      "expression": 1800000.0,
+      "description": "frequency near which both physics look for modes [Hz]"
+    }
+  ],
+  "domain": {
+    "size_x": "1.25*R_sphere",
+    "size_y": "h_stem + 2.25*R_sphere"
+  },
+  "geometry": [
+    {
+      "name": "sphere",
+      "kind": "circle",
+      "params": {
+        "cx": 0.0,
+        "cy": "h_stem + R_sphere",
+        "r": "R_sphere"
+      }
+    },
+    {
+      "name": "stem",
+      "kind": "rectangle",
+      "params": {
+        "x0": 0.0,
+        "y0": 0.0,
+        "x1": "r_stem",
+        "y1": "h_stem + 0.1*R_sphere"
+      }
+    }
+  ],
+  "selections": [],
+  "materials": [
+    {
+      "name": "silica",
+      "library": "silica",
+      "properties": {},
+      "dispersion": null,
+      "selection": [
+        "sphere",
+        "stem"
+      ]
+    }
+  ],
+  "physics": [
+    {
+      "name": "solid",
+      "type": "solid_mechanics",
+      "settings": {
+        "geometry": "axisymmetric",
+        "azimuthal_order": 1,
+        "discretization": "quadratic",
+        "target_frequency": "f_target"
+      },
+      "features": [
+        {
+          "name": "foot",
+          "type": "fixed",
+          "selection": [
+            "y_lo"
+          ],
+          "params": {},
+          "enabled": true
+        },
+        {
+          "name": "modes",
+          "type": "resonance_table",
+          "selection": [],
+          "params": {},
+          "enabled": true
+        }
+      ],
+      "every": 1
+    },
+    {
+      "name": "film",
+      "type": "superfluid_film_axisymmetric",
+      "settings": {
+        "azimuthal_order": 1,
+        "temperature": 0.5,
+        "mean_thickness": "d_film",
+        "target_frequency": "f_target"
+      },
+      "features": [
+        {
+          "name": "coating",
+          "type": "film",
+          "selection": [
+            "sphere"
+          ],
+          "params": {},
+          "enabled": true
+        },
+        {
+          "name": "modes",
+          "type": "resonance_table",
+          "selection": [],
+          "params": {},
+          "enabled": true
+        },
+        {
+          "name": "along_the_film",
+          "type": "film_profile",
+          "selection": [],
+          "params": {},
+          "enabled": true
+        }
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [
+    {
+      "name": "ride",
+      "type": "solid_superfluid_motion",
+      "source": "solid",
+      "target": "film",
+      "params": {},
+      "enabled": true
+    }
+  ],
+  "meshes": [
+    {
+      "name": "triangles",
+      "kind": "triangles",
+      "mode": "nonuniform",
+      "dx": "0.2*um",
+      "refinements": [
+        {
+          "object": "stem",
+          "dx": "r_stem/2"
+        }
+      ]
+    }
+  ],
+  "solver_defaults": {
+    "backend": "cpu"
+  },
+  "study": {
+    "type": "eigenfrequency",
+    "settings": {
+      "n_resonances": 2
+    },
+    "stored_fields": [
+      "film.film_eta_re"
+    ],
+    "sweep": {
+      "parameter": "d_film",
+      "values": [
+        "4.4*nm",
+        "4.5*nm",
+        "4.6*nm",
+        "4.7*nm",
+        "4.8*nm",
+        "4.9*nm",
+        "5.0*nm",
+        "5.1*nm",
+        "5.2*nm",
+        "5.3*nm",
+        "5.4*nm",
+        "5.5*nm",
+        "5.6*nm"
+      ]
+    }
+  },
+  "derived_values": [
+    {
+      "name": "f_bare",
+      "expression": "frequency",
+      "selection": [],
+      "operation": "at",
+      "source": "solid.modes",
+      "at": 0
+    },
+    {
+      "name": "f_lower",
+      "expression": "frequency",
+      "selection": [],
+      "operation": "min",
+      "source": "film.modes"
+    },
+    {
+      "name": "f_upper",
+      "expression": "frequency",
+      "selection": [],
+      "operation": "max",
+      "source": "film.modes"
+    },
+    {
+      "name": "solid_part",
+      "expression": "solid_share",
+      "selection": [],
+      "operation": "max",
+      "source": "film.modes"
+    },
+    {
+      "name": "gap",
+      "expression": "f_upper/f_lower - 1",
+      "selection": [],
+      "operation": "expression"
+    }
+  ],
+  "analytic_curves": []
+}

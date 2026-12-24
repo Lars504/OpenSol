@@ -226,7 +226,8 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   Self-test `selftests_species.py`; examples `multiphysics/species_*`.
 - solid_superfluid_motion (`definitions_superfluid_motion.py`): solid_mechanics (axisymmetric) / solid_mechanics_3d -> the film
   types of the same body, joint modes. No slot and no transfer: `create` calls `follow_solid` on the film and returns a
-  `JointModes` entry whose `apply` raises; the eigenfrequency study does the rest (`CouplingType.joint_modes`).
+  `JointModes` entry whose `apply` raises; the eigen studies do the rest (`CouplingType.joint_modes`). With light both physics
+  need an optomechanical_coupling to the same optical mode; `STILL_FEATURES` lists what a film on a vibrating solid may have.
 - Superfluid films (`definitions_superfluid.py`): heat -> the superfluid film types 'temperature' ((n_points + n_edges,),
   host float64: `nodal_field()` spread over nodes and edges, NaN where nothing conducts or an interface splits the node),
   because a film lies on edges or faces, where an element mean is not its trace. One element mesh, steady. Film -> heat

@@ -46,7 +46,16 @@ response. Host numpy, scipy inside functions."""
 #   L phi = rho M eta_t + B a_t,  A eta + C a = -rho M phi_t,  C^T eta + Ka a = -Ma v_t - B^T phi_t,  Ma v = Ma a_t
 #   K_phiphi = diag(L, Ma),  K_etaeta = [[A, C], [C^T, Ka]],  capacity [[rho M, B], [0, Ma]] (rows phi, v; columns eta, a).
 # Real symmetric, (1/4) x^H K x the energy of helium and solid; a constant phi has v = 0 and conserves c^T (rho M eta + B a).
-# a and v have scales of their own. No other terms and fields yet: they know a wall at rest.
+# a and v have scales of their own.
+# Further terms (add_wall_term) use the names of the solid's own pair: equation 'solid_rate' (that of Ma v_t + B^T phi_t, r =
+# -1), fields 'solid_rate' (v, c = j) and 'solid' (a, c = 1). They need B split, B = B_f + B_s: B_f (flowing) = load of grad psi
+# . rho_s d u_t, the only part that a superflow phi can undo (L phi - B_f v: the superflow relative to the wall); B_s
+# (stretched): thinning by stretching and the turn of the wall, no superflow against the normal fluid.
+#   Friction at the rate Gamma acts on the superflow relative to the wall: with L P = B_f and chi = phi - P v
+#     rho M phi_t = .. - Gamma rho M chi,   Ma v_t + B^T phi_t = .. - Gamma B_s^T chi:   dE/dt = -Gamma chi^T L chi <= 0
+#   (the second term is the pressure of the first on the stretching wall; a constant in chi changes nothing). A solid that
+#   carries its film along, P v = phi, is not damped by it.
+# A film temperature: thermal.py. A background flow over a vibrating wall is refused.
 import math
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -56,7 +65,7 @@ import numpy as np
 SYMMETRY_TOLERANCE = 1e-12     # x the largest entry of a pair of blocks (_mirrored)
 NULL_TOLERANCE = 1e-10         # row sums of K against those of |K|, row by row, for a constant to be a null vector
                                # (their roundoff grows as the squared aspect ratio of an element: 1e-12 at 100)
-_ROW_FACTORS = {'phi': -1.0}   # r_e of the module header (every other equation: -j)
+_ROW_FACTORS = {'phi': -1.0, 'solid_rate': -1.0}   # r_e of the module header (every other equation: -j)
 
 
 @dataclass(frozen=True, eq=False)
@@ -69,6 +78,7 @@ class MovingWall:
     added_mass: np.ndarray     # (k, k) helium that must follow the wall: Ma = solid_mass + added_mass
     stiffness: np.ndarray      # Ka (k, k), complex symmetric with a loss factor
     shapes: np.ndarray         # (n_dofs, components, k) displacement of the wall at the film's dofs
+    flowing: np.ndarray        # B_f (n_dofs, k), real
 
     @property
     def count(self) -> int:
@@ -77,6 +87,11 @@ class MovingWall:
     @property
     def mass(self) -> np.ndarray:
         return self.solid_mass + self.added_mass
+
+    @property
+    def stretched(self) -> np.ndarray:
+        """B_s (n_dofs, k)."""
+        return self.carried[:len(self.flowing)] - self.flowing
 
 
 class LinearFilm:
@@ -123,6 +138,7 @@ class LinearFilm:
         self.wall = None              # MovingWall of add_wall_motion
         self.flow = None              # N of add_background_flow (header), None at rest: further fields read it
         self._terms = []                                                                           # (equation, field, G)
+        self._wall_terms = []         # the same with 'solid_rate' or 'solid' in them, dense (add_wall_term)
 
     # ---- extensions ----
     @property
@@ -136,6 +152,10 @@ class LinearFilm:
         potential_stiffness acts on the grown potential (phi, bulk))."""
         if self.wall is not None:
             raise ValueError(f'{self.name}: this analysis knows a film on a solid at rest only, not one that vibrates')
+        return self.film_flux()
+
+    def film_flux(self):
+        """flux_stiffness for a caller that knows a moving wall."""
         if self.extended or self.space.free_surface.any():
             raise ValueError(f'{self.name}: this analysis knows the flow of the film only, not that of the helium in '
                              'filled volumes; leave filled_volume or the analysis out')
@@ -174,11 +194,15 @@ class LinearFilm:
         self._forget()
 
     def add_wall_motion(self, wall) -> None:
-        """The film on a vibrating solid: a MovingWall (wall_motion.moving_wall makes it), after extend_potential. Solutions
-        then carry the amplitudes 'solid' (a) and 'solid_rate' (v^)."""
+        """The film on a vibrating solid: a MovingWall (wall_motion.moving_wall makes it), after extend_potential and before
+        every term and field. Solutions then carry the amplitudes 'solid' (a) and 'solid_rate' (v^)."""
+        if self._terms or len(self.fields) > 2:
+            raise ValueError(f'{self.name}: the motion of the wall comes before damping, further fields and a flow, which must '
+                             'know it')
         n_film, count = self.space.n_dofs, wall.count
         expected = {'carried': (n_film + len(self.bulk_parts), count), 'lifted': (n_film, count), 'solid_mass': (count,) * 2,
-                    'added_mass': (count,) * 2, 'stiffness': (count,) * 2, 'shapes': (n_film, wall.shapes.shape[1], count)}
+                    'added_mass': (count,) * 2, 'stiffness': (count,) * 2, 'flowing': (n_film, count),
+                    'shapes': (n_film, wall.shapes.shape[1], count)}
         for name, shape in expected.items():
             values = getattr(wall, name)
             if values.shape != shape or not np.isfinite(values).all() or (np.iscomplexobj(values) and name != 'stiffness'):
@@ -227,12 +251,58 @@ class LinearFilm:
         self._terms.append((equation, field_name, matrix.tocsr()))
         self._forget()
 
+    def add_wall_term(self, equation, field_name, matrix) -> None:
+        """add_rate_term with 'solid_rate' as the equation (the force on the modes of the solid) or 'solid_rate' / 'solid' as
+        the field (their rates v and amplitudes a; module header): a dense (dofs or k, dofs or k) array. Without filled
+        volumes."""
+        if self.wall is None or self.extended:
+            raise ValueError(f"{self.name}: {'no wall moves' if self.wall is None else 'terms of a moving wall are not known '}"
+                             f"{'' if self.wall is None else 'with the helium in filled volumes'}")
+        rows = {**self.capacities, 'solid_rate': None}
+        columns = {**rows, 'solid': None}
+        if equation not in rows or field_name not in columns or (rows[equation] is not None
+                                                                 and columns[field_name] is not None):
+            raise ValueError(f'{self.name}: no term of {field_name!r} in the rate of {equation!r} on a moving wall')
+        shape = tuple(self.wall.count if table[name] is None else table[name].shape[0]
+                      for table, name in ((rows, equation), (columns, field_name)))
+        matrix = np.asarray(matrix)
+        if matrix.shape != shape or not np.isfinite(matrix).all():
+            raise ValueError(f'{self.name}: the term of {field_name!r} in the rate of {equation!r} must be finite and of the '
+                             f'shape {shape}, got {matrix.shape}')
+        self._wall_terms.append((equation, field_name, matrix))
+        self._forget()
+
+    def add_flow_damping(self, rate) -> None:
+        """Friction of the superflow against the wall at the rate Gamma [1/s] (module header "Moving wall"; Q = omega / Gamma
+        of a wave on a wall at rest)."""
+        self.add_rate_term('phi', 'phi', -rate * self.inertia)
+        if self.wall is None:
+            return
+        carried, stretched = self._carried_potential(), self.wall.stretched
+        self.add_wall_term('phi', 'solid_rate', rate * (self.inertia @ carried))
+        self.add_wall_term('solid_rate', 'phi', -rate * stretched.T)
+        self.add_wall_term('solid_rate', 'solid_rate', rate * (stretched.T @ carried))
+
+    def _carried_potential(self) -> np.ndarray:
+        """P (n_dofs, k) with L P = B_f: the potential of the flow nearest to a film that goes along with the wall."""
+        from ...solvers.sparse_direct import factorize_host
+        space, stiffness = self.space, self.film_flux()
+        free = ~space.held
+        if not space.azimuthal_order:                     # one constant per part is open: fix it at a dof
+            labels = space.component_of_dof
+            open_parts = np.setdiff1d(labels, labels[space.held])
+            free[[int(np.argmax(labels == part)) for part in open_parts]] = False
+        factor = factorize_host(stiffness[free][:, free], real=True)
+        return _expanded(np.column_stack([factor.solve_host(column) for column in self.wall.flowing[free].T]), free)
+
     def add_background_flow(self, velocity, mobile_density=None) -> None:
         """Waves on a film that flows at v0 = velocity [m/s] ((m, q, c), components space.gradient_names, or one vector
         (c,)): real, tangent to the surface, rho_s d v0 divergence-free with no flux across the edge. mobile_density:
         d(rho_s h)/dh [kg/m^3] (None: rho_s, a superfluid fraction that does not depend on the thickness; if it does, the
         energy (rho_s h)'' v0^2 / 2 belongs into add_restoring as well)."""
         velocity = np.asarray(velocity)
+        if self.wall is not None:
+            raise ValueError(f'{self.name}: a background flow over a vibrating solid is not known')
         if np.iscomplexobj(velocity):
             raise ValueError(f'{self.name}: the background flow must be a real velocity')
         mobile = self.superfluid_density if mobile_density is None else self.space.at_quadrature(mobile_density)
@@ -372,18 +442,18 @@ class FilmSystem:
         elif film.space.free_surface.any():
             raise ValueError(f'{film.name}: the film has the free surface of a filled volume, but no volume below it '
                              'was added (extend_potential)')
-        if film.wall is not None and (film._terms or len(names) > 2):
-            raise ValueError(f'{film.name}: damping, a film temperature and a background flow are not known on a vibrating '
-                             'solid')
         counts = [len(mask) for mask in free]
         self.free = dict(zip(names, free))
         used = np.array([int(mask.sum()) for mask in free])
         moving = 0 if film.wall is None else film.wall.count
-        starts = np.concatenate([[0], np.cumsum(used + moving)])               # with a moving wall: phi, v, eta, a
-        self.size, self.own_size = int(starts[-1]), int(starts[2])
-        self.slices = {name: slice(int(starts[k]), int(starts[k] + used[k])) for k, name in enumerate(names)}
-        self.solid_slices = ({name: slice(int(starts[k + 1]) - moving, int(starts[k + 1]))
-                              for k, name in enumerate(('solid_rate', 'solid'))} if moving else {})
+        lengths = dict(zip(names, used))
+        if moving:                                                             # phi, v, eta, a, added fields
+            lengths = {'phi': used[0], 'solid_rate': moving, 'eta': used[1], 'solid': moving, **dict(zip(names[2:], used[2:]))}
+        stops = np.cumsum(list(lengths.values()))
+        slices = {name: slice(int(stop - lengths[name]), int(stop)) for name, stop in zip(lengths, stops)}
+        self.size, self.own_size = int(stops[-1]), slices['solid' if moving else 'eta'].stop
+        self.slices = {name: slices[name] for name in names}
+        self.solid_slices = {name: slices[name] for name in ('solid_rate', 'solid')} if moving else {}
         if not (used[0] > 0 and used[1] > 0):
             raise ValueError(f'{film.name}: no free dof is left on the film')
 
@@ -427,8 +497,7 @@ class FilmSystem:
                         table[row][column] = table[row][column] * (scales[row] * scales[column])
         scale = [np.full(size, number) for size, number in zip(used, scales)]
         if moving:
-            rate_scale, solid_scale = self._add_wall(stiffness, capacity, scales, free)
-            scale = [scale[0], rate_scale, scale[1], solid_scale]
+            stiffness, capacity, scale = self._with_wall(stiffness, capacity, scale, free)
         self.scale = np.concatenate(scale)
         self.stiffness = scipy.sparse.bmat(stiffness, format='csr')
         self.capacity = scipy.sparse.bmat(capacity, format='csr')
@@ -442,20 +511,40 @@ class FilmSystem:
         self.hermitian = _mirrored(stiffness, True) and _mirrored(capacity, True)
         self._constants(scipy.sparse)
 
-    def _add_wall(self, stiffness, capacity, scales, free) -> tuple:
-        """Grow the scaled 2 x 2 tables by the modes of the solid (module header "Moving wall") -> scales of v and of a."""
+    def _with_wall(self, stiffness, capacity, scale, free) -> tuple:
+        """The scaled tables with the modes of the solid in them (module header "Moving wall"; order phi, v, eta, a, added
+        fields; rows: equations 'eta', a_t = v, 'phi', 'solid_rate', added) -> (K, B, scale per block)."""
         import scipy.sparse
-        wall = self.film.wall
-        own = wall.mass.diagonal() ** -0.5, np.abs(wall.stiffness.diagonal()) ** -0.5
-        csr = scipy.sparse.csr_matrix
-        carried, lifted = csr(wall.carried[free[0]] * own[1] * scales[0]), csr(wall.lifted[free[1]] * own[1] * scales[1])
-        stiffness[0][0] = scipy.sparse.block_diag([stiffness[0][0], wall.mass * np.outer(own[0], own[0])], format='csr')
-        stiffness[1][1] = scipy.sparse.bmat([[stiffness[1][1], lifted],
-                                             [lifted.T, csr(wall.stiffness * np.outer(own[1], own[1]))]], format='csr')
-        capacity[0][1] = scipy.sparse.bmat([[capacity[0][1], carried], [None, csr(wall.mass * np.outer(*own))]],
-                                           format='csr')
-        capacity[1][0] = capacity[0][1].T.tocsr()
-        return own
+        film, wall = self.film, self.film.wall
+        scale = [scale[0], wall.mass.diagonal() ** -0.5, scale[1], np.abs(wall.stiffness.diagonal()) ** -0.5, *scale[2:]]
+        added = film.fields[2:]
+        columns = {name: k for k, name in enumerate(('phi', 'solid_rate', 'eta', 'solid') + added)}
+        rows = {name: k for k, name in enumerate(('eta', None, 'phi', 'solid_rate') + added)}
+        own = {columns[name]: self.free[name] for name in film.fields}           # free masks of the film's blocks
+        tables = []
+        for table in (stiffness, capacity):
+            grown = [[None] * len(columns) for _ in columns]
+            for row, entries in enumerate(table):
+                for column, block in enumerate(entries):
+                    grown[row + min(row, 1) + (row > 1)][column + min(column, 1) + (column > 1)] = block
+            tables.append(grown)
+        dense = {(1, 1): wall.mass, (2, 3): wall.lifted, (3, 2): wall.lifted.T, (3, 3): wall.stiffness}
+        for equation, name, matrix in film._wall_terms:
+            place = rows[equation], columns[name]
+            factor = _ROW_FACTORS.get(equation, -1j) * (1j if name in ('phi', 'solid_rate') else 1.0)
+            factor = factor.real if complex(factor).imag == 0.0 else factor
+            dense[place] = dense.get(place, 0.0) + factor * matrix
+        carried = {(0, 3): wall.carried, (3, 0): wall.carried.T, (1, 3): wall.mass, (3, 1): wall.mass}
+        for grown, entries in zip(tables, (dense, carried)):
+            for (row, column), matrix in entries.items():
+                if row in own:
+                    matrix = matrix[own[row]]
+                if column in own:
+                    matrix = matrix[:, own[column]]
+                block = scipy.sparse.csr_matrix(matrix * scale[row][:, None] * scale[column])
+                present = grown[row][column]
+                grown[row][column] = block if present is None else (present + block).tocsr()
+        return *tables, scale
 
     def _constants(self, sparse) -> None:
         """Null vectors of constant potential: their dofs, weights and flags per film part."""

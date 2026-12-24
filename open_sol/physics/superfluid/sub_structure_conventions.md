@@ -208,6 +208,12 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
   are scaled to 1 m of the larger of |eta| and the wall's |u|; energies and m_eff include the solid.
 - The added stretching term is (1/2) rho d^2 of beta = (grad_s u)^T n, not rho_s d^2 grad_s w: only so does a body that moves
   or turns as a whole leave eta = 0 on curved walls. Edges of a coated box need no terms (those of the two faces cancel).
+- `add_wall_motion` comes before every other term (`new_film`): terms then see `film.wall` and add their part on the solid with
+  `add_wall_term`. The load of the motion splits, B = B_f (`MovingWall.flowing`: superflow through the moving wall) + B_s
+  (`stretched`): friction, entropy and heat take L phi - B_f v. `flux_stiffness` raises with a wall, `film_flux` does not.
+- Light on joint modes (`optomechanics._SolidPart`): pull of eta + a_j x the rates of the solid's own coupling, whose table the
+  same stage filled just before. eta alone, not eta + w: the jumps at the two faces of the film telescope. At the mouth of a
+  full hole there is no solid, eta + w counts (`_mouth_motion`). A dark joint mode is a difference of two such numbers.
 
 ## Extending the types (topics)
 A topic is a runtime module plus `definition_<topic>.py`, added to `definition_topics.TOPICS` (its header lists the optional
@@ -259,9 +265,10 @@ values when called, never at registration.
 - `helium_data` holds bulk entropy and heat capacity: films of a few nm have more below about 1 K (surface excitations).
 
 ## Not built (seams)
-- On a vibrating solid (coupling solid_superfluid_motion; its `STILL_FEATURES` lists what is allowed): terms and drives of
-  the film (`add_wall_motion` refuses further fields and linear terms), light, flow, normal helium in holes, compressible
-  helium, the change of the attraction when the wall bends, joint modes at 0 Hz, driven responses; planar and 1D films.
+- On a vibrating solid (coupling solid_superfluid_motion; its `STILL_FEATURES` lists what is allowed): drives and driven
+  responses, flow and vortices, counter-propagating light, damping or a temperature of the film with full holes, normal helium
+  in holes, compressible helium, the change of the attraction when the wall bends, joint modes at 0 Hz, a bath temperature from
+  a heat physics, the solid deformed by light under the film; planar and 1D films.
 - Helium that gathers in inner corners (fillets) or in the ends of an oval hole that is otherwise open; an optical model that
   follows the state of holes; menisci steeper than a graph; compressible helium in filled volumes; odd waves through a hole that a mirror plane cuts lengthwise.
 - Few-layer films near the Kosterlitz-Thouless transition: rho_s(T, h) enters as one function

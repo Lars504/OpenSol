@@ -703,9 +703,11 @@ templates, describe. Current state, no changelog.
   (`_check_solved_physics`, `_check_background_study`): both must read the list alike. A type definition whose rules
   depend on the study asks `spec.study.solves(name)` (mechanics `definition_common.background_context`).
 - Joint modes (`CouplingType.joint_modes`, `solver_hooks.JointModeSolver`): the only couplings allowed between two physics an
-  eigenfrequency study solves. `study_eigenfrequency._joint_order` solves the source first, `join_modes(physics)` of the
-  target takes its modes before the target's own solve; the runner coupling carries the attribute `joint_modes` too, read by
-  `study._refuse_solution_readers`. The coupling type's validate must refuse every other study.
+  eigenfrequency, optomechanics or quantum_noise study solves. `study.joint_order` puts the source first (its eigen solve and
+  its g0 tables), `study.join_modes` right before the target's own solve hands its modes over; the runner coupling carries the
+  attribute `joint_modes` too, read by `study._refuse_solution_readers`. Once joined, the source's own modes are no modes of the
+  system: whatever collects modes (`QuantumRun.mechanical`) leaves out `study.joint_sources`. The coupling type's validate must
+  refuse every other study.
 - Stress stiffening (`solver_hooks.PrestressSolver`): a study eigen- or harmonic-solving solids calls
   `study._solve_static_states(runner, solved, with_loads, emit)` right after its background stage (with_loads False
   only in frequency_response: its loads are the drive).

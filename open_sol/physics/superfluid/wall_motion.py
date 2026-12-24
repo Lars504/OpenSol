@@ -15,6 +15,7 @@ functions."""
 # nothing, as eta is continuous there), S = grad_s n the curvature of the wall, H = trace S:
 #   B_j(psi) = int [ rho d psi div_s U_j + rho_s d grad psi . U_j + (1/2) rho d^2 grad psi . beta_j ] dA
 #   C_j(chi) = int [ sigma (grad chi . beta_j - chi S : grad_s U_j) + rho g chi e_up . U_j ] dA
+#   (B_f, the part that is superflow relative to the normal fluid: int rho_s d grad psi . U_j dA; linear.py, thermal.py)
 #   Ma_ij    = delta_ij + int [ rho d w_i w_j + (rho - rho_s) d U_t,i . U_t,j ] dA,       Ka = diag(W_j^2).
 # C: the area of the displaced surface to second order, (sigma / 2)(|grad(w + eta)|^2 - tr(S^2)(w + eta)^2) for a motion
 # along n; the form above also holds for one along the wall, and is 0 where the solid moves as a whole.
@@ -125,7 +126,8 @@ def solid_modes(solver, label) -> SolidModes:
 
 
 def _real_shape(shape, what) -> np.ndarray:
-    """The shape turned to its most real phase, real part; ValueError when more than REAL_SHAPE is left."""
+    """The shape turned to its most real phase, real part, the sign that of its largest entry (as a solid with loss factors
+    states its own shapes: peak_amplitudes, light); ValueError when more than REAL_SHAPE is left."""
     if not np.iscomplexobj(shape):
         return shape
     turned = shape * np.exp(-0.5j * np.angle((shape ** 2).sum()))
@@ -133,7 +135,7 @@ def _real_shape(shape, what) -> np.ndarray:
     if left > REAL_SHAPE:
         raise ValueError(f'superfluid film: {what} is no standing vibration (its phase varies over the solid, {left:.2g} of '
                          'it): too much or too uneven damping. Give the materials smaller or equal loss factors')
-    return turned.real
+    return turned.real * math.copysign(1.0, turned.real[int(np.argmax(np.abs(shape)))])
 
 
 def _overlap(overlap, squares, label) -> np.ndarray:
@@ -288,14 +290,15 @@ def moving_wall(film, shapes, solid_mass, stiffness, gravity=None, bulk=None) ->
     count, shapes = np.shape(solid_mass)[0], np.asarray(shapes, dtype=np.float64)
     depth, flowing, sigma = film.thickness, film.superfluid_density * film.thickness, film.surface_tension
     lean = 0.5 * density * depth ** 2
-    carried, lifted = (np.zeros((size, count)) for size in (space.n_dofs + len(film.bulk_parts), space.n_dofs))
+    carried, lifted, flowed = (np.zeros((size, count))
+                               for size in (space.n_dofs + len(film.bulk_parts), space.n_dofs, space.n_dofs))
     normals, tangents = [], []
     terms = _outline_terms if space.kind == 'outline' else _surface_terms
     for k in range(count):
         div, along, tilt, normal, bend, squares, turn, turned = terms(space, shapes[:, :, k])
-        carried[:space.n_dofs, k] = (
-            space.load(density * depth * div + flowing * turn + lean * turned)
-            + space.gradient_load(flowing[..., None] * along + lean[..., None] * tilt))
+        flowed[:, k] = space.load(flowing * turn) + space.gradient_load(flowing[..., None] * along)
+        carried[:space.n_dofs, k] = (flowed[:, k] + space.load(density * depth * div + lean * turned)
+                                     + space.gradient_load(lean[..., None] * tilt))
         lifted[:, k] = space.load(sigma * (turned - bend)) + space.gradient_load(sigma * tilt)
         if gravity is not None and np.any(gravity):
             lifted[:, k] += density * space.load(sum(
@@ -312,7 +315,7 @@ def moving_wall(film, shapes, solid_mass, stiffness, gravity=None, bulk=None) ->
             np.add.at(carried[:, k], places, closed.load(density * normal))
     normals, tangents = np.array(normals), np.array(tangents)
     return MovingWall(carried, lifted, np.array(solid_mass, dtype=np.float64), normals @ normals.T + tangents @ tangents.T,
-                      np.array(stiffness), shapes)
+                      np.array(stiffness), shapes, flowed)
 
 
 def compression_texts(solver, modes, sound_speed) -> list:

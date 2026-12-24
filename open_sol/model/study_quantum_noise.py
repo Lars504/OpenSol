@@ -26,7 +26,7 @@ from .definition_quantum import (COUPLING_PARAM, PARAMETRIC_COUPLING_PROCESS, PA
 from .schema import QUANTUM_NOISE_STUDY, STATIONARY_STUDY, Issue, Param, StudyType, feature_path
 from .solver_hooks import EigenfrequencySolver, ModeCouplingSolver, ModeSolver
 from .study import (Cancelled, LogEvent, _background_fixed_point_params, _background_stage, _count_progress,
-                    _frequency_range_issues, _scipy_issues, _selected_physics, _solve_static_states)
+                    _frequency_range_issues, _scipy_issues, _selected_physics, _solve_static_states, joint_order, joint_sources)
 from .study_optomechanics import (MECHANICAL_STAGE, MODE_COUNT_PARAMS, OPTICAL_STAGE, coupled_optical_modes,
                                   optomechanical_roles, solve_mechanical_stage, solve_optical_stage)
 
@@ -50,7 +50,8 @@ class QuantumRun:
     frequencies: np.ndarray       # analysis frequencies [Hz], ascending (study_frequencies), float64
     optical: list                 # optical physics names, runner order
     optical_modes: dict           # optical physics -> its selected mode / resonance number (1-based)
-    mechanical: list              # solid physics with optomechanical couplings, runner order ([] = optical only)
+    mechanical: list              # solid physics with optomechanical couplings, runner order ([] = optical only), without
+                                  # solids whose modes are part of a film's (study.joint_sources): each mode counts once
     records: list                 # every QuantumFeatureRecord of the run (definition_quantum.feature_records order)
     emit: object                  # the QUANTUM_STAGE emit (Progress / LogEvent)
     control: object
@@ -89,6 +90,9 @@ def _solve_mechanical_bath(run, records):
     'mechanical' entries per bathed mode; ValueError for a bath on a solid the mechanical stage did not solve."""
     for record in records:
         run.checkpoint()
+        if record.physics in joint_sources(run.session.runner.couplings):
+            raise ValueError(f"{MECHANICAL_BATH_FEATURE} '{record.feature}': the vibrations of '{record.physics}' are part of the "
+                             'joint modes of the film it is coupled to: put the bath on that film')
         if record.physics not in run.mechanical:
             raise ValueError(f"{MECHANICAL_BATH_FEATURE} '{record.feature}': physics '{record.physics}' was not "
                              f'eigen-solved by the mechanical stage (it needs an enabled {_COUPLING_FEATURE} in the '
@@ -900,6 +904,8 @@ def _run_quantum_noise(session, values, emit, control, service):
     named = record_optical_physics(records)
     mechanical, optical, background = optomechanical_roles(runner.physics, _selected_physics(session), STUDY_NAME,
                                                            [name for name in runner.physics if name in named])
+    mechanical = joint_order(runner.couplings, mechanical)
+    joined = joint_sources(runner.couplings)              # solids whose modes are part of the joint ones of their film
     for name in optical:
         if not isinstance(runner.physics[name], (ModeSolver, EigenfrequencySolver)):
             raise TypeError(f"the {STUDY_NAME} study solves physics '{name}' as optical physics, but its solver "
@@ -932,12 +938,13 @@ def _run_quantum_noise(session, values, emit, control, service):
     if status == 'completed' and mechanical:
         status, n_found = solve_mechanical_stage(session, mechanical, values, stage.recorder, stage.live,
                                                  stage.stages.stage_emit(MECHANICAL_STAGE), control, service)
-    run = QuantumRun(session, values, frequencies, optical, modes, mechanical, records,
+    counted = [name for name in mechanical if name not in joined]
+    run = QuantumRun(session, values, frequencies, optical, modes, counted, records,
                      stage.stages.stage_emit(QUANTUM_STAGE) if staged else emit, control, service,
                      {'features': [{'feature': record.feature, 'kind': record.kind, 'physics': record.physics}
                                    for record in records],
                       'optical': [{'physics': name, 'mode': modes[name]} for name in optical],
-                      'mechanical': [{'physics': name} for name in mechanical]})
+                      'mechanical': [{'physics': name} for name in counted]})
     if status == 'completed' and staged:
         status = _solve_quantum_stages(run, staged)
     if not mechanical:   # no mechanical snapshots: one of the optical state (the quantum stages change no field)
@@ -1057,6 +1064,18 @@ def _feature_values(vctx, physics, feature):
     return vctx.values(feature_type.params, feature.params if isinstance(feature.params, dict) else {})
 
 
+def _joined(vctx) -> set:
+    """joint_sources of the spec: solids whose modes are part of a film's; they need no bath, nor may anything count them."""
+    names = set()
+    for coupling in vctx.spec.couplings:
+        try:
+            if coupling.enabled and vctx.registry.coupling_type(coupling.type).joint_modes:
+                names.add(coupling.source)
+        except KeyError:                                     # an unknown type: reported at the coupling
+            continue
+    return names
+
+
 def _drive_relation_issues(vctx, enabled, drive, sourced=None) -> list:
     """Errors for a quantum_readout / feedback_cooling / microwave_optical_transducer without a cavity_drive, a
     transducer on a solid not coupled to it or under squeezed light, a readout on another physics, a
@@ -1083,7 +1102,7 @@ def _drive_relation_issues(vctx, enabled, drive, sourced=None) -> list:
     drive_physics, drive_feature = drive
     drive_values = _feature_values(vctx, drive_physics, drive_feature) or {}
     drive_mode = drive_values.get(OPTICAL_MODE_PARAM)
-    coupled = []
+    coupled, joined = [], _joined(vctx)
     for physics, feature in enabled:
         if feature.type != _COUPLING_FEATURE:
             continue
@@ -1094,7 +1113,8 @@ def _drive_relation_issues(vctx, enabled, drive, sourced=None) -> list:
             issues.append(Issue('error', feature_path(physics, feature),
                                 _scattering_text(physics.name, feature.name, drive_feature.name)))
             continue
-        coupled.append(physics.name)
+        if physics.name not in joined:
+            coupled.append(physics.name)
         if drive_mode is not None and values.get(OPTICAL_MODE_PARAM) not in (None, drive_mode):
             issues.append(Issue('error', feature_path(physics, feature),
                                 f"optical_mode {values[OPTICAL_MODE_PARAM]} differs from the {CAVITY_DRIVE_FEATURE} "

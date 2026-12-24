@@ -41,6 +41,13 @@ potential of a film at rest on a surface that is not equally warm. Host numpy, s
 #   phi:    theta: +rho s M
 #   theta:  phi: -T0 s L             eta: -L* K A / rho        theta: -L*^2 K / T0 M - mass(G + 2 nu R) - stiffness(kappa d)
 #   capacity mass(rho d c). A must hold every other restoring term: this contributor runs last.
+# Moving wall (linear.py "Moving wall": amplitudes a and rates v of the modes of the solid, B = B_f + B_s, C). The normal
+# fluid and its entropy go with the wall, so only the superflow relative to it leaves heat behind, and the thickness changes
+# by stretching without a change of s: S_t + S div u_t = ..
+#   theta: v: +T0 s B_f,  a: -L* K C / rho        eta: a: -K C / rho        force on the solid: theta: +s B_s^T
+#   (the wetted area that grows draws in entropy: the partner of the first, without which E2 is not conserved).
+# With them dE2/dt is the same sum of squares, J / K = F eta + (C a) / rho + L* theta / T0; a loss factor of the solid adds
+# (1/2) omega a^H Im(Ka) a (channel 'solid'). J takes no momentum from the solid (second order).
 # Background flow v0 (linear.py: N): F eta gains w v0 . grad phi / rho (A eta -> A eta + N phi in J), and j gains w eta v0
 # (L phi -> L phi + N^H eta in the entropy term). The change of rho_s with theta, which needs v0 != 0, is left out.
 # The system is unsymmetric (T is not scaled to its conjugate), real without any loss, complex with one.
@@ -72,7 +79,8 @@ potential of a film at rest on a surface that is not equally warm. Host numpy, s
 # solid is in no energy here. Right for a solid thicker than 1 / Re q in which heat diffuses (phonon mean free path << 1
 # / Re q). G_eff depends on omega: a driven film is assembled at every frequency; resonances are found with G_eff at the
 # target, then each is solved again with G_eff at its own complex omega until that settles (own_frequencies), exact in
-# omega.
+# omega. On a vibrating solid k stays that of the film wave: for a joint mode that is mostly one of the solid the film's
+# temperature varies over the longer scale of that vibration, its Y is then smaller (|k| delta >> 1) than the one used.
 #
 # Film at rest under a slowly varying temperature T(x) (a heated substrate): mu equal everywhere means -alpha / h^3 + V -
 # int_T0^T s dT' = mu_0, the potential fountain_potential: thicker where it is warm. Mass that evaporates there and
@@ -188,8 +196,11 @@ class FilmHeat:
         film, start, entropy = self.film, self.temperature, self.entropy
         film.add_field(TEMPERATURE, self.capacity)
         film.add_rate_term('phi', TEMPERATURE, film.density * entropy * self._mass)
-        film.add_rate_term(TEMPERATURE, 'phi', -start * entropy * film.flux_stiffness)
-        flow = film.flow
+        film.add_rate_term(TEMPERATURE, 'phi', -start * entropy * film.film_flux())
+        flow, wall = film.flow, film.wall
+        if wall is not None:
+            film.add_wall_term(TEMPERATURE, 'solid_rate', start * entropy * wall.flowing)
+            film.add_wall_term('solid_rate', TEMPERATURE, entropy * wall.stretched.T)
         if flow is not None:
             film.add_rate_term(TEMPERATURE, 'eta', -start * entropy * flow.conj().T.tocsr())
         if self._mobility.any():
@@ -198,42 +209,54 @@ class FilmHeat:
                 if force is not None:
                     film.add_rate_term('eta', field_name, self._rows(force, -mobility / film.density))
                     film.add_rate_term(TEMPERATURE, field_name, self._rows(force, -mobility * heat / film.density))
+            if wall is not None:
+                lifted = mobility[:, None] / film.density * wall.lifted
+                film.add_wall_term('eta', 'solid', -lifted)
+                film.add_wall_term(TEMPERATURE, 'solid', -heat[:, None] * lifted)
             film.add_rate_term('eta', TEMPERATURE, self._rows(self._mass, -mobility * heat / start))
             film.add_rate_term(TEMPERATURE, TEMPERATURE, self._rows(self._mass, -mobility * heat ** 2 / start))
         for matrix in self._conducting.values():
             film.add_rate_term(TEMPERATURE, TEMPERATURE, -matrix)
 
-    # ---- solutions: peak phasors eta [m], phi_amplitude (the potential is j phi_amplitude) [m^2/s], temperature [K] ----
-    def _surface_force(self, eta, phi_amplitude) -> np.ndarray:
-        """Load of rho F eta, the Bernoulli term of a background flow included."""
+    # ---- solutions: peak phasors eta [m], phi_amplitude (the potential is j phi_amplitude) [m^2/s], temperature [K]; solid:
+    # (a, v^) of a moving wall (FilmMode.extra 'solid', 'solid_rate') ----
+    def _surface_force(self, eta, phi_amplitude, solid=None) -> np.ndarray:
+        """Load of rho F eta, the Bernoulli term of a background flow and the lifted surface of a moving wall included."""
         force = self.film.restoring_matrix @ eta
+        if solid is not None:
+            force = force + self.film.wall.lifted @ solid[0]
         return force if self.film.flow is None else force + self.film.flow @ (1j * phi_amplitude)
 
-    def _evaporation_force(self, eta, phi_amplitude, temperature) -> np.ndarray:
+    def _evaporation_force(self, eta, phi_amplitude, temperature, solid=None) -> np.ndarray:
         """Load of J / K = F eta + L* theta / T0."""
-        return (self._surface_force(eta, phi_amplitude) / self.film.density
+        return (self._surface_force(eta, phi_amplitude, solid) / self.film.density
                 + self._heat / self.temperature * (self._mass @ temperature))
 
-    def evaporation_load(self, eta, phi_amplitude, temperature) -> np.ndarray:
+    def evaporation_load(self, eta, phi_amplitude, temperature, solid=None) -> np.ndarray:
         """(n_dofs,) load of the evaporating mass flux J [kg/(m^2 s)]: at order 0 its sum is the mass lost per time."""
-        return self._mobility * self._evaporation_force(eta, phi_amplitude, temperature)
+        return self._mobility * self._evaporation_force(eta, phi_amplitude, temperature, solid)
 
-    def heat_loss_load(self, eta, phi_amplitude, temperature) -> np.ndarray:
+    def heat_loss_load(self, eta, phi_amplitude, temperature, solid=None) -> np.ndarray:
         """(n_dofs,) load of the heat [W/m^2] that leaves the film: L* J, gas and substrate."""
-        load = self._heat * self.evaporation_load(eta, phi_amplitude, temperature)
+        load = self._heat * self.evaporation_load(eta, phi_amplitude, temperature, solid)
         for name in ('gas_conduction', 'substrate'):
             if name in self._conducting:
                 load = load + self._conducting[name] @ temperature
         return load
 
-    def energy(self, eta, phi_amplitude, temperature) -> tuple:
-        """(film, thermal): time means of the two parts of E2 [J], flow and surface, rho d c theta^2 / T0."""
+    def energy(self, eta, phi_amplitude, temperature, solid=None) -> tuple:
+        """(film, thermal): time means of the two parts of E2 [J], flow and surface (with the energy of a vibrating solid),
+        rho d c theta^2 / T0."""
         potential = 1j * np.asarray(phi_amplitude)
-        flux = self.film.flux_stiffness @ potential
+        flux = self.film.film_flux() @ potential
         if self.film.flow is not None:
             flux = flux + self.film.flow.conj().T @ eta
-        film = 0.25 * (np.vdot(potential, flux) + np.vdot(eta, self._surface_force(eta, phi_amplitude))).real
-        return float(film), 0.25 * float(np.vdot(temperature, self.capacity @ temperature).real) / self.temperature
+        film = (np.vdot(potential, flux) + np.vdot(eta, self._surface_force(eta, phi_amplitude, solid))).real
+        if solid is not None:
+            wall, (amplitude, rate) = self.film.wall, solid
+            film += (np.vdot(amplitude, wall.lifted.T @ eta + wall.stiffness @ amplitude)
+                     + np.vdot(rate, wall.mass @ rate)).real
+        return 0.25 * float(film), 0.25 * float(np.vdot(temperature, self.capacity @ temperature).real) / self.temperature
 
     @cached_property
     def _mass_factor(self):
@@ -242,12 +265,12 @@ class FilmHeat:
         free = ~self.film.space.held
         return factorize_host(self._mass[free][:, free], real=True)
 
-    def losses(self, eta, phi_amplitude, temperature) -> dict:
+    def losses(self, eta, phi_amplitude, temperature, solid=None) -> dict:
         """Time mean of T0 x (entropy produced) [W] by channel (CHANNELS), 0.0 for one that is not there."""
         powers = dict.fromkeys(CHANNELS, 0.0)
         if self._mobility.any():
             free = ~self.film.space.held
-            force = self._evaporation_force(eta, phi_amplitude, temperature)[free]
+            force = self._evaporation_force(eta, phi_amplitude, temperature, solid)[free]
             local = self._mass_factor.solve_host(force)
             powers['evaporation'] = 0.5 * float(np.sum(self._mobility[free] * (np.conj(local) * force).real))
         for name, matrix in self._conducting.items():
@@ -258,10 +281,16 @@ class FilmHeat:
 def mode_losses(heat, mode) -> dict:
     """Loss budget of a modes.FilmMode of FilmHeat's film: q_total, q_<channel>, q_other (linear damping and whatever else
     the film loses), thermal_share (part of the mean energy that sits in the heat capacity), temperature_per_thickness [K/m],
-    largest against largest change. 1 / q_total = sum of 1 / q_channel, from 2 Im omega x energy = sum of the powers."""
+    largest against largest change; on a vibrating solid q_solid too (its loss factor). 1 / q_total = sum of 1 / q_channel,
+    from 2 Im omega x energy = sum of the powers."""
+    wall = heat.film.wall
     fields = mode.eta, mode.phi_amplitude, mode.extra[TEMPERATURE]
+    if wall is not None:
+        fields += ((mode.extra['solid'], mode.extra['solid_rate']),)
     film, thermal = heat.energy(*fields)
     powers = heat.losses(*fields)
+    if wall is not None:
+        powers['solid'] = 0.5 * mode.omega.real * float(np.vdot(fields[3][0], wall.stiffness @ fields[3][0]).imag)
     total, explained = 2.0 * mode.omega.imag * (film + thermal), sum(powers.values())
     rest, stored = total - explained, mode.omega.real * (film + thermal)
     if abs(rest) <= _REST * (abs(total) + explained) + _NO_LOSS * stored:
@@ -437,8 +466,10 @@ def _smallest_extent(solver, mask) -> float:
 
 def _scaled(system, mode) -> np.ndarray:
     """Scaled vector of a FilmMode in a FilmSystem of the same fields."""
-    values = {'phi': mode.phi_amplitude, 'eta': mode.eta, **mode.extra}
-    return np.concatenate([values[name][system.free[name]] for name in system.slices]) / system.scale
+    values, vector = {'phi': mode.phi_amplitude, 'eta': mode.eta, **mode.extra}, np.zeros(system.size, dtype=np.complex128)
+    for name, part in {**system.slices, **system.solid_slices}.items():
+        vector[part] = values[name][system.free[name]] if name in system.free else values[name]
+    return vector / system.scale
 
 
 class LossRecord:

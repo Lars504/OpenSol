@@ -6,7 +6,7 @@ from .schema import OPTOMECHANICS_STUDY, STATIONARY_STUDY, Issue, Param, StudyTy
 from .solver_hooks import EigenfrequencySolver, ModeSolver, OpticalLoadSolver, OptomechanicalSolver
 from .study import (LogEvent, _background_fixed_point_params, _background_stage, _count_progress,
                     _log_eigen_solve, _numbered_snapshots, _refuse_stepping_background, _reselect_first_resonance,
-                    _scipy_issues, _selected_physics, _solve_static_states, run_clock)
+                    _scipy_issues, _selected_physics, _solve_static_states, join_modes, joint_order, run_clock)
 
 STUDY_NAME = OPTOMECHANICS_STUDY
 # progress stage names; the stage helpers below (optomechanical_roles, coupled_optical_modes, solve_optical_stage,
@@ -70,6 +70,7 @@ def _run_optomechanics(session, values, emit, control, service):
     vibration modes with the g0 tables, one snapshot per mechanical mode number; mode 1 stays shown."""
     runner = session.runner
     mechanical, optical, background = optomechanical_roles(runner.physics, _selected_physics(session))
+    mechanical = joint_order(runner.couplings, mechanical)
     stage = _background_stage(
         session, background, mechanical + optical, values, emit, control, service,
         ('optomechanics', 'an optomechanics study feeds no optical or mechanical mode back into other physics'),
@@ -127,7 +128,8 @@ def solve_optical_stage(session, optical, modes, values, emit, control, service)
 def solve_mechanical_stage(session, mechanical, values, recorder, live, emit, control, service):
     """study._numbered_snapshots of the vibration modes: solve_eigenfrequencies, every coupling's g0 table, labels
     'mechanical mode k: f = ... Hz, g0 / 2 pi = ... Hz' (the first coupling; its table may name another rate in
-    'rate_column': '<name> / 2 pi') -> (status, largest count). An OpticalLoadSolver gets the solved light first."""
+    'rate_column': '<name> / 2 pi') -> (status, largest count). An OpticalLoadSolver gets the solved light first, a
+    JointModeSolver the modes of its solid, whose table is filled by then (mechanical: in joint_order)."""
     runner = session.runner
 
     def solve(name, solver):
@@ -141,6 +143,7 @@ def solve_mechanical_stage(session, mechanical, values, recorder, live, emit, co
         if isinstance(solver, OpticalLoadSolver):   # the static state under the solved light, before its vibrations
             for level, text in solver.apply_optical_loads(runner.physics):
                 emit(LogEvent(level, f'{name}: {text}'))
+        join_modes(name, solver, runner.physics, emit)
         eigen_solve = solver.solve_eigenfrequencies(values['n_mechanical_modes'])
         _log_eigen_solve(name, eigen_solve, emit)
         tables = [coupling.evaluate(runner.physics[coupling.optical_physics], solver)

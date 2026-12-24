@@ -1,5 +1,6 @@
 """Self-tests of a superfluid film on a vibrating solid (wall_motion.py, coupling solid_superfluid_motion): bodies on springs
-that carry all their helium along, elastic spheres in (r, z) with a crossing of film and solid, and the same in 3D."""
+that carry all their helium along, elastic spheres in (r, z) with a crossing of film and solid, their losses and their pull on
+light, and the same in 3D."""
 # Body on springs k: a film much faster than the spring moves with it, eta = 0, phi = V . x, so
 #   omega^2 = k / (m_solid + rho (d x area + volume of the holes)),
 # whatever the shape, the mesh and rho_s. A film much slower follows only along the normal, with its normal fluid along the
@@ -7,11 +8,12 @@ that carry all their helium along, elastic spheres in (r, z) with a crossing of 
 # Continuation U + dw of the wall into a mouth (no layer above it): the same frequencies, eta - a dw, once the surface energy of
 # dw alone, a stiffness of the order sigma that the model leaves out, is given to the spring.
 import math
+from types import SimpleNamespace
 
 import numpy as np
 
-from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
-from ...model.schema import EIGENFREQUENCY_STUDY, SelfTestCase
+from ...core.constants import HBAR, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ...model.schema import EIGENFREQUENCY_STUDY, QUANTUM_NOISE_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks, cpu_defaults, no_runs
 from ...model.spec import (CouplingSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
@@ -296,43 +298,53 @@ def _lamb(degree, near):
     return q, w, (u if degree else 0.0)
 
 
-def _film_wave():
+def _film_wave(radius=_R):
     """[rad/s] of the film wave l = 2 of the sphere at rest."""
-    restoring = 3.0 * _ALPHA / _SPHERE_FILM ** 4 + 4.0 * _SIGMA / (_RHO * _R ** 2)
-    return math.sqrt(_FRACTION * _SPHERE_FILM * 6.0 / _R ** 2 * restoring)
+    restoring = 3.0 * _ALPHA / _SPHERE_FILM ** 4 + 4.0 * _SIGMA / (_RHO * radius ** 2)
+    return math.sqrt(_FRACTION * _SPHERE_FILM * 6.0 / radius ** 2 * restoring)
 
 
-def _youngs_modulus():
+def _youngs_modulus(radius=_R):
     q, _, _ = _lamb(2, 2.64)
-    return 2.0 * (1.0 + _POISSON) * _SPHERE_RHO * (_film_wave() * _R / q) ** 2
+    return 2.0 * (1.0 + _POISSON) * _SPHERE_RHO * (_film_wave(radius) * radius / q) ** 2
 
 
-def _bare(degree):
+def _bare(degree, radius=_R):
     """[rad/s] of the sphere without helium, l = 0 or 2."""
-    return _film_wave() * _lamb(degree, {0: 4.44, 2: 2.64}[degree])[0] / _lamb(2, 2.64)[0]
+    return _film_wave(radius) * _lamb(degree, {0: 4.44, 2: 2.64}[degree])[0] / _lamb(2, 2.64)[0]
 
 
-def _joint(degree):
-    """(omega, solid_share) of the header, slowest first."""
+def _coefficients_of(degree, radius=_R):
+    """The numbers of the header for one Y: area S, S^-1 of A, C, L (surface, pull, flow), B = B_f + B_s (flowing, stretched),
+    radial w and tangential u for unit modal mass, Ma (mass), W^2 (square)."""
     _, w, u = _lamb(degree, {0: 4.44, 2: 2.64}[degree])
-    w, u = (value / math.sqrt(_SPHERE_RHO * _R ** 3) for value in (w, u))
-    number, area, d = degree * (degree + 1), 4.0 * math.pi * _R ** 2 / (2 * degree + 1), _SPHERE_FILM
-    stretch, square = (2.0 * w - number * u) / _R, _bare(degree) ** 2
-    surface = area * (3.0 * _RHO * _ALPHA / d ** 4 + _SIGMA * (degree - 1) * (degree + 2) / _R ** 2)
-    pull = area * _SIGMA * (number * (w - u) / _R - stretch) / _R
-    carried = area * _RHO * d * (stretch + _FRACTION * number * u / _R + 0.5 * d * number * (w - u) / _R ** 2)
-    mass = 1.0 + area * _RHO * d * (w ** 2 + (1.0 - _FRACTION) * number * u ** 2)
-    stiffness = np.array([[surface, pull], [pull, square]])
+    w, u = (value / math.sqrt(_SPHERE_RHO * radius ** 3) for value in (w, u))
+    number, area, d = degree * (degree + 1), 4.0 * math.pi * radius ** 2 / (2 * degree + 1), _SPHERE_FILM
+    stretch = (2.0 * w - number * u) / radius
+    return SimpleNamespace(
+        w=w, area=area, square=_bare(degree, radius) ** 2, per_square=number / radius ** 2,
+        surface=3.0 * _RHO * _ALPHA / d ** 4 + _SIGMA * (degree - 1) * (degree + 2) / radius ** 2,
+        pull=_SIGMA * (number * (w - u) / radius - stretch) / radius, flow=_FRACTION * _RHO * d * number / radius ** 2,
+        flowing=_FRACTION * _RHO * d * number * u / radius,
+        stretched=_RHO * d * (stretch + 0.5 * d * number * (w - u) / radius ** 2),
+        mass=1.0 + area * _RHO * d * (w ** 2 + (1.0 - _FRACTION) * number * u ** 2))
+
+
+def _joint(degree, radius=_R):
+    """(omega, solid_share, (eta, a) by columns for unit x^T M x) of the header, slowest first."""
+    import scipy.linalg
+    given = _coefficients_of(degree, radius)
+    area, carried = given.area, given.area * (given.flowing + given.stretched)
+    stiffness = np.array([[area * given.surface, area * given.pull], [area * given.pull, given.square]])
     if degree == 0:
         follow = np.array([[-carried / (_RHO * area)], [1.0]])
-        stiffness, inertia = follow.T @ stiffness @ follow, np.array([[mass]])
+        stiffness, inertia = follow.T @ stiffness @ follow, np.array([[given.mass]])
     else:
         flow = np.array([_RHO * area, carried])
-        inertia = np.outer(flow, flow) / (area * _FRACTION * _RHO * d * number / _R ** 2) + np.diag([0.0, mass])
-    import scipy.linalg
+        inertia = np.outer(flow, flow) / (area * given.flow) + np.diag([0.0, given.mass])
     squares, vectors = scipy.linalg.eigh(stiffness, inertia)
-    own = vectors[-1] ** 2 * (square + squares) / (2.0 * squares)                    # x^T K x = omega^2 with unit x^T M x
-    return np.sqrt(squares), own
+    own = vectors[-1] ** 2 * (given.square + squares) / (2.0 * squares)              # x^T K x = omega^2 with unit x^T M x
+    return np.sqrt(squares), own, vectors
 
 
 def _sphere_model(degree, count, dimensions):
@@ -377,7 +389,7 @@ def _rows(results, physics):
 
 def _add_sphere(checks, name, results, degree, copies, tolerance):
     """The film's table against _joint, each mode `copies` times; tolerance [splitting or, l = 0, shift]."""
-    omega, share = _joint(degree)
+    omega, share, _ = _joint(degree)
     expected, bare = np.repeat(omega, copies) / (2.0 * math.pi), _bare(degree) / (2.0 * math.pi)
     scale = float(np.ptp(expected)) if degree else abs(float(expected[0]) - bare)
     rows, solid = _rows(results, _WAVES), _rows(results, _SOLID)
@@ -399,8 +411,10 @@ def _add_sphere(checks, name, results, degree, copies, tolerance):
 
 
 # Run 'filled': a stiff plate with a hole full of helium on a soft light ring that stands on a fixed floor, slow against the
-# waves: all helium goes along, omega / omega_bare = (1 + helium / plate)^(-1/2).
+# waves: all helium goes along, omega / omega_bare = (1 + helium / plate)^(-1/2). Linear triangles in the solid. 'filled_3d': a
+# quarter of a square plate with a square hole on a soft post, cubes of 0.1 um cut into tetrahedra.
 _FOOT, _STAND, _SPRING = (0.3e-6, 0.35e-6), 0.1e-6, 6.0                      # radii and height of the ring [m], modulus [Pa]
+_CUBE, _SQUARE = 0.1e-6, (0.4e-6, 0.1e-6, 0.2e-6)                            # half sides of plate and hole, height
 
 
 def _plate_masses():
@@ -432,11 +446,74 @@ def _plate_model():
                              features=[FeatureSpec('coating', 'film', ['plate'], {'alpha_vdw': _ALPHA}),
                                        FeatureSpec('full', 'filled_volume', ['hole']),
                                        FeatureSpec(_SPHERE_TABLE, 'resonance_table')]),
-                 PhysicsSpec(_SOLID, 'solid_mechanics', settings={'geometry': 'axisymmetric', 'target_frequency': target},
+                 PhysicsSpec(_SOLID, 'solid_mechanics', settings={'geometry': 'axisymmetric', 'target_frequency': target,
+                                                              'discretization': 'linear'},
                              features=[FeatureSpec('floor', 'fixed', ['y_lo']), FeatureSpec(_SPHERE_TABLE, 'resonance_table')])],
         couplings=[CouplingSpec('ride', 'solid_superfluid_motion', _SOLID, _WAVES)],
         meshes=[MeshSpec(name='elements', kind=TRIANGLE_MESH, mode='uniform', dx=_BORE / 3.0)], solver_defaults=cpu_defaults(),
         study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 1}))
+
+
+def _square_masses():
+    """(plate, helium) [kg] of the whole plate of filled_3d."""
+    side, hole, height = _SQUARE
+    open_faces = 2.0 * (side ** 2 - hole ** 2) - _CUBE ** 2 + 2.0 * side * height
+    return (4.0 * _SPHERE_RHO * (side ** 2 - hole ** 2) * height,
+            4.0 * _RHO * (_FILM * open_faces + hole ** 2 * height))
+
+
+def _square_model():
+    side, hole, height = _SQUARE
+    target = math.sqrt(4.0 * _SPRING * _CUBE ** 2 / _CUBE / _square_masses()[0]) / (2.0 * math.pi)
+
+    def box(name, low, high):
+        return GeometrySpec(name, 'box', dict(zip(('x0', 'y0', 'z0', 'x1', 'y1', 'z1'), (*low, *high))))
+    return ModelSpec(
+        title='Self-test: square plate with a filled hole on a soft post (3D)',
+        domain=DomainSpec(size_x=side + _CUBE, size_y=side + _CUBE, size_z=height + 2.0 * _CUBE),
+        geometry=[box('plate', (0.0, 0.0, _CUBE), (side, side, _CUBE + height)),
+                  box('hole', (0.0, 0.0, _CUBE), (hole, hole, _CUBE + height)),
+                  box('post', (2.0 * _CUBE, 2.0 * _CUBE, 0.0), (3.0 * _CUBE, 3.0 * _CUBE, _CUBE))],
+        materials=[MaterialSpec('stiff', properties={'youngs_modulus': 1e9, 'poisson_ratio': 0.0, 'rho': _SPHERE_RHO},
+                                selection=['plate']),
+                   MaterialSpec('soft', properties={'youngs_modulus': _SPRING, 'poisson_ratio': 0.0, 'rho': 1.0},
+                                selection=['post']),
+                   MaterialSpec('vacuum', selection=['hole'])],
+        physics=[PhysicsSpec(_WAVES, 'superfluid_film_3d',
+                             settings={**_TYPED, 'superfluid_fraction': 1.0, 'mean_thickness': _FILM, 'target_frequency': target},
+                             features=[FeatureSpec('coating', 'film', ['plate'], {'alpha_vdw': _ALPHA}),
+                                       FeatureSpec('full', 'filled_volume', ['hole']),
+                                       FeatureSpec(_SPHERE_TABLE, 'resonance_table')]),
+                 PhysicsSpec(_SOLID, 'solid_mechanics_3d', settings={'target_frequency': target, 'discretization': 'linear'},
+                             features=[FeatureSpec('floor', 'fixed', ['z_lo']),
+                                       FeatureSpec('planes', 'symmetry', ['x_lo', 'y_lo']),
+                                       FeatureSpec(_SPHERE_TABLE, 'resonance_table')])],
+        couplings=[CouplingSpec('ride', 'solid_superfluid_motion', _SOLID, _WAVES)],
+        meshes=[MeshSpec(name='elements', kind=TETRAHEDRON_MESH, mode='uniform', dx=_CUBE, mesher='builtin')],
+        solver_defaults=cpu_defaults(), study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 1}))
+
+
+def _add_plate(checks, name, results, plate, helium):
+    rows = _rows(results, _WAVES)
+    found = float(rows['shift_from_solid'][0] / (rows['frequency'][0] - rows['shift_from_solid'][0]))
+    checks.add_relative(f'{name}_shift', found, (1.0 + helium / plate) ** -0.5 - 1.0, 1e-2)
+    checks.add_relative(f'{name}_mass', float(rows['effective_mass'][0]), plate + helium, 1e-2)
+
+
+def _check_compression(checks):
+    """omega l / c1 of a hole of 1 um: 0.5 warns for a mode of the solid only, 1.2 is refused."""
+    from .wall_motion import compression_texts
+    solver = SimpleNamespace(label='film', profile=SimpleNamespace(maximum=1e-8),
+                             filled=SimpleNamespace(names=['hole'], extents=[1e-6]))
+    speed, texts = 238.0, {}
+    for ratio, share in ((0.5, 0.6), (0.5, 0.0), (0.2, 0.6), (1.2, 0.6)):
+        mode = SimpleNamespace(omega=complex(ratio * speed / 1e-6), frequency=1e8, solid_share=share)
+        try:
+            texts[ratio, share] = ' '.join(compression_texts(solver, [mode], speed))
+        except ValueError as error:
+            texts[ratio, share] = f'refused: {error}'
+    checks.add('compression_warning', "helium in 'hole'" in texts[0.5, 0.6] and not texts[0.5, 0.0] and not texts[0.2, 0.6]
+               and texts[1.2, 0.6].startswith('refused'), list(texts.values()))
 
 
 def _sphere_specs():
@@ -448,15 +525,16 @@ def _check_sphere(results_by_name):
     checks = SubChecks()
     _add_sphere(checks, 'crossing', results_by_name['crossing'], 2, 1, 1e-2)
     _add_sphere(checks, 'breathing', results_by_name['breathing'], 0, 1, 1e-2)
-    rows, (plate, helium) = _rows(results_by_name['filled'], _WAVES), _plate_masses()
-    found = float(rows['shift_from_solid'][0] / (rows['frequency'][0] - rows['shift_from_solid'][0]))
-    checks.add_relative('filled_shift', found, (1.0 + helium / plate) ** -0.5 - 1.0, 1e-2)
-    checks.add_relative('filled_mass', float(rows['effective_mass'][0]), plate + helium, 1e-2)
+    _add_plate(checks, 'filled', results_by_name['filled'], *_plate_masses())
+    _check_compression(checks)
     changes = {'accepted': ('', lambda film, solid, spec: None),
                'order': ('azimuthal_order is 0', lambda film, solid, spec: film.settings.update(azimuthal_order=1)),
                'target': ('above 0', lambda film, solid, spec: film.settings.update(target_frequency=0.0)),
-               'damping': ('not known on a vibrating solid', lambda film, solid, spec: film.features.append(
-                   FeatureSpec('loss', 'linear_damping'))),
+               'drive': ('not known on a vibrating solid', lambda film, solid, spec: film.features.append(
+                   FeatureSpec('blow', 'pressure_drive', ['sphere']))),
+               'damped_hole': ('not for the helium in full holes', lambda film, solid, spec: (
+                   film.settings.update(hole_filling='automatic'), film.features.append(FeatureSpec('loss', 'linear_damping')))),
+               'light': ('on both', lambda film, solid, spec: setattr(spec.study, 'type', QUANTUM_NOISE_STUDY)),
                'geometry': ("geometry 'axisymmetric'", lambda film, solid, spec: solid.settings.update(geometry='planar')),
                'alone': ('must solve both', lambda film, solid, spec: setattr(spec.study, 'solved_physics', [_WAVES]))}
     for name, (text, change) in changes.items():
@@ -467,19 +545,203 @@ def _check_sphere(results_by_name):
     return checks.result()
 
 
+# ---- superfluid_vibrating_sphere_losses: the crossing with every loss at once. Per S, chi = phi - P v, P = B_f / L, theta the
+# temperature of the film (thermal.py), J = K (A eta / rho + C a / rho + L* theta / T0), g = kappa d N / R^2 + G_eff + 2 nu R:
+#   rho eta_t + B v = L phi - J,   rho phi_t = -(A eta + C a) + rho s theta - Gamma rho chi,   a_t = v,
+#   rho d c theta_t = -T0 s (L phi - B_f v) - L* J - g theta,
+#   Ma v_t / S + B phi_t = -C eta - W^2 (1 + j loss) a / S + s B_s theta - Gamma B_s chi,
+# G_eff of the half space at the omega of each mode. Losses are typed to be of one size, about the splitting / 5 each.
+_RATE, _LOSS_FACTOR, _KAPITZA = 1.5e4, 5e-3, 1e4                 # Gamma [1/s], loss factor, conductance [W/(m^2 K)]
+_ALONG, _HALF_SPACE = 0.5, (0.02, 2200.0, 35.0)                  # kappa [W/(m K)], (conductivity, density, specific heat)
+
+
+def _lossy_model():
+    from .selftests_thermal import _ACCOMMODATION, _ENTROPY, _LATENT, _PRESSURE, _SPECIFIC_HEAT, _TEMPERATURE
+    spec = _sphere_model(2, 2, 2)
+    film, solid = spec.physics
+    film.settings['temperature'] = _TEMPERATURE
+    spec.materials[0].properties['mechanical_loss_factor'] = _LOSS_FACTOR
+    film.features += [
+        FeatureSpec('drag', 'linear_damping', params={'rate': _RATE}),
+        FeatureSpec('warm', 'film_temperature', params={'entropy': _ENTROPY, 'specific_heat': _SPECIFIC_HEAT,
+                                                        'thermal_conductivity': _ALONG}),
+        FeatureSpec('gas', 'evaporation', params={'latent_heat': _LATENT, 'vapour_pressure': _PRESSURE,
+                                                  'accommodation_coefficient': _ACCOMMODATION}),
+        FeatureSpec('wall', 'substrate_conductance', ['sphere'], dict(zip(
+            ('conductance', 'conductivity', 'density', 'specific_heat'), (_KAPITZA, *_HALF_SPACE)))),
+        FeatureSpec('budget', 'loss_table')]
+    return spec
+
+
+def _lossy_pair():
+    """[(omega, {column of loss_table: value})] of the header, slowest first."""
+    from .selftests_thermal import _CAPACITY, _ENTROPY, _TEMPERATURE, _coefficients
+    given = _coefficients_of(2)
+    carried, share = given.flowing + given.stretched, given.flowing / given.flow
+    force, stiff = given.surface / _RHO, given.square * (1.0 + 1j * _LOSS_FACTOR) / given.area
+
+    def modes(omega):
+        plain = 3.0 * _ALPHA / _SPHERE_FILM ** 4, _FRACTION * _SPHERE_FILM                    # f, r d: k of the film wave
+        wave = 2.0 * omega.real ** 2 / plain[1]
+        wave /= plain[0] + math.sqrt(plain[0] ** 2 + 2.0 * _SIGMA / _RHO * wave)
+        conductivity, capacity = _HALF_SPACE[0], _HALF_SPACE[1] * _HALF_SPACE[2]
+        half_space = conductivity * np.sqrt(wave + 1j * omega * capacity / conductivity)
+        known = _coefficients(evaporation=1.0, conductance=1.0 / (1.0 / _KAPITZA + 1.0 / half_space))
+        along = _ALONG * _SPHERE_FILM * given.per_square
+        mobility, heat = known['mobility'], known['heat']
+        leak = known['gas'] + known['conductance'] + along
+        # rows of the right-hand side over (phi, eta, theta, a, v)
+        evaporated = mobility * np.array([0.0, force, heat / _TEMPERATURE, given.pull / _RHO, 0.0])
+        slip, relative = np.array([1.0, 0, 0, 0, -share]), np.array([given.flow, 0, 0, 0, -given.flowing])
+        rates = np.array([
+            np.array([0.0, -given.surface, _RHO * _ENTROPY, -given.pull, 0.0]) - _RATE * _RHO * slip,
+            np.array([given.flow, 0.0, 0.0, 0.0, -carried]) - evaporated,
+            -_TEMPERATURE * _ENTROPY * relative - heat * evaporated - leak * np.array([0.0, 0.0, 1.0, 0.0, 0.0]),
+            [0.0, 0.0, 0.0, 0.0, 1.0],
+            np.array([0.0, -given.pull, _ENTROPY * given.stretched, -stiff, 0.0]) - _RATE * given.stretched * slip])
+        held = np.diag([_RHO, _RHO, _CAPACITY, 1.0, given.mass / given.area]).astype(np.complex128)
+        held[4, 0] = carried
+        values, vectors = np.linalg.eig(np.linalg.solve(held, rates))
+        found = -1j * values
+        chosen = np.argsort(np.where(found.real > 0.5 * _film_wave(), np.abs(found - _film_wave()), np.inf))[:2]
+        chosen = chosen[np.argsort(found[chosen].real)]
+        result = []
+        for index in chosen:
+            own, state = found[index], vectors[:, index]
+            warm = 0.5 * abs(state[2]) ** 2 / _TEMPERATURE
+            powers = {'evaporation': 0.5 * abs(evaporated @ state) ** 2 / mobility, 'gas_conduction': known['gas'] * warm,
+                      'substrate': known['conductance'].real * warm, 'film_conduction': along * warm,
+                      'solid': 0.5 * own.real * stiff.imag * abs(state[3]) ** 2,
+                      'other': 0.5 * _RATE * given.flow * abs(slip @ state) ** 2}
+            energy = sum(powers.values()) / (2.0 * own.imag)
+            result.append((own, {'q_total': own.real / (2.0 * own.imag),
+                                 **{f'q_{name}': own.real * energy / power for name, power in powers.items()}}))
+        return result
+    pair = []
+    for index in range(2):
+        omega = complex(_film_wave())
+        for _ in range(20):
+            omega = modes(omega)[index][0]
+        pair.append(modes(omega)[index])
+    return pair
+
+
+def _check_losses(results_by_name):
+    checks, results = SubChecks(), results_by_name['lossy']
+    rows, table = _rows(results, _WAVES), results.result(_WAVES, 'budget')
+    pair = _lossy_pair()
+    splitting = (pair[1][0] - pair[0][0]).real
+    budget = sorted((dict(zip(table['columns'], row)) for row in table['rows']), key=lambda row: row['frequency'])
+    checks.add('count', len(budget) == 2, len(budget))
+    for name, row, frequency, damping, (omega, expected) in zip(('lower', 'upper'), budget, rows['frequency'],
+                                                                rows['frequency_imag'], pair):
+        checks.add_error(f'{name}_frequency', abs(2.0 * math.pi * frequency - omega.real) / splitting, 1e-2,
+                         found=float(frequency), expected=omega.real / (2.0 * math.pi))
+        checks.add_error(f'{name}_damping', abs(2.0 * math.pi * damping - omega.imag) / splitting, 1e-2,
+                         found=float(damping), expected=omega.imag / (2.0 * math.pi))
+        for key, value in expected.items():
+            checks.add_relative(f'{name}_{key}', row[key], value, 1e-2)
+        checks.add_error(f'{name}_sum', abs(sum(1.0 / value for key, value in row.items() if key.startswith('q_')
+                                                and key != 'q_total') * row['q_total'] - 1.0), 1e-6)
+    return checks.result()
+
+
+# ---- superfluid_vibrating_sphere_light: the coated n = 2 sphere of selftests_optomechanics (light of order M = 12, half the
+# sphere drawn, its equator a mirror plane: masses of the whole), its glass tuned to the crossing l = 2. With G_u = -omega / R the shift per larger radius and the weight p of
+# P_2 in the light (_shape_ratios), the surface w P_2 of the solid shifts by G_u p w and the film by G_u p e, e = (eps_h - 1) /
+# (eps_s - 1); a mode (eta, a) of unit x^T M x moves by sqrt(hbar / (2 omega)):
+#   2 pi g0 = sqrt(hbar / (2 omega)) |G_u| p (e eta + w a).
+# eps_h is typed far above that of helium: e eta is then a quarter of w a, added in one hybrid and taken off in the other. The
+# sum of (2 pi g0)^2 / omega over both is that of the uncoupled film and solid but for C, of the order sigma.
+_QUALITY, _DENSE = 1e4, 2.5
+
+
+def _light_model(change=None):
+    from .selftests_optomechanics import (_BATH, _BUDGET, _COUPLING, _DRIVE, _RADIUS, _counts, _light,
+                                          _sphere_model as coated)
+    target = _bare(2, _RADIUS) / (2.0 * math.pi)
+    spec = coated(
+        'film and vibrations of a sphere driven by a laser', QUANTUM_NOISE_STUDY,
+        {**_counts(2), 'frequency_start': 1e5, 'frequency_stop': 1e7, 'n_frequencies': 21},
+        [_light(_COUPLING, mechanical_quality_factor=_QUALITY, helium_permittivity=_DENSE),
+         FeatureSpec(_BATH, 'mechanical_bath', params={'first_mode': 1, 'n_modes': 2})],
+        film={'target_frequency': target},
+        light=[FeatureSpec(_BUDGET, 'loss_budget'),
+               FeatureSpec(_DRIVE, 'cavity_drive', params={'optical_mode': 1, 'external_linewidth': 5e10, 'power': 1e-6,
+                                                           'detuning': 0.0})])
+    spec.materials[0].properties.update(youngs_modulus=_youngs_modulus(_RADIUS), poisson_ratio=_POISSON, rho=_SPHERE_RHO)
+    spec.physics.append(PhysicsSpec(
+        _SOLID, 'solid_mechanics',
+        settings={'geometry': 'axisymmetric', 'target_frequency': 1.0001 * target, 'discretization': 'quadratic'},
+        features=[FeatureSpec('equator', 'symmetry', ['y_lo']), _light(_COUPLING)]))
+    spec.couplings.append(CouplingSpec('ride', 'solid_superfluid_motion', _SOLID, _WAVES))
+    if change is not None:
+        change(spec.physics[1], spec.physics[2])
+    return spec
+
+
+def _table(results, physics, feature):
+    table = results.result(physics, feature)
+    rows = np.array(table['rows'], dtype=np.float64).reshape(-1, len(table['columns']))
+    return table, dict(zip(table['columns'], rows[np.argsort(rows[:, table['columns'].index('frequency')])].T))
+
+
+def _check_light(results_by_name):
+    from ...model.validate import validate
+    from .selftests_optomechanics import _BATH, _COUPLING, _DRIVE, _EPS, _LIGHT, _RADIUS, _light, _shape_ratios
+    checks, results = SubChecks(), results_by_name['driven']
+    (table, joint), (_, bare) = (_table(results, name, _COUPLING) for name in (_WAVES, _SOLID))
+    omega, share, vectors = _joint(2, _RADIUS)
+    whole = 2.0 * math.pi * table['optical_frequency'] / _RADIUS * abs(_shape_ratios()[0]) / (2.0 * math.pi)
+    layer = (table['helium_permittivity'] - 1.0) / (_EPS - 1.0)
+    moved = np.sqrt(0.5 * HBAR / omega) * whole
+    film, solid = moved * layer * vectors[0], moved * _coefficients_of(2, _RADIUS).w * vectors[1]
+    checks.add_error('frequency', float(np.abs(2.0 * math.pi * joint['frequency'] - omega).max() / np.ptp(omega)), 2e-2)
+    for column, expected in (('g0', film + solid), ('g0_film', film), ('g0_solid', solid)):
+        sign = np.sign(joint['g0'] * (film + solid))
+        checks.add_error(column, float(np.abs(joint[column] * sign / expected - 1.0).max()), 2e-2,
+                         found=joint[column].tolist(), expected=expected.tolist())
+    checks.add_error('parts_add_up', float(np.abs((joint['g0_film'] + joint['g0_solid']) / joint['g0'] - 1.0).max()), 1e-12)
+    checks.add_error('share', float(np.abs(joint['solid_share'] - share).max()), 2e-2)
+    # the pair against the uncoupled modes: solid from its own table, film by hand
+    own = int(np.argmax(np.abs(bare['g0'])))
+    given = _coefficients_of(2, _RADIUS)                       # A of the film alone = x^T M x omega^2 per eta^2
+    alone = math.pi * HBAR * (whole * layer) ** 2 / (given.surface * given.area)
+    checks.add_relative('shared', float(np.sum(joint['g0'] ** 2 / joint['frequency'])),
+                        float(bare['g0'][own] ** 2 / bare['frequency'][own]) + alone, 1e-2, film_alone=alone)
+    # two joint modes in the quantum study, none of the solid's own: warm as the film, not cooled at zero detuning
+    drive, (_, bath) = results.result(_LIGHT, _DRIVE), _table(results, _WAVES, _BATH)
+    series = sorted(name for name in drive['series'] if name.startswith('occupation:'))
+    checks.add('counted_once', series == [f'occupation:{_WAVES}:{number}' for number in (1, 2)], series)
+    checks.add_relative('bath_quality', float(bath['quality_factor'][0]), _QUALITY, 1e-12)
+
+    def enabled(film, solid, name, physics):
+        physics.features.append(FeatureSpec('extra', name))
+    changes = {'accepted': ('', None),
+               'partner': ('has no partner', lambda film, solid: solid.features[-1].params.update(optical_mode=2)),
+               'bath': ('count twice', lambda film, solid: enabled(film, solid, 'mechanical_bath', solid)),
+               'ring': ('around the ring', lambda film, solid: film.features.append(
+                   _light('back', scattering='counter_propagating')))}
+    for name, (text, change) in changes.items():
+        errors = ' | '.join(issue.message for issue in validate(_light_model(change)) if issue.level == 'error')
+        checks.add(f'validation_{name}', text in errors if text else not errors, errors)
+    return checks.result()
+
+
 # ---- superfluid_vibrating_sphere_3d: the crossing on an octant: two of the five waves l = 2 are even about all three planes
-def _octant_specs():
-    """{} without gmsh (the check then passes as skipped)."""
+def _solid_specs():
+    """Without gmsh the plate alone (the check then passes, the octant noted as skipped)."""
     from ...fem.gmsh_io import find_gmsh
-    return {} if find_gmsh() is None else {'octant': _sphere_model(2, 4, 3)}
+    return {'filled_3d': _square_model(), **({} if find_gmsh() is None else {'octant': _sphere_model(2, 4, 3)})}
 
 
-def _check_octant(results_by_name):
+def _check_solid(results_by_name):
     checks = SubChecks()
-    if not results_by_name:
-        checks.add('skipped', True, 'gmsh not found (set OPEN_SOL_GMSH or put gmsh on PATH)')
-        return checks.result()
-    _add_sphere(checks, 'octant', results_by_name['octant'], 2, 2, 5e-2)
+    _add_plate(checks, 'filled_3d', results_by_name['filled_3d'], *_square_masses())
+    if 'octant' in results_by_name:
+        _add_sphere(checks, 'octant', results_by_name['octant'], 2, 2, 5e-2)
+    else:
+        checks.add('octant_skipped', True, 'gmsh not found (set OPEN_SOL_GMSH or put gmsh on PATH)')
     return checks.result()
 
 
@@ -501,11 +763,25 @@ SUPERFLUID_WALL_MOTION_CASES = (
         'Coupling solid_superfluid_motion against the closed form of a free elastic sphere with a uniform film: where the wave '
         'l = 2 of the film meets the mode l = 2 of the sphere the two split (frequencies and energy in the solid to 1e-2 of the '
         'splitting); the shift of the breathing mode by the mass and the stretching of the film to 1e-2. A plate with a '
-        'filled hole on a soft ring: the mass of all its helium to 1e-2. Refused models.',
+        'filled hole on a soft ring: the mass of all its helium to 1e-2. The warning about sound in a large hole; refused '
+        'models.',
         _sphere_specs, _check_sphere),
+    SelfTestCase(
+        'superfluid_vibrating_sphere_losses', 'Damped sphere under a damped superfluid film (r, z)',
+        'The crossing of superfluid_vibrating_sphere with drag on the superflow, evaporation, heat along the film and into a '
+        'solid that warms with the wave, and a loss factor of the solid: complex frequencies of the two joint modes against '
+        'a hand matrix in five unknowns (1e-2 of the splitting) and the loss budget channel by channel (1e-2).',
+        lambda: {'lossy': _lossy_model()}, _check_losses),
+    SelfTestCase(
+        'superfluid_vibrating_sphere_light', 'Joint modes of a sphere and its superfluid film with light (r, z)',
+        'The glass sphere with a whispering-gallery resonance at the crossing l = 2, quantum_noise study: g0 of the two joint '
+        'modes and its parts of film and solid against integrals of sines and the closed modes (2e-2); the sum of g0^2 / '
+        'Omega is that of the uncoupled modes (1e-2); two modes count, not four; refused models.',
+        lambda: {'driven': _light_model()}, _check_light, backends=('cpu',)),
     SelfTestCase(
         'superfluid_vibrating_sphere_3d', 'Elastic sphere vibrating under its superfluid film (3D, mirror planes)',
         'The crossing of superfluid_vibrating_sphere on an octant with symmetry planes (two waves and two modes of l = 2, '
-        'degenerate), to 5e-2 of the splitting.',
-        _octant_specs, _check_octant),
+        'degenerate), to 5e-2 of the splitting. A quarter of a square plate with a filled hole on a soft post: the mass of all '
+        'its helium to 1e-2.',
+        _solid_specs, _check_solid),
 )

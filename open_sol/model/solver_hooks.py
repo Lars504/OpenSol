@@ -218,8 +218,8 @@ class OpticalLoadSolver(Protocol):
 class JointModeSolver(Protocol):
     """Optional on an EigenfrequencySolver that can take the modes of another physics as unknowns of its own (superfluid films:
     coupling solid_superfluid_motion, CouplingType.joint_modes): join_modes(physics_by_name) -> [(log level, text)], called by
-    the eigenfrequency study after that physics' eigen solve and before its own; without such a coupling it does nothing and
-    returns []."""
+    the eigenfrequency, optomechanics and quantum_noise studies after that physics' eigen solve (and its coupling tables) and
+    before its own; without such a coupling it does nothing and returns []."""
     def join_modes(self, physics_by_name): ...
 
 

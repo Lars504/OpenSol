@@ -36,6 +36,20 @@ quantum studies, the static deformation of the film by stored light, and the mod
 # A full hole solved as empty space: the free surface moves in the field of an empty hole, whose |E_par|^2 and |D_n|^2
 # differ from those over helium by up to about eps_h / eps_a - 1 (_face_error).
 #
+# On a vibrating solid (wall_motion.py) a joint mode moves the solid by u (w = n . u) and the surface of the film by w + eta. On
+# a coated face the jump solid | helium moves by w and helium | ambient by w + eta; the weights telescope:
+#   (eps_s - eps_h) w + (eps_h - eps_a) (w + eta) = (eps_s - eps_a) w + (eps_h - eps_a) eta   (the same for 1 / eps of D_n),
+# the bare solid moved by w and the pull of eta alone. So with G_j the shift per amplitude a_j of the solid's own coupling
+# (moving boundary and photoelastic; its rows: g_om_j per 1 m of a shape of mass m_j, G_j = g_om_j / sqrt(m_j)):
+#   d omega = pull(eta) + sum_j a_j G_j,   complex amplitudes; g0 = |d omega| x_zpf / 2 pi with x_zpf of the whole mode.
+# The free surface of a full hole has no solid under it: its height in space, eta + w, counts in the film part; the faces of the
+# solid beside it are the interfaces solid | what the light model holds there (vacuum instead of helium_4: up to (eps_h - 1) /
+# (eps_s - 1) too much for them). Left out: the change of the area and place of the film at rest by the strain and the tangential
+# motion of its wall, and the solid's own shift under the film, both (eps_h - 1) / (eps_s - 1) x d / size against the solid part.
+#   Over all modes sum (2 pi g0)^2 / Omega = (hbar / 2) G^T K^-1 G, K the static stiffness of film and solid: where a film
+# wave crosses a mode of the solid the two joint modes share this sum, whatever their mixing; the parts of film and solid add in
+# one of them and cancel in the other.
+#
 # Static deformation. The light does not know about the film in its solve, so the light comes first and the film at rest
 # is then solved with mu_opt as a static potential, once: the change of the field by the deformed film is of the order
 # (eps_h - 1) x thickness / decay length and left out. The studies hand over the solved optics between the two solves
@@ -57,6 +71,10 @@ SCATTERING = (FORWARD, COUNTER_PROPAGATING)
 RATE_COLUMN = 'counter_propagating_rate'
 FILM_COLUMNS = ((RATE_COLUMN, 'Hz'), ('single_photon_shift', 'Hz'), ('rate_over_linewidth', '1'),
                 ('mechanical_quality', '1'), ('single_photon_cooperativity', '1'), ('thickness_error', '1'))
+# only on a vibrating solid: the two parts whose sum g_om and g0 are, and the share of the energy in the solid
+JOINT_COLUMNS = (('g_om_film', 'rad/s/m'), ('g_om_solid', 'rad/s/m'), ('g0_film', 'Hz'), ('g0_solid', 'Hz'),
+                 ('solid_share', '1'))
+_CANCEL = 0.05                                      # |film + solid| below this x (|film| + |solid|): a note follows
 DEFORMATION_COLUMNS = (('photon_number', '1'), ('stored_energy', 'J'), ('largest_pressure', 'Pa'),
                        ('largest_potential', 'm^2/s^2'), ('largest_thickening', 'm'), ('largest_thinning', 'm'),
                        ('optical_shift', 'Hz'), ('thickness_error', '1'))
@@ -294,7 +312,9 @@ class FilmOptomechanicalCoupling:
     def _references(self, solver, shapes) -> tuple:
         """(complex shapes (n,) at the reference point (1: the largest value), text)."""
         if self.reference_point is None:
-            return np.ones(shapes.shape[1], dtype=np.complex128), 'largest thickness change'
+            return np.ones(shapes.shape[1], dtype=np.complex128), (
+                'largest thickness change' if solver.wall_motion is None else
+                'larger of thickness change and displacement of the solid under the film')
         points = solver.static_space.dof_points
         distance = np.linalg.norm(points - self.reference_point, axis=1)
         nearest = int(np.argmin(distance))
@@ -311,6 +331,9 @@ class FilmOptomechanicalCoupling:
         solve = solver.eigen_solve
         if solve is None:
             raise ValueError(f'{self.label}: the film has no solved resonances')
+        if solver.wall_motion is not None and self.scattering != FORWARD:
+            raise ValueError(f"{self.label}: scattering {self.scattering} is not known on the vibrating solid "
+                             f"'{solver.solid_name}': only what the film does is, not the ripple of the solid")
         self.axial_wavenumber(optical)
         samples = film_samples(solver, optical, self.optical_mode, self.eps_helium, self.eps_ambient,
                                self.optical_normalisation)
@@ -324,16 +347,29 @@ class FilmOptomechanicalCoupling:
                   else np.zeros((solver.static_space.n_dofs, 0)))
         references, reference_text = self._references(solver, shapes)
         at_samples = _on_samples(solver, samples, shapes)
+        solid = None
+        if solver.wall_motion is not None:
+            solid = _SolidPart(self, solver, modes, 'open' if samples.is_open else 'closed')
+            at_samples = at_samples + _mouth_motion(solver, samples, modes)
         closed = self._amplitudes(samples, at_samples, True)
         opened = self._amplitudes(samples, at_samples, False) if samples.is_open else None
+        film = closed if opened is None else opened
+        if solid is not None:
+            closed = closed + solid.closed
+            opened = None if opened is None else opened + solid.used
         rows = [self._row(resonance, reference, closed[index], None if opened is None else opened[index], samples, solver,
                           error)
                 for index, (resonance, reference) in enumerate(zip(solve.resonances, references))]
+        extra = FILM_COLUMNS
+        if solid is not None:
+            extra += JOINT_COLUMNS
+            rows = [solid.row(row, index, film[index, 0], reference, mode)
+                    for index, (row, reference, mode) in enumerate(zip(rows, references, modes))]
         uniform = forward_pull(samples, np.ones(samples.weights.shape))
         forward = self.scattering == FORWARD
         table = {
-            'kind': 'table', 'columns': [*OPTOMECHANICS_TABLE_COLUMNS, *(name for name, _ in FILM_COLUMNS)],
-            'units': [*OPTOMECHANICS_TABLE_UNITS, *(unit for _, unit in FILM_COLUMNS)], 'rows': rows,
+            'kind': 'table', 'columns': [*OPTOMECHANICS_TABLE_COLUMNS, *(name for name, _ in extra)],
+            'units': [*OPTOMECHANICS_TABLE_UNITS, *(unit for _, unit in extra)], 'rows': rows,
             'optical_physics': self.optical_physics, 'optical_mode': self.optical_mode,
             'optical_frequency': samples.omega / _TWO_PI, 'optical_wavelength': samples.wavelength, 'n_eff': None,
             'n_group': None, 'length': None, 'mirror_factor': solver.mirror_factor, 'scattering': self.scattering,
@@ -347,12 +383,16 @@ class FilmOptomechanicalCoupling:
             'helium_wavelength_shift': -samples.wavelength * shift * _TWO_PI / samples.omega,
             'uniform_g_om': complex(uniform).real, 'rate_column': 'g0' if forward else RATE_COLUMN,
             'dispersive': forward}
+        if solid is not None:
+            table.update(solid_physics=solver.solid_name, solid_coupling=solid.name)
         finish_table(table, self, SimpleNamespace(open=True if samples.is_open else None, q_factor=samples.q_factor,
                                                   open_reason=samples.open_reason))
         self.messages = [*self.messages, *messages, *self._notes(solver, samples, error, references)]
         self.messages.append(('info', f"the helium at rest shifts the resonance by {shift:.4g} Hz "
                                       f"({table['helium_wavelength_shift']:+.4g} m) to first order: film {layer:.4g} "
                                       f'Hz, full holes {filling:.4g} Hz'))
+        if solid is not None:
+            self.messages += solid.messages(solver)
         if faces.any() and modes:
             errors = _face_error(samples, at_samples, faces)
             if errors.max() > FACE_ERROR:
@@ -433,6 +473,86 @@ class FilmOptomechanicalCoupling:
             notes.append(('warning', f"the film does not move at the reference point in wave {', '.join(map(str, still))}: "
                                      'its effective mass and g_om there are infinite (g0 is not affected)'))
         return notes
+
+
+# ---- the vibrating solid under the film (module header) ----
+class _SolidPart:
+    """What the solid of the joint modes does to the light: its own optomechanical_coupling to the same optical resonance (name),
+    evaluated on its bare modes just before. closed, used (n, 2): complex change of frequency and linewidth [rad/s/m] of
+    each FilmMode, as FilmOptomechanicalCoupling._amplitudes, in the closed form and in the one the table uses."""
+
+    def __init__(self, coupling, solver, modes, form):
+        found = [own for own in solver.solid_physics.optomechanical_couplings
+                 if own.table is not None and own.optical_physics == coupling.optical_physics
+                 and int(own.optical_mode) == coupling.optical_mode and own.table['scattering'] == FORWARD]
+        if not found:
+            raise ValueError(f"{coupling.label}: the solid '{solver.solid_name}' under the film needs an optomechanical_coupling "
+                             f"to the same optical mode {coupling.optical_mode} of '{coupling.optical_physics}' "
+                             '(scattering forward): its own part belongs to every joint mode')
+        self.name, self.mirror_factor, table = found[0].name, solver.mirror_factor, found[0].table
+        if table['optical_normalisation'] != form:
+            raise ValueError(f"{coupling.label} uses the {form} optical normalisation, '{self.name}' of '{solver.solid_name}' "
+                             f"the {table['optical_normalisation']} one: give both the same optical_normalisation")
+        numbers = solver.solid_modes.numbers
+        if len(table['rows']) != len(numbers):
+            raise RuntimeError(f"{coupling.label}: '{self.name}' has {len(table['rows'])} modes, the film {len(numbers)}")
+        rows = np.array(table['rows'], dtype=np.float64).reshape(len(numbers), -1)
+        column = dict(zip(table['columns'], rows.T))
+        # amplitudes a belong to shapes of unit mass of the drawn part; a wave around the axis shifts nothing (exactly)
+        size = np.sqrt(column['effective_mass'] / table['mirror_factor'])
+        weight = (0.0 if solver.azimuthal_order else 1.0) / size
+        amplitudes = np.array([mode.extra['solid'] for mode in modes]).reshape(len(modes), len(numbers))
+        self.moving, self.photoelastic, linewidth = (
+            amplitudes @ (weight * column[name]) for name in ('g_om_moving_boundary', 'g_om_photoelastic', 'dkappa_dx'))
+        closed = amplitudes @ (weight * column['g0_closed'] * _TWO_PI / column['zero_point_motion'])
+        self.used = np.stack([self.moving + self.photoelastic, linewidth], axis=1)
+        self.closed = np.stack([closed, linewidth], axis=1)
+        self.shares = []                       # (resonance number, |film + solid| / (|film| + |solid|))
+
+    def row(self, row, index, film, reference, mode) -> list:
+        """The table row with its parts: each in phase with the sum, so that they add up to the signed g_om and g0."""
+        moving, photoelastic = self.moving[index], self.photoelastic[index]
+        solid = moving + photoelastic
+        total = film + solid
+        phase = np.conj(total) / abs(total) * math.copysign(1.0, total.real) if total else 1.0
+        size = abs(complex(reference))
+        sign = -1.0 if complex(reference).real < 0.0 else 1.0
+        zero_point = mode.zero_point_thickness(1.0) / math.sqrt(self.mirror_factor)
+        parts = [float((part * phase).real) for part in (film + moving, photoelastic, film, solid)]
+        per_metre = [sign * _ratio(part, size) for part in parts]
+        rates = [part * zero_point / _TWO_PI for part in parts]
+        row[4:6], row[8:10] = per_metre[:2], rates[:2]
+        whole = abs(film) + abs(solid)
+        self.shares.append((row[0], abs(total) / whole if whole else 1.0))
+        return row + per_metre[2:] + rates[2:] + [mode.solid_share]
+
+    def messages(self, solver) -> list:
+        texts = [('info', f"g_om and g0 are of joint modes: the film (its thickness change) and the solid '{solver.solid_name}' "
+                          f"(its '{self.name}', taken with the film's amplitudes); the rows of '{self.name}' itself are of the "
+                          'solid without helium')]
+        dark = [f'{number} ({share:.1%} of both together)' for number, share in self.shares if share < _CANCEL]
+        if dark:
+            texts.append(('info', f"in joint mode {', '.join(dark)} the parts of film and solid cancel: what is left of g_om "
+                                  'and g0 carries the errors of both (thickness_error)'))
+        if solver.filled is not None:
+            texts.append(('info', 'on the walls of full holes the solid is taken against what the light model holds in them: '
+                                  "helium_4 is right, with 'vacuum' their part is too large by the relative order (eps_helium - "
+                                  '1) / (eps_solid - 1)'))
+        return texts
+
+
+def _mouth_motion(solver, samples, modes) -> np.ndarray:
+    """(n, k, q) displacement [m] along the normal of the plane of the free surfaces of full holes, which move with their rim;
+    0 on coated faces."""
+    motion, free = solver.wall_motion, solver.static_space.free_surface
+    result = np.zeros((len(modes),) + samples.weights.shape, dtype=np.complex128)
+    if not (free.any() and modes):
+        return result
+    amplitudes = np.array([mode.extra['solid'] for mode in modes]).T                                 # (k modes, n)
+    for axis in range(samples.normals.shape[-1]):
+        result += _on_samples(solver, samples, motion.shapes[:, axis] @ amplitudes) * samples.normals[..., axis]
+    result[:, ~free] = 0.0
+    return result
 
 
 # ---- static deformation by light ----
@@ -592,6 +712,9 @@ def film_mode_weights(solver, number, weighting) -> tuple:
     dissipation: the kinetic one, since the friction of the film model acts on the flow (linear damping loses rate x
     kinetic energy everywhere). Points lie just inside the solid, whose temperature the film takes. Helium in filled volumes
     takes that of the nearest coated wall: its energy and that of its free surface count at the nearest film point."""
+    if solver.wall_motion is not None:
+        raise ValueError(f"{solver.label}: a bath temperature from a heat physics knows where the film loses energy, not the solid "
+                         f"'{solver.solid_name}' that vibrates with it: give the mechanical_bath a bath_temperature")
     if weighting not in WEIGHTINGS:
         raise ValueError(f"weighting must be one of {', '.join(WEIGHTINGS)}, got {weighting!r}")
     mode = solved_mode(solver, number)

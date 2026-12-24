@@ -8,12 +8,11 @@ import time
 from ..core.memory_estimate import EIGEN_SOLVE_PHASE, SELECT_RESONANCE_PHASE
 from .definition_quantum import NONLINEAR_COUPLING_FEATURE, feature_records
 from .schema import EIGENFREQUENCY_STUDY, STATIONARY_STUDY, Issue, Param, StudyType
-from .solver_hooks import (EigenfrequencySolver, JointModeSolver, ModalNonlinearitySolver, ModeCouplingSolver,
-                           MultiShiftEigenSolver)
+from .solver_hooks import EigenfrequencySolver, ModalNonlinearitySolver, ModeCouplingSolver, MultiShiftEigenSolver
 from .study import (_PARITY_SECTORS_PARAM, Cancelled, LogEvent, _background_fixed_point_params, _background_stage,
                     _count_progress, _log_eigen_solve, _numbered_snapshots, _physics_text, _reselect_first_resonance,
                     _scipy_issues, _selected_physics, _solve_static_states, _solver_roles, _study_solved_types,
-                    _with_parity_sectors)
+                    _with_parity_sectors, join_modes, joint_order)
 
 STUDY_NAME = EIGENFREQUENCY_STUDY
 _RESONANCE_STAGE = 'Resonance solve'
@@ -52,7 +51,7 @@ def _run_eigenfrequency(session, values, emit, control, service):
     runner = session.runner
     solved, background = _solver_roles(runner.physics, EigenfrequencySolver, 'eigenfrequency',
                                        f'add an {_SOLVED_TYPES_TEXT} physics', selected=_selected_physics(session))
-    solved = _joint_order(runner.couplings, solved)
+    solved = joint_order(runner.couplings, solved)
     nonlinear = [name for name in solved if isinstance(runner.physics[name], ModalNonlinearitySolver)
                  and runner.physics[name].duffing_features]
     stage = _background_stage(
@@ -75,20 +74,6 @@ def _run_eigenfrequency(session, values, emit, control, service):
     stage.live.update(final=True)
     return {'status': status, 'ticks': n_found, 'tick_unit': 'resonance', 't_end': runner.t,
             'fixed_point': stage.fixed_point, 'n_resonances': n_found}
-
-
-def _joint_order(couplings, solved) -> list:
-    """The solved physics, sources of joint_modes couplings (schema.CouplingType) before their targets; ValueError when one of
-    a pair is not solved."""
-    pairs = [(coupling.source, coupling.target, coupling.name) for coupling in couplings
-             if getattr(coupling, 'joint_modes', False)]
-    for source, target, name in pairs:
-        missing = [physics for physics in (source, target) if physics not in solved]
-        if missing:
-            raise ValueError(f"coupling '{name}' joins the modes of {source} and {target}: the study must solve both "
-                             f"({', '.join(missing)} is left out of solved_physics)")
-    sources = {source for source, _, _ in pairs}
-    return [name for name in solved if name in sources] + [name for name in solved if name not in sources]
 
 
 def _evaluate_mode_couplings(physics, emit):
@@ -158,9 +143,7 @@ def _solve_resonance_snapshots(session, solved, values, recorder, live, emit, co
     nearest the target first; targets / band: frequency order), one snapshot per resonance number labelled 'resonance
     k: lambda = ... nm, Q = ...', resonance 1 selected again -> (status, largest count)."""
     def solve(name, solver):
-        if isinstance(solver, JointModeSolver):
-            for level, text in solver.join_modes(session.runner.physics):
-                emit(LogEvent(level, f'{name}: {text}'))
+        join_modes(name, solver, session.runner.physics, emit)
         eigen_solve = _search_solve(name, solver, values)
         _log_eigen_solve(name, eigen_solve, emit)
         return [resonance.text() for resonance in eigen_solve.resonances]

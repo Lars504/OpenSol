@@ -109,13 +109,15 @@ def _apply_loss_table(ctx, solver, feature_spec, values, selection):
 
 
 _MODE_COLUMNS = ('q_total', *(f'q_{name}' for name in CHANNELS), 'q_other', 'thermal_share', 'temperature_per_thickness')
+_SOLID_MODE_COLUMNS = (*_MODE_COLUMNS[:5], 'q_solid', *_MODE_COLUMNS[5:])      # on a vibrating solid
 
 
 def _loss_table_result(session, solver, record, feature_spec, options):
     if record.modes:
-        units = {'resonance_number': '1', 'frequency': 'Hz', **dict.fromkeys(_MODE_COLUMNS, '1'),
+        names = _MODE_COLUMNS if solver.wall_motion is None else _SOLID_MODE_COLUMNS
+        units = {'resonance_number': '1', 'frequency': 'Hz', **dict.fromkeys(names, '1'),
                  'temperature_per_thickness': 'K/m'}
-        rows = [[number, frequency, *(losses[name] for name in _MODE_COLUMNS)] for number, frequency, losses in record.modes]
+        rows = [[number, frequency, *(losses[name] for name in names)] for number, frequency, losses in record.modes]
     elif record.driven:
         across, whole = '/m' if session.spec.dimensions == 1 else '', solver.mirror_factor
         units = {'frequency': 'Hz', 'film_energy': f'J{across}', 'thermal_energy': f'J{across}',
@@ -297,7 +299,8 @@ FEATURES = (
         summary='Splits the damping of each wave into evaporation, heat into the gas and into the solid, and the rest.',
         description='Eigenfrequency study, one row per resonance: q_total and the quality factor each channel alone would '
                     'give the same wave, 1 / q_total = sum of 1 / q; q_evaporation, q_gas_conduction (heat the gas atoms '
-                    'carry), q_substrate, q_film_conduction, q_other (linear damping and all else), inf without loss; '
+                    'carry), q_substrate, q_film_conduction, on a vibrating solid q_solid (its loss factor), q_other '
+                    '(linear damping and all else), inf without loss; '
                     'thermal_share, the part of the energy that sits in the heat capacity; temperature_per_thickness, '
                     'largest temperature change per largest thickness change [K/m]. Frequency response, one row per '
                     'frequency: mean energies and mean power lost per channel (T0 x entropy produced) at the given drive. '

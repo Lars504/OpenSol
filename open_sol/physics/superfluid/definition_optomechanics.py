@@ -15,8 +15,8 @@ from ..mechanics.definition_quantum_mech import mechanical_bath_feature
 from ..mechanics.optomechanics_open import OPTICAL_NORMALISATIONS
 from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, FILM_GRIDS, FILM_TYPE_NAME, SURFACE_TYPE_NAME,
                                 enabled, study_values)
-from .optomechanics import (COUNTER_PROPAGATING, DEFORMATION_COLUMNS, FILM_COLUMNS, FORWARD, RATE_COLUMN, SCATTERING,
-                            FilmOptomechanicalCoupling, OpticalDeformation)
+from .optomechanics import (COUNTER_PROPAGATING, DEFORMATION_COLUMNS, FILM_COLUMNS, FORWARD, JOINT_COLUMNS, RATE_COLUMN,
+                            SCATTERING, FilmOptomechanicalCoupling, OpticalDeformation)
 from .optics import FILM_WAVES, THIN_FILM_ERROR
 
 DEFORMATION_FEATURE = 'optical_deformation'
@@ -327,7 +327,8 @@ MECHANICAL_BATH = dataclasses.replace(
                 f"({' / '.join(QUALITY_SOURCES)}) and temperature_sources. {EIGENFREQUENCY_STUDY} and "
                 f'{OPTOMECHANICS_STUDY}: evaluated when the result is read; quantum_noise: by its bath stage (the film needs '
                 'an optomechanical_coupling with scattering forward there), and a cavity_drive appends its cooling columns. '
-                f'{FEEDBACK_COOLING_FEATURE} of film waves is not offered.',
+                f'{FEEDBACK_COOLING_FEATURE} of film waves is not offered. On a vibrating solid the resonances are the joint '
+                'modes (without temperature_physics): the solid itself takes no bath.',
     apply=_apply_film_bath)
 
 # ---- features ----
@@ -353,7 +354,13 @@ _COUPLING = FeatureType(
         '[rad/s/m] (the shift per metre of a uniform thickness change, free surfaces of full holes included), '
         'helium_optical_shift [Hz] and helium_wavelength_shift [m] by all the helium at rest = film_optical_shift + '
         'filling_optical_shift [Hz] (scalar outputs, see there), film_wave, helium_permittivity, ambient_permittivity, '
-        'optical_azimuthal_order, mechanical_azimuthal_order, optical_q_factor, notes.'),
+        'optical_azimuthal_order, mechanical_azimuthal_order, optical_q_factor, notes. On a vibrating solid (coupling '
+        'solid_superfluid_motion; forward only) the rows are the joint modes, also those that are mostly solid: the solid needs '
+        'an optomechanical_coupling to the same optical_physics, optical_mode and optical_normalisation, whose moving boundary '
+        'and photoelastic part count for each mode with its amplitude and sign. Further columns '
+        f"{', '.join(name for name, _ in JOINT_COLUMNS)}: g_om and g0 are the sums of their parts; g_om_photoelastic is the "
+        "solid's, g_om_moving_boundary the rest; per metre of the larger of thickness change and wall displacement. Where the "
+        'parts cancel a note says so: what is left has the errors of both.'),
     apply=_apply_coupling, result=_coupling_result, validate=_validate_coupling, grids=(TRIANGLE_MESH,))
 _DEFORMATION = FeatureType(
     DEFORMATION_FEATURE, 'Deformation by light', 'domain_condition', None, params=_DEFORMATION_PARAMS, result_kind='table',

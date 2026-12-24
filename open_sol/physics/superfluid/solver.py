@@ -224,7 +224,7 @@ class SuperfluidFilmBase(PhysicsSolver):
         self._background = None                # (feature, f) of set_background_velocity
         self.vortices = None                   # vortices.FilmVortices, made by the first vortex feature
         self.optomechanical_couplings = []     # filled by a feature of that name; studies and tables read it
-        self.solid_name = None                 # solid whose vibrations move the wall (follow_solid)
+        self.solid_name = self.solid_physics = None      # solid whose vibrations move the wall (follow_solid), its solver
         self.solid_modes = self.wall_motion = None       # wall_motion.SolidModes of this study, WallMotion of the present film
         self.film_heat = None                  # thermal.FilmHeatModel, set by definition_thermal before the features
         self.evaporation = None                # evaporation.FilmEvaporation of a coupled heat physics
@@ -900,11 +900,11 @@ class SuperfluidFilmBase(PhysicsSolver):
                           surface_tension=helium.surface_tension, name=self.label)
         if self.filled is not None:
             film.extend_potential(*self.filled.bulk.coupling(space, helium.density * self.bulk_fraction))
+        if self.solid_name is not None:
+            self._add_wall_motion(film)
         contributors = self._linear_terms.values() if terms else ()
         for contributor in sorted(contributors, key=lambda entry: getattr(entry, 'runs_last', False)):
             contributor(self, film)
-        if self.solid_name is not None:
-            self._add_wall_motion(film)
         return film
 
     def follow_solid(self, physics_name) -> None:
@@ -926,7 +926,7 @@ class SuperfluidFilmBase(PhysicsSolver):
         if order != self.azimuthal_order or getattr(solid, 'axisymmetric', False) != getattr(self, 'axisymmetric', False):
             raise ValueError(f"{self.label}: the solid '{self.solid_name}' vibrates with another symmetry or azimuthal order "
                              f'({order}) than the waves of the film ({self.azimuthal_order})')
-        self.solid_modes = solid_modes(solid, self.solid_name)
+        self.solid_physics, self.solid_modes = solid, solid_modes(solid, self.solid_name)
         self._film = self.wall_motion = None
         self.eigen_solve = self.selected_resonance = None
         frequencies = self.solid_modes.frequencies
@@ -936,15 +936,17 @@ class SuperfluidFilmBase(PhysicsSolver):
     def _add_wall_motion(self, film) -> None:
         from .wall_motion import WallMotion
         if self.solid_modes is None:
-            raise ValueError(f"{self.label}: the modes of the solid '{self.solid_name}' are not solved: only the eigenfrequency "
-                             'study joins them to the film')
+            raise ValueError(f"{self.label}: the modes of the solid '{self.solid_name}' are not solved: only the eigenfrequency, "
+                             'optomechanics and quantum_noise studies join them to the film')
         bulk = None if self.filled is None else self.filled.bulk
         if bulk is not None and self.bulk_fraction < SUPERFLUID_BULK:
             raise ValueError(f'{self.label}: {100.0 * (1.0 - self.bulk_fraction):.2g} % of the helium in filled volumes is normal: '
                              'its motion between vibrating walls is not described. Lower the temperature (below about 1 K)')
         if self._background is not None:
             raise ValueError(f'{self.label}: vortices and persistent currents are not known on a vibrating solid')
-        self.wall_motion = WallMotion(self.space, self.solid_modes, bulk, self.mirror_axes)
+        known = self.wall_motion                       # own_frequencies builds many films on one space
+        if known is None or known.space is not self.space or known.modes is not self.solid_modes or known.bulk is not bulk:
+            self.wall_motion = WallMotion(self.space, self.solid_modes, bulk, self.mirror_axes)
         up = self._height(np.eye(self.space.dof_points.shape[1]))              # derivative of the height along each axis
         film.add_wall_motion(self.wall_motion.wall(film, self.gravity * np.asarray(up)))
 

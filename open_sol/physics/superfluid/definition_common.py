@@ -420,7 +420,7 @@ def _apply_pressure_drive(ctx, solver, feature_spec, values, selection):
 def _apply_linear_damping(ctx, solver, feature_spec, values, selection):
     rate = float(values['rate'])
     solver.add_linear_term(feature_spec.name,
-                           lambda solver, film: film.add_rate_term('phi', 'phi', -rate * film.inertia))
+                           lambda solver, film: film.add_flow_damping(rate))
     solver.damping_rates[feature_spec.name] = rate              # for the time stepper
     return None
 
@@ -660,7 +660,8 @@ LOAD_FEATURES = (
                                   'rate.'),),
                 summary='Damps every wave at a given rate, for example a measured one.',
                 description='A friction term on the superfluid velocity, uniform over the film. A number put in, not a '
-                            'model of the cause (film_temperature with evaporation models one). An eigenfrequency study then '
+                            'model of the cause (film_temperature with evaporation models one). On a vibrating solid it acts on the '
+                            'superflow relative to the wall. An eigenfrequency study then '
                             'needs target_frequency > 0.',
                 apply=_apply_linear_damping, grids=FILM_GRIDS),
 )

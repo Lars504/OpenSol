@@ -19,7 +19,7 @@ import numpy as np
 from ...core.constants import HBAR, K_B, TETRAHEDRON_MESH
 from ...model.schema import OPTOMECHANICS_STUDY, QUANTUM_NOISE_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks
-from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, PhysicsSpec, RefinementSpec,
+from ...model.spec import (CouplingSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, PhysicsSpec, RefinementSpec,
                            StudySpec)
 from .selftests import (_OUTLINE, _PHYSICS, _TYPED, _column, _film, _mass, _omega, _sphere_omega, _spec, _triangles)
 
@@ -161,11 +161,13 @@ def _check_quantum(results_by_name):
 
 
 # ---- superfluid_film_light_3d: the slab of selftests_optomechanics_3d (1.0 x 0.4 x 0.6 um box, 0.2 um thick) on quadratic
-# tetrahedra, film on its top face; 'half' is drawn up to the mirror plane x = a / 2
-_CELL_3D, _TOLERANCE_3D = 0.1e-6, 5e-3
+# tetrahedra, film on its top face; 'half' is drawn up to the mirror plane x = a / 2; 'moving': its
+# glass is so soft that the wave of the slab along x runs _SOFT x as fast as that of the film (coupling
+# solid_superfluid_motion): the mode is still the film's, with a little motion of the solid
+_CELL_3D, _TOLERANCE_3D, _SOFT = 0.1e-6, 5e-3, 1.3
 
 
-def _slab_model(half):
+def _slab_model(half, moving=False):
     from ..mechanics.selftests_optomechanics_3d import _BOX, _EPS as slab_eps, _SLAB, _TARGET_FACTOR, _reference
     width, depth, height = _BOX
     wavelength, _ = _reference(width, height)
@@ -184,6 +186,17 @@ def _slab_model(half):
         [MaterialSpec('glass', properties={'eps_r': slab_eps}, selection=['slab'])])
     spec.physics.insert(0, PhysicsSpec(_LIGHT, 'em_fdfd_3d', settings={
         **walls, 'wavelength': _TARGET_FACTOR * wavelength, 'discretization': 'quadratic'}))
+    if moving:
+        wavenumber, density, poisson = _TWO_PI / width, 2200.0, 0.25
+        frequency = float(_omega(wavenumber)) / _TWO_PI
+        spec.materials[0].properties.update(rho=density, poisson_ratio=poisson, youngs_modulus=density * (
+            1.0 - poisson ** 2) * (_SOFT * _TWO_PI * frequency / wavenumber) ** 2)
+        spec.physics[1].settings['target_frequency'] = frequency
+        spec.physics.append(PhysicsSpec(
+            'solid', 'solid_mechanics_3d', settings={'target_frequency': _SOFT * frequency, 'discretization': 'quadratic'},
+            features=[FeatureSpec('walls', 'roller', ['x_lo', 'y_lo', 'y_hi']), FeatureSpec('middle', 'symmetry', ['x_hi']),
+                      _light(_COUPLING, photoelastic=False)]))
+        spec.couplings.append(CouplingSpec('ride', 'solid_superfluid_motion', 'solid', _PHYSICS))
     return spec
 
 
@@ -195,7 +208,8 @@ def _check_slab(results_by_name):
     omega = float(_omega(wavenumber))
     mass = _mass(wavenumber, 0.5 * width * depth)       # of the whole film, drawn or not
     zero_point = math.sqrt(HBAR / (2.0 * mass * omega))
-    for name, results in results_by_name.items():
+    for name in ('full', 'half'):
+        results = results_by_name[name]
         table = results.result(_PHYSICS, _COUPLING)
         checks.add_relative(f'{name}_uniform_film', table['uniform_g_om'], 0.5 * both_faces, _TOLERANCE_3D)
         last = [_column(results, column, _COUPLING)[-1] for column in ('frequency', 'effective_mass', 'g0')]
@@ -204,6 +218,18 @@ def _check_slab(results_by_name):
             checks.add_relative(f'{name}_{column}', abs(value), expected, _TOLERANCE_3D)
     odd = _column(results_by_name['full'], 'g0', _COUPLING)
     checks.add_error('odd_wave_is_dark', abs(odd[0] / odd[-1]), 1e-2)
+    # on the moving slab: amplitude a of its one mode (W, g0_bare) from its share of the energy, a^2 (W^2 + omega^2) / 2 omega^2
+    results = results_by_name['moving']
+    joint = {name: float(_column(results, name, _COUPLING)[0])
+             for name in ('frequency', 'g0_film', 'g0_solid', 'g0', 'solid_share')}
+    table = results.result('solid', _COUPLING)
+    bare = dict(zip(table['columns'], table['rows'][0]))
+    ratio = bare['frequency'] / joint['frequency']
+    amplitude = math.sqrt(2.0 * joint['solid_share'] / (1.0 + ratio ** 2))
+    checks.add_bound('moving_share', joint['solid_share'], 1e-5, at_least=True, bare=ratio)
+    checks.add_relative('moving_solid_part', abs(joint['g0_solid']), abs(bare['g0']) * math.sqrt(ratio) * amplitude, 1e-6)
+    checks.add_relative('moving_film_part', abs(joint['g0_film']), 0.25 * abs(both_faces) * zero_point / _TWO_PI, 1e-2)
+    checks.add_relative('moving_sum', joint['g0_film'] + joint['g0_solid'], joint['g0'], 1e-12)
     return checks.result()
 
 
@@ -226,7 +252,8 @@ SUPERFLUID_LIGHT_CASES = (
         'superfluid_film_light_3d', 'Superfluid film 3D: coated slab in a closed box',
         'A slab across a closed box (tetrahedra) with a film on its top: shift per uniform thickness from the layered '
         'cavity, frequency, mass and coupling rate of the wave cos(2 pi x / a), the same numbers from half the drawing with '
-        f'a mirror plane, to {_TOLERANCE_3D:g}; no shift by the odd wave.',
-        lambda: {'full': _slab_model(False), 'half': _slab_model(True)}, _check_slab, max_wall_time=900.0, heavy=True,
+        f'a mirror plane, to {_TOLERANCE_3D:g}; no shift by the odd wave; on a soft slab that moves with it (coupling '
+        'solid_superfluid_motion) the parts of film and solid in the rate.',
+        lambda: {'full': _slab_model(False), 'half': _slab_model(True), 'moving': _slab_model(True, True)}, _check_slab, max_wall_time=900.0, heavy=True,
         backends=('cpu',)),
 )
