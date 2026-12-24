@@ -7,10 +7,11 @@ import pkgutil
 from dataclasses import dataclass
 
 from ..core.constants import C0, DTYPE, TENSOR_MESH
-from ..model.definition_helpers import evaluates_to, selected_material_data, study_duration
+from ..model.definition_helpers import (evaluates_to, is_axisymmetric, mesh_kind_of, selected_material_data,
+                                        study_duration)
 from ..model.expressions import FIELD_COORDINATE_NAMES, compile_expression
-from ..model.schema import (TIME_DEPENDENT_STUDY, CouplingType, Issue, Param, coupling_reads_absorbed_power,
-                            effective_coupling_every, valid_every)
+from ..model.schema import (OPTIMIZATION_STUDY, TIME_DEPENDENT_STUDY, CouplingType, Issue, Param,
+                            coupling_reads_absorbed_power, effective_coupling_every, valid_every)
 from ..physics.heat.coupling import DNDT_ARRAYS
 from .coupling_term import CouplingTerm
 from .index_terms import after_source_step, index_slots, physics_and_type, writes_index_slots
@@ -61,6 +62,31 @@ INDEX_SUM_TEXT = (
     'includes the real chi(omega) of undamped poles (gamma 0: the library *_dispersive entries) at the solved '
     'wavelength (set again at each one), so they shift as a plain material of that permittivity. FDTD types and damped '
     'poles: the background (eps_r / eps_inf) only, with a validation warning.')
+
+
+# ---- validation shared by coupling/definitions_*.py ----
+def one_mesh_issues(vctx, coupling_spec, path):
+    """Rules of a one-way coupling that hands values over on one element mesh: no rectangular-cell mesh, the same
+    planar / axisymmetric geometry, no optimization study; None when an endpoint is unknown (reported there)."""
+    issues, flags = [], []
+    for name in (coupling_spec.source, coupling_spec.target):
+        physics_spec, physics_type = physics_and_type(vctx, name)
+        if physics_type is None:
+            return None
+        if mesh_kind_of(vctx, physics_spec) == TENSOR_MESH:
+            issues.append(Issue('error', path, f"'{name}' runs on a rectangular-cell mesh: this coupling needs one "
+                                               'triangle or tetrahedron mesh for both physics'))
+        has_geometry = any(param.name == 'geometry' for param in physics_type.settings)
+        settings = vctx.values(physics_type.settings, physics_spec.settings) if has_geometry else {}
+        if settings is None:   # reported at that physics
+            return issues
+        flags.append(is_axisymmetric(settings))
+    if flags[0] != flags[1]:
+        issues.append(Issue('error', path, f"exactly one of '{coupling_spec.source}' and '{coupling_spec.target}' is "
+                                           'axisymmetric: give both physics the same geometry'))
+    if vctx.spec.study.type == OPTIMIZATION_STUDY:
+        issues.append(Issue('error', path, 'this coupling has no adjoint: not in an optimization study'))
+    return issues
 
 
 # ---- E13 contributor helpers (index ones: coupling/index_terms.py) ----

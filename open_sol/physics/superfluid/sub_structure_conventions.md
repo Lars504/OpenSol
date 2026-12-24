@@ -124,6 +124,8 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
   2 |M|; the film order is a setting, because mesh, held axis and matrices exist before the optics, and is checked in
   validation and again by `axial_wavenumber` between both solves. Its rate has an own column, the dispersive columns are NaN
   and the table says 'dispersive' False: `cavity_drive` refuses it. Never fill g0 with it.
+- `film_wave` 'standing' needs waves of order +-m at one frequency: with a flow around the axis it is refused, in
+  validation (several coated objects: a warning) and per wave in `evaluate` (`relative_splitting`).
 - Mass and zero-point motion take `mirror_factor` once, the pull never; the axisymmetric type gets its factor from the topic's
   `set_up`. Only `optical_chemical_potential` uses `SurfaceOpticalSamples.mirror_factor` (photons of the whole body).
 - `OpticalDeformation.potential` returns values at the film's own quadrature points: `bind` picks the optical rule that has

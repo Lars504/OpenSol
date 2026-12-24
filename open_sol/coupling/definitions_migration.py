@@ -11,8 +11,8 @@ import numpy as np
 from ..core.backend import to_host
 from ..model.schema import TIME_DEPENDENT_STUDY, CouplingType, Issue
 from .coupling_term import CouplingTerm
-from .definitions import CURRENTS_TYPE_NAME, HEAT_TYPE_NAME
-from .index_terms import after_source_step, one_mesh_issues
+from .definitions import CURRENTS_TYPE_NAME, HEAT_TYPE_NAME, one_mesh_issues
+from .index_terms import after_source_step
 
 MIGRATION_TYPE_NAME = 'electromigration'   # = the type names of physics.migration and physics.mechanics (not imported)
 SOLID_TYPES = ('solid_mechanics', 'solid_mechanics_3d')

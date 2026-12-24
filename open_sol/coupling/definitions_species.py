@@ -13,11 +13,11 @@ from ..model.definition_helpers import is_axisymmetric
 from ..model.geometry import expand_entities
 from ..model.schema import TIME_DEPENDENT_STUDY, CouplingType, Issue
 from .coupling_term import CouplingTerm
-from .definitions import CURRENTS_TYPE_NAME
+from .definitions import CURRENTS_TYPE_NAME, one_mesh_issues
 from .definitions_fluid import FLUID_TYPE_NAME
 from .definitions_heat_fluid import FluidVelocity
 from .definitions_space_charge import ELECTROSTATICS_TYPE_NAME
-from .index_terms import after_source_step, one_mesh_issues, physics_and_type
+from .index_terms import after_source_step, physics_and_type
 
 SPECIES_TYPE_NAME = 'species_transport'           # = physics.species.definition's names (not imported)
 VELOCITY_COUPLING, DRIFT_COUPLING = 'fluid_species_velocity', 'potential_species_drift'

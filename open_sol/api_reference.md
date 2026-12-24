@@ -5493,7 +5493,7 @@ forward: a thicker film lowers the frequency of the resonance (dispersive coupli
 
 #### `superfluid_film_3d.optomechanical_coupling.film_wave`
 
-travelling: one wave exp(-j m phi), the pair b, b' of opposite waves each with this rate, mass from the ring integrals. standing: one pattern cos(m phi) at rest: half that mass and 1 / sqrt(2) of the rate (the patterns cos and sin together scatter as much).
+travelling: one wave exp(-j m phi), the pair b, b' of opposite waves each with this rate, mass from the ring integrals. standing: one pattern cos(m phi) at rest: half that mass and 1 / sqrt(2) of the rate (the patterns cos and sin together scatter as much). Vortices and persistent currents give the two opposite waves different frequencies: no pattern stands still, only travelling is accepted.
 
 #### `superfluid_film_3d.optomechanical_coupling.ambient_permittivity`
 

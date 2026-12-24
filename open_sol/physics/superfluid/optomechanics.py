@@ -14,6 +14,10 @@ quantum studies, the static deformation of the film by stored light, and the mod
 # The film's order is a setting of the film: its mesh, held axis and matrices exist before the optics are solved, and the
 # optical order alone says which one is needed. axial_wavenumber (the studies call it between both solves) compares them.
 #
+# Standing pattern (film_wave). cos(m phi) is a mode only where the waves exp(-+j m phi) have one frequency. A flow
+# around the axis splits them, to first order by |omega_+ - omega_-| / omega = |Im eta^H N phi^| / E, E the total energy
+# of the wave (H_aa of vortices.py): any wave with a splitting is refused, one on a film part without flow has none.
+#
 # Mirror planes: solver.mirror_factor = whole film / drawn part multiplies the mass; the pull per amplitude is that of the
 # drawn part alone (optics header).
 #
@@ -88,6 +92,7 @@ DEFORMATION_COLUMNS = (('photon_number', '1'), ('stored_energy', 'J'), ('largest
 WEIGHTINGS = ('dissipation', 'strain', 'kinetic')   # = model.definition_quantum.BATH_WEIGHTINGS
 HIDDEN, LARGEST_HIDDEN = 0.1, 0.5                   # share of an arc outside the free space of light: warning, error
 _DEPTHS = 4                                         # Gauss points from the corner to the arc
+NO_SPLITTING = 1e-9                                 # relative_splitting up to here is round-off (a flow: about v0 / c3)
 FACE_ERROR = 0.02                                   # _face_error from which on a warning follows
 _INSET = 1e-3                                       # x the element size: temperature points lie this far in the solid
 _TWO_PI = 2.0 * math.pi
@@ -347,6 +352,14 @@ def _at_film_points(solver, asker, sample):
 
 
 # ---- coupling table ----
+def relative_splitting(film, mode) -> float:
+    """|omega_+ - omega_-| / omega of an outline's wave (modes.FilmMode of the LinearFilm) and its partner that runs the
+    other way, first order in the background flow (module header)."""
+    if film.flow is None:
+        return 0.0
+    return abs(np.vdot(mode.eta, film.flow @ mode.phi_amplitude).imag) / mode.total_energy
+
+
 class FilmOptomechanicalCoupling:
     """Runtime of an optomechanical_coupling feature on a film: its settings and the table of the last evaluate. The
     studies read name, optical_physics, optical_mode, axial_wavenumber, evaluate, messages, table, quality_factor (Q of
@@ -421,6 +434,14 @@ class FilmOptomechanicalCoupling:
             raise ValueError(f"{self.label}: scattering {self.scattering} is not known on the vibrating solid "
                              f"'{solver.solid_name}': only what the film does is, not the ripple of the solid")
         self.axial_wavenumber(optical)
+        if self.scattering == COUNTER_PROPAGATING and self.film_wave == 'standing':
+            for resonance in solve.resonances:
+                splitting = relative_splitting(solver.film, resonance.mode)
+                if splitting > NO_SPLITTING:
+                    raise ValueError(f'{self.label}: film_wave standing, but the vortices and persistent currents give '
+                                     f'film wave {resonance.number} and its partner that runs the other way '
+                                     f'frequencies {splitting * resonance.frequency:.3g} Hz apart: no pattern '
+                                     'stands still. Set film_wave to travelling, or disable the flow')
         samples = film_samples(solver, optical, self.optical_mode, self.eps_helium, self.eps_ambient,
                                self.optical_normalisation)
         error = thickness_error(solver, optical, samples, self.effective_index)

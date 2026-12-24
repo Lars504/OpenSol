@@ -12,8 +12,8 @@ from ..model.schema import CouplingType, Issue
 from ..physics.mechanics.coupling import SOLID_TIMING_TEXT, StrainTerm
 from ..physics.moisture.renderer import CONCENTRATION
 from .coupling_term import CouplingTerm
-from .definitions import HEAT_TYPE_NAME
-from .index_terms import after_source_step, one_mesh_issues
+from .definitions import HEAT_TYPE_NAME, one_mesh_issues
+from .index_terms import after_source_step
 
 MOISTURE_TYPE_NAME = 'moisture_transport'          # = physics.moisture's and physics.mechanics' names (not imported)
 TEMPERATURE_COUPLING = 'heat_moisture_temperature'

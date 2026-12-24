@@ -752,6 +752,21 @@ def moves_vortices(physics_spec) -> bool:
                              or _param(moving[0], 'release_velocity') is not None)
 
 
+def ring_flow_features(vctx, physics_spec) -> list:
+    """Enabled currents and ring vortices of an axisymmetric film that leave a flow in it: not those at one place whose
+    quanta add up to 0."""
+    placed = {}
+    for feature in enabled(physics_spec, CURRENT_FEATURE, SPREAD_FEATURE):
+        declared = next(entry for entry in AXISYMMETRIC_FEATURES if entry.name == feature.type)
+        values = vctx.values(declared.params, feature.params)
+        if values is None:                     # reported there
+            continue
+        ring = feature.type == SPREAD_FEATURE
+        place = (values['part'], *(_spread_radii(values) if ring else ()))
+        placed.setdefault(place, []).append((feature, values['net_quanta' if ring else 'quantum_number']))
+    return [feature for found in placed.values() if sum(quanta for _, quanta in found) for feature, _ in found]
+
+
 def flow_sources(physics_spec) -> int:
     """Vortices and currents the enabled features make (0: a film at rest), for the estimates."""
     total = 0

@@ -10,8 +10,8 @@ from ..model.schema import TIME_DEPENDENT_STUDY, CouplingType, Issue, Param, eff
 from ..physics.mechanics.constitutive import LAWS
 from ..physics.mechanics.definition_material_laws import used_laws
 from .coupling_term import CouplingTerm, _lookup
-from .definitions import HEAT_SOURCE_SUM_TEXT, HEAT_TYPE_NAME, writes_heat_source
-from .index_terms import after_source_step, one_mesh_issues, physics_and_type
+from .definitions import HEAT_SOURCE_SUM_TEXT, HEAT_TYPE_NAME, one_mesh_issues, writes_heat_source
+from .index_terms import after_source_step, physics_and_type
 
 INELASTIC_HEAT_TYPE_NAME = 'solid_heat_inelastic_work'
 NONLINEAR_SOLIDS = ('nonlinear_solid', 'nonlinear_solid_3d')   # = physics.mechanics' names (not imported)

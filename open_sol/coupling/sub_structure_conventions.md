@@ -218,7 +218,7 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   electric_currents_transient 'temperature_rise', one value per element, same element mesh, initial transfer (heat's
   start state is the screened state of the transient). It hands over host float64 `system.centroid_values()`, not
   `temperature_rise()` (float32 T - T0). Self-tests `selftests_pyroelectric.py` (also the piezoelectric solids).
-- One-way couplings that hand values over element by element share the endpoint rules `index_terms.one_mesh_issues`.
+- One-way couplings that hand values over element by element share the endpoint rules `definitions.one_mesh_issues`.
 - Moisture (`definitions_moisture.py`): heat -> moisture_transport 'temperature' (absolute T per element, initial
   transfer) and moisture -> solids 'swelling_strain' (`solver.swelling_strain()` = beta C, added to alpha dT). Same
   element mesh; no piezoelectric solid. The swelling term is mechanics' `coupling.StrainTerm`, as the thermal strain;

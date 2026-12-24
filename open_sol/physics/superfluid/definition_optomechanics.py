@@ -7,14 +7,16 @@ import dataclasses
 
 from ...core.constants import FACES, FACES_3D, TRIANGLE_MESH
 from ...core.mirror import mirror_faces, own_mirror_faces
+from ...model.definition_helpers import enabled_feature_entities
 from ...model.definition_quantum import (BATH_PARAMS, FEEDBACK_COOLING_FEATURE, OPTICAL_MODE_PARAM, QUALITY_SOURCES,
                                          TEMPERATURE_PHYSICS_PARAM, quantum_optical_physics)
 from ...model.schema import (EIGENFREQUENCY_STUDY, OPTOMECHANICAL_STUDIES, OPTOMECHANICS_STUDY, FeatureType, Issue, Param,
                              feature_path)
 from ..mechanics.definition_quantum_mech import mechanical_bath_feature
 from ..mechanics.optomechanics_open import OPTICAL_NORMALISATIONS
-from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, FILM_GRIDS, FILM_TYPE_NAME, SURFACE_TYPE_NAME,
-                                enabled, study_values)
+from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, FILM_FEATURE, FILM_GRIDS, FILM_TYPE_NAME,
+                                SURFACE_TYPE_NAME, enabled, study_values)
+from .definition_vortices import ring_flow_features
 from .optomechanics import (COUNTER_PROPAGATING, DEFORMATION_COLUMNS, FILM_COLUMNS, FORWARD, JOINT_COLUMNS, RATE_COLUMN,
                             SCATTERING, FilmOptomechanicalCoupling, OpticalDeformation)
 from .optics import FILM_WAVES, THIN_FILM_ERROR
@@ -74,7 +76,8 @@ _COUPLING_PARAMS = (
           visible_if=(('scattering', (COUNTER_PROPAGATING,)),),
           help='travelling: one wave exp(-j m phi), the pair b, b\' of opposite waves each with this rate, mass from the '
                'ring integrals. standing: one pattern cos(m phi) at rest: half that mass and 1 / sqrt(2) of the rate (the '
-               'patterns cos and sin together scatter as much).',
+               'patterns cos and sin together scatter as much). Vortices and persistent currents give the two opposite '
+               'waves different frequencies: no pattern stands still, only travelling is accepted.',
           tip='A single wave running around, or a pattern that stands still (its vacuum rate is smaller by the square root '
               'of 2).'),
     Param('normalisation', 'choice', 'max', label='Thickness reference', choices=('max', 'point'),
@@ -225,6 +228,21 @@ def _optical_orders(settings) -> list:
     return [int(order) for order in listed] or [int(settings.get('azimuthal_order') or 0)]
 
 
+def _standing_issues(vctx, physics_spec, path) -> list:
+    """A standing pattern on a film that flows. Several coated objects may be several film parts, and a wave on a part
+    without flow stands still: the run judges every wave (FilmOptomechanicalCoupling.evaluate)."""
+    flowing = ring_flow_features(vctx, physics_spec)
+    if not flowing:
+        return []
+    coated = {name for _, names in enabled_feature_entities(vctx, physics_spec, (FILM_FEATURE,)) for name in names}
+    return [Issue('error' if len(coated) < 2 else 'warning', path,
+                  f"film_wave standing: the flow of {', '.join(repr(feature.name) for feature in flowing)} gives the "
+                  'waves that run with and against it different frequencies, so no pattern stands still'
+                  + ('' if len(coated) < 2 else ' (on another film part one may: the run refuses the first wave that '
+                                                'does not)')
+                  + '. Set film_wave to travelling, or disable the flow')]
+
+
 def _validate_coupling(vctx, physics_spec, feature_spec, values):
     path = feature_path(physics_spec, feature_spec)
     issues = []
@@ -241,6 +259,8 @@ def _validate_coupling(vctx, physics_spec, feature_spec, values):
                                            f'{AXISYMMETRIC_TYPE_NAME} with em_fdfd_bor. In 3D the resonances are standing '
                                            'waves; use forward'))
         return issues
+    if counter and values['film_wave'] == 'standing':
+        issues += _standing_issues(vctx, physics_spec, path)
     optical, settings, pair_issues = _optical_spec(vctx, physics_spec, values, path)
     issues += pair_issues
     if optical is None or physics_spec.type != AXISYMMETRIC_TYPE_NAME:

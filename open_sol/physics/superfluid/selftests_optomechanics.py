@@ -61,6 +61,13 @@ def _counts(waves):
     return {'n_mechanical_modes': waves, 'n_optical_resonances': 2}
 
 
+def _scatter_model(*features, **coupling):
+    """The film wave of twice the light's order between the two light waves around the axis."""
+    return _sphere_model('film waves that reflect light around a sphere', OPTOMECHANICS_STUDY, _counts(1),
+                         [_light(_COUPLING, scattering='counter_propagating', **coupling), *features],
+                         film={'azimuthal_order': 2 * _ORDER})
+
+
 def _sphere_specs():
     push = FeatureSpec(_PUSH, 'optical_deformation', params={'optical_physics': _LIGHT, 'optical_mode': 1,
                                                              'drive': 'photon_number', 'photon_number': _PHOTONS})
@@ -69,9 +76,7 @@ def _sphere_specs():
                                [_light(_COUPLING), push]),
         'normal': _sphere_model('sphere with a film of its own permittivity', OPTOMECHANICS_STUDY, _counts(1),
                                 [_light(_COUPLING, helium_permittivity=_EPS)], equator='pmc'),
-        'scatter': _sphere_model('film waves that reflect light around a sphere', OPTOMECHANICS_STUDY, _counts(1),
-                                 [_light(_COUPLING, scattering='counter_propagating'), _light(_SHIFT)],
-                                 film={'azimuthal_order': 2 * _ORDER})}
+        'scatter': _scatter_model(_light(_SHIFT))}
 
 
 def _sine_integral(power):
@@ -115,7 +120,35 @@ def _check_sphere(results_by_name):
     checks.add('scattering_is_no_shift', bool(np.isnan(_column(results, 'g0', _COUPLING)).all())
                and not scatter['dispersive'])
     checks.add('ring_waves_only', bool((_column(results, 'g0', _SHIFT) == 0.0).all()))
+    _check_standing(checks, results, rate)
     return checks.result()
+
+
+def _check_standing(checks, results, rate):
+    """The pattern at rest on the solved film of 'scatter' (rate [Hz]: of the travelling wave), then refused with one
+    quantum of flow around the axis; last, because it changes the solver."""
+    from .optomechanics import COUNTER_PROPAGATING, FilmOptomechanicalCoupling, relative_splitting
+    from .vortices import film_vortices
+    solver, optical = (results.session.physics[name] for name in (_PHYSICS, _LIGHT))
+    standing = FilmOptomechanicalCoupling(
+        'standing', _LIGHT, 1, eps_helium=results.result(_PHYSICS, _COUPLING)['helium_permittivity'],
+        scattering=COUNTER_PROPAGATING, film_wave='standing', film_order=2 * _ORDER)
+    table = standing.evaluate(optical, solver)
+    checks.add_relative('standing_rate', table['rows'][0][table['columns'].index('counter_propagating_rate')],
+                        rate / math.sqrt(2.0), 1e-9)
+    vortices = film_vortices(solver)
+    vortices.add_ring('current', 1, 1)
+    solve = solver.solve_eigenfrequencies(1)
+    total = vortices.splitting(solve)[0][0]              # .., first-order splitting, solved splitting [Hz]
+    wave = solve.modes[0]
+    checks.add_relative('splitting_by_a_quantum', relative_splitting(solver.film, wave) * wave.frequency,
+                        abs(total[-1]), 1e-2, first_order=total[-2])
+    try:
+        standing.evaluate(optical, solver)
+        refused = ''
+    except ValueError as error:
+        refused = str(error)
+    checks.add('standing_refused_with_flow', 'no pattern stands still' in refused, refused)
 
 
 # ---- superfluid_film_quantum: the sphere's lowest wave under a laser on resonance (no damping, no cooling there): photon
@@ -157,6 +190,20 @@ def _check_quantum(results_by_name):
                                                                   scattering='counter_propagating'))
                if issue.level == 'error']
     checks.add('scattering_refused_by_the_drive', any('counter-propagating partner' in text for text in refused), refused)
+
+    def current(name, quanta):
+        return FeatureSpec(name, 'persistent_current', params={'quantum_number': quanta})
+
+    def vortices(name, quanta, radius):
+        return FeatureSpec(name, 'spread_vortices', params={'net_quanta': quanta, 'inner_radius': radius})
+    for name, wave, still, flows in (
+            ('current', 'standing', False, [current('one', 1)]),
+            ('rings', 'standing', False, [vortices('near', 1, 0.3 * _RADIUS), vortices('far', -1, 0.6 * _RADIUS)]),
+            ('cancelled', 'standing', True, [current('one', 1), current('two', -1)]),
+            ('travelling', 'travelling', True, [current('one', 1)])):
+        found = [issue.message for issue in validate(_scatter_model(*flows, film_wave=wave)) if issue.level == 'error']
+        expected = not found if still else len(found) == 1 and 'no pattern stands still' in found[0]
+        checks.add(f'standing_{name}', expected, found)
     return checks.result()
 
 
@@ -251,6 +298,7 @@ SUPERFLUID_LIGHT_CASES = (
         f'A sphere (n = 2, whispering-gallery resonances l = m = {_ORDER}, triangles): a uniform film shifts the light like '
         f'a larger sphere (-omega / R, TE and TM, {_G_TOLERANCE:g}); the lowest wave P_2 and the wave of order {2 * _ORDER} '
         'that reflects the light around the axis against integrals of sines; waves of an order >= 1 give exactly no shift; '
+        'a pattern at rest scatters 1 / sqrt(2) as strongly and is refused once one quantum flows around the axis; '
         f'the film pushed by {_PHOTONS:g} photons shifts the light by the sum of 2 N g0^2 / Omega over its waves '
         f'({_WAVE_TOLERANCE:g}).',
         _sphere_specs, _check_sphere, max_wall_time=900.0, heavy=True, backends=('cpu',)),
@@ -258,7 +306,7 @@ SUPERFLUID_LIGHT_CASES = (
         'superfluid_film_quantum', 'Superfluid film: a film wave in the quantum noise study',
         'The lowest wave on that sphere with a laser on resonance: linewidth from the loss budget on triangles, photon '
         'number, thermal quanta at the temperature of the film, occupation without cooling at zero detuning; a drive on '
-        'counter-propagating light is refused.',
+        'counter-propagating light is refused, and so is a standing film wave on a film with a net flow.',
         lambda: {'driven': _quantum_model()}, _check_quantum, backends=('cpu',)),
     SelfTestCase(
         'superfluid_film_light_3d', 'Superfluid film 3D: coated slab in a closed box',

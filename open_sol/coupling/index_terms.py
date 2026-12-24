@@ -1,9 +1,6 @@
-"""E13 index-contributor helpers and endpoint rules shared by the coupling definitions and physics/mechanics (imports
-only coupling_term, physics.em.index_reference and model helpers, so a physics definition.py may import it); also the
-off-diagonal eps_xy_update 'sum' term of the acousto-optic and Pockels couplings."""
-from ..core.constants import TENSOR_MESH
-from ..model.definition_helpers import is_axisymmetric, mesh_kind_of
-from ..model.schema import OPTIMIZATION_STUDY, Issue
+"""E13 index-contributor helpers shared by the coupling definitions and physics/mechanics (imports only
+coupling_term and physics.em.index_reference, so a physics definition.py may import it); also the off-diagonal
+eps_xy_update 'sum' term of the acousto-optic and Pockels couplings."""
 from ..physics.em.index_reference import INDEX_SLOTS, OFF_DIAGONAL_SLOT
 from .coupling_term import CouplingGroup, CouplingTerm
 
@@ -27,30 +24,6 @@ def physics_and_type(vctx, physics_name):
         return physics_spec, vctx.registry.physics_type(physics_spec.type)
     except KeyError:
         return None, None
-
-
-def one_mesh_issues(vctx, coupling_spec, path):
-    """Rules of a one-way coupling that hands values over on one element mesh: no rectangular-cell mesh, the same
-    planar / axisymmetric geometry, no optimization study; None when an endpoint is unknown (reported there)."""
-    issues, flags = [], []
-    for name in (coupling_spec.source, coupling_spec.target):
-        physics_spec, physics_type = physics_and_type(vctx, name)
-        if physics_type is None:
-            return None
-        if mesh_kind_of(vctx, physics_spec) == TENSOR_MESH:
-            issues.append(Issue('error', path, f"'{name}' runs on a rectangular-cell mesh: this coupling needs one "
-                                               'triangle or tetrahedron mesh for both physics'))
-        has_geometry = any(param.name == 'geometry' for param in physics_type.settings)
-        settings = vctx.values(physics_type.settings, physics_spec.settings) if has_geometry else {}
-        if settings is None:   # reported at that physics
-            return issues
-        flags.append(is_axisymmetric(settings))
-    if flags[0] != flags[1]:
-        issues.append(Issue('error', path, f"exactly one of '{coupling_spec.source}' and '{coupling_spec.target}' is "
-                                           'axisymmetric: give both physics the same geometry'))
-    if vctx.spec.study.type == OPTIMIZATION_STUDY:
-        issues.append(Issue('error', path, 'this coupling has no adjoint: not in an optimization study'))
-    return issues
 
 
 def target_type(vctx, coupling_spec):
