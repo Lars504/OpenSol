@@ -20,7 +20,7 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, LIN
 from .definition_beam import resonance_table_feature
 from .definition_buckling import buckling_table_feature
 from .definition_common import DENSITY_PARAM, background_context, solid_study
-from .definition_constant_loads import constant_memory_items
+from .definition_constant_loads import constant_memory_items, coupled_drive_issues
 from .definition_laminate import (TEMPERATURE_SLOT_DOC, in_plane_note, layer_features, layer_memory_items,
                                   layer_time_items, layers_carry_mass, stack_issues, stack_kwargs, stack_settings)
 from .definition_plate_film import FILM_FEATURE_TYPES, film_issues, film_memory_items, film_time_items
@@ -45,8 +45,9 @@ _CONSTANT_PRESTRESS = ('constant_n_xx', 'constant_n_yy', 'constant_n_xy')   # no
 _SLOT_DOCS = {
     'coupled_pressure': ('Pa', 'Force per area along +z from couplings (currents_sheet_lorentz_force), one value per '
                                'mesh element, added to the pressure features; each transfer replaces it, elements '
-                               'off the plate drop it. Enters the stationary and time_dependent solves and, as '
-                               'an amplitude, the frequency_response, not the eigenfrequency and buckling ones.'),
+                               'off the plate drop it. Enters the stationary and time_dependent solves and, always '
+                               'as an amplitude of the drive (there is no setting that keeps it constant), the '
+                               'frequency_response, not the eigenfrequency and buckling ones.'),
     TEMPERATURE_SLOT: TEMPERATURE_SLOT_DOC}
 _INITIAL_DOFS = (('w', 'Deflection w', 'm'), ('rotation_x', 'Rotation beta_x', 'rad'),
                  ('rotation_y', 'Rotation beta_y', 'rad'))
@@ -243,6 +244,9 @@ def _validate(vctx, physics_spec, settings_values):
     issues.extend(in_plane_note(vctx, physics_spec))
     issues.extend(film_issues(vctx, physics_spec, settings_values))
     issues.extend(response_issues(vctx, physics_spec, ('plate_probe', 'energy_monitor')))
+    issues.extend(coupled_drive_issues(
+        vctx, physics_spec, 'switch the coupling off: the plate has no setting for it, as a constant transverse force '
+                            'does not change its small vibrations (type shell has constant_coupled_loads)'))
     return issues
 
 

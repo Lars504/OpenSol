@@ -2,6 +2,7 @@
 registers them): the arc-length core on a two-bar truss behind a spring (closed form: limit loads, snap-back, branch
 point); the same truss as a frame and a shallow shell strip through the load_path study; a thin straight strip in
 compression, accepted below and refused beyond its buckling load."""
+import copy
 import math
 
 import numpy as np
@@ -9,8 +10,8 @@ import numpy as np
 from ...core.constants import TRIANGLE_MESH
 from ...model.schema import LOAD_PATH_STUDY, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks, cpu_defaults, float32_value, no_runs
-from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
-                           StudySpec)
+from ...model.spec import (CouplingSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
+                           PhysicsSpec, StudySpec)
 
 _PHYSICS = 'structure'
 _YOUNGS, _RHO = (float32_value(value) for value in (70e9, 2700.0))
@@ -239,7 +240,20 @@ def _check_truss(results_by_name):
     checks.add('one snapshot per point', len(results.snapshots()) == len(table['rows'])
                and 'load factor' in results.snapshots()[-1][1], results.snapshots()[-1][1])
     _check_bent(checks, results_by_name)
+    _check_heated_only(checks, results.spec)
     return checks.result()
+
+
+def _check_heated_only(checks, spec):
+    """A coupled temperature is constant, so it is no load to raise."""
+    from ...model.validate import validate
+    spec = copy.deepcopy(spec)
+    frame = spec.physics[0]
+    frame.features = [feature for feature in frame.features if feature.name != 'push']
+    spec.physics.append(PhysicsSpec('heat', 'heat'))
+    spec.couplings.append(CouplingSpec('hot', 'heat_beam_thermal_strain', 'heat', _PHYSICS))
+    messages = [issue.message for issue in validate(spec) if 'no load to raise' in issue.message]
+    checks.add('refused: only a temperature', len(messages) == 1, messages)
 
 
 def _check_bent(checks, results_by_name):
@@ -465,7 +479,8 @@ LOAD_PATH_CASES = (
         description=('A load_path study of a shallow two-bar truss with a constant part of the load: points, limit '
                      f'loads and support reactions against the exact curve ({_TRUSS_TOLERANCE:g}), stability, the stop '
                      'at a probe value; a bent beam in space against the ordinary static solve before its limit '
-                     'point, with its reactions. error = number of failed sub-checks, tolerance 0.'),
+                     'point, with its reactions; a coupled temperature alone is no load to raise. error = number of '
+                     'failed sub-checks, tolerance 0.'),
         specs=_truss_specs, check=_check_truss),
     SelfTestCase(
         name='shell_snap_through',

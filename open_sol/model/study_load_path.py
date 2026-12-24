@@ -114,7 +114,8 @@ _PARAMS = (
 _DESCRIPTION = (
     f'Equilibrium path of every {_SOLVED_TYPES_TEXT} (StudySpec.solved_physics restricts them; the others run as '
     'stationary background physics whose couplings apply once). The static state of the constant loads comes first '
-    '(loads with constant_load, film stress, temperature, bias voltages); all other loads, taken at t = 0, are then '
+    '(loads with constant_load, film stress, temperature, bias voltages, coupled forces on a shell with '
+    'constant_coupled_loads); all other loads, taken at t = 0, are then '
     'multiplied by one load factor that is found together with the displacement (cylindrical arc-length method), so '
     'the path passes limit points, where a static solve at a given load fails (snap-through), and points where the '
     'displacement turns back (snap-back). Limit points are located and added to the curve. Unstable equilibria are '
