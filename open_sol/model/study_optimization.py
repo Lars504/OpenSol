@@ -1,9 +1,11 @@
 """The 'optimization' StudyType (C7): density topology optimisation of the design_region features of the em_fdfd_* /
 em_eme / em_eme_3d / em_fdfd_nonlinear / em_fdfd_3d (tetrahedra) / em_fdtd_3d (pulses) and the steady diffusion physics
-(heat, electric_currents, electrostatics: core.fv_adjoint), and shape optimisation of the shape_region features
-(outline parameters: core.shape_map) of em_fdfd_ez / em_fdfd_hz / em_fdtd_3d / em_eme_3d, maximising J = the sum of
-their adjoint_objective terms by scipy L-BFGS-B on the adjoint gradient; with a minimum width / gap a constrained phase
-(core.mma, core.length_scale) follows, then the check and clean-up of the finished design."""
+(heat, electric_currents, electrostatics: core.fv_adjoint) and the linear static solids on triangles and tetrahedra
+(solid_mechanics, solid_mechanics_3d: physics.mechanics.solid_design), and shape optimisation of the shape_region
+features (outline parameters: core.shape_map) of em_fdfd_ez / em_fdfd_hz / em_fdtd_3d / em_eme_3d, maximising J = the
+sum of their adjoint_objective terms by scipy L-BFGS-B on the adjoint gradient, or under a volume limit by MMA
+(volume_limit); with a minimum width / gap a constrained phase (core.mma, core.length_scale) follows, then the check and
+clean-up of the finished design."""
 import math
 import time
 
@@ -13,12 +15,12 @@ from ..core.design_density import DESIGN_FEATURE_TYPES, POLING_FEATURE, POLING_L
 from ..core.iteration_log import IterationStream, record as iteration_record
 from ..core.length_scale import LengthScaleConstraint
 from ..core.mirror import unfold_faces
-from ..core.mma import MovingAsymptotes
 from .schema import OPTIMIZATION_STUDY, Issue, Param, StudyType, feature_path
 from .solver_hooks import (AdjointSolver, DesignAdjointSolver, DesignFollowingSolver, HarmonicAdjointSolver,
                            PulsedDesignSolver)
 from .study import (LIVE_UPDATE_PARAM, Cancelled, LogEvent, _count_progress, _LiveFeed, _log_solve_summaries,
                     _scipy_issues, _SnapshotRecorder, _SolverWarnings, _StageProgress, run_clock)
+from .volume_limit import VOLUME_FEASIBLE, VolumeLimit, constrained_ascent, volume_issues
 
 STUDY_NAME = OPTIMIZATION_STUDY
 _DESIGN_FEATURE = 'design_region'          # = physics.em.definition_design feature type (em_eme, nlfd, diffusion too)
@@ -26,7 +28,8 @@ _SHAPE_FEATURE = 'shape_region'            # = model.definition_shape (em_fdfd_e
 _DENSITY_FEATURES = (_DESIGN_FEATURE, POLING_FEATURE)   # with a filter and a projection (poling: em_fdfd_nonlinear)
 _OBJECTIVE_FEATURE = 'adjoint_objective'   # = physics.em.definition_adjoint / eme / model.definition_diffusion_design
 _PHYSICS_TEXT = ('em_fdfd_ez / em_fdfd_hz / em_fdfd_nonlinear / em_eme / em_eme_3d / em_fdfd_3d (tetrahedra) / '
-                 'em_fdtd_3d / heat / electric_currents / electrostatics')
+                 'em_fdtd_3d / heat / electric_currents / electrostatics / solid_mechanics (triangles) / '
+                 'solid_mechanics_3d (tetrahedra)')
 
 _EVALUATIONS_PER_ITERATION = 5             # L-BFGS-B maxfun = this x max_iterations (line-search trials included)
 _OBJECTIVE_FLOOR = 1e-30                   # |J| (W/m, em_eme 1) of the initial design below it leaves J unscaled
@@ -38,7 +41,6 @@ _SCENARIO_NAMES = {1.0: 'eroded', -1.0: 'dilated', 0.0: 'nominal'}
 # minimum width / gap phase: MMA after the last L-BFGS-B stage (which takes bounds only), at the final beta
 _LENGTH_MOVE = 0.1            # largest density change per iteration (sharp projection: small steps)
 _LENGTH_FEASIBLE = 0.05       # constraint value counted as satisfied (g <= 0 wanted; 1 = one more tolerated ridge)
-_LENGTH_QUIET_ITERATIONS = 3  # feasible iterations in a row with |change of J| below the tolerance that stop it
 _LENGTH_CELLS_ADVISED = 3     # cells per requested length below which the one-cell check resolution is warned about
 _SHAPE_LENGTHS_TEXT = ('minimum_width / minimum_gap do not apply to a shape_region: its bounds set the narrowest '
                        'width and gap, and the clean-up would replace the polygon by cells. Set both to 0 and bound '
@@ -82,7 +84,7 @@ class _DesignProblem:
     setting and chains dJ/d eps of every physics reading a region's arrays back to that region's densities."""
 
     def __init__(self, session, solvers, max_iterations, recorder, live, emit, control, service, robust='none',
-                 eta_shift=0.0, robust_sharpness=20.0, edge_shift=0.0):
+                 eta_shift=0.0, robust_sharpness=20.0, edge_shift=0.0, method='L-BFGS-B'):
         self.runner = session.runner
         self.solvers = solvers
         # each FDFD physics' wavelength setting; a DesignAdjointSolver (em_fdfd_nonlinear) solves its own channels
@@ -148,7 +150,7 @@ class _DesignProblem:
         self.wall_start = run_clock()
         self.iteration_stream = IterationStream(
             'study/optimization', ', '.join(solvers), 'improving the design (the material in the design regions)',
-            'L-BFGS-B on the adjoint gradient', f'objective J{self.unit_text}, higher is better', log_y=False,
+            f'{method} on the adjoint gradient', f'objective J{self.unit_text}, higher is better', log_y=False,
             solve_label='optimization')
 
     @property
@@ -318,11 +320,12 @@ class _DesignProblem:
 
 def _design_solvers(runner):
     """{name: solver} of every physics; ValueError unless each has an adjoint sensitivity (FDFD, EME, NLFD,
-    pulses or a 2D diffusion physics), nothing couples them and at least one has a design region."""
+    pulses, a 2D diffusion physics or a solid), nothing couples them and at least one has a design region."""
     for name, solver in runner.physics.items():
         if not isinstance(solver, AdjointSolver):
             raise ValueError(f"physics '{name}' has no adjoint sensitivity: an optimization study runs {_PHYSICS_TEXT} "
-                             'physics only (diffusion physics on 1D / 2D tensor meshes)')
+                             'physics only (diffusion physics on 1D / 2D tensor meshes, solids on triangle / '
+                             'tetrahedron meshes)')
     if runner.couplings:
         raise ValueError(f"'{runner.couplings[0].name}' couples physics or rewrites materials, which an optimization "
                          'study does not support (it would overwrite the design permittivity or need its own '
@@ -339,8 +342,9 @@ class _LengthScalePhase:
     length-scale constraints (core.length_scale) with MMA, `finish` measures it and, where it fails, replaces it by its
     cleaned 0 / 1 version and solves that again; `summary` is the 'length_scale' entry of the run summary."""
 
-    def __init__(self, session, problem, values, emit):
+    def __init__(self, session, problem, values, emit, volume=None):
         self.problem, self.emit = problem, emit
+        self.volume = volume   # volume_limit.VolumeLimit that stays in force, None
         self.width, self.gap = values['minimum_width'], values['minimum_gap']
         self.max_iterations = values['length_scale_iterations']
         self.tolerance = values['tolerance']
@@ -398,38 +402,32 @@ class _LengthScalePhase:
             rows.append(block)
         return np.concatenate(values), np.concatenate(rows)
 
+    def _constraints(self, densities):
+        """constrained_ascent constraints: the length-scale ones and a volume limit, whose tolerance counts as theirs
+        in the violation."""
+        values, rows = self._evaluate(densities)
+        violation = float(values.max())
+        if self.volume is None:
+            return values, rows, violation
+        volumes, volume_rows = self.volume.evaluate(densities)
+        violation = max(violation, float(volumes.max()) * _LENGTH_FEASIBLE / VOLUME_FEASIBLE)
+        return np.concatenate([values, volumes]), np.concatenate([rows, volume_rows]), violation
+
     def optimise(self, densities):
         """The best densities of up to max_iterations MMA steps from `densities`: the feasible design of the highest J,
         else the one that violates least."""
-        problem, history = self.problem, []
-        steps = MovingAsymptotes(np.zeros(problem.n_cells), np.ones(problem.n_cells), move=_LENGTH_MOVE)
-        densities = np.clip(densities, 0.0, 1.0)
-        best_rank = best = None
-        previous, quiet = math.nan, 0
-        for step in range(self.max_iterations + 1):
-            objective, gradient = problem.evaluate(densities)
-            values, gradients = self._evaluate(densities)
-            violation = float(values.max())
-            history.append(violation)
-            if step:
-                problem.iteration += 1
-                problem.record(objective, f', length-scale constraint {violation:.3g}')
-            iteration_record(self.stream, step, violation)
-            feasible = violation <= _LENGTH_FEASIBLE
-            rank = (0, -objective) if feasible else (1, violation)
-            if best is None or rank < best_rank:
-                best_rank, best = rank, densities.copy()
-            change = abs(objective - previous) * problem.scale   # NaN at the first point: not quiet
-            previous = objective
-            quiet = quiet + 1 if feasible and change <= self.tolerance else 0
-            if quiet >= _LENGTH_QUIET_ITERATIONS or step == self.max_iterations:
-                break
-            densities = steps.step(densities, -problem.scale * gradient, values, gradients)
+        problem = self.problem
+        best, history = constrained_ascent(
+            problem, densities, self._constraints, move=_LENGTH_MOVE, feasible=_LENGTH_FEASIBLE,
+            tolerance=self.tolerance, max_iterations=self.max_iterations,
+            describe=lambda violation: f', length-scale constraint {violation:.3g}',
+            report=lambda step, violation: iteration_record(self.stream, step, violation))
         reached = float(self._evaluate(best)[0].max())
-        self.summary.update(iterations=len(history) - 1, constraint_initial=history[0], constraint_final=reached)
+        initial = history[0] if self.volume is None else float(self._evaluate(densities)[0].max())
+        self.summary.update(iterations=len(history) - 1, constraint_initial=initial, constraint_final=reached)
         satisfied = reached <= _LENGTH_FEASIBLE
         self.emit(LogEvent('info' if satisfied else 'warning',
-                           f'minimum width / gap: constraint {history[0]:.3g} -> {reached:.3g} in {len(history) - 1} '
+                           f'minimum width / gap: constraint {initial:.3g} -> {reached:.3g} in {len(history) - 1} '
                            'iteration(s)' + ('' if satisfied else ' (not satisfied: raise length_scale_iterations or '
                                                                  'the filter radius; the check below decides)')))
         return best
@@ -498,11 +496,14 @@ def _run_optimization(session, values, emit, control, service):
     stages = values['continuation_stages']
     stage_emit = _StageProgress(emit, ['Optimization']).stage_emit('Optimization')
     limits_length = values['minimum_width'] > 0.0 or values['minimum_gap'] > 0.0
+    method = 'MMA' if values['volume_limit'] > 0.0 else 'L-BFGS-B'
     planned_iterations = max_iterations * stages + (values['length_scale_iterations'] if limits_length else 0)
     problem = _DesignProblem(session, solvers, planned_iterations, recorder, live, stage_emit, control, service,
                              robust=values['robust'], eta_shift=values['robust_eta_shift'],
-                             robust_sharpness=values['robust_sharpness'], edge_shift=values['robust_edge_shift'])
-    lengths = _LengthScalePhase(session, problem, values, emit) if limits_length else None
+                             robust_sharpness=values['robust_sharpness'], edge_shift=values['robust_edge_shift'],
+                             method=method)
+    volume = VolumeLimit(problem, values['volume_limit']) if values['volume_limit'] > 0.0 else None
+    lengths = _LengthScalePhase(session, problem, values, emit, volume) if limits_length else None
     pulsed = [solver for solver in solvers.values() if isinstance(solver, PulsedDesignSolver)]
     for solver in pulsed:
         solver.configure_design_pulses(values['auto_shutoff'], values['max_duration'], problem.pulse_checkpoint)
@@ -515,9 +516,10 @@ def _run_optimization(session, values, emit, control, service):
                    if problem.robust != 'none' else '')
     length_text = (f"; then up to {values['length_scale_iterations']} MMA iterations for minimum width "
                    f"{values['minimum_width']:g} m, gap {values['minimum_gap']:g} m" if limits_length else '')
+    volume_text = f", filling at most {volume.limit:g} of each region" if volume is not None else ''
     emit(LogEvent('info', f"Optimization study: {problem.n_cells} design "
                           f"{'variables' if any(outlines) else 'cells'} in {len(problem.regions)} design "
-                          f'region(s), L-BFGS-B up to {max_iterations} iterations{stage_text}{robust_text}'
+                          f'region(s), {method} up to {max_iterations} iterations{stage_text}{volume_text}{robust_text}'
                           f"{length_text}; "
                           f"physics {', '.join(solvers)}"))
     status, stage_messages = 'completed', []
@@ -542,8 +544,12 @@ def _run_optimization(session, values, emit, control, service):
                                              'the objective is not scaled, and a zero gradient leaves the design '
                                              'unchanged'))
                 problem.record(initial_objective)
-            else:   # the stage start at its beta (L-BFGS-B's first call reuses it: no extra solve)
+            else:   # the stage start at its beta (the optimiser's first call reuses it: no extra solve)
                 problem.evaluate(densities)
+            if volume is not None:
+                densities, stopped = volume.optimise(densities, max_iterations, values['tolerance'])
+                stage_messages.append(f'stage {stage + 1}: {stopped}' if stages > 1 else stopped)
+                continue
             result = scipy.optimize.minimize(
                 problem.scaled, densities, jac=True, method='L-BFGS-B',
                 bounds=scipy.optimize.Bounds(np.zeros(problem.n_cells), np.ones(problem.n_cells)),
@@ -553,7 +559,7 @@ def _run_optimization(session, values, emit, control, service):
             densities = np.asarray(result.x, dtype=np.float64)
             stage_messages.append(f'stage {stage + 1}: {result.message}' if stages > 1 else str(result.message))
         final_objective, _ = problem.evaluate(densities)   # no solve when current
-        emit(LogEvent('info', f'L-BFGS-B stopped after {problem.iteration} iteration(s), {problem.n_evaluations} '
+        emit(LogEvent('info', f'{method} stopped after {problem.iteration} iteration(s), {problem.n_evaluations} '
                               f"evaluations: {'; '.join(stage_messages)}; J {initial_objective:.6g} -> "
                               f'{final_objective:.6g}{problem.unit_text}'))
         if lengths is not None:
@@ -572,6 +578,14 @@ def _run_optimization(session, values, emit, control, service):
     live.update(final=True)
     _log_solve_summaries(solvers, emit, ' (last evaluation)')
     length_summary = {} if lengths is None else {'length_scale': lengths.summary}
+    if volume is not None and problem.last is not None:
+        length_summary['volume_limit'] = entry = volume.summary(problem.last[0])
+        fills = ', '.join(f'{fill:.4g}' for fill in entry['fill_fractions'])
+        emit(LogEvent('info' if entry['satisfied'] else 'warning',
+                      f"volume limit {volume.limit:g}: the design fills {fills}"
+                      + ('' if entry['satisfied'] else ' (above the limit: raise max_iterations, or lower '
+                                                       'volume_limit when the clean-up of a minimum width / gap '
+                                                       'added the material)')))
     if any(outlines):
         length_summary['edge_sensitivities'] = [region.edge_sensitivity if region.has_outline else math.nan
                                                 for region in problem.regions]
@@ -608,6 +622,8 @@ def _validate_optimization(vctx, values):
         issues += _robust_issues(vctx, values)
     if values['minimum_width'] > 0.0 or values['minimum_gap'] > 0.0:
         issues += _length_issues(vctx, values)
+    if values['volume_limit'] > 0.0:
+        issues += volume_issues(vctx, _SHAPE_FEATURE)
     return issues
 
 
@@ -712,6 +728,17 @@ _OPTIMIZATION_PARAMS = (
                '0 runs all max_iterations. Typical 1e-4 to 1e-6.',
           tip='The optimisation stops when an update improves the objective by less than this fraction. 0 always '
               'runs the maximum number of iterations.'),
+    Param('volume_limit', 'float', 0.0, label='Volume limit', unit='1', min=0.0, max=1.0,
+          help='Largest fill fraction (volume-weighted mean rho_bar, at the nominal projection_eta) of every '
+               'design_region; 0 = no limit. With a limit each continuation stage runs the method of moving asymptotes '
+               '(Svanberg 1987, density steps up to 0.2) under fill / volume_limit - 1 <= 0 instead of L-BFGS-B, which '
+               'takes bounds only: one evaluation per iteration, up to max_iterations, stopping once the limit holds '
+               '(to 0.1 %) and J changes by less than the tolerance for three iterations. The limit stays in force in '
+               'the minimum_width / minimum_gap phase, not in its clean-up. Start with initial_density = volume_limit. '
+               'Compliance minimisation of a solid needs it (or a material_cost); typical 0.2-0.6. Not for '
+               'shape_region or poling_design.',
+          tip='Largest share of each design area that may be filled with material: 0.4 allows 40 %. Needed when more '
+              'material is always better, as for the stiffest structure. 0 sets no limit.'),
     Param('robust', 'choice', 'none', label='Robust design', choices=ROBUST_CHOICES,
           choice_labels=(('none', 'Off (nominal design only)'), ('mean', 'Average of thinner, nominal and thicker'),
                          ('worst', 'Worst of thinner, nominal and thicker')),
@@ -798,7 +825,9 @@ _DESCRIPTION = (
     'each physics at its own wavelength setting '
     '(several physics of one polarisation at different wavelengths share the permittivity arrays: one design region '
     'serves a broadband objective). Densities rho in [0, 1] are filtered, projected and mapped to eps (see '
-    'design_region). scipy L-BFGS-B with bounds [0, 1] minimises -J / |J0| (J0 = J of the initial design); each '
+    'design_region). scipy L-BFGS-B with bounds [0, 1] minimises -J / |J0| (J0 = J of the initial design), or with '
+    'volume_limit > 0 the method of moving asymptotes under a largest fill of every design_region (summary '
+    'optimization then gives volume_limit {limit, fill_fractions, satisfied}); each '
     'evaluation writes the densities, solves every physics (scipy_splu reuses the previous factor as a GMRES '
     'preconditioner while the design changes little) and takes dJ/d eps from one transposed solve (eps_sensitivity). '
     'The variables of a shape_region are its parameters scaled to [0, 1] between their bounds; dJ/d eps is chained '
@@ -815,7 +844,10 @@ _DESCRIPTION = (
     'electrostatics on 1D / 2D tensor meshes (steady, '
     'linear: no radiation, nonlinear electrolyte or driven terminals; design_region writes the xx and yy '
     'conductivity / permittivity by SIMP, adjoint_objective is a mean or p-norm of T or V over domains, the gradient '
-    'one adjoint solve on the forward system: core.fv_adjoint); no couplings or state-dependent material properties. robust mean / worst: '
+    'one adjoint solve on the forward system: core.fv_adjoint), and solid_mechanics on triangles / solid_mechanics_3d '
+    'on tetrahedra (linear static: design_region scales the stiffness and mass of the drawn material by SIMP or RAMP, '
+    'adjoint_objective is the compliance, a mean displacement or a p-norm von Mises stress, the gradient at most one '
+    'more solve on the held factor); no couplings or state-dependent material properties. robust mean / worst: '
     'each evaluation solves the eroded, dilated and nominal designs (projection_eta + / - robust_eta_shift, then the '
     'nominal one) and J is their mean or smooth minimum; summary optimization also gives robust, '
     'scenario_objectives {eroded, dilated, nominal} (or {nominal}) of the last evaluation and eta_sensitivities '
@@ -858,12 +890,14 @@ def _time_counts(values):
     """Run-time estimate counts (StudyType.time_counts): the iteration limit over every stage and the evaluation limit
     (the initial design + maxfun per stage; each a forward and an adjoint solve, line-search trials included) and the
     scenarios (designs solved) per evaluation: 3 in a robust run. A minimum width / gap adds its iterations and the
-    solves of the best and the cleaned design. max_duration: the longest simulated time of a pulse (em_fdtd_3d)."""
+    solves of the best and the cleaned design; a volume limit takes one evaluation per iteration (MMA) and
+    the return to the best one per stage. max_duration: the longest simulated time of a pulse (em_fdtd_3d)."""
     iterations, stages = int(values['max_iterations']), int(values['continuation_stages'])
     limited = values['minimum_width'] > 0.0 or values['minimum_gap'] > 0.0
     extra = int(values['length_scale_iterations']) + 2 if limited else 0
+    per_stage = iterations + 2 if values['volume_limit'] > 0.0 else _EVALUATIONS_PER_ITERATION * iterations
     return {'iterations': iterations * stages + extra,
-            'evaluations': 1 + stages * _EVALUATIONS_PER_ITERATION * iterations + extra,
+            'evaluations': 1 + stages * per_stage + extra,
             'scenarios': len(_ROBUST_SHIFT_SIGNS[values['robust']]), 'max_duration': float(values['max_duration'])}
 
 

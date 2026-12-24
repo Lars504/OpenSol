@@ -179,7 +179,8 @@ class HarmonicAdjointSolver(HarmonicSolver, AdjointSolver, Protocol):
 
 @runtime_checkable
 class DesignAdjointSolver(AdjointSolver, Protocol):
-    """optimization on a solver solving its own frequencies (em_fdfd_nonlinear, em_fdfd_3d, em_fdtd_3d)."""
+    """optimization on a solver solving its own frequencies (em_fdfd_nonlinear, em_fdfd_3d, em_fdtd_3d) or a
+    steady state (diffusion physics, linear static solids)."""
     def solve_design(self): ...
 
 

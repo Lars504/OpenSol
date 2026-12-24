@@ -688,6 +688,11 @@ templates, describe. Current state, no changelog.
   (`evaluate_finished`: nominal design, also in a robust run, so its J is not the robust J). With both lengths 0 the
   phase object is never made. A new design_region type gets it by having a planar `map.layout`; one with other settings
   names for beta / filter_radius needs its own case in `_length_issues`.
+- Volume limit (setting volume_limit, `model/volume_limit.py`): MMA (`constrained_ascent`, also the loop of the length
+  phase) replaces L-BFGS-B, which takes bounds only, in every stage; without a limit no `VolumeLimit` is made and the
+  L-BFGS-B path runs unchanged. The fill is the volume-weighted projected density at the nominal threshold. It is off
+  by default and compliance alone never asks for less material: `design_issues` of the solids warns without a limit
+  or a material_cost.
 - Shape parameters (`definition_shape`, feature shape_region of em_fdfd_ez / _hz, em_fdtd_3d and em_eme_3d): the table
   entries are expressions of model parameters; `_ParameterFormulas` reads the raw ones (`feature_spec.params`, not the
   resolved values) and differentiates them exactly, dependent parameters included. Only the outline follows a varied
