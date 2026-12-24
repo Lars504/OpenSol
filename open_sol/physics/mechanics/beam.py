@@ -32,9 +32,10 @@ from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
 from ...model.schema import FREQUENCY_RESPONSE_STUDY
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
 from .buckling_loads import SplitLoads, require_stable, split_pencil
+from .final_temperature import FinalTemperature
 from .line_dynamics import DRIVING, EVERY, PRESTRESS_SOURCES, LineFrequencyResponse, prestressed_stiffness, takes
 from .line_settlement import settled_displacement, static_only
-from .line_thermal import EXPANSION_ARRAYS, TEMPERATURE_SLOT, FinalTemperature, LineTemperature, material_cells
+from .line_thermal import EXPANSION_ARRAYS, TEMPERATURE_SLOT, LineTemperature, material_cells
 from .materials import LOSS_ARRAYS
 from .plate_shell_dynamics import check_structure_poisson, checked_rayleigh, equilibrated_superlu
 
