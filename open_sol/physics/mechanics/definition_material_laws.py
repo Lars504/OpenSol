@@ -16,7 +16,8 @@ from .constitutive import (CREEP, ELASTIC_FACTORS, HYPERELASTIC, LAWS, MODELS, M
                            SOFTENING_CONSEQUENCE)
 from .definition_common import MATERIAL_PROPERTIES, plain_value
 from .inelastic_data import INELASTIC_DATA
-from .material_points import POSITIVE_FACTORS, SIGNED_FACTORS, elastic_factor_refusal
+from .material_points import ANISOTROPIC_REFUSAL, POSITIVE_FACTORS, SIGNED_FACTORS, elastic_factor_refusal
+from .materials import STIFFNESS_TENSOR_ARRAYS_3D
 from .viscoelastic_laws import CURE_MODELS, DEFAULTS, GROWTH_MODELS, SHIFT_MODELS
 
 MATERIAL_MODEL_FEATURE = 'material_model'
@@ -30,7 +31,7 @@ EXPANSION_SCHEMA = {'alpha_xx': 0.0, 'alpha_yy': 0.0, 'alpha_zz': 0.0}
 if [param.name for param in EXPANSION_PROPERTIES] != ['alpha', *EXPANSION_SCHEMA]:
     raise AssertionError('definition_common.MATERIAL_PROPERTIES must hold alpha, alpha_xx, alpha_yy, alpha_zz')
 
-FIXED_PROPERTIES = frozenset({'youngs_modulus', 'poisson_ratio', 'rho'})   # may not change after a solve
+FIXED_PROPERTIES = frozenset({'youngs_modulus', 'poisson_ratio', 'rho', *STIFFNESS_TENSOR_ARRAYS_3D})   # one solve on
 
 _J2 = (('material_model', ('j2_plasticity',)),)
 _CHABOCHE = (('material_model', ('chaboche_plasticity',)),)
@@ -48,6 +49,8 @@ _CURED = (('cure_model', CURE_MODELS[1:]),)
 _GROWING = (('modulus_growth', GROWTH_MODELS[1:]),)
 _OWN_DATA = 'No default: take it from the data sheet or a measurement of your product.'
 _LAW_TEXT = (
+    'linear_elastic: youngs_modulus and poisson_ratio, or in a crystal the c_ij entries of its material (every other '
+    'law is isotropic and refuses them), so a crystal domain can sit beside plastic ones. '
     'linear_elastic, the plasticity models, the creep models, anand and viscoelastic are small strain (geometrically '
     'linear: eps = sym grad u, stress = sigma(eps)); neo_hookean (mu = G, lambda = K - 2G/3 of youngs_modulus / '
     'poisson_ratio: P = mu (F - F^-T) + lambda ln J F^-T) and mooney_rivlin (W = c10 (I1b - 3) + c01 (I2b - 3) + kappa '
@@ -294,16 +297,18 @@ LAW_CONSTANT_PARAMS = (
                   'temperature: creep_coefficient = A and the factor exp(-Q_R / T) with Q_R = Q / R in kelvin.',
                   'How the creep rate changes with temperature, usually an Arrhenius term. Empty = constant.'),
     _factor_param('youngs_modulus_factor', 'Stiffness factor of T', _ELASTIC_CONSTANTS,
-                  'Multiplies youngs_modulus of the materials of these elements (> 0), E(T) / E: every law but '
+                  'Multiplies youngs_modulus of the materials of these elements (> 0), E(T) / E, on a crystal all its '
+                  'c_ij entries: every law but '
                   'mooney_rivlin (no E) and viscoelastic (use its shift_model). The stress is C(T) : (strain - thermal '
-                  '- inelastic strain) with the present moduli, so a closed temperature cycle of an elastic body leaves '
-                  'no stress. Contact penalties and the cohesive zone check keep youngs_modulus itself, Rayleigh damping '
-                  'the value at reference_temperature. SAC305 with E = 43.8 GPa at 298 K, E(T) = 61251 - 58.5 T MPa: '
-                  '(61251 - 58.5*T) / 43800. With library_law too.',
+                  '- inelastic strain) with the present moduli, so a closed temperature cycle of an elastic body '
+                  'leaves no stress. Contact penalties and the cohesive zone check keep youngs_modulus itself, '
+                  'Rayleigh damping the value at reference_temperature. SAC305 with E = 43.8 GPa at 298 K, E(T) = '
+                  '61251 - 58.5 T MPa: (61251 - 58.5*T) / 43800. With library_law too.',
                   'How the stiffness changes with temperature, relative to the value of the material: a factor written '
                   'with T in kelvin. Empty: constant.'),
     _factor_param('poisson_ratio_factor', 'Poisson ratio factor of T', _ELASTIC_CONSTANTS,
-                  'Multiplies poisson_ratio (the product within (-1, 0.5)); rules: youngs_modulus_factor.',
+                  'Multiplies poisson_ratio (the product within (-1, 0.5)); rules: youngs_modulus_factor. Not on '
+                  'elements with c_ij entries (refused).',
                   'How the sideways contraction changes with temperature, relative to the value of the material. '
                   'Usually left empty.'),
 )
@@ -590,9 +595,10 @@ def _factor_issues(path, model, values, parameters, temperature) -> list:
             bound = '' if signed else ' and > 0' if positive else ' and >= 0'
             issues.append(Issue('error', path, f'{name} must be finite{bound}, got {value:g} at {temperature:g} K'))
         elif name in ELASTIC_FACTOR_NAMES and not math.isclose(value, 1.0, rel_tol=0.1, abs_tol=0.0):
-            issues.append(Issue('info', path, f'{name} is {value:.4g} at the stress-free temperature {temperature:g} K: '
-                                              'the elastic constants of the material are multiplied by it there too, so '
-                                              'it is meant as a ratio near 1, not as a modulus'))
+            issues.append(Issue('info', path, f'{name} is {value:.4g} at the stress-free temperature '
+                                              f'{temperature:g} K: the elastic constants of the material are '
+                                              f'multiplied by it there too, '
+                                              'so it is meant as a ratio near 1, not as a modulus'))
     return issues
 
 
@@ -612,6 +618,7 @@ def law_issues(vctx, physics_spec, settings_values, path) -> list:
                                           'response'))
     issues += _viscoelastic_law_issues(vctx, laws, temperature, path)
     issues += _moving_material_issues(vctx, path)
+    issues += _anisotropic_issues(vctx, physics_spec, laws)
     if 'mooney_rivlin' in models:
         issues.append(Issue('info', path, 'mooney_rivlin: its stress comes from c10, c01 and kappa; youngs_modulus '
                                           'only marks the solid elements and scales the contact penalty'))
@@ -628,15 +635,45 @@ def law_issues(vctx, physics_spec, settings_values, path) -> list:
     return issues
 
 
+def sets_tensor(properties) -> bool:
+    """A merged material sets a c_ij entry (a crystal entry expands to them)."""
+    return any(properties.get(name) is not None for name in STIFFNESS_TENSOR_ARRAYS_3D)
+
+
+def _anisotropic_issues(vctx, physics_spec, laws) -> list:
+    """Errors per material with c_ij entries on a domain that a law other than linear_elastic owns. The last
+    material_model feature that names the domain (or 'all') decides; with a linear_elastic feature on domains of other
+    names, which may cover it, the build judges the elements."""
+    issues = []
+    for material, properties, _ in merged_materials(vctx):
+        if properties is None or not material.selection or not sets_tensor(properties):
+            continue
+        for name in material.selection:
+            owner, elsewhere = laws[0], False
+            for law in laws[1:]:
+                if 'all' in law[2].selection or name in law[2].selection:
+                    owner, elsewhere = law, False
+                elif law[0] == 'linear_elastic':
+                    elsewhere = True
+            if owner[0] == 'linear_elastic' or elsewhere or owner[0] not in LAWS:
+                continue
+            where = '' if name == 'all' else f" on '{name}'"
+            issues.append(Issue('error', ('material', material.name),
+                                f"material '{material.name}' sets c_ij entries (or a crystal entry){where}, where "
+                                f'{physics_spec.name} uses {owner[0]}: {ANISOTROPIC_REFUSAL}'))
+    return issues
+
+
 def _moving_material_issues(vctx, path) -> list:
     """Warning for a stiffness or density written as an expression of a physics field or of time: the solver stops when
     the arrays change after its first solve."""
     names = sorted({name for _, name in dynamic_material_values(vctx.spec, vctx.registry, FIXED_PROPERTIES)})
     if not names:
         return []
-    return [Issue('warning', path, f"{', '.join(names)} follow a solved field or the time: a nonlinear solid stops with "
-                                   'an error when they change after its first solve (its deformation history cannot '
-                                   'follow). For a stiffness of the temperature keep the material constant and set '
+    return [Issue('warning', path, f"{', '.join(names)} follow a solved field or the time: a nonlinear solid stops "
+                                   'with an error when they change after its first solve (its deformation history '
+                                   'cannot follow). For a stiffness of the temperature keep the material constant and '
+                                   'set '
                                    'youngs_modulus_factor of the material model, an expression of T')]
 
 
@@ -746,8 +783,8 @@ def material_features(grid, field_infos, element_outputs) -> tuple:
                                 'the coupled temperature_rise (heat_solid_thermal_strain): thermal strain alpha_i dT '
                                 'per axis (secant alpha; axisymmetric: alpha_zz along the hoop direction; plane '
                                 'strain: alpha_zz dT is held back out of the plane) and T = reference_temperature + '
-                                'dT of the temperature factors (stiffness, yield stress, hardening, creep), of anand and of viscoelastic. Small-strain laws '
-                                'subtract it from the strain; '
+                                'dT of the temperature factors (stiffness, yield stress, hardening, creep), of anand '
+                                'and of viscoelastic. Small-strain laws subtract it from the strain; '
                                 'hyperelastic laws split F = F_e diag(1 + alpha_i dT). A stationary solve ramps it '
                                 'with the loads.',
                     apply=_apply_temperature_change, validate=_validate_temperature_change, grids=(grid,)),

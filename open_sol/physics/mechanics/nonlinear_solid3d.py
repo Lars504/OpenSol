@@ -11,8 +11,8 @@ are neither free nor loaded). Host numpy."""
 # elements beside the solid; a singular or failed tangent factorisation (ArithmeticError / RuntimeError of the
 # factor) becomes a Newton failure (step cut) by _SingularTangent, not an abort; the free-dof solve of a zero right-hand
 # side is 0 without a factorisation (the initial acceleration of a solid at rest). Factor reuse: linear_elastic
-# everywhere with constant moduli, without contact, thermal strain and dead pressure included (loads), has a Jacobian
-# fixed by the increment
+# everywhere, constant C, without contact, thermal strain and dead pressure included (loads), has a Jacobian fixed by
+# the increment
 # length alone (dt dynamic; the load ramp stationary / quasi-static), so the system solves on its held factor (one back
 # substitution)
 # while the key (static or dt within REUSE_RTOL) equals the one of its last factorisation and the factor is still held
@@ -28,15 +28,18 @@ from ...core.constants import TETRAHEDRON_MESH
 from ...core.monitors import FieldProbe
 from ...core.renderer import FieldInfo
 from ...fem.dofs3d import lagrange_dofs_3d
-from ...fem.elasticity3d import COMPONENTS, assemble_body_load_3d, assemble_face_traction_3d, isotropic_matrix_3d
+from ...fem.elasticity3d import COMPONENTS, assemble_body_load_3d, assemble_face_traction_3d
 from ...fem.finite_strain3d import FiniteStrainAssembler3D
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_lagrange_3d
 from . import constitutive
+from .anisotropic_elasticity import solid_elasticity_3d
 from .contact3d import CONTACT_TABLE_COLUMNS_3D, RigidPlaneContact3D
 from .contact_pair3d import MortarContactPair3D
 from .fatigue import FATIGUE_FIELDS, fatigue_field, record_fatigue
+from .materials import STIFFNESS_TENSOR_ARRAYS_3D
 from .nonlinear_solid import NonlinearSolidPhysics, _constant, _NotConverged
+from .plate_shell_dynamics import validated_check
 from .safety import SAFETY_FIELDS, checked_fields, point_stress_samples, require_solution
 from .stress_measures import PRINCIPAL_DIRECTIONS, STRESS_COMPONENTS_3D, STRESS_MEASURES_3D, measure_field_infos
 from .system_fem3d import ElasticFEMSystem3D
@@ -126,6 +129,7 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
     add_material_model, add_temperature_change, add_average; reaction(region) of a SupportRegion [N].
     material_parameters, temperature_factors, reference_temperature: as in 2D."""
 
+    tensor_arrays = STIFFNESS_TENSOR_ARRAYS_3D
     element_outputs = ELEMENT_OUTPUTS_3D
 
     def __init__(self, domain, material_model='linear_elastic', material_parameters=None, discretization='quadratic',
@@ -264,33 +268,26 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
     # --- assembly ----------------------------------------------------------------
 
     def _assemble(self):
-        """Solid elements (youngs_modulus > 0 in the window), the system's holds / free set / rigid-motion check (K
+        """Solid elements (E or c11 > 0 in the window), the system's holds / free set / rigid-motion check (K
         deferred: never read), the contact points, the finite-strain assembler with the contacts' blocks on its
         pattern, per-point material constants, the reference state, load vectors and (dynamics) mass and damping."""
         if self._solved:
             raise ValueError(f'{self._label()}: a re-assembly after a solve would drop the deformation history')
         materials = self.domain.materials
-        youngs = np.asarray(to_host(materials.youngs_modulus), dtype=np.float64)
-        poisson = np.asarray(to_host(materials.poisson_ratio), dtype=np.float64)
-        solid = self._window & (youngs > 0.0)
-        if not solid.any():
-            raise ValueError(f'{self._label()}: no window element has youngs_modulus > 0')
-        if np.any((poisson[solid] <= -1.0) | (poisson[solid] >= 0.5)):
-            raise ValueError(f'{self._label()}: poisson_ratio must lie in (-1, 0.5) on every solid element')
-        safe_poisson = np.where(solid, poisson, 0.0)
-        shear = np.where(solid, youngs / (2.0 * (1.0 + safe_poisson)), 0.0)
-        lame = np.where(solid, youngs * safe_poisson / ((1.0 + safe_poisson) * (1.0 - 2.0 * safe_poisson)), 0.0)
+        self._elasticity, stiffness = solid_elasticity_3d(materials, self._window, self._label,
+                                                          validated_check(self.domain))
+        solid = self._elasticity.solid
         system = self.system
-        system.assemble(isotropic_matrix_3d(lame, shear), solid, defer_operator=True)
+        system.assemble(stiffness, solid, defer_operator=True)
         system._factor_key = None
         full = system.full
-        self._solid, self._youngs_max = solid, float(youngs[solid].max())
+        self._solid, self._youngs_max = solid, self._elasticity.largest_modulus()
         self._bind_contacts()
         assembler = FiniteStrainAssembler3D(full, solid, free=system.free,
                                             extra_groups=self._contact_groups(),
                                             coupling_groups=system.interface_split is not None or self._has_pairs)
         self._assembler = assembler
-        self._assign_materials(youngs, poisson)
+        self._assign_materials()
         self._check_pressure_loads()
         system.linear_solver.positive_definite = not (self._maybe_indefinite()   # a softening interface: LDL^T
                                                       or any(getattr(contact, 'curved', False)

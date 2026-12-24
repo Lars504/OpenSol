@@ -906,11 +906,18 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   because of the name T: nothing tracks a swept or renamed parameter inside them.
 - Stiffness of the temperature: `constitutive.ELASTIC_FACTORS` (youngs_modulus_factor, poisson_ratio_factor) in
   `Law.factors` of every law that forms sigma = C(T) : (eps - eps_in) from kept inelastic STRAINS; that total form is
-  what makes a closed temperature cycle stress free. A law that keeps stresses (viscoelastic) or has no E (mooney_rivlin)
-  must not list them: `MaterialGroup` and the validation refuse. A library law takes them from the settings
-  (`resolved_law`). Fixed references: contact penalty and cohesive zone read youngs_modulus without the factor, Rayleigh
-  K0 the moduli at reference_temperature. Ask `definition_material_laws.constant_stiffness` for "K is kept" (estimates,
-  load ratios), `linear_elastic_only` for "no inelastic strain".
+  what makes a closed temperature cycle stress free. A law that keeps stresses (viscoelastic) or has no E
+  (mooney_rivlin) must not list them: `MaterialGroup` and the validation refuse. A library law takes them from the
+  settings (`resolved_law`). Fixed references: contact penalty and cohesive zone read youngs_modulus without the factor,
+  Rayleigh K0 the moduli at reference_temperature. Ask `definition_material_laws.constant_stiffness` for "K is kept"
+  (estimates, load ratios), `linear_elastic_only` for "no inelastic strain".
+- c_ij elements (`anisotropic_elasticity.py`, crystal entries included) belong to linear_elastic alone:
+  `_assign_materials` splits a law's points into an isotropic and an anisotropic group, any other law on them raises
+  (validation: `_anisotropic_issues`, per domain). An element counts as c_ij when a material sets one entry, E and nu
+  fill the unset ones; without any the isotropic path is unchanged. Read `self._elasticity`, not
+  `materials.youngs_modulus`, which is 0 on a c_ij-only cell: `.solid`, `.modulus` (largest Young's modulus along an
+  axis: penalties, cohesive zone). Planar needs c13, c23, c33 too (stress_zz), unlike solid_mechanics' plane strain. No
+  shear_modulus / bulk_modulus route (`definition_common.CIJ_ONLY`).
 - Stationary with a slot that changed after a solve starts again from the reference state (the answer depends on the last
   temperature only). time_dependent: the slot of the last tick, linear over the step, one step behind heat;
   heat_solid_thermal_strain is an initial transfer for these targets only.
@@ -964,12 +971,12 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   negative on half their edge, so a partly covered P2 node can get a weighted gap of the wrong sign: such nodes are
   active only when their master coverage is complete (`_COVER_TOLERANCE`) and open points are never cut from the
   segment. Make the smaller (or more finely meshed) surface the slave.
-- linear_elastic with constant moduli (2D and 3D) keeps K per pattern (`_elastic`, set by `_elastic_stiffness` in `_assemble` and at every
-  pattern rebuild, before `_dynamic_matrices`): f_int = K u, tangent = K + contact blocks, and `_newton` returns no point
-  values (`_commit` evaluates F and sigma once). Thermal strain stays on it: f_int = K u - f_th, f_th assembled once per
-  increment (`MaterialStep.thermal_force`), no part in the Jacobian. Surface terms add blocks to the pattern through
-  the contact protocol; a volume term that changes the Jacobian must leave this path, as a stiffness factor of T does
-  (`MaterialGroup.constant_stiffness`; it also ends the 3D factor reuse).
+- linear_elastic with constant moduli (2D and 3D) keeps K per pattern (`_elastic`, set by `_elastic_stiffness` in
+  `_assemble` and at every pattern rebuild, before `_dynamic_matrices`): f_int = K u, tangent = K + contact blocks, and
+  `_newton` returns no point values (`_commit` evaluates F and sigma once). Thermal strain stays on it: f_int = K u -
+  f_th, f_th assembled once per increment (`MaterialStep.thermal_force`), no part in the Jacobian. Surface terms add
+  blocks to the pattern through the contact protocol; a volume term that changes the Jacobian must leave this path, as a
+  stiffness factor of T does (`MaterialGroup.constant_stiffness`; it also ends the 3D factor reuse).
 - Newton (`_newton`): the force scale keeps the first residual of the solve (rigid motion before contact has a
   round-off external force), the solve also ends when the update falls below ROUND_OFF_STEP x the mesh extent (stiff
   penalty contact has a round-off residual floor above tolerance x scale: tolerance 1e-9 is the practical floor with

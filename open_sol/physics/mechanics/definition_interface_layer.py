@@ -394,7 +394,8 @@ def _validate_cohesive(vctx, physics_spec, feature_spec, values):
         issues.append(Issue('warning', path, 'load_steps 1: damage follows the path of the load, so ramp it in several '
                                              'load_steps, by a prescribed displacement rather than a force'))
     moduli = [value for _, properties, _ in merged_materials(vctx) if properties is not None
-              for value in (plain_value(properties.get('youngs_modulus'), vctx.parameters),)
+              for value in (plain_value(properties.get('youngs_modulus'), vctx.parameters)
+                            or plain_value(properties.get('c11'), vctx.parameters),)   # a crystal: E is close to c11
               if value is not None and value > 0.0]
     if moduli:
         zone = min(moduli) * law.g_1 / law.strength_n ** 2

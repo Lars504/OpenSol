@@ -38,11 +38,10 @@ reactions)."""
 # any contact needs_rounds; every increment starts by refresh_candidates at its predicted displacement (a changed
 # candidate set rebuilds the pattern, and the elastic stiffness and dynamic mass / damping data with it, never
 # mid-Newton); a stale search inside Newton (contact.ContactSearchStale) cuts the increment like a Newton failure.
-# linear_elastic everywhere, moduli constant: K is assembled once per pattern (_elastic), f_int = K u - f_th and the
-# tangent K + contact
-# blocks, so an iteration does no element work; the point strains and stresses are evaluated by _commit. f_th = int G^T
-# C alpha dT dV (MaterialStep.thermal_force) is assembled once per increment and leaves the Jacobian alone, so the kept
-# K and the 3D factor reuse hold with thermal strain. Any other law: evaluated at every point per iteration.
+# linear_elastic everywhere, constant C: K is assembled once per pattern (_elastic), f_int = K u - f_th, tangent K +
+# contact blocks, so an iteration does no element work; the point strains and stresses are evaluated by _commit. f_th =
+# int G^T C alpha dT dV (MaterialStep.thermal_force) is assembled once per increment and leaves the Jacobian alone, so
+# the kept K and the 3D factor reuse hold with thermal strain. Any other law: evaluated at every point per iteration.
 # Temperature: dT per element above the stress-free state (material_points.TemperatureInput: temperature_change features
 # + the coupled slot temperature_rise). Stationary: ramped with the load factor; the slot changed after a solve (a
 # coupling iteration) -> the next solve starts again from the reference state, so the result depends on the last
@@ -65,9 +64,10 @@ from ...fem.elasticity import COMPONENTS, assemble_edge_traction
 from ...fem.finite_strain import FiniteStrainAssembler
 from ...fem.renderer import FEMFieldRenderer
 from . import constitutive
+from .anisotropic_elasticity import plane_elasticity
 from .material_points import ROTATION_LIMIT, MaterialGroup, MaterialPoints, TemperatureInput
 from .fatigue import FATIGUE_FIELDS, fatigue_field, record_fatigue
-from .materials import EXPANSION_ARRAYS
+from .materials import EXPANSION_ARRAYS, STIFFNESS_TENSOR_ARRAYS
 from .contact import ContactSearchStale, RigidPlaneContact
 from .contact_pair import MortarContactPair
 from .interface_solids import NonlinearSurfaceTerms
@@ -161,6 +161,7 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Physi
 
     material_schema = {'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0,
                        'alpha_xx': 0.0, 'alpha_yy': 0.0, 'alpha_zz': 0.0}
+    tensor_arrays = STIFFNESS_TENSOR_ARRAYS   # optional: linear_elastic domains read them (anisotropic_elasticity)
     element_outputs = ELEMENT_OUTPUTS   # outputs add_average takes
     long_step = ONE_LONG_STEP
 
@@ -216,9 +217,9 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Physi
         return constitutive.checked_constants(model, dict(values or {}), validated_check(domain).refuse)
 
     def _maybe_indefinite(self) -> bool:
-        """A negative (overridden) hardening modulus, Mooney-Rivlin constant or Rayleigh coefficient: the tangent may
-        be indefinite, so it is factorised as LDL^T."""
-        return min(self.rayleigh) < 0.0 or any(
+        """A negative (overridden) hardening modulus, Mooney-Rivlin constant or Rayleigh coefficient, or an indefinite
+        c_ij set: the tangent may be indefinite, so it is factorised as LDL^T."""
+        return min(self.rayleigh) < 0.0 or self._elasticity.indefinite or any(
             min((value for value in group.constants.values() if isinstance(value, float)), default=0.0) < 0.0
             for group in self._points.groups)
 
@@ -272,7 +273,7 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Physi
     def materials_changed(self, names) -> None:
         """A changed expansion coefficient (secant: thermal strain alpha dT) counts from the next increment on; the
         other arrays re-assemble, ValueError after a solve."""
-        changed = set(names) & set(self.material_schema)
+        changed = set(names) & (set(self.material_schema) | set(self.tensor_arrays))
         if changed & EXPANSION_ARRAYS and self._expansion is not None:
             before, self._expansion = self._expansion, None
             if not np.array_equal(before, self._expansion_coefficients()):
@@ -281,9 +282,9 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Physi
             if self._solved:
                 raise ValueError(f'{self._label()}: its materials changed after a solve; the deformation history '
                                  'cannot follow a re-assembly (no state- or time-dependent youngs_modulus, '
-                                 'poisson_ratio or rho). A stiffness that follows the temperature: keep the material '
-                                 'constant and set youngs_modulus_factor (poisson_ratio_factor) of the material '
-                                 'model')
+                                 'poisson_ratio, c_ij or rho). A stiffness that follows the temperature: keep the '
+                                 'material constant and set youngs_modulus_factor (poisson_ratio_factor) of the '
+                                 'material model')
             self._dirty = True
 
     def inject_source(self, name: str, array) -> None:
@@ -505,33 +506,24 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Physi
     # --- assembly ----------------------------------------------------------------
 
     def _assemble(self):
-        """Solid elements (youngs_modulus > 0 in the window), the system's linear K (free set, rigid-motion check),
+        """Solid elements (E or c11 > 0 in the window), the system's linear K (free set, rigid-motion check),
         the contact points, the finite-strain assembler with the contacts' blocks on its pattern, per-point material
         constants, the reference state, load vectors and (dynamics) mass, damping and the starting state."""
         if self._solved:
             raise ValueError(f'{self._label()}: a re-assembly after a solve would drop the deformation history')
         materials = self.domain.materials
-        youngs = np.asarray(to_host(materials.youngs_modulus), dtype=np.float64)
-        poisson = np.asarray(to_host(materials.poisson_ratio), dtype=np.float64)
-        solid = self._window & (youngs > 0.0)
-        if not solid.any():
-            raise ValueError(f'{self._label()}: no window element has youngs_modulus > 0')
-        if np.any((poisson[solid] <= -1.0) | (poisson[solid] >= 0.5)):
-            raise ValueError(f'{self._label()}: poisson_ratio must lie in (-1, 0.5) on every solid element')
-        shear = youngs / (2.0 * (1.0 + poisson))
-        lame = np.where(solid, youngs * poisson / ((1.0 + poisson) * (1.0 - 2.0 * np.where(solid, poisson, 0.0))), 0.0)
-        coefficients = {'c11': lame + 2.0 * shear, 'c12': lame, 'c22': lame + 2.0 * shear, 'c66': shear}
-        if self.axisymmetric:
-            coefficients.update(c13=lame, c23=lame, c33=lame + 2.0 * shear)
+        self._elasticity, coefficients = plane_elasticity(materials, self._window, self.axisymmetric, self._label,
+                                                          validated_check(self.domain))
+        solid = self._elasticity.solid
         system = self.system
         system.assemble(coefficients, solid)
         dofs = system.dofs
-        self._solid, self._youngs_max = solid, float(youngs[solid].max())
+        self._solid, self._youngs_max = solid, self._elasticity.largest_modulus()
         self._bind_contacts()
         assembler = FiniteStrainAssembler(dofs, self.axisymmetric, free=system.free,
                                           extra_groups=self._contact_groups())
         self._assembler = assembler
-        self._assign_materials(youngs, poisson)
+        self._assign_materials()
         self._check_pressure_loads()
         # curved obstacles and mortar pairs add geometric stiffness (p H_g, q H_s): an indefinite tangent, LDL^T
         system.linear_solver.positive_definite = not (self._maybe_indefinite()
@@ -564,29 +556,33 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Physi
             contact.bind(system.dofs, system.full_dofs, system.n_global, self.axisymmetric, self._youngs_max)
         self._refuse_split_contacts()
 
-    def _assign_materials(self, youngs, poisson) -> None:
+    def _assign_materials(self) -> None:
         """MaterialPoints of the assembler's points: one group per law assignment that owns a point (the physics' own
-        first); ValueError for an assignment beside every solid element."""
+        first), the points of c_ij elements in a second one; ValueError for an assignment beside every solid element
+        and for a law other than linear_elastic on c_ij elements."""
         elements = self._assembler.point_elements()
         owner = np.zeros(self.domain.n_elements, dtype=np.int64)
         entries = [(self._label(), *self._default_material)]
         for label, mask, *material in self._materials:
             if not np.any(mask & self._solid):
-                raise ValueError(f"{self._label()}: material model '{label}' covers no solid element (youngs_modulus > "
-                                 '0)')
+                raise ValueError(f"{self._label()}: material model '{label}' covers no solid element (youngs_modulus "
+                                 'or c11 > 0)')
             owner[mask] = len(entries)
             entries.append((f"{self._label()}, material model '{label}'", *material))
         owner = owner[elements]
-        groups = []
+        elasticity, groups = self._elasticity, []
+        crystal = elasticity.tensor_points(elements)
         for index, (label, model, constants, factors) in enumerate(entries):
-            rows = np.flatnonzero(owner == index)
-            if not rows.size:
-                continue
-            local = elements[rows]
-            group = MaterialGroup(model, None if rows.size == elements.size else rows, local, youngs[local],
-                                  poisson[local], constants, factors, label)
-            group.check_softening()
-            groups.append(group)
+            for anisotropic in (False, True):
+                rows = np.flatnonzero((owner == index) & (crystal == anisotropic))
+                if not rows.size:
+                    continue
+                local = elements[rows]
+                group = MaterialGroup(model, None if rows.size == elements.size else rows, local,
+                                      elasticity.youngs[local], elasticity.poisson[local], constants, factors, label,
+                                      elasticity.point_stiffness(local) if anisotropic else None)
+                group.check_softening()
+                groups.append(group)
         self._points = MaterialPoints(groups, elements.size, self.reference_temperature)
 
     def _reference_state(self) -> None:

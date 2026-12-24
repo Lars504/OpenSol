@@ -17,7 +17,8 @@ shift and cure: exact update of a linear strain path; viscoelastic_laws.py). Sma
 linear (eps = sym grad u, P := sigma); the hyperelastic ones are total Lagrangian at any strain, their tangent by
 complex-step differentiation of the analytic P(F) (one complex evaluation per component: exact to round-off). LAWS
 holds one Law per model (its constants, history arrays, response function); material_points.py assigns laws to points
-and adds thermal strain and temperature-dependent constants."""
+and adds thermal strain and temperature-dependent constants. Every law is isotropic; linear_elastic alone also takes an
+anisotropic C (Parameters.stiffness: anisotropic_elasticity.PointStiffness)."""
 # Small-strain kinematics: eps = sym(F - I) with eps_zz = F_zz - 1 (0 in plane strain, u_r / R hoop), eps_xz = eps_yz
 # = 0, so sigma is the 3D state (plane strain sigma_zz from the model). Tangents C_iJkL at the five index pairs (C has
 # minor symmetry, so dP / dH = C). J2 (Simo-Hughes box 3.1): xi = s_trial - beta, f = |xi| - sqrt(2/3) (sigma_y + H_i
@@ -155,9 +156,11 @@ def _elastic_tangent(bulk, shear, count, layout) -> np.ndarray:
 
 class Parameters:
     """Per-point material parameters (arrays (N,) or numbers): youngs_modulus, poisson_ratio and the model's own
-    (Law.constants); varying: names of those whose values follow the temperature."""
+    (Law.constants); varying: names of those whose values follow the temperature; stiffness (linear_elastic): an
+    anisotropic C in place of E and nu."""
 
     varying = frozenset()
+    stiffness = None
 
     def __init__(self, **values):
         self.__dict__.update(values)
@@ -253,8 +256,10 @@ def checked_constants(model, values, refuse) -> dict:
 
 def _linear_elastic_law(deformation, parameters, history, step) -> tuple:
     layout = _layout(deformation)
-    bulk, shear = _small_strain_moduli(parameters)
     stress = linear_elastic_stress(deformation, parameters)
+    if parameters.stiffness is not None:
+        return _pairs(stress, layout), parameters.stiffness.tangent(), {}, stress
+    bulk, shear = _small_strain_moduli(parameters)
     return _pairs(stress, layout), _elastic_tangent(bulk, shear, len(stress), layout), {}, stress
 
 
@@ -372,7 +377,10 @@ def _check_chaboche(constants, refuse) -> None:
 
 
 def linear_elastic_stress(deformation, parameters) -> np.ndarray:
-    """(N, 3, 3) sigma = K tr(eps) I + 2 G dev(eps) of linear_elastic at F rows (N, 5 | 9), without its tangent."""
+    """(N, 3, 3) sigma = K tr(eps) I + 2 G dev(eps), or C : eps of Parameters.stiffness, of linear_elastic at F rows
+    (N, 5 | 9), without its tangent."""
+    if parameters.stiffness is not None:
+        return parameters.stiffness.stress(deformation, _layout(deformation))
     strain = small_strain(deformation)
     bulk, shear = _small_strain_moduli(parameters)
     return (np.broadcast_to(bulk, len(strain))[:, None, None] * np.trace(strain, axis1=1, axis2=2)[:, None, None]

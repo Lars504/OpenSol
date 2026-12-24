@@ -375,8 +375,9 @@ def _not_proportional(physics_spec) -> str:
     if physics_spec.type not in _NONLINEAR_TYPES:
         return ''
     if not constant_stiffness(physics_spec, settings):
-        return ('with a nonlinear material law or a stiffness that follows the temperature the stress does not scale with the load, so the state at the other end '
-                f'of the cycle is unknown; run the cycle in a {TIME_DEPENDENT_STUDY} study')
+        return ('with a nonlinear material law or a stiffness that follows the temperature the stress does not scale '
+                'with the load, so the state at the other end of the cycle is unknown; '
+                f'run the cycle in a {TIME_DEPENDENT_STUDY} study')
     if any(feature.enabled and feature.type in _CONTACT_TYPES for feature in physics_spec.features):
         return ('with contact the stress does not scale with the load, so the state at the other end of the cycle is '
                 f'unknown; run the cycle in a {TIME_DEPENDENT_STUDY} study')
