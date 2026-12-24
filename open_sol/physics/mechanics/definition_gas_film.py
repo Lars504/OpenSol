@@ -1,8 +1,6 @@
 """Gas-film features of the solids beyond the tetrahedra squeeze film of definition3d: the film-model Params and their
 checks, squeeze_film_damping on triangles, slide_film_damping on both element meshes, and what the study estimates need
-to know about films. numpy only; the runtimes (squeeze_film, slide_film) are imported in the apply functions."""
-import numpy as np
-
+to know about films. The runtimes (squeeze_film, slide_film) are imported in the apply functions."""
 from ...core.constants import FACES_3D, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import FLOAT64_BYTES, INT32_BYTES, MemoryEstimate
 from ...core.mirror import mirror_faces
@@ -12,6 +10,8 @@ from ...model.definition_gas_film import (GAS_STATE_PARAMS, GIVEN_FREE_PATH_PARA
 from ...model.definition_helpers import AMBIENT_PRESSURE_PARAM, GAS_VISCOSITY_PARAM, is_axisymmetric, on_triangles
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, FeatureType, Issue, Param, feature_path
 from .definition_common import MODAL_STUDIES, outer_faces
+from .definition_object_surfaces import CUT_TEXT
+from .object_surfaces import selected_facets
 from .squeeze_film import FILM_MODELS, LINE_GAP_SIDES, LINE_VENT_CHOICES
 
 SQUEEZE_FILM = 'squeeze_film_damping'
@@ -142,20 +142,13 @@ def _slide_film_memory(values, n_selected_cells, mesh):
 
 
 # ---- squeeze_film_damping on triangles ----
-def _selected_edges(ctx, solver, selection):
-    edges = [solver.system.face_edges(face) for face in selection.outer_faces]
-    if selection.objects:
-        edges.append(ctx.boundary_edges(selection.objects))
-    return np.concatenate(edges) if edges else np.zeros(0, dtype=np.int64)
-
-
 def _planar(solver) -> bool:
     return not solver._axisymmetric
 
 
 def _apply_line_film(ctx, solver, feature_spec, values, selection):
     from .squeeze_film import LineSqueezeFilm
-    film = LineSqueezeFilm(feature_spec.name, _selected_edges(ctx, solver, selection), film_gas(values),
+    film = LineSqueezeFilm(feature_spec.name, selected_facets(ctx, solver, selection), film_gas(values),
                            side=values['gap_side'], vents=values['vents'], mirror_planes=tuple(mirror_faces(ctx.spec)),
                            window=ctx.domain.mesh.window, planar=_planar(solver))
     return solver.add_squeeze_film(film)
@@ -227,6 +220,7 @@ LINE_SQUEEZE_FILM_FEATURE = FeatureType(
     description=('Gas film of gap H between solid edges (outer faces, lines, object outlines with gap_side) and a '
                  'fixed conformal wall: d/ds(H^3 / (12 mu_eff) dp/ds) - (g + j omega H / p_a) p = j omega w along the '
                  'edge, w = -u . n_out the gap opening, no flow out of the plane (a long strip; axisymmetric: rings). '
+                 f'{CUT_TEXT} '
                  f'{_DRIVEN_TEXT}; sweep_method direct or adaptive. eigenfrequency / optomechanics: gas damping per '
                  'mode from its shape (small damping, modes unchanged). Etch holes: perforation. Film_model free_face: '
                  "a free-molecular impedance. Result 'table' per frequency: frequency, force_re / _im = int p ds along "
@@ -241,13 +235,7 @@ LINE_SQUEEZE_FILM_FEATURE = FeatureType(
 def _apply_slide_film(ctx, solver, feature_spec, values, selection):
     from .slide_film import SlideFilm
     triangles = ctx.domain.grid_kind == TRIANGLE_MESH
-    if triangles:
-        entities = _selected_edges(ctx, solver, selection)
-    else:
-        faces = [solver.system.face_faces(face) for face in selection.outer_faces]
-        if selection.objects:
-            faces.append(ctx.boundary_faces(selection.objects))
-        entities = np.concatenate(faces) if faces else np.zeros(0, dtype=np.int64)
+    entities = selected_facets(ctx, solver, selection)
     pressure = values['ambient_pressure']
     density = (gas_density(pressure, values['gas_temperature'], values['gas_molar_mass'])
                if values['slide_model'] != 'couette' else 0.0)
@@ -319,8 +307,8 @@ SLIDE_FILM_FEATURE = FeatureType(
             'gyroscopes.',
     description=('Tangential gas drag -Z v_t per area on solid faces (outer faces or objects; triangles: edges, lines, '
                  'in-plane sliding only) moving parallel to a fixed wall; the normal motion is not touched (add '
-                 f'squeeze_film_damping). {_DRIVEN_TEXT}; per mode in the eigenfrequency / optomechanics studies '
-                 "(small damping; Im Z, the gas inertia, counts as a negative gas_stiffness). Result 'table' per "
+                 f'squeeze_film_damping). {CUT_TEXT} {_DRIVEN_TEXT}; per mode in the eigenfrequency / optomechanics '
+                 "studies (small damping; Im Z, the gas inertia, counts as a negative gas_stiffness). Result 'table' per "
                  'frequency: frequency, impedance_re / _im [Pa s/m] (area_factor included), power [W; planar 2D W/m], '
                  'velocity_rms of the sliding faces [m/s]; per mode: the gas columns of squeeze_film_damping; the '
                  'Resonance table and Q totals (tetrahedra) add them. Not modelled: pressure in front of moving finger '

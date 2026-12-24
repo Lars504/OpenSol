@@ -7,7 +7,10 @@ import math
 from ...core.constants import TETRAHEDRON_MESH
 from ...model.schema import FeatureType, Issue, Param, feature_path
 from .definition_common import plain_value
-from .definition_contact import _FRICTION_TEXT, _friction_params, _method_param, _penalty_param
+from .definition_contact import (_FRICTION_TEXT, STOP_TEXT, _friction_params, _method_param, _penalty_param,
+                                 contact_facets)
+from .definition_object_surfaces import CUT_TEXT
+from .object_surfaces import object_facets
 from .round_obstacles3d import CONTACT_SHAPES_3D, ROUND_SHAPES
 
 _AXES = ('x', 'y', 'z')
@@ -28,9 +31,9 @@ def _apply_contact(ctx, solver, feature_spec, values, selection):
     if shape in _AXIAL_SHAPES:
         round_values['axis'] = tuple(ctx.eval_scalar(values[f'axis_{axis}']) for axis in _AXES)
     motions = [_time_function(ctx, values[f'motion_{axis}']) for axis in _AXES]
-    return solver.add_contact(feature_spec.name, ctx.boundary_faces(feature_spec.selection),
-                              tuple(ctx.eval_scalar(values[f'point_{axis}']) for axis in _AXES),
-                              tuple(ctx.eval_scalar(values[f'normal_{axis}']) for axis in _AXES),
+    point, normal = (tuple(ctx.eval_scalar(values[f'{name}_{axis}']) for axis in _AXES) for name in ('point', 'normal'))
+    faces = contact_facets(ctx, solver, selection, (point, normal) if shape == 'plane' else None)
+    return solver.add_contact(feature_spec.name, faces, point, normal,
                               lambda t: tuple(motion(t) for motion in motions), values['penalty_factor'],
                               values['method'], friction=values['friction_coefficient'],
                               tangential_factor=values['tangential_factor'], shape=shape, **round_values)
@@ -61,8 +64,8 @@ def _validate_contact(vctx, physics_spec, feature_spec, values):
 # ---- contact_pair ----
 def _apply_contact_pair(ctx, solver, feature_spec, values, selection):
     distance = values.get('search_distance')
-    return solver.add_contact_pair(feature_spec.name, ctx.boundary_faces(feature_spec.selection),
-                                   ctx.boundary_faces(list(values['master'])), values['penalty_factor'],
+    return solver.add_contact_pair(feature_spec.name, contact_facets(ctx, solver, selection),
+                                   object_facets(ctx, solver, list(values['master'])), values['penalty_factor'],
                                    values['method'], friction=values['friction_coefficient'],
                                    tangential_factor=values['tangential_factor'],
                                    search_distance=None if distance is None else ctx.eval_scalar(distance),
@@ -157,6 +160,7 @@ CONTACT_FEATURES_3D = (
                             'Lagrangian), traction p n + q on the solid, q the friction vector along the surface '
                             '(round shapes: slip = the arc from the last position on the surface; an increment that slides a pressed '
                             'point more than a quarter turn round a sphere is halved). '
+                            f'{CUT_TEXT} {STOP_TEXT} '
                             f'{_FRICTION_TEXT} A solid held only by contact is refused at assembly: hold or prescribe '
                             f'it elsewhere. {_TABLE_TEXT}: the force of the obstacle on the solid, its normal part '
                             'F_n and the size F_t of its part in the plane, N (round shapes: the sums of the sizes of '
@@ -197,7 +201,8 @@ CONTACT_FEATURES_3D = (
                             'the covered part around the corner, nominal (per undeformed slave area). The bodies must '
                             'not share mesh nodes: draw them apart by a void clearance (elements of youngs_modulus 0) '
                             'and close it with contact_offset, else they are welded and refused; each body needs a '
-                            f'support in every direction (contact does not hold it at assembly). {_FRICTION_TEXT} The '
+                            f'support in every direction (contact does not hold it at assembly). {CUT_TEXT} '
+                            f'{_FRICTION_TEXT} The '
                             'friction traction and slip are vectors in the tangent plane of the master. The faces are '
                             'flat: refine curved contact surfaces until h^2 / (8 R) is small against the approach of '
                             'the bodies. Self-contact is not supported. The Newton tangent is indefinite (LDL^T '

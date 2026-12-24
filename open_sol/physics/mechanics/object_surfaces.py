@@ -1,7 +1,7 @@
-"""Which mesh facets of drawn objects (2D edges, 3D faces) the loads, supports and springs of the solids on element
-meshes act on (solid_mechanics, solid_mechanics_3d, nonlinear_solid, nonlinear_solid_3d). The tags of an object's
-outline include every place where the drawn part of the model cuts through it; the body goes on there, so a cut is no
-surface. Host numpy."""
+"""Which mesh facets of drawn objects (2D edges, 3D faces) the loads, supports, springs, contacts and gas films of the
+solids on element meshes act on (solid_mechanics, solid_mechanics_3d, nonlinear_solid, nonlinear_solid_3d). The tags of
+an object's outline include every place where the drawn part of the model cuts through it; the body goes on there, so a
+cut is no surface. Host numpy."""
 import numpy as np
 
 from ...core.backend import to_host
@@ -42,10 +42,10 @@ def surface_facets(solver, facets, mirror_planes=()) -> np.ndarray:
         keep &= ~np.isin(facets, _window_facets(solver, face))
     if not keep.any():
         kind = 'face' if volumetric else 'edge'
-        raise ValueError(f'{solver._label()}: a load or support on objects has no {kind} to act on: their whole '
-                         'outline lies on mirror planes, the axis, periodic sides or in an absorbing layer, where the '
-                         'drawn part is cut and has no surface. Select an outer face or an object with an outline '
-                         'inside the window')
+        raise ValueError(f'{solver._label()}: a load, support, contact or film on objects has no {kind} to act on: '
+                         'their whole outline lies on mirror planes, the axis, periodic sides or in an absorbing '
+                         'layer, where the drawn part is cut and has no surface. Select an outer face or an object '
+                         'with an outline inside the window')
     return facets[keep]
 
 
