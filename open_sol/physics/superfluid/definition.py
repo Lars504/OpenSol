@@ -130,6 +130,7 @@ def _selftest_cases():
     from .selftests_auto_filling import AUTO_FILLING_CASES
     from .selftests_cell import CELL_CASES
     from .selftests_corners import CORNER_CASES
+    from .selftests_corners_coupled import COUPLED_CORNER_CASES
     from .selftests_dose import DOSE_CASES
     from .selftests_filled import FILLED_CASES
     from .selftests_filling import FILLING_CASES
@@ -142,7 +143,8 @@ def _selftest_cases():
     from .selftests_vortices import VORTEX_CASES
     return (SUPERFLUID_FILM_CASES + SURFACE_FILM_CASES + THERMAL_FILM_CASES + VORTEX_CASES
             + PINNING_CASES + SUPERFLUID_LIGHT_CASES + NONLINEAR_FILM_CASES + SUPERFLUID_VOLUME_CASES + FILLING_CASES
-            + FILLED_CASES + AUTO_FILLING_CASES + CELL_CASES + DOSE_CASES + CORNER_CASES)
+            + FILLED_CASES + AUTO_FILLING_CASES + CELL_CASES + DOSE_CASES + CORNER_CASES
+            + COUPLED_CORNER_CASES)
 
 
 def register(registry):

@@ -36,6 +36,8 @@ functions."""
 #   grad psi* . beta = psi_s n . dU/ds + (m / r^2) psi [n_r (m U_r + U_phi) + m n_z U_z],
 #   S : grad_s U = S_ss t . dU/ds + S_phiphi (U_r + m U_phi) / r.
 #
+# Helium in inner corners adds its share to B, B_f, Ma and rows of its own to C (corners.py "Vibrating solid").
+#
 # The helium is incompressible: with l the thickness or the size of a volume its error is (omega l / c1)^2 (compression).
 import math
 from dataclasses import dataclass
@@ -314,18 +316,28 @@ def moving_wall(film, shapes, solid_mass, stiffness, gravity=None, bulk=None) ->
                          for c in range(closed.normals.shape[-1]))
             np.add.at(carried[:, k], places, closed.load(density * normal))
     normals, tangents = np.array(normals), np.array(tangents)
-    return MovingWall(carried, lifted, np.array(solid_mass, dtype=np.float64), normals @ normals.T + tangents @ tangents.T,
-                      np.array(stiffness), shapes, flowed)
+    added, lifted_corners = normals @ normals.T + tangents @ tangents.T, None
+    if film.corners is not None:
+        flowing_corners, carried_corners, lifted_corners, mass = film.corners.wall_terms(shapes, gravity)
+        flowed += flowing_corners
+        carried[:space.n_dofs] += carried_corners
+        added = added + mass
+    return MovingWall(carried, lifted, np.array(solid_mass, dtype=np.float64), added, np.array(stiffness), shapes,
+                      flowed, lifted_corners)
 
 
 def compression_texts(solver, modes, sound_speed) -> list:
     """Warnings for the resonances (FilmMode, in their order) that shake the helium faster than sound crosses it (module
-    header): omega l / c1 above WARN_COMPRESSION, l = largest thickness or size of a filled volume; ValueError above 1.
+    header): omega l / c1 above WARN_COMPRESSION, l = largest thickness, radius in a corner or size of a filled volume;
+    ValueError above 1.
     Waves of the film alone (less than SOLID_SHARE of the energy in the solid) are not judged here."""
     places = [('the film', solver.profile.maximum, 'less helium')]
     if solver.filled is not None:
         places += [(f"the helium in '{name}'", extent, 'smaller holes')
                    for name, extent in zip(solver.filled.names, solver.filled.extents)]
+    held = solver.corner_helium()
+    if held is not None:
+        places.append(('the helium in the inner corners', float(held.fillet.radius.max()), 'less helium'))
     place, size, remedy = max(places, key=lambda entry: entry[1])
     texts = []
     for number, mode in enumerate(modes, 1):

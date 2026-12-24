@@ -20,6 +20,7 @@ from ..core.memory_estimate import EIGEN_SOLVE_PHASE
 from ..core.mirror import mirror_faces, parity_tag, sector_specs
 from ..core.monitors import park_probe_rows
 from ..core.renderer import primary_field_info
+from ..core.solver_base import ResultNotSolved
 from ..core.time_estimate import format_seconds, merge_time_checks, time_check, time_check_warnings
 from ..core.wavelengths import resolved_wavelengths, wavelength_label
 from ..solvers import cudss_factor
@@ -1020,8 +1021,9 @@ def _solver_records(session):
 def _feature_results(session, emit, reported, summary=None):
     """'physics.feature' -> result dict of every result feature (dft_fields: metadata only, no freq_index); a result
     that cannot be produced (an FDFD probe in an eigenfrequency sweep) is left out with a warning (once per key in
-    `reported`); a GPU OOM still raises. The wall seconds are added to the run summary's 'results_seconds' (output
-    time, not study time)."""
+    `reported`), one that this study does not solve for (ResultNotSolved: the reactions of a support in an
+    eigenfrequency study) with an info; a GPU OOM still raises. The wall seconds are added to the run summary's
+    'results_seconds' (output time, not study time)."""
     results_start = time.perf_counter()
     try:
         return _collected_feature_results(session, emit, reported)
@@ -1038,6 +1040,11 @@ def _collected_feature_results(session, emit, reported):
         key = f'{physics}.{feature}'
         try:
             results[key] = session.feature_result(physics, feature)
+        except ResultNotSolved as exc:
+            if (key, 'not solved') not in reported:            # apart from key: a failure at a later value still warns
+                reported.add((key, 'not solved'))
+                emit(LogEvent('info', f'sweep: this study gives no result {key} ({exc}); it is left out of the sweep '
+                                      'table'))
         except Exception as exc:   # text only: one result must not fail the sweep value
             if gpu_memory.is_out_of_memory(exc):
                 raise

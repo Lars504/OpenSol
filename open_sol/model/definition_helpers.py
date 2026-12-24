@@ -1688,7 +1688,8 @@ def azimuthal_order_of(settings_values):
 def azimuthal_order_issues(vctx, physics_spec, path, settings_values):
     """Rules of an azimuthal_order m != 0 (symmetry 2.14): geometry axisymmetric on a Cartesian domain (errors), one m
     shared by every physics with the setting (a refusal; an info for a pair that reads one physics through
-    ORDER_SPLIT_READERS features and shares no coupling), a warning naming the coupled partners."""
+    ORDER_SPLIT_READERS features and shares no coupling), a warning naming the coupled partners, those of couplings with
+    CouplingType.joint_modes left out (linear in the amplitudes of one order: exact)."""
     order = azimuthal_order_of(settings_values)
     if not order:
         return []
@@ -1725,6 +1726,7 @@ def azimuthal_order_issues(vctx, physics_spec, path, settings_values):
                              f"{' / '.join(sorted(ORDER_SPLIT_READERS))} and share no coupling may differ",
             'every physics solves its own order and couplings hand amplitudes over as they are, without their angular '
             'patterns, so coupled results are unreliable; a derived value reading fields of both is still an error'))
+    partners = sorted(_coupled_partner_names(vctx, physics_spec, joint_modes=False))
     if partners:
         issues.append(Issue('warning', path, f"azimuthal_order {order}: the coupling(s) to "
                                              f"{', '.join(repr(name) for name in partners)} exchange order-{order} "
@@ -1775,11 +1777,14 @@ def ring_angle_conflict(ordered_angles, reads_fields, mesh_name) -> str:
             'whose rings it should weigh (e.g. add 0 * one of its fields)')
 
 
-def _coupled_partner_names(vctx, physics_spec) -> set:
-    """Names of the physics joined to physics_spec by an enabled coupling (either direction)."""
+def _coupled_partner_names(vctx, physics_spec, joint_modes=True) -> set:
+    """Names of the physics joined to physics_spec by an enabled coupling (either direction); joint_modes False: without
+    couplings whose type has CouplingType.joint_modes."""
+    left_out = set() if joint_modes else {kind.name for kind in vctx.registry.coupling_types() if kind.joint_modes}
     return {coupling.source if coupling.target == physics_spec.name else coupling.target
             for coupling in vctx.spec.couplings
-            if coupling.enabled and physics_spec.name in (coupling.source, coupling.target)}
+            if coupling.enabled and coupling.type not in left_out
+            and physics_spec.name in (coupling.source, coupling.target)}
 
 
 def coupled_planar_partners(vctx, physics_spec):

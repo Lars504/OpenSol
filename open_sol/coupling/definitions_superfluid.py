@@ -215,7 +215,9 @@ EVAPORATION_TYPE = CouplingType(
                 'what it takes at the warm places, film_evaporation [kg/s], film_temperature_max [K], '
                 'film_return_speed [m/s]. Valid while the film supplies the warm place (critical_velocity), for a '
                 'gas that moves freely (flow resistance and conduction in the gas left out) and an ideal gas (a few '
-                '% near 2 K). Stationary study, both physics on one triangle or tetrahedron mesh. Together with '
+                '% near 2 K). Helium in inner corners (corner_helium) carries return flow along the corner; the faces '
+                'under it exchange as if bare, too much by the area it rounds off (up to 5 % of a face). '
+                'Stationary study, both physics on one triangle or tetrahedron mesh. Together with '
                 'heat_superfluid_temperature the study solves the loop.',
     create=_create_evaporation,
     validate=_validate_evaporation,

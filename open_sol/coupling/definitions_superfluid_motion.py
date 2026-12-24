@@ -23,7 +23,8 @@ OUTSIDE_DAMPING = ('thermoelastic_damping', 'squeeze_film_damping', 'slide_film_
 # thermal.py, optomechanics.py); every other one takes the wall as at rest or gives a wave that does not know the solid
 STILL_FEATURES = ('film', 'uncoated_solid', 'filled_volume', 'hole_table', 'static_load', 'resonance_table', 'film_table',
                   'film_probe', 'film_profile', 'film_surface', 'mode_shapes', DAMPING_FEATURE,
-                  FILM_TEMPERATURE_FEATURE, 'evaporation', 'substrate_conductance', 'loss_table', LIGHT_FEATURE, 'optical_deformation', BATH_FEATURE)
+                  FILM_TEMPERATURE_FEATURE, 'evaporation', 'substrate_conductance', 'loss_table', LIGHT_FEATURE,
+                  'optical_deformation', BATH_FEATURE, 'corner_helium', 'corner_table')
 
 
 class JointModes:
@@ -187,7 +188,8 @@ MOTION_TYPE = CouplingType(
                 'n_mechanical_modes around its own target_frequency) are then unknowns of the film, which returns the joint modes '
                 'around the target_frequency of the film (> 0). The film is carried and stretched by the wall (surface divergence '
                 'of the full displacement, tilt), its thickness change is measured from the moving wall; helium in filled holes '
-                'is moved by their walls; the surface tension of the displaced surface and gravity act back. Slow vibrations '
+                'is moved by their walls, that in inner corners (corner_helium) goes with the corner '
+                'line; the surface tension of the displaced surface and gravity act back. Slow vibrations '
                 'carry all helium along, fast ones only what moves along the normal. Modes of the solid that the list leaves out '
                 'do not bend: give it enough resonances (the shift of a mode converges with their number). resonance_table gains '
                 'solid_share (energy of the solid / total), solid_mode (the strongest mode of the bare solid) and '
@@ -204,7 +206,8 @@ MOTION_TYPE = CouplingType(
                 'the joint modes only: baths go on the film. The film and its deformation by light at rest do not change the '
                 'light solve nor press on the solid. Refused: flow, vortices and drives of the film, light scattered around the '
                 'ring, piezoelectric, guided, periodic or absorbing solids. Left out: pressure of the helium at rest on the '
-                'solid, terms of film thickness / radius of the wall, change of the attraction by bending, sound in helium '
+                'solid, terms of film thickness / radius of the wall, change of the attraction by bending, strain that '
+                'opens an inner corner, sound in helium '
                 '(warning above omega l / c1 = 0.3, error above 1) and gas.',
     create=_create_motion,
     validate=_validate_motion,

@@ -39,14 +39,14 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/potential/: lines 1701-1793
 - open_sol/physics/semiconductor/: lines 1795-1867
 - open_sol/physics/species/: lines 1869-1878
-- open_sol/physics/superfluid/: lines 1880-1940
-- open_sol/quantum/: lines 1942-1954
-- open_sol/quantum_well/: lines 1956-1963
-- open_sol/rcwa/: lines 1965-1974
-- open_sol/solvers/: lines 1976-1998
-- open_sol/thin_film/: lines 2000-2006
-- open_sol/viz/: lines 2008-2022
-- open_sol/web/: lines 2024-2061
+- open_sol/physics/superfluid/: lines 1880-1941
+- open_sol/quantum/: lines 1943-1955
+- open_sol/quantum_well/: lines 1957-1964
+- open_sol/rcwa/: lines 1966-1975
+- open_sol/solvers/: lines 1977-1999
+- open_sol/thin_film/: lines 2001-2007
+- open_sol/viz/: lines 2009-2023
+- open_sol/web/: lines 2025-2062
 
 ## open_sol/
 
@@ -1912,6 +1912,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_auto_filling.py`: Self-tests of hole_filling 'automatic' (hole_states.py): holes that fill and empty by themselves against the same states drawn with filled_volume, their hysteresis, and what in a drawing is a hole.
 - `selftests_cell.py`: Self-tests of helium given as in an experiment (helium_cell): fills of gas shared between films, gas and pool of a cell, the mean film on its walls, and the fillings gas_pressure and helium_dose of the film types.
 - `selftests_corners.py`: Self-tests of the helium in inner corners (corners.py): the fillet at rest against the integrated film equation and a ring of constant mean curvature, waves around the foot of a post and along a groove against closed forms, damping and ...
+- `selftests_corners_coupled.py`: Self-tests of the helium in inner corners (corners.py) together with what the film couples to: a vibrating solid, light and the return flow of steady evaporation, against closed forms.
 - `selftests_dose.py`: Self-tests of films given as fills of gas inside the other features: the optical shift by all the helium at rest over a sweep of the fills (film against a layered cavity, a hole that fills against light solved with it full), and the waves ...
 - `selftests_filled.py`: Self-tests of filled_volume through the models: a plate with one hole full of helium as an outline and in 3D, the open and the filled state of one hole against their limits, refusals, and light that feels the helium in a hole.
 - `selftests_filling.py`: Self-tests of the film on bent walls and on the free surface of filled holes, on the film spaces (no model runs): the wall of a hole up to the thickness at which it fills, waves on it and around a sphere, curvature signs in both spaces, ...

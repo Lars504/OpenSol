@@ -264,6 +264,8 @@ class FilmHeat:
             wall, (amplitude, rate) = self.film.wall, solid
             film += (np.vdot(amplitude, wall.lifted.T @ eta + wall.stiffness @ amplitude)
                      + np.vdot(rate, wall.mass @ rate)).real
+            if corner is not None:
+                film += 2.0 * np.vdot(corner, wall.lifted_corners @ amplitude).real
         return 0.25 * float(film), 0.25 * float(np.vdot(temperature, self.capacity @ temperature).real) / self.temperature
 
     @cached_property

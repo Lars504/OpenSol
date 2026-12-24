@@ -714,7 +714,7 @@ templates, describe. Current state, no changelog.
   its g0 tables), `study.join_modes` right before the target's own solve hands its modes over; the runner coupling carries the
   attribute `joint_modes` too, read by `study._refuse_solution_readers`. Once joined, the source's own modes are no modes of the
   system: whatever collects modes (`QuantumRun.mechanical`) leaves out `study.joint_sources`. The coupling type's validate must
-  refuse every other study.
+  refuse every other study. They are linear in the amplitudes: the order warning of `azimuthal_order_issues` skips them.
 - Stress stiffening (`solver_hooks.PrestressSolver`): a study eigen- or harmonic-solving solids calls
   `study._solve_static_states(runner, solved, with_loads, emit)` right after its background stage (with_loads False
   only in frequency_response: its loads are the drive).

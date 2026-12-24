@@ -420,6 +420,8 @@ def _mode(system, omega, vector) -> FilmMode:
         elastic = 0.5 * float(np.vdot(amplitude, wall.stiffness @ amplitude).real)
         moving = 0.5 * float(np.vdot(rate, wall.solid_mass @ rate).real)
         surface += elastic + float(np.vdot(eta, wall.lifted @ amplitude).real)
+        if film.corners is not None:
+            surface += float(np.vdot(values['corner'], wall.lifted_corners @ amplitude).real)
         kinetic += 0.5 * float(np.vdot(rate, wall.mass @ rate).real)
         share = (elastic + moving) / (surface + kinetic)
     own = np.asarray(vector) * factor

@@ -10,8 +10,7 @@ solver_surface (faces of solids in 3D)."""
 #   filled        filling.FilledVolumes (None: no object is full of helium), the free surfaces are film elements of both spaces
 #                 (space.free_surface: "mouths"); their thickness is a height over the face around them, of either sign
 #   corners       corners.CornerLines of the film space, found with or without the feature corner_helium (then only for
-#   a
-#                 warning); corner_turn [deg]: with it their helium (corner_helium()) flows in the waves and counts in
+#                 a warning); corner_turn [deg]: with it their helium (corner_helium()) flows in the waves and counts in
 #                 `volume`
 #   eigen_solve   FilmResonanceSolve of an eigenfrequency study, or `response` of a driven solve
 # Registration points (every callable gets this solver first; `name` = the feature, unique per point):
@@ -469,7 +468,7 @@ class SuperfluidFilmBase(PhysicsSolver):
         self.corner_turn = float(smallest_turn)
 
     def refuse_corners(self) -> None:
-        """ValueError with what does not know the helium in corners yet (corners.py, "Seam")."""
+        """ValueError with what does not know the helium in corners (corners.py)."""
         if self.corner_turn is None:
             return
         reasons = ((not self.helium.surface_tension > 0.0, 'without surface tension nothing rounds the helium in a '
@@ -477,11 +476,7 @@ class SuperfluidFilmBase(PhysicsSolver):
                    (self.time_stepper is not None, 'a time-dependent run knows the thin film only'),
                    (self._background is not None or self.vortices is not None, 'the steady flow of vortices and '
                                                                                'currents along corners is not '
-                                                                               'modelled'),
-                   (self.solid_name is not None, 'the pull of a vibrating solid on it is not modelled'),
-                   (bool(self.optical_loads or self.optomechanical_couplings), 'its coupling to light is not modelled'),
-                   (self.evaporation is not None, 'the way of the evaporated helium back through the corners is not '
-                                                  'modelled'))
+                                                                               'modelled'))
         for found, text in reasons:
             if found:
                 raise ValueError(f'{self.label}: helium in inner corners (corner_helium) does not work here: {text}')

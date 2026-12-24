@@ -389,11 +389,8 @@ def _check_terms(results_by_name):
     hole.invalidate()
     hole.step()
     checks.add('full_hole_without', hole.holes.full.all() and hole.corners is None and hole.corner_volume == 0.0)
-    for name, text, change in (('light', 'light', {'optical_loads': [None]}),
-                               ('solid', 'vibrating', {'solid_name': 'solid'}),
-                               ('time', 'time-dependent', {'time_stepper': film}),
-                               ('vortices', 'vortices', {'vortices': film}),
-                               ('gas', 'evaporated', {'evaporation': film})):
+    for name, text, change in (('time', 'time-dependent', {'time_stepper': film}),
+                               ('vortices', 'vortices', {'vortices': film})):
         other = _post()
         vars(other).update(change)
         _refused(checks, f'refuses_{name}', text, other.refuse_corners)

@@ -353,8 +353,10 @@ _COUPLING = FeatureType(
         'whole body (x 2 per mirror plane); at azimuthal order m >= 1 those of the travelling wave. Extras uniform_g_om '
         '[rad/s/m] (the shift per metre of a uniform thickness change, free surfaces of full holes included), '
         'helium_optical_shift [Hz] and helium_wavelength_shift [m] by all the helium at rest = film_optical_shift + '
-        'filling_optical_shift [Hz] (scalar outputs, see there), film_wave, helium_permittivity, ambient_permittivity, '
-        'optical_azimuthal_order, mechanical_azimuthal_order, optical_q_factor, notes. On a vibrating solid (coupling '
+        'filling_optical_shift [Hz] (scalar outputs, see there) + corner_optical_shift [Hz] (only with corner_helium, '
+        'whose part in g_om and g0 is counted like that of the film), film_wave, helium_permittivity, '
+        'ambient_permittivity, optical_azimuthal_order, mechanical_azimuthal_order, '
+        'optical_q_factor, notes. On a vibrating solid (coupling '
         'solid_superfluid_motion; forward only) the rows are the joint modes, also those that are mostly solid: the solid needs '
         'an optomechanical_coupling to the same optical_physics, optical_mode and optical_normalisation, whose moving boundary '
         'and photoelastic part count for each mode with its amplitude and sign. Further columns '
@@ -381,9 +383,10 @@ _SHIFT_TEXT = ('optomechanics studies, first optomechanical_coupling: change of 
 SURFACE_SCALARS = AXISYMMETRIC_SCALARS = {
     'helium_optical_shift': _SHIFT_TEXT.format(
         what='frequency of the optical resonance', unit='Hz', more=', < 0: lower. First order: the film (pull of the '
-        'light x thickness at rest; at the free surface of a full hole the height of its dip) and the helium inside '
-        'full holes. It does not matter whether these are painted helium_4 or empty in the light model; the film is '
-        'never drawn there. The film part is overstated by about half of thickness_error, that of the holes is good to '
+        'light x thickness at rest; at the free surface of a full hole the height of its dip), the helium inside '
+        'full holes and that of corner_helium. It does not matter whether the holes are painted helium_4 or empty in '
+        'the light model; the film is never drawn there. The film part is overstated by about half of '
+        'thickness_error, that of the holes is good to '
         'eps_helium - 1, about 6 %'),
     'helium_wavelength_shift': _SHIFT_TEXT.format(
         what='vacuum wavelength of the optical resonance', unit='m', more=', > 0: longer (= -wavelength x '

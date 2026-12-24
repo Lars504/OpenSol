@@ -62,13 +62,32 @@ inside functions."""
 # 100 nm on glass, a little earlier than the feet would meet. Corners in an open hole count, a full one has none (its
 # free surface is no wall).
 #
-# Seam for a vibrating solid and for light. a is a further part of 'eta': LinearFilm.add_wall_motion takes B, C, Ma as
-# blocks (film dofs, k modes) and (k, k). With u(s, c) the displacement of the wall on the line and t_i the direction
-# from the corner along face i: the wall moves the excess along (B gets int rho_s A phi' u_s ds and minus the thinning
-# by the stretch of the line, Ma its share of the mass that must follow, int rho A u u ds less the superflow), and a
-# push on the arc works on a (C gets a second block, rows of a: int rho a (g_axis . u) ds). Light at rest is a potential
-# V in `deficit`; its pull on a wave is the row block of a in potential_source and in add_restoring. All of it are sums
-# over CornerLines.integral / matrix with another coefficient; solver.refuse_corners holds the refusals to lift.
+# Vibrating solid (CornerTerms.wall_terms, into linear.MovingWall). U_j the displacement of mode j on the line, t its
+# tangent, u_s = t . U. The line stretches by t . dU/ds, a is measured on the moving line, the flux is that against it:
+#   rho a_t + rho A t . du_t/ds = -d/ds [rho_s A (phi' - u_s,t)] + inflow of the two films,
+#   B_j(psi) += int [rho A psi t . dU_j/ds + rho_s A psi' U_j,s] ds      (B_f: the second term),
+#   Ma_ij    += int [rho A U_i . U_j - rho_s A U_i,s U_j,s] ds           (across the line all of it follows the wall),
+#   rows of a:  K_aa a + C^c a_solid = -C^T phi_t,   C^c_j(b) = int rho b g e_up . U_j ds   (gravity, as for the film).
+# Checks: u = V const gives phi = V . x, a = eta = 0 and the mass rho int A ds; psi = 1: rho int (a + A t . du/ds) ds +
+# that of the film is conserved. Ring of order m, amplitudes (U_r, U_z, U_phi) of wall_motion.py: stretch (U_r + m
+# U_phi) / R, psi' U_s -> -m psi U_phi / R, U . U = U_r^2 + U_z^2 + U_phi^2.
+# Left out: the strain that opens or closes the corner by d psi (a relative change of A of the order of the strain; the
+# strain of a solid is singular at such an edge, so its value on the line would follow the mesh), the change of the
+# curvature of the line; phi at the arc instead of on the line (relative r / size of the body).
+#
+# Light (optomechanics.py). To first order in eps_h - eps_a a volume of helium shifts the light by the pull density p of
+# a thin film (optics.py) per volume, whatever the direction of its surface: d omega = int p_c a ds, at rest
+# int p_c A ds. p_c is the nodal average of p at the film's quadrature points, as `deficit` takes V:
+# with V = N hbar p / rho the push on the corner, dA = -(dA/dm) V_c, and its pull are one row block (that of a in
+# LinearFilm.potential_source).
+# Validity: the light falls off as exp(-2 gamma z) and the moving part of the arc is z = arc_height above both faces
+# (0.29 r + h* at 90 deg), so pull and push are overstated by 1 - exp(-2 gamma z): at 1.55 um on silica about 30 % for
+# films of 5 nm (r = 0.12 um), 90 % at 10 nm. The field has a weak singularity at the edge of the solid, which the
+# average over the elements beside it smooths.
+#
+# Steady evaporation (evaporation.py). mu and so the vapour pressure are the same on arc and film. The faces under a
+# fillet exchange as if bare; its free surface is the smaller one, (pi - psi) r instead of 2 r cot(psi / 2): too much by
+# 2 G r per corner (0.43 r at 90 deg, up to 5 % of a face at SMALL_FOOT). Left as it is. The corner carries return flow.
 import math
 from dataclasses import dataclass
 
@@ -92,13 +111,14 @@ _NM = 1e-9
 class Fillet:
     """Fillets at rest (module header), arrays of any shape: radius r, thickness h and foot L (.., 2) of both walls [m],
     area A [m^2] (excess), compliance dA/dm [s^2], film_compliance 1 / U'' [s^2/m] of the film beside it (mean of both
-    walls)."""
+    walls), arc_height [m] of the middle of the arc above the faces (mean of both)."""
     radius: np.ndarray
     thickness: np.ndarray
     foot: np.ndarray
     area: np.ndarray
     compliance: np.ndarray
     film_compliance: np.ndarray
+    arc_height: np.ndarray
 
 
 def bend_factor(opening):
@@ -130,7 +150,7 @@ def fillet(deficit, opening, alpha, tension, retardation_length=None, bend=0.0) 
     area = ((0.5 * height - h) * foot).sum(axis=-1) + (flat * share - beta) * r ** 2
     rate = (((0.5 * height_rate - h_rate) * foot + (0.5 * height - h) * foot_rate).sum(axis=-1)
             - 2.0 * (flat * bent / (1.0 + bent) + beta) * r * r_rate)
-    return Fillet(r, h, foot, area, rate, h_rate.mean(axis=-1))
+    return Fillet(r, h, foot, area, rate, h_rate.mean(axis=-1), height.mean(axis=-1) - r * np.sin(0.5 * opening))
 
 
 # ---- the corner lines of a film space ----
@@ -139,15 +159,16 @@ class CornerLines:
     basis (q, n), slopes (e, q, n) [1/m], weights (e, q) [m] (half at a mirror plane, 2 pi R of a ring), radius (e,) [m]
     of rings or None, opening (e,) [rad], faces (e, 2) film elements, bend (e,) u . K and curvature (e,) |K| [1/m],
     extents (e, 2) [m] of the faces away from the corner, middles (e, d), lengths (e,) [m] drawn, line (e,) number of
-    the smooth line, parts (e,)."""
+    the smooth line, parts (e,), tangents (e, q, 3) unit vectors (None: rings)."""
 
     def __init__(self, space, *, local_dofs, basis, slopes, weights, radius, opening, faces, bend, curvature, extents,
-                 middles, lengths, line):
+                 middles, lengths, line, tangents=None):
         self.dofs, local = np.unique(local_dofs, return_inverse=True)
         self.local = np.asarray(local).reshape(local_dofs.shape)
         self.basis, self.slopes, self.weights, self.radius = basis, slopes, weights, radius
         self.opening, self.faces, self.bend, self.curvature = opening, faces, bend, curvature
         self.extents, self.middles, self.lengths, self.line = extents, middles, lengths, line
+        self.tangents = tangents
         self.parts = space.component_of_element[faces[:, 0]]
         self.dof_parts = space.component_of_dof[self.dofs]
         self.n_parts, self.n_dofs, self.count = space.n_components, space.n_dofs, int(line.max()) + 1
@@ -194,6 +215,13 @@ class CornerLines:
         return CornerHelium(self, fillet(deficit, self.opening[:, None], law.alpha[self.faces, 0][:, None, :], tension,
                                          law.retardation_length, self.bend[:, None] if bent else 0.0))
 
+    def nearest_points(self, space) -> np.ndarray:
+        """(e,) index into the flat (m, q) quadrature points of the space: the coated one nearest to a line element."""
+        from scipy.spatial import cKDTree
+        coated = np.flatnonzero(np.repeat(~space.free_surface, space.n_points))
+        points = np.asarray(space.points).reshape(-1, self.middles.shape[1])
+        return coated[cKDTree(points[coated]).query(self.middles)[1]]
+
     def place(self, element) -> str:
         return place_text(self.middles[element])
 
@@ -227,18 +255,23 @@ class CornerHelium:
         return CornerTerms(
             lines=lines, inertia=lines.on_film(inertia), restoring=lines.matrix(density / section.compliance),
             flow=lines.on_film(lines.matrix(superfluid_density * section.area, True, order), columns=True),
-            contents=lines.on_film(lines.matrix(section.area), columns=True), dof_parts=lines.dof_parts)
+            contents=lines.on_film(lines.matrix(section.area), columns=True), dof_parts=lines.dof_parts,
+            density=density, mass=density * section.area, flowing=superfluid_density * section.area, order=order)
 
-    def energies(self, change, phi, density, superfluid_density, order) -> np.ndarray:
-        """(lines,) surface and flow energy, peak amplitudes [J] (modes.FilmMode: surface_energy, kinetic_energy), of a
+    def energy_densities(self, change, phi, density, superfluid_density, order) -> tuple:
+        """(e, q) surface and flow energy [J/m], peak amplitudes (modes.FilmMode: surface_energy, kinetic_energy), of a
         (k,) and phi^ on the film's dofs."""
         lines, section = self.lines, self.fillet
         local = phi[lines.dofs][lines.local]
         slope = (np.einsum('en,eqn->eq', local, lines.slopes) if lines.radius is None
                  else local @ lines.basis.T * order / lines.radius[:, None])
-        total = (density / section.compliance * np.abs(lines.values(change)) ** 2
-                 + superfluid_density * section.area * np.abs(slope) ** 2)
-        return 0.5 * lines.integral(total, lines.line, lines.count)
+        return (0.5 * density / section.compliance * np.abs(lines.values(change)) ** 2,
+                0.5 * superfluid_density * section.area * np.abs(slope) ** 2)
+
+    def energies(self, change, phi, density, superfluid_density, order) -> np.ndarray:
+        """(lines,) [J] sum of both energy_densities."""
+        total = sum(self.energy_densities(change, phi, density, superfluid_density, order))
+        return self.lines.integral(total, self.lines.line, self.lines.count)
 
     def table(self) -> list:
         """One dict per smooth line: centre (a point on it), length, opening [deg], radius, cross_section, volume,
@@ -267,13 +300,55 @@ class CornerHelium:
 @dataclass(frozen=True, eq=False)
 class CornerTerms:
     """What corners add to a LinearFilm (module header): inertia C (n, k), restoring K_aa (k, k), flow (n, n), contents
-    int A u v ds (n, n) [m^2], dof_parts (k,)."""
+    int A u v ds (n, n) [m^2], dof_parts (k,); for a moving wall density rho, mass rho A and flowing rho_s A (e, q)
+    [kg/m] and the azimuthal order of rings."""
     lines: CornerLines
     inertia: object
     restoring: object
     flow: object
     contents: object
     dof_parts: np.ndarray
+    density: float
+    mass: np.ndarray
+    flowing: np.ndarray
+    order: int
+
+    def wall_terms(self, shapes, gravity=None) -> tuple:
+        """(B_f (n, j), B (n, j), rows of a in C (k, j), share of Ma (j, j)) of a wall that moves in j modes (module
+        header): shapes (n, components, j) at the film's dofs, gravity (components,) [m/s^2] against the weight."""
+        lines, order = self.lines, self.order
+        local = shapes[lines.dofs][lines.local]                                                   # (e, n, c, j)
+        moved = np.einsum('qn,encj->eqcj', lines.basis, local)
+        if lines.radius is None:
+            stretch = np.einsum('eqc,eqn,encj->eqj', lines.tangents, lines.slopes, local, optimize=True)
+            along = np.einsum('eqc,eqcj->eqj', lines.tangents, moved)
+            flowed = np.einsum('eq,eqn,eqj->enj', lines.weights * self.flowing, lines.slopes, along, optimize=True)
+        else:
+            along, radius = moved[:, :, 2], lines.radius[:, None, None]
+            stretch = (moved[:, :, 0] + order * along) / radius
+            flowed = self._loads(self.flowing, -order * along / radius)
+        flowed = self._summed(flowed)
+        result = [np.zeros((lines.n_dofs, flowed.shape[1])) for _ in range(2)]
+        result[0][lines.dofs] = flowed
+        result[1][lines.dofs] = flowed + self._summed(self._loads(self.mass, stretch))
+        lifted = np.zeros_like(flowed)
+        if gravity is not None and np.any(gravity):
+            up = np.einsum('c,eqcj->eqj', np.asarray(gravity, dtype=np.float64), moved[:, :, :len(gravity)])
+            lifted = self._summed(self._loads(np.broadcast_to(self.density, self.mass.shape), up))
+        weighted = (lines.weights * self.mass)[..., None, None] * moved
+        added = (np.einsum('eqci,eqcj->ij', weighted, moved)
+                 - np.einsum('eqi,eqj->ij', (lines.weights * self.flowing)[..., None] * along, along))
+        return *result, lifted, 0.5 * (added + added.T)
+
+    def _loads(self, coefficient, values) -> np.ndarray:
+        """(e, n, j) int coefficient (e, q) values (e, q, j) psi ds."""
+        return np.einsum('eq,qn,eqj->enj', self.lines.weights * coefficient, self.lines.basis, values, optimize=True)
+
+    def _summed(self, local) -> np.ndarray:
+        """(k, j) sums over the elements of (e, n, j)."""
+        result = np.zeros((len(self.lines.dofs), local.shape[2]))
+        np.add.at(result, self.lines.local, local)
+        return result
 
 
 # ---- finding them ----
@@ -369,7 +444,8 @@ def _edges(space, mirror_axes, smallest_turn):
     curved = space.order == 2 and mesh.curved
     nodes = np.concatenate([ends, mesh.edge_midpoints[edges][:, None]], axis=1) if curved else ends
     t, rule = gauss_line(5)
-    speed = np.linalg.norm(np.einsum('qn,enc->eqc', curve_basis_slopes(2 if curved else 1, t), nodes), axis=-1)
+    tangents = np.einsum('qn,enc->eqc', curve_basis_slopes(2 if curved else 1, t), nodes)
+    speed = np.linalg.norm(tangents, axis=-1)
     entities = np.concatenate([mesh.edges[edges], mesh.n_points + edges[:, None]], axis=1)[:, :space.order + 1]
     normals = pairs.first_normal, pairs.second_normal
     bisector = normals[0] + normals[1]
@@ -384,7 +460,7 @@ def _edges(space, mirror_axes, smallest_turn):
         bend=(bisector * bending).sum(axis=1), curvature=np.linalg.norm(bending, axis=1),
         extents=_face_extents(space, pairs, ends, normals, smallest_turn),
                        middles=nodes[:, -1] if curved else ends.mean(axis=1),
-        lengths=lengths, line=line)
+        lengths=lengths, line=line, tangents=tangents / speed[..., None])
 
 
 def _line_curvature(nodes, ends, smallest_turn) -> tuple:
@@ -475,8 +551,8 @@ def missed_text(space, law, lines, helium, profile, potential) -> str:
             if not held.foot_shares()[worst] > LARGEST_FOOT else 'so much that it does not fit between the faces')
     return (f'helium gathers in the inner corners of the solid, near {lines.place(worst)} {size}, and is left out '
             f'here: under a wave the corners would take up {100.0 * shares[part]:.2g} % of what the film does, which '
-            'lowers resonance frequencies. The feature corner_helium includes it (not yet with a vibrating solid, '
-            'light, vortices or runs in time)')
+            'lowers resonance frequencies. The feature corner_helium includes it (not yet with vortices, '
+            'currents or runs in time)')
 
 
 def check_feet(lines, held, helium, label) -> str:

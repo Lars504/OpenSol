@@ -61,7 +61,9 @@ response. Host numpy, scipy inside functions."""
 # a, the change of its cross-section at the k dofs of the corner lines, phi is the film's own there:
 #   L += line flow,   A -> diag(A, K_aa),   capacity [rho M, C] (rows phi; columns eta, a),   equation 'phi' has k more
 # rows. Terms of the equation 'phi' need these rows too (grown_inertia, potential_source give them). a has a scale of
-# its own. Not yet with a flow or a moving wall (its B and C would get a block of rows for a).
+# its own. On a moving wall (add_corners first) B and Ma hold the share of the corners and C has a block of rows for a
+# (MovingWall.lifted_corners): K_etaeta = [[A, 0, C], [0, K_aa, C^c], [C^T, C^cT, Ka]]; the friction and heat terms
+# above hold with rho M chi -> [rho M, C]^T chi. Not with a background flow.
 import math
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -85,6 +87,7 @@ class MovingWall:
     stiffness: np.ndarray      # Ka (k, k), complex symmetric with a loss factor
     shapes: np.ndarray         # (n_dofs, components, k) displacement of the wall at the film's dofs
     flowing: np.ndarray        # B_f (n_dofs, k), real
+    lifted_corners: np.ndarray = None   # C^c (dofs of the corner lines, k), real; None without corners
 
     @property
     def count(self) -> int:
@@ -204,8 +207,8 @@ class LinearFilm:
         """Helium in inner corners (corners.CornerTerms; module header), before every term and field. Solutions then
         carry the change of its cross-section 'corner' (k,) [m^2]."""
         if self._terms or len(self.fields) > 2 or self.wall is not None or self.corners is not None:
-            raise ValueError(f'{self.name}: the helium in corners comes once, before damping and further fields, and '
-                             'not on a vibrating solid')
+            raise ValueError(f'{self.name}: the helium in corners comes once, before the motion of the wall, damping '
+                             'and further fields')
         count = len(corners.dof_parts)
         for matrix, shape in ((corners.inertia, (self.space.n_dofs, count)), (corners.restoring, (count, count)),
                               (corners.flow, (self.space.n_dofs,) * 2), (corners.contents, (self.space.n_dofs,) * 2)):
@@ -228,10 +231,11 @@ class LinearFilm:
         return scipy.sparse.vstack([self.inertia, self.corners.inertia.T], format='csr')
 
     def add_wall_motion(self, wall) -> None:
-        """The film on a vibrating solid: a MovingWall (wall_motion.moving_wall makes it), after extend_potential and before
-        every term and field. Solutions then carry the amplitudes 'solid' (a) and 'solid_rate' (v^)."""
-        if self.corners is not None:
-            raise ValueError(f'{self.name}: helium in inner corners is not known on a vibrating solid yet')
+        """The film on a vibrating solid: a MovingWall (wall_motion.moving_wall makes it), after add_corners and
+        extend_potential, before every term and field. Solutions then carry the amplitudes 'solid' (a) and 'solid_rate'
+        (v^)."""
+        if (wall.lifted_corners is None) != (self.corners is None):
+            raise ValueError(f'{self.name}: the moving wall and the film must both know the helium in inner corners')
         if self._terms or len(self.fields) > 2:
             raise ValueError(f'{self.name}: the motion of the wall comes before damping, further fields and a flow, which must '
                              'know it')
@@ -239,6 +243,8 @@ class LinearFilm:
         expected = {'carried': (n_film + len(self.bulk_parts), count), 'lifted': (n_film, count), 'solid_mass': (count,) * 2,
                     'added_mass': (count,) * 2, 'stiffness': (count,) * 2, 'flowing': (n_film, count),
                     'shapes': (n_film, wall.shapes.shape[1], count)}
+        if self.corners is not None:
+            expected['lifted_corners'] = (len(self.corners.dof_parts), count)
         for name, shape in expected.items():
             values = getattr(wall, name)
             if values.shape != shape or not np.isfinite(values).all() or (np.iscomplexobj(values) and name != 'stiffness'):
@@ -295,7 +301,7 @@ class LinearFilm:
     def add_wall_term(self, equation, field_name, matrix) -> None:
         """add_rate_term with 'solid_rate' as the equation (the force on the modes of the solid) or 'solid_rate' / 'solid' as
         the field (their rates v and amplitudes a; module header): a dense (dofs or k, dofs or k) array. Without filled
-        volumes."""
+        volumes; the equation 'phi' with the rows of corners."""
         if self.wall is None or self.extended:
             raise ValueError(f"{self.name}: {'no wall moves' if self.wall is None else 'terms of a moving wall are not known '}"
                              f"{'' if self.wall is None else 'with the helium in filled volumes'}")
@@ -304,8 +310,8 @@ class LinearFilm:
         if equation not in rows or field_name not in columns or (rows[equation] is not None
                                                                  and columns[field_name] is not None):
             raise ValueError(f'{self.name}: no term of {field_name!r} in the rate of {equation!r} on a moving wall')
-        shape = tuple(self.wall.count if table[name] is None else table[name].shape[0]
-                      for table, name in ((rows, equation), (columns, field_name)))
+        shape = (self.wall.count if rows[equation] is None else self._rows_of(equation),
+                 self.wall.count if columns[field_name] is None else columns[field_name].shape[0])
         matrix = np.asarray(matrix)
         if matrix.shape != shape or not np.isfinite(matrix).all():
             raise ValueError(f'{self.name}: the term of {field_name!r} in the rate of {equation!r} must be finite and of the '
@@ -320,7 +326,7 @@ class LinearFilm:
         if self.wall is None:
             return
         carried, stretched = self._carried_potential(), self.wall.stretched
-        self.add_wall_term('phi', 'solid_rate', rate * (self.inertia @ carried))
+        self.add_wall_term('phi', 'solid_rate', rate * (self.grown_inertia @ carried))
         self.add_wall_term('solid_rate', 'phi', -rate * stretched.T)
         self.add_wall_term('solid_rate', 'solid_rate', rate * (stretched.T @ carried))
 
@@ -593,7 +599,8 @@ class FilmSystem:
                 for column, block in enumerate(entries):
                     grown[row + min(row, 1) + (row > 1)][column + min(column, 1) + (column > 1)] = block
             tables.append(grown)
-        dense = {(1, 1): wall.mass, (2, 3): wall.lifted, (3, 2): wall.lifted.T, (3, 3): wall.stiffness}
+        lifted = wall.lifted if film.corners is None else np.concatenate([wall.lifted, wall.lifted_corners])
+        dense = {(1, 1): wall.mass, (2, 3): lifted, (3, 2): lifted.T, (3, 3): wall.stiffness}
         for equation, name, matrix in film._wall_terms:
             place = rows[equation], columns[name]
             factor = _ROW_FACTORS.get(equation, -1j) * (1j if name in ('phi', 'solid_rate') else 1.0)

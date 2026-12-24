@@ -31,7 +31,8 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
   `selftests_filled.py` (models), `selftests_auto_filling.py`.
 - `corners.py` helium in inner corners of outlines and 3D faces: `corner_lines` -> `CornerLines` (`solver.corners`,
   always found), `CornerHelium` (`solver.corner_helium()`, None without the feature), its terms in the waves
-  (`LinearFilm.add_corners`), derivation in its header; `definition_corners.py`, `selftests_corners.py`.
+  (`LinearFilm.add_corners`) and of a moving wall (`CornerTerms.wall_terms`), derivation in its header;
+  `definition_corners.py`, `selftests_corners.py`, `selftests_corners_coupled.py` (moving wall, light, evaporation).
 - `wall_motion.py` the film on a vibrating solid: `SolidModes` (taken from `modal_overlap_data` of the solid's solver),
   `WallMotion` (`solver.wall_motion`), `moving_wall` -> `linear.MovingWall`; derivation in its header;
   `selftests_wall_motion.py`; coupling type in `coupling/definitions_superfluid_motion.py`.
@@ -187,6 +188,14 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
   once work. Terms and sources of the equation 'phi' need its rows: `film.grown_inertia`, `film.potential_source`, never
   `film.inertia` alone (wrong shapes raise). Energies need `extra['corner']`: `modes._mode`, `thermal.energy`.
 - The rows of a have no rate of a: infinite frequencies only, never a slow one.
+- Vibrating solid: `moving_wall` adds the corner shares to B, B_f and Ma; the rows of a in C are a field of their own,
+  `MovingWall.lifted_corners` (needed exactly when the film has corners).
+- Light: the pull on a is the average of the pull density over the film elements at the corner
+  (`optomechanics._CornerPull`), the exact dual of the potential of the light there. `errors` compares the height
+  of the arc with the decay of the light, as if the wave were guided at the surface; a result is judged by the corners'
+  share in it.
+- Evaporation: the faces under a fillet exchange as if bare (its round surface is smaller than they are, by 2 G r per
+  length); the return flow does run along the corner.
 - Without the feature the corners only serve a warning. What does not know them is refused in
   `definition_corners.validate` and again in `solver.refuse_corners`: a new topic with a term on the film lifts or
   extends both.
@@ -291,8 +300,8 @@ values when called, never at registration.
   responses, flow and vortices, counter-propagating light, damping or a temperature of the film with full holes, normal helium
   in holes, compressible helium, the change of the attraction when the wall bends, joint modes at 0 Hz, a bath temperature from
   a heat physics, the solid deformed by light under the film; planar and 1D films.
-- Helium in inner corners: on a vibrating solid and with light (the seam is in the header of `corners.py`), with
-  vortices, in time, in `mode_nonlinearity`, with steady evaporation; its own evaporation and heat to the wall; corners
+- Helium in inner corners: with vortices, in time, in `mode_nonlinearity`; its own evaporation and heat to the wall; a
+  strain of the solid that opens the corner; light that decays within the fillet (an error above 50 %); corners
   between a coated and a bare face, planar and 1D films; the way of the flow through the fillet, r^3 pieces where lines
   meet.
 - Helium in the ends of an oval hole that is otherwise open; an optical model that

@@ -533,7 +533,7 @@ def _check_notes(checks, name, results, floats):
 def _check_compression(checks):
     """omega l / c1 of a hole of 1 um: 0.5 warns for a mode of the solid only, 1.2 is refused."""
     from .wall_motion import compression_texts
-    solver = SimpleNamespace(label='film', profile=SimpleNamespace(maximum=1e-8),
+    solver = SimpleNamespace(label='film', profile=SimpleNamespace(maximum=1e-8), corner_helium=lambda: None,
                              filled=SimpleNamespace(names=['hole'], extents=[1e-6]))
     speed, texts = 238.0, {}
     for ratio, share in ((0.5, 0.6), (0.5, 0.0), (0.2, 0.6), (1.2, 0.6)):

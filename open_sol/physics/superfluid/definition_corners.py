@@ -2,21 +2,18 @@
 outlines, 3D): the feature that includes it, its table, and what does not go together with it."""
 from ...core.constants import TRIANGLE_MESH
 from ...core.solver_base import ResultNotSolved
-from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, FeatureType, Issue,
-                             Param, feature_path)
+from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES, STATIONARY_STUDY,
+                             FeatureType, Issue, Param, feature_path)
 from .definition_common import TYPED, enabled
 from .definition_nonlinear import SHIFT_FEATURE
-from .definition_optomechanics import SURFACE_FEATURES as LIGHT_FEATURES
 from .definition_vortices import FLOW_FEATURES, FLOW_TABLE_FEATURE, SPLITTING_FEATURE, VORTEX_TABLE_FEATURE
 from .filling import FACET_TURN
 
 CORNER_FEATURE, CORNER_TABLE_FEATURE = 'corner_helium', 'corner_table'
-STUDIES_WITH_CORNERS = (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY)
-_EVAPORATION_COUPLING = 'superfluid_heat_evaporation'      # = coupling.definitions_superfluid.EVAPORATION_COUPLING
+STUDIES_WITH_CORNERS = (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, *OPTOMECHANICAL_STUDIES)
 _NO_FLOW = 'the steady flow of vortices and currents along corners is not modelled'
 _REFUSED = {
     **dict.fromkeys((*FLOW_FEATURES, SPLITTING_FEATURE, VORTEX_TABLE_FEATURE, FLOW_TABLE_FEATURE), _NO_FLOW),
-    **{feature.name: 'the coupling of light to the helium in corners is not modelled' for feature in LIGHT_FEATURES},
     SHIFT_FEATURE: 'the frequency shift with the height is written for a film without corners'}
 
 AXISYMMETRIC_SCALARS = SURFACE_SCALARS = {
@@ -64,11 +61,6 @@ def validate(vctx, physics_spec, values) -> list:
     issues += [Issue('error', feature_path(physics_spec, feature),
                      f"does not work together with '{present[0].name}' ({CORNER_FEATURE}): {_REFUSED[feature.type]}")
                for feature in enabled(physics_spec, *_REFUSED)]
-    issues += [Issue('error', ('coupling', coupling.name),
-                     f"does not work with '{present[0].name}' ({CORNER_FEATURE}) of '{physics_spec.name}': the way of "
-                     'the evaporated helium back through the corners is not modelled')
-               for coupling in vctx.spec.couplings if coupling.enabled and coupling.type == _EVAPORATION_COUPLING
-               and physics_spec.name in (coupling.source, coupling.target)]
     return issues
 
 
@@ -90,13 +82,20 @@ AXISYMMETRIC_FEATURES = SURFACE_FEATURES = (
                     'corner at a mirror plane counts half. volume is then film + corners, mean_thickness still that of '
                     'the film alone, helium_dose counts the corners in its check of the drawn part. linear_damping '
                     'acts on this helium as on the film; with film_temperature it is as warm as the film beside it, '
-                    'does not evaporate and gives no heat to the wall of its own. Results: corner_table, '
+                    'does not evaporate and gives no heat to the wall of its own (nor with '
+                    'superfluid_heat_evaporation: the faces under it exchange as if bare, too much by the '
+                    'area it rounds off, up to 5 % of a face). '
+                    'Light (optomechanical_coupling, optical_deformation) pulls on it as on the film beside it: its '
+                    'share is in g_om, g0, helium_optical_shift (alone: corner_optical_shift of the coupling table) '
+                    'and in the shape at rest. That takes it as thin against the decay of the light: for 1.55 um on '
+                    'silica its part is 30 % too large at 5 nm of film and 90 % at 10 nm; warning where a result is '
+                    'off by more than 10 % by it, error above 50 %. A vibrating solid (solid_superfluid_motion) '
+                    'carries it along; a strain that opens or closes the corner is left out. Results: corner_table, '
                     'helium_in_corners, corner_share in the resonance_table. Checks: warning where a filling reaches '
                     'over 25 % of a face (or of the radius of the corner line), error above 50 %; warning where '
                     'omega^2 r^3 rho / sigma > 0.3 (the surface no longer follows the wave), error above 3. Errors of '
-                    'order film thickness / r and (r / radius of the line)^2. Not with time_dependent and '
-                    'optomechanics studies, vortices and currents, mode_nonlinearity, a vibrating solid '
-                    '(solid_superfluid_motion) and superfluid_heat_evaporation. Without this feature a warning says '
+                    'order film thickness / r and (r / radius of the line)^2. Not with time_dependent '
+                    'studies, vortices and currents, and mode_nonlinearity. Without this feature a warning says '
                     'where corners would matter.',
         apply=_apply_corners, grids=(TRIANGLE_MESH,)),
     FeatureType(

@@ -33,7 +33,8 @@ back. Host numpy."""
 #
 # Return flow v_s = grad chi with div(rho_s d v_s) = -J: weak form stiffness(rho_s d) chi = +load(J), chi largest where
 # the film evaporates: helium flows towards the warm place. Its driving difference of mu is left out: without friction
-# below a critical velocity none is needed.
+# below a critical velocity none is needed. Helium in inner corners (corners.py "Steady evaporation") carries its share
+# along the corner, int rho_s A chi' psi' ds; the exchange stays that of the faces, too large by what fillets round off.
 import math
 
 import numpy as np
@@ -219,6 +220,10 @@ class FilmEvaporation:
         pinned[first[~fed]] = True                                                  # chi of a closed part: any constant
         thickness, fraction = film._local()
         stiffness = space.stiffness(film.helium.density * fraction * thickness)
+        gathered = film.corner_helium()
+        if gathered is not None:
+            density = film.helium.density
+            stiffness = (stiffness + gathered.terms(density, density * film.bulk_fraction, 0).flow).tocsr()
         chi = np.zeros(space.n_dofs)
         chi[~pinned] = factorize_host(stiffness[~pinned][:, ~pinned], real=True).solve_host(load[~pinned])
         velocity = space.gradients_at_quadrature(chi)
