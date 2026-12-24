@@ -13,6 +13,11 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   `assembly.nodal_average` (nodal recovery), `diffusion.window_face_edges` / `ring_dof_locations` /
   `floating_region_count`, `mesher.window_inset` / `clamp_into_window` (window sides and the ring's edge extension).
 
+- The surface part of drawn objects (outline facets off mirror planes, the axis, periodic sides and absorbing layers):
+  `object_surfaces.py`, for any solver with `domain`, `system.face_edges` / `face_faces`, `name` and, where it has them,
+  `axisymmetric` and `periodic` (bool per axis). A condition on objects takes its facets there, never from
+  `ctx.boundary_edges` / `boundary_faces` alone, unless it acts only between two elements.
+
 ## Mesh data
 - Field meanings: `TriangleMesh` / `PSLG` field comments (fem/mesh.py). Object membership of elements comes from
   `triangle_meshing.element_masks`, never `region` (objects overlap; region is the LAST object holding the centroid).

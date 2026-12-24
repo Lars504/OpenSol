@@ -9,6 +9,7 @@ import numpy as np
 
 from ...core.backend import to_host
 from ...core.constants import TETRAHEDRON_MESH
+from ...fem.object_surfaces import selected_facets
 from ...model.definition_helpers import merged_materials
 from ...model.expressions import ExpressionError, compile_expression
 from ...model.geometry import expand_entities
@@ -17,7 +18,6 @@ from ...model.schema import (FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, TIME_DE
 from .cohesive import MIXED_LAWS, ZONE_ELEMENTS, CohesiveLaw
 from .definition_common import _solid_settings, background_context, harmonic_support_result, plain_value
 from .definition_object_surfaces import CUT_TEXT
-from .object_surfaces import selected_facets
 
 SPRING_FEATURE = 'spring_support'
 LAYER_FEATURE = 'elastic_layer'

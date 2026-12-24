@@ -17,6 +17,7 @@ from ...core.monitors import probe_result
 from ...fem.diffusion import cudss_back_end, cudss_diffusion_estimate
 from ...coupling.coupling_term import CouplingTerm
 from ...coupling.index_terms import after_source_step
+from ...fem.object_surfaces import object_facets
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_ORDER_PARAM, DIFFUSION_DIRECT_BACK_ENDS,
                                          axisymmetric_issues, azimuthal_order_issues, azimuthal_order_of,
                                          cg_solver_issues, coupling_target, cudss_external, eigen_factorization,
@@ -77,7 +78,6 @@ from .definition_fracture import CRACK_FEATURE, crack_facets, crack_feature
 from .definition_interface_layer import (SPRING_FEATURE, elastic_layer_feature, spring_held, spring_support_feature,
                                          with_interface_layers)
 from .definition_object_surfaces import CUT_TEXT, roller_cut_issues
-from .object_surfaces import object_facets
 from .definition_material_laws import stress_free_temperature_issues
 from .definition_gas_film import (LINE_SQUEEZE_FILM_FEATURE, SLIDE_FILM, SLIDE_FILM_FEATURE, SQUEEZE_FILM, gas_films,
                                   padded_pencil_items, triangle_film_issues)

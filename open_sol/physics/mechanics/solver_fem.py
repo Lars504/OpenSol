@@ -821,7 +821,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         return system.hold(ids, u_x, u_y, u_z)
 
     def hold_outline(self, edges, u_x=None, u_y=None, u_z=None):
-        """hold_face on the dofs of an object's outline (mesh edges, the surface part: object_surfaces.surface_facets);
+        """hold_face on the dofs of an object's outline (mesh edges, the surface part: fem.object_surfaces);
         returns the held dof mask."""
         if u_z not in (None, 0.0) and not self.azimuthal_order:
             raise ValueError(f'hold_outline: u_z (U_phi) needs an azimuthal order >= 1 to be held != 0, got {u_z!r}')

@@ -148,15 +148,14 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   a plane raises in `_vent_edges`.
 - Axis: `AXIS_UNFOLD_TYPES` +1 is right for every renderer field of `solid_mechanics` at azimuthal_order 0 and of
   `nonlinear_solid`.
-- Loads, supports and springs on objects act on the surface only (`object_surfaces.py`, all four solids): facets inside
-  an absorbing layer, on a periodic side, the axis or a mirror plane of the whole model (`core.mirror.mirror_faces`:
-  whichever physics makes it, in any feature order) are cuts through the body and dropped; none left raises. A new
-  feature on object outlines takes its facets from `selected_facets` (outer faces whole) or `object_facets`, and its
-  type joins `definition_object_surfaces.OBJECT_SURFACE_FEATURES`. A Roller face is no mirror and stays surface:
-  `roller_cut_issues` warns where the solid part of a selected object has a width on it. The films, contacts, electrodes
-  and reduced-model interfaces still take the whole outline (slide film with face_normals any drags on the cut too).
-
-## Anisotropic stiffness (`stiffness.py`, c_ij entries)
+- Loads, supports and springs on objects act on the surface only (`fem/object_surfaces.py`, shared with heat; all four
+  solids): facets inside an absorbing layer, on a periodic side, the axis or a mirror plane of the whole model
+  (`core.mirror.mirror_faces`: whichever physics makes it, in any feature order) are cuts through the body and dropped;
+  none left raises. A new feature on object outlines takes its facets from `selected_facets` (outer faces whole) or
+  `object_facets`, and its type joins `definition_object_surfaces.OBJECT_SURFACE_FEATURES`. A Roller face is no mirror
+  and stays surface: `roller_cut_issues` warns where the solid part of a selected object has a width on it. The films,
+  contacts, electrodes and reduced-model interfaces still take the whole outline (slide film with face_normals any drags
+  on the cut too).  ## Anisotropic stiffness (`stiffness.py`, c_ij entries)
 - Voigt conventions, the Lame fallback per component and the formulations: `stiffness.py` header; which entry
   allocates which arrays: `materials.OPTIONAL_STIFFNESS_SCHEMA`. c11 / c12 / c22 / c66 / c16 / c26 are elastic_waves'
   arrays (its kind / unit / bounds; an allocated c16 / c26 switches its monoclinic kernel on in a shared model).
