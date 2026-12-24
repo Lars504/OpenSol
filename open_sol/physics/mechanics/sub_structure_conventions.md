@@ -1068,6 +1068,15 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   `nonlinear_solid.time_parameters`. Not built: interior supports, prescribed displacements (frames with joints,
   torsion and interior supports: type frame below).
 
+## Thermal strain of beam and frame (`line_thermal.py`, `definition_line_thermal.py`)
+- `solver.temperature` (LineTemperature) holds the thermal_load terms and the injected `temperature_rise`; its
+  resultants (N_th, M_th) travel with the element loads (beam `_cell_loads`: 4 rows; frame: columns 3 to 5 of the (m, 6)
+  loads) into the end vectors, the shown state and `solution_state`. Whatever recovers N or M must subtract them
+  (`ends = K u - f` does); a mode shape shows none.
+- An injection marks `temperature.changed`, not `_dirty`: the stiffness and its factor stay.
+- alpha arrays are optional (allocated when a material sets `alpha`): read them through `material_cells`, 0 otherwise.
+  Frames refuse unequal alpha_xx, alpha_yy, alpha_zz on a member.
+
 ## Frame (type frame; `frame.py`, `definition_frame.py`; 2D plane and 3D space frames on tensor meshes)
 - The members are geometry, not cells: lines / member_table rows in model coordinates [m] (2D: z = 0); the tensor
   mesh only supplies (E, nu, rho) at each element midpoint cell and the window the fields are rasterised on (a cell

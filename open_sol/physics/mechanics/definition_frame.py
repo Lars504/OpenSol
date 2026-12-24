@@ -16,6 +16,9 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, STATIO
 from .definition_beam import _RHO_PARAM, _SETTINGS as _BEAM_SETTINGS, _time_function, resonance_table_feature
 from .definition_buckling import buckling_table_feature
 from .definition_common import background_context, plain_value, solid_study
+from .definition_line_thermal import (EXPANSION_PARAM, EXPANSION_SCHEMA, HEAT_BEAM_THERMAL_STRAIN,
+                                      TEMPERATURE_SLOT_DOC, THERMAL_LOAD_FEATURE, thermal_load_feature,
+                                      validate_expansion)
 from .frame import (DISPLACEMENT_NAMES, DISPLACEMENT_UNITS, FIELD_INFOS, FORCE_NAMES, FORCE_UNITS, MEMBER_KINDS,
                     NEGATIVE_SPRING_CONSEQUENCE, PROBE_COMPONENTS, RELEASES, ROLLER_NORMALS, SECTION_FORCE_NAMES,
                     SECTION_FORCE_UNITS, THEORIES, FrameMarker, FramePhysics, frame_section)
@@ -176,9 +179,19 @@ def _apply_nodal_load(ctx, solver, feature_spec, values, selection):
                           [_time_function(ctx, values[name]) for name in FORCE_NAMES])
 
 
+def _named_members(values, selection):
+    """Drawn members and member features a load selects; None = every member."""
+    return list(selection.objects) + list(values['member_features']) or None
+
+
+def _apply_thermal_load(ctx, solver, feature_spec, values, selection):
+    solver.add_thermal_load(_named_members(values, selection), *(
+        values[name] for name in ('temperature_change', 'temperature_gradient_y', 'temperature_gradient_z')),
+        _time_function(ctx, values['time_factor']))
+
+
 def _apply_member_load(ctx, solver, feature_spec, values, selection):
-    names = list(selection.objects) + list(values['member_features'])
-    solver.add_member_load(names or None, [values[name] for name in ('q_x', 'q_y', 'q_z')],
+    solver.add_member_load(_named_members(values, selection), [values[name] for name in ('q_x', 'q_y', 'q_z')],
                            _time_function(ctx, values['time_factor']))
 
 
@@ -270,6 +283,10 @@ def _support_feature(kind, label, summary, held_text, params=()):
                        grids=(TENSOR_MESH,))
 
 
+_MEMBER_FEATURES_PARAM = Param('member_features', 'names', (), label='Member features',
+                               help='Member / member_table features whose members also carry the load.',
+                               tip='Member groups loaded besides the selected lines.')
+
 _FEATURES = (
     FeatureType('member', 'Members (drawn lines)', 'domain_condition', 'line', params=_SECTION_PARAMS,
                 object_kinds=('line',),
@@ -310,14 +327,29 @@ _FEATURES = (
                               'global +z (0 in 2D models).', tip='Force per length along z (3D).'),
                         _time_param('time_factor', 'Time factor', '1', 'Multiplies q (may use t).',
                                     'Scales the load in time.', default=1.0),
-                        Param('member_features', 'names', (), label='Member features',
-                              help='Member / member_table features whose members also carry the load.',
-                              tip='Member groups loaded besides the selected lines.')),
+                        _MEMBER_FEATURES_PARAM),
                 summary='Applies a uniform force per length on members.',
                 description='Uniform load per length of member (global axes) on the selected drawn members and the '
                             'members of member_features; an empty selection and no member_features: every member. '
                             'Consistent element loads (exact end forces and in-span section forces).',
                 apply=_apply_member_load, grids=(TENSOR_MESH,)),
+    thermal_load_feature(
+        params=(Param('temperature_change', 'float', 0.0, label='Temperature change', unit='K',
+                      help='T minus the temperature free of thermal strain, at the centroid of the section.',
+                      tip='How much hotter the members are than when they were joined.'),
+                Param('temperature_gradient_y', 'float', 0.0, label='Gradient along local y', unit='K/m',
+                      help='dT/dy over the section along the local y axis (2D: in the plane, 90 degrees '
+                           'counterclockwise from the member direction); free curvature dtheta_z/dx = -alpha dT/dy. '
+                           'Truss bars: no effect.',
+                      tip='How much hotter the section gets per metre along its local y axis; the member bows '
+                          'towards the hot side.'),
+                Param('temperature_gradient_z', 'float', 0.0, label='Gradient along local z', unit='K/m',
+                      help='dT/dz along the local z axis (space frames; 0 in 2D models); free curvature dtheta_y/dx = '
+                           '+alpha dT/dz.',
+                      tip='How much hotter the section gets per metre along its local z axis (3D models).')),
+        where='on the selected drawn members and the members of member_features (nothing selected: every member)',
+        target='line', apply=_apply_thermal_load, extra_params=(_MEMBER_FEATURES_PARAM,), object_kinds=('line',),
+        min_entities=0),
     FeatureType('self_weight', 'Self-weight', 'domain_condition', None,
                 params=(Param('g_x', 'float', 0.0, label='Gravity x', unit='m/s^2', help='Gravity along x.',
                               tip='Gravity along x.'),
@@ -429,7 +461,7 @@ def _validate(vctx, physics_spec, settings_values):
                     issues.append(Issue('error', fpath, f"member '{label}' end ({x:.6g}, {y:.6g}) m lies outside the "
                                                         f'domain [0, {size[0]:.6g}] x [0, {size[1]:.6g}] m'))
     groups = {feature.name for feature in members}
-    for feature in _enabled(physics_spec, ('member_load',)):
+    for feature in _enabled(physics_spec, ('member_load', THERMAL_LOAD_FEATURE)):
         values = _feature_values(vctx, physics_spec, feature)
         if values is not None:
             unknown = [name for name in values['member_features'] if name not in groups]
@@ -453,13 +485,14 @@ def _validate(vctx, physics_spec, settings_values):
             issues.append(Issue('error', ('material', material.name),
                                 f"material '{material.name}' has no density rho > 0: the frame's {vctx.study_type} "
                                 'study or self_weight needs the member mass'))
-    return issues
+    return issues + validate_expansion(vctx, physics_spec)
 
 
 def _plane_issues(vctx, physics_spec):
     """2D models: out-of-plane load, spring, gravity and roller values must be 0 / unused."""
     out_of_plane = {'nodal_load': ('F_z', 'M_x', 'M_y'), 'spring_support': ('k_z', 'k_rotation_x', 'k_rotation_y'),
-                    'member_load': ('q_z',), 'self_weight': ('g_z',)}
+                    'member_load': ('q_z',), 'self_weight': ('g_z',),
+                    THERMAL_LOAD_FEATURE: ('temperature_gradient_z',)}
     issues = []
     for feature in physics_spec.features:
         if not feature.enabled:
@@ -570,7 +603,9 @@ FRAME = PhysicsType(
                 '(E A only). Members meeting at ends are one node, a point or member end inside a member splits it; '
                 'joints rigid or pinned (end moment releases by static condensation). Supports fixed / pinned / '
                 'roller and springs at any point of the frame (interior supports), nodal loads, uniform member loads '
-                'and self-weight (time-dependent factors). E, nu, rho from the material of the cell at each element '
+                'and self-weight (time-dependent factors), temperature changes with gradients over the section '
+                '(thermal_load, or heat through heat_beam_thermal_strain). E, nu, rho, alpha from the material of the '
+                'cell at each element '
                 'midpoint. Studies: stationary, eigenfrequency (consistent mass with torsional and optional rotary '
                 'inertia), linear_buckling (geometric stiffness of the static axial forces, with the torsional term), '
                 'time_dependent (quasi_static, Newmark, generalized-alpha, Rayleigh damping). Outputs: support '
@@ -582,8 +617,10 @@ FRAME = PhysicsType(
                 'shared node, curved members, frames on polar / spherical domains.',
     settings=_SETTINGS,
     features=_FEATURES,
-    material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, _RHO_PARAM),
+    material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, EXPANSION_PARAM, _RHO_PARAM),
     material_schema={'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0},
+    optional_material_schema=dict(EXPANSION_SCHEMA),
+    source_slots=TEMPERATURE_SLOT_DOC,
     output_fields=tuple(FIELD_INFOS.values()),
     supported_studies=(STATIONARY_STUDY, EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, TIME_DEPENDENT_STUDY),
     default_study={'type': STATIONARY_STUDY},
@@ -604,6 +641,7 @@ def _selftest_cases():
 
 
 def register(registry):
-    """The frame type and its self-test loader."""
+    """The frame type, the heat coupling of beams and frames (after the beam) and the self-test loader."""
     registry.register_physics(FRAME)
+    registry.register_coupling(HEAT_BEAM_THERMAL_STRAIN)
     registry.register_selftests(_selftest_cases)

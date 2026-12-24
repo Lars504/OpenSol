@@ -10,7 +10,8 @@ eigenfrequency (consistent mass), linear_buckling (geometric stiffness of the st
 # (f_e its distributed-load vector): N = -s_x - q_x xi h, V = s_y + q_y xi h, M = -s_m + xi h s_y + q_y (xi h)^2 / 2,
 # exact for uniform loads. Fields at the cell centres and probes at any x add the fixed-fixed element bubbles of the
 # uniform cell load (w: q h^4 xi^2 (1 - xi)^2 / (24 E I) + Timoshenko q h^2 xi (1 - xi) / (2 kappa G A); theta: q h^3
-# xi (1 - xi) (1 - 2 xi) / (12 E I); u_x: q_x h^2 xi (1 - xi) / (2 E A)), so they are exact between nodes too.
+# xi (1 - xi) (1 - 2 xi) / (12 E I); u_x: q_x h^2 xi (1 - xi) / (2 E A)), so they are exact between nodes too. A
+# temperature change (line_thermal.py) adds end vectors only, so N and M come out without the free thermal strain.
 # Timoshenko mass and geometric stiffness use the Hermite (Euler-Bernoulli) forms, plus the rotary inertia rho I: exact
 # as h -> 0 up to the rotary-inertia x shear coupling (O(phi (r / L)^2)); the buckling load of a Timoshenko column is
 # the Engesser-type P_E / (1 + P_E / (kappa G A)) only to that order. Supports hold dofs at the ends only (no interior
@@ -27,6 +28,7 @@ from ...core.monitors import FieldProbe
 from ...core.renderer import FieldInfo, PhysicsRenderer
 from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
+from .line_thermal import EXPANSION_ARRAYS, TEMPERATURE_SLOT, LineTemperature, material_cells
 from .plate_shell_dynamics import check_structure_poisson, checked_rayleigh
 
 THEORIES = ('euler_bernoulli', 'timoshenko')
@@ -172,6 +174,7 @@ class BeamPhysics(PhysicsSolver):
         self._point_loads = []  # (x [m], F_x(t), F_y(t), M_z(t))
         self._loads = []        # end and point loads as (unit vector, value(t)), built by _assemble
         self._distributed = []  # (q_x per cell, q_y per cell, factor(t)) [N/m]
+        self.temperature = LineTemperature()
         self.probes = []        # (FieldProbe, x [m])
         self.eigen_solve = None
         self.selected_resonance = None
@@ -191,8 +194,15 @@ class BeamPhysics(PhysicsSolver):
         self._assemble()
 
     def materials_changed(self, names) -> None:
-        if set(names) & set(self.material_schema):
+        if set(names) & {*self.material_schema, *EXPANSION_ARRAYS}:
             self._dirty = True
+
+    def inject_source(self, name, array) -> None:
+        """temperature_rise [K], a full-grid array (the window is read): added to the thermal_load features from the
+        next solve or time step on (the stiffness stays)."""
+        if name != TEMPERATURE_SLOT:
+            raise KeyError(f"{self._label()} has no source '{name}'")
+        self.temperature.inject(self._label(), np.asarray(to_host(array))[self._window])
 
     def dt_limit(self) -> float:
         return self.time_step if self.stepping else math.inf
@@ -206,8 +216,8 @@ class BeamPhysics(PhysicsSolver):
         t = 0.0 if t is None else float(t)
         finite = dt is not None and math.isfinite(dt)
         if not finite or not self.stepping:
-            quasi_static_step(t, dt, self._dirty or not self._solved, lambda: self._static_solve(t),
-                              self._record_probes)
+            quasi_static_step(t, dt, self._dirty or self.temperature.changed or not self._solved,
+                              lambda: self._static_solve(t), self._record_probes)
             return
         if not dt > 0.0:
             raise ValueError(f'{self._label()}: a time step needs dt > 0, got {dt}')
@@ -233,15 +243,16 @@ class BeamPhysics(PhysicsSolver):
     def solution_state(self, materials=False) -> dict:
         if not self._solved:
             return {}
-        return {'shown': self._shown_u.copy(), 'factor': self._shown_factor, 'u': self._u.copy(),
-                'v': self._v.copy(), 'reaction': self._reaction.copy(), 'time': self.time}
+        return {'shown': self._shown_u.copy(), 'factor': self._shown_factor,
+                'loads': tuple(load.copy() for load in self._shown_loads), 'u': self._u.copy(), 'v': self._v.copy(),
+                'reaction': self._reaction.copy(), 'time': self.time}
 
     def restore_solution(self, state) -> None:
         if not state:
             return
         self._u, self._v, self._reaction = state['u'].copy(), state['v'].copy(), state['reaction'].copy()
         self.time = state['time']
-        self._show(state['shown'], state['time'], state['factor'])
+        self._show(state['shown'], state['time'], state['factor'], state['loads'])
 
     # --- features --------------------------------------------------------------
 
@@ -302,15 +313,25 @@ class BeamPhysics(PhysicsSolver):
         """Load per length (q_x, q_y) [N/m] per window cell (full-grid arrays or numbers) on the masked cells, times
         factor(t) (callable or number)."""
         cells = np.asarray(to_host(mask), dtype=bool)[self._window].reshape(-1)
-        loads = []
-        for value in (q_x, q_y):
-            array = np.asarray(to_host(value), dtype=np.float64)
-            array = array[self._window].reshape(-1) if array.ndim else np.full(self.n_cells, float(array))
-            if not np.all(np.isfinite(array[cells])):
-                raise ValueError(f'{self._label()}: a distributed load is not finite on a selected cell')
-            loads.append(np.where(cells, array, 0.0))
-        self._distributed.append((loads[0], loads[1], _callable(factor)))
+        q_x, q_y = (self._cell_values(value, cells, 'load') for value in (q_x, q_y))
+        self._distributed.append((q_x, q_y, _callable(factor)))
         self._dirty = True
+
+    def add_thermal_load(self, mask, change, gradient, factor) -> None:
+        """Temperature change [K] at the centroid and its gradient dT/dy [K/m] through the depth per window cell
+        (full-grid arrays or numbers) on the masked cells, times factor(t) (callable or number)."""
+        cells = np.asarray(to_host(mask), dtype=bool)[self._window].reshape(-1)
+        change, gradient = (self._cell_values(value, cells, 'temperature') for value in (change, gradient))
+        self.temperature.terms.append((change, gradient, np.zeros(self.n_cells), _callable(factor)))
+        self._dirty = True
+
+    def _cell_values(self, value, cells, what) -> np.ndarray:
+        """Float64 (n_cells,) of a full-grid array or number, 0 off the bool window cells."""
+        array = np.asarray(to_host(value), dtype=np.float64)
+        array = array[self._window].reshape(-1) if array.ndim else np.full(self.n_cells, float(array))
+        if not np.all(np.isfinite(array[cells])):
+            raise ValueError(f'{self._label()}: a distributed {what} is not finite on a selected cell')
+        return np.where(cells, array, 0.0)
 
     def add_probe(self, x, component) -> FieldProbe:
         if component not in FIELD_INFOS:
@@ -358,6 +379,8 @@ class BeamPhysics(PhysicsSolver):
         else:
             self.shear_stiffness = np.full(self.n_cells, math.inf)
             self.phi = np.zeros(self.n_cells)
+        self.temperature.bind(material_cells(self.domain, EXPANSION_ARRAYS[0], self._window).reshape(-1),
+                              self.axial_stiffness, 0.0, self.bending_stiffness)
         phi = self.phi
         stiffness = np.zeros((self.n_cells, 6, 6))
         axial = self.axial_stiffness / h
@@ -447,26 +470,25 @@ class BeamPhysics(PhysicsSolver):
     # --- loads --------------------------------------------------------------------
 
     def _cell_loads(self, t, scale=1.0):
-        """(q_x, q_y) per cell [N/m] at time t."""
+        """Per cell at time t: (q_x, q_y) [N/m] and the thermal N_th [N], M_th [N m] of line_thermal."""
         q_x, q_y = np.zeros(self.n_cells), np.zeros(self.n_cells)
         for load_x, load_y, factor in self._distributed:
             value = scale * float(factor(t))
             q_x += value * load_x
             q_y += value * load_y
-        return q_x, q_y
-
-    def _element_loads(self, q_x, q_y) -> np.ndarray:
-        """(n_cells, 6) consistent element vectors of uniform cell loads (exact for both theories)."""
-        return self._element_loads_of(q_x, q_y, self.lengths)
+        thermal = self.temperature.resultants(t)
+        if thermal is None:
+            return q_x, q_y, np.zeros(self.n_cells), np.zeros(self.n_cells)
+        return q_x, q_y, thermal[:, 0], thermal[:, 2]
 
     def _external(self, t):
-        """(full load vector (n_dofs,), (q_x, q_y) per cell) at time t."""
+        """(full load vector (n_dofs,), _cell_loads(t)) at time t."""
         loads = np.zeros(self.n_dofs)
         for unit, value in self._loads:
             loads += float(value(t)) * unit
-        q_x, q_y = self._cell_loads(t)
-        np.add.at(loads, self.element_dofs, self._element_loads(q_x, q_y))
-        return loads, (q_x, q_y)
+        cell_loads = self._cell_loads(t)
+        np.add.at(loads, self.element_dofs, self._element_loads(*cell_loads, self.lengths))
+        return loads, cell_loads
 
     # --- solves -------------------------------------------------------------------
 
@@ -643,7 +665,7 @@ class BeamPhysics(PhysicsSolver):
     def _show(self, displacement, t, factor, cell_loads=None):
         """Show a displacement over every dof with its cell loads (None: unloaded, e.g. a mode shape)."""
         self._shown_u = np.array(displacement, dtype=np.float64)
-        self._shown_loads = cell_loads if cell_loads is not None else (np.zeros(self.n_cells), np.zeros(self.n_cells))
+        self._shown_loads = cell_loads if cell_loads is not None else tuple(np.zeros((4, self.n_cells)))
         self._shown_factor = factor
         self._shown_time = t
         self._outputs = None
@@ -651,28 +673,29 @@ class BeamPhysics(PhysicsSolver):
     def _section_forces(self, displacement, cell_loads, xi, elements=None) -> dict:
         """{field: values} at xi of every element (or `elements`), module header formulas."""
         elements = np.arange(self.n_cells) if elements is None else np.asarray(elements)
-        q_x, q_y = (np.asarray(load)[elements] for load in cell_loads)
+        q_x, q_y, axial, moment = (np.asarray(load)[elements] for load in cell_loads)
         h = self.lengths[elements]
         local = displacement[self.element_dofs[elements]]
         ends = np.einsum('mij,mj->mi', self.element_stiffness[elements], local)
-        ends -= self._element_loads_of(q_x, q_y, h)
+        ends -= self._element_loads(q_x, q_y, axial, moment, h)
         xi = np.asarray(xi, dtype=np.float64)
         x = xi * h
         return {'axial_force': -ends[:, 0] - q_x * x, 'shear_force': ends[:, 1] + q_y * x,
                 'bending_moment': -ends[:, 2] + x * ends[:, 1] + 0.5 * q_y * x * x}
 
     @staticmethod
-    def _element_loads_of(q_x, q_y, h) -> np.ndarray:
-        """(m, 6) element vectors of uniform loads q_x, q_y on elements of lengths h."""
-        return np.stack([q_x * h / 2, q_y * h / 2, q_y * h ** 2 / 12, q_x * h / 2, q_y * h / 2, -q_y * h ** 2 / 12],
-                        axis=1)
+    def _element_loads(q_x, q_y, axial, moment, h) -> np.ndarray:
+        """(m, 6) element vectors of uniform loads q_x, q_y and thermal resultants N_th, M_th on elements of lengths h
+        (exact for both theories)."""
+        return np.stack([q_x * h / 2 - axial, q_y * h / 2, q_y * h ** 2 / 12 - moment, q_x * h / 2 + axial, q_y * h / 2,
+                         moment - q_y * h ** 2 / 12], axis=1)
 
     def _kinematics(self, displacement, cell_loads, element, xi) -> dict:
         """{u_x, u_y, rotation} at xi of one element, with the cell-load bubbles."""
         axial, values_w, values_theta = self._shape(element, xi)
         local = displacement[self.element_dofs[element]]
         bending = local[[1, 2, 4, 5]]
-        q_x, q_y = (float(load[element]) for load in cell_loads)
+        q_x, q_y = (float(load[element]) for load in cell_loads[:2])
         h = float(self.lengths[element])
         bend = float(self.bending_stiffness[element])
         shear = float(self.shear_stiffness[element])
@@ -688,7 +711,7 @@ class BeamPhysics(PhysicsSolver):
             displacement, loads = self._shown_u, self._shown_loads
             outputs = self._section_forces(displacement, loads, 0.5)
             local = displacement[self.element_dofs]
-            q_x, q_y = loads
+            q_x, q_y = loads[:2]
             h = self.lengths
             shear_term = np.where(np.isfinite(self.shear_stiffness), q_y * h * h / (8.0 * self.shear_stiffness), 0.0)
             phi = self.phi

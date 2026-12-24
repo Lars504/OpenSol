@@ -16,6 +16,8 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, STATIO
 from .beam import END_COLUMNS, FIELD_INFOS, REACTION_COLUMNS, SUPPORT_HOLDS, THEORIES, TIME_INTEGRATIONS, BeamPhysics
 from .definition_buckling import buckling_table_feature
 from .definition_common import DENSITY_PARAM, background_context, plain_value, solid_study
+from .definition_line_thermal import (EXPANSION_PARAM, EXPANSION_SCHEMA, TEMPERATURE_SLOT_DOC, thermal_load_feature,
+                                      validate_expansion)
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 from .plate_shell_dynamics import RAYLEIGH_CONSEQUENCE
 
@@ -138,6 +140,13 @@ def _apply_distributed_load(ctx, solver, feature_spec, values, selection):
                                 _time_function(ctx, values['time_factor']))
 
 
+def _apply_thermal_load(ctx, solver, feature_spec, values, selection):
+    mask = ctx.domain_mask(selection.entities)
+    solver.add_thermal_load(mask, *(ctx.eval_field(values[name], mask)
+                                    for name in ('temperature_change', 'temperature_gradient')),
+                            _time_function(ctx, values['time_factor']))
+
+
 def _apply_probe(ctx, solver, feature_spec, values, selection):
     if len(selection.objects) != 1:
         raise ValueError(f"beam_probe '{feature_spec.name}' needs exactly one point object, got "
@@ -258,6 +267,16 @@ _FEATURES = (
                 description='(q_x, q_y) x time_factor(t) [N/m] on the selected cells; q uses the cell centre value '
                             '(uniform per cell: the outputs include its exact in-cell bending). Several add.',
                 apply=_apply_distributed_load, grids=(TENSOR_MESH,)),
+    thermal_load_feature(
+        params=(Param('temperature_change', 'float', 0.0, label='Temperature change', unit='K', field_dependent=True,
+                      help='T minus the temperature free of thermal strain, at the centroid of the section (may use x; '
+                           'uniform per cell).',
+                      tip='How much hotter the beam is than when it was fitted between its supports.'),
+                Param('temperature_gradient', 'float', 0.0, label='Gradient through the depth', unit='K/m',
+                      field_dependent=True,
+                      help='dT/dy over the section (may use x; uniform per cell); free curvature -alpha dT/dy.',
+                      tip='How much hotter it gets per metre towards the top. A beam that is hotter on top bows up.')),
+        where='on the selected cells', target='domain', apply=_apply_thermal_load),
     FeatureType('beam_probe', 'Beam probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
                 params=(Param('component', 'choice', 'u_y', label='Quantity', choices=tuple(FIELD_INFOS),
                               choice_labels=tuple((name, info.label) for name, info in FIELD_INFOS.items()),
@@ -314,7 +333,7 @@ def _validate(vctx, physics_spec, settings_values):
             issues.append(Issue('error', ('material', material.name),
                                 f"material '{material.name}' has no density rho > 0: the {vctx.study_type} study "
                                 'needs the beam mass'))
-    return issues
+    return issues + validate_expansion(vctx, physics_spec)
 
 
 # ---- factory ----
@@ -373,7 +392,9 @@ BEAM = PhysicsType(
                 'rotation per node; Euler-Bernoulli (Hermite cubic) or Timoshenko (exact two-node interdependent '
                 'interpolation element, shear kappa G A, rotary inertia rho I) with the section (area, second moment) '
                 'as settings and E, nu, rho per cell. Ends supported fixed / pinned / roller; end, point and '
-                'distributed loads (time-dependent). Studies: stationary, eigenfrequency (consistent mass), '
+                'distributed loads (time-dependent); temperature changes with a gradient through the depth '
+                '(thermal_load, or heat through heat_beam_thermal_strain). Studies: stationary, eigenfrequency '
+                '(consistent mass), '
                 'linear_buckling (geometric stiffness of the static axial force) and time_dependent (quasi_static, '
                 'Newmark average acceleration, generalized-alpha, Rayleigh damping). Outputs per cell centre and at '
                 'probes (exact element interpolation with the in-cell bending of uniform loads): u_x, u_y, rotation, '
@@ -381,8 +402,10 @@ BEAM = PhysicsType(
                 'members, joints), 3D beams with torsion, interior supports, large rotations.',
     settings=_SETTINGS,
     features=_FEATURES,
-    material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, _RHO_PARAM),
+    material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, EXPANSION_PARAM, _RHO_PARAM),
     material_schema={'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0},
+    optional_material_schema=dict(EXPANSION_SCHEMA),
+    source_slots=TEMPERATURE_SLOT_DOC,
     output_fields=tuple(FIELD_INFOS.values()),
     supported_studies=(STATIONARY_STUDY, EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, TIME_DEPENDENT_STUDY),
     default_study={'type': STATIONARY_STUDY},
@@ -399,7 +422,8 @@ BEAM = PhysicsType(
 
 def _selftest_cases():
     from .selftests_beam import BEAM_CASES
-    return BEAM_CASES
+    from .selftests_line_thermal import LINE_THERMAL_CASES   # beam and frame
+    return BEAM_CASES + LINE_THERMAL_CASES
 
 
 def register(registry):
