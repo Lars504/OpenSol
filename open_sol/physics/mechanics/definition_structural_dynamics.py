@@ -12,18 +12,18 @@ from ...core.constants import TRIANGLE_MESH
 from ...core.monitors import probe_result
 from ...model.definition_helpers import merged_materials, uses_time
 from ...model.expressions import Expression, compile_expression, evaluate_scalar
-from ...model.schema import EIGENFREQUENCY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path
+from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue,
+                             Param, feature_path)
 from .definition_common import background_context, plain_value
 from .plate_shell_dynamics import (DYNAMIC_INTEGRATIONS, ENERGY_QUANTITIES, RAYLEIGH_CONSEQUENCE,
                                    TIME_INTEGRATIONS)
 
-DYNAMIC_VISIBLE = (('time_integration', DYNAMIC_INTEGRATIONS),)
 ENERGY_SCALARS_HELP = ('kinetic_energy [J]: v^T M v / 2 (translation and rotary inertia); strain_energy [J]: '
                        'u^T K u / 2 (K with the prestress stiffness when set; layers: plus the work of their initial '
                        'stress, so 0 in the undeformed state; large deflection: of the nonlinear strains); '
                        'total_energy [J]: their sum '
                        '(constant in a free, undamped Newmark run); of the shown state '
-                       '(zero velocity outside the dynamic integrations).')
+                       '(zero velocity outside the dynamic integrations; none for a frequency_response).')
 
 
 def time_settings(what):
@@ -45,11 +45,11 @@ def time_settings(what):
               tip='Numerical damping of the generalized-alpha scheme: 1 none, 0 the most.'),
         Param('rayleigh_alpha', 'float', 0.0, label='Rayleigh mass coefficient', unit='1/s',
               soft_min=0.0, soft_consequence=RAYLEIGH_CONSEQUENCE,
-              visible_if=DYNAMIC_VISIBLE, help='alpha of the damping C = alpha M + beta K.',
+              help='alpha of the damping C = alpha M + beta K (newmark, generalized_alpha, frequency_response).',
               tip='Mass-proportional damping (damps low frequencies).'),
         Param('rayleigh_beta', 'float', 0.0, label='Rayleigh stiffness coefficient', unit='s',
               soft_min=0.0, soft_consequence=RAYLEIGH_CONSEQUENCE,
-              visible_if=DYNAMIC_VISIBLE, help='beta of the damping C = alpha M + beta K.',
+              help='beta of the damping C = alpha M + beta K (newmark, generalized_alpha, frequency_response).',
               tip='Stiffness-proportional damping (damps high frequencies).'),
     )
 
@@ -155,8 +155,9 @@ def steps_in_time(settings_values):
 
 
 def mass_issues(vctx, settings_values, what) -> list:
-    """Errors for materials without rho > 0 when the study needs the mass (eigenfrequency, dynamic time_dependent)."""
-    needs_mass = (vctx.study_type == EIGENFREQUENCY_STUDY
+    """Errors for materials without rho > 0 when the study needs the mass (eigenfrequency, frequency_response, dynamic
+    time_dependent)."""
+    needs_mass = (vctx.study_type in (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY)
                   or (vctx.study_type == TIME_DEPENDENT_STUDY
                       and settings_values.get('time_integration') in DYNAMIC_INTEGRATIONS))
     issues = []

@@ -1136,7 +1136,7 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   object outlines hold w only (soft) or everything (clamped): a tangential hold along a slanted outline needs a
   rotated dof pair (not built). Nodes no plate element touches are held (`_unused`).
 - Host scipy, no solver roles: static solves keep one SuperLU factor of K_ff (`plate_shell_dynamics.host_superlu`,
-  BLAS-limited; quasi_static steps reuse it), eigsh shift-invert for modes; the estimates use the 2D SuperLU
+  BLAS-limited; quasi_static steps reuse it), modes by `shift_invert_modes`; the estimates use the 2D SuperLU
   heuristics x 3. `_dirty` (features, materials) drops every kept factor.
 - Singular systems (plate and shell): SuperLU factors a K singular to round-off without complaint and the solve
   returns an arbitrary null-space part, so every `host_superlu` (static, buckling, mass, effective dynamic matrix)
@@ -1145,7 +1145,11 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   PIVOT_FLOOR. That floor is a backstop (the round-off pivot of a free motion grows with the mesh): the static and
   buckling solves first run `_check_rigid_motions` (the 3D solid's Gram rank test per connected part on the held
   dofs, naming the motion). The
-  dynamics and eigen solves skip it (a free body is valid there; the eigen solve refuses omega^2 <= 0). Validation
+  dynamics and eigen solves skip it (a free body is valid there; the eigen solve refuses omega^2 <= 0). Modes
+  (`shift_invert_modes`, both types): at target 0 the pivot floor and negative pivots refuse; at a target > 0 K - sigma
+  M is indefinite and the pivots prove nothing, so the modes' residuals are checked and a target sitting on a mode
+  moves the shift by ~1e-4 (the ranking stays about the target). Never call eigsh without OPinv: scipy would factor
+  the unscaled matrix itself. Validation
   catches the common cases without a mesh: a shell with no hold on some translation (no symmetry face), a plate held
   only by simply_supported on one straight face. Rigid motions in the dof conventions: `_check_rigid_motions`.
 - Prestress (settings N_xx, N_yy, N_xy) is a given uniform membrane force, not solved: its K_sigma (on w only) is in
@@ -1181,6 +1185,31 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Not built: contact (a closing gap ends the run; a valve that closes is the port's `valve`), inertia of the fluid,
   compressible film, films on both sides, a film under the shell or membrane types, flow around bodies in a wide
   channel (no FEM flow in the project: `physics/fluid/sub_structure_conventions.md`, "Triangles / cuDSS").
+
+## Driven vibration of plate and shell (`plate_shell_response.py`, `definition_plate_shell_response.py`)
+- The mixin `FrequencyResponse` holds the study hooks, the records and one kept `frequency_response.HarmonicSystem`
+  (runtime None, congruently scaled); equation, loss and what is left out of the shown moments: module header. The two
+  solvers only give `_response_operators` (K, L, f), `_show_response`, `_response_charge`; a new effect goes there,
+  never into a second harmonic system.
+- Constant and driving parts: every load, coupled load and layer `voltage` at t = 0 is an amplitude; film stress,
+  temperature, `bias_voltage` and loads ticked `constant_load` (shell) are not and enter only through the tangent
+  stiffness (plate: its prestress settings; shell: prestressed_modes, large_deflection). `Conditions.driven` marks the
+  drive's values: a new part of the initial stress must decide its side in `LayerStack.conditions` /
+  `drive_conditions` and in `LaminateSection.initial_resultants` / `stress`, or the drive carries a constant.
+  `_constant_terms` runs parallel to the shell's `_load_terms`: append to both.
+- Losses: `mechanical_loss_factor` of the drawn material, `loss_factor` per layer; `LaminateSection.loss_section` is
+  first order in eta for D* and H (exact for one eta). L is assembled from the loss moduli by the stiffness code itself
+  (`mitc3_blocks`, `ShellElements`), so a new stiffness term needs its loss twin. The modes and time steps do not read
+  the loss factor. The geometric stiffness is lossless, but Rayleigh beta multiplies it.
+- The shown state is Re u with `shown_response` (Im u, frequency) next to it; every other `_show` clears it. Support,
+  layer_charge results switch to complex tables on it; energies are not given. With large_deflection the shown vector is
+  linearised about `_u`, the static state of the constant parts. plate_probe / shell_probe / energy_monitor record
+  nothing (warned): frequency_probe does.
+- An undamped pencil factors real; on a resonance the residual of the solve against the load is the error of the
+  amplitude and refuses above RESIDUAL_LIMIT. Reduced sweeps report their own residual instead.
+- base_acceleration is an ordinary load -M a in every study, displacements relative to the supports.
+- Not built: a driven plate over its fluid film (error), prescribed motion of single edges, dielectric loss, complex
+  (damped) eigenmodes, noise.
 
 ## Shell (type shell; `shell.py`, `definition_shell.py`; flat facets on a mapped surface)
 - The 2D triangle mesh is a parameter domain mapped onto the surface (`surface_points` / `surface_frames`: 'flat', a

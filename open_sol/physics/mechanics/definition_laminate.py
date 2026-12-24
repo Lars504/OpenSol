@@ -12,7 +12,8 @@ from ...core.backend import to_host
 from ...core.constants import TRIANGLE_MESH
 from ...coupling.coupling_term import CouplingTerm
 from ...coupling.index_terms import after_source_step, physics_and_type
-from ...model.schema import EIGENFREQUENCY_STUDY, CouplingType, FeatureType, Issue, Param, feature_path
+from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, CouplingType, FeatureType, Issue, Param,
+                             feature_path)
 from .coupling import make_temperature_rise_transform
 from .definition_common import plain_value
 from .definition_structural_dynamics import TIME_FACTOR_PARAM, time_function
@@ -133,6 +134,11 @@ _LAYER_PARAMS = (
           tip='Built-in stress across the first axis; empty uses the same value.'),
     Param('stress_12', 'float', 0.0, label='Film shear stress', unit='Pa', help='Built-in shear stress in layer axes.',
           tip='Built-in shear stress; normally 0.'),
+    Param('loss_factor', 'float', None, label='Mechanical loss factor', unit='1', min=0.0, optional=True,
+          help='frequency_response study: structural loss factor eta of the layer, its elastic stiffness times (1 + j '
+               'eta). Empty: the mechanical_loss_factor of the material the layer is made of (0 for constants entered '
+               'here).',
+          tip='Damping of this layer as a fraction of its stiffness. Used only by the frequency response study.'),
     Param('piezoelectric', 'choice', 'none', label='Piezoelectric data', choices=('none', 'd31', 'e31_f'),
           choice_labels=(('none', 'None'), ('d31', 'Strain per field (d31)'),
                          ('e31_f', 'Stress per field (e31,f of a film)')),
@@ -155,8 +161,15 @@ _LAYER_PARAMS = (
     Param('voltage', 'float', 0.0, label='Voltage (top minus bottom)', unit='V', time_dependent=True,
           visible_if=_PIEZO,
           help='V = potential of the top face minus that of the bottom face (may use t): E_3 = -V / thickness, so with '
-               'd_31 < 0 a positive voltage stretches the layer.',
-          tip='Voltage of the top electrode relative to the bottom one.'),
+               'd_31 < 0 a positive voltage stretches the layer. frequency_response: the amplitude (at t = 0) of the '
+               'harmonic drive, phase 0.',
+          tip='Voltage of the top electrode relative to the bottom one. In a frequency response study it is the '
+              'amplitude of the alternating voltage.'),
+    Param('bias_voltage', 'float', 0.0, label='Constant bias voltage', unit='V', visible_if=_PIEZO,
+          help='Constant voltage added to `voltage` in every study; in a frequency_response it does not drive but '
+               'prestresses the section (shell with prestressed_modes or large_deflection).',
+          tip='A dc voltage on top of the voltage above. In a frequency response study it stays constant while the '
+              'other one oscillates.'),
     Param('relative_permittivity', 'float', 1.0, label='Relative permittivity', unit='1', min=0.0, min_exclusive=True,
           visible_if=_PIEZO,
           help='epsilon_33 / epsilon_0 at constant in-plane strain, read by layer_charge only (from the stress-free '
@@ -173,13 +186,14 @@ def _spec_material(spec, name):
 
 
 def _material_constants(spec, name, parameters) -> dict:
-    """{'youngs_modulus', 'poisson_ratio', 'rho', 'alpha': float} of a model material; ValueError when E or nu is
-    missing or one of them is no constant."""
+    """{'youngs_modulus', 'poisson_ratio', 'rho', 'alpha', 'mechanical_loss_factor': float} of a model material;
+    ValueError when E or nu is missing or one of them is no constant."""
     from ...materials import effective_material_data   # open_sol.materials imports physics packages
     material = _spec_material(spec, name)
     properties, _ = effective_material_data(material.library, material.properties, material.dispersion)
     constants = {}
-    for key, required in (('youngs_modulus', True), ('poisson_ratio', True), ('rho', False), ('alpha', False)):
+    for key, required in (('youngs_modulus', True), ('poisson_ratio', True), ('rho', False), ('alpha', False),
+                          ('mechanical_loss_factor', False)):
         raw = properties.get(key)
         if raw is None and required:
             raise ValueError(f"material '{name}' has no {key}")
@@ -205,12 +219,17 @@ def _layer(spec, name, values, parameters, cells, voltage) -> Layer:
     """laminate.Layer of the resolved values of a layer feature."""
     source = values['constants']
     elastic, rho, expansion = None, None, _pair(values['alpha_1'], values['alpha_2'])
+    loss = values['loss_factor']
+    if loss is None and source != 'drawn':
+        loss = 0.0
     if source == 'material':
         if not values['layer_material']:
             raise ValueError(f"layer '{name}' names no layer_material")
         constants = _material_constants(spec, values['layer_material'], parameters)
         elastic = _isotropic(constants['youngs_modulus'], constants['poisson_ratio'])
         rho, expansion = constants['rho'], (constants['alpha'],) * 2
+        if values['loss_factor'] is None:
+            loss = constants['mechanical_loss_factor']
     elif source == 'isotropic':
         elastic, rho = _isotropic(values['E'], values['nu']), values['rho']
     elif source == 'orthotropic':
@@ -223,7 +242,8 @@ def _layer(spec, name, values, parameters, cells, voltage) -> Layer:
         piezo, coefficients = 'stress', _pair(values['e_31f'], values['e_32f'])
     return Layer(name, cells, values['thickness'], elastic, rho, math.radians(values['angle']), expansion,
                  (*_pair(values['stress_1'], values['stress_2']), values['stress_12']), piezo, coefficients,
-                 voltage if piezo else None, values['relative_permittivity'])
+                 voltage if piezo else None, values['relative_permittivity'],
+                 values['bias_voltage'] if piezo else 0.0, loss)
 
 
 def _cells(ctx, selection):
@@ -274,10 +294,12 @@ _CHARGE_UNITS = {'voltage': 'V', 'charge': 'C', 'capacitance_blocked': 'F', 'cap
 
 
 def _apply_layer_charge(ctx, solver, feature_spec, values, selection):
-    return str(values['layer'])
+    return solver.record_layer_charge(str(values['layer']))
 
 
 def _layer_charge_result(session, solver, layer, feature_spec, options):
+    if solver.shown_response is not None:
+        return solver.response_charges(layer)
     charge = solver.layer_charge(layer)
     names = [name for name in _CHARGE_UNITS if name in charge]
     return {'kind': 'table', 'columns': ['layer', *names], 'units': ['', *(_CHARGE_UNITS[name] for name in names)],
@@ -434,10 +456,13 @@ def initial_stress_sources(vctx, physics_spec) -> list:
         value = (params or {}).get(name)
         return value is not None and plain_value(value, vctx.parameters) != 0.0
     sources = []
+    # a frequency_response reads `voltage` as its drive
+    voltages = ('bias_voltage',) if vctx.study_type == FREQUENCY_RESPONSE_STUDY else ('voltage', 'bias_voltage')
     for layer in _enabled(physics_spec, LAYER_FEATURE):
         params = layer.params or {}
         if (any(set_value(params, name) for name in ('stress_1', 'stress_2', 'stress_12'))
-                or (params.get('piezoelectric', 'none') != 'none' and set_value(params, 'voltage'))):
+                or (params.get('piezoelectric', 'none') != 'none'
+                    and any(set_value(params, name) for name in voltages))):
             sources.append(layer.name)
     sources += [feature.name for feature in _enabled(physics_spec, 'thermal_load')]
     sources += [coupling.name for coupling in vctx.spec.couplings
@@ -450,7 +475,9 @@ def in_plane_note(vctx, physics_spec) -> list:
     sources = initial_stress_sources(vctx, physics_spec)
     if not sources:
         return []
-    modes = (', and the natural frequencies do not see it at all' if vctx.study_type == EIGENFREQUENCY_STUDY else '')
+    unseen = {EIGENFREQUENCY_STUDY: 'the natural frequencies do',
+              FREQUENCY_RESPONSE_STUDY: 'the frequency response does'}
+    modes = f', and {unseen[vctx.study_type]} not see it at all' if vctx.study_type in unseen else ''
     return [Issue('info', ('physics', physics_spec.name),
                   f"the initial stress of {', '.join(sources)} bends the plate, whose edges move freely in the plane "
                   f'(only the prestress settings act as an in-plane force){modes}. For a film stretched between held '
@@ -551,7 +578,10 @@ def layer_features(what) -> tuple:
                         'capacitance_blocked [F] (held strain); in linear static runs also capacitance [F] (free to '
                         'deform as supported) and open_circuit_voltage [V]: the voltage at which the charge would be 0 '
                         'under the same loads. D_3 = e_31,f strain_1 + e_32,f strain_2 + permittivity E_3 at the '
-                        'middle of the layer, strain without its thermal part; no pyroelectric charge.',
+                        'middle of the layer, strain without its thermal part; no pyroelectric charge. '
+                        'frequency_response: the complex amplitudes per frequency instead, charge_re / charge_im [C] '
+                        'and, when the voltage of this layer drives, the admittance j omega charge / voltage [S] '
+                        '(no dielectric loss).',
             apply=_apply_layer_charge, result=_layer_charge_result, validate=_validate_layer_charge,
             grids=(TRIANGLE_MESH,)),
         *((_DEPOSITION_FEATURE,) if what == 'plate' else ()),

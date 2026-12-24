@@ -31,6 +31,10 @@ a blanket stack deposited layer by layer (blanket_states). Host numpy, float64, 
 # Electrode charge of a piezoelectric layer (its top electrode): D3 = e . (eps - alpha dT) + eps_33 E3 averaged over the
 # layer, q = -int D3 dA (+ eps_33 A / h V for a blocked layer); eps_33 at constant in-plane strain. The charge a film
 # stress would add is not included (constant polarisation), nor pyroelectricity.
+# Vibrations at a frequency (plate_shell_response.py): Q -> Q (1 + j eta) per layer gives the loss section int eta Q (1,
+# z, z^2) dz; for D* and H (functions of the whole stack) it is the first order in eta, D*'' = int eta (z - P)^T Q (z -
+# P) dz and H'' = H (int eta S^T G^-1 S dz) H, exact for one eta throughout. The bias voltage, film stress and
+# temperature are constant and belong to the static state; the voltage alone drives.
 import math
 from dataclasses import dataclass
 
@@ -88,7 +92,8 @@ class Layer:
     (E and nu of the drawn material); rho [kg/m^3] or None (drawn material); angle [rad] of its axis 1 from element
     axis 1; expansion (alpha_1, alpha_2) [1/K]; stress (s_1, s_2, s_12) [Pa] of the unstrained layer, all in layer axes;
     piezo '' (none), 'strain' (coefficients d31, d32 [m/V]) or 'stress' (e31,f, e32,f [C/m^2]); voltage callable t ->
-    phi(top) - phi(bottom) [V]; permittivity eps_33 / eps_0 at constant in-plane strain."""
+    phi(top) - phi(bottom) [V]; permittivity eps_33 / eps_0 at constant in-plane strain; bias: constant voltage [V] on
+    top of `voltage`; loss: structural loss factor, None = that of the drawn material."""
     name: str
     cells: np.ndarray
     thickness: float
@@ -101,19 +106,23 @@ class Layer:
     coefficients: tuple = (0.0, 0.0)
     voltage: object = None
     permittivity: float = 1.0
+    bias: float = 0.0
+    loss: float | None = None
 
 
 @dataclass(frozen=True, eq=False)
 class Conditions:
     """The values the initial stress depends on at one time: a voltage [V] per layer, the temperature change [K] on the
-    drawn surface and its gradient along +z [K/m] per mesh element (None: 0)."""
+    drawn surface and its gradient along +z [K/m] per mesh element (None: 0). driven: the amplitudes of a harmonic
+    drive, so without film stress and the given in-plane force of a plate (both constant)."""
     voltages: tuple
     temperature: np.ndarray | None = None
     gradient: np.ndarray | None = None
+    driven: bool = False
 
     def copied(self):
         return Conditions(self.voltages, *(None if values is None else values.copy()
-                                           for values in (self.temperature, self.gradient)))
+                                           for values in (self.temperature, self.gradient)), self.driven)
 
 
 class LayerStack:
@@ -154,7 +163,8 @@ class LayerStack:
     def add(self, layer) -> Layer:
         cells = np.asarray(to_host(layer.cells), dtype=bool).reshape(-1)
         numbers = (layer.thickness, layer.angle, *layer.expansion, *layer.stress, *layer.coefficients,
-                   layer.permittivity, *(layer.elastic or ()), *(() if layer.rho is None else (layer.rho,)))
+                   layer.permittivity, layer.bias, *(layer.elastic or ()),
+                   *(value for value in (layer.rho, layer.loss) if value is not None))
         if cells.size != self.n_elements or not cells.any():
             raise ValueError(f"layer '{layer.name}' covers no element")
         if not all(math.isfinite(float(value)) for value in numbers) or not layer.thickness > 0.0:
@@ -165,6 +175,8 @@ class LayerStack:
             raise ValueError(f"layer '{layer.name}': unknown piezoelectric data {layer.piezo!r}")
         if layer.rho is not None and layer.rho < 0.0:
             raise ValueError(f"layer '{layer.name}': rho must be >= 0")
+        if layer.loss is not None and layer.loss < 0.0:
+            raise ValueError(f"layer '{layer.name}': the loss factor must be >= 0")
         if layer.elastic is not None:
             e1, e2, nu12, g12, g13, g23 = layer.elastic
             try:
@@ -196,9 +208,19 @@ class LayerStack:
             return
         self.injected, self.changed = values, True
 
-    def conditions(self, t) -> Conditions:
+    def drive_conditions(self, t) -> Conditions:
+        """The voltages at t as amplitudes of a harmonic drive (the bias voltages, film stresses and temperatures are
+        constant: conditions(t, driven=False))."""
+        return Conditions(self._voltages(t), driven=True)
+
+    def _voltages(self, t) -> tuple:
+        return tuple(0.0 if layer.voltage is None else float(layer.voltage(t)) for layer in self.layers)
+
+    def conditions(self, t, driven=True) -> Conditions:
+        """The values at t; driven False: without the voltages that drive a harmonic response (their bias stays)."""
         self.changed = False
-        voltages = tuple(0.0 if layer.voltage is None else float(layer.voltage(t)) for layer in self.layers)
+        voltages = self._voltages(t) if driven else (0.0,) * len(self.layers)
+        voltages = tuple(voltage + layer.bias for voltage, layer in zip(voltages, self.layers))
         temperature = None if self.injected is None else self.injected.copy()
         gradient = None
         for load_temperature, load_gradient, factor in self.thermal_loads:
@@ -220,7 +242,27 @@ class _Piece:
     (m, 3, 3) and G (m, 2, 2) in element axes, density (m,), thermal stress per kelvin Q alpha (m, 3), film stress (3,),
     the piezoelectric e (m, 3) of stress = -e E3, the thermal strain per kelvin (3,)."""
     __slots__ = ('name', 'number', 'present', 'z0', 'z1', 'stiffness', 'shear', 'density', 'thermal', 'residual',
-                 'coupling', 'expansion', 'permittivity', 'piezo')
+                 'coupling', 'expansion', 'permittivity', 'piezo', 'loss')
+
+
+@dataclass(frozen=True, eq=False)
+class LossSection:
+    """Imaginary parts of the section stiffnesses (module header): membrane, coupling, bending, reduced (D*) (m, 3, 3)
+    and shear (m, 2, 2)."""
+    membrane: np.ndarray
+    coupling: np.ndarray
+    bending: np.ndarray
+    reduced: np.ndarray
+    shear: np.ndarray
+
+    @property
+    def shear_modulus_thickness(self) -> np.ndarray:
+        return _shear_modulus_thickness(self.membrane)
+
+
+def _shear_modulus_thickness(a) -> np.ndarray:
+    """(m,) rotation-invariant in-plane G h of a membrane stiffness (m, 3, 3) (isotropic: exactly G h)."""
+    return (a[:, 0, 0] + a[:, 1, 1] - 2.0 * a[:, 0, 1]) / 8.0 + 0.5 * a[:, 2, 2]
 
 
 def _moments(piece):
@@ -308,17 +350,24 @@ class LaminateSection:
             constants = local @ constants
         piece.coupling = np.broadcast_to((constants if layer.piezo else np.zeros(3)) @ rotation, shape)
         piece.permittivity = EPS0 * float(layer.permittivity)
+        piece.loss = layer.loss
         piece.z1 = np.where(present, float(layer.thickness), 0.0)
         return piece
 
     def _shear_stiffness(self) -> np.ndarray:
         """H (m, 2, 2) of the module header."""
+        return np.linalg.inv(self._shear_compliance())
+
+    def _shear_compliance(self, factors=None) -> np.ndarray:
+        """int S^T G^-1 S dz (m, 2, 2), symmetric; factors [(m,) per piece]: its integrand times them."""
         curvature = np.linalg.inv(self.reduced)
         running = np.zeros((self.m, 3, 3))   # int_bottom^z0 Q (z - P) dz
         compliance = np.zeros((self.m, 2, 2))
-        for piece in self.pieces:
+        for index, piece in enumerate(self.pieces):
             height = piece.z1 - piece.z0
             flexibility = np.linalg.inv(piece.shear)
+            if factors is not None:
+                flexibility = factors[index][:, None, None] * flexibility
             for point, weight in zip(_GAUSS_POINTS, _GAUSS_WEIGHTS):
                 rise = 0.5 * height * (1.0 + point)
                 first = rise * (piece.z0 + 0.5 * rise)   # int_z0^(z0 + rise) z dz
@@ -331,13 +380,30 @@ class LaminateSection:
             _, first, _ = _moments(piece)
             running += (first[:, None, None] * piece.stiffness
                         - height[:, None, None] * (piece.stiffness @ self.neutral))
-        return np.linalg.inv(0.5 * (compliance + np.swapaxes(compliance, 1, 2)))
+        return 0.5 * (compliance + np.swapaxes(compliance, 1, 2))
 
     @property
     def shear_modulus_thickness(self) -> np.ndarray:
-        """(m,) rotation-invariant in-plane G h of A (isotropic: exactly G h): the drilling penalty's scale."""
-        a = self.membrane
-        return (a[:, 0, 0] + a[:, 1, 1] - 2.0 * a[:, 0, 1]) / 8.0 + 0.5 * a[:, 2, 2]
+        """In-plane G h of A: the drilling penalty's scale."""
+        return _shear_modulus_thickness(self.membrane)
+
+    def loss_section(self, drawn):
+        """LossSection of the loss factors, drawn (m,) that of the drawn material on the elements (module header); None
+        when every one is 0."""
+        factors = [drawn if piece.loss is None else np.full(self.m, piece.loss) for piece in self.pieces]
+        if not any(np.any(factor[piece.present]) for factor, piece in zip(factors, self.pieces)):
+            return None
+        membrane, coupling, bending = (np.zeros((self.m, 3, 3)) for _ in range(3))
+        for piece, factor in zip(self.pieces, factors):
+            for total, weight in zip((membrane, coupling, bending), _moments(piece)):
+                total += (weight * factor)[:, None, None] * piece.stiffness
+        turned = np.swapaxes(self.neutral, 1, 2)
+        mixed = coupling @ self.neutral
+        reduced = bending - mixed - np.swapaxes(mixed, 1, 2) + turned @ membrane @ self.neutral
+        shear = self.shear @ self._shear_compliance(factors) @ self.shear
+        bare = ~self.covered   # the homogeneous elements: their stiffness is not that of the equilibrium stress
+        shear[bare] = drawn[bare, None, None] * self.shear[bare]
+        return LossSection(membrane, coupling, bending, reduced, shear)
 
     @property
     def unsymmetric(self) -> bool:
@@ -362,7 +428,10 @@ class LaminateSection:
 
     def initial_resultants(self, conditions) -> tuple:
         """(N0 (m, 3) [N/m], M0 (m, 3) [N]) of film stress, thermal strain and voltages."""
-        force, moment = self._film_force.copy(), self._film_moment.copy()
+        if conditions.driven:
+            force, moment = np.zeros((self.m, 3)), np.zeros((self.m, 3))
+        else:
+            force, moment = self._film_force.copy(), self._film_moment.copy()
         thermal = conditions.temperature is not None or conditions.gradient is not None
         temperature, gradient = self._thermal(conditions) if thermal else (None, None)
         for piece in self.pieces:
@@ -417,7 +486,8 @@ class LaminateSection:
     def plate_initial_moment(self, conditions, prestress) -> np.ndarray:
         """(m, 3) moment at kappa = 0 of a section carrying the in-plane force prestress (3,) in z = 0."""
         force, moment = self.initial_resultants(conditions)
-        return moment + np.einsum('mij,mj->mi', np.swapaxes(self.neutral, 1, 2), np.asarray(prestress) - force)
+        given = np.zeros(3) if conditions.driven else np.asarray(prestress)
+        return moment + np.einsum('mij,mj->mi', np.swapaxes(self.neutral, 1, 2), given - force)
 
     def plate_strain(self, curvature, conditions, prestress) -> np.ndarray:
         """(m, 3) eps0 of that section; conditions None: of a mode shape (no initial stress, no prestress)."""
@@ -425,7 +495,8 @@ class LaminateSection:
         if conditions is None:
             return strain
         force, _ = self.initial_resultants(conditions)
-        return strain + np.einsum('mij,mj->mi', self.compliance, np.asarray(prestress) - force)
+        given = np.zeros(3) if conditions.driven else np.asarray(prestress)
+        return strain + np.einsum('mij,mj->mi', self.compliance, given - force)
 
     # --- stress recovery -----------------------------------------------------------
 
@@ -436,7 +507,9 @@ class LaminateSection:
         stress = np.einsum('mij,mj->mi', piece.stiffness, strain + z[:, None] * curvature)
         if conditions is not None:
             temperature, gradient = self._thermal(conditions)
-            stress = stress + piece.residual - (temperature + z * gradient)[:, None] * piece.thermal
+            if not conditions.driven:
+                stress = stress + piece.residual
+            stress = stress - (temperature + z * gradient)[:, None] * piece.thermal
             if piece.piezo:
                 height = np.where(piece.present, piece.z1 - piece.z0, 1.0)
                 stress = stress + (conditions.voltages[piece.number] / height)[:, None] * piece.coupling

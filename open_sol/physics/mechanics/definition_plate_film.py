@@ -9,8 +9,8 @@ from ...core.backend import to_host
 from ...core.constants import TRIANGLE_MESH
 from ...core.memory_estimate import FLOAT64_CSR_ENTRY_BYTES, host_real_lu_bytes
 from ...core.monitors import probe_result
-from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path,
-                             refusal_issue)
+from ...model.schema import (FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue,
+                             Param, feature_path, refusal_issue)
 from .definition_common import plain_value
 from .definition_structural_dynamics import node_values, time_function, time_param
 from .plate_film import (FILM_FIELD_INFOS, FILM_IGNORED, MONITOR_UNITS, PORT_QUANTITIES, PORT_SOURCES, SIDES, VALVES,
@@ -175,6 +175,10 @@ def film_issues(vctx, physics_spec, settings_values) -> list:
             issues.append(Issue('error', path, 'a plate with a fluid_film needs time_integration quasi_static: the '
                                                'moving fluid is usually heavier than the plate, and its inertia is not '
                                                'modelled, so inertia of the plate alone would give wrong vibrations'))
+    elif vctx.study_type == FREQUENCY_RESPONSE_STUDY:
+        issues.append(Issue('error', path, 'a frequency_response of the plate cannot include its fluid_film (the '
+                                           'inertia of the fluid, usually heavier than the plate, is not modelled): '
+                                           'remove the fluid_film features'))
     elif vctx.study_type != STATIONARY_STUDY:
         issues.append(refusal_issue(vctx.spec, path, f'the {vctx.study_type} study of the plate does not include its '
                                                      'fluid_film', FILM_IGNORED))
