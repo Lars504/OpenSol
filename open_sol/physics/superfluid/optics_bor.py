@@ -10,7 +10,7 @@ import numpy as np
 from ...core.constants import TRIANGLE_MESH
 from ...fem.indicators import edge_sides
 from ..mechanics.optomechanics_fem import INTERFACE_DEGREE, bor_optical_samples, element_rule
-from .optics import SurfaceOpticalSamples, ambient_permittivity, film_facets
+from .optics import SurfaceOpticalSamples, ambient_permittivity, film_facets, is_ambient
 
 
 def bor_surface_samples(optical, number, film, solid_elements, eps_helium, eps_ambient, mirror_factor,
@@ -61,3 +61,21 @@ def bor_field_squares(optical, number, elements) -> tuple:
     weights = 2.0 * math.pi * (points[..., 0] - float(layout.axis_x)) * weights
     eps = np.stack([assembly.materials.component(name)[elements] for name in ('r', 'phi', 'z')], axis=-1)
     return (weights * (np.abs(field) ** 2).sum(axis=-1)).sum(axis=1), np.asarray(eps, dtype=np.complex128)
+
+
+def bor_point_fields(optical, number, points, eps_ambient) -> tuple:
+    """optics.fields_at on triangles: points (p, 2) of the drawing plane."""
+    from ...fem.sampling import locator
+    from ..em.fem_bor import electric_field_at, resonance_coefficients
+    assembly, resonance = optical.assembly, optical.eigen_solve.resonances[number - 1]
+    order, layout = int(resonance.azimuthal_order), assembly.layout
+    found = locator(layout.mesh, layout.nedelec.geometry_order).locate(points)
+    materials, elements = assembly.materials, np.maximum(found.element, 0)
+    eps = np.stack([materials.component(name)[elements] for name in ('r', 'phi', 'z')], axis=-1)
+    seen = ((found.element >= 0) & (np.asarray(layout.mesh.pml_faces) == 0)[elements]
+            & ~np.asarray(materials.pec, dtype=bool)[elements] & is_ambient(eps, eps_ambient))
+    field = np.zeros((len(elements), 3), dtype=np.complex128)
+    if seen.any():
+        field[seen] = electric_field_at(assembly, resonance_coefficients(layout, order, resonance.field), order,
+                                        elements[seen], found.reference[seen][:, None])[0][:, 0]
+    return field, seen

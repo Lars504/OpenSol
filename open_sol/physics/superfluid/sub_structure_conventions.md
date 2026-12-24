@@ -190,10 +190,13 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
 - The rows of a have no rate of a: infinite frequencies only, never a slow one.
 - Vibrating solid: `moving_wall` adds the corner shares to B, B_f and Ma; the rows of a in C are a field of their own,
   `MovingWall.lifted_corners` (needed exactly when the film has corners).
-- Light: the pull on a is the average of the pull density over the film elements at the corner
-  (`optomechanics._CornerPull`), the exact dual of the potential of the light there. `errors` compares the height
-  of the arc with the decay of the light, as if the wave were guided at the surface; a result is judged by the corners'
-  share in it.
+- Light: `optomechanics._CornerLight` samples the solved field on the arcs of `CornerHelium.arcs` (pull on a, and its
+  dual, the push `corner_potential`) and below them (shift by the helium at rest): three uses of one weight, change them
+  together. The push enters `solver._fillets`, not `_rest_potential`, which holds V of the light at the walls: whoever
+  wants a corner at rest calls `_fillets`, not `CornerLines.at_rest`. Points in another material than the ambient do not
+  count, `hidden` is their share.
+- A corner on a wall that bends into a blind round hole closes at r = R / 2, but the full hole needs r > 0.56 R (slope
+  R / (2 r) < LARGEST_SLOPE): in between there is no state, `check_feet` says so.
 - Evaporation: the faces under a fillet exchange as if bare (its round surface is smaller than they are, by 2 G r per
   length); the return flow does run along the corner.
 - Without the feature the corners only serve a warning. What does not know them is refused in
@@ -301,7 +304,7 @@ values when called, never at registration.
   in holes, compressible helium, the change of the attraction when the wall bends, joint modes at 0 Hz, a bath temperature from
   a heat physics, the solid deformed by light under the film; planar and 1D films.
 - Helium in inner corners: with vortices, in time, in `mode_nonlinearity`; its own evaporation and heat to the wall; a
-  strain of the solid that opens the corner; light that decays within the fillet (an error above 50 %); corners
+  strain of the solid that opens the corner; the light solved again with this helium; corners
   between a coated and a bare face, planar and 1D films; the way of the flow through the fillet, r^3 pieces where lines
   meet.
 - Helium in the ends of an oval hole that is otherwise open; an optical model that

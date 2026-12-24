@@ -51,15 +51,17 @@ quantum studies, the static deformation of the film by stored light, and the mod
 # one of them and cancel in the other.
 #
 # Helium in inner corners (corners.py "Light"): the change a of its cross-section and the cross-section A at rest are
-# pulled like a thickness, int p_c a ds and int p_c A ds (_CornerPull; forward, counter-propagating, open, closed form),
-# beside the film in g_om, g0 and helium_optical_shift. The static push acts on it through the potential of the static
-# equation: one row block, so that over all waves sum (2 pi g0)^2 / Omega stays the static shift by N photons / 2 N.
+# pulled as the solved field at the round surface and below it says, int p_arc a ds and int p_in A ds (_CornerLight;
+# forward, counter-propagating, open, closed form), beside the film in g_om, g0 and helium_optical_shift. The static
+# push on it is the potential N hbar p_arc / rho (corner_potential), the dual of that pull, so that over all waves
+# sum (2 pi g0)^2 / Omega stays the static shift by N photons / 2 N.
 #
 # Static deformation. The light does not know about the film in its solve, so the light comes first and the film at rest
 # is then solved with mu_opt as a static potential, once: the change of the field by the deformed film is of the order
 # (eps_h - 1) x thickness / decay length and left out. The studies hand over the solved optics between the two solves
 # (solver_hooks.OpticalLoadSolver).
 import math
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -68,7 +70,7 @@ from ...core.backend import to_host
 from ..mechanics.optomechanics import OPTOMECHANICS_TABLE_COLUMNS, OPTOMECHANICS_TABLE_UNITS
 from ..mechanics.optomechanics_open import OPTICAL_NORMALISATIONS, finish_table
 from .optics import (FILM_WAVES, THIN_FILM_ERROR, counter_propagating_coupling, counter_propagating_vacuum_rate,
-                     film_thickness_error, filling_shift, forward_pull, optical_chemical_potential, pull_density,
+                     fields_at, filling_shift, forward_pull, optical_chemical_potential, pull_density,
                      sampled_thickness_error, stored_photon_energy, surface_optical_samples)
 
 FORWARD, COUNTER_PROPAGATING = 'forward', 'counter_propagating'
@@ -84,7 +86,8 @@ DEFORMATION_COLUMNS = (('photon_number', '1'), ('stored_energy', 'J'), ('largest
                        ('largest_potential', 'm^2/s^2'), ('largest_thickening', 'm'), ('largest_thinning', 'm'),
                        ('optical_shift', 'Hz'), ('thickness_error', '1'))
 WEIGHTINGS = ('dissipation', 'strain', 'kinetic')   # = model.definition_quantum.BATH_WEIGHTINGS
-LARGEST_CORNER_ERROR = 0.5                          # of pull or push by thick helium in corners: refused above
+HIDDEN, LARGEST_HIDDEN = 0.1, 0.5                   # share of an arc outside the free space of light: warning, error
+_DEPTHS = 4                                         # Gauss points from the corner to the arc
 FACE_ERROR = 0.02                                   # _face_error from which on a warning follows
 _INSET = 1e-3                                       # x the element size: temperature points lie this far in the solid
 _TWO_PI = 2.0 * math.pi
@@ -267,52 +270,68 @@ def _ratio(value, reference) -> float:
 
 
 # ---- helium in inner corners ----
-class _CornerPull:
-    """The pull of the light on the helium in the inner corners of a film (module header), from SurfaceOpticalSamples at
-    the quadrature points of its static space, every film element in order."""
+class _CornerLight:
+    """The light in the helium of the inner corners (corners.py "Light"): held, a CornerHelium; samples, the
+    SurfaceOpticalSamples of the film in resonance `number` of `optical`; inside False: on the round surface alone."""
 
-    def __init__(self, solver, optical, samples, effective_index=None):
-        self.solver, self.samples = solver, samples
-        self.lines, self.held = solver.corners, solver.corner_helium()
-        if effective_index is None:
-            effective_index = (
-                solid_index(solver, optical) if samples.azimuthal_order is None else
-                abs(samples.azimuthal_order) * samples.wavelength / (_TWO_PI * self.lines.radius[:, None]))
-        self.errors = film_thickness_error(self.held.fillet.arc_height, samples.wavelength, effective_index,
-                                           samples.eps_ambient)                                            # (e, q)
+    def __init__(self, held, optical, number, samples, inside=True):
+        self.held, lines = held, held.lines
+        way, normals, shares = held.arcs()
+        nodes, weights = np.polynomial.legendre.leggauss(_DEPTHS)
+        depths = 0.5 * (1.0 + nodes)
+        self.inner = weights * depths                                       # 2 t dt on [0, 1]; row 0 is the arc itself
+        scales = np.concatenate([[1.0], depths]) if inside else np.ones(1)
+        points = lines.points[:, :, None, None] + scales[:, None, None] * way[:, :, None]             # (e, q, t, a, d)
+        field, seen = fields_at(samples, optical, number, points.reshape(-1, points.shape[-1]))
+        field, seen = field.reshape(points.shape[:-1] + (3,)), seen.reshape(points.shape[:-1])
+        normals = normals[:, None, None]
+        if samples.azimuthal_order is None:
+            along = (normals * field).sum(axis=-1)
+            tangential = field - along[..., None] * normals
+        else:                                                               # normals (r, z), field (r, phi, z)
+            along = normals[..., 0] * field[..., 0] + normals[..., 1] * field[..., 2]
+            tangential = np.stack([normals[..., 0] * field[..., 2] - normals[..., 1] * field[..., 0], field[..., 1]],
+                                  axis=-1)
+        self.samples = replace(samples, tangential=tangential, normal=samples.eps_ambient * along)
+        self.shares = shares[:, None, None] * seen
+        self.hidden = 1.0 - self.shares.sum(axis=-1).min(axis=(1, 2))                                           # (e,)
 
-    def weights(self, scattering=FORWARD, closed=True) -> np.ndarray:
-        """(e, q) int p_c .. ds as numbers per cross-section [rad/s/m^2]: the shift is their sum with a (e, q) [m^2]."""
-        space, counter = self.solver.static_space, scattering == COUNTER_PROPAGATING
+    def _means(self, density) -> tuple:
+        """(e, q) means of densities (e, q, t, a) over the arc and over the helium below it (None without `inside`); 0
+        where no point is seen."""
+        whole = self.shares.sum(axis=-1)
+        rows = (density * self.shares).sum(axis=-1) / np.where(whole > 0.0, whole, 1.0)
+        return rows[..., 0], rows[..., 1:] @ self.inner if rows.shape[-1] > 1 else None
+
+    def pulls(self, scattering=FORWARD, closed=True) -> tuple:
+        """(arc, inside): (e, q) numbers whose sum with a, or A, (e, q) [m^2] is the shift [rad/s]."""
+        counter = scattering == COUNTER_PROPAGATING
         density = pull_density(self.samples, counter_propagating=counter, closed=closed) * (0.5 if counter else 1.0)
-        nodal = space.nodal_average(density, ~space.free_surface)[self.lines.dofs]
-        return self.lines.weights * self.lines.values(nodal)
+        return tuple(None if part is None else self.held.lines.weights * part for part in self._means(density))
+
+    def potential(self, density, drive) -> np.ndarray:
+        """(e, q) [m^2/s^2] optical potential per mass at the arcs (closed form), density [kg/m^3] of the helium."""
+        return self._means(optical_chemical_potential(self.samples, density, **drive))[0]
 
     def changes(self, modes) -> np.ndarray:
         """(n, e, q) a [m^2] of FilmModes."""
-        return np.array([self.lines.values(mode.extra['corner']) for mode in modes]).reshape((len(modes),)
-                                                                                             + self.lines.weights.shape)
+        lines = self.held.lines
+        values = np.array([lines.values(mode.extra['corner']) for mode in modes])
+        return values.reshape((len(modes),) + lines.weights.shape)
 
-    def error(self, change, samples, thickness) -> np.ndarray:
-        """(...) part of the pull of changes (.., e, q) in the corners and (.., k, q) of the film at `samples` that is
-        there only because the corners are taken as thin; parts by their magnitudes."""
-        corner = np.abs(change * self.weights())
-        film = np.abs(thickness * samples.weights * pull_density(samples, closed=True)).sum(axis=(-2, -1))
-        whole = film + corner.sum(axis=(-2, -1))
-        return (corner * self.errors).sum(axis=(-2, -1)) / np.where(whole > 0.0, whole, 1.0)
-
-    def message(self, label, what, error) -> list:
-        """[] below THIN_FILM_ERROR, a warning above it, ValueError above LARGEST_CORNER_ERROR."""
-        if not error > THIN_FILM_ERROR:
+    def messages(self, label) -> list:
+        """A warning where part of the round helium lies outside the free space of the light model, ValueError where
+        half."""
+        worst = int(self.hidden.argmax())
+        if not self.hidden[worst] > HIDDEN:
             return []
-        section = self.held.fillet
-        text = (f'the light ({self.samples.wavelength:.4g} m) falls off within the rounded helium in inner corners '
-                f'(radius up to {section.radius.max():.3g} m, its surface {section.arc_height.max():.3g} m above the '
-                f'faces): {what} is overstated by about {error:.0%}, as the corners are taken as thin')
-        if error > LARGEST_CORNER_ERROR:
-            raise ValueError(f'{label}: {text}. That is no estimate any more: take a thinner film, or leave '
-                             'corner_helium out and accept that film and light do not know the corners')
-        return [('warning', text)]
+        text = (f'{self.hidden[worst]:.0%} of the round helium in the inner corner near {self.held.lines.place(worst)} '
+                f'(radius {self.held.fillet.radius[worst].max():.3g} m) lies where the light model has no free space '
+                '(a bent face, another solid, the edge of the drawing)')
+        if self.hidden[worst] > LARGEST_HIDDEN:
+            raise ValueError(f'{label}: {text}: its pull on the light is not known. Take less helium or leave '
+                             'corner_helium out')
+        return [('warning', f'{text}: the light on the rest stands for it')]
 
 
 def _at_film_points(solver, asker, sample):
@@ -408,9 +427,11 @@ class FilmOptomechanicalCoupling:
         filling, faces, messages = _filling(solver, optical, self.optical_mode, samples)
         rest = _on_samples(solver, samples, solver.profile.thickness[:, None])[0]      # mouths: their height
         layer = complex(forward_pull(samples, rest)).real / _TWO_PI
-        corners, gathered = self._corner_pull(solver, optical), 0.0
-        if corners is not None:
-            gathered = float(np.sum(corners.weights(closed=False) * corners.held.fillet.area).real) / _TWO_PI
+        held, corners, gathered = solver.corner_helium(), None, 0.0
+        if held is not None:
+            corners = _CornerLight(held, optical, self.optical_mode, samples)
+            messages = [*messages, *corners.messages(self.label)]
+            gathered = float(np.sum(corners.pulls(closed=False)[1] * held.fillet.area).real) / _TWO_PI
         shift = layer + filling + gathered
         modes = solve.modes
         shapes = (np.stack([mode.eta for mode in modes], axis=1) if modes
@@ -468,8 +489,6 @@ class FilmOptomechanicalCoupling:
                                       f"({table['helium_wavelength_shift']:+.4g} m) to first order: film {layer:.4g} "
                                       f'Hz, full holes {filling:.4g} Hz'
                                       + ('' if corners is None else f', helium in inner corners {gathered:.4g} Hz')))
-        if corners is not None:
-            self.messages += self._corner_messages(corners, samples, rest, at_samples, modes)
         if solid is not None:
             self.messages += solid.messages(solver)
         if faces.any() and modes:
@@ -482,14 +501,6 @@ class FilmOptomechanicalCoupling:
         self.table = table
         return table
 
-    def _corner_pull(self, solver, optical):
-        """_CornerPull, None without helium in inner corners."""
-        if solver.corner_helium() is None:
-            return None
-        return _CornerPull(solver, optical, _at_film_points(solver, self.label, lambda degree: film_samples(
-            solver, optical, self.optical_mode, self.eps_helium, self.eps_ambient, self.optical_normalisation, degree)),
-                           self.effective_index)
-
     def _shifts(self, samples) -> bool:
         """Whether waves of the film's order act on the light at first order (optics.forward_pull,
         counter_propagating_coupling)."""
@@ -499,21 +510,10 @@ class FilmOptomechanicalCoupling:
 
     def _corner_amplitudes(self, corners, changes, closed) -> np.ndarray:
         """_amplitudes of the changes (n, e, q) [m^2] in the corners."""
-        weights = corners.weights(self.scattering, closed) * float(self._shifts(corners.samples))
+        weights = corners.pulls(self.scattering, closed)[0] * float(self._shifts(corners.samples))
         in_phase, quarter = (np.tensordot(part, weights, axes=2) for part in (changes.real, changes.imag))
         return np.stack([np.real(in_phase) + 1j * np.real(quarter),
                          2.0 * (np.imag(in_phase) + 1j * np.imag(quarter))], axis=1)
-
-    def _corner_messages(self, corners, samples, rest, at_samples, modes) -> list:
-        """Notes on corners that are not thin for the light, on the helium at rest and the worst wave."""
-        texts = corners.message(self.label, 'the shift of the resonance by the helium at rest',
-                                float(corners.error(corners.held.fillet.area, samples, rest)))
-        if modes and self._shifts(samples):
-            errors = corners.error(corners.changes(modes), samples, at_samples)
-            worst = int(errors.argmax())
-            texts += corners.message(self.label, f'the pull of film wave {worst + 1} on the light (g_om, g0)',
-                                     float(errors[worst]))
-        return texts
 
     def _amplitudes(self, samples, shapes, closed) -> np.ndarray:
         """(n, 2) complex change of the optical frequency and of the linewidth [rad/s/m] per unit shape (counter
@@ -721,15 +721,22 @@ class OpticalDeformation:
         error = float(_face_error(self.samples, _on_samples(solver, self.samples, change[:, None])[0], faces))
         return [_face_message(f"the push of the light '{self.name}' on the film", error)] if error > FACE_ERROR else []
 
-    def corner_messages(self, solver, change) -> list:
-        """A note where the push on the helium in inner corners is overstated; change (n_dofs,) [m] of the thickness."""
+    def corner_potential(self, solver, held) -> np.ndarray:
+        """(e, q) mu_opt [m^2/s^2] on the helium `held` (corners.CornerHelium) in the inner corners of the present film
+        space; 0 where the light model has helium in front of the wall."""
         self._follow(solver)
-        if solver.corner_helium() is None or self._behind.any():
-            return []
-        corners = _CornerPull(solver, self._optical, self.samples, self.effective_index)
-        error = corners.error(self.dark_film.corner_change(solver), self.samples,
-                              _on_samples(solver, self.samples, change[:, None])[0])
-        return corners.message(self.label, 'the push of the light on the helium at rest', float(error))
+        light = self._corner_light(held)
+        return np.where(self._behind[held.lines.faces].any(axis=1)[:, None], 0.0,
+                        light.potential(solver.helium.density, self.drive))
+
+    def _corner_light(self, held):
+        return _CornerLight(held, self._optical, self.optical_mode, self.samples, inside=False)
+
+    def corner_messages(self, solver) -> list:
+        """A note where the light model has no free space for the helium in inner corners."""
+        self._follow(solver)
+        held = solver.corner_helium()
+        return [] if held is None or self._behind.any() else self._corner_light(held).messages(self.label)
 
     def _follow(self, solver) -> None:
         """Sample the light again where holes filled or emptied since."""
@@ -764,9 +771,9 @@ class OpticalDeformation:
         at_samples = _on_samples(solver, samples, change[:, None])[0]
         largest = float(np.abs(self.values).max())
         shift = complex(forward_pull(samples, at_samples, closed=True)).real
-        if solver.corner_helium() is not None:
-            shift += float(np.sum(_CornerPull(solver, self._optical, samples, self.effective_index).weights()
-                                  * self.dark_film.corner_change(solver)))
+        held = solver.corner_helium()
+        if held is not None:
+            shift += float(np.sum(self._corner_light(held).pulls()[0] * self.dark_film.corner_change(solver)))
         row = [energy / (HBAR * samples.omega), energy, solver.helium.density * largest, -largest,
                max(float(change.max()), 0.0), max(-float(change.min()), 0.0),
                shift / _TWO_PI, self.error]
@@ -832,7 +839,14 @@ def apply_optical_loads(solver, physics_by_name) -> list:
     solver.invalidate()
     change = dark.change(solver)
     for load in solver.optical_loads:
-        messages += load.face_messages(solver, change) + load.corner_messages(solver, change)
+        messages += load.face_messages(solver, change) + load.corner_messages(solver)
+    held = solver.corner_helium()
+    if held is not None:                       # V / D: the arc without light over the one with it
+        grown = float((-held.pushed * held.fillet.radius).max()) * solver.helium.density / solver.helium.surface_tension
+        if grown > THIN_FILM_ERROR:
+            messages.append(('warning', f'the light makes the round helium in inner corners grow by {grown:.0%} in '
+                                        'radius, but its pull is taken where the surface was without light: the change '
+                                        'of the corners at rest is right to about that part'))
     if dark.switched(solver):
         messages.append(('warning', f'the light changes the state of {dark.switched(solver)} hole(s), full or open: the light '
                                     'itself was solved without that change'))

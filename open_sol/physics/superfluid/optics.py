@@ -177,6 +177,22 @@ def filling_shift(samples, optical, number, elements) -> tuple:
     return -0.5 * samples.omega * step * share, closest
 
 
+def fields_at(samples, optical, number, points) -> tuple:
+    """(E (p, 3) [V/m], (E_r, E_phi, E_z) or Cartesian, seen (p,) bool) at points (p, d) [m] of the drawing in the
+    solved field of the resonance `number` the samples belong to; not seen, E = 0: outside the window or in a material
+    other than the ambient of the samples."""
+    if samples.azimuthal_order is None:
+        from .optics_3d import tetrahedra_point_fields as evaluate
+    else:
+        from .optics_bor import bor_point_fields as evaluate
+    return evaluate(optical, int(number), points, samples.eps_ambient)
+
+
+def is_ambient(element_eps, eps_ambient) -> np.ndarray:
+    """(k,) bool: diagonal permittivities (k, 3) that agree with the ambient one."""
+    return (np.abs(np.asarray(element_eps) - eps_ambient) <= AMBIENT_TOLERANCE * abs(eps_ambient)).all(axis=1)
+
+
 def _real_permittivity(value, name) -> float:
     value = complex(value)
     if value.imag != 0.0 or not (math.isfinite(value.real) and value.real >= 1.0):
@@ -225,7 +241,7 @@ def ambient_permittivity(element_eps, eps_ambient) -> float:
     element_eps = np.asarray(element_eps, dtype=np.complex128)
     value = (float(np.median(element_eps.real)) if eps_ambient is None
              else _real_permittivity(eps_ambient, 'eps_ambient'))
-    off = np.abs(element_eps - value).max(axis=1) > AMBIENT_TOLERANCE * abs(value)
+    off = ~is_ambient(element_eps, value)
     if off.any():
         raise ValueError(f'superfluid film: the optical model has another permittivity than the ambient {value:.6g} '
                          f'outside {int(off.sum())} of {len(off)} film facets (up to {np.abs(element_eps).max():.6g}): '

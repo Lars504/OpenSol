@@ -50,8 +50,7 @@ from ...core.constants import DTYPE
 from ...core.solver_base import ONE_LONG_STEP, SUB_STEPS, PhysicsSolver, ResultNotSolved, quasi_static_step
 from .corners import check_feet, check_speed, corner_lines, missed_text, volume_with_corners
 from .filling import (FACET_TURN, LARGEST_SLOPE, SMALL_SLOPE, FilledVolumes, VolumeEmpties, check_mouths,
-                      cole_saam_limit,
-                      cylinder_meniscus_limit, meniscus_limit, mouth_slope, place_text)
+                      cole_saam_limit, cylinder_meniscus_limit, meniscus_limit, mouth_slope, place_text)
 from .helium_cell import MEASURED_POINT, dose_state, gas_deficit
 from .laws import (SurfaceLaw, VanDerWaals, WallFills, atomic_layers, crossover_wavelength, dispersion_wavenumber,
                    healing_length, pressure_deficit, third_sound_speed)
@@ -194,8 +193,7 @@ class SuperfluidFilmBase(PhysicsSolver):
     mirror_axes = ()           # axes of the drawing across those planes, one entry per plane
     wall_curvature = True      # the curvature energy of films on bent walls (laws.SurfaceLaw; flat films have none)
     holds_volumes = False      # families with a volume mesh take add_filled
-    space_parts = ('static_space', 'space', 'filled', 'element_sizes', 'display',
-                   'corners')     # what a hole that fills changes
+    space_parts = ('static_space', 'space', 'filled', 'element_sizes', 'display', 'corners')  # change with holes
 
     def __init__(self, domain, *, helium, filling, gravity=0.0, order=2, retardation_length=None, target_frequency=0.0,
                  wave_study=True, linear_solver=None, eigen_solver=None):
@@ -784,8 +782,7 @@ class SuperfluidFilmBase(PhysicsSolver):
             return None
         profile, kept = self.profile, self._corner_state
         if kept is None or kept[0] is not profile or kept[1] is not self.corners:
-            held = self.corners.at_rest(self.static_space, self.law, profile.chemical_potential, self._rest_potential,
-                                        self._corner_tension)
+            held = self._fillets(profile.chemical_potential, self._rest_potential)
             if held is None:
                 raise ValueError(f'{self.label}: at an inner corner the film is not below saturation: the helium there '
                                  'has no rounded surface of its own. Take less helium')
@@ -795,6 +792,18 @@ class SuperfluidFilmBase(PhysicsSolver):
                                  'known (leave corner_helium out, or change the amount of helium)')
             self._corner_state = kept = profile, self.corners, held
         return kept[2]
+
+    def _fillets(self, chemical_potential, potential):
+        """corners.CornerHelium at mu_0 (parts,) and V (m, q), None where it is not below saturation. Light acts where
+        the arcs lie, taken as they are without it at that mu_0 (corners.py "Light")."""
+        given = self.static_space, self.law, chemical_potential
+        loads = [load for load in self.optical_loads if load.values is not None]
+        if not loads:
+            return self.corners.at_rest(*given, potential, self._corner_tension)
+        dark = potential - sum(load.potential(self, self.static_space) for load in loads)
+        held = self.corners.at_rest(*given, dark, self._corner_tension)
+        return None if held is None else self.corners.at_rest(
+            *given, dark, self._corner_tension, pushed=sum(load.corner_potential(self, held) for load in loads))
 
     @property
     def corner_volume(self) -> float:
@@ -842,7 +851,11 @@ class SuperfluidFilmBase(PhysicsSolver):
         self._profile, self._last_thickness = profile, profile.thickness
         self._film = None
         self.state_revision += 1
-        self._static_checks(profile)
+        try:
+            self._static_checks(profile)
+        except ValueError:                     # refused: no later read may take it for the film at rest
+            self._profile = None
+            raise
         self._publish()
 
     def rest_state(self, start=None, warn=True) -> tuple:
@@ -865,10 +878,9 @@ class SuperfluidFilmBase(PhysicsSolver):
                                         wall_name=wall_name, **amount)
         try:
             if self.filling.kind == VOLUME and self.corner_turn is not None and self.corners is not None:
-                profile = volume_with_corners(self.corners, space, self.law, self._corner_tension, amount['volume'],
-                                              amount['potential'],
-                                              lambda volume,
-                                              start: solve(start, potential=amount['potential'], volume=volume))
+                profile = volume_with_corners(
+                    self.corners, space, self.law, self._corner_tension, amount['volume'], amount['potential'],
+                    lambda volume, start: solve(start, potential=amount['potential'], volume=volume), self._fillets)
             else:
                 profile = solve(start, **amount)
         except WallFills as error:
@@ -1227,17 +1239,19 @@ class SuperfluidFilmBase(PhysicsSolver):
         for contributor in self._drives.values():
             for equation, load in contributor(self, film, omega).items():
                 sources[equation] = sources[equation] + load if equation in sources else np.asarray(load)
-        self.response = self._driven.solve(omega, sources)
+        self.response = None                   # a refused one is never shown
+        response = self._driven.solve(omega, sources)
         self.counters['driven_solves'] += 1
         if film.corners is not None:
-            change, eta, phi = self.response.extra['corner'], self.response.eta, self.response.phi_amplitude
-            flow = np.concatenate([phi, self.response.extra['bulk']]) if film.extended else phi
-            total = 0.5 * float((np.vdot(eta, film.restoring_matrix @ eta) + np.vdot(change,
-                                                                                     film.corners.restoring @ change)
+            change, eta, phi = response.extra['corner'], response.eta, response.phi_amplitude
+            flow = np.concatenate([phi, response.extra['bulk']]) if film.extended else phi
+            total = 0.5 * float((np.vdot(eta, film.restoring_matrix @ eta)
+                                 + np.vdot(change, film.corners.restoring @ change)
                                  + np.vdot(flow, film.potential_stiffness @ flow)).real)
             text = self._corner_speed_text(omega, change, phi, total)
             if text:
                 self.warn_once('corner speed', text)
+        self.response = response
         for record in self.records:
             record.sample(self, self.response)
         for observer in self._response_observers.values():
@@ -1379,6 +1393,7 @@ class SuperfluidFilmBase(PhysicsSolver):
                 'label': None if shown is None else shown.label,
                 'resonance': None if shown is None else shown.resonance, 'profile': self._profile,
                 'rest': (self.mouth_slopes, self._rest_potential), 'helium_amounts': self.helium_amounts,
+                'corners': self._corner_state,
                 'holes': None if self.holes is None else self.holes.solution_state(),
                 'temperature': None if shown is None else shown.temperature,
                 'evaporation': None if self.evaporation is None else self.evaporation.solution_state(),
@@ -1396,6 +1411,9 @@ class SuperfluidFilmBase(PhysicsSolver):
             self._profile, self._last_thickness = state['profile'], state['profile'].thickness
             self.mouth_slopes, self._rest_potential = state['rest']
             self.helium_amounts = state['helium_amounts']
+            if state['corners'] is not None and state['corners'][0] is self._profile:
+                # as solved: the light on them may be another one by now
+                self._corner_state, self.corners = state['corners'], state['corners'][1]
         if self.evaporation is not None:
             self.evaporation.restore_solution(state['evaporation'])
         if self.vortices is not None:

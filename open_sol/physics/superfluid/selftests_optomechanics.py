@@ -201,7 +201,9 @@ def _slab_model(half, moving=False):
 
 
 def _check_slab(results_by_name):
-    from ..mechanics.selftests_optomechanics_3d import _BOX, _reference
+    from ..mechanics.selftests_optomechanics_3d import _BOX, _SLAB, _reference
+    from .optics import fields_at
+    from .optomechanics import film_samples
     checks, (width, depth, height) = SubChecks(), _BOX
     _, both_faces = _reference(width, height)
     wavenumber = _TWO_PI / width
@@ -216,6 +218,16 @@ def _check_slab(results_by_name):
         for column, value, expected in zip(('frequency', 'mass', 'rate'), last,
                                            (omega / _TWO_PI, mass, 0.25 * abs(both_faces) * zero_point / _TWO_PI)):
             checks.add_relative(f'{name}_{column}', abs(value), expected, _TOLERANCE_3D)
+    # the field at points in the air, E_y = sin(pi x / a) f(z), and what is not air: slab, outside
+    solver, optical = (results_by_name['half'].session.physics[name] for name in (_PHYSICS, _LIGHT))
+    above = _SLAB[1] + 0.3 * (height - _SLAB[1])
+    field, seen = fields_at(film_samples(solver, optical, 1, 1.05), optical, 1, np.array(
+        [[0.45 * width, 0.4 * depth, above], [0.2 * width, 0.6 * depth, above],
+         [0.2 * width, 0.5 * depth, 0.5 * sum(_SLAB)], [0.6 * width, 0.5 * depth, above]]))
+    checks.add('points_seen', seen.tolist() == [True, True, False, False], seen.tolist())
+    checks.add_relative('point_fields', float(np.abs(field[1, 1] / field[0, 1])),
+                        math.sin(0.2 * math.pi) / math.sin(0.45 * math.pi), 2e-2)
+    checks.add_error('point_directions', float(np.abs(field[:2, [0, 2]]).max() / np.abs(field[0, 1])), 2e-2)
     odd = _column(results_by_name['full'], 'g0', _COUPLING)
     checks.add_error('odd_wave_is_dark', abs(odd[0] / odd[-1]), 1e-2)
     # on the moving slab: amplitude a of its one mode (W, g0_bare) from its share of the energy, a^2 (W^2 + omega^2) / 2 omega^2
@@ -254,6 +266,6 @@ SUPERFLUID_LIGHT_CASES = (
         'cavity, frequency, mass and coupling rate of the wave cos(2 pi x / a), the same numbers from half the drawing with '
         f'a mirror plane, to {_TOLERANCE_3D:g}; no shift by the odd wave; on a soft slab that moves with it (coupling '
         'solid_superfluid_motion) the parts of film and solid in the rate.',
-        lambda: {'full': _slab_model(False), 'half': _slab_model(True), 'moving': _slab_model(True, True)}, _check_slab, max_wall_time=900.0, heavy=True,
-        backends=('cpu',)),
+        lambda: {'full': _slab_model(False), 'half': _slab_model(True), 'moving': _slab_model(True, True)}, _check_slab,
+        max_wall_time=900.0, heavy=True, backends=('cpu',)),
 )

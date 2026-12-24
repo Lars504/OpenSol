@@ -10,12 +10,14 @@ light and the return flow of steady evaporation, against closed forms."""
 #   + A l)^2 / Q. The round wall of the post (radius R, area S_p) gets flatter as it swells, which lowers the pressure
 #   there by sigma / R: eta = (m + s / R) / f on it; with T = S_p s / (R f): m = -(2 h S + A l + T) / Q, spring rho
 #   [(..)^2 / Q - T s / R].
-# Light: resonance TM010 of an empty closed cylinder, radius b = 25 um, height H, E_z = J_0(k r), k b = 2.40483. The
-#   solid has eps = 1 for the light and the helium eps_h = 1.001, so everywhere p = -(omega / 2)(eps_h - 1) J_0^2 / (pi
-#   b^2 H J_1(k b)^2) (1e-3 apart between both directions of the wall). N photons are the potential V = N hbar p / rho;
-#   at a held volume d omega = -(N hbar / rho) [int p^2 / f dA + C l p_c^2 - (int p / f dA + C l p_c)^2 / Q], and over
-#   all waves -2 N sum g0^2 / Omega. p_c is an average over the elements at the corner: their middle of N_i^2 lies at
-#   1/8 of the length, 1 % of J_0^2.
+# Light: resonance TM_M10 of an empty closed cylinder, radius b = 25 um, height H, E_z = J_M(k r) exp(-j M phi), k b =
+#   2.40483 (M = 0), 9.93611 (M = 6). The solid has eps = 1 for the light and the helium eps_h = 1.001, so everywhere
+#   p = -(omega / 2)(eps_h - 1) J_M^2 / (pi b^2 H J_(M+1)(k b)^2) (1e-3 apart between both directions of a surface). N
+#   photons are the potential V = N hbar p / rho; at a held volume d omega = -(N hbar / rho) [int p^2 / f dA + C l p_a^2
+#   - (int p / f dA + C l p_a)^2 / Q], and over all waves -2 N sum g0^2 / Omega. The corner of a round surface z = r + 3
+#   h / 2 - r cos(f - 45 deg) from the post moves by w = sqrt(2) cos f - 1, |f| < 45 deg: p_a = <p(R + z)>, and at rest
+#   p_i = int_0^1 2 t <p(R + t z)> dt, by adaptive quadrature. M = 0: 0.966, 0.977 of p at the edge; M = 6: 1.38, 1.24.
+#   Mean height above both walls: <z> = r [1 - (pi / 4 - 1 / 2) / (2 - pi / 2)] + 3 h / 2 = 0.33505 r + 3 h / 2.
 # Return flow: J = cos(q x) on a groove, chi = cos(q x) [c + b_i cosh(q (w_i - y))], c = 1 / (rho_s h q^2); at the
 #   corner A q^2 chi_c = h (c - chi_c) q sum tanh(q w_i).
 # Body on a soft ring through the model path: a light plate with a post, slow: omega / omega_bare = (1 + helium /
@@ -170,71 +172,100 @@ def _check_return_flow(checks):
 
 # ---- superfluid_film_corner_light: the model of _post_spec with a closed optical cavity
 _LIGHT, _COUPLING, _PUSH = 'em', 'g0', 'push'
-_EPS_H, _PHOTONS, _BASE = 1.001, 2e9, 3.0 * _UM          # potential of the light 1e-3 of alpha / h^3
-_ZERO, _J1 = 2.4048255577, 0.5191474973                  # of J_0, and J_1 there
+_EPS_H, _BASE = 1.001, 3.0 * _UM
+# M: zero of J_M, J_(M+1) there, photons (potential of the light below 1e-3 of alpha / h^3), wavelength to start at
+_RESONANCES = {0: (2.4048255577, 0.5191474973, 2e9, 65e-6), 6: (9.9361095242, 0.2271320, 1e8, 15.8e-6)}
 
 
-def _light_spec():
+def _light_spec(order):
+    _, _, photons, wavelength = _RESONANCES[order]
     given = {'optical_physics': _LIGHT, 'optical_mode': 1, 'helium_permittivity': _EPS_H}
     spec = _post_spec(study=StudySpec(type=OPTOMECHANICS_STUDY,
                                       settings={'n_mechanical_modes': 8, 'n_optical_resonances': 1}),
                       features=[FeatureSpec(_COUPLING, 'optomechanical_coupling', params=given),
                                 FeatureSpec(_PUSH, 'optical_deformation', params={
-                                    **given, 'drive': 'photon_number', 'photon_number': _PHOTONS})])
+                                    **given, 'drive': 'photon_number', 'photon_number': photons})])
     spec.materials = [MaterialSpec('clear', properties={'eps_r': 1.0}, selection=['post', 'plate'])]
     spec.physics.insert(0, PhysicsSpec(_LIGHT, 'em_fdfd_bor', settings={
-        'azimuthal_order': 0, 'wavelength': 65e-6, 'discretization': 'quadratic',
+        'azimuthal_order': order, 'wavelength': wavelength, 'discretization': 'quadratic',
         'bc_x_hi': 'pec', 'bc_y_lo': 'pec', 'bc_y_hi': 'pec'}))
     return spec
 
 
-def _check_light(results_by_name):
+def _check_resonance(checks, order, results) -> None:
+    """Shift by the helium at rest, push of the light and their sum over the waves."""
     from scipy.integrate import quad
-    from scipy.special import j0
-    from .optomechanics import _CornerPull, _at_film_points, film_mode_weights, film_samples
-    checks, results = SubChecks(), results_by_name['post']
-    table = results.result(_PHYSICS, _COUPLING)
-    k = _ZERO / _FLOOR
+    from scipy.special import jv
+    zero, slope, photons, _ = _RESONANCES[order]
+    table, name = results.result(_PHYSICS, _COUPLING), f'm{order}_'
+    k = zero / _FLOOR
     omega = C0 * k
-    checks.add_relative('optical_frequency', table['optical_frequency'], omega / (2.0 * math.pi), 1e-4)
-    peak = -0.5 * omega * (_EPS_H - 1.0) / (math.pi * _FLOOR ** 2 * (_BASE + _WALL) * _J1 ** 2)
+    checks.add_relative(f'{name}optical_frequency', table['optical_frequency'], omega / (2.0 * math.pi), 1e-4)
+    peak = -0.5 * omega * (_EPS_H - 1.0) / (math.pi * _FLOOR ** 2 * (_BASE + _WALL) * slope ** 2)
+
+    def pull(r):
+        return peak * jv(order, k * r) ** 2
 
     def over_film(power):
         """int p^power dA over floor and post."""
-        floor = quad(lambda r: 2.0 * math.pi * r * j0(k * r) ** (2 * power), _POST, _FLOOR, epsabs=0.0)[0]
-        return peak ** power * (floor + 2.0 * math.pi * _POST * _WALL * j0(k * _POST) ** (2 * power))
+        floor = quad(lambda r: 2.0 * math.pi * r * (pull(r) / peak) ** power, _POST, _FLOOR, epsabs=0.0)[0]
+        return peak ** power * floor + 2.0 * math.pi * _POST * _WALL * pull(_POST) ** power
     radius, area, compliance = _corner(_FILM, -math.sqrt(0.5) / _POST)
-    line, at_corner = 2.0 * math.pi * _POST, peak * j0(k * _POST) ** 2
-    checks.add_relative('film_at_rest', 2.0 * math.pi * table['film_optical_shift'], _FILM * over_film(1), 3e-3)
-    checks.add_relative('corner_at_rest', 2.0 * math.pi * table['corner_optical_shift'], area * line * at_corner,
-                        1.5e-2)
-    checks.add_relative('sum_at_rest', table['helium_optical_shift'],
+    quarter = 0.25 * math.pi
+
+    def on_arc(depth):
+        """<p(R + depth z)> of the header."""
+        def moved(angle):
+            height = radius * (1.0 - math.cos(angle - quarter)) + 1.5 * _FILM
+            return (math.sqrt(2.0) * math.cos(angle) - 1.0) * pull(_POST + depth * height) / peak
+        return peak * quad(moved, -quarter, quarter, epsabs=0.0)[0] / (2.0 - 2.0 * quarter)
+    line, at_arc = 2.0 * math.pi * _POST, on_arc(1.0)
+    inside = peak * quad(lambda depth: 2.0 * depth * on_arc(depth) / peak, 0.0, 1.0, epsabs=0.0)[0]
+    checks.add_relative(f'{name}film_at_rest', 2.0 * math.pi * table['film_optical_shift'], _FILM * over_film(1), 3e-3)
+    checks.add_relative(f'{name}corner_at_rest', 2.0 * math.pi * table['corner_optical_shift'], area * line * inside,
+                        5e-3, at_the_edge=pull(_POST) / inside)
+    checks.add_relative(f'{name}sum_at_rest', table['helium_optical_shift'],
                         table['film_optical_shift'] + table['corner_optical_shift'], 1e-12)
     g0, frequency = _column(results, 'g0', _COUPLING), _column(results, 'frequency', _COUPLING)
     pushed = _column(results, 'optical_shift', _PUSH)[0]
     room = _coated_area() / _STIFF + compliance * line
-    square = over_film(2) / _STIFF + compliance * line * at_corner ** 2
-    mean = over_film(1) / _STIFF + compliance * line * at_corner
-    expected = -_PHOTONS * HBAR / _RHO * (square - mean ** 2 / room)
-    alone = -_PHOTONS * HBAR / _RHO / _STIFF * (over_film(2) - over_film(1) ** 2 / _coated_area())
-    checks.add_relative('pushed', 2.0 * math.pi * pushed, expected, 1.5e-2, film_alone=alone)
-    checks.add_relative('waves', pushed, -2.0 * _PHOTONS * float(np.sum(g0 ** 2 / frequency)), 5e-3)
+    square = over_film(2) / _STIFF + compliance * line * at_arc ** 2
+    mean = over_film(1) / _STIFF + compliance * line * at_arc
+    expected = -photons * HBAR / _RHO * (square - mean ** 2 / room)
+    alone = -photons * HBAR / _RHO / _STIFF * (over_film(2) - over_film(1) ** 2 / _coated_area())
+    checks.add_relative(f'{name}pushed', 2.0 * math.pi * pushed, expected, 5e-3, film_alone=alone)
+    checks.add_relative(f'{name}waves', pushed, -2.0 * photons * float(np.sum(g0 ** 2 / frequency)), 5e-3)
+
+
+def _check_light(results_by_name):
+    from dataclasses import replace
+    from .optomechanics import _CornerLight, film_mode_weights, film_samples
+    checks = SubChecks()
+    for order in _RESONANCES:
+        _check_resonance(checks, order, results_by_name[f'm{order}'])
+    solver, optical = (results_by_name['m0'].session.physics[name] for name in (_PHYSICS, _LIGHT))
     # what a bath temperature weighs: all the energy of the wave
-    solver, optical = (results.session.physics[name] for name in (_PHYSICS, _LIGHT))
     mode = solver.eigen_solve.modes[0]
     for weighting, energy in (('strain', mode.surface_energy), ('kinetic', mode.kinetic_energy)):
         checks.add_relative(f'weights_{weighting}', float(film_mode_weights(solver, 1, weighting)[1].sum()), energy,
                             1e-6)
-    # reach of the light: the arc is 0.293 r + 1.5 h above the faces
-    index = 10.0
-    corners = _CornerPull(solver, optical, _at_film_points(solver, 'test', lambda degree: film_samples(
-        solver, optical, 1, _EPS_H, degree=degree)), index)
-    height = (1.0 - math.sqrt(0.5)) * radius + 1.5 * _FILM
-    checks.add_relative('reach', float(corners.errors.max()),
-                        1.0 - math.exp(-2.0 * k * math.sqrt(index ** 2 - 1.0) * height), 1e-3)
-    texts = [corners.message('light', 'the shift', error) for error in (0.09, 0.11)]
-    checks.add('reach_warns', not texts[0] and texts[1][0][0] == 'warning', texts)
-    checks.add_raises('reach_refused', lambda: corners.message('light', 'the shift', 0.51))
+    # helium where the light model has another material
+    samples = film_samples(solver, optical, 1, _EPS_H)
+    corners = _CornerLight(solver.corner_helium(), optical, 1, samples)
+    checks.add('seen', corners.hidden.max() < 1e-12 and not corners.messages('light'), corners.hidden.tolist())
+    corners.hidden = np.array([0.2])
+    checks.add('hidden_warns', corners.messages('light')[0][0] == 'warning')
+    corners = _CornerLight(solver.corner_helium(), optical, 1, replace(samples, eps_ambient=1.1))
+    checks.add_raises('hidden_refused', lambda: corners.messages('light'))
+    # a state shown again keeps the corners it was solved with, whatever the light is by then
+    state, held = solver.solution_state(), solver.corner_helium()
+    for load in solver.optical_loads:
+        load.reset()
+    solver.invalidate()
+    solver.step()
+    dark = solver.corner_helium()
+    solver.restore_solution(state)
+    checks.add('restored', solver.corner_helium() is held and dark is not held and dark.pushed is None)
     return checks.result()
 
 
@@ -313,10 +344,10 @@ COUPLED_CORNER_CASES = (
         'wall; the return flow of an evaporation along a groove.', no_runs, _check_moving),
     SelfTestCase(
         'superfluid_film_corner_light', 'Superfluid film: light on the helium in inner corners',
-        'Post on a plate in the TM010 resonance of a closed cylinder: shift by film and corner at rest, shift by '
-        'stored light against a closed form and against the sum over the waves, energy weights of a bath, reach of '
-        'the light.',
-        lambda: {'post': _light_spec()}, _check_light),
+        'Post on a plate in the resonances TM010 and TM610 of a closed cylinder, the second 38 % stronger at the round '
+        'surface than at the edge: shift by film and corner at rest, shift by stored light against closed forms and '
+        'against the sum over the waves, energy weights of a bath, helium the light model has no free space for.',
+        lambda: {f'm{order}': _light_spec(order) for order in _RESONANCES}, _check_light),
     SelfTestCase(
         'superfluid_film_corner_solid', 'Superfluid film: a body with an inner corner on a soft spring',
         'Plate with a post on a soft ring through the coupling solid_superfluid_motion: the helium of film and corner '

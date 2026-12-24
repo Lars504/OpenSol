@@ -75,30 +75,33 @@ inside functions."""
 # strain of a solid is singular at such an edge, so its value on the line would follow the mesh), the change of the
 # curvature of the line; phi at the arc instead of on the line (relative r / size of the body).
 #
-# Light (optomechanics.py). To first order in eps_h - eps_a a volume of helium shifts the light by the pull density p of
-# a thin film (optics.py) per volume, whatever the direction of its surface: d omega = int p_c a ds, at rest
-# int p_c A ds. p_c is the nodal average of p at the film's quadrature points, as `deficit` takes V:
-# with V = N hbar p / rho the push on the corner, dA = -(dA/dm) V_c, and its pull are one row block (that of a in
-# LinearFilm.potential_source).
-# Validity: the light falls off as exp(-2 gamma z) and the moving part of the arc is z = arc_height above both faces
-# (0.29 r + h* at 90 deg), so pull and push are overstated by 1 - exp(-2 gamma z): at 1.55 um on silica about 30 % for
-# films of 5 nm (r = 0.12 um), 90 % at 10 nm. The field has a weak singularity at the edge of the solid, which the
-# average over the elements beside it smooths.
-#
-# Steady evaporation (evaporation.py). mu and so the vapour pressure are the same on arc and film. The faces under a
-# fillet exchange as if bare; its free surface is the smaller one, (pi - psi) r instead of 2 r cot(psi / 2): too much by
-# 2 G r per corner (0.43 r at 90 deg, up to 5 % of a face at SMALL_FOOT). Left as it is. The corner carries return flow.
+# Light (optomechanics.py). To first order in eps_h - eps_a helium at a point x shifts the light by the pull density
+# p(x) of the solved field there (optics.py, with the normal of the arc) per volume. The arc point at the angle f from
+# the bisector is r / S + .. - r cos(f) away from the corner along it; when r grows by dr the arc moves by w dr along
+# its normal, w = cos(f) / S - 1 (0 at the feet), and the area below it is filled by smaller arcs of the same shape.
+# With x = the corner + t (point of the arc), 0 < t < 1, the shifts by the helium at rest and by a change of it are
+#   int A p_in ds,   p_in = int 2 t <p(t x)> dt;     int a p_arc ds,   p_arc = <p(x)>,     < >: mean over f, weight w,
+# d(r^2 p_in) = 2 r p_arc dr: one energy. The push is its derivative: N photons add V = N hbar p_arc / rho to D, the
+# dual of the pull. p_arc in V is taken on the arc without the light (relative error V / D, a warning above
+# THIN_FILM_ERROR).
+# How the light falls off is not a matter of the height alone: at 1.55 um on silica, 90 deg, p_arc / p at the corner is
+# 0.69 at 5 nm and 0.20 at 10 nm of film (r = 0.12, 0.93 um) for light that leaves one face, 0.58 and 0.02 for light
+# that leaves both: only the solved field knows. It must resolve the decay in front of the corner. Left out: that a
+# moves in part at the feet (relative h / r: 20 % of the difference between p at the arc and at the wall at 5 nm, 5 % at
+# 10 nm), the turn of the distance from the axis (r / R), the change of the field by this helium (exponent of the decay
+# x (eps_h - 1) / (2 (n^2 - 1)), 3 % on silica).
 import math
 from dataclasses import dataclass
 
 import numpy as np
 
-from .filling import FACET_TURN, _neighbours, _patches, _turn, corner_ridges, place_text
+from .filling import FACET_TURN, LARGEST_SLOPE, _neighbours, _patches, _turn, corner_ridges, place_text
 from .laws import VanDerWaals
 
 SMALL_FOOT, LARGEST_FOOT = 0.25, 0.5       # foot L / extent of its face (or radius of the line): a warning, an error
 SLOW, FASTEST = 0.3, 3.0                   # omega^2 r^3 / s: a warning, an error
 COUNTED_SHARE = 0.01                       # energy in a corner / total below which its speed does not matter
+ARC_POINTS = 4                             # Gauss points of each half of an arc
 MISSED_COMPLIANCE = 0.05                   # corners / film without the feature above which a warning follows
 VOLUME_TOLERANCE = 1e-10                   # of the helium held together with the corners
 _ROUNDS = 60
@@ -110,15 +113,15 @@ _NM = 1e-9
 @dataclass(frozen=True, eq=False)
 class Fillet:
     """Fillets at rest (module header), arrays of any shape: radius r, thickness h and foot L (.., 2) of both walls [m],
-    area A [m^2] (excess), compliance dA/dm [s^2], film_compliance 1 / U'' [s^2/m] of the film beside it (mean of both
-    walls), arc_height [m] of the middle of the arc above the faces (mean of both)."""
+    height H (.., 2) of the centre of the arc above both faces [m], area A [m^2] (excess), compliance dA/dm [s^2],
+    film_compliance 1 / U'' [s^2/m] of the film beside it (mean of both walls)."""
     radius: np.ndarray
     thickness: np.ndarray
     foot: np.ndarray
+    height: np.ndarray
     area: np.ndarray
     compliance: np.ndarray
     film_compliance: np.ndarray
-    arc_height: np.ndarray
 
 
 def bend_factor(opening):
@@ -150,7 +153,7 @@ def fillet(deficit, opening, alpha, tension, retardation_length=None, bend=0.0) 
     area = ((0.5 * height - h) * foot).sum(axis=-1) + (flat * share - beta) * r ** 2
     rate = (((0.5 * height_rate - h_rate) * foot + (0.5 * height - h) * foot_rate).sum(axis=-1)
             - 2.0 * (flat * bent / (1.0 + bent) + beta) * r * r_rate)
-    return Fillet(r, h, foot, area, rate, h_rate.mean(axis=-1), height.mean(axis=-1) - r * np.sin(0.5 * opening))
+    return Fillet(r, h, foot, height, area, rate, h_rate.mean(axis=-1))
 
 
 # ---- the corner lines of a film space ----
@@ -159,16 +162,17 @@ class CornerLines:
     basis (q, n), slopes (e, q, n) [1/m], weights (e, q) [m] (half at a mirror plane, 2 pi R of a ring), radius (e,) [m]
     of rings or None, opening (e,) [rad], faces (e, 2) film elements, bend (e,) u . K and curvature (e,) |K| [1/m],
     extents (e, 2) [m] of the faces away from the corner, middles (e, d), lengths (e,) [m] drawn, line (e,) number of
-    the smooth line, parts (e,), tangents (e, q, 3) unit vectors (None: rings)."""
+    the smooth line, parts (e,), tangents (e, q, 3) unit vectors (None: rings), points (e, q, d), normals (e, 2, d) of
+    both faces out of the solid, mirrored (e,) bool: the second face is the image of the first."""
 
     def __init__(self, space, *, local_dofs, basis, slopes, weights, radius, opening, faces, bend, curvature, extents,
-                 middles, lengths, line, tangents=None):
+                 middles, lengths, line, points, normals, mirrored, tangents=None):
         self.dofs, local = np.unique(local_dofs, return_inverse=True)
         self.local = np.asarray(local).reshape(local_dofs.shape)
         self.basis, self.slopes, self.weights, self.radius = basis, slopes, weights, radius
         self.opening, self.faces, self.bend, self.curvature = opening, faces, bend, curvature
         self.extents, self.middles, self.lengths, self.line = extents, middles, lengths, line
-        self.tangents = tangents
+        self.tangents, self.points, self.normals, self.mirrored = tangents, points, normals, mirrored
         self.parts = space.component_of_element[faces[:, 0]]
         self.dof_parts = space.component_of_dof[self.dofs]
         self.n_parts, self.n_dofs, self.count = space.n_components, space.n_dofs, int(line.max()) + 1
@@ -207,13 +211,14 @@ class CornerLines:
         nodal = space.nodal_average(potential, ~space.free_surface)[self.dofs]
         return self.values(nodal) - chemical_potential[self.parts][:, None]
 
-    def at_rest(self, space, law, chemical_potential, potential, tension, bent=True):
-        """CornerHelium, None where the film is not below saturation at a corner; law: that of space, tension: s."""
-        deficit = self.deficit(space, chemical_potential, potential)
+    def at_rest(self, space, law, chemical_potential, potential, tension, bent=True, pushed=None):
+        """CornerHelium, None where the film is not below saturation at a corner; law: that of space, tension: s, pushed
+        (e, q) [m^2/s^2]: potential of light at the arcs, which `potential` then lacks (module header "Light")."""
+        deficit = self.deficit(space, chemical_potential, potential) + (0.0 if pushed is None else pushed)
         if not (deficit > 0.0).all():
             return None
         return CornerHelium(self, fillet(deficit, self.opening[:, None], law.alpha[self.faces, 0][:, None, :], tension,
-                                         law.retardation_length, self.bend[:, None] if bent else 0.0))
+                                         law.retardation_length, self.bend[:, None] if bent else 0.0), pushed)
 
     def nearest_points(self, space) -> np.ndarray:
         """(e,) index into the flat (m, q) quadrature points of the space: the coated one nearest to a line element."""
@@ -228,9 +233,10 @@ class CornerLines:
 
 @dataclass(frozen=True, eq=False)
 class CornerHelium:
-    """The helium of CornerLines at rest; fillet: arrays (e, q)."""
+    """The helium of CornerLines at rest; fillet: arrays (e, q); pushed: as CornerLines.at_rest."""
     lines: CornerLines
     fillet: Fillet
+    pushed: np.ndarray = None
 
     @property
     def volumes(self) -> np.ndarray:
@@ -247,6 +253,23 @@ class CornerHelium:
         reach = self.fillet.foot.max(axis=1)                                                      # (e, 2)
         bent = np.maximum(reach.max(axis=1), self.fillet.radius.max(axis=1)) * self.lines.curvature
         return np.maximum((reach / self.lines.extents).max(axis=1), bent)
+
+    def arcs(self) -> tuple:
+        """(x (e, q, a, d) [m] points of the arcs from the corner line, normals (e, a, d) towards the corner, shares
+        (e, a) of the mean < >, sum 1): module header "Light". Of a corner at a mirror plane the drawn half, twice."""
+        lines, section = self.lines, self.fillet
+        half = 0.5 * (np.pi - lines.opening)[:, None]
+        nodes, weights = np.polynomial.legendre.leggauss(ARC_POINTS)
+        angles = half * np.concatenate([0.5 * (nodes - 1.0), 0.5 * (nodes + 1.0)])              # > 0: at the first face
+        angles = np.where(lines.mirrored[:, None], np.abs(angles), angles)
+        shares = np.tile(weights, 2) * (np.cos(angles) / np.cos(half) - 1.0)
+        first, second = lines.normals[:, 0], lines.normals[:, 1]
+        middle, across, along = first + second, first - second, second - (first * second).sum(axis=1)[:, None] * first
+        middle, across, along = (v / np.linalg.norm(v, axis=1, keepdims=True) for v in (middle, across, along))
+        normals = np.cos(angles)[..., None] * middle[:, None] + np.sin(angles)[..., None] * across[:, None]
+        centres = section.foot[..., :1] * along[:, None] + section.height[..., :1] * first[:, None]
+        points = centres[:, :, None] - section.radius[..., None, None] * normals[:, None]
+        return points, normals, shares / shares.sum(axis=1, keepdims=True)
 
     def terms(self, density, superfluid_density, order):
         """CornerTerms for LinearFilm.add_corners."""
@@ -366,15 +389,13 @@ def _rings(space, _, smallest_turn):
                                                                                 nodes[:, 0])
     leaving, arriving = 4.0 * middle - 3.0 * tail - head, tail + 3.0 * head - 4.0 * middle      # tangents at both ends
     walls, axis_x = ~space.free_surface, float(mesh.window[0])
-    first, second, sharp = [], [], np.zeros(space.n_elements,
-                                            dtype=bool)              # sharp: the face ends at the head
+    first, second, sharp = [], [], np.zeros(space.n_elements, dtype=bool)            # sharp: the face ends at the head
     for chain in space.chains:
         elements = chain.elements
         following = np.roll(elements, -1) if chain.closed else elements[1:]
         elements = elements if chain.closed else elements[:-1]
         a, b = arriving[elements], leaving[following]
-        turn = np.degrees(np.arctan2(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0],
-                                     (a * b).sum(axis=1)))     # > 0: convex solid
+        turn = np.degrees(np.arctan2(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0], (a * b).sum(axis=1)))   # > 0: convex solid
         limit = smallest_turn * (1.0 - 1e-9)
         both = walls[elements] & walls[following]
         sharp[elements] = (np.abs(turn) >= limit) | ~both
@@ -386,7 +407,8 @@ def _rings(space, _, smallest_turn):
         return None
     a, b = (values / np.linalg.norm(values, axis=1, keepdims=True) for values in (arriving[first], leaving[second]))
     opening = np.pi - np.arccos(np.clip((a * b).sum(axis=1), -1.0, 1.0))
-    bisector = np.stack([a[:, 1] + b[:, 1], -a[:, 0] - b[:, 0]], axis=1)                 # sum of the outward normals
+    normals = np.stack([np.stack([t[:, 1], -t[:, 0]], axis=1) for t in (a, b)], axis=1)
+    bisector = normals.sum(axis=1)
     bisector /= np.linalg.norm(bisector, axis=1, keepdims=True)
     places, count = head[first], len(first)
     radius = places[:, 0] - axis_x
@@ -396,8 +418,9 @@ def _rings(space, _, smallest_turn):
         space, local_dofs=dofs[:, None], basis=np.ones((1, 1)), slopes=np.zeros((count, 1, 1)),
         weights=2.0 * np.pi * radius[:, None], radius=radius, opening=opening, faces=np.stack([first, second], axis=1),
         bend=-bisector[:, 0] / radius, curvature=1.0 / radius,
-                       extents=np.stack([widths[first], widths[second]], axis=1),
-        middles=places, lengths=2.0 * np.pi * radius, line=np.arange(count))
+        extents=np.stack([widths[first], widths[second]], axis=1), middles=places,
+        lengths=2.0 * np.pi * radius, line=np.arange(count), points=places[:, None], normals=normals,
+        mirrored=np.zeros(count, dtype=bool))
 
 
 def _face_lengths(space, sharp, tail, head) -> np.ndarray:
@@ -459,8 +482,9 @@ def _edges(space, mirror_axes, smallest_turn):
         opening=np.pi - np.radians(_turn(*normals)), faces=np.stack([pairs.first, pairs.second], axis=1),
         bend=(bisector * bending).sum(axis=1), curvature=np.linalg.norm(bending, axis=1),
         extents=_face_extents(space, pairs, ends, normals, smallest_turn),
-                       middles=nodes[:, -1] if curved else ends.mean(axis=1),
-        lengths=lengths, line=line, tangents=tangents / speed[..., None])
+        middles=nodes[:, -1] if curved else ends.mean(axis=1), lengths=lengths, line=line,
+        points=np.einsum('qn,enc->eqc', curve_basis(2 if curved else 1, t), nodes), normals=np.stack(normals, axis=1),
+        mirrored=pairs.mirrored, tangents=tangents / speed[..., None])
 
 
 def _line_curvature(nodes, ends, smallest_turn) -> tuple:
@@ -566,6 +590,10 @@ def check_feet(lines, held, helium, label) -> str:
             f'film {section.thickness[worst].max() / _NM:.3g} nm) reaches {section.foot[worst].max():.3g} m along its '
             f'faces, {shares[worst]:.2g} x the smallest of their width and the radius of the corner line')
     remedy = 'Take less helium, or fill the space with a filled_volume'
+    if lines.bend[worst] > 0.0:                                 # r = R / 2: the feet meet; meniscus slope R / (2 r)
+        remedy += ('. In a round blind hole this helium closes over the middle near a radius of half that of the hole, '
+                   f'and the hole can be full from {0.5 / LARGEST_SLOPE:.2f} x its radius on (below, its surface is '
+                   'too steep): between the two the model has no shape for it')
     if shares[worst] > LARGEST_FOOT:
         raise ValueError(f'{label}: {text}: it would meet the helium of the next corner. {remedy}')
     return f'{text}: the film between the corners is short and the shape of the helium rough. {remedy}'
@@ -590,10 +618,10 @@ def check_speed(lines, held, helium, omega, energies, total, label) -> str:
     return f'{text}; the error of the corner is about {100.0 * speed / 5.0:.0f} % of its effect'
 
 
-def volume_with_corners(lines, space, law, tension, target, potential, solve):
+def volume_with_corners(lines, space, law, tension, target, potential, solve, fillets):
     """StaticProfile that holds `target` [m^3] in film (and menisci) and corners together, one mu_0 for all parts:
-    solve(film volume, start) -> StaticProfile. Secant steps in the film's own volume v on v + corners(mu_0(v)) =
-    target, inside a bracket."""
+    solve(film volume, start) -> StaticProfile, fillets(mu_0 (parts,), potential) -> CornerHelium or None. Secant steps
+    in the film's own volume v on v + corners(mu_0(v)) = target, inside a bracket."""
     areas = np.where(space.free_surface, 0.0, space.element_areas)
     alpha = law.alpha[:, 0]
     level = float(areas @ space.element_average(potential)) / areas.sum()
@@ -616,7 +644,7 @@ def volume_with_corners(lines, space, law, tension, target, potential, solve):
     bracket, before, profile = [0.0, target], None, None
     for _ in range(_ROUNDS):
         profile = solve(volume, None if profile is None else profile.thickness)
-        held = lines.at_rest(space, law, profile.chemical_potential, potential, tension)
+        held = fillets(profile.chemical_potential, potential)
         if held is None:
             raise ValueError('superfluid film: at an inner corner the film is not below saturation: with this much '
                              'helium the corner has no rounded filling of its own. Take less helium')

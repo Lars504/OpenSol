@@ -11,6 +11,7 @@ heat, the held volume, and what is refused."""
 # without its denominators a smooth function of omega whose zeros are the waves. The film turns within a healing length
 # l = 56 nm at the corner, which no closed form here holds: (k l)^2 = 3e-4.
 import math
+from copy import copy
 
 import numpy as np
 
@@ -302,10 +303,19 @@ def _check_groove(results_by_name):
     row, = film.corner_helium().table()
     checks.add_relative('length', row['length'], _LONG, 1e-9)
     checks.add_relative('foot_share', row['foot_share'], (_corner(_FILM)[0] + 1.5 * _FILM) / (2.0 * _SIDES[1]), 1e-6)
-    volume = _LONG * _corner(_FILM)[1]
+    # <z> over the moving arc and the plain mean of its square, above both walls (selftests_corners_coupled.py "Light")
+    radius, volume = _corner(_FILM)[0], _LONG * _corner(_FILM)[1]
+    points, normals, shares = film.corner_helium().arcs()
+    mean = (points * shares[:, None, :, None]).sum(axis=2)
+    height = (1.0 - (0.25 * math.pi - 0.5) / (2.0 - 0.5 * math.pi)) * radius + 1.5 * _FILM
+    checks.add_error('arc_heights', float(np.abs(mean / height - [0.0, 1.0, 1.0]).max()), 1e-6)
+    centre = (radius + 1.5 * _FILM) * np.array([0.0, 1.0, 1.0])
+    checks.add_error('arc_normals', float(np.abs(normals[:, None] * radius + points - centre).max()) / radius, 1e-9)
     checks.add_relative('volume', film.scalars()['helium_in_corners'], volume, 1e-5)
     half = _groove('half')
     _add_waves(checks, 'half', half, _groove_waves(_SIDES[:1], 0.5, 4))
+    points = half.corner_helium().arcs()[0]
+    checks.add('half_arc_drawn', bool((points[..., 1] > 0.0).all() and (points[..., 2] > points[..., 1]).all()))
     checks.add_relative('half_volume', half.scalars()['helium_in_corners'], 0.5 * volume, 1e-5)
     bare = _groove('steps', corners=False)
     checks.add('no_scalar_without', 'helium_in_corners' not in bare.scalars() and bare.film.corners is None)
@@ -314,7 +324,7 @@ def _check_groove(results_by_name):
 
 # ---- superfluid_film_corner_terms (no runs): friction, heat, a uniform push, the checks, a hole that fills by itself
 def _check_terms(results_by_name):
-    from .corners import check_speed
+    from .corners import check_feet, check_speed
     from .filling import FACET_TURN
     from .linear import DrivenFilm
     from .modes import solve_film_modes
@@ -362,7 +372,11 @@ def _check_terms(results_by_name):
     checks.add_relative('power_of_push', float(brought), float(lost), 1e-8)
     # reach of the fillet: r + 3 h / 2 = 3.13 + 0.02 um at 15 nm is 0.32 of the radius of the post, 14.5 um at 25 nm too
     # much
-    told = _post(thickness=15.0 * _NM).runtime_warnings
+    thick = _post(thickness=15.0 * _NM)
+    told, well = thick.runtime_warnings, copy(thick.corners)
+    well.bend = -well.bend                     # inside a round blind hole
+    told_well = check_feet(well, thick.corner_helium(), thick.helium, 'film')
+    checks.add('foot_well', '0.56 x its radius' in told_well and not any('blind' in text for text in told), told_well)
     checks.add('foot_warns', any('0.32 x' in text for text in told), list(told))
     _refused(checks, 'foot_too_long', 'would meet', lambda: _post(thickness=25.0 * _NM))
     lines, held, radius = film.corners, film.corner_helium(), _corner(_FILM)[0]
@@ -405,8 +419,7 @@ def _post_spec(corners=True, study=None, features=(), **settings):
     given = [FeatureSpec('corners', 'corner_helium'), FeatureSpec('lines', 'corner_table')] if corners else []
     spec = _spec(
         'post on a plate, helium in its corner', DomainSpec(size_x=_FLOOR, size_y=base + _WALL), _triangles(1.5 * _UM),
-                 _OUTLINE,
-        {'filling': 'volume', 'volume': volume, 'wall_curvature': False, **settings},
+        _OUTLINE, {'filling': 'volume', 'volume': volume, 'wall_curvature': False, **settings},
         [_film('post', 'plate'), *given, FeatureSpec(_TABLE, 'resonance_table'), FeatureSpec('rest', 'film_table'),
          *features],
         study or _modes_study(2),
