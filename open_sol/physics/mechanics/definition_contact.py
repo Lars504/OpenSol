@@ -1,12 +1,15 @@
 """Contact features of the 'nonlinear_solid' type (definition_nonlinear_solid imports CONTACT_FEATURES): rigid_contact
-(a rigid plane, disc or bore, moving, with Coulomb friction; contact.RigidPlaneContact) and contact_pair (mortar contact
-between two deformable bodies of the physics; contact_pair.MortarContactPair): Params, apply, results and validation."""
+(a rigid plane, disc or bore, moving, with Coulomb friction; contact.RigidPlaneContact), contact_pair (mortar contact
+between two deformable bodies of the physics; contact_pair.MortarContactPair) and self_contact (an outline against
+itself; self_contact.SelfContact): Params, apply, results and validation."""
 import math
 
 from ...core.constants import TRIANGLE_MESH
 from ...model.schema import FeatureType, Issue, Param, feature_path
 from .contact import CONTACT_METHODS, CONTACT_SHAPES
 from .definition_common import plain_value
+
+PAIR_FEATURES = ('contact_pair', 'self_contact')   # mortar pairs: candidate rows, a new pattern per increment
 
 _CIRCLES = (('shape', ('disc', 'bore')),)
 _TABLE_TEXT = ("Result 'table' [feature, F_x, F_y, F_n, gap_min, pressure_max, contact_length, F_t, stick_length] of "
@@ -42,6 +45,16 @@ def _penalty_param(scale_text):
                  help=f'eps = penalty_factor x the largest youngs_modulus / {scale_text} [Pa/m]. Larger: less '
                       'penetration, harder Newton.',
                  tip='Stiffness of the contact penalty relative to the material.')
+
+
+def _search_param(sides):
+    return Param('search_distance', 'float', None, label='Search distance', unit='m', min=0.0, min_exclusive=True,
+                 optional=True,
+                 help='Margin of the candidate search (empty: twice the longest contact edge). Pairs are searched at the '
+                      'start of every increment; an increment in which a contact node moves more than half of it is '
+                      'halved. Larger: fewer cut steps, wider pattern rows (at most 45 candidate master edges per slave '
+                      'node).',
+                 tip=f'How far apart {sides} may be and still be checked for contact; empty chooses it from the mesh.')
 
 
 def _friction_params():
@@ -106,9 +119,18 @@ def _validate_contact_pair(vctx, physics_spec, feature_spec, values):
                                      'edges press against')]
     shared = sorted(set(master) & set(feature_spec.selection))
     if shared:
-        return [Issue('error', path, f"{', '.join(shared)} is both slave (selection) and master: self-contact is not "
-                                     'supported; select the two bodies separately')]
+        return [Issue('error', path, f"{', '.join(shared)} is both slave (selection) and master: select the two bodies "
+                                     'separately, or use a Self-contact feature for an outline that touches itself')]
     return []
+
+
+# ---- self_contact ----
+def _apply_self_contact(ctx, solver, feature_spec, values, selection):
+    distance = values.get('search_distance')
+    return solver.add_self_contact(feature_spec.name, ctx.boundary_edges(feature_spec.selection),
+                                   values['penalty_factor'], values['method'], friction=values['friction_coefficient'],
+                                   tangential_factor=values['tangential_factor'],
+                                   search_distance=None if distance is None else ctx.eval_scalar(distance))
 
 
 CONTACT_FEATURES = (
@@ -159,19 +181,13 @@ CONTACT_FEATURES = (
     FeatureType('contact_pair', 'Contact pair', 'boundary_condition', 'boundary', result_kind='table',
                 params=(Param('master', 'names', (), label='Master objects', ref_kind='geometry',
                               help='Domain objects whose outlines the selected (slave) edges press against; at '
-                                   'least one, none of them in the selection (no self-contact).',
+                                   'least one, none of them in the selection (one outline against itself: '
+                                   'Self-contact).',
                               tip='The other body: the objects the selected edges touch.'),
                         _method_param(),
                         _penalty_param('the mean length of the slave edges at the node'),
                         *_friction_params(),
-                        Param('search_distance', 'float', None, label='Search distance', unit='m', min=0.0,
-                              min_exclusive=True, optional=True,
-                              help='Margin of the candidate search (empty: twice the longest contact edge). Pairs '
-                                   'are searched at the start of every increment; an increment in which a contact '
-                                   'node moves more than half of it is halved. Larger: fewer cut steps, wider '
-                                   'pattern rows (at most 45 candidate master edges per slave node).',
-                              tip='How far apart the two bodies may be and still be checked for contact; empty '
-                                  'chooses it from the mesh.')),
+                        _search_param('the two bodies')),
                 summary='Lets two bodies of this physics press and slide on each other without passing through, '
                         'optionally with friction.',
                 description='Deformable-deformable contact of the selected (slave) outer faces / object outlines '
@@ -182,9 +198,30 @@ CONTACT_FEATURES = (
                             'The bodies must not share mesh nodes: draw them apart by a void clearance (elements of '
                             'youngs_modulus 0), else they are welded and refused; each body needs a support in both '
                             f'directions (contact does not hold it at assembly). {_FRICTION_TEXT} Friction slip is '
-                            'measured along the master outline (reference arc length). Self-contact is not supported. '
+                            'measured along the master outline (reference arc length). An outline that touches itself: Self-contact. '
                             f'The Newton tangent is indefinite (LDL^T factor). {_TABLE_TEXT} (F_x, F_y: the force of '
                             'the master on the slave body.)',
                 apply=_apply_contact_pair, result=_contact_result, validate=_validate_contact_pair,
                 grids=(TRIANGLE_MESH,)),
+    FeatureType('self_contact', 'Self-contact', 'boundary_condition', 'boundary', result_kind='table',
+                params=(_method_param(),
+                        _penalty_param('the mean length of the contact edges at the node'),
+                        *_friction_params(),
+                        _search_param('two parts of the outline')),
+                summary='Keeps an outline from passing through itself, e.g. a strip that folds or a slot that closes, '
+                        'optionally with friction.',
+                description='Contact of the selected outer faces / object outlines with themselves: select the objects '
+                            'whose outline touches itself (for a closing slot or hole the void object is enough). Edges '
+                            'inside the body take no part. The mortar method of Contact pair, each pair of opposite '
+                            'edges in one direction: the edge that comes first along the outline (reference arc length '
+                            'from the freest point of a closed outline) is the slave. Edges that share a node are left '
+                            'out, so the last edges at a sharp notch stay open; so are the two faces of a thin wall. '
+                            'An overlap of more than 0.05 edge lengths stops the run (raise penalty_factor or take the '
+                            'augmented Lagrangian). The two sides need not have matching meshes; they are apart by void '
+                            f'(youngs_modulus 0) as drawn. {_FRICTION_TEXT} With quadratic elements the nodes that '
+                            'carry pressure are settled by rounds too (contact_iterations). '
+                            'Two faces that land all at once can take many step cuts. The Newton tangent is indefinite '
+                            f'(LDL^T factor). {_TABLE_TEXT} (F_x, F_y: the summed force on the slave sides of all contact '
+                            'zones, which may cancel: read F_n.)',
+                apply=_apply_self_contact, result=_contact_result, grids=(TRIANGLE_MESH,)),
 )

@@ -23,7 +23,7 @@ from .stress_measures import stress_components
 CYCLE_FATIGUE, STRESS_FATIGUE, HISTORY_FATIGUE = 'cycle_fatigue', 'stress_fatigue', 'history_fatigue'
 STRESS_STUDIES = (STATIONARY_STUDY, TIME_DEPENDENT_STUDY)
 _NONLINEAR_TYPES = ('nonlinear_solid', 'nonlinear_solid_3d')
-_CONTACT_TYPES = ('rigid_contact', 'contact_pair')
+_CONTACT_TYPES = ('rigid_contact', 'contact_pair', 'self_contact')
 _ACCUMULATED_FIELDS = ('equivalent_plastic_strain', 'equivalent_creep_strain', STRAIN_QUANTITY, WORK_QUANTITY)
 _UNSIGNED_FIELDS = ('von_mises', 'max_shear_stress')
 _STEPS_PER_CYCLE = 10    # time steps per cycle below which cycle_fatigue warns (guess)

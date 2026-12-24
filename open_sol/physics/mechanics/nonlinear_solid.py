@@ -4,8 +4,8 @@ compressible neo-Hookean, Mooney-Rivlin, J2 plasticity with isotropic + kinemati
 Anand viscoplasticity, Chaboche plasticity, viscoelasticity with temperature shift and cure; material_points.py: the
 groups, thermal strain, temperature-dependent constants), total-Lagrangian Newton on one fixed
 tangent pattern (fem.finite_strain) with recursive step halving, contact with rigid planes and circles (contact.py) and
-between deformable boundaries (contact_pair.py, mortar), with Coulomb friction, and time integration: quasi-static
-(history and creep advance with t) or implicit dynamics with the consistent mass and Rayleigh damping by Newmark
+between deformable boundaries (contact_pair.py, mortar; self_contact.py), with Coulomb friction, and time integration:
+quasi-static (history and creep advance with t) or implicit dynamics with the consistent mass and Rayleigh damping by Newmark
 (average acceleration) or generalised-alpha (Chung-Hulbert, rho_infinity). Host numpy assembly; tangents factorised by
 the 'linear' sparse_direct runtime through system_fem.ElasticFEMSystem (holds, free set, rigid-motion check,
 reactions)."""
@@ -69,6 +69,7 @@ from .fatigue import FATIGUE_FIELDS, fatigue_field, record_fatigue
 from .materials import EXPANSION_ARRAYS
 from .contact import CONTACT_TOLERANCE, ContactSearchStale, RigidPlaneContact
 from .contact_pair import MortarContactPair
+from .self_contact import SelfContact
 from .interface_solids import NonlinearSurfaceTerms
 from .plate_shell_dynamics import checked_rayleigh, validated_check
 from .pressure_load import NonlinearPressureLoads
@@ -153,6 +154,7 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Physi
     """See the module docstring. Features: hold_edges (prescribed u_x / u_y as callables of t, None = free),
     add_traction (nominal: per reference area, fixed direction), add_pressure_load (normal to the deformed surface),
     add_body_force (per reference volume), add_contact (RigidPlaneContact), add_contact_pair (MortarContactPair),
+    add_self_contact (SelfContact),
     add_material_model (another law on some elements), add_temperature_change, add_node_probe, add_average;
     reaction(region) of a SupportRegion. material_parameters: the constants of the default law
     (constitutive.Parameters names, plain numbers); temperature_factors {factor name: function of T [K]} multiply them
@@ -470,6 +472,15 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Physi
         self._dirty = True
         return contact
 
+    def add_self_contact(self, name, edges, penalty_factor, method, friction=0.0, tangential_factor=1.0,
+                         search_distance=None) -> SelfContact:
+        """Mortar contact of the solid's mesh edges (whole outlines) against themselves (self_contact.SelfContact)."""
+        contact = SelfContact(name, edges, penalty_factor, method, friction=friction,
+                              tangential_factor=tangential_factor, search_distance=search_distance)
+        self.contacts.append(contact)
+        self._dirty = True
+        return contact
+
     def add_node_probe(self, node, component='u_abs') -> FieldProbe:
         """Record an output at mesh node `node` (element fields: the mean over its solid elements) at every probe
         sample."""
@@ -491,7 +502,7 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Physi
         return self.system.reaction(region.dof_mask)
 
     def contact_table(self, contact) -> dict:
-        """Result table of a rigid_contact / contact_pair feature (contact.CONTACT_TABLE_COLUMNS)."""
+        """Result table of a rigid_contact / contact_pair / self_contact feature (contact.CONTACT_TABLE_COLUMNS)."""
         from .contact import CONTACT_TABLE_COLUMNS
         row = contact.table_row()
         unit = self.force_unit

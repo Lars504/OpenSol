@@ -953,6 +953,13 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   MAX_MASTERS_PER_NODE bounds the node rows (distinct dofs of a node's candidate pairs): strongly graded meshes need an
   explicit search_distance, and so does an outline with long edges far from the contact (the default margin follows
   the longest outline edge). Outline edges along a thin clearance can be about half the requested size.
+- Self-contact (`self_contact.py`, feature self_contact, 2D only): `MortarContactPair` with one edge set as slave and
+  master. Each opposing edge pair is used in one direction (rank along the outline, slave = lower), never both: two
+  directions constrain one gap twice. `_select_pairs` also drops shared-node neighbours and wall pairs (each edge behind
+  the other: the two faces of a thin wall have opposed normals too); an accepted overlap beyond `_THROUGH` raises, since
+  the next search would read it as a wall. The outline's origin moves only until the first touch (multipliers sit on
+  the slave nodes). P2 cover is frozen within a Newton solve and settled by the rounds (live cover flips at slot ends
+  and costs iterations). Faces that land all at once (seen on a flat elliptic hole, P2) take many step cuts.
 - Mortar segments: a slave segment is cut by the master segment ends projected along the averaged master vertex
   normals, except at a master corner (normals more than 30 deg apart), which keeps each edge's own normal (an averaged
   corner normal tilts the end and puts a 6e-5 relative pressure error on a patch). P2 corner basis functions are
