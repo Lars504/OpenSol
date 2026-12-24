@@ -11,7 +11,8 @@ are neither free nor loaded). Host numpy."""
 # elements beside the solid; a singular or failed tangent factorisation (ArithmeticError / RuntimeError of the
 # factor) becomes a Newton failure (step cut) by _SingularTangent, not an abort; the free-dof solve of a zero right-hand
 # side is 0 without a factorisation (the initial acceleration of a solid at rest). Factor reuse: linear_elastic
-# everywhere without contact, thermal strain and dead pressure included (loads), has a Jacobian fixed by the increment
+# everywhere with constant moduli, without contact, thermal strain and dead pressure included (loads), has a Jacobian
+# fixed by the increment
 # length alone (dt dynamic; the load ramp stationary / quasi-static), so the system solves on its held factor (one back
 # substitution)
 # while the key (static or dt within REUSE_RTOL) equals the one of its last factorisation and the factor is still held

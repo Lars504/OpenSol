@@ -8,14 +8,15 @@ import math
 import numpy as np
 
 from ...core.monitors import probe_result
-from ...model.definition_helpers import merged_materials, uses_time
+from ...model.definition_helpers import dynamic_material_values, merged_materials, uses_time
 from ...model.expressions import Expression, ExpressionError, compile_expression, evaluate_scalar
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path, resolve_values
 from . import constitutive
-from .constitutive import (CREEP, HYPERELASTIC, LAWS, MODELS, MOONEY_CONSEQUENCE, RATE_DEPENDENT,
+from .constitutive import (CREEP, ELASTIC_FACTORS, HYPERELASTIC, LAWS, MODELS, MOONEY_CONSEQUENCE, RATE_DEPENDENT,
                            SOFTENING_CONSEQUENCE)
 from .definition_common import MATERIAL_PROPERTIES, plain_value
 from .inelastic_data import INELASTIC_DATA
+from .material_points import POSITIVE_FACTORS, SIGNED_FACTORS, elastic_factor_refusal
 from .viscoelastic_laws import CURE_MODELS, DEFAULTS, GROWTH_MODELS, SHIFT_MODELS
 
 MATERIAL_MODEL_FEATURE = 'material_model'
@@ -29,6 +30,8 @@ EXPANSION_SCHEMA = {'alpha_xx': 0.0, 'alpha_yy': 0.0, 'alpha_zz': 0.0}
 if [param.name for param in EXPANSION_PROPERTIES] != ['alpha', *EXPANSION_SCHEMA]:
     raise AssertionError('definition_common.MATERIAL_PROPERTIES must hold alpha, alpha_xx, alpha_yy, alpha_zz')
 
+FIXED_PROPERTIES = frozenset({'youngs_modulus', 'poisson_ratio', 'rho'})   # may not change after a solve
+
 _J2 = (('material_model', ('j2_plasticity',)),)
 _CHABOCHE = (('material_model', ('chaboche_plasticity',)),)
 _PLASTIC = (('material_model', ('j2_plasticity', 'chaboche_plasticity')),)
@@ -36,6 +39,8 @@ _MOONEY = (('material_model', ('mooney_rivlin',)),)
 _CREEP_VISIBLE = (('material_model', CREEP),)
 _ANAND = (('material_model', ('anand',)),)
 _VISCOELASTIC = (('material_model', ('viscoelastic',)),)
+_ELASTIC_CONSTANTS = (('material_model', (*(name for name, law in LAWS.items()
+                                            if set(ELASTIC_FACTORS) <= set(law.factors)), LIBRARY_LAW)),)
 _SHIFTED = (('shift_model', SHIFT_MODELS[1:]),)
 _WLF = (('shift_model', ('wlf', 'wlf_arrhenius')),)
 _ARRHENIUS = (('shift_model', ('arrhenius', 'wlf_arrhenius')),)
@@ -288,8 +293,22 @@ LAW_CONSTANT_PARAMS = (
                   'Multiplies creep_coefficient (>= 0). A published rate A exp(-Q / (R T)) needs no reference '
                   'temperature: creep_coefficient = A and the factor exp(-Q_R / T) with Q_R = Q / R in kelvin.',
                   'How the creep rate changes with temperature, usually an Arrhenius term. Empty = constant.'),
+    _factor_param('youngs_modulus_factor', 'Stiffness factor of T', _ELASTIC_CONSTANTS,
+                  'Multiplies youngs_modulus of the materials of these elements (> 0), E(T) / E: every law but '
+                  'mooney_rivlin (no E) and viscoelastic (use its shift_model). The stress is C(T) : (strain - thermal '
+                  '- inelastic strain) with the present moduli, so a closed temperature cycle of an elastic body leaves '
+                  'no stress. Contact penalties and the cohesive zone check keep youngs_modulus itself, Rayleigh damping '
+                  'the value at reference_temperature. SAC305 with E = 43.8 GPa at 298 K, E(T) = 61251 - 58.5 T MPa: '
+                  '(61251 - 58.5*T) / 43800. With library_law too.',
+                  'How the stiffness changes with temperature, relative to the value of the material: a factor written '
+                  'with T in kelvin. Empty: constant.'),
+    _factor_param('poisson_ratio_factor', 'Poisson ratio factor of T', _ELASTIC_CONSTANTS,
+                  'Multiplies poisson_ratio (the product within (-1, 0.5)); rules: youngs_modulus_factor.',
+                  'How the sideways contraction changes with temperature, relative to the value of the material. '
+                  'Usually left empty.'),
 )
-FACTOR_NAMES = ('yield_stress_factor', 'hardening_factor', 'creep_rate_factor')
+ELASTIC_FACTOR_NAMES = tuple(ELASTIC_FACTORS.values())
+FACTOR_NAMES = ('yield_stress_factor', 'hardening_factor', 'creep_rate_factor', *ELASTIC_FACTOR_NAMES)
 
 
 LAW_DEFAULTS = {param.name: param.default for param in LAW_CONSTANT_PARAMS}
@@ -350,13 +369,14 @@ LAW_SETTINGS = (
 
 # ---- values -> law ----
 def resolved_law(values) -> tuple:
-    """(model, values) of raw or resolved settings / feature values: a library law's name and constants, else as given
-    (an unknown library_law too: the Param check reports it)."""
+    """(model, values) of raw or resolved settings / feature values: a library law's name and constants with the elastic
+    factors of values, else as given (an unknown library_law too: the Param check reports it)."""
     model = values.get('material_model') or DEFAULT_MODEL
     record = INELASTIC_DATA.get(values.get('library_law') or DEFAULT_LIBRARY_LAW) if model == LIBRARY_LAW else None
     if record is None:
         return model, values
-    return record.law, {**LAW_DEFAULTS, **record.constants, 'material_model': record.law}
+    chosen = {name: values[name] for name in ELASTIC_FACTOR_NAMES if values.get(name)}   # a record has no E, nu
+    return record.law, {**LAW_DEFAULTS, **chosen, **record.constants, 'material_model': record.law}
 
 
 def law_constants(model, values) -> dict:
@@ -385,10 +405,10 @@ def _factor_expression(name, text, parameters):
 
 
 def temperature_factors(values, parameters) -> dict:
-    """{factor name: function of T [K] (number or array)} of the factors the model of `values` reads and that are not
-    empty."""
+    """{factor name: function of T [K] (number or array)} of the factors that are not empty and that the model of
+    `values` reads or refuses (the elastic ones: the solver raises)."""
     functions = {}
-    for name in _factor_names(values['material_model']):
+    for name in dict.fromkeys((*_factor_names(values['material_model']), *ELASTIC_FACTOR_NAMES)):
         expression = _factor_expression(name, values.get(name), parameters)
         if expression is None:
             continue
@@ -420,8 +440,16 @@ def used_laws(physics_spec, settings_values) -> list:
 
 
 def linear_elastic_only(physics_spec, settings_values) -> bool:
-    """Every law of the physics is linear_elastic: the runtime keeps K and does no element work per iteration."""
+    """Every law of the physics is linear_elastic (no inelastic strain)."""
     return all(model == 'linear_elastic' for model, _, _ in used_laws(physics_spec, settings_values))
+
+
+def constant_stiffness(physics_spec, settings_values) -> bool:
+    """linear_elastic_only without a stiffness factor of T: the runtime keeps K and does no element work per
+    iteration."""
+    return linear_elastic_only(physics_spec, settings_values) and not any(
+        str(values.get(name) or '').strip() for _, values, _ in used_laws(physics_spec, settings_values)
+        for name in ELASTIC_FACTOR_NAMES)
 
 
 def _viscoelastic_constants(values, parameters):
@@ -529,11 +557,15 @@ def _constant_issues(path, values, parameters) -> list:
 
 def _factor_issues(path, model, values, parameters, temperature) -> list:
     """Errors of the temperature factors a law reads: bad expressions, and values out of range at the stress-free
-    temperature [K] (None: unknown here); infos for the ones it does not read."""
+    temperature [K] (None: unknown here); infos for the ones it does not read, errors for the elastic factors of a
+    law that cannot take them."""
     issues = []
     for name in FACTOR_NAMES:
         text = str(values.get(name) or '').strip()
         if not text:
+            continue
+        if name in ELASTIC_FACTOR_NAMES and model in LAWS and name not in _factor_names(model):
+            issues.append(Issue('error', path, f'{model} takes no {name}: {elastic_factor_refusal(model)}'))
             continue
         if name not in _factor_names(model):
             issues.append(Issue('info', path, f'{name} is not read by {model}'))
@@ -553,10 +585,14 @@ def _factor_issues(path, model, values, parameters, temperature) -> list:
         except (ArithmeticError, TypeError, ValueError) as error:
             issues.append(Issue('error', path, f'{name} at {temperature:g} K: {error}'))
             continue
-        positive = name == 'yield_stress_factor'
-        if not math.isfinite(value) or value < 0.0 or (positive and value == 0.0):
-            issues.append(Issue('error', path, f"{name} must be finite and {'> 0' if positive else '>= 0'}, got "
-                                               f'{value:g} at {temperature:g} K'))
+        positive, signed = name in POSITIVE_FACTORS, name in SIGNED_FACTORS
+        if not math.isfinite(value) or (value < 0.0 and not signed) or (positive and value == 0.0):
+            bound = '' if signed else ' and > 0' if positive else ' and >= 0'
+            issues.append(Issue('error', path, f'{name} must be finite{bound}, got {value:g} at {temperature:g} K'))
+        elif name in ELASTIC_FACTOR_NAMES and not math.isclose(value, 1.0, rel_tol=0.1, abs_tol=0.0):
+            issues.append(Issue('info', path, f'{name} is {value:.4g} at the stress-free temperature {temperature:g} K: '
+                                              'the elastic constants of the material are multiplied by it there too, so '
+                                              'it is meant as a ratio near 1, not as a modulus'))
     return issues
 
 
@@ -575,6 +611,7 @@ def law_issues(vctx, physics_spec, settings_values, path) -> list:
                                           f'{TIME_DEPENDENT_STUDY} study; a stationary solve gives the elastic '
                                           'response'))
     issues += _viscoelastic_law_issues(vctx, laws, temperature, path)
+    issues += _moving_material_issues(vctx, path)
     if 'mooney_rivlin' in models:
         issues.append(Issue('info', path, 'mooney_rivlin: its stress comes from c10, c01 and kappa; youngs_modulus '
                                           'only marks the solid elements and scales the contact penalty'))
@@ -589,6 +626,18 @@ def law_issues(vctx, physics_spec, settings_values, path) -> list:
                                           'everywhere: no temperature_change feature or heat coupling changes the '
                                           'temperature'))
     return issues
+
+
+def _moving_material_issues(vctx, path) -> list:
+    """Warning for a stiffness or density written as an expression of a physics field or of time: the solver stops when
+    the arrays change after its first solve."""
+    names = sorted({name for _, name in dynamic_material_values(vctx.spec, vctx.registry, FIXED_PROPERTIES)})
+    if not names:
+        return []
+    return [Issue('warning', path, f"{', '.join(names)} follow a solved field or the time: a nonlinear solid stops with "
+                                   'an error when they change after its first solve (its deformation history cannot '
+                                   'follow). For a stiffness of the temperature keep the material constant and set '
+                                   'youngs_modulus_factor of the material model, an expression of T')]
 
 
 def reads_temperature(physics_spec, settings_values) -> bool:
@@ -697,7 +746,7 @@ def material_features(grid, field_infos, element_outputs) -> tuple:
                                 'the coupled temperature_rise (heat_solid_thermal_strain): thermal strain alpha_i dT '
                                 'per axis (secant alpha; axisymmetric: alpha_zz along the hoop direction; plane '
                                 'strain: alpha_zz dT is held back out of the plane) and T = reference_temperature + '
-                                'dT of the temperature factors, of anand and of viscoelastic. Small-strain laws '
+                                'dT of the temperature factors (stiffness, yield stress, hardening, creep), of anand and of viscoelastic. Small-strain laws '
                                 'subtract it from the strain; '
                                 'hyperelastic laws split F = F_e diag(1 + alpha_i dT). A stationary solve ramps it '
                                 'with the loads.',

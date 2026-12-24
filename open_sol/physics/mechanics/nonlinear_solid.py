@@ -38,7 +38,8 @@ reactions)."""
 # any contact needs_rounds; every increment starts by refresh_candidates at its predicted displacement (a changed
 # candidate set rebuilds the pattern, and the elastic stiffness and dynamic mass / damping data with it, never
 # mid-Newton); a stale search inside Newton (contact.ContactSearchStale) cuts the increment like a Newton failure.
-# linear_elastic everywhere: K is assembled once per pattern (_elastic), f_int = K u - f_th and the tangent K + contact
+# linear_elastic everywhere, moduli constant: K is assembled once per pattern (_elastic), f_int = K u - f_th and the
+# tangent K + contact
 # blocks, so an iteration does no element work; the point strains and stresses are evaluated by _commit. f_th = int G^T
 # C alpha dT dV (MaterialStep.thermal_force) is assembled once per increment and leaves the Jacobian alone, so the kept
 # K and the 3D factor reuse hold with thermal strain. Any other law: evaluated at every point per iteration.
@@ -280,7 +281,9 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Physi
             if self._solved:
                 raise ValueError(f'{self._label()}: its materials changed after a solve; the deformation history '
                                  'cannot follow a re-assembly (no state- or time-dependent youngs_modulus, '
-                                 'poisson_ratio or rho)')
+                                 'poisson_ratio or rho). A stiffness that follows the temperature: keep the material '
+                                 'constant and set youngs_modulus_factor (poisson_ratio_factor) of the material '
+                                 'model')
             self._dirty = True
 
     def inject_source(self, name: str, array) -> None:
@@ -604,7 +607,7 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Physi
 
     def _elastic_stiffness(self) -> None:
         """_elastic = (pattern data, host CSR) of the constant stiffness on the assembler's current pattern (f_int =
-        K u - f_th in _newton) when linear_elastic is the only law, else None."""
+        K u - f_th in _newton) when linear_elastic with constant moduli is the only law, else None."""
         self._elastic = None
         if self._points.linear_elastic:
             data = self._assembler.tangent_data(self._reference_moduli())

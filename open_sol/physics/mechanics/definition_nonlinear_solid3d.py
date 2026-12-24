@@ -24,8 +24,8 @@ from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALL
                                    linear_factor_items)
 from .definition_interface_layer import (SPRING_FEATURE, cohesive_interface_feature, elastic_layer_feature,
                                          spring_support_feature, with_interface_layers)
-from .definition_material_laws import (EXPANSION_PROPERTIES, EXPANSION_SCHEMA, law_assignment, law_issues,
-                                       linear_elastic_only, material_features, used_laws)
+from .definition_material_laws import (EXPANSION_PROPERTIES, EXPANSION_SCHEMA, constant_stiffness, law_assignment,
+                                       law_issues, material_features, used_laws)
 from .definition_methods import linear_back_end
 from .definition_fatigue import fatigue_features, fatigue_issues, with_fatigue_time
 from .definition_pressure_load import pressure_load_feature
@@ -335,7 +335,7 @@ def _memory_estimate(settings_values, mesh, context):
                    INT32_BYTES * width * width * elements),
                   ('nonlinear solid 3D: quadrature-point data of a Newton iteration (host)', _POINT_BYTES * points)]
     host_items.extend(group_point_items(context.physics_spec, settings_values, FULL, points))
-    if linear_elastic_only(context.physics_spec, settings_values):
+    if constant_stiffness(context.physics_spec, settings_values):
         host_items.append(('nonlinear solid 3D: kept elastic stiffness values (host float64)',
                            FLOAT64_BYTES * entries))
     for feature in _contact_features(context):
@@ -375,7 +375,7 @@ def _build_time_estimate(settings_values, mesh, context, shapes):
     _, entries, elements, points = _counts(settings_values, mesh, context.spec)
     ops = (te.HostStream(FEM_ASSEMBLY_BYTES_PER_COO * (3 * _NODES_PER_ELEMENT[order]) ** 2 * elements),
            te.PythonCalls(FEM_ASSEMBLY_CALLS))
-    if linear_elastic_only(context.physics_spec, settings_values):
+    if constant_stiffness(context.physics_spec, settings_values):
         ops += _tangent_ops(order, entries, elements, points)
     return te.TimeEstimate((te.TimeItem('stiffness, tangent pattern and reference state', 'setup', 1.0, 'exact', ops),))
 
@@ -391,7 +391,7 @@ def _time_estimate(settings_values, mesh, context):
     unknowns, entries, elements, points = _counts(settings_values, mesh, context.spec)
     stepping = context.spec.study.type == TIME_DEPENDENT_STUDY
     increments = 1.0 if stepping else float(settings_values.get('load_steps') or 1)
-    elastic = linear_elastic_only(context.physics_spec, settings_values)
+    elastic = constant_stiffness(context.physics_spec, settings_values)
     linear = elastic and not _contact_features(context)   # NonlinearSolid3DPhysics._newton: the reuse key of one factor
     solves = increments * (1 if linear else _NEWTON_ITERATIONS_GUESS
                            * (_CONTACT_ROUNDS_GUESS if _contact_rounds(context) else 1))
@@ -443,7 +443,7 @@ NONLINEAR_SOLID_3D = PhysicsType(
                 'J2 plasticity with isotropic and kinematic hardening, Norton / Garofalo creep, Anand viscoplasticity, '
                 'Chaboche plasticity (Voce and Armstrong-Frederick hardening), viscoelasticity with temperature shift '
                 'and cure, or published constants of a solder) on the full deformation gradient, thermal strain alpha '
-                'dT and temperature factors of the yield stress, hardening and creep rate (temperature_change '
+                'dT and temperature factors of the stiffness, yield stress, hardening and creep rate (temperature_change '
                 'features, heat_solid_thermal_strain), total-Lagrangian Newton with the consistent tangent on one '
                 'fixed sparse pattern and recursive halving of failed increments; '
                 'contact of faces with rigid moving planes and between two bodies (mortar), penalty or augmented '
@@ -459,7 +459,7 @@ NONLINEAR_SOLID_3D = PhysicsType(
                 'the temperature of the heat physics one step earlier (first order in the time step). No mean '
                 'dilatation or mixed formulation: linear tetrahedra lock in plastic, creep and nearly incompressible '
                 'deformation (quadratic is the default). Not here: self-contact, adhesion, '
-                'anisotropic elasticity, a youngs_modulus of the temperature, the heat of plastic work and curved (P2 '
+                'anisotropic elasticity, the heat of plastic work and curved (P2 '
                 'geometry) elements (solid_mechanics_3d covers the linear small-strain studies, its '
                 'geometric_nonlinearity the elastic large-deflection statics).',
     settings=_SETTINGS_3D,
