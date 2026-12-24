@@ -39,6 +39,14 @@ response. Host numpy, scipy inside functions."""
 # height, 0 where it lies below): L holds its flow with rho_s of the bulk. It is small but needed: a film ends at the
 # rim in a line, and a line source into a volume has a kinetic energy ~ (2 / pi) ln(1 / element size) that grows without
 # end as the mesh is refined; the layer spreads the source over a length ~ d, as in truth.
+#
+# Moving wall (add_wall_motion, wall_motion.py). The solid vibrates in k modes of amplitude a, rate v = a_t: 'phi' grows by v
+# = j v^ behind its other dofs, 'eta' (then measured from the moving wall along its normal) by a, phi is the potential of the
+# velocity in space:
+#   L phi = rho M eta_t + B a_t,  A eta + C a = -rho M phi_t,  C^T eta + Ka a = -Ma v_t - B^T phi_t,  Ma v = Ma a_t
+#   K_phiphi = diag(L, Ma),  K_etaeta = [[A, C], [C^T, Ka]],  capacity [[rho M, B], [0, Ma]] (rows phi, v; columns eta, a).
+# Real symmetric, (1/4) x^H K x the energy of helium and solid; a constant phi has v = 0 and conserves c^T (rho M eta + B a).
+# a and v have scales of their own. No other terms and fields yet: they know a wall at rest.
 import math
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -49,6 +57,26 @@ SYMMETRY_TOLERANCE = 1e-12     # x the largest entry of a pair of blocks (_mirro
 NULL_TOLERANCE = 1e-10         # row sums of K against those of |K|, row by row, for a constant to be a null vector
                                # (their roundoff grows as the squared aspect ratio of an element: 1e-12 at 100)
 _ROW_FACTORS = {'phi': -1.0}   # r_e of the module header (every other equation: -j)
+
+
+@dataclass(frozen=True, eq=False)
+class MovingWall:
+    """The k modes of a vibrating solid under a film (module header "Moving wall"; n_phi: film dofs, then interior dofs of
+    filled volumes)."""
+    carried: np.ndarray        # B (n_phi, k), real
+    lifted: np.ndarray         # C (n_dofs, k), real
+    solid_mass: np.ndarray     # (k, k) of the bare solid [kg for amplitudes in m]
+    added_mass: np.ndarray     # (k, k) helium that must follow the wall: Ma = solid_mass + added_mass
+    stiffness: np.ndarray      # Ka (k, k), complex symmetric with a loss factor
+    shapes: np.ndarray         # (n_dofs, components, k) displacement of the wall at the film's dofs
+
+    @property
+    def count(self) -> int:
+        return len(self.solid_mass)
+
+    @property
+    def mass(self) -> np.ndarray:
+        return self.solid_mass + self.added_mass
 
 
 class LinearFilm:
@@ -92,6 +120,7 @@ class LinearFilm:
                                               (1.0, space.stiffness(self.surface_tension)))        # A
         self.capacities = {'phi': self.inertia, 'eta': self.inertia}
         self._held = {'phi': space.held, 'eta': space.held}
+        self.wall = None              # MovingWall of add_wall_motion
         self.flow = None              # N of add_background_flow (header), None at rest: further fields read it
         self._terms = []                                                                           # (equation, field, G)
 
@@ -105,6 +134,8 @@ class LinearFilm:
     def flux_stiffness(self):
         """L (n_dofs, n_dofs) of a film without filled volumes; ValueError with them (their flow is not in it:
         potential_stiffness acts on the grown potential (phi, bulk))."""
+        if self.wall is not None:
+            raise ValueError(f'{self.name}: this analysis knows a film on a solid at rest only, not one that vibrates')
         if self.extended or self.space.free_surface.any():
             raise ValueError(f'{self.name}: this analysis knows the flow of the film only, not that of the helium in '
                              'filled volumes; leave filled_volume or the analysis out')
@@ -120,8 +151,9 @@ class LinearFilm:
         held = np.zeros(len(parts), dtype=bool) if held is None else np.asarray(held, dtype=bool)
         blocks = [block.tocsr() for block in (stiffness_ss, stiffness_si, stiffness_ii)]
         shapes = [(n_film, n_film), (n_film, len(parts)), (len(parts), len(parts))]
-        if self.extended:
-            raise ValueError(f'{self.name}: the potential was extended before; give all filled volumes at once')
+        if self.extended or self.wall is not None:
+            raise ValueError(f'{self.name}: the potential was extended before; give all filled volumes at once, before '
+                             'the motion of the wall')
         if [block.shape for block in blocks] != shapes or held.shape != parts.shape:
             raise ValueError(f'{self.name}: stiffness blocks of filled volumes of the shapes '
                              f'{[block.shape for block in blocks]} and {held.shape} held dofs, expected {shapes}')
@@ -141,11 +173,32 @@ class LinearFilm:
         self.bulk_parts, self.bulk_held, self.extended = parts, held, True
         self._forget()
 
+    def add_wall_motion(self, wall) -> None:
+        """The film on a vibrating solid: a MovingWall (wall_motion.moving_wall makes it), after extend_potential. Solutions
+        then carry the amplitudes 'solid' (a) and 'solid_rate' (v^)."""
+        n_film, count = self.space.n_dofs, wall.count
+        expected = {'carried': (n_film + len(self.bulk_parts), count), 'lifted': (n_film, count), 'solid_mass': (count,) * 2,
+                    'added_mass': (count,) * 2, 'stiffness': (count,) * 2, 'shapes': (n_film, wall.shapes.shape[1], count)}
+        for name, shape in expected.items():
+            values = getattr(wall, name)
+            if values.shape != shape or not np.isfinite(values).all() or (np.iscomplexobj(values) and name != 'stiffness'):
+                raise ValueError(f'{self.name}: {name} of the moving wall must be finite{", real" * (name != "stiffness")} '
+                                 f'and of shape {shape}, got {values.shape}')
+        for values, what in ((wall.mass, 'mass'), (wall.stiffness, 'stiffness')):
+            if not count or np.abs(values - values.T).max() > SYMMETRY_TOLERANCE * np.abs(values).max():
+                raise ValueError(f'{self.name}: the {what} matrix of the moving wall must be symmetric')
+        if not (np.linalg.eigvalsh(wall.mass)[0] > 0.0 and (wall.stiffness.diagonal().real > 0.0).all()):
+            raise ValueError(f'{self.name}: the moving wall needs a positive mass and modes of frequency > 0')
+        if self.wall is not None:
+            raise ValueError(f'{self.name}: the wall moves already; give all modes of the solid at once')
+        self.wall = wall
+        self._forget()
+
     def add_field(self, name, capacity, held=None) -> None:
         """A further field with the rate equation capacity dy/dt = 0 (terms by add_rate_term); capacity: invertible
         square sparse matrix (n, n), n free to differ from the film's n_dofs; held (n,) bool: dofs fixed at 0 (None:
         the space's held dofs when the size is n_dofs, else none)."""
-        if name in self.capacities or name == 'bulk':              # 'bulk': interior values of extend_potential
+        if name in self.capacities or name in ('bulk', 'solid', 'solid_rate'):       # values to_fields adds
             raise ValueError(f'{self.name}: the linear film already has a field {name!r}')
         if capacity.shape[0] != capacity.shape[1]:
             raise ValueError(f'{self.name}: the capacity matrix of {name!r} must be square, got {capacity.shape}')
@@ -220,8 +273,9 @@ class LinearFilm:
         film at a fixed chemical potential). The omega -> 0 limit of a drive is the held one. Film fields at rest only."""
         from ...solvers.cudss_factor import release_factor
         from ...solvers.sparse_direct import SparseDirectSolver
-        if len(self.fields) > 2 or self._terms:
-            raise ValueError(f'{self.name}: the static response is that of a film at rest without further fields')
+        if len(self.fields) > 2 or self._terms or self.wall is not None:
+            raise ValueError(f'{self.name}: the static response is that of a film at rest without further fields on a wall '
+                             'at rest')
         space, free = self.space, ~self.space.held
         matrix = self.restoring_matrix[free][:, free]
         real = not np.iscomplexobj(matrix.data)
@@ -303,7 +357,9 @@ def _mirrored(blocks, conjugate) -> bool:
 class FilmSystem:
     """Scaled pencil (K, B) of a LinearFilm on its free dofs, x = scale z: K, B CSR (n, n) (K real when it can be);
     symmetric (K = K^T: one-triangle factors), hermitian (real frequencies while K is positive); right_null,
-    volume_conserved: bool per film part (module header "Constants")."""
+    volume_conserved: bool per film part (module header "Constants"). slices: field -> its unknowns, 'phi' and 'eta' without
+    the amplitudes of a moving wall, which follow them: solid_slices ('solid_rate', 'solid'); own_size: unknowns before
+    those of added fields."""
 
     def __init__(self, film):
         import scipy.sparse
@@ -316,12 +372,19 @@ class FilmSystem:
         elif film.space.free_surface.any():
             raise ValueError(f'{film.name}: the film has the free surface of a filled volume, but no volume below it '
                              'was added (extend_potential)')
+        if film.wall is not None and (film._terms or len(names) > 2):
+            raise ValueError(f'{film.name}: damping, a film temperature and a background flow are not known on a vibrating '
+                             'solid')
         counts = [len(mask) for mask in free]
         self.free = dict(zip(names, free))
-        starts = np.concatenate([[0], np.cumsum([int(mask.sum()) for mask in free])])
-        self.size = int(starts[-1])
-        self.slices = {name: slice(int(starts[k]), int(starts[k + 1])) for k, name in enumerate(names)}
-        if not (starts[1] > 0 and starts[2] > starts[1]):
+        used = np.array([int(mask.sum()) for mask in free])
+        moving = 0 if film.wall is None else film.wall.count
+        starts = np.concatenate([[0], np.cumsum(used + moving)])               # with a moving wall: phi, v, eta, a
+        self.size, self.own_size = int(starts[-1]), int(starts[2])
+        self.slices = {name: slice(int(starts[k]), int(starts[k] + used[k])) for k, name in enumerate(names)}
+        self.solid_slices = ({name: slice(int(starts[k + 1]) - moving, int(starts[k + 1]))
+                              for k, name in enumerate(('solid_rate', 'solid'))} if moving else {})
+        if not (used[0] > 0 and used[1] > 0):
             raise ValueError(f'{film.name}: no free dof is left on the film')
 
         # row k of the block system: equation 'eta' first, then 'phi', then the added fields; its test functions are
@@ -362,7 +425,11 @@ class FilmSystem:
                 for table in (stiffness, capacity):
                     if table[row][column] is not None:
                         table[row][column] = table[row][column] * (scales[row] * scales[column])
-        self.scale = np.repeat(scales, np.diff(starts))
+        scale = [np.full(size, number) for size, number in zip(used, scales)]
+        if moving:
+            rate_scale, solid_scale = self._add_wall(stiffness, capacity, scales, free)
+            scale = [scale[0], rate_scale, scale[1], solid_scale]
+        self.scale = np.concatenate(scale)
         self.stiffness = scipy.sparse.bmat(stiffness, format='csr')
         self.capacity = scipy.sparse.bmat(capacity, format='csr')
         if np.iscomplexobj(self.stiffness.data) and not self.stiffness.data.imag.any():     # e.g. a flow at order m
@@ -374,6 +441,21 @@ class FilmSystem:
         self.symmetric = _mirrored(stiffness, False) and _mirrored(capacity, False)
         self.hermitian = _mirrored(stiffness, True) and _mirrored(capacity, True)
         self._constants(scipy.sparse)
+
+    def _add_wall(self, stiffness, capacity, scales, free) -> tuple:
+        """Grow the scaled 2 x 2 tables by the modes of the solid (module header "Moving wall") -> scales of v and of a."""
+        import scipy.sparse
+        wall = self.film.wall
+        own = wall.mass.diagonal() ** -0.5, np.abs(wall.stiffness.diagonal()) ** -0.5
+        csr = scipy.sparse.csr_matrix
+        carried, lifted = csr(wall.carried[free[0]] * own[1] * scales[0]), csr(wall.lifted[free[1]] * own[1] * scales[1])
+        stiffness[0][0] = scipy.sparse.block_diag([stiffness[0][0], wall.mass * np.outer(own[0], own[0])], format='csr')
+        stiffness[1][1] = scipy.sparse.bmat([[stiffness[1][1], lifted],
+                                             [lifted.T, csr(wall.stiffness * np.outer(own[1], own[1]))]], format='csr')
+        capacity[0][1] = scipy.sparse.bmat([[capacity[0][1], carried], [None, csr(wall.mass * np.outer(*own))]],
+                                           format='csr')
+        capacity[1][0] = capacity[0][1].T.tocsr()
+        return own
 
     def _constants(self, sparse) -> None:
         """Null vectors of constant potential: their dofs, weights and flags per film part."""
@@ -396,9 +478,11 @@ class FilmSystem:
 
         self.right_null = whole & vanishes(self.stiffness)
         self.volume_conserved = self.right_null & vanishes(self.stiffness.T.tocsr())
-        # c^T rho M per dof (up to one scale): the weights of the means of phi^ and eta
+        # c^T rho M per dof (up to one scale): the weights of the means of phi^ and eta; c^T B (parts, k) those of a
         self.phi_weights = np.asarray(self.capacity[eta][:, phi].sum(axis=0)).ravel().real
         self.eta_weights = np.asarray(self.capacity[phi][:, eta].sum(axis=0)).ravel().real
+        self.solid_weights = ((constants.T @ self.capacity[:, self.solid_slices['solid']]).toarray() if self.solid_slices
+                              else None)
         # parts whose level nothing restores (A 1 = 0: only a free surface without gravity): K is singular at omega = 0
         force = self.film.restoring_matrix
         level = np.abs(force.sum(axis=1)) > NULL_TOLERANCE * abs(force).sum(axis=1)
@@ -407,9 +491,11 @@ class FilmSystem:
     # ---- conversions ----
     def to_fields(self, vector) -> dict:
         """Dof arrays per field of a scaled solution z (n,): x = scale z, 0 on held dofs; 'phi' at the film's dofs,
-        'bulk' (only with filled volumes) at the interior dofs of extend_potential."""
+        'bulk' (only with filled volumes) at the interior dofs of extend_potential, 'solid' and 'solid_rate' (k,) with a
+        moving wall."""
         solution = self.scale * vector
         values = {name: _expanded(solution[part], self.free[name]) for name, part in self.slices.items()}
+        values.update((name, solution[part]) for name, part in self.solid_slices.items())
         if self.film.extended:
             count = self.film.space.n_dofs
             values['phi'], values['bulk'] = values['phi'][:count], values['phi'][count:]

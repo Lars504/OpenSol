@@ -18,6 +18,7 @@ from ...model.expressions import FIELD_COORDINATE_NAMES, TIME_NAMES, compile_exp
 from ...model.schema import (OPTIMIZATION_STUDY, THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param,
                              feature_path, refusal_issue)
 from .definition_contact_layers import follows_temperature
+from .surface_law import surface_law_coupled
 from .thermal_impedance import impedance_network
 from .thermal_network import SourceRegion, ThermalSystem, steady_network
 
@@ -110,9 +111,10 @@ def _refuse_nonlinear(solver, name) -> None:
         contacts = any(layer.follows_temperature for layer in solver.system._contact_layers)
     else:
         contacts = any(layer['law'] is not None for layer in solver._contact_layers)
-    if solver._radiation or contacts:
+    if solver._radiation or contacts or getattr(solver, '_surface_law', None) is not None:
         model_check_of(solver.domain).refuse(f"'{name}': a thermal network needs a linear heat model, but this one "
-                                             'radiates or has a contact resistance that depends on the temperature',
+                                             'radiates, evaporates or has a contact resistance that depends on the '
+                                             'temperature',
                                              NONLINEAR_CONSEQUENCE)
 
 
@@ -216,6 +218,8 @@ def validate_network(vctx, physics_spec, feature_spec, values):
     nonlinear = sorted({name for _, name in dynamic_material_values(vctx.spec, vctx.registry, _CONDUCTIVITIES)})
     if 'radiation' in enabled:
         nonlinear.append('radiation')
+    if surface_law_coupled(vctx.spec, physics_spec.name):
+        nonlinear.append('evaporation of a coupled film')
     nonlinear += [f"contact layer '{feature.name}'" for feature in physics_spec.features
                   if feature.enabled and feature.type == 'contact_layer'
                   and follows_temperature(feature.params, vctx.parameters)]

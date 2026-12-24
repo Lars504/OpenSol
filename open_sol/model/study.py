@@ -1565,6 +1565,8 @@ def _refuse_solution_readers(couplings, solved, kind, reason, allowed=()):
     `allowed` couplings (the feedback ones) excepted."""
     for coupling in couplings:
         read = sorted(_coupling_sources(coupling).intersection(solved))
+        if getattr(coupling, 'joint_modes', False) and _coupling_targets(coupling) <= set(solved):
+            continue                       # the eigen solve of its target reads it (CouplingType.joint_modes)
         if read and not any(coupling is other for other in allowed):
             raise ValueError(f"coupling '{coupling.name}' reads the {kind} physics {', '.join(read)}: {reason}")
 

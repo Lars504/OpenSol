@@ -24,6 +24,7 @@ from .solver import (ANCHOR_TEXT, CAPACITY_MATERIALS, PHASE_MAX_ITERATIONS, PHAS
                      check_radiating_temperature, check_radiation, check_time_settings, invert_phase_enthalpy,
                      phase_fraction, phase_unconverged, radiation_linearisation, radiation_stream,
                      radiation_unconverged)
+from .surface_law import SURFACE_LAW_SLOT, SurfaceLawTerm, surface_law_stream, surface_law_unconverged
 
 # Thermoelectric heat flux slot (currents_heat_peltier): S J per element [W/(m^2 K)], one float32 (d, n_elements) array
 # on the heat mesh; the Peltier heat flux is S T J with T the element-mean temperature of the last solve (lagged).
@@ -40,7 +41,7 @@ class FEMHeatMixin:
     name = 'heat'
     material_schema = THERMAL_SCHEMA
     solves_every_step = True   # no dirty check (as HeatPhysics)
-    slot_names = ('volumetric_power', THERMOELECTRIC_SLOT)
+    slot_names = ('volumetric_power', THERMOELECTRIC_SLOT, SURFACE_LAW_SLOT)
     _probe_field = 'T'
     _operator_materials = frozenset()
 
@@ -82,6 +83,8 @@ class FEMHeatMixin:
         # S J of the THERMOELECTRIC_SLOT (float32 (d, n_elements) run backend), None until a currents_heat_peltier
         # transfer: the Peltier load int S T J . grad w, T of the values before the solve (lagged one solve)
         self._thermoelectric_flux = None
+        self._surface_law = None            # surface_law.SurfaceLawTerm of a coupling (attach_surface_law)
+        self.awaits_surface_law = False     # a coupling will attach one: the first step assembles, not finalize
 
     # --- PhysicsSolver contract ---------------------------------------------
     def prepare(self, domain) -> None:
@@ -130,9 +133,11 @@ class FEMHeatMixin:
         contact_loop = contacts_follow and not transient
         if contacts_follow and transient:
             self._update_contacts()
-        iterations = RADIATION_MAX_ITERATIONS if ((radiating or contact_loop) and not transient) else 1
+        law = self._checked_surface_law(transient)
+        iterations = (RADIATION_MAX_ITERATIONS if ((radiating or contact_loop or law is not None) and not transient)
+                      else 1)
         log = active_log() if iterations > 1 else None
-        change = contact_change = 0.0
+        change = contact_change = law_change = 0.0
         for iteration in range(iterations):
             if contact_loop:
                 contact_change = self._update_contacts(keep_settled=iteration > 0, accelerate=True)
@@ -142,8 +147,14 @@ class FEMHeatMixin:
                 change, coldest = self._linearise_radiation(keep_settled=iteration > 0, accelerate=not transient)
                 if log is not None and iteration:
                     log.add(radiation_stream(self.name), iteration, change)
-            if radiating or contact_loop:
-                settled = (iteration > 0 and change <= RADIATION_TOLERANCE and contact_change <= CONTACT_TOLERANCE)
+            if law is not None:
+                law_change = law.linearise(keep_settled=iteration > 0 and change <= RADIATION_TOLERANCE
+                                           and contact_change <= CONTACT_TOLERANCE)
+                if log is not None and iteration:
+                    log.add(surface_law_stream(self.name), iteration, law_change)
+            if radiating or contact_loop or law is not None:
+                settled = (iteration > 0 and change <= RADIATION_TOLERANCE and contact_change <= CONTACT_TOLERANCE
+                           and law_change <= RADIATION_TOLERANCE)
                 if radiating and (transient or settled):   # the T of the last step / the settled solve
                     check_radiating_temperature(self.name, coldest, 'boundaries')
                 if settled:
@@ -157,12 +168,18 @@ class FEMHeatMixin:
                 if (self.system.operator_dirty or time_step != self._assembled_time_step
                         or (transient and self._capacity_stale)):
                     self._assemble(time_step)
-                self.system.solve(self._source(), self._thermoelectric_load())
+                if law is None:
+                    self.system.solve(self._source(), self._thermoelectric_load())
+                else:
+                    law.solve(self._source(), self._thermoelectric_load())
         else:
             if iterations > 1 and radiating and not change <= RADIATION_TOLERANCE:
                 self.runtime_warnings.append(radiation_unconverged(self.name, iterations, 'boundaries'))
             if iterations > 1 and contact_loop and not contact_change <= CONTACT_TOLERANCE:
                 self.runtime_warnings.append(contact_unconverged(self.name, iterations))
+            if law is not None and not law_change <= RADIATION_TOLERANCE:
+                self.runtime_warnings.append(surface_law_unconverged(self.name, law_change))
+                law.law.settle(law.temperature())
         self._publish()
         record_time = t + time_step if transient else t
         if transient:
@@ -194,10 +211,42 @@ class FEMHeatMixin:
         if name == THERMOELECTRIC_SLOT:
             self._inject_thermoelectric_flux(array)
             return
+        if name == SURFACE_LAW_SLOT and self._surface_law is not None:
+            self._surface_law.law.inject(array)
+            return
         if name != 'volumetric_power':
             raise ValueError(f"heat '{self.name}' accepts sources 'volumetric_power', '{THERMOELECTRIC_SLOT}'; got "
                              f"'{name}'")
         self.xp.copyto(self.Q, self.xp.asarray(array, dtype=DTYPE))
+
+    # --- surface law of a coupled physics (surface_law.py) ---------------------
+    def attach_surface_law(self, law) -> None:
+        """The heat [W/m^2] another physics draws from a surface as a law q(T) (surface_law.SurfaceLawTerm), once."""
+        if self._surface_law is not None:
+            raise ValueError(f"heat '{self.name}': a second coupling gives a surface heat law; one per heat physics")
+        self._surface_law = SurfaceLawTerm(self, law)
+        self.system.operator_dirty = True
+
+    def _checked_surface_law(self, transient):
+        """The SurfaceLawTerm of this step, None without one."""
+        if self._surface_law is None:
+            if self.awaits_surface_law:
+                raise RuntimeError(f"heat '{self.name}': the coupling that takes heat from its surface is "
+                                   'not there yet')
+            return None
+        if transient:
+            raise RuntimeError(f"heat '{self.name}': a coupled surface heat law holds for a steady state only, not in "
+                               'a time-dependent run')
+        return self._surface_law
+
+    def read_sources(self) -> None:
+        """solver_hooks.SourceReadingSolver: the final word of a coupled surface law on the solved state."""
+        if self._surface_law is not None:
+            self._surface_law.law.report()
+
+    def scalars(self) -> dict:
+        """target_scalar_outputs of the coupling that gives a surface law; {} without one."""
+        return {} if self._surface_law is None else self._surface_law.law.scalars()
 
     # --- thermoelectric terms (currents_heat_peltier, heat_currents_seebeck) ----
     def _axis_count(self) -> int:
@@ -338,7 +387,10 @@ class FEMHeatMixin:
         return self.xp.asarray(indicator, dtype=DTYPE)
 
     def rebuild_operator(self) -> None:
-        """Re-assemble at the last step length (before any step: time_step when transient)."""
+        """Re-assemble at the last step length (before any step: time_step when transient); left to the first step while
+        a coupling has not attached its surface law (it may be the only anchor)."""
+        if self.awaits_surface_law and self._surface_law is None:
+            return
         time_step = self._assembled_time_step
         if time_step is None:
             time_step = self.time_step if self.time_mode == 'transient' else math.inf
@@ -387,6 +439,8 @@ class FEMHeatMixin:
         laws = [layer['facet_h'] for layer in self._contact_layers]   # replaced, never written in place
         if any(values is not None for values in laws):
             state['contacts'] = (laws, self._interface.point)
+        if self._surface_law is not None:
+            state['surface_law'] = self._surface_law.solution_state()
         if materials:
             state['flux_tensor'] = self._flux_tensor
         return state
@@ -402,6 +456,8 @@ class FEMHeatMixin:
             for layer, values in zip(self._contact_layers, laws):
                 if values is not None and not np.array_equal(values, layer['facet_h']):
                     self._set_facet_conductance(layer, values)   # the operator the live solution has re-assembles
+        if 'surface_law' in state:
+            self._surface_law.restore_solution(state['surface_law'])
         if 'flux_tensor' in state:
             self._flux_tensor = state['flux_tensor']
         self._flux_stale = True

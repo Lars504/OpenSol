@@ -2222,7 +2222,7 @@ class _Validator:
                            if study_type.coupled_points and unsteady else '')
         feedback, readers = [], []
         for coupling in self.spec.couplings:
-            if not (coupling.enabled and coupling.source in harmonic):
+            if not (coupling.enabled and coupling.source in harmonic) or self._joins_modes(coupling):
                 continue
             if study_type.solution_feedback and coupling.target not in harmonic:
                 feedback.append(coupling.name)
@@ -2261,6 +2261,13 @@ class _Validator:
                             f'study solves, so each point (wavelength) is a {study_type.background_study} fixed point '
                             'of every physics (max_iterations, tolerance, relaxation), warm-started from the previous '
                             'point in list order')
+
+    def _joins_modes(self, coupling) -> bool:
+        """Whether the coupling's type has joint_modes (its own validate says in which study and between which physics)."""
+        try:
+            return self.registry.coupling_type(coupling.type).joint_modes
+        except KeyError:
+            return False
 
     def _check_time_stepping(self, path, study_type):
         """Error when no physics steps in time (skipped while any physics settings are invalid)."""

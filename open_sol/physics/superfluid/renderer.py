@@ -36,6 +36,8 @@ def film_field_infos(axes, wave_study=False) -> dict:
     infos.append(wave('film_velocity_abs', 'Superfluid speed amplitude', 'm/s', signed=False, cmap='viridis'))
     infos.append(FieldInfo('film_velocity_background', 'Speed of the flow of vortices and persistent currents', unit='m/s',
                            cmap='viridis'))
+    infos.append(FieldInfo('film_velocity_return', 'Speed of the superflow that feeds the evaporation', unit='m/s',
+                           cmap='viridis'))
     return {info.name: info for info in infos}
 
 

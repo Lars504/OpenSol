@@ -37,6 +37,21 @@ class SurfaceFilmSpace(FilmSpace):
         flat = np.asarray(reference, dtype=np.float64).reshape(-1, 3)
         return _face_basis(self.order, flat).reshape(np.shape(reference)[:-1] + (-1,))
 
+    def normal_gradient(self) -> np.ndarray:
+        """(m, q, 3, 3) grad_s n = -sum_ab b_ab G^a G^b (module header), symmetric, eigenvalues -curvatures; 0 on flat
+        faces."""
+        from ...fem.dofs3d import face_entities
+        mesh, result = self.mesh, np.zeros(self.normals.shape + (3,))
+        bent = np.flatnonzero(self.curvatures.any(axis=(1, 2)))
+        if bent.size:
+            entities = face_entities(mesh, 2, self.element_entities[bent])
+            nodes = np.concatenate([mesh.points[entities[:, :3]], mesh.edge_midpoints[entities[:, 3:] - mesh.n_points]],
+                                   axis=1)
+            second = np.einsum('kqc,sn,knc->kqs', self.normals[bent], _SECOND_DERIVATIVES, nodes, optimize=True)
+            form = second[..., [[0, 1], [1, 2]]]
+            result[bent] = -np.einsum('kqab,kqac,kqbd->kqcd', form, self._dual[bent], self._dual[bent], optimize=True)
+        return result
+
 
 def _principal_curvatures(nodes, normals, g11, g12, g22, determinant) -> np.ndarray:
     """(k, q, 2) eigenvalues of g^-1 b (module header) of quadratic faces: nodes (k, 6, 3), outward normals (k, q, 3);

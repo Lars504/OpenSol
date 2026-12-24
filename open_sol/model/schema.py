@@ -654,6 +654,10 @@ class CouplingType:
     # <target>_<name>, scalar_output_names; the MHD numbers of flow_currents_motional_emf); units and meaning in the
     # description
     target_scalar_outputs: tuple = ()
+    # the eigenfrequency study solves both physics, the source first, and its target takes the source's modes as unknowns
+    # (solver_hooks.JointModeSolver, solid_superfluid_motion): no transfer, allowed between two eigen-solved physics. The
+    # runner coupling has a true attribute of the same name
+    joint_modes: bool = False
 
     def __post_init__(self):
         owner = f"CouplingType '{self.name}'"

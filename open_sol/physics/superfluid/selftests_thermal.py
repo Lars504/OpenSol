@@ -69,7 +69,7 @@ def _budget(k, coefficients) -> dict:
     evaporated = _force(k) * eta + coefficients['heat'] * theta / _TEMPERATURE                # J / K
     warm = abs(theta) ** 2 / _TEMPERATURE
     powers = {'evaporation': coefficients['mobility'] * abs(evaporated) ** 2, 'gas_conduction': coefficients['gas'] * warm,
-              'substrate': coefficients['conductance'] * warm,
+              'substrate': np.real(coefficients['conductance']) * warm,
               'film_conduction': coefficients['conductivity'] * _THICKNESS * k ** 2 * warm}
     stored = _FLOW * k ** 2 * abs(phi) ** 2 + _RHO * _force(k) * abs(eta) ** 2 + _CAPACITY * warm
     return {'q_total': omega.real / (2.0 * omega.imag),
@@ -163,18 +163,42 @@ _FLUX, _ABSORBED, _SHIFTS = 1e-3, 0.5, (0.5, 1.0, 1.5)
 # On resonance a frequency error e changes the power by about 1300 e: Q = 149, and the part of theta in phase with the heat
 # is 0.22 of it. e = (k h)^4 / 1440 gives 3.5e-5 with 40 cells, 2.2e-6 with 80; the float32 cell width adds 3e-6.
 _MODEL_CELLS = 80
+# a solid that warms with wave 1 about as much as the boundary lets through: K k = 0.3 kW/(m^2 K), omega C / K = 1.0 k^2
+_SOLID = {'conductivity': 1e-3, 'density': 2400.0, 'specific_heat': 0.05}
+_LITTLE_GAS = 0.02                                # x the vapour pressure: the solid then takes most of the heat
+_OFF_TARGET = 0.7                                 # of the wave: |G_eff| at the target is about 10 % off
 
 
-def _model_spec(title, features, study, target=0.0):
+def _on_solid(omega) -> dict:
+    """_coefficients with all losses at omega: the boundary in series with a half space whose temperature goes as exp(-q
+    z), q^2 = k_f^2 + j omega C / K, k_f of the isothermal wave: Re omega^2 = r d k_f^2 (f + sigma k_f^2 / rho)."""
+    stiffness, tension = 3.0 * _ALPHA / _THICKNESS ** 4, _SIGMA / _RHO
+    drive = np.real(omega) ** 2 / (_FRACTION * _THICKNESS)
+    along = (math.sqrt(stiffness ** 2 + 4.0 * tension * drive) - stiffness) / (2.0 * tension)      # k_f^2
+    conductivity, capacity = _SOLID['conductivity'], _SOLID['density'] * _SOLID['specific_heat']
+    solid = conductivity * np.sqrt(along + 1j * omega * capacity / conductivity)
+    return _coefficients(evaporation=_LITTLE_GAS, conductivity=_CONDUCTIVITY,
+                         conductance=1.0 / (1.0 / _CONDUCTANCE + 1.0 / solid))
+
+
+def _wave_on_solid(k) -> complex:
+    """omega of the wave that meets G_eff at its own omega."""
+    omega = _wave(k, _coefficients())[0]
+    for _ in range(40):
+        omega = _wave(k, _on_solid(omega))[0]
+    return omega
+
+
+def _model_spec(title, features, study, target=0.0, gas=1.0, **solid):
     settings = {'helium_properties': 'typed', 'helium_density': _RHO, 'helium_surface_tension': _SIGMA,
                 'superfluid_fraction': _FRACTION, 'temperature': _TEMPERATURE, 'gravity': 0.0,
                 'mean_thickness': _THICKNESS, 'target_frequency': target}
     common = [FeatureSpec('coating', 'film', ['all'], {'alpha_vdw': _ALPHA}),
               FeatureSpec('warmth', 'film_temperature', [], {'entropy': _ENTROPY, 'specific_heat': _SPECIFIC_HEAT,
                                                              'thermal_conductivity': _CONDUCTIVITY}),
-              FeatureSpec('gas', 'evaporation', [], {'latent_heat': _LATENT, 'vapour_pressure': _PRESSURE,
+              FeatureSpec('gas', 'evaporation', [], {'latent_heat': _LATENT, 'vapour_pressure': gas * _PRESSURE,
                                                      'accommodation_coefficient': _ACCOMMODATION}),
-              FeatureSpec('contact', 'substrate_conductance', ['all'], {'conductance': _CONDUCTANCE}),
+              FeatureSpec('contact', 'substrate_conductance', ['all'], {'conductance': _CONDUCTANCE, **solid}),
               FeatureSpec('losses', 'loss_table')]
     return ModelSpec(
         title=f'Self-test: {title}', domain=DomainSpec(size_x=_LENGTH, size_y=None),
@@ -186,43 +210,58 @@ def _model_spec(title, features, study, target=0.0):
 def _model_specs():
     k = _wavenumber(1)
     frequency = _wave(k, _coefficients(**_LOSSES['all']))[0].real / (2.0 * math.pi)
-    return {'modes': _model_spec('film temperature: damped wave', [],
-                                 StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 1}), frequency),
-            'driven': _model_spec(
-                'film temperature: heated strip',
-                [FeatureSpec('light', 'heat_drive', ['all'], {'heat_flux': f'{_FLUX!r} * cos({k!r} * x)',
-                                                              'absorbed_fraction': _ABSORBED}),
-                 FeatureSpec('warm', 'film_temperature_probe', ['quarter']),
-                 FeatureSpec('moved', 'film_probe', ['quarter'])],
-                StudySpec(type=FREQUENCY_RESPONSE_STUDY,
-                          settings={'frequencies': [frequency * shift for shift in _SHIFTS]}))}
+    heated = [FeatureSpec('light', 'heat_drive', ['all'], {'heat_flux': f'{_FLUX!r} * cos({k!r} * x)',
+                                                           'absorbed_fraction': _ABSORBED}),
+              FeatureSpec('warm', 'film_temperature_probe', ['quarter']),
+              FeatureSpec('moved', 'film_probe', ['quarter'])]
+    modes = StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 1})
+    sweep = StudySpec(type=FREQUENCY_RESPONSE_STUDY, settings={'frequencies': [frequency * shift for shift in _SHIFTS]})
+    return {'modes': _model_spec('film temperature: damped wave', [], modes, frequency),
+            'driven': _model_spec('film temperature: heated strip', heated, sweep),
+            'modes_on_solid': _model_spec('film temperature: wave that warms the solid', [], modes,
+                                          _OFF_TARGET * _wave_on_solid(k).real / (2.0 * math.pi), _LITTLE_GAS,
+                                          **_SOLID),
+            'driven_on_solid': _model_spec('film temperature: heated strip on a solid that warms', heated, sweep,
+                                           gas=_LITTLE_GAS, **_SOLID)}
 
 
 def _check_model(results_by_name):
     checks, k = SubChecks(), _wavenumber(1)
-    coefficients = _coefficients(**_LOSSES['all'])
-    table = results_by_name['modes'].result(_PHYSICS, 'losses')
-    row = dict(zip(table['columns'], table['rows'][0]))
-    omega, _ = _wave(k, coefficients)
-    checks.add_relative('frequency', row['frequency'], omega.real / (2.0 * math.pi), _TOLERANCE)
-    for name, value in _budget(k, coefficients).items():
-        checks.add_relative(name, row[name], value, 1e-4)
+    held, on_solid = _coefficients(**_LOSSES['all']), _wave_on_solid(k)
+    for suffix, omega, coefficients_at in (('', _wave(k, held)[0], lambda omega: held),
+                                           ('_on_solid', on_solid, _on_solid)):
+        table = results_by_name[f'modes{suffix}'].result(_PHYSICS, 'losses')
+        row = dict(zip(table['columns'], table['rows'][0]))
+        checks.add_relative(f'frequency{suffix}', row['frequency'], omega.real / (2.0 * math.pi), _TOLERANCE)
+        for name, value in _budget(k, coefficients_at(omega)).items():
+            checks.add_relative(f'{name}{suffix}', row[name], value, 1e-4)
+        checks.add(f'no_other_loss{suffix}', math.isinf(row['q_other']), row['q_other'])
+        _check_driven(checks, results_by_name[f'driven{suffix}'], suffix, k, coefficients_at)
+    stiff = _wave(k, _coefficients(evaporation=_LITTLE_GAS, conductance=_CONDUCTANCE, conductivity=_CONDUCTIVITY))[0]
+    at_target = _wave(k, _on_solid(_OFF_TARGET * on_solid.real))[0]
+    checks.add('solid_matters', abs(on_solid.imag / stiff.imag - 1.0) > 0.05
+               and abs(on_solid.imag / at_target.imag - 1.0) > 0.005, [on_solid.imag, stiff.imag, at_target.imag])
+    return checks.result()
 
-    driven, point = results_by_name['driven'], math.cos(0.25 * math.pi)
+
+def _check_driven(checks, driven, suffix, k, coefficients_at) -> None:
+    point = math.cos(0.25 * math.pi)
     warm, moved = driven.result(_PHYSICS, 'warm'), driven.result(_PHYSICS, 'moved')
     omegas = 2.0 * math.pi * np.asarray(warm['x'], dtype=np.float64)
     source = np.array([0.0, 0.0, _ABSORBED * _FLUX / _CAPACITY])
-    waves = np.array([np.linalg.solve(1j * omega * np.eye(3) - _matrix(k, coefficients), source) for omega in omegas])
-    checks.add('points', len(omegas) == len(_SHIFTS), len(omegas))
+    waves = np.array([np.linalg.solve(1j * omega * np.eye(3) - _matrix(k, coefficients_at(omega)), source)
+                      for omega in omegas])
+    checks.add(f'points{suffix}', len(omegas) == len(_SHIFTS), len(omegas))
     for result, component, expected in ((warm, 'temperature', waves[:, 2]), (moved, 'eta', waves[:, 1])):
         found = np.asarray(result['series'][f'{component}_re']) + 1j * np.asarray(result['series'][f'{component}_im'])
-        checks.add_error(f'driven_{component}', float(np.abs(found - point * expected).max() / np.abs(expected).max()), 1e-5)
+        checks.add_error(f'driven_{component}{suffix}',
+                         float(np.abs(found - point * expected).max() / np.abs(expected).max()), 1e-5)
     table = driven.result(_PHYSICS, 'losses')
     powers = sorted((row[0], sum(value for name, value in zip(table['columns'], row) if name.startswith('power_')))
                     for row in table['rows'])
     work = 0.25 * _LENGTH * _ABSORBED * _FLUX * waves[:, 2].real / _TEMPERATURE            # per metre across
-    checks.add_error('driven_power', float(np.abs(np.array([power for _, power in powers]) / work - 1.0).max()), 1e-5)
-    return checks.result()
+    powers = np.array([power for _, power in powers])
+    checks.add_error(f'driven_power{suffix}', float(np.abs(powers / work - 1.0).max()), 1e-5)
 
 
 THERMAL_FILM_CASES = (
@@ -237,6 +276,7 @@ THERMAL_FILM_CASES = (
         'superfluid_film_temperature_model', 'Superfluid film: features of the film temperature (1D)',
         'The model path with film_temperature, evaporation, substrate_conductance and heat_drive: quality factor by channel '
         'in the loss table, temperature and thickness at a point under an oscillating heat flux, and its power, against the '
-        'plane wave.',
+        'plane wave. The same on a solid that warms with the wave: the boundary in series with a half space at the '
+        'complex frequency of the wave, found from a target 30 % off.',
         _model_specs, _check_model),
 )

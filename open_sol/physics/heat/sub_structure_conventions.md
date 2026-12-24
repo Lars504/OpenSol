@@ -45,6 +45,10 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
 - Radiation: Newton linearisation where T > 0, the secant slope c Ta^3 elsewhere; T <= 0 (or NaN) on a radiating
   cell / boundary raises (`check_radiating_temperature`) at every transient step and at steady convergence. The
   converged steady loop leaves the operator clean (no re-linearisation), so heat_balance runs with radiation.
+- Surface law of a coupled physics (`surface_law.SurfaceLawTerm`, elements, steady): Newton-linearised Robin condition per
+  edge / face (volumetric loss on a plate drawn in the plane) in the radiation loop, with scalar unknowns of the law (gas
+  closed in a cell) eliminated by one extra solve each. Couplings exist only after finalize: `awaits_surface_law` leaves
+  the first assembly to the first step, and `_has_anchor` counts the law as an anchor.
 - Surface-to-surface radiation (`surface_radiation.py`; one enclosure per solver, built at finalize from every feature):
   patches are host faces (tensor: owner = the solid window cell, `tensor_patches`; FEM: interface edges / faces as a
   Robin condition, `mesh_patches`, which needs a non-conducting medium since entity conditions act on both conducting

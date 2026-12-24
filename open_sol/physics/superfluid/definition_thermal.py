@@ -10,7 +10,7 @@ from ...model.schema import (FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY, Fea
 from . import helium_data
 from .definition_common import (_PHASE_PARAM, EIGEN_STUDIES, FILM_GRIDS, FILM_TEMPERATURE_FEATURE, HEAT_DRIVE_FEATURE,
                                 PointProbe, _validate_drive, _validate_probe, at_points, enabled, point_row)
-from .thermal import CHANNELS, TEMPERATURE, FilmHeatModel, LossRecord
+from .thermal import CHANNELS, TEMPERATURE, FilmHeatModel, LossRecord, SolidImpedance
 
 EVAPORATION_FEATURE, SUBSTRATE_FEATURE = 'evaporation', 'substrate_conductance'
 LOSS_TABLE_FEATURE, TEMPERATURE_PROBE_FEATURE = 'loss_table', 'film_temperature_probe'
@@ -18,6 +18,9 @@ _FOUNTAIN = 'temperature of the substrate'     # registration name of the static
 _NEED_TEMPERATURE = (EVAPORATION_FEATURE, SUBSTRATE_FEATURE, HEAT_DRIVE_FEATURE, LOSS_TABLE_FEATURE,
                      TEMPERATURE_PROBE_FEATURE)
 _ONCE = (FILM_TEMPERATURE_FEATURE, EVAPORATION_FEATURE)
+_SOLID_PARAMS = ('conductivity', 'density', 'specific_heat')           # of thermal.SolidImpedance
+_SOLID_TEXT = ('the solid warms with the wave when its conductivity, density and specific heat are all given; give all '
+               'three or none (then it stays at the film temperature)')
 SOURCE_SLOTS = {TEMPERATURE: ('K', 'temperature of the solid under the film at rest, one value per mesh node, then one per '
                                    'mesh edge (NaN: none); a warm place carries a thicker film (thermomechanical effect)')}
 
@@ -57,7 +60,11 @@ def _apply_evaporation(ctx, solver, feature_spec, values, selection):
 
 
 def _apply_substrate(ctx, solver, feature_spec, values, selection):
-    solver.film_heat.conductances.append((ctx.domain_mask(selection.entities), float(values['conductance'])))
+    typed = [values[name] for name in _SOLID_PARAMS]
+    if None in typed and any(value is not None for value in typed):
+        raise ValueError(f"{solver.label}: '{feature_spec.name}': {_SOLID_TEXT}")
+    solver.film_heat.conductances.append((ctx.domain_mask(selection.entities), float(values['conductance']),
+                                          None if None in typed else SolidImpedance(*map(float, typed))))
     solver.invalidate()
     return None
 
@@ -123,6 +130,12 @@ def _loss_table_result(session, solver, record, feature_spec, options):
 
 
 # ---- validation ----
+def _validate_substrate(vctx, physics_spec, feature_spec, values):
+    typed = [values[name] is not None for name in _SOLID_PARAMS]
+    partly = any(typed) and not all(typed)
+    return [Issue('error', feature_path(physics_spec, feature_spec), _SOLID_TEXT)] if partly else []
+
+
 def _validate_loss_table(vctx, physics_spec, feature_spec, values):
     if vctx.study_type in EIGEN_STUDIES + (FREQUENCY_RESPONSE_STUDY,):
         return []
@@ -218,19 +231,41 @@ FEATURES = (
         apply=_apply_evaporation, grids=FILM_GRIDS),
     FeatureType(
         SUBSTRATE_FEATURE, 'Heat into the solid', 'domain_condition', 'domain',
-        params=(Param('conductance', 'float', None, label='Thermal boundary conductance', unit='W/(m^2 K)', min=0.0,
-                      min_exclusive=True,
-                      help='Kapitza conductance per area between the film and the solid, which stays at the film '
-                           'temperature T0. There is no built-in value: theory and experiment differ by a factor of 10 to '
-                           '100, and it depends strongly on temperature, solid and surface. Use a measured one.',
-                      tip='Heat that crosses from the film into the solid per area and kelvin. Take it from a measurement; '
-                          'there is no reliable general value.'),),
-        summary='Heat flow between the film and the solid under it (Kapitza resistance).',
-        description='Takes conductance x theta [W/m^2] out of the film on the selected objects; several features on one '
-                    'object add up. The solid itself is held at the temperature of the film setting: its own temperature '
-                    'oscillation is left out. A very large value keeps the film isothermal, a very small one makes it '
-                    'adiabatic; the loss is largest in between. Needs a film_temperature feature.',
-        apply=_apply_substrate, grids=FILM_GRIDS),
+        params=(
+            Param('conductance', 'float', None, label='Thermal boundary conductance', unit='W/(m^2 K)', min=0.0,
+                  min_exclusive=True,
+                  help='Kapitza conductance per area between the film and the solid. There is no built-in value: '
+                       'theory and experiment differ by a factor of 10 to 100, and it depends strongly on temperature, '
+                       'solid and surface. Use a measured one.',
+                  tip='Heat that crosses from the film into the solid per area and kelvin. Take it from a measurement; '
+                      'there is no reliable general value.'),
+            Param('conductivity', 'float', None, label='Conductivity of the solid', unit='W/(m K)', min=0.0,
+                  min_exclusive=True, optional=True,
+                  help='At the temperature of the film; library values hold at room temperature. With density and '
+                       'specific_heat: the solid warms and cools with the wave. All three empty: it stays at the film '
+                       'temperature.',
+                  tip='Heat conduction of the cold solid. With density and specific heat the solid warms with the wave.'
+                      '\n\nAll three empty: the solid keeps its temperature.'),
+            Param('density', 'float', None, label='Density of the solid', unit='kg/m^3', min=0.0, min_exclusive=True,
+                  optional=True, help='See conductivity.', tip='Goes with the conductivity of the solid.'),
+            Param('specific_heat', 'float', None, label='Specific heat of the solid', unit='J/(kg K)', min=0.0,
+                  min_exclusive=True, optional=True,
+                  help='At the temperature of the film (see conductivity): a crystal has about T^3 of it, a glass '
+                       'more.',
+                  tip='Heat needed to warm a kilogram of the cold solid by one kelvin.')),
+        summary='Heat flow between the film and the solid under it (Kapitza resistance), with or without the warming '
+                'of the solid itself.',
+        description='Takes G x theta [W/m^2] out of the film on the selected objects; several features on one object '
+                    'add up. G = conductance with a solid that stays at the temperature of the film setting. With '
+                    'conductivity K, density and specific_heat (C per volume together) the solid is a half space that '
+                    'warms with the wave: 1 / G = 1 / conductance + 1 / (K q), q^2 = k^2 + j omega C / K, k the '
+                    'wavenumber of the film wave at that place and frequency; exact in the frequency for every '
+                    'resonance and every driven frequency. The half space holds for a solid thicker than 1 / Re q '
+                    '(about the wavelength / 2 pi, at most the penetration depth sqrt(2 K / (omega C)); a warning '
+                    'when it is thinner) and for heat that diffuses (phonon mean free path shorter than that). A very '
+                    'large G keeps the film isothermal, a very small one makes it adiabatic; the loss is largest in '
+                    'between. Needs a film_temperature feature.',
+        apply=_apply_substrate, validate=_validate_substrate, grids=FILM_GRIDS),
     FeatureType(
         HEAT_DRIVE_FEATURE, 'Oscillating heat', 'source', 'domain',
         params=(

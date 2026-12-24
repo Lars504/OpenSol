@@ -63,6 +63,17 @@ potential of a film at rest on a surface that is not equally warm. Host numpy, s
 #   Exchange: Bergman's coefficients, quoted there as eqs. (30), (31) (beta = 1, their J_0 = nu / 2), give the same L* =
 #   L - R T0 / 2 and, at J = 0, the same 2 nu R; their mass flux is 2 K instead of K because it holds the drift above.
 #
+# Solid that warms with the wave (SolidImpedance): half space of conductivity K_s and heat capacity C_s per volume.
+# Under theta exp(j omega t - j k x) its temperature goes as exp(-q z), q^2 = k^2 + j omega C_s / K_s, Re q > 0, and it
+# takes the heat Y theta_s, Y = K_s q. In series with the boundary: G_eff = 1 / (1 / G + 1 / Y) in place of G, complex.
+# |k| delta >> 1 (cold crystals and glasses, delta = sqrt(2 K_s / (omega C_s))): the heat spreads sideways, Y = K_s k;
+# << 1: down only, Y = sqrt(j omega K_s C_s). k is that of the isothermal wave (dispersion_wavenumber) at Re omega and
+# the local thickness. Re G_eff |theta|^2 / T0 is the loss in the boundary and in the solid; the heat stored in the
+# solid is in no energy here. Right for a solid thicker than 1 / Re q in which heat diffuses (phonon mean free path << 1
+# / Re q). G_eff depends on omega: a driven film is assembled at every frequency; resonances are found with G_eff at the
+# target, then each is solved again with G_eff at its own complex omega until that settles (own_frequencies), exact in
+# omega.
+#
 # Film at rest under a slowly varying temperature T(x) (a heated substrate): mu equal everywhere means -alpha / h^3 + V -
 # int_T0^T s dT' = mu_0, the potential fountain_potential: thicker where it is warm. Mass that evaporates there and
 # condenses at the cold places returns as superflow without friction; its small potential difference is left out.
@@ -80,6 +91,9 @@ CHANNELS = ('evaporation', 'gas_conduction', 'substrate', 'film_conduction')
 FRACTION_CHANGE = 0.01         # relative change of rho_s over the film's temperatures above which a warning follows
 _REST = 1e-6                   # share of the loss below which what no channel explains counts as roundoff,
 _NO_LOSS = 1e-11               # and the same as a share of omega x energy (1 / Q)
+_GROUP = 1e-3                  # modes closer than this (relative) are solved together, with G_eff at their mean
+_SETTLED = (1e-3, 1e-10)       # own_frequencies: change of omega against Im omega, against |omega|
+_MAX_ROUNDS = 12
 
 
 # ---- exchange with the vapour ----
@@ -110,19 +124,45 @@ def vapour_exchange(temperature, latent_heat, saturated_pressure, accommodation=
                           gas_conductance=2.0 * collisions * SPECIFIC_GAS_CONSTANT)
 
 
+# ---- the solid under the waves ----
+@dataclass(frozen=True)
+class SolidImpedance:
+    """Half space under the film: conductivity [W/(m K)], density [kg/m^3], specific_heat [J/(kg K)], all > 0 and at the
+    temperature of the film."""
+    conductivity: float
+    density: float
+    specific_heat: float
+
+    def __post_init__(self):
+        for name, value in vars(self).items():
+            if not (math.isfinite(value) and value > 0.0):
+                raise ValueError(f'superfluid film: the solid under the film needs a {name} > 0, got {value!r}')
+
+    def decay(self, omega, wavenumber) -> np.ndarray:
+        """q [1/m] of the header at a complex omega [rad/s] and k [rad/m]."""
+        diffusion = 1j * omega * self.density * self.specific_heat / self.conductivity
+        return np.sqrt(np.asarray(wavenumber, dtype=np.float64) ** 2 + diffusion)
+
+    def in_series(self, conductance, omega, wavenumber) -> np.ndarray:
+        """G_eff [W/(m^2 K)] of a boundary conductance G on the solid."""
+        admittance = self.conductivity * self.decay(omega, wavenumber)
+        return conductance * admittance / (conductance + admittance)
+
+
 # ---- the third field ----
 class FilmHeat:
     """Adds the temperature change theta to a LinearFilm (module header) and splits the losses of its solutions. All
     other restoring terms and the background flow must be on the film already. temperature T0 [K] > 0, entropy s [J/(kg K)]
     and specific_heat c [J/(kg K)] of the liquid; conductivity kappa [W/(m K)] along the film; conductance G [W/(m^2 K)] to
-    the substrate (coefficient of the space); exchange: VapourExchange or None (no evaporation)."""
+    the substrate (coefficient of the space, complex for SolidImpedance.in_series); exchange: VapourExchange or None (no
+    evaporation)."""
 
     def __init__(self, film, temperature, *, entropy, specific_heat, conductivity=0.0, conductance=0.0, exchange=None):
         space = film.space
         self.film, self.temperature, self.entropy = film, float(temperature), float(entropy)
         conductance = space.at_quadrature(conductance)
         if not (self.temperature > 0.0 and self.entropy >= 0.0 and specific_heat > 0.0 and conductivity >= 0.0
-                and (conductance >= 0.0).all()):
+                and (np.real(conductance) >= 0.0).all()):
             raise ValueError(f'{film.name}: a film temperature needs a temperature and a specific heat > 0, and an entropy, '
                              'conductivity and conductance >= 0')
         self._mass = space.mass(1.0)
@@ -246,9 +286,11 @@ class FilmHeatModel:
         self.typed_entropy = None              # an entropy typed in the feature; None: the table, for the film at rest too
         self.conductivity = 0.0
         self.vapour = None                     # (latent heat, saturated pressure, accommodation) of an evaporation feature
-        self.conductances = []                 # (bool per grid element, G [W/(m^2 K)])
+        self.conductances = []              # (bool per grid element, G [W/(m^2 K)], SolidImpedance or None: held at T0)
+        self.omega = None                      # [rad/s] G_eff is taken at; None: the target of the solver
         self.surface_temperature = None        # injected T [K] per mesh entity (nodes, then edges)
         self.heat = None                       # FilmHeat of the present linear film
+        self._mode_heats = {}                  # FilmMode -> FilmHeat at its own omega (own_frequencies)
 
     def fountain_potential(self, solver, space):
         """-int_T0^T s dT' [m^2/s^2] at the quadrature points: SuperfluidFilmBase.add_static_potential."""
@@ -295,10 +337,108 @@ class FilmHeatModel:
         if self.vapour is not None:
             exchange = vapour_exchange(self.temperature, *self.vapour,
                                        chemical_potential=solver.profile.chemical_potential)
-        conductance = sum((value * solver.elements_in(mask) for mask, value in self.conductances), 0.0)
+        conductance = 0.0
+        for mask, value, solid in self.conductances:
+            conductance = conductance + (value * solver.elements_in(mask) if solid is None else
+                                         self._with_solid(solver, mask, value, solid))
         self.heat = FilmHeat(film, self.temperature, entropy=self.entropy, specific_heat=self.specific_heat,
                              conductivity=self.conductivity, conductance=conductance, exchange=exchange)
     add_terms.runs_last = True                 # J holds the restoring terms and the flow of all other contributors
+
+    # ---- a solid that warms with the wave ----
+    @property
+    def follows_frequency(self) -> bool:
+        """Whether the terms of the film depend on omega."""
+        return any(solid is not None for _, _, solid in self.conductances)
+
+    def at_frequency(self, omega) -> bool:
+        """Take G_eff at omega [rad/s] from the next linear film on; True when the present one is out of date."""
+        if not self.follows_frequency or omega == self.omega:
+            return False
+        self.omega = omega
+        return True
+
+    def heat_of(self, mode):
+        """FilmHeat a FilmMode was solved with."""
+        return self._mode_heats.get(mode, self.heat)
+
+    def _with_solid(self, solver, mask, conductance, solid) -> np.ndarray:
+        """(m, q) G_eff on the selected film elements, 0 elsewhere."""
+        omega = 2.0 * math.pi * solver.target_frequency if self.omega is None else self.omega
+        wavenumber, inside = solver.wavenumber(np.real(omega)), solver.elements_in(mask)
+        reach = float((1.0 / solid.decay(omega, wavenumber).real[inside]).max(initial=0.0)) if np.real(omega) else 0.0
+        size = _smallest_extent(solver, mask)
+        if 2.0 * reach > size:
+            solver.warn_once('solid depth', f'the temperature of the wave reaches {reach:.3g} m into the solid at '
+                                            f'{np.real(omega) / (2.0 * math.pi):.6g} Hz, but the solid is only '
+                                            f'{size:.3g} m '
+                                            'thick at its thinnest: it is taken as a half space, so its warming is '
+                                            'underestimated')
+        return np.where(inside[:, None], solid.in_series(conductance, omega, wavenumber), 0.0)
+
+    def own_frequencies(self, solver, modes) -> tuple:
+        """The FilmModes solved with G_eff at the target, each solved again with G_eff at its own omega (header); as
+        they are when nothing depends on omega."""
+        self._mode_heats = {}
+        if not (self.follows_frequency and modes):
+            return modes
+        kept, groups, refined = (self.omega, self.heat), [], []
+        for mode in sorted(modes, key=lambda entry: entry.omega.real):
+            if groups and abs(mode.omega - groups[-1][-1].omega) <= _GROUP * abs(mode.omega):
+                groups[-1].append(mode)
+            else:
+                groups.append([mode])
+        try:
+            for group in groups:
+                found = self._settled(solver, group)
+                self._mode_heats.update((mode, self.heat) for mode in found)
+                refined += found
+        finally:
+            self.omega, self.heat = kept
+        return tuple(refined)
+
+    def _settled(self, solver, group) -> list:
+        """Inverse iteration on the span of modes at almost one frequency, the film rebuilt at their mean omega."""
+        from ...solvers.arpack_shift_invert import pattern_combination
+        from ...solvers.sparse_direct import factorize_host
+        from .modes import _mode
+        omegas, vectors = np.array([mode.omega for mode in group]), None
+        for _ in range(_MAX_ROUNDS):
+            self.omega = complex(omegas.mean())
+            system = solver.new_film().system
+            if vectors is None:
+                vectors = np.column_stack([_scaled(system, mode) for mode in group])
+            shift = self.omega * (1.0 + 1e-6)                  # beside the eigenvalue: the factor stays regular
+            factor = factorize_host(pattern_combination([system.stiffness, system.capacity], [1.0, -shift]))
+
+            def apply(block):
+                return np.column_stack([factor.solve_host(column) for column in (system.capacity @ block).T])
+            basis, _ = np.linalg.qr(apply(vectors))
+            inverse, mixing = np.linalg.eig(basis.conj().T @ apply(basis))
+            before, omegas, vectors = omegas, shift + 1.0 / inverse, basis @ mixing
+            change = float(np.abs(np.sort_complex(omegas) - np.sort_complex(before)).max())
+            if not (omegas.real > 0.0).all():
+                break
+            if change <= _SETTLED[0] * float(np.abs(omegas.imag).min()) + _SETTLED[1] * abs(self.omega):
+                return [_mode(system, omega, vector) for omega, vector in zip(omegas, vectors.T)]
+        raise RuntimeError(f'{solver.label}: the wave at {group[0].frequency:.6g} Hz does not settle on a frequency '
+                           'with the warming of the solid at that frequency; move target_frequency closer to it')
+
+
+def _smallest_extent(solver, mask) -> float:
+    """[m] shortest side of the box around the selected solid; inf for a film on a plane, whose solid is not drawn."""
+    if solver.static_space.kind not in ('outline', 'surface'):
+        return math.inf
+    mesh = solver.domain.mesh
+    corners = mesh.triangles if solver.static_space.kind == 'outline' else mesh.tets
+    points = mesh.points[np.unique(corners[solver._window_values(mask).astype(bool)])]
+    return float(np.ptp(points, axis=0).min())
+
+
+def _scaled(system, mode) -> np.ndarray:
+    """Scaled vector of a FilmMode in a FilmSystem of the same fields."""
+    values = {'phi': mode.phi_amplitude, 'eta': mode.eta, **mode.extra}
+    return np.concatenate([values[name][system.free[name]] for name in system.slices]) / system.scale
 
 
 class LossRecord:
@@ -308,7 +448,9 @@ class LossRecord:
         self.modes, self.driven = [], []       # [(resonance number, frequency, mode_losses)], [(frequency, W, W, powers)]
 
     def observe(self, solver, eigen_solve) -> None:
-        self.modes = [(resonance.number, resonance.frequency, mode_losses(solver.film_heat.heat, resonance.mode))
+        model = solver.film_heat
+        self.modes = [(resonance.number, resonance.frequency,
+                       mode_losses(model.heat_of(resonance.mode), resonance.mode))
                       for resonance in eigen_solve.resonances]
 
     def reset(self) -> None:

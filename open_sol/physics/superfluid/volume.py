@@ -20,7 +20,7 @@ from functools import cached_property
 
 import numpy as np
 
-from .space import checked_order, compressed_dofs
+from .space import checked_order, compressed_dofs, exposed_facets
 
 AXIS_TOLERANCE = 1e-9          # x the largest radius: a dof this close to the axis lies on it (as space_curve)
 AXIAL_DEGREE = 6               # triangle rule at order m >= 1: (m / r)^2 r is no polynomial away from the axis
@@ -250,6 +250,26 @@ class BulkPotential:
             raise ValueError(f'helium volume: {int((~wet).sum())} filled volumes have no free surface (one around '
                              f"{', '.join(f'{value:.4g}' for value in place)} m): no mouth, nothing can flow in or out")
         return film, film < 0
+
+    def boundary_space(self, space):
+        """FilmSpace on the walls and mouths of the volume (normals out of the helium), whose loads are boundary integrals of
+        the potential's own functions; space: the film space with the mouths. Other facets on the outside of the mesh
+        (axis, mirror planes) are left out: nothing crosses them."""
+        filled = np.zeros(self.mesh.n_elements, dtype=bool)
+        filled[self.elements] = True
+        facets = exposed_facets(self.mesh.face_elements if self.solid else self.mesh.edge_elements, filled)
+        facets = np.union1d(facets, space.element_entities[space.free_surface])
+        if self.solid:
+            from .space_surface import surface_film_space
+            return surface_film_space(self.mesh, facets, filled, order=self.order)
+        from .space_curve import outline_film_space
+        return outline_film_space(self.mesh, facets, filled, axis_x=self.axis_x, azimuthal_order=self.azimuthal_order,
+                                  order=self.order)
+
+    def grown_dofs(self, space) -> np.ndarray:
+        """(n_dofs,) place of each dof in the potential extended by `coupling`: the film's dofs, then the interior ones."""
+        film, interior = self.split(space)
+        return np.where(interior, space.n_dofs + np.cumsum(interior) - 1, film)
 
     def coupling(self, space, superfluid_density) -> tuple:
         """The arguments of LinearFilm.extend_potential for a film on `space`: V of the module header split into film

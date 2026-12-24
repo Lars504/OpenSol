@@ -16,8 +16,9 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
   records; `mode_nonlinearity.py` frequency shift of a wave with its height (static and 2 omega responses, closed form of a
   strip); `definition_nonlinear.py` their settings, features, study.
 - `thermal.py` temperature of the film: `FilmHeat` (third field of a `LinearFilm`, losses by channel), `FilmHeatModel`
-  (`solver.film_heat`: what features and the heat coupling give); `definition_thermal.py`, `selftests_thermal.py`; the
-  coupling is `coupling/definitions_superfluid.py`.
+  (`solver.film_heat`: what features and the heat coupling give), `SolidImpedance` (the solid that warms with the wave);
+  `definition_thermal.py`, `selftests_thermal.py`; `evaporation.py` `FilmEvaporation` (`solver.evaporation`: steady
+  evaporation as a surface law of a heat physics, return flow); couplings: `coupling/definitions_superfluid.py`.
 - `vortex_flow.py` stream function of vortices and hole currents on a planar film (`FilmEdges`, `FilmFlow`), closed form
   around an axis (`RingFlow`); `vortex_motion.py` point-vortex dynamics, release from holes and edges; `vortex_pinning.py`
   pins without any mesh (sites, rough surface, the rules of capture and release); `vortices.py` `FilmVortices`
@@ -28,6 +29,9 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
   `filled_volume`, setting `wall_curvature`); `hole_states.py` (`HoleStates` = `solver.holes`, None unless `hole_filling` is
   'automatic': holes that fill and empty by themselves); `selftests_volume.py`, `selftests_filling.py` (static film),
   `selftests_filled.py` (models), `selftests_auto_filling.py`.
+- `wall_motion.py` the film on a vibrating solid: `SolidModes` (taken from `modal_overlap_data` of the solid's solver),
+  `WallMotion` (`solver.wall_motion`), `moving_wall` -> `linear.MovingWall`; derivation in its header;
+  `selftests_wall_motion.py`; coupling type in `coupling/definitions_superfluid_motion.py`.
 - `optics.py`, `optics_bor.py`, `optics_3d.py`: surface samples of an optical resonance, pull, coupling, optical potential.
 - `optomechanics.py` where light meets the waves (`FilmOptomechanicalCoupling`, `OpticalDeformation`, `film_mode_weights`);
   `definition_optomechanics.py`, `selftests_optomechanics.py`.
@@ -98,6 +102,13 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
   `total_energy` or m_eff: with the losses of `FilmHeat.losses`, 2 Im omega x (film + thermal energy) = their sum.
 - The injected temperature has one value per mesh node, then per mesh edge; a film reads it at its own `dof_entities`
   (the trace on its edges or faces). Only the thickness at rest follows it, the waves use the helium at T0.
+- A solid with a `SolidImpedance` makes the film operator depend on omega (`FilmHeatModel.at_frequency`): the eigen solve
+  uses Re omega of the target, then `own_frequencies` solves every mode again at its own complex omega; driven solves
+  rebuild the film per frequency. Read the heat terms of a mode through `heat_of(mode)`, not `film.heat`.
+- Steady evaporation: helium leaves with the latent heat at fixed mu_0, L_f(T) + T s(T) = L_f(T0) + T0 s(T0) + 5/2 R (T - T0),
+  not with L_bulk(T). The law must keep the small-signal limit of `vapour_exchange` (same K, L*). A closed gas balances
+  each film part (int J dA = 0), and the heat physics solves its x together with the temperature. The return flow has
+  stiffness(rho_s d) chi = +load(J).
 - Light: the study order is background, optical solve, `apply_optical_loads`, film waves. The optical model never contains the
   film (thin film; `thickness_error` estimates, nothing is corrected) and shares its mesh. A film without an enabled
   `optomechanical_coupling` is a background physics: solved before the light, so `optical_deformation` refuses it.
@@ -189,6 +200,15 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
   a warning only when the mouths carry so much of g0 or of the push that it is off by more than `optomechanics.FACE_ERROR`.
   An open hole painted helium_4 raises (the film faces no surface there).
 
+- Vibrating solid (`solver.follow_solid`, `join_modes`, `LinearFilm.add_wall_motion`): eta is measured from the moving wall and
+  phi is the potential in the frame at rest, so grad phi - u_t flows. Pencil unknowns: phi (film, interior of the holes),
+  solid_rate v, eta, solid a; a = amplitudes [sqrt(kg) m] of solid modes of unit modal mass (order m >= 1: of the travelling
+  wave, twice the standing one); `WallMotion.peak_amplitudes` turns them into metres of the solid's own shapes. Conserved
+  per part: rho int eta dA + c^T B a. `FilmSystem.slices` hold the film's unknowns only (`solid_slices` the others). Joint modes
+  are scaled to 1 m of the larger of |eta| and the wall's |u|; energies and m_eff include the solid.
+- The added stretching term is (1/2) rho d^2 of beta = (grad_s u)^T n, not rho_s d^2 grad_s w: only so does a body that moves
+  or turns as a whole leave eta = 0 on curved walls. Edges of a coated box need no terms (those of the two faces cancel).
+
 ## Extending the types (topics)
 A topic is a runtime module plus `definition_<topic>.py`, added to `definition_topics.TOPICS` (its header lists the optional
 attributes: FEATURES, FLAT_FEATURES, AXISYMMETRIC_FEATURES, SURFACE_FEATURES, NOT_ON_SURFACES, SETTINGS, STUDIES, SCALARS
@@ -239,6 +259,9 @@ values when called, never at registration.
 - `helium_data` holds bulk entropy and heat capacity: films of a few nm have more below about 1 K (surface excitations).
 
 ## Not built (seams)
+- On a vibrating solid (coupling solid_superfluid_motion; its `STILL_FEATURES` lists what is allowed): terms and drives of
+  the film (`add_wall_motion` refuses further fields and linear terms), light, flow, normal helium in holes, compressible
+  helium, the change of the attraction when the wall bends, joint modes at 0 Hz, driven responses; planar and 1D films.
 - Helium that gathers in inner corners (fillets) or in the ends of an oval hole that is otherwise open; an optical model that
   follows the state of holes; menisci steeper than a graph; compressible helium in filled volumes; odd waves through a hole that a mirror plane cuts lengthwise.
 - Few-layer films near the Kosterlitz-Thouless transition: rho_s(T, h) enters as one function
@@ -249,10 +272,11 @@ values when called, never at registration.
 - Mirror planes with their parity (core.mirror): odd waves in 3D (`held_edge` on a mirror plane is refused); in a planar
   model a half drawing works with a free (even) or `held_edge` (odd) cut line, but its effective mass is that of the drawn
   half; study parity sectors do not know the film.
-- Film temperature: gas in a small closed cell (its pressure would couple all points: a dense row), waves in the gas and
-  the drift near the surface, the temperature oscillation of the substrate, heat the film carries back into a heat physics,
-  steady evaporation and return flow over a warm spot, helium properties that vary along the film in the waves, viscous
-  flow of the normal fluid, a temperature in time-dependent runs.
+- Film temperature: in the waves, gas in a small closed cell (its pressure would couple all points: a dense row), waves in
+  the gas and the drift near the surface, a solid thinner than the depth its heat reaches or with ballistic phonons,
+  helium properties that vary along the film, viscous flow of the normal fluid; a temperature in time-dependent runs.
+- Steady evaporation: flow resistance and conduction of the gas, what happens above the critical velocity (a dry spot),
+  use in a study of waves (a coupling out of a film those studies solve is refused; stationary study only).
 - Light: one solve kept for a whole sweep of the helium; the film as a layer of the optical model and light solved
   again on the deformed film; a drive that sets the photon number of `optical_deformation`; cooling and readout with
   two counter-propagating light waves; `feedback_cooling` of film waves; `quantum_noise` in 3D (em_fdfd_3d has no

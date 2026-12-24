@@ -58,6 +58,7 @@ from .selftests_thermal_noise import (WAVEGUIDE_TEMPLATE_DESCRIPTION, WAVEGUIDE_
 from .solver import PHASE_MAX_ITERATIONS, RADIATION_MAX_ITERATIONS, RADIATION_TOLERANCE, HeatPhysics
 from .solver_fem import PELTIER_COUPLING, THERMOELECTRIC_SLOT, FEMHeatPhysics
 from .solver_fem3d import FEMHeatPhysics3D
+from .surface_law import SURFACE_LAW_SLOT, surface_law_coupled
 from .surface_radiation import MAX_PATCHES as S2S_MAX_PATCHES, enclosure_build_ops
 from .thermal_noise import (AXIAL_PROFILES, COLLECTED_SELECTIONS, DIRECTIONS, INCIDENT_SELECTIONS, STATISTICS,
                             WAVELENGTH_CONSEQUENCE, WEIGHTINGS, ThermalNoiseMonitor, thermal_noise_result)
@@ -911,8 +912,8 @@ def _has_phase_change(physics_spec) -> bool:
 
 def _has_anchor(vctx, physics_spec):
     """True when an enabled feature fixes the temperature level (temperature, h > 0 convection, fixed domain) or an
-    antiperiodic phi wrap does (no constant mode)."""
-    if antiperiodic_wrap(vctx):
+    antiperiodic phi wrap does (no constant mode), or a coupled surface law (a film whose gas keeps its temperature)."""
+    if antiperiodic_wrap(vctx) or surface_law_coupled(vctx.spec, physics_spec.name):
         return True
     for feature in physics_spec.features:
         if not feature.enabled or feature.type not in _ANCHOR_FEATURES:
@@ -1388,14 +1389,17 @@ def _create_heat(ctx, physics_spec, values):
     solvers = ctx.solvers(physics_spec.name)
     time_step = values['time_step'] if time_mode == 'transient' else math.inf
     if ctx.domain.grid_kind == TRIANGLE_MESH:   # FEM: discretization order, no azimuthal order / noise
-        return FEMHeatPhysics(ctx.domain, T0=values['T0'], order=element_order(values), time_mode=time_mode,
+        heat = FEMHeatPhysics(ctx.domain, T0=values['T0'], order=element_order(values), time_mode=time_mode,
                               time_step=time_step, axisymmetric=is_axisymmetric(values),
                               linear_solver=solvers['linear'])
+        heat.awaits_surface_law = surface_law_coupled(ctx.spec, physics_spec.name)
+        return heat
     if ctx.domain.grid_kind == TETRAHEDRON_MESH:   # FEM 3D (fem.diffusion3d): discretization order, diagonal k
         from ..mechanics.contact_conduction import announce_contact_links
         heat = FEMHeatPhysics3D(ctx.domain, T0=values['T0'], order=element_order(values), time_mode=time_mode,
                                 time_step=time_step, linear_solver=solvers['linear'])
         announce_contact_links(ctx.spec, physics_spec.name, heat)
+        heat.awaits_surface_law = surface_law_coupled(ctx.spec, physics_spec.name)
         return heat
     return HeatPhysics(ctx.domain, bcs=HeatBoundaryConfig(), T0=values['T0'], time_mode=time_mode,
                        time_step=time_step,
@@ -1424,7 +1428,8 @@ def _operator_follows_state(context, transient) -> bool:
     resistance follows a state or t, or a radiation feature re-linearises its loss (transient: per step; steady: per
     re-linearisation), which refreshes the diagonal and sets the linear solver up again (multigrid re-setup / direct
     refactorisation) inside the run."""
-    if _radiates(context.physics_spec) or _contacts_follow(context):
+    if (_radiates(context.physics_spec) or _contacts_follow(context)
+            or surface_law_coupled(context.spec, context.physics_spec.name)):
         return True
     return material_follows_state(context, _CONDUCTIVITY_PROPERTIES + (('rho', 'cp') if transient else ()))
 
@@ -1872,8 +1877,8 @@ def _time_estimate(settings_values, mesh, context):
     if transient and _has_phase_change(context.physics_spec):
         # enthalpy Newton per step: ~_PHASE_SOLVES_GUESS solves (a melting front), each on a refreshed capacity
         iterations = (_PHASE_SOLVES_GUESS, PHASE_MAX_ITERATIONS)
-    elif _radiates(context.physics_spec):
-        # each solve on a re-linearised T^4 loss (diagonal refresh, refactorisation): a steady loop, once per step
+    elif _radiates(context.physics_spec) or surface_law_coupled(context.spec, context.physics_spec.name):
+        # each solve on a re-linearised T^4 (surface law) loss (refactorisation): a steady loop, once per step
         iterations = (1.0, 1) if transient else (_RADIATION_SOLVES_GUESS, RADIATION_MAX_ITERATIONS)
         operator_changes = True
     if _contacts_follow(context):   # R(T): re-assembled per steady round (as many as radiation's), once per step
@@ -2674,7 +2679,10 @@ HEAT_PHYSICS = PhysicsType(
                                                      'tetrahedra only): the Peltier heat flux S T J enters as the '
                                                      'load int S T J . grad w, T of the solve before (lagged). '
                                                      'Written by currents_heat_peltier; each transfer replaces '
-                                                     'it.')},
+                                                     'it.'),
+                  SURFACE_LAW_SLOT: ('', 'What a coupled surface heat law q(T) depends on besides T (triangles / '
+                                         'tetrahedra, steady): for superfluid_heat_evaporation the chemical potential '
+                                         '[m^2/s^2] of each film part.')},
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, THERMAL_NOISE_STUDY, OPTIMIZATION_STUDY),
     default_study={'type': STATIONARY_STUDY},
     # linear: the CG solves; shifted: (j omega C + q^2 k_zz A + K) u = w of the noise spectra (sparse_direct =

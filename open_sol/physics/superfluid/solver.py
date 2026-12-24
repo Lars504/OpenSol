@@ -67,6 +67,7 @@ TYPICAL_RETARDATION = 23e-9                # [m] of silicon (materials/silica.py
 FEW_ELEMENTS = {1: 10.0, 2: 4.0}           # elements per wavelength below which a warning follows, by element order
 LOST_ELEMENTS = 2.0                        # below: no wave of that length on the mesh
 RESOLVED_HEALING = 1.0                     # elements longer than this x the healing length blur a thickness step
+SUPERFLUID_BULK = 0.99                     # smallest rho_s / rho of helium in filled volumes with vibrating walls
 FIRST_SOUND_SPEED = 238.0                  # [m/s] of bulk helium at low temperature
 COMPRESSIBLE = 0.01                        # (omega l / c1)^2 of a filled volume above which a warning follows
 _BULK_THICKNESS = 1.0                      # [m] a film this thick is bulk helium, for HeliumState.superfluid_fraction
@@ -223,7 +224,10 @@ class SuperfluidFilmBase(PhysicsSolver):
         self._background = None                # (feature, f) of set_background_velocity
         self.vortices = None                   # vortices.FilmVortices, made by the first vortex feature
         self.optomechanical_couplings = []     # filled by a feature of that name; studies and tables read it
+        self.solid_name = None                 # solid whose vibrations move the wall (follow_solid)
+        self.solid_modes = self.wall_motion = None       # wall_motion.SolidModes of this study, WallMotion of the present film
         self.film_heat = None                  # thermal.FilmHeatModel, set by definition_thermal before the features
+        self.evaporation = None                # evaporation.FilmEvaporation of a coupled heat physics
         self.quantum_features = []             # definition_quantum.QuantumFeatureRecord of the quantum features
         self.optical_loads = []                # optomechanics.OpticalDeformation: static potentials made by light
         self.static_space = self.space = None
@@ -899,7 +903,50 @@ class SuperfluidFilmBase(PhysicsSolver):
         contributors = self._linear_terms.values() if terms else ()
         for contributor in sorted(contributors, key=lambda entry: getattr(entry, 'runs_last', False)):
             contributor(self, film)
+        if self.solid_name is not None:
+            self._add_wall_motion(film)
         return film
+
+    def follow_solid(self, physics_name) -> None:
+        """The film lies on the vibrating solid of that mechanics physics (coupling solid_superfluid_motion)."""
+        if self.solid_name is not None:
+            raise ValueError(f"{self.label}: the film moves with '{self.solid_name}' already; one solid physics must hold all "
+                             'bodies that vibrate under one film')
+        self.solid_name = physics_name
+
+    def join_modes(self, physics_by_name) -> list:
+        """model.solver_hooks.JointModeSolver: take the solved modes of the solid as unknowns of the next eigen solve."""
+        if self.solid_name is None:
+            return []
+        from .wall_motion import solid_modes
+        solid = physics_by_name[self.solid_name]
+        if solid.system.mesh is not self.static_space.mesh:
+            raise ValueError(f"{self.label}: the film and the solid '{self.solid_name}' must share one mesh")
+        order = int(getattr(solid, 'azimuthal_order', 0) or 0)
+        if order != self.azimuthal_order or getattr(solid, 'axisymmetric', False) != getattr(self, 'axisymmetric', False):
+            raise ValueError(f"{self.label}: the solid '{self.solid_name}' vibrates with another symmetry or azimuthal order "
+                             f'({order}) than the waves of the film ({self.azimuthal_order})')
+        self.solid_modes = solid_modes(solid, self.solid_name)
+        self._film = self.wall_motion = None
+        self.eigen_solve = self.selected_resonance = None
+        frequencies = self.solid_modes.frequencies
+        return [('info', f"{len(frequencies)} vibration modes of '{self.solid_name}' ({frequencies.min():.6g} to "
+                         f'{frequencies.max():.6g} Hz) join the waves of the film')]
+
+    def _add_wall_motion(self, film) -> None:
+        from .wall_motion import WallMotion
+        if self.solid_modes is None:
+            raise ValueError(f"{self.label}: the modes of the solid '{self.solid_name}' are not solved: only the eigenfrequency "
+                             'study joins them to the film')
+        bulk = None if self.filled is None else self.filled.bulk
+        if bulk is not None and self.bulk_fraction < SUPERFLUID_BULK:
+            raise ValueError(f'{self.label}: {100.0 * (1.0 - self.bulk_fraction):.2g} % of the helium in filled volumes is normal: '
+                             'its motion between vibrating walls is not described. Lower the temperature (below about 1 K)')
+        if self._background is not None:
+            raise ValueError(f'{self.label}: vortices and persistent currents are not known on a vibrating solid')
+        self.wall_motion = WallMotion(self.space, self.solid_modes, bulk, self.mirror_axes)
+        up = self._height(np.eye(self.space.dof_points.shape[1]))              # derivative of the height along each axis
+        film.add_wall_motion(self.wall_motion.wall(film, self.gravity * np.asarray(up)))
 
     @property
     def bulk_fraction(self) -> float:
@@ -922,9 +969,13 @@ class SuperfluidFilmBase(PhysicsSolver):
     def wavelength(self, frequency) -> np.ndarray:
         """(film elements, q) wavelength [m] of a plane wave at a frequency [Hz] > 0, surface tension included; without the
         free surface of filled volumes (film_elements)."""
+        return 2.0 * math.pi / self.wavenumber(2.0 * math.pi * float(frequency))[self.film_elements]
+
+    def wavenumber(self, omega) -> np.ndarray:
+        """(m, q) k [rad/m] of an isothermal plane wave at a real omega [rad/s] >= 0 (no meaning on the free surface
+        of filled volumes)."""
         local, fraction = self._local()
-        return 2.0 * math.pi / dispersion_wavenumber(2.0 * math.pi * float(frequency), local, self.law, fraction,
-                                                     self.helium.surface_tension, self.helium.density)[self.film_elements]
+        return dispersion_wavenumber(omega, local, self.law, fraction, self.helium.surface_tension, self.helium.density)
 
     def elements_per_wavelength(self, frequency) -> float:
         """Fewest elements (longest edge) per wavelength over the film."""
@@ -964,7 +1015,11 @@ class SuperfluidFilmBase(PhysicsSolver):
         if found.cut_multiplet:
             notes.append('the last resonance has a partner at the same frequency that is not in the list: ask for one '
                          'more resonance')
-        modes = sorted(found.modes, key=lambda mode: abs(mode.frequency - self.target_frequency))
+        modes = found.modes if self.film_heat is None else self.film_heat.own_frequencies(self, found.modes)
+        modes = sorted(modes, key=lambda mode: abs(mode.frequency - self.target_frequency))
+        if self.wall_motion is not None:
+            from .wall_motion import compression_texts
+            notes += compression_texts(self, modes, FIRST_SOUND_SPEED)
         highest = max((mode.frequency for mode in modes), default=0.0)
         text = self._resolution_text(highest) if highest > 0.0 else ''
         notes += [entry for entry in (text, self._compression_text(highest)) if entry]
@@ -1003,7 +1058,12 @@ class SuperfluidFilmBase(PhysicsSolver):
         """Driven response at a frequency [Hz] > 0 to every registered drive."""
         if not self._drives:
             raise ValueError(f'{self.label}: nothing drives the film (add a pressure_drive or another drive feature)')
-        film, omega = self.film, 2.0 * math.pi * float(frequency)
+        omega = 2.0 * math.pi * float(frequency)
+        if self.film_heat is not None and self.film_heat.at_frequency(omega):      # a term that depends on omega
+            if self._driven is not None:
+                self._driven.release()
+            self._film = self._driven = None
+        film = self.film
         if self.elements_per_wavelength(frequency) < LOST_ELEMENTS:
             raise ValueError(f'{self.label}: {self._resolution_text(frequency)}')
         text = self._resolution_text(frequency)
@@ -1098,6 +1158,10 @@ class SuperfluidFilmBase(PhysicsSolver):
                 flow = None if self._profile is None else self.background_velocity(self.static_space)
             return (np.zeros(self.static_space.n_elements) if flow is None else
                     np.sqrt(self.static_space.element_average((flow ** 2).sum(axis=-1))))
+        if component == 'film_velocity_return':         # feeds the evaporation (0 without that coupling or its solve)
+            law = self.evaporation
+            return (np.zeros(self.static_space.n_elements) if law is None or law.evaporating is None else
+                    np.sqrt(self.static_space.element_average((law.return_flow() ** 2).sum(axis=-1))))
         if not component.startswith('film_velocity'):
             if component.endswith(('_abs', '_phase')) and self.shown is not None:     # of the mean phasor
                 mean = self.space.element_means(self._shown_values(component.rsplit('_', 1)[0]))
@@ -1129,7 +1193,8 @@ class SuperfluidFilmBase(PhysicsSolver):
         values = self.on_grid(self.element_field(component))
         shown = self.shown
         if self.filled is None or shown is None or shown.bulk is None or not component.startswith(
-                ('film_potential', 'film_velocity')) or component == 'film_velocity_background':
+                ('film_potential', 'film_velocity')) or component in (
+                'film_velocity_background', 'film_velocity_return'):
             return values
         bulk = self.filled.bulk
         means, gradients, squares = bulk.element_flow(1j * bulk.dof_values(self.space, shown.phi_amplitude, shown.bulk))
@@ -1158,6 +1223,7 @@ class SuperfluidFilmBase(PhysicsSolver):
                 'rest': (self.mouth_slopes, self._rest_potential), 'helium_amounts': self.helium_amounts,
                 'holes': None if self.holes is None else self.holes.solution_state(),
                 'temperature': None if shown is None else shown.temperature,
+                'evaporation': None if self.evaporation is None else self.evaporation.solution_state(),
                 'bulk': None if shown is None else shown.bulk,
                 'vortices': None if self.vortices is None else self.vortices.solution_state(),
                 'time_stepper': None if self.time_stepper is None else self.time_stepper.solution_state()}
@@ -1172,6 +1238,8 @@ class SuperfluidFilmBase(PhysicsSolver):
             self._profile, self._last_thickness = state['profile'], state['profile'].thickness
             self.mouth_slopes, self._rest_potential = state['rest']
             self.helium_amounts = state['helium_amounts']
+        if self.evaporation is not None:
+            self.evaporation.restore_solution(state['evaporation'])
         if self.vortices is not None:
             self.vortices.restore_solution(state['vortices'])
         if self.time_stepper is not None:

@@ -35,11 +35,16 @@ scipy inside functions."""
 # holds with c = 1 on the interior dofs of the part too. Their weights in the means are 0 (no capacity), the mean of the
 # surface values is taken off film and interior alike.
 #
+# Moving wall (LinearFilm.add_wall_motion). x0 has v = 0, what is conserved is c^T (rho M eta + B a): the amplitudes a count in
+# the mean of eta, only eta is shifted. The amplitudes couple the film parts, so sigma > 0.
+#
 # Mode data for eta scaled so that its largest dof value is 1 m (real there). E = (1/4) x^H K x is the total energy of the
 # peak amplitude 1 m (= (1/2) eta^H A eta at rest) = (1/2) m_eff omega^2 |eta_ref|^2, so
 #   m_eff = x^H K x / (2 omega^2 |eta_ref|^2) [kg]   (not int rho d eta^2: the helium moves sideways),
 #   x_zpf = sqrt(hbar / (2 m_eff omega)): <0| eta_ref^2 |0> = x_zpf^2.
 # Outline of order m >= 1: the travelling wave exp(-j m phi); a standing cos(m phi) has half its energy, so half its m_eff.
+# With a moving wall the larger of max |eta| and max |u| of the wall (its displacement at the film's dofs) is 1 m, and the
+# energies are those of helium and solid.
 import math
 import warnings
 from dataclasses import dataclass, field
@@ -62,7 +67,8 @@ ZERO_LEVEL = 1e-12             # mean of e0 (header) against its absolute mean: 
 
 @dataclass(frozen=True, eq=False)
 class FilmMode:
-    """One third-sound mode (module header; peak amplitudes for max |eta| = 1 m at a dof)."""
+    """One third-sound mode (module header; peak amplitudes for max |eta| = 1 m at a dof; with a moving wall: for the larger
+    of max |eta| and the largest displacement of the wall)."""
     omega: complex                 # [rad/s]; Im > 0: damped
     eta: np.ndarray                # (n_dofs,) thickness change [m]
     phi_amplitude: np.ndarray      # (n_dofs,) phi^ [m^2/s]: the potential's phasor is j phi^ (velocity_potential)
@@ -70,7 +76,9 @@ class FilmMode:
     kinetic_energy: float          # [J] (1/2) phi^H L phi^ (+ filled volumes), equal to surface_energy at rest
     total_energy: float            # [J] (1/4) x^H K x
     residual: float                # |K x - omega B x| / (|K x| + |omega B x|), scaled pencil
-    extra: dict = field(default_factory=dict)      # added fields; 'bulk': phi^ at the interior dofs of filled volumes
+    extra: dict = field(default_factory=dict)      # added fields; 'bulk': phi^ at the interior dofs of filled volumes;
+                                   # 'solid', 'solid_rate' (k,): amplitudes a and v^ (rate j v^) of a moving wall's modes
+    solid_share: float = 0.0       # energy of the solid itself / total (0: wall at rest)
 
     @property
     def frequency(self) -> float:
@@ -164,6 +172,11 @@ class _Search:
         phi, eta = system.slices['phi'], system.slices['eta']
         self._projections = [self._projection(phi, system.phi_parts, system.phi_weights, system.right_null),
                              self._projection(eta, system.eta_parts, system.eta_weights, system.volume_conserved)]
+        self._solid_means = None               # (parts, k): what the amplitudes of the solid add to the means of eta
+        if system.solid_slices:
+            active = self._projections[1][3]
+            totals = np.where(active, np.bincount(system.eta_parts, system.eta_weights, minlength=len(active)), 1.0)
+            self._solid_means = np.where(active[:, None], system.solid_weights / totals[:, None], 0.0)
         self.factor = self._factorized(eigen_solver)
         self.lift = self._lifted() if sigma == 0.0 and system.volume_conserved.any() else None
 
@@ -202,6 +215,8 @@ class _Search:
         system = self.system
         matrices, coefficients = [system.stiffness, system.capacity], [1.0, -self.sigma]
         if self.sigma == 0.0:
+            if system.solid_slices:
+                raise ValueError(f'{self.label}: on a vibrating solid the modes need a target frequency > 0')
             if ((system.right_null & ~system.volume_conserved).any() or self.more_fields
                     or not (system.hermitian or system.real)):
                 raise ValueError(f'{self.label}: with damping, a film temperature or a helium reservoir the modes need a '
@@ -231,7 +246,10 @@ class _Search:
         for projection in self._projections[:1 if self.lift is not None else 2]:
             block, parts, _, active = projection
             if active.any():
-                result[block] = result[block] - self._means(result, projection)[parts]
+                means = self._means(result, projection)
+                if self._solid_means is not None and projection is self._projections[1]:
+                    means = means + self._solid_means @ result[self.system.solid_slices['solid']]
+                result[block] = result[block] - means[parts]
         return result
 
     @staticmethod
@@ -375,18 +393,34 @@ def _mode(system, omega, vector) -> FilmMode:
     left, right = system.stiffness @ vector, omega * (system.capacity @ vector)
     size = np.linalg.norm(left) + np.linalg.norm(right)
     values = system.to_fields(vector)
-    peak = int(np.argmax(np.abs(values['eta'])))
-    if values['eta'][peak] == 0.0:
+    wall, peak = film.wall, int(np.argmax(np.abs(values['eta'])))
+    largest = values['eta'][peak]
+    if wall is not None:
+        moved = wall.shapes @ values['solid']                            # (n_dofs, components)
+        sizes = np.linalg.norm(moved, axis=1)
+        point = int(np.argmax(sizes))
+        if sizes[point] > abs(largest):                                  # real in its largest component there
+            along = moved[point, np.argmax(np.abs(moved[point]))]
+            largest = sizes[point] * along / abs(along)
+    if largest == 0.0:
         raise RuntimeError(f'{film.name}: a mode at {complex(omega).real / (2.0 * math.pi):.6g} Hz does not move the film '
                            'surface')
-    factor = 1.0 / values['eta'][peak]
+    factor = 1.0 / largest
     values = {name: factor * array for name, array in values.items()}
     eta, phi = values.pop('eta'), values.pop('phi')
     surface = 0.5 * float(np.vdot(eta, film.restoring_matrix @ eta).real)
     flow = np.concatenate([phi, values['bulk']]) if film.extended else phi
-    kinetic = 0.5 * float(np.vdot(flow, film.potential_stiffness @ flow).real)
+    kinetic, share = 0.5 * float(np.vdot(flow, film.potential_stiffness @ flow).real), 0.0
+    if wall is not None:
+        amplitude, rate = values['solid'], values['solid_rate']
+        elastic = 0.5 * float(np.vdot(amplitude, wall.stiffness @ amplitude).real)
+        moving = 0.5 * float(np.vdot(rate, wall.solid_mass @ rate).real)
+        surface += elastic + float(np.vdot(eta, wall.lifted @ amplitude).real)
+        kinetic += 0.5 * float(np.vdot(rate, wall.mass @ rate).real)
+        share = (elastic + moving) / (surface + kinetic)
     own = np.asarray(vector) * factor
-    own[system.slices['eta'].stop:] = 0.0               # phi^ and eta only: the film's own energy
+    own[system.own_size:] = 0.0                         # without the added fields: the film's (and the solid's) own energy
     total = 0.25 * float(np.vdot(own, system.stiffness @ own).real)
     return FilmMode(omega=complex(omega), eta=eta, phi_amplitude=phi, surface_energy=surface, kinetic_energy=kinetic,
-                    total_energy=total, residual=float(np.linalg.norm(left - right) / size), extra=values)
+                    total_energy=total, residual=float(np.linalg.norm(left - right) / size), extra=values,
+                    solid_share=share)

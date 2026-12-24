@@ -224,9 +224,15 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   -> 'electrode_current' ((n_edges,), `electrode_profile` per electrode reaction, NaN elsewhere so that a flux feature
   beside the electrodes raises). The last two: one triangle mesh, initial transfers in time_dependent runs, one-way.
   Self-test `selftests_species.py`; examples `multiphysics/species_*`.
+- solid_superfluid_motion (`definitions_superfluid_motion.py`): solid_mechanics (axisymmetric) / solid_mechanics_3d -> the film
+  types of the same body, joint modes. No slot and no transfer: `create` calls `follow_solid` on the film and returns a
+  `JointModes` entry whose `apply` raises; the eigenfrequency study does the rest (`CouplingType.joint_modes`).
 - Superfluid films (`definitions_superfluid.py`): heat -> the superfluid film types 'temperature' ((n_points + n_edges,),
   host float64: `nodal_field()` spread over nodes and edges, NaN where nothing conducts or an interface splits the node),
-  because a film lies on edges or faces, where an element mean is not its trace. One element mesh, steady, one-way.
+  because a film lies on edges or faces, where an element mean is not its trace. One element mesh, steady. Film -> heat
+  (`superfluid_heat_evaporation`): `create` hands the heat solver a law q(T) (`attach_surface_law`), the transfer itself
+  only carries the chemical potential per film part. An explicit flux would not converge: q is exponential in T. A new
+  coupling of this kind goes into `heat.surface_law.SURFACE_LAW_COUPLINGS`.
   `one_mesh_issues` does not fit: the axisymmetric film type has no `geometry` setting. Self-test
   `selftests_superfluid.py`.
 - Electrostriction (`definitions_electrostriction.py`; law and stress convention in

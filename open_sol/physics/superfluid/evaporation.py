@@ -1,0 +1,276 @@
+"""Steady evaporation of a superfluid film that a warm solid heats: the heat the film takes from the solid at every
+place as a law q(T) for a heat physics (heat.surface_law), the mass that evaporates, and the superflow that brings it
+back. Host numpy."""
+# The film at rest has one chemical potential mu_0 per film part, whatever its temperature T(x) (thermal: film at rest).
+# The vapour in equilibrium with it obeys d(mu_0) = 0 = -s_v dT + dp / rho_v along the film, with
+# h_v - mu_0 = L_f + T s:
+#   d ln p_eq / dT = (L_f(T) + T s(T)) / (R T^2),   L_f(T) + T s(T) = L_f(T0) + T0 s(T0) + (5/2) R (T - T0)
+# (enthalpy of an ideal monatomic gas; L_f is the latent heat at fixed mu_0, not that along the line of the bulk
+# liquid). Integrated, with b = (L_f(T0) + T0 s(T0)) / (R T0) - 5/2, tau = T / T0, L_f(T0) = L_bulk - mu_0:
+#   p_eq = p_0 tau^(5/2) exp(b (1 - 1 / tau)),   p_0 = p_sat(T0) exp(mu_0 / (R T0))
+# mu_0 counts from the surface of the bath of a reservoir_height: the weight of the gas column up to the film,
+# g H / (R T0) (5e-4 at 0.1 m and 1 K), is left out, as in thermal.
+# It needs values at T0 only and is the same as p_sat(T) exp((mu_0 + int s dT) / (R T)) of helium_data where the gas is
+# ideal (they differ by less than 1 % up to 0.2 K above T0 <= 1.2 K, by 4 % at the worst below T_MAX).
+#
+# Exchange with a gas at rest at p_g, T0 (Hertz-Knudsen, accommodation beta for mass and energy; thermal):
+#   J = nu_e(T) - nu_g,   nu_e = beta p_eq / sqrt(2 pi R T) = nu_0 tau^2 exp(b (1 - 1 / tau)),   nu_g = x nu_0
+#   q = 2 R (T nu_e - T0 nu_g) - mu J,   mu = (5/2) R T0 - L_f(T0) - T0 s(T0) = -b R T0    (atoms at rest in vacuum: 0)
+# q = energy the gas carries off less that which the superflow, at mu and without entropy, brings. Small theta = T - T0,
+# x = 1: J = K L* theta / T0 + K s theta, q = (L* + T0 s) J + 2 nu_0 R theta with K, L* of thermal, exactly. q rises
+# with T.
+#
+# Solid and film: q = G (T_s - T), G the substrate_conductance (without that feature T = T_s). The heat physics asks for
+# q and dq/dT_s at T_s; T follows from the scalar equation. Above T_MAX and below LOWEST x T0 the law goes on along its
+# tangent: only iterates get there, a solution there is refused.
+#
+# Gas.  'reservoir': the cell keeps p_g = p_0 (x = 1). A film part then loses or gains helium for good, which a
+#   held_edge must bring. 'closed': what evaporates in one place condenses in another. In a steady state no film PART
+#   gains helium: int J dA = 0 on each, one x per part (parts share the gas; what differs between them is mu_0, moved by
+#   R T0 ln x, which changes the other coefficients by about R T0 / L_f of x - 1 and is left out).
+#   x is an unknown of the heat equation: a law that took it from the last iterate would converge as slowly as the
+#   gas conducts (heat.surface_law solves for it with every temperature).
+#
+# Return flow v_s = grad chi with div(rho_s d v_s) = -J: weak form stiffness(rho_s d) chi = +load(J), chi largest where
+# the film evaporates: helium flows towards the warm place. Its driving difference of mu is left out: without friction
+# below a critical velocity none is needed.
+import math
+
+import numpy as np
+
+from . import helium_data
+from .helium_data import SPECIFIC_GAS_CONSTANT
+
+CLOSED, RESERVOIR = 'closed', 'reservoir'
+GASES = (CLOSED, RESERVOIR)
+LOWEST = 0.3                               # x T0: below, the tangent of the law
+SCALARS = ('film_heat', 'film_heat_carried', 'film_evaporation', 'film_temperature_max', 'film_return_speed')
+_FILM_ROUNDS = 100                         # Newton steps for T of the film above G
+_LEAST_GAS = 1e-6                          # smallest x of an iterate
+_UNFED = 1e-3                         # net loss / evaporation of a part without held edge above which a warning follows
+
+
+class FilmEvaporation:
+    """The surface law of a film solver (`solver.evaporation`) for a heat physics on its mesh; T0, L, p_sat, beta, s and
+    G are those of the film's features. plate_thickness [m]: planar film on a plate that the heat physics draws in the
+    plane; None: the film lies on edges or faces. critical_velocity [m/s] or None."""
+
+    def __init__(self, film, gas=CLOSED, *, plate_thickness=None, critical_velocity=None):
+        if gas not in GASES:
+            raise ValueError(f"{film.label}: the gas is one of {', '.join(GASES)}, got {gas!r}")
+        model = film.film_heat
+        if model is None or model.vapour is None or model.entropy is None:
+            raise ValueError(f'{film.label}: the evaporation heat needs a film_temperature and an evaporation feature')
+        if film.evaporation is not None:
+            raise ValueError(f'{film.label}: a second heat physics takes the evaporation heat of this film; keep one')
+        space = film.static_space
+        if (plate_thickness is None) == (space.kind == 'planar'):
+            raise ValueError(f'{film.label}: a planar film needs the plate thickness, a film on the surface of a drawn '
+                             'solid takes none')
+        self.film, self.gas = film, gas
+        self.plate_thickness, self.critical_velocity = plate_thickness, critical_velocity
+        self.temperature = model.temperature                                                   # T0 [K]
+        self.entities, self.solids = space.element_entities, space.parent_elements
+        self.part, self.areas = space.component_of_element, space.element_areas
+        self.count = space.n_components
+        self.part_areas = np.bincount(self.part, self.areas, minlength=self.count)
+        self.conductance = self._conductance(model)
+        self._potential = None                 # (parts,) mu_0 a coupling injected; None: ask the film
+        self.gas_ratio = np.ones(self.count)   # x of the header
+        self._point = None                     # the last linearisation
+        self.evaporating = self.heat = self.film_temperatures = None  # J, q, T per film element of the settled solution
+        self._flow = None                      # (film profile, J, velocity) of return_flow
+
+    def _conductance(self, model):
+        """(m,) G [W/(m^2 K)] in series between solid and film, None: equally warm."""
+        if not model.conductances:
+            return None
+        total = sum(value * self.film.elements_in(mask) for mask, value, _ in model.conductances)
+        if not (total > 0.0).all():
+            raise ValueError(f'{self.film.label}: substrate_conductance covers a part of the film only, so elsewhere '
+                             'no heat would get from the solid into the film: select every coated object')
+        return total
+
+    # ---- the law ----
+    def _coefficients(self) -> tuple:
+        """(nu_0 per part, b per part) of the header."""
+        latent_heat, pressure, accommodation = self.film.film_heat.vapour
+        potential = self.film.profile.chemical_potential if self._potential is None else self._potential
+        thermal = SPECIFIC_GAS_CONSTANT * self.temperature
+        rate = accommodation * pressure * np.exp(potential / thermal) / math.sqrt(2.0 * math.pi * thermal)
+        steepness = (latent_heat - potential + self.temperature * self.film.film_heat.entropy) / thermal - 2.5
+        return rate, steepness
+
+    def inject(self, potential) -> None:
+        """mu_0 [m^2/s^2] per film part."""
+        potential = np.asarray(potential, dtype=np.float64)
+        if potential.shape != (self.count,) or not np.isfinite(potential).all():
+            raise ValueError(f'{self.film.label}: the evaporation heat needs one finite chemical potential per film '
+                             f'part, got {potential!r}')
+        self._potential = potential.copy()
+
+    def _exchange(self, temperature, rate, steepness, ratio) -> tuple:
+        """(nu_e, nu_e', q, q') at the film temperature [K]; per element or whatever broadcasts."""
+        start, gas = self.temperature, SPECIFIC_GAS_CONSTANT
+        inside = np.clip(temperature, LOWEST * start, max(helium_data.T_MAX, start))
+        relative = inside / start
+        emitted = rate * relative ** 2 * np.exp(steepness * (1.0 - 1.0 / relative))
+        slope = emitted * (2.0 + steepness / relative) / inside
+        carried = 2.0 * inside + steepness * start
+        heat = gas * (carried * emitted - (2.0 + steepness) * start * ratio * rate)
+        heat_slope = gas * (2.0 * emitted + carried * slope)
+        beyond = temperature - inside
+        return emitted + slope * beyond, slope, heat + heat_slope * beyond, heat_slope
+
+    def _film_at(self, solid, conductance, *coefficients) -> np.ndarray:
+        """T [K] of the film with G (T_s - T) = q(T): Newton on a rising convex function, from the right after one
+        step."""
+        temperature = np.array(solid, dtype=np.float64)
+        if conductance is None:
+            return temperature
+        for _ in range(_FILM_ROUNDS):
+            _, _, heat, slope = self._exchange(temperature, *coefficients)
+            step = (heat - conductance * (solid - temperature)) / (slope + conductance)
+            temperature = temperature - step
+            if float(np.abs(step).max(initial=0.0)) <= 1e-13 * self.temperature:
+                return temperature
+        raise RuntimeError(f'{self.film.label}: the temperature of the film above its boundary resistance does '
+                           'not converge')
+
+    def linearise(self, solid) -> tuple:
+        """(q [W/m^2], dq/dT_s > 0 [W/(m^2 K)]) at T_s [K] per film element, for the present gas."""
+        rate, steepness = (values[self.part] for values in self._coefficients())
+        coefficients = rate, steepness, self.gas_ratio[self.part]
+        film = self._film_at(solid, self.conductance, *coefficients)
+        emitted, emitted_slope, heat, slope = self._exchange(film, *coefficients)
+        share = 1.0 if self.conductance is None else self.conductance / (slope + self.conductance)      # dT / dT_s
+        gas_heat = SPECIFIC_GAS_CONSTANT * (2.0 + steepness) * self.temperature * rate               # -dq/dx at fixed T
+        warmed = 0.0 if self.conductance is None else gas_heat / (slope + self.conductance)         # dT/dx at fixed T_s
+        self._point = {'solid': np.array(solid), 'rate': rate, 'film': film, 'emitted': emitted, 'heat': heat,
+                       'by_solid': emitted_slope * share, 'by_gas': emitted_slope * warmed,
+                       'gas_heat': gas_heat * share}
+        return heat, slope * share
+
+    # ---- the closed gas ----
+    def inflows(self):
+        """(parts, m) heat into the solid per area for 1 more of x of each part, at the last linearisation; None: x is
+        given."""
+        if self.gas == RESERVOIR:
+            return None
+        flows = np.zeros((self.count, len(self.part)))
+        flows[self.part, np.arange(len(self.part))] = self._point['gas_heat']
+        return flows
+
+    def close(self, solid, responses) -> np.ndarray:
+        """The changes of x with which no part gains helium, once taken: the linearised law at T_s = solid + changes @
+        responses (parts, m), the temperatures 1 more of each x adds."""
+        point, count = self._point, self.count
+
+        def total(values):
+            return np.bincount(self.part, self.areas * values, minlength=count)
+        gained = total(point['emitted'] + point['by_solid'] * (solid - point['solid'])
+                       - self.gas_ratio[self.part] * point['rate'])
+        matrix = np.column_stack([total(point['by_solid'] * response) for response in responses])
+        matrix[np.diag_indices(count)] += total(point['by_gas'] - point['rate'])
+        before, change = self.gas_ratio, np.linalg.solve(matrix, -gained)
+        self.gas_ratio = np.maximum(before + change, _LEAST_GAS)                               # an iterate only
+        return self.gas_ratio - before
+
+    # ---- the solution ----
+    def settle(self, solid) -> None:
+        """The temperatures T_s [K] of the settled heat solution: J, q and T of the film; ValueError outside the
+        superfluid."""
+        rate, steepness = (values[self.part] for values in self._coefficients())
+        coefficients = rate, steepness, self.gas_ratio[self.part]
+        film = self._film_at(solid, self.conductance, *coefficients)
+        lowest, highest = LOWEST * self.temperature, helium_data.T_MAX
+        if not (film.min() >= lowest and film.max() <= highest):
+            raise ValueError(f'{self.film.label}: with this heat the film would be between {film.min():.4g} and '
+                             f'{film.max():.4g} K warm. Superfluid helium exists below {highest:g} K, and the law of '
+                             f'the evaporation is used from {lowest:.3g} K on. Lower the heat, or give the solid a '
+                             'better way to a cold place')
+        emitted, _, self.heat, _ = self._exchange(film, *coefficients)
+        self.evaporating, self.film_temperatures = emitted - self.gas_ratio[self.part] * rate, film
+        self._flow = None
+
+    def film_temperature(self, solid) -> np.ndarray:
+        """T [K] of the film above T_s given per dof of its static space, with the present gas."""
+        if self.conductance is None:
+            return np.asarray(solid)
+        space = self.film.static_space
+        rate, steepness = (values[space.component_of_dof] for values in self._coefficients())
+        return self._film_at(solid, space.nodal_average(self.conductance), rate, steepness,
+                             self.gas_ratio[space.component_of_dof])
+
+    def return_flow(self) -> np.ndarray:
+        """(m, q, c) v_s [m/s] of the superflow that feeds the evaporation (header); a part that loses helium without a
+        held edge gets the flow of J less its mean (report warns)."""
+        from ...solvers.sparse_direct import factorize_host
+        film, space = self.film, self.film.static_space
+        profile = film.profile
+        if self._flow is not None and self._flow[0] is profile:
+            return self._flow[1]
+        held = film._held_dofs(space)
+        fed = self._fed(held)
+        mean = np.where(fed, 0.0, self._net_loss() / self.part_areas)
+        load = space.load(self.evaporating - mean[self.part])
+        pinned = held.copy()
+        first = np.unique(space.component_of_dof, return_index=True)[1]
+        pinned[first[~fed]] = True                                                  # chi of a closed part: any constant
+        thickness, fraction = film._local()
+        stiffness = space.stiffness(film.helium.density * fraction * thickness)
+        chi = np.zeros(space.n_dofs)
+        chi[~pinned] = factorize_host(stiffness[~pinned][:, ~pinned], real=True).solve_host(load[~pinned])
+        velocity = space.gradients_at_quadrature(chi)
+        self._flow = profile, velocity
+        return velocity
+
+    def _net_loss(self) -> np.ndarray:
+        """(parts,) int J dA [kg/s]."""
+        return np.bincount(self.part, self.areas * self.evaporating, minlength=self.count)
+
+    def _fed(self, held) -> np.ndarray:
+        """Bool per part: helium may come in through a held edge."""
+        fed = np.zeros(self.count, dtype=bool)
+        fed[self.film.static_space.component_of_dof[held]] = True
+        return fed & (self.gas == RESERVOIR)
+
+    def return_speed(self) -> float:
+        """Largest |v_s| [m/s]."""
+        return float(np.sqrt((self.return_flow() ** 2).sum(axis=-1)).max())
+
+    def scalars(self) -> dict:
+        """SCALARS of the drawn film; {} before a solution."""
+        if self.evaporating is None:
+            return {}
+        warm = self.areas * np.maximum(self.heat, 0.0)
+        return dict(zip(SCALARS, (float(self.areas @ self.heat), float(warm.sum()),
+                                  float(self.areas @ np.maximum(self.evaporating, 0.0)),
+                                  float(self.film_temperatures.max()), self.return_speed())))
+
+    def report(self) -> None:
+        """Run warnings of the film about the final state."""
+        if self.evaporating is None:
+            return
+        emitted = np.bincount(self.part, self.areas * np.abs(self.evaporating), minlength=self.count)
+        starved = (~self._fed(self.film._held_dofs(self.film.static_space))
+                   & (np.abs(self._net_loss()) > _UNFED * emitted))
+        if self.gas == RESERVOIR and starved.any():
+            self.film.warn_once('evaporation unfed', f'{int(starved.sum())} film part(s) lose or gain helium for good '
+                                f'({float(np.abs(self._net_loss()[starved]).max()):.3g} kg/s): the gas is a reservoir '
+                                'and no held_edge lets helium flow in, so this is no steady state. Take the closed '
+                                'gas, or a held_edge where the film is fed; the return flow shown leaves the net loss '
+                                'out')
+        if self.critical_velocity is not None and self.return_speed() > self.critical_velocity:
+            self.film.warn_once('evaporation speed', 'the superflow that feeds the warm place needs '
+                                f'{self.return_speed():.3g} m/s, more than the critical velocity '
+                                f'{self.critical_velocity:.3g} m/s: the film cannot supply it. The warm place dries '
+                                'and gets warmer than computed here')
+
+    # ---- snapshots ----
+    def solution_state(self) -> tuple:
+        return self._potential, self.gas_ratio, self.evaporating, self.heat, self.film_temperatures
+
+    def restore_solution(self, state) -> None:
+        self._potential, self.gas_ratio, self.evaporating, self.heat, self.film_temperatures = state
+        self._flow = None

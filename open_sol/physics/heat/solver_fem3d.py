@@ -47,10 +47,11 @@ class FEMHeatPhysics3D(FEMHeatMixin, FEMDiffusionPhysicsBase3D):
     def scalars(self) -> dict:
         """HEAT_LINK_SCALARS of the last solve [W, W/K] with contact conductances (mechanics.contact_conduction): the
         heat flow from the slave to the master side and int h dA, summed over them; {} otherwise."""
+        values = super().scalars()             # of a coupled surface law
         if not (self.system.n_solves and self.system.assembled_links):
-            return {}
+            return values
         flow, _, conductance = self.system.link_totals()
-        return dict(zip(HEAT_LINK_SCALARS, (flow, conductance)))
+        return {**values, **dict(zip(HEAT_LINK_SCALARS, (flow, conductance)))}
 
     def solution_state(self, materials=False) -> dict:
         state = super().solution_state(materials)

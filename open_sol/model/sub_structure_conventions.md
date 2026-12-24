@@ -702,6 +702,10 @@ templates, describe. Current state, no changelog.
   `_solver_roles(selected=)` / `study_optomechanics.optomechanical_roles(selected)`, validate side `_solved_by_study`
   (`_check_solved_physics`, `_check_background_study`): both must read the list alike. A type definition whose rules
   depend on the study asks `spec.study.solves(name)` (mechanics `definition_common.background_context`).
+- Joint modes (`CouplingType.joint_modes`, `solver_hooks.JointModeSolver`): the only couplings allowed between two physics an
+  eigenfrequency study solves. `study_eigenfrequency._joint_order` solves the source first, `join_modes(physics)` of the
+  target takes its modes before the target's own solve; the runner coupling carries the attribute `joint_modes` too, read by
+  `study._refuse_solution_readers`. The coupling type's validate must refuse every other study.
 - Stress stiffening (`solver_hooks.PrestressSolver`): a study eigen- or harmonic-solving solids calls
   `study._solve_static_states(runner, solved, with_loads, emit)` right after its background stage (with_loads False
   only in frequency_response: its loads are the drive).

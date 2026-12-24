@@ -489,6 +489,10 @@ RESONANCE_COLUMNS = (('resonance_number', '1'), ('frequency', 'Hz'), ('frequency
                      ('elements_per_wavelength', '1'), ('equipartition_error', '1'), ('residual', '1'))
 
 
+# only on a vibrating solid: energy of the solid / total, its strongest mode (resonance_number there) and the shift from it
+SOLID_COLUMNS = (('solid_share', '1'), ('solid_mode', '1'), ('shift_from_solid', 'Hz'))
+
+
 def _resonance_table_result(session, solver, point, feature_spec, options):
     solve = solver.eigen_solve
     if solve is None:
@@ -502,13 +506,18 @@ def _resonance_table_result(session, solver, point, feature_spec, options):
                      mode.effective_mass(reference) * solver.mirror_factor,
                      mode.zero_point_thickness(reference) / math.sqrt(solver.mirror_factor), float(wavelengths.mean()),
                      solver.elements_per_wavelength(resonance.frequency), mode.equipartition_error, mode.residual])
+        if solver.wall_motion is not None:                 # joint modes with a vibrating solid (wall_motion.py)
+            index, bare = solver.wall_motion.strongest(mode), solver.solid_modes
+            rows[-1] += [mode.solid_share, int(bare.numbers[index]), resonance.frequency - float(bare.frequencies[index])]
     normalisation = ('largest thickness change' if point is None
                      else f"thickness change at the point '{feature_spec.selection[0]}'")
+    if point is None and solver.wall_motion is not None:
+        normalisation = 'larger of thickness change and displacement of the solid under the film'
     if solver.azimuthal_order:
         normalisation += '; wave travelling around the axis (a standing wave has half the effective mass)'
     if solver.mirror_factor != 1.0:
         normalisation += f'; mass of the whole film, {solver.mirror_factor:g} x the drawn part (mirror planes)'
-    units = dict(RESONANCE_COLUMNS)
+    units = dict(RESONANCE_COLUMNS + (SOLID_COLUMNS if solver.wall_motion is not None else ()))
     if session.spec.dimensions == 1:
         units['effective_mass'] = 'kg/m'       # per metre across
         normalisation += '; zero-point thickness of a strip 1 m across'
@@ -675,7 +684,11 @@ RESULT_FEATURES = (
                             'wavelength [m] of a plane wave of that frequency (mean over the film), '
                             'elements_per_wavelength (the coarsest place), equipartition_error |kinetic - surface| / '
                             '(kinetic + surface energy) (a check: about 0 for an undamped film at rest) and residual of '
-                            'the eigen solve. At azimuthal order m >= 1 the mass is that of the travelling wave.',
+                            'the eigen solve. At azimuthal order m >= 1 the mass is that of the travelling wave. With the '
+                            'coupling solid_superfluid_motion also solid_share (kinetic and elastic energy of the solid / '
+                            'total), solid_mode (resonance_number of the strongest mode of the bare solid in its own table) '
+                            'and shift_from_solid [Hz] (frequency minus that of solid_mode); masses are then for the larger '
+                            'of thickness change and displacement of the solid under the film.',
                 apply=_apply_resonance_table, result=_resonance_table_result, validate=_validate_eigen_result,
                 grids=FILM_GRIDS),
     FeatureType('film_table', 'Film table', 'monitor', None, result_kind='table',
