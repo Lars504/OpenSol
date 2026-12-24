@@ -10,7 +10,7 @@ import numpy as np
 
 from ...core import time_estimate as te
 from ...core.constants import FACES, TENSOR_MESH, TRIANGLE_MESH
-from ...core.mirror import feature_mirror_faces, mirror_faces
+from ...core.mirror import feature_mirror_faces
 from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, INT32_BYTES, MemoryEstimate, combine,
                                      host_real_lu_bytes, solver_item)
 from ...core.monitors import probe_result
@@ -76,6 +76,8 @@ from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALL
 from .definition_fracture import CRACK_FEATURE, crack_facets, crack_feature
 from .definition_interface_layer import (SPRING_FEATURE, elastic_layer_feature, spring_held, spring_support_feature,
                                          with_interface_layers)
+from .definition_object_surfaces import CUT_TEXT, roller_cut_issues
+from .object_surfaces import object_facets
 from .definition_material_laws import stress_free_temperature_issues
 from .definition_gas_film import (LINE_SQUEEZE_FILM_FEATURE, SLIDE_FILM, SLIDE_FILM_FEATURE, SQUEEZE_FILM, gas_films,
                                   padded_pencil_items, triangle_film_issues)
@@ -102,7 +104,6 @@ from .materials import (DENSITY_SCHEMA, LOSS_ARRAYS, MECHANICAL_SCHEMA, OPTIONAL
                         OPTIONAL_TED_SCHEMA,
                         OPTIONAL_VISCOELASTIC_SCHEMA, PIEZO_ARRAYS, PIEZO_DEFAULTS, PRESTRESS_ARRAYS,
                         SHEAR_PHOTOELASTIC_SCHEMA, SOLVER_PRECISIONS, STIFFNESS_TENSOR_ARRAYS)
-from .edge_pressure import surface_edges
 from .definition_piezo import (ELECTRODE_FEATURE_NAMES, ELECTRODE_FEATURES_2D, ELECTRODE_SIGNAL, coupled_memory_items,
                                electrode_issues_2d, triangle_piezo_issues)
 from .piezo import PIEZO_COMPONENTS
@@ -429,8 +430,7 @@ _U_PHI_PARAM = replace(
     tip='Only with an azimuthal order of 1 or more: the displacement around the axis. Empty leaves it free.')
 _FACE_ONLY_TEXT = 'Outer faces only (on an object boundary use Fixed (domain)); every node of the face, corners included.'
 _OUTLINE_TEXT = ('Outer faces, on a triangle mesh also domain objects (every node of their outline, e.g. the wall of a '
-                 'hole), without the parts on a mirror plane (Symmetry feature) or the axis, where the body is only '
-                 'cut; a rectangular-cell mesh refuses objects (Fixed (domain) holds a region there).')
+                 'hole); a rectangular-cell mesh refuses objects (Fixed (domain) holds a region there). ' + CUT_TEXT)
 
 
 # ---- feature apply / result callbacks (worker thread, GPU) ----
@@ -445,16 +445,11 @@ def _apply_fixed(ctx, solver, feature_spec, values, selection):
 
 
 def _hold_selection(ctx, solver, selection, u_x, u_y, u_z):
-    """Held dof mask of the selected outer faces and (triangles) the outlines of the selected objects."""
+    """Held dof mask of the selected outer faces and (triangles) the surface part of the selected objects' outlines."""
     masks = [solver.hold_face(face, u_x, u_y, u_z=u_z) for face in selection.outer_faces]
     if selection.objects:
-        masks.append(solver.hold_outline(_outline_edges(ctx, solver, selection), u_x, u_y, u_z))
+        masks.append(solver.hold_outline(object_facets(ctx, solver, selection.objects), u_x, u_y, u_z))
     return union_masks(masks)
-
-
-def _outline_edges(ctx, solver, selection):
-    """The surface part of the selected objects' outlines (triangles): off the mirror planes of the whole model."""
-    return surface_edges(solver, ctx.boundary_edges(selection.objects), mirror_faces(ctx.spec))
 
 
 def _apply_roller(ctx, solver, feature_spec, values, selection):
@@ -511,7 +506,7 @@ def _apply_boundary_load(ctx, solver, feature_spec, values, selection):
     """Traction and pressure on the selected outer faces and (triangles) object outlines; follows a reused sweep build
     (triangles: the change merges into the entry of the same edges); values of t follow the time steps (triangles). An
     outer face is straight, so its pressure p is the traction -p along the face's outward axis on both mesh kinds."""
-    outline = _outline_edges(ctx, solver, selection) if selection.objects else None
+    outline = object_facets(ctx, solver, selection.objects) if selection.objects else None
 
     def add_load(t_x, t_y, pressure):
         for face in selection.outer_faces:
@@ -686,7 +681,7 @@ def _axis_values(value, parameters, heights):
 
 
 _FACE_FEATURES = ('fixed', 'roller', 'displacement', 'boundary_load', 'electrode', SQUEEZE_FILM,
-                  SLIDE_FILM)   # act on selected outer faces
+                  SLIDE_FILM, SPRING_FEATURE)   # act on selected outer faces
 _GPS_TERM_AXES = {1: 'x', 2: 'y'}   # generalized plane strain terms h_1 = x - x_ref, h_2 = y - y_ref (BENDING_TERMS)
 
 
@@ -1214,6 +1209,7 @@ def _validate_solid(vctx, physics_spec, settings_values):
     drive_issues = brillouin_issues(vctx, physics_spec, settings_values, drive_planes)
     issues.extend(model_mirror_issues(vctx, physics_spec, path, FACES, axis_held=is_axisymmetric(settings_values),
                                       reported=drive_planes))
+    issues.extend(roller_cut_issues(vctx, physics_spec, is_axisymmetric(settings_values)))
     if triangles:
         issues.extend(_triangle_issues(vctx, physics_spec, settings_values, path))
         element_name = f"{settings_values.get('discretization', 'quadratic')} triangle"
@@ -2911,6 +2907,7 @@ def _selftest_cases(registry):
     from .selftests_prestress_string import PRESTRESS_STRING_CASES
     from .selftests_reduced_sweep import REDUCED_SWEEP_CASES
     from .selftests_segment_load import SEGMENT_LOAD_CASES
+    from .selftests_cut_objects import CUT_OBJECT_CASES
     from .selftests_edge_pressure import EDGE_PRESSURE_CASES
     from .selftests_stress_measures import STRESS_MEASURE_CASES
     from .selftests_quantum import QUANTUM_BATH_CASES
@@ -2941,7 +2938,7 @@ def _selftest_cases(registry):
             + THERMOELASTIC_CASES + QUANTUM_BATH_CASES + BLOCH_2D_CASES + VISCOELASTIC_CASES + BRILLOUIN_DRIVE_CASES
             + BRILLOUIN_SPECTRUM_CASES + BRILLOUIN_TENSOR_CASES + BUCKLING_CASES + CONSTANT_SOLID_CASES
             + DYNAMICS_CASES_2D
-            + STRESS_MEASURE_CASES + EDGE_PRESSURE_CASES
+            + STRESS_MEASURE_CASES + CUT_OBJECT_CASES + EDGE_PRESSURE_CASES
             + ELECTROSTATIC_BIAS_CASES
             + INTERFACE_LAYER_CASES
             + ERROR_INDICATOR_CASES

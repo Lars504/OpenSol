@@ -26,7 +26,7 @@ from .tangent_update import SLOW_RESIDUAL_RATIO, TANGENT_UPDATES
 from .viscoelastic import DISPLACEMENT, FORMULATIONS, MIXED
 
 LOCKING_POISSON_RATIO = 0.45   # bilinear / trilinear elements grow too stiff (volumetric locking) above about this
-# core.mirror.MIRROR_FEATURES of both solid types: a Roller (the even mirror of the displacement) whose outer faces are
+# core.mirror.MIRROR_FEATURES of the solid types: a Roller (the even mirror of the displacement) whose outer faces are
 # model mirror planes (unfolded fields, derived values over the signed images); a support like the Roller
 SYMMETRY_FEATURE = 'symmetry'
 ROLLER_FEATURES = ('roller', SYMMETRY_FEATURE)   # hold the normal displacement of their outer faces (the Roller apply)
@@ -629,7 +629,7 @@ SYMMETRY_HELP = (   # the part of the symmetry help both solid types share (afte
 
 
 def symmetry_issues(vctx, physics_spec, feature_spec, settings_params, faces_all, tensor_names) -> list:
-    """Rules of the symmetry feature both solid types share: definition_helpers.mirror_feature_issues (Cartesian
+    """Rules of the symmetry feature the solid types share: definition_helpers.mirror_feature_issues (Cartesian
     domain, not the axisymmetric axis, EM partners mirror the face), errors for piezoelectric on (the potential's
     mirror parity depends on the crystal: not modelled), per selected material whose stiffness entries (tensor_names)
     change sign under the reflection of a selected face (crystal_tensors.mirror_violation) or whose uniform shear

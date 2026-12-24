@@ -5,7 +5,7 @@ the self-test loader. Registered by definition_nonlinear_solid.register."""
 import math
 
 from ...core import time_estimate as te
-from ...core.constants import TETRAHEDRON_MESH
+from ...core.constants import FACES_3D, TETRAHEDRON_MESH
 from ...core.memory_estimate import (FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, MemoryEstimate,
                                      host_real_lu_bytes)
 from ...core.monitors import probe_result
@@ -17,8 +17,8 @@ from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .constitutive import FULL, INELASTIC
 from .definition3d import _TET_FILL_FACTOR, _TET_LU_TIME_SCALE, _solid_fraction
-from .definition_common import (CIJ_ONLY, STIFFNESS_TENSOR_PROPERTIES_3D, background_context, material_issues,
-                                plain_value, solid_study, support_result, union_masks)
+from .definition_common import (CIJ_ONLY, STIFFNESS_TENSOR_PROPERTIES_3D, SYMMETRY_FEATURE, background_context,
+                                material_issues, plain_value, solid_study, support_result, union_masks)
 from .definition_contact3d import CONTACT_FEATURES_3D
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, factor_fill, host_factor_items,
                                    linear_factor_items)
@@ -28,21 +28,23 @@ from .definition_material_laws import (EXPANSION_PROPERTIES, EXPANSION_SCHEMA, c
                                        law_issues, material_features, used_laws)
 from .definition_methods import linear_back_end
 from .definition_fatigue import fatigue_features, fatigue_issues, with_fatigue_time
+from .definition_object_surfaces import CUT_TEXT
 from .definition_pressure_load import pressure_load_feature
 from .definition_safety import derived_field_issues, safety_factor_feature
 from .definition_nonlinear_solid import (_CONTACT_ROUNDS_GUESS, _ELASTIC_ENTRY_PASSES, _RHO_PARAM, _SETTINGS,
                                          SOURCE_SLOT_DOCS, _contact_features, _contact_rounds, _time_function,
-                                         group_point_items)
+                                         group_point_items, mirror_rules, symmetry_feature)
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 from .materials import OPTIONAL_STIFFNESS_SCHEMA_3D
 from .nonlinear_solid import DYNAMIC_INTEGRATIONS
 from .nonlinear_solid3d import ELEMENT_OUTPUTS_3D, FIELD_INFOS_3D, NonlinearSolid3DPhysics
+from .object_surfaces import selected_facets
 from .fatigue import FATIGUE_FIELD_INFOS
 from .safety import SAFETY_FIELD_INFOS
 from .solver_common import SupportRegion
 
 NONLINEAR_SOLID_3D_TYPE_NAME = 'nonlinear_solid_3d'
-_SUPPORT_FEATURES = ('fixed', 'roller', 'displacement', SPRING_FEATURE)
+_SUPPORT_FEATURES = ('fixed', 'roller', SYMMETRY_FEATURE, 'displacement', SPRING_FEATURE)
 _AXES = ('x', 'y', 'z')
 _NEWTON_ITERATIONS_GUESS = 4          # residual evaluations / tangent factorisations per increment (guess)
 _POINTS_PER_ELEMENT = {1: 1, 2: 4}    # fem.finite_strain3d rules (one point, the 4-point degree-2 rule)
@@ -78,12 +80,12 @@ def _support(feature_spec, mask):
 
 
 def _apply_fixed(ctx, solver, feature_spec, values, selection):
-    return _support(feature_spec, solver.hold_faces(ctx.boundary_faces(feature_spec.selection), 0.0, 0.0, 0.0))
+    return _support(feature_spec, solver.hold_faces(selected_facets(ctx, solver, selection), 0.0, 0.0, 0.0))
 
 
 def _apply_roller(ctx, solver, feature_spec, values, selection):
     """Normal displacement 0 on the selected outer faces (u_x on x faces, u_y on y faces, u_z on z faces)."""
-    masks = [solver.hold_faces(ctx.boundary_faces([face]), **{f'u_{face[0]}': 0.0})
+    masks = [solver.hold_faces(solver.system.face_faces(face), **{f'u_{face[0]}': 0.0})
              for face in selection.outer_faces]
     if not masks:
         raise ValueError(f"roller '{feature_spec.name}' needs an outer face of the window")
@@ -91,7 +93,7 @@ def _apply_roller(ctx, solver, feature_spec, values, selection):
 
 
 def _apply_displacement(ctx, solver, feature_spec, values, selection):
-    return _support(feature_spec, solver.hold_faces(ctx.boundary_faces(feature_spec.selection),
+    return _support(feature_spec, solver.hold_faces(selected_facets(ctx, solver, selection),
                                                     *(_time_function(ctx, values[f'u_{axis}']) for axis in _AXES)))
 
 
@@ -100,7 +102,7 @@ def _support_result(session, solver, region, feature_spec, options):
 
 
 def _apply_boundary_load(ctx, solver, feature_spec, values, selection):
-    solver.add_traction(ctx.boundary_faces(feature_spec.selection),
+    solver.add_traction(selected_facets(ctx, solver, selection),
                         *(_time_function(ctx, values[f't_{axis}']) for axis in _AXES))
 
 
@@ -142,20 +144,22 @@ _SUPPORT_TEXT = ("Result 'table' [feature, F_x, F_y, F_z] (extras F_x, F_y, F_z)
 _FEATURES = (
     FeatureType('fixed', 'Fixed', 'boundary_condition', 'boundary', result_kind='table',
                 summary='Clamps the selected faces: they cannot move.',
-                description=f'u_x = u_y = u_z = 0 on every dof of the selected outer faces / object interface faces. '
-                            f'{_SUPPORT_TEXT}',
+                description='u_x = u_y = u_z = 0 on every dof of the selected outer faces / object interface faces. '
+                            f'{CUT_TEXT} {_SUPPORT_TEXT}',
                 apply=_apply_fixed, result=_support_result, grids=(TETRAHEDRON_MESH,)),
     FeatureType('roller', 'Roller', 'boundary_condition', 'boundary', allow_interior=False, result_kind='table',
-                summary='Lets the selected domain faces slide in their plane only (also a symmetry plane).',
+                summary='Lets the selected domain faces slide in their plane only. For a mirror-symmetric '
+                        'model use Symmetry, which holds the same and unfolds the results.',
                 description='Normal displacement 0 on outer faces (u_x on x faces, u_y on y faces, u_z on z faces). '
                             f'{_SUPPORT_TEXT}',
                 apply=_apply_roller, result=_support_result, grids=(TETRAHEDRON_MESH,)),
+    symmetry_feature(TETRAHEDRON_MESH, _apply_roller, _support_result, _SUPPORT_TEXT),
     FeatureType('displacement', 'Displacement', 'boundary_condition', 'boundary', result_kind='table',
                 params=tuple(_time_displacement(axis) for axis in _AXES),
                 summary='Moves the selected faces by a given (possibly time-dependent) displacement.',
                 description='Prescribed u_x, u_y and / or u_z (empty = free; expressions of time t evaluated at the '
                             'end of each step, stationary: ramped over load_steps at t = 0). A later support on the '
-                            f'same component wins. {_SUPPORT_TEXT}',
+                            f'same component wins. {CUT_TEXT} {_SUPPORT_TEXT}',
                 apply=_apply_displacement, result=_support_result, validate=_validate_displacement,
                 grids=(TETRAHEDRON_MESH,)),
     FeatureType('boundary_load', 'Boundary load', 'boundary_condition', 'boundary',
@@ -168,7 +172,7 @@ _FEATURES = (
                 summary='Applies a force per area on the selected faces, constant in direction (a dead load).',
                 description='Nominal traction (t_x, t_y, t_z) per reference area in model axes, fixed direction at any '
                             'deformation, on the selected faces beside a solid element; expressions of t evaluated at '
-                            'the end of each step. Several add.',
+                            f'the end of each step. Several add. {CUT_TEXT}',
                 apply=_apply_boundary_load, grids=(TETRAHEDRON_MESH,)),
     FeatureType('body_force', 'Body force', 'domain_condition', 'domain',
                 params=(_time_param('f_x', 'Body force x', 'N/m^3', 0.0, 'Along +x per reference volume (may use t).',
@@ -251,6 +255,7 @@ def _validate(vctx, physics_spec, settings_values):
     element_name = f"{settings_values.get('discretization', 'quadratic')} tetrahedron"
     issues.extend(material_issues(vctx, physics_spec, path, NONLINEAR_SOLID_3D_TYPE_NAME, element_name,
                                   tensor=CIJ_ONLY))
+    issues.extend(mirror_rules(vctx, physics_spec, path, FACES_3D))
     issues.extend(derived_field_issues(vctx, physics_spec, ()))
     issues.extend(fatigue_issues(vctx, physics_spec))
     issues.extend(cg_solver_issues(vctx, physics_spec, path))

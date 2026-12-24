@@ -67,7 +67,8 @@ MIRROR_FEATURES = {'membrane': {'symmetry': 1, 'antisymmetry': -1},
                        'electric_currents_transient', 'drift_diffusion', 'magnetostatics',
                        'magnetic_fields_ac', 'magnetic_fields_transient', 'magnetic_fields_h_transient',
                        'magnetic_fields_h_transient_3d', 'magnetic_fields_h_ac', 'magnetic_fields_h_ac_3d',
-                       'solid_mechanics', 'solid_mechanics_3d', 'laminar_flow')},
+                       'solid_mechanics', 'solid_mechanics_3d', 'nonlinear_solid', 'nonlinear_solid_3d',
+                       'laminar_flow')},
                    'pressure_acoustics': {'symmetry': 1, 'antisymmetry': -1},   # sound hard / sound soft
                    'electrostatics_bem': {'symmetry': 1, 'antisymmetry': -1},   # image panels: E_n = 0 / V = 0
                    'thermoviscous_acoustics': {'symmetry': 1},   # slip, adiabatic
@@ -83,7 +84,7 @@ EVEN_ONLY_BC_TYPES = frozenset({'elastic_waves'})
 # formulation (A_phi / J_phi / E_phi flip as out-of-plane polar_z, B_r / H_r flip, B_z / H_z keep as axial components). Not the BOR EM types: E_phi with
 # E_r and E_z needs both signs at once. Add a type only once every renderer field's FieldInfo.parity is right under it.
 AXIS_UNFOLD_TYPES = {'heat': 1, 'electric_currents': 1, 'electrostatics': 1, 'drift_diffusion': 1,
-                     'solid_mechanics': 1, 'elastic_waves': 1, 'pressure_acoustics': 1,
+                     'solid_mechanics': 1, 'nonlinear_solid': 1, 'elastic_waves': 1, 'pressure_acoustics': 1,
                      'pressure_acoustics_transient': 1, 'magnetostatics': -1, 'magnetic_fields_ac': -1,
                      'magnetic_fields_transient': -1, 'magnetic_fields_h_transient': -1,
                      'magnetic_fields_h_ac': -1,

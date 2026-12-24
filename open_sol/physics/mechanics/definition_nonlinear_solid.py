@@ -6,23 +6,25 @@ import math
 from dataclasses import replace
 
 from ...core import time_estimate as te
-from ...core.constants import TRIANGLE_MESH
+from ...core.constants import FACES, FACES_3D, TRIANGLE_MESH
 from ...core.memory_estimate import (FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, MemoryEstimate,
                                      host_real_lu_bytes)
+from ...core.mirror import feature_mirror_faces
 from ...core.monitors import probe_result
 from ...fem.diffusion import active_dofs, lagrange_entries_per_dof
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZATION_PARAM,
                                          cudss_external, element_order, geometry_param, is_axisymmetric,
-                                         merged_materials, selected_material_data, uses_time,
-                                         validate_points_inside)
+                                         merged_materials, own_mirror_face_conflicts, selected_material_data,
+                                         uses_time, validate_points_inside)
 from ...model.expressions import Expression, evaluate_scalar
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              SolverRole, feature_path)
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .constitutive import HYPERELASTIC, REDUCED
 from .contact import CONTACT_TOLERANCE
-from .definition_common import (CIJ_ONLY, DENSITY_PARAM, STIFFNESS_TENSOR_PROPERTIES, background_context,
-                                material_issues, plain_value, solid_study, support_result, union_masks)
+from .definition_common import (CIJ_ONLY, DENSITY_PARAM, STIFFNESS_TENSOR_PROPERTIES, SYMMETRY_FEATURE,
+                                background_context, material_issues, model_mirror_issues, plain_value, solid_study,
+                                support_result, symmetry_issues, union_masks)
 from .definition_contact import CONTACT_FEATURES, PAIR_FEATURES
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, factor_fill, host_factor_items,
                                    linear_factor_items)
@@ -33,19 +35,24 @@ from .definition_material_laws import (EXPANSION_PROPERTIES, EXPANSION_SCHEMA, L
                                        used_laws)
 from .definition_methods import linear_back_end
 from .definition_fatigue import fatigue_features, fatigue_issues, with_fatigue_time
-from .definition_pressure_load import pressure_load_feature
+from .definition_object_surfaces import CUT_TEXT, roller_cut_issues
+from .definition_pressure_load import PRESSURE_FEATURE, pressure_load_feature
 from .definition_safety import derived_field_issues, safety_factor_feature
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
-from .materials import OPTIONAL_STIFFNESS_SCHEMA
+from .materials import OPTIONAL_STIFFNESS_SCHEMA, OPTIONAL_STIFFNESS_SCHEMA_3D
 from .nonlinear_solid import (DYNAMIC_INTEGRATIONS, ELEMENT_OUTPUTS, FIELD_INFOS, SOURCE_SLOTS, TIME_INTEGRATIONS,
                               NonlinearSolidPhysics)
+from .object_surfaces import selected_facets
 from .plate_shell_dynamics import RAYLEIGH_CONSEQUENCE
 from .fatigue import FATIGUE_FIELD_INFOS
 from .safety import SAFETY_FIELD_INFOS
 from .solver_common import SupportRegion
 
 NONLINEAR_SOLID_TYPE_NAME = 'nonlinear_solid'
-_SUPPORT_FEATURES = ('fixed', 'roller', 'displacement', SPRING_FEATURE)
+_SUPPORT_FEATURES = ('fixed', 'roller', SYMMETRY_FEATURE, 'displacement', SPRING_FEATURE)
+# features acting on selected outer faces: none may share a face with the solid's own symmetry feature
+_FACE_FEATURES = ('fixed', 'roller', 'displacement', 'boundary_load', PRESSURE_FEATURE, SPRING_FEATURE,
+                  *(feature.name for feature in CONTACT_FEATURES))
 _NEWTON_ITERATIONS_GUESS = 4          # residual evaluations / tangent factorisations per increment (guess)
 _POINTS_PER_ELEMENT = {(1, False): 3, (2, False): 6, (1, True): 12, (2, True): 12}   # fem.finite_strain rules
 _POINT_BYTES = 1500                   # host bytes per quadrature point and Newton iteration (G, P, A, history; guess)
@@ -174,19 +181,19 @@ def _support(feature_spec, mask):
 
 
 def _apply_fixed(ctx, solver, feature_spec, values, selection):
-    return _support(feature_spec, solver.hold_edges(ctx.boundary_edges(feature_spec.selection), 0.0, 0.0))
+    return _support(feature_spec, solver.hold_edges(selected_facets(ctx, solver, selection), 0.0, 0.0))
 
 
 def _apply_roller(ctx, solver, feature_spec, values, selection):
     """Normal displacement 0 on the selected outer faces (u_x on x faces, u_y on y faces)."""
-    masks = [solver.hold_edges(ctx.boundary_edges([face]), **({'u_x': 0.0} if face in ('x_lo', 'x_hi')
-                                                               else {'u_y': 0.0}))
+    masks = [solver.hold_edges(solver.system.face_edges(face), **({'u_x': 0.0} if face in ('x_lo', 'x_hi')
+                                                                    else {'u_y': 0.0}))
              for face in selection.outer_faces]
     return _support(feature_spec, union_masks(masks))
 
 
 def _apply_displacement(ctx, solver, feature_spec, values, selection):
-    return _support(feature_spec, solver.hold_edges(ctx.boundary_edges(feature_spec.selection),
+    return _support(feature_spec, solver.hold_edges(selected_facets(ctx, solver, selection),
                                                     _time_function(ctx, values['u_x']),
                                                     _time_function(ctx, values['u_y'])))
 
@@ -196,7 +203,7 @@ def _support_result(session, solver, region, feature_spec, options):
 
 
 def _apply_boundary_load(ctx, solver, feature_spec, values, selection):
-    solver.add_traction(ctx.boundary_edges(feature_spec.selection), _time_function(ctx, values['t_x']),
+    solver.add_traction(selected_facets(ctx, solver, selection), _time_function(ctx, values['t_x']),
                         _time_function(ctx, values['t_y']))
 
 
@@ -210,6 +217,46 @@ def _validate_displacement(vctx, physics_spec, feature_spec, values):
         return [Issue('error', feature_path(physics_spec, feature_spec), 'displacement holds nothing: set u_x and / or '
                                                                           'u_y')]
     return []
+
+
+def _validate_symmetry(vctx, physics_spec, feature_spec, values):
+    """symmetry of both nonlinear solids: the shared solid rules (definition_common.symmetry_issues)."""
+    volumetric = vctx.spec.is_3d
+    names = tuple(OPTIONAL_STIFFNESS_SCHEMA_3D if volumetric else OPTIONAL_STIFFNESS_SCHEMA)
+    return symmetry_issues(vctx, physics_spec, feature_spec, vctx.registry.physics_type(physics_spec.type).settings,
+                           FACES_3D if volumetric else FACES, names)
+
+
+def mirror_rules(vctx, physics_spec, path, faces, axisymmetric=False) -> list:
+    """Physics-level rules of the mirror planes of a nonlinear solid (both types): no other face feature on its own
+    symmetry faces, the model's mirror planes held, Rollers cutting an object that is loaded or held."""
+    own_mirrors = feature_mirror_faces(vctx.spec, physics_spec)
+    return [*own_mirror_face_conflicts(vctx, physics_spec, _FACE_FEATURES, own_mirrors),
+            *model_mirror_issues(vctx, physics_spec, path, faces, axis_held=axisymmetric),
+            *roller_cut_issues(vctx, physics_spec, axisymmetric)]
+
+
+def symmetry_feature(grid, apply, result, support_text) -> FeatureType:
+    """The symmetry FeatureType of a nonlinear solid on mesh kind `grid`; apply, result: those of the type's roller."""
+    return FeatureType(
+        SYMMETRY_FEATURE, 'Symmetry', 'boundary_condition', 'boundary', allow_interior=False, result_kind='table',
+        summary='Makes the selected domain faces mirror planes, so only half (or a quarter) of a structure that is the '
+                'same on both sides of them needs to be drawn.',
+        description='Even mirror plane on outer faces: held as by a Roller (normal displacement 0, tangential free) '
+                    'and a model mirror plane (core.mirror). Fields unfold across it (Unfold mirror planes, '
+                    'Results.field(unfold=True)): the normal displacement and velocity and the shear components with '
+                    'one index along the normal flip, everything else keeps; field derived values reaching the plane '
+                    'add the signed image. Loads, supports, springs and pressures on objects leave out the part of '
+                    'the outline on the plane. Every load, obstacle and body of the drawn part has its mirror image, '
+                    'so an obstacle must be symmetric about the plane where it meets it; contact with the mirror '
+                    'image itself is not seen (a rigid_contact plane there stops the body). Results the solid reports '
+                    'itself are those of the drawn part: support reactions (this one: the normal force across the '
+                    'plane), contact, spring and pressure forces and areas, volume_change. Errors: another face '
+                    'feature of this solid on the same face, a crystal that changes under the reflection, x_lo / x_hi '
+                    'of geometry axisymmetric (the axis needs no feature), a polar domain, another physics with mirror '
+                    'bc settings (EM) that does not mirror the face, parity_sectors. Warning: a uniform body force '
+                    f'normal to the plane (its image points the other way). {support_text}',
+        apply=apply, result=result, validate=_validate_symmetry, grids=(grid,))
 
 
 def _apply_probe(ctx, solver, feature_spec, values, selection):
@@ -238,18 +285,21 @@ _SUPPORT_TEXT = ("Result 'table' [feature, F_x, F_y] (extras F_x, F_y): the forc
 _FEATURES = (
     FeatureType('fixed', 'Fixed', 'boundary_condition', 'boundary', result_kind='table',
                 summary='Clamps the selected edges: they cannot move.',
-                description=f'u_x = u_y = 0 on every dof of the selected outer faces / object outlines. {_SUPPORT_TEXT}',
+                description='u_x = u_y = 0 on every dof of the selected outer faces / object outlines. '
+                            f'{CUT_TEXT} {_SUPPORT_TEXT}',
                 apply=_apply_fixed, result=_support_result, grids=(TRIANGLE_MESH,)),
     FeatureType('roller', 'Roller', 'boundary_condition', 'boundary', allow_interior=False, result_kind='table',
-                summary='Lets the selected domain edges slide along themselves only (also a symmetry plane).',
+                summary='Lets the selected domain edges slide along themselves only. For a mirror-symmetric '
+                        'model use Symmetry, which holds the same and unfolds the results.',
                 description=f'Normal displacement 0 on outer faces (u_x on x faces, u_y on y faces). {_SUPPORT_TEXT}',
                 apply=_apply_roller, result=_support_result, grids=(TRIANGLE_MESH,)),
+    symmetry_feature(TRIANGLE_MESH, _apply_roller, _support_result, _SUPPORT_TEXT),
     FeatureType('displacement', 'Displacement', 'boundary_condition', 'boundary', result_kind='table',
                 params=(_time_displacement('u_x', 'x'), _time_displacement('u_y', 'y')),
                 summary='Moves the selected edges by a given (possibly time-dependent) displacement.',
                 description='Prescribed u_x and / or u_y (empty = free; expressions of time t evaluated at the end of '
                             'each step, stationary: ramped over load_steps at t = 0). A later support on the same '
-                            f'component wins. {_SUPPORT_TEXT}',
+                            f'component wins. {CUT_TEXT} {_SUPPORT_TEXT}',
                 apply=_apply_displacement, result=_support_result, validate=_validate_displacement,
                 grids=(TRIANGLE_MESH,)),
     FeatureType('boundary_load', 'Boundary load', 'boundary_condition', 'boundary',
@@ -260,7 +310,7 @@ _FEATURES = (
                 summary='Applies a force per area on the selected edges, constant in direction (a dead load).',
                 description='Nominal traction (t_x, t_y) per reference length (axisymmetric: ring area) in model axes, '
                             'fixed direction at any deformation; expressions of t evaluated at the end of each step. '
-                            'Several add.',
+                            f'Several add. {CUT_TEXT}',
                 apply=_apply_boundary_load, grids=(TRIANGLE_MESH,)),
     FeatureType('body_force', 'Body force', 'domain_condition', 'domain',
                 params=(_time_param('f_x', 'Body force x', 'N/m^3', 0.0, 'Along +x per reference volume (may use t).',
@@ -304,6 +354,7 @@ def _validate(vctx, physics_spec, settings_values):
     element_name = f"{settings_values.get('discretization', 'quadratic')} triangle"
     issues.extend(material_issues(vctx, physics_spec, path, NONLINEAR_SOLID_TYPE_NAME, element_name,
                                   tensor=CIJ_ONLY))
+    issues.extend(mirror_rules(vctx, physics_spec, path, FACES, is_axisymmetric(settings_values)))
     issues.extend(derived_field_issues(vctx, physics_spec, ()))
     issues.extend(fatigue_issues(vctx, physics_spec))
     time_integration = settings_values.get('time_integration')

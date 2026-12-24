@@ -16,6 +16,8 @@ from ...model.schema import (FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, TIME_DE
                              Param, feature_path)
 from .cohesive import MIXED_LAWS, ZONE_ELEMENTS, CohesiveLaw
 from .definition_common import _solid_settings, background_context, harmonic_support_result, plain_value
+from .definition_object_surfaces import CUT_TEXT
+from .object_surfaces import selected_facets
 
 SPRING_FEATURE = 'spring_support'
 LAYER_FEATURE = 'elastic_layer'
@@ -41,16 +43,6 @@ def _facets(ctx, entities):
 
 def _facet_elements(mesh) -> np.ndarray:
     return mesh.face_elements if mesh.points.shape[1] == 3 else mesh.edge_elements
-
-
-def _spring_facets(ctx, solver, selection) -> np.ndarray:
-    """Mesh facets of the window's outer faces and the object outlines of a spring support."""
-    system = solver.system
-    window = system.face_faces if ctx.domain.grid_kind == TETRAHEDRON_MESH else system.face_edges
-    parts = [np.asarray(window(face), dtype=np.int64) for face in selection.outer_faces]
-    if selection.objects:
-        parts.append(np.asarray(_facets(ctx, selection.objects), dtype=np.int64))
-    return np.unique(np.concatenate(parts))
 
 
 def _interface_facets(ctx, solver, feature_spec) -> tuple:
@@ -227,7 +219,7 @@ def _spring_values(values, prefix, axes) -> tuple:
 def _apply_spring(axes):
     def apply(ctx, solver, feature_spec, values, selection):
         damping = _spring_values(values, 'c', axes)
-        return solver.add_spring_support(feature_spec.name, _spring_facets(ctx, solver, selection),
+        return solver.add_spring_support(feature_spec.name, selected_facets(ctx, solver, selection),
                                          _spring_values(values, 'k', axes), damping if any(damping[1]) else None), \
             'summary'
     return apply
@@ -417,10 +409,10 @@ def spring_support_feature(grid, axes) -> FeatureType:
                 'soft mount.',
         description='Traction -(K u + C du/dt) per undeformed area on the solid facets of the selection (outer faces, '
                     'object outlines; parts between two solid elements are no surface and are skipped), K and C '
-                    'constant along the undeformed normal / surface or the axes: springs pull as well as push. Counts '
-                    'as a support in the check for rigid motions. Statics, modes, buckling, frequency response, time '
-                    'integration and the nonlinear solids. Rayleigh damping of the linear solids also acts on the '
-                    'springs (K of the whole solid) and is not part of the reported force. ' +
+                    'constant along the undeformed normal / surface or the axes: springs pull as well as push. '
+                    f'{CUT_TEXT} Counts as a support in the check for rigid motions. Statics, modes, buckling, '
+                    'frequency response, time integration and the nonlinear solids. Rayleigh damping of the linear '
+                    'solids also acts on the springs (K of the whole solid) and is not part of the reported force. ' +
                     _SPRING_RESULT.format(z=', F_z' if len(axes) == 3 else ''),
         apply=_apply_spring(axes), result=_result, validate=_validate_spring)
 
