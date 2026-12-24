@@ -776,8 +776,9 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   `_empty_loads` (a source slot also to `_coupled_inputs`), or its constant part lands in the scaled loads too and
   counts twice; and it must not alter anything there that a second application may not repeat. A later support that
   sets a dof's value takes it out of the constant part (`drop_constant_hold`). `prepare` drops `constant_loads`.
-- Shell: no swap, each load keeps its `constant` flag, which the frequency response reads too (section Driven
-  vibration); layers and thermal loads have one for buckling only (`LayerStack.constant_conditions`).
+- load_path reads the frame's own `constant` entries, not the swapped inputs.
+- Shell: no swap, each load keeps its `constant` flag, which the frequency response and load_path read too;
+  layers and thermal loads have one for buckling only (`LayerStack.constant_conditions`).
 
 ## Electrostatic bias (feature electrostatic_transducer; `electrostatic_bias.py`, `definition_electrostatic_bias.py`; FEM solids)
 - `solid.electrostatic_bias` (one per solid, None in prepare, set by the feature) couples solid and electrostatics
@@ -1201,7 +1202,7 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Not built: rigid offsets / eccentric connections, warping torsion, tapered members,
   member loads other than uniform (point loads go on a point node).
 
-### Large rotations (setting large_rotation, `frame_large_rotation.py`; stationary, quasi_static)
+### Large rotations (setting large_rotation, `frame_large_rotation.py`; stationary, quasi_static, load_path)
 - `LargeRotation` subclasses the shell's `LargeDeflection` and shares its load steps, halvings, messages and stability
   check: a change there reaches both. Only the element quantities, `_moved` (the update of u) and `_line_search` differ.
 - Space-frame rotations in u are rotation vectors of finite rotations: never add, average or interpolate them; go
@@ -1213,6 +1214,18 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   A new load type needs its term in `_element_forces` and its derivative in `tangent_data` (the self-test differentiates
   numerically: put the load there).
 - The undeformed frame must be stable (the linear factor is checked first), so cable nets are refused.
+
+### Load path beyond limit points (load_path study; `arc_length.py`, `load_path.py`, `definition_load_path.py`)
+- Shared by the shell (large_deflection) and the frame (large_rotation). `arc_length.follow_path` knows only a
+  `PathProblem` (equations, root choice, scaling: its header) and never adds an update itself: it calls `advance`, so
+  rotation vectors stay composed. `load_path.LoadPathFollowing` lists the hooks a physics gives.
+- What the load factor scales is decided in `_path_loads` (frame) and `_driving_loads` / `_path_start` (shell): all
+  loads at t = 0 but those with `constant_load`, film stress, temperatures and bias voltages. A new load type needs its
+  `constant` flag there and its name in the definition's `_SCALED_LOADS`.
+- Only the constant part goes through the ordinary static solve and its refusal of unstable states. A point of the path
+  is handed over by `LargeDeflection.show`, after which the next static solve starts from the unloaded structure.
+- A moment on a space frame makes the tangent unsymmetric: unstable_motions is then only 0 or 1 (the sign of det K), so
+  two unstable motions read as none, and flutter is not seen.
 
 ## Plate (type plate; `plate.py`, `definition_plate.py`; Reissner-Mindlin MITC3 on triangles)
 - Flat plate in the x, y plane only: dofs (w, beta_x, beta_y) per mesh point (P1, corners of mesh.triangles; P2
@@ -1284,7 +1297,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   stiffness (plate: its prestress settings; shell: prestressed_modes, large_deflection). `Conditions.driven` marks the
   drive's values: a new part of the initial stress must decide its side in `LayerStack.conditions` /
   `drive_conditions` and in `LaminateSection.initial_resultants` / `stress`, or the drive carries a constant.
-  `_constant_terms` runs parallel to the shell's `_load_terms`: append to both (linear buckling reads it too).
+  `_constant_terms` runs parallel to the shell's `_load_terms`: append to both (linear buckling and load_path read it
+  too).
 - Losses: `mechanical_loss_factor` of the drawn material, `loss_factor` per layer; `LaminateSection.loss_section` is
   first order in eta for D* and H (exact for one eta). L is assembled from the loss moduli by the stiffness code itself
   (`mitc3_blocks`, `ShellElements`), so a new stiffness term needs its loss twin. The modes and time steps do not read
@@ -1331,11 +1345,16 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Loads are kept as (vector, factor(t)) terms built per assembly with `scatter_local` (one term per global component
   of an edge / point load): a new load type adds terms in `_build_load_terms`, never a fixed load vector.
 - Large deflection (setting large_deflection, `shell_large_deflection.LargeDeflection`; formulation in its header):
-  static solves only. The solver is rebuilt by every `_assemble` and then starts from the unloaded shell; otherwise it
-  starts from its accepted (u, external load, initial resultants), which solution_state / restore carry. `_external`
-  leaves the initial-stress load out there (it goes in as s0 = (N0, M0)). The curvature is linear in the rotations
-  (error 1 - cos phi, warned above 0.3 rad); loads are dead. The strain is quadratic in u, so f_int is cubic: the line
-  search and `shell_large_deflection_tangent` rely on that; a richer curvature measure breaks both.
+  static solves, the load_path study and dynamics. The solver is rebuilt by every `_assemble` and then starts from the
+  unloaded shell; otherwise it starts from its accepted (u, external load, initial resultants), which solution_state /
+  restore carry. `_external` leaves the initial-stress load out there (it goes in as s0 = (N0, M0)). The curvature is
+  linear in the rotations (error 1 - cos phi, warned above 0.3 rad); loads are dead. The strain is quadratic in u, so f_int is
+  cubic: the line search and `shell_large_deflection_tangent` rely on that; a richer curvature measure breaks both.
+- Large deflection with inertia (`shell_large_dynamics.LargeDynamics`; scheme, damping and energy in its header):
+  `_loads0` then holds external less internal forces at the end of the step, not the loads as in the linear steps. The
+  Rayleigh stiffness is that of the undeformed shell, never the tangent (indefinite in a snap-through, it would feed
+  energy in). Unstable states are not refused there. Its line search needs `LargeDeflection._slope_terms`, exact only
+  for the cubic f_int: a richer strain measure breaks it too.
 - CST facets lock when a slope change per element stretches them in two directions (unstructured or coarse meshes at
   deflections of many thicknesses): the membrane force is then too high; refine until it settles.
 - Prestress enters modes only with prestressed_modes (K + K_sigma of the linear static state, refused past buckling) or

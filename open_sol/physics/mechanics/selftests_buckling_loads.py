@@ -5,7 +5,7 @@ import math
 import numpy as np
 
 from ...core.constants import TRIANGLE_MESH
-from ...model.schema import LINEAR_BUCKLING_STUDY, STATIONARY_STUDY, SelfTestCase
+from ...model.schema import LINEAR_BUCKLING_STUDY, LOAD_PATH_STUDY, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks, cpu_defaults, float32_value, no_runs
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            ParameterSpec, PhysicsSpec, StudySpec, SweepSpec)
@@ -163,6 +163,12 @@ def _check_lines(results_by_name):
     static.study = StudySpec(type=STATIONARY_STUDY)
     notes = [text for text in _issues(static, 'info') if 'constant_load' in text]
     checks.add('no effect in a stationary study', len(notes) == 1 and 'no effect' in notes[0], '; '.join(notes))
+    # the load path reads the switch of the frame's forces too
+    path = _column(_frame, 24, _FORCE)
+    path.physics[0].settings['large_rotation'] = True
+    path.study = StudySpec(type=LOAD_PATH_STUDY)
+    notes = _issues(path, 'error') + [text for text in _issues(path, 'info') if 'constant_load' in text]
+    checks.add('read by a load path study', not notes, '; '.join(notes))
     return checks.result()
 
 

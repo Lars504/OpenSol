@@ -7,8 +7,8 @@ tangent, an exact line search and load steps that are halved when an increment f
 # E vanishes for every rigid motion of a facet, however large. The curvature uses the rotation components theta as small
 # ones: a rolled strip has theta = sin(phi) instead of phi, so its curvature is low by the factor cos(phi) (2 % at a
 # slope angle of 0.2 rad, 4.5 % at 0.3, 12 % at 0.5; the largest facet rotation above ROTATION_WARNING is reported).
-# This covers stretching of plates and membranes at deflections of many thicknesses, stress stiffening, buckled films
-# and shallow snap-through states, not strips that roll up.
+# Inertia: shell_large_dynamics.py. This covers stretching of plates and membranes at deflections of many thicknesses,
+# stress stiffening, buckled films and shallow snap-through states, not strips that roll up.
 # Section: (N, M) = S (E, kappa) + s0, S = [[A, B], [B, D]], s0 = (N0, M0) (laminate.py; one homogeneous thickness:
 # B = 0, s0 = 0). With the operator C(u) = d(E, kappa) / du_e (6 x 18):
 #   f_int = int C^T (N, M) dA + K_r u,   K_T = int (C^T S C + G^T N G) dA + K_r,
@@ -24,9 +24,11 @@ tangent, an exact line search and load steps that are halved when an increment f
 # shell), i.e. relative to the change of load: measured against all forces, the reactions of a strong film tension would
 # hide a small pressure. Backstops at round-off: ROUND_OFF x the largest of the applied, initial-stress and internal
 # forces, or a full update below UPDATE_FLOOR of the solution (the error left is of its square).
-# Stability: the pivot signs of the last tangent's factor (Sylvester); any negative one is confirmed at the converged
-# state and refused (model_check): an equilibrium beyond a bifurcation, e.g. a flat film under compression, which a
-# real one leaves. A path that jumps to a far stable branch within one increment is not recognised.
+# Stability: the pivot signs of the tangent (Sylvester) at the converged state; a negative one is refused (model_check):
+# an equilibrium beyond a bifurcation, e.g. a flat film under compression, which a real one leaves. The factor of the
+# last iteration, one update old, stands in for it only when that update was below STALE_UPDATE of the solution and it
+# has no negative pivot: a straight sheet in compression converges in one iteration, whose tangent is that of the
+# unloaded shell. A path that jumps to a far stable branch within one increment is not recognised.
 from dataclasses import dataclass
 
 import numpy as np
@@ -39,6 +41,7 @@ from .plate_shell_dynamics import equilibrated_superlu
 LINE_SEARCH_SLOPE = 0.5       # |slope of the potential after / before| a full Newton step may leave
 UPDATE_FLOOR = 1e-8           # scaled update / scaled solution that counts as converged
 ROUND_OFF = 1e-13             # scaled residual / scaled forces that counts as zero
+STALE_UPDATE = 1e-3           # last update / solution up to which its tangent's pivot signs count for the solution
 ROTATION_WARNING = 0.3        # rad: largest bending rotation of a node before the curvature error (~4.5 %) is reported
 _ELEMENT_NODES = 3
 _COMPONENTS = 6
@@ -79,7 +82,6 @@ class LargeDeflection:
     topic = 'large deflection'
     unstable_advice = ('Add a small imperfection that selects the buckled shape (a transverse pressure, or an explicit '
                        'surface with a slight height)')
-    stable_by_last_factor = True   # no negative pivot in the last iteration's tangent (one update old) is enough
 
     def __init__(self, label, elements, diagonal, free, load_steps=1, tolerance=1e-6, max_iterations=30, max_cuts=6,
                  model_check=STRICT):
@@ -103,7 +105,9 @@ class LargeDeflection:
         self.scale[positive] = 1.0 / np.sqrt(diagonal[positive])
         self.n_factorizations = self.n_iterations = self.n_cuts = 0
         self.accepted = None      # (u, external, initial) of the last converged state
+        self.shown_only = False   # it is a point of a load path (load_path.py): no start for the next solve
         self._factor = None       # HostFactor of the last Newton iteration of the running solve
+        self._last_change = 0.0   # weighted size of its update / of the state it gave
 
     # --- element quantities -------------------------------------------------------
 
@@ -171,7 +175,7 @@ class LargeDeflection:
         """The displacement (n_dofs,) in equilibrium with the external load vector and the initial resultants (m, 6);
         ValueError naming the load fraction reached when the smallest increment fails. The accepted state changes only
         on success."""
-        first = self.accepted is None
+        first = self.accepted is None or self.shown_only
         start = (np.zeros(self.n_dofs), np.zeros(self.n_dofs), np.zeros((self.m, 6))) if first else self.accepted
         steps = self.load_steps if first else 1
         self._factor, self._reached = None, 0.0
@@ -186,13 +190,17 @@ class LargeDeflection:
                 f'load from {origin} after {self.max_cuts} halvings of the load step ({exc}). Either the load passes a '
                 'limit point (snap-through, buckling collapse), where no nearby static state exists, or the increments '
                 'are too coarse: raise load_steps or max_iterations, or load it gradually in a quasi-static '
-                'time-dependent study') from None
+                'time-dependent study; a load_path study follows the equilibria beyond a limit point') from None
         finally:
             factor, self._factor = self._factor, None
         self._check_stable(u, initial, factor)
-        self.accepted = (u, external.copy(), initial.copy())
+        self.accepted, self.shown_only = (u, external.copy(), initial.copy()), False
         self._note_rotation(u)
         return u
+
+    def show(self, u, external, initial) -> None:
+        """An equilibrium found elsewhere as the accepted state; the next solve starts from the unloaded structure."""
+        self.accepted, self.shown_only = (u, external, initial), True
 
     def _march(self, u, start, target, low, high, depth):
         try:
@@ -213,6 +221,8 @@ class LargeDeflection:
 
     def _increment(self, u, external, initial):
         """Newton iterations from u (not modified) at fixed loads."""
+        if not (np.any(external) or np.any(initial) or np.any(u)):
+            return u   # unloaded and undeformed: its internal forces are round-off, with no load to measure them by
         applied = max(self._norm(external), self._norm(self._initial_forces(initial)))
         for iteration in range(self.max_iterations + 1):
             operator, resultants = self.tangent_operator(u), self.resultants(u, initial)
@@ -233,7 +243,9 @@ class LargeDeflection:
             fraction = self._line_search(u, update, operator, resultants, residual)
             u = self._moved(u, fraction * update)
             self.n_iterations += 1
-            if fraction == 1.0 and self._weight(update) <= UPDATE_FLOOR * self._weight(u):
+            size, moved = self._weight(update), self._weight(u)
+            self._last_change = fraction * size / moved if moved > 0.0 else 1.0
+            if fraction == 1.0 and size <= UPDATE_FLOOR * moved:
                 return u
 
     def _moved(self, u, update) -> np.ndarray:
@@ -250,7 +262,11 @@ class LargeDeflection:
 
     def stress_forces(self, u, resultants) -> np.ndarray:
         """Nodal forces int C(u)^T (N, M) dA of resultants (m, 6) alone on the shell deformed to u."""
-        local = self.area[:, None] * np.einsum('mai,ma->mi', self.tangent_operator(u), resultants)
+        return self.element_load_forces(u, self.tangent_operator(u), resultants)
+
+    def element_load_forces(self, u, operator, loads) -> np.ndarray:
+        """Internal forces of element loads (m, 6) (here: initial resultants) alone, at the tangent_operator of u."""
+        local = self.area[:, None] * np.einsum('mai,ma->mi', operator, loads)
         return scatter_local(self.n_dofs, self.dofs, local)
 
     def _solve_tangent(self, operator, resultants, residual) -> np.ndarray:
@@ -271,6 +287,10 @@ class LargeDeflection:
         slope = -float(residual @ update)
         if not slope < 0.0:
             raise _NotConverged('the tangent stiffness is indefinite: a limit or bifurcation point')
+        return self._first_root(*self._slope_terms(update, operator, resultants), slope)
+
+    def _slope_terms(self, update, operator, resultants) -> tuple:
+        """(cubic, square, linear) coefficients in a of d . f_int(u + a d) - d . f_int(u), d the update."""
         element_update = update[self.dofs]
         linear = np.einsum('mai,mi->ma', operator, element_update)      # d(strain) = a linear + a^2 bend
         bend = _quadratic(self._gradient(element_update))
@@ -283,6 +303,11 @@ class LargeDeflection:
         cubic = 2.0 * total(stress_bend, bend)
         square = 3.0 * total(stress_linear, bend)
         first = total(stress_linear, linear) + 2.0 * total(resultants, bend) + rest
+        return cubic, square, first
+
+    @staticmethod
+    def _first_root(cubic, square, first, slope) -> float:
+        """Smallest root in (0, 1) of slope + first a + square a^2 + cubic a^3 when the full step overshoots, else 1."""
         if cubic + square + first + slope <= LINE_SEARCH_SLOPE * abs(slope):
             return 1.0
         roots = np.roots([cubic, square, first, slope]) if cubic > 0.0 else np.zeros(0)
@@ -293,10 +318,12 @@ class LargeDeflection:
     # --- checks -------------------------------------------------------------------------
 
     def _check_stable(self, u, initial, factor):
-        """Refuse a converged state whose tangent has negative pivots (module header)."""
+        """Refuse a converged state whose tangent has negative pivots (module header); factor: of the last iteration,
+        None without one."""
         from ...fem.line_fem import _equilibration, _scaled
         from ...solvers.sparse_direct import superlu_counting_inertia, superlu_inertia
-        inertia = superlu_inertia(factor.lu) if factor is not None and self.stable_by_last_factor else None
+        recent = factor is not None and self._last_change <= STALE_UPDATE
+        inertia = superlu_inertia(factor.lu) if recent else None
         if inertia is not None and inertia[1] == 0:
             return
         matrix = self.pattern.reduced(self.tangent_data(self.tangent_operator(u), self.resultants(u, initial)))

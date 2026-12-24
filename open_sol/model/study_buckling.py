@@ -85,17 +85,18 @@ _DESCRIPTION = (
     'sigma_0), then the critical load factors lambda of (K + lambda K_sigma(sigma_0)) phi = 0, K the elastic '
     'stiffness and K_sigma the geometric (stress) stiffness, supports held at 0: the structure buckles when every '
     'applied load (the whole static state) is multiplied by lambda. Constant loads: features with constant_load ticked '
-    '(and the settings constant_coupled_loads, constant_initial_stress, the constant_n_* of the plate) keep their size: '
-    '(K + K_sigma(constant) + lambda K_sigma(others)) phi = 0, the structure buckles under constant + lambda x others; '
-    'the static state shown first still holds every load (lambda = 1), and a structure that the constant loads buckle '
-    'alone is refused. The smallest positive lambda come first; a state '
-    'in tension gives none (warning; negative factors, the reversed load, are not reported). Solved on the host by a '
+    '(and the settings constant_coupled_loads, constant_initial_stress, the constant_n_* of the plate) keep their '
+    'size: (K + K_sigma(constant) + lambda K_sigma(others)) phi = 0, the structure buckles under constant + lambda x '
+    'others; the static state shown first still holds every load (lambda = 1), and a structure that the '
+    'constant loads buckle alone is refused. The smallest positive lambda come first; a state in '
+    'tension gives none (warning; negative factors, the reversed load, are not reported). Solved on the host by a '
     "factor of K on the 'eigen' runtime (arpack_shift_invert factorization) and ARPACK in regular inverse mode on "
     '-K_sigma phi = mu K phi, lambda = 1 / mu. Results: one snapshot per mode labelled "buckling mode k: load factor '
     '= <lambda>" (with constant loads it adds what the factor multiplies), the shape scaled to a peak |u| of 1 m '
-    '(strain and stress of that shape, arbitrary scale); the buckling_table feature lists the load factors. Refused: geometric nonlinearity (the pencil is about the '
-    'undeformed state), free bodies, elastic PML, Bloch cells, azimuthal orders, generalized plane strain, '
-    'piezoelectric solids and solids on tensor meshes (the beam runs on 1D models). Imperfection sensitivity and '
+    '(strain and stress of that shape, arbitrary scale); the buckling_table feature lists the load factors. '
+    'Refused: geometric nonlinearity (the pencil is about the undeformed state), free bodies, elastic PML, Bloch '
+    'cells, azimuthal orders, generalized plane strain, piezoelectric solids and solids on '
+    'tensor meshes (the beam runs on 1D models). Imperfection sensitivity and '
     'post-buckling need a load-stepped geometrically nonlinear stationary study.')
 
 

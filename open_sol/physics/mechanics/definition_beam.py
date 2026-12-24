@@ -375,11 +375,12 @@ def _validate(vctx, physics_spec, settings_values):
     return issues + validate_thermal(vctx, physics_spec, settings_values)
 
 
-def line_constant_issues(vctx, physics_spec, settings_values, settlements) -> list:
+def line_constant_issues(vctx, physics_spec, settings_values, settlements, read_by=None) -> list:
     """constant_load_issues of a line type; settlements {support type: names of its prescribed displacements}."""
     names = tuple(dict.fromkeys(name for held in settlements.values() for name in held))
     return constant_load_issues(vctx, physics_spec, settings_values, constant_settings=(CONSTANT_COUPLED,),
-                                no_load=without_displacement(tuple(settlements), names, vctx.parameters))
+                                no_load=without_displacement(tuple(settlements), names, vctx.parameters),
+                                read_by=read_by)
 
 
 # ---- factory ----

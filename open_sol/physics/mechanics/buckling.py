@@ -25,7 +25,7 @@ BUCKLING_TABLE_UNITS = ('', '1')
 
 @dataclass(frozen=True, eq=False)
 class BucklingMode:
-    """One buckling mode: the critical load factor (the applied loads x load_factor buckle; scaled_only: the scaled loads
+    """One buckling mode: the critical load factor (applied loads x load_factor buckle; scaled_only: the scaled loads
     x load_factor on top of the constant ones) and the host float64 mode shape over every dof (0 on held ones), scaled
     to a peak node |u| of 1 m, its largest component there positive."""
     load_factor: float

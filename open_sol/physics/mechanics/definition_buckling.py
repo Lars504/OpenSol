@@ -40,7 +40,7 @@ def buckling_issues(vctx, physics_spec, settings_values, path, fem_mesh, mesh_te
 
 
 def _solid_constant_issues(vctx, physics_spec, settings_values) -> list:
-    """constant_load_issues of a solid: a support without a displacement is no load; an initial stress and the pressure in
+    """constant_load_issues of a solid: a support without displacement is no load; an initial stress and the pressure in
     a crack are loads without a switch of their own."""
     scaled = (any(feature.enabled and feature.type == 'crack' for feature in physics_spec.features)
               or (not settings_values.get(CONSTANT_INITIAL_STRESS) and bool(initial_stress_materials(vctx))))

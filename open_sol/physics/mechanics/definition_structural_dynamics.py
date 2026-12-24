@@ -22,7 +22,8 @@ ENERGY_SCALARS_HELP = ('kinetic_energy [J]: v^T M v / 2 (translation and rotary 
                        'u^T K u / 2 (K with the prestress stiffness when set; layers: plus the work of their initial '
                        'stress, so 0 in the undeformed state; large deflection: of the nonlinear strains); '
                        'total_energy [J]: their sum '
-                       '(constant in a free, undamped Newmark run); of the shown state '
+                       '(constant in a free, undamped Newmark run; at large deflection up to an error that falls with '
+                       'the square of the time step); of the shown state '
                        '(zero velocity outside the dynamic integrations; none for a frequency_response).')
 
 

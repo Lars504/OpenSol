@@ -8,7 +8,7 @@ that the structure stands under the constant loads alone. Host numpy / scipy."""
 # eigensolver, so it must be positive definite: its pivot signs are counted (Sylvester) and a negative one is refused.
 # Inputs: a load feature ticked constant_load is applied twice (definition_constant_loads), once as always and once with
 # the solver's load attributes swapped for the ones kept here, so every load type, coordinate and sweep follower works
-# without knowing about it. The shell keeps a `constant` flag per load instead (its frequency response needs it too), the
+# without knowing about it. The shell keeps a `constant` flag per load instead (its frequency response needs it), the
 # plate has a second set of prestress settings.
 from contextlib import contextmanager
 
