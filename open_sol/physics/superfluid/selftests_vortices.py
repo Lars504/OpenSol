@@ -185,6 +185,9 @@ def _check_splitting(results_by_name):
         value = total[name]
         checks.add_error(f'none_{name}', math.nan if value is None else abs(abs(value) - abs(total['splitting_at_rest']))
                          / total['frequency_at_rest'], 1e-6)
+    summary = results_by_name['none'].summary()                 # what a result warns of reaches the run once
+    (key, texts), = ((key, digest['warnings']) for key, digest in summary['results'].items() if 'warnings' in digest)
+    checks.add('warned_once', summary['warnings'].count(f'{key}: {texts[0]}') == len(texts) == 1, summary['warnings'])
     return checks.result()
 
 

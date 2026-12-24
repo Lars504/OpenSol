@@ -1,6 +1,6 @@
-"""Print figures of a helium film (film_scene.FilmScene): thickness, waves, flow with vortices, moments of a run in
-time; a strip as its section, a plane, a turned outline (with its section) and faces in 3D as lit surfaces
-(film_render)."""
+"""Print figures of a helium film (film_scene.FilmScene): thickness, waves, traps of vortices, flow with vortices,
+moments of a run in time; a strip as its section, a plane, a turned outline (with its section) and
+faces in 3D as lit surfaces (film_render)."""
 # Heights are drawn `lift` times as high as they are, said on every picture; the wave of a resonance has no height of
 # its own, so the peak drawn is said too. Solver data only: what a picture adds (the side of a plate) is named in its
 # caption.
@@ -10,15 +10,20 @@ from pathlib import Path
 
 import numpy as np
 
+from ..core.constants import K_B
 from .common import length_unit, time_unit
 from .film_render import Camera, Surface, render
-from .film_scene import (ABSENT, BULK_COLOR, FREE, MASS_NOTE, ROUGH, SPEED_COLORS, THICKNESS_COLORS, VORTEX_COLORS,
-                         WAVE_COLORS, surface_points, turned, turned_cells, wave_values)
+from .film_scene import (ABSENT, BULK_COLOR, ENERGY_BELOW, ENERGY_COLORS, FREE, LIGHT_COLOR, MASS_NOTE, ROUGH,
+                         SPEED_COLORS, THICKNESS_COLORS, VORTEX_COLORS, WAVE_COLORS, surface_points, turned,
+                         turned_cells, wave_values)
 
 WIDTH, DPI = 4.6, 330          # inches; the pictures inside are drawn at that many points per inch
 TEXT = 9.0                     # [pt] smallest text: 6.2 pt where a figure is printed 8 cm wide
 MOST_WAVES = 6                 # figures of a run; any other wave by its name
 MOMENTS = 6                    # of a run in time
+TRAP_RANGE = 2.5               # x the depth of the deepest trap: end of the colours of the vortex energy
+SHORT_WAY = 0.3                # x the size of the film: moving vortices that stay within are shown in a window
+BRIGHT = 0.8                   # x the brightest place: what is outlined as a bright spot
 AROUND = 144                   # directions of a turned outline, at least 14 per crest
 FILM_SHARE = {'planar': 0.10, 'outline': 0.05, 'surface': 0.05}     # drawn thickness / size of the body
 GAP_SHARE = 0.4                # and at most this share of the free space over the film
@@ -33,8 +38,8 @@ _PREFIXES = ((1e9, 'G'), (1e6, 'M'), (1e3, 'k'), (1.0, ''), (1e-3, 'm'), (1e-6, 
 
 
 def film_pictures(scene) -> list:
-    """Names of the figures a scene gives: 'thickness', 'flow', 'moving', 'wave_<number>', 'time'."""
-    names = ['thickness']
+    """Names of the figures a scene gives: 'thickness', 'traps', 'flow', 'moving', 'wave_<number>', 'time'."""
+    names = ['thickness'] + (['traps'] if scene.traps else [])
     if scene.flow is not None or scene.vortices or scene.pins:
         names.append('flow')
     if scene.moving_flow is not None and scene.kind == 'planar':
@@ -171,7 +176,7 @@ class _Sheet:
 
     def save(self, path, title='') -> str:
         figure, room, left, line = self.figure, self.height, 0.025, 0.165
-        facts = _wrapped(self.facts, '   |   ')
+        facts = [text for fact in _wrapped(self.facts, '   |   ') for text in _wrapped(fact.split(' '), ' ')]
         captions = [text for caption in self.captions for text in _wrapped(caption.split(), ' ')]
         headings = textwrap.wrap(title or self.heading, 48)
         rows = math.ceil(len(self.marks) / 2)
@@ -219,7 +224,8 @@ def _scale_bar(axes, scale, unit, low, high):
     bottom, top = axes.get_ylim()
     length = _nice(0.24 * (right - left))
     x, y = left + low * (right - left), bottom + high * (top - bottom)
-    axes.plot([x, x + length], [y, y], color=INK, linewidth=2.2, solid_capstyle='butt', zorder=20)
+    axes.plot([x, x + length], [y, y], color=INK, linewidth=2.2, solid_capstyle='butt', zorder=20,
+              path_effects=[withStroke(linewidth=4.2, foreground='white')])
     axes.annotate(f'{length:g} {unit}', (x + 0.5 * length, y), (0, 3), textcoords='offset points', ha='center',
                   va='bottom', fontsize=TEXT, color=INK, zorder=20,
                   path_effects=[withStroke(linewidth=2, foreground='white')])
@@ -947,12 +953,17 @@ def _triangles(scene, scale, flow=None):
     return points[:, :2] / scale, cells, parts[:, :2]
 
 
-def _plan_axes(sheet, scene, place, points, scale):
-    """Axes of a view from above with the bodies; returns (axes, half the larger side in drawing units)."""
+def _plan_axes(sheet, scene, place, points, scale, window=None):
+    """Axes of a view from above with the bodies; returns (axes, half the larger side in drawing units). window: middle
+    (2,) and half the side of a square part of it instead of the whole film."""
     from matplotlib.collections import LineCollection, PolyCollection
     low, high = points.min(axis=0), points.max(axis=0)
     middle, half = 0.5 * (low + high), 0.52 * (high - low)
-    axes = sheet.axes(*place)
+    axes = sheet.axes(*place, frame=window is not None)
+    if window is not None:
+        middle, half = window[0], np.full(2, window[1])
+        axes.set_xticks([])
+        axes.set_yticks([])
     axes.set_aspect('equal')
     axes.set_xlim(middle[0] - half[0], middle[0] + half[0])
     axes.set_ylim(middle[1] - half[1], middle[1] + half[1])
@@ -960,8 +971,213 @@ def _plan_axes(sheet, scene, place, points, scale):
         places = np.asarray(body.positions)[:, :2] / scale
         axes.add_collection(PolyCollection(places[body.cells], facecolors=body.color, edgecolors=body.color,
                                            linewidths=0.3))
-        axes.add_collection(LineCollection(places[body.edges], colors=INK, linewidths=0.9, zorder=4))
+        axes.add_collection(LineCollection(places[body.edges], colors=INK, linewidths=0.9, zorder=4,
+                                           capstyle='round'))
     return axes, float(half.max())
+
+
+# ---- traps ----
+def _raster(axes, mesh, values, steps=520) -> tuple:
+    """(x, y, values (y, x)) of nodal values on a grid over axes, masked off the film."""
+    from matplotlib.tri import LinearTriInterpolator
+    x, y = np.linspace(*axes.get_xlim(), steps), np.linspace(*axes.get_ylim(), steps)
+    return x, y, LinearTriInterpolator(mesh, values)(*np.meshgrid(x, y))
+
+
+def _energy_map(axes, mesh, energy, light, limits, cmap, bright, width) -> tuple:
+    """Energy (n,) in the units of limits over axes and, with light (n,), outlines round what is brighter than
+    `bright`; hatched where the energy is not known; returns its _raster."""
+    from matplotlib.collections import PolyCollection
+    x, y, values = _raster(axes, mesh, energy)
+    if mesh.mask is not None and mesh.mask.any():
+        places = np.stack([mesh.x, mesh.y], axis=1)
+        axes.add_collection(PolyCollection(places[mesh.triangles[mesh.mask]], facecolors='white', edgecolors=MUTED,
+                                           linewidths=0.0, hatch='/////', zorder=1.4))
+    axes.imshow(values, extent=(x[0], x[-1], y[0], y[-1]), origin='lower', cmap=cmap, vmin=limits[0], vmax=limits[1],
+                interpolation='bilinear', zorder=1.5, aspect='equal')
+    if light is not None:
+        axes.contour(x, y, _raster(axes, mesh, light)[2], levels=[bright], colors=[LIGHT_COLOR], linewidths=width,
+                     zorder=5)
+    return x, y, values
+
+
+def _shown_trap(scene):
+    """(trap to enlarge, path (k, 2) of a vortex near it or None): where a vortex ends, else the deepest one."""
+    for vortex in scene.vortices:
+        if vortex.path is None:
+            continue
+        path = np.asarray(vortex.path)[:, :2]
+        path = path[np.isfinite(path).all(axis=1)]
+        near = [trap for trap in scene.traps if trap.sense in (0, np.sign(vortex.quanta))]
+        if near:
+            trap = min(near, key=lambda own: np.linalg.norm(own.position[:2] - path[-1]))
+            if np.linalg.norm(trap.position[:2] - path[-1]) < 2.0 * np.linalg.norm(trap.pass_position - trap.position):
+                return trap, path, vortex
+    return scene.traps[0], None, None
+
+
+def _draw_traps(scene):
+    """Energy of one vortex over its place: the whole film from above and one trap enlarged."""
+    from matplotlib.cm import ScalarMappable
+    from matplotlib.colors import Normalize
+    from matplotlib.lines import Line2D
+    from matplotlib.tri import Triangulation
+    trap, path, vortex = _shown_trap(scene)
+    own = scene.energy_of(trap)
+    alike = [other for other in scene.traps if other.sense == trap.sense]
+    deepest = alike[0]
+    scale, unit = _unit(scene.size())
+    points, cells, _ = _triangles(scene, scale)
+    copies = len(points) // len(scene.positions)
+    energy = np.tile((np.asarray(own.energy, dtype=np.float64) - own.bottom) / K_B, copies)
+    light = None if scene.light is None else np.tile(scene.light, copies)
+    known = np.isfinite(energy)
+    mesh = Triangulation(*points.T, cells, mask=~known[cells].all(axis=1))
+    lowest = min(_lowest(points, energy, other.position[:2] / scale, other.pass_position[:2] / scale)
+                 for other in alike)
+    limits = min(lowest, 0.0) - 0.02 * deepest.depth_kelvin, TRAP_RANGE * deepest.depth_kelvin
+    cmap = _colormap(ENERGY_COLORS)
+    cmap.set_under(ENERGY_BELOW)
+    cmap.set_over(ENERGY_COLORS[-1])
+
+    heat = deepest.depth_over_heat
+    facts = [f"{len(alike)} trap{'s' * (len(alike) > 1)}" + {1: ' for counter-clockwise vortices',
+                                                            -1: ' for clockwise vortices', 0: ''}[own.sense],
+             f"{'the deepest:' if len(alike) > 1 else 'depth'} {deepest.depth_kelvin:.3g} K"
+             + (f' = {heat:.3g} k_B T at {deepest.temperature:.3g} K' if math.isfinite(heat) else ''),
+             *scene.holding_text(deepest).replace(', ', ',\n').splitlines()]       # cut at the comma
+    sheet = _Sheet('Light holds vortices: bright repels, dark holds' if light is not None else
+                   'Where the film holds a vortex', facts, 2.86)
+
+    # ---- the whole film
+    wide = 0.385
+    whole, _ = _plan_axes(sheet, scene, (0.012, 1.0 - 2.13 / sheet.height, wide, 1.93 / sheet.height), points, scale)
+    (left, right), (bottom, top) = whole.get_xlim(), whole.get_ylim()
+    whole.set_ylim(bottom - 0.1 * max(right - left, top - bottom), top)         # room for the scale bar
+    _energy_map(whole, mesh, energy, light, limits, cmap, BRIGHT, 0.5)
+    _draw_rim(whole, points, cells)
+    whole.set_title('whole film', fontsize=TEXT, color=INK, pad=3)
+    _scale_bar(whole, scale, unit, 0.02, 0.015)
+    bar = sheet.axes(0.035, 0.40 / sheet.height, wide - 0.045, 0.11 / sheet.height, frame=True)
+    marks = sheet.figure.colorbar(ScalarMappable(Normalize(*limits), cmap), cax=bar, orientation='horizontal',
+                                  extend='both', extendfrac=0.09)
+    step = _nice(limits[1] / 2.0)
+    marks.set_ticks(np.arange(0.0, limits[1] * 1.001, step))
+    marks.outline.set_color(FAINT)
+    marks.outline.set_linewidth(0.7)
+    bar.tick_params(colors=MUTED, labelsize=TEXT, width=0.6, length=3)
+    bar.annotate('energy of a vortex (K)', (0.5, 1.0), (0, 4), xycoords='axes fraction', textcoords='offset points',
+                 fontsize=TEXT, color=INK, ha='center', va='bottom')
+    for share, text, side in ((0.0, 'held', 'left'), (1.0, 'pushed out', 'right')):
+        bar.annotate(text, (share, 0.0), (0, -17), xycoords='axes fraction', textcoords='offset points', fontsize=TEXT,
+                     color=INK, ha=side, va='top')
+
+    # ---- one trap
+    place, out = trap.position[:2] / scale, trap.pass_position[:2] / scale
+    reach = 1.3 * np.linalg.norm(out - place)
+    shown = [place, out]
+    if light is not None:                      # up to the next bright spot
+        bright = points[light > 0.97]
+        shown.append(bright[np.linalg.norm(bright - place, axis=1).argmin()])
+    if path is not None:
+        shown += list(path / scale)
+    shown = np.array(shown)
+    middle = 0.5 * (shown.min(axis=0) + shown.max(axis=0))
+    middle, half = _window(points, middle, max(0.62 * float(np.ptp(shown, axis=0).max()), reach))
+    size = 2.6
+    axes, _ = _plan_axes(sheet, scene, (0.42, 1.0 - (0.2 + size) / sheet.height, size / sheet.width,
+                                        size / sheet.height), points, scale, (middle, half))
+    x, y, values = _energy_map(axes, mesh, energy, light, limits, cmap, BRIGHT, 2.0)
+    base = _lowest(points, energy, place, out)
+    depth = (scene.pass_energy(trap) - own.bottom) / K_B - base                         # on the map, as the colours
+    _draw_rim(axes, points, cells)
+    values = _around(x, y, values, place, base + 2.2 * depth)
+    axes.contour(x, y, values, levels=base + depth * np.array([0.25, 0.5, 0.75, 1.5, 2.0]), colors='white',
+                 linewidths=0.6, zorder=4)
+    axes.contour(x, y, values, levels=[base + depth], colors='white', linewidths=1.5, linestyles='dashed', zorder=4)
+    axes.set_title('one trap enlarged', fontsize=TEXT, color=INK, pad=3)
+    whole.add_patch(_frame(middle, half))
+    if path is not None:
+        color = VORTEX_COLORS[1 if vortex.quanta > 0 else -1]
+        way = path / scale
+        axes.plot(*way.T, color='white', linewidth=3.4, zorder=9, solid_capstyle='round')
+        axes.plot(*way.T, color=color, linewidth=1.8, zorder=9.5, solid_capstyle='round')
+        axes.plot(*way[0], marker='o', markersize=7, color='white', markeredgecolor=color, markeredgewidth=1.8,
+                  zorder=10)
+        axes.plot(*way[-1], marker='o', markersize=13, color=color, markeredgecolor='white', markeredgewidth=1.2,
+                  zorder=11)
+    style = {'linestyle': 'none', 'markeredgecolor': INK, 'zorder': 12}
+    passes = np.array([other.pass_position[:2] / scale for other in alike])
+    inside = (np.abs(passes - middle) < half).all(axis=1)
+    axes.plot(*passes[inside].T, marker='D', markersize=6.5, color='white', markeredgewidth=1.2, **style)
+    places = np.array([other.position[:2] / scale for other in alike])
+    inside = (np.abs(places - middle) < half).all(axis=1)
+    _trap_marks(axes, places[inside])
+    _scale_bar(axes, scale, unit, 0.04, 0.035)
+
+    sheet.marks = [_trap_key(),
+                   Line2D([], [], marker='D', markersize=6.5, color='white', markeredgecolor=INK, linestyle='none',
+                          label='pass: the way out')]
+    if light is not None:
+        sheet.marks.append(Line2D([], [], color=LIGHT_COLOR, linewidth=2.0, label='bright spot of the light'))
+    if path is not None:
+        sheet.marks.append(Line2D([], [], color=VORTEX_COLORS[1 if vortex.quanta > 0 else -1], linewidth=2.0,
+                                  marker='o', markevery=[1], markersize=7, label='path of a vortex, dot: its end'))
+    sheet.captions.append('Energy / k_B of one vortex placed there, above that in the deepest trap. Grey: lower still, '
+                          'where the edge pulls it off the film.' + ('' if known.all() else ' Hatched: not known.')
+                          + ' Dashed: as high as the pass.')
+    if light is not None:
+        sheet.captions[-1] += ' Bright light makes the film thicker, and a vortex costs more energy in thicker film.'
+    if not trap.number:
+        sheet.captions.append('The enlarged trap is not in the trap table: its places are estimates.')
+    sheet.captions += [note.rstrip('.') + '.' for note in own.notes if 'listed' not in note]    # all are drawn here
+    return sheet
+
+
+def _window(points, middle, half) -> tuple:
+    """(middle (2,), half its side) of a square, moved and cut so that it does not leave the film points (n, 2)."""
+    low, high = points.min(axis=0), points.max(axis=0)
+    centre, half = 0.5 * (low + high), min(half, 0.5 * float((high - low).max()))
+    return np.clip(middle, np.minimum(low + half, centre), np.maximum(high - half, centre)), half
+
+
+def _draw_rim(axes, points, cells):
+    """The edges of the film."""
+    from matplotlib.collections import LineCollection
+    ends, times = np.unique(np.sort(cells[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1), axis=0, return_counts=True)
+    axes.add_collection(LineCollection(points[ends[times == 1]], colors=INK, linewidths=0.9, zorder=6,
+                                       capstyle='round'))
+
+
+def _frame(middle, half):
+    from matplotlib.patches import Rectangle
+    return Rectangle(middle - half, 2.0 * half, 2.0 * half, fill=False, edgecolor=INK, linewidth=1.2, zorder=9)
+
+
+def _trap_marks(axes, places, size=6.5):
+    for color, width, zorder in ((INK, 0.55 * size, 12), ('white', 0.26 * size, 12.5)):
+        axes.plot(*places.T, marker='x', markersize=size, markeredgecolor=color, markeredgewidth=width,
+                  linestyle='none', zorder=zorder)
+
+
+def _trap_key():
+    from matplotlib.lines import Line2D
+    return Line2D([], [], marker='x', markersize=7, color=INK, markeredgewidth=1.8, linestyle='none', label='trap')
+
+
+def _around(x, y, values, place, top):
+    """The raster masked outside the connected part below `top` that holds the place."""
+    from scipy.ndimage import label
+    parts, _ = label(np.ma.filled(values, np.inf) < top)
+    at = parts[np.abs(y - place[1]).argmin(), np.abs(x - place[0]).argmin()]
+    return np.ma.masked_where(parts != at, values)
+
+
+def _lowest(points, energy, place, out) -> float:
+    """Energy at the bottom of a trap on the map: the lowest value within half the way to its pass."""
+    near = np.linalg.norm(points - place, axis=1)
+    inside = near <= max(0.5 * np.linalg.norm(out - place), near.min() * 1.001)
+    return float(np.nanmin(energy[inside]))
 
 
 def _speed_colors(scene, flows) -> tuple:
@@ -1044,21 +1260,26 @@ def _draw_vortices(scene):
     return sheet
 
 
-def _state_text(scene, held) -> str:
-    """What holds the vortices (v,) of a moment: 'held at start', '2 free, 1 pinned'."""
+def _state_text(scene, held, places) -> str:
+    """What holds the vortices (v,) at places (v, 3) of a moment: 'held at start', 'in a light trap', '2 free, 1
+    pinned'."""
     there = held[held != ABSENT]
     if not len(there):
         return 'no vortex'
+    trapped = sum(own == FREE and scene.trap_holding(place, vortex.quanta) is not None
+                  for vortex, own, place in zip(scene.vortices, held, places))
+    trap = 'in a trap' if scene.light is None else 'in a light trap'
     if len(there) == 1:
-        return ('free' if there[0] == FREE else 'held, rough wall' if there[0] == ROUGH
+        return (trap if trapped else 'free' if there[0] == FREE else 'held, rough wall' if there[0] == ROUGH
                 else f"held at '{scene.pins[there[0]].label}'")
     free = int((there == FREE).sum())
-    counts = ((free, 'free'), (len(there) - free, 'pinned'))
+    counts = ((free - trapped, 'free'), (trapped, trap), (len(there) - free, 'pinned'))
     return ', '.join(f'{number} {text}' for number, text in counts if number)
 
 
 def _draw_moving(scene):
-    """The flow while the vortices move, at four moments a like part of their way apart."""
+    """The flow while the vortices move, at four moments a like part of their way apart; where they move little against
+    the size of the film, in a window round their ways, with a small map of the whole film."""
     states = scene.moving_flow
     chosen = np.unique(np.linspace(0, len(states.times) - 1, 4).round().astype(int))
     scale, unit = _unit(scene.size())
@@ -1070,20 +1291,43 @@ def _draw_moving(scene):
                 for vortex in scene.vortices if vortex.path is not None)
     sheet = _Sheet('Moving vortices', [f'{states.times[0] / seconds:.3g} to {states.times[-1] / seconds:.3g} {second}',
                                        f'longest way {_number(moved, "m", 3)}'], 4.05)
-    colors = _speed_colors(scene, np.concatenate([flow for _, _, flow in maps]))
+    ways = np.concatenate([np.asarray(vortex.path)[:, :2] for vortex in scene.vortices if vortex.path is not None])
+    low, high = np.nanmin(ways, axis=0) / scale, np.nanmax(ways, axis=0) / scale
+    window, shown, near = None, np.ones(len(points), dtype=bool), cells
+    if (high - low).max() < SHORT_WAY * np.ptp(points, axis=0).max():
+        window = _window(points, 0.5 * (low + high), 0.8 * float((high - low).max()))
+        shown = (np.abs(points - window[0]) < 1.1 * window[1]).all(axis=1)
+        near = cells[shown[cells].any(axis=1)]
+    colors = _speed_colors(scene, np.concatenate([flow[shown] for _, _, flow in maps]))
     for number, (index, (_, _, flow)) in enumerate(zip(chosen, maps)):
         column, row = number % 2, number // 2
-        axes, size = _plan_axes(sheet, scene, (0.005 + 0.41 * column, 0.50 * (1 - row), 0.395, 0.44), points, scale)
-        _flow_map(axes, points, cells, flow, colors, density=0.5)
+        axes, size = _plan_axes(sheet, scene, (0.005 + 0.41 * column, 0.50 * (1 - row), 0.395, 0.44), points, scale,
+                                window)
+        _flow_map(axes, points, near, flow, colors, density=0.5)
         _pins_and_currents(axes, scene, scale, size, states.current_quanta[index])
         for vortex, place in zip(scene.vortices, states.positions[index]):
             _draw_vortex(axes, vortex, scale, size, place, states.times[index])
-        axes.set_title(f't = {states.times[index] / seconds:.3g} {second}: {_state_text(scene, states.held[index])}',
+        state = _state_text(scene, states.held[index], states.positions[index])
+        axes.set_title(f't = {states.times[index] / seconds:.3g} {second}: {state}',
                        fontsize=TEXT, color=INK, pad=3)
+        if window is not None and scene.traps:
+            _trap_marks(axes, np.array([trap.position[:2] / scale for trap in scene.traps]))
         if not number:
-            _scale_bar(axes, scale, unit, 0.03, 0.015)
-    _speed_bar(sheet, colors)
+            starts = states.positions[index][:, :2] / scale                    # the bar on the side without them
+            left = window is None or not (starts < window[0] - [0.1 * window[1], 0.3 * window[1]]).all(axis=1).any()
+            _scale_bar(axes, scale, unit, 0.03 if left else 0.72, 0.03 if window else 0.015)
+    _speed_bar(sheet, colors, floor=0.0 if window is None else 0.26)
     _vortex_legend(sheet, scene)
+    if window is not None:
+        side = 0.15
+        whole, _ = _plan_axes(sheet, scene, (0.835, 0.04, side, side * sheet.width / sheet.height), points, scale)
+        _draw_rim(whole, points, cells)
+        whole.add_patch(_frame(*window))
+        sheet.figure.text(0.835 + 0.5 * side, 0.05 + side * sheet.width / sheet.height, 'whole film', fontsize=TEXT,
+                          color=INK, ha='center', va='bottom')
+        sheet.captions.append(f'A window {_number(2.0 * window[1] * scale, "m", 3)} wide round the paths: the frame in '
+                              'the small map.')
+        sheet.marks += [_trap_key()] * bool(scene.traps)
     _notes(sheet, scene, ('vibrates', 'masses', 'velocity of', 'moments of the run'))
     return sheet
 
@@ -1188,4 +1432,5 @@ def _draw_time(scene):
     return sheet
 
 
-_DRAWERS = {'thickness': _draw_thickness, 'flow': _draw_flow, 'moving': _draw_moving, 'time': _draw_time}
+_DRAWERS = {'thickness': _draw_thickness, 'traps': _draw_traps, 'flow': _draw_flow, 'moving': _draw_moving,
+            'time': _draw_time}

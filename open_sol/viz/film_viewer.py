@@ -10,8 +10,10 @@ import math
 
 import numpy as np
 
-from .film_scene import (BULK_COLOR, MASS_NOTE, SPEED_COLORS, THICKNESS_COLORS, VORTEX_COLORS, VORTEX_SHAPES,
-                         VORTEX_TURNS, WAVE_COLORS, FilmScene)
+from ..core.constants import K_B
+from .film_figure import BRIGHT, SHORT_WAY, TRAP_RANGE
+from .film_scene import (BULK_COLOR, ENERGY_BELOW, ENERGY_COLORS, LIGHT_COLOR, MASS_NOTE, SPEED_COLORS,
+                         THICKNESS_COLORS, VORTEX_COLORS, VORTEX_SHAPES, VORTEX_TURNS, WAVE_COLORS, FilmScene)
 from .mode_player import length_scale
 from .page_common import figure_rules, figure_settings, render_page, write_page
 
@@ -24,11 +26,11 @@ FILM_VIEW_KIND = 'film_view'
 FILM_FIGURE_KEYS = ('font_size', 'title_size', 'title', 'color_min', 'color_max', 'colorbar', 'colorbar_length',
                     'background', 'export_scale')
 VIEW_KEY = 'view'                      # figure['view']: what the page opens on (its Copy settings writes it)
-VIEW_CHOICES = {'show': ('thickness', 'wave', 'speed'), 'print': (8, 17)}   # print: width of the saved PNG [cm]
+VIEW_CHOICES = {'show': ('thickness', 'wave', 'speed', 'energy'), 'print': (8, 17)}   # print: PNG width [cm]
 VIEW_RANGES = {'wave': (1, 1e6), 'azimuth': (-360.0, 360.0), 'elevation': (-89.0, 89.0), 'zoom': (0.05, 50.0),
                'film_height': (1.0, 1e12), 'wave_height': (0.0, 1.0), 'cut': (0.0, 270.0), 'time': (0.0, 1e6),
-               'phase': (0.0, 360.0)}
-VIEW_SWITCHES = ('vortices', 'flow', 'mirror', 'solid', 'axes', 'contours', 'corner', 'playing')
+               'phase': (0.0, 360.0), 'trap': (0, 1e6)}     # trap: its row in FilmScene.traps from 1; 0: the whole film
+VIEW_SWITCHES = ('vortices', 'flow', 'mirror', 'solid', 'axes', 'contours', 'corner', 'traps', 'playing')
 MAX_FILM_NODES = 40_000                # larger films and bodies are thinned to about this many nodes
 MAX_DATA_BYTES = 40e6                  # of waves and snapshots before base64; more is thinned, with a note
 CIRCULATION_QUANTUM = 9.969e-8         # [m^2/s], h / mass of a helium-4 atom
@@ -142,6 +144,10 @@ def _view_fits(view, scene):
         scene.snapshots is not None and scene.snapshots.velocity is not None)
     if view.get('show') == 'speed' and not flows:
         raise ValueError("view setting show = 'speed': the film has no flow")
+    if view.get('show') == 'energy' and not scene.traps:
+        raise ValueError("view setting show = 'energy': the film has no traps for vortices")
+    if view.get('trap', 0) > len(scene.traps) or view.get('trap', 0) != int(view.get('trap', 0)):
+        raise ValueError(f"view setting trap = {view['trap']!r}: the film has {len(scene.traps)} traps")
 
 
 def film_figure(figure) -> dict:
@@ -172,7 +178,8 @@ def film_page_data(scene, title=None, subtitle='', figure=None) -> dict:
         'middle': None if scene.middle is None else _vector(scene.middle, scale),
         'colors': {'thickness': THICKNESS_COLORS, 'wave': WAVE_COLORS, 'speed': SPEED_COLORS, 'bulk': BULK_COLOR,
                    'vortex': [VORTEX_COLORS[1], VORTEX_COLORS[-1]], 'shape': [VORTEX_SHAPES[1], VORTEX_SHAPES[-1]],
-                   'turn': [VORTEX_TURNS[1], VORTEX_TURNS[-1]]},
+                   'turn': [VORTEX_TURNS[1], VORTEX_TURNS[-1]], 'energy': ENERGY_COLORS,
+                   'energy_below': ENERGY_BELOW, 'light': LIGHT_COLOR},
         'film': {'positions': _b64(scene.positions[nodes] / scale, '<f4'), 'cells': _b64(cells, '<u4'),
                  'corners': int(cells.shape[1]), 'normals': _b64(scene.normals[nodes], '<f4'),
                  'thickness': _b64(scene.thickness[nodes], '<f4'),
@@ -181,7 +188,7 @@ def film_page_data(scene, title=None, subtitle='', figure=None) -> dict:
         'mirrors': [{'axis': 'xyz'[mirror.axis], 'position': float(mirror.position) / scale, 'sign': 1}
                     for mirror in scene.mirrors],
         'flow': None if scene.flow is None else _b64(scene.flow[nodes], '<f4'),
-        'vortices': [_vortex(vortex, scale) for vortex in scene.vortices],
+        'vortices': [_vortex(vortex, scene, scale) for vortex in scene.vortices],
         'pins': [{'position': _vector(pin.position, scale), 'radius': float(pin.radius) / scale, 'label': pin.label}
                  for pin in scene.pins],
         'currents': [{'text': current.text, 'quanta': float(current.quanta), 'circulation': float(current.circulation),
@@ -191,6 +198,7 @@ def film_page_data(scene, title=None, subtitle='', figure=None) -> dict:
                      'foot': _b64(corner.foot, '<f4'), 'sides': _b64(corner.sides, '<f4'),
                      'depth': _b64(corner.depth, '<f4'), 'closed': bool(corner.closed), 'rise': _rise(corner)}
                     for corner in scene.corners],
+        **_traps(scene, nodes, scale), 'window': _window(scene, scale),
         'figure_rules': figure_rules(FILM_FIGURE_KEYS), 'figure': figure,
     }
     room = MAX_DATA_BYTES
@@ -212,13 +220,70 @@ def _rise(corner):
     return _b64(np.stack([rise.real, rise.imag], axis=-1), '<f4')
 
 
-def _vortex(vortex, scale):
+def _traps(scene, nodes, scale):
+    """Entries 'energies' (a map per sense: energy of a vortex over its place [K] above that in the deepest trap),
+    'traps', 'light' (|E|^2 over its largest value) and what goes with them; empty without traps."""
+    maps, energies, places = [], [], scene.positions
+    for energy in scene.vortex_energies:
+        own = [trap for trap in scene.traps if trap.sense == energy.sense]
+        if not own:
+            continue
+        kelvin = (np.asarray(energy.energy, dtype=np.float64) - energy.bottom) / K_B
+        depth, lowest = max(trap.depth_kelvin for trap in own), 0.0
+        for trap in own:                       # a trap of the map may lie a little below the one of the table
+            away = np.linalg.norm(places - trap.position, axis=1)
+            near = kelvin[away <= max(0.5 * np.linalg.norm(trap.pass_position - trap.position), away.min())]
+            lowest = np.fmin(lowest, np.fmin.reduce(near))
+        maps.append(energy)
+        energies.append({'sense': int(energy.sense), 'kelvin': _b64(np.nan_to_num(kelvin[nodes], nan=-1e9), '<f4'),
+                         'limits': [float(lowest) - 0.02 * depth, TRAP_RANGE * depth],
+                         'known': bool(np.isfinite(kelvin).all()),
+                         'notes': [note for note in energy.notes if 'listed' not in note]})       # the page marks all
+    traps = []
+    for trap in scene.traps:
+        energy, heat = scene.energy_of(trap), trap.depth_over_heat
+        traps.append({'position': _vector(trap.position, scale), 'pass': _vector(trap.pass_position, scale),
+                      'depth': trap.depth_kelvin, 'over_heat': _finite(heat), 'temperature': float(trap.temperature),
+                      'sense': int(trap.sense), 'number': int(trap.number), 'way_out': trap.way_out,
+                      'text': scene.holding_text(trap), 'map': next(i for i, own in enumerate(maps) if own is energy),
+                      'pass_level': (scene.pass_energy(trap) - energy.bottom) / K_B})
+    return {'energies': energies, 'traps': traps, 'bright': BRIGHT,
+            'light': None if scene.light is None or not traps else _b64(np.asarray(scene.light)[nodes], '<f4'),
+            'light_heating_left_out': bool(scene.light_heating_left_out)}
+
+
+def _window(scene, scale):
+    """{'middle', 'half'} of the part of a planar film in which its vortices move, with the traps they end in; None when
+    they go far (SHORT_WAY)."""
+    ways = [(vortex, np.asarray(vortex.path)) for vortex in scene.vortices if vortex.path is not None]
+    ways = [(vortex, way[np.isfinite(way).all(axis=1)]) for vortex, way in ways]
+    shown = [way for _, way in ways if len(way)]
+    if scene.kind != 'planar' or not shown:
+        return None
+    for vortex, way in ways:
+        trap = scene.trap_holding(way[-1], vortex.quanta) if len(way) else None
+        if trap is not None:
+            shown.append(np.stack([trap.position, trap.pass_position]))
+    shown = np.concatenate(shown)
+    half = 0.8 * float(np.ptp(shown, axis=0).max())
+    if not 0.0 < half < 0.5 * SHORT_WAY * scene.size():
+        return None
+    return {'middle': _vector(0.5 * (shown.min(axis=0) + shown.max(axis=0)), scale), 'half': half / scale}
+
+
+def _vortex(vortex, scene, scale):
+    """A free vortex says which trap it is in: 'trap' at rest, 'traps' along its path (row of the traps or None)."""
+    def trap_at(place):
+        trap = scene.trap_holding(place, vortex.quanta) if scene.traps else None
+        return next((row for row, own in enumerate(scene.traps) if own is trap), None)
+
     entry = {'position': _vector(vortex.position, scale), 'normal': _vector(vortex.normal),
              'quanta': int(vortex.quanta), 'pinned': bool(vortex.pinned), 'hole': vortex.hole, 'label': vortex.label,
-             'path': None, 'held': None}
+             'path': None, 'held': None, 'trap': trap_at(vortex.position)}
     if vortex.path is not None:
         entry['path'] = [_vector(point, scale) for point in vortex.path]
         entry['times'] = [float(time) for time in vortex.path_times]
+        entry['traps'] = [trap_at(point) for point in vortex.path] if scene.traps else None
         if vortex.path_held is not None:
             entry['held'] = [int(state) for state in vortex.path_held]
     return entry

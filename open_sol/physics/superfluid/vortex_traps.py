@@ -45,15 +45,17 @@ long: the energy of one vortex over the film, its minima, the passes out of them
 # held_at_least = 1 / the rate without the factor Y. The vortex that got out is taken as gone. Below SHALLOW kT nothing
 # is given. The mobility is that at the minimum.
 #
-# Search. W on all points of the film: the two terms above, ln(-lap) dD / 2 by resolvents (-lap + s)^-1 (trapezoidal
-# rule in ln s), then the difference from exact solves at some places, spread over the film as a membrane. The points in
+# Search. W on all points of the film: e0 <D> ln(c / a0) with the nearest edge for c, and for the change dD of D the
+# ripple formula above, where waves longer than the distance to the edge get D ln(c / a0) instead: ln(k^2) becomes
+# (lam ln lam - p ln p) / (lam - p), lam = -lap, p = (2 exp(-gamma_E) / c)^2, by resolvents (-lap + s)^-1 (trapezoidal
+# rule in ln s). Then the difference from exact solves at some places, as a smooth surface (thin plate). The points in
 # rising order fill basins (watershed). Where two meet, the shallower one has its way out: into the deeper one. The
 # deeper one goes on with the other as a part of it, until it meets one as deep (within a hollow) or an edge. A hollow
 # shallower than max(ripples of the mesh, HOLLOW kT; at T = 0 EVEN x the depth of its host) is no trap but part of its
 # host. The deepest traps are refined with exact solves (Newton, slopes from the velocity of the vortex, curvatures from
 # their differences). All numbers of the table come from these, but the loss per orbit, the count of passes and the room
-# in side hollows, which are read off the map: good to 1e-3 e0 D inside a disk, to 0.2 e0 D near the corners of a small
-# plate, as the two terms above know one wall at a time.
+# in side hollows, which are read off the map, stretched to the exact depth. The map is good to 1e-3 e0 D over a shallow
+# dip inside a disk, to 0.03 e0 D over a strong ring of light at its rim, to 0.2 e0 D near the corners of a small plate.
 import math
 from dataclasses import dataclass, field
 
@@ -75,7 +77,8 @@ SHALLOW = 3.0                  # x kT
 ROUND, CLEAR, SLOW = 0.1, 2.0, 0.3             # module header
 HOLLOW, EVEN = 1.0, 0.05       # module header "Search"
 LEVEL = 0.05                   # x the curvature across: a pass that falls faster than this to its sides is none
-FEW_ELEMENTS, FEW_THICKNESSES = 3.0, 5.0       # distance minimum - pass below which a warning follows
+FEW_ELEMENTS, FEW_THICKNESSES = 2.0, 5.0       # distance minimum - pass, in longest edges of an element and in film
+#                                                thicknesses, below which a warning follows (2 edges: 1 % in the depth)
 LONGEST = 690.0                # ln of the longest time given
 _EULER = 0.5772156649015329
 _PIECES = {3: ((0, 1, 2),), 6: ((0, 5, 4), (1, 3, 5), (2, 4, 3), (3, 4, 5))}     # flat triangles of a P1 / P2 element
@@ -201,20 +204,48 @@ class Trap:
 
 
 # ---- the map ----
-def half_log_laplacian(space, values, smallest) -> np.ndarray:
-    """(1/2) ln(-lap x m^2) values (n_dofs,) of a film field whose mean vanishes on every part (free edges); smallest:
-    element size [m]."""
+def smooth_surface(places, values, points) -> np.ndarray:
+    """Values at points (n, 2) of the thin plate spline near values (k,) at places (k, 2), smoothed as much as makes
+    each value agree best with the surface of all others; their mean for fewer than 6 places."""
+    count = len(places)
+    if count < 6:
+        return np.full(len(points), values.mean())
+
+    def bend(first, second):
+        squares = ((first[:, None] - second) ** 2).sum(axis=-1)
+        return 0.5 * squares * np.log(np.maximum(squares, 1e-300))
+    plane, best = np.column_stack([np.ones(count), places]), None
+    system = np.zeros((count + 3, count + 3))
+    system[:count, count:], system[count:, :count] = plane, plane.T
+    for smoothing in [0.0, *np.geomspace(1e-3, 1e3, 13)]:
+        system[:count, :count] = bend(places, places) + smoothing * np.eye(count)
+        inverse = np.linalg.pinv(system)
+        weights = inverse[:, :count] @ values
+        miss = float(((weights[:count] / np.diag(inverse)[:count]) ** 2).sum())            # each left out in turn
+        if best is None or miss < best[0]:
+            best = miss, weights
+    result = np.empty(len(points))
+    for start in range(0, len(points), 4096):
+        own = points[start:start + 4096]
+        result[start:start + 4096] = (bend(own, places) @ best[1][:count]
+                                      + np.column_stack([np.ones(len(own)), own]) @ best[1][count:])
+    return result
+
+
+def half_log_laplacian(space, values, smallest, floor) -> np.ndarray:
+    """(1/2) L values (n_dofs,) of a film field with free edges, L = ln(k^2 x m^2) for the waves k^2 >> floor (n_dofs,)
+    [1/m^2] in it, ln(floor x m^2) for the longer ones; smallest: element size [m]."""
+    # L = ln p + int lam / (s + lam) ds / (s + p) = (lam ln lam - p ln p) / (lam - p), lam = -lap, p = floor
     from ...solvers.sparse_direct import SparseDirectSolver
     stiffness, mass, solver = space.stiffness(1.0), space.mass(1.0), SparseDirectSolver(backend='cpu')
     low, high = math.log(math.pi ** 2 / (4.0 * space.area)) - LOG_TAIL, math.log((math.pi / smallest) ** 2) + LOG_TAIL
     count = max(2, math.ceil((high - low) / LOG_STEP))
-    step, reference = (high - low) / count, 0.5 * (low + high)
-    load, result = mass @ values, reference * values
+    step, load, result = (high - low) / count, mass @ values, np.log(floor) * values
     for t in low + step * np.arange(count + 1):
         s = math.exp(t)
         factor = solver.factorize_host(space.combine((1.0, stiffness), (s, mass)), real=True, symmetric=True,
                                        positive_definite=True)
-        result = result + step * (values / (1.0 + math.exp(reference - t)) - s * factor.solve_host(load))
+        result = result + step * s / (s + floor) * (values - s * factor.solve_host(load))
     return 0.5 * result
 
 
@@ -336,10 +367,13 @@ def film_temperature(solver) -> np.ndarray:
 
 @dataclass(eq=False)
 class _Analysis:
-    """Traps of one sense, deepest first, with the map (n_dofs,) [J] and remarks."""
+    """Traps of one sense, deepest first, with the map (n_dofs,) [J], remarks (notes) and what may be wrong
+    (warnings)."""
     traps: list
     energy_map: np.ndarray
+    on_map: np.ndarray = None      # (k, 6) x, y, W of every minimum and of its pass [m, J] on the map, deepest first
     notes: list = field(default_factory=list)
+    warnings: list = field(default_factory=list)
 
 
 class VortexTraps:
@@ -408,11 +442,12 @@ class VortexTraps:
         return max((trap.barrier for found in self.analyses().values() for trap in found.traps), default=0.0)
 
     def table(self) -> tuple:
-        """(rows of COLUMNS, notes)."""
+        """(rows of COLUMNS, notes, warnings)."""
         friction, transverse = self.friction()
-        rows, notes = [], []
+        rows, notes, warnings = [], [], []
         for sense, found in self.analyses().items():
-            notes += [note for note in found.notes if note not in notes]
+            notes += [text for text in found.notes if text not in notes]
+            warnings += [text for text in found.warnings if text not in warnings]
             for number, trap in enumerate(found.traps, start=1):
                 heat = K_B * trap.temperature
                 law, settling = mobility(trap.mass, friction or 0.0, transverse, sense or 1), None
@@ -430,7 +465,7 @@ class VortexTraps:
                          'towards every edge: a dip of the thickness must outdo that pull)')
         if rows and friction is None:
             notes.append('no times: nobody gives the mutual friction (friction here or in a vortex_motion)')
-        return rows, notes
+        return rows, notes, warnings
 
 
 class _Search:
@@ -444,7 +479,7 @@ class _Search:
         empty = flow.solve(np.empty((0, 2)), np.empty(0), circulations)
         self.still, self.streams = empty.energy(self.core), empty.rest
         self.unit = CIRCULATION_QUANTUM ** 2 / (4.0 * math.pi)       # e0
-        self.notes = []
+        self.notes, self.warnings = [], []
 
     def exact(self, place) -> tuple | None:
         """(W [J], grad W (2,) [J/m], D, thickness, element size) of the vortex at place (2,); None off the film."""
@@ -473,7 +508,8 @@ class _Search:
         ripple = 0.0
         if not flow.uniform:
             pattern = self.unit * ((math.log(2.0 / self.core) - _EULER) * change
-                                   - half_log_laplacian(space, change, float(self.sizes.min())))
+                                   - half_log_laplacian(space, change, float(self.sizes.min()),
+                                                        (2.0 * math.exp(-_EULER) / radius) ** 2))
             values, ripple = values + pattern, NOISE[0] * float(np.ptp(pattern))
         values += self._correction(values)
         for number, dofs in enumerate(edges.dofs):
@@ -486,9 +522,7 @@ class _Search:
         return values, max(ripple, NOISE[1] * self.unit * float(mean.max()))
 
     def _correction(self, values) -> np.ndarray:
-        """Exact - estimate at SAMPLES points well inside, as a membrane between them."""
-        import scipy.sparse
-        from ...solvers.sparse_direct import SparseDirectSolver
+        """Exact - estimate at SAMPLES points well inside, as a smooth surface through them per part of the film."""
         space, points = self.space, self.space.dof_points
         size = math.sqrt(space.area / SAMPLES)
         inside = np.ones(space.n_dofs, dtype=bool)
@@ -499,19 +533,17 @@ class _Search:
         order = np.lexsort((off, cells[:, 1], cells[:, 0]))
         first = np.ones(len(order), dtype=bool)
         first[1:] = (np.diff(cells[order], axis=0) != 0).any(axis=1)
-        chosen = inside[order[first]]
-        errors, weights = np.zeros(space.n_dofs), np.zeros(space.n_dofs)
-        for index in chosen:
+        chosen, errors = [], []
+        for index in inside[order[first]]:
             found = self.exact(points[index])
             if found is not None:
-                errors[index], weights[index] = found[0] - values[index], 10.0
-        matrix = (space.stiffness(1.0) + scipy.sparse.diags(weights)).tocsr()
-        parts = np.bincount(space.component_of_dof, weights, minlength=space.n_components)
-        if not (parts > 0.0).all():            # a part of the film without an inner point holds no vortex
-            matrix = matrix + scipy.sparse.diags(np.where(parts[space.component_of_dof] > 0.0, 0.0, 1.0))
-        factor = SparseDirectSolver(backend='cpu').factorize_host(matrix.tocsr(), real=True, symmetric=True,
-                                                                  positive_definite=True)
-        return factor.solve_host(weights * errors)
+                chosen.append(index)
+                errors.append(found[0] - values[index])
+        chosen, errors, result = np.array(chosen, dtype=np.int64), np.array(errors), np.zeros(space.n_dofs)
+        for part in np.unique(space.component_of_dof[chosen]):
+            own, here = space.component_of_dof == part, space.component_of_dof[chosen] == part
+            result[own] = smooth_surface(points[chosen[here]] / size, errors[here], points[own] / size)
+        return result
 
     # ---- exact places ----
     def _curvature(self, place, size, length) -> np.ndarray | None:
@@ -611,9 +643,11 @@ class _Search:
             self.notes.append(f'{basins.n_hollows} hollow(s) too shallow to be a trap of their own (about 1 k_B T; at '
                               '0 K 5 % of the trap they lie in) count as part of a deeper trap')
         labels.sort(key=lambda label: basins.lowest[label] - values[basins.passes[label][0]])
+        ends = [(basins.point[label], basins.passes[label][0]) for label in labels]
+        on_map = np.array([[*self.space.dof_points[v], values[v]] for pair in ends for v in pair]).reshape(-1, 6)
         limit = self.owner.largest_number
         if len(labels) > limit:
-            self.notes.append(f'{len(labels)} traps found, only the {limit} deepest are listed (largest_number)')
+            self.warnings.append(f'{len(labels)} traps found, only the {limit} deepest are listed (largest_number)')
             labels = labels[:limit]
         found, names, lost = [], {}, dict.fromkeys(('minimum', 'pass', 'place of its own'), 0)
         for label in labels:
@@ -638,7 +672,7 @@ class _Search:
             else:
                 trap.way_out = f'trap {found.index(names[partner]) + 1}' if partner in names else 'other_trap'
         self._warn(found)
-        return _Analysis(found, values, self.notes)
+        return _Analysis(found, values, on_map, self.notes, self.warnings)
 
     def _trap(self, values, basins, label) -> Trap | str:
         """The refined trap, or what the exact solves do not find."""
@@ -664,23 +698,22 @@ class _Search:
         bend = before - 2.0 * middle + after
         trap.steepest = float(middle - (after - before) ** 2 / (8.0 * bend) if bend < 0.0 else middle)
         level = float(values[start])
-        trap.orbits = self._orbits(values, basins, label, level)
+        stretch = trap.barrier / (level - float(values[basins.point[label]]))        # of the map to the exact depth
+        trap.orbits = tuple(stretch * part for part in self._orbits(values, basins, label, level))
+        trap.walls = stretch * self._rim(values, basins, label)
         trap.hollows = self._hollows(values, basins, label, level)
-        trap.walls = self._rim(values, basins, label)
+        if trap.hollows:
+            trap.hollows = (stretch * trap.hollows[0], *trap.hollows[1:])
         # two points of one element on both sides of the crest lie up to half an element from it
         trap.blur = abs(float(np.linalg.eigvalsh(trap.outlet_curvature)[0])) * high[1][4] ** 2 / 8.0
         return trap
 
     def _warn(self, traps) -> None:
-        solver, texts = self.owner.solver, []
         coarse = [trap for trap in traps if trap.distance < FEW_ELEMENTS * trap.size]
         if coarse:
-            texts.append(f'{len(coarse)} trap(s) are less than {FEW_ELEMENTS:g} mesh elements wide (from the minimum '
-                         f'to the pass {coarse[0].distance:.3g} m): refine the mesh there')
+            self.warnings.append(f'{len(coarse)} trap(s) are less than {FEW_ELEMENTS:g} mesh elements wide (from the '
+                                 f'minimum to the pass {coarse[0].distance:.3g} m): refine the mesh there')
         small = [trap for trap in traps if trap.distance < FEW_THICKNESSES * trap.thickness]
         if small:
-            texts.append(f'{len(small)} trap(s) are narrower than {FEW_THICKNESSES:g} film thicknesses, where the film '
-                         'equation does not hold')
-        self.notes += texts
-        for text in texts:
-            solver.warn_once(text, f'{self.owner.label}: {text}')
+            self.warnings.append(f'{len(small)} trap(s) are narrower than {FEW_THICKNESSES:g} film thicknesses, where '
+                                 'the film equation does not hold')

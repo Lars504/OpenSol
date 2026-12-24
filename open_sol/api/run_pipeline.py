@@ -26,7 +26,7 @@ from ..model.expressions import error_message
 from ..model.schema import Issue, get_registry, node_label, solver_backend
 from ..model.study import (LIVE_UPDATE_PARAM, BuildFailed, Built, LiveFrame, LiveResults, LogEvent, Progress,
                            RunControl, StudyFailed, StudyFinished, StudyStarted, SweepStep, field_meshes,
-                           not_solved_text, release_session, run_study, tick_count_text)
+                           not_solved_text, release_session, run_study, tell_result_warnings, tick_count_text)
 from .common import (_apply_backend, _as_spec, _dft_intensity_stack, _dft_max_intensity, _error_text,
                      _host_field_record, _issue_record, _log_line, _model_file, apply_parameters, cells_text)
 from .results import _LIVE_RESULTS, Results
@@ -603,6 +603,12 @@ def _run_summary(results, outcome, collector, stack_dft):
     # before the dict: their failed digests log warnings, which summary 'warnings' must hold
     sweep_record = None if sweep is None else _sweep_record(sweep, sweep_curve_errors, collector)
     sector_record = None if sectors is None else _sector_record(sectors, collector)
+    if session is not None:   # so do the results themselves; a GUI's log may miss what they told after the run
+        tell_result_warnings(session, data.results)
+        known = {text.rstrip() for text in collector.warnings}
+        for text in [] if session.warning_log is None else session.warning_log.warnings:
+            if text.rstrip() not in known:
+                collector.add_line('warning', text)
     conservation = _conservation(results, outcome, collector)   # may turn the status 'failed': before the dict
     summary = {
         'open_sol_version': __version__,

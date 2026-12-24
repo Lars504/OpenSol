@@ -94,9 +94,9 @@ def _apply_traps(ctx, solver, feature_spec, values, selection):
 def _traps_result(session, solver, traps, feature_spec, options):
     from .vortex_traps import COLUMNS
     _require_solved(solver, feature_spec)
-    rows, notes = traps.table()
+    rows, notes, warnings = traps.table()
     friction, transverse = traps.friction()
-    return _table(COLUMNS, rows, warnings=notes, friction=friction, transverse_friction=transverse)
+    return _table(COLUMNS, rows, notes=notes, warnings=warnings, friction=friction, transverse_friction=transverse)
 
 
 def _require_solved(solver, feature_spec) -> None:
@@ -263,9 +263,12 @@ FLAT_FEATURES = (
                     'time is given: too_shallow (depth < 3 k_B T), no_friction, no_friction_given, no_temperature, '
                     'neither_saddle_nor_ring, no_pass (the energy falls to all sides), loss_unknown, '
                     'practically_for_ever. sense either: both senses alike (no currents around holes). The field '
-                    'vortex_energy shows W of a counter-clockwise quantum. That light traps a vortex this way follows '
-                    'from published parts (energy of a vortex on uneven film, arXiv:0807.0413; push of light on a '
-                    'film), no measurement is known. The times are orders of magnitude: an error of 1 k_B T in the '
-                    'depth is a factor of 3, and the temperature counts as much.',
+                    'vortex_energy (0 without a trap_table) shows W of a counter-clockwise quantum. That light traps a '
+                    'vortex this way follows from published parts (energy of a vortex on uneven film, arXiv:0807.0413; '
+                    'push of light on a film), no measurement is known. The times are orders of magnitude: an error of '
+                    '1 k_B T in the depth is a factor of 3, and the temperature counts as much. Traps alike by '
+                    'symmetry show the error of the mesh: with 2 to 3 element edges from minimum to pass about 1 % in '
+                    'depth, 10 % in orbit_frequency and time_held, 30 % in held_at_least, which counts passes whose '
+                    'heights differ by that error.',
         apply=_apply_traps, result=_traps_result, grids=_GRIDS),
 )

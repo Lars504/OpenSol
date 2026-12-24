@@ -1,7 +1,8 @@
 """CPU self-tests of run progress across a pause: study.run_clock leaves out the time a thread waits paused in
 RunControl.checkpoint (also when cancelled while paused), a paused transient run's Progress wall times and rates
 count running time only while summary wall_time stays the wall clock, and app_state.run_status takes the paused
-time off a sweep's time remaining; registered by study.register."""
+time off a sweep's time remaining; registered by study.register. Warnings of
+computed results reach the run log once (study.tell_result_warnings)."""
 import threading
 import time
 
@@ -74,8 +75,25 @@ def _run_checks(add):
             {'summary_wall_time': wall_time, 'progress_wall_elapsed': last.wall_elapsed})
         add('rate_on_running_time', abs(last.ticks_per_second - rate) <= 0.05 * rate + 1e-9 or last.tick == 0,
             {'ticks_per_second': last.ticks_per_second, 'ticks / wall_elapsed': rate})
+        _late_warning_checks(add, session, events)
     finally:
         release_session(None, session)
+
+
+def _late_warning_checks(add, session, events):
+    """Warnings given while the results of the finished run are fetched: in its log, once."""
+    from .result_views import fetch_feature_results
+    from .study import LogEvent
+    name, solver = next(iter(session.physics.items()))
+    physics, feature, _ = session.summary().feature_results[0]
+    plain = session.feature_result(physics, feature)
+    solver.runtime_warnings.append('a late solver warning')
+    session.feature_result = lambda *key: {**plain, 'warnings': ['a doubt']}
+    for _ in range(2):
+        fetch_feature_results(session, [(physics, feature)])
+    expected = [f"physics '{name}': a late solver warning", f'{physics}.{feature}: a doubt']
+    told = [event.message for event in events if isinstance(event, LogEvent) and event.message in expected]
+    add('told_after_the_run', told == expected, told)
 
 
 def _status_checks(add):
@@ -116,16 +134,70 @@ def _check_progress_pause(_results_by_name):
     return checks.result()
 
 
+def _check_result_warnings(_results_by_name):
+    """Two runs' results of made-up solvers through the log of one study, and their digests."""
+    from types import SimpleNamespace
+
+    from ..io.results_io import result_digest
+    from .study import LogEvent, _WarningLog, tell_result_warnings
+    checks, events = SubChecks(), []
+    log = _WarningLog(events.append)
+    table = {'kind': 'table', 'columns': ['a'], 'units': ['1'], 'rows': [[1.0]]}
+
+    def session(*messages, finished=True):
+        return SimpleNamespace(physics={'film': SimpleNamespace(runtime_warnings=list(messages)),
+                                        'other': SimpleNamespace()}, warning_log=log, run_finished=finished)
+
+    def lines():
+        found = [(event.level, event.message) for event in events]
+        events.clear()
+        return found
+    log(LogEvent('warning', "physics 'film': coarse at 2 m"))
+    log(LogEvent('info', 'thin'))
+    lines()
+    results = {'film.a': {**table, 'warnings': ['thin', 'coarse at 2 m'], 'notes': ['by hand']},
+               'film.b': {**table, 'warnings': ('thin',)}, 'film.c': table}
+    tell_result_warnings(session('late', finished=False), results)
+    checks.add('quiet_during_a_run', lines() == [])
+    tell_result_warnings(session('coarse at 2 m', 'late'), results)
+    found = lines()
+    checks.add('told', found == [('warning', "physics 'film': late"), ('warning', 'film.a: thin'),
+                                 ('info', 'film.a: by hand'), ('warning', 'film.b: thin')], found)
+    results['film.a']['warnings'].append('at the second value')
+    tell_result_warnings(session('late'), results)
+    found = lines()
+    checks.add('once_per_study', found == [('warning', 'film.a: at the second value')], found)
+    checks.add('summary', log.warnings == ["physics 'film': coarse at 2 m", "physics 'film': late", 'film.a: thin',
+                                           'film.b: thin', 'film.a: at the second value'], log.warnings)
+    plain = {'kind': 'table', 'columns': ['a'], 'units': ['1'], 'n_rows': 1, 'rows': [[1.0]]}
+    checks.add('digest', result_digest(results['film.b']) == {**plain, 'warnings': ['thin']})
+    checks.add('plain_digest', result_digest(table) == result_digest({**table, 'warnings': []}) == plain)
+    return checks.result()
+
+
 PROGRESS_SELFTEST_CASES = (
+    SelfTestCase(
+        name='result_warnings',
+        label='Run log: warnings of computed results',
+        description="CPU, inside the check, nothing is solved: 'warnings' and 'notes' of made-up results and the "
+                    'runtime_warnings of their solvers reach the log of a study once each, also over a second sweep '
+                    "value; texts the study has logged are not repeated; a result's digest keeps its warnings and is "
+                    'unchanged without any. error = number of failed sub-checks, tolerance 0.',
+        specs=no_runs,
+        check=_check_result_warnings,
+        backends=('cpu',),
+        max_wall_time=10.0),
     SelfTestCase(
         name='progress_pause',
         label='Run progress: a pause is not run time',
-        description=f'CPU, inside the check: study.run_clock across a RunControl checkpoint paused for {_PAUSE_SECONDS:g} '
-                    f's in a worker thread advances < 0.1 s while the wall clock advances >= {_PAUSE_SECONDS:g} s '
+        description='CPU, inside the check: study.run_clock across a RunControl checkpoint paused for '
+                    f'{_PAUSE_SECONDS:g} s in a worker thread advances < 0.1 s while the wall clock advances >= '
+                    f'{_PAUSE_SECONDS:g} s '
                     '(resumed, and cancelled while paused), an unpaused checkpoint adds no paused time; the '
                     f'transient_heat_sink template paused {_PAUSE_SECONDS:g} s after its first stepping Progress ends '
                     f'with Progress.wall_elapsed >= {_PAUSE_SECONDS:g} s below '
-                    'summary wall_time and ticks_per_second = tick / wall_elapsed (5 %); app_state RunStatus on a '
+                    'summary wall_time and ticks_per_second = tick / wall_elapsed (5 %), and warnings its results give '
+                    'afterwards are in its log once; app_state RunStatus on a '
                     'fake clock gives a sweep the time remaining of the running time (paused spans, closed and open, '
                     'left out). error = number of failed sub-checks, tolerance 0.',
         specs=no_runs,

@@ -126,6 +126,9 @@ templates, describe. Current state, no changelog.
   plus the summary `results_seconds`: the derived values evaluated right after each `_run_built` study and a sweep
   value's `_feature_results` (resonance fits), timed outside `study_seconds`. A new post-study result pass inside the
   study loop is timed into `results_seconds` too (pass the summary to `_feature_results`), else it lands in 'other'.
+- Whoever computes the final results of a session calls `study.tell_result_warnings` after them (sweep values and
+  sectors, the api summary, the GUIs' `fetch_feature_results`): it also logs solver `runtime_warnings` added after the
+  study's last `_SolverWarnings.check`. A text that a logged warning contains is not repeated (`_WarningLog`).
 - `SelfTestCase.backends`: without a usable GPU the check gets the cpu runs only (a cpu-vs-gpu check must cope); with
   none left the variants still judge the case (record `variants_only`, report warning). A check({}) case using cupy
   declares ('gpu',); one comparing both backends itself declares ('cpu', 'gpu') and skips its gpu half by

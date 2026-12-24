@@ -13,8 +13,10 @@ import math
 import numpy as np
 
 from ...core.backend import to_host
+from ...core.constants import K_B
 from ...core.film_scene import (ABSENT, ROUGH, FilmBody, FilmCorner, FilmCurrent, FilmMirror, FilmMovingFlow, FilmPin,
-                                FilmScene, FilmSnapshots, FilmVortex, FilmWave, wave_direction)
+                                FilmScene, FilmSnapshots, FilmTrap, FilmVortex, FilmVortexEnergy, FilmWave,
+                                wave_direction)
 from ...core.solver_base import ResultNotSolved
 from .laws import CIRCULATION_QUANTUM
 from .vortex_pinning import FREE, SURFACE
@@ -566,9 +568,71 @@ def film_corners(solver, positions, changes=()) -> list:
 
 
 # ---- the scene ----
-def film_scene(solver, title='', vortex_history=None) -> FilmScene:
+# ---- traps ----
+def _bottom(points, energy, place, reach) -> np.ndarray:
+    """(2,) minimum of a quadratic fitted to the energy (n,) at the points (n, 2) round the lowest node `place`: those
+    within 0.3 of the way `reach` to the pass, 12 at least. The node itself where the fit has no minimum among them."""
+    away = np.linalg.norm(points - place, axis=1)
+    radius = max(0.3 * reach, np.partition(away, 11)[11])
+    used = away <= radius
+    x, y = ((points[used] - place) / radius).T
+    xx, xy, yy, *slope = np.linalg.lstsq(np.stack([0.5 * x * x, x * y, 0.5 * y * y, x, y, np.ones_like(x)], axis=1),
+                                         energy[used] / K_B, rcond=None)[0][:5]
+    bend = np.array([[xx, xy], [xy, yy]])
+    if np.linalg.eigvalsh(bend)[0] <= 0.0:
+        return place
+    step = -np.linalg.solve(bend, slope)
+    return place + radius * step if np.linalg.norm(step) < 1.0 else place
+
+
+def film_traps(solver) -> tuple:
+    """([FilmTrap], [FilmVortexEnergy]) of the solver's trap_table, from the search it keeps: the traps of the table
+    and, without times, the others of the energy map."""
+    traps, energies, rows = [], [], {}
+    table = solver.vortex_traps
+    if table is None:
+        return traps, energies
+    from .vortex_traps import COLUMNS, film_temperature
+    points, friction = solver.static_space.dof_points, table.friction()[0]
+    senses = {'either': 0, 'counter_clockwise': 1, 'clockwise': -1}
+    for row in table.table()[0]:
+        row = dict(zip((name for name, _ in COLUMNS), row))
+        rows.setdefault(senses[row['sense']], []).append(row)
+    for sense, found in table.analyses().items():
+        places, lows = found.on_map[:, :2], found.on_map[:, 2]
+        reach = 0.5 * np.linalg.norm(found.on_map[:, 3:5] - places, axis=1)
+        single, bottom = np.arange(len(places)) >= table.largest_number, math.nan  # the others: refined, or not found
+        for row in rows.get(sense, []):
+            place = np.array([row['x'], row['y']])
+            away = np.linalg.norm(places - place, axis=1)
+            single &= away > reach
+            if row['trap'] == 1:
+                bottom = float(lows[away.argmin()])
+            traps.append(FilmTrap(
+                _placed('planar', place), _placed('planar', np.array([row['pass_x'], row['pass_y']])), row['depth'],
+                row['temperature'], sense, row['way_out'], row['trap'], row['time_held'], row['held_at_least'],
+                row['escape'], friction))
+        warm = film_temperature(solver) if single.any() else None
+        for x, y, low, pass_x, pass_y, high in found.on_map[single]:
+            node = np.linalg.norm(points - (x, y), axis=1).argmin()
+            place = _bottom(points, found.energy_map, np.array([x, y]), math.hypot(pass_x - x, pass_y - y))
+            traps.append(FilmTrap(_placed('planar', place), _placed('planar', np.array([pass_x, pass_y])),
+                                  float(high - low), float(warm[node]), sense))
+        energies.append(FilmVortexEnergy(sense, found.energy_map, bottom, list(found.notes)))
+    return sorted(traps, key=lambda trap: (not trap.number, -trap.depth)), energies
+
+
+def film_light(space, patterns) -> np.ndarray | None:
+    """(n,) light of all light_pattern.LightPattern on the film over its largest value; None without one."""
+    if not patterns:
+        return None
+    light = _nodal(space, sum(pattern.strength(space) * pattern.shape(space)[0] for pattern in patterns))
+    return np.maximum(light, 0.0) / light.max()
+
+
+def film_scene(solver, title='', vortex_history=None, light_patterns=()) -> FilmScene:
     """FilmScene of a solved film solver; vortex_history: the vortex_motion.VortexHistory to draw paths from (None: that
-    of a run in time). ResultNotSolved before a solve."""
+    of a run in time); light_patterns: the LightPattern on the film. ResultNotSolved before a solve."""
     if solver._profile is None:
         raise ResultNotSolved(f'{solver.label}: the picture of the film needs a solve first')
     space, notes = solver.static_space, []
@@ -601,6 +665,7 @@ def film_scene(solver, title='', vortex_history=None) -> FilmScene:
             history = solver.vortices.history
         vortices, pins, currents, moving = _planar_vortices(solver, history, notes)
     corners = film_corners(solver, positions, changes)
+    traps, vortex_energies = film_traps(solver)
     speeds = np.asarray(solver.sound_speed())[~space.free_surface]
     scene = FilmScene(
         kind=KINDS[kind], positions=positions, cells=cells, free_surface=free,
@@ -608,7 +673,9 @@ def film_scene(solver, title='', vortex_history=None) -> FilmScene:
         azimuthal_order=int(solver.azimuthal_order), bodies=film_bodies(solver, mirrors), waves=waves,
         snapshots=snapshots, flow=flow, moving_flow=moving,
         critical_speed=float(speeds.min()), vortices=vortices, pins=pins,
-        currents=currents, corners=corners, mirrors=mirrors, title=title, notes=notes)
+        currents=currents, traps=traps, vortex_energies=vortex_energies, light=film_light(space, light_patterns),
+        light_heating_left_out=bool(light_patterns) and solver.film_heat.surface_temperature is None,
+        corners=corners, mirrors=mirrors, title=title, notes=notes)
     for wave in scene.waves:
         wave.direction, wave.direction_text = wave_direction(scene, wave)
     return scene

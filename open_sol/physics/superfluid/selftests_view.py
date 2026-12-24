@@ -8,7 +8,7 @@ import numpy as np
 
 from ...model.schema import SelfTestCase
 from ...model.selftest_helpers import SubChecks
-from . import selftests, selftests_corners, selftests_nonlinear, selftests_vortices
+from . import selftests, selftests_corners, selftests_nonlinear, selftests_traps, selftests_vortices
 from .selftests import _PHYSICS, _SPHERE_RADIUS, _THICKNESS, _column
 from .selftests_vortices import _HOLE, _MIDDLE, _PLACE, _QUANTA, _RADIUS, CIRCULATION_QUANTUM
 
@@ -150,8 +150,9 @@ def _check_waves(results_by_name):
 
 # ---- superfluid_film_view_vortices ----
 def _vortex_specs():
-    specs = selftests_vortices._flow_specs()
-    return {name: specs[name] for name in ('disk', 'ring')}
+    specs, traps = selftests_vortices._flow_specs(), selftests_traps._ring_specs()['ring']
+    next(feature for feature in traps.physics[0].features if feature.name == 'traps').params['largest_number'] = 2
+    return {**{name: specs[name] for name in ('disk', 'ring')}, 'traps': traps}
 
 
 def _add_moving(checks, scene, vortex, middle):
@@ -178,6 +179,41 @@ def _add_moving(checks, scene, vortex, middle):
         error = np.linalg.norm(velocity[seen, :2] - exact[seen], axis=1)
         worst = max(worst, float(np.sqrt(np.mean(error ** 2) / np.mean((exact[seen] ** 2).sum(axis=1)))))
     checks.add_error('moving_flow', worst, 3e-2)
+
+
+def _check_traps(checks, results):
+    """Four equal traps between bright spots, two of them in the table: places, depths and light."""
+    scene, table = _scene(results), results.result(_PHYSICS, 'traps')
+    checks.add('traps_found', len(scene.traps) == 4 and sorted(trap.number for trap in scene.traps) == [0, 0, 1, 2]
+               and len(scene.vortex_energies) == 1, [trap.number for trap in scene.traps])
+    listed, energy = {trap.number: trap for trap in scene.traps if trap.number}, scene.vortex_energies[0]
+    for row in table['rows']:
+        row = dict(zip(table['columns'], row))
+        trap = listed[row['trap']]
+        found = [*trap.position[:2], *trap.pass_position[:2], trap.depth, trap.depth_over_heat, trap.time_held]
+        exact = [row[name] for name in ('x', 'y', 'pass_x', 'pass_y', 'depth', 'depth_over_kt', 'time_held')]
+        checks.add_error(f"trap_{row['trap']}", float(np.abs(np.divide(found, exact) - 1.0).max()), 1e-9)
+    depth, middle = listed[1].depth, 0.5 * selftests_traps._RING_BOX
+    checks.add_error('traps_equal', max(abs(trap.depth / depth - 1.0) for trap in scene.traps), 0.1)
+    turn = [np.angle(np.exp(4j * (math.atan2(trap.position[1] - middle, trap.position[0] - middle) - math.pi / 8.0)))
+            for trap in scene.traps]                     # dark where 4 phi = pi / 2
+    checks.add_error('traps_in_the_dark', float(np.abs(turn).max()) / 4.0, 4e-2)
+    node = np.linalg.norm(scene.positions - listed[1].pass_position, axis=1).argmin()
+    checks.add_relative('energy_at_the_pass', float(energy.energy[node]) - energy.bottom, depth, 0.15)
+    x, y = (scene.positions[:, axis] - middle for axis in (0, 1))
+    ring = np.exp(-((np.hypot(x, y) - selftests_traps._FENCE) / selftests_traps._FENCE_WIDTH) ** 2)
+    light = ring * (1.0 - selftests_traps._CONTRAST * np.sin(4.0 * np.arctan2(y, x)))
+    inside = np.hypot(x, y) < 0.95 * selftests_traps._RING_R
+    checks.add_error('light', float(np.abs(scene.light - light / light.max())[inside].max()), 5e-2)
+    text, trap = scene.holding_text(listed[1]), listed[1]
+    checks.add('holding_text', text.startswith('holds a vortex for about ') and scene.light_heating_left_out
+               and text.endswith(' at friction 1e-6, without heating by the light'), text)
+    out = trap.pass_position - trap.position
+    checks.add('inside_the_trap', scene.trap_holding(trap.position + 0.5 * out, 1) is trap
+               and scene.trap_holding(trap.position + 0.2 * out, -1) is trap)
+    checks.add('outside_the_trap', all(scene.trap_holding(place, 1) is None for place in (
+        [middle, middle], [middle + 0.97 * selftests_traps._RING_R, middle], [math.nan, math.nan])))
+    _add_storage(checks, 'traps', scene)
 
 
 def _check_vortices(results_by_name):
@@ -208,6 +244,7 @@ def _check_vortices(results_by_name):
     exact = _QUANTA * CIRCULATION_QUANTUM / (2.0 * math.pi * distance[inside])
     checks.add_error('ring_flow', float(np.sqrt(np.mean((speed / exact - 1.0) ** 2))), 2e-2)
     _add_storage(checks, 'ring', scene)
+    _check_traps(checks, results_by_name['traps'])
     return checks.result()
 
 
@@ -222,6 +259,7 @@ VIEW_CASES = (
     SelfTestCase(
         'superfluid_film_view_vortices', 'Superfluid film: picture data of vortices and currents',
         'Place, sign and path of a vortex on a disk and the flow along it against the image vortex; quanta, '
-        'circulation, middle, radius and flow of a current around a hole; storage.',
+        'circulation, middle, radius and flow of a current around a hole; traps between bright spots of light, their '
+        'depths, the vortex energy and the light; storage.',
         _vortex_specs, _check_vortices),
 )

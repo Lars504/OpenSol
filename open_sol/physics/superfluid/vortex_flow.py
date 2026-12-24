@@ -38,6 +38,7 @@ and RingFlow (the part of such a flow that is uniform around the axis, on an out
 # The first two are the residual of the solve in the rows it leaves out; divided by int w_j (Lobatto rule) and
 # averaged over an edge they give the speed there more evenly than the one-sided gradient of rho, and their sum over a
 # line is exactly its circulation. The logarithms are read at the middle of the edge.
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -53,6 +54,8 @@ CURVE_REACH = 0.1              # the exact curve corrects a nearest edge point b
 POINT_CORE = 1e-9              # x l: keeps a quadrature point on top of a vortex finite
 AXIS_REACH = 1e-9              # x the largest radius: an end of an outline film this close to the axis lies on it
 _CHUNK = 2 ** 21               # point - source pairs per vectorised block
+_BLOCK = 2 ** 14               # the same per block of the load of every solve: fits the processor cache
+CELL_POINTS = 64               # points per cell in which the nearest edges are looked for together
 _TWO_PI = 2.0 * np.pi
 
 
@@ -174,14 +177,13 @@ class FilmEdges:
         lengths = (along ** 2).sum(axis=1)
         best = np.empty(len(points), dtype=np.int64)
         nearest = np.empty_like(points)
-        size = max(1, _CHUNK // len(along))
-        for start in range(0, len(points), size):
-            block = points[start:start + size, None]
-            t = np.clip(((block - self._starts) * along).sum(axis=-1) / lengths, 0.0, 1.0)
-            closest = self._starts + t[..., None] * along                                       # (b, segments, 2)
+        for rows, near in self._close_segments(points):
+            block, first, way = points[rows, None], self._starts[near], along[near]
+            t = np.clip(((block - first) * way).sum(axis=-1) / lengths[near], 0.0, 1.0)
+            closest = first + t[..., None] * way                                                # (b, segments, 2)
             index = ((block - closest) ** 2).sum(axis=-1).argmin(axis=1)
-            best[start:start + size] = self._edge_of_segment[index]
-            nearest[start:start + size] = closest[np.arange(len(index)), index]
+            best[rows] = self._edge_of_segment[near[index]]
+            nearest[rows] = closest[np.arange(len(index)), index]
         curvature = np.zeros(len(points))
         ids = np.where(self.curved[best], self.mesh.edge_curve[self.edges[best]], -1)
         for number in np.unique(ids[ids >= 0]):
@@ -196,6 +198,28 @@ class FilmEdges:
             inside = (u / curve.a) ** 2 + (v / curve.b) ** 2 < 1.0
             curvature[own] = np.where(inside, 1.0, -1.0) / curve.curvature_radius(parameters)
         return np.linalg.norm(points - nearest, axis=1), nearest, self.loop_of_edge[best], curvature
+
+    def _close_segments(self, points):
+        """Blocks (rows of points, segments that can be the nearest of them): all segments for a few points, else per
+        square cell of points those not farther from its middle than the nearest one + its diagonal."""
+        every, size = np.arange(len(self._starts)), max(1, _CHUNK // len(self._starts))
+        if len(points) <= CELL_POINTS:
+            yield np.arange(len(points)), every
+            return
+        low = points.min(axis=0)
+        side = math.sqrt(float(np.ptp(points, axis=0).max()) ** 2 * CELL_POINTS / len(points)) or 1.0
+        cells = np.floor((points - low) / side).astype(np.int64)
+        number = cells[:, 0] * (int(cells[:, 1].max()) + 1) + cells[:, 1]
+        order = np.argsort(number, kind='stable')
+        along = self._ends - self._starts
+        lengths = (along ** 2).sum(axis=1)
+        for rows in np.split(order, np.flatnonzero(np.diff(number[order])) + 1):
+            apart = low + (cells[rows[0]] + 0.5) * side - self._starts
+            t = np.clip((apart * along).sum(axis=1) / lengths, 0.0, 1.0)
+            away = np.linalg.norm(apart - t[:, None] * along, axis=1)
+            near = np.flatnonzero(away <= away.min() + 1.5 * side)                              # diagonal 1.42 sides
+            for start in range(0, len(rows), size):
+                yield rows[start:start + size], near
 
     def enclosing(self, points) -> np.ndarray:
         """Bool (n, loops): the point lies inside the closed line."""
@@ -319,7 +343,7 @@ class FlowSolution:
         """(n, 2) [m/s] superfluid velocity that carries each vortex (module header "Motion"), core radius a0 [m]."""
         flow = self.flow
         thickness, slope = flow.at_points(self.elements, self.reference)                        # D, grad D
-        rest_slope = flow.interpolate(flow.nodal_slope(self.rest), self.elements, self.reference)
+        rest_slope = flow.slope_at(self.rest, self.elements, self.reference)
         values, gradients = self._others()
         root = np.sqrt(thickness)[:, None]
         slope_psi = rest_slope + root * gradients + values[:, None] * slope / (2.0 * root)
@@ -334,7 +358,7 @@ class FlowSolution:
         thickness, slope = flow.at_points(elements, reference)
         values, gradients = _logarithms(points, self.sources, self.coefficients, flow.length, np.zeros(len(self.sources)))
         root = np.sqrt(thickness)[:, None]
-        slope_psi = (flow.interpolate(flow.nodal_slope(self.rest), elements, reference) + root * gradients
+        slope_psi = (flow.slope_at(self.rest, elements, reference) + root * gradients
                      + values[:, None] * slope / (2.0 * root))
         return turned(slope_psi / thickness[:, None])
 
@@ -400,6 +424,9 @@ class FilmFlow:
         self.root = np.sqrt(local)                                                              # sqrt(D) (m, q)
         self.root_slope = (np.zeros(local.shape + (2,)) if self.uniform else
                            space.gradients_at_quadrature(thickness) / (2.0 * self.root)[..., None])
+        inverse, along = 1.0 / self.root, self.root_slope / local[..., None]
+        self._tables = (space.points[..., 0].ravel(), space.points[..., 1].ravel(), inverse.ravel(),
+                        along[..., 0].ravel(), along[..., 1].ravel())       # x, y, D^-1/2, -grad D^-1/2 of _slope_load
         self._gradients = nodal_gradient_matrices(space)
         self._thickness_slope = np.zeros((space.n_dofs, 2)) if self.uniform else self.nodal_slope(thickness)
         self.stiffness = space.stiffness(1.0 / local)
@@ -438,6 +465,13 @@ class FilmFlow:
     def nodal_slope(self, field) -> np.ndarray:
         """(n_dofs, 2) continuous gradient of a film field."""
         return np.stack([matrix @ field for matrix in self._gradients], axis=1)
+
+    def slope_at(self, field, elements, reference) -> np.ndarray:
+        """(n, 2) `nodal_slope` of a film field at points, computed in their elements only."""
+        from ...fem.elements import lagrange_values
+        dofs, basis = self.space.element_dofs[elements], lagrange_values(self.space.order, reference)
+        return np.stack([(basis * (matrix[dofs.ravel()] @ field).reshape(dofs.shape)).sum(axis=1)
+                         for matrix in self._gradients], axis=1)
 
     def at_points(self, elements, reference) -> tuple:
         """(D (n,), grad D (n, 2)) at points."""
@@ -496,15 +530,19 @@ class FilmFlow:
 
     def _slope_load(self, sources, coefficients, roots) -> np.ndarray:
         """-sum_p c_p int [(D^-1/2 - D_p^-1/2) grad ln r_p - ln(r_p / l) grad D^-1/2] . grad w dA."""
-        shape = self.root.shape
-        points = self.space.points.reshape(-1, 2)
-        cores = np.full(len(sources), POINT_CORE * self.length)
-        values, gradients = _logarithms(points, sources, coefficients, self.length, cores)
-        shifted = _logarithms(points, sources, coefficients * roots, self.length, cores)[1]
-        inverse = 1.0 / self.root
-        vector = (inverse[..., None] * gradients.reshape(shape + (2,)) - shifted.reshape(shape + (2,))
-                  + (values.reshape(shape) * inverse ** 2)[..., None] * self.root_slope)
-        return -self.space.gradient_load(vector)
+        x, y, inverse, along_x, along_y = self._tables
+        reach, count = (POINT_CORE * self.length) ** 2, len(sources)
+        vector_x, vector_y = np.empty(len(x)), np.empty(len(x))
+        size = max(256, _BLOCK // count)
+        for start in range(0, len(x), size):
+            own = slice(start, start + size)
+            apart_x, apart_y = x[own] - sources[:, :1], y[own] - sources[:, 1:]                 # (s, n)
+            squares = np.maximum(apart_x ** 2 + apart_y ** 2, reach)
+            swirl = coefficients[:, None] * (inverse[own] - roots[:, None]) / squares
+            values = 0.5 * (coefficients @ np.log(squares) - 2.0 * coefficients.sum() * np.log(self.length))
+            vector_x[own] = (swirl * apart_x).sum(axis=0) + values * along_x[own]
+            vector_y[own] = (swirl * apart_y).sum(axis=0) + values * along_y[own]
+        return -self.space.gradient_load(np.stack([vector_x, vector_y], axis=-1).reshape(self.root_slope.shape))
 
 
 # ---- outline: the part of a flow that is uniform around the axis ----

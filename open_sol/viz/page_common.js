@@ -430,9 +430,9 @@ function drawHeading(c) {
 }
 function drawColorbar(c, { lo, hi, logScale, label, unit, stops, named = false, beyond = [false, false] }) {
   // the bar of the limits [lo, hi], its name (label, unit) and colour stops; home = the Plot settings place; dragged
-  // like the other MOVABLE parts (its offset is relative to that home); beyond: [values below lo, above hi], a pointed end
+  // like the other MOVABLE parts (its offset is relative to that home); beyond: [values below lo (true or a colour), above hi], a pointed end
   const where = fig.colorbar;
-  MOVABLE.colorbar.box = null;
+  MOVABLE.colorbar.box = MOVABLE.colorbar.inked = null;
   if (where === 'off') return;
   const px = pixelRatio, W = canvas.width, H = canvas.height, pad = PAD * px, B = barMetrics(), F = B.F, gap = 0.6 * F;
   const decadeTicks = logScale && Math.floor(Math.log10(hi) + 1e-9) - Math.ceil(Math.log10(lo) - 1e-9) >= 1;
@@ -459,7 +459,7 @@ function drawColorbar(c, { lo, hi, logScale, label, unit, stops, named = false, 
     const gradient = c.createLinearGradient(x0, 0, x0 + length, 0);
     stops.forEach((s, i) => gradient.addColorStop(i / (stops.length - 1), s));
     c.fillStyle = gradient; c.fillRect(x0, barY, length, B.thick); c.strokeRect(x0, barY, length, B.thick);
-    if (beyond[0]) point(x0, barY + 0.5 * B.thick, -1, 0, stops[0]);
+    if (beyond[0]) point(x0, barY + 0.5 * B.thick, -1, 0, beyond[0] === true ? stops[0] : beyond[0]);
     if (beyond[1]) point(x0 + length, barY + 0.5 * B.thick, 1, 0, stops[stops.length - 1]);
     c.fillStyle = themeColors.axisText; c.textAlign = 'left'; c.textBaseline = 'top';
     c.fillText(name, x0, y0);
@@ -484,7 +484,7 @@ function drawColorbar(c, { lo, hi, logScale, label, unit, stops, named = false, 
   const gradient = c.createLinearGradient(0, y1, 0, y0);
   stops.forEach((s, i) => gradient.addColorStop(i / (stops.length - 1), s));
   c.fillStyle = gradient; c.fillRect(barX, y0, B.thick, length); c.strokeRect(barX, y0, B.thick, length);
-  if (beyond[0]) point(barX + 0.5 * B.thick, y1, 0, 1, stops[0]);
+  if (beyond[0]) point(barX + 0.5 * B.thick, y1, 0, 1, beyond[0] === true ? stops[0] : beyond[0]);
   if (beyond[1]) point(barX + 0.5 * B.thick, y0, 0, -1, stops[stops.length - 1]);
   c.fillStyle = themeColors.axisText; c.textAlign = right ? 'left' : 'right'; c.textBaseline = 'top';
   let widest = 0;
@@ -499,6 +499,8 @@ function drawColorbar(c, { lo, hi, logScale, label, unit, stops, named = false, 
     widest = Math.max(widest, c.measureText(T.text).width);
   }
   c.stroke();
+  const used = B.thick + B.tick + widest + 2 * F;                              // width with words on it, of the box' own
+  MOVABLE.colorbar.inked = right ? [left, y0, left + used, y1] : [left + B.width - used, y0, left + B.width, y1];
   c.save();
   c.translate(tickX + dir * (B.tick + 0.3 * F + widest + 0.9 * F), 0.5 * (y0 + y1));   // right after the widest label
   c.rotate(-Math.PI / 2); c.textAlign = 'center'; c.textBaseline = 'middle';

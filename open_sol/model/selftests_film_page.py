@@ -14,8 +14,10 @@ from .selftest_helpers import SubChecks
 
 
 def _check_page(_results):
+    from ..core.constants import K_B
     from ..viz import film_viewer
-    from ..viz.film_scene import FilmCorner, FilmMovingFlow, synthetic_disk, synthetic_sphere
+    from ..viz.film_scene import (FilmCorner, FilmMovingFlow, FilmTrap, FilmVortexEnergy, synthetic_disk,
+                                  synthetic_sphere)
     checks = SubChecks()
 
     def decoded(text, dtype):
@@ -64,6 +66,25 @@ def _check_page(_results):
     checks.add('places of its vortices', moving['positions'][1][1] == [None] * 3
                 and np.allclose(np.array(moving['positions'][1][0]) * scale, path[1]), str(moving['positions']))
 
+    refused('energy without traps', 'no traps', view={'show': 'energy'})
+    radius = 0.5 * scene.size()                # per sense a bowl in its half of the film, 4 K at the pass
+    centers = [np.array([side * 0.5 * radius, 0.0, 0.0]) for side in (1, -1)]
+    bowls = [4.0 * ((scene.positions - center)[:, :2] ** 2).sum(axis=1) / (0.25 * radius) ** 2 for center in centers]
+    bottom = 5.0 * K_B
+    trapped = dataclasses.replace(
+        scene, light=np.linspace(0.0, 1.0, n), light_heating_left_out=True,
+        traps=[FilmTrap(center, center + [0.0, 0.25 * radius, 0.0], 4.0 * K_B, 0.5, sense=sense, way_out='outer_edge',
+                        number=number, friction=1e-6, **({'time_held': 3600.0, 'escape': 'heat'} if number else {}))
+               for center, sense, number in zip(centers, (1, -1), (1, 0))],
+        vortex_energies=[FilmVortexEnergy(sense, bottom + K_B * bowl, bottom) for sense, bowl in zip((1, -1), bowls)])
+    page = film_viewer.film_page_data(trapped, figure={'view': {'show': 'energy', 'trap': 2}})
+    kelvin = [decoded(energy['kelvin'], '<f4') for energy in page['energies']]
+    checks.add_error('energy of a vortex', max(np.abs(a - b).max() / b.max() for a, b in zip(kelvin, bowls)), 1e-6)
+    checks.add('traps', [(trap['number'], trap['map'], round(trap['over_heat'], 9), bool(trap['text']))
+                         for trap in page['traps']] == [(1, 0, 8.0, True), (0, 1, 8.0, False)], str(page['traps']))
+    checks.add('time held says what it leaves out', page['traps'][0]['text'].endswith('without heating by the light'),
+               page['traps'][0]['text'])
+
     refused('unknown setting', 'axis_font', axis_font=3)
     refused('unknown view setting', 'colour', view={'colour': 'wave'})
     refused('wave that is not there', 'waves [1]', view={'wave': 7})
@@ -104,7 +125,8 @@ FILM_PAGE_SELFTEST_CASES = (
         description='CPU checks of viz.film_viewer on made-up scenes (no model run, no picture): the written page is '
                     'one file without outside addresses whose data give back the positions, cells, thickness (1e-6), '
                     'the wave, the run in time and the flow of moving vortices (int16, 1e-4), the vortices, depth and '
-                    'rise of a corner; a film above the node limit keeps real nodes, its area to 20 % and says so; '
+                    'rise of a corner, the energy of a vortex over its place and the traps; a film above the node '
+                    'limit keeps real nodes, its area to 20 % and says so; '
                     'unknown settings, a wave that is not there and values out of range are refused. error = number '
                     'of failed sub-checks, tolerance 0.',
         specs=lambda: {},

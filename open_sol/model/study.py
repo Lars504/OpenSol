@@ -304,6 +304,7 @@ def run_study(spec, emit, control, build=None, service=None, on_session=None):
     """Build `spec` (once per sweep value), run its StudyType and emit events; errors become StudyFailed (a GPU OOM
     also closes the session). Returns the last built Session still alive or None; never closes one it did not build."""
     wall_start = time.perf_counter()
+    emit = warning_log = _WarningLog(emit)
     latest_session = None
     build_seconds_total = 0.0   # every build of the study (sweep values, refinement levels, parity sectors)
     build_stage_seconds_total = {}   # build ledger stage -> wall seconds summed over every build
@@ -313,6 +314,7 @@ def run_study(spec, emit, control, build=None, service=None, on_session=None):
         nonlocal latest_session, build_seconds_total, builds
         latest_session = session
         if session is not None:
+            session.warning_log = warning_log
             build_seconds_total += session.build_seconds
             builds += 1
             for owner, seconds in (session.build_memory or {}).get('seconds', ()):
@@ -916,6 +918,7 @@ def _run_built(session, spec, registry, emit, control, service):
         raise ValueError(f"study type '{study_type.name}' has no run function")
     values = resolve_values(study_type.params, spec.study.settings, session.parameters)
     session.keep_solutions = control.keep_solutions
+    session.run_finished = False
     solvers_at_start = _solver_records(session)   # counter-timed work done at build (a factorisation in finalize)
     session.phase_memory = {}   # this run's measured_phase records
     study_start = time.perf_counter()
@@ -967,6 +970,8 @@ def _run_built(session, spec, registry, emit, control, service):
                'parameters': {name: float(value) for name, value in session.parameters.items()}}
     summary.update(additions)
     summary['time_check'] = _time_check(session, summary, emit)
+    session.run_finished = True
+    tell_result_warnings(session, {})   # what the solvers added while the derived values were computed
     return summary
 
 
@@ -1056,6 +1061,7 @@ def _collected_feature_results(session, emit, reported):
                 reported.add(key)
                 emit(LogEvent('warning', f'sweep: result {key} is not available ({_failure_message(exc)}); it is left '
                                          'out of the sweep table (further values not reported)'))
+    tell_result_warnings(session, results)
     return results
 
 
@@ -2913,6 +2919,59 @@ class _SolverWarnings:
             for message in solver.runtime_warnings[n_logged:]:
                 self._emit(LogEvent('warning', f"physics '{name}': {message}"))
             self._runtime_logged[name] = (solver, len(solver.runtime_warnings))
+
+
+class _WarningLog:
+    """emit callback of one run_study: passes every event on and remembers the messages, so that what the computed
+    results of its sessions have to say is told once (tell_result_warnings)."""
+
+    def __init__(self, emit):
+        self._emit = emit
+        self._messages = {}       # message -> level, but for those of tell()
+        self._told = {}           # lines of tell() -> level: equal texts of two results are two lines
+
+    def __call__(self, event):
+        if isinstance(event, LogEvent) and self._messages.get(event.message) != 'warning':
+            self._messages[event.message] = event.level
+        self._emit(event)
+
+    @property
+    def warnings(self) -> list:
+        return [text for lines in (self._messages, self._told) for text, level in lines.items() if level == 'warning']
+
+    def _holds(self, level, text) -> bool:
+        """True when a message holds the text already (level 'warning': a warning)."""
+        return any(text in message for message, told in self._messages.items() if level != 'warning' or told == level)
+
+    def tell_solver(self, name, text) -> None:
+        """A runtime warning of a physics, unless the study has logged it."""
+        line = f"physics '{name}': {text}"
+        if line not in self._messages and not self._holds('warning', text):
+            self(LogEvent('warning', line))
+
+    def tell(self, level, source, text) -> None:
+        """A text of the result `source`, unless a message holds it."""
+        line = f'{source}: {text}'
+        if line not in self._told and not self._holds(level, text):
+            self._told[line] = level
+            self._emit(LogEvent(level, line))
+
+
+def tell_result_warnings(session, results) -> None:
+    """Into the run log, each text once per run_study: the runtime_warnings of the solvers that the study has not
+    logged (added while results were computed), then 'physics.feature: text' of the 'warnings' (what may make a
+    result wrong) and, as info, the 'notes' of {'physics.feature': result dict}. Nothing after a build or during a run,
+    whose results are not final."""
+    log = session.warning_log
+    if log is None or not session.run_finished:
+        return
+    for name, solver in session.physics.items():
+        for message in list(getattr(solver, 'runtime_warnings', ())):
+            log.tell_solver(name, message)
+    for key, result in results.items():
+        for level, entry in (('warning', 'warnings'), ('info', 'notes')):
+            for text in result.get(entry) or ():
+                log.tell(level, key, text)
 
 
 class _FixedPointMonitor:

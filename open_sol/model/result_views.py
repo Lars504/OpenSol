@@ -207,7 +207,9 @@ def feature_fetcher(session):
 def fetch_feature_results(session, keys):
     """{(physics, feature): 1D result dict (dft_fields: metadata only) or error text} of the given features (worker
     thread); one failing feature does not hide the others (its 'Type: message' text is listed by the panel); a result
-    the study does not solve for (ResultNotSolved) is a table holding the reason."""
+    the study does not solve for (ResultNotSolved) is a table holding the reason. After a run the warnings of the
+    results go into its log (study.tell_result_warnings)."""
+    from .study import tell_result_warnings   # it imports this module
     results = {}
     for physics, feature in keys:
         try:
@@ -217,6 +219,8 @@ def fetch_feature_results(session, keys):
                                            'rows': [[feature, str(exc)]]}
         except Exception as exc:   # noqa: BLE001 - any failure of one feature is its listed error text
             results[(physics, feature)] = f'{type(exc).__name__}: {exc}'
+    tell_result_warnings(session, {f'{physics}.{feature}': result for (physics, feature), result in results.items()
+                                   if isinstance(result, dict)})
     return results
 
 

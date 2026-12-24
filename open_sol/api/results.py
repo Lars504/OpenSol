@@ -414,8 +414,8 @@ class Results(ResultsPages):
     def _figure_jobs(self, series=None, vectors=None):
         """[(figure stem, render(path))] of every figure of a run (api.run figures=True, CLI show --figures): saved
         fields and feature results (a helium film: one per picture, which stand for the fields of a film on an
-        outline or 3D faces), derived_series, the sweep overlays, spread_<derived
-        value> per histogram of a parameter study, derived_<plot> per derived curve plot,
+        outline or 3D faces and for the vortex energy where there are traps), derived_series, the sweep overlays,
+        spread_<derived value> per histogram of a parameter study, derived_<plot> per derived curve plot,
         <key>_vs_<x> per table curve, curve_<name> per line curve, a 3D run's scene_3d; series (CLI --series): only
         that series of the xy results and sweep overlays that have it; vectors (CLI --vectors): 'streamlines' /
         'arrows' over every field figure with an in-plane vector (api.pages.flow_plan), the others plain."""
@@ -425,9 +425,11 @@ class Results(ResultsPages):
                          and flow_plan(self.spec, key, available, any_type=True) is not None else None
                          for key in data.fields}
         curves = [] if self.spec is None else self.spec.analytic_curves
-        on_faces = {key.partition('.')[0] for key, result in data.results.items()   # films on an outline or 3D faces:
-                    if result.get('kind') == 'film_view'                            # their cells give no picture
-                    and FilmScene.from_arrays(result['scene']).kind in ('outline', 'surface')}
+        films = {key.partition('.')[0]: FilmScene.from_arrays(result['scene']) for key, result in data.results.items()
+                 if result.get('kind') == 'film_view'}
+        replaced = {key for key in data.fields if (film := films.get(key.partition('.')[0])) is not None and (
+            film.kind in ('outline', 'surface')                                     # its cells give no picture
+            or film.traps and key.endswith('.vortex_energy'))}                      # film_view_traps has its colours
         line_curves = [curve for curve in curves if curve.target == 'line'
                        and (self.session is not None or curve.snapshot is not None)]
         table_plots = list(dict.fromkeys(   # (result key, x column) of the curves on a table result, in curve order
@@ -438,7 +440,7 @@ class Results(ResultsPages):
         xy_with_series = {key for key, result in data.results.items()
                           if series and result.get('kind') == 'xy' and series in result.get('series', {})}
         return ([(key, lambda path, key=key: self._field_figure(key, path, vectors=field_vectors[key]))
-                 for key in data.fields if key.partition('.')[0] not in on_faces]
+                 for key in data.fields if key not in replaced]
                 + [(key, lambda path, key=key: self._result_figure(
                     key, path, series=series if key in xy_with_series else None))
                    for key, result in data.results.items() if result.get('kind') != 'film_view']

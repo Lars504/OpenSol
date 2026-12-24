@@ -858,5 +858,10 @@ A new accepted sync joins this list.
   thickness itself); `from_arrays` gives the thickness back as float64.
 - `FilmCorner.rise` is the mean rise of the round surface, per wave, in the unit and phase of `eta`: the solver's change of the
   cross-section over the length of the arc, some 100 times the film beside it, so it never fits the scale of a wave.
+- `vortex_energies` drops to 0 at the outer edge, some 100 times the depth of a trap below it: colours start at `bottom`
+  (the deepest trap) and end a few depths above. `energy_of(trap)` is the map of its sense: there are two where a current
+  round a hole tells the senses apart. `traps` with `number` 0 are read off that map only: estimates,
+  no time held. The map is some 10 % off in depth, so heights in a picture come from the map alone, numbers from the table.
+  Say a time held with `holding_text(trap)`: it names the friction and, with `light_heating_left_out`, the missing heat.
 - `wave_direction` needs a `middle`: the axis, or a planar film about as wide as long. Elsewhere it says 'standing' when eta
   has one phase and otherwise nothing: '' is no statement, not "standing".

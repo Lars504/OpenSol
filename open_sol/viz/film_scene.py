@@ -6,13 +6,13 @@ import math
 import numpy as np
 
 from ..core.film_scene import (ABSENT, FREE, KINDS, MASS_NOTE, PATTERNS, ROUGH, FilmBody, FilmCorner, FilmCurrent,
-                               FilmMirror, FilmMovingFlow, FilmPin, FilmScene, FilmSnapshots, FilmVortex, FilmWave,
-                               wave_direction, wave_values)
+                               FilmMirror, FilmMovingFlow, FilmPin, FilmScene, FilmSnapshots, FilmTrap, FilmVortex,
+                               FilmVortexEnergy, FilmWave, wave_direction, wave_values)
 
 __all__ = ['ABSENT', 'FREE', 'KINDS', 'MASS_NOTE', 'PATTERNS', 'ROUGH', 'FilmBody', 'FilmCorner', 'FilmCurrent',
-           'FilmMirror', 'FilmMovingFlow', 'FilmPin', 'FilmScene', 'FilmSnapshots', 'FilmVortex', 'FilmWave',
-           'wave_direction', 'wave_values', 'surface_points', 'turned', 'turned_cells', 'synthetic_disk',
-           'synthetic_sphere']
+           'FilmMirror', 'FilmMovingFlow', 'FilmPin', 'FilmScene', 'FilmSnapshots', 'FilmTrap', 'FilmVortex',
+           'FilmVortexEnergy', 'FilmWave', 'wave_direction', 'wave_values', 'surface_points', 'turned',
+           'turned_cells', 'synthetic_disk', 'synthetic_sphere']
 
 # One look for figures and page: light to dark = thin to thick, blue - grey - red = trough - rest - crest; the two
 # turning senses differ in colour and in shape (circle '+', square '-').
@@ -20,6 +20,9 @@ THICKNESS_COLORS = ('#e3f0fd', '#b6d5f8', '#84b9f3', '#519ced', '#257de0', '#175
 WAVE_COLORS = ('#0e3d7e', '#257de0', '#84b9f3', '#efefef', '#f4a09a', '#dc3c3d', '#8a1420')
 SPEED_COLORS = ('#f6f7f9', '#dde1e7', '#bfc6d0', '#9aa4b2', '#727e8f', '#4c5868', '#28313d')   # vortex marks stand out
 BULK_COLOR = '#056670'           # helium in bulk (holes full of it): far beyond every scale, so a colour of no scale
+ENERGY_COLORS = ('#21124f', '#46338a', '#7462b8', '#a99cd8', '#d9d2f0', '#faf8ff')     # of a vortex: dark holds it
+ENERGY_BELOW = '#b4b6b9'         # below the deepest trap: where the film ends, no trap
+LIGHT_COLOR = '#eda400'          # bright spots of a light_pattern
 VORTEX_COLORS = {1: '#f47230', -1: '#00a888'}
 VORTEX_SHAPES = {1: 'circle', -1: 'square'}
 VORTEX_TURNS = {1: 'counter-clockwise', -1: 'clockwise'}         # seen from the helium (from +z on an outline)

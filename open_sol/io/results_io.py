@@ -162,7 +162,14 @@ def field_digest(record):
 def result_digest(result, max_intensity=None):
     """Compact digest of a feature-result dict per kind (builtin numbers, None if not computable; unknown: kind, keys);
     xy, flux and far-field power statistics skip non-finite values; dft_fields max_intensity: the argument, else from
-    'intensity_all'."""
+    'intensity_all'. A result with 'warnings' keeps their texts."""
+    digest = _kind_digest(result, max_intensity)
+    if result.get('warnings'):
+        digest['warnings'] = [str(text) for text in result['warnings']]
+    return digest
+
+
+def _kind_digest(result, max_intensity):
     kind = result.get('kind')
     if kind == 'timeseries':
         times = _float_vector(result['t'])

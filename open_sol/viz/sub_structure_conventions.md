@@ -60,6 +60,10 @@ plot, imports of `viz.common` / `DARK_CMAPS`, canvas cell edges) live in the gui
 - Text is ASCII (um, g0/2pi) like all figures here. A sheet is 4.6 inches wide with no text under `TEXT` = 9 pt (6.2 pt at
   8 cm width); a wider sheet needs larger text. Axes are placed in the shares of the picture's own height (`room`);
   `_Sheet.save` adds heading, facts, legend and captions above and below it, so they never run into the picture.
+- `film_view_traps` replaces the field figure of `vortex_energy` (`Results._figure_jobs`), whose own range hides the traps.
+  Contours of its enlargement cover only the hollow round the trap (`_around`): at the edge the energy falls through every
+  level again. `ENERGY_BELOW` is a colour of no scale, so that this rim does not look like a trap.
+- Moving vortices that stay within `SHORT_WAY` of the film are drawn in a window (`_window`) with a small map.
 - Marks and arrows are sized in points (`_points`, after the limits of the axes are set), not in shares of the film.
 - Helium in a corner wears the last colour of a thickness, in a wave the colour of its own rise, which clips; how far beyond
   the bar it goes stands under the bar.
@@ -191,6 +195,13 @@ plot, imports of `viz.common` / `DARK_CMAPS`, canvas cell edges) live in the gui
 - `bendLifts` tilts the lift of nodes next to an inner corner of an outline, so the lifted films of its walls do not
   cross; it depends on the drawn height, so `setLift` rebuilds the film meshes.
 - A mirror image turns a vortex round: marks and arrows of an image take the sign times the image's determinant.
+- Traps of vortices (`_traps` in film_viewer.py; everything of it is hidden without `FilmScene.traps`): energies arrive in
+  K above `bottom`, -1e9 where not known, and reach the shader through the slot of the flow speed (`setWave`), so no flow
+  is drawn or read there. Limits and marks follow film_figure (`TRAP_RANGE`, `BRIGHT`, `SHORT_WAY`): page and PNG agree.
+  The time held is only ever `FilmScene.holding_text`; a trap with number 0 is called an estimate wherever it is named.
+- A close look (`fly`, `look`; it opens so when the vortices stay within `SHORT_WAY`
+  and no height changes) aims at a part of the film: what is sized by `SIZE` must follow `sizeShown()` there,
+  words get a `plate`, particles stay near it (`flowPart`).
 - A view setting (`figure['view']`) is checked in film_viewer.py (`VIEW_*`, `_view_fits`), read into `state` / `cam` by
   the page and written by `currentView`: change the three together.
 

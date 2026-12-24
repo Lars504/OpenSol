@@ -340,7 +340,9 @@ no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); fil
 - A refusal of a model that could still be computed goes through `core.model_check` (`ModelCheck.refuse`, in
   validation `schema.refusal_issue`) and so has an override: its message says what the overridden run computes and what
   is unreliable in it. A plain exception only where nothing can be computed (model sub file "Overridable refusals").
-  A run that is merely approximate warns (`ModelCheck.warn`, a 'warning' Issue), whatever the override. Limits of a
+  A run that is merely approximate warns (`ModelCheck.warn`, a 'warning' Issue), whatever the override. A feature result
+  puts what may make it wrong in its 'warnings' (texts), mere information in its 'notes': `study.tell_result_warnings`
+  tells them once in the run log and summary, so a result callback logs nothing itself. Limits of a
   Param: `min` / `max` where nothing can be computed beyond, `soft_min` / `soft_max` + `soft_consequence` where it can.
 - Source slot writers: every CouplingType declares `writes(vctx, spec)` (schema comment); validate allows one
   overwriting writer per (target, slot) or several contributors of one kind and one every, summed by one SlotSum per

@@ -171,7 +171,8 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
 - A vortex in a minimum of its energy W circles AGAINST its own sense (x' = -M grad W, `vortex_traps.mobility`), and it is
   drawn to thin film with the logarithm of the length of the dent, not of the film: a ripple k has ln(2 / (k a0)) - 0.577.
 - `trap_table` reads the whole static thickness (light, substrate, fountain pressure of a coupled heat physics) and describes one
-  vortex alone. Its numbers come from exact solves; the field `vortex_energy` is an estimate corrected at some places.
+  vortex alone. Its numbers come from exact solves; the field `vortex_energy` is an estimate
+  corrected at some places by a smooth surface (a membrane has a dent at every place, deeper than a trap).
 - Escape by heat: Langer's rate alone is far too fast at small friction (loss per orbit << k_B T): `time_held` has the factor
   P Y(loss / (P k_B T)) for P passes about as low (they share the loss), `held_at_least` has P only. A round trap has a ring of
   passes, not a saddle: own formula, by friction only. Low walls between the passes: a time at small friction only.
@@ -373,6 +374,8 @@ values when called, never at registration.
 - What a film gains in future (a new source of flow, a new body of helium) is invisible until `film_scene` fills the matching
   part of the scene. Leave out what the solver does not know and say so in `notes`; how something is drawn is for the
   picture to say, not for `notes`.
+- `film_traps` reads what `VortexTraps.analyses` keeps; the search never runs a second time for a picture. Traps of its
+  map that the exact solves did not find are left out.
 - Moving vortices: `moving_flow` holds the flow at up to 32 recorded moments (`_flow_moments`: equal steps of the way,
   and both sides of every catch, release, loss). The history names vortices by number (row number - 1), the scene lists only
   those that ever show. `VortexHistory.quanta_of` has the first quanta of each; `_quanta_at` replays unequal pairs.

@@ -309,6 +309,8 @@ def _check_ring(results_by_name):
                  for phi in (0.0, math.pi / 4.0))
     checks.add_relative('distance', float(np.hypot(x, y).mean()), float(low.x), 2e-2)
     checks.add_relative('depth', float(depth.mean()), float(high.fun - low.fun), 3e-2)
+    own = results.session.physics[_PHYSICS].vortex_traps.analyses()[0].on_map
+    checks.add_error('depths_of_the_map', float(np.abs((own[:, 5] - own[:, 2]) / depth.mean() - 1.0).max()), 0.1)
     # both neighbours count: held_at_least = exp(B / kT) / (2 x orbit frequency) for little friction, but for the
     # errors h of the map between the two passes, exp(-h / kT), and the walls towards the middle and the edge
     bound = np.exp(column('depth_over_kt').astype(float)) / (2.0 * column('orbit_frequency').astype(float))

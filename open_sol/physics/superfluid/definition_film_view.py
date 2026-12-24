@@ -22,16 +22,19 @@ def set_up(ctx, solver, physics_spec, values) -> None:
 
 
 def _result(session, solver, runtime, feature_spec, options) -> dict:
+    from .definition_light import PATTERN_FEATURE
     from .definition_vortices import MOTION_FEATURE
     from .film_view import film_scene
     name = next(name for name, own in session.physics.items() if own is solver)
     physics_spec = session.spec.physics_by_name(name)
-    history = None
+    history, light = None, []
     for feature in physics_spec.features:
-        motion = session.features.get((name, feature.name))
-        if feature.type == MOTION_FEATURE and motion is not None:
-            history = motion.history(solver)
-    scene = film_scene(solver, title=session.spec.title or name, vortex_history=history)
+        runtime = session.features.get((name, feature.name))
+        if feature.type == MOTION_FEATURE and runtime is not None:
+            history = runtime.history(solver)
+        elif feature.type == PATTERN_FEATURE and runtime is not None:
+            light.append(runtime)
+    scene = film_scene(solver, title=session.spec.title or name, vortex_history=history, light_patterns=light)
     return {'kind': FILM_VIEW, 'scene': scene.to_arrays()}
 
 

@@ -197,6 +197,8 @@ class Session:
         self.live_selections = {}           # physics -> SelectedSolution it shows now (studies note each select)
         self.build_seconds = float(build_seconds)
         self.warnings = list(warnings)
+        self.warning_log = None             # study._WarningLog of the run_study that built it (None: built alone)
+        self.run_finished = False           # the results are those of a finished run (study._run_built)
         self._renderers = {}
         self._access = None                 # this view's FieldAccess (the `access` property; display caches inside)
         self.domain_map = domain_map(spec, parameters)   # geometry.DomainMap: Cartesian, polar or spherical window

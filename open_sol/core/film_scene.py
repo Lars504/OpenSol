@@ -1,6 +1,6 @@
-"""What a picture of a helium film shows: FilmScene (the film, its waves, snapshots, flow, vortices, corners and the
-solid under it) as plain arrays in SI units, filled by the film physics, stored with the results, drawn by the print
-figures and the film page (viz.film_scene holds the looks). numpy only."""
+"""What a picture of a helium film shows: FilmScene (the film, its waves, snapshots, flow, vortices, their traps,
+corners and the solid under it) as plain arrays in SI units, filled by the film physics,
+stored with the results, drawn by the print figures and the film page (viz.film_scene holds the looks). numpy only."""
 # Frames. Every point is (3,) [m]:
 #   'strip'    1D film: positions (x, 0, 0), helium towards +z, cells (t, 2) segments; the solid lies below z = 0.
 #   'planar'   film in the drawing plane: positions (x, y, 0), helium towards +z, cells (t, 3) triangles.
@@ -19,9 +19,12 @@ figures and the film page (viz.film_scene holds the looks). numpy only."""
 # feature in the model): {'kind': 'film_view', 'scene': to_arrays()}, on live and loaded runs alike:
 # FilmScene.from_arrays(result['scene']). A sweep keeps the scene of its last value only.
 import json
+import math
 from dataclasses import dataclass, field
 
 import numpy as np
+
+from .constants import K_B
 
 # What holds a vortex: nothing, the rough surface, it is not there; >= 0: the pin of that index in FilmScene.pins.
 FREE, ROUGH, ABSENT = -1, -2, -3
@@ -96,6 +99,58 @@ class FilmPin:
 
 
 @dataclass
+class FilmTrap:
+    """A place where the film holds a vortex (a minimum of its energy) and the lowest pass out of it."""
+    position: np.ndarray
+    pass_position: np.ndarray
+    depth: float                                 # [J] energy at the pass less that in the trap
+    temperature: float                           # [K] of the film there
+    sense: int = 0                               # holds +1 counter-clockwise, -1 clockwise, 0 both alike
+    way_out: str = ''                            # behind the pass: 'outer_edge', 'hole 1', 'trap 2', 'other_trap'
+    number: int = 0                              # row of the trap_table (of its sense); 0: read off the energy map, so
+                                                 # depth (some 10 % off) and places are estimates
+    time_held: float | None = None               # [s] mean time until heat drives the vortex out, None: not known
+    held_at_least: float | None = None           # [s] a safe lower limit of it
+    escape: str = ''                             # the trap_table's word for how it gets out, or why no time is given
+    friction: float | None = None                # mutual friction the times rest on, None: not given
+
+    @property
+    def depth_kelvin(self) -> float:
+        return self.depth / K_B
+
+    @property
+    def depth_over_heat(self) -> float:
+        """depth / (k_B T), inf at 0 K."""
+        return self.depth / (K_B * self.temperature) if self.temperature > 0.0 else math.inf
+
+    @property
+    def time_text(self) -> str:
+        """'holds a vortex for about 4.1 hours'; '' for a trap only read off the map. For pictures:
+        FilmScene.holding_text, which says what the time rests on."""
+        if self.escape == 'practically_for_ever':
+            return 'holds a vortex practically for ever'
+        if self.time_held is not None:
+            return f'holds a vortex for about {_long_time(self.time_held)}'
+        if self.held_at_least is not None:
+            return f'holds a vortex for at least {_long_time(self.held_at_least)}'
+        return {'too_shallow': 'too shallow to hold a vortex against heat',
+                'no_friction': 'time held not known without friction',
+                'no_friction_given': 'time held not known: no friction is given'}.get(
+                    self.escape, 'time held not known' if self.number else '')
+
+
+@dataclass
+class FilmVortexEnergy:
+    """Energy of the flow of one vortex over the place where it sits, of the film at rest without other vortices: it is
+    lowest in a trap, and a vortex moves along its lines. energy (n,) [J], nan where it is not known; it drops to 0 at
+    the outer edge, where the vortex leaves the film. bottom [J]: at the deepest trap, nan without one."""
+    sense: int                                   # of the vortex; 0: the same for both senses
+    energy: np.ndarray
+    bottom: float = math.nan
+    notes: list = field(default_factory=list)    # of the trap_table, for the pictures of the traps
+
+
+@dataclass
 class FilmCurrent:
     """A persistent current around a hole or an axis: quanta > 0 counter-clockwise seen from the helium (+z)."""
     text: str
@@ -166,6 +221,11 @@ class FilmScene:
     vortices: list = field(default_factory=list)
     pins: list = field(default_factory=list)
     currents: list = field(default_factory=list)
+    traps: list = field(default_factory=list)    # with a trap_table: its own, deepest first, then those of the map
+    vortex_energies: list = field(default_factory=list)     # one, or one per sense where a current tells them apart
+    light: np.ndarray | None = None              # (n,) light_pattern: |E|^2 over its largest value
+    light_heating_left_out: bool = False         # light, but no heat physics coupled: absorbed light warms the film,
+                                                 # which can undo the traps, and nothing here contains that
     corners: list = field(default_factory=list)
     mirrors: list = field(default_factory=list)
     title: str = ''
@@ -195,6 +255,9 @@ class FilmScene:
         expect('cells', self.cells, (len(self.cells), corners))
         expect('free_surface', self.free_surface, (len(self.cells),))
         expect('flow', self.flow, (n, 3))
+        expect('light', self.light, (n,))
+        for energy in self.vortex_energies:
+            expect('vortex energy', energy.energy, (n,))
         if not len(self.cells) or self.cells.min() < 0 or self.cells.max() >= n:
             raise ValueError('film scene: cells are empty or name nodes that do not exist')
         if not (np.isfinite(self.positions).all() and np.isfinite(self.thickness).all()):
@@ -264,6 +327,48 @@ class FilmScene:
         sides = corners[:, 1:] - corners[:, :1]
         return corners, 0.5 * np.abs(sides[:, 0, 0] * sides[:, 1, 1] - sides[:, 0, 1] * sides[:, 1, 0])
 
+    def energy_of(self, trap) -> FilmVortexEnergy:
+        """The vortex energy the trap is a minimum of."""
+        return next(energy for energy in self.vortex_energies if energy.sense == trap.sense)
+
+    def holding_text(self, trap) -> str:
+        """trap.time_text with what it rests on: 'holds a vortex for about 7.8 hours at friction 2e-6, without heating
+        by the light'; '' for a trap only read off the map."""
+        text = trap.time_text
+        if trap.friction and text.startswith('holds'):
+            text += f' at friction {trap.friction:.3g}'.replace('e-0', 'e-')
+        return text + ', without heating by the light' * bool(text and self.light_heating_left_out)
+
+    def pass_energy(self, trap) -> float:
+        """[J] of the vortex energy at the pass of the trap, on the map (a table depth differs by some 10 %)."""
+        return float(self.energy_of(trap).energy[np.linalg.norm(self.positions - trap.pass_position, axis=1).argmin()])
+
+    def trap_holding(self, place, quanta) -> FilmTrap | None:
+        """The trap a vortex at place (2 | 3,) sits in: on the map its energy is below that of the pass, in one hollow
+        with the trap. Of the film at rest, without the pull of other vortices."""
+        place = np.asarray(place, dtype=np.float64)[:2]
+        near = [trap for trap in self.traps if trap.sense in (0, np.sign(quanta))]
+        if not near or not np.isfinite(place).all():
+            return None
+        trap = min(near, key=lambda own: np.linalg.norm(own.position[:2] - place))
+        points, energy, top = self.positions[:, :2], self.energy_of(trap).energy, self.pass_energy(trap)
+        low = np.nan_to_num(energy, nan=np.inf) < top
+        cells, inside = self.cells[low[self.cells].any(axis=1)], np.zeros(len(points), dtype=bool)
+        inside[np.linalg.norm(points - trap.position[:2], axis=1).argmin()] = True
+        while True:                                                          # grow over the neighbours below the pass
+            grown = inside.copy()
+            grown[cells[inside[cells].any(axis=1)]] = True
+            grown &= low | inside
+            if (grown == inside).all():
+                break
+            inside = grown
+        cells = cells[inside[cells].any(axis=1)]
+        first, second, third = points[cells].transpose(1, 0, 2)
+        share = np.linalg.solve(np.stack([second - first, third - first], axis=2), (place - first)[..., None])[..., 0]
+        share = np.column_stack([1.0 - share.sum(axis=1), share])            # of the corners of each cell
+        cell = share.min(axis=1).argmax()
+        return trap if share[cell].min() > -1e-6 and share[cell] @ energy[cells[cell]] < top else None
+
     def size(self) -> float:
         """Largest extent of the film [m], of the whole turned body for an outline."""
         span = np.ptp(self.positions, axis=0)
@@ -280,6 +385,8 @@ class FilmScene:
         header = {'version': FORMAT_VERSION, **{name: getattr(self, name) for name in _PLAIN}}
         if self.flow is not None:
             arrays['flow'] = np.asarray(self.flow, dtype=np.float32)
+        if self.light is not None:
+            arrays['light'] = np.asarray(self.light, dtype=np.float32)
         for group, names in _LISTS.items():
             header[group] = [_pack(item, f'{group}_{i}_', names, arrays) for i, item in enumerate(getattr(self, group))]
         if self.snapshots is not None:                # the change alone: a wave of 1 fm is lost in a float32 thickness
@@ -297,10 +404,10 @@ class FilmScene:
         if header.pop('version') != FORMAT_VERSION:
             raise ValueError('film scene: stored by another version of the program; run the model again')
         entries = {name: arrays[name] for name in ('positions', 'cells', 'normals', 'thickness', 'free_surface')}
-        entries['flow'] = arrays['flow'] if 'flow' in arrays else None
+        entries.update({name: arrays[name] if name in arrays else None for name in ('flow', 'light')})
         for group, names in _LISTS.items():
             entries[group] = [_TYPES[group](**item, **_unpack(f'{group}_{i}_', names, arrays))
-                              for i, item in enumerate(header.pop(group))]
+                              for i, item in enumerate(header.pop(group, []))]
         if 'snapshots_times' in arrays:
             entries['snapshots'] = states = FilmSnapshots(**_unpack('snapshots_', _SNAPSHOT_ARRAYS, arrays))
             states.thickness = states.thickness + np.asarray(entries['thickness'], dtype=np.float64)
@@ -309,19 +416,29 @@ class FilmScene:
         return cls(**header, **entries)
 
 
-_PLAIN = ('kind', 'azimuthal_order', 'critical_speed', 'title', 'notes')
+_PLAIN = ('kind', 'azimuthal_order', 'critical_speed', 'light_heating_left_out', 'title', 'notes')
 _TYPES = {'bodies': FilmBody, 'waves': FilmWave, 'vortices': FilmVortex, 'pins': FilmPin, 'currents': FilmCurrent,
-          'corners': FilmCorner, 'mirrors': FilmMirror}
+          'corners': FilmCorner, 'mirrors': FilmMirror, 'traps': FilmTrap, 'vortex_energies': FilmVortexEnergy}
 _LISTS = {'bodies': {'positions': np.float64, 'cells': np.int32, 'edges': np.int32},     # array fields: stored type
           'waves': {'eta': np.complex64, 'velocity': np.complex64},
           'vortices': {'position': np.float64, 'normal': np.float64, 'path': np.float64, 'path_times': np.float64,
                        'path_held': np.int32},
           'pins': {'position': np.float64}, 'currents': {'center': np.float64},
           'corners': {'line': np.float64, 'radius': np.float64, 'foot': np.float64, 'sides': np.float32,
-                      'rise': np.complex64}, 'mirrors': {}}
+                      'rise': np.complex64}, 'mirrors': {},
+          'traps': {'position': np.float64, 'pass_position': np.float64}, 'vortex_energies': {'energy': np.float32}}
 _SNAPSHOT_ARRAYS = {'times': np.float64, 'thickness': np.float32, 'velocity': np.float32}
 _MOVING_ARRAYS = {'times': np.float64, 'velocity': np.float32, 'positions': np.float64, 'held': np.int32,
                   'current_quanta': np.int32}
+
+
+def _long_time(seconds) -> str:
+    """'20 ms', '4.1 hours', '300 years'."""
+    for unit, name in ((3.156e7, 'years'), (86400.0, 'days'), (3600.0, 'hours'), (60.0, 'minutes'), (1.0, 's'),
+                       (1e-3, 'ms'), (1e-6, 'us')):
+        if seconds >= 1.5 * unit or name == 'us':
+            value = float(f'{seconds / unit:.2g}')
+            return f'{value:,.0f} {name}' if 10.0 <= value < 1e6 else f'{value:.2g} {name}'
 
 
 def _pack(item, prefix, names, arrays) -> dict:
