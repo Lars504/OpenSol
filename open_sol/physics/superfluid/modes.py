@@ -5,13 +5,18 @@ scipy inside functions."""
 # sigma = 2 pi target x (1 + SHIFT_OFFSET), so a target that is a mode is no singular shift.
 #
 # Constants. For a film part of right_null, x0 = (c, 0) has K x0 = 0: T x0 = -x0 / sigma. For volume_conserved parts
-# c^T rho M eta is 0 for every mode with omega != 0, and T keeps that. With Q = "take the mean of phi^ (and of eta) off
-# every such part", T_Q = Q T Q has the modes' theta unchanged and 0 for the constants (their omega = 0 pair, a uniform
-# potential and a uniform thickness, is a 2 x 2 Jordan block: never handed to the Krylov space). Afterwards the mean of
-# phi^ follows from the 'phi' rows summed over the part: c^T K_phi x = omega c^T rho M (phi^ + a c).
+# c^T rho M eta is 0 for every mode with omega != 0, and T keeps that. With Q = "take the mean of phi^ off every such
+# part by a multiple of x0, the mean of eta by a multiple of e", T_Q = Q T Q has the modes' theta unchanged and 0 for
+# the constants (their omega = 0 pair, x0 and e0 of K e0 = B x0, is a 2 x 2 Jordan block: never handed to the Krylov
+# space). Afterwards the mean of phi^ follows from the 'phi' rows summed over the part:
+# c^T K_phi x = omega c^T rho M (phi^ + a c).
+# sigma > 0: any e does, a mode has no mean of eta to take off; e is a uniform thickness.
 # sigma = 0 (allowed when every constant is taken off both sides): K + one diagonal entry per such part is regular, and
-# solves K x = b exactly for the b of T_Q (c^T b_eta = 0 forces the added term to 0). There +omega and -omega are
-# equally far, so twice as many pairs are asked for.
+# solves K x = b exactly for the b of T_Q (c^T b_eta = 0 forces the added term to 0). Taking a mean phi^ off a mode v
+# changes T v by a multiple of e0, so e must be e0 (_lifted): the thickness change that raises the chemical potential of
+# the part evenly, A^-1 rho M c at rest, uniform only where the restoring force is; with a background flow it has a phi^
+# too. One solve gives e0 of all parts, as no term couples two of them (else refused). +omega and -omega are equally far
+# there, so twice as many pairs are asked for. Further fields need sigma > 0.
 #
 # Completeness. A Krylov space from one start vector sees one vector of an exactly degenerate pair (x / y modes of a
 # disk, equal separate films). After the first solve the span P of all vectors found is locked, (1 - P P^H) T_Q is
@@ -25,6 +30,10 @@ scipy inside functions."""
 # All lie at a distance >= sigma from the target, waves up to about twice its frequency nearer: these are found completely.
 # The search neither asks for ever more pairs once it meets the relaxations nor completes what lies behind the nearest one
 # (crowded: says so).
+#
+# Filled volumes (LinearFilm.extend_potential) make the field 'phi' longer, not the list of fields: everything above
+# holds with c = 1 on the interior dofs of the part too. Their weights in the means are 0 (no capacity), the mean of the
+# surface values is taken off film and interior alike.
 #
 # Mode data for eta scaled so that its largest dof value is 1 m (real there). E = (1/4) x^H K x is the total energy of the
 # peak amplitude 1 m (= (1/2) eta^H A eta at rest) = (1/2) m_eff omega^2 |eta_ref|^2, so
@@ -48,6 +57,7 @@ ZERO_FRACTION = 1e-6           # and x the target: smaller Re omega is a standst
 RELAXATIONS = 40               # so many relaxations found instead of waves end the search for more (further fields)
 MULTIPLET_TOLERANCE = 1e-3     # relative distance of the first mode left out to the last kept: a cut multiplet
 MAX_COMPLETENESS_ROUNDS = 60
+ZERO_LEVEL = 1e-12             # mean of e0 (header) against its absolute mean: below, none
 
 
 @dataclass(frozen=True, eq=False)
@@ -57,10 +67,10 @@ class FilmMode:
     eta: np.ndarray                # (n_dofs,) thickness change [m]
     phi_amplitude: np.ndarray      # (n_dofs,) phi^ [m^2/s]: the potential's phasor is j phi^ (velocity_potential)
     surface_energy: float          # [J] (1/2) eta^H A eta
-    kinetic_energy: float          # [J] (1/2) phi^H L phi^, equal to surface_energy at rest
+    kinetic_energy: float          # [J] (1/2) phi^H L phi^ (+ filled volumes), equal to surface_energy at rest
     total_energy: float            # [J] (1/4) x^H K x
     residual: float                # |K x - omega B x| / (|K x| + |omega B x|), scaled pencil
-    extra: dict = field(default_factory=dict)      # added fields
+    extra: dict = field(default_factory=dict)      # added fields; 'bulk': phi^ at the interior dofs of filled volumes
 
     @property
     def frequency(self) -> float:
@@ -155,6 +165,28 @@ class _Search:
         self._projections = [self._projection(phi, system.phi_parts, system.phi_weights, system.right_null),
                              self._projection(eta, system.eta_parts, system.eta_weights, system.volume_conserved)]
         self.factor = self._factorized(eigen_solver)
+        self.lift = self._lifted() if sigma == 0.0 and system.volume_conserved.any() else None
+
+    def _lifted(self) -> tuple:
+        """(part of every dof, e0 of all volume_conserved parts together, mean thickness 1 on each) at sigma = 0
+        (header)."""
+        system = self.system
+        phi, eta = system.slices['phi'], system.slices['eta']
+        labels = np.concatenate([system.phi_parts, system.eta_parts])
+        entries = system.stiffness.tocoo()
+        if (labels[entries.row] != labels[entries.col])[entries.data != 0.0].any():
+            raise ValueError(f'{self.label}: a term couples film parts that share no helium: the modes need a target '
+                             'frequency > 0')
+        constant = np.zeros(system.size)
+        constant[phi] = system.volume_conserved[system.phi_parts]
+        response = self.factor.solve_host(system.capacity @ constant)
+        _, parts, weights, active = self._projections[1]
+        products = weights * response[eta].real
+        means = np.bincount(parts, products, minlength=len(active))
+        if (np.abs(means) <= ZERO_LEVEL * np.bincount(parts, np.abs(products), minlength=len(active)))[active].any():
+            raise ValueError(f'{self.label}: raising the level of a film part takes no helium (attractive terms cancel '
+                             'its restoring force): the modes need a target frequency > 0')
+        return labels, response / np.where(active, means, 1.0)[labels]
 
     @staticmethod
     def _projection(block, parts, weights, flags) -> tuple:
@@ -174,6 +206,10 @@ class _Search:
                     or not (system.hermitian or system.real)):
                 raise ValueError(f'{self.label}: with damping, a film temperature or a helium reservoir the modes need a '
                                  'target frequency > 0')
+            if system.unrestored.any():
+                raise ValueError(f'{self.label}: nothing restores the level of a film part (its restoring force '
+                                 'vanishes, e.g. the free surface of a filled volume without gravity): the modes need '
+                                 'a target frequency > 0')
             pins = np.array([system.slices['phi'].start + int(np.argmax(system.phi_parts == part))
                              for part in np.flatnonzero(system.right_null)], dtype=np.int64)      # empty at order m >= 1
             entries = np.full(len(pins), float(np.abs(system.stiffness.diagonal()).mean()))
@@ -189,15 +225,24 @@ class _Search:
     def project(self, vector) -> np.ndarray:
         """Q vector (a new array)."""
         result = np.array(vector)
-        for block, parts, weights, active in self._projections:
+        if self.lift is not None:                      # eta by e0, before phi^: e0 may hold a potential (a flow)
+            labels, response = self.lift
+            result = result - self._means(result, self._projections[1])[labels] * response
+        for projection in self._projections[:1 if self.lift is not None else 2]:
+            block, parts, _, active = projection
             if active.any():
-                values = result[block]
-                product = weights * values
-                means = np.bincount(parts, product.real, minlength=len(active))
-                if np.iscomplexobj(product):
-                    means = means + 1j * np.bincount(parts, product.imag, minlength=len(active))
-                result[block] = values - means[parts]
+                result[block] = result[block] - self._means(result, projection)[parts]
         return result
+
+    @staticmethod
+    def _means(vector, projection) -> np.ndarray:
+        """Weighted mean of one block of the vector over each part to treat (0 on the others)."""
+        block, parts, weights, active = projection
+        product = weights * vector[block]
+        means = np.bincount(parts, product.real, minlength=len(active))
+        if np.iscomplexobj(product):
+            means = means + 1j * np.bincount(parts, product.imag, minlength=len(active))
+        return means
 
     def apply(self, vector) -> np.ndarray:
         """T_Q vector."""
@@ -338,7 +383,8 @@ def _mode(system, omega, vector) -> FilmMode:
     values = {name: factor * array for name, array in values.items()}
     eta, phi = values.pop('eta'), values.pop('phi')
     surface = 0.5 * float(np.vdot(eta, film.restoring_matrix @ eta).real)
-    kinetic = 0.5 * float(np.vdot(phi, film.flux_stiffness @ phi).real)
+    flow = np.concatenate([phi, values['bulk']]) if film.extended else phi
+    kinetic = 0.5 * float(np.vdot(flow, film.potential_stiffness @ flow).real)
     own = np.asarray(vector) * factor
     own[system.slices['eta'].stop:] = 0.0               # phi^ and eta only: the film's own energy
     total = 0.25 * float(np.vdot(own, system.stiffness @ own).real)

@@ -4,13 +4,22 @@ separate parts, around edges and corners. Host numpy."""
 # Local dofs a, b, c, then the edges ab, ac, bc (fem.dofs3d.face_entities). With the tangents x_1 = dx/dxi, x_2 = dx/deta
 # and the metric g_ab = x_a . x_b the dual vectors are G^a = sum_b (g^-1)_ab x_b (tangent, G^a . x_b = delta_ab) and
 # dA = |x_1 x x_2| dxi deta. The surface divergence theorem needs no curvature term for tangential fluxes, so the flat
-# weak forms of the space header hold unchanged; the mean curvature of a bent substrate (a constant pressure sigma x
-# curvature, and the film's own weight change with area) is not in them.
+# weak forms of the space header hold unchanged; the curvature energy of the liquid on a bent wall is a term of the film
+# law (laws.SurfaceLaw), fed by `curvatures`: with the outward normal n and b_ab = n . x_ab (second derivatives of the
+# quadratic face, constant on it) the eigenvalues of g^-1 b, > 0 where the wall is concave towards the helium (wall of
+# a hole of radius R: 1 / R, 0; outside of a sphere: -1 / R twice). Flat faces have none, so walls of a mesh without
+# curved elements have none; sharp edges carry none.
 # Edges of the solid share their dofs (two faces, or more where solids touch along an edge: the flux then balances over
 # all of them).
 import numpy as np
 
-from .space import (CURVED_RULE_DEGREE, STRAIGHT_RULE_DEGREE, FilmSpace, checked_order, compressed_dofs, facet_sides)
+from .space import (CURVED_RULE_DEGREE, STRAIGHT_RULE_DEGREE, FilmSpace, checked_order, compressed_dofs, filled_facets,
+                    volume_links)
+
+FLAT_TOLERANCE = 1e-9         # curvature x size of a face below which it is flat (round-off of its midpoints)
+_SECOND_DERIVATIVES = np.array([[4.0, 4.0, 0.0, -8.0, 0.0, 0.0],       # xi xi, xi eta, eta eta of the quadratic basis
+                                [4.0, 0.0, 0.0, -4.0, -4.0, 4.0],
+                                [4.0, 0.0, 4.0, 0.0, -8.0, 0.0]])
 
 
 class SurfaceFilmSpace(FilmSpace):
@@ -29,10 +38,27 @@ class SurfaceFilmSpace(FilmSpace):
         return _face_basis(self.order, flat).reshape(np.shape(reference)[:-1] + (-1,))
 
 
-def surface_film_space(mesh, film_faces, solid_elements, *, order=2, degree=None) -> SurfaceFilmSpace:
+def _principal_curvatures(nodes, normals, g11, g12, g22, determinant) -> np.ndarray:
+    """(k, q, 2) eigenvalues of g^-1 b (module header) of quadratic faces: nodes (k, 6, 3), outward normals (k, q, 3);
+    metric and its determinant (k, q)."""
+    second = np.einsum('sn,knc->ksc', _SECOND_DERIVATIVES, nodes)
+    b11, b12, b22 = np.moveaxis(np.einsum('kqc,ksc->kqs', normals, second), -1, 0)
+    s11, s12 = (g22 * b11 - g12 * b12) / determinant, (g22 * b12 - g12 * b22) / determinant
+    s21, s22 = (g11 * b12 - g12 * b11) / determinant, (g11 * b22 - g12 * b12) / determinant
+    mean = 0.5 * (s11 + s22)
+    spread = np.sqrt(np.maximum((0.5 * (s11 - s22)) ** 2 + s12 * s21, 0.0))       # real: g^-1 b is self-adjoint in g
+    result = np.stack([mean + spread, mean - spread], axis=-1)
+    result[np.abs(result) * determinant[..., None] ** 0.25 < FLAT_TOLERANCE] = 0.0
+    return result
+
+
+def surface_film_space(mesh, film_faces, solid_elements, *, order=2, degree=None,
+                       filled_elements=None) -> SurfaceFilmSpace:
     """SurfaceFilmSpace on film_faces (int mesh faces, e.g. space.exposed_facets(mesh.face_elements, ...)) of a
     TetrahedronMesh; solid_elements: bool per element, the coated solid (exactly one side of every face); degree None:
-    the triangle rule 4, 6 when a film face is curved."""
+    the triangle rule 4, 6 when a film face is curved. filled_elements: bool per element, volumes full of helium;
+    film_faces then hold their free surfaces too (exposed facets of solid | filled), which become free_surface elements,
+    and the parts a volume touches are joined."""
     from ...fem.assembly3d import _face_basis, _face_basis_derivatives
     from ...fem.dofs3d import face_entities
     from ...fem.quadrature3d import triangle_face_rule
@@ -40,7 +66,7 @@ def surface_film_space(mesh, film_faces, solid_elements, *, order=2, degree=None
     faces = np.unique(np.asarray(film_faces, dtype=np.int64))
     if not faces.size:
         raise ValueError('superfluid film: no mesh face carries the film (choose objects with a free surface)')
-    solid, outer = facet_sides(mesh.face_elements, faces, solid_elements)
+    solid, outer, free_surface = filled_facets(mesh.face_elements, faces, solid_elements, filled_elements)
     quadratic = face_entities(mesh, 2, faces)                                # (m, 6): a, b, c, then ab, ac, bc
     face_edges = quadratic[:, 3:] - mesh.n_points
     curved = order == 2 and mesh.curved and bool(mesh.curved_edges()[face_edges].any())
@@ -70,6 +96,14 @@ def surface_film_space(mesh, film_faces, solid_elements, *, order=2, degree=None
     dual = np.stack([(g22[..., None] * first - g12[..., None] * second) / determinant[..., None],
                      (g11[..., None] * second - g12[..., None] * first) / determinant[..., None]], axis=2)
 
+    normals = cross / surface_element[..., None] * outward[:, None, None]
+    curvatures = np.zeros(surface_element.shape + (2,))
+    bent = np.flatnonzero(mesh.curved_edges()[face_edges].any(axis=1)) if mesh.curved else np.empty(0, dtype=np.int64)
+    if bent.size:                                                            # whatever the order of the space
+        curvatures[bent] = _principal_curvatures(
+            np.concatenate([corners[bent], mesh.edge_midpoints[face_edges[bent]]], axis=1), normals[bent], g11[bent],
+            g12[bent], g22[bent], determinant[bent])
+
     is_node = entities < mesh.n_points
     dof_points = np.empty((len(entities), 3))
     dof_points[is_node] = mesh.points[entities[is_node]]
@@ -79,6 +113,7 @@ def surface_film_space(mesh, film_faces, solid_elements, *, order=2, degree=None
     return SurfaceFilmSpace(
         mesh=mesh, order=order, element_dofs=element_dofs, dof_entities=entities, dof_points=dof_points,
         basis=_face_basis(order, bary), derivatives=_face_basis_derivatives(order, bary),
-        weights=0.5 * surface_element * rule_weights, dual_vectors=dual, points=points,
-        normals=cross / surface_element[..., None] * outward[:, None, None], reference_points=bary,
-        element_entities=faces, parent_elements=solid, outer_elements=outer)
+        weights=0.5 * surface_element * rule_weights, dual_vectors=dual, points=points, normals=normals,
+        reference_points=bary, element_entities=faces, parent_elements=solid, outer_elements=outer,
+        free_surface=free_surface, curvatures=curvatures,
+        links=volume_links(mesh.tets, filled_elements, entities, mesh.n_points))

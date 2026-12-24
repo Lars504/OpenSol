@@ -20,6 +20,10 @@ with its integrals, field reads and point evaluation, whatever surface carries t
 # Edges of a film are natural: no flux, dh/dn = 0. Corners of an outline and edges of a solid share their dofs: thickness
 # and potential are continuous and the flux that leaves one side enters the other.
 # Coefficients (`coef`, `density`): a number, (m,) per element or (m, q) per quadrature point, real or complex.
+# Filled volumes. Where a hole is full of helium its free surface (the mouth) belongs to the space as elements with
+# free_surface True: the field there is the height of the surface above the plane of the coated face beside it, one
+# continuous field with the thickness (shared rim dofs), of either sign. A filled volume joins the film parts it touches
+# into one (`links`): one chemical potential, one conserved volume, one constant potential.
 from functools import cached_property
 
 import numpy as np
@@ -40,14 +44,17 @@ class FilmSpace:
     solid; reference_points: the rule in the coordinates `sampling_matrix` takes;
     element_entities (m,): mesh element / cell / edge / face of each film element; parent_elements (m,): mesh element
     whose material carries the film; outer_elements (m,): the one on the vacuum side (-1: the film lies on the element
-    itself); azimuthal_order m; gradient_names: the components of gradients and of vectors given to the integrals."""
+    itself); azimuthal_order m; gradient_names: the components of gradients and of vectors given to the integrals;
+    free_surface (m,) bool: free surfaces of filled volumes (header; their parent_elements hold the helium), no film;
+    links (k, 2) int64: dof pairs whose parts a filled volume joins; curvatures (m, q, 2) [1/m]: principal curvatures of
+    the wall, > 0 where it is concave towards the helium (0 on flat elements)."""
 
     kind = ''                 # 'planar' | 'line' | 'outline' | 'surface'
     gradient_names = ()
 
     def __init__(self, *, order, element_dofs, dof_entities, dof_points, basis, derivatives, weights, dual_vectors,
                  points, normals, reference_points, element_entities, parent_elements, outer_elements=None,
-                 azimuthal_order=0, wavenumber=None, held=None):
+                 azimuthal_order=0, wavenumber=None, held=None, free_surface=None, links=None, curvatures=None):
         self.order = int(order)
         self.element_dofs = np.asarray(element_dofs, dtype=np.int64)
         self.n_dofs = len(dof_entities)
@@ -59,6 +66,17 @@ class FilmSpace:
         self.parent_elements = np.asarray(parent_elements, dtype=np.int64)
         self.outer_elements = (np.full(len(self.element_dofs), -1, dtype=np.int64) if outer_elements is None
                                else np.asarray(outer_elements, dtype=np.int64))
+        self.free_surface = (np.zeros(len(self.element_dofs), dtype=bool) if free_surface is None
+                             else np.asarray(free_surface, dtype=bool))
+        self.links = (np.empty((0, 2), dtype=np.int64) if links is None else np.asarray(links, dtype=np.int64))
+        self.curvatures = (np.broadcast_to(0.0, np.shape(weights) + (2,)) if curvatures is None
+                           else np.asarray(curvatures, dtype=np.float64))
+        if (self.free_surface.shape != (len(self.element_dofs),) or self.links.ndim != 2 or self.links.shape[1] != 2
+                or self.curvatures.shape != np.shape(weights) + (2,)):
+            raise ValueError(f'superfluid film ({self.kind}): free_surface must be (m,), links (k, 2) and curvatures '
+                             f'(m, q, 2), got {self.free_surface.shape}, {self.links.shape}, {self.curvatures.shape}')
+        if self.links.size and not (self.links.min() >= 0 and self.links.max() < self.n_dofs):
+            raise ValueError(f'superfluid film ({self.kind}): links name dofs that do not exist')
         self.azimuthal_order = int(azimuthal_order)
         self.held = np.zeros(self.n_dofs, dtype=bool) if held is None else np.asarray(held, dtype=bool)
         self.pattern = FixedPatternCsr(self.n_dofs, [self.element_dofs])
@@ -94,7 +112,7 @@ class FilmSpace:
 
     @cached_property
     def area(self) -> float:
-        """Film area [m^2] (a 1D model: length x depth)."""
+        """Film area [m^2] (a 1D model: length x depth), free surfaces of filled volumes included."""
         return float(self.weights.sum())
 
     @cached_property
@@ -319,13 +337,33 @@ class FilmSpace:
 
     # ---- connected parts ----
     @cached_property
-    def _components(self) -> tuple:
+    def film_dofs(self) -> np.ndarray:
+        """(n_dofs,) bool: dofs of film elements, the rims of free surfaces included (all without filled volumes)."""
+        found = np.zeros(self.n_dofs, dtype=bool)
+        found[self.element_dofs[~self.free_surface]] = True
+        return found
+
+    @cached_property
+    def _pieces(self) -> tuple:
+        """(number, (n_dofs,) labels) of the parts that share no dof."""
         from scipy.sparse.csgraph import connected_components
         return connected_components(self.from_data(np.ones(self.pattern.nnz)), directed=False)
 
+    @cached_property
+    def _components(self) -> tuple:
+        if not len(self.links):
+            return self._pieces
+        import scipy.sparse
+        from scipy.sparse.csgraph import connected_components
+        count, labels = self._pieces
+        first, second = labels[self.links].T
+        joined = connected_components(scipy.sparse.csr_matrix((np.ones(len(first)), (first, second)),
+                                                              shape=(count, count)), directed=False)
+        return joined[0], joined[1][labels]
+
     @property
     def n_components(self) -> int:
-        """Film parts that share no dof."""
+        """Film parts that share no dof and no filled volume."""
         return int(self._components[0])
 
     @property
@@ -378,6 +416,43 @@ def facet_sides(pairs, facets, solid_elements) -> tuple:
     if wrong:
         raise ValueError(f'superfluid film: {wrong} of the selected facets have the solid on both sides or on neither')
     return np.where(first, chosen[:, 0], chosen[:, 1]), np.where(first, chosen[:, 1], chosen[:, 0])
+
+
+def filled_facets(pairs, facets, solid_elements, filled_elements) -> tuple:
+    """facet_sides of film facets on the solid or on filled volumes (bool per mesh element, None: none), plus (k,) bool:
+    free surfaces (the filled element carries the facet)."""
+    if filled_elements is None:
+        solid, outer = facet_sides(pairs, facets, solid_elements)
+        return solid, outer, None
+    filled, solid = np.asarray(filled_elements, dtype=bool), np.asarray(solid_elements, dtype=bool)
+    if filled.shape != solid.shape or (filled & solid).any():
+        raise ValueError('superfluid film: a mesh element is both solid and filled with helium, or the masks differ in '
+                         'length')
+    inner, outer = facet_sides(pairs, facets, solid | filled)
+    return inner, outer, filled[inner]
+
+
+def volume_links(element_nodes, filled_elements, dof_entities, n_points) -> np.ndarray:
+    """(k, 2) int64 dof pairs that join the film parts one connected filled volume touches. element_nodes (n, 3 | 4):
+    TriangleMesh.triangles / TetrahedronMesh.tets; filled_elements bool per mesh element (None: no links). Elements that
+    share a node are connected and a film dof on a node of the volume touches it, as the Lagrange potential of the
+    volume (volume.BulkPotential) sees it."""
+    if filled_elements is None or not np.any(filled_elements):
+        return None
+    import scipy.sparse
+    from scipy.sparse.csgraph import connected_components
+    cells = np.asarray(element_nodes)[np.asarray(filled_elements, dtype=bool)]
+    nodes, local = np.unique(cells, return_inverse=True)
+    count = len(cells)
+    graph = scipy.sparse.csr_matrix((np.ones(cells.size), (np.repeat(np.arange(count), cells.shape[1]),
+                                                           count + local.reshape(-1))), shape=(count + len(nodes),) * 2)
+    volume_of_node = connected_components(graph, directed=False)[1][count:]
+    dofs = np.flatnonzero(np.isin(dof_entities, nodes) & (dof_entities < n_points))
+    volumes = volume_of_node[np.searchsorted(nodes, dof_entities[dofs])]
+    order = np.argsort(volumes, kind='stable')
+    dofs, volumes = dofs[order], volumes[order]
+    same = volumes[1:] == volumes[:-1]
+    return np.stack([dofs[:-1][same], dofs[1:][same]], axis=1).astype(np.int64)
 
 
 def checked_order(order) -> int:

@@ -306,9 +306,51 @@ def _check_bath(results_by_name):
     return checks.result()
 
 
+def _add_step_waves(checks):
+    """Waves of a uniform film on two halves of 1 um with coefficients alpha and alpha / 10, searched from 0 Hz and from
+    a frequency > 0. Closed form, x from the free end of a half: phi^ = a cos(k x) + b cosh(q x), k^2 and -q^2 the roots
+    K of sigma K^2 + rho f K = (rho omega)^2 / (rho_s d); phi^ and its first three derivatives (flux, eta ~ phi^'', eta')
+    continuous."""
+    from scipy.optimize import brentq
+    from .laws import VanDerWaals
+    from .linear import film_about
+    from .modes import solve_film_modes
+    from .space_curve import line_film_space
+    half, cells, count = 1e-6, 40, 3
+    space = line_film_space(np.linspace(0.0, 2.0 * half, cells + 1))
+    law = VanDerWaals(np.where(space.points[..., 0] < half, _ALPHA, 0.1 * _ALPHA))
+    film = film_about(space, _THICKNESS, law, density=_RHO, superfluid_density=_FRACTION * _RHO, surface_tension=_SIGMA)
+    stiffness = 3.0 * _RHO / _THICKNESS ** 4 * _ALPHA * np.array([1.0, 0.1])
+
+    def mismatch(omega):
+        columns = []
+        for force, side in zip(stiffness, (1.0, -1.0)):
+            root = math.sqrt(force ** 2 + 4.0 * _SIGMA * _RHO * omega ** 2 / (_FRACTION * _THICKNESS))
+            k = math.sqrt(2.0 * _RHO * omega ** 2 / (_FRACTION * _THICKNESS) / (force + root))
+            q = math.sqrt((force + root) / (2.0 * _SIGMA))
+            c, s, t = math.cos(k * half), math.sin(k * half), math.tanh(q * half)
+            columns += [[c, -side * k * half * s, -(k * half) ** 2 * c, side * (k * half) ** 3 * s],
+                        [1.0, side * q * half * t, (q * half) ** 2, side * (q * half) ** 3 * t]]
+        return float(np.linalg.det(np.array(columns)))
+    low, high = _omega(np.array([0.1, count + 1.0]) * math.pi / (2.0 * half))
+    grid = np.linspace(low * math.sqrt(0.1), high, 400)
+    signs = np.sign([mismatch(omega) for omega in grid])
+    expected = [brentq(mismatch, grid[i], grid[i + 1], rtol=1e-12)
+                for i in np.flatnonzero(signs[1:] != signs[:-1])[:count]]
+    found = solve_film_modes(film, 0.0, count).modes
+    omegas = np.array([mode.omega.real for mode in found])
+    above = np.array([mode.omega.real for mode in solve_film_modes(film, 0.25 * omegas[0] / math.pi, count).modes])
+    # quadratic elements: relative error (q h)^4 / 720 of omega^2 for the shortest length 1 / q of the solution
+    tolerance = (2.0 * half / cells) ** 4 * (stiffness[0] / _SIGMA) ** 2 / 1440.0
+    checks.add_error('step_waves', float(np.abs(omegas / expected - 1.0).max()), tolerance)
+    checks.add_error('step_waves_target', float(np.abs(omegas / above - 1.0).max()), 1e-10)
+    checks.add_error('step_waves_residual', max(mode.residual for mode in found), 1e-10)
+
+
 # ---- superfluid_film_static_parts (no runs): two separate line films of lengths 2 and 1 um with coefficients alpha and
 # alpha / 2. A shared volume V settles at one chemical potential, h_i ~ alpha_i^(1/3); separate volumes stay put. A step
 # of the coefficient inside one film keeps the volume and approaches the same ratio far from it.
+# Waves across a step: _add_step_waves.
 def _check_static_parts(results_by_name):
     from .laws import VanDerWaals
     from .linear import film_about
@@ -350,6 +392,7 @@ def _check_static_parts(results_by_name):
         small = line_film_space(np.linspace(0.0, 1e-6, cells + 1))
         return film_about(small, _THICKNESS, VanDerWaals(_ALPHA), density=_RHO, superfluid_density=_FRACTION * _RHO,
                           surface_tension=_SIGMA)
+    _add_step_waves(checks)
     checks.add('few_modes', len(solve_film_modes(film_on(2), 0.0, 6).modes) < 6)
     film = film_on(20)
     modes = solve_film_modes(film, 0.0, 3).modes
@@ -406,8 +449,9 @@ SUPERFLUID_FILM_CASES = (
         'superfluid_film_static_parts', 'Superfluid film: volumes of separate parts, steps and refusals',
         'Two unequal parts with different coefficients: one shared volume gives one chemical potential and h ~ '
         'alpha^(1/3), separate volumes stay separate (1e-9); a step of the coefficient keeps the volume and reaches '
-        '2^(1/3) at the ends; waves keep the volume; fewer waves than asked for on a tiny mesh; a damped search at 0 Hz '
-        'and a complex potential are refused.',
+        '2^(1/3) at the ends; waves across a tenfold step of the coefficient against the matched closed form, the same '
+        '(1e-10) searched from 0 Hz as from above; waves keep the volume; fewer waves than asked for on a tiny mesh; a '
+        'damped search at 0 Hz and a complex potential are refused.',
         no_runs, _check_static_parts),
 )
 

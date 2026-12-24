@@ -1,6 +1,7 @@
 """Plain formulas of a superfluid helium-4 film: the van der Waals film potential (optionally retarded) with its
-derivatives, equilibrium thickness, third-sound speed, dispersion and crossover wavelength. SI numbers or numpy arrays in,
-the same out (broadcast)."""
+derivatives, the same on a bent wall with the curvature energy of the liquid surface (SurfaceLaw), equilibrium
+thickness, third-sound speed, dispersion and crossover wavelength. SI numbers or numpy arrays in, the same out
+(broadcast)."""
 # Film potential (per mass): U'(h) = mu(h) = -(alpha / h^3) / (1 + h / l), alpha = alpha_vdw > 0 [m^5/s^2], l = the
 # retardation length (None: infinite, the plain -alpha / h^3). The retarded form interpolates between h^-3 (h << l) and
 # h^-4 (h >> l); l depends on the substrate and has no default here. With x = h / l:
@@ -12,6 +13,18 @@ the same out (broadcast)."""
 # of the vapour measured from bulk helium at saturation at z = 0. A film exists for V - mu_0 = p > 0.
 # Small waves about h = d with the normal fluid clamped, r = rho_s / rho: omega^2 = r d k^2 (f + sigma k^2 / rho);
 # c3^2 = r d f (= 3 r alpha / d^3 without retardation).
+#
+# Bent wall. kappa_1, kappa_2 = principal curvatures of the solid, > 0 where it is concave towards the helium (wall of
+# a hole of radius R: 1 / R, 0; outside of a sphere: -1 / R, -1 / R). The liquid surface is the parallel surface at
+# distance h, its area per wall area (1 - kappa_1 h) (1 - kappa_2 h). With the film's flat measure (volume = int h dA)
+# the energy per area rho [U + s C], s = sigma / rho, C = ln(1 - kappa_1 h) + ln(1 - kappa_2 h), gives the exact
+# capillary pressure:
+#   C' = -sum k_i,  C'' = -sum k_i^2,  C''' = -2 sum k_i^3,  C'''' = -6 sum k_i^4,   k_i = kappa_i / (1 - kappa_i h).
+# f = U'' + s C'' may be < 0: there the film alone is unstable (hole of radius R: 3 alpha / h^4 < s / (R - h)^2) and
+# only the bending stiffness sigma |grad h|^2 can hold it. mu(h) rises from -infinity and is concave as long as f > 0,
+# so the thin root of mu(h) = mu_0 is approached from below by Newton steps that never pass it.
+# Errors: volume and inertia O(kappa h) (flat measure); U is that of a flat wall (bent: mu grows by the factor
+# 1 + (3/4) (kappa_1 + kappa_2) h).
 import math
 from dataclasses import dataclass
 
@@ -29,6 +42,10 @@ _UNIT_GAUSS = tuple(0.5 * (values + shift) for values, shift in zip(np.polynomia
 #                                                     points and weights on [0, 1]
 
 
+class WallFills(ValueError):
+    """No thin film on a concave wall: the helium closes over it."""
+
+
 def _positive(value, name):
     """value as a float64 array; ValueError unless every entry is finite and > 0."""
     value = np.asarray(value, dtype=np.float64)
@@ -43,6 +60,11 @@ class VanDerWaals:
     arrays that broadcast with the thickness h [m] given to the methods (e.g. (m, 1) per element against (m, q))."""
     alpha: object
     retardation_length: object = None
+    free, bends, support = None, (), 0.0       # as SurfaceLaw: no free surface, a flat wall
+
+    @property
+    def vdw(self):
+        return self
 
     def __post_init__(self):
         object.__setattr__(self, 'alpha', _positive(self.alpha, 'the van der Waals coefficient alpha'))
@@ -142,6 +164,166 @@ class VanDerWaals:
         raise RuntimeError('superfluid film: the retarded equilibrium thickness did not converge')
 
 
+@dataclass(frozen=True, eq=False)
+class SurfaceLaw:
+    """Film potential per mass of a film on a bent wall (module header: U + s C), with the methods of VanDerWaals: vdw
+    the substrate; surface_tension [N/m] (0: no curvature term) and density [kg/m^3] numbers; curvatures (..., 2)
+    [1/m], e.g. FilmSpace.curvatures (m, q, 2) against h (m, q); free (m,) or (m, 1) bool: elements that are the free
+    surface of a filled volume. There h is a height that may be negative, no wall acts and every method returns 0.
+    bends: the kappa_i that are not 0 everywhere; support = s sum max(-kappa_i, 0) [m^2/s^2] >= s C'(h) for every h."""
+    vdw: VanDerWaals
+    surface_tension: float
+    density: float
+    curvatures: object = None
+    free: object = None
+
+    def __post_init__(self):
+        tension, density = float(self.surface_tension), float(self.density)
+        if not (math.isfinite(tension) and tension >= 0.0 and math.isfinite(density) and density > 0.0):
+            raise ValueError(f'superfluid film: need a surface tension >= 0 and a density > 0, got {tension!r}, '
+                             f'{density!r}')
+        free = None if self.free is None else np.asarray(self.free, dtype=bool)
+        if free is not None:
+            free = free[:, None] if free.ndim == 1 else free
+            free = free if free.any() else None
+        bends, support = (), 0.0
+        if self.curvatures is not None and tension > 0.0:
+            curvatures = np.asarray(self.curvatures, dtype=np.float64)
+            if curvatures.shape[-1:] != (2,) or not np.isfinite(curvatures).all():
+                raise ValueError('superfluid film: wall curvatures must be finite, (..., 2), got shape '
+                                 f'{curvatures.shape}')
+            if free is not None:
+                curvatures = np.where(free[..., None], 0.0, curvatures)
+            bends = tuple(curvatures[..., axis] for axis in (0, 1) if curvatures[..., axis].any())
+            if bends:
+                support = tension / density * sum(np.maximum(-kappa, 0.0) for kappa in bends)
+        for name, value in (('surface_tension', tension), ('density', density), ('free', free), ('bends', bends),
+                            ('support', support), ('_s', tension / density)):
+            object.__setattr__(self, name, value)
+
+    @classmethod
+    def on_space(cls, space, vdw, surface_tension, density, curvature=True):
+        """The law of a FilmSpace: with the curvature of its walls (curvature False: without) and its free surfaces; vdw
+        itself where neither exists."""
+        law = cls(vdw, surface_tension, density, space.curvatures if curvature else None, space.free_surface)
+        return law if law.bends or law.free is not None else vdw
+
+    @property
+    def alpha(self):
+        return self.vdw.alpha
+
+    @property
+    def retardation_length(self):
+        return self.vdw.retardation_length
+
+    # ---- pieces ----
+    def _on_film(self, h, other=1.0):
+        """h with `other` in place of the heights of free surfaces."""
+        h = np.asarray(h, dtype=np.float64)
+        return h if self.free is None else np.where(self.free, other, h)
+
+    def _off_free(self, values):
+        return values if self.free is None else np.where(self.free, 0.0, values)
+
+    def _bent(self, h):
+        """[kappa_i / (1 - kappa_i h)]; WallFills where the film reaches the axis of the bend."""
+        terms = []
+        for kappa in self.bends:
+            left = 1.0 - kappa * h
+            if not (left > 0.0).all():
+                raise WallFills('superfluid film: the film on a concave wall is thicker than the radius of its bend: '
+                                'the wall fills')
+            terms.append(kappa / left)
+        return terms
+
+    def bend_fraction(self, h):
+        """Largest kappa_i h: thickness over the radius of the concave bend (<= 0: nowhere concave)."""
+        h = self._on_film(h, 0.0)
+        return np.max([np.broadcast_to(kappa * h, np.broadcast_shapes(kappa.shape, h.shape)) for kappa in self.bends],
+                      axis=0)
+
+    def closing_fraction(self, h, step):
+        """Largest share of the liquid surface's radius of curvature 1 / kappa_i - h that the thickness change `step`
+        takes (<= 0: it recedes)."""
+        step = self._on_film(step, 0.0)
+        return max(float(np.max(bent * step)) for bent in self._bent(self._on_film(h)))
+
+    # ---- U + s C and its derivatives ----
+    def potential_energy(self, h):
+        """U(h) + s C(h) [m^3/s^2]."""
+        h = self._on_film(h)
+        self._bent(h)
+        bent = sum(np.log1p(-kappa * h) for kappa in self.bends)
+        return self._off_free(self.vdw.potential_energy(h) + self._s * bent)
+
+    def chemical_potential(self, h):
+        """mu(h) = U' + s C' [m^2/s^2]."""
+        h = self._on_film(h)
+        return self._off_free(self.vdw.chemical_potential(h) - self._s * sum(self._bent(h)))
+
+    def restoring(self, h):
+        """f = U'' + s C'' [m/s^2], of either sign."""
+        h = self._on_film(h)
+        return self._off_free(self.vdw.restoring(h) - self._s * sum(bent ** 2 for bent in self._bent(h)))
+
+    def third_derivative(self, h):
+        """U''' + s C''' [1/s^2]."""
+        h = self._on_film(h)
+        return self._off_free(self.vdw.third_derivative(h) - 2.0 * self._s * sum(bent ** 3 for bent in self._bent(h)))
+
+    def fourth_derivative(self, h):
+        """U'''' + s C'''' [1/(m s^2)]."""
+        h = self._on_film(h)
+        return self._off_free(self.vdw.fourth_derivative(h) - 6.0 * self._s * sum(bent ** 4 for bent in self._bent(h)))
+
+    def energy_remainder(self, h, step):
+        """Energy at h + step less its tangent at h [m^3/s^2], without cancellation for small steps (C gives ln(1 - w)
+        + w, w = k_i step)."""
+        h, step = self._on_film(h), self._on_film(step, 0.0)
+        total = self.vdw.energy_remainder(h, step)
+        if self.bends:
+            self._bent(h + step)
+            for bent in self._bent(h):
+                w = bent * step
+                series = -w ** 2 * (0.5 + w * (1.0 / 3.0 + w * (0.25 + 0.2 * w)))
+                total = total + self._s * np.where(np.abs(w) < _SERIES_STEP, series, np.log1p(-w) + w)
+        return self._off_free(total)
+
+    def mean_potential_change(self, h, first, last) -> tuple:
+        """VanDerWaals.mean_potential_change of the whole law; the curvature part by 4 Gauss points."""
+        h, first, last = self._on_film(h), self._on_film(first, 0.0), self._on_film(last, 0.0)
+        mean, slope = self.vdw.mean_potential_change(h, first, last)
+        if self.bends:
+            at_rest = self._bent(h)
+            for place, weight in zip(*_UNIT_GAUSS):
+                step = first + place * (last - first)
+                for before, after in zip(at_rest, self._bent(h + step)):
+                    mean = mean - weight * self._s * before * after * step               # k(h + s) - k(h) = k k' s
+                    slope = slope - weight * place * self._s * after ** 2
+        return self._off_free(mean), self._off_free(slope)
+
+    def equilibrium_thickness(self, deficit):
+        """h [m] of the thin film with mu(h) = -deficit [m^2/s^2] (may be < 0 on a convex wall); WallFills where none
+        exists. Without the bending stiffness: a short wall can hold a thicker film."""
+        if not self.bends:
+            return self._off_free(self.vdw.equilibrium_thickness(self._on_film(deficit)))
+        deficit = self._on_film(deficit, 1.0)
+        h = np.broadcast_to(self.vdw.equilibrium_thickness(deficit + self.support),                # below the root
+                            np.broadcast_shapes(np.shape(deficit), self.bends[0].shape))
+        none = ('superfluid film: a bent wall holds no thin film at this chemical potential (surface tension pulls the '
+                'helium together): a concave wall fills')
+        for _ in range(NEWTON_STEPS):
+            force = self._off_free(self.chemical_potential(h) + deficit)
+            slope = np.where(self.free, 1.0, self.restoring(h)) if self.free is not None else self.restoring(h)
+            if not (slope > 0.0).all():
+                raise WallFills(none)
+            step = -force / slope
+            if np.all(step <= NEWTON_TOLERANCE * h):                                      # monotone but for round-off
+                return self._off_free(h + step)
+            h = h + np.maximum(step, 0.0)
+        raise RuntimeError('superfluid film: the equilibrium thickness on a bent wall did not converge')
+
+
 # ---- equilibrium with the vapour ----
 def reservoir_deficit(height, gravity=STANDARD_GRAVITY):
     """V - mu_0 = g H [m^2/s^2] of a film a height H [m] > 0 above the level of bulk helium it is connected with."""
@@ -159,10 +341,16 @@ def pressure_deficit(pressure_ratio, temperature):
 
 
 # ---- waves ----
+def _film_thickness(h, law):
+    """h checked to be > 0 off the free surfaces of the law (1 m on them, where the law returns 0)."""
+    return _positive(h if law.free is None else np.where(law.free, 1.0, h), 'the film thickness')
+
+
 def third_sound_speed(h, law, density_ratio):
-    """c3 [m/s] of long waves on a film of thickness h [m]: sqrt(r h f(h)), density_ratio r = rho_s / rho."""
-    h = _positive(h, 'the film thickness')
-    return np.sqrt(np.asarray(density_ratio) * h * law.restoring(h))
+    """c3 [m/s] of long waves on a film of thickness h [m]: sqrt(r h f(h)), density_ratio r = rho_s / rho; 0 on a free
+    surface and where f < 0 (no long waves)."""
+    h = _film_thickness(h, law)
+    return np.sqrt(np.asarray(density_ratio) * h * np.maximum(law.restoring(h), 0.0))
 
 
 def dispersion_omega(wavenumber, h, law, density_ratio, surface_tension, density):
@@ -182,8 +370,12 @@ def dispersion_wavenumber(omega, h, law, density_ratio, surface_tension, density
 
 
 def healing_length(h, law, surface_tension, density):
-    """sqrt(sigma / (rho f)) [m]: the distance over which surface tension smooths a step of the equilibrium thickness."""
-    return np.sqrt(surface_tension / (density * law.restoring(_positive(h, 'the film thickness'))))
+    """sqrt(sigma / (rho f)) [m]: the distance over which surface tension smooths a step of the equilibrium thickness;
+    infinite on a free surface and where f <= 0."""
+    f = law.restoring(_film_thickness(h, law))
+    if (f > 0.0).all():
+        return np.sqrt(surface_tension / (density * f))
+    return np.sqrt(np.divide(surface_tension, density * f, out=np.full(np.shape(f), np.inf), where=f > 0.0))
 
 
 def crossover_wavelength(h, law, surface_tension, density):

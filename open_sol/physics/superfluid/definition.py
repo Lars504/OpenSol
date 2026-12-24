@@ -126,13 +126,15 @@ SUPERFLUID_FILM = PhysicsType(
 
 def _selftest_cases():
     from .selftests import SUPERFLUID_FILM_CASES
+    from .selftests_filling import FILLING_CASES
     from .selftests_nonlinear import NONLINEAR_FILM_CASES
     from .selftests_optomechanics import SUPERFLUID_LIGHT_CASES
     from .selftests_surface import SURFACE_FILM_CASES
     from .selftests_thermal import THERMAL_FILM_CASES
+    from .selftests_volume import SUPERFLUID_VOLUME_CASES
     from .selftests_vortices import VORTEX_CASES
     return (SUPERFLUID_FILM_CASES + SURFACE_FILM_CASES + THERMAL_FILM_CASES + VORTEX_CASES
-            + SUPERFLUID_LIGHT_CASES + NONLINEAR_FILM_CASES)
+            + SUPERFLUID_LIGHT_CASES + NONLINEAR_FILM_CASES + SUPERFLUID_VOLUME_CASES + FILLING_CASES)
 
 
 def register(registry):

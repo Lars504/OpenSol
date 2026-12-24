@@ -28,6 +28,17 @@ response. Host numpy, scipy inside functions."""
 # Scaling: K entries of phi and eta differ by many orders; x = s z with s_phi = diag(L)^-1/2, s_eta = diag(A)^-1/2 (means),
 # added fields by their capacity at the same frequency scale. One number per field keeps every symmetry.
 # Fields of azimuthal order m >= 1 or on held dofs are 0 there; their rows and columns are left out (free masks).
+#
+# Filled volumes (extend_potential, volume.py). On the free surface of helium that fills a hole (space.free_surface) no
+# wall acts: f = 0 (or the weight of the surface) in A, eta is the normal displacement. The field 'phi' grows by the
+# potential Phi_i at the interior dofs of the volume, x = ((phi^, Phi^_i), eta, ..), Phi_i = j Phi^_i:
+#   K_phiphi = [[L + V_ss, V_si], [V_si^T, V_ii]],   B rows and columns of Phi_i = 0 (lap Phi = 0 holds at any omega).
+# Still real symmetric; the constant of a part covers its volumes; every other term acts on the film's dofs only (padded
+# with 0). One scale for the whole grown field keeps constants constant: diag(V_ii) / diag(L) ~ element size / d.
+# d on the free surface is the helium between the plane of the mouth, where the volume ends, and the surface (the static
+# height, 0 where it lies below): L holds its flow with rho_s of the bulk. It is small but needed: a film ends at the
+# rim in a line, and a line source into a volume has a kinetic energy ~ (2 / pi) ln(1 / element size) that grows without
+# end as the mesh is refined; the layer spreads the source over a length ~ d, as in truth.
 import math
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -52,18 +63,31 @@ class LinearFilm:
         self.thickness = space.at_quadrature(thickness)
         self.superfluid_density = space.at_quadrature(superfluid_density)
         restoring = space.at_quadrature(restoring)
+        mouths = space.free_surface[:, None]                  # free surface of a filled volume: no film (header)
         if not (self.density > 0.0 and self.surface_tension >= 0.0):
             raise ValueError(f'{self.name}: need a density > 0 and a surface tension >= 0, got {density!r}, '
                              f'{surface_tension!r}')
-        for values, what in ((self.thickness, 'thickness'), (restoring, 'restoring coefficient U'),
-                             (self.superfluid_density, 'superfluid density')):
-            if np.iscomplexobj(values) or not (values > 0.0).all():
+        # on a concave wall (laws.SurfaceLaw) f = U'' - (sigma / rho) sum k_i^2 may be < 0 in a stable film: judge U''
+        wall = restoring
+        if space.curvatures.any():
+            bends = space.curvatures / (1.0 - space.curvatures * self.thickness[..., None])
+            wall = restoring + self.surface_tension / self.density * (bends ** 2).sum(axis=-1)
+        for values, what, valid in ((self.thickness, 'thickness', np.where(mouths, self.thickness >= 0.0,
+                                                                           self.thickness > 0.0)),
+                                    (restoring, 'restoring coefficient U',
+                                     np.where(mouths, restoring >= 0.0, wall > 0.0)),
+                                    (self.superfluid_density, 'superfluid density', self.superfluid_density > 0.0)):
+            if np.iscomplexobj(values) or not valid.all():
                 raise ValueError(f'{self.name}: the {what} must be real and > 0 on the whole film (no superfluid '
-                                 'there: leave that part out of the film)')
+                                 'there: leave that part out of the film)'
+                                 + (' (thickness and restoring force on the free surface of a filled volume: >= 0)'
+                                    if mouths.any() else ''))
         if (self.superfluid_density > self.density * (1.0 + 1e-9)).any():
             raise ValueError(f'{self.name}: the superfluid density exceeds the total density {self.density:g} kg/m^3')
         self.inertia = space.mass(self.density)                                                    # rho M
-        self.flux_stiffness = space.stiffness(self.superfluid_density * self.thickness)            # L
+        self.potential_stiffness = space.stiffness(self.superfluid_density * self.thickness)       # L, grown: K_phiphi
+        self.bulk_parts, self.bulk_held = np.zeros(0, dtype=np.int64), np.zeros(0, dtype=bool)     # interior dofs
+        self.extended = False         # extend_potential was called
         self.restoring_matrix = space.combine((1.0, space.mass(self.density * restoring)),
                                               (1.0, space.stiffness(self.surface_tension)))        # A
         self.capacities = {'phi': self.inertia, 'eta': self.inertia}
@@ -77,11 +101,51 @@ class LinearFilm:
         """Field names in the order of x: 'phi', 'eta', then the added ones."""
         return tuple(self.capacities)
 
+    @property
+    def flux_stiffness(self):
+        """L (n_dofs, n_dofs) of a film without filled volumes; ValueError with them (their flow is not in it:
+        potential_stiffness acts on the grown potential (phi, bulk))."""
+        if self.extended or self.space.free_surface.any():
+            raise ValueError(f'{self.name}: this analysis knows the flow of the film only, not that of the helium in '
+                             'filled volumes; leave filled_volume or the analysis out')
+        return self.potential_stiffness
+
+    def extend_potential(self, stiffness_ss, stiffness_si, stiffness_ii, parts, held=None) -> None:
+        """Grow the field 'phi' by the n_i interior dofs of helium volumes (module header "Filled volumes";
+        volume.BulkPotential.coupling returns the arguments): real stiffness blocks, symmetric as a whole, over film
+        dofs s and interior dofs i; parts (n_i,): film part (space.component_of_dof) each interior dof belongs to; held
+        (n_i,) bool: fixed at 0. Solutions then carry the interior values as 'bulk'. Once per film."""
+        import scipy.sparse
+        n_film, parts = self.space.n_dofs, np.asarray(parts, dtype=np.int64)
+        held = np.zeros(len(parts), dtype=bool) if held is None else np.asarray(held, dtype=bool)
+        blocks = [block.tocsr() for block in (stiffness_ss, stiffness_si, stiffness_ii)]
+        shapes = [(n_film, n_film), (n_film, len(parts)), (len(parts), len(parts))]
+        if self.extended:
+            raise ValueError(f'{self.name}: the potential was extended before; give all filled volumes at once')
+        if [block.shape for block in blocks] != shapes or held.shape != parts.shape:
+            raise ValueError(f'{self.name}: stiffness blocks of filled volumes of the shapes '
+                             f'{[block.shape for block in blocks]} and {held.shape} held dofs, expected {shapes}')
+        if any(np.iscomplexobj(block.data) or not np.isfinite(block.data).all() for block in blocks):
+            raise ValueError(f'{self.name}: the stiffness of filled volumes must be real and finite')
+        if parts.size and not 0 <= parts.min() <= parts.max() < self.space.n_components:
+            raise ValueError(f'{self.name}: part numbers of filled volumes outside 0 to {self.space.n_components - 1}')
+        labels = self.space.component_of_dof, parts
+        for block, rows, columns in zip(blocks, (labels[0], labels[0], parts), (labels[0], parts, parts)):
+            entries = block.tocoo()
+            if (rows[entries.row] != columns[entries.col]).any():
+                raise ValueError(f'{self.name}: a filled volume joins films that the film space holds for separate '
+                                 'parts (build it with filled_elements)')
+        corner, side, inner = blocks
+        self.potential_stiffness = scipy.sparse.bmat([[self.potential_stiffness + corner, side], [side.T, inner]],
+                                                     format='csr')
+        self.bulk_parts, self.bulk_held, self.extended = parts, held, True
+        self._forget()
+
     def add_field(self, name, capacity, held=None) -> None:
         """A further field with the rate equation capacity dy/dt = 0 (terms by add_rate_term); capacity: invertible
         square sparse matrix (n, n), n free to differ from the film's n_dofs; held (n,) bool: dofs fixed at 0 (None:
         the space's held dofs when the size is n_dofs, else none)."""
-        if name in self.capacities:
+        if name in self.capacities or name == 'bulk':              # 'bulk': interior values of extend_potential
             raise ValueError(f'{self.name}: the linear film already has a field {name!r}')
         if capacity.shape[0] != capacity.shape[1]:
             raise ValueError(f'{self.name}: the capacity matrix of {name!r} must be square, got {capacity.shape}')
@@ -97,7 +161,8 @@ class LinearFilm:
 
     def add_rate_term(self, equation, field_name, matrix) -> None:
         """Add matrix @ field to the right-hand side of the rate equation of `equation` (time-domain signs, module
-        header); sparse (dofs of equation, dofs of field), real or complex."""
+        header); sparse (dofs of equation, dofs of field), real or complex; 'phi' and 'eta' count the film's dofs,
+        whether or not filled volumes extend the potential."""
         for name in (equation, field_name):
             if name not in self.capacities:
                 raise ValueError(f"{self.name}: no field {name!r} in the linear film (it has {', '.join(self.fields)}; "
@@ -178,17 +243,22 @@ class LinearFilm:
 
 def film_about(space, thickness, law, *, density, superfluid_density, surface_tension, name='superfluid film') -> LinearFilm:
     """LinearFilm about a static thickness: a number [m] or a film field (n_dofs,) (StaticProfile.thickness), with the
-    restoring coefficient of law (laws.VanDerWaals)."""
+    restoring coefficient of law (laws.VanDerWaals); on the free surface of filled volumes the static height
+    (>= 0, header), no restoring force whatever the law, and superfluid_density that of the bulk (extend_potential
+    follows)."""
     thickness = np.asarray(thickness, dtype=np.float64)
     if thickness.shape == (space.n_dofs,):
         thickness = space.values_at_quadrature(thickness)
     elif thickness.ndim:
         raise ValueError(f'{name}: the static thickness must be a number or {space.n_dofs} dof values, got shape '
                          f'{thickness.shape}')
-    thickness = space.at_quadrature(thickness)
-    if not (thickness > 0.0).all():
+    mouths = space.free_surface[:, None]
+    thickness = np.where(mouths, np.maximum(space.at_quadrature(thickness), 0.0), space.at_quadrature(thickness))
+    films = thickness[~space.free_surface]
+    if not (films > 0.0).all():
         raise ValueError(f'{name}: the film thickness must be > 0 everywhere')
-    return LinearFilm(space, thickness=thickness, restoring=law.restoring(thickness), density=density,
+    restoring = np.where(mouths, 0.0, law.restoring(np.where(mouths, films.min() if films.size else 1.0, thickness)))
+    return LinearFilm(space, thickness=thickness, restoring=restoring, density=density,
                       superfluid_density=superfluid_density, surface_tension=surface_tension, name=name)
 
 
@@ -196,6 +266,17 @@ def _expanded(values, free) -> np.ndarray:
     result = np.zeros(free.shape + values.shape[1:], dtype=values.dtype)
     result[free] = values
     return result
+
+
+def _padded(matrix, shape):
+    """The sparse matrix with zero rows and columns appended up to shape; itself when it has that shape."""
+    if matrix.shape == shape:
+        return matrix
+    import scipy.sparse
+    matrix = matrix.tocsr()
+    empty = np.full(shape[0] - matrix.shape[0], matrix.indptr[-1], dtype=matrix.indptr.dtype)
+    indptr = np.concatenate([matrix.indptr, empty])
+    return scipy.sparse.csr_matrix((matrix.data, matrix.indices, indptr), shape=shape)
 
 
 def _largest(matrix) -> float:
@@ -230,6 +311,12 @@ class FilmSystem:
         self.film = film
         names = film.fields
         free = [~film._held[name] for name in names]
+        if film.extended:
+            free[0] = np.concatenate([free[0], ~film.bulk_held])        # the grown 'phi': film dofs, then interior ones
+        elif film.space.free_surface.any():
+            raise ValueError(f'{film.name}: the film has the free surface of a filled volume, but no volume below it '
+                             'was added (extend_potential)')
+        counts = [len(mask) for mask in free]
         self.free = dict(zip(names, free))
         starts = np.concatenate([[0], np.cumsum([int(mask.sum()) for mask in free])])
         self.size = int(starts[-1])
@@ -241,11 +328,12 @@ class FilmSystem:
         # those of the field in column k
         equations = ('eta', 'phi') + names[2:]
         blocks = {(row, column): [] for row in range(len(names)) for column in range(len(names))}
-        for equation, column_name, matrix in [('eta', 'phi', film.flux_stiffness),
+        for equation, column_name, matrix in [('eta', 'phi', film.potential_stiffness),
                                               ('phi', 'eta', -film.restoring_matrix)] + film._terms:
             row, column = equations.index(equation), names.index(column_name)
             factor = _ROW_FACTORS.get(equation, -1j) * (1j if column_name == 'phi' else 1.0)
             factor = factor.real if complex(factor).imag == 0.0 else factor
+            matrix = _padded(matrix, (counts[row], counts[column]))
             blocks[row, column].append((factor, matrix[free[row]][:, free[column]]))
         stiffness = [[None] * len(names) for _ in names]
         capacity = [[None] * len(names) for _ in names]
@@ -255,11 +343,13 @@ class FilmSystem:
                                                              [factor for factor, _ in terms])
             elif row == column:                                    # an added field without a term of its own
                 stiffness[row][column] = scipy.sparse.csr_matrix((int(free[row].sum()),) * 2)
-        capacity[0][1] = film.inertia[free[0]][:, free[1]]
-        capacity[1][0] = film.inertia[free[1]][:, free[0]]
+        capacity[0][1] = _padded(film.inertia, (counts[0], counts[1]))[free[0]][:, free[1]]
+        capacity[1][0] = _padded(film.inertia, (counts[1], counts[0]))[free[1]][:, free[0]]
         for k in range(2, len(names)):
             capacity[k][k] = film.capacities[names[k]][free[k]][:, free[k]]
 
+        if film.extended and not (stiffness[0][0].diagonal() > 0.0).all():
+            raise ValueError(f'{film.name}: a point of the free surface has no filled volume below it')
         flux, restoring = (float(np.abs(stiffness[k][k].diagonal()).mean()) for k in (0, 1))
         rate = math.sqrt(flux * restoring) / float(film.inertia.diagonal().mean())   # the mesh's own frequency scale
         sizes = np.array([flux, restoring] + [rate * float(np.abs(capacity[k][k].diagonal()).mean())
@@ -289,13 +379,16 @@ class FilmSystem:
         """Null vectors of constant potential: their dofs, weights and flags per film part."""
         space = self.film.space
         phi, eta = self.slices['phi'], self.slices['eta']
-        parts = space.component_of_dof[self.free['phi']]
+        labels = space.component_of_dof
+        if self.film.extended:
+            labels = np.concatenate([labels, self.film.bulk_parts])
+        parts = labels[self.free['phi']]
         self.phi_parts, self.eta_parts = parts, space.component_of_dof[self.free['eta']]
         count = len(parts)
         constants = sparse.csr_matrix((np.ones(count), (np.arange(phi.start, phi.stop), parts)),
                                       shape=(self.size, space.n_components))
         whole = np.full(space.n_components, space.azimuthal_order == 0)
-        whole[space.component_of_dof[~self.free['phi']]] = False       # a held potential fixes the constant
+        whole[labels[~self.free['phi']]] = False       # a held potential fixes the constant
 
         def vanishes(matrix):
             excess = abs(matrix @ constants) - NULL_TOLERANCE * (abs(matrix) @ constants)
@@ -306,12 +399,21 @@ class FilmSystem:
         # c^T rho M per dof (up to one scale): the weights of the means of phi^ and eta
         self.phi_weights = np.asarray(self.capacity[eta][:, phi].sum(axis=0)).ravel().real
         self.eta_weights = np.asarray(self.capacity[phi][:, eta].sum(axis=0)).ravel().real
+        # parts whose level nothing restores (A 1 = 0: only a free surface without gravity): K is singular at omega = 0
+        force = self.film.restoring_matrix
+        level = np.abs(force.sum(axis=1)) > NULL_TOLERANCE * abs(force).sum(axis=1)
+        self.unrestored = self.right_null & (space.component_sums(np.asarray(level, dtype=np.float64).ravel()) == 0.0)
 
     # ---- conversions ----
     def to_fields(self, vector) -> dict:
-        """Dof arrays per field of a scaled solution z (n,): x = scale z, 0 on held dofs."""
+        """Dof arrays per field of a scaled solution z (n,): x = scale z, 0 on held dofs; 'phi' at the film's dofs,
+        'bulk' (only with filled volumes) at the interior dofs of extend_potential."""
         solution = self.scale * vector
-        return {name: _expanded(solution[part], self.free[name]) for name, part in self.slices.items()}
+        values = {name: _expanded(solution[part], self.free[name]) for name, part in self.slices.items()}
+        if self.film.extended:
+            count = self.film.space.n_dofs
+            values['phi'], values['bulk'] = values['phi'][:count], values['phi'][count:]
+        return values
 
     def right_hand_side(self, sources) -> np.ndarray:
         """Scaled complex (n,) right-hand side of (K - omega B) z of time-domain sources {equation: (dofs,)}."""
@@ -323,9 +425,12 @@ class FilmSystem:
                                  f"{', '.join(equations)})")
             row = equations[equation]
             values = np.asarray(values)
-            if values.shape != self.free[row].shape:
+            expected = (self.film.capacities[row].shape[0],)
+            if values.shape != expected:
                 raise ValueError(f'{self.film.name}: the source of {equation!r} has shape {values.shape}, expected '
-                                 f'{self.free[row].shape}')
+                                 f'{expected}')
+            if row == 'phi' and self.film.extended:                     # nothing drives the interior of a volume
+                values = np.concatenate([values, np.zeros(len(self.film.bulk_held), dtype=values.dtype)])
             result[self.slices[row]] = -_ROW_FACTORS.get(equation, -1j) * values[self.free[row]]
         return self.scale * result
 
@@ -334,7 +439,7 @@ class FilmSystem:
 @dataclass(frozen=True, eq=False)
 class FilmResponse:
     """Peak phasors (exp(+j omega t)) of a driven film: eta [m], velocity_potential = j phi_amplitude [m^2/s] (n_dofs,);
-    extra: the added fields."""
+    extra: the added fields, 'bulk' (phi^ at the interior dofs of filled volumes)."""
     omega: float
     eta: np.ndarray
     phi_amplitude: np.ndarray

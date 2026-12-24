@@ -13,11 +13,14 @@ scipy inside functions."""
 # the Gauss points (never at r = 0) integrate exactly.
 # Corners keep one shared dof: thickness and potential are continuous and the flux of one side enters the other. The
 # film's own curvature at a corner (radius ~ thickness) is not resolved.
+# Curvature of the wall (> 0: concave towards the helium): along the arc kappa_s = n . x'' / |x'|^2 of the quadratic
+# edge (n out of the solid; relative error (angle of the edge)^2 / 16; 0 on straight edges), around the axis kappa_phi =
+# -n_r / r (wall of a hole of radius R: n_r = -1, 1 / R; outside of a sphere: -1 / R).
 from dataclasses import dataclass
 
 import numpy as np
 
-from .space import FilmSpace, checked_order, compressed_dofs, facet_sides
+from .space import FilmSpace, checked_order, compressed_dofs, filled_facets, volume_links
 
 STRAIGHT_GAUSS_DEGREE = 7     # 4 points: P2 mass x r exact, margin for (m / r)^2 away from the axis
 CURVED_GAUSS_DEGREE = 9       # 5 points on quadratic edges
@@ -160,10 +163,13 @@ def line_film_space(edges, cells=None, order=2, depth=1.0) -> LineFilmSpace:
         parent_elements=chosen, edge_lengths=lengths, forward=np.ones(len(chosen), dtype=bool))
 
 
-def outline_film_space(mesh, film_edges, solid_elements, *, azimuthal_order=0, axis_x=0.0, order=2) -> OutlineFilmSpace:
+def outline_film_space(mesh, film_edges, solid_elements, *, azimuthal_order=0, axis_x=0.0, order=2,
+                       filled_elements=None) -> OutlineFilmSpace:
     """OutlineFilmSpace on film_edges (int mesh edges, e.g. space.exposed_facets(mesh.edge_elements, ...)) of a
     TriangleMesh in the (r, z) plane, r = x - axis_x; solid_elements: bool per element, the coated solid (exactly one
-    side of every edge); azimuthal_order m >= 0 of exp(-j m phi)."""
+    side of every edge); azimuthal_order m >= 0 of exp(-j m phi). filled_elements: bool per element, volumes full of
+    helium; film_edges then hold their free surfaces too (exposed facets of solid | filled), which become free_surface
+    elements, and the parts a volume touches are joined."""
     from ...fem.elements import edge_geometry
     from ...fem.quadrature import gauss_line
     order = checked_order(order)
@@ -172,7 +178,7 @@ def outline_film_space(mesh, film_edges, solid_elements, *, azimuthal_order=0, a
     film_edges = np.unique(np.asarray(film_edges, dtype=np.int64))
     if not film_edges.size:
         raise ValueError('superfluid film: no mesh edge carries the film (choose objects with a free surface)')
-    solid, outer = facet_sides(mesh.edge_elements, film_edges, solid_elements)
+    solid, outer, free_surface = filled_facets(mesh.edge_elements, film_edges, solid_elements, filled_elements)
     local_edge = np.argmax(mesh.element_edges[solid] == film_edges[:, None], axis=1)
     forward = mesh.edge_signs[solid, local_edge] > 0     # lower -> higher node is ccw for the solid: it lies on the left
 
@@ -198,6 +204,13 @@ def outline_film_space(mesh, film_edges, solid_elements, *, azimuthal_order=0, a
         raise ValueError(f'superfluid film: the outline reaches the axis side r < 0 (axis at x = {axis_x:.6g} m); draw '
                          'the body on the side r >= 0 only')
     held = dof_radius <= tolerance if azimuthal_order else None
+    curvatures = np.zeros(points.shape[:2] + (2,))
+    curvatures[..., 1] = -normals[..., 0] / radius
+    bent = np.flatnonzero(mesh.edge_curve[film_edges] >= 0)
+    if bent.size:                                        # x'' of the quadratic edge, whatever the order of the space
+        ends = mesh.points[nodes[bent]]
+        second = 4.0 * (ends[:, 0] + ends[:, 1] - 2.0 * mesh.midside_points[film_edges[bent]])
+        curvatures[bent, :, 0] = np.einsum('mqc,mc->mq', normals[bent], second) / slopes[bent] ** 2
     dual = np.zeros(points.shape[:2] + (1, 2))
     dual[..., 0, 0] = direction / slopes
     return OutlineFilmSpace(
@@ -206,4 +219,5 @@ def outline_film_space(mesh, film_edges, solid_elements, *, azimuthal_order=0, a
         weights=2.0 * np.pi * radius * slopes * rule_weights, dual_vectors=dual, points=points, normals=normals,
         reference_points=t, element_entities=film_edges, parent_elements=solid, outer_elements=outer,
         azimuthal_order=int(azimuthal_order), wavenumber=azimuthal_order / radius if azimuthal_order else None, held=held,
-        edge_lengths=slopes @ rule_weights, forward=forward)
+        edge_lengths=slopes @ rule_weights, forward=forward, free_surface=free_surface, curvatures=curvatures,
+        links=volume_links(mesh.triangles, filled_elements, entities, mesh.n_points))
