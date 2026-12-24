@@ -163,18 +163,20 @@ def check_elastic_and_strength_data(add):
     add('strength_data', bool(strengths) and not leaked, value=len(strengths), leaked=leaked)
 
 
-# Rows of the tables of Donnelly and Barenghi, J. Phys. Chem. Ref. Data 27, 1217 (1998) as the authors list them online;
-# the table module holds splines of them, copied from another source, so a wrong digit there shows here
+# Rows of the tables of Donnelly and Barenghi, J. Phys. Chem. Ref. Data 27, 1217 (1998); the table module holds splines
+# of them, so a wrong digit there shows here
 _HELIUM_TABLES = (   # (function of helium_data, factor to the unit of the row, tolerance, relative?, {T [K]: value})
     ('superfluid_fraction', 1.0, 1.5e-3, False, {0.85: 0.998, 0.9: 0.997, 0.95: 0.995, 1.0: 0.993, 1.15: 0.981,
                                                  1.25: 0.966, 1.3: 0.955, 1.35: 0.942, 1.45: 0.909, 1.5: 0.889,
                                                  1.8: 0.687, 1.85: 0.636, 2.14: 0.158, 2.15: 0.128, 2.16: 0.093}),
-    # entropy from fountain pressure, measured apart from the specific heat that helium_data integrates [J/(g K)]
+    # Table 8.3: entropy from fountain pressure, measured apart from the specific heat that helium_data integrates
+    # [J/(g K)]
     ('entropy', 1e-3, 3e-2, True, {1.2: 0.05059, 1.3: 0.08397, 1.4: 0.1310, 1.5: 0.1940, 1.6: 0.2815, 1.7: 0.3972,
-                                   1.8: 0.5429, 1.95: 0.8367, 2.0: 0.9561, 2.05: 1.103}),
+                                   1.8: 0.5429, 1.95: 0.8319, 2.0: 0.9561, 2.05: 1.099}),
     ('surface_tension', 1.0, 2e-3, True, {0.1: 3.544e-4, 1.1: 3.451e-4, 1.2: 3.426e-4, 1.5: 3.322e-4}),
     ('vapour_pressure', 1.0, 2e-3, True, {0.65: 0.1101, 0.7: 0.2923, 0.75: 0.6893}),
-    ('latent_heat', 4.002602e-3, 5e-3, True, {1.5: 89.97}))      # [J/mol]
+    # Table 16.3 [J/mol]; 0.5 K: end of the ideal-vapour formula
+    ('latent_heat', 4.002602e-3, 5e-4, True, {0.5: 70.24, 1.0: 80.33, 1.5: 89.35, 1.8: 92.72, 2.0: 93.07, 2.1: 92.27}))
 # ITS-90 temperature of the vapour pressure p [Pa] of helium-4 below the lambda point (1.25-2.1768 K):
 # T = sum A_i ((ln p - 5.6) / 2.9)^i, the definition of the scale (A_0 first)
 _ITS90 = (1.392408, 0.527153, 0.166756, 0.050988, 0.026514, 0.001975, -0.017976, 0.005409, 0.013259)
@@ -225,7 +227,7 @@ def check_film_data(add):
     grid = np.linspace(0.0, helium_data.T_MAX, 2171)
     add('superfluid_fraction_falls', bool(np.all(np.diff(helium_data.superfluid_fraction(grid)) <= 0.0)))
     for name, limits in (('density', (1.344,)), ('superfluid_fraction', (1.2,)), ('vapour_pressure', (0.65, 0.85)),
-                         ('specific_heat', (0.01,)), ('entropy', (0.01,))):
+                         ('specific_heat', (0.01,)), ('entropy', (0.01,)), ('latent_heat', (0.5, 0.7))):
         function = getattr(helium_data, name)
         jump = max(abs(float(function(limit + 1e-9) / function(limit - 1e-9)) - 1.0) for limit in limits)
         add(f'{name}_continuous', jump <= 2e-6, value=jump)

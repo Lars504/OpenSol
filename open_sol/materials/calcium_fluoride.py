@@ -16,7 +16,7 @@ CALCIUM_FLUORIDE = Material(
     thermal=dict(k=9.71, rho=3180.0, cp_=854.0, dndT=-1.06e-5, alpha=1.885e-5),
     mechanical=dict(youngs_modulus=7.58e10, poisson_ratio=0.26),
     electrical=dict(eps_dc=6.76),
-    film=dict(alpha_vdw=2.2e-24),   # helium-4 film; source and convention: silica.py
+    film=dict(alpha_vdw=2.2e-24),   # helium-4 film, not retarded; source, convention: silica.py
     description='Calcium fluoride (CaF2) single crystal, cubic (optically isotropic), lossless over its 0.23-9.7 um '
                 'formula range. eps_r from the Malitson 1963 Sellmeier formula (24 C, n_d 1.4338); its table (formula '
                 'values, k = 0) serves an nk_fit entry. Thermal, elastic and DC (1 MHz) data are typical crystal '

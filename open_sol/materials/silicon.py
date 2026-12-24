@@ -40,7 +40,7 @@ SILICON = Material(
                     # temperature_laws: Varshni gap (Thurmond, J. Electrochem. Soc. 122, 1133 (1975)), lattice-mobility
                     # exponents at low doping (Jacoboni et al., Solid-State Electron. 20, 77 (1977))
                     varshni_a=4.73e-4, varshni_b=636.0, mobility_n_exponent=2.4, mobility_p_exponent=2.2),
-    film=dict(alpha_vdw=3.5e-24),   # helium-4 film; source and convention: silica.py
+    film=dict(alpha_vdw=3.5e-24),   # helium-4 film, not retarded; source, convention, pair with retardation: silica.py
     description='Crystalline silicon, n = 3.476 lossless, the same at every wavelength: silicon_dispersive holds the '
                 'dispersion of the transparent range (from 1.2 um: group index, spectra). Real silicon absorbs below '
                 '~1.1 um: an nk_fit entry on its table gives dispersive, absorbing silicon (Green 2008, intrinsic, '
@@ -52,8 +52,9 @@ SILICON = Material(
                 "a 3D model adds 'plane': 'full' and needs tetrahedra, and has the surface normal along z (2D: along "
                 'y). Drift-diffusion data: 300 K, lightly '
                 'doped mobilities; the temperature_laws exponents are those of light doping too (weaker above about '
-                '1e23 1/m^3). alpha_vdw: helium-4 film, Baker et al. 2016. Thermal data: room temperature, wrong near '
-                '1 K (specific heat there: materials.cryogenic_solids).',
+                '1e23 1/m^3). alpha_vdw: helium-4 film, Baker et al. 2016, without retardation '
+                '(with a retardation length of 23 nm: type 4.05e-24 in the film). Thermal data: room temperature, '
+                'wrong near 1 K (specific heat there: materials.cryogenic_solids).',
     summary='Crystalline silicon at 1550 nm: refractive index 3.476 at every wavelength and no loss; real silicon '
             'absorbs below about 1100 nm.\n\n'
             "For group index, ring resonances and spectra above 1200 nm use 'silicon_dispersive'; for absorbing "

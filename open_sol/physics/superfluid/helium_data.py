@@ -10,16 +10,15 @@ Conventions
 Sources
 - [DB98] R. J. Donnelly and C. F. Barenghi, "The observed properties of liquid helium at the saturated vapor
   pressure", J. Phys. Chem. Ref. Data 27, 1217 (1998): density formula and cubic B-splines (knots, coefficients) of
-  the superfluid density, specific heat, vapour pressure, surface tension and first sound. The knots and coefficients
-  were taken from the transcription in the open-source package liquid-helium-svp (MIT licence), not from the paper,
-  and checked against rows of the paper's tables (materials.selftests.check_film_data). Two of its entries are
-  corrected here: the second surface tension knot is 0.6482413 K (transcribed as 6.482413e-4, which gives 3.239e-4 N/m
-  at 1.5 K where Table 9.3 has 3.322e-4), and the density formula changes branch at 1.344 K (transcribed as 1.334).
-  Coefficients of the ranges above T_MAX are left out.
-- [G21] H. Godfrin et al., Phys. Rev. B 103, 104516 (2021): roton gap, wave number and mass (neutron scattering), as
-  quoted by arXiv:2503.10680.
-- Entropy: the integral of C / T of the [DB98] specific heat (how its Table 8.5 is made). It lies within a few percent
-  of the entropy from fountain pressure measurements (Table 8.3), which bounds its accuracy."""
+  the superfluid density, specific heat, latent heat, vapour pressure, surface tension and first sound (most of
+  them by way of the open-source package liquid-helium-svp, MIT licence). The digits agree with Tables 1.1, 2.2, 3.2,
+  7.2, 9.2, 16.2 and 17.2 of the paper except one: the surface tension knot K(5) is 0.6482413 K here and printed as
+  6.482413E-4 in Table 9.2, a misprint of the paper (it gives 3.239e-4 N/m at 1.5 K, where its own Table 9.3 has
+  3.322e-4). Coefficients of the ranges above T_MAX are left out.
+- [G21] H. Godfrin et al., Phys. Rev. B 103, 104516 (2021), arXiv:2012.09067, Table IV: roton gap, wave number and mass
+  at zero pressure (neutron scattering).
+- Entropy: the integral of C / T of the [DB98] specific heat (how its Table 8.5 is made). It lies within 3 % of the
+  entropy from fountain pressure measurements (Table 8.3), which bounds its accuracy."""
 import functools
 import math
 
@@ -63,6 +62,9 @@ _FIRST_SOUND = (          # [100 m/s]
     (0.0, 0.0, 0.0, 0.0, 0.5016077, 0.7021246, 1.002777, 1.804065, 2.004234, 2.154563, 2.169604, 2.1758, 2.1763,
      2.17675, 2.176797),
     (2.3821, 2.382041, 2.382203, 2.382958, 2.375414, 2.36402, 2.270033, 2.221461, 2.187201, 2.18001, 2.176634))
+_LATENT_HEAT = (          # [J/mol], cut at the lambda point: its triple knot made fourfold, the first 6 coefficients
+    (0.0, 0.0, 0.0, 0.0, 1.268, 1.98063, 2.1768, 2.1768, 2.1768, 2.1768),
+    (59.82983, 68.59642, 82.78576, 94.70215, 92.50350, 90.73236))
 PHONON_SPEED = 238.21     # [m/s] first sound at 0 K, the first coefficient above
 
 # Total density [g/cm^3] [DB98, Table 1.1]: polynomials, highest power first (numpy.polyval)
@@ -74,6 +76,7 @@ _DENSITY_HIGH = tuple(1e-3 * value for value in (4.88345, 1.86557, 3.79937, 0.0)
 _PHONON_LIMIT = 1e-2               # [K] start of the specific heat spline; below: phonons, C ~ T^3
 _LANDAU_LIMIT = 1.2                # [K] below: normal fraction from the excitations, above: from the spline
 _VAPOUR_BLEND = (0.65, 0.85)       # [K] ideal-vapour law below, spline above (they agree to about 1e-3 between)
+_LATENT_BLEND = (0.5, 0.7)         # [K] ideal-vapour formula below, spline above (they agree to 3.3e-4 between)
 _CALORIC_POINTS = 4001             # of the logarithmic temperature grid of the entropy integral (error ~ 1e-5)
 
 
@@ -168,6 +171,13 @@ def specific_heat(temperature):
     return (molar * np.minimum(values / _PHONON_LIMIT, 1.0) ** 3 / MOLAR_MASS)[()]
 
 
+def _spline_share(values, window):
+    """Weight of a spline over `window` = (start, stop) [K]: 0 below, 1 above, smooth between."""
+    start, stop = window
+    share = np.clip((values - start) / (stop - start), 0.0, 1.0)
+    return share ** 2 * (3.0 - 2.0 * share)
+
+
 @functools.lru_cache(maxsize=1)
 def _caloric_table():
     """(ln T, ln s, ln g) on a logarithmic grid from _PHONON_LIMIT to T_MAX: s = integral of C / T [J/(kg K)] and g =
@@ -195,7 +205,7 @@ def _caloric(values, column, power):
 
 def entropy(temperature):
     """Entropy of the liquid [J/(kg K)] (all of it carried by the normal fluid): 6.92 T^3 below about 0.5 K, about
-    51 at 1.2 K, 194 at 1.5 K, 956 at 2 K."""
+    52 at 1.2 K, 197 at 1.5 K, 962 at 2 K."""
     return _caloric(_checked(temperature, 'entropy'), 1, 3)[()]
 
 
@@ -217,22 +227,25 @@ def vapour_pressure(temperature):
     energy = K_B * safe
     logarithm = (np.log(energy) + 1.5 * np.log(HELIUM_4_MASS * energy / (2.0 * math.pi * HBAR ** 2))
                  - (LATENT_HEAT_ZERO + _caloric(safe, 2, 4)) / (SPECIFIC_GAS_CONSTANT * safe))
-    start, stop = _VAPOUR_BLEND
-    share = np.clip((safe - start) / (stop - start), 0.0, 1.0)
-    share = share ** 2 * (3.0 - 2.0 * share)
-    tabulated = np.log(_spline(_VAPOUR_PRESSURE)(np.maximum(safe, start)))
+    share = _spline_share(safe, _VAPOUR_BLEND)
+    tabulated = np.log(_spline(_VAPOUR_PRESSURE)(np.maximum(safe, _VAPOUR_BLEND[0])))
     return np.where(values > 0.0, np.exp((1.0 - share) * logarithm + share * tabulated), 0.0)[()]
 
 
 def latent_heat(temperature):
-    """Latent heat of evaporation [J/kg], L = L_0 + 5/2 R T - (enthalpy of the liquid), the enthalpy T s - integral of
-    s dT: 14.95 kJ/kg at 0 K, 22.5 kJ/kg at 1.5 K (Table 16.3 of [DB98]: 89.97 J/mol).
+    """Latent heat of evaporation [J/kg]: 14.95 kJ/kg at 0 K, 20.07 at 1 K, 22.32 at 1.5 K, largest near 1.95 K (23.28),
+    22.7 at 2.17 K.
 
-    The vapour is taken as an ideal gas. Exact at low temperature; it overestimates L as the vapour gets denser, by an
-    estimated 1.5 % at 2 K (from the 4 % by which the vapour pressure there departs from the ideal-vapour law)."""
+    Above 0.7 K the spline of [DB98] (Table 16.3: 89.35 J/mol at 1.5 K; the measurements behind it start at 1 K and
+    differ by up to 0.4 %). Below 0.5 K L = L_0 + 5/2 R T - (enthalpy of the liquid), the enthalpy T s - integral of
+    s dT: exact for an ideal vapour, slope 5/2 R at 0 K. In between a smooth passage: the two cross at 0.64 K, the
+    formula is 3.3e-4 lower at 0.5 K and 2.7e-4 higher at 0.7 K. In denser vapour it is too high: by 0.3 % at 1 K,
+    0.7 % at 1.5 K, 1.9 % at 2 K."""
     values = _checked(temperature, 'latent heat')
     enthalpy = values * _caloric(values, 1, 3) - _caloric(values, 2, 4)
-    return (LATENT_HEAT_ZERO + 2.5 * SPECIFIC_GAS_CONSTANT * values - enthalpy)[()]
+    ideal = LATENT_HEAT_ZERO + 2.5 * SPECIFIC_GAS_CONSTANT * values - enthalpy
+    share = _spline_share(values, _LATENT_BLEND)
+    return ((1.0 - share) * ideal + share * _spline(_LATENT_HEAT)(values) / MOLAR_MASS)[()]
 
 
 def surface_tension(temperature):

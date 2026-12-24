@@ -164,7 +164,7 @@ FEATURES = (
         params=(
             Param('entropy', 'float', None, label='Entropy of the liquid', unit='J/(kg K)', min=0.0, optional=True,
                   help='Per mass, all of it in the normal fluid. Empty: bulk helium-4 at the film temperature '
-                       '(physics.superfluid.helium_data): 6.9 T^3 below 0.5 K, about 51 at 1.2 K. A film a few '
+                       '(physics.superfluid.helium_data): 6.9 T^3 below 0.5 K, about 52 at 1.2 K. A film a few '
                        'nanometres thick has more at low temperature (thermal ripples of its surface), which is '
                        'not in the table.',
                   tip='Entropy of the liquid per kilogram.\n\nEmpty: the table for bulk helium.'),
@@ -212,7 +212,8 @@ FEATURES = (
                     '(sqrt(2 pi R T) R T), from the kinetic theory of an ideal gas (Hertz-Knudsen), with the heat it takes '
                     'along and the heat the gas atoms exchange. The gas stays at its pressure and temperature: right for a '
                     'large cell; the waves in the gas, its viscosity and a small closed volume are left out, so is the '
-                    'correction for the drift of the gas near the surface (it matters for strong evaporation only). '
+                    'drift of the gas near the surface: with it the exchange is up to 16/9 larger (accommodation 1), '
+                    'so where exchange is slow the damping by evaporation can be up to 1.8 times stronger. '
                     'Needs a film_temperature feature.',
         apply=_apply_evaporation, grids=FILM_GRIDS),
     FeatureType(

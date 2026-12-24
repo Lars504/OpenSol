@@ -52,7 +52,8 @@ MEAN_THICKNESS, RESERVOIR_HEIGHT = 'mean_thickness', 'reservoir_height'
 PRESSURE_RATIO, VOLUME = 'pressure_ratio', 'volume'
 FILLINGS = (MEAN_THICKNESS, RESERVOIR_HEIGHT, PRESSURE_RATIO, VOLUME)
 MIN_ATOMIC_LAYERS = 3.0                    # thinner: a continuous superfluid film is doubtful
-NON_RETARDED_LIMIT = 30e-9                 # [m] thicker: the plain 1 / h^3 law overestimates the attraction
+NON_RETARDED_LIMIT = 10e-9                 # [m] thicker: the plain 1 / h^3 law misses 12 % or more of c3
+TYPICAL_RETARDATION = 23e-9                # [m] of silicon (materials/silica.py), for the size of that error only
 FEW_ELEMENTS = {1: 10.0, 2: 4.0}           # elements per wavelength below which a warning follows, by element order
 LOST_ELEMENTS = 2.0                        # below: no wave of that length on the mesh
 RESOLVED_HEALING = 1.0                     # elements longer than this x the healing length blur a thickness step
@@ -525,10 +526,14 @@ class SuperfluidFilmBase(PhysicsSolver):
             self.warn_once('thin', f'the film is only {layers:.2g} atomic layers thick ({profile.minimum:.3g} m) at its '
                                    'thinnest: the first layers are solid and superfluidity in such a film differs from '
                                    'the bulk values used here')
-        if profile.maximum > NON_RETARDED_LIMIT and self.retardation_length is None:
-            self.warn_once('thick', f'the film is up to {profile.maximum:.3g} m thick: beyond about '
-                                    f'{NON_RETARDED_LIMIT:.0e} m the attraction falls faster than 1 / h^3; set '
-                                    'retardation_length')
+        if profile.maximum > 1.01 * NON_RETARDED_LIMIT and self.retardation_length is None:   # 1 %: round-off
+            ratio = profile.maximum / TYPICAL_RETARDATION
+            error = 1.0 - math.sqrt(1.0 + 4.0 / 3.0 * ratio) / (1.0 + ratio)     # of c3 ~ sqrt(h U''), laws.py
+            self.warn_once('thick', f'the film is up to {profile.maximum:.3g} m thick and its attraction is taken as '
+                                    '1 / h^3, which is exact for a few nm only: with a retardation length of '
+                                    f'{TYPICAL_RETARDATION:.2g} m (silicon) third sound would be {100.0 * error:.0f} % '
+                                    'slower at this thickness. Set retardation_length, with the alpha_vdw that was '
+                                    'measured together with it')
         alpha = self.law.alpha[:, 0]
         if profile.healing_length > 0.0 and np.ptp(alpha) > 1e-6 * alpha.max():
             size = float(self.element_sizes.max())

@@ -81,11 +81,14 @@ HELIUM_SETTINGS = (
           tip='Includes the pull of the liquid surface. It matters for ripples below about a micrometre.'),
     Param('retardation_length', 'float', None, label='Retardation length', unit='m', min=0.0, min_exclusive=True,
           optional=True,
-          help='Attraction alpha / (h^3 (1 + h / length)): films thicker than about 30 nm feel a weaker pull than '
-               '1 / h^3 because of the finite speed of light. A few tens of nanometres; depends on the solid. Empty: '
-               'the plain 1 / h^3 law.',
-          tip='Only for films thicker than about 30 nm: the thickness where the attraction starts to weaken.\n\n'
-              'Empty: no weakening.'),
+          help='Attraction alpha / (h^3 (1 + h / length)): finite light speed weakens it as the film grows. Empty: '
+               'the plain 1 / h^3 law, exact for a few nm only. With a length of 23 nm third sound is 7 % slower at '
+               '5 nm, 12 % at 10 nm, 28 % at 30 nm. Published pairs of alpha and length (use both numbers or neither): '
+               'silicon 4.05e-24 m^5/s^2 and 23 nm (arXiv:cond-mat/0605663), copper 5.40e-24 and 19.3 nm '
+               '(arXiv:1309.0770). None was found for silica or calcium fluoride.',
+          tip='The thickness at which the attraction of the solid has dropped to half of the simple law. It matters '
+              'above a few nanometres: about 12 % in the wave speed at 10 nm.\n\n'
+              'Typical: 20 nm. Empty: no weakening.'),
 )
 
 FILLING_SETTINGS = (
@@ -104,8 +107,8 @@ FILLING_SETTINGS = (
               '- Total volume: the amount of liquid in the drawn film.'),
     Param('mean_thickness', 'float', DEFAULT_THICKNESS, label='Mean film thickness', unit='m', min=0.0,
           min_exclusive=True, visible_if=_GIVEN[MEAN_THICKNESS],
-          help='Volume / area of each connected film part. The model holds from about 3 atomic layers (1 nm) to 30 nm, '
-               'further with a retardation length.',
+          help='Volume / area of each connected film part. The model holds from about 3 atomic layers (1 nm); above '
+               '10 nm set a retardation length.',
           tip='Average thickness of the film. 2 to 30 nm is typical.'),
     Param('reservoir_height', 'float', 0.05, label='Height above the bath', unit='m', min=0.0, min_exclusive=True,
           visible_if=_GIVEN[RESERVOIR_HEIGHT],

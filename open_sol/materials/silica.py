@@ -23,7 +23,7 @@ SILICA_NONLINEAR = NonlinearData(chi3=ThirdOrderData(
               'Electron. 25, 2665 (1989)'))
 
 # Attraction of a helium-4 film to a solid: chemical potential per mass mu = -alpha_vdw / h^3 [J/kg = m^2/s^2] at film
-# thickness h, so alpha_vdw [m^5/s^2]; the non-retarded law, for films up to about 30 nm. Values of the library solids:
+# thickness h, so alpha_vdw [m^5/s^2]; the non-retarded law, exact for a few nm only (next paragraph). Library solids:
 # Baker et al., New J. Phys. (2016), doi 10.1088/1367-2630/aa520d (arXiv:1609.07265), Table 1: silica 2.6e-24, calcium
 # fluoride 2.2e-24, silicon 3.5e-24 (and MgO 2.8e-24, no library entry), which it takes from earlier work not checked
 # here; for silica others use 2.65e-24 (arXiv:1506.04542). Other conventions, to convert before entering a number here:
@@ -32,6 +32,13 @@ SILICA_NONLINEAR = NonlinearData(chi3=ThirdOrderData(
 #       (silica: gamma = 26.8 K layers^3; in K Angstrom^3: alpha = gamma x 2.077e-27)
 #   Hamaker constant A [J] (energy per area -A / (12 pi h^2), pressure A / (6 pi h^3)) of solid-helium-vapour:
 #       alpha = |A| / (6 pi rho), rho = 145 kg/m^3 (silica: |A| = 7.1e-21 J)
+# Retardation: mu = -alpha / (h^3 (1 + h / l)), l the film setting retardation_length. Negligible below 10 atomic
+# layers, 3.6 nm (Donnelly and Barenghi, J. Phys. Chem. Ref. Data 27, 1217 (1998), chapter 5); Baker et al. call the
+# plain law a first-order approximation up to 30 nm. With l = 23 nm the speed of third sound is 7 % lower at 5 nm, 12 %
+# at 10 nm, 28 % at 30 nm. Published pairs, both numbers together or neither (never l with an alpha from elsewhere):
+#   silicon 4.05e-24 (1950 K Angstrom^3), l = 23 nm: Ganshin et al., arXiv:cond-mat/0605663
+#   copper 5.40e-24 (3.59e-13 erg Angstrom^3), l = 19.3 nm: arXiv:1309.0770
+# No length was found for silica or calcium fluoride.
 SILICA_ALPHA_VDW = 2.6e-24
 
 SILICA = Material(

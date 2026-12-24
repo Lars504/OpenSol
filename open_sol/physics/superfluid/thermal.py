@@ -20,8 +20,12 @@ potential of a film at rest on a surface that is not equally warm. Host numpy, s
 #   J = K (F eta + L* theta / T0),   K = nu / (R T0),   L* = L - R T0 / 2
 #   Q = (L* + T0 s) J + 2 nu R theta                                                     (T0 s J: entropy of the lost mass)
 # R = k_B / m4; L = latent heat of the FILM = bulk value - mu_0; p0 = p_sat(T0) exp(mu_0 / (R T0)) (mu_0 of the film part;
-# the height dependence of the gas pressure, 5e-5 per cm at 1 K, is left out). Not in it: the drift of the gas near the
-# surface (Schrage), any change of pressure or temperature of the gas, a gas confined in a small cell.
+# the height dependence of the gas pressure, 5e-5 per cm at 1 K, is left out). Not in it: any change of pressure or
+# temperature of the gas, a gas confined in a small cell, and the drift of the gas near the surface (Schrage):
+#   The gas moves off with J, so beta J / 2 less condenses: K -> 2 K / (2 - beta) for a gas at T0. If the drifting gas
+#   carries no heat (its temperature follows): J = (16 / 9) K (F eta + L theta / T0) at beta = 1, in general (16 / 9) /
+#   (2 - beta). The damping by evaporation can thus be up to 1.8 times stronger where exchange is slow (damping ~ K); it
+#   is weaker where exchange is fast (~ 1 / K).
 # Onsager. Fluxes (J, Q) against the forces (d mu, theta / T0): J = a11 X1 + a12 X2, Q = a21 X1 + a22
 # X2, X1 = F eta - s theta, X2 = theta / T0: a11 = K, a12 = a21 = K q*, a22 = K q*^2 + 2 nu R T0, q* = L* + T0 s:
 # symmetric, determinant K 2 nu R T0 > 0.
@@ -50,9 +54,14 @@ potential of a film at rest on a surface that is not equally warm. Host numpy, s
 # gas conduction small beside the latent heat: omega^2 = r d k^2 F (1 + T0 s / L*)^2. The gas conducts in proportion to K:
 # its share g = 2 (R T0 / L*)^2 of L*^2 K / T0 (a few %) stays however large K is, with L* (1 + g) for L* in that formula.
 # Literature: K. R. Atkins, Phys. Rev. 113, 962 (1959) introduced third sound with temperature changes and evaporation;
-# D. J. Bergman, Phys. Rev. 188, 370 (1969) and Phys. Rev. A 3 (1971) added the heat flow into substrate and gas, the
-# mechanisms above. The closed forms here are derived, not
-# copied, and were not compared with the equations of these papers.
+# D. J. Bergman, Phys. Rev. 188, 370 (1969) and Phys. Rev. A 3, 2053 (1971) added the heat flow into substrate and gas,
+# the mechanisms above. The forms here are derived, then compared:
+#   Fast evaporation: the square (1 + T0 s / L)^2 stands in Donnelly and Barenghi, J. Phys. Chem. Ref. Data 27, 1217
+#   (1998), eq. (5.1), and in arXiv:1808.03777, eq. (34). (Exchange driven by the temperature alone, as Atkins is quoted,
+#   gives the first power: derived, his paper was not at hand.) They have L where L* stands
+#   here: their gas carries no heat, this one stays at T0. No exchange: eq. (36) of the latter, the same.
+#   Exchange: Bergman's coefficients, quoted there as eqs. (30), (31) (beta = 1, their J_0 = nu / 2), give the same L* =
+#   L - R T0 / 2 and, at J = 0, the same 2 nu R; their mass flux is 2 K instead of K because it holds the drift above.
 #
 # Film at rest under a slowly varying temperature T(x) (a heated substrate): mu equal everywhere means -alpha / h^3 + V -
 # int_T0^T s dT' = mu_0, the potential fountain_potential: thicker where it is warm. Mass that evaporates there and
