@@ -1,6 +1,6 @@
 {
   "title": "Helium film by fills of gas: thickness, third sound and saturation (superfluid_film, analytic)",
-  "description": "A film of superfluid helium grows on a chip while gas is let into its cold cell, one fill after the other. The thickness is not typed: it follows from the gas, as in an experiment.\n\n### Model\n- Numbers of the setup of [arXiv:2508.19962](https://arxiv.org/abs/2508.19962): one fill is 0.5 l of helium gas at 7 mbar and room temperature. It condenses in a cell at 10 mK, on every wall and on the chip, `z_chip` = 3 mm above the bottom.\n- All surface in the cell that takes a film is unknown. One measured thickness tells it: 1.5 nm after 10 fills (0.15 nm per fill).\n- The attraction of the chip and gravity compete: a film can only grow up to `d_sat`. More helium then collects as a pool at the bottom.\n- The drawing is a strip of the chip, `L_strip` = 20 um long. It is far too small to matter for the amount of helium.\n- The study sweeps `n_fills` from 10 to 300 and finds the lowest wave (third sound) at every value.\n\n### Analytic\n- One fill: m = p V M / (R T) = 5.75e-7 kg. Surface in the cell: 10 m / (rho x 1.5 nm) = 26.4 m^2, 500 times the plain walls of such a cell.\n- Thickness: d = 0.15 nm x fills, up to d_sat = (alpha / (g z))^(1/3) = 31.3 nm, reached after 208 fills.\n- Wave speed: c3 = sqrt(3 alpha / d^3): 28 m/s after 10 fills, 10 m/s after 20, 0.30 m/s in the saturated film.\n- Lowest wave of the strip, k = pi / L: (2 pi f)^2 = d k^2 (3 alpha / d^4 + sigma k^2 / rho).\n\n### Sweep tab\nEach value over the number of fills, with the formula dashed.\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `thickness` | film on the chip [m]: a straight line, then flat | 1e-5 |\n| `sound_speed` | speed of long third sound [m/s] | 1e-5 |\n| `f_wave` | lowest wave of the strip [Hz] | 1e-4 |\n| `helium_in_films` | helium on all walls of the cell [kg] | 1e-5 |\n| `helium_in_pool` | helium at the bottom [kg], 0 until the film is saturated | 1e-4 |\n\n### Notes\n- Fit your own setup: `p_fill`, `V_fill`, `z_chip` and one measured point (`n_ref`, `d_ref`). The temperature matters above about 0.7 K, where a part of the helium stays gas.\n- `alpha_chip` = 0.9e-24 m^5/s^2 is the value found in that experiment for silicon under half a nanometre of frozen nitrogen. Clean silicon attracts helium about 4 times as strongly. Below saturation the thickness does not depend on it, `sound_speed` and `d_sat` do.\n- Film and formulas use the plain 1 / h^3 attraction, exact for a few nanometres only: the finite speed of light weakens it in thicker films (`retardation_length`). The run warns above 10 nm.\n- A real film of only a few atomic layers (one is about 0.36 nm) loses its superfluidity. That is not modelled.\n- Expected numbers were worked out by hand. Not run yet.",
+  "description": "A film of superfluid helium grows on a chip while gas is let into its cold cell, one fill after the other. The thickness is not typed: it follows from the gas, as in an experiment.\n\n### Model\n- Numbers of the setup of [arXiv:2508.19962](https://arxiv.org/abs/2508.19962): one fill is 0.5 l of helium gas at 7 mbar and room temperature. It condenses in a cell at 10 mK, on every wall and on the chip, `z_chip` = 3 mm above the bottom.\n- All surface in the cell that takes a film is unknown. One measured thickness tells it: 1.5 nm after 10 fills (0.15 nm per fill).\n- The attraction of the chip and gravity compete: a film can only grow up to `d_sat`. More helium then collects as a pool at the bottom.\n- The drawing is a strip of the chip, `L_strip` = 20 um long. It is far too small to matter for the amount of helium.\n- The study sweeps `n_fills` from 10 to 300 and finds the lowest wave (third sound) at every value. 208 fills are just short of saturation.\n\n### Analytic\n- One fill: m = p V M / (R T) = 5.75e-7 kg. Surface in the cell: 10 m / (rho x 1.5 nm) = 26.4 m^2, 500 times the plain walls of such a cell.\n- Thickness: d = 0.15 nm x fills, up to d_sat = (alpha / (g z))^(1/3) = 31.3 nm, reached after 208 fills.\n- Wave speed: c3 = sqrt(3 alpha / d^3): 28 m/s after 10 fills, 10 m/s after 20, 0.30 m/s in the saturated film.\n- Lowest wave of the strip, k = pi / L: (2 pi f)^2 = d k^2 (3 alpha / d^4 + sigma k^2 / rho): 707 kHz after 10 fills, 7.5 kHz in the saturated film.\n- Beyond saturation every fill goes to the pool: 5.3e-5 kg lie there after 300 fills, 1.2e-4 kg are in the films.\n\n### Sweep tab\nEach value over the number of fills, with the formula dashed.\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `thickness` | film on the chip [m]: a straight line, then flat | 1e-5 |\n| `sound_speed` | speed of long third sound [m/s] | 1e-5 |\n| `f_wave` | lowest wave of the strip [Hz] | 1e-4 |\n| `helium_in_films` | helium on all walls of the cell [kg] | 1e-5 |\n| `helium_in_pool` | helium at the bottom [kg], 0 until the film is saturated | 1e-4 |\n\n### Notes\n- Fit your own setup: `p_fill`, `V_fill`, `z_chip` and one measured point (`n_ref`, `d_ref`). The temperature matters above about 0.7 K, where a part of the helium stays gas.\n- `alpha_chip` = 0.9e-24 m^5/s^2 is the value found in that experiment for silicon under half a nanometre of frozen nitrogen. Clean silicon attracts helium about 4 times as strongly. Below saturation the thickness does not depend on it, `sound_speed` and `d_sat` do.\n- Film and formulas use the plain 1 / h^3 attraction, exact for a few nanometres only: the finite speed of light weakens it in thicker films (`retardation_length`). The run warns above 10 nm, here from 100 fills on.\n- A real film of only a few atomic layers (one is about 0.36 nm) loses its superfluidity. That is not modelled.\n- Run time: a few seconds on one processor core, nearly all of it to start the program; memory below 0.2 GB.",
   "version": 2,
   "parameters": [
     {
@@ -158,7 +158,7 @@
       "name": "mesh",
       "kind": "tensor",
       "mode": "uniform",
-      "dx": "L_strip/40"
+      "dx": "L_strip/20"
     }
   ],
   "solver_defaults": {
@@ -179,14 +179,11 @@
         15,
         20,
         30,
-        40,
-        60,
-        80,
-        120,
-        160,
-        200,
-        220,
-        260,
+        50,
+        100,
+        150,
+        208,
+        250,
         300
       ]
     }
