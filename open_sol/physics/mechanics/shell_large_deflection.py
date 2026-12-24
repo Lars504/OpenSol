@@ -7,8 +7,8 @@ tangent, an exact line search and load steps that are halved when an increment f
 # E vanishes for every rigid motion of a facet, however large. The curvature uses the rotation components theta as small
 # ones: a rolled strip has theta = sin(phi) instead of phi, so its curvature is low by the factor cos(phi) (2 % at a
 # slope angle of 0.2 rad, 4.5 % at 0.3, 12 % at 0.5; the largest facet rotation above ROTATION_WARNING is reported).
-# This covers stretching of plates and membranes at deflections of many thicknesses, stress stiffening, buckled films
-# and shallow snap-through states, not strips that roll up.
+# Inertia: shell_large_dynamics.py. This covers stretching of plates and membranes at deflections of many thicknesses,
+# stress stiffening, buckled films and shallow snap-through states, not strips that roll up.
 # Section: (N, M) = S (E, kappa) + s0, S = [[A, B], [B, D]], s0 = (N0, M0) (laminate.py; one homogeneous thickness:
 # B = 0, s0 = 0). With the operator C(u) = d(E, kappa) / du_e (6 x 18):
 #   f_int = int C^T (N, M) dA + K_r u,   K_T = int (C^T S C + G^T N G) dA + K_r,
@@ -287,6 +287,10 @@ class LargeDeflection:
         slope = -float(residual @ update)
         if not slope < 0.0:
             raise _NotConverged('the tangent stiffness is indefinite: a limit or bifurcation point')
+        return self._first_root(*self._slope_terms(update, operator, resultants), slope)
+
+    def _slope_terms(self, update, operator, resultants) -> tuple:
+        """(cubic, square, linear) coefficients in a of d . f_int(u + a d) - d . f_int(u), d the update."""
         element_update = update[self.dofs]
         linear = np.einsum('mai,mi->ma', operator, element_update)      # d(strain) = a linear + a^2 bend
         bend = _quadratic(self._gradient(element_update))
@@ -299,6 +303,11 @@ class LargeDeflection:
         cubic = 2.0 * total(stress_bend, bend)
         square = 3.0 * total(stress_linear, bend)
         first = total(stress_linear, linear) + 2.0 * total(resultants, bend) + rest
+        return cubic, square, first
+
+    @staticmethod
+    def _first_root(cubic, square, first, slope) -> float:
+        """Smallest root in (0, 1) of slope + first a + square a^2 + cubic a^3 when the full step overshoots, else 1."""
         if cubic + square + first + slope <= LINE_SEARCH_SLOPE * abs(slope):
             return 1.0
         roots = np.roots([cubic, square, first, slope]) if cubic > 0.0 else np.zeros(0)

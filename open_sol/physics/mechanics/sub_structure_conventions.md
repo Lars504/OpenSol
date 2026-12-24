@@ -1275,8 +1275,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Constant and driving parts: every load, coupled load and layer `voltage` at t = 0 is an amplitude; film stress,
   temperature, `bias_voltage` and loads ticked `constant_load` (shell; the frame's flag serves load_path only) are not
   and enter only through the tangent stiffness (plate: its prestress settings; shell: prestressed_modes,
-  large_deflection). `Conditions.driven` marks the drive's values: a new part of the initial stress must decide its side in `LayerStack.conditions` /
-  `drive_conditions` and in `LaminateSection.initial_resultants` / `stress`, or the drive carries a constant.
+  large_deflection). `Conditions.driven` marks the drive's values: a new part of the initial stress must decide its
+  side in `LayerStack.conditions` / `drive_conditions` and in `LaminateSection.initial_resultants` / `stress`, or the drive carries a constant.
   `_constant_terms` runs parallel to the shell's `_load_terms`: append to both.
 - Losses: `mechanical_loss_factor` of the drawn material, `loss_factor` per layer; `LaminateSection.loss_section` is
   first order in eta for D* and H (exact for one eta). L is assembled from the loss moduli by the stiffness code itself
@@ -1324,12 +1324,16 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Loads are kept as (vector, factor(t)) terms built per assembly with `scatter_local` (one term per global component
   of an edge / point load): a new load type adds terms in `_build_load_terms`, never a fixed load vector.
 - Large deflection (setting large_deflection, `shell_large_deflection.LargeDeflection`; formulation in its header):
-  static solves and the load_path study. The solver is rebuilt by every `_assemble` and then starts from the unloaded
-  shell; otherwise it starts from its accepted (u, external load, initial resultants), which solution_state / restore
-  carry. `_external`
-  leaves the initial-stress load out there (it goes in as s0 = (N0, M0)). The curvature is linear in the rotations
-  (error 1 - cos phi, warned above 0.3 rad); loads are dead. The strain is quadratic in u, so f_int is cubic: the line
-  search and `shell_large_deflection_tangent` rely on that; a richer curvature measure breaks both.
+  static solves, the load_path study and dynamics. The solver is rebuilt by every `_assemble` and then starts from the
+  unloaded shell; otherwise it starts from its accepted (u, external load, initial resultants), which solution_state /
+  restore carry. `_external` leaves the initial-stress load out there (it goes in as s0 = (N0, M0)). The curvature is
+  linear in the rotations (error 1 - cos phi, warned above 0.3 rad); loads are dead. The strain is quadratic in u, so f_int is
+  cubic: the line search and `shell_large_deflection_tangent` rely on that; a richer curvature measure breaks both.
+- Large deflection with inertia (`shell_large_dynamics.LargeDynamics`; scheme, damping and energy in its header):
+  `_loads0` then holds external less internal forces at the end of the step, not the loads as in the linear steps. The
+  Rayleigh stiffness is that of the undeformed shell, never the tangent (indefinite in a snap-through, it would feed
+  energy in). Unstable states are not refused there. Its line search needs `LargeDeflection._slope_terms`, exact only
+  for the cubic f_int: a richer strain measure breaks it too.
 - CST facets lock when a slope change per element stretches them in two directions (unstructured or coarse meshes at
   deflections of many thicknesses): the membrane force is then too high; refine until it settles.
 - Prestress enters modes only with prestressed_modes (K + K_sigma of the linear static state, refused past buckling) or

@@ -295,15 +295,16 @@ _ROOF_LOAD = 6e4                # N/m along the ridge: about twice its snap-thro
 _ROOF_TOLERANCE = 1.5e-2
 
 
-def _roof_specs():
+def _roof_shell(study, features, load=_ROOF_LOAD, **settings):
+    """The roof of two joined patches; features beside its supports and load."""
     span, rise, width = _ROOF
-    slope, study = math.hypot(span, rise), _path_study(largest_load_step=0.05)
+    slope = math.hypot(span, rise)
     pieces, gap = {'left': 0.0, 'right': 1.0}, 1.0
     direction = {'left': (span / slope, rise / slope), 'right': (span / slope, -rise / slope)}
     start = {'left': (0.0, 0.0), 'right': (span, rise)}
     lines = {'eave_left': 0.0, 'ridge_left': slope, 'ridge_right': gap, 'eave_right': gap + slope}
     clamped = dict.fromkeys(('u_x', 'u_y', 'u_z', 'theta_x', 'theta_y', 'theta_z'), True)
-    shell = ModelSpec(
+    return ModelSpec(
         title='Self-test: roof of two strips', domain=DomainSpec(size_x=gap + slope, size_y=width),
         geometry=[*(GeometrySpec(name, 'rectangle', {'x0': x, 'x1': x + slope, 'y0': 0.0, 'y1': width})
                     for name, x in pieces.items()),
@@ -313,7 +314,7 @@ def _roof_specs():
         materials=[MaterialSpec('base', properties={'youngs_modulus': _YOUNGS, 'poisson_ratio': 0.0, 'rho': _RHO},
                                 selection=list(pieces))],
         physics=[PhysicsSpec(_PHYSICS, 'shell', settings={
-            'thickness': _ROOF_THICKNESS, 'large_deflection': True}, features=[
+            'thickness': _ROOF_THICKNESS, 'large_deflection': True, **settings}, features=[
                 *(FeatureSpec(f'place_{name}', 'patch', [name], {
                     'drawn_x': x, 'drawn_y': 0.0, 'position_x': start[name][0], 'position_y': 0.0,
                     'position_z': start[name][1], 'x_axis_x': direction[name][0], 'x_axis_y': 0.0,
@@ -321,11 +322,16 @@ def _roof_specs():
                   for name, x in pieces.items()),
                 FeatureSpec('weld', 'joint', ['ridge_left', 'ridge_right']),
                 FeatureSpec('feet', 'line_constraint', ['eave_left', 'eave_right'], clamped),
-                FeatureSpec('push', 'line_load', ['ridge_left'], {'f_x': 0.0, 'f_y': 0.0, 'f_z': -_ROOF_LOAD}),
-                FeatureSpec('u', 'shell_probe', ['ridge'], {'component': 'u_z'}),
-                FeatureSpec('path', 'equilibrium_path')])],
+                FeatureSpec('push', 'line_load', ['ridge_left'], {'f_x': 0.0, 'f_y': 0.0, 'f_z': -load}), *features])],
         meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=slope / 8.0, mesher='builtin')],
         solver_defaults=cpu_defaults(), study=study)
+
+
+def _roof_specs():
+    span, rise, width = _ROOF
+    study = _path_study(largest_load_step=0.05)
+    shell = _roof_shell(study, [FeatureSpec('u', 'shell_probe', ['ridge'], {'component': 'u_z'}),
+                                FeatureSpec('path', 'equilibrium_path')])
     ends = [(0.0, 0.1), (span, 0.1 + rise), (2.0 * span, 0.1)]
     frame = ModelSpec(
         title='Self-test: roof as a frame', domain=DomainSpec(size_x=2.0 * span, size_y=0.2),
@@ -415,9 +421,9 @@ def _check_arch(results_by_name):
 
 
 # ---- shell_buckled_refused: a strip of length L and thickness h, clamped at x = 0, free at x = L, under a compressive
-# force per width N: it buckles at N_cr = pi^2 E h^3 / (48 L^2) (nu = 0). At h / L = 1e-3 the strain there is 2e-7, below
-# the Newton tolerance, so the straight state converges in one iteration: the pivot signs of that iteration's tangent
-# are those of the unloaded strip. The strip runs at half the critical force, the check raises the force to twice it.
+# force per width N: it buckles at N_cr = pi^2 E h^3 / (48 L^2) (nu = 0). At h / L = 1e-3 the strain there is 2e-7,
+# below the Newton tolerance, so the straight state converges in one iteration: the pivot signs of that iteration's
+# tangent are those of the unloaded strip. The strip runs at half the critical force, the check raises the force to twice it.
 _STRIP = (1.0, 0.25)
 _STRIP_THICKNESS = 1e-3
 _CRITICAL_FORCE = math.pi ** 2 * _YOUNGS * _STRIP_THICKNESS ** 3 / (48.0 * _STRIP[0] ** 2)
@@ -474,8 +480,8 @@ LOAD_PATH_CASES = (
     SelfTestCase(
         name='shell_buckled_refused',
         label='Shell: a compressed strip beyond its buckling load is refused',
-        description=('A clamped-free strip of thickness 1e-3 of its length, 4 cells long, large_deflection: straight at '
-                     'half its Euler load pi^2 E h^3 / (48 L^2), refused as unstable at twice it, although Newton '
+        description=('A clamped-free strip of thickness 1e-3 of its length, 4 cells long, large_deflection: straight '
+                     'at half its Euler load pi^2 E h^3 / (48 L^2), refused as unstable at twice it, although Newton '
                      'converges there in one iteration. error = number of failed sub-checks, tolerance 0.'),
         specs=_buckled_specs, check=_check_buckled),
 )

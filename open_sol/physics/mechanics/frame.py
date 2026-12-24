@@ -505,6 +505,7 @@ class FramePhysics(LineFrequencyResponse, LoadPathFollowing, PhysicsSolver):
             return {}
         return {'shown': self._shown_u.copy(), 'factor': self._shown_factor, 'loads': self._shown_loads.copy(),
                 'u': self._u.copy(), 'v': self._v.copy(), 'reaction': self._reaction.copy(), 'time': self.time,
+                'large_shown': self._large is not None and self._large.shown_only,
                 'large_rotation': None if self._large is None else self._large.accepted,
                 'frequency': self._shown_frequency,
                 'imaginary': None if self._shown_imaginary is None else self._shown_imaginary.copy()}
@@ -515,7 +516,7 @@ class FramePhysics(LineFrequencyResponse, LoadPathFollowing, PhysicsSolver):
         self._u, self._v, self._reaction = state['u'].copy(), state['v'].copy(), state['reaction'].copy()
         self.time = state['time']
         if self._large is not None:
-            self._large.accepted = state['large_rotation']
+            self._large.accepted, self._large.shown_only = state['large_rotation'], state['large_shown']
         self._show(state['shown'], state['time'], state['factor'], state['loads'], state['imaginary'],
                    state['frequency'])
 
