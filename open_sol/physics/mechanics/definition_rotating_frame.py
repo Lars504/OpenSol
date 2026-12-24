@@ -6,8 +6,8 @@ import numpy as np
 from ...core.memory_estimate import FLOAT64_BYTES, MemoryEstimate
 from ...model.definition_helpers import element_order, is_axisymmetric
 from ...model.expressions import TIME_NAMES, ExpressionError, referenced_names
-from ...model.schema import (EIGENFREQUENCY_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
-                             FeatureType, Issue, Param, feature_path)
+from ...model.schema import (EIGENFREQUENCY_STUDY, OPTIMIZATION_STUDY, STATIONARY_STUDY,
+                             TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path)
 from .definition_common import (SYMMETRY_FEATURE, _solid_settings, background_context, follow_load, following,
                                 outer_faces)
 from .definition_dynamics import follow_time_loads, steps_in_time, time_values, timed
@@ -283,10 +283,11 @@ def _validate_centrifugal(dimensions):
                   + one_per_solid(physics_spec, feature_spec))
         settings = _solid_settings(vctx, physics_spec)
         study = background_context(vctx, physics_spec).study_type
-        if study not in (STATIONARY_STUDY, TIME_DEPENDENT_STUDY):
-            issues.append(Issue('error', path, f'{CENTRIFUGAL_LOAD} is a static load for {STATIONARY_STUDY} and '
-                                               f'{TIME_DEPENDENT_STUDY} studies, not for {study}: the changes of the '
-                                               'stiffness and the Coriolis force of a turning solid are not in its '
+        if study not in (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, OPTIMIZATION_STUDY):
+            issues.append(Issue('error', path, f'{CENTRIFUGAL_LOAD} is a static load for {STATIONARY_STUDY}, '
+                                               f'{TIME_DEPENDENT_STUDY} and {OPTIMIZATION_STUDY} studies, not for '
+                                               f'{study}: the changes of the stiffness and the Coriolis force of a '
+                                               'turning solid are not in its '
                                                f'equations ({GYROSCOPE}: their effect on the vibration modes)'))
         elif study == TIME_DEPENDENT_STUDY and steps_in_time(settings):
             issues.append(Issue('error', path, f'{CENTRIFUGAL_LOAD} needs time_integration quasi_static: the Coriolis '

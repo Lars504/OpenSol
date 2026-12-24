@@ -3,8 +3,9 @@ deflection w along z and normal rotations (beta_x, beta_y) (in-plane displacemen
 (P1 w and beta; the transverse shear strain gamma = grad w + beta interpolated in the lowest-order Nedelec space by its
 tangential values at the edge midpoints: no shear locking for thin plates), the thickness a physics setting. Stationary
 (pressure and point forces), eigenfrequency (consistent mass rho h, rotary inertia rho h^3 / 12), linear_buckling (a
-uniform in-plane prestress N_xx, N_yy, N_xy scaled by the load factor) and time_dependent (quasi_static, Newmark,
-generalised-alpha with Rayleigh damping: plate_shell_dynamics) studies. Host numpy assembly, scipy sparse solves."""
+uniform in-plane prestress N_xx, N_yy, N_xy scaled by the load factor; constant_prestress stays) and time_dependent
+(quasi_static, Newmark, generalised-alpha with Rayleigh damping: plate_shell_dynamics) and frequency_response
+(plate_shell_response) studies. Host numpy assembly, scipy sparse solves."""
 # Bending: kappa = (d beta_x/dx, d beta_y/dy, d beta_x/dy + d beta_y/dx), M = D_b kappa, D_b = D [[1, nu, 0], [nu, 1,
 # 0], [0, 0, (1 - nu) / 2]], D = E h^3 / (12 (1 - nu^2)): for a thin plate beta -> -grad w, so M_xx = -D (w_xx + nu
 # w_yy) (positive when the plate curves down along x under an upward load). Shear: Q = kappa G h gamma_h, gamma_h =
@@ -41,12 +42,16 @@ from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
 from ...fem.assembly import scatter_local
 from ...fem.renderer import FEMFieldRenderer
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
+from .buckling_loads import require_stable, split_pencil
+from .final_temperature import FinalTemperature
 from .laminate import LAYER_FIELD_INFOS, TEMPERATURE_SLOT, LaminateSection, LayerStack, curvature_fit
 from .plate_film import FILM_FIELD_INFOS, FILM_IGNORED, PlateFilm
 from .plate_shell_dynamics import (TIME_INTEGRATIONS, CoupledLoads, LinearDynamics, check_rigid_motions,
-                                   check_structure_poisson, energy_monitor, host_solve, host_superlu,
-                                   record_energy_monitors, restrict, time_callable, validated_check)
+                                   base_acceleration_load, check_structure_poisson, energy_monitor, host_solve,
+                                   host_superlu, record_energy_monitors, restrict, shift_invert_modes, time_callable,
+                                   validated_check)
 from .plate_shell_dynamics import energies as state_energies
+from .plate_shell_response import FrequencyResponse, ShownResponse, element_loss_factors, response_field
 
 COMPONENTS = 3            # w, beta_x, beta_y per node
 SUPPORT_KINDS = ('clamped', 'simply_supported', 'symmetry')
@@ -64,6 +69,12 @@ FIELD_INFOS = {info.name: info for info in (
     FieldInfo('velocity_w', 'Velocity dw/dt', unit='m/s', signed=True, cmap='RdBu_r'),
 )}
 _NODAL = {'w': 0, 'rotation_x': 1, 'rotation_y': 2}
+RESPONSE_FIELD_INFOS = {info.name: info for info in (
+    response_field('w_abs', 'Deflection amplitude |w|', 'm', signed=False),
+    response_field('w_im', 'Deflection w, imaginary part', 'm'),
+    response_field('rotation_x_im', 'Rotation beta_x, imaginary part', 'rad'),
+    response_field('rotation_y_im', 'Rotation beta_y, imaginary part', 'rad'),
+)}
 
 
 @dataclass(frozen=True, eq=False)
@@ -158,15 +169,16 @@ def mitc3_blocks(points, flexural, shear, nu, label, modulus=None) -> Mitc3Block
     return Mitc3Blocks(stiffness, area, gradients, bending, modulus, strain)
 
 
-class MindlinPlatePhysics(PhysicsSolver):
+class MindlinPlatePhysics(FrequencyResponse, FinalTemperature, PhysicsSolver):
     """MITC3 Reissner-Mindlin plate on the window elements with youngs_modulus > 0 (module header)."""
 
     long_step = ONE_LONG_STEP
+    response_components, response_forces, response_displacements = COMPONENTS, {'F_z': 0}, {'w': 0}
 
     def __init__(self, domain, thickness=1e-3, shear_correction=5.0 / 6.0, target_frequency=0.0, stepping=False,
                  time_integration='newmark', time_step=1e-4, rho_infinity=0.8, rayleigh_alpha=0.0, rayleigh_beta=0.0,
                  prestress=(0.0, 0.0, 0.0), stack_reference='middle', stack_offset=0.0, stress_layer='',
-                 stress_position='extreme'):
+                 stress_position='extreme', constant_prestress=(0.0, 0.0, 0.0)):
         for label, value in (('thickness', thickness), ('shear_correction', shear_correction),
                              ('time_step', time_step)):
             if not (math.isfinite(float(value)) and float(value) > 0.0):
@@ -176,9 +188,11 @@ class MindlinPlatePhysics(PhysicsSolver):
         if time_integration not in TIME_INTEGRATIONS:
             raise ValueError(f"plate: time_integration must be one of {', '.join(TIME_INTEGRATIONS)}, got "
                              f'{time_integration!r}')
-        prestress = tuple(float(value) for value in prestress)
-        if len(prestress) != 3 or not all(math.isfinite(value) for value in prestress):
-            raise ValueError(f'plate: prestress must be three finite values (N_xx, N_yy, N_xy), got {prestress!r}')
+        prestress, constant_prestress = (tuple(float(value) for value in forces)
+                                         for forces in (prestress, constant_prestress))
+        for forces in (prestress, constant_prestress):
+            if len(forces) != 3 or not all(math.isfinite(value) for value in forces):
+                raise ValueError(f'plate: prestress must be three finite values (N_xx, N_yy, N_xy), got {forces!r}')
         self.thickness = float(thickness)
         self.shear_correction = float(shear_correction)
         self.target_frequency = float(target_frequency)
@@ -186,7 +200,9 @@ class MindlinPlatePhysics(PhysicsSolver):
         self.time_integration = time_integration
         self.dynamic = self.stepping and time_integration != 'quasi_static'
         self.time_step = float(time_step)
-        self.prestress = prestress
+        self.constant_prestress = constant_prestress   # the part a linear buckling solve does not scale
+        self.prestress = tuple(scaled + constant for scaled, constant in zip(prestress, constant_prestress))
+        self.rayleigh_settings = (rayleigh_alpha, rayleigh_beta)
         self.layers = LayerStack(domain.n_elements, stack_reference, stack_offset, stress_layer, stress_position)
         # validates the scheme constants now; bound to K and M at every assembly
         self.dynamics = (LinearDynamics('plate', time_integration, rho_infinity, rayleigh_alpha, rayleigh_beta,
@@ -213,11 +229,13 @@ class MindlinPlatePhysics(PhysicsSolver):
         self.supports = []
         self._pressures = []      # (per-element array [Pa], factor(t))
         self._point_forces = []   # (node, force(t) [N])
+        self._base_accelerations = []   # a_z(t) [m/s^2] of the supports
         self._load_terms = []     # (load vector (n_dofs,), factor(t)), built by _assemble
         self._coupled = CoupledLoads(COUPLED_LOAD_SLOTS, COMPONENTS, domain.n_elements)
         self.probes = []          # (FieldProbe, node)
         self.energy_monitors = []
         self.film = None          # plate_film.PlateFilm of the fluid_film features (fluid_film())
+        self._film_step = None    # (film state at the start, dt) of the last step under a coupled temperature
         self.eigen_solve = self.buckling_solve = None
         self.selected_resonance = self.selected_buckling_mode = None
         self.time = 0.0
@@ -239,6 +257,7 @@ class MindlinPlatePhysics(PhysicsSolver):
         # layered sections: the section integrals, the initial-stress values and load of the last solve, the shown
         # state's (None: a mode shape) and its layer stresses
         self._section = self._conditions = self._initial_load = self._shown_conditions = self._layer_outputs = None
+        self._prepare_response()
 
     def finalize(self) -> None:
         self._assemble()
@@ -280,19 +299,35 @@ class MindlinPlatePhysics(PhysicsSolver):
         if self.dynamic:
             self._dynamic_step(t, end)
         else:
+            if self.film is not None and self.layers.injected is not None:
+                self._film_step = self.film.state(), float(dt)
             self._static_solve(end, float(dt))
         self.time = end
         self.n_time_steps += 1
         self._solved = True
         self._record_probes(end, False)
 
+    def _temperature_changed(self) -> bool:
+        return self.layers.changed
+
+    def _solve_last_step(self) -> None:
+        """FinalTemperature: with a film the same step again, from the state at its start."""
+        if self.film is None:
+            self._static_solve(self.time)
+            return
+        start, dt = self._film_step
+        self.film.step_back(start)
+        self._static_solve(self.time, dt)
+
     def renderer(self):
-        infos = {**FIELD_INFOS, **LAYER_FIELD_INFOS} if self.layers else FIELD_INFOS
+        infos = {**FIELD_INFOS, **(LAYER_FIELD_INFOS if self.layers else {}), **RESPONSE_FIELD_INFOS}
         if self.film is not None:
             infos = {**infos, **FILM_FIELD_INFOS}
         return FEMFieldRenderer(self, self.name, infos, self._time_label)
 
     def _time_label(self):
+        if self.shown_response is not None:
+            return self.shown_response.text()
         if self.selected_resonance is not None:
             return (f'resonance {self.selected_resonance}: '
                     f'{self.eigen_solve.resonances[self.selected_resonance - 1].text()}')
@@ -306,13 +341,13 @@ class MindlinPlatePhysics(PhysicsSolver):
         film = {} if self.film is None else {'film_newton_iterations': self.film.n_iterations}
         return {'static_solves': self.n_static_solves, 'eigen_solves': self.n_eigen_solves,
                 'buckling_solves': self.n_buckling_solves, 'time_steps': self.n_time_steps,
-                'factorizations': factorizations, **film}
+                'factorizations': factorizations, **film, **self._response_counters()}
 
     def scalars(self) -> dict:
         """kinetic_energy, strain_energy, total_energy [J] of the time state (the last stationary solve or time step;
         1/2 u.K u with the prestress, layers: + the work of their initial stress), with an injected coupled_pressure
-        also its total coupled_force_z [N]; {} before a solve."""
-        return {**self.energies(), **self._coupled.force} if self._solved else {}
+        also its total coupled_force_z [N]; {} before a solve and for a frequency response."""
+        return {**self.energies(), **self._coupled.force} if self._solved and self.shown_response is None else {}
 
     def energies(self) -> dict:
         if self.elements is None:
@@ -326,7 +361,7 @@ class MindlinPlatePhysics(PhysicsSolver):
         return {'u': self._u.copy(), 'v': self._v.copy(), 'a': None if self._a is None else self._a.copy(),
                 'loads0': None if self._loads0 is None else self._loads0.copy(), 'reaction': self._reaction.copy(),
                 'time': self.time, 'shown': self._shown.copy(), 'shown_v': self._shown_v.copy(),
-                'coupled': self._coupled.state(), 'layers': self._layer_state(),
+                'coupled': self._coupled.state(), 'layers': self._layer_state(), 'response': self._response_state(),
                 'film': None if self.film is None else self.film.state()}
 
     def _layer_state(self):
@@ -348,6 +383,7 @@ class MindlinPlatePhysics(PhysicsSolver):
         self._coupled.restore(state['coupled'])
         self.selected_resonance = self.selected_buckling_mode = None
         self._show(state['shown'], state['shown_v'])
+        self.shown_response = state['response']
         layers = state['layers']
         if layers is not None:
             self.layers.injected, self.layers.changed = layers['injected'], False
@@ -419,6 +455,12 @@ class MindlinPlatePhysics(PhysicsSolver):
     def add_point_force(self, node, force) -> None:
         """Force along +z [N] at a mesh node: a number or a callable of t."""
         self._point_forces.append((int(node), time_callable(force)))
+        self._dirty = True
+
+    def add_base_acceleration(self, acceleration) -> None:
+        """Acceleration a_z [m/s^2] (a number or a callable of t) of all supports together: the load -M a_z, the
+        deflection relative to the supports."""
+        self._base_accelerations.append(time_callable(acceleration))
         self._dirty = True
 
     def set_initial_values(self, nodes, displacement, velocity) -> None:
@@ -511,13 +553,20 @@ class MindlinPlatePhysics(PhysicsSolver):
         self._elastic = scipy.sparse.csr_matrix((stiffness.ravel(), (rows, columns)), shape=shape)
         self.mass = scipy.sparse.csr_matrix((mass.ravel(), (rows, columns)), shape=shape)
         # K_sigma of the prestress on w (module header); the stiffness of every study but linear_buckling's K
-        n_xx, n_yy, n_xy = self.prestress
-        self._geometric = None
-        if any(self.prestress):
+        def geometric_blocks(forces):
+            n_xx, n_yy, n_xy = forces
             membrane = np.array([[n_xx, n_xy], [n_xy, n_yy]])
             pair = area[:, None, None] * np.einsum('mkd,de,mle->mkl', blocks.gradients, membrane, blocks.gradients)
             geometric = np.zeros((m, 9, 9))
             geometric[:, 0::3, 0::3] = pair
+            return geometric
+
+        self._geometric = self._constant_geometric = None   # of the whole prestress, of its constant part
+        if any(self.constant_prestress):
+            constant = geometric_blocks(self.constant_prestress)
+            self._constant_geometric = scipy.sparse.csr_matrix((constant.ravel(), (rows, columns)), shape=shape)
+        if any(self.prestress) or self._constant_geometric is not None:
+            geometric = geometric_blocks(self.prestress)
             self._geometric = scipy.sparse.csr_matrix((geometric.ravel(), (rows, columns)), shape=shape)
             self.stiffness = scipy.sparse.csr_matrix(((stiffness + geometric).ravel(), (rows, columns)), shape=shape)
         else:
@@ -530,6 +579,8 @@ class MindlinPlatePhysics(PhysicsSolver):
             unit = np.zeros(self.n_dofs)
             unit[COMPONENTS * node] = 1.0
             terms.append((unit, factor))
+        for factor in self._base_accelerations:
+            terms.append((base_acceleration_load(self.mass, 0, COMPONENTS, self._label()), factor))
         self._load_terms = terms
         self._coupled.bind(self.elements, corners, area, self.n_dofs)
         used = np.zeros(self.n_points, dtype=bool)
@@ -656,8 +707,7 @@ class MindlinPlatePhysics(PhysicsSolver):
 
     def solve_eigenfrequencies(self, n_resonances):
         """PlateEigenSolve of the n_resonances modes nearest target_frequency (shift-invert eigsh of K - omega^2 M on
-        the free dofs); mode 1 shown."""
-        import scipy.sparse.linalg
+        the free dofs: plate_shell_dynamics.shift_invert_modes); mode 1 shown."""
         self._leave_out_film('natural frequencies')
         if self._dirty:
             self._assemble()
@@ -668,15 +718,13 @@ class MindlinPlatePhysics(PhysicsSolver):
         if not 1 <= count < free.size:
             raise ValueError(f'{self._label()}: n_resonances must lie in [1, {free.size - 1}], got {n_resonances!r}')
         started = time.perf_counter()
-        stiffness = self.stiffness[free][:, free].tocsc()
-        mass = self.mass[free][:, free].tocsc()
         shift = (2.0 * math.pi * self.target_frequency) ** 2
-        values, vectors = scipy.sparse.linalg.eigsh(stiffness, k=count, M=mass, sigma=shift, which='LM')
-        order = np.argsort(np.abs(values - shift), kind='stable')
-        if np.any(values <= 0.0):
-            raise ValueError(f'{self._label()}: non-positive omega^2 ({values}): a rigid motion the supports leave')
+        cause = 'a rigid motion the supports leave' + (
+            ' or a prestress at or beyond the buckling load' if self._geometric is not None else '')
+        values, vectors = shift_invert_modes(restrict(self.stiffness, free), restrict(self.mass, free), count, shift,
+                                             self._label(), cause, model_check_of(self.domain))
         resonances = []
-        for index in order:
+        for index in range(count):
             full = np.zeros(self.n_dofs)
             full[free] = vectors[:, index]
             w = full[0::3]
@@ -692,6 +740,73 @@ class MindlinPlatePhysics(PhysicsSolver):
         self._solved = True
         self.select_resonance(1)
         return self.eigen_solve
+
+    # --- frequency response (plate_shell_response) ----------------------------------
+
+    def _response_operators(self) -> tuple:
+        """(K with the prestress, L, f): the loads and layer voltages at t = 0 as amplitudes."""
+        if self.film is not None:
+            raise ValueError(f'{self._label()}: a frequency response cannot include the fluid film (the inertia of the '
+                             'fluid is not modelled): remove the fluid_film features')
+        load = np.zeros(self.n_dofs)
+        for vector, factor in self._load_terms:
+            load += float(factor(0.0)) * vector
+        coupled = self._coupled.vector()
+        if coupled is not None:
+            load += coupled
+        if self.layers:
+            load += self._moment_load(self._section.plate_initial_moment(self.layers.drive_conditions(0.0),
+                                                                         self.prestress))
+        return self.stiffness, self._loss_stiffness(), load
+
+    def _loss_stiffness(self):
+        """Loss operator L (n_dofs, n_dofs) of the loss factors, None without one."""
+        import scipy.sparse
+        drawn = element_loss_factors(self.domain.materials, self.elements)
+        points = np.asarray(self.domain.mesh.points, dtype=np.float64)[self._element_dofs[:, ::COMPONENTS]
+                                                                       // COMPONENTS]
+        if self.layers:
+            section = self._section.loss_section(np.zeros(len(self.elements)) if drawn is None else drawn)
+            if section is None:
+                return None
+            modulus, shear = section.reduced, section.shear
+        elif drawn is None:
+            return None
+        else:
+            modulus, shear = drawn[:, None, None] * self._modulus, drawn * self._shear
+        blocks = mitc3_blocks(points, None, shear, None, self._label(), modulus=modulus).stiffness
+        rows, columns = np.repeat(self._element_dofs, 9, axis=1).ravel(), np.tile(self._element_dofs, (1, 9)).ravel()
+        return scipy.sparse.csr_matrix((blocks.ravel(), (rows, columns)), shape=(self.n_dofs, self.n_dofs))
+
+    def _show_response(self, displacement, omega, frequency):
+        """The response u (n_dofs,) complex as shown state: its real part, the velocity Re(j omega u) and the drive's
+        initial stress; the imaginary part kept in shown_response."""
+        self._solved = True
+        self.selected_resonance = self.selected_buckling_mode = None
+        self._show(displacement.real.copy(), -omega * displacement.imag)
+        self._shown_conditions = self.layers.drive_conditions(0.0) if self.layers else None
+        self.shown_response = ShownResponse(frequency, displacement.imag.copy())
+
+    def _response_charge(self, name, displacement) -> complex:
+        conditions = self.layers.drive_conditions(0.0)
+        real, imaginary = (self._section.layer_charge(name, *self._layer_strains(part, given), given, self._area)[0]
+                           for part, given in ((displacement.real, conditions), (displacement.imag, None)))
+        return complex(real, imaginary)
+
+    def _layer_strains(self, displacement, conditions) -> tuple:
+        """(eps0, kappa) (m, 3) of a displacement under the initial stress of `conditions` (None: none)."""
+        curvature = np.einsum('mai,mi->ma', self._bending, displacement[self._element_dofs])
+        return self._section.plate_strain(curvature, conditions, self.prestress), curvature
+
+    def _response_output(self, component) -> np.ndarray:
+        """(n_elements,) means of a RESPONSE_FIELD_INFOS field (0 before the first solved frequency)."""
+        full = np.zeros(self.domain.n_elements)
+        if self.shown_response is not None:
+            imaginary = self.shown_response.imaginary
+            index = _NODAL[component.rsplit('_', 1)[0]]
+            values = np.hypot(self._shown, imaginary) if component == 'w_abs' else imaginary
+            full[self.elements] = values[self._element_dofs[:, index::COMPONENTS]].mean(axis=1)
+        return full
 
     def _leave_out_film(self, what):
         """Refusal (overridable) of a solve that does not see the fluid film."""
@@ -709,7 +824,8 @@ class MindlinPlatePhysics(PhysicsSolver):
     def solve_buckling(self, n_modes):
         """BucklingSolve of the prestress (module header): the smallest positive lambda of (K + lambda K_sigma) phi =
         0 (-K_sigma phi = mu K phi, lambda = 1 / mu: ARPACK regular mode, 'LA', K^-1 by one LU of the symmetrically
-        scaled elastic K_ff); shapes at a peak |w| of 1 m; mode 1 shown."""
+        scaled elastic K_ff); shapes at a peak |w| of 1 m; mode 1 shown. constant_prestress: its K_sigma joins K, lambda
+        multiplies the rest (buckling_loads)."""
         import scipy.sparse.linalg
 
         from ...fem.line_fem import _equilibration, _scaled
@@ -726,12 +842,17 @@ class MindlinPlatePhysics(PhysicsSolver):
         self._check_rigid_motions()
         free = self._free()
         wanted = min(count, free.size - 1)
-        stiffness = restrict(self._elastic, free)
+        elastic, geometric, constant = self._elastic, self._geometric, self._constant_geometric
+        if constant is not None:
+            elastic, geometric = split_pencil(self._label(), elastic, geometric, constant)
+        stiffness = restrict(elastic, free)
         scale = _equilibration(stiffness)
         stiffness = _scaled(stiffness, scale).tocsc()
-        pencil = _scaled(-restrict(self._geometric, free), scale)
+        pencil = _scaled(-restrict(geometric, free), scale)
         factor = host_superlu(stiffness, self._label(), 'plate stiffness (hold w on a line or at three points not in a '
                                                        'line)', model_check_of(self.domain))
+        if constant is not None:
+            require_stable(self._label(), stiffness, factor.lu)
         factor_seconds = time.perf_counter() - started
         inverse = scipy.sparse.linalg.LinearOperator(stiffness.shape, matvec=lambda b: host_solve(factor, b,
                                                                                                     self._label()),
@@ -744,7 +865,8 @@ class MindlinPlatePhysics(PhysicsSolver):
         for index in order:
             full = np.zeros(self.n_dofs)
             full[free] = scale * vectors[:, index]
-            modes.append(BucklingMode(load_factor=float(1.0 / mu[index]), displacement=self._peak_w(full)))
+            modes.append(BucklingMode(load_factor=float(1.0 / mu[index]), displacement=self._peak_w(full),
+                                      scaled_only=constant is not None))
         warnings = []
         if len(modes) < count:
             warnings.append(f'{len(modes)} of {count} positive buckling load factors found: the prestress is mostly '
@@ -754,7 +876,8 @@ class MindlinPlatePhysics(PhysicsSolver):
             'n_requested': count, 'n_free': int(free.size), 'eigenvalues_requested': int(wanted),
             'eigenvalues_converged': int(mu.size), 'negative': int(mu.size - positive.size),
             'operator_applications': 0, 'factor_seconds': factor_seconds, 'eigen_seconds': seconds - factor_seconds,
-            'wall_seconds': seconds, 'warnings': warnings})
+            'wall_seconds': seconds, 'warnings': warnings,
+            **({} if constant is None else {'constant_loads': True})})
         self.n_buckling_solves += 1
         self._solved = True
         self.selected_resonance = None
@@ -784,7 +907,7 @@ class MindlinPlatePhysics(PhysicsSolver):
         self._shown = displacement
         self._shown_v = np.zeros(self.n_dofs) if velocity is None else velocity
         self._shown_conditions = None if velocity is None else self._conditions
-        self._outputs = self._layer_outputs = None
+        self._outputs = self._layer_outputs = self.shown_response = None
 
     def _ensure_outputs(self) -> dict:
         """{field: (n_elements,) values}: element means of w and the rotations, the constant moments and the shear
@@ -814,19 +937,26 @@ class MindlinPlatePhysics(PhysicsSolver):
             self._outputs = outputs
         return self._outputs
 
+    def error_indicator(self):
+        """eta^2 per mesh element of the shown state for mesh refinement (section_jumps: jumps of the edge moment and
+        shear force); ValueError for a mode shape or without a solve."""
+        from .section_jumps import plate_indicator
+        return plate_indicator(self)
+
     # --- layered sections ---------------------------------------------------------
 
     def section_state(self) -> tuple:
         """(eps0, kappa) (m, 3) of the shown state on the plate elements (a mode shape: without the initial stress)."""
         if not self.layers or self._section is None:
             raise ValueError(f'{self._label()}: no layered section (add layer features)')
-        curvature = np.einsum('mai,mi->ma', self._bending, self._shown[self._element_dofs])
-        return self._section.plate_strain(curvature, self._shown_conditions, self.prestress), curvature
+        return self._layer_strains(self._shown, self._shown_conditions)
 
     def _element_output(self, component) -> np.ndarray:
         """(n_elements,) values of a field, 0 off the plate."""
         if component in FILM_FIELD_INFOS:
             return self.film.element_output(component)
+        if component in RESPONSE_FIELD_INFOS:
+            return self._response_output(component)
         if component not in LAYER_FIELD_INFOS:
             return self._ensure_outputs()[component]
         if self._layer_outputs is None:
@@ -848,20 +978,16 @@ class MindlinPlatePhysics(PhysicsSolver):
         (laminate.py); the free capacitance and open-circuit voltage only of a static state (kept factor of K)."""
         if not self._solved or self._conditions is None:
             raise ValueError(f"layer '{name}': not solved yet")
-        section, bending = self._section, self._bending
-
-        def strains(displacement, conditions):
-            curvature = np.einsum('mai,mi->ma', bending, displacement[self._element_dofs])
-            return section.plate_strain(curvature, conditions, self.prestress), curvature
-        charge, blocked, voltage = section.layer_charge(name, *strains(self._u, self._conditions), self._conditions,
-                                                        self._area)
+        section = self._section
+        charge, blocked, voltage = section.layer_charge(name, *self._layer_strains(self._u, self._conditions),
+                                                        self._conditions, self._area)
         result = {'voltage': voltage, 'charge': charge, 'capacitance_blocked': blocked}
         if self._static_factor is not None:
             force, moment = section.unit_voltage(name)
             moment = moment - np.einsum('mij,mj->mi', np.swapaxes(section.neutral, 1, 2), force)
             free, unit = self._free(), np.zeros(self.n_dofs)
             unit[free] = host_solve(self._static_factor, self._moment_load(moment)[free], self._label())
-            strain, curvature = strains(unit, None)
+            strain, curvature = self._layer_strains(unit, None)
             strain = strain - np.einsum('mij,mj->mi', section.compliance, force)
             result['capacitance'] = blocked + section.layer_charge(name, strain, curvature, None, self._area)[0]
             result['open_circuit_voltage'] = voltage - charge / result['capacitance']
@@ -879,7 +1005,8 @@ class MindlinPlatePhysics(PhysicsSolver):
     def fem_field(self, component) -> tuple:
         """(P0 DofMap, per-element values) of a component."""
         from ...fem.dofs import lagrange_dofs
-        if (component not in FIELD_INFOS and not (self.layers and component in LAYER_FIELD_INFOS)
+        if (component not in FIELD_INFOS and component not in RESPONSE_FIELD_INFOS
+                and not (self.layers and component in LAYER_FIELD_INFOS)
                 and not (self.film is not None and component in FILM_FIELD_INFOS)):
             raise ValueError(f"{self._label()} has no field '{component}'")
         if self._element_map is None:

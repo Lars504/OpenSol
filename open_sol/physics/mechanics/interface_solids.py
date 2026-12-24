@@ -247,7 +247,7 @@ class NonlinearSurfaceTerms(SurfaceTermSolid):
     """NonlinearSolidPhysics's part: a term joins `contacts` (its blocks and force go through the contact protocol) and
     the system's surface_terms (placement, rigid-motion check)."""
 
-    _stiffness_arrays = ('youngs_modulus',)
+    _stiffness_arrays = ('youngs_modulus', 'c11')
 
     def _add_surface_term(self, term):
         term = super()._add_surface_term(term)
@@ -266,7 +266,7 @@ class NonlinearSurfaceTerms(SurfaceTermSolid):
 
     def _check_cohesive_zone(self, term) -> None:
         """Warn (once) when the facets are too long to resolve the cohesive zone of the softer neighbour in mode I."""
-        youngs = np.asarray(to_host(self.domain.materials.youngs_modulus), dtype=np.float64)[term.pairs].min(axis=1)
+        youngs = self._elasticity.modulus[term.pairs].min(axis=1)
         zone = term.zone_length(youngs)
         ratio = term.rule.sizes / zone
         worst = int(np.argmax(ratio))

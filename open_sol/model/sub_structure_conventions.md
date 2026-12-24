@@ -487,7 +487,8 @@ templates, describe. Current state, no changelog.
   `HeatPhysics._weighted_cells`), never via a window-sized array. 3D sectors refuse it (metric face areas).
 - An object outline ends where the object continues: a source on the outline carries nothing on a model mirror plane.
   Rectangular perimeters count every window side as covered; the edge tags / object faces of element meshes include
-  them, so a new outline source there drops the mirror-plane facets (`make_apply_inward_flux`, `CurrentSourceHost`).
+  them, so a new outline source there takes `fem.object_surfaces.object_facets` (`make_apply_inward_flux`;
+  `CurrentSourceHost` of the AC / transient currents drops them itself).
 - Session reads: Session checks arguments, picks the mesh view and delegates to `session.access` (root "Meshes per
   physics"); a cross-mesh read asks the SOURCE view's access (`values_on_window(target, ...)`, `values_at(points)`).
   `Session.values_at(physics, field, points)` is the public point read on the physics' own mesh (tensor: Cartesian 2D
@@ -593,7 +594,8 @@ templates, describe. Current state, no changelog.
   `builder._follow_material`. Followers keep host data only. The session is kept only when every physics is a
   RerunSolver (`non_rerun_physics`, else an info line and one build per value) and every following value a live
   parameter reaches got a follower (`unfollowed_values`, matched by its raw spec dict: an apply skipping
-  follow_parameters on some grid kind / study gets a warning and one build per value): per later value
+  follow_parameters on some grid kind / study gets a warning and one build per value) and no material repaint would
+  overwrite a design region (`design_repaints`, likewise): per later value
   `Session.set_sweep_value` + `reset_run_records` (take kept snapshots before), then `_run_built`; a failed run drops
   it (the next value builds anew); table `builds` counts builds. Feature values / settings are not range-checked per
   value (material values are, by their Param): flag only unbounded params, or check the bounds in the setter (EME
@@ -688,6 +690,11 @@ templates, describe. Current state, no changelog.
   (`evaluate_finished`: nominal design, also in a robust run, so its J is not the robust J). With both lengths 0 the
   phase object is never made. A new design_region type gets it by having a planar `map.layout`; one with other settings
   names for beta / filter_radius needs its own case in `_length_issues`.
+- Volume limit (setting volume_limit, `model/volume_limit.py`): MMA (`constrained_ascent`, also the loop of the length
+  phase) replaces L-BFGS-B, which takes bounds only, in every stage; without a limit no `VolumeLimit` is made and the
+  L-BFGS-B path runs unchanged. The fill is the volume-weighted projected density at the nominal threshold. It is off
+  by default and compliance alone never asks for less material: `design_issues` of the solids warns without a limit
+  or a material_cost.
 - Shape parameters (`definition_shape`, feature shape_region of em_fdfd_ez / _hz, em_fdtd_3d and em_eme_3d): the table
   entries are expressions of model parameters; `_ParameterFormulas` reads the raw ones (`feature_spec.params`, not the
   resolved values) and differentiates them exactly, dependent parameters included. Only the outline follows a varied
@@ -720,6 +727,9 @@ templates, describe. Current state, no changelog.
   study takes the names in the curve's `moved` out of `recorder.fixed_physics` (they were solved as background); a
   hook that re-solves a background physics per point must report it the same way. Every FEM solid has the methods;
   one without an electrostatic_transducer raises, validation says it first (mechanics `pull_in_issues`).
+- Load path (`study_load_path`, `solver_hooks.LoadPathSolver`; mechanics shell and frame): equilibria over one load
+  factor as `_numbered_snapshots` ('path point k', the last live); the hook solves the static state of the constant
+  loads itself and reads the study's settings by name.
 - Periodic steady state (`study_periodic`, `solver_hooks.PeriodicSteadyStateSolver`; the harmonic balance of
   magnetic_fields_transient and magnetic_fields_transient_3d): a study run on a type whose `steps_in_time` is True
   without stepping it; the hook starts from rest (it calls the solver's `reset_records`) and its samples are
@@ -800,9 +810,12 @@ templates, describe. Current state, no changelog.
   elements of element meshes (`_built_counts`: their estimate is a size integral). Indicators: the solver's
   `solver_hooks.ErrorIndicatorSolver` hook (grep `def error_indicator`; triangles: fem sub file "Error indicators"),
   else `core.error_indicators` on `PhysicsType.indicator_fields`. Known gap: an FDFD TFSF plane wave's outline jump
-  is flagged as error. 3D 'adaptive': gmsh tetrahedra only (`mesh_refinement.adaptive_mesh_problem`, the one rule of
-  validate and `_setup`), new size points per level (gmsh3d turns many into one background view); the indicator is the
-  solver hook (em_fdfd_3d: `fem_indicator3d`, every column of the last driven frequency). Stop rule: the target and /
+  is flagged as error. 3D 'adaptive': gmsh tetrahedra get new size points per level (gmsh3d turns many into one
+  background view); builtin tetrahedra and tensor meshes get axis bands (`builtin_cell_parts` sums the elements' eta^2
+  per grid cell; a cylindrical sector: r and z only); swept prisms are refused (`mesh_refinement.adaptive_mesh_problem`,
+  the one rule of validate and `_setup`). A band refines whole slabs, so with its margin of 2 cells a coarse 3D grid
+  (< ~15 cells per axis) grows by more than `growth` even for one marked cell. A 3D tensor heat / diffusion physics has
+  no indicator (warning, it does not steer). Stop rule: the target and /
   or `AdaptationSpec.delta_s` (max |delta S| between levels of every `solver_hooks.ScatteringSolver`, frequencies
   matched; ignored with a warning when level 0 has no S matrices); rows carry delta_s and indicator_total (raw eta^2
   sum of the level, before the per-physics scaling).

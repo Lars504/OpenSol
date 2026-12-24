@@ -3,7 +3,9 @@ frame: u_x, u_y and the rotation theta_z per node) or a 3D model (space frame: t
 per node), two-node Euler-Bernoulli / Timoshenko frame elements (axial E A, St Venant torsion G J, bending about the
 local y and z axes) or axial-only truss members, end releases by static condensation, nodal / interior supports and
 springs, nodal, distributed and self-weight loads; stationary, eigenfrequency (consistent mass), linear_buckling
-(geometric stiffness of the static axial forces) and time_dependent studies. Host numpy / scipy (SuperLU)."""
+(geometric stiffness of the static axial forces; loads that stay constant: buckling_loads.py), time_dependent and
+frequency_response (line_dynamics.py) studies; static large rotations (setting large_rotation) in
+frame_large_rotation.py, their load path (load_path study) in load_path.py. Host numpy / scipy (SuperLU)."""
 # Geometry. Members come from the features (drawn line objects, member tables) as straight segments in model
 # coordinates [m] (2D: z = 0). Member ends closer than NODE_TOLERANCE x the frame size are one node; a node (a member
 # end or a support / load / probe point) on the inside of another member splits it there (a T joint, an interior
@@ -20,7 +22,8 @@ springs, nodal, distributed and self-weight loads; stationary, eigenfrequency (c
 # element, q the uniform load per length): N = -s_u - q_x x (tension > 0), V_y = s_v + q_y x = dM_z/dx, V_z = s_w +
 # q_z x = -dM_y/dx, T = -s_theta_x = G J dtheta_x/dx, M_y = -s_theta_y - x s_w - q_z x^2 / 2 = E I_y dtheta_y/dx, M_z =
 # -s_theta_z + x s_v + q_y x^2 / 2 = E I_z dtheta_z/dx: exact for nodal and uniform member loads (2D: N, V_y, M_z as
-# the beam type's N, V, M).
+# the beam type's N, V, M). Element loads are (m, 6): q along global x, y, z and the thermal resultants N_th, M_y,th,
+# M_z,th in local axes (line_thermal.py; trusses: N_th only), whose end vectors go through the condensation too.
 # Releases: 'pinned' frees the bending moments (theta_y, theta_z) at a member end: the element is condensed (T_c = [I;
 # -K_rr^-1 K_ra], K_c = T_c^T K T_c, same for M, K_G and the loads) and the released rotations are recovered for the
 # end forces. Truss members carry E A only (consistent translational mass, string geometric stiffness N / h) and are
@@ -33,13 +36,20 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ...core.backend import to_host
 from ...core.constants import DTYPE, TENSOR_MESH
 from ...core.monitors import FieldProbe
 from ...core.renderer import FieldInfo, PhysicsRenderer
 from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
+from ...model.schema import FREQUENCY_RESPONSE_STUDY
 from .beam import THEORIES, TIME_INTEGRATIONS, BeamEigenSolve, BeamResonance
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
+from .buckling_loads import SplitLoads, require_stable, split_pencil
+from .final_temperature import FinalTemperature
+from .line_dynamics import DRIVING, EVERY, PRESTRESS_SOURCES, LineFrequencyResponse, prestressed_stiffness, takes
+from .line_settlement import settled_displacement, static_only
+from .line_thermal import EXPANSION_ARRAYS, TEMPERATURE_SLOT, LineTemperature, end_vectors, material_cells
+from .load_path import LoadPathFollowing
+from .materials import LOSS_ARRAYS
 from .plate_shell_dynamics import (check_structure_poisson, checked_rayleigh, equilibrated_superlu, pivot_ratio,
                                    validated_check)
 
@@ -83,6 +93,9 @@ FIELD_INFOS = {info.name: info for info in (
     FieldInfo('torsion_moment', 'Torsion moment T', unit='N*m', signed=True, cmap='RdBu_r'),
     FieldInfo('bending_moment_y', 'Bending moment M_y (about local y)', unit='N*m', signed=True, cmap='RdBu_r'),
     FieldInfo('bending_moment_z', 'Bending moment M_z (about local z)', unit='N*m', signed=True, cmap='RdBu_r'),
+    # frequency_response: Im of the complex displacement (the fields above hold real parts, phase 0)
+    *(FieldInfo(f'{name}_im', f'Displacement {name}, imaginary part', unit='m', signed=True, cmap='RdBu_r',
+                requires_study=FREQUENCY_RESPONSE_STUDY) for name in DISPLACEMENT_NAMES[:3]),
 )}
 PROBE_COMPONENTS = _SHOWN_DISPLACEMENTS
 
@@ -135,11 +148,13 @@ class FrameMembers:
 
 @dataclass(eq=False)
 class FrameSupport:
-    """A support feature: name, points ((label, (3,) [m]), ...), held global components (hold) or spring
-    stiffnesses (6,) [N/m, N m/rad] (spring); nodes resolved at assembly."""
+    """A support feature: name, points ((label, (3,) [m]), ...), held global components (hold) with their
+    prescribed values (callables of t or None for 0), or spring stiffnesses (6,) [N/m, N m/rad]
+    (spring); nodes resolved at assembly."""
     name: str
     points: tuple
     held: tuple = ()
+    values: tuple = ()
     springs: np.ndarray | None = None
     nodes: np.ndarray | None = None
 
@@ -333,7 +348,7 @@ def section_forces(ends, q_local, x) -> np.ndarray:
                      -ends[:, 5] + x * ends[:, 1] + 0.5 * q_y * x * x], axis=1)
 
 
-class FramePhysics(PhysicsSolver):
+class FramePhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, LoadPathFollowing, PhysicsSolver):
     """Frame on a 2D (plane) or 3D (space) Cartesian tensor model (module header). Members, supports and loads come
     from the features; youngs_modulus, poisson_ratio (G = E / (2 (1 + nu))) and rho are read per element at its
     midpoint cell."""
@@ -343,7 +358,8 @@ class FramePhysics(PhysicsSolver):
 
     def __init__(self, domain, theory='euler_bernoulli', rotary_inertia=True, stepping=False,
                  time_integration='newmark', time_step=1e-3, rho_infinity=0.8, rayleigh_alpha=0.0, rayleigh_beta=0.0,
-                 target_frequency=0.0):
+                 target_frequency=0.0, prestressed_modes=False, large_rotation=False, load_steps=1,
+                 newton_tolerance=1e-6, max_iterations=30, max_cuts=6):
         if theory not in THEORIES:
             raise ValueError(f"frame: theory must be one of {', '.join(THEORIES)}, got {theory!r}")
         if time_integration not in TIME_INTEGRATIONS:
@@ -364,6 +380,13 @@ class FramePhysics(PhysicsSolver):
         self.time_step = float(time_step)
         self.rayleigh = checked_rayleigh(domain, 'frame', rayleigh_alpha, rayleigh_beta)
         self.target_frequency = float(target_frequency)
+        self.prestressed_modes = bool(prestressed_modes)
+        self.large_rotation = bool(large_rotation)
+        self._newton = {'load_steps': load_steps, 'tolerance': newton_tolerance, 'max_iterations': max_iterations,
+                        'max_cuts': max_cuts}
+        if self.large_rotation and self.dynamic:
+            raise ValueError(f'frame: large_rotation is static: set time_integration quasi_static, not '
+                             f'{time_integration} (inertia of large rotations is not built)')
         self._alpha_m, self._alpha_f, self._gamma, self._beta = time_parameters(time_integration, rho_infinity)
         self.material_schema = {'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0}
         self.prepare(domain)   # features add members, supports and loads right after create, before finalize
@@ -380,6 +403,7 @@ class FramePhysics(PhysicsSolver):
                 or coordinates.grid != 'cartesian'):
             raise ValueError(f'{self._label()}: needs a 2D or 3D Cartesian model on rectangular cells')
         self.domain = domain
+        self.constant_loads = None   # buckling_loads: rebuilt by the features
         self.xp = domain.xp
         self.space = int(getattr(domain, 'dimensions', 2)) == 3
         self.components = SPACE_COMPONENTS if self.space else PLANE_COMPONENTS
@@ -395,10 +419,15 @@ class FramePhysics(PhysicsSolver):
         self._members = []
         self._groups = {}        # member / member_table feature name -> member names
         self._supports = []
-        self._nodal_loads = []   # (points, values (6 callables))
-        self._distributed = []   # (member names or None = every member, q (3,) [N/m], factor(t))
-        self._self_weight = []   # (g (3,) [m/s^2], factor(t))
+        # loads, each with `constant` last: not scaled by a load path (part of the state it starts from), no drive of a
+        # frequency response (part of its static state)
+        self._nodal_loads = []   # (points, values (6 callables), constant)
+        self._distributed = []   # (member names or None = every member, q (3,) [N/m], factor(t), constant)
+        self._self_weight = []   # (g (3,) [m/s^2], factor(t), constant)
+        self._thermal_loads = []   # (member names or None = every member, (dT, g_y, g_z), factor(t))
+        self.temperature = LineTemperature()
         self.probes = []         # (FieldProbe, FramePoint)
+        self._probe_names = []   # their feature names
         self.eigen_solve = None
         self.selected_resonance = None
         self.buckling_solve = None
@@ -415,13 +444,26 @@ class FramePhysics(PhysicsSolver):
         self._shown_time = 0.0
         self._outputs = None
         self.finalize_notes = []
+        self._clear_response()
+        self._harmonic_system = None   # frequency_response.HarmonicSystem of the running sweep
+        self._prepare_load_path()
+        self._large = None             # frame_large_rotation.LargeRotation of the assembled frame (large_rotation)
 
     def finalize(self) -> None:
         self._assemble()
 
     def materials_changed(self, names) -> None:
-        if set(names) & set(self.material_schema):
+        if set(names) & {*self.material_schema, *EXPANSION_ARRAYS}:
             self._dirty = True
+
+    def inject_source(self, name, array) -> None:
+        """temperature_rise [K], a full-grid array read at the cell of every element midpoint: added to the thermal_load
+        features from the next solve or time step on (the stiffness and its factor stay)."""
+        if name != TEMPERATURE_SLOT:
+            raise KeyError(f"{self._label()} has no source '{name}'")
+        if self._dirty:
+            self._assemble()
+        self.temperature.inject(self._label(), array[self._element_cells])
 
     def dt_limit(self) -> float:
         return self.time_step if self.stepping else math.inf
@@ -435,8 +477,8 @@ class FramePhysics(PhysicsSolver):
         t = 0.0 if t is None else float(t)
         finite = dt is not None and math.isfinite(dt)
         if not finite or not self.stepping:
-            quasi_static_step(t, dt, self._dirty or not self._solved, lambda: self._static_solve(t),
-                              self._record_probes)
+            quasi_static_step(t, dt, self._dirty or self.temperature.changed or not self._solved,
+                              lambda: self._static_solve(t), self._record_probes)
             return
         if not dt > 0.0:
             raise ValueError(f'{self._label()}: a time step needs dt > 0, got {dt}')
@@ -458,20 +500,29 @@ class FramePhysics(PhysicsSolver):
     def work_counters(self) -> dict:
         return {'static_solves': self.n_static_solves, 'time_steps': self.n_time_steps,
                 'eigen_solves': self.n_eigen_solves, 'buckling_solves': self.n_buckling_solves,
-                'factorizations': self.n_factorizations}
+                'factorizations': self.n_factorizations, 'frequency_solves': self.n_frequency_solves,
+                **({} if self._large is None else {'newton_iterations': self._large.n_iterations,
+                                                   'load_step_halvings': self._large.n_cuts})}
 
     def solution_state(self, materials=False) -> dict:
         if not self._solved:
             return {}
         return {'shown': self._shown_u.copy(), 'factor': self._shown_factor, 'loads': self._shown_loads.copy(),
-                'u': self._u.copy(), 'v': self._v.copy(), 'reaction': self._reaction.copy(), 'time': self.time}
+                'u': self._u.copy(), 'v': self._v.copy(), 'reaction': self._reaction.copy(), 'time': self.time,
+                'large_shown': self._large is not None and self._large.shown_only,
+                'large_rotation': None if self._large is None else self._large.accepted,
+                'frequency': self._shown_frequency,
+                'imaginary': None if self._shown_imaginary is None else self._shown_imaginary.copy()}
 
     def restore_solution(self, state) -> None:
         if not state:
             return
         self._u, self._v, self._reaction = state['u'].copy(), state['v'].copy(), state['reaction'].copy()
         self.time = state['time']
-        self._show(state['shown'], state['time'], state['factor'], state['loads'])
+        if self._large is not None:
+            self._large.accepted, self._large.shown_only = state['large_rotation'], state['large_shown']
+        self._show(state['shown'], state['time'], state['factor'], state['loads'], state['imaginary'],
+                   state['frequency'])
 
     # --- features --------------------------------------------------------------
 
@@ -516,9 +567,10 @@ class FramePhysics(PhysicsSolver):
                 raise ValueError(f"{self._label()}: {label} sets {what[component]} = {_callable(value)(0.0)!r}, "
                                  'out of the plane of a plane frame (use u_x, u_y and rotation_z only)')
 
-    def add_support(self, name, points, kind, normal='y') -> FrameSupport:
-        """Hold the SUPPORT_HOLDS[kind] global components (roller: the translation along `normal`) at zero at the
-        nodes of points ((label, (x, y[, z])), ...)."""
+    def add_support(self, name, points, kind, normal='y', values=()) -> FrameSupport:
+        """Hold the SUPPORT_HOLDS[kind] global components (roller: the translation along `normal`) at the nodes of
+        points ((label, (x, y[, z])), ...), at the prescribed values (per component a callable of t or None; default
+        zero)."""
         if kind == 'roller':
             if normal not in ROLLER_NORMALS:
                 raise ValueError(f"{self._label()}: roller normal must be one of {', '.join(ROLLER_NORMALS)}")
@@ -527,11 +579,20 @@ class FramePhysics(PhysicsSolver):
             held = SUPPORT_HOLDS[kind]
         else:
             raise ValueError(f"{self._label()}: support kind must be fixed, pinned or roller, got {kind!r}")
+        values = dict(zip(held, tuple(values) or (None,) * len(held)))
+        if any(value is not None for component, value in values.items() if component not in self.components):
+            raise ValueError(f"{self._label()}: support '{name}' prescribes a displacement out of the plane of a plane "
+                             'frame')
+        static_only(self._label(), name, values.values(), self.dynamic)
+        if self.large_rotation and any(value is not None for value in values.values()):
+            raise ValueError(f"{self._label()}: support '{name}': prescribed displacements are not built with "
+                             'large_rotation')
         held = tuple(component for component in held if component in self.components)
         if not held:
             raise ValueError(f"{self._label()}: roller '{name}' with normal {normal} holds nothing in the plane of a "
                              'plane frame: use normal x or y')
-        return self._support(FrameSupport(str(name), self._points(name, points), held=held))
+        return self._support(FrameSupport(str(name), self._points(name, points), held=held,
+                                          values=tuple(values[component] for component in held)))
 
     def add_spring_support(self, name, points, stiffness) -> FrameSupport:
         """Springs to ground (6,) [N/m along x, y, z; N m/rad about x, y, z] at the nodes of points."""
@@ -560,17 +621,18 @@ class FramePhysics(PhysicsSolver):
             raise ValueError(f"{self._label()}: '{name}': plane frame points lie at z = 0")
         return points
 
-    def add_nodal_load(self, name, points, values) -> None:
+    def add_nodal_load(self, name, points, values, constant=False) -> None:
         """Forces (F_x, F_y, F_z) [N] and moments (M_x, M_y, M_z) [N m] (callables of t or numbers) at the nodes of
-        points; a point inside a member becomes a node."""
+        points; a point inside a member becomes a node. constant (every load): held while a load path scales the
+        others."""
         values = tuple(_callable(value) for value in values)
         if len(values) != 6:
             raise ValueError(f'{self._label()}: a nodal load takes six values (F_x, F_y, F_z, M_x, M_y, M_z)')
         self._check_components(f"nodal_load '{name}'", values, FORCE_NAMES)
-        self._nodal_loads.append((self._points(name, points), values))
+        self._nodal_loads.append((self._points(name, points), values, bool(constant)))
         self._dirty = True
 
-    def add_member_load(self, members, q, factor) -> None:
+    def add_member_load(self, members, q, factor, constant=False) -> None:
         """Uniform load per length q (3,) [N/m] along global x, y, z on the members named (None = every member) times
         factor(t)."""
         q = np.asarray([float(value) for value in q], dtype=np.float64)
@@ -578,35 +640,56 @@ class FramePhysics(PhysicsSolver):
             raise ValueError(f'{self._label()}: a member load needs three finite components (q_x, q_y, q_z)')
         if not self.space and q[2] != 0.0:
             raise ValueError(f'{self._label()}: q_z = {q[2]!r} is out of the plane of a plane frame')
-        self._distributed.append((None if members is None else tuple(members), q, _callable(factor)))
+        self._distributed.append((None if members is None else tuple(members), q, _callable(factor), bool(constant)))
         self._dirty = True
 
-    def add_self_weight(self, gravity, factor) -> None:
+    def add_thermal_load(self, members, change, gradient_y, gradient_z, factor) -> None:
+        """Temperature change [K] at the centroid and its gradients along local y and z [K/m] on the members named
+        (None = every member) times factor(t)."""
+        values = tuple(float(value) for value in (change, gradient_y, gradient_z))
+        if not all(math.isfinite(value) for value in values):
+            raise ValueError(f'{self._label()}: a thermal load needs finite values, got {values}')
+        if not self.space and values[2] != 0.0:
+            raise ValueError(f'{self._label()}: temperature_gradient_z = {values[2]!r} bends a plane frame out of its '
+                             'plane')
+        self._thermal_loads.append((None if members is None else tuple(members), values, _callable(factor)))
+        self._dirty = True
+
+    def add_self_weight(self, gravity, factor, constant=False) -> None:
         """rho A g per length on every member (g (3,) [m/s^2]) times factor(t)."""
         gravity = np.asarray([float(value) for value in gravity], dtype=np.float64)
         if gravity.shape != (3,) or not np.all(np.isfinite(gravity)) or not np.any(gravity != 0.0):
             raise ValueError(f'{self._label()}: self_weight needs a finite, nonzero gravity vector')
         if not self.space and gravity[2] != 0.0:
             raise ValueError(f'{self._label()}: g_z = {gravity[2]!r} is out of the plane of a plane frame')
-        self._self_weight.append((gravity, _callable(factor)))
+        self._self_weight.append((gravity, _callable(factor), bool(constant)))
         self._dirty = True
 
-    def add_probe(self, label, position, component) -> FieldProbe:
+    def add_probe(self, label, position, component, name='') -> FieldProbe:
+        """A node's value per solve or time step; name: the feature's, under which a load path lists it."""
         if component not in PROBE_COMPONENTS:
             raise ValueError(f"frame probe component {component!r} is not one of {', '.join(PROBE_COMPONENTS)}")
         point = FramePoint(str(label), self._points(label, [(label, position)])[0][1])
         probe = FieldProbe(0, 0, component)
         self.probes.append((probe, point))
+        self._probe_names.append(name or f'probe_{len(self.probes)}')
         self._dirty = True
         return probe
+
+    def add_frequency_probe(self, label_position, components):
+        """LineFrequencyResponse.add_frequency_probe at a ((label, (x, y[, z]))) point, which becomes a node."""
+        label, position = label_position
+        point = FramePoint(str(label), self._points(label, [(label, position)])[0][1])
+        self._dirty = True
+        return super().add_frequency_probe(point, components)
 
     # --- topology ------------------------------------------------------------------
 
     def _split_points(self) -> list:
         """(label, (3,)) of every support, load and probe point (each becomes a node)."""
         points = [point for support in self._supports for point in support.points]
-        points += [point for load_points, _ in self._nodal_loads for point in load_points]
-        points += [(point.label, point.position) for _, point in self.probes]
+        points += [point for load_points, _, _ in self._nodal_loads for point in load_points]
+        points += [(point.label, point.position) for _, point in self.probes + self.frequency_probes]
         return points
 
     def _build_topology(self):
@@ -690,13 +773,14 @@ class FramePhysics(PhysicsSolver):
         for (label, position), node in zip(points, point_node):
             if not used[node]:
                 raise ValueError(f"{self._label()}: point '{label}' at {self._where(position)} lies on no member")
-        self._point_nodes = {id(position): int(node) for (_, position), node in zip(points, point_node)}
+        self._point_nodes = {tuple(position.tolist()): int(node)
+                             for (_, position), node in zip(points, point_node)}
         self.n_nodes, self.n_elements = len(self.node_xyz), m
         self.n_dofs = self.per_node * self.n_nodes
         self.tolerance = tolerance
 
     def _node_of(self, position) -> int:
-        return self._point_nodes[id(position)]
+        return self._point_nodes[tuple(position.tolist())]
 
     def _where(self, position) -> str:
         values = position if self.space else position[:2]
@@ -704,16 +788,30 @@ class FramePhysics(PhysicsSolver):
 
     # --- assembly ----------------------------------------------------------------
 
-    def _element_materials(self, points):
-        """(E, nu, rho) float64 at the cells holding points (m, 3) [m] (window cells)."""
-        materials = self.domain.materials
+    def _cells_at(self, points) -> tuple:
+        """Full-grid index (run-backend arrays) of the window cells holding points (m, 3) [m]."""
         index = []
         for axis, window in enumerate(self._window):
             cells = np.searchsorted(self._window_edges[axis], points[:, axis], side='right') - 1
             index.append(np.clip(cells, 0, window.stop - window.start - 1) + window.start)
-        key = tuple(self.xp.asarray(cells) for cells in index)
-        return tuple(np.asarray(to_host(getattr(materials, name)[key]), dtype=np.float64)
-                     for name in ('youngs_modulus', 'poisson_ratio', 'rho'))
+        return tuple(self.xp.asarray(cells) for cells in index)
+
+    def _element_expansion(self) -> np.ndarray:
+        """alpha (m,) [1/K] per element; ValueError where the material expands unequally along x, y, z."""
+        arrays = [np.broadcast_to(material_cells(self.domain, name, self._element_cells), (self.n_elements,))
+                  for name in EXPANSION_ARRAYS]
+        if any(np.any(array != arrays[0]) for array in arrays[1:]):
+            raise ValueError(f'{self._label()}: a member lies in a material with different alpha_xx, alpha_yy, '
+                             'alpha_zz; members take one expansion coefficient: set alpha only')
+        return arrays[0]
+
+    def element_loss_factors(self) -> np.ndarray:
+        """(m,) structural loss factor eta at the element midpoint cells (0 where no material sets it)."""
+        return np.broadcast_to(material_cells(self.domain, LOSS_ARRAYS[0], self._element_cells), (self.n_elements,))
+
+    def _check_density(self, what):
+        if np.any(~(self.rho > 0.0)):
+            raise ValueError(f'{self._label()}: {what} needs rho > 0 on every member')
 
     def _assemble(self):
         """Topology, element blocks, global K, M (C), the supports, loads and the checked K_ff factor."""
@@ -724,7 +822,9 @@ class FramePhysics(PhysicsSolver):
         starts, ends = self.node_xyz[nodes[:, 0]], self.node_xyz[nodes[:, 1]]
         references = np.array([members[k].reference for k in self.element_member])
         self.lengths, self.axes = local_axes(starts, ends, references, self.space)
-        youngs, poisson, rho = self._element_materials(0.5 * (starts + ends))
+        self._element_cells = self._cells_at(0.5 * (starts + ends))
+        youngs, poisson, rho = (material_cells(self.domain, name, self._element_cells)
+                                for name in ('youngs_modulus', 'poisson_ratio', 'rho'))
         if np.any(~np.isfinite(youngs) | (youngs <= 0.0)):
             raise ValueError(f'{self._label()}: youngs_modulus must be > 0 on every member')
         check_structure_poisson(self.domain, self._label(), poisson, 'every member')
@@ -737,6 +837,7 @@ class FramePhysics(PhysicsSolver):
                                                   self.theory == 'timoshenko', self.rotary_inertia)
         transform, recovery = condensation(stiffness, self.release_start, self.release_end, self.element_truss)
         self.local_stiffness, self.condensation, self.recovery = stiffness, transform, recovery
+        self.local_geometric = geometric
         selected = np.array([6 * end + component for end in (0, 1) for component in self.components])
         self._selected = selected
 
@@ -760,12 +861,14 @@ class FramePhysics(PhysicsSolver):
         self._factors = {}
         self._free_dofs = np.flatnonzero(~self.held)
         self._static_factor = self._factor('static', self.stiffness)
+        if self.large_rotation:
+            self._large = self._large_solver()
         self._a = None
         if not (self._assembled and self._u.size == self.n_dofs):   # a re-assembly (materials changed) keeps the state
             self._u = np.zeros(self.n_dofs)
             self._v = np.zeros(self.n_dofs)
             self._reaction = np.zeros(self.n_dofs)
-            self._show(self._u, self.time, None, np.zeros((self.n_elements, 3)))
+            self._show(self._u, self.time, None, np.zeros((self.n_elements, 6)))
         self._outputs = None
         self._dirty = False
         self._assembled = True
@@ -774,6 +877,31 @@ class FramePhysics(PhysicsSolver):
         if self.auto_held_nodes:
             self.finalize_notes.append(f'{self._label()}: rotations held at {self.auto_held_nodes} node(s) joined only '
                                        'by truss members or pinned ends (they carry no moment)')
+
+    def _large_solver(self):
+        """LargeRotation of the assembled frame; a pinned member end of a plane frame gets its own rotation unknown
+        behind the nodal dofs."""
+        from .frame_large_rotation import FrameElements, LargeRotation
+        released = np.stack([self.release_start, self.release_end], axis=1) & ~self.element_truss[:, None]
+        if self.space and np.any(released):
+            names = dict.fromkeys(self._members[self.element_member[k]].name for k in np.flatnonzero(released.any(1)))
+            raise ValueError(f"{self._label()}: large_rotation with pinned member ends is built for plane frames only "
+                             f"(member(s) {', '.join(list(names)[:5])}): use truss members or rigid ends")
+        dofs = self.element_dofs.copy()
+        elements, ends = np.nonzero(released)
+        dofs[elements, ends * self.per_node + self.per_node - 1] = self.n_dofs + np.arange(elements.size)
+        own = self.local_stiffness[elements, 6 * ends + 5, 6 * ends + 5]
+        nodes = np.flatnonzero(self.springs.reshape(-1, self.per_node).any(axis=1))
+        springs = np.zeros((nodes.size, 6))
+        springs[:, list(self.components)] = self.springs.reshape(-1, self.per_node)[nodes]
+        chords = self.node_xyz[self.element_nodes[:, 1]] - self.node_xyz[self.element_nodes[:, 0]]
+        return LargeRotation(
+            self._label(), FrameElements(chords, self.lengths, self.axes, self.local_stiffness, self.local_geometric,
+                                         self.element_truss, dofs, self._selected, self.space),
+            (nodes[:, None] * self.per_node + np.arange(self.per_node), springs),
+            np.concatenate([self.stiffness.diagonal(), own]),
+            np.concatenate([~self.held, np.ones(elements.size, dtype=bool)]),
+            model_check=validated_check(self.domain), **self._newton)
 
     def _global(self, blocks):
         """Host CSR (n_dofs, n_dofs) of element blocks (m, d, d)."""
@@ -824,10 +952,11 @@ class FramePhysics(PhysicsSolver):
         self.springs = np.where(self._auto_held, 0.0, springs)
 
     def _assemble_loads(self):
-        """(unit vector (n_dofs,), q per element (m, 3) global or None, value(t)) terms of every load."""
-        terms = []
+        """(unit vector (n_dofs,), q per element (m, 3) global or None, value(t)) terms of every mechanical load; the
+        thermal loads go to self.temperature."""
+        terms, constants = [], []   # self._constant_terms: per term, constant
         per_node = self.per_node
-        for points, values in self._nodal_loads:
+        for points, values, constant in self._nodal_loads:
             for position_index, component in enumerate(self.components):
                 unit = np.zeros(self.n_dofs)
                 dofs = np.array([self._node_of(position) for _, position in points]) * per_node + position_index
@@ -836,47 +965,75 @@ class FramePhysics(PhysicsSolver):
                     raise ValueError(f'{self._label()}: a nodal moment {FORCE_NAMES[component]} acts on a node joined '
                                      'only by truss members or pinned ends, which carries no moment (a mechanism)')
                 terms.append((unit, None, values[component]))
-        member_index = {member.name: index for index, member in enumerate(self._members)}
-        for names, q, factor in self._distributed:
-            if names is None:
-                chosen = np.ones(self.n_elements, dtype=bool)
-            else:
-                missing = [name for name in names if name not in member_index and name not in self._groups]
-                if missing:
-                    raise ValueError(f"{self._label()}: member load on unknown member(s) or member feature(s) "
-                                     f"{', '.join(missing)}")
-                chosen_members = [member_index[member] for name in names
-                                  for member in ((name,) if name in member_index else self._groups[name])]
-                chosen = np.isin(self.element_member, chosen_members)
-            loads = np.where(chosen[:, None], q, 0.0)
+                constants.append(constant)
+        for names, q, factor, constant in self._distributed:
+            loads = np.where(self._chosen_elements(names)[:, None], q, 0.0)
             terms.append((self._load_vector(loads), loads, factor))
-        for gravity, factor in self._self_weight:
+            constants.append(constant)
+        for gravity, factor, constant in self._self_weight:
             if np.any(~(self.rho > 0.0)):
                 raise ValueError(f'{self._label()}: self_weight needs rho > 0 on every member')
             loads = (self.rho * self.sections['area'])[:, None] * gravity
             terms.append((self._load_vector(loads), loads, factor))
-        self._load_terms = terms
+            constants.append(constant)
+        self._load_terms, self._constant_terms = terms, constants
+        beam = ~self.element_truss
+        self.temperature.bind(self._element_expansion(), self.youngs * self.sections['area'],
+                              beam * self.youngs * self.sections['second_moment_y'],
+                              beam * self.youngs * self.sections['second_moment_z'])
+        self.temperature.terms = [
+            (*(np.where(self._chosen_elements(names), value, 0.0) for value in values), factor)
+            for names, values, factor in self._thermal_loads]
 
-    def _element_vectors(self, q_global) -> np.ndarray:
-        """(m, 2 per_node) global consistent element vectors of uniform loads q_global (m, 3) [N/m]."""
-        q_local = np.einsum('mai,mi->ma', self.axes, q_global)
-        condensed = np.einsum('mki,mk->mi', self.condensation, local_loads(q_local, self.lengths, self.element_truss))
+    def _chosen_elements(self, names) -> np.ndarray:
+        """Bool (m,) of the elements of the named members and member groups (None: every element)."""
+        if names is None:
+            return np.ones(self.n_elements, dtype=bool)
+        member_index = {member.name: index for index, member in enumerate(self._members)}
+        missing = [name for name in names if name not in member_index and name not in self._groups]
+        if missing:
+            raise ValueError(f"{self._label()}: member load on unknown member(s) or member feature(s) "
+                             f"{', '.join(missing)}")
+        return np.isin(self.element_member, [member_index[member] for name in names
+                                             for member in ((name,) if name in member_index else self._groups[name])])
+
+    def _local_vectors(self, loads) -> tuple:
+        """(uncondensed local element vectors (m, 12), q (m, 3) along the local axes) of element loads (m, 3) q global
+        [N/m] or (m, 6) with the thermal resultants."""
+        q_local = np.einsum('mai,mi->ma', self.axes, loads[:, :3])
+        vectors = local_loads(q_local, self.lengths, self.element_truss)
+        if loads.shape[1] == 6 and np.any(loads[:, 3:]):
+            columns, values = end_vectors(loads[:, 3:])
+            vectors[:, columns] += values
+        return vectors, q_local
+
+    def _element_vectors(self, loads) -> np.ndarray:
+        """(m, 2 per_node) global consistent element vectors of element loads (_local_vectors)."""
+        condensed = np.einsum('mki,mk->mi', self.condensation, self._local_vectors(loads)[0])
         vectors = np.einsum('mai,mpa->mpi', self.axes, condensed.reshape(-1, 4, 3)).reshape(-1, 12)
         return vectors[:, self._selected]
 
-    def _load_vector(self, q_global) -> np.ndarray:
-        return np.bincount(self.element_dofs.ravel(), weights=self._element_vectors(q_global).ravel(),
+    def _load_vector(self, loads) -> np.ndarray:
+        return np.bincount(self.element_dofs.ravel(), weights=self._element_vectors(loads).ravel(),
                            minlength=self.n_dofs)
 
-    def _external(self, t):
-        """(load vector (n_dofs,), q per element (m, 3) global [N/m]) at time t."""
+    def _external(self, t, part=EVERY):
+        """(load vector (n_dofs,), element loads (m, 6): q global [N/m] and the thermal resultants) at time t of a part
+        of the loads (line_dynamics)."""
         loads = np.zeros(self.n_dofs)
-        q = np.zeros((self.n_elements, 3))
-        for unit, element_q, value in self._load_terms:
+        q = np.zeros((self.n_elements, 6))
+        for (unit, element_q, value), constant in zip(self._load_terms, self._constant_terms):
+            if not takes(part, constant):
+                continue
             factor = float(value(t))
             loads += factor * unit
             if element_q is not None:
-                q += factor * element_q
+                q[:, :3] += factor * element_q
+        resultants = None if part == DRIVING else self.temperature.resultants(t)
+        if resultants is not None:
+            element_thermal = np.zeros((self.n_elements, 6))
+            q[:, 3:] = element_thermal[:, 3:] = resultants
+            loads += self._load_vector(element_thermal)
         return loads, q
 
     def _assemble_sampling(self):
@@ -957,13 +1114,142 @@ class FramePhysics(PhysicsSolver):
 
     # --- solves -------------------------------------------------------------------
 
+    def reset_frequency_response(self) -> None:
+        import scipy.sparse
+
+        from ...fem.line_fem import _equilibration
+        from .frequency_response import FrequencyTerm, HarmonicSystem
+        self._refuse_large_rotation('a frequency response')
+        super().reset_frequency_response()
+        response = self._response
+        damping = () if response.damping is None else (
+            FrequencyTerm(response.damping, lambda omega: 1j * omega, 'Rayleigh damping', (1j, 1)),)
+        # the column map scales translations and rotations (N/m, N m) to a unit stiffness diagonal
+        self._harmonic_system = HarmonicSystem(
+            response.stiffness, response.loss, response.mass, ~self.held,
+            column_map=scipy.sparse.diags(_equilibration(response.stiffness)).tocsr(), terms=damping)
+
+    def _solve_response(self, omega, loads):
+        """Complex (u, A u) of the harmonic system at omega: one SuperLU per frequency."""
+        return self._harmonic_system.solve(omega, np.zeros(self.n_dofs), loads)
+
+    def _solve_static(self, loads, t) -> np.ndarray:
+        """K u = loads on the free dofs with the supports at their prescribed values at t."""
+        settled = settled_displacement(self._label(), self.n_dofs, (
+            (support.name, support.nodes * self.per_node + self.components.index(component), value)
+            for support in self._supports for component, value in zip(support.held, support.values)), t)
+        if settled is None:
+            return self._solve(self._static_factor, loads)
+        if np.any(settled[self._auto_held]):
+            raise ValueError(f'{self._label()}: a support prescribes the rotation of a node joined only by truss '
+                             'members or pinned ends, which nothing would feel')
+        return settled + self._solve(self._static_factor, loads - self.stiffness @ settled)
+
+    def _empty_loads(self) -> dict:
+        """buckling_loads.SplitLoads hook."""
+        return {**{name: [] for name in ('_supports', '_nodal_loads', '_distributed', '_self_weight', '_thermal_loads',
+                                         'temperature.terms')}, 'temperature.injected': None}
+
+    def _constant_geometric(self):
+        """K_sigma of the static state of the constant loads alone (buckling_loads); None without any."""
+        if not self.splits_loads:
+            return None
+        inputs = self.constant_load_inputs()
+        if self.constant_coupled_loads:
+            inputs.share(('temperature.injected',))
+        for name in ('_load_terms', '_constant_terms'):   # rebuilt inside
+            inputs.put(name, [])
+        with inputs.active():
+            for support in self._supports:
+                support.nodes = np.array([self._node_of(position) for _, position in support.points], dtype=np.int64)
+            self._assemble_loads()
+            loads, element_loads = self._external(self.time)
+            return self._geometric_stiffness(self._solve_static(loads, self.time), element_loads)
+
+    # --- load path (load_path.LoadPathFollowing) ------------------------------------
+
+    def _path_loads(self, constant) -> tuple:
+        """(nodal loads over the unknowns, element loads (m, 6)) at t = 0 of the constant loads, with every temperature,
+        or of the others."""
+        nodal, elements = np.zeros(self._large.n_dofs), np.zeros((self.n_elements, 6))
+        for (unit, element_q, value), fixed in zip(self._load_terms, self._constant_terms):
+            if fixed == constant:
+                if element_q is None:
+                    nodal[:self.n_dofs] += float(value(0.0)) * unit
+                else:
+                    elements[:, :3] += float(value(0.0)) * element_q
+        thermal = self.temperature.resultants(0.0) if constant else None
+        if thermal is not None:
+            elements[:, 3:] = thermal
+        return nodal, elements
+
+    def _path_start(self) -> tuple:
+        if not self.large_rotation:
+            raise ValueError(f'{self._label()}: a load path needs large_rotation (without it the deflection is '
+                             'proportional to the load)')
+        if self._dirty:
+            self._assemble()
+        constant, live = self._path_loads(True), self._path_loads(False)
+        self._large.shown_only = True   # from the unloaded frame
+        self._large.solve(*constant)
+        self.n_static_solves += 1
+        turning = np.zeros(self._large.n_dofs, dtype=bool)   # unknowns on which a moment makes the tangent unsymmetric
+        if self.space:
+            turning.reshape(-1, 6)[:, 3:] = True
+        moments = turning & self._large.free_mask & ((constant[0] != 0.0) | (live[0] != 0.0))
+        return self._large, constant, live, not np.any(moments)
+
+    def _path_weight(self) -> np.ndarray:
+        """Share of the members' length per translation, x the squared radius of gyration per rotation."""
+        section = self.sections
+        bending = section['second_moment_z'] + (section['second_moment_y'] if self.space else 0.0)
+        share = np.repeat((0.5 * self.lengths / self.lengths.sum())[:, None], 2 * self.per_node, axis=1)
+        turning = np.tile([component >= 3 for component in self.components], 2)
+        share[:, turning] *= (bending / section['area'])[:, None]
+        return np.bincount(self._large.dofs.ravel(), weights=share.ravel(), minlength=self._large.n_dofs)
+
+    def _show_path_state(self, u, loads, reaction, load_factor) -> None:
+        self._u, self._reaction = u[:self.n_dofs].copy(), reaction[:self.n_dofs]
+        self._solved = True
+        self.selected_resonance = self.selected_buckling_mode = None
+        self._show(self._u, 0.0, None, loads[1])
+
+    def _path_reactions(self) -> dict:
+        forces = {support.name: sum(self._support_forces(support, node, self._u, self._reaction)
+                                    for node in support.nodes) for support in self._supports}
+        return {name: dict(zip(self.force_columns, (float(value) for value in total)))
+                for name, total in forces.items()}
+
+    def _largest_displacement(self) -> float:
+        return float(np.linalg.norm(self.nodal_displacements()[:, :3], axis=1).max())
+
+    def _probe_values(self) -> dict:
+        return {name: self.node_value(self._node_of(point.position), probe.field_component)
+                for name, (probe, point) in zip(self._probe_names, self.probes)}
+
+    def _probe_unit(self, name) -> str:
+        return FIELD_INFOS[self.probes[self._probe_names.index(name)][0].field_component].unit
+
+    def _refuse_large_rotation(self, what):
+        if self.large_rotation:
+            raise ValueError(f'{self._label()}: {what} is linear about the undeformed frame: switch large_rotation off')
+
     def _static_solve(self, t):
-        """K u = f(t) with the supports held; reactions K u - f."""
+        """K u = f(t) with the supports held (large_rotation: the Newton solve); reactions K u - f."""
         if self._dirty:
             self._assemble()
         loads, q = self._external(t)
-        self._u = self._solve(self._static_factor, loads)
-        self._reaction = self.stiffness @ self._u - loads
+        if self._large is not None:
+            nodal = np.zeros(self._large.n_dofs)
+            for unit, element_q, value in self._load_terms:
+                if element_q is None:
+                    nodal[:self.n_dofs] += float(value(t)) * unit
+            solution = self._large.solve(nodal, q)
+            self._u = solution[:self.n_dofs].copy()
+            self._reaction = self._large.state_forces(solution, nodal, q)[2][:self.n_dofs]
+        else:
+            self._u = self._solve_static(loads, t)
+            self._reaction = self.stiffness @ self._u - loads
         self.n_static_solves += 1
         self._solved = True
         self.selected_resonance = self.selected_buckling_mode = None
@@ -1024,14 +1310,29 @@ class FramePhysics(PhysicsSolver):
         value = chosen[peak, int(np.argmax(np.abs(chosen[peak])))]
         return vector / (magnitude[peak] * math.copysign(1.0, value))
 
+    def _geometric_stiffness(self, displacement, element_loads):
+        """CSR sum N K_G1 of the axial forces N (at the element middles) of a static state."""
+        ends, q_local, _ = self._end_state(displacement, element_loads)
+        axial = section_forces(ends, q_local, 0.5 * self.lengths)[:, 0]
+        return self._global(axial[:, None, None] * self.element_geometric)
+
+    def _prestressed_stiffness(self, part=EVERY):
+        """K + K_sigma of the static state of the settled supports and a part of the loads (EVERY, STATIC) at the
+        current time."""
+        loads, element_loads = self._external(self.time, part)
+        geometric = self._geometric_stiffness(self._solve_static(loads, self.time), element_loads)
+        return prestressed_stiffness(self._label(), self.stiffness, geometric, self._free_dofs,
+                                     PRESTRESS_SOURCES[part])
+
     def solve_eigenfrequencies(self, n_resonances):
         """BeamEigenSolve of the n_resonances undamped modes nearest target_frequency (K - omega^2 M on the free
-        dofs, line_fem.line_eigenpairs); mode 1 shown."""
+        dofs, line_fem.line_eigenpairs; prestressed_modes: K + K_sigma of the static state of every load); mode 1
+        shown."""
         from ...fem.line_fem import line_eigenpairs
+        self._refuse_large_rotation('an eigenfrequency solve')
         if self._dirty:
             self._assemble()
-        if np.any(~(self.rho > 0.0)):
-            raise ValueError(f'{self._label()}: an eigenfrequency solve needs rho > 0 on every member')
+        self._check_density('an eigenfrequency solve')
         count = int(n_resonances)
         if count < 1:
             raise ValueError(f'{self._label()}: n_resonances must be >= 1, got {n_resonances!r}')
@@ -1042,7 +1343,8 @@ class FramePhysics(PhysicsSolver):
             warnings.append(f'{count} modes asked, the frame has {free.size} free dofs')
             count = free.size
         target = (2.0 * math.pi * self.target_frequency) ** 2
-        values, vectors = line_eigenpairs(self.stiffness, self.mass, free, count, target)
+        stiffness = self._prestressed_stiffness() if self.prestressed_modes else self.stiffness
+        values, vectors = line_eigenpairs(stiffness, self.mass, free, count, target)
         if np.any(np.iscomplex(values)) or np.any(values.real <= 0.0):
             raise ValueError(f'{self._label()}: non-positive or complex omega^2 ({values}): check rho > 0 and the '
                              'supports')
@@ -1065,12 +1367,13 @@ class FramePhysics(PhysicsSolver):
             raise ValueError(f'{self._label()}: no resonance {number}')
         self.selected_resonance = int(number)
         self._show(self.eigen_solve.resonances[number - 1].displacement, self.time, None,
-                   np.zeros((self.n_elements, 3)))
+                   np.zeros((self.n_elements, 6)))
 
     def solve_buckling(self, n_modes):
         """BucklingSolve: the static state of every load (element axial force N at the element middle), K_G = sum N
         K_G1, then the smallest positive lambda of (K + lambda K_G) phi = 0 (-K_G phi = mu K phi, lambda = 1 / mu:
-        dense eigh up to DENSE_BUCKLING_DOFS free dofs, else ARPACK 'LA' with the cached K_ff factor); mode 1 shown."""
+        dense eigh up to DENSE_BUCKLING_DOFS free dofs, else ARPACK 'LA' with the cached K_ff factor); mode 1 shown.
+        Constant loads: K + K_G of their state in place of K, K_G that of the others (buckling_loads)."""
         import scipy.linalg
         import scipy.sparse.linalg
 
@@ -1078,15 +1381,17 @@ class FramePhysics(PhysicsSolver):
         count = int(n_modes)
         if count < 1:
             raise ValueError(f'{self._label()}: n_modes must be >= 1, got {n_modes!r}')
+        self._refuse_large_rotation('a buckling solve')
         started = time.perf_counter()
         self._static_solve(self.time)
-        ends, q_local, _ = self._end_state(self._u, self._shown_loads)
-        axial = section_forces(ends, q_local, 0.5 * self.lengths)[:, 0]
-        geometric = self._global(axial[:, None, None] * self.element_geometric)
+        elastic, geometric = self.stiffness, self._geometric_stiffness(self._u, self._shown_loads)
+        constant = self._constant_geometric()
+        if constant is not None:
+            elastic, geometric = split_pencil(self._label(), elastic, geometric, constant)
         free = self._free_dofs
         if free.size < 2:
             raise ValueError(f'{self._label()}: {free.size} free dof(s), nothing can buckle')
-        stiffness = restrict(self.stiffness, free)
+        stiffness = restrict(elastic, free)
         pencil = -restrict(geometric, free)
         if not np.any(pencil.data):
             raise ValueError(f'{self._label()}: no axial force in the static state: apply a load that compresses a '
@@ -1094,6 +1399,8 @@ class FramePhysics(PhysicsSolver):
         wanted = min(count, free.size - 1)
         if free.size <= DENSE_BUCKLING_DOFS:
             scale = _equilibration(stiffness)
+            if constant is not None:
+                require_stable(self._label(), _scaled(stiffness, scale))
             mu, vectors = scipy.linalg.eigh(_scaled(pencil, scale).toarray(), _scaled(stiffness, scale).toarray())
             vectors = scale[:, None] * vectors
         else:
@@ -1101,7 +1408,12 @@ class FramePhysics(PhysicsSolver):
                 raise ValueError(f'{self._label()}: linear buckling with a negative spring stiffness is solved up to '
                                  f'{DENSE_BUCKLING_DOFS} free dofs only, got {free.size} (its eigensolver needs a '
                                  'positive definite stiffness)')
-            lu, scale = self._static_factor
+            if constant is None:
+                lu, scale = self._static_factor
+            else:
+                factor = equilibrated_superlu(stiffness)
+                lu, scale = factor.lu, factor.scale
+                require_stable(self._label(), _scaled(stiffness, scale), lu)
             from ...solvers.sparse_direct import superlu_solve
             inverse = scipy.sparse.linalg.LinearOperator(
                 (free.size, free.size), dtype=np.float64, matvec=lambda vector: scale * superlu_solve(
@@ -1116,7 +1428,8 @@ class FramePhysics(PhysicsSolver):
             full = np.zeros(self.n_dofs)
             full[free] = vectors[:, index]
             modes.append(BucklingMode(load_factor=float(1.0 / mu[index]),
-                                      displacement=self._translation_normalised(full)))
+                                      displacement=self._translation_normalised(full),
+                                      scaled_only=constant is not None))
         warnings = []
         if len(modes) < count:
             warnings.append(f'{len(modes)} of {count} positive buckling load factors found: the frame is mostly in '
@@ -1126,7 +1439,7 @@ class FramePhysics(PhysicsSolver):
             'n_requested': count, 'n_free': int(free.size), 'eigenvalues_requested': int(wanted),
             'eigenvalues_converged': int(mu.size), 'negative': int(mu.size - positive.size),
             'operator_applications': 0, 'factor_seconds': 0.0, 'eigen_seconds': seconds, 'wall_seconds': seconds,
-            'warnings': warnings})
+            'warnings': warnings, **({} if constant is None else {'constant_loads': True})})
         self.n_buckling_solves += 1
         self.selected_resonance = None
         if modes:
@@ -1138,17 +1451,19 @@ class FramePhysics(PhysicsSolver):
             raise ValueError(f'{self._label()}: no buckling mode {number}')
         self.selected_buckling_mode = int(number)
         mode = self.buckling_solve.modes[number - 1]
-        self._show(mode.displacement, self.time, mode.load_factor, np.zeros((self.n_elements, 3)))
+        self._show(mode.displacement, self.time, mode.load_factor, np.zeros((self.n_elements, 6)))
 
     # --- outputs ------------------------------------------------------------------
 
-    def _show(self, displacement, t, factor, loads):
-        """Show a displacement over every dof with its element loads q (m, 3) global (zero for a mode shape)."""
+    def _show(self, displacement, t, factor, loads, imaginary=None, frequency=None):
+        """Show a displacement over every dof with its element loads (m, 6) (zero for a mode shape); imaginary,
+        frequency [Hz]: the imaginary part of a frequency response whose real part `displacement` is."""
+        self._shown_imaginary, self._shown_frequency = imaginary, frequency
         self._shown_u = np.array(displacement, dtype=np.float64)
         self._shown_loads = np.array(loads, dtype=np.float64)
         self._shown_factor = factor
         self._shown_time = t
-        self._outputs = None
+        self._outputs = self.selected_path_point = None
 
     def nodal_displacements(self, displacement=None) -> np.ndarray:
         """(n_nodes, 6) global (u_x, u_y, u_z, theta_x, theta_y, theta_z) of the shown state (or `displacement`)."""
@@ -1157,20 +1472,34 @@ class FramePhysics(PhysicsSolver):
         full[:, list(self.components)] = values.reshape(-1, self.per_node)
         return full
 
-    def _end_state(self, displacement, q_global) -> tuple:
+    def _end_state(self, displacement, element_loads, imaginary=None) -> tuple:
         """(start-end local forces (m, 12) s = K u - f with the released rotations recovered, local loads (m, 3),
-        element end displacements (m, 2, 6) global) of a state."""
-        ends_global = self.nodal_displacements(displacement)[self.element_nodes]
-        local = np.einsum('mai,mpi->mpa', self.axes, ends_global.reshape(-1, 4, 3)).reshape(-1, 12)
-        q_local = np.einsum('mai,mi->ma', self.axes, q_global)
-        loads = local_loads(q_local, self.lengths, self.element_truss)
+        element end displacements (m, 2, 6) global) of a state; imaginary: Im u of a frequency response (forces at
+        phase 0 with the structural loss, line_dynamics)."""
+        ends_global = strained = self.nodal_displacements(displacement)[self.element_nodes]
+        if self._large is not None:   # the shown state is the last converged one
+            if self._large.accepted is None:
+                return np.zeros((self.n_elements, 12)), np.zeros((self.n_elements, 3)), ends_global
+            return (*self._large.state_forces(*self._large.accepted)[:2], ends_global)
+        if imaginary is not None:
+            strained = ends_global - (self.element_loss_factors()[:, None, None]
+                                      * self.nodal_displacements(imaginary)[self.element_nodes])
+        local = np.einsum('mai,mpi->mpa', self.axes, strained.reshape(-1, 4, 3)).reshape(-1, 12)
+        loads, q_local = self._local_vectors(element_loads)
         full = (np.einsum('mij,mj->mi', self.condensation, local)
                 + np.einsum('mij,mj->mi', self.recovery, loads))
         return np.einsum('mij,mj->mi', self.local_stiffness, full) - loads, q_local, ends_global
 
+    def large_shape(self) -> dict:
+        """{deformed_axes (m, 3, 3), end_rotations (m, 2, 3)} of a converged large_rotation state, else {}."""
+        if self._large is None or self._large.accepted is None:
+            return {}
+        axes, turns = self._large.shape(self._large.accepted[0])
+        return {'deformed_axes': np.array(axes), 'end_rotations': np.array(turns)}
+
     def _ensure_outputs(self) -> dict:
         if self._outputs is None:
-            ends, q_local, ends_global = self._end_state(self._shown_u, self._shown_loads)
+            ends, q_local, ends_global = self._end_state(self._shown_u, self._shown_loads, self._shown_imaginary)
             self._outputs = {'ends': ends, 'q_local': q_local, 'ends_global': ends_global, 'fields': {}}
         return self._outputs
 
@@ -1188,8 +1517,16 @@ class FramePhysics(PhysicsSolver):
             index = SECTION_FORCE_NAMES.index(component)
             return section_forces(outputs['ends'][elements], outputs['q_local'][elements],
                                   xi * self.lengths[elements])[:, index]
-        ends = outputs['ends_global'][elements]
-        values = (1.0 - xi)[:, None] * ends[:, 0] + xi[:, None] * ends[:, 1]
+        def along(ends):
+            return (1.0 - xi)[:, None] * ends[:, 0] + xi[:, None] * ends[:, 1]
+        if component.endswith('_im') or (component == 'u_abs' and self._shown_imaginary is not None):
+            if self._shown_imaginary is None:
+                return np.zeros(xi.size)
+            imaginary = along(self.nodal_displacements(self._shown_imaginary)[self.element_nodes][elements])
+            if component != 'u_abs':
+                return imaginary[:, DISPLACEMENT_NAMES.index(component[:-3])]
+            return np.linalg.norm(along(outputs['ends_global'][elements])[:, :3] + 1j * imaginary[:, :3], axis=1)
+        values = along(outputs['ends_global'][elements])
         if component == 'u_abs':
             return np.linalg.norm(values[:, :3], axis=1)
         return values[:, DISPLACEMENT_NAMES.index(component)]
@@ -1214,6 +1551,33 @@ class FramePhysics(PhysicsSolver):
             return float(np.linalg.norm(values[:3]))
         return float(values[DISPLACEMENT_NAMES.index(component)])
 
+    def probe_phasors(self, point, components) -> dict:
+        """{u_x / u_y / u_z: complex amplitude} at the node of a probe point in the shown frequency response."""
+        node = self._node_of(point.position)
+        real, imaginary = (self.nodal_displacements(part)[node] for part in (self._shown_u, self._shown_imaginary))
+        return {name: complex(real[index], imaginary[index])
+                for index, name in enumerate(DISPLACEMENT_NAMES) if name in components}
+
+    @property
+    def supports(self) -> list:
+        return self._supports
+
+    def _support_forces(self, support, node, displacement, reaction) -> np.ndarray:
+        """(per_node,) force of a support on one of its nodes: the reaction it holds, or the spring force -k u."""
+        dofs = node * self.per_node + np.arange(self.per_node)
+        if support.springs is not None:
+            if self._large is not None:
+                return -self._large.spring_forces(support.springs[None], displacement[dofs][None])[0]
+            return -support.springs[list(self.components)] * displacement[dofs]
+        forces = np.where(self.held[dofs], reaction[dofs], 0.0)
+        return np.where([component in support.held for component in self.components], forces, 0.0)
+
+    def harmonic_support_forces(self, support) -> dict:
+        """{force column: complex amplitude} of the last frequency solve, summed over the support's nodes."""
+        total = sum(self._support_forces(support, node, self._harmonic_u, self._harmonic_reaction)
+                    for node in support.nodes)
+        return dict(zip(self.force_columns, total))
+
     def support_rows(self, support) -> list:
         """[[feature, x, y(, z), forces...]] per node of a support at the end of the last solve: the reaction (holds;
         dynamics: with inertia and damping) or the spring force -k u, global components."""
@@ -1221,12 +1585,7 @@ class FramePhysics(PhysicsSolver):
             raise ValueError(f"support '{support.name}': not solved yet")
         rows = []
         for node in support.nodes:
-            dofs = node * self.per_node + np.arange(self.per_node)
-            if support.springs is None:
-                forces = np.where(self.held[dofs], self._reaction[dofs], 0.0)
-                forces = np.where([component in support.held for component in self.components], forces, 0.0)
-            else:
-                forces = -support.springs[list(self.components)] * self._u[dofs]
+            forces = self._support_forces(support, node, self._u, self._reaction)
             position = self.node_xyz[node][:3 if self.space else 2]
             rows.append([support.name, *(float(value) for value in position), *(float(value) for value in forces)])
         return rows
@@ -1245,12 +1604,16 @@ class FramePhysics(PhysicsSolver):
         return rows
 
     def time_label(self):
+        if self.selected_path_point is not None:
+            return self.path_label()
         if self.selected_resonance is not None:
             resonance = self.eigen_solve.resonances[self.selected_resonance - 1]
             return f'resonance {self.selected_resonance}: {resonance.text()}'
         if self.selected_buckling_mode is not None:
             mode = self.buckling_solve.modes[self.selected_buckling_mode - 1]
             return f'buckling mode {self.selected_buckling_mode}: {mode.text()}'
+        if self._shown_frequency is not None:
+            return f'f = {self._shown_frequency:.6g} Hz'
         return f't = {self._shown_time:.6g} s' if self.stepping else None
 
     def _record_probes(self, t, replace_same_time):

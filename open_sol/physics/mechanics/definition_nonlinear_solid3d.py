@@ -5,11 +5,12 @@ the self-test loader. Registered by definition_nonlinear_solid.register."""
 import math
 
 from ...core import time_estimate as te
-from ...core.constants import TETRAHEDRON_MESH
+from ...core.constants import FACES_3D, TETRAHEDRON_MESH
 from ...core.memory_estimate import (FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, MemoryEstimate,
                                      host_real_lu_bytes)
 from ...core.monitors import probe_result
 from ...fem.diffusion import lagrange_entries_per_dof
+from ...fem.object_surfaces import selected_facets
 from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, cg_solver_issues, cudss_external, element_order,
                                          merged_materials, validate_points_inside)
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
@@ -17,23 +18,25 @@ from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .constitutive import FULL, INELASTIC
 from .definition3d import _TET_FILL_FACTOR, _TET_LU_TIME_SCALE, _solid_fraction
-from .definition_common import (background_context, material_issues, plain_value, solid_study, support_result,
-                                union_masks)
+from .definition_common import (CIJ_ONLY, STIFFNESS_TENSOR_PROPERTIES_3D, SYMMETRY_FEATURE, background_context,
+                                material_issues, plain_value, solid_study, support_result, union_masks)
 from .definition_contact3d import CONTACT_FEATURES_3D
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, factor_fill, host_factor_items,
                                    linear_factor_items)
 from .definition_interface_layer import (SPRING_FEATURE, cohesive_interface_feature, elastic_layer_feature,
                                          spring_support_feature, with_interface_layers)
-from .definition_material_laws import (EXPANSION_PROPERTIES, EXPANSION_SCHEMA, law_assignment, law_issues,
-                                       linear_elastic_only, material_features, used_laws)
+from .definition_material_laws import (EXPANSION_PROPERTIES, EXPANSION_SCHEMA, constant_stiffness, law_assignment,
+                                       law_issues, material_features, used_laws)
 from .definition_methods import linear_back_end
 from .definition_fatigue import fatigue_features, fatigue_issues, with_fatigue_time
+from .definition_object_surfaces import CUT_TEXT
 from .definition_pressure_load import pressure_load_feature
 from .definition_safety import derived_field_issues, safety_factor_feature
 from .definition_nonlinear_solid import (_CONTACT_ROUNDS_GUESS, _ELASTIC_ENTRY_PASSES, _RHO_PARAM, _SETTINGS,
                                          SOURCE_SLOT_DOCS, _contact_features, _contact_rounds, _time_function,
-                                         group_point_items)
+                                         group_point_items, mirror_rules, symmetry_feature)
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
+from .materials import OPTIONAL_STIFFNESS_SCHEMA_3D
 from .nonlinear_solid import DYNAMIC_INTEGRATIONS
 from .nonlinear_solid3d import ELEMENT_OUTPUTS_3D, FIELD_INFOS_3D, NonlinearSolid3DPhysics
 from .fatigue import FATIGUE_FIELD_INFOS
@@ -41,7 +44,7 @@ from .safety import SAFETY_FIELD_INFOS
 from .solver_common import SupportRegion
 
 NONLINEAR_SOLID_3D_TYPE_NAME = 'nonlinear_solid_3d'
-_SUPPORT_FEATURES = ('fixed', 'roller', 'displacement', SPRING_FEATURE)
+_SUPPORT_FEATURES = ('fixed', 'roller', SYMMETRY_FEATURE, 'displacement', SPRING_FEATURE)
 _AXES = ('x', 'y', 'z')
 _NEWTON_ITERATIONS_GUESS = 4          # residual evaluations / tangent factorisations per increment (guess)
 _POINTS_PER_ELEMENT = {1: 1, 2: 4}    # fem.finite_strain3d rules (one point, the 4-point degree-2 rule)
@@ -77,12 +80,12 @@ def _support(feature_spec, mask):
 
 
 def _apply_fixed(ctx, solver, feature_spec, values, selection):
-    return _support(feature_spec, solver.hold_faces(ctx.boundary_faces(feature_spec.selection), 0.0, 0.0, 0.0))
+    return _support(feature_spec, solver.hold_faces(selected_facets(ctx, solver, selection), 0.0, 0.0, 0.0))
 
 
 def _apply_roller(ctx, solver, feature_spec, values, selection):
     """Normal displacement 0 on the selected outer faces (u_x on x faces, u_y on y faces, u_z on z faces)."""
-    masks = [solver.hold_faces(ctx.boundary_faces([face]), **{f'u_{face[0]}': 0.0})
+    masks = [solver.hold_faces(solver.system.face_faces(face), **{f'u_{face[0]}': 0.0})
              for face in selection.outer_faces]
     if not masks:
         raise ValueError(f"roller '{feature_spec.name}' needs an outer face of the window")
@@ -90,7 +93,7 @@ def _apply_roller(ctx, solver, feature_spec, values, selection):
 
 
 def _apply_displacement(ctx, solver, feature_spec, values, selection):
-    return _support(feature_spec, solver.hold_faces(ctx.boundary_faces(feature_spec.selection),
+    return _support(feature_spec, solver.hold_faces(selected_facets(ctx, solver, selection),
                                                     *(_time_function(ctx, values[f'u_{axis}']) for axis in _AXES)))
 
 
@@ -99,7 +102,7 @@ def _support_result(session, solver, region, feature_spec, options):
 
 
 def _apply_boundary_load(ctx, solver, feature_spec, values, selection):
-    solver.add_traction(ctx.boundary_faces(feature_spec.selection),
+    solver.add_traction(selected_facets(ctx, solver, selection),
                         *(_time_function(ctx, values[f't_{axis}']) for axis in _AXES))
 
 
@@ -141,20 +144,22 @@ _SUPPORT_TEXT = ("Result 'table' [feature, F_x, F_y, F_z] (extras F_x, F_y, F_z)
 _FEATURES = (
     FeatureType('fixed', 'Fixed', 'boundary_condition', 'boundary', result_kind='table',
                 summary='Clamps the selected faces: they cannot move.',
-                description=f'u_x = u_y = u_z = 0 on every dof of the selected outer faces / object interface faces. '
-                            f'{_SUPPORT_TEXT}',
+                description='u_x = u_y = u_z = 0 on every dof of the selected outer faces / object interface faces. '
+                            f'{CUT_TEXT} {_SUPPORT_TEXT}',
                 apply=_apply_fixed, result=_support_result, grids=(TETRAHEDRON_MESH,)),
     FeatureType('roller', 'Roller', 'boundary_condition', 'boundary', allow_interior=False, result_kind='table',
-                summary='Lets the selected domain faces slide in their plane only (also a symmetry plane).',
+                summary='Lets the selected domain faces slide in their plane only. For a mirror-symmetric '
+                        'model use Symmetry, which holds the same and unfolds the results.',
                 description='Normal displacement 0 on outer faces (u_x on x faces, u_y on y faces, u_z on z faces). '
                             f'{_SUPPORT_TEXT}',
                 apply=_apply_roller, result=_support_result, grids=(TETRAHEDRON_MESH,)),
+    symmetry_feature(TETRAHEDRON_MESH, _apply_roller, _support_result, _SUPPORT_TEXT),
     FeatureType('displacement', 'Displacement', 'boundary_condition', 'boundary', result_kind='table',
                 params=tuple(_time_displacement(axis) for axis in _AXES),
                 summary='Moves the selected faces by a given (possibly time-dependent) displacement.',
                 description='Prescribed u_x, u_y and / or u_z (empty = free; expressions of time t evaluated at the '
                             'end of each step, stationary: ramped over load_steps at t = 0). A later support on the '
-                            f'same component wins. {_SUPPORT_TEXT}',
+                            f'same component wins. {CUT_TEXT} {_SUPPORT_TEXT}',
                 apply=_apply_displacement, result=_support_result, validate=_validate_displacement,
                 grids=(TETRAHEDRON_MESH,)),
     FeatureType('boundary_load', 'Boundary load', 'boundary_condition', 'boundary',
@@ -167,7 +172,7 @@ _FEATURES = (
                 summary='Applies a force per area on the selected faces, constant in direction (a dead load).',
                 description='Nominal traction (t_x, t_y, t_z) per reference area in model axes, fixed direction at any '
                             'deformation, on the selected faces beside a solid element; expressions of t evaluated at '
-                            'the end of each step. Several add.',
+                            f'the end of each step. Several add. {CUT_TEXT}',
                 apply=_apply_boundary_load, grids=(TETRAHEDRON_MESH,)),
     FeatureType('body_force', 'Body force', 'domain_condition', 'domain',
                 params=(_time_param('f_x', 'Body force x', 'N/m^3', 0.0, 'Along +x per reference volume (may use t).',
@@ -248,7 +253,9 @@ def _validate(vctx, physics_spec, settings_values):
         issues.append(Issue('error', path, 'no support (fixed, roller, displacement or spring): the solid can move as a '
                                            'rigid body (contact alone does not hold it at assembly)'))
     element_name = f"{settings_values.get('discretization', 'quadratic')} tetrahedron"
-    issues.extend(material_issues(vctx, physics_spec, path, NONLINEAR_SOLID_3D_TYPE_NAME, element_name))
+    issues.extend(material_issues(vctx, physics_spec, path, NONLINEAR_SOLID_3D_TYPE_NAME, element_name,
+                                  tensor=CIJ_ONLY))
+    issues.extend(mirror_rules(vctx, physics_spec, path, FACES_3D))
     issues.extend(derived_field_issues(vctx, physics_spec, ()))
     issues.extend(fatigue_issues(vctx, physics_spec))
     issues.extend(cg_solver_issues(vctx, physics_spec, path))
@@ -257,10 +264,10 @@ def _validate(vctx, physics_spec, settings_values):
         for material, properties, _ in merged_materials(vctx):
             if properties is None or not material.selection:
                 continue
-            youngs = plain_value(properties.get('youngs_modulus'), vctx.parameters)
+            stiffness = [plain_value(properties.get(name), vctx.parameters) for name in ('youngs_modulus', 'c11')]
             rho = plain_value(properties.get('rho'), vctx.parameters)
             unset = properties.get('rho') is None or (rho is not None and rho <= 0.0)   # x, y, z values: the run checks
-            if youngs is not None and youngs > 0.0 and unset:
+            if unset and any(value is not None and value > 0.0 for value in stiffness):
                 issues.append(Issue('error', ('material', material.name),
                                     f"material '{material.name}' has no density rho > 0: {time_integration} needs the "
                                     f'mass of every solid element of {physics_spec.name}'))
@@ -334,8 +341,8 @@ def _memory_estimate(settings_values, mesh, context):
                   ('nonlinear solid 3D: element block scatter slots (host int32)',
                    INT32_BYTES * width * width * elements),
                   ('nonlinear solid 3D: quadrature-point data of a Newton iteration (host)', _POINT_BYTES * points)]
-    host_items.extend(group_point_items(context.physics_spec, settings_values, FULL, points))
-    if linear_elastic_only(context.physics_spec, settings_values):
+    host_items.extend(group_point_items(context.spec, context.physics_spec, settings_values, FULL, points))
+    if constant_stiffness(context.physics_spec, settings_values):
         host_items.append(('nonlinear solid 3D: kept elastic stiffness values (host float64)',
                            FLOAT64_BYTES * entries))
     for feature in _contact_features(context):
@@ -375,7 +382,7 @@ def _build_time_estimate(settings_values, mesh, context, shapes):
     _, entries, elements, points = _counts(settings_values, mesh, context.spec)
     ops = (te.HostStream(FEM_ASSEMBLY_BYTES_PER_COO * (3 * _NODES_PER_ELEMENT[order]) ** 2 * elements),
            te.PythonCalls(FEM_ASSEMBLY_CALLS))
-    if linear_elastic_only(context.physics_spec, settings_values):
+    if constant_stiffness(context.physics_spec, settings_values):
         ops += _tangent_ops(order, entries, elements, points)
     return te.TimeEstimate((te.TimeItem('stiffness, tangent pattern and reference state', 'setup', 1.0, 'exact', ops),))
 
@@ -391,7 +398,7 @@ def _time_estimate(settings_values, mesh, context):
     unknowns, entries, elements, points = _counts(settings_values, mesh, context.spec)
     stepping = context.spec.study.type == TIME_DEPENDENT_STUDY
     increments = 1.0 if stepping else float(settings_values.get('load_steps') or 1)
-    elastic = linear_elastic_only(context.physics_spec, settings_values)
+    elastic = constant_stiffness(context.physics_spec, settings_values)
     linear = elastic and not _contact_features(context)   # NonlinearSolid3DPhysics._newton: the reuse key of one factor
     solves = increments * (1 if linear else _NEWTON_ITERATIONS_GUESS
                            * (_CONTACT_ROUNDS_GUESS if _contact_rounds(context) else 1))
@@ -439,15 +446,17 @@ NONLINEAR_SOLID_3D = PhysicsType(
     summary='Large deformation, plasticity, creep, thermal expansion, contact and dynamics with '
             'inertia of a 3D solid on a tetrahedron mesh.',
     description='3D nonlinear solid on tetrahedra, P1 / P2 (straight elements): a material law per domain (setting '
-                'material_model for all, feature material_model for some: linear elastic, neo-Hookean, Mooney-Rivlin, '
+                'material_model for all, feature material_model for some: linear elastic '
+                '(isotropic, or a crystal by its c_ij entries), neo-Hookean, Mooney-Rivlin, '
                 'J2 plasticity with isotropic and kinematic hardening, Norton / Garofalo creep, Anand viscoplasticity, '
                 'Chaboche plasticity (Voce and Armstrong-Frederick hardening), viscoelasticity with temperature shift '
                 'and cure, or published constants of a solder) on the full deformation gradient, thermal strain alpha '
-                'dT and temperature factors of the yield stress, hardening and creep rate (temperature_change '
+                'dT and temperature factors of the stiffness, '
+                'yield stress, hardening and creep rate (temperature_change '
                 'features, heat_solid_thermal_strain), total-Lagrangian Newton with the consistent tangent on one '
                 'fixed sparse pattern and recursive halving of failed increments; '
-                'contact of faces with rigid moving planes and between two bodies (mortar), penalty or augmented '
-                'Lagrangian, with Coulomb friction; pressure that follows the deformed faces (pressure_load); '
+                'contact of faces with rigid moving planes, spheres and cylinders (solid outside or inside) and '
+                'between two bodies (mortar), penalty or augmented Lagrangian, with Coulomb friction; pressure that follows the deformed faces (pressure_load); '
                 'stationary: load_steps increments; time_dependent: quasi-static steps (history, creep) or implicit '
                 'dynamics with the consistent mass and Rayleigh damping (Newmark average acceleration, '
                 'generalized-alpha). Outputs: u (nodal), v (dynamics), Cauchy stress, von Mises, principal stresses, '
@@ -456,16 +465,20 @@ NONLINEAR_SOLID_3D = PhysicsType(
                 'work density int sigma : d eps_in (solid_average: its mean over domains; with kinematic hardening '
                 'the stored part counts; viscoelastic: the energy its branches dissipate), the degree of cure and the '
                 'temperature change per element. A coupled time_dependent run uses '
-                'the temperature of the heat physics one step earlier (first order in the time step). No mean '
+                'the temperature of the heat physics one step earlier (first order in the time step; a quasi_static '
+                'run ends with its last step taken again up to the final temperature); the coupling '
+                'solid_heat_inelastic_work returns the heat of the inelastic work. No mean '
                 'dilatation or mixed formulation: linear tetrahedra lock in plastic, creep and nearly incompressible '
                 'deformation (quadratic is the default). Not here: self-contact, adhesion, '
-                'anisotropic elasticity, a youngs_modulus of the temperature, the heat of plastic work and curved (P2 '
-                'geometry) elements (solid_mechanics_3d covers the linear small-strain studies, its '
+                'anisotropic elasticity of the inelastic and hyperelastic laws and curved '
+                '(P2 geometry) elements (solid_mechanics_3d covers the linear small-strain studies, its '
                 'geometric_nonlinearity the elastic large-deflection statics).',
     settings=_SETTINGS_3D,
     features=_FEATURES,
-    material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, _RHO_PARAM, *EXPANSION_PROPERTIES),
+    material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, _RHO_PARAM, *EXPANSION_PROPERTIES,
+                         *STIFFNESS_TENSOR_PROPERTIES_3D),
     material_schema={'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0, **EXPANSION_SCHEMA},
+    optional_material_schema=dict(OPTIONAL_STIFFNESS_SCHEMA_3D),
     source_slots=SOURCE_SLOT_DOCS,
     output_fields=(*FIELD_INFOS_3D.values(), *SAFETY_FIELD_INFOS.values(), *FATIGUE_FIELD_INFOS.values()),
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY),
@@ -484,10 +497,11 @@ NONLINEAR_SOLID_3D = PhysicsType(
 
 def _selftest_cases():
     from .selftests_contact3d import CONTACT_3D_CASES
+    from .selftests_round_contact3d import ROUND_CONTACT_3D_CASES
     from .selftests_nonlinear_solid3d import NONLINEAR_SOLID_3D_CASES
     from .selftests_pressure_load import PRESSURE_LOAD_CASES_3D
     from .selftests_stress_measures import NONLINEAR_STRESS_MEASURE_CASES_3D
-    return (NONLINEAR_SOLID_3D_CASES + CONTACT_3D_CASES + NONLINEAR_STRESS_MEASURE_CASES_3D
+    return (NONLINEAR_SOLID_3D_CASES + CONTACT_3D_CASES + ROUND_CONTACT_3D_CASES + NONLINEAR_STRESS_MEASURE_CASES_3D
             + PRESSURE_LOAD_CASES_3D)
 
 

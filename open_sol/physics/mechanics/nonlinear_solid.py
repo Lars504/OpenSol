@@ -4,8 +4,8 @@ compressible neo-Hookean, Mooney-Rivlin, J2 plasticity with isotropic + kinemati
 Anand viscoplasticity, Chaboche plasticity, viscoelasticity with temperature shift and cure; material_points.py: the
 groups, thermal strain, temperature-dependent constants), total-Lagrangian Newton on one fixed
 tangent pattern (fem.finite_strain) with recursive step halving, contact with rigid planes and circles (contact.py) and
-between deformable boundaries (contact_pair.py, mortar), with Coulomb friction, and time integration: quasi-static
-(history and creep advance with t) or implicit dynamics with the consistent mass and Rayleigh damping by Newmark
+between deformable boundaries (contact_pair.py, mortar; self_contact.py), with Coulomb friction, and time integration:
+quasi-static (history and creep advance with t) or implicit dynamics with the consistent mass and Rayleigh damping by Newmark
 (average acceleration) or generalised-alpha (Chung-Hulbert, rho_infinity). Host numpy assembly; tangents factorised by
 the 'linear' sparse_direct runtime through system_fem.ElasticFEMSystem (holds, free set, rigid-motion check,
 reactions)."""
@@ -38,16 +38,32 @@ reactions)."""
 # any contact needs_rounds; every increment starts by refresh_candidates at its predicted displacement (a changed
 # candidate set rebuilds the pattern, and the elastic stiffness and dynamic mass / damping data with it, never
 # mid-Newton); a stale search inside Newton (contact.ContactSearchStale) cuts the increment like a Newton failure.
-# linear_elastic everywhere: K is assembled once per pattern (_elastic), f_int = K u - f_th and the tangent K + contact
-# blocks, so an iteration does no element work; the point strains and stresses are evaluated by _commit. f_th = int G^T
-# C alpha dT dV (MaterialStep.thermal_force) is assembled once per increment and leaves the Jacobian alone, so the kept
-# K and the 3D factor reuse hold with thermal strain. Any other law: evaluated at every point per iteration.
+# linear_elastic everywhere, constant C: K is assembled once per pattern (_elastic), f_int = K u - f_th, tangent K +
+# contact blocks, so an iteration does no element work; the point strains and stresses are evaluated by _commit. f_th =
+# int G^T C alpha dT dV (MaterialStep.thermal_force) is assembled once per increment and leaves the Jacobian alone, so
+# the kept K and the 3D factor reuse hold with thermal strain. Any other law: evaluated at every point per iteration.
 # Temperature: dT per element above the stress-free state (material_points.TemperatureInput: temperature_change features
 # + the coupled slot temperature_rise). Stationary: ramped with the load factor; the slot changed after a solve (a
 # coupling iteration) -> the next solve starts again from the reference state, so the result depends on the last
 # temperature alone. time_dependent: features at the time of each increment, the slot linearly from its last step's
 # value; the slot swelling_strain (an isotropic free strain added to alpha dT) likewise. A coupled solid steps before
 # the transfer of the same tick, so its temperature is that of the heat physics one step earlier (first order in dt).
+# The start temperature is there before the first step: dynamics start from a state that holds it (a0 has its thermal
+# force), quasi_static goes from the stress-free state to it over the first step.
+# End of a quasi_static run (_solve_last_step, called by coupling.StrainTerm): the last step [t0, t1] is taken again
+# from the state at its start (displacement, history, contacts, interfaces), so nothing of it counts twice, up to the
+# final temperature T2. Its first half goes to the temperature T1 where the step first ended, its second half from T1
+# to T2, by the ordinary increments:
+#   - one increment straight to T2 would skip a turn of the temperature at T1; plasticity, friction and the damage of an
+#     interface depend on the path (yield at the peak of a cycle, slip there), so T1 must be passed;
+#   - a further increment of zero duration after the lagged step would leave its stress unrelaxed: no creep, no
+#     relaxation of viscoelastic branches, no cure, and a cohesive interface without its viscosity. The halves add up to
+#     dt, so rate-dependent laws see the time of the step once; a law without rate sees T1 and T2 either way.
+# Loads, prescribed displacements and obstacles are those of the ends of the halves. The total work and the time of the
+# solid stay cumulative, so the heat of inelastic work of the step is not handed over again (coupling
+# solid_heat_inelastic_work: a window of zero length transfers nothing). Holds for every law, contact and interface; the
+# other steps of the run keep their lag, and so do all steps with inertia: a repeat would change the momentum the
+# earlier samples show.
 import math
 from types import SimpleNamespace
 
@@ -64,11 +80,14 @@ from ...fem.elasticity import COMPONENTS, assemble_edge_traction
 from ...fem.finite_strain import FiniteStrainAssembler
 from ...fem.renderer import FEMFieldRenderer
 from . import constitutive
+from .anisotropic_elasticity import plane_elasticity
 from .material_points import ROTATION_LIMIT, MaterialGroup, MaterialPoints, TemperatureInput
 from .fatigue import FATIGUE_FIELDS, fatigue_field, record_fatigue
-from .materials import EXPANSION_ARRAYS
-from .contact import ContactSearchStale, RigidPlaneContact
+from .final_temperature import FinalTemperature
+from .materials import EXPANSION_ARRAYS, STIFFNESS_TENSOR_ARRAYS
+from .contact import CONTACT_TOLERANCE, ContactSearchStale, RigidPlaneContact
 from .contact_pair import MortarContactPair
+from .self_contact import SelfContact
 from .interface_solids import NonlinearSurfaceTerms
 from .plate_shell_dynamics import checked_rayleigh, validated_check
 from .pressure_load import NonlinearPressureLoads
@@ -88,29 +107,31 @@ LINE_SEARCH_BISECTIONS = 8     # bisections of a Newton update that overshoots t
 LINE_SEARCH_CURVATURE = 0.5    # |phi'(alpha)| / |phi'(0)| at which a line-search point is kept (header)
 SOURCE_SLOTS = ('temperature_rise', 'swelling_strain')
 
+# parities: the even mirror of the displacement on a model mirror plane and across the axis (core.mirror), shear xy as
+# axial_z
 FIELD_INFOS = {info.name: info for info in (
     FieldInfo('u_abs', 'Displacement magnitude', unit='m', primary=True),
-    FieldInfo('u_x', 'Displacement x', unit='m', signed=True, cmap='RdBu_r'),
-    FieldInfo('u_y', 'Displacement y', unit='m', signed=True, cmap='RdBu_r'),
-    FieldInfo('v_x', 'Velocity x', unit='m/s', signed=True, cmap='RdBu_r'),
-    FieldInfo('v_y', 'Velocity y', unit='m/s', signed=True, cmap='RdBu_r'),
-    FieldInfo('stress_xx', 'Cauchy stress xx', unit='Pa', signed=True, cmap='RdBu_r'),
-    FieldInfo('stress_yy', 'Cauchy stress yy', unit='Pa', signed=True, cmap='RdBu_r'),
-    FieldInfo('stress_xy', 'Cauchy stress xy', unit='Pa', signed=True, cmap='RdBu_r'),
-    FieldInfo('stress_zz', 'Cauchy stress zz', unit='Pa', signed=True, cmap='RdBu_r'),
+    FieldInfo('u_x', 'Displacement x', unit='m', signed=True, cmap='RdBu_r', parity='polar_x'),
+    FieldInfo('u_y', 'Displacement y', unit='m', signed=True, cmap='RdBu_r', parity='polar_y'),
+    FieldInfo('v_x', 'Velocity x', unit='m/s', signed=True, cmap='RdBu_r', parity='polar_x'),
+    FieldInfo('v_y', 'Velocity y', unit='m/s', signed=True, cmap='RdBu_r', parity='polar_y'),
+    FieldInfo('stress_xx', 'Cauchy stress xx', unit='Pa', signed=True, cmap='RdBu_r', parity='even'),
+    FieldInfo('stress_yy', 'Cauchy stress yy', unit='Pa', signed=True, cmap='RdBu_r', parity='even'),
+    FieldInfo('stress_xy', 'Cauchy stress xy', unit='Pa', signed=True, cmap='RdBu_r', parity='axial_z'),
+    FieldInfo('stress_zz', 'Cauchy stress zz', unit='Pa', signed=True, cmap='RdBu_r', parity='even'),
     FieldInfo('von_mises', 'von Mises stress', unit='Pa', cmap='inferno'),
-    FieldInfo('pressure', 'Pressure', unit='Pa', signed=True, cmap='RdBu_r'),
+    FieldInfo('pressure', 'Pressure', unit='Pa', signed=True, cmap='RdBu_r', parity='even'),
     *measure_field_infos(2, pressure=False).values(),   # derived from the stress_* outputs at every read
-    FieldInfo('strain_xx', 'Strain xx', unit='1', signed=True, cmap='RdBu_r'),
-    FieldInfo('strain_yy', 'Strain yy', unit='1', signed=True, cmap='RdBu_r'),
-    FieldInfo('strain_xy', 'Strain xy', unit='1', signed=True, cmap='RdBu_r'),
-    FieldInfo('strain_zz', 'Strain zz', unit='1', signed=True, cmap='RdBu_r'),
+    FieldInfo('strain_xx', 'Strain xx', unit='1', signed=True, cmap='RdBu_r', parity='even'),
+    FieldInfo('strain_yy', 'Strain yy', unit='1', signed=True, cmap='RdBu_r', parity='even'),
+    FieldInfo('strain_xy', 'Strain xy', unit='1', signed=True, cmap='RdBu_r', parity='axial_z'),
+    FieldInfo('strain_zz', 'Strain zz', unit='1', signed=True, cmap='RdBu_r', parity='even'),
     FieldInfo('equivalent_plastic_strain', 'Equivalent plastic strain', unit='1', cmap='inferno'),
     FieldInfo('equivalent_creep_strain', 'Equivalent creep strain', unit='1', cmap='inferno'),
     FieldInfo('equivalent_inelastic_strain', 'Equivalent inelastic strain', unit='1', cmap='inferno'),
     FieldInfo('inelastic_work_density', 'Inelastic work density', unit='J/m^3', cmap='inferno'),
     FieldInfo('degree_of_cure', 'Degree of cure', unit='1'),
-    FieldInfo('temperature_rise', 'Temperature change', unit='K', signed=True, cmap='RdBu_r'),
+    FieldInfo('temperature_rise', 'Temperature change', unit='K', signed=True, cmap='RdBu_r', parity='even'),
 )}
 NODAL_OUTPUTS = ('u_abs', 'u_x', 'u_y', 'v_x', 'v_y')
 ELEMENT_OUTPUTS = tuple(name for name in FIELD_INFOS   # an axis (principal direction) has no mean
@@ -145,14 +166,22 @@ def _copied(history) -> tuple:
     return tuple({name: value.copy() for name, value in arrays.items()} for arrays in history)
 
 
+def _held(attributes) -> dict:
+    """Copy of the attributes (vars) of a contact or interface: arrays, lists and dicts copied (some are changed in
+    place: the rows of an interface, the origins of a self-contact), what they hold and the rest shared."""
+    return {name: value.copy() if isinstance(value, (np.ndarray, list, dict)) else value
+            for name, value in attributes.items()}
+
+
 class _NotConverged(Exception):
     """A Newton loop of one increment failed (the caller halves the increment)."""
 
 
-class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, PhysicsSolver):
+class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, FinalTemperature, PhysicsSolver):
     """See the module docstring. Features: hold_edges (prescribed u_x / u_y as callables of t, None = free),
     add_traction (nominal: per reference area, fixed direction), add_pressure_load (normal to the deformed surface),
     add_body_force (per reference volume), add_contact (RigidPlaneContact), add_contact_pair (MortarContactPair),
+    add_self_contact (SelfContact),
     add_material_model (another law on some elements), add_temperature_change, add_node_probe, add_average;
     reaction(region) of a SupportRegion. material_parameters: the constants of the default law
     (constitutive.Parameters names, plain numbers); temperature_factors {factor name: function of T [K]} multiply them
@@ -160,14 +189,15 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Physi
 
     material_schema = {'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0,
                        'alpha_xx': 0.0, 'alpha_yy': 0.0, 'alpha_zz': 0.0}
+    tensor_arrays = STIFFNESS_TENSOR_ARRAYS   # optional: linear_elastic domains read them (anisotropic_elasticity)
     element_outputs = ELEMENT_OUTPUTS   # outputs add_average takes
     long_step = ONE_LONG_STEP
 
     def __init__(self, domain, material_model='linear_elastic', material_parameters=None, geometry='planar',
                  discretization='quadratic', stepping=False, time_integration='quasi_static', time_step=1e-3,
                  rho_infinity=0.8, rayleigh_alpha=0.0, rayleigh_beta=0.0, load_steps=1, tolerance=1e-8,
-                 max_iterations=25, max_cuts=6, contact_iterations=20, contact_tolerance=1e-4, linear_solver=None,
-                 reference_temperature=293.15, temperature_factors=None):
+                 max_iterations=25, max_cuts=6, contact_iterations=20, contact_tolerance=CONTACT_TOLERANCE,
+                 linear_solver=None, reference_temperature=293.15, temperature_factors=None):
         if not (math.isfinite(float(reference_temperature)) and float(reference_temperature) > 0.0):
             raise ValueError(f'reference_temperature must be finite and > 0 [K], got {reference_temperature!r}')
         if geometry not in GEOMETRIES or discretization not in DISCRETIZATIONS:
@@ -215,9 +245,9 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Physi
         return constitutive.checked_constants(model, dict(values or {}), validated_check(domain).refuse)
 
     def _maybe_indefinite(self) -> bool:
-        """A negative (overridden) hardening modulus, Mooney-Rivlin constant or Rayleigh coefficient: the tangent may
-        be indefinite, so it is factorised as LDL^T."""
-        return min(self.rayleigh) < 0.0 or any(
+        """A negative (overridden) hardening modulus, Mooney-Rivlin constant or Rayleigh coefficient, or an indefinite
+        c_ij set: the tangent may be indefinite, so it is factorised as LDL^T."""
+        return min(self.rayleigh) < 0.0 or self._elasticity.indefinite or any(
             min((value for value in group.constants.values() if isinstance(value, float)), default=0.0) < 0.0
             for group in self._points.groups)
 
@@ -261,6 +291,7 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Physi
         self._temperature = TemperatureInput(n_elements)
         self._swelling = TemperatureInput(n_elements, slot='swelling_strain')   # isotropic free strain of a coupling
         self._expansion = None      # (n_elements, 3) alpha_xx, _yy, _zz (lazy: _expansion_coefficients)
+        self._last_step = None      # start of the last quasi_static step of a coupled solid (_step_start)
         self._loads_dirty = False   # the temperature changed after a stationary solve
         self.n_solves = 0           # converged stationary solves / time steps
 
@@ -271,7 +302,7 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Physi
     def materials_changed(self, names) -> None:
         """A changed expansion coefficient (secant: thermal strain alpha dT) counts from the next increment on; the
         other arrays re-assemble, ValueError after a solve."""
-        changed = set(names) & set(self.material_schema)
+        changed = set(names) & (set(self.material_schema) | set(self.tensor_arrays))
         if changed & EXPANSION_ARRAYS and self._expansion is not None:
             before, self._expansion = self._expansion, None
             if not np.array_equal(before, self._expansion_coefficients()):
@@ -280,7 +311,9 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Physi
             if self._solved:
                 raise ValueError(f'{self._label()}: its materials changed after a solve; the deformation history '
                                  'cannot follow a re-assembly (no state- or time-dependent youngs_modulus, '
-                                 'poisson_ratio or rho)')
+                                 'poisson_ratio, c_ij or rho). A stiffness that follows the temperature: keep the '
+                                 'material constant and set youngs_modulus_factor (poisson_ratio_factor) of the '
+                                 'material model')
             self._dirty = True
 
     def inject_source(self, name: str, array) -> None:
@@ -328,16 +361,63 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Physi
         if self._dirty:
             self._assemble()
         end = t + float(dt)
-        increment = self._dynamic_increment if self.dynamic else self._quasi_static_increment
-        self._temperature.open_step(t, end)
-        self._swelling.open_step(t, end)
-        self._march(t, end, 0, increment)
-        self._temperature.close_step()
-        self._swelling.close_step()
+        inputs = self._temperature, self._swelling
+        if not self.dynamic:
+            self._last_step = self._step_start(t, end)
+        elif self._a is None:   # the initial state holds the start temperature
+            for slot in inputs:
+                slot.start_at_slot()
+        for slot in inputs:
+            slot.open_step(t, end)
+        self._march(t, end, 0, self._dynamic_increment if self.dynamic else self._quasi_static_increment)
+        for slot in inputs:
+            slot.close_step()
+        if self._last_step is not None:
+            self._last_step.reached = [slot.committed for slot in inputs]
         self.time = end
         self._solved = True
         self.n_solves += 1
         self._record_probes(end, False)
+
+    def _step_start(self, start, end):
+        """What _solve_last_step needs to take the quasi_static step [start, end] again; None without a coupled
+        temperature or swelling. The displacement and the history are never changed in place: kept by reference."""
+        inputs = self._temperature, self._swelling
+        if not any(slot.coupled for slot in inputs):
+            return None
+        return SimpleNamespace(start=start, end=end, displacement=self._u, history=self._history,
+                               contacts=[_held(vars(contact)) for contact in self.contacts],
+                               committed=[slot.committed for slot in inputs], reached=None)
+
+    def _temperature_changed(self) -> bool:
+        """FinalTemperature: a temperature or a swelling arrived that the last step does not hold."""
+        return self._temperature.behind or self._swelling.behind
+
+    def _solve_last_step(self) -> None:
+        """FinalTemperature: the last step again from the state at its start, over the temperature it ended at to the
+        present one (module header). May run again when another input arrives (swelling after temperature)."""
+        last = self._last_step
+        if last is None:
+            raise RuntimeError(f'{self._label()}: a temperature or swelling arrived after the last step, which was '
+                               'taken without any: couple it before the run starts (initial_transfer)')
+        self._u, self._history = last.displacement, last.history
+        for contact, attributes in zip(self.contacts, last.contacts):
+            vars(contact).clear()
+            vars(contact).update(_held(attributes))
+        if self.contacts:
+            self._contacts_rebound()   # the candidates of the step's start
+        inputs = self._temperature, self._swelling
+        middle = 0.5 * (last.start + last.end)
+        for slot, committed, reached in zip(inputs, last.committed, last.reached):
+            slot.start_from(committed)
+            slot.open_step_to(last.start, middle, reached)
+        self._march(last.start, middle, 0, self._quasi_static_increment)
+        for slot in inputs:
+            slot.close_step()
+            slot.open_step(middle, last.end)
+        self._march(middle, last.end, 0, self._quasi_static_increment)
+        for slot in inputs:
+            slot.close_step()
 
     def renderer(self):
         return FEMFieldRenderer(self, self.name, {**FIELD_INFOS, **checked_fields(self)}, self._time_label)
@@ -470,6 +550,15 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Physi
         self._dirty = True
         return contact
 
+    def add_self_contact(self, name, edges, penalty_factor, method, friction=0.0, tangential_factor=1.0,
+                         search_distance=None) -> SelfContact:
+        """Mortar contact of the solid's mesh edges (whole outlines) against themselves (self_contact.SelfContact)."""
+        contact = SelfContact(name, edges, penalty_factor, method, friction=friction,
+                              tangential_factor=tangential_factor, search_distance=search_distance)
+        self.contacts.append(contact)
+        self._dirty = True
+        return contact
+
     def add_node_probe(self, node, component='u_abs') -> FieldProbe:
         """Record an output at mesh node `node` (element fields: the mean over its solid elements) at every probe
         sample."""
@@ -491,7 +580,7 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Physi
         return self.system.reaction(region.dof_mask)
 
     def contact_table(self, contact) -> dict:
-        """Result table of a rigid_contact / contact_pair feature (contact.CONTACT_TABLE_COLUMNS)."""
+        """Result table of a rigid_contact / contact_pair / self_contact feature (contact.CONTACT_TABLE_COLUMNS)."""
         from .contact import CONTACT_TABLE_COLUMNS
         row = contact.table_row()
         unit = self.force_unit
@@ -502,33 +591,24 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Physi
     # --- assembly ----------------------------------------------------------------
 
     def _assemble(self):
-        """Solid elements (youngs_modulus > 0 in the window), the system's linear K (free set, rigid-motion check),
+        """Solid elements (E or c11 > 0 in the window), the system's linear K (free set, rigid-motion check),
         the contact points, the finite-strain assembler with the contacts' blocks on its pattern, per-point material
         constants, the reference state, load vectors and (dynamics) mass, damping and the starting state."""
         if self._solved:
             raise ValueError(f'{self._label()}: a re-assembly after a solve would drop the deformation history')
         materials = self.domain.materials
-        youngs = np.asarray(to_host(materials.youngs_modulus), dtype=np.float64)
-        poisson = np.asarray(to_host(materials.poisson_ratio), dtype=np.float64)
-        solid = self._window & (youngs > 0.0)
-        if not solid.any():
-            raise ValueError(f'{self._label()}: no window element has youngs_modulus > 0')
-        if np.any((poisson[solid] <= -1.0) | (poisson[solid] >= 0.5)):
-            raise ValueError(f'{self._label()}: poisson_ratio must lie in (-1, 0.5) on every solid element')
-        shear = youngs / (2.0 * (1.0 + poisson))
-        lame = np.where(solid, youngs * poisson / ((1.0 + poisson) * (1.0 - 2.0 * np.where(solid, poisson, 0.0))), 0.0)
-        coefficients = {'c11': lame + 2.0 * shear, 'c12': lame, 'c22': lame + 2.0 * shear, 'c66': shear}
-        if self.axisymmetric:
-            coefficients.update(c13=lame, c23=lame, c33=lame + 2.0 * shear)
+        self._elasticity, coefficients = plane_elasticity(materials, self._window, self.axisymmetric, self._label,
+                                                          validated_check(self.domain))
+        solid = self._elasticity.solid
         system = self.system
         system.assemble(coefficients, solid)
         dofs = system.dofs
-        self._solid, self._youngs_max = solid, float(youngs[solid].max())
+        self._solid, self._youngs_max = solid, self._elasticity.largest_modulus()
         self._bind_contacts()
         assembler = FiniteStrainAssembler(dofs, self.axisymmetric, free=system.free,
                                           extra_groups=self._contact_groups())
         self._assembler = assembler
-        self._assign_materials(youngs, poisson)
+        self._assign_materials()
         self._check_pressure_loads()
         # curved obstacles and mortar pairs add geometric stiffness (p H_g, q H_s): an indefinite tangent, LDL^T
         system.linear_solver.positive_definite = not (self._maybe_indefinite()
@@ -561,29 +641,33 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Physi
             contact.bind(system.dofs, system.full_dofs, system.n_global, self.axisymmetric, self._youngs_max)
         self._refuse_split_contacts()
 
-    def _assign_materials(self, youngs, poisson) -> None:
+    def _assign_materials(self) -> None:
         """MaterialPoints of the assembler's points: one group per law assignment that owns a point (the physics' own
-        first); ValueError for an assignment beside every solid element."""
+        first), the points of c_ij elements in a second one; ValueError for an assignment beside every solid element
+        and for a law other than linear_elastic on c_ij elements."""
         elements = self._assembler.point_elements()
         owner = np.zeros(self.domain.n_elements, dtype=np.int64)
         entries = [(self._label(), *self._default_material)]
         for label, mask, *material in self._materials:
             if not np.any(mask & self._solid):
-                raise ValueError(f"{self._label()}: material model '{label}' covers no solid element (youngs_modulus > "
-                                 '0)')
+                raise ValueError(f"{self._label()}: material model '{label}' covers no solid element (youngs_modulus "
+                                 'or c11 > 0)')
             owner[mask] = len(entries)
             entries.append((f"{self._label()}, material model '{label}'", *material))
         owner = owner[elements]
-        groups = []
+        elasticity, groups = self._elasticity, []
+        crystal = elasticity.tensor_points(elements)
         for index, (label, model, constants, factors) in enumerate(entries):
-            rows = np.flatnonzero(owner == index)
-            if not rows.size:
-                continue
-            local = elements[rows]
-            group = MaterialGroup(model, None if rows.size == elements.size else rows, local, youngs[local],
-                                  poisson[local], constants, factors, label)
-            group.check_softening()
-            groups.append(group)
+            for anisotropic in (False, True):
+                rows = np.flatnonzero((owner == index) & (crystal == anisotropic))
+                if not rows.size:
+                    continue
+                local = elements[rows]
+                group = MaterialGroup(model, None if rows.size == elements.size else rows, local,
+                                      elasticity.youngs[local], elasticity.poisson[local], constants, factors, label,
+                                      elasticity.point_stiffness(local) if anisotropic else None)
+                group.check_softening()
+                groups.append(group)
         self._points = MaterialPoints(groups, elements.size, self.reference_temperature)
 
     def _reference_state(self) -> None:
@@ -596,6 +680,7 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Physi
         self._rise = None   # dT per element of the committed state (None: no temperature input)
         self._temperature.reset()
         self._swelling.reset()
+        self._last_step = None
         self._outputs = None
 
     def _contact_groups(self) -> list:
@@ -604,7 +689,7 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Physi
 
     def _elastic_stiffness(self) -> None:
         """_elastic = (pattern data, host CSR) of the constant stiffness on the assembler's current pattern (f_int =
-        K u - f_th in _newton) when linear_elastic is the only law, else None."""
+        K u - f_th in _newton) when linear_elastic with constant moduli is the only law, else None."""
         self._elastic = None
         if self._points.linear_elastic:
             data = self._assembler.tangent_data(self._reference_moduli())
@@ -705,6 +790,7 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Physi
             if self.contacts:
                 self._bind_contacts()
                 self._contacts_rebound()
+        self._load_time = t   # error_indicator: the loads and obstacles of the shown state
         for index in range(self.load_steps):
             self._march(index / self.load_steps, (index + 1) / self.load_steps, 0,
                         lambda start, end: self._load_increment(t, start, end))
@@ -986,6 +1072,12 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Physi
         self._outputs = None
 
     # --- outputs -------------------------------------------------------------------
+
+    def error_indicator(self):
+        """eta^2 per mesh element of the committed state for mesh refinement (solid_indicators: jumps of the nominal
+        traction over edges, 3D: faces); ValueError before a solve."""
+        from .solid_indicators import nonlinear_solid_indicator
+        return nonlinear_solid_indicator(self)
 
     def _ensure_outputs(self) -> dict:
         """{output name: host values}: nodal ones on the full-mesh dof map, element ones per mesh element (0 off the

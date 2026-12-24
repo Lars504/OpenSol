@@ -1,6 +1,8 @@
 """MechanicsFields2D: full-grid displacement, strain, stress and electric output arrays plus the coupled
 temperature-rise and body-force slots of solid_mechanics."""
 from ...core.constants import DTYPE
+from ...core.renderer import FieldInfo
+from ...model.schema import OPTIMIZATION_STUDY
 
 # Cell-centre outputs (written after each solve, edge-extended into the PML ring) and the coupled / applied inputs; u_z
 # is nonzero only for a guided (2.5D) vibration mode (plane strain has none), the electric ones only with piezoelectric
@@ -41,3 +43,7 @@ class MechanicsFields2D:
         self.shape = (nx, ny)
         for name in OUTPUT_ARRAYS + INPUT_ARRAYS:
             setattr(self, name, xp.zeros(self.shape, dtype=DTYPE))
+
+DESIGN_FIELD = 'design_density'   # rho_bar of the design regions (solid_design.py)
+DESIGN_FIELD_INFO = FieldInfo(DESIGN_FIELD, 'Design density', unit='1', cmap='Greys', parity='even',
+                              requires_study=OPTIMIZATION_STUDY)

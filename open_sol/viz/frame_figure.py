@@ -1,6 +1,7 @@
 """PNG line drawing of a frame_shape result (extras figure 'frame', physics/mechanics/definition_frame.py): the
 undeformed members grey and the deformed shape (Hermite cubic curves through the element end displacements and
-rotations, linear along the member and on truss bars) magnified to a visible size and coloured by the true |u|;
+rotations, linear along the member and on truss bars) magnified to a visible size and coloured by the true |u|; a
+large_rotation result (deformed_axes, end_rotations) at its true size, the curves on the turned chords;
 plane frames in their plane, space frames in mplot3d. A released (pinned) member end is drawn with the rotation of its
 node, not its own released rotation."""
 import numpy as np
@@ -32,6 +33,13 @@ def frame_curves(result, samples=SAMPLES) -> tuple:
     w = h1 * moves[:, :1, 2] - h2 * turns[:, :1, 1] + h3 * moves[:, 1:, 2] - h4 * turns[:, 1:, 1]
     offsets = np.einsum('mai,msa->msi', axes, np.stack([u, v, w], axis=2))
     bases = start[:, None, :] + xi[:, :, None] * (end - start)[:, None, :]
+    if 'deformed_axes' in result:
+        turned = np.asarray(result['deformed_axes'], dtype=np.float64).reshape(-1, 3, 3)
+        turns = np.asarray(result['end_rotations'], dtype=np.float64).reshape(-1, 2, 3)
+        v = h2 * turns[:, :1, 2] + h4 * turns[:, 1:, 2]
+        w = -h2 * turns[:, :1, 1] - h4 * turns[:, 1:, 1]
+        chord = (1.0 - xi)[:, :, None] * ends[:, :1, :3] + xi[:, :, None] * ends[:, 1:, :3]
+        offsets = chord + v[:, :, None] * turned[:, None, 1] + w[:, :, None] * turned[:, None, 2]
     return np.stack([start, end], axis=1), offsets, bases
 
 
@@ -48,6 +56,8 @@ def draw_frame_figure(fig, result, title='') -> None:
     magnitude = np.linalg.norm(offsets, axis=2)                            # (m, samples) true |u| [m]
     peak = float(magnitude.max()) if magnitude.size else 0.0
     scale = DEFORMED_FRACTION * size / peak if peak > 0.0 else 0.0
+    if 'deformed_axes' in result:
+        scale = 1.0
     curves = bases + scale * offsets
     pieces = np.stack([curves[:, :-1, :dims], curves[:, 1:, :dims]], axis=2).reshape(-1, 2, dims)
     colors = (0.5 * (magnitude[:, :-1] + magnitude[:, 1:])).reshape(-1)

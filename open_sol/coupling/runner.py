@@ -348,14 +348,17 @@ class MultiphysicsRunner:
             if self._covered_tick[name] > self.tick:
                 self._covered_tick[name] = self.tick - self.tick % stride
 
+    def flushed_last(self, coupling) -> bool:
+        """True for a coupling that flush() flushes after the last solves (its quasi-static target has solved then)."""
+        return (bool(getattr(coupling, 'after_source_step', False))
+                or any(other is coupling for other, _ in self._after_trailing))
+
     def flush(self):
         """End of a time-dependent run: flush the couplings that feed their target's next step (em_heat_joule: the
         partial window, merged with the last full one for a quasi-static target), step each trailing solver over its
         partial window, one step(t, inf) of each quasi-static physics, then flush the after_source_step ones (material
         updates, heat -> EM) and the time updates of trailing solvers so they carry the final state."""
-        follow = {id(coupling) for coupling, _ in self._after_trailing}
-        after_source = [coupling for coupling in self.couplings
-                        if getattr(coupling, 'after_source_step', False) or id(coupling) in follow]
+        after_source = [coupling for coupling in self.couplings if self.flushed_last(coupling)]
         for coupling in self.couplings:
             if coupling not in after_source:
                 coupling.flush(self.physics)

@@ -736,6 +736,7 @@ THERMAL_NOISE_STUDY = 'thermal_noise'
 MODE_ANALYSIS_STUDY = 'mode_analysis'
 LINEAR_BUCKLING_STUDY = 'linear_buckling'   # critical load factors of a prestress (model.study_buckling)
 ELECTROSTATIC_PULL_IN_STUDY = 'electrostatic_pull_in'   # voltage over deflection (model.study_pull_in)
+LOAD_PATH_STUDY = 'load_path'   # equilibria over the load factor, beyond limit points (model.study_load_path)
 PERIODIC_STEADY_STATE_STUDY = 'periodic_steady_state'   # harmonic balance of periodic drives (model.study_periodic)
 PORT_SWEEP_STUDY = 'port_sweep'   # one pulse per port and mode: the complete S matrix (model.study_port_sweep)
 

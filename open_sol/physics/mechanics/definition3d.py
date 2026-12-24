@@ -20,6 +20,7 @@ from ...fem.elasticity3d import (TANGENT_DEVICE_GEOMETRY_VALUES, TANGENT_GRADIEN
 from ...fem.tangent_kernel3d import element_flops
 from ...fem.fixed_pattern import EXPAND_ENTRIES, device_pattern_bytes
 from ...fem.squeeze_film import GAS_TABLE_COLUMNS, GAS_TABLE_UNITS, gas_damping_totals
+from ...fem.object_surfaces import object_facets
 from ...model.definition_gas_film import SQUEEZE_FILM_GAS_STATE_PARAMS
 from ...model.definition_helpers import (CG_ELASTIC_3D_LINEAR_ROLE, DISCRETIZATION_PARAM,
                                          cg_solver_issues, cudss_external, eigen_factorization, eigen_role,
@@ -28,8 +29,8 @@ from ...model.definition_helpers import (CG_ELASTIC_3D_LINEAR_ROLE, DISCRETIZATI
                                          linear_solver_precision, merged_materials, on_tetrahedra,
                                          own_mirror_face_conflicts, point_cells, reduced_sweep_memory_items,
                                          spec_merged_materials, validate_points_inside, validated_linear_precision)
-from ...model.schema import (LINEAR_BUCKLING_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, DomainRequirements, FeatureType, Issue, Param,
-                             PhysicsType, feature_path, refusal_issue)
+from ...model.schema import (LINEAR_BUCKLING_STUDY, OPTIMIZATION_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
+                             DomainRequirements, FeatureType, Issue, Param, PhysicsType, feature_path, refusal_issue)
 from ...solvers.arpack_shift_invert import (APPLICATIONS_PER_BASIS_GUESS, CUDSS_FACTORIZATIONS,
                                             LANCZOS_APPLICATIONS_PER_BASIS, arnoldi_basis_size)
 from ...solvers.host_direct import factor_label
@@ -40,6 +41,8 @@ from .definition_band_kerr import (BAND_ITEM, KERR_ITEM, band_dispersion_feature
                                    kerr_coefficients_feature)
 from .definition_buckling import (BUCKLING_STUDIES, buckling_issues, buckling_table_feature, with_buckling_memory,
                                   with_buckling_time)
+from .definition_constant_loads import (CONSTANT_COUPLED_PARAM, CONSTANT_INITIAL_STRESS_PARAM, with_constant_loads,
+                                        with_constant_settings)
 from .definition_electrostatic_bias import (PULL_IN_STUDIES, electrostatic_transducer_feature, pull_in_issues,
                                             with_transducer_time)
 from .definition_dynamics import (DYNAMICS_PARAMS, SCALARS_HELP, dynamics_issues, dynamics_settings,
@@ -70,6 +73,7 @@ from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALL
 from .definition_frequency_response import ADMITTANCE_FEATURE, FREQUENCY_RESPONSE_STUDY, frequency_response_issues
 from .definition_interface_layer import (SPRING_FEATURE, elastic_layer_feature, spring_held, spring_support_feature,
                                          with_interface_layers)
+from .definition_object_surfaces import CUT_TEXT, roller_cut_issues
 from .definition_iterative_solid import (iterative_issues, iterative_memory, iterative_size_issues, iterative_solid,
                                          iterative_steps, iterative_time)
 from .definition_ports3d import WAVEGUIDE_PORT_FEATURES, waveguide_port_time
@@ -91,12 +95,13 @@ from .definition_modal_response import modal_field_issues, modal_response_featur
 from .definition_process_steps import process_features, process_issues, with_process_time
 from .definition_reduced_model import reduced_model_features
 from .definition_rigid_connector import connector_held, connector_issues, rigid_connector_feature
-from .definition_rotating_frame import frame_features
+from .definition_rotating_frame import ACCELERATION_LOAD, CENTRIFUGAL_LOAD, frame_features
 from .definition_safety import derived_field_issues, safety_factor_feature
+from .definition_solid_design import design_issues, design_solve_counts, solid_design_features
 from .definition_quantum_mech import feedback_cooling_feature, mechanical_bath_feature
 from .definition_viscoelastic import (VISCOELASTIC_WORK, scaled_fill, split_viscoelastic_items, viscoelastic_counts,
                                       viscoelastic_issues, viscoelastic_memory_items, viscoelastic_time_items)
-from .fields import SWELLING_SLOT
+from .fields import DESIGN_FIELD_INFO, SWELLING_SLOT
 from .fields3d import (ELECTRIC_OUTPUT_ARRAYS_3D, ENERGY_OUTPUT_ARRAYS_3D, HARMONIC_IMAG_FIELDS_3D, INPUT_ARRAYS_3D,
                        OUTPUT_ARRAYS_3D, PRESSURE_FIELDS_3D)
 from .materials import (DENSITY_SCHEMA, LOSS_ARRAYS, MECHANICAL_SCHEMA, OPTIONAL_LOSS_SCHEMA, OPTIONAL_PIEZO_SCHEMA_3D,
@@ -330,7 +335,8 @@ _SUPPORT_RESULT_TEXT = (
     'power the support delivers to the solid.')
 _SUPPORT_RESULT_REF = 'Result: the reaction table, as fixed.'
 _FACE_ONLY_TEXT = ('Outer faces and, on tetrahedra, domain objects (their interface and outer boundary faces; a tensor '
-                   'mesh refuses objects: use Fixed (domain)); every node of the faces, edges and corners included.')
+                   'mesh refuses objects: use Fixed (domain)); every node of the faces, edges and corners included. '
+                   + CUT_TEXT)
 _OUTER_FACES_TEXT = ('Outer faces only (on an object boundary use Fixed (domain)); every node of the face, edges and '
                      'corners included.')
 
@@ -343,10 +349,10 @@ def _support(solver, feature_spec, masks):
 
 
 def _hold_selection(ctx, solver, selection, **components):
-    """Held dof masks of the selected outer faces and (tetrahedra) the interface faces of the selected objects."""
+    """Held dof masks of the selected outer faces and (tetrahedra) the surface part of the selected objects' faces."""
     masks = [solver.hold_face(face, **components) for face in selection.outer_faces]
     if selection.objects:
-        masks.append(solver.hold_faces(ctx.boundary_faces(selection.objects), **components))
+        masks.append(solver.hold_faces(object_facets(ctx, solver, selection.objects), **components))
     return masks
 
 
@@ -396,7 +402,7 @@ def _apply_boundary_load(ctx, solver, feature_spec, values, selection):
     """Traction and pressure on the selected outer faces and (tetrahedra) object interface faces; follows a reused sweep
     build (a change is added on the same faces arrays: the FEM solver merges it into their entry). An outer face is
     flat, so its pressure p is the traction -p along the face's outward axis on every mesh kind."""
-    object_faces = ctx.boundary_faces(selection.objects) if selection.objects else None   # tetrahedra only
+    object_faces = object_facets(ctx, solver, selection.objects) if selection.objects else None   # tetrahedra only
 
     def add_load(t_x, t_y, t_z, pressure):
         for face in selection.outer_faces:
@@ -891,7 +897,7 @@ def _pml_issues(vctx, physics_spec, settings_values, path, tetrahedra):
 
 
 _FACE_FEATURES = ('fixed', 'roller', 'displacement', 'boundary_load', 'electrode', _SQUEEZE_FILM,
-                  SLIDE_FILM)   # on outer faces
+                  SLIDE_FILM, SPRING_FEATURE)   # on outer faces
 _OPTOMECHANICAL_FEATURE = 'optomechanical_coupling'   # = definition_optomechanics._FEATURE
 _RING_OPTICS_TYPE = 'em_fdfd_bor'   # optics whose overlap samples whole rings of the 3D solid (optomechanics_fem)
 
@@ -1067,6 +1073,7 @@ def _validate_solid_3d(vctx, physics_spec, settings_values):
     issues.extend(process_issues(vctx, physics_spec, settings_values, path, tetrahedra))
     issues.extend(connector_issues(vctx, physics_spec, settings_values, path, tetrahedra))
     issues.extend(effective_cell_issues(vctx, physics_spec, settings_values, path, tetrahedra))
+    issues.extend(design_issues(vctx, physics_spec, settings_values, path, tetrahedra, SOLID_MECHANICS_3D.settings, 3))
     return issues
 
 
@@ -1082,6 +1089,7 @@ def _validate_solid_3d_rules(vctx, physics_spec, settings_values, path, tetrahed
     own_mirrors = feature_mirror_faces(vctx.spec, physics_spec)   # its symmetry faces (model mirror planes)
     issues.extend(own_mirror_face_conflicts(vctx, physics_spec, _FACE_FEATURES, own_mirrors))
     issues.extend(model_mirror_issues(vctx, physics_spec, path, FACES_3D))
+    issues.extend(roller_cut_issues(vctx, physics_spec))
     issues.extend(_electrode_edge_issues(vctx, physics_spec, settings_values, path))
     issues.extend(_squeeze_film_issues(vctx, physics_spec, settings_values, tetrahedra))
     issues.extend(_linear_type_issues(vctx, physics_spec, settings_values, path, tetrahedra))
@@ -1544,6 +1552,10 @@ def _tetrahedra_time_estimate(settings_values, mesh, context):
     if nonlinear:   # every static solve is a Newton loop: a tangent factor per iteration
         return _newton_time(settings_values, mesh, context, unknowns, scales, solves, kind, per_step)
     refactor = stiffness_follows_state(context)
+    if context.study.type == OPTIMIZATION_STUDY:   # one factor per design (the element passes are not counted)
+        evaluations, kind, solves = design_solve_counts(context)
+        return context.solver_work('linear', unknowns=unknowns, solves=solves, solves_kind=kind,
+                                   factorizations=evaluations, factorizations_kind=kind, **scales)
     if iterative_solid(context.solvers):
         return iterative_time(settings_values, mesh, context, unknowns, scales['nnz'], solves=solves, solves_kind=kind,
                               factorizations=solves if refactor else 1.0,
@@ -1744,7 +1756,8 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
         # system_fem3d plans the K_ff factor from the host CSR at the first solve (cuDSS: its lower triangle on the
         # device); in an eigenfrequency study solve_static_state releases that factor before the pencil's is planned
         held, passing, factors = linear_factor_items(factored, factored_entries, linear_back_end, on_gpu, fill,
-                                                     kept=not eigenfrequency)
+                                                     kept=not eigenfrequency,
+                                                     refreshed=context.spec.study.type == OPTIMIZATION_STUDY)
         run_items += held
         transient_items += passing
         if eigenfrequency:
@@ -2061,7 +2074,7 @@ def _tetrahedra_method(settings_values, context, parts, viscoelastic_steps, *, u
             reduced=item_labels(parts['reduced'][:3]), modes=item_labels(parts['reduced'][3:]), outputs=outputs,
             outputs_also=VISCOELASTIC_WORK['fields'], set_up=where, element=element,
             formulation=formulation_of(piezoelectric=piezoelectric, viscoelastic=viscoelastic))
-    refactorised = stiffness_follows_state(context)
+    refactorised = stiffness_follows_state(context) or study == OPTIMIZATION_STUDY   # each design has its own
     if nonlinear:
         solve_steps = newton_steps(back_end, load_steps=int(settings_values.get('load_steps') or 1),
                                    iterations_per_step=_NEWTON_ITERATIONS_PER_STEP,
@@ -2532,7 +2545,7 @@ _FEATURES = (
                             'pressure skips those faces and is a build error with no other; a tensor mesh refuses '
                             'objects). On curved elements (geometry_order 2, quadratic) the normal and area are those '
                             'of the curved face at every point. Several add; on a held component it only enters the '
-                            'reaction.',
+                            f'reaction. {CUT_TEXT}',
                 apply=_apply_boundary_load, grids=_GRIDS),
     FeatureType('body_force', 'Body force', 'domain_condition', 'domain',
                 params=timed(following((Param('f_x', 'float', 0.0, label='Body force x', unit='N/m^3',
@@ -2617,11 +2630,15 @@ _FEATURES = (
     replace(ADMITTANCE_FEATURE, grids=(TETRAHEDRON_MESH,)),
     replace(OPTOMECHANICAL_COUPLING_FEATURE, grids=(TETRAHEDRON_MESH,)),   # em_fdfd_bor / em_fdfd_3d optics
     initial_values_feature((TETRAHEDRON_MESH,), 'xyz'),
+    *solid_design_features(TETRAHEDRON_MESH, 3),
     *WAVEGUIDE_PORT_FEATURES,   # elastic waveguide ports of the frequency response (definition_ports3d)
 )
+_FEATURES = with_constant_loads(
+    _FEATURES, ('boundary_load', 'body_force', 'temperature_change', ACCELERATION_LOAD, CENTRIFUGAL_LOAD),
+    supports=('displacement', 'prescribed_displacement_domain'))
 
 _FIELD_INFOS = (*SolidRenderer3D.field_infos.values(), *DYNAMIC_FIELD_INFOS_3D.values(), *SAFETY_FIELD_INFOS.values(),
-                *FATIGUE_FIELD_INFOS.values(), *MODAL_FIELD_INFOS[3].values())
+                *FATIGUE_FIELD_INFOS.values(), *MODAL_FIELD_INFOS[3].values(), DESIGN_FIELD_INFO)
 # state() of the tensor-mesh solver has no electric / energy arrays (rendered as 0) and none holds the derived stress
 # measures: not usable in expressions
 _STATE_FIELD_INFOS = tuple(info for info in _FIELD_INFOS
@@ -2702,10 +2719,13 @@ SOLID_MECHANICS_3D = PhysicsType(
                 'setting formulation); optomechanics: '
                 'em_fdfd_bor optics, optomechanical_coupling samples the modes on rings about the BOR axis (whole '
                 'body), or em_fdfd_3d optics on any mesh, sampled at its 3D interfaces and volume points (symmetry '
-                'faces allowed where the optics mirror them; piezoelectric and periodic axes off). '
+                'faces allowed where the optics mirror them; piezoelectric and periodic axes off); optimization '
+                '(tetrahedra, linear static): design_region and adjoint_objective (stiffest shape under a volume '
+                'limit, compliant mechanisms, stress peaks). '
                 'solid_em_strain_optic_3d: the stress-induced index change of the 3D optical types; the optical force '
                 'on the solid is 2D only.',
     settings=(DISCRETIZATION_PARAM, FORMULATION_PARAM, _TARGET_FREQUENCY_PARAM, STRESS_STIFFENING_PARAM,
+              CONSTANT_INITIAL_STRESS_PARAM, CONSTANT_COUPLED_PARAM,
               *GEOMETRIC_NONLINEARITY_PARAMS, _PIEZOELECTRIC_PARAM, _ELECTRODE_EDGE_SIZE_PARAM, *_periodic_params(),
               *_pml_params(), *DYNAMICS_PARAMS),
     features=_FEATURES,
@@ -2720,7 +2740,7 @@ SOLID_MECHANICS_3D = PhysicsType(
     output_fields=_FIELD_INFOS,
     source_slots=_SLOT_DOCS,
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY,
-                       *OPTOMECHANICAL_STUDIES, LINEAR_BUCKLING_STUDY, *PULL_IN_STUDIES),
+                       *OPTOMECHANICAL_STUDIES, LINEAR_BUCKLING_STUDY, *PULL_IN_STUDIES, OPTIMIZATION_STUDY),
     default_study={'type': STATIONARY_STUDY},
     # eigen: the factor-free eigsh_inverse on tensor meshes; on tetrahedra eigsh_shifted (SuperLU or cuDSS LDL^T of the
     # real SPD / symmetric pencil; cudss_mixed refines every solve to full accuracy). Automatic is the double factor:
@@ -2731,7 +2751,7 @@ SOLID_MECHANICS_3D = PhysicsType(
                                       auto_factorizations={TETRAHEDRON_MESH: 'cudss'}, block_eigen=True)},
     frequency_sweep_methods=('direct', 'adaptive', 'modal'),   # tetrahedra: frequency_response.HarmonicSystem
     backends=('gpu', 'cpu'),   # cpu: numpy twins of the kernels3d RawKernels (Gauss points), numba product
-    create=with_interface_layers(_create_solid_3d),
+    create=with_constant_settings(with_interface_layers(_create_solid_3d)),
     domain_requirements=_domain_requirements,
     mesh_edge_sizes=_mesh_edge_sizes,
     validate=_validate_solid_3d,
@@ -2788,6 +2808,7 @@ def _selftest_cases():
     from .selftests_swept_plate import SWEPT_PLATE_CASES
     from .selftests_quantum import QUANTUM_BATH_3D_CASES
     from .selftests_thermoelastic import THERMOELASTIC_3D_CASES
+    from .selftests_solid_design import SOLID_DESIGN_CASES_3D
     return (ELECTROSTATIC_BIAS_3D_CASES
             + SELFTEST_CASES_3D + EIGENFREQUENCY_3D_CASES + EIGEN_SEARCH_3D_CASES + FEM_3D_CASES + PIEZO_FEM_3D_CASES
             + FREQUENCY_RESPONSE_3D_CASES + BLOCH_FEM_3D_CASES + MESH_SYMMETRY_3D_CASES + PML_3D_CASES
@@ -2797,7 +2818,7 @@ def _selftest_cases():
             + QUANTUM_BATH_3D_CASES
             + BUCKLING_3D_CASES + DYNAMICS_CASES_3D + PORTS_3D_CASES + BAND_KERR_3D_CASES + CURVED_SOLID_3D_CASES
             + ELECTROMECHANICAL_3D_CASES
-            + EFFECTIVE_CELL_CASES
+            + SOLID_DESIGN_CASES_3D + EFFECTIVE_CELL_CASES
             + FRAME_MODAL_CASES_3D
             + PROCESS_STEP_CASES_3D
             + REDUCED_MODEL_CASES_3D

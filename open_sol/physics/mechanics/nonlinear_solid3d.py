@@ -3,7 +3,7 @@ nonlinear_solid.NonlinearSolidPhysics (its Newton, step halving, augmented-Lagra
 generalised-alpha marching and commit) on vector Lagrange P1 / P2 tetrahedra with the full F (constitutive.py, 9 rows):
 linear elastic, neo-Hookean, Mooney-Rivlin, J2 plasticity, Norton / Garofalo creep, every other law of
 constitutive.LAWS alike, a law per element group with thermal strain (material_points.py); contact of mesh faces with
-rigid planes (contact3d.py) and between bodies (contact_pair3d.py), with Coulomb friction; total-Lagrangian kernels in
+rigid obstacles (contact3d.py) and between bodies (contact_pair3d.py), with Coulomb friction; total-Lagrangian kernels in
 fem.finite_strain3d on one fixed block pattern. Holds, free set, rigid-motion check, tangent factors and reactions by
 system_fem3d.ElasticFEMSystem3D on the full-mesh map (state, outputs and probes on that map; dofs of no solid element
 are neither free nor loaded). Host numpy."""
@@ -11,7 +11,8 @@ are neither free nor loaded). Host numpy."""
 # elements beside the solid; a singular or failed tangent factorisation (ArithmeticError / RuntimeError of the
 # factor) becomes a Newton failure (step cut) by _SingularTangent, not an abort; the free-dof solve of a zero right-hand
 # side is 0 without a factorisation (the initial acceleration of a solid at rest). Factor reuse: linear_elastic
-# everywhere without contact, thermal strain and dead pressure included (loads), has a Jacobian fixed by the increment
+# everywhere, constant C, without contact, thermal strain and dead pressure included (loads), has a Jacobian fixed by
+# the increment
 # length alone (dt dynamic; the load ramp stationary / quasi-static), so the system solves on its held factor (one back
 # substitution)
 # while the key (static or dt within REUSE_RTOL) equals the one of its last factorisation and the factor is still held
@@ -27,50 +28,55 @@ from ...core.constants import TETRAHEDRON_MESH
 from ...core.monitors import FieldProbe
 from ...core.renderer import FieldInfo
 from ...fem.dofs3d import lagrange_dofs_3d
-from ...fem.elasticity3d import COMPONENTS, assemble_body_load_3d, assemble_face_traction_3d, isotropic_matrix_3d
+from ...fem.elasticity3d import COMPONENTS, assemble_body_load_3d, assemble_face_traction_3d
 from ...fem.finite_strain3d import FiniteStrainAssembler3D
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_lagrange_3d
 from . import constitutive
+from .anisotropic_elasticity import solid_elasticity_3d
+from .contact import CONTACT_TOLERANCE
 from .contact3d import CONTACT_TABLE_COLUMNS_3D, RigidPlaneContact3D
 from .contact_pair3d import MortarContactPair3D
 from .fatigue import FATIGUE_FIELDS, fatigue_field, record_fatigue
+from .materials import STIFFNESS_TENSOR_ARRAYS_3D
 from .nonlinear_solid import NonlinearSolidPhysics, _constant, _NotConverged
+from .plate_shell_dynamics import validated_check
 from .safety import SAFETY_FIELDS, checked_fields, point_stress_samples, require_solution
 from .stress_measures import PRINCIPAL_DIRECTIONS, STRESS_COMPONENTS_3D, STRESS_MEASURES_3D, measure_field_infos
 from .system_fem3d import ElasticFEMSystem3D
 
 REUSE_RTOL = 1e-9   # relative dt match of the linear-elastic factor reuse (t + dt - t rounds differently per step)
 
+# parities: the even mirror of the displacement (core.mirror); shear ij as the axial component of the third axis
 FIELD_INFOS_3D = {info.name: info for info in (
     FieldInfo('u_abs', 'Displacement magnitude', unit='m', primary=True),
-    FieldInfo('u_x', 'Displacement x', unit='m', signed=True, cmap='RdBu_r'),
-    FieldInfo('u_y', 'Displacement y', unit='m', signed=True, cmap='RdBu_r'),
-    FieldInfo('u_z', 'Displacement z', unit='m', signed=True, cmap='RdBu_r'),
-    FieldInfo('v_x', 'Velocity x', unit='m/s', signed=True, cmap='RdBu_r'),
-    FieldInfo('v_y', 'Velocity y', unit='m/s', signed=True, cmap='RdBu_r'),
-    FieldInfo('v_z', 'Velocity z', unit='m/s', signed=True, cmap='RdBu_r'),
-    FieldInfo('stress_xx', 'Cauchy stress xx', unit='Pa', signed=True, cmap='RdBu_r'),
-    FieldInfo('stress_yy', 'Cauchy stress yy', unit='Pa', signed=True, cmap='RdBu_r'),
-    FieldInfo('stress_zz', 'Cauchy stress zz', unit='Pa', signed=True, cmap='RdBu_r'),
-    FieldInfo('stress_yz', 'Cauchy stress yz', unit='Pa', signed=True, cmap='RdBu_r'),
-    FieldInfo('stress_xz', 'Cauchy stress xz', unit='Pa', signed=True, cmap='RdBu_r'),
-    FieldInfo('stress_xy', 'Cauchy stress xy', unit='Pa', signed=True, cmap='RdBu_r'),
+    FieldInfo('u_x', 'Displacement x', unit='m', signed=True, cmap='RdBu_r', parity='polar_x'),
+    FieldInfo('u_y', 'Displacement y', unit='m', signed=True, cmap='RdBu_r', parity='polar_y'),
+    FieldInfo('u_z', 'Displacement z', unit='m', signed=True, cmap='RdBu_r', parity='polar_z'),
+    FieldInfo('v_x', 'Velocity x', unit='m/s', signed=True, cmap='RdBu_r', parity='polar_x'),
+    FieldInfo('v_y', 'Velocity y', unit='m/s', signed=True, cmap='RdBu_r', parity='polar_y'),
+    FieldInfo('v_z', 'Velocity z', unit='m/s', signed=True, cmap='RdBu_r', parity='polar_z'),
+    FieldInfo('stress_xx', 'Cauchy stress xx', unit='Pa', signed=True, cmap='RdBu_r', parity='even'),
+    FieldInfo('stress_yy', 'Cauchy stress yy', unit='Pa', signed=True, cmap='RdBu_r', parity='even'),
+    FieldInfo('stress_zz', 'Cauchy stress zz', unit='Pa', signed=True, cmap='RdBu_r', parity='even'),
+    FieldInfo('stress_yz', 'Cauchy stress yz', unit='Pa', signed=True, cmap='RdBu_r', parity='axial_x'),
+    FieldInfo('stress_xz', 'Cauchy stress xz', unit='Pa', signed=True, cmap='RdBu_r', parity='axial_y'),
+    FieldInfo('stress_xy', 'Cauchy stress xy', unit='Pa', signed=True, cmap='RdBu_r', parity='axial_z'),
     FieldInfo('von_mises', 'von Mises stress', unit='Pa', cmap='inferno'),
-    FieldInfo('pressure', 'Pressure', unit='Pa', signed=True, cmap='RdBu_r'),
+    FieldInfo('pressure', 'Pressure', unit='Pa', signed=True, cmap='RdBu_r', parity='even'),
     *measure_field_infos(3, pressure=False).values(),   # derived from the stress_* outputs at every read
-    FieldInfo('strain_xx', 'Strain xx', unit='1', signed=True, cmap='RdBu_r'),
-    FieldInfo('strain_yy', 'Strain yy', unit='1', signed=True, cmap='RdBu_r'),
-    FieldInfo('strain_zz', 'Strain zz', unit='1', signed=True, cmap='RdBu_r'),
-    FieldInfo('strain_yz', 'Strain yz', unit='1', signed=True, cmap='RdBu_r'),
-    FieldInfo('strain_xz', 'Strain xz', unit='1', signed=True, cmap='RdBu_r'),
-    FieldInfo('strain_xy', 'Strain xy', unit='1', signed=True, cmap='RdBu_r'),
+    FieldInfo('strain_xx', 'Strain xx', unit='1', signed=True, cmap='RdBu_r', parity='even'),
+    FieldInfo('strain_yy', 'Strain yy', unit='1', signed=True, cmap='RdBu_r', parity='even'),
+    FieldInfo('strain_zz', 'Strain zz', unit='1', signed=True, cmap='RdBu_r', parity='even'),
+    FieldInfo('strain_yz', 'Strain yz', unit='1', signed=True, cmap='RdBu_r', parity='axial_x'),
+    FieldInfo('strain_xz', 'Strain xz', unit='1', signed=True, cmap='RdBu_r', parity='axial_y'),
+    FieldInfo('strain_xy', 'Strain xy', unit='1', signed=True, cmap='RdBu_r', parity='axial_z'),
     FieldInfo('equivalent_plastic_strain', 'Equivalent plastic strain', unit='1', cmap='inferno'),
     FieldInfo('equivalent_creep_strain', 'Equivalent creep strain', unit='1', cmap='inferno'),
     FieldInfo('equivalent_inelastic_strain', 'Equivalent inelastic strain', unit='1', cmap='inferno'),
     FieldInfo('inelastic_work_density', 'Inelastic work density', unit='J/m^3', cmap='inferno'),
     FieldInfo('degree_of_cure', 'Degree of cure', unit='1'),
-    FieldInfo('temperature_rise', 'Temperature change', unit='K', signed=True, cmap='RdBu_r'),
+    FieldInfo('temperature_rise', 'Temperature change', unit='K', signed=True, cmap='RdBu_r', parity='even'),
 )}
 NODAL_OUTPUTS_3D = ('u_abs', 'u_x', 'u_y', 'u_z', 'v_x', 'v_y', 'v_z')
 ELEMENT_OUTPUTS_3D = tuple(name for name in FIELD_INFOS_3D if name not in NODAL_OUTPUTS_3D + PRINCIPAL_DIRECTIONS)
@@ -125,13 +131,14 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
     add_material_model, add_temperature_change, add_average; reaction(region) of a SupportRegion [N].
     material_parameters, temperature_factors, reference_temperature: as in 2D."""
 
+    tensor_arrays = STIFFNESS_TENSOR_ARRAYS_3D
     element_outputs = ELEMENT_OUTPUTS_3D
 
     def __init__(self, domain, material_model='linear_elastic', material_parameters=None, discretization='quadratic',
                  stepping=False, time_integration='quasi_static', time_step=1e-3, rho_infinity=0.8, rayleigh_alpha=0.0,
                  rayleigh_beta=0.0, load_steps=1, tolerance=1e-8, max_iterations=25, max_cuts=6,
-                 contact_iterations=20, contact_tolerance=1e-4, linear_solver=None, reference_temperature=293.15,
-                 temperature_factors=None):
+                 contact_iterations=20, contact_tolerance=CONTACT_TOLERANCE, linear_solver=None,
+                 reference_temperature=293.15, temperature_factors=None):
         super().__init__(domain, material_model=material_model, material_parameters=material_parameters,
                          geometry='planar', discretization=discretization, stepping=stepping,
                          time_integration=time_integration, time_step=time_step, rho_infinity=rho_infinity,
@@ -215,12 +222,12 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
         self._dirty = True
 
     def add_contact(self, name, faces, point, normal, motion, penalty_factor, method, friction=0.0,
-                    tangential_factor=1.0) -> RigidPlaneContact3D:
-        """A rigid plane through `point` with outward normal `normal` (towards the solid), moved by motion(t) -> (dx,
-        dy, dz) [m], against the solid's mesh faces, Coulomb friction coefficient `friction`
-        (contact3d.RigidPlaneContact3D)."""
+                    tangential_factor=1.0, shape='plane', radius=None, axis=None) -> RigidPlaneContact3D:
+        """A rigid plane through `point` with outward normal `normal` (towards the solid), or a sphere, socket, cylinder
+        or bore of radius [m] about `point` (cylinder / bore: along `axis`), moved by motion(t) -> (dx, dy, dz) [m],
+        against the solid's mesh faces, Coulomb friction coefficient `friction` (contact3d.RigidPlaneContact3D)."""
         contact = RigidPlaneContact3D(name, faces, point, normal, motion, penalty_factor, method, friction=friction,
-                                      tangential_factor=tangential_factor)
+                                      tangential_factor=tangential_factor, shape=shape, radius=radius, axis=axis)
         self.contacts.append(contact)
         self._dirty = True
         return contact
@@ -263,33 +270,26 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
     # --- assembly ----------------------------------------------------------------
 
     def _assemble(self):
-        """Solid elements (youngs_modulus > 0 in the window), the system's holds / free set / rigid-motion check (K
+        """Solid elements (E or c11 > 0 in the window), the system's holds / free set / rigid-motion check (K
         deferred: never read), the contact points, the finite-strain assembler with the contacts' blocks on its
         pattern, per-point material constants, the reference state, load vectors and (dynamics) mass and damping."""
         if self._solved:
             raise ValueError(f'{self._label()}: a re-assembly after a solve would drop the deformation history')
         materials = self.domain.materials
-        youngs = np.asarray(to_host(materials.youngs_modulus), dtype=np.float64)
-        poisson = np.asarray(to_host(materials.poisson_ratio), dtype=np.float64)
-        solid = self._window & (youngs > 0.0)
-        if not solid.any():
-            raise ValueError(f'{self._label()}: no window element has youngs_modulus > 0')
-        if np.any((poisson[solid] <= -1.0) | (poisson[solid] >= 0.5)):
-            raise ValueError(f'{self._label()}: poisson_ratio must lie in (-1, 0.5) on every solid element')
-        safe_poisson = np.where(solid, poisson, 0.0)
-        shear = np.where(solid, youngs / (2.0 * (1.0 + safe_poisson)), 0.0)
-        lame = np.where(solid, youngs * safe_poisson / ((1.0 + safe_poisson) * (1.0 - 2.0 * safe_poisson)), 0.0)
+        self._elasticity, stiffness = solid_elasticity_3d(materials, self._window, self._label,
+                                                          validated_check(self.domain))
+        solid = self._elasticity.solid
         system = self.system
-        system.assemble(isotropic_matrix_3d(lame, shear), solid, defer_operator=True)
+        system.assemble(stiffness, solid, defer_operator=True)
         system._factor_key = None
         full = system.full
-        self._solid, self._youngs_max = solid, float(youngs[solid].max())
+        self._solid, self._youngs_max = solid, self._elasticity.largest_modulus()
         self._bind_contacts()
         assembler = FiniteStrainAssembler3D(full, solid, free=system.free,
                                             extra_groups=self._contact_groups(),
                                             coupling_groups=system.interface_split is not None or self._has_pairs)
         self._assembler = assembler
-        self._assign_materials(youngs, poisson)
+        self._assign_materials()
         self._check_pressure_loads()
         system.linear_solver.positive_definite = not (self._maybe_indefinite()   # a softening interface: LDL^T
                                                       or any(getattr(contact, 'curved', False)

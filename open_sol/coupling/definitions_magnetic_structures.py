@@ -53,9 +53,12 @@ _FLUX_COMPONENTS = ('B_x', 'B_y', 'B_z')
 _FLAT, _CYLINDER = 'flat', 'cylinder'
 _HOLDING_FEATURES = frozenset({'voltage', 'terminal', 'ground'})   # constant potential along the face
 _CURRENT_SHELL_FEATURE = 'current_shell'
-# studies whose solve of the structure takes no load: the coupling changes nothing there
+_PATCH_FEATURE = 'patch'   # physics.mechanics.definition_shell_structure.PATCH_FEATURE
+# studies whose solve of the structure takes no load: the coupling changes nothing there (a shell's modes: unless they
+# are those of its loaded state, _LOADED_STATE_SETTINGS)
 _LOAD_FREE_STUDIES = {SHELL_TYPE_NAME: (EIGENFREQUENCY_STUDY,), MEMBRANE_TYPE_NAME: (EIGENFREQUENCY_STUDY,),
                       PLATE_TYPE_NAME: (EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY)}
+_LOADED_STATE_SETTINGS = {SHELL_TYPE_NAME: ('prestressed_modes', 'large_deflection')}
 
 
 # ---- transforms (worker thread, run backend) ----
@@ -186,6 +189,7 @@ def _create_sheet_lorentz(ctx, coupling_spec, values, every):
     radius = None
     if _structure_type(ctx.spec, coupling_spec) == SHELL_TYPE_NAME:
         shell = ctx.sim.physics[coupling_spec.target]
+        _refuse_placed(coupling_spec, shell)
         if shell.surface not in (_FLAT, _CYLINDER) or (shell.surface == _CYLINDER and magnetic is not None):
             raise ValueError(f"coupling '{coupling_spec.name}': shell surface '{shell.surface}' "
                              + (f'with {MAGNETIC_PARAM} ' if magnetic is not None else '') + 'is not covered')
@@ -204,6 +208,7 @@ def _create_sheet_lorentz(ctx, coupling_spec, values, every):
 def _create_shell_maxwell(ctx, coupling_spec, values, every):
     """h (f_x, f_y) of the Maxwell stress into a flat shell's in-plane load slots."""
     shell = ctx.sim.physics[coupling_spec.target]
+    _refuse_placed(coupling_spec, shell)
     if shell.surface != _FLAT:
         raise ValueError(f"coupling '{coupling_spec.name}': shell surface '{shell.surface}' is not flat: the field "
                          'lies in the model plane')
@@ -236,11 +241,16 @@ def _planar_issues(vctx, path, physics_spec, settings) -> list:
                                  'its geometry to planar')]
 
 
-def _load_free_issues(vctx, path, structure_spec) -> list:
+def _load_free_issues(vctx, path, structure_spec, structure_settings) -> list:
     if vctx.study_type not in _LOAD_FREE_STUDIES[structure_spec.type]:
         return []
+    loaded = _LOADED_STATE_SETTINGS.get(structure_spec.type, ()) if vctx.study_type == EIGENFREQUENCY_STUDY else ()
+    if any(structure_settings.get(name) for name in loaded):
+        return []
     return [Issue('warning', path, f"the {vctx.study_type} study of '{structure_spec.name}' ({structure_spec.type}) "
-                                   'takes no load, so this force changes nothing')]
+                                   'takes no load, so this force changes nothing'
+                                   + (f" (tick {' or '.join(loaded)} for the modes of the loaded structure)"
+                                      if loaded else ''))]
 
 
 def _faces(vctx, feature) -> set:
@@ -318,13 +328,27 @@ def _magnetic_partner(vctx, path, values, currents_spec):
     return magnetic_spec, issues
 
 
+def _placed_issues(path, shell_spec) -> list:
+    """Error for a shell whose pieces are placed in space (shell_patches): the field and the currents lie in the
+    drawing."""
+    if not any(feature.enabled and feature.type == _PATCH_FEATURE for feature in shell_spec.features):
+        return []
+    return [Issue('error', path, f"shell '{shell_spec.name}' has pieces placed in space (patch features): the magnetic "
+                                 'force is computed in the drawn plane, where they do not lie')]
+
+
+def _refuse_placed(coupling_spec, shell) -> None:
+    if shell.structure is not None and shell.structure.patches:
+        raise ValueError(f"coupling '{coupling_spec.name}': the shell has pieces placed in space (patch features)")
+
+
 def _shell_surface_issues(path, structure_spec, settings, magnetic_name) -> list:
     surface = settings.get('surface', _FLAT)
     if surface not in (_FLAT, _CYLINDER):
         return [Issue('error', path, f"shell '{structure_spec.name}' is a {surface} surface: the currents are solved "
                                      'on the drawn plane, which only a flat sheet and a cylinder unroll to without '
                                      'stretching')]
-    issues = []
+    issues = _placed_issues(path, structure_spec)
     if surface == _CYLINDER and magnetic_name:
         issues.append(Issue('error', path, f"{MAGNETIC_PARAM} lies in the model plane, not on the cylinder of shell "
                                            f"'{structure_spec.name}': use the uniform B_x, B_y, B_z (global axes)"))
@@ -389,7 +413,7 @@ def _validate_sheet_lorentz(vctx, coupling_spec, values):
         issues.append(Issue('warning', path, f"'{structure_spec.name}' starts from the static equilibrium of its own "
                                              'loads: the coupled force arrives after the first step and sets the '
                                              'membrane ringing'))
-    load_free = _load_free_issues(vctx, path, structure_spec)
+    load_free = _load_free_issues(vctx, path, structure_spec, structure_settings)
     issues.extend(load_free)
     if not load_free and surface in (_FLAT, _CYLINDER):
         issues.extend(_mirror_issues(vctx, path, structure_spec, currents_spec, magnetic_spec, flux, surface,
@@ -405,11 +429,13 @@ def _validate_shell_maxwell(vctx, coupling_spec, values):
     if magnetic_spec is None or shell_spec is None:
         return []
     issues = _planar_issues(vctx, path, magnetic_spec, _settings(vctx, magnetic_spec, magnetic_type))
-    surface = _settings(vctx, shell_spec, shell_type).get('surface', _FLAT)
+    shell_settings = _settings(vctx, shell_spec, shell_type)
+    surface = shell_settings.get('surface', _FLAT)
     if surface != _FLAT:
         issues.append(Issue('error', path, f"shell '{shell_spec.name}' is a {surface} surface: the field lies in the "
                                            'model plane, so only a flat shell is in it'))
-    return issues + _load_free_issues(vctx, path, shell_spec)
+    issues.extend(_placed_issues(path, shell_spec))
+    return issues + _load_free_issues(vctx, path, shell_spec, shell_settings)
 
 
 # ---- types ----
@@ -443,6 +469,10 @@ _SHEET_LORENTZ_PARAMS = (
 _FORCE_SCALARS_TEXT = (
     'The structure reports the total of its coupled loads at its last solve as the scalars coupled_force_x / _y / _z '
     '[N] (plate, membrane: _z only); in a static plate or shell the support reactions are minus the sum of all loads.')
+_SHELL_STATE_TEXT = (
+    'The linear_buckling and load_path studies of a shell scale the force and its frequency_response takes it as an '
+    'amplitude (phase 0) of the drive; its setting constant_coupled_loads keeps the force constant in all three. An '
+    'eigenfrequency study of a shell feels it with prestressed_modes or large_deflection. ')
 _TIMING_TEXT = (
     'One-way: the deformation changes neither field nor force. Stationary study: the source is solved first. '
     'time_dependent: transfers after each source step, so the load a structure step sees is one coupling interval old '
@@ -465,11 +495,11 @@ CURRENTS_SHEET_LORENTZ_FORCE = CouplingType(
                 'its film being the unrolled mesh (the total is the line integral of I dl x B). Slots are additive. '
                 'Refused: spherical and explicit shells (they do not unroll), axisymmetric or 1D models, tensor-mesh '
                 'currents, currents with a motional EMF, mirror planes of the structure the force does not have. '
-                'Membrane frequency_response: the currents run as a stationary background, and the pressure is the '
-                'real amplitude (phase 0) of a drive current of that peak value at every frequency (a resistive film: '
-                'no skin effect, no eddy currents); no effect in an eigenfrequency study, nor in the '
-                'linear_buckling study of a plate (that of a shell takes it in its static state). '
-                + _FORCE_SCALARS_TEXT + ' ' + _TIMING_TEXT,
+                'frequency_response of a membrane or plate: the currents run as a stationary background, and the '
+                'pressure is the real amplitude (phase 0) of a drive current of that peak value at every frequency (a '
+                'resistive film: no skin effect, no eddy currents); no effect in their eigenfrequency study, nor in '
+                'the linear_buckling study of a plate. '
+                + _SHELL_STATE_TEXT + _FORCE_SCALARS_TEXT + ' ' + _TIMING_TEXT,
     create=_create_sheet_lorentz,
     validate=_validate_sheet_lorentz,
     writes=_writes_sheet_lorentz,
@@ -488,9 +518,8 @@ MAGNETIC_SHELL_MAXWELL_FORCE = CouplingType(
                 'sheet in free space, so there is no force along the normal and none of the fringing field of its '
                 'faces. magnetic_fields_ac: the time average (the 2 omega part dropped); magnetic_fields_transient: '
                 'the latest step. Elements off the shell (no youngs_modulus) drop their force. A plate and a membrane '
-                'have no in-plane displacement and are no targets. A linear_buckling study of the shell takes the '
-                'force in its static state. Refused: axisymmetric fields, curved shells. '
-                + _FORCE_SCALARS_TEXT + ' ' + _TIMING_TEXT,
+                'have no in-plane displacement and are no targets. Refused: axisymmetric fields, curved shells. '
+                + _SHELL_STATE_TEXT + _FORCE_SCALARS_TEXT + ' ' + _TIMING_TEXT,
     create=_create_shell_maxwell,
     validate=_validate_shell_maxwell,
     writes=_writes_shell_maxwell,

@@ -4,6 +4,7 @@ import math
 from dataclasses import replace
 
 from ...core.backend import to_host
+from ...core.box_values import BoxValues
 from ...core.constants import FREE_MESH_KINDS, N_A, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import (COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, RoomSized,
                                      combine, diffusion_full_operator_bytes, diffusion_system_estimate, host_lu_bytes,
@@ -22,8 +23,10 @@ from ...fem.diffusion import (DiffusionWords, active_dofs, coupled_repeat_teachi
 from ...fem.diffusion3d import fem_diffusion_estimate_3d
 from ...fem.mesh3d import PLANE_TOLERANCE
 from ...fem.mesher import MERGE_TOLERANCE
+from ...fem.object_surfaces import object_facets, selected_facets
 from ...model.definition_helpers import (
     AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_ORDER_PARAM, CG_DIFFUSION_LINEAR_ROLE, DISCRETIZATION_PARAM,
+    OUTLINE_CUT_TEXT,
     antiperiodic_wrap, axisymmetric_issues, azimuthal_order_issues, azimuthal_order_of, cg_solver_issues,
     conducting_fraction, conducts, cross_term_materials, element_order, evaluates_to,
     face_conflicts, geometry_param, held_object_conflicts, held_outline, indefinite_cross_term_issue, is_axisymmetric,
@@ -78,6 +81,9 @@ _PERIMETER_FEATURES = frozenset({'heat_flux', 'convection', 'radiation'})   # ac
 _FACE_FEATURES = _BOUNDARY_FEATURES | {'radiation'}   # act on outer faces (radiation adds to the face condition)
 _S2S_FEATURE = 'surface_to_surface_radiation'
 _RADIATING_FEATURES = frozenset({'radiation', _S2S_FEATURE})   # T^4 losses: re-linearised per solve
+# a cut face left insulated cannot be told from an insulated surface: said here, no warning
+_CUT_TEXT = (f'{OUTLINE_CUT_TEXT}: a half model whose body reaches the cut needs a Symmetry feature there (of any '
+             'physics), an insulated face alone is not enough.')
 _SYMMETRY_FEATURE = 'symmetry'   # core.mirror.MIRROR_FEATURES['heat']: its outer faces are model mirror planes
 CONTACT_LAYER_FEATURE = 'contact_layer'   # thin film / contact resistance (not in heat_fluid)
 _CONTACT_SCALARS = ('heat_flow', 'temperature_jump')   # <feature>_<suffix> scalar outputs (ContactLayer)
@@ -289,6 +295,27 @@ def _ambient_temperature_param():
 
 
 # ---- feature apply / result callbacks (worker thread, GPU) ----
+def _perimeter(perimeter, feature_spec, objects):
+    """The perimeter cells of the objects on a tensor mesh (a mask, or weights > 0) as given; ValueError without any."""
+    cells = perimeter.values if isinstance(perimeter, BoxValues) else perimeter
+    if not bool((cells > 0).any()):
+        raise ValueError(f"{feature_spec.type} '{feature_spec.name}': {', '.join(objects)} has no perimeter to act on "
+                         'inside the window (on rectangular cells the window edge is no perimeter): select the outer '
+                         'faces instead')
+    return perimeter
+
+
+_set_inward_flux = make_apply_inward_flux('flux')
+
+
+def _apply_heat_flux(ctx, solver, feature_spec, values, selection):
+    """The shared inward flux; a tensor mesh needs a perimeter (cut cells: a part below a cell has an outline)."""
+    if (selection.objects and ctx.domain.grid_kind not in FREE_MESH_KINDS
+            and getattr(solver, 'conformal_locator', None) is None):
+        _perimeter(perimeter_flux_weights(ctx, solver, selection.objects), feature_spec, selection.objects)
+    return _set_inward_flux(ctx, solver, feature_spec, values, selection)
+
+
 def _apply_temperature(ctx, solver, feature_spec, values, selection):
     """Dirichlet on outer faces (a value of t re-set per step in place); object perimeters pin their boundary cells
     (a constant value only: validation); a parameter value follows a reused sweep build (faces and objects)."""
@@ -308,17 +335,17 @@ def _apply_temperature(ctx, solver, feature_spec, values, selection):
             raise ValueError(f"temperature '{feature_spec.name}': a temperature of t acts on outer faces only, not "
                              f'on the object perimeters {selection.objects}')
         if ctx.domain.grid_kind == TRIANGLE_MESH:   # Dirichlet on the outline edges
-            handle = solver.add_edge_temperature(ctx.boundary_edges(selection.objects), temperature)
+            handle = solver.add_edge_temperature(object_facets(ctx, solver, selection.objects), temperature)
 
             def set_objects(value):
                 solver.set_edge_condition(handle, BCSide('dirichlet', value=value))
         elif ctx.domain.grid_kind == TETRAHEDRON_MESH:   # Dirichlet on the interface faces
-            handle = solver.add_surface_temperature(ctx.boundary_faces(selection.objects), temperature)
+            handle = solver.add_surface_temperature(object_facets(ctx, solver, selection.objects), temperature)
 
             def set_objects(value):
                 solver.set_surface_condition(handle, BCSide('dirichlet', value=value))
         else:
-            mask = ctx.perimeter_mask(selection.objects)
+            mask = _perimeter(ctx.perimeter_mask(selection.objects), feature_spec, selection.objects)
             solver.add_fixed_temperature(mask, temperature, **held_outline(solver, selection.objects))
 
             def set_objects(value):   # the held set stays: only its values change (cut-cell edges stay located)
@@ -358,19 +385,20 @@ def _apply_convection(ctx, solver, feature_spec, values, selection):
     if not selection.objects:
         return None
     if ctx.domain.grid_kind == TRIANGLE_MESH:   # Robin on the outline edges
-        solver.add_edge_convection(ctx.boundary_edges(selection.objects), transfer_coefficient, ambient_temperature)
+        solver.add_edge_convection(object_facets(ctx, solver, selection.objects), transfer_coefficient,
+                                   ambient_temperature)
         return None
     if ctx.domain.grid_kind == TETRAHEDRON_MESH:   # Robin on the interface faces
-        solver.add_surface_convection(ctx.boundary_faces(selection.objects), transfer_coefficient,
+        solver.add_surface_convection(object_facets(ctx, solver, selection.objects), transfer_coefficient,
                                       ambient_temperature)
         return None
     if ctx.domain.dimensions == 3:   # voxel object surfaces: a BoxValues of area / cell volume
-        solver.add_perimeter_loss(perimeter_flux_weights(ctx, solver, selection.objects), transfer_coefficient,
-                                  ambient_temperature)
+        weights = _perimeter(perimeter_flux_weights(ctx, solver, selection.objects), feature_spec, selection.objects)
+        solver.add_perimeter_loss(weights, transfer_coefficient, ambient_temperature)
         return None
     outline = outline_pieces_of(ctx, solver, selection.objects)
     if outline is None:
-        weights = perimeter_flux_weights(ctx, solver, selection.objects)
+        weights = _perimeter(perimeter_flux_weights(ctx, solver, selection.objects), feature_spec, selection.objects)
         solver.add_volumetric_loss(ctx.perimeter_mask(selection.objects), transfer_coefficient * weights,
                                    ambient_temperature)
         return None
@@ -400,11 +428,12 @@ def _apply_radiation(ctx, solver, feature_spec, values, selection):
     if not selection.objects:
         return None
     if ctx.domain.grid_kind == TRIANGLE_MESH:   # the outline edges
-        solver.add_edge_radiation(ctx.boundary_edges(selection.objects), emissivity, ambient_temperature)
+        solver.add_edge_radiation(object_facets(ctx, solver, selection.objects), emissivity, ambient_temperature)
     elif ctx.domain.grid_kind == TETRAHEDRON_MESH:   # the interface faces
-        solver.add_surface_radiation(ctx.boundary_faces(selection.objects), emissivity, ambient_temperature)
+        solver.add_surface_radiation(object_facets(ctx, solver, selection.objects), emissivity, ambient_temperature)
     else:
-        solver.add_radiation(perimeter_flux_weights(ctx, solver, selection.objects), emissivity, ambient_temperature)
+        weights = _perimeter(perimeter_flux_weights(ctx, solver, selection.objects), feature_spec, selection.objects)
+        solver.add_radiation(weights, emissivity, ambient_temperature)
     return None
 
 
@@ -598,15 +627,11 @@ class ThermoelectricJunction:
 
 def _apply_thermoelectric_junction(ctx, solver, feature_spec, values, selection):
     """The window edges / faces of the selected outer faces and the outline edges (triangles) / interface faces
-    (tetrahedra) of the selected objects; returns their ThermoelectricJunction (the feature scalars)."""
-    import numpy as np
+    (tetrahedra) of the selected objects, their surface part; returns their ThermoelectricJunction (the feature
+    scalars)."""
     if ctx.domain.grid_kind not in FREE_MESH_KINDS:   # FeatureType.grids: validation refuses tensor meshes
         raise ValueError(f"thermoelectric_junction '{feature_spec.name}' runs on triangle / tetrahedron meshes only")
-    parts = [np.asarray(solver._face_entities(face), dtype=np.int64) for face in selection.outer_faces]
-    if selection.objects:
-        parts.append(np.asarray(ctx.boundary_edges(selection.objects) if ctx.domain.grid_kind == TRIANGLE_MESH
-                                else ctx.boundary_faces(selection.objects), dtype=np.int64))
-    facets = np.unique(np.concatenate(parts)) if parts else np.zeros(0, dtype=np.int64)
+    facets = selected_facets(ctx, solver, selection)
     if not facets.size:
         raise ValueError(f"thermoelectric_junction '{feature_spec.name}': the selection holds no mesh edge / face")
     mesh = ctx.domain.mesh
@@ -2297,10 +2322,10 @@ _FEATURES = (
                         'solve needs at least one fixed temperature or cooling feature.',
                 description='Fixed temperature (Dirichlet): outer faces at the face (half-cell conductance 2 k / dx); '
                             'on object perimeters the boundary cells inside the object are held, the value on their '
-                            'faces toward the free cells (the window edge is no perimeter: select the outer face; '
-                            'conformal_boundaries: on the drawn outline). On cells held by two features the later one '
-                            'wins; held cells ignore heat_flux / convection (validation warns on possible overlaps). '
-                            'Anchors a steady solve.',
+                            'faces toward the free cells (rectangular cells: the window edge is no perimeter, '
+                            'select the outer face; conformal_boundaries: on the drawn outline). On cells held by two '
+                            'features the later one wins; held cells ignore heat_flux / convection (validation '
+                            f'warns on possible overlaps). Anchors a steady solve. {_CUT_TEXT}',
                 apply=_apply_temperature, validate=_validate_temperature, grids=_FEM_GRIDS),
     FeatureType('heat_flux', 'Heat flux', 'boundary_condition', 'boundary',
                 params=(Param('flux', 'float', 1e4, label='Inward heat flux', unit='W/m^2', time_dependent=True,
@@ -2312,8 +2337,9 @@ _FEATURES = (
                 description='Prescribed heat flux. Outer faces: a Neumann condition; object perimeters: flux * '
                             'perimeter length / cell area into the boundary cells inside the object (true perimeter '
                             'length to ~2 %; conformal_boundaries: per cut-cell chord of the drawn outline; 3D: '
-                            'perimeter area / cell volume of the voxel faces). Does not anchor a steady solve.',
-                apply=make_apply_inward_flux('flux'), grids=_FEM_GRIDS),
+                            'perimeter area / cell volume of the voxel faces). Does not anchor a steady solve. '
+                            + _CUT_TEXT,
+                apply=_apply_heat_flux, grids=_FEM_GRIDS),
     FeatureType('convection', 'Convective cooling', 'boundary_condition', 'boundary',
                 params=(_heat_transfer_coefficient_param(), _ambient_temperature_param()),
                 summary="Cools the selected domain edges or object boundaries toward a surrounding fluid at 'Ambient "
@@ -2323,7 +2349,7 @@ _FEATURES = (
                             'length / cell area * (T - T_ext) (true perimeter length to ~2 %; conformal_boundaries: '
                             'h L / (1 + h delta / k_n) per cut-cell chord L at distance delta; 3D tensor meshes: h * '
                             'normal-weighted voxel face area, curved surfaces to a few %). Anchors a steady solve when '
-                            'h > 0.',
+                            f'h > 0. {_CUT_TEXT}',
                 apply=_apply_convection, grids=_FEM_GRIDS),
     FeatureType('radiation', 'Surface-to-ambient radiation', 'boundary_condition', 'boundary',
                 params=(Param('emissivity', 'float', 0.9, label='Surface emissivity', unit='1', min=0.0, max=1.0,
@@ -2344,7 +2370,8 @@ _FEATURES = (
                             'act). Linearised: a steady solve re-solves until the radiating temperatures change by < '
                             '1e-7 relative (at most 50 solves, then a run warning), a transient step uses its start '
                             'temperature. Anchors a steady solve when eps > 0. Every surface sees only the ambient; '
-                            'radiation exchanged between surfaces that see each other: surface_to_surface_radiation.',
+                            'radiation exchanged between surfaces that see each other: surface_to_surface_radiation. '
+                            + _CUT_TEXT,
                 apply=_apply_radiation, grids=_FEM_GRIDS),
     FeatureType('surface_to_surface_radiation', 'Surface-to-surface radiation', 'boundary_condition', 'boundary',
                 allow_outer_faces=False,
@@ -2491,7 +2518,8 @@ _FEATURES = (
                             '<feature>_heat_flow, the heat entering the domain at the held (temperature) dofs among '
                             'them (the reaction, Peltier flux included; ~0 on free dofs): the cooling power at a held '
                             'cold face. W; planar 2D W/m of depth; axisymmetric the whole ring; x 2 per mirror plane '
-                            'they reach. Changes nothing in the solve; 0 Peltier heat without the coupling.',
+                            f'they reach. {_CUT_TEXT} Changes nothing in the solve; 0 Peltier heat without '
+                            'the coupling.',
                 apply=_apply_thermoelectric_junction, grids=(TRIANGLE_MESH, TETRAHEDRON_MESH),
                 memory_estimate=_junction_memory),
     FeatureType('heat_source', 'Heat source', 'domain_condition', 'domain',
@@ -2674,7 +2702,8 @@ HEAT_PHYSICS = PhysicsType(
     output_fields=tuple(HeatRenderer.field_infos.values()),
     source_slots={'volumetric_power': ('W/m^3', 'Field Q: each transfer replaces it (PML ring ignored) with the sum '
                                                 'of the heating couplings (em_heat_joule, currents_heat_joule, '
-                                                'fluid_heat_convection, the magnetic and AC loss couplings).'),
+                                                'fluid_heat_convection, the magnetic and AC loss couplings, '
+                                                'solid_heat_inelastic_work, ...).'),
                   THERMOELECTRIC_SLOT: ('W/(m^2 K)', 'S J per element, one (d, n_elements) array (triangles / '
                                                      'tetrahedra only): the Peltier heat flux S T J enters as the '
                                                      'load int S T J . grad w, T of the solve before (lagged). '
@@ -2722,6 +2751,7 @@ def _selftest_cases():
     from .selftests_fluid import FLUID_SELFTEST_CASES
     from .selftests_contact_layers import CONTACT_LAYER_SELFTEST_CASES
     from .selftests_coordinates import COORDINATE_SELFTEST_CASES
+    from .selftests_cut_objects import CUT_OBJECT_SELFTEST_CASES
     from .selftests_cylindrical_3d import CYLINDRICAL_3D_SELFTEST_CASES
     from .selftests_fem import FEM_SELFTEST_CASES
     from .selftests_fem3d import FEM_3D_SELFTEST_CASES
@@ -2739,7 +2769,7 @@ def _selftest_cases():
             + MULTIGRID_SELFTEST_CASES + BACKEND_SELFTEST_CASES + TIME_SELFTEST_CASES + FEM_SELFTEST_CASES
             + FEM_3D_SELFTEST_CASES + RADIATION_SELFTEST_CASES + SURFACE_3D_SELFTEST_CASES
             + PHASE_CHANGE_SELFTEST_CASES + PHASE_CHANGE_FEM_SELFTEST_CASES + S2S_SELFTEST_CASES
-            + FLUID_SELFTEST_CASES + CONTACT_LAYER_SELFTEST_CASES)
+            + FLUID_SELFTEST_CASES + CONTACT_LAYER_SELFTEST_CASES + CUT_OBJECT_SELFTEST_CASES)
 
 
 def register(registry):

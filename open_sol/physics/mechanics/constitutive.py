@@ -17,7 +17,8 @@ shift and cure: exact update of a linear strain path; viscoelastic_laws.py). Sma
 linear (eps = sym grad u, P := sigma); the hyperelastic ones are total Lagrangian at any strain, their tangent by
 complex-step differentiation of the analytic P(F) (one complex evaluation per component: exact to round-off). LAWS
 holds one Law per model (its constants, history arrays, response function); material_points.py assigns laws to points
-and adds thermal strain and temperature-dependent constants."""
+and adds thermal strain and temperature-dependent constants. Every law is isotropic; linear_elastic alone also takes an
+anisotropic C (Parameters.stiffness: anisotropic_elasticity.PointStiffness)."""
 # Small-strain kinematics: eps = sym(F - I) with eps_zz = F_zz - 1 (0 in plane strain, u_r / R hoop), eps_xz = eps_yz
 # = 0, so sigma is the 3D state (plane strain sigma_zz from the model). Tangents C_iJkL at the five index pairs (C has
 # minor symmetry, so dP / dH = C). J2 (Simo-Hughes box 3.1): xi = s_trial - beta, f = |xi| - sqrt(2/3) (sigma_y + H_i
@@ -35,6 +36,9 @@ and adds thermal strain and temperature-dependent constants."""
 # Constants that depend on temperature (Parameters.varying): the point's end-of-step values. sigma_y and H_i then need
 # nothing else; the back stress is a state only through the plastic strain (Prager: beta = 2/3 H_k eps_p), so a varying
 # H_k recomputes it from eps_p (kept incrementally, a closed temperature cycle would leave a spurious back stress).
+# E and nu may vary alike (ELASTIC_FACTORS): the histories hold inelastic STRAINS, never the stress, and every response
+# forms sigma = C(T) : (eps - eps_in) of the end-of-step moduli, not an increment C : d eps, so heating a held elastic
+# body and cooling it back leaves no stress. A new law that keeps stresses (viscoelastic) must not take these factors.
 # A new law: a response function (deformation, parameters, history, step) -> (P, A, trial history, Cauchy) with a
 # SYMMETRIC consistent tangent, FloatingPointError on a local failure (a step cut), a LAWS entry, and its Params in
 # definition_material_laws (LAW_CONSTANT_PARAMS, law_constants). deformation is already free of thermal strain,
@@ -64,6 +68,9 @@ SOFTENING_CONSEQUENCE = ('the softening law is used as given: where H_iso + H_ki
                          'localises in a band one element wide, so the load after the peak and the strains depend on '
                          'the mesh; the solve stops where the yield stress is used up or Newton finds no equilibrium '
                          '(follow the softening branch with prescribed displacements)')
+# constant -> temperature factor of the elastic constants, taken by every law that gives its stress in total form
+ELASTIC_FACTORS = MappingProxyType({'youngs_modulus': 'youngs_modulus_factor',
+                                    'poisson_ratio': 'poisson_ratio_factor'})
 MOONEY_CONSEQUENCE = ('the energy is used as given (small-strain shear modulus 2 (c10 + c01)): with a negative '
                       'constant it is not polyconvex, so at large strain the material can soften and turn unstable and '
                       'the solution may be one of several; trust it only within the strain range of the fit')
@@ -149,9 +156,11 @@ def _elastic_tangent(bulk, shear, count, layout) -> np.ndarray:
 
 class Parameters:
     """Per-point material parameters (arrays (N,) or numbers): youngs_modulus, poisson_ratio and the model's own
-    (Law.constants); varying: names of the constants whose values follow the temperature."""
+    (Law.constants); varying: names of those whose values follow the temperature; stiffness (linear_elastic): an
+    anisotropic C in place of E and nu."""
 
     varying = frozenset()
+    stiffness = None
 
     def __init__(self, **values):
         self.__dict__.update(values)
@@ -247,8 +256,10 @@ def checked_constants(model, values, refuse) -> dict:
 
 def _linear_elastic_law(deformation, parameters, history, step) -> tuple:
     layout = _layout(deformation)
-    bulk, shear = _small_strain_moduli(parameters)
     stress = linear_elastic_stress(deformation, parameters)
+    if parameters.stiffness is not None:
+        return _pairs(stress, layout), parameters.stiffness.tangent(), {}, stress
+    bulk, shear = _small_strain_moduli(parameters)
     return _pairs(stress, layout), _elastic_tangent(bulk, shear, len(stress), layout), {}, stress
 
 
@@ -366,7 +377,10 @@ def _check_chaboche(constants, refuse) -> None:
 
 
 def linear_elastic_stress(deformation, parameters) -> np.ndarray:
-    """(N, 3, 3) sigma = K tr(eps) I + 2 G dev(eps) of linear_elastic at F rows (N, 5 | 9), without its tangent."""
+    """(N, 3, 3) sigma = K tr(eps) I + 2 G dev(eps), or C : eps of Parameters.stiffness, of linear_elastic at F rows
+    (N, 5 | 9), without its tangent."""
+    if parameters.stiffness is not None:
+        return parameters.stiffness.stress(deformation, _layout(deformation))
     strain = small_strain(deformation)
     bulk, shear = _small_strain_moduli(parameters)
     return (np.broadcast_to(bulk, len(strain))[:, None, None] * np.trace(strain, axis1=1, axis2=2)[:, None, None]
@@ -719,14 +733,15 @@ def von_mises(stress) -> np.ndarray:
 
 # ---- the laws by name (setting material_model) ----
 _CREEP_HISTORY = (('creep_strain', (3, 3)), ('equivalent_creep_strain', ()), ('inelastic_work', ()))
-_CREEP_FACTORS = MappingProxyType({'creep_coefficient': 'creep_rate_factor'})
+_CREEP_FACTORS = MappingProxyType({'creep_coefficient': 'creep_rate_factor', **ELASTIC_FACTORS})
 _ANAND = ('anand_s0', 'anand_q_over_r', 'anand_rate', 'anand_xi', 'anand_m', 'anand_h0', 'anand_s_hat', 'anand_n',
           'anand_a')
 _CHABOCHE = ('yield_stress', 'isotropic_hardening', 'voce_stress', 'voce_rate',
              *(f'kinematic_{kind}_{index}' for index in (1, 2, 3) for kind in ('modulus', 'recovery')))
 LAWS = MappingProxyType({
-    'linear_elastic': Law(_linear_elastic_law),
-    'neo_hookean': Law(partial(_hyperelastic_law, _neo_hookean, _neo_hookean_3d), finite=True),
+    'linear_elastic': Law(_linear_elastic_law, factors=ELASTIC_FACTORS),
+    'neo_hookean': Law(partial(_hyperelastic_law, _neo_hookean, _neo_hookean_3d), finite=True,
+                       factors=ELASTIC_FACTORS),
     'mooney_rivlin': Law(partial(_hyperelastic_law, _mooney_rivlin, _mooney_rivlin_3d),
                          constants=('c10', 'c01', 'bulk_modulus'), finite=True, check=_check_mooney,
                          elastic_constants=False),
@@ -736,7 +751,7 @@ LAWS = MappingProxyType({
                  ('inelastic_work', ())),
         equivalent='equivalent_plastic_strain', check=_check_j2,
         factors=MappingProxyType({'yield_stress': 'yield_stress_factor', 'isotropic_hardening': 'hardening_factor',
-                                  'kinematic_hardening': 'hardening_factor'})),
+                                  'kinematic_hardening': 'hardening_factor', **ELASTIC_FACTORS})),
     'norton_creep': Law(partial(_creep_law, 'norton_creep'), constants=('creep_coefficient', 'creep_exponent'),
                         history=_CREEP_HISTORY, equivalent='equivalent_creep_strain', factors=_CREEP_FACTORS,
                         check=_check_creep),
@@ -748,7 +763,8 @@ LAWS = MappingProxyType({
         _anand_law, constants=_ANAND,
         history=(('viscoplastic_strain', (3, 3)), ('equivalent_viscoplastic_strain', ()), ('resistance_change', ()),
                  ('inelastic_work', ())),
-        equivalent='equivalent_viscoplastic_strain', check=_check_anand, reads_temperature=True),
+        equivalent='equivalent_viscoplastic_strain', check=_check_anand, factors=ELASTIC_FACTORS,
+        reads_temperature=True),
     'chaboche_plasticity': Law(
         _chaboche_law, constants=_CHABOCHE,
         history=(('plastic_strain', (3, 3)), ('equivalent_plastic_strain', ()),
@@ -757,7 +773,7 @@ LAWS = MappingProxyType({
         factors=MappingProxyType({'yield_stress': 'yield_stress_factor',
                                   **dict.fromkeys(('isotropic_hardening', 'voce_stress', 'kinematic_modulus_1',
                                                    'kinematic_modulus_2', 'kinematic_modulus_3'),
-                                                  'hardening_factor')})),
+                                                  'hardening_factor'), **ELASTIC_FACTORS})),
     'viscoelastic': Law(
         _viscoelastic_law, constants=tuple(viscoelastic_laws.DEFAULTS),
         history=(('mechanical_strain', (6,)), ('inelastic_work', ())),

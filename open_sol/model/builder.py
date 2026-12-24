@@ -980,7 +980,8 @@ def _follow_material(ctx, region, name, param, owned_arrays, raw_value):
                 solver.materials_changed(changed)
 
     shared.parameter_followers.append(ParameterFollower(f"material '{region.name}' {name}", [raw_value], [None],
-                                                        repaint, ctx.parameters))
+                                                        repaint, ctx.parameters,
+                                                        painted=(materials, changed, mask)))
 
 
 def _is_dynamic(expression, state_names):

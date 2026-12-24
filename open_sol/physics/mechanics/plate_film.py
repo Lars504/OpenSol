@@ -605,6 +605,13 @@ class PlateFilm:
         return {'arrays': copied, 'steps': self._steps, 'peaks': list(self._peaks),
                 'ports': [(port.pressure, port.flow, port.volume) for port in self.ports]}
 
+    def step_back(self, state) -> None:
+        """Back to the state() at the start of the last step, which is then solved again; the pressures reached stay the
+        start of its Newton iteration."""
+        reached = self._unknowns
+        self.restore(state)
+        self._unknowns = reached
+
     def restore(self, state) -> None:
         for name, value in state['arrays'].items():
             setattr(self, name, None if value is None else value.copy())

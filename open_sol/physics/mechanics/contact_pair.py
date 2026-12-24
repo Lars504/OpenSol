@@ -68,6 +68,7 @@ class MortarContactPair:
     does the rest. `state` is the record of the last converged solve."""
 
     curved = True   # geometric stiffness of the projection: the tangent is indefinite (LDL^T)
+    single_surface = False   # self_contact.SelfContact: slave and master are the same edges
 
     def __init__(self, name, slave_edges, master_edges, penalty_factor, method, friction=0.0, tangential_factor=1.0,
                  search_distance=None):
@@ -89,8 +90,9 @@ class MortarContactPair:
             raise ValueError(f"contact pair '{name}': its selection has no mesh edge")
         if not self.master_edges.size:
             raise ValueError(f"contact pair '{name}': its master has no mesh edge")
-        if np.intersect1d(self.slave_edges, self.master_edges).size:
-            raise ValueError(f"contact pair '{name}': slave and master share edges (self-contact is not supported)")
+        if not self.single_surface and np.intersect1d(self.slave_edges, self.master_edges).size:
+            raise ValueError(f"contact pair '{name}': slave and master share edges (one surface against itself: "
+                             'self_contact)')
         self.penalty_factor = float(penalty_factor)
         self.method = method
         self.friction = float(friction)
@@ -127,7 +129,7 @@ class MortarContactPair:
         if not slave_edges.size or not master_edges.size:
             raise ValueError(f'{what}: its {"slave" if not slave_edges.size else "master"} edges do not bound the '
                              'solid (youngs_modulus > 0)')
-        if np.intersect1d(slave_ends, master_ends).size:
+        if not self.single_surface and np.intersect1d(slave_ends, master_ends).size:
             raise ValueError(f'{what}: slave and master share mesh nodes (touching bodies are welded); draw them with a '
                              'void clearance (elements of youngs_modulus 0) between them')
         self.order = dofs.order
@@ -205,6 +207,7 @@ class MortarContactPair:
         slave_nodes, master_nodes = self._positions(displacement)
         pair_slave, pair_master = candidate_pairs(edge_boxes(slave_nodes), edge_boxes(master_nodes),
                                                   chord_normals(slave_nodes), chord_normals(master_nodes), self.margin)
+        pair_slave, pair_master = self._select_pairs(pair_slave, pair_master, slave_nodes)
         r = self.slave_local.shape[1]
         n_pairs, n_nodes = len(pair_slave), self.slave_nodes.size
         scalar = np.concatenate([self.slave_local[pair_slave], self.master_local[pair_master]], axis=1)   # (n_p, 2 r)
@@ -232,6 +235,14 @@ class MortarContactPair:
         self.row_slots = (row_node * width + column)[entry]   # flat row position of every (pair, slave node, dof)
         self._searched = (slave_nodes, master_nodes)
         self.frozen_segments = None
+
+    def _select_pairs(self, pair_slave, pair_master, nodes) -> tuple:
+        """The candidate pairs in use: all of them (self_contact.SelfContact drops some)."""
+        return pair_slave, pair_master
+
+    def _fully_covered(self, covered) -> np.ndarray:
+        """P2: the slave nodes that may carry pressure at the covered weights int N_A dS of the segments (header)."""
+        return covered >= (1.0 - _COVER_TOLERANCE) * self.node_weight
 
     def _node_measures(self, pair_slave) -> None:
         """Lumped weight m_A, length and penalty eps_A of the slave nodes over the slave edges with a candidate pair
@@ -421,7 +432,7 @@ class MortarContactPair:
         trial = (self.multipliers if self.augmented else 0.0) - self.penalty * weighted_gap * self._inverse_weight
         active = self.contributing & (trial > 0.0)
         if self.order == 2:   # partial cover: the negative far half of a corner basis can make G_A < 0 (header)
-            active &= covered >= (1.0 - _COVER_TOLERANCE) * self.node_weight
+            active &= self._fully_covered(covered)
         pressure = np.where(active, trial, 0.0)
         normal_vectors = np.einsum('pqa,pql->pal', weighted_basis, dg)                     # v_A per pair (n_p, r, L)
         local_force = np.einsum('pa,pal->pl', pressure[node_index], normal_vectors)
