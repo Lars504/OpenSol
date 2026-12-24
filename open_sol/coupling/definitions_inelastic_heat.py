@@ -105,8 +105,9 @@ INELASTIC_HEAT_TYPE = CouplingType(
                 'not in the temperature yet); a transient heat physics with every > 1 gets the power of its own step. '
                 'With kinematic hardening the work includes the energy its back stress stores and gives back: on '
                 'reversed loading the source can be negative for a while. Not included: friction, the heat of cure, the '
-                'reversible thermoelastic cooling and the volume change of the body in heat. Add heat_solid_thermal_strain back for thermal expansion and temperature-dependent '
-                'constants. time_dependent studies only; triangles or tetrahedra, one mesh for both physics.',
+                'reversible thermoelastic cooling and the volume change of the body in heat. Add '
+                'heat_solid_thermal_strain back for thermal expansion and temperature-dependent constants. '
+                'time_dependent studies only; triangles or tetrahedra, one mesh for both physics.',
     create=_create,
     validate=_validate,
     writes=writes_heat_source,
