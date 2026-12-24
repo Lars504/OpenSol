@@ -15,12 +15,12 @@ STRUCTURE_TIMING_TEXT = (   # of the descriptions of the couplings that heat_to_
 
 SOLID_TIMING_TEXT = (   # of heat_solid_thermal_strain and moisture_solid_swelling
     'time_dependent: one transfer before the first step, so the first solve and the start state of a solid with '
-    'inertia hold the start value of the source, then one after each step of the source. A linear solid without inertia is in '
-    'equilibrium with the value of the same time at every sample (a steady source, solved anew at every step: with the '
-    'value of the step before, and at the end with the last one). A nonlinear solid goes over each step from the value '
-    'of the step before to the one at the start of the step (one coupling interval old, first order in the step); a '
-    'quasi_static run ends with its last step taken again up to the final value. Steps with inertia (newmark, '
-    'generalized_alpha) keep that lag to the end.')
+    'inertia hold the start value of the source, then one after each step of the source. A linear solid without '
+    'inertia is in equilibrium with the value of the same time at every sample (a steady source, solved anew at every '
+    'step: with the value of the step before, and at the end with the last one). A nonlinear solid goes over each step '
+    'from the value of the step before to the one at the start of the step (one coupling interval old, first order in '
+    'the step); a quasi_static run ends with its last step taken again up to the final value. Steps with inertia '
+    '(newmark, generalized_alpha) keep that lag to the end.')
 
 
 def make_temperature_rise_transform(grid_shape, xp):
