@@ -30,8 +30,9 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_
                                          reduced_sweep_time_items, validate_points_inside)
 from ...model.expressions import Expression, ExpressionError
 from ...model.geometry import bounding_box, expand_entities, line_orientation, rasterize
-from ...model.schema import (LINEAR_BUCKLING_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, CouplingType, DomainRequirements, FeatureType,
-                             Issue, Param, PhysicsType, SolverRole, feature_path, refusal_issue)
+from ...model.schema import (LINEAR_BUCKLING_STUDY, OPTIMIZATION_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
+                             CouplingType, DomainRequirements, FeatureType, Issue, Param, PhysicsType, SolverRole,
+                             feature_path, refusal_issue)
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, LANCZOS_APPLICATIONS_PER_BASIS
 from ...solvers.direct_estimates import CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE
 from ...solvers.host_direct import factor_label
@@ -93,8 +94,8 @@ from .definition_frequency_response import (ADMITTANCE_FEATURE, FREQUENCY_RESPON
                                             frequency_response_host_items, frequency_response_issues)
 from .definition_viscoelastic import (VISCOELASTIC_WORK, scaled_fill, split_viscoelastic_items, viscoelastic_counts,
                                       viscoelastic_issues, viscoelastic_memory_items, viscoelastic_time_items)
-from .fields import (AZIMUTHAL_IMAG_FIELDS, ENERGY_DENSITY_FIELDS, HARMONIC_IMAG_FIELDS, INPUT_ARRAYS, OUTPUT_ARRAYS,
-                     PRESSURE_FIELDS, SWELLING_SLOT)
+from .fields import (AZIMUTHAL_IMAG_FIELDS, DESIGN_FIELD_INFO, ENERGY_DENSITY_FIELDS, HARMONIC_IMAG_FIELDS,
+                     INPUT_ARRAYS, OUTPUT_ARRAYS, PRESSURE_FIELDS, SWELLING_SLOT)
 from .generalized_plane_strain import BENDING_CHOICES, BENDING_TERMS
 from .materials import (DENSITY_SCHEMA, LOSS_ARRAYS, MECHANICAL_SCHEMA, OPTIONAL_LOSS_SCHEMA, OPTIONAL_PIEZO_SCHEMA,
                         OPTIONAL_PRESTRESS_SCHEMA, OPTIONAL_PYROELECTRIC_SCHEMA, OPTIONAL_STIFFNESS_SCHEMA,
@@ -119,6 +120,7 @@ from .definition_reduced_model import reduced_model_features
 from .definition_rigid_connector import connector_held, connector_issues, rigid_connector_feature
 from .definition_rotating_frame import frame_features
 from .definition_safety import derived_field_issues, safety_factor_feature
+from .definition_solid_design import design_issues, design_solve_counts, solid_design_features
 from .modal import EXTRA_EIGENVALUES
 from .renderer import SolidRenderer
 from .selftests import HEATED_WAVEGUIDE_STRESS_DESCRIPTION, HEATED_WAVEGUIDE_STRESS_LABEL, heated_waveguide_stress_spec
@@ -155,7 +157,8 @@ _PROBE_INFOS = {**SolidRenderer.field_infos, **DYNAMIC_FIELD_INFOS_2D}
 _PROBE_FIELDS = OUTPUT_ARRAYS + STRESS_MEASURES_2D + ENERGY_DENSITY_FIELDS + DYNAMIC_FIELDS_2D
 _BOTH_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)   # features the triangle solid (solver_fem) runs too
 _FEM_STUDIES = (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, EIGENFREQUENCY_STUDY,   # studies of the solid on a triangle mesh
-                FREQUENCY_RESPONSE_STUDY, *OPTOMECHANICAL_STUDIES, LINEAR_BUCKLING_STUDY, *PULL_IN_STUDIES)
+                FREQUENCY_RESPONSE_STUDY, *OPTOMECHANICAL_STUDIES, LINEAR_BUCKLING_STUDY, *PULL_IN_STUDIES,
+                OPTIMIZATION_STUDY)
 
 # The 'linear' SolverRole of solid_mechanics (local: no other type uses it): tensor
 # mesh = block-Jacobi CSR pcg (no scalar multigrid: it does not fit the vector problem), 'mixed' = float32 inner CG on
@@ -1197,6 +1200,7 @@ def _validate_solid(vctx, physics_spec, settings_values):
     issues.extend(dynamics_issues(vctx, physics_spec, settings_values, path, triangles, 'triangle', 2))
     issues.extend(process_issues(vctx, physics_spec, settings_values, path, triangles))
     issues.extend(connector_issues(vctx, physics_spec, settings_values, path, triangles))
+    issues.extend(design_issues(vctx, physics_spec, settings_values, path, triangles, SOLID_MECHANICS.settings, 2))
     return issues
 
 
@@ -1328,7 +1332,8 @@ def _fem_memory_estimate(settings_values, mesh, context):
         # host Newton tangents (2D) refactorise the kept plan on the device
         held, passing, factors = linear_factor_items(vector_dofs, entries, linear_back_end, on_gpu, fill,
                                                      kept=static,
-                                                     refreshed=bool(settings_values.get('geometric_nonlinearity')))
+                                                     refreshed=bool(settings_values.get('geometric_nonlinearity')
+                                                                    or study == OPTIMIZATION_STUDY))
         run_items += held
         transient_items += passing
         one_at_a_time = not static   # released before the pencil's factor is planned
@@ -1600,7 +1605,7 @@ def _fem_method(settings_values, context, parts, viscoelastic_steps, *, eigen, v
             modes=item_labels(parts['reduced'][3:]), outputs=outputs, outputs_work=(FULL_OUTPUTS_ITEM,),
             outputs_also=VISCOELASTIC_WORK['fields'], set_up=where, element=element,
             formulation=formulation_of(piezoelectric=piezoelectric, ring=ring, viscoelastic=viscoelastic))
-    follows = stiffness_follows_state(context)
+    follows = stiffness_follows_state(context) or study == OPTIMIZATION_STUDY   # each design has its own stiffness
     if nonlinear and static:
         solve_steps = newton_steps(back_end, load_steps=int(settings_values.get('load_steps') or 1),
                                    iterations_per_step=_NEWTON_ITERATIONS_PER_STEP,
@@ -2094,7 +2099,11 @@ def _reduced_sweep_extra_time(sweep, host_solve_ops) -> tuple:
 def _static_counts(settings_values, context):
     """(per_step, follows, outer solves, their kind, assemblies, their kind, linear solves) of a stationary /
     time_dependent solid: re-solved when a coupling writes into it or the stiffness follows a state (per step of a
-    time_dependent study), plus the generalized plane-strain unit solves per assembly."""
+    time_dependent study), plus the generalized plane-strain unit solves per assembly; an optimization study: one
+    assembly per design (the gradient passes counted as one more pass of loads and outputs, a guess)."""
+    if context.study.type == OPTIMIZATION_STUDY:
+        evaluations, kind, solves = design_solve_counts(context)
+        return False, True, 2.0 * evaluations, kind, evaluations, kind, solves
     follows = stiffness_follows_state(context)
     driven = coupling_target(context) or follows
     per_step = context.time_dependent and driven
@@ -2612,10 +2621,11 @@ _FEATURES = (
     ELECTRODE_SIGNAL,
     replace(ADMITTANCE_FEATURE, grids=_BOTH_GRIDS),
     initial_values_feature((TRIANGLE_MESH,), 'xy'),
+    *solid_design_features(TRIANGLE_MESH, 2),
 )
 
 _FIELD_INFOS = (*SolidRenderer.field_infos.values(), *DYNAMIC_FIELD_INFOS_2D.values(), *SAFETY_FIELD_INFOS.values(),
-                *FATIGUE_FIELD_INFOS.values(), *MODAL_FIELD_INFOS[2].values())
+                *FATIGUE_FIELD_INFOS.values(), *MODAL_FIELD_INFOS[2].values(), DESIGN_FIELD_INFO)
 # om_integrand, the imaginary parts, the energy densities and the derived stress measures: not in state()
 _STATE_FIELD_INFOS = tuple(info for info in _FIELD_INFOS
                            if not (info.requires_study or info.on_request) and info.name not in ENERGY_DENSITY_FIELDS)
@@ -2702,7 +2712,8 @@ SOLID_MECHANICS = PhysicsType(
                 'order: twice the phi mean, so ring integrals give totals); not physical in a PML ring. Bloch band '
                 f'diagrams: periodic_x / _y, template {BAND_TEMPLATE_2D}; also piezoelectric (an electrode '
                 'grating of one IDT period gives the SAW stopband edges at the zone edge; on triangles also its '
-                'frequency_response). A 3D model '
+                'frequency_response). optimization (triangles, linear static): design_region and adjoint_objective '
+                '(stiffest shape under a volume limit, compliant mechanisms, stress peaks). A 3D model '
                 f'(size_z set) uses {SOLID_3D_TYPE_NAME}.',
     settings=(_GEOMETRY_PARAM, AZIMUTHAL_ORDER_PARAM, _OUT_OF_PLANE_PARAM, _THICKNESS_PARAM, _AXIAL_FORCE_PARAM,
               _BENDING_PARAM, _BENDING_MOMENT_X_PARAM, _BENDING_MOMENT_Y_PARAM, _TARGET_FREQUENCY_PARAM,
@@ -2720,7 +2731,7 @@ SOLID_MECHANICS = PhysicsType(
     output_fields=_FIELD_INFOS,
     source_slots=_SLOT_DOCS,
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES,
-                       FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY, *PULL_IN_STUDIES),
+                       FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY, *PULL_IN_STUDIES, OPTIMIZATION_STUDY),
     default_study={'type': STATIONARY_STUDY},
     # eigen: the real symmetric eigsh_shifted pencil (piezo: indefinite), cudss_mixed refined to full accuracy per solve
     solver_roles={'linear': SOLID_LINEAR_ROLE, 'eigen': eigen_role(MODAL_STUDIES + BUCKLING_STUDIES,
@@ -2857,6 +2868,7 @@ def _selftest_cases(registry):
     from .selftests_reduced_model import REDUCED_MODEL_CASES_2D
     from .selftests_rigid_connector import RIGID_CONNECTOR_CASES_2D
     from .selftests_dynamics import DYNAMICS_CASES_2D
+    from .selftests_solid_design import SOLID_DESIGN_CASES_2D
     em_types = tuple(sorted(physics_type.name for physics_type in registry.physics_types()
                             if physics_type.family == _EM_FAMILY))
     return (PIEZO_TRIANGLES_CASES
@@ -2874,6 +2886,7 @@ def _selftest_cases(registry):
             + PROCESS_STEP_CASES_2D
             + REDUCED_MODEL_CASES_2D
             + RIGID_CONNECTOR_CASES_2D
+            + SOLID_DESIGN_CASES_2D
             + optomechanics_cases(em_types)
             + backend_cases(em_types))
 

@@ -119,6 +119,11 @@ class InertialLoads:
         """(n d,) nodal force of every load (planar: per metre of depth)."""
         return self._force(self.loads.values())
 
+    def nodal_acceleration(self) -> np.ndarray:
+        """(n d,) frame acceleration a at the dof points with vector() = -M a."""
+        _, layout = self._current_mass()
+        return sum(load.frame_acceleration(layout.points) for load in self.loads.values()).reshape(-1)
+
     # ---- results ----
     def result(self, load) -> dict:
         """'table' of a load: after a frequency response the transmissibility at the frequency probes, else its total

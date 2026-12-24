@@ -849,6 +849,24 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   self-tests hold mid-plane / mid-line nodes through the API and take k from a linear-load solve (fitting k too trades
   ~1 % against alpha).
 
+## Topology optimisation (`solid_design.py`, `definition_solid_design.py`, fem `element_work.py`; study optimization; FEM solids)
+- Equations, signs and the self-weight choice: header of `solid_design.py`. J is maximised, so the stiffest structure
+  has compliance at weight -1. Compliance needs no adjoint solve; every other objective shares one
+  (`solve_homogeneous` on the held factor).
+- What the gradient covers is the allow-list `_COMPATIBLE` / `_COMPATIBLE_SETTINGS` (validation, which every build
+  runs): a new feature or setting of the solids is refused until its term is in `_design_gradient` (or it does not
+  depend on the design); then it joins the list and the gradient self-tests. `SolidDesign._refuse_design` lists the
+  known solver states that reach the solid without a feature of its own (couplings): a new kind of coupled load or
+  strain is added there.
+- The design scales youngs_modulus and rho of the drawn material and body forces through `_designed_body_force`
+  (every body load goes through it before assembly). Drawn void, c_ij, the moduli route and viscoelastic elements under
+  a design are refused at build: there is no youngs_modulus to scale.
+- `ElementWork` repeats the quadrature degrees of the assembler: change them together, or the gradient is no longer
+  that of the assembled matrix.
+- Triangles have one density per element and no `map.layout`: no minimum widths, no layout export. Tetrahedra get both
+  with extrude_axis 'z' (columns on a planar grid).
+- Mirror planes: compliance counts the unfolded solid (`touch_factor`), displacement and stress means the drawn part.
+
 ## Nonlinear solid (type nonlinear_solid; `nonlinear_solid.py`, `constitutive.py`, `material_points.py`, `contact.py`, `contact_pair.py`, `contact_search.py`, `inelastic_laws.py`, `inelastic_data.py`, `viscoelastic_laws.py`, `cure.py`, definition_nonlinear_solid.py, definition_material_laws.py, definition_contact.py)
 - Separate 2D type on triangles only (P1 / P2, plane strain or axisymmetric; no plane stress, no tensor meshes; 3D is
   the type nonlinear_solid_3d, last bullets):
