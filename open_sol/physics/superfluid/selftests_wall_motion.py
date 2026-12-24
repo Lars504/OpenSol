@@ -8,6 +8,7 @@ light, and the same in 3D."""
 # Continuation U + dw of the wall into a mouth (no layer above it): the same frequencies, eta - a dw, once the surface energy of
 # dw alone, a stiffness of the order sigma that the model leaves out, is given to the spring.
 import math
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -347,8 +348,9 @@ def _joint(degree, radius=_R):
     return np.sqrt(squares), own, vectors
 
 
-def _sphere_model(degree, count, dimensions):
-    """A coated free sphere, or its octant with three mirror planes; `count` modes nearest the bare one of degree l."""
+def _sphere_model(degree, count, dimensions, order=0, spheres=1):
+    """Coated free spheres above each other, or the octant of one with three mirror planes; `count` modes nearest the
+    bare one of degree l; order: around the axis."""
     target = _bare(degree) / (2.0 * math.pi)
     flat = dimensions == 2
     side = 1.3 * _R
@@ -356,23 +358,26 @@ def _sphere_model(degree, count, dimensions):
     solid = {'target_frequency': 1.0001 * target, 'discretization': 'quadratic'}
     features = [FeatureSpec(_SPHERE_TABLE, 'resonance_table')]
     if flat:
-        solid['geometry'] = 'axisymmetric'
-        domain = DomainSpec(size_x=side, size_y=2.0 * side)
-        shape = GeometrySpec('sphere', 'circle', {'cx': 0.0, 'cy': side, 'r': _R})
+        solid.update(geometry='axisymmetric', azimuthal_order=order)
+        film['azimuthal_order'] = order
+        domain = DomainSpec(size_x=side, size_y=2.0 * side * spheres)
+        shapes = [GeometrySpec(f'sphere{place or ""}', 'circle', {'cx': 0.0, 'cy': (2.0 * place + 1.0) * side, 'r': _R})
+                  for place in range(spheres)]
         mesh = MeshSpec(name='elements', kind=TRIANGLE_MESH, mode='uniform', dx=_R / 8.0)
     else:
         domain = DomainSpec(size_x=side, size_y=side, size_z=side)
-        shape = GeometrySpec('sphere', 'sphere', {'cx': 0.0, 'cy': 0.0, 'cz': 0.0, 'r': _R})
+        shapes = [GeometrySpec('sphere', 'sphere', {'cx': 0.0, 'cy': 0.0, 'cz': 0.0, 'r': _R})]
         mesh = MeshSpec(name='elements', kind=TETRAHEDRON_MESH, mode='uniform', dx=_R / 3.0, mesher='gmsh', geometry_order=2)
         features.append(FeatureSpec('planes', 'symmetry', ['x_lo', 'y_lo', 'z_lo']))
     shown = [FeatureSpec('along', 'film_profile')] if flat else [FeatureSpec('surface', 'film_surface'),
                                                                  FeatureSpec('moving', 'mode_shapes')]
+    names = [shape.name for shape in shapes]
     return ModelSpec(
-        title='Self-test: sphere vibrating under its superfluid film', domain=domain, geometry=[shape],
+        title='Self-test: sphere vibrating under its superfluid film', domain=domain, geometry=shapes,
         materials=[MaterialSpec('gel', properties={'youngs_modulus': _youngs_modulus(), 'poisson_ratio': _POISSON,
-                                                   'rho': _SPHERE_RHO}, selection=['sphere'])],
+                                                   'rho': _SPHERE_RHO}, selection=names)],
         physics=[PhysicsSpec(_WAVES, 'superfluid_film_axisymmetric' if flat else 'superfluid_film_3d', settings=film,
-                             features=[FeatureSpec('coating', 'film', ['sphere'], {'alpha_vdw': _ALPHA}),
+                             features=[FeatureSpec('coating', 'film', names, {'alpha_vdw': _ALPHA}),
                                        FeatureSpec(_SPHERE_TABLE, 'resonance_table'), FeatureSpec('rest', 'film_table'), *shown]),
                  PhysicsSpec(_SOLID, 'solid_mechanics' if flat else 'solid_mechanics_3d', settings=solid, features=features)],
         couplings=[CouplingSpec('ride', 'solid_superfluid_motion', _SOLID, _WAVES)],
@@ -500,6 +505,31 @@ def _add_plate(checks, name, results, plate, helium):
     checks.add_relative(f'{name}_mass', float(rows['effective_mass'][0]), plate + helium, 1e-2)
 
 
+def _check_mouths(checks, results):
+    """The free surfaces of the hole, as the light sees them, move with the plate: up on top, down below; coated faces
+    are left to the solid."""
+    from .optomechanics import _mouth_motion
+    solver = results.session.physics[_WAVES]
+    space, mode = solver.static_space, solver.eigen_solve.modes[0]
+    samples = SimpleNamespace(facets=space.element_entities, reference=space.reference_points, weights=space.weights,
+                              normals=space.normals)
+    height = space.points[..., 1] - (_STAND + 0.5 * _HEIGHT)
+    expected = np.where(space.free_surface[:, None], np.sign(height), 0.0)
+    moved = _mouth_motion(solver, samples, [mode])[0]
+    checks.add_error('mouths_move', min(float(np.abs(moved - sign * expected).max()) for sign in (1.0, -1.0)), 1e-2)
+
+
+def _check_notes(checks, name, results, floats):
+    """What the log says of a solid whose modes may miss one: free motions, a target far from that of the film."""
+    physics = results.session.physics
+    film = physics[_WAVES]
+    here = ' '.join(text for _, text in film.join_modes(physics))
+    film.target_frequency *= 3.0
+    far = ' '.join(text for level, text in film.join_modes(physics) if level == 'warning')
+    checks.add(f'{name}_note_recoil', ('recoil' in here) == floats and 'would be missing' not in here, here)
+    checks.add(f'{name}_note_target', 'would be missing' in far, far)
+
+
 def _check_compression(checks):
     """omega l / c1 of a hole of 1 um: 0.5 warns for a mode of the solid only, 1.2 is refused."""
     from .wall_motion import compression_texts
@@ -527,6 +557,9 @@ def _check_sphere(results_by_name):
     _add_sphere(checks, 'breathing', results_by_name['breathing'], 0, 1, 1e-2)
     _add_plate(checks, 'filled', results_by_name['filled'], *_plate_masses())
     _check_compression(checks)
+    _check_mouths(checks, results_by_name['filled'])
+    for name, floats in (('filled', False), ('crossing', True)):
+        _check_notes(checks, name, results_by_name[name], floats)
     changes = {'accepted': ('', lambda film, solid, spec: None),
                'order': ('azimuthal_order is 0', lambda film, solid, spec: film.settings.update(azimuthal_order=1)),
                'target': ('above 0', lambda film, solid, spec: film.settings.update(target_frequency=0.0)),
@@ -536,12 +569,19 @@ def _check_sphere(results_by_name):
                    film.settings.update(hole_filling='automatic'), film.features.append(FeatureSpec('loss', 'linear_damping')))),
                'light': ('on both', lambda film, solid, spec: setattr(spec.study, 'type', QUANTUM_NOISE_STUDY)),
                'geometry': ("geometry 'axisymmetric'", lambda film, solid, spec: solid.settings.update(geometry='planar')),
+               'second_film': ('would count twice', lambda film, solid, spec: (
+                   spec.physics.append(replace(film, name='other')),
+                   spec.couplings.append(CouplingSpec('ride_too', 'solid_superfluid_motion', _SOLID, 'other')))),
                'alone': ('must solve both', lambda film, solid, spec: setattr(spec.study, 'solved_physics', [_WAVES]))}
     for name, (text, change) in changes.items():
         spec = _sphere_model(2, 2, 2)
         change(*spec.physics, spec)
         errors = ' | '.join(issue.message for issue in validate(spec) if issue.level == 'error')
         checks.add(f'validation_{name}', text in errors if text else not errors, errors)
+    spec = _sphere_model(2, 2, 2)
+    spec.physics[1].features.append(FeatureSpec('friction', 'thermoelastic_damping'))
+    said = ' | '.join(issue.message for issue in validate(spec) if issue.level == 'warning')
+    checks.add('validation_outside_damping', 'too high' in said, said)
     return checks.result()
 
 
@@ -551,13 +591,15 @@ def _check_sphere(results_by_name):
 #   rho d c theta_t = -T0 s (L phi - B_f v) - L* J - g theta,
 #   Ma v_t / S + B phi_t = -C eta - W^2 (1 + j loss) a / S + s B_s theta - Gamma B_s chi,
 # G_eff of the half space at the omega of each mode. Losses are typed to be of one size, about the splitting / 5 each.
+# A sphere does not know its axis: the waves l = 2 of two crests around it are as fast and as damped. Two equal spheres
+# have every mode twice (film in two parts, pairs of the solid at one frequency).
 _RATE, _LOSS_FACTOR, _KAPITZA = 1.5e4, 5e-3, 1e4                 # Gamma [1/s], loss factor, conductance [W/(m^2 K)]
 _ALONG, _HALF_SPACE = 0.5, (0.02, 2200.0, 35.0)                  # kappa [W/(m K)], (conductivity, density, specific heat)
 
 
-def _lossy_model():
+def _lossy_model(order=0, spheres=1):
     from .selftests_thermal import _ACCOMMODATION, _ENTROPY, _LATENT, _PRESSURE, _SPECIFIC_HEAT, _TEMPERATURE
-    spec = _sphere_model(2, 2, 2)
+    spec = _sphere_model(2, 2 * spheres, 2, order, spheres)
     film, solid = spec.physics
     film.settings['temperature'] = _TEMPERATURE
     spec.materials[0].properties['mechanical_loss_factor'] = _LOSS_FACTOR
@@ -567,7 +609,7 @@ def _lossy_model():
                                                         'thermal_conductivity': _ALONG}),
         FeatureSpec('gas', 'evaporation', params={'latent_heat': _LATENT, 'vapour_pressure': _PRESSURE,
                                                   'accommodation_coefficient': _ACCOMMODATION}),
-        FeatureSpec('wall', 'substrate_conductance', ['sphere'], dict(zip(
+        FeatureSpec('wall', 'substrate_conductance', [shape.name for shape in spec.geometry], dict(zip(
             ('conductance', 'conductivity', 'density', 'specific_heat'), (_KAPITZA, *_HALF_SPACE)))),
         FeatureSpec('budget', 'loss_table')]
     return spec
@@ -627,14 +669,22 @@ def _lossy_pair():
 
 
 def _check_losses(results_by_name):
-    checks, results = SubChecks(), results_by_name['lossy']
+    checks, pair = SubChecks(), _lossy_pair()
+    for name, copies in (('two_spheres', 2), ('two_crests', 1)):
+        _add_losses(checks, name, results_by_name[name], pair, copies)
+    return checks.result()
+
+
+def _add_losses(checks, label, results, pair, copies):
+    """The tables of a run against _lossy_pair, each mode `copies` times."""
     rows, table = _rows(results, _WAVES), results.result(_WAVES, 'budget')
-    pair = _lossy_pair()
     splitting = (pair[1][0] - pair[0][0]).real
     budget = sorted((dict(zip(table['columns'], row)) for row in table['rows']), key=lambda row: row['frequency'])
-    checks.add('count', len(budget) == 2, len(budget))
-    for name, row, frequency, damping, (omega, expected) in zip(('lower', 'upper'), budget, rows['frequency'],
-                                                                rows['frequency_imag'], pair):
+    checks.add(f'{label}_count', len(budget) == 2 * copies, len(budget))
+    names = [f'{label}_{name}_{copy + 1}' for name in ('lower', 'upper') for copy in range(copies)]
+    for name, row, frequency, damping, (omega, expected) in zip(names, budget, rows['frequency'],
+                                                                rows['frequency_imag'],
+                                                                [mode for mode in pair for _ in range(copies)]):
         checks.add_error(f'{name}_frequency', abs(2.0 * math.pi * frequency - omega.real) / splitting, 1e-2,
                          found=float(frequency), expected=omega.real / (2.0 * math.pi))
         checks.add_error(f'{name}_damping', abs(2.0 * math.pi * damping - omega.imag) / splitting, 1e-2,
@@ -643,7 +693,6 @@ def _check_losses(results_by_name):
             checks.add_relative(f'{name}_{key}', row[key], value, 1e-2)
         checks.add_error(f'{name}_sum', abs(sum(1.0 / value for key, value in row.items() if key.startswith('q_')
                                                 and key != 'q_total') * row['q_total'] - 1.0), 1e-6)
-    return checks.result()
 
 
 # ---- superfluid_vibrating_sphere_light: the coated n = 2 sphere of selftests_optomechanics (light of order M = 12, half the
@@ -653,7 +702,8 @@ def _check_losses(results_by_name):
 #   2 pi g0 = sqrt(hbar / (2 omega)) |G_u| p (e eta + w a).
 # eps_h is typed far above that of helium: e eta is then a quarter of w a, added in one hybrid and taken off in the other. The
 # sum of (2 pi g0)^2 / omega over both is that of the uncoupled film and solid but for C, of the order sigma.
-_QUALITY, _DENSE = 1e4, 2.5
+# The strain of the glass adds (photoelastic part / moving boundary) of the bare mode, from its own table, to w a.
+_QUALITY, _DENSE, _PHOTOELASTIC = 1e4, 2.5, (0.121, 0.27)
 
 
 def _light_model(change=None):
@@ -669,7 +719,9 @@ def _light_model(change=None):
         light=[FeatureSpec(_BUDGET, 'loss_budget'),
                FeatureSpec(_DRIVE, 'cavity_drive', params={'optical_mode': 1, 'external_linewidth': 5e10, 'power': 1e-6,
                                                            'detuning': 0.0})])
-    spec.materials[0].properties.update(youngs_modulus=_youngs_modulus(_RADIUS), poisson_ratio=_POISSON, rho=_SPHERE_RHO)
+    spec.materials[0].properties.update(youngs_modulus=_youngs_modulus(_RADIUS), poisson_ratio=_POISSON,
+                                        rho=_SPHERE_RHO, photoelastic_p11=_PHOTOELASTIC[0],
+                                        photoelastic_p12=_PHOTOELASTIC[1])
     spec.physics.append(PhysicsSpec(
         _SOLID, 'solid_mechanics',
         settings={'geometry': 'axisymmetric', 'target_frequency': 1.0001 * target, 'discretization': 'quadratic'},
@@ -695,16 +747,20 @@ def _check_light(results_by_name):
     whole = 2.0 * math.pi * table['optical_frequency'] / _RADIUS * abs(_shape_ratios()[0]) / (2.0 * math.pi)
     layer = (table['helium_permittivity'] - 1.0) / (_EPS - 1.0)
     moved = np.sqrt(0.5 * HBAR / omega) * whole
-    film, solid = moved * layer * vectors[0], moved * _coefficients_of(2, _RADIUS).w * vectors[1]
+    own = int(np.argmax(np.abs(bare['g0'])))
+    film, walls = moved * layer * vectors[0], moved * _coefficients_of(2, _RADIUS).w * vectors[1]
+    strain = walls * bare['g0_photoelastic'][own] / bare['g0_moving_boundary'][own]
+    solid = walls + strain
+    checks.add_bound('photoelastic', float(abs(strain / walls).min()), 0.1, at_least=True)
     checks.add_error('frequency', float(np.abs(2.0 * math.pi * joint['frequency'] - omega).max() / np.ptp(omega)), 2e-2)
-    for column, expected in (('g0', film + solid), ('g0_film', film), ('g0_solid', solid)):
+    for column, expected in (('g0', film + solid), ('g0_film', film), ('g0_solid', solid),
+                             ('g0_moving_boundary', film + walls), ('g0_photoelastic', strain)):
         sign = np.sign(joint['g0'] * (film + solid))
         checks.add_error(column, float(np.abs(joint[column] * sign / expected - 1.0).max()), 2e-2,
                          found=joint[column].tolist(), expected=expected.tolist())
     checks.add_error('parts_add_up', float(np.abs((joint['g0_film'] + joint['g0_solid']) / joint['g0'] - 1.0).max()), 1e-12)
     checks.add_error('share', float(np.abs(joint['solid_share'] - share).max()), 2e-2)
     # the pair against the uncoupled modes: solid from its own table, film by hand
-    own = int(np.argmax(np.abs(bare['g0'])))
     given = _coefficients_of(2, _RADIUS)                       # A of the film alone = x^T M x omega^2 per eta^2
     alone = math.pi * HBAR * (whole * layer) ** 2 / (given.surface * given.area)
     checks.add_relative('shared', float(np.sum(joint['g0'] ** 2 / joint['frequency'])),
@@ -719,6 +775,7 @@ def _check_light(results_by_name):
         physics.features.append(FeatureSpec('extra', name))
     changes = {'accepted': ('', None),
                'partner': ('has no partner', lambda film, solid: solid.features[-1].params.update(optical_mode=2)),
+               'partners': ('several partners', lambda film, solid: solid.features.append(_light('again'))),
                'bath': ('count twice', lambda film, solid: enabled(film, solid, 'mechanical_bath', solid)),
                'ring': ('around the ring', lambda film, solid: film.features.append(
                    _light('back', scattering='counter_propagating')))}
@@ -763,15 +820,16 @@ SUPERFLUID_WALL_MOTION_CASES = (
         'Coupling solid_superfluid_motion against the closed form of a free elastic sphere with a uniform film: where the wave '
         'l = 2 of the film meets the mode l = 2 of the sphere the two split (frequencies and energy in the solid to 1e-2 of the '
         'splitting); the shift of the breathing mode by the mass and the stretching of the film to 1e-2. A plate with a '
-        'filled hole on a soft ring: the mass of all its helium to 1e-2. The warning about sound in a large hole; refused '
-        'models.',
+        'filled hole on a soft ring: the mass of all its helium to 1e-2, its mouths as the light sees '
+        'them. Notes on modes the solid may miss, the warning about sound in a large hole; refused models.',
         _sphere_specs, _check_sphere),
     SelfTestCase(
         'superfluid_vibrating_sphere_losses', 'Damped sphere under a damped superfluid film (r, z)',
         'The crossing of superfluid_vibrating_sphere with drag on the superflow, evaporation, heat along the film and into a '
         'solid that warms with the wave, and a loss factor of the solid: complex frequencies of the two joint modes against '
-        'a hand matrix in five unknowns (1e-2 of the splitting) and the loss budget channel by channel (1e-2).',
-        lambda: {'lossy': _lossy_model()}, _check_losses),
+        'a hand matrix in five unknowns (1e-2 of the splitting) and the loss budget channel by channel (1e-2); two '
+        'spheres at once, and waves with two crests around the axis.',
+        lambda: {'two_spheres': _lossy_model(spheres=2), 'two_crests': _lossy_model(order=2)}, _check_losses),
     SelfTestCase(
         'superfluid_vibrating_sphere_light', 'Joint modes of a sphere and its superfluid film with light (r, z)',
         'The glass sphere with a whispering-gallery resonance at the crossing l = 2, quantum_noise study: g0 of the two joint '

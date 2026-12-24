@@ -17,6 +17,8 @@ _FILM_OF = {SOLID: AXISYMMETRIC_FILM, SOLID_3D: SURFACE_FILM}
 JOINT_STUDIES = (EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES)
 LIGHT_FEATURE, BATH_FEATURE, DAMPING_FEATURE = 'optomechanical_coupling', 'mechanical_bath', 'linear_damping'
 FILM_TEMPERATURE_FEATURE = 'film_temperature'
+# damping a solid computes from its solved modes, beside its eigen solve: joint modes do not contain it
+OUTSIDE_DAMPING = ('thermoelastic_damping', 'squeeze_film_damping', 'slide_film_damping')
 # features of a film that describe it at rest, its helium or its results, and those whose terms know a moving wall (linear.py,
 # thermal.py, optomechanics.py); every other one takes the wall as at rest or gives a wave that does not know the solid
 STILL_FEATURES = ('film', 'uncoated_solid', 'filled_volume', 'hole_table', 'static_load', 'resonance_table', 'film_table',
@@ -79,7 +81,7 @@ def _light_issues(vctx, path, solid_spec, film_spec) -> list:
                                            f"'{solid_spec.name}' and '{film_spec.name}', to the same optical mode: a joint mode "
                                            'moves the light by both'))
         return issues
-    known = {_light(feature) for feature in solid_side}
+    known = [_light(feature) for feature in solid_side]
     for feature in film_side:
         if (feature.params or {}).get('scattering', 'forward') != 'forward':
             issues.append(Issue('error', path, f"'{feature.name}' of '{film_spec.name}' scatters light around the ring: the part "
@@ -89,6 +91,11 @@ def _light_issues(vctx, path, solid_spec, film_spec) -> list:
             issues.append(Issue('error', path, f"'{feature.name}' of '{film_spec.name}' has no partner in '{solid_spec.name}': "
                                                f'add an {LIGHT_FEATURE} with the same optical_physics, optical_mode and '
                                                'optical_normalisation there'))
+        elif vctx.study_type in OPTOMECHANICAL_STUDIES and known.count(_light(feature)) > 1:
+            twins = ', '.join(f"'{own.name}'" for own in solid_side if _light(own) == _light(feature))
+            issues.append(Issue('error', path, f"'{feature.name}' of '{film_spec.name}' has several partners in "
+                                               f"'{solid_spec.name}' ({twins}): which one is the solid's part of g0 is "
+                                               'open. Keep one enabled'))
     counted = [feature for feature in solid_spec.features if feature.enabled and feature.type in QUANTUM_FEATURES]
     if counted and vctx.study_type in OPTOMECHANICAL_STUDIES:
         issues.append(Issue('error', path, ', '.join(f"'{feature.name}' ({feature.type})" for feature in counted)
@@ -131,6 +138,12 @@ def _validate_motion(vctx, coupling_spec, values):
     if others:
         issues.append(Issue('error', path, f"'{film_spec.name}' has another {coupling_spec.type} coupling ({others[0]}): one "
                                            'solid physics must hold all bodies that vibrate under one film'))
+    beside = [other.target for other in vctx.spec.couplings if other.enabled and other.type == coupling_spec.type
+              and other.source == coupling_spec.source and other.target != coupling_spec.target]
+    if beside:
+        issues.append(Issue('error', path, f"'{beside[0]}' joins the modes of '{solid_spec.name}' too: each film would "
+                                           'know the solid without the helium of the other, and its modes would count '
+                                           'twice. Coat all objects in one film physics'))
     solid, film = (vctx.values(kind.settings, spec.settings)
                    for kind, spec in ((solid_type, solid_spec), (film_type, film_spec)))
     if solid is None or film is None:                               # reported at the physics
@@ -153,6 +166,11 @@ def _validate_motion(vctx, coupling_spec, values):
         issues.append(Issue('error', path, f"'{damped[0].name}' ({damped[0].type}) of '{film_spec.name}' acts on the flow against "
                                            'the wall, which on a vibrating solid is known for the film only, not for the helium '
                                            'in full holes: remove one of the two (a loss factor of the solid still works)'))
+    outside = [feature for kind in OUTSIDE_DAMPING for feature in _enabled(solid_spec, kind)]
+    if outside:
+        issues.append(Issue('warning', path, ', '.join(f"'{feature.name}' ({feature.type})" for feature in outside)
+                            + f" of '{solid_spec.name}' is found for its own modes afterwards: Q of the joint modes "
+                            'leaves it out and is too high by it (losses of the material: mechanical_loss_factor)'))
     unknown = [feature for feature in film_spec.features if feature.enabled and feature.type not in STILL_FEATURES]
     if unknown:
         issues.append(Issue('error', path, 'not known on a vibrating solid yet: '
@@ -175,9 +193,11 @@ MOTION_TYPE = CouplingType(
                 'solid_share (energy of the solid / total), solid_mode (the strongest mode of the bare solid) and '
                 'shift_from_solid; joint modes are scaled to 1 m of the larger of thickness change and wall displacement. '
                 'solid_mechanics (axisymmetric, triangles, the same azimuthal_order) with superfluid_film_axisymmetric; '
-                'solid_mechanics_3d (tetrahedra) with superfluid_film_3d, mirror planes even. Damping: Q of the joint modes from '
-                'loss factors of the solid (even damping), linear_damping of the film (acts on the superflow relative to the '
-                'wall; not with full holes) and film_temperature with evaporation and substrate_conductance; loss_table gains '
+                'solid_mechanics_3d (tetrahedra) with superfluid_film_3d, mirror planes even; one film per solid. Free '
+                'rigid motions of the solid are left out (the log says so). Damping: Q of the joint modes from loss '
+                'factors of the solid (even damping; not its thermoelastic or gas film damping), linear_damping of the '
+                'film (acts on the superflow relative to the wall; not with full holes) and film_temperature with '
+                'evaporation and substrate_conductance; loss_table gains '
                 'q_solid. Light: film and solid each need an optomechanical_coupling (forward) to the same optical mode; the '
                 "film's table then holds the joint modes: g_om and g0 = both parts, added with their phases, in the columns "
                 'g_om_film, g_om_solid, g0_film, g0_solid; that of the solid stays the one without helium. quantum_noise counts '

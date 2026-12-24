@@ -6,6 +6,7 @@ superfluid_heat_evaporation: the same shapes cooled by evaporation."""
 # at equal chemical potential the warm film is thicker (helium flows towards heat), about 4 % here. Without surface tension
 # the thickness follows the temperature point by point; its extremes lie on the held sides.
 import math
+from dataclasses import replace
 
 import numpy as np
 
@@ -79,7 +80,8 @@ def _check(results_by_name):
 # With b = (L_f + T0 s) / (R T0) - 5/2, L_f = L - mu, and nu_0 the emission at T0 (all typed constants):
 #   nu(T) = nu_0 (T / T0)^2 exp(b (1 - T0 / T)),  J = nu - x nu_0,  q = R ((2 T + b T0) nu - (2 + b) T0 x nu_0).
 # 'plate' (planar, large cell, both couplings, fed from an edge): Q t = q(T) = G (T_s - T); thickness at T; rho_s d v =
-# J x. 'sealed' (planar, closed): uniform, so J = 0: Q t = 2 R nu(T) (T - T0).
+# J x. 'sealed' (planar, closed, its edges in the thermal radiation of a warm room): uniform, so J = 0:
+#   Q t + sigma (T_room^4 - T_s^4) x 4 t / side = 2 R nu(T) (T - T0) = G (T_s - T).
 # 'post' (r, z), wall coated, large cell: q(T_s) = Q radius / 2.
 # 'slab' (tetrahedra), top coated, closed: k (T_b - T_s) / H = G (T_s - T) = 2 R nu(T) (T - T0).
 # 'fin' (planar, closed), one side held at T0 + dT, small: q = q' theta - a <theta>, J = nu' (theta - <theta>), <> the
@@ -92,6 +94,7 @@ _LATENT, _PRESSURE, _ENTROPY, _ACCOMMODATION = 1.8e4, 0.03, 16.0, 0.7    # littl
 _CONDUCTANCE, _PLATE, _K = 60.0, 1e-7, 1e-2         # W/(m^2 K), m, W/(m K)
 _DEEP = 5.0                                         # m above the bath: a film the warmth thickens by some 10 %
 _SMALL = 1e-6                                       # K, small signal
+_ROOM, _STEFAN = 130.0, 5.670374419e-8               # K, W/(m^2 K^4)
 _FIN = 2e-5                                         # m
 _FLUXES = {'plate': 3.0, 'sealed': 3.0, 'post': 6.0}   # W/m^2 into the film
 _BLOCK_WARM = 1.1                                   # K, bottom of the slab
@@ -172,7 +175,10 @@ def _cooled_specs():
                          critical=1e-12, plate=_PLATE, heat=[_source(_FLUXES['plate'] / _PLATE)], dx=_SIDE / 5,
                          film=[FeatureSpec('fed', 'held_edge', ['x_hi'])]),
         'sealed': _cooled('superfluid_film', plane, gas='closed', filling=typed, conductance=_CONDUCTANCE, plate=_PLATE,
-                          heat=[_source(_FLUXES['sealed'] / _PLATE)], dx=_SIDE / 5,
+                          heat=[_source(_FLUXES['sealed'] / _PLATE), FeatureSpec(
+                              'room', 'radiation', ['x_lo', 'x_hi', 'y_lo', 'y_hi'],
+                              {'emissivity': 1.0, 'T_amb': _ROOM})],
+                          dx=_SIDE / 5, k=1e4,
                           settings={'discretization': 'linear'}),
         'post': _cooled('superfluid_film_axisymmetric', plane, gas='reservoir', filling=typed, geometry=[post],
                         heat=[FeatureSpec('light', 'heat_source', ['post'], {'Q': 4.0 * _FLUXES['post'] / _SIDE})],
@@ -215,8 +221,12 @@ def _check_uniform(checks, results_by_name):
     checks.add_error('plate: return flow', np.abs(velocity[..., 0] + evaporated * points[..., 0] / flow).max()
                      / (evaporated * _SIDE / flow), 2e-5)
 
-    flux = _FLUXES['sealed']                                                        # sealed
-    film = _root(lambda T: _sealed_heat(T, typed) - flux)
+    def warmed(T):                                                                  # sealed
+        solid = T + _sealed_heat(T, typed) / _CONDUCTANCE
+        return _FLUXES['sealed'] + _STEFAN * (_ROOM ** 4 - solid ** 4) * 4.0 * _PLATE / _SIDE
+    film = _root(lambda T: _sealed_heat(T, typed) - warmed(T))
+    flux = warmed(film)
+    checks.add_bound('sealed: radiation counts', flux / _FLUXES['sealed'], 1.5, at_least=True)
     found = _scalars(results_by_name['sealed'])
     checks.add_relative('sealed: heat', found['film_heat'], flux * area, _SHARP)
     checks.add_relative('sealed: warming', found['film_temperature_max'] - _START, film - _START, _SHARP)
@@ -296,6 +306,11 @@ def _check_refusals(checks):
 
     def without_vapour(spec):
         spec.physics[1].features = [feature for feature in spec.physics[1].features if feature.type != 'evaporation']
+
+    def second_film(spec):
+        spec.physics.append(replace(spec.physics[1], name='other'))
+        spec.couplings.append(replace(spec.couplings[0], name='too', source='other'))
+    checks.add('refused: two films on one solid', 'one film per heat physics' in errors(second_film))
     checks.add('refused: no plate thickness', 'plate thickness' in errors(
         lambda spec: spec.couplings[0].params.pop('plate_thickness')))
     checks.add('refused: no evaporation feature', "'evaporation'" in errors(without_vapour))
@@ -311,6 +326,23 @@ def _check_warnings(checks, results_by_name):
     checks.add_raises('refused: warmer than superfluid', lambda: law.settle(np.full(len(law.entities), 50.0)))
 
 
+def _check_snapshot(checks, results):
+    """A kept solution brings back the state of the law on both physics."""
+    solvers = [results.session.physics[name] for name in (_FILM, _HEAT)]
+    heat, law = solvers[1], solvers[0].evaporation
+    kept, before = [solver.solution_state() for solver in solvers], _scalars(results)
+    slopes = law.linearise(heat._surface_law.temperature())
+    heat.system.values += 0.01
+    law.gas_ratio = 2.0 * law.gas_ratio
+    law.settle(heat._surface_law.temperature())
+    checks.add('snapshot: another state', _scalars(results)['film_temperature_max'] != before['film_temperature_max'])
+    for solver, state in zip(solvers, kept):
+        solver.restore_solution(state)
+    again = law.linearise(heat._surface_law.temperature())
+    checks.add('snapshot: restored', _scalars(results) == before
+               and all(np.array_equal(one, other) for one, other in zip(slopes, again)))
+
+
 def _check_cooled(results_by_name):
     checks = SubChecks()
     _check_warnings(checks, results_by_name)
@@ -318,6 +350,7 @@ def _check_cooled(results_by_name):
     _check_fin(checks, results_by_name['fin'])
     _check_vapour(checks)
     _check_refusals(checks)
+    _check_snapshot(checks, results_by_name['slab'])
     return checks.result()
 
 
@@ -331,7 +364,8 @@ SUPERFLUID_COUPLING_CASES = (
     SelfTestCase(
         _EVAPORATION, 'Superfluid film -> heat: evaporation cools the solid',
         'Heat drawn, temperatures, mass and return flow of evaporating films against q(T) of an ideal gas solved by '
-        'hand: heated plate (large cell and closed gas, boundary resistance, both couplings as a loop), heated post '
-        f'(r, z), slab of tetrahedra, to {_SHARP:g}; a fin in a closed gas against cosh, to {_FIN_TOLERANCE:g}.',
+        'hand: heated plate (large cell; closed gas and thermal radiation; boundary resistance, both couplings as a '
+        f'loop), heated post (r, z), slab of tetrahedra, to {_SHARP:g}; a fin in a closed gas against cosh, to '
+        f'{_FIN_TOLERANCE:g}.',
         specs=_cooled_specs, check=_check_cooled),
 )

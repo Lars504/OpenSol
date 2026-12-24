@@ -101,6 +101,12 @@ def _validate_evaporation(vctx, coupling_spec, values):
     if others and others[0] != coupling_spec.name:
         issues.append(Issue('error', path, f"'{others[0]}' already gives the evaporation heat of "
                                            f"'{film_spec.name}' to a heat physics: one per film"))
+    films = [coupling.source for coupling in vctx.spec.couplings
+             if coupling.enabled and coupling.type == EVAPORATION_COUPLING and coupling.target == coupling_spec.target
+             and coupling.source != coupling_spec.source]
+    if films:
+        issues.append(Issue('error', path, f"'{films[0]}' draws heat from '{coupling_spec.target}' too: one film per "
+                                           'heat physics. Coat all objects in one film physics'))
     return issues
 
 

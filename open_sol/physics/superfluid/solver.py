@@ -65,6 +65,7 @@ MIN_ATOMIC_LAYERS = 3.0                    # thinner: a continuous superfluid fi
 NON_RETARDED_LIMIT = 10e-9                 # [m] thicker: the plain 1 / h^3 law misses 12 % or more of c3
 TYPICAL_RETARDATION = 23e-9                # [m] of silicon (materials/silica.py), for the size of that error only
 FEW_ELEMENTS = {1: 10.0, 2: 4.0}           # elements per wavelength below which a warning follows, by element order
+_NEAR_TARGET = 0.1                         # targets of film and solid this close (relative) are the same place
 LOST_ELEMENTS = 2.0                        # below: no wave of that length on the mesh
 RESOLVED_HEALING = 1.0                     # elements longer than this x the healing length blur a thickness step
 SUPERFLUID_BULK = 0.99                     # smallest rho_s / rho of helium in filled volumes with vibrating walls
@@ -930,8 +931,23 @@ class SuperfluidFilmBase(PhysicsSolver):
         self._film = self.wall_motion = None
         self.eigen_solve = self.selected_resonance = None
         frequencies = self.solid_modes.frequencies
-        return [('info', f"{len(frequencies)} vibration modes of '{self.solid_name}' ({frequencies.min():.6g} to "
-                         f'{frequencies.max():.6g} Hz) join the waves of the film')]
+        notes = [('info', f"{len(frequencies)} vibration modes of '{self.solid_name}' ({frequencies.min():.6g} to "
+                          f'{frequencies.max():.6g} Hz) join the waves of the film')]
+        # the solid has the modes nearest its own target: all of them within `reach`, none known beyond
+        centre, wanted = float(solid.target_frequency), self.target_frequency
+        reach = float(np.abs(frequencies - centre).max())
+        if abs(wanted - centre) > max(reach, _NEAR_TARGET * wanted):
+            notes.append(('warning', f"modes are wanted near {wanted:.6g} Hz, but '{self.solid_name}' was solved near "
+                                     f'{centre:.6g} Hz and knows all its vibrations only from '
+                                     f'{max(centre - reach, 0.0):.6g} to {centre + reach:.6g} Hz: one near the wanted '
+                                     'frequency would be missing here. Bring its target_frequency closer, or '
+                                     'ask for more modes'))
+        free = int(solid.system.n_rigid_motions)
+        if free:
+            notes.append(('info', f"{free} rigid motion(s) of '{self.solid_name}' are free and left out: the body does "
+                                  'not recoil when the helium sloshes on it (relative error of such waves about mass '
+                                  'of helium / mass of solid). A soft support and more modes bring them in'))
+        return notes
 
     def _add_wall_motion(self, film) -> None:
         from .wall_motion import WallMotion

@@ -214,6 +214,11 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
 - Light on joint modes (`optomechanics._SolidPart`): pull of eta + a_j x the rates of the solid's own coupling, whose table the
   same stage filled just before. eta alone, not eta + w: the jumps at the two faces of the film telescope. At the mouth of a
   full hole there is no solid, eta + w counts (`_mouth_motion`). A dark joint mode is a difference of two such numbers.
+  The solid may have only one enabled coupling to that light (two would leave open which part belongs to g0).
+- What the basis of solid modes lacks is silent in the numbers: `join_modes` warns when the target of the film lies
+  outside the band the solid was solved in, and notes free rigid motions (the solid's solve drops them: no recoil).
+  Damping the solid computes after its solve (thermoelastic, gas films) is not in the joint Q (`OUTSIDE_DAMPING`, a
+  validation warning).
 
 ## Extending the types (topics)
 A topic is a runtime module plus `definition_<topic>.py`, added to `definition_topics.TOPICS` (its header lists the optional

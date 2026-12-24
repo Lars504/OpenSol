@@ -489,6 +489,9 @@ class _SolidPart:
             raise ValueError(f"{coupling.label}: the solid '{solver.solid_name}' under the film needs an optomechanical_coupling "
                              f"to the same optical mode {coupling.optical_mode} of '{coupling.optical_physics}' "
                              '(scattering forward): its own part belongs to every joint mode')
+        if len(found) > 1:
+            raise ValueError(f"{coupling.label}: {', '.join(repr(own.name) for own in found)} of '{solver.solid_name}' "
+                             'all belong to its light: which one is the part of the solid is open. Keep one enabled')
         self.name, self.mirror_factor, table = found[0].name, solver.mirror_factor, found[0].table
         if table['optical_normalisation'] != form:
             raise ValueError(f"{coupling.label} uses the {form} optical normalisation, '{self.name}' of '{solver.solid_name}' "
