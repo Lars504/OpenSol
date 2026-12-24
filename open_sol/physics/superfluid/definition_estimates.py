@@ -23,7 +23,7 @@ from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, DAMPIN
                                 _expected_film, coated_area, enabled, film_fields, helium_state, study_values,
                                 wanted_resonances)
 from .laws import dispersion_omega
-from .definition_filling import filled_size
+from .definition_filling import AUTOMATIC, filled_size
 from .definition_vortices import (FEATURES as VORTEX_RESULTS, FLOW_FEATURES, MOTION_FEATURE, PIN_TABLE_FEATURE,
                                   SPLITTING_FEATURE, SURFACE_PIN_FEATURE, flow_sources, moves_vortices)
 from .modes import EXTRA_PAIRS
@@ -243,6 +243,8 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
         solves += 1                             # without and with the light
     if _flowing(context):
         solves += 1                             # the film without the pressure of the flow
+    if (context.physics_spec.settings or {}).get('hole_filling') == AUTOMATIC:
+        solves *= 2                             # again once holes changed their state
     iterations = solves * _NEWTON_ITERATIONS_GUESS
     blocks = float(size.elements * size.local ** 2 * FLOAT64_BYTES)
     quadrature = float(size.elements * _QUADRATURE_POINTS[size.order] * FLOAT64_BYTES)

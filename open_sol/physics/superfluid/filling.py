@@ -260,6 +260,44 @@ def check_mouths(volumes, label) -> None:
         raise ValueError(f'{label}: {text}')
 
 
+def largest_circle(space, mouth) -> float:
+    """[m] radius of the largest circle in a Mouth of a film on faces: the largest distance from its rim, by a pattern search
+    from the best face centre. A mirror plane is a side of the drawing and no rim."""
+    from ...fem.dofs3d import face_entities
+    mesh = space.mesh
+    edges = [face_entities(mesh, 2, space.element_entities[elements])[:, 3:] - mesh.n_points
+             for elements in (mouth.elements, mouth.rim)]
+    rim = np.intersect1d(*edges)
+    first, last = mesh.points[mesh.edges[rim]].transpose(1, 0, 2)
+    if mesh.curved:                                                          # two chords of a round edge
+        middle = mesh.edge_midpoints[rim]
+        first, last = np.concatenate([first, middle]), np.concatenate([middle, last])
+    along = last - first
+    lengths = (along ** 2).sum(axis=1)
+
+    def distance(points):
+        apart = points[:, None] - first
+        share = np.clip((apart * along).sum(axis=-1) / lengths, 0.0, 1.0)
+        return np.sqrt(((apart - share[..., None] * along) ** 2).sum(axis=-1).min(axis=1))
+    centres = mesh.points[mesh.faces[space.element_entities[mouth.elements]]].mean(axis=1)
+    distances = distance(centres)
+    best, radius = centres[distances.argmax()], float(distances.max())
+    side = np.cross(mouth.normal, np.eye(3)[np.abs(mouth.normal).argmin()])
+    side /= np.linalg.norm(side)
+    angles = np.linspace(0.0, 2.0 * np.pi, 8, endpoint=False)[:, None]
+    ways = np.cos(angles) * side + np.sin(angles) * np.cross(mouth.normal, side)
+    low, high = np.array(mesh.window[:3]), np.array(mesh.window[3:])
+    step = 0.5 * radius
+    while step > 1e-4 * radius:
+        tried = np.clip(best + step * ways, low, high)
+        distances = distance(tried)
+        if distances.max() > radius:
+            best, radius = tried[distances.argmax()], float(distances.max())
+        else:
+            step *= 0.5
+    return radius
+
+
 # ---- pieces of a mesh ----
 def connected_pieces(element_nodes, mask) -> list:
     """[ascending mesh elements] of the parts of `mask` (bool per element) that share no node, by their lowest element (as
@@ -336,7 +374,32 @@ def failing_walls(space, law, density, surface_tension, thickness, walls, potent
     return result
 
 
-# ---- round walls made of flat faces ----
+# ---- corners and round walls made of flat faces ----
+def inner_corners(space, mirror_axes=()) -> tuple:
+    """(film element (k,), unit direction (k, 3)) of every edge at which two faces of a film on a solid meet at an inner
+    corner of FACET_TURN or more, a face and its image behind a mirror plane included."""
+    normals = _element_normals(space)
+    corners = space.mesh.points[space.mesh.faces[space.element_entities]]
+    middles, walls = corners.mean(axis=1), ~space.free_surface
+    first, second, _ = _neighbours(_ridges(space, None)[0])
+    pairs = [(first, normals[second], middles[second], walls[first] & walls[second])]
+    low, high = space.mesh.points.min(axis=0), space.mesh.points.max(axis=0)
+    for axis in sorted(set(mirror_axes)):
+        flip = np.where(np.arange(3) == axis, -1.0, 1.0)
+        for plane in (low[axis], high[axis]):
+            near = np.abs(corners[:, :, axis] - plane) <= 1e-9 * (high - low)[axis]
+            own = np.flatnonzero(near.sum(axis=1) == 2)
+            pairs.append((own, normals[own] * flip, middles[own] * flip + 2.0 * plane * (flip < 0.0), walls[own]))
+    found, along = [], []
+    for own, other, place, valid in pairs:
+        inner = ((place - middles[own]) * normals[own]).sum(axis=1) > 0.0
+        keep = np.flatnonzero(valid & inner & (_turn(normals[own], other) >= FACET_TURN))
+        direction = np.cross(normals[own[keep]], other[keep])
+        found.append(own[keep])
+        along.append(direction / np.linalg.norm(direction, axis=1, keepdims=True))
+    return np.concatenate(found), np.concatenate(along)
+
+
 def faceted_bends(space) -> tuple:
     """(patch (m,) of each film element, mean curvature (n,) [1/m] of each patch) of a film on flat mesh faces: faces that
     meet at less than FACET_TURN form a patch, whose curvature kappa_1 + kappa_2 is sum(turn x edge length) / area, > 0

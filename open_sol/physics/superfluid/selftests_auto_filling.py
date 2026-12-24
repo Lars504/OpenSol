@@ -155,6 +155,7 @@ def _check_states(results_by_name):
 # ---- superfluid_film_holes_found: two plates one above the other with holes of 60 and 100 nm in the middle, (r, z), under
 # fills of gas: 0.15 nm on a flat face each (measured point of the cell)
 _SMALL, _RIM, _THICK, _GAP, _STEP = 60e-9, 250e-9, 600e-9, 150e-9, 0.15
+_DISK = 1e-6
 _FILLS = (37, 22, 28)                      # 5.55, 3.30 and 4.20 nm; the holes close at 3.71 and 4.48 nm if long
 _WINDOW = {'size_x': 1.2 * _RIM, 'size_y': 2.0 * _THICK + 3.0 * _GAP}
 _CELL = {'filling': 'helium_dose', 'gravity': _GRAVITY, **_AUTOMATIC}
@@ -210,6 +211,16 @@ def _found_specs():
             ('plates',), [MaterialSpec('vacuum', selection=['cup'])], fills=28, helium_history='removing')}
     for name in ('cut', 'painted'):
         specs[name].parameters = [ParameterSpec('n_fills', _FILLS[0])]
+    # wide disks that share one volume, enough for 4.2 nm on all faces, the wide wall (6.5 nm) and the narrow hole: with
+    # both open 4.4 nm, too thick for the narrow hole; with both full 3.4 nm, too thin for the wide one
+    disks = [_rectangle(name, _DISK, z, z + _THICK) for name, z in (('lower', low), ('upper', high))]
+    faces = 2.0 * math.pi * (2.0 * _DISK ** 2 - _SMALL ** 2 - _HOLE ** 2) + 4.0 * math.pi * _DISK * _THICK
+    held = faces * 4.2 * _NM + 2.0 * math.pi * _HOLE * _THICK * 6.5 * _NM + math.pi * _SMALL ** 2 * _THICK
+    for history in ('adding', 'removing'):
+        name = f'shared_{history}'
+        specs[name] = _stack('two holes that share one volume', [*disks, *bores], ('lower', 'upper'), empty,
+                             filling='volume', volume=held, helium_history=history)
+        specs[name].domain.size_x, specs[name].meshes[0].dx = 1.1 * _DISK, 30.0 * _NM
     if find_gmsh() is not None:
         specs['solid'] = _crystal('gmsh')
         specs['solid_drawn'] = _crystal('gmsh', drawn=True)
@@ -275,6 +286,14 @@ def _check_found(results_by_name):
     checks.add_relative('sweep', swept['painted']['film_volume'][2], waves.summary()['derived']['film_volume'], 1e-12)
     checks.add('drawn_warns', 'could as well be full' in _warnings(drawn) and 'could as well' not in _warnings(waves))
 
+    for history in ('adding', 'removing'):                       # one hole after the other, the same end from both sides
+        shared = results_by_name[f'shared_{history}']
+        values, held = shared.summary()['derived'], shared.spec.physics[0].settings['volume']
+        radii, full = (_column(shared, column, _HOLES) for column in ('radius', 'full'))
+        checks.add(f'shared_{history}_states', (full == (radii < 80.0 * _NM)).all() and full.sum() == 1.0, full.tolist())
+        checks.add_relative(f'shared_{history}_volume', values['film_volume'] + values['bulk_volume'], held, 1e-9)
+        checks.add_relative(f'shared_{history}_film', _column(shared, 'flat_film', _HOLES)[0], 4.2 * _NM, 2e-2)
+
     copies = results_by_name['copies']
     # two bores and, closed at one end, a groove around each rim: its free surface follows the round rim, which pushes with
     # sigma / (rho r) more than a flat one: empty below |mu| = 0.9 s P / A - s / r, with A / P = half the height of the groove
@@ -326,7 +345,18 @@ def _light_run(material, history=None):
 
 def _light_specs():
     return {'drawn': _light_run('helium_4'), 'removing': _light_run('helium_4', 'removing'),
-            'adding': _light_run('helium_4', 'adding'), 'painted_empty': _light_run('vacuum', 'adding')}
+            'adding': _light_run('helium_4', 'adding'), 'painted_empty': _light_run('vacuum', 'adding'),
+            'pushed': _pushed_model()}
+
+
+def _pushed_model():
+    """A film of 5.7 nm by fills of gas, for which the hole stays open (up to 6.14 nm, selftests_dose), in strong light."""
+    from .selftests_dose import _AROUND, _CELL as cell
+    spec = _light_run('vacuum', 'adding')
+    spec.physics[1].settings.update({**cell, 'fills': _AROUND[0]})
+    next(feature for feature in spec.physics[1].features if feature.name == _PUSH).params['photon_number'] = 3e5
+    spec.study.settings['n_mechanical_modes'] = 1
+    return spec
 
 
 def _two_faces(eps_helium):
@@ -360,9 +390,142 @@ def _check_light(results_by_name):
         value, expected = (_column(results, name, table) for results in (empty, drawn))
         checks.add_error(f'painted_empty_{name}', float(np.abs(value - expected).max() / np.abs(expected).max()),
                          FACE_ERROR)
+    pushed = results_by_name['pushed']
+    checks.add('light_fills', _column(pushed, 'full', _HOLES).tolist() == [1.0]
+               and 'the light changes the state of 1 hole(s)' in _warnings(pushed), _warnings(pushed))
     # equal pulls on two faces, the second an unknown surface of helium: half of eps_h - 1; none without motion there
     share = _face_error(_two_faces(1.06), np.array([[[1.0], [1.0]], [[1.0], [0.0]]]), np.array([False, True]))
     checks.add_error('face_error', float(np.abs(share - [0.03, 0.0]).max()), 1e-14, found=share.tolist())
+    return checks.result()
+
+
+# ---- superfluid_film_hole_shapes (no runs): holes in 3D that are not round
+_ELLIPSE, _SQUARE = np.array([110e-9, 50e-9]), np.array([100e-9, 100e-9])
+
+
+def _check_shapes(results_by_name):
+    checks = SubChecks()
+
+    def states(film, thicknesses):
+        """1 full, 0 open, else the text of the error, per film [nm]; all with one solver."""
+        found = []
+        for thickness in thicknesses:
+            film.filling = _pressure(thickness * _NM)
+            film.invalidate()
+            try:
+                film.step()
+                found.append(int(film.holes.full.sum()))
+            except ValueError as error:
+                found.append(str(error))
+        return found
+    # narrow ellipse: its ends (radius b^2 / a = 23 nm) hold no film above some 3 nm, its free surfaces retreat below
+    # d = (alpha A / (0.9 s P))^(1/3), P after Ramanujan: between the two there is no state, by any way there
+    long, short = _ELLIPSE
+    share = 3.0 * ((long - short) / (long + short)) ** 2
+    perimeter = math.pi * (long + short) * (1.0 + share / (10.0 + math.sqrt(4.0 - share)))
+    empties = _flat(-0.9 * _S * perimeter / (math.pi * long * short))
+    middle = 0.5 * (3.1 + empties / _NM)
+    for history in ('adding', 'removing'):
+        film = _mirrored_plate((), count=0, filling=_pressure(2.6 * _NM), setting=_automatic(history), axes=_ELLIPSE)
+        opened, text, full, again = states(film, (2.6, middle, 1.02 * empties / _NM, 2.6))
+        checks.add(f'ellipse_{history}_states', (opened, full, again) == (0, 1, 0), [opened, full, again])
+        checks.add(f'ellipse_{history}_told', f'to {empties / _NM:.3g} nm on flat faces' in str(text)
+                   and 'narrow ends' in str(text), text)
+        row, = film.holes.table(film)
+        checks.add_relative(f'ellipse_{history}_empties', row['empties_below'], empties, 1e-3)
+
+    # square: helium gathers in its corners, which the law of the film does not know, until a round gas column of the
+    # half side is left: the limits of a round hole of 100 nm for filling, of 2 A / P = 100 nm for emptying
+    fills, empties = _limits(_SQUARE[0])
+    for history, expected in (('adding', (0, 0, 1)), ('removing', (0, 1, 1))):
+        film = _mirrored_plate((), 'square', count=0, filling=_pressure(5.0 * _NM), setting=_automatic(history),
+                               axes=_SQUARE)
+        found = states(film, (0.98 * empties / _NM, 0.98 * fills / _NM, 1.02 * fills / _NM))
+        checks.add(f'square_{history}_states', tuple(found) == expected, found)
+        row, = film.holes.table(film)
+        checks.add_relative(f'square_{history}_fills', row['fills_above'], fills, 2e-3)
+        checks.add_relative(f'square_{history}_empties', row['empties_below'], empties, 1e-9)
+    return checks.result()
+
+
+# ---- superfluid_film_holes_solid: a quarter of a slab of 200 nm across a closed box (selftests_optomechanics_3d) with two
+# round holes on its mirror planes, films by fills of gas, light of the box. Films on flat faces at which the holes fill:
+# s h'' + s / (R - h) + alpha / h^3 = |mu| along the wall, joined to the film on the face at h = 0 bend, solved apart from
+# this package (1D elements of 0.5 nm): 4.033 nm at R = 70 nm, 4.769 nm at 100 nm (4.04 and 4.79 nm on 1D elements of 35 nm)
+_BORES, _CLOSES = {'narrow': (0.25e-6, 70e-9), 'wide': (0.5e-6, 100e-9)}, (4.033, 4.769)
+_NEAR = (0.98 * _CLOSES[0], 1.02 * _CLOSES[0], 0.98 * _CLOSES[1], 1.02 * _CLOSES[1])      # [nm]
+
+
+def _solid_model(thickness, light=True, drawn=()):
+    """drawn: the holes that are full, drawn; else the film finds them."""
+    from .selftests_dose import _CELL as cell, _WARMTH, _fills_for
+    from .selftests_optomechanics import _slab_model
+    spec = _slab_model(True)
+    box, film, slab = spec.physics[0], spec.physics[1], spec.geometry[0].params
+    spec.domain.size_y = slab['y1'] = 0.5 * slab['y1']
+    box.settings['bc_y_hi'] = 'antisymmetric'                                  # E_y, across the plane, is even
+    ends = {'z0': slab['z0'], 'z1': slab['z1']}
+    spec.geometry += [GeometrySpec(name, 'circle', {'cx': x, 'cy': slab['y1'], 'r': radius, **ends})
+                      for name, (x, radius) in _BORES.items()]
+    if drawn:
+        spec.materials.append(MaterialSpec('vacuum', selection=list(_BORES)))
+    else:
+        spec.geometry.append(GeometrySpec('crystal', 'difference', {'base': 'slab', 'subtract': list(_BORES)}))
+        spec.materials[0].selection = ['crystal']
+    spec.meshes[0] = MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='nonuniform', dx=100 * _NM, max_ratio=1.6,
+                              mesher='gmsh', geometry_order=2,
+                              refinements=[RefinementSpec(name, 45 * _NM) for name in _BORES])
+    film.settings.update({**cell, 'fills': _fills_for(thickness * _NM, _WARMTH),
+                          'hole_filling': 'drawn' if drawn else 'automatic'})
+    film.features = [_film('slab' if drawn else 'crystal'), _fill(*drawn) if drawn else FeatureSpec(_HOLES, 'hole_table')]
+    if not light:
+        spec.physics.remove(box)
+        spec.study = StudySpec(type=STATIONARY_STUDY)
+        return spec
+    given = {'optical_physics': box.name, 'optical_mode': 1}
+    film.features += [FeatureSpec(_COUPLING, 'optomechanical_coupling', params=given),
+                      FeatureSpec(_PUSH, 'optical_deformation', params={**given, 'drive': 'photon_number',
+                                                                       'photon_number': 10.0})]
+    spec.study.settings['n_mechanical_modes'] = 2
+    return spec
+
+
+def _solid_specs():
+    from ...fem.gmsh_io import find_gmsh
+    if find_gmsh() is None:
+        return {}
+    from .selftests_dose import _WARMTH, _fills_for
+    films = _solid_model(_NEAR[0], light=False)
+    fills = [_fills_for(thickness * _NM, _WARMTH) for thickness in _NEAR]
+    films.physics[0].settings['fills'] = 'n_fills'
+    films.parameters = [ParameterSpec('n_fills', fills[0])]
+    films.study.sweep = SweepSpec('n_fills', fills)
+    films.derived_values = [DerivedValueSpec(name, f'{_PHYSICS}_{name}') for name in ('holes_full', 'bulk_volume')]
+    return {'films': films, 'found': _solid_model(_NEAR[2]), 'drawn': _solid_model(_NEAR[2], drawn=('narrow',))}
+
+
+def _check_solid(results_by_name):
+    checks = SubChecks()
+    if not results_by_name:
+        checks.add('gmsh', True, 'no gmsh: nothing run')
+        return checks.result()
+    values = results_by_name['films'].summary()['sweep']['derived']
+    checks.add('films_states', values['holes_full'] == [0.0, 1.0, 1.0, 2.0], values['holes_full'])
+    halves = [0.5 * math.pi * 70e-9 ** 2 * 200e-9, 0.25 * math.pi * 100e-9 ** 2 * 200e-9]
+    checks.add_error('films_helium', float(np.abs(np.array(values['bulk_volume']) / halves[0] - np.array(
+        [0.0, halves[0], halves[0], sum(halves)]) / halves[0]).max()), 1e-3)
+    for column, *expected in zip(('fills_above', 'empties_below'), _limits(70e-9), _limits(100e-9)):
+        found = _column(results_by_name['films'], column, _HOLES)
+        checks.add_error(f'films_{column}', float(np.abs(found / expected - 1.0).max()), 1e-2, value=found.tolist())
+    found, drawn = results_by_name['found'], results_by_name['drawn']
+    checks.add('light_states', _column(found, 'full', _HOLES).tolist() == [1.0, 0.0])
+    for name in ('frequency', 'effective_mass', 'g0', 'optical_shift'):
+        value, expected = (_column(results, name, _PUSH if name == 'optical_shift' else _COUPLING)
+                           for results in (found, drawn))
+        checks.add_error(f'light_{name}', float(np.abs(np.abs(value) - np.abs(expected)).max()
+                                                / np.abs(expected).max()), 1e-8)
+    for name in ('helium_optical_shift', 'filling_optical_shift'):
+        checks.add_relative(f'light_{name}', *(results.result(_PHYSICS, _COUPLING)[name] for results in (found, drawn)), 1e-9)
     return checks.result()
 
 
@@ -374,14 +537,24 @@ AUTO_FILLING_CASES = (
         'snapshots across states, all the helium in one volume, features that filled holes refuse, and in 3D holes cut by '
         'mirror planes, two in one plate and holes closed at one end.', no_runs, _check_states),
     SelfTestCase(
+        'superfluid_film_hole_shapes', 'Superfluid film: holes that are not round',
+        'A narrow elliptic hole has a range of films in which it is neither open nor full: the error names it, and the solver '
+        'goes on at other amounts of helium; a square hole fills as the round hole that fits in it, though its flat walls '
+        'have no bend, and empties at 2 A / P.', no_runs, _check_shapes),
+    SelfTestCase(
         'superfluid_film_holes_found', 'Superfluid film: the holes of a drawing',
         'Two plates with holes of 60 and 100 nm that fill at different fills of gas: holes cut by differences, painted empty and '
-        'drawn full give one state, also in an array, for a groove around the rim and for round holes in a 3D slab (gmsh); '
-        'warnings for places that cannot fill and for holes whose outline is not in the mesh, and refused settings.',
+        'drawn full give one state, also in an array, for a groove around the rim, when they share one volume and for round '
+        'holes in a 3D slab (gmsh); warnings for places that cannot fill and for holes whose outline is not in the mesh, and refused settings.',
         _found_specs, _check_found),
     SelfTestCase(
         'superfluid_film_holes_light', 'Superfluid film: light and holes that fill by themselves',
         'Couplings, optical shift and push of the light on a disk whose hole is found full, helium added or removed, '
         'against the drawn filled volume; a hole that was empty space to the light: told, rates still good to 2 %, and '
-        'the size of that error on two faces.', _light_specs, _check_light),
+        'the size of that error on two faces; an open hole that strong light fills: told.', _light_specs, _check_light, heavy=True),
+    SelfTestCase(
+        'superfluid_film_holes_solid', 'Superfluid film: two holes of a slab that fill one after the other (3D)',
+        'A quarter of a slab with holes of 70 and 100 nm on its mirror planes (gmsh), films by fills of gas: each hole fills '
+        'within 2 % of the film that an own model of wall and face gives; between the two the couplings, the optical shift '
+        'and the push of the light are those of the state drawn.', _solid_specs, _check_solid, heavy=True, backends=('cpu',)),
 )

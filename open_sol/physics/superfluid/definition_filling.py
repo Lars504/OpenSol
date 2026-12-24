@@ -53,7 +53,10 @@ SURFACE_SETTINGS = AXISYMMETRIC_SETTINGS = (
                '4.5 nm on flat faces); the way there decides. adding: every hole starts open and fills once no film stays on '
                'its wall or two films meet; one closed at one end fills from there as soon as a meniscus holds. removing: '
                'every hole starts full and empties when its free surface meets the rim too steeply (rho |mu| A / (sigma P) '
-               '> 0.9). The hole_table lists both limits.',
+               '> 0.9). A hole with inner corners fills as the largest round hole that fits in it: helium in the corners before '
+               'that is not modelled. A narrow oval hole has films between the two limits (e.g. half axes 110 x 50 nm on glass: '
+               '3.0 to 3.4 nm) at which only its ends hold helium: there the run stops with an error, a sweep notes it and '
+               'goes on. The hole_table lists both limits.',
           tip='Holes fill later than they empty, so the same amount of helium can leave a hole open or full.\n\nChoose whether '
               'helium was added to an empty chip or removed from a full one.'),
     Param('wall_curvature', 'bool', True, label='Curvature of the walls',
@@ -71,8 +74,8 @@ SURFACE_SCALARS = AXISYMMETRIC_SCALARS = {
     'bulk_volume': 'helium inside the filled volumes, up to the plane of their mouths [m^3] (0 without one; not part of '
                    'film_volume)',
     'mouth_slope': 'slope of the free surface at the rim of a filled volume [1], mean around the rim, of the steepest '
-                   'mouth: above 0.3 the numbers get rough, near 1 the volume empties (0 without one). At the narrow '
-                   'ends of a long hole the surface is steeper than this mean',
+                   'mouth: above 0.3 the numbers get rough, near 1 the volume empties (0 without one). Around '
+                   'an oval mouth it is steeper than this mean at the flat long sides, flatter at the narrow ends',
     'filling_optical_shift': 'optomechanics studies, change of the optical resonance by the helium in the filled volumes, to '
                              'first order in its permittivity [Hz] (first optomechanical_coupling)',
     'holes_full': "holes full of helium at rest, drawn filled_volume objects included (hole_filling 'automatic')",
@@ -278,8 +281,9 @@ AXISYMMETRIC_FEATURES = SURFACE_FEATURES = (
         description="One row per hole of hole_filling 'automatic' and per filled_volume: name of the shape, centre, radius 2 A / P, "
                     'area A and rim length P of the mouth that empties first, number of mouths, volume, full (1 or 0), '
                     'both_states (1: the other state is stable at this amount of helium too), fills_above and empties_below (film '
-                    'thickness on flat faces at the limits of a long hole with this wall and mouth; the solve decides, a hole '
-                    'shorter than about three radii fills later; nan: no film on the wall), flat_film (such a film now) and '
+                    'thickness on flat faces at the limits of a long hole with this wall, or, with inner corners, of the largest '
+                    'round hole in it, and this mouth; the solve decides, a hole shorter than about three radii fills later; '
+                    'nan: no film on the wall; elements of half the radius find them to 0.5 % in 3D), flat_film (such a film now) and '
                     'slope of the free surface at the rim (of an open hole: that it would have). Volumes are those of the drawn '
                     'part.',
         result=_hole_table_result, grids=(TRIANGLE_MESH,)),

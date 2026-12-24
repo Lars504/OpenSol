@@ -175,6 +175,13 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
 - A state change exchanges `static_space`, `space` and all that depends on them: a solver attribute that is built from a film
   space goes into the class attribute `space_parts` of its family, or is recomputed when `solver.static_space` is another
   object. Topics must not keep film element, dof or quadrature arrays across `solver.invalidate()`.
+- The film law knows no corners (flat walls have no bend, helium in fillets is not modelled): a 3D hole with inner corners or
+  on flat mesh facets fills at the limit of the largest circle in its mouth (`filling.largest_circle`), once its meniscus
+  holds. Without that rule a square hole would stay open until films meet in its middle.
+- A narrow oval hole has films at which it is neither open (its ends fill) nor full (its middle retreats): an error with the
+  range (`HoleStates._impossible`), in a sweep a noted value. Helium in the ends alone is the state that is missing.
+- A coarse rim matters little: gmsh elements of 25 to 60 nm (order 2) at a film bend of 10 nm find the filling film of holes of
+  70 and 100 nm to 0.5 %; badly shaped curved elements shift it by up to 3 %.
 - Stored fields and layouts of element fields are the same in every state (`HoleStates.surroundings` marks what may change).
 - `static_potential` may be asked for on the space of a pass that fails later (holes still open): terms must work on each.
 - What filled volumes refuse is refused when the first hole fills (`HoleStates._refuse`), with 'removing' at once.
@@ -231,8 +238,8 @@ values when called, never at registration.
 - `helium_data` holds bulk entropy and heat capacity: films of a few nm have more below about 1 K (surface excitations).
 
 ## Not built (seams)
-- Helium that gathers in inner corners (fillets); an optical model that follows the state of holes; menisci steeper than a
-  graph; compressible helium in filled volumes; odd waves through a hole that a mirror plane cuts lengthwise.
+- Helium that gathers in inner corners (fillets) or in the ends of an oval hole that is otherwise open; an optical model that
+  follows the state of holes; menisci steeper than a graph; compressible helium in filled volumes; odd waves through a hole that a mirror plane cuts lengthwise.
 - Few-layer films near the Kosterlitz-Thouless transition: rho_s(T, h) enters as one function
   (`helium_data.superfluid_fraction`).
 - Bulk helium as an acoustic medium is pressure_acoustics' job; helium-3 films.

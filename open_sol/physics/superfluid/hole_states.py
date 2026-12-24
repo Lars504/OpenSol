@@ -7,6 +7,9 @@ and which of them are full of helium at the amount of helium of a solve."""
 # State of a hole at rest, by the way there (hysteresis of filling.py):
 #   adding    every solve starts with all holes open. A hole is full once no film stays on its wall (filling.failing_walls,
 #             films that meet: solver._closed_walls), or, closed at one end, once a meniscus holds in it: slope < LARGEST_SLOPE.
+#             A hole whose wall has inner corners, or is round on flat mesh faces (3D), has no bend there in the film law:
+#             helium gathers in the corners unseen until round gas alone is left, of the radius of the largest circle in the
+#             mouth. It is full from the limit of a long round hole of that radius on, as a wall on which no film stays.
 #   removing  every solve starts with all holes full. A hole empties where the meniscus slope reaches LARGEST_SLOPE.
 # A state changes one way only, so a solve takes at most one pass per hole; at a known chemical potential removing needs one
 # solve in all, adding one more only after a wall failed. With a held amount mu follows from each pass; when the holes share
@@ -21,7 +24,7 @@ import numpy as np
 
 from ...core.backend import to_host
 from .filling import (LARGEST_SLOPE, VolumeEmpties, cole_saam_limit, connected_pieces, faceted_bends, failing_walls,
-                      meniscus_limit, mouth_problems, mouth_slope, place_text)
+                      inner_corners, largest_circle, meniscus_limit, mouth_problems, mouth_slope, place_text)
 from .laws import WallFills
 
 ADDING, REMOVING = 'adding', 'removing'
@@ -30,6 +33,8 @@ KEPT_SPACES = 4
 CROSSED_SHARE = 0.1             # of the elements of a piece on the outline of its shape: the mesh does not follow it
 _MEETS = 'meets a filled_volume: select the whole hole there, or take its object out of that feature'
 _NAMED = 3                      # reasons spelled out in one warning
+_NARROW = 0.1                   # wall bent so much more than a round hole of the same A / P: it has narrow ends
+_NM = 1e-9
 _WAYS_OUT = "take less helium, draw the filled holes yourself (hole_filling 'drawn') or leave that feature out"
 
 
@@ -56,6 +61,7 @@ class Hole:
     closed_end: bool                # one mouth, nothing behind it
     width: float                    # [m] shortest side across the first mouth
     bend: float                     # [1/m] strongest hollow of the coated wall; nan: no film on the wall
+    inner: float                    # [m] largest circle in its mouths where corners or flat faces hide the bend, else inf
 
     @property
     def mouth(self):
@@ -225,7 +231,9 @@ class HoleStates:
         """self.holes, from the film spaces with every hole open and with every hole full."""
         self.enter(solver, np.zeros(len(self.full), dtype=bool))
         at = self._hole_at(solver)
-        bends = _wall_bends(solver)
+        bends, solid = _wall_bends(solver), solver.static_space.kind == 'surface'
+        corners, along = (inner_corners(solver.static_space, solver.mirror_axes) if solid
+                          else (np.zeros(0, dtype=int), None))
         self.enter(solver, np.ones(len(self.full), dtype=bool))
         volumes, full = solver.filled, solver.static_space
         self.holes = []
@@ -235,12 +243,16 @@ class HoleStates:
         for index in np.argsort(np.where(numbers < 0, len(numbers), numbers), kind='stable'):
             mouths = tuple(mouth for mouth in volumes.mouths if mouth.volume == index)
             wall = bends[at == numbers[index]] if numbers[index] >= 0 else np.zeros(0)
+            own = at[corners] == numbers[index]
+            hidden = solid and len(wall) and (not solver.mesh.curved
+                                              or (np.abs(along[own] @ mouths[0].normal) > 0.5).any())
             self.holes.append(Hole(
                 number=int(numbers[index]), name=volumes.names[index], first_element=int(volumes.first_elements[index]),
                 centre=volumes.centres[index], volume=float(volumes.volumes[index]), mouths=mouths,
                 rims=tuple(full.element_entities[mouth.rim] for mouth in mouths),
                 closed_end=not any(volumes.goes_through(mouth) for mouth in mouths),
-                width=_width(volumes, index, mouths[0]), bend=float(wall.max()) if len(wall) else np.nan))
+                width=_width(volumes, index, mouths[0]), bend=float(wall.max()) if len(wall) else np.nan,
+                inner=min(largest_circle(full, mouth) for mouth in mouths) if hidden else np.inf))
 
     def _report(self, solver, reasons) -> None:
         """Notes and warnings of finalize; ValueError for a hole the mesh does not follow."""
@@ -356,17 +368,17 @@ class HoleStates:
 
     def _fill(self, solver) -> tuple:
         full, wrong = np.zeros(len(self.full), dtype=bool), np.zeros(len(self.full), dtype=bool)
-        by_end = np.zeros(len(self.full), dtype=bool)                        # full from a closed end; wrong: not for long
+        by_end = np.zeros(len(self.full), dtype=bool)          # full from a closed end or corners; wrong: not for long
         self.enter(solver, full)
         ends = np.zeros(len(self.full), dtype=bool)
-        ends[[hole.number for hole in self.holes if hole.number >= 0 and hole.closed_end]] = True
+        ends[[hole.number for hole in self.holes if hole.number >= 0 and (hole.closed_end or hole.inner < np.inf)]] = True
 
         def from_ends(chemical_potential, potential):
             if not (ends & ~full & ~wrong).any():
                 return []
-            slopes = self._rest(solver, chemical_potential, potential)[1]
-            return [hole.number for hole, slope in zip(self.holes, slopes)
-                    if hole.number >= 0 and (ends & ~full & ~wrong)[hole.number] and slope < LARGEST_SLOPE]
+            return [hole.number for hole, pull, slope in zip(self.holes, *self._rest(solver, chemical_potential, potential))
+                    if hole.number >= 0 and (ends & ~full & ~wrong)[hole.number] and slope < LARGEST_SLOPE
+                    and (hole.closed_end or pull > self._long_limit(solver, hole, hole.inner))]
         if self._known and ends.any():
             amount = solver._held_amount(solver.static_potential(solver.static_space))
             new = from_ends(np.full(solver.static_space.n_components, amount['chemical_potential']), amount['potential'])
@@ -466,12 +478,19 @@ class HoleStates:
         """Text of a hole that is neither open nor full."""
         hole = next(hole for hole in self.holes if hole.number == number)
         fills, empties = self.limits(solver, hole)
-        cause = '' if error is None else f' ({str(error).removeprefix(solver.label + ": ")})'
-        return (f"{solver.label}: the hole '{hole.name}' near {place_text(hole.centre)} (radius {hole.mouth.radius:.3g} m) can be "
-                f'neither open nor full at this amount of helium: open, no film stays on its wall (a long hole fills above '
-                f'{fills:.3g} m on flat faces), full, its free surface retreats (it empties below {empties:.3g} m){cause}. '
-                'Take more helium for a full hole, less for an open one; when all the helium shares one volume, give the gas '
-                "pressure or a dose instead, or draw the state (hole_filling 'drawn')")
+        narrow = hole.bend * hole.mouth.radius > 1.0 + _NARROW
+        window = (f' (so it is for films of about {fills / _NM:.3g} to {empties / _NM:.3g} nm on flat faces)' if fills < empties
+                  else f' (open below about {fills / _NM:.3g} nm on flat faces if it is long, full above {empties / _NM:.3g} nm)')
+        cause = ('its narrow ends, bent with a radius of '
+                 f'{1.0 / hole.bend / _NM:.3g} nm, fill first, while its middle (2 A / P = {hole.mouth.radius / _NM:.3g} nm) '
+                 'still empties. A real hole then keeps helium in the ends alone, which this model does not hold' if narrow
+                 else 'open, no film stays on its wall; full, its free surface retreats')
+        told = '' if error is None else f'. The solve said: {str(error).removeprefix(solver.label + ": ")}'
+        flat = (", or see it open without the helium in its ends (hole_filling 'drawn', no filled_volume, wall_curvature off)"
+                if narrow else '')
+        return (f"{solver.label}: the hole '{hole.name}' near {place_text(hole.centre)} can be neither open nor full at this "
+                f'amount of helium{window}: {cause}. Take more helium for a full hole, less for an open one{flat}; when all the '
+                f'helium shares one volume, give the gas pressure or a dose instead{told}')
 
     def _rest(self, solver, chemical_potential, potential, slopes=None) -> tuple:
         """(mu less V at the rims (n,), slope (n,)) of every entry of `holes`; full ones with the slopes of the solve. The
@@ -505,19 +524,33 @@ class HoleStates:
     # ---- results ----
     def limits(self, solver, hole) -> tuple:
         """(flat film [m] above which an open hole fills, below which a full one empties): of a long hole with the strongest
-        bend of the wall; flat walls: films that meet across the shortest side; closed at one end: one limit."""
+        bend of the wall, with corners of the largest circle in it, or films that meet across the shortest side; closed at
+        one end: one limit."""
         space, helium = solver.static_space, solver.helium
-        element = int(np.flatnonzero(space.element_entities == hole.rims[0][0])[0])
+        element = self._beside(solver, hole)
         lowest = max(self._face_pull(solver, np.flatnonzero(np.isin(space.element_entities, rim))) - LARGEST_SLOPE * float(
             meniscus_limit(mouth.area, mouth.perimeter, helium.surface_tension, helium.density))
             for mouth, rim in zip(hole.mouths, hole.rims))
         empties = solver.flat_film(element, lowest) if lowest < 0.0 else np.inf
         if hole.closed_end:
             return empties, empties
-        if not hole.bend > 0.0:                # nan: no film on the wall
-            return (0.5 * hole.width if hole.bend == 0.0 else np.nan), empties
-        given = float(solver.law.alpha[element, 0]), helium.surface_tension, helium.density
-        return min(solver.flat_film(element, float(cole_saam_limit(1.0 / hole.bend, *given)[1])), 0.5 * hole.width), empties
+        if np.isnan(hole.bend):
+            return np.nan, empties
+        fills = 0.5 * hole.width
+        if hole.bend > 0.0:
+            fills = min(fills, solver.flat_film(element, self._long_limit(solver, hole, 1.0 / hole.bend)))
+        if hole.inner < np.inf:                # from its corners, but not before the free surfaces hold
+            fills = min(fills, max(solver.flat_film(element, self._long_limit(solver, hole, hole.inner)), empties))
+        return fills, empties
+
+    def _beside(self, solver, hole) -> int:
+        """A film element at the rim of a hole."""
+        return int(np.flatnonzero(solver.static_space.element_entities == hole.rims[0][0])[0])
+
+    def _long_limit(self, solver, hole, radius) -> float:
+        """mu [m^2/s^2] above which a long round hole of a radius [m] fills, in the solid around a hole."""
+        return float(cole_saam_limit(radius, float(solver.law.alpha[self._beside(solver, hole), 0]),
+                                     solver.helium.surface_tension, solver.helium.density)[1])
 
     def is_full(self, hole) -> bool:
         return hole.number < 0 or bool(self.full[hole.number])
@@ -532,7 +565,7 @@ class HoleStates:
         rows = []
         for hole, pull, slope in zip(self.holes, *self._at_rest):
             fills, empties = self.limits(solver, hole)
-            element = int(np.flatnonzero(solver.static_space.element_entities == hole.rims[0][0])[0])
+            element = self._beside(solver, hole)
             film, full, mouth = solver.flat_film(element, float(pull)), self.is_full(hole), hole.mouth
             other = film < fills if full else slope < LARGEST_SLOPE
             rows.append({'name': hole.name, 'centre': hole.centre, 'radius': mouth.radius, 'area': mouth.area,
