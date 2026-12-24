@@ -829,6 +829,7 @@ class ShellPhysics(PhysicsSolver):
     def _external(self, t) -> np.ndarray:
         """Load vector (n_dofs,) at time t, the coupled loads as last injected, with the initial stress of the layers
         (large_deflection: without it)."""
+        self._load_time = t   # error_indicator: the edge loads of the last solve
         loads = np.zeros(self.n_dofs)
         for vector, factor in self._load_terms:
             loads += float(factor(t)) * vector
@@ -1123,6 +1124,13 @@ class ShellPhysics(PhysicsSolver):
                 outputs[name] = full
             self._outputs = outputs
         return self._outputs
+
+    def error_indicator(self):
+        """eta^2 per mesh element of the shown state for mesh refinement (section_jumps: jumps of the edge moment,
+        membrane and shear force, over folds and the closed seam too); ValueError for a mode shape or without a
+        solve."""
+        from .section_jumps import shell_indicator
+        return shell_indicator(self)
 
     # --- section state -------------------------------------------------------------
 

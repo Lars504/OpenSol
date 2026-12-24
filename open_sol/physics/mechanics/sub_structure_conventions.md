@@ -1036,7 +1036,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   tangent symmetric and exact. The tangent is indefinite (`curved`: LDL^T). Points are the trace nodes (Lobatto),
   Gauss points let the traction oscillate at the crack front (P2 faces fall back to them: corner weights are 0).
 - `crack_area` / `interface_area` are plain lengths / areas (axisymmetric too), energies and forces are whole rings.
-- The Kelly refinement indicator reads the traction jump at springs and layers as an error (it refines there).
+- The error indicators take springs and elastic layers as known tractions; cohesive layers on P2 faces are left out
+  with a warning (section "Error indicators").
 
 ## Cracks (`fracture.py`, `definition_fracture.py`; triangles, linear solid)
 - Integrals, tip axes and signs: header of fracture.py. The slit is the interface split without a layer:
@@ -1049,6 +1050,20 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Free strain and initial stress are piecewise constant: their gradient is a jump on the element edges, not an element
   term. Keep these sums on the values of the elements, never on nodal averages.
 - Not in 3D (no drawable sheet between tetrahedra to split, no front integral), not in the nonlinear solids.
+
+## Error indicators (`traction_jumps.py`, `solid_indicators.py`, `section_jumps.py`; hooks `error_indicator`)
+- Formulas, weights and what is left out: the module headers. eta^2 per mesh element, energies; face pairing and facets
+  are `fem/indicators.edge_sides` / `indicators3d.face_sides`. Solids (triangles, tetrahedra, nonlinear solids, 3D
+  bricks interior faces only) jump sigma . n, or P . N on the reference faces; plate and shell jump edge moments and
+  forces, facets paired by the dof-owning nodes (`_node_map`: a closed seam is an interior edge).
+- A new load, support or surface law on a solid must enter `KnownTractions` (add_traction / add_pressure /
+  add_surface_term / add_contact), else its traction reads as an error; one that cannot be evaluated goes to `left_out`
+  (that surface counts nothing, warned once). An unknown contact class raises. A new shell edge load goes to
+  `_edge_loads`; the plate has none.
+- Loads that depend on t are taken at `_load_time` (set by the static solve): a new solve path must set it.
+- Refused (ValueError): modes, buckling shapes and frequency responses shown, piezoelectric, Bloch cells, process steps,
+  rigid connectors, effective cells, electrostatic transducers.
+- Self-tests: `selftests_error_indicators.py`.
 
 ## Beam (type beam; `beam.py`, `definition_beam.py`; 1D models)
 - Beam, plate and shell constructors end with `self.prepare(domain)`: features apply right after create (supports
