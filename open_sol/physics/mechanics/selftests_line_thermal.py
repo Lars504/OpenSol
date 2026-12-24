@@ -1,10 +1,13 @@
 """Self-tests of the thermal strain of beams and frames (definition_beam registers them), each against a closed form: a
 free and a doubly clamped beam under a temperature change with a gradient through the depth (N = 0 and N = -E A alpha
 dT, M = E I alpha dT/dy), a propped cantilever (M = 3/2 E I alpha dT/dy), an oblique space cantilever with gradients
-along both section axes, a truss bar, and the coupling heat_beam_thermal_strain under a linear temperature profile."""
+along both section axes, a truss bar, and the coupling heat_beam_thermal_strain under a linear temperature profile and
+in time."""
+import math
+
 import numpy as np
 
-from ...model.schema import STATIONARY_STUDY, SelfTestCase
+from ...model.schema import EIGENFREQUENCY_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import cpu_defaults, float32_value, last_value, scaled_worst_result
 from ...model.spec import (CouplingSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, StudySpec)
@@ -19,13 +22,13 @@ _FRAME_SECTION = {'area': _AREA, 'second_moment_y': _INERTIA_Y, 'second_moment_z
                   'torsion_constant': 1e-7}
 
 
-def _spec(title, domain, dx, physics, geometry=(), couplings=(), material=None):
+def _spec(title, domain, dx, physics, geometry=(), couplings=(), material=None, study=None):
     return ModelSpec(
         title=f'Self-test: {title}', domain=domain, geometry=list(geometry),
         materials=[MaterialSpec('steel', properties={'youngs_modulus': _YOUNGS, 'poisson_ratio': _POISSON,
                                                      'alpha': _ALPHA, **(material or {})}, selection=['all'])],
         physics=list(physics), couplings=list(couplings), meshes=[MeshSpec(mode='uniform', dx=dx)],
-        solver_defaults=cpu_defaults(), study=StudySpec(type=STATIONARY_STUDY))
+        solver_defaults=cpu_defaults(), study=study or StudySpec(type=STATIONARY_STUDY))
 
 
 def _point(name, x, y=0.0, z=None):
@@ -156,6 +159,43 @@ def _check_loads(results_by_name):
 _SPAN_K = 100.0
 _T0 = 300.0
 _HEAT_TOLERANCE = 2e-5
+# in time: an insulated body at T0 + 20 K heated by 10 K per step, between clamps: N = -E A alpha dT without any motion.
+# A step takes the temperature at its start: 20, 30, 40, 50 K; the quasi_static runs end on the final 60 K, the newmark
+# beam 'ringing' keeps its last step.
+_START_K, _STEP_K, _STEPS, _TIME_STEP = 20.0, 10.0, 4, 0.1
+_HEAT_CAPACITY = 1e6   # J/(m^3 K)
+
+
+def _heating_specs():
+    study = StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _STEPS * _TIME_STEP})
+    material = {'k': 40.0, 'rho': 1e3, 'cp': _HEAT_CAPACITY / 1e3}
+
+    def heat():
+        return PhysicsSpec('heat', 'heat', settings={'T0': _T0, 'time_mode': 'transient', 'time_step': _TIME_STEP},
+                           features=[
+            FeatureSpec('start', 'initial_temperature', ['all'], {'temperature': _T0 + _START_K}),
+            FeatureSpec('source', 'heat_source', ['all'], {'Q': _HEAT_CAPACITY * _STEP_K / _TIME_STEP})])
+
+    def beam(name, scheme):
+        return PhysicsSpec(name, 'beam', settings={**_BEAM_SECTION, 'time_integration': scheme,
+                                                   'time_step': _TIME_STEP}, features=[
+            FeatureSpec('ends', 'fixed', ['x_lo', 'x_hi']),
+            FeatureSpec('N', 'beam_probe', ['mid'], {'component': 'axial_force'})])
+    steps = {'time_integration': 'quasi_static', 'time_step': _TIME_STEP}
+    frame = PhysicsSpec('frame', 'frame', settings=steps, features=[
+        FeatureSpec('member', 'member', ['line'], {**_FRAME_SECTION, 'n_elements': 2}),
+        FeatureSpec('ends', 'fixed', ['a', 'b']), FeatureSpec('forces', 'member_forces')])
+    y = 0.125 * _LENGTH
+    return {
+        'beam in time': _spec('beams heated in time', DomainSpec(size_x=_LENGTH, size_y=None), _LENGTH / _CELLS,
+                              [heat(), beam('beam', 'quasi_static'), beam('ringing', 'newmark')],
+                              [_point('mid', 0.5 * _LENGTH)],
+                              [CouplingSpec(f'expansion_{name}', _COUPLING, 'heat', name)
+                               for name in ('beam', 'ringing')], material, study),
+        'frame in time': _spec('frame heated in time', DomainSpec(size_x=_LENGTH, size_y=0.5 * _LENGTH), 0.25 * _LENGTH,
+                               [heat(), frame], [_point('a', 0.0, y), _point('b', _LENGTH, y), GeometrySpec(
+                                   'line', 'line', {'x0': 0.0, 'y0': y, 'x1': _LENGTH, 'y1': y})],
+                               [CouplingSpec('expansion', _COUPLING, 'heat', 'frame')], material, study)}
 
 
 def _heat_specs():
@@ -180,7 +220,32 @@ def _heat_specs():
         'frame': _spec('frame heated by a heat physics', DomainSpec(size_x=_LENGTH, size_y=0.5 * _LENGTH),
                        _LENGTH / _CELLS, [heat(), frame],
                        [_point('a', 0.0, y), _point('b', _LENGTH, y), _point('mid', 0.5 * _LENGTH, y), line],
-                       [CouplingSpec('expansion', _COUPLING, 'heat', 'frame')], {'k': 40.0})}
+                       [CouplingSpec('expansion', _COUPLING, 'heat', 'frame')], {'k': 40.0}), **_heating_specs()}
+
+
+def _check_heating(errors, details, tolerances, results_by_name):
+    from dataclasses import replace
+
+    from ...model.validate import validate
+    lagging = [_START_K + _STEP_K * step for step in range(_STEPS)]
+    final = _START_K + _STEP_K * _STEPS
+    beams, frame = results_by_name['beam in time'], results_by_name['frame in time']
+    table = frame.result('frame', 'forces')
+    force = -_YOUNGS * _AREA * _ALPHA
+    for name, measured, expected in (
+            ('beam in time', beams.result('beam', 'N')['values'], [*lagging[:-1], final]),
+            ('newmark beam in time', beams.result('ringing', 'N')['values'], lagging),
+            ('frame in time', [row[table['columns'].index('axial_force')] for row in table['rows']], None)):
+        measured = np.asarray(measured, dtype=np.float64)
+        expected = force * np.asarray(np.full(measured.size, final) if expected is None else expected)
+        errors[name] = (float(np.max(np.abs(measured / expected - 1.0))) if measured.shape == expected.shape
+                        else math.inf)
+        details[name], tolerances[name] = (measured.tolist(), expected.tolist()), _HEAT_TOLERANCE
+    # the modes of the unloaded beam leave the coupled temperature out: said so
+    spec = replace(beams.spec, study=StudySpec(type=EIGENFREQUENCY_STUDY))
+    warned = [issue.message for issue in validate(spec) if 'expansion_beam does not enter' in issue.message]
+    errors['temperature without prestressed_modes'] = 0.0 if len(warned) == 1 else math.inf
+    details['temperature without prestressed_modes'], tolerances['temperature without prestressed_modes'] = warned, 1.0
 
 
 def _check_heat(results_by_name):
@@ -195,6 +260,7 @@ def _check_heat(results_by_name):
             ('frame N (min)', min(forces), axial), ('frame N (max)', max(forces), axial),
             ('frame u_x(L/2)', last_value(frame, 'frame', 'probe_u_x'), middle)):
         _compare(errors, details, tolerances, name, measured, expected, tolerance=_HEAT_TOLERANCE)
+    _check_heating(errors, details, tolerances, results_by_name)
     return scaled_worst_result(errors, tolerances, values=details)
 
 
@@ -213,6 +279,9 @@ LINE_THERMAL_CASES = (
         label='Beam and frame heated by a heat physics',
         description=('heat_beam_thermal_strain: a linear temperature between two faces drives a beam and a plane frame '
                      'member clamped there: axial force -E A alpha S / 2 and the shift alpha S L / 8 of the middle, '
-                     f'within {_HEAT_TOLERANCE:g}. measured = error in tolerance units, tolerance 1.'),
+                     f'within {_HEAT_TOLERANCE:g}; in time, a uniform heating between clamps: the initial temperature '
+                     'in the first step, the final one after a quasi_static run, no extra solve after a newmark run; '
+                     'the warning of an eigenfrequency study without prestressed_modes. measured = error in tolerance '
+                     'units, tolerance 1.'),
         specs=_heat_specs, check=_check_heat),
 )

@@ -1,6 +1,6 @@
 """Thermal strain of the line types beam and frame: the temperature change of every element (load features and the
-temperature_rise source slot of heat_beam_thermal_strain) as the axial force and bending moments that would hold it, and
-the element end vectors they give."""
+temperature_rise source slot of heat_beam_thermal_strain) as the axial force and bending moments that would hold it, the
+element end vectors they give, and the solve on the final temperature of a quasi-static run."""
 # Temperature over the section of an element, constant along it: T(y, z) = dT + g_y y + g_z z about the centroid, y and
 # z the local axes (beam: y transverse in the plane). Free strain alpha T: the axial strain eps_0 = alpha dT and the
 # curvatures dtheta_z/dx = -alpha g_y (the hotter side is longer: it bows towards that side), dtheta_y/dx = +alpha g_z
@@ -63,6 +63,19 @@ class LineTemperature:
             temperature[:, 1] += scale * gradient_z
             temperature[:, 2] += scale * gradient_y
         return temperature * self._rigidity
+
+
+class FinalTemperature:
+    """Mixin of BeamPhysics and FramePhysics, called by heat_beam_thermal_strain at the end of a run."""
+
+    def solve_final_temperature(self) -> None:
+        """quasi_static: solve the last step again when the temperature has changed since (a step takes the temperature
+        at its start) and replace its probe samples. Nothing in the steps with inertia: a static solve would drop their
+        motion."""
+        if not (self.stepping and self._solved and self.temperature.changed) or self.dynamic:
+            return
+        self._static_solve(self.time)
+        self._record_probes(self.time, True)
 
 
 def end_vectors(resultants) -> tuple:

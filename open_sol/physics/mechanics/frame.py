@@ -46,7 +46,7 @@ from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
 from .buckling_loads import SplitLoads, require_stable, split_pencil
 from .line_dynamics import DRIVING, EVERY, PRESTRESS_SOURCES, LineFrequencyResponse, prestressed_stiffness, takes
 from .line_settlement import settled_displacement, static_only
-from .line_thermal import (EXPANSION_ARRAYS, TEMPERATURE_SLOT, LineTemperature, end_vectors,
+from .line_thermal import (EXPANSION_ARRAYS, TEMPERATURE_SLOT, FinalTemperature, LineTemperature, end_vectors,
                            material_cells)
 from .load_path import LoadPathFollowing
 from .materials import LOSS_ARRAYS
@@ -348,7 +348,7 @@ def section_forces(ends, q_local, x) -> np.ndarray:
                      -ends[:, 5] + x * ends[:, 1] + 0.5 * q_y * x * x], axis=1)
 
 
-class FramePhysics(SplitLoads, LineFrequencyResponse, LoadPathFollowing, PhysicsSolver):
+class FramePhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, LoadPathFollowing, PhysicsSolver):
     """Frame on a 2D (plane) or 3D (space) Cartesian tensor model (module header). Members, supports and loads come
     from the features; youngs_modulus, poisson_ratio (G = E / (2 (1 + nu))) and rho are read per element at its
     midpoint cell."""

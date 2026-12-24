@@ -34,7 +34,7 @@ from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
 from .buckling_loads import SplitLoads, require_stable, split_pencil
 from .line_dynamics import DRIVING, EVERY, PRESTRESS_SOURCES, LineFrequencyResponse, prestressed_stiffness, takes
 from .line_settlement import settled_displacement, static_only
-from .line_thermal import EXPANSION_ARRAYS, TEMPERATURE_SLOT, LineTemperature, material_cells
+from .line_thermal import EXPANSION_ARRAYS, TEMPERATURE_SLOT, FinalTemperature, LineTemperature, material_cells
 from .materials import LOSS_ARRAYS
 from .plate_shell_dynamics import check_structure_poisson, checked_rayleigh, equilibrated_superlu
 
@@ -123,7 +123,7 @@ def _callable(value):
     return value if callable(value) else _constant(value)
 
 
-class BeamPhysics(SplitLoads, LineFrequencyResponse, PhysicsSolver):
+class BeamPhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, PhysicsSolver):
     """Beam on the window cells of a padding-free 1D tensor Domain (module header). Section constants are physics
     settings; youngs_modulus, poisson_ratio (Timoshenko: G = E / (2 (1 + nu))) and rho are per-cell material
     properties."""
