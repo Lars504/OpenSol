@@ -53,6 +53,7 @@ _FLUX_COMPONENTS = ('B_x', 'B_y', 'B_z')
 _FLAT, _CYLINDER = 'flat', 'cylinder'
 _HOLDING_FEATURES = frozenset({'voltage', 'terminal', 'ground'})   # constant potential along the face
 _CURRENT_SHELL_FEATURE = 'current_shell'
+_PATCH_FEATURE = 'patch'   # physics.mechanics.definition_shell_structure.PATCH_FEATURE
 # studies whose solve of the structure takes no load: the coupling changes nothing there
 _LOAD_FREE_STUDIES = {SHELL_TYPE_NAME: (EIGENFREQUENCY_STUDY,), MEMBRANE_TYPE_NAME: (EIGENFREQUENCY_STUDY,),
                       PLATE_TYPE_NAME: (EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY)}
@@ -186,6 +187,7 @@ def _create_sheet_lorentz(ctx, coupling_spec, values, every):
     radius = None
     if _structure_type(ctx.spec, coupling_spec) == SHELL_TYPE_NAME:
         shell = ctx.sim.physics[coupling_spec.target]
+        _refuse_placed(coupling_spec, shell)
         if shell.surface not in (_FLAT, _CYLINDER) or (shell.surface == _CYLINDER and magnetic is not None):
             raise ValueError(f"coupling '{coupling_spec.name}': shell surface '{shell.surface}' "
                              + (f'with {MAGNETIC_PARAM} ' if magnetic is not None else '') + 'is not covered')
@@ -204,6 +206,7 @@ def _create_sheet_lorentz(ctx, coupling_spec, values, every):
 def _create_shell_maxwell(ctx, coupling_spec, values, every):
     """h (f_x, f_y) of the Maxwell stress into a flat shell's in-plane load slots."""
     shell = ctx.sim.physics[coupling_spec.target]
+    _refuse_placed(coupling_spec, shell)
     if shell.surface != _FLAT:
         raise ValueError(f"coupling '{coupling_spec.name}': shell surface '{shell.surface}' is not flat: the field "
                          'lies in the model plane')
@@ -318,13 +321,27 @@ def _magnetic_partner(vctx, path, values, currents_spec):
     return magnetic_spec, issues
 
 
+def _placed_issues(path, shell_spec) -> list:
+    """Error for a shell whose pieces are placed in space (shell_patches): the field and the currents lie in the
+    drawing."""
+    if not any(feature.enabled and feature.type == _PATCH_FEATURE for feature in shell_spec.features):
+        return []
+    return [Issue('error', path, f"shell '{shell_spec.name}' has pieces placed in space (patch features): the magnetic "
+                                 'force is computed in the drawn plane, where they do not lie')]
+
+
+def _refuse_placed(coupling_spec, shell) -> None:
+    if shell.structure is not None and shell.structure.patches:
+        raise ValueError(f"coupling '{coupling_spec.name}': the shell has pieces placed in space (patch features)")
+
+
 def _shell_surface_issues(path, structure_spec, settings, magnetic_name) -> list:
     surface = settings.get('surface', _FLAT)
     if surface not in (_FLAT, _CYLINDER):
         return [Issue('error', path, f"shell '{structure_spec.name}' is a {surface} surface: the currents are solved "
                                      'on the drawn plane, which only a flat sheet and a cylinder unroll to without '
                                      'stretching')]
-    issues = []
+    issues = _placed_issues(path, structure_spec)
     if surface == _CYLINDER and magnetic_name:
         issues.append(Issue('error', path, f"{MAGNETIC_PARAM} lies in the model plane, not on the cylinder of shell "
                                            f"'{structure_spec.name}': use the uniform B_x, B_y, B_z (global axes)"))
@@ -409,6 +426,7 @@ def _validate_shell_maxwell(vctx, coupling_spec, values):
     if surface != _FLAT:
         issues.append(Issue('error', path, f"shell '{shell_spec.name}' is a {surface} surface: the field lies in the "
                                            'model plane, so only a flat shell is in it'))
+    issues.extend(_placed_issues(path, shell_spec))
     return issues + _load_free_issues(vctx, path, shell_spec)
 
 
