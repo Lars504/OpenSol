@@ -40,8 +40,10 @@ SURFACE_SETTINGS = AXISYMMETRIC_SETTINGS = (
                'warning names them). A solve starts from helium_history, never from the previous sweep value. filled_volume '
                'still works: such a hole is always full. Needs surface_tension and wall_curvature. Features that do not work '
                'with filled volumes are refused once a hole fills; a time-dependent run keeps the state it starts with. The '
-               'light does not know the state: paint the holes as they come out (helium_4 or vacuum), a warning tells where '
-               'they differ.',
+               'light does not know the state: leave the holes empty there when the amount of helium is swept, the '
+               'scalars helium_optical_shift and helium_wavelength_shift add the helium of full holes to first order. '
+               'The rates of waves that move the free surface of such a hole are then up to 6 % off (a warning says '
+               'how much); paint it helium_4 for one amount of helium that fills it.',
           tip='Which holes are full of liquid helium.\n\n- As drawn: those you select in a filled volume.\n- Fill and empty by '
               'themselves: the amount of helium decides, as in an experiment.'),
     Param('helium_history', 'choice', ADDING, label='How the helium got there', choices=HISTORIES,

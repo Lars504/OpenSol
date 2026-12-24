@@ -7,7 +7,7 @@ import math
 
 import numpy as np
 
-from ...core.constants import TETRAHEDRON_MESH
+from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks, no_runs
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ParameterSpec,
@@ -329,7 +329,18 @@ def _light_specs():
             'adding': _light_run('helium_4', 'adding'), 'painted_empty': _light_run('vacuum', 'adding')}
 
 
+def _two_faces(eps_helium):
+    """Optical samples of two faces with the same field."""
+    from .optics import SurfaceOpticalSamples
+    ones, index = np.ones((2, 1)), np.arange(2)
+    return SurfaceOpticalSamples(
+        mesh=None, mesh_kind=TRIANGLE_MESH, facets=index, elements=index, reference=np.array([0.5]), points=None,
+        normals=None, weights=ones, tangential=np.stack([ones, ones], axis=-1), normal=ones, eps_helium=eps_helium,
+        eps_ambient=1.0, omega=1.0, energy=1.0, q_factor=math.inf, azimuthal_order=1)
+
+
 def _check_light(results_by_name):
+    from .optomechanics import FACE_ERROR, _face_error
     checks = SubChecks()
     drawn = results_by_name['drawn']
     for history in ('removing', 'adding'):
@@ -340,8 +351,18 @@ def _check_light(results_by_name):
         checks.add_relative(f'{history}_filling_shift', *(results.result(_PHYSICS, _COUPLING)['filling_optical_shift']
                                                          for results in (found, drawn)), 1e-9)
         checks.add(f'{history}_quiet', 'the light was solved with' not in _warnings(found))
+    # solved with an empty hole: told; the rates are off by less than the warning would begin with
     empty = results_by_name['painted_empty']
-    checks.add('painted_empty', '(column) are full of helium' in _warnings(empty), _warnings(empty))
+    notes = empty.result(_PHYSICS, _COUPLING)['notes']
+    checks.add('painted_empty_told', any('empty space there' in text for text in notes), notes)
+    checks.add('painted_empty_quiet', 'is off by up to' not in _warnings(empty), _warnings(empty))
+    for name, table in (('g0', _COUPLING), ('optical_shift', _PUSH)):
+        value, expected = (_column(results, name, table) for results in (empty, drawn))
+        checks.add_error(f'painted_empty_{name}', float(np.abs(value - expected).max() / np.abs(expected).max()),
+                         FACE_ERROR)
+    # equal pulls on two faces, the second an unknown surface of helium: half of eps_h - 1; none without motion there
+    share = _face_error(_two_faces(1.06), np.array([[[1.0], [1.0]], [[1.0], [0.0]]]), np.array([False, True]))
+    checks.add_error('face_error', float(np.abs(share - [0.03, 0.0]).max()), 1e-14, found=share.tolist())
     return checks.result()
 
 
@@ -360,6 +381,7 @@ AUTO_FILLING_CASES = (
         _found_specs, _check_found),
     SelfTestCase(
         'superfluid_film_holes_light', 'Superfluid film: light and holes that fill by themselves',
-        'Couplings, optical shift and push of the light on a disk whose hole is found full, helium added or removed, against '
-        'the drawn filled volume; a warning where the light was solved with an empty hole.', _light_specs, _check_light),
+        'Couplings, optical shift and push of the light on a disk whose hole is found full, helium added or removed, '
+        'against the drawn filled volume; a hole that was empty space to the light: told, rates still good to 2 %, and '
+        'the size of that error on two faces.', _light_specs, _check_light),
 )

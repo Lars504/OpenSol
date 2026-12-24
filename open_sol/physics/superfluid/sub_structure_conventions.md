@@ -6,7 +6,8 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
 ## Layout
 - `laws.py` plain formulas (`VanDerWaals`: U and its derivatives, optional retardation; `SurfaceLaw`: the same on bent walls and
   0 on the free surface of filled volumes); `helium_data.py` bulk helium against temperature;
-  `helium_cell.py` a dose of gas shared by a whole cell (films on all walls, gas, pool); `selftests_cell.py`.
+  `helium_cell.py` a dose of gas shared by a whole cell (films on all walls, gas, pool); `selftests_cell.py`,
+  `selftests_dose.py` (the dose with light, evaporation, time and vortices).
 - `space.py` `FilmSpace` (integrals, reads, point sampling, film parts) and the planar family, `space_curve.py` 1D cells and
   (r, z) outlines, `space_surface.py` faces of a tetrahedron mesh. `exposed_facets` picks the coated edges / faces.
 - `static_profile.py` thickness at rest; `linear.py` `LinearFilm` (the extensible wave system), driven and static response;
@@ -100,6 +101,10 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
 - Light: the study order is background, optical solve, `apply_optical_loads`, film waves. The optical model never contains the
   film (thin film; `thickness_error` estimates, nothing is corrected) and shares its mesh. A film without an enabled
   `optomechanical_coupling` is a background physics: solved before the light, so `optical_deformation` refuses it.
+- `helium_optical_shift` (pull x `profile.thickness`, the height of the dip on mouths, plus `filling_shift`) is against the
+  solid without helium, however the holes are painted: never add its hole part to a resonance solved with helium_4 there.
+- A sweep of the helium solves the light again at every value: `SweepSpec.reuse_build` needs `RerunSolver`, which neither film
+  nor cavity light is.
 - Scattering forward (film order 0; 3D any wave) is a frequency shift: g_om, g0. Counter-propagating light needs film order
   2 |M|; the film order is a setting, because mesh, held axis and matrices exist before the optics, and is checked in
   validation and again by `axial_wavenumber` between both solves. Its rate has an own column, the dispersive columns are NaN
@@ -173,8 +178,9 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
 - Stored fields and layouts of element fields are the same in every state (`HoleStates.surroundings` marks what may change).
 - `static_potential` may be asked for on the space of a pass that fails later (holes still open): terms must work on each.
 - What filled volumes refuse is refused when the first hole fills (`HoleStates._refuse`), with 'removing' at once.
-- Light does not follow the state: `optomechanics` warns when the material painted in a hole disagrees, and raises where an
-  open hole is painted helium_4 (the film faces no surface there).
+- Light does not follow the state. A full hole that was empty space to the light is the normal case of a sweep: an info, and
+  a warning only when the mouths carry so much of g0 or of the push that it is off by more than `optomechanics.FACE_ERROR`.
+  An open hole painted helium_4 raises (the film faces no surface there).
 
 ## Extending the types (topics)
 A topic is a runtime module plus `definition_<topic>.py`, added to `definition_topics.TOPICS` (its header lists the optional
@@ -239,9 +245,10 @@ values when called, never at registration.
   the drift near the surface, the temperature oscillation of the substrate, heat the film carries back into a heat physics,
   steady evaporation and return flow over a warm spot, helium properties that vary along the film in the waves, viscous
   flow of the normal fluid, a temperature in time-dependent runs.
-- Light: the film as a layer of the optical model and light solved again on the deformed film; a drive that sets the photon
-  number of `optical_deformation`; cooling and readout with two counter-propagating light waves; `feedback_cooling` of film
-  waves; `quantum_noise` in 3D (em_fdfd_3d has no cavity_drive); optics of planar films.
+- Light: one solve kept for a whole sweep of the helium; the film as a layer of the optical model and light solved
+  again on the deformed film; a drive that sets the photon number of `optical_deformation`; cooling and readout with
+  two counter-propagating light waves; `feedback_cooling` of film waves; `quantum_noise` in 3D (em_fdfd_3d has no
+  cavity_drive); optics of planar films.
 - Vortices on faces of 3D solids (the stream function is written for the drawing plane and for outlines; the features are in
   `NOT_ON_SURFACES`) and on 1D films; single vortices off the axis of an outline (only their mean flow around it: no motion,
   no mixing of azimuthal orders); pins on outlines and faces.

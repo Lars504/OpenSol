@@ -23,6 +23,19 @@ quantum studies, the static deformation of the film by stored light, and the mod
 # Holes that fill by themselves (hole_states): the light may move them, so the push of the light is sampled on whichever film
 # space a pass of the static solve stands on.
 #
+# All the helium at rest. A layer h on a face lets E_par and D_n pass through, so to first order in h it is the pull
+# of the displacement eta = h on the light of the bare solid (optics header), whatever eps_h; a mouth adds the height
+# of its meniscus over its plane (< 0), and the helium of full holes up to that plane is filling_shift:
+#   d omega = int pull_density h dA + d omega_filling,   d lambda = -lambda d omega / omega   (> 0: longer),
+# against the solid without helium, whether or not the light was solved with helium in the holes. Under a uniform film
+# without holes d omega = uniform_g_om h. With mirror planes integral and energy are both of the drawn part. Errors:
+#   thickness  the squares fall as exp(-2 g z) over the film, int_0^h exp(-2 g z) dz = h (1 - g h + ..): the film part
+#              is overstated by half of thickness_error, relative order h;
+#   walls      a film on a wall of radius R fills h (1 - h / 2R) (hollow), h (1 + h / 2R) (round) per area;
+#   holes      filling_shift, relative order eps_h - eps_a.
+# A full hole solved as empty space: the free surface moves in the field of an empty hole, whose |E_par|^2 and |D_n|^2
+# differ from those over helium by up to about eps_h / eps_a - 1 (_face_error).
+#
 # Static deformation. The light does not know about the film in its solve, so the light comes first and the film at rest
 # is then solved with mu_opt as a static potential, once: the change of the field by the deformed film is of the order
 # (eps_h - 1) x thickness / decay length and left out. The studies hand over the solved optics between the two solves
@@ -36,8 +49,8 @@ from ...core.backend import to_host
 from ..mechanics.optomechanics import OPTOMECHANICS_TABLE_COLUMNS, OPTOMECHANICS_TABLE_UNITS
 from ..mechanics.optomechanics_open import OPTICAL_NORMALISATIONS, finish_table
 from .optics import (FILM_WAVES, THIN_FILM_ERROR, counter_propagating_coupling, counter_propagating_vacuum_rate,
-                     filling_shift, forward_pull, optical_chemical_potential, sampled_thickness_error, stored_photon_energy,
-                     surface_optical_samples)
+                     filling_shift, forward_pull, optical_chemical_potential, pull_density, sampled_thickness_error,
+                     stored_photon_energy, surface_optical_samples)
 
 FORWARD, COUNTER_PROPAGATING = 'forward', 'counter_propagating'
 SCATTERING = (FORWARD, COUNTER_PROPAGATING)
@@ -48,6 +61,7 @@ DEFORMATION_COLUMNS = (('photon_number', '1'), ('stored_energy', 'J'), ('largest
                        ('largest_potential', 'm^2/s^2'), ('largest_thickening', 'm'), ('largest_thinning', 'm'),
                        ('optical_shift', 'Hz'), ('thickness_error', '1'))
 WEIGHTINGS = ('dissipation', 'strain', 'kinetic')   # = model.definition_quantum.BATH_WEIGHTINGS
+FACE_ERROR = 0.02                                   # _face_error from which on a warning follows
 _INSET = 1e-3                                       # x the element size: temperature points lie this far in the solid
 _TWO_PI = 2.0 * math.pi
 
@@ -140,46 +154,80 @@ def _thickness_message(solver, samples, error) -> list:
 
 
 def _filling(solver, optical, number, samples) -> tuple:
-    """(shift [Hz] of the resonance by the helium in filled volumes, [(level, text)]); (0.0, []) without one."""
+    """(shift [Hz] of the resonance by the helium in filled volumes, faces, [(level, text)]); (0.0, .., []) without one.
+    faces (film elements,): bool, a free surface of a hole that filled by itself and was empty space to the light."""
+    faces = np.zeros(solver.static_space.n_elements, dtype=bool)
     if solver.holes is not None:
         return _hole_shift(solver, optical, number, samples)
     if solver.filled is None:
-        return 0.0, []
+        return 0.0, faces, []
     shift, eps = filling_shift(samples, optical, number, solver.filled.bulk.elements)
     shift /= _TWO_PI
     if eps == samples.eps_helium:
-        return shift, [('info', f'the helium in the filled volumes is part of the light model and lowers the resonance by '
-                                f'about {-shift:.4g} Hz')]
-    return shift, [('warning', 'the light was solved without the helium in the filled volumes, which would lower its '
-                               f'resonance by about {-shift:.4g} Hz: give their objects the material helium_4 (after the solid)')]
+        return shift, faces, [('info', 'the helium in the filled volumes is part of the light model and lowers the '
+                                       f'resonance by about {-shift:.4g} Hz')]
+    return shift, faces, [('warning', 'the light was solved without the helium in the filled volumes, which would '
+                                      f'lower its resonance by about {-shift:.4g} Hz: give their objects the material '
+                                      'helium_4 (after the solid)')]
 
 
 def _hole_shift(solver, optical, number, samples) -> tuple:
     """_filling with hole_filling 'automatic', where the drawing may paint a hole otherwise than it came out."""
-    total, wrong = 0.0, {True: [], False: []}
+    space, hole_of = solver.static_space, solver.holes.hole_of
+    inside, added, outside, opened = 0.0, 0.0, [], []        # added, outside: full, but empty space to the light
     for hole in solver.holes.holes:
         full = solver.holes.is_full(hole)
-        elements = (np.flatnonzero(solver.holes.hole_of == hole.number) if hole.number >= 0 else
-                    solver.filled.bulk.elements[solver.holes.hole_of[solver.filled.bulk.elements] < 0])
+        elements = (np.flatnonzero(hole_of == hole.number) if hole.number >= 0 else
+                    solver.filled.bulk.elements[hole_of[solver.filled.bulk.elements] < 0])
         shift, eps = filling_shift(samples, optical, number, elements)
-        if full:
-            total += shift / _TWO_PI
-        if (eps == samples.eps_helium) != full:
-            wrong[full].append(hole)
+        if full and eps == samples.eps_helium:
+            inside += shift / _TWO_PI
+        elif full:
+            added += shift / _TWO_PI
+            outside.append(hole)
+        elif eps == samples.eps_helium:
+            opened.append(hole)
         if hole.number < 0:                                               # all drawn volumes at once
             break
     messages = []
-    if total and not wrong[True]:
-        messages.append(('info', f'the helium in the full holes is part of the light model and lowers the resonance by about '
-                                 f'{-total:.4g} Hz'))
-    for full, holes in wrong.items():
-        if holes:
-            names = ', '.join(sorted({hole.name for hole in holes}))
-            messages.append(('warning', f"{len(holes)} hole(s) ({names}) are {'full of helium' if full else 'open'} at this "
-                                        f"amount of helium, but the light was solved with {'empty space' if full else 'helium'} "
-                                        f"in them: give their objects the material {'helium_4' if full else 'vacuum'} (after the "
-                                        'solid; what a difference cuts out needs an object of its own)'))
-    return total, messages
+    if inside:
+        messages.append(('info', 'the helium in the full holes is part of the light model and lowers the resonance by '
+                                 f'about {-inside:.4g} Hz'))
+    if outside:
+        messages.append(('info', f'{_named(outside)} full of helium at this amount of helium, the light was solved '
+                                 'with empty space there: the helium lowers the resonance by about '
+                                 f'{-added:.4g} Hz to first order, good to about {_mismatch(samples):.0%} of that. '
+                                 'filling_optical_shift and helium_optical_shift contain it, the solved resonance '
+                                 'does not'))
+    if opened:
+        messages.append(('warning', f'{_named(opened)} open at this amount of helium, but the light was solved with '
+                                    "helium in them: give their objects the material 'vacuum' (after the solid)"))
+    faces = space.free_surface & np.isin(hole_of[space.parent_elements], [hole.number for hole in outside])
+    return inside + added, faces, messages
+
+
+def _named(holes) -> str:
+    return f"{len(holes)} hole(s) ({', '.join(sorted({hole.name for hole in holes}))}) are"
+
+
+def _mismatch(samples) -> float:
+    """Relative change of the squared field at a face by helium in place of the ambient, at most about this."""
+    return samples.eps_helium / samples.eps_ambient - 1.0
+
+
+def _face_error(samples, moved, faces):
+    """Largest relative error (...) of the pull of displacements moved (..., k, q) through the free surfaces `faces`
+    (k,) whose light was solved without the helium behind them: their share of the pull (magnitudes) x _mismatch."""
+    pulls = np.abs(moved) * np.abs(samples.weights * pull_density(samples, closed=True))
+    whole = pulls.sum(axis=(-2, -1))
+    return _mismatch(samples) * pulls[..., faces, :].sum(axis=(-2, -1)) / np.where(whole > 0.0, whole, 1.0)
+
+
+def _face_message(what, error) -> tuple:
+    return ('warning', f'{what} is off by up to about {error:.1%}: it moves free surfaces of full holes, where the '
+                       'light was solved with empty space behind them. The shift by the helium at rest is not '
+                       'affected; for exact rates at one amount of helium draw these holes as objects with the '
+                       'material helium_4')
 
 
 def _signed(amplitude) -> float:
@@ -267,7 +315,10 @@ class FilmOptomechanicalCoupling:
         samples = film_samples(solver, optical, self.optical_mode, self.eps_helium, self.eps_ambient,
                                self.optical_normalisation)
         error = thickness_error(solver, optical, samples, self.effective_index)
-        shift, filling = _filling(solver, optical, self.optical_mode, samples)
+        filling, faces, messages = _filling(solver, optical, self.optical_mode, samples)
+        rest = _on_samples(solver, samples, solver.profile.thickness[:, None])[0]      # mouths: their height
+        layer = complex(forward_pull(samples, rest)).real / _TWO_PI
+        shift = layer + filling
         modes = solve.modes
         shapes = (np.stack([mode.eta for mode in modes], axis=1) if modes
                   else np.zeros((solver.static_space.n_dofs, 0)))
@@ -292,12 +343,22 @@ class FilmOptomechanicalCoupling:
             'film_wave': 'rings' if solver.azimuthal_order == 0 else ('travelling' if forward else self.film_wave),
             'helium_permittivity': samples.eps_helium, 'ambient_permittivity': samples.eps_ambient,
             'film_thickness': float(solver.profile.volume.sum() / solver.part_areas.sum()), 'thickness_error': error,
-            'filling_optical_shift': shift,
+            'filling_optical_shift': filling, 'film_optical_shift': layer, 'helium_optical_shift': shift,
+            'helium_wavelength_shift': -samples.wavelength * shift * _TWO_PI / samples.omega,
             'uniform_g_om': complex(uniform).real, 'rate_column': 'g0' if forward else RATE_COLUMN,
             'dispersive': forward}
         finish_table(table, self, SimpleNamespace(open=True if samples.is_open else None, q_factor=samples.q_factor,
                                                   open_reason=samples.open_reason))
-        self.messages = [*self.messages, *filling, *self._notes(solver, samples, error, references)]
+        self.messages = [*self.messages, *messages, *self._notes(solver, samples, error, references)]
+        self.messages.append(('info', f"the helium at rest shifts the resonance by {shift:.4g} Hz "
+                                      f"({table['helium_wavelength_shift']:+.4g} m) to first order: film {layer:.4g} "
+                                      f'Hz, full holes {filling:.4g} Hz'))
+        if faces.any() and modes:
+            errors = _face_error(samples, at_samples, faces)
+            if errors.max() > FACE_ERROR:
+                worst = int(errors.argmax())
+                self.messages.append(_face_message(f'the pull of film wave {worst + 1} on the light (g_om, g0)',
+                                                   float(errors[worst])))
         table['notes'] = [text for _, text in self.messages]
         self.table = table
         return table
@@ -414,6 +475,17 @@ class OpticalDeformation:
                          f'{solver.helium.density * float(np.abs(self.values).max()):.4g} Pa'),
                 *_thickness_message(solver, self.samples, self.error)]
 
+    def face_messages(self, solver, change) -> list:
+        """Warning where the push moves free surfaces the light does not know (module header); change (n_dofs,) [m]."""
+        self._follow(solver)
+        if solver.holes is None or self._behind.any():                    # result() refuses the latter
+            return []
+        faces = _hole_shift(solver, self._optical, self.optical_mode, self.samples)[1]
+        if not faces.any():
+            return []
+        error = float(_face_error(self.samples, _on_samples(solver, self.samples, change[:, None])[0], faces))
+        return [_face_message(f"the push of the light '{self.name}' on the film", error)] if error > FACE_ERROR else []
+
     def _follow(self, solver) -> None:
         """Sample the light again where holes filled or emptied since."""
         if solver.holes is not None and solver.static_space is not self._space:
@@ -503,6 +575,8 @@ def apply_optical_loads(solver, physics_by_name) -> list:
         messages += load.bind(physics_by_name[load.optical_physics], solver, dark)
     solver.invalidate()
     change = dark.change(solver)
+    for load in solver.optical_loads:
+        messages += load.face_messages(solver, change)
     if dark.switched(solver):
         messages.append(('warning', f'the light changes the state of {dark.switched(solver)} hole(s), full or open: the light '
                                     'itself was solved without that change'))

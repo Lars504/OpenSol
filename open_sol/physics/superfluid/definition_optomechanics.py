@@ -350,8 +350,10 @@ _COUPLING = FeatureType(
         'frequency shift, so g_om and g0 are NaN and a cavity_drive refuses it). rate_over_linewidth = rate / kappa, '
         'single_photon_cooperativity = 4 rate^2 / (kappa Gamma) (inf without optical or mechanical loss). Masses are of the '
         'whole body (x 2 per mirror plane); at azimuthal order m >= 1 those of the travelling wave. Extras uniform_g_om '
-        '[rad/s/m] (the shift per metre of a uniform thickness change), film_wave, helium_permittivity, '
-        'ambient_permittivity, optical_azimuthal_order, mechanical_azimuthal_order, optical_q_factor, notes.'),
+        '[rad/s/m] (the shift per metre of a uniform thickness change, free surfaces of full holes included), '
+        'helium_optical_shift [Hz] and helium_wavelength_shift [m] by all the helium at rest = film_optical_shift + '
+        'filling_optical_shift [Hz] (scalar outputs, see there), film_wave, helium_permittivity, ambient_permittivity, '
+        'optical_azimuthal_order, mechanical_azimuthal_order, optical_q_factor, notes.'),
     apply=_apply_coupling, result=_coupling_result, validate=_validate_coupling, grids=(TRIANGLE_MESH,))
 _DEFORMATION = FeatureType(
     DEFORMATION_FEATURE, 'Deformation by light', 'domain_condition', None, params=_DEFORMATION_PARAMS, result_kind='table',
@@ -367,6 +369,19 @@ _DEFORMATION = FeatureType(
         '(optical_shift = the frequency shift of the resonance by the change of thickness).'),
     apply=_apply_deformation, result=_deformation_result, validate=_validate_deformation, grids=(TRIANGLE_MESH,))
 
+_SHIFT_TEXT = ('optomechanics studies, first optomechanical_coupling: change of the {what} by all the helium at rest '
+               'against the solid without helium [{unit}]{more}')
+SURFACE_SCALARS = AXISYMMETRIC_SCALARS = {
+    'helium_optical_shift': _SHIFT_TEXT.format(
+        what='frequency of the optical resonance', unit='Hz', more=', < 0: lower. First order: the film (pull of the '
+        'light x thickness at rest; at the free surface of a full hole the height of its dip) and the helium inside '
+        'full holes. It does not matter whether these are painted helium_4 or empty in the light model; the film is '
+        'never drawn there. The film part is overstated by about half of thickness_error, that of the holes is good to '
+        'eps_helium - 1, about 6 %'),
+    'helium_wavelength_shift': _SHIFT_TEXT.format(
+        what='vacuum wavelength of the optical resonance', unit='m', more=', > 0: longer (= -wavelength x '
+        'helium_optical_shift / frequency). Sweep the amount of helium to compare it with a measured shift: the light '
+        'is solved again at every value')}
 FEATURES = (MECHANICAL_BATH,)
 AXISYMMETRIC_FEATURES = SURFACE_FEATURES = (_COUPLING, _DEFORMATION)
 AXISYMMETRIC_STUDIES = OPTOMECHANICAL_STUDIES

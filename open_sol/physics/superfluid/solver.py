@@ -385,14 +385,15 @@ class SuperfluidFilmBase(PhysicsSolver):
         values = {'film_area': float(areas.sum()), 'film_volume': float(profile.volume.sum()),
                   'mean_thickness': thickness, 'min_thickness': profile.minimum, 'max_thickness': profile.maximum,
                   'third_sound_speed': float(speed)}
+        shifts = ('helium_optical_shift', 'helium_wavelength_shift')
         if self.holds_volumes:
             values.update(bulk_volume=self.bulk_volume, mouth_slope=float(self.mouth_slopes.max(initial=0.0)))
-            shift = next((coupling.table['filling_optical_shift'] for coupling in self.optomechanical_couplings
-                          if coupling.table is not None), None)
-            if shift is not None:
-                values['filling_optical_shift'] = shift
+            shifts = ('filling_optical_shift', *shifts)
             if self.holes is not None:
                 values.update(self.holes.scalars())
+        table = next((coupling.table for coupling in self.optomechanical_couplings if coupling.table is not None), None)
+        if table is not None:
+            values.update({name: table[name] for name in shifts})
         values.update(self.helium_amounts)
         if self.time_stepper is not None:
             values.update(self.time_stepper.scalars(self))
