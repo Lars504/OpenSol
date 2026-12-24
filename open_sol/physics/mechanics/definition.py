@@ -15,8 +15,6 @@ from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, I
                                      host_real_lu_bytes, solver_item)
 from ...core.monitors import probe_result
 from ...fem.diffusion import cudss_back_end, cudss_diffusion_estimate
-from ...coupling.coupling_term import CouplingTerm
-from ...coupling.index_terms import after_source_step
 from ...fem.object_surfaces import object_facets
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_ORDER_PARAM, DIFFUSION_DIRECT_BACK_ENDS,
                                          axisymmetric_issues, azimuthal_order_issues, azimuthal_order_of,
@@ -40,7 +38,7 @@ from ...solvers.host_direct import factor_label
 from ...solvers.pcg import workspace_bytes
 from . import (definition3d, definition_beam, definition_frame, definition_nonlinear_solid,
                definition_nonlinear_solid3d, definition_plate, definition_shell)
-from .coupling import make_temperature_rise_transform
+from .coupling import SOLID_TIMING_TEXT, heat_to_structure
 from .definition_brillouin import (BRILLOUIN_SCATTERING_FEATURE, brillouin_issues, brillouin_memory_items,
                                    brillouin_time_items)
 from .definition_bloch2d import (BAND_TEMPLATE_2D, bloch_issues_2d, complex_bloch_pencil_2d, periodic_axes_2d,
@@ -2821,17 +2819,13 @@ def _writes_thermal_strain(vctx, coupling_spec):
 
 
 def _create_thermal_strain(ctx, coupling_spec, values, every):
-    """CouplingTerm of heat T into temperature_rise (the transform reads the heat rise in solve precision; 2D or 3D
-    buffer of the material grid's shape). A nonlinear solid needs the rise at the start of its first step (initial
-    transfer) and refuses temperature-dependent constants counted from another temperature than heat's T0."""
-    nonlinear = {physics.name: physics.type for physics in ctx.spec.physics}[coupling_spec.target] in _NONLINEAR_SOLIDS
-    if nonlinear:
+    """coupling.StrainTerm of heat T into temperature_rise (the transform reads the heat rise in solve precision; 2D or
+    3D buffer of the material grid's shape). A nonlinear solid refuses temperature-dependent constants counted from
+    another temperature than heat's T0."""
+    if ctx.spec.physics_by_name(coupling_spec.target).type in _NONLINEAR_SOLIDS:
         ctx.sim.physics[coupling_spec.target].check_stress_free_temperature(
             ctx.sim.physics[coupling_spec.source].T0, f"'{coupling_spec.source}'")
-    return CouplingTerm(coupling_spec.source, 'T', coupling_spec.target, 'temperature_rise',
-                        make_temperature_rise_transform(tuple(ctx.domain.materials.shape), ctx.xp), every=every,
-                        name=coupling_spec.name, after_source_step=after_source_step(ctx, coupling_spec, every),
-                        initial_transfer=nonlinear)
+    return heat_to_structure(ctx, coupling_spec, 'temperature_rise', every)
 
 
 def _validate_thermal_strain(vctx, coupling_spec, values):
@@ -2864,14 +2858,13 @@ HEAT_SOLID_THERMAL_STRAIN = CouplingType(
                 'temperature; the rise in solve precision) into the temperature_rise slot of a '
                 f'{SOLID_TYPE_NAME} (2D heat) or {SOLID_3D_TYPE_NAME} (3D heat), which re-solves with the thermal load '
                 'C alpha dT (alpha_zz: see that property). Window only (the PML ring of the slot reads 0). Stationary: '
-                'after the heat solve; time_dependent: after each heat step. One writer of the slot (a second, or a '
+                'after the heat solve. One writer of the slot (a second, or a '
                 'field_transfer to temperature_rise, is a validation error); temperature_change features add to it. '
                 f'2D optics: with {STRAIN_OPTIC_COUPLING} deformation on, heat_em_thermo_optic on the same EM physics '
                 'drops its (1 + alpha dT) factor (the strain supplies the deformation). '
                 f"A {' or '.join(_NONLINEAR_SOLIDS)} takes the same rise as the thermal strain of its material laws and "
-                'as the temperature of their temperature factors (its reference_temperature must equal T0 then); it '
-                "also reads heat's start state before the first step. In a time_dependent run a tick uses the rise of "
-                'the previous one, interpolated over the step.',
+                'as the temperature of their temperature factors (its reference_temperature must equal T0 then). '
+                + SOLID_TIMING_TEXT,
     create=_create_thermal_strain,
     validate=_validate_thermal_strain,
     writes=_writes_thermal_strain,

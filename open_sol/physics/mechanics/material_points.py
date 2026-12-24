@@ -302,6 +302,7 @@ class TemperatureInput:
         self._coupled = None      # the slot (n_elements,), None before the first transfer
         self._committed = None    # the coupled part the last accepted step ended at (None = 0)
         self._window = None       # (start, end) of the running step
+        self._target = None       # the coupled part it ends at
 
     @property
     def active(self) -> bool:
@@ -325,15 +326,47 @@ class TemperatureInput:
         self._coupled = values
         return changed
 
+    @property
+    def coupled(self) -> bool:
+        """The slot has a value."""
+        return self._coupled is not None
+
+    @property
+    def committed(self):
+        """The coupled part the last accepted step ended at (None = 0; never written in place)."""
+        return self._committed
+
+    @property
+    def behind(self) -> bool:
+        """The slot moved on since the last accepted step."""
+        if self._coupled is None:
+            return False
+        if self._committed is None:
+            return bool(self._coupled.any())
+        return not np.array_equal(self._coupled, self._committed)
+
+    def start_from(self, values) -> None:
+        """The next step starts from the coupled part `values` (None = 0)."""
+        self._committed = values
+
+    def start_at_slot(self) -> None:
+        """The next step starts from the slot's present value (an initial state that holds it)."""
+        self._committed = self._coupled
+
     def open_step(self, start, end) -> None:
-        self._window = (float(start), float(end))
+        """A step to the slot's present value."""
+        self._window, self._target = (float(start), float(end)), self._coupled
+
+    def open_step_to(self, start, end, values) -> None:
+        """A step to the coupled part `values` (None = 0)."""
+        self._window, self._target = (float(start), float(end)), values
 
     def close_step(self) -> None:
-        """The running step was accepted: later steps start from the slot's present value."""
-        self._committed, self._window = self._coupled, None
+        """The running step was accepted: later steps start from the value it ended at."""
+        self._committed, self._window, self._target = self._target, None, None
 
     def reset(self) -> None:
-        self._committed = self._window = None
+        self._committed = self._window = self._target = None
 
     def rise(self, t):
         """(n_elements,) dT at t inside the running step (no step: the slot's value), None without any input."""
@@ -342,12 +375,13 @@ class TemperatureInput:
         total = np.zeros(self.n_elements)
         for values, function in self._features:
             total += values if function is None else values * float(function(t))
+        share, target = 1.0, self._coupled
+        if self._window is not None:
+            start, end = self._window
+            share, target = min(max((t - start) / (end - start), 0.0), 1.0), self._target
         if self._coupled is not None:
-            share = 1.0
-            if self._window is not None:
-                start, end = self._window
-                share = min(max((t - start) / (end - start), 0.0), 1.0)
-            total += share * self._coupled
+            if target is not None:
+                total += share * target
             if share < 1.0 and self._committed is not None:
                 total += (1.0 - share) * self._committed
         return total

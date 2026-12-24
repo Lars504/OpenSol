@@ -8,7 +8,8 @@ the counting: fatigue_laws.py."""
 # CycleFatigue: accumulated quantity Q (equivalent inelastic strain or inelastic work density, element means) at the
 # cycle ends t_k = cycle_start + k cycle_period, linear between the two time steps around each; the change of the last
 # complete cycle goes into the law, its difference to the cycle before says whether the response has settled. Kept per
-# element (or for the one average): the last sample and three cycle ends.
+# element (or for the one average): the last sample and three cycle ends, and the same from before that sample: a
+# repeated time (the last step taken again at the end of a run) replaces the sample and the cycle ends it gave.
 # StressFatigue in time: a signed scalar of the stress of every sample point goes through an online rainflow counter
 # (RainflowDamage), so a history is never stored; the last sample waits outside the counter because a solver may
 # repeat a time (coupled iterations, the flush at the end of a run). Stationary: the solved state S cycled between S
@@ -135,6 +136,7 @@ class CycleFatigue:
     def reset(self) -> None:
         self._time, self._last = 0.0, None   # the last sample (None: the undeformed state, 0, at t = 0)
         self._ends, self._captured = [], 0   # the last three cycle ends, how many there were
+        self._before = None   # (_time, _last, _ends, _captured) before the last sample
 
     def _select(self, physics) -> None:
         volumes = physics.element_volumes()
@@ -152,11 +154,14 @@ class CycleFatigue:
         if self._last is None:
             self._last = np.zeros_like(values)
         if _same_time(t, self._time):
-            self._last = values
-            return
-        if t < self._time:
+            if self._before is None:   # the start state
+                self._last = values
+                return
+            self._time, self._last, self._ends, self._captured = self._before
+        elif t < self._time:
             raise RuntimeError(f"cycle fatigue '{self.name}': the time went back from {self._time:.9g} s to {t:.9g} s "
                                'within one history')
+        self._before = self._time, self._last, self._ends, self._captured
         while True:
             end = self.start + self._captured * self.period
             if end > t and not _same_time(end, t):

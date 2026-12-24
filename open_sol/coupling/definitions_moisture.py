@@ -8,7 +8,8 @@ state is not expressed. One-way: stress acts neither on the diffusion nor on the
 import numpy as np
 
 from ..model.definition_helpers import evaluates_to, merged_materials
-from ..model.schema import TIME_DEPENDENT_STUDY, CouplingType, Issue
+from ..model.schema import CouplingType, Issue
+from ..physics.mechanics.coupling import SOLID_TIMING_TEXT, StrainTerm
 from ..physics.moisture.renderer import CONCENTRATION
 from .coupling_term import CouplingTerm
 from .definitions import HEAT_TYPE_NAME
@@ -44,14 +45,11 @@ def _create_temperature(ctx, coupling_spec, values, every):
 
 
 def _create_swelling(ctx, coupling_spec, values, every):
-    """Nonlinear solids also read the start state of a time-dependent run (their first step begins from it), as with the
-    thermal strain. Not in a stationary study: that would solve the moisture before a coupled temperature arrived."""
-    target = ctx.spec.physics_by_name(coupling_spec.target)
-    return CouplingTerm(coupling_spec.source, CONCENTRATION, coupling_spec.target, _SWELLING_SLOT, _swelling_strain,
-                        every=every, name=coupling_spec.name,
-                        after_source_step=after_source_step(ctx, coupling_spec, every),
-                        initial_transfer=(target.type in NONLINEAR_SOLIDS
-                                          and ctx.study_type == TIME_DEPENDENT_STUDY))
+    """In time as the thermal strain (StrainTerm). Its transfer before the first step reads the start state of the
+    moisture (always transient there: no solve that would need a coupled temperature first)."""
+    return StrainTerm(ctx.sim.runner, coupling_spec.source, CONCENTRATION, coupling_spec.target, _SWELLING_SLOT,
+                      _swelling_strain, every=every, name=coupling_spec.name,
+                      after_source_step=after_source_step(ctx, coupling_spec, every))
 
 
 def _validate_temperature(vctx, coupling_spec, values):
@@ -99,9 +97,9 @@ SWELLING_TYPE = CouplingType(
                 'strain alpha dT. The dry material is the zero of swelling. With heat_solid_thermal_strain on the same '
                 'solid both act together; without it the solid sees swelling alone, whatever the temperature of the '
                 f"moisture physics. Triangle and tetrahedron meshes, one mesh for both physics; "
-                f"{', '.join(LINEAR_SOLIDS)} (not piezoelectric) and {', '.join(NONLINEAR_SOLIDS)}. In a "
-                'time_dependent run the solid sees the end of each runner step, not the parts a climate '
-                'step is cut into; a nonlinear solid the value of the previous runner step, reached linearly. One-way: '
+                f"{', '.join(LINEAR_SOLIDS)} (not piezoelectric) and {', '.join(NONLINEAR_SOLIDS)}. "
+                f'{SOLID_TIMING_TEXT} The solid sees the ends of the steps of the moisture physics, not the parts a '
+                'climate step is cut into. One-way: '
                 'stress does not act on the diffusion, and no vapour pressure in a gap loads the solid.',
     create=_create_swelling,
     validate=_validate_swelling,

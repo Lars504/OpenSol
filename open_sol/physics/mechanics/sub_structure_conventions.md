@@ -987,8 +987,12 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   axis: penalties, cohesive zone). Planar needs c13, c23, c33 too (stress_zz), unlike solid_mechanics' plane strain. No
   shear_modulus / bulk_modulus route (`definition_common.CIJ_ONLY`).
 - Stationary with a slot that changed after a solve starts again from the reference state (the answer depends on the last
-  temperature only). time_dependent: the slot of the last tick, linear over the step, one step behind heat;
-  heat_solid_thermal_strain is an initial transfer for these targets only.
+  temperature only). time_dependent: the slot of the last tick, linear over the step, one step behind heat; the state
+  dynamics start from holds the slot's value. A quasi_static run ends with `_solve_last_step`
+  (`final_temperature.FinalTemperature`): the last step again from the state at its start (`_step_start`), in two
+  halves, to the temperature it first ended at and on to the final one (reasons in the header of
+  `nonlinear_solid.py`). New state that an accepted increment changes must be restored there: `_u` and `_history` are
+  replaced, never written in place (keep it so), contacts and interfaces are copied by their attributes (`_held`).
 - Laws of both kinematics in one body share the weak form int P : grad du; a small-strain law is not objective, so
   `_commit` warns above ROTATION_LIMIT in a mixed body.
 - `strain_*` outputs are total (thermal part included), `inelastic_work_density` counts the energy stored by kinematic
@@ -1187,12 +1191,16 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   loads) into the end vectors, the shown state and `solution_state`. Whatever recovers N or M must subtract them
   (`ends = K u - f` does); a mode shape shows none.
 - An injection marks `temperature.changed`, not `_dirty`: the stiffness and its factor stay.
-- Time runs of heat -> beam, frame, plate, shell (heat_beam_thermal_strain, heat_layered_thermal_strain; one term
-  `coupling.HeatToStructure`): one transfer before the first step; every step takes the temperature at its start (one
-  coupling interval old). `dt_limit` is finite, so the runner's flush does not step the structure: the term's own
-  `flush` has a quasi_static target solve its last step again and replace its samples (mixin
+- Time runs of heat -> beam, frame, plate, shell and all solids, and of moisture -> solids (heat_beam_, heat_layered_,
+  heat_solid_thermal_strain, moisture_solid_swelling; one term `coupling.StrainTerm`): one transfer before the first
+  step. Targets that step in time (beam, frame, plate, shell, nonlinear solids) take the temperature at the start of
+  each step (one coupling interval old). Their `dt_limit` is finite, so the runner's flush does not step them: the
+  term's own `flush` has a quasi_static target solve its last step again and replace its samples (mixin
   `final_temperature.FinalTemperature`); steps with inertia never do. A new target type takes the mixin and says in
-  `_temperature_changed` when a solve is due; other loads injected at the flush alone start no solve.
+  `_temperature_changed` when a solve is due; other loads injected at the flush alone start no solve. Linear solids
+  without inertia (`dt_limit` inf) solve at every tick with the value of that time and again in the runner's flush; the
+  term re-solves them only when the source changed after that. Self-tests `selftests_thermal_timing.py`,
+  `laminate_heat_in_time`, `line_thermal_heat`.
 - alpha arrays are optional (allocated when a material sets `alpha`): read them through `material_cells`, 0 otherwise.
   Frames refuse unequal alpha_xx, alpha_yy, alpha_zz on a member.
 
