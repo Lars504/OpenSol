@@ -127,10 +127,12 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   (`_held_row_block`, the reactions' rows; `reaction` refuses a mask over free dofs): a new reader of K rows or K u
   extends that block or rebuilds from the stencil, never re-keeps the full operator (one value array per entry).
 
-## Mirror planes (feature symmetry, both types)
+## Mirror planes (feature symmetry, the linear and the nonlinear solids)
 - `symmetry` (`definition_common.SYMMETRY_FEATURE`) = the Roller apply / result whose faces are model mirror planes
   (s = +1). It is in `SUPPORT_FEATURES` and `ROLLER_FEATURES`: code testing `feature.type == 'roller'` for the normal
   hold tests ROLLER_FEATURES instead.
+- Nonlinear solids: `definition_nonlinear_solid.symmetry_feature` / `mirror_rules` for both types; field parities in
+  their FIELD_INFOS (a new signed output needs one, or unfolding raises). Contact does not see the mirror image.
 - Validation (`definition_common.symmetry_issues`): errors for piezoelectric, materials failing
   `mirror_violation`, uniform shear initial stress with a normal index; 2D generalized plane strain bending terms
   across the plane, a 3D optomechanical_coupling with em_fdfd_bor optics (ring sampling: em_fdfd_3d optics take half /
@@ -144,7 +146,15 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   `mirror_faces(ctx.spec)`;
   BrillouinDrive's mirror_factor likewise). Parity sectors raise (no odd solid feature). A vented squeeze-film rim on
   a plane raises in `_vent_edges`.
-- Axis: `AXIS_UNFOLD_TYPES['solid_mechanics']` +1 is right for every renderer field at azimuthal_order 0.
+- Axis: `AXIS_UNFOLD_TYPES` +1 is right for every renderer field of `solid_mechanics` at azimuthal_order 0 and of
+  `nonlinear_solid`.
+- Loads, supports and springs on objects act on the surface only (`object_surfaces.py`, all four solids): facets inside
+  an absorbing layer, on a periodic side, the axis or a mirror plane of the whole model (`core.mirror.mirror_faces`:
+  whichever physics makes it, in any feature order) are cuts through the body and dropped; none left raises. A new
+  feature on object outlines takes its facets from `selected_facets` (outer faces whole) or `object_facets`, and its
+  type joins `definition_object_surfaces.OBJECT_SURFACE_FEATURES`. A Roller face is no mirror and stays surface:
+  `roller_cut_issues` warns where the solid part of a selected object has a width on it. The films, contacts, electrodes
+  and reduced-model interfaces still take the whole outline (slide film with face_normals any drags on the cut too).
 
 ## Anisotropic stiffness (`stiffness.py`, c_ij entries)
 - Voigt conventions, the Lame fallback per component and the formulations: `stiffness.py` header; which entry
@@ -562,11 +572,7 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   tractions, applied only on edges with the solid on exactly one side, with the undeformed normal. A rule that asks where
   a load acts reads `solver.loaded_edges()`, not `_tractions`. On an outer face both meshes turn it into a traction.
   `fixed`, `displacement` and `boundary_load` take object outlines on triangles only (`_tensor_outline_issues`);
-  `surface_edges` drops the edges inside an absorbing ring and on every cut through the body: periodic sides, the axis
-  and the mirror planes of the whole model (`core.mirror.mirror_faces`: whichever physics makes them, in any feature
-  order; a Roller face is no mirror and stays surface); a new outline feature takes its edges from
-  `definition._outline_edges`. Tractions act on interior edges too. Object faces on tetrahedra, `spring_support` and the
-  nonlinear solids still take the whole outline, cuts included.
+  which part of an outline they act on: "Mirror planes". Tractions act on interior edges too.
 - Elastic PML ring (`pml2d.py` header): eigenfrequency and frequency_response, one stretch at 2 pi target_frequency in
   both (a sweep's reference: validation infos / warns on the reflection R^(f_min / target) below it). Every pencil
   term of the ring is stretched through `ElasticFEMSystem.stretch_arguments` (K via `_pencil_stiffness`, K_sigma,

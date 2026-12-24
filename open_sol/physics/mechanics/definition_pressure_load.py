@@ -5,8 +5,9 @@ from ...core.constants import TETRAHEDRON_MESH
 from ...model.schema import FeatureType, Param, feature_path, refusal_issue
 from .constitutive import HYPERELASTIC
 from .definition_common import _solid_settings
-from .definition_interface_layer import _facets
 from .definition_material_laws import used_laws
+from .definition_object_surfaces import CUT_TEXT
+from .object_surfaces import selected_facets
 from .pressure_load import SMALL_STRAIN_CONSEQUENCE
 
 PRESSURE_FEATURE = 'pressure_load'
@@ -31,7 +32,7 @@ _PARAMS = (
 
 def _apply(ctx, solver, feature_spec, values, selection):
     from .definition_nonlinear_solid import _time_function   # definition_nonlinear_solid imports this module
-    return solver.add_pressure_load(feature_spec.name, _facets(ctx, feature_spec.selection),
+    return solver.add_pressure_load(feature_spec.name, selected_facets(ctx, solver, selection),
                                     _time_function(ctx, values['pressure']), follows=values['surface'] == _DEFORMED)
 
 
@@ -65,7 +66,8 @@ def pressure_load_feature(grid) -> FeatureType:
                 'stretches, such as gas in an inflating part.',
         description='Traction -p n on the surface facets of the selection: outer faces beside the solid, object '
                     'outlines (an object with youngs_modulus 0 that stands for a cavity works too); facets between two '
-                    'solid elements are skipped with a warning. On the deformed surface the load stiffness enters '
+                    'solid elements are skipped with a warning. '
+                    f'{CUT_TEXT} On the deformed surface the load stiffness enters '
                     'Newton; its unsymmetric part, which vanishes unless the rim of the loaded surface is free to '
                     'move, costs a few extra back substitutions per iteration. The load is applied by its value: a '
                     'solve at a pressure beyond the buckling or ballooning point of the body fails or jumps to '

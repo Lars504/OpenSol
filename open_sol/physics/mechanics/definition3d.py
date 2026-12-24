@@ -72,6 +72,8 @@ from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALL
 from .definition_frequency_response import ADMITTANCE_FEATURE, FREQUENCY_RESPONSE_STUDY, frequency_response_issues
 from .definition_interface_layer import (SPRING_FEATURE, elastic_layer_feature, spring_held, spring_support_feature,
                                          with_interface_layers)
+from .definition_object_surfaces import CUT_TEXT, roller_cut_issues
+from .object_surfaces import object_facets
 from .definition_iterative_solid import (iterative_issues, iterative_memory, iterative_size_issues, iterative_solid,
                                          iterative_steps, iterative_time)
 from .definition_ports3d import WAVEGUIDE_PORT_FEATURES, waveguide_port_time
@@ -333,7 +335,8 @@ _SUPPORT_RESULT_TEXT = (
     'power the support delivers to the solid.')
 _SUPPORT_RESULT_REF = 'Result: the reaction table, as fixed.'
 _FACE_ONLY_TEXT = ('Outer faces and, on tetrahedra, domain objects (their interface and outer boundary faces; a tensor '
-                   'mesh refuses objects: use Fixed (domain)); every node of the faces, edges and corners included.')
+                   'mesh refuses objects: use Fixed (domain)); every node of the faces, edges and corners included. '
+                   + CUT_TEXT)
 _OUTER_FACES_TEXT = ('Outer faces only (on an object boundary use Fixed (domain)); every node of the face, edges and '
                      'corners included.')
 
@@ -346,10 +349,10 @@ def _support(solver, feature_spec, masks):
 
 
 def _hold_selection(ctx, solver, selection, **components):
-    """Held dof masks of the selected outer faces and (tetrahedra) the interface faces of the selected objects."""
+    """Held dof masks of the selected outer faces and (tetrahedra) the surface part of the selected objects' faces."""
     masks = [solver.hold_face(face, **components) for face in selection.outer_faces]
     if selection.objects:
-        masks.append(solver.hold_faces(ctx.boundary_faces(selection.objects), **components))
+        masks.append(solver.hold_faces(object_facets(ctx, solver, selection.objects), **components))
     return masks
 
 
@@ -399,7 +402,7 @@ def _apply_boundary_load(ctx, solver, feature_spec, values, selection):
     """Traction and pressure on the selected outer faces and (tetrahedra) object interface faces; follows a reused sweep
     build (a change is added on the same faces arrays: the FEM solver merges it into their entry). An outer face is
     flat, so its pressure p is the traction -p along the face's outward axis on every mesh kind."""
-    object_faces = ctx.boundary_faces(selection.objects) if selection.objects else None   # tetrahedra only
+    object_faces = object_facets(ctx, solver, selection.objects) if selection.objects else None   # tetrahedra only
 
     def add_load(t_x, t_y, t_z, pressure):
         for face in selection.outer_faces:
@@ -894,7 +897,7 @@ def _pml_issues(vctx, physics_spec, settings_values, path, tetrahedra):
 
 
 _FACE_FEATURES = ('fixed', 'roller', 'displacement', 'boundary_load', 'electrode', _SQUEEZE_FILM,
-                  SLIDE_FILM)   # on outer faces
+                  SLIDE_FILM, SPRING_FEATURE)   # on outer faces
 _OPTOMECHANICAL_FEATURE = 'optomechanical_coupling'   # = definition_optomechanics._FEATURE
 _RING_OPTICS_TYPE = 'em_fdfd_bor'   # optics whose overlap samples whole rings of the 3D solid (optomechanics_fem)
 
@@ -1086,6 +1089,7 @@ def _validate_solid_3d_rules(vctx, physics_spec, settings_values, path, tetrahed
     own_mirrors = feature_mirror_faces(vctx.spec, physics_spec)   # its symmetry faces (model mirror planes)
     issues.extend(own_mirror_face_conflicts(vctx, physics_spec, _FACE_FEATURES, own_mirrors))
     issues.extend(model_mirror_issues(vctx, physics_spec, path, FACES_3D))
+    issues.extend(roller_cut_issues(vctx, physics_spec))
     issues.extend(_electrode_edge_issues(vctx, physics_spec, settings_values, path))
     issues.extend(_squeeze_film_issues(vctx, physics_spec, settings_values, tetrahedra))
     issues.extend(_linear_type_issues(vctx, physics_spec, settings_values, path, tetrahedra))
@@ -2541,7 +2545,7 @@ _FEATURES = (
                             'pressure skips those faces and is a build error with no other; a tensor mesh refuses '
                             'objects). On curved elements (geometry_order 2, quadratic) the normal and area are those '
                             'of the curved face at every point. Several add; on a held component it only enters the '
-                            'reaction.',
+                            f'reaction. {CUT_TEXT}',
                 apply=_apply_boundary_load, grids=_GRIDS),
     FeatureType('body_force', 'Body force', 'domain_condition', 'domain',
                 params=timed(following((Param('f_x', 'float', 0.0, label='Body force x', unit='N/m^3',

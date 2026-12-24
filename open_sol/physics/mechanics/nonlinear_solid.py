@@ -90,29 +90,31 @@ LINE_SEARCH_BISECTIONS = 8     # bisections of a Newton update that overshoots t
 LINE_SEARCH_CURVATURE = 0.5    # |phi'(alpha)| / |phi'(0)| at which a line-search point is kept (header)
 SOURCE_SLOTS = ('temperature_rise', 'swelling_strain')
 
+# parities: the even mirror of the displacement on a model mirror plane and across the axis (core.mirror), shear xy as
+# axial_z
 FIELD_INFOS = {info.name: info for info in (
     FieldInfo('u_abs', 'Displacement magnitude', unit='m', primary=True),
-    FieldInfo('u_x', 'Displacement x', unit='m', signed=True, cmap='RdBu_r'),
-    FieldInfo('u_y', 'Displacement y', unit='m', signed=True, cmap='RdBu_r'),
-    FieldInfo('v_x', 'Velocity x', unit='m/s', signed=True, cmap='RdBu_r'),
-    FieldInfo('v_y', 'Velocity y', unit='m/s', signed=True, cmap='RdBu_r'),
-    FieldInfo('stress_xx', 'Cauchy stress xx', unit='Pa', signed=True, cmap='RdBu_r'),
-    FieldInfo('stress_yy', 'Cauchy stress yy', unit='Pa', signed=True, cmap='RdBu_r'),
-    FieldInfo('stress_xy', 'Cauchy stress xy', unit='Pa', signed=True, cmap='RdBu_r'),
-    FieldInfo('stress_zz', 'Cauchy stress zz', unit='Pa', signed=True, cmap='RdBu_r'),
+    FieldInfo('u_x', 'Displacement x', unit='m', signed=True, cmap='RdBu_r', parity='polar_x'),
+    FieldInfo('u_y', 'Displacement y', unit='m', signed=True, cmap='RdBu_r', parity='polar_y'),
+    FieldInfo('v_x', 'Velocity x', unit='m/s', signed=True, cmap='RdBu_r', parity='polar_x'),
+    FieldInfo('v_y', 'Velocity y', unit='m/s', signed=True, cmap='RdBu_r', parity='polar_y'),
+    FieldInfo('stress_xx', 'Cauchy stress xx', unit='Pa', signed=True, cmap='RdBu_r', parity='even'),
+    FieldInfo('stress_yy', 'Cauchy stress yy', unit='Pa', signed=True, cmap='RdBu_r', parity='even'),
+    FieldInfo('stress_xy', 'Cauchy stress xy', unit='Pa', signed=True, cmap='RdBu_r', parity='axial_z'),
+    FieldInfo('stress_zz', 'Cauchy stress zz', unit='Pa', signed=True, cmap='RdBu_r', parity='even'),
     FieldInfo('von_mises', 'von Mises stress', unit='Pa', cmap='inferno'),
-    FieldInfo('pressure', 'Pressure', unit='Pa', signed=True, cmap='RdBu_r'),
+    FieldInfo('pressure', 'Pressure', unit='Pa', signed=True, cmap='RdBu_r', parity='even'),
     *measure_field_infos(2, pressure=False).values(),   # derived from the stress_* outputs at every read
-    FieldInfo('strain_xx', 'Strain xx', unit='1', signed=True, cmap='RdBu_r'),
-    FieldInfo('strain_yy', 'Strain yy', unit='1', signed=True, cmap='RdBu_r'),
-    FieldInfo('strain_xy', 'Strain xy', unit='1', signed=True, cmap='RdBu_r'),
-    FieldInfo('strain_zz', 'Strain zz', unit='1', signed=True, cmap='RdBu_r'),
+    FieldInfo('strain_xx', 'Strain xx', unit='1', signed=True, cmap='RdBu_r', parity='even'),
+    FieldInfo('strain_yy', 'Strain yy', unit='1', signed=True, cmap='RdBu_r', parity='even'),
+    FieldInfo('strain_xy', 'Strain xy', unit='1', signed=True, cmap='RdBu_r', parity='axial_z'),
+    FieldInfo('strain_zz', 'Strain zz', unit='1', signed=True, cmap='RdBu_r', parity='even'),
     FieldInfo('equivalent_plastic_strain', 'Equivalent plastic strain', unit='1', cmap='inferno'),
     FieldInfo('equivalent_creep_strain', 'Equivalent creep strain', unit='1', cmap='inferno'),
     FieldInfo('equivalent_inelastic_strain', 'Equivalent inelastic strain', unit='1', cmap='inferno'),
     FieldInfo('inelastic_work_density', 'Inelastic work density', unit='J/m^3', cmap='inferno'),
     FieldInfo('degree_of_cure', 'Degree of cure', unit='1'),
-    FieldInfo('temperature_rise', 'Temperature change', unit='K', signed=True, cmap='RdBu_r'),
+    FieldInfo('temperature_rise', 'Temperature change', unit='K', signed=True, cmap='RdBu_r', parity='even'),
 )}
 NODAL_OUTPUTS = ('u_abs', 'u_x', 'u_y', 'v_x', 'v_y')
 ELEMENT_OUTPUTS = tuple(name for name in FIELD_INFOS   # an axis (principal direction) has no mean
