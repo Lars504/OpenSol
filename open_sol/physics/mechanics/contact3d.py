@@ -1,10 +1,11 @@
-"""Rigid-plane contact of the 3D nonlinear solid (nonlinear_solid3d.py), optionally with Coulomb friction, and the
+"""Rigid-obstacle contact of the 3D nonlinear solid (nonlinear_solid3d.py), optionally with Coulomb friction, and the
 vector return map both 3D contacts use (coulomb_return_3d): contact.RigidPlaneContact on the outer faces of a
-tetrahedron mesh, one contact point per face node (P1 corners; P2 corners and edge nodes) with lumped area weights, the
-plane through a point with an outward unit normal (towards the solid), moved by motion(t) -> (dx, dy, dz) [m]. Gap,
-penalty / augmented-Lagrangian pressure, rounds and accept are the 2D class's contact protocol (dimension-free planes;
-disc / bore shapes are refused there for 3D normals); the binding, the friction terms and the result row are 3D. Between
-two deformable bodies: contact_pair3d.py. Host numpy."""
+tetrahedron mesh, one contact point per face node (P1 corners; P2 corners and edge nodes) with lumped area weights,
+against a plane through a point with an outward unit normal (towards the solid) or a sphere, socket, cylinder or bore
+(round_obstacles3d.py) about a point, moved by motion(t) -> (dx, dy, dz) [m]. Penalty / augmented-Lagrangian pressure,
+rounds and accept are the 2D class's contact protocol (without friction its planes too, dimension-free); the binding,
+the round shapes, the friction terms and the result row are 3D. Between two deformable bodies: contact_pair3d.py. Host
+numpy."""
 # Lumped weights per face (area A): P1 A / 3 per corner; P2 A / 12 per corner and A / 4 per edge node (the consistent
 # int N_a dA would give the P2 corners 0: inert corners leave the contact front unconstrained, as the 2D header notes
 # for Gauss points). eps per node = penalty_factor x E_max / h, h the mean over the contact faces at the node of the
@@ -22,7 +23,9 @@ two deformable bodies: contact_pair3d.py. Host numpy."""
 # (I - e e^T); -dq / dw = eps_T D. The frozen bound makes q the gradient of a potential of w, so the tangent m_a [act
 # eps n n^T + eps_T P D P] is exact, symmetric and positive semidefinite, slipping points included: Newton stays
 # quadratic and the symmetric factorisation stays valid. The dependence of b on the pressure, whose tangent would be
-# unsymmetric, is settled by the owner's rounds (a fixed point, linear convergence).
+# unsymmetric, is settled by the owner's rounds (a fixed point, linear convergence). Round obstacles: the same map on the
+# slip vector w of round_obstacles3d with force J^T q, tangent + eps_T J^T D J - d2(q . w) / dy2 (symmetric, indefinite
+# with the pressure's -p H_g: `curved`); 'traction' and `tangential` are then q in the coordinates of w.
 import math
 
 import numpy as np
@@ -31,6 +34,7 @@ from ...fem.assembly3d import face_areas_3d
 from ...fem.elasticity3d import COMPONENTS, vector_dofs_3d
 from ...fem.fixed_pattern import scatter_add
 from .contact import RigidPlaneContact
+from .round_obstacles3d import CONTACT_SHAPES_3D, ROUND_SHAPES, RadialFrame, slip_class
 
 CONTACT_TABLE_COLUMNS_3D = ('feature', 'F_x', 'F_y', 'F_z', 'F_n', 'gap_min', 'pressure_max', 'contact_area', 'F_t',
                             'stick_area')
@@ -51,18 +55,28 @@ def coulomb_return_3d(slip, multipliers, penalty, bound) -> tuple:
 
 
 class RigidPlaneContact3D(RigidPlaneContact):
-    """One 3D rigid_contact feature on mesh faces (`faces`); see the module docstring. bind(full, solid, youngs_max)
-    places the points on the full-mesh map before every assembly."""
+    """One 3D rigid_contact feature on mesh faces (`faces`); see the module docstring. shape (CONTACT_SHAPES_3D): a round
+    one needs its radius [m] about `point`, cylinder / bore a direction `axis` (normal unused). bind(full, solid,
+    youngs_max) places the points on the full-mesh map before every assembly."""
+
+    shapes = CONTACT_SHAPES_3D
 
     def __init__(self, name, faces, point, normal, motion, penalty_factor, method, friction=0.0,
-                 tangential_factor=1.0):
+                 tangential_factor=1.0, shape='plane', radius=None, axis=None):
         faces = np.unique(np.asarray(faces, dtype=np.int64))
         if not faces.size:
             raise ValueError(f"contact '{name}': its selection has no mesh face")
         if np.size(point) != 3 or np.size(normal) != 3:
             raise ValueError(f"contact '{name}': point and normal need 3 components, got {point!r}, {normal!r}")
         super().__init__(name, faces, point, normal, motion, penalty_factor, method, friction=friction,
-                         tangential_factor=tangential_factor)
+                         tangential_factor=tangential_factor, shape=shape, radius=radius)
+        self.axis = None
+        if self.curved and ROUND_SHAPES[shape][1]:
+            direction = np.asarray((0.0, 0.0, 0.0) if axis is None else axis, dtype=np.float64)
+            length = float(np.linalg.norm(direction))
+            if direction.shape != (COMPONENTS,) or not (math.isfinite(length) and length > 0.0):
+                raise ValueError(f"contact '{name}': a {shape} needs a finite nonzero axis (3 components), got {axis!r}")
+            self.axis = direction / length
         self.faces = self.edges
         self.areas = None
 
@@ -99,7 +113,11 @@ class RigidPlaneContact3D(RigidPlaneContact):
         self.multipliers = np.zeros(weights.shape)                                   # lambda_N
         self.tangential = np.zeros(weights.shape + ((COMPONENTS,) if self.friction > 0.0 else ()))   # lambda_T
         self.bound_pressure = np.zeros(weights.shape)                                # pbar of the friction bound
-        self.committed_s = self._in_plane(self.reference - self.point)[1] if self.friction > 0.0 else None   # y_n
+        self.committed_s = None   # y_n of a plane, the committed measure of a round shape's slip
+        if self.friction > 0.0:
+            start = self.reference - self.point
+            self.committed_s = (slip_class(self.shape).start(start, self.radius, self.axis) if self.curved
+                                else self._in_plane(start)[1])
         self.n_dofs = full.n_dofs
         self.state = None
 
@@ -113,12 +131,80 @@ class RigidPlaneContact3D(RigidPlaneContact):
         gap = relative @ self.normal
         return gap, relative - gap[..., None] * self.normal
 
+    def _origin(self, t, motion_scale) -> np.ndarray:
+        return self.point + (motion_scale * np.asarray(self.motion(t), dtype=np.float64) if motion_scale else 0.0)
+
+    def gap(self, displacement, t, motion_scale=1.0) -> np.ndarray:
+        if not self.curved:
+            return super().gap(displacement, t, motion_scale)
+        relative = self._current(displacement) - self._origin(t, motion_scale)
+        return ROUND_SHAPES[self.shape][0] * (RadialFrame(relative, self.radius, self.axis).rho - self.radius)
+
+    def _evaluate_round(self, displacement, t, n_vector, motion_scale) -> tuple:
+        """evaluate of a round shape; the record adds 'friction' (k, r, 3), the friction traction on the solid (None
+        without friction)."""
+        sign = ROUND_SHAPES[self.shape][0]
+        relative = self._current(displacement) - self._origin(t, motion_scale)
+        frame = RadialFrame(relative, self.radius, self.axis)
+        gap = sign * (frame.rho - self.radius)
+        trial = (self.multipliers if self.augmented else 0.0) - self.penalty * gap
+        pressure, active = np.maximum(trial, 0.0), trial > 0.0
+        weights = self.weights
+        surface = (sign * pressure)[..., None] * frame.normal
+        slip = friction = stiffness = None
+        traction, stick, loaded = np.zeros_like(pressure), np.zeros(pressure.shape, dtype=bool), active
+        committed = self.committed_s
+        if self.friction > 0.0:
+            slip = slip_class(self.shape)(relative, committed, self.radius, self.axis)
+            bound = self.friction * self.bound_pressure
+            slip.check(bound > 0.0, self.name)
+            traction, stick, stiffness = coulomb_return_3d(slip.slip(), self.tangential, self.tangential_penalty, bound)
+            friction = slip.pull(traction)
+            surface = surface + friction
+            loaded = active | (bound > 0.0)
+        local_force = weights[..., None] * surface
+        force = np.zeros(n_vector)
+        scatter_add(force, self.group_dofs, local_force.reshape(len(local_force), -1))
+
+        def tangent():
+            rows = np.flatnonzero(loaded.any(axis=1))
+            touched = RadialFrame(relative[rows], self.radius, self.axis)
+            normal = touched.normal
+            node = (np.where(active, self.penalty, 0.0)[rows][..., None, None] * normal[..., :, None]
+                    * normal[..., None, :]
+                    - (sign * pressure[rows] / touched.rho)[..., None, None] * touched.tangent_projector())
+            if self.friction > 0.0:
+                part = slip_class(self.shape)(relative[rows], committed[rows], self.radius, self.axis)
+                jacobian = part.jacobian()
+                node = node + (self.tangential_penalty[rows][..., None, None]
+                               * (np.swapaxes(jacobian, -1, -2) @ stiffness[rows] @ jacobian)
+                               - part.hessian(traction[rows]))
+            node = weights[rows][..., None, None] * node
+            width = COMPONENTS * gap.shape[1]
+            return [(rows, np.einsum('kade,ab->kadbe', node, np.eye(gap.shape[1])).reshape(len(rows), width, width))]
+
+        record = {'gap': gap, 'pressure': pressure, 'traction': traction, 'stick': stick,
+                  's': None if slip is None else slip.measure, 'friction': friction,
+                  'total': local_force.reshape(-1, COMPONENTS).sum(axis=0)}
+        return force, tangent, record
+
+    def accept(self, record) -> None:
+        """The 2D class's accept; a round shape carries lambda_T to the tangent plane of the new position."""
+        carried = None
+        if self.curved and self.friction > 0.0:
+            carried = slip_class(self.shape).carry(record['traction'], self.committed_s, record['s'])
+        super().accept(record)
+        if carried is not None:
+            self.tangential = carried
+
     def evaluate(self, displacement, t, n_vector, motion_scale=1.0) -> tuple:
-        """The contact protocol's evaluate; without friction the 2D class's, with it the vector return map (module
-        header): record 'traction' (k, r, 3) and 's' (k, r, 3) are vectors in the plane."""
+        """The contact protocol's evaluate; a plane without friction the 2D class's, with it the vector return map
+        (module header): record 'traction' (k, r, 3) and 's' (k, r, 3) are vectors in the plane."""
+        if self.curved:
+            return self._evaluate_round(displacement, t, n_vector, motion_scale)
         if not self.friction > 0.0:
             return super().evaluate(displacement, t, n_vector, motion_scale)
-        origin = self.point + (motion_scale * np.asarray(self.motion(t), dtype=np.float64) if motion_scale else 0.0)
+        origin = self._origin(t, motion_scale)
         gap, position = self._in_plane(self._current(displacement) - origin)
         trial = (self.multipliers if self.augmented else 0.0) - self.penalty * gap
         pressure, active = np.maximum(trial, 0.0), trial > 0.0
@@ -156,8 +242,9 @@ class RigidPlaneContact3D(RigidPlaneContact):
         return np.where(share > 0.0, numerator / np.where(share > 0.0, share, 1.0), 0.0)
 
     def table_row(self) -> list:
-        """CONTACT_TABLE_COLUMNS_3D of the last converged state: the plane's force on the solid [N], its normal part F_n
-        and the size F_t of its in-plane (friction) part, pressure_max the recovered corner pressure [Pa], contact_area
+        """CONTACT_TABLE_COLUMNS_3D of the last converged state: the obstacle's force on the solid [N], its normal
+        part F_n and the size F_t of its in-plane (friction) part (round shapes: the sums of the normal and friction forces of
+        the points, whose directions differ), pressure_max the recovered corner pressure [Pa], contact_area
         / stick_area the active / sticking lumped area [m^2]."""
         if self.state is None:
             raise RuntimeError(f"contact '{self.name}': no converged solve yet")
@@ -165,7 +252,15 @@ class RigidPlaneContact3D(RigidPlaneContact):
         corner_pressures = self._corner_pressures(pressure)
         active = pressure > 0.0
         active[:, :3] |= corner_pressures[self.local[:, :3]] > 0.0   # P2 corners carried by their edge nodes
-        return [self.name, float(total[0]), float(total[1]), float(total[2]), float(total @ self.normal),
+        if self.curved:
+            normal_force = float(np.sum(self.weights * pressure))
+            friction_force = (float(np.sum(self.weights * np.linalg.norm(self.state['friction'], axis=-1)))
+                              if self.friction > 0.0 else 0.0)
+        else:
+            normal_force = float(total @ self.normal)
+            friction_force = (float(np.linalg.norm(total - (total @ self.normal) * self.normal))
+                              if self.friction > 0.0 else 0.0)
+        return [self.name, float(total[0]), float(total[1]), float(total[2]), normal_force,
                 float(gap.min()), float(corner_pressures.max(initial=0.0)), float(self.weights[active].sum()),
-                float(np.linalg.norm(total - (total @ self.normal) * self.normal)) if self.friction > 0.0 else 0.0,
+                friction_force,
                 float(self.weights[(pressure > 0.0) & self.state['stick']].sum())]

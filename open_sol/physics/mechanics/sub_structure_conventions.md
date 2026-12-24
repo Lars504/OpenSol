@@ -998,13 +998,18 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - 3D contact points are the face nodes with lumped area weights (P2: A / 12 corners, A / 4 edge nodes, not the
   consistent 0 / A / 3: inert corners would leave the front unconstrained); pressure_max is the recovered corner
   pressure, so the P2 corner / edge split never reads as an oscillation.
-- 3D contact follows the 2D contact protocol: `RigidPlaneContact3D` (contact3d.py; disc / bore are 2D only) and
+- 3D contact follows the 2D contact protocol: `RigidPlaneContact3D` (contact3d.py, planes and round shapes) and
   `MortarContactPair3D` (contact_pair3d.py, search and clipping in contact_search3d.py; `groups` = the pair blocks, then
   the slave-vertex rows by width). `groups` hold SCALAR dofs (block 3; 2D: vector dofs), blocks are 3 r wide; springs
   and interface layers on the `contacts` list follow the same rule (interface_terms). A pair makes the pattern come from
   all groups (`coupling_groups`) and lets `set_extra_groups` rebuild it. Features: definition_contact3d.
 - 3D friction is a vector return map (`coulomb_return_3d`, frozen bound): its tangent is symmetric in slip too (D = (b /
   |q_trial|)(I - e e^T)), so no unsymmetric factorisation; the pressure dependence of the bound stays with the rounds.
+- 3D round obstacles (`round_obstacles3d.py`: sphere, socket, cylinder, bore): the friction force is J^T q of a slip
+  vector w(y), never a traction projected afterwards: only the gradient of a potential of w keeps the tangent symmetric.
+  `accept` carries lambda_T to the new tangent plane; `tangential` and the record's 'traction' are in the coordinates
+  of w ('friction' is the vector on the solid). A pressed point beyond a quarter turn round a sphere in one increment is
+  a step cut (ContactSearchStale). F_n / F_t of round shapes are sums of nodal sizes, of a plane the parts of the sum.
 - 3D pairs: multipliers sit on the slave face VERTICES (linear hats) for P1 and P2, and the mean gap divides by the
   COVERED weight, not the lumped one: a partly covered vertex keeps the pressure of its covered part (2D switches such
   nodes off). Slip and friction vectors live in the master's reference tangent plane; `accept` carries lambda_T over.

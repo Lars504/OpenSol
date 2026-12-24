@@ -7,8 +7,8 @@ Newton solves (augmented Lagrangian, the owner's loop); traction p grad g + q gr
 traction along the obstacle coordinate s. eps = penalty_factor x E_max / h (h the mean length of the contact edges at
 the node), eps_T = tangential_factor x eps. Also the contact protocol both contact classes (this one and
 contact_pair.MortarContactPair) follow, and ContactSearchStale. Planes are dimension-free: contact3d.RigidPlaneContact3D
-(nonlinear_solid_3d) reuses evaluate (without friction; with it a vector form of its own: no s in 3D), round_update and
-accept on faces, contact_pair3d.MortarContactPair3D the rounds. Host numpy."""
+(nonlinear_solid_3d; planes and the round shapes of round_obstacles3d) reuses evaluate for planes without friction (else
+forms of its own: no s in 3D), round_update and accept on faces, contact_pair3d.MortarContactPair3D the rounds. Host numpy."""
 # Residual R = f_int - f_ext - f_c, f_c = m_a (p grad g + q grad s) per edge node, m_a = int N_a ds the lumped weight
 # (x 2 pi r axisymmetric, reference ring weights: small sliding); tangent d(-f_c) / du = m_a [act eps grad g grad g^T -
 # p H_g + stick eps_T grad s grad s^T - q H_s] (symmetric: the 'linear' role factorises symmetric tangents only).
@@ -52,8 +52,8 @@ _CIRCLE_SIGN = {'disc': 1.0, 'bore': -1.0}
 
 
 class ContactSearchStale(Exception):
-    """A contact node moved more than half the search margin since the last candidate search (the owner cuts the
-    increment, whose start searches again)."""
+    """A contact node moved more than half the search margin since the last candidate search, or slid too far round a
+    rigid sphere (the owner cuts the increment, whose start searches again)."""
 
 
 def edge_basis(order, points) -> tuple:
@@ -137,20 +137,20 @@ class RigidPlaneContact:
     the points on the solid map of an assembly; the contact protocol (module header) does the rest. `multipliers` are
     the augmented-Lagrangian pressures at the points (Pa), `state` the record of the last converged solve."""
 
+    shapes = CONTACT_SHAPES   # the 3D subclass: round_obstacles3d.CONTACT_SHAPES_3D
+
     def __init__(self, name, edges, point, normal, motion, penalty_factor, method, friction=0.0, tangential_factor=1.0,
                  shape='plane', radius=None):
         if method not in CONTACT_METHODS:
             raise ValueError(f"contact '{name}': method must be one of {', '.join(CONTACT_METHODS)}, got {method!r}")
-        if shape not in CONTACT_SHAPES:
-            raise ValueError(f"contact '{name}': shape must be one of {', '.join(CONTACT_SHAPES)}, got {shape!r}")
+        if shape not in self.shapes:
+            raise ValueError(f"contact '{name}': shape must be one of {', '.join(self.shapes)}, got {shape!r}")
         normal = np.asarray(normal, dtype=np.float64)
         length = float(np.linalg.norm(normal))
         if shape == 'plane' and not (np.all(np.isfinite(normal)) and length > 0.0):
             raise ValueError(f"contact '{name}': the plane normal must be a finite nonzero vector, got {tuple(normal)}")
         if shape != 'plane' and not (radius is not None and math.isfinite(float(radius)) and float(radius) > 0.0):
             raise ValueError(f"contact '{name}': a {shape} needs a finite radius > 0, got {radius!r}")
-        if normal.size != 2 and shape != 'plane':
-            raise ValueError(f"contact '{name}': disc / bore obstacles are 2D only (3D: planes)")
         if not float(penalty_factor) > 0.0:
             raise ValueError(f"contact '{name}': penalty_factor must be > 0, got {penalty_factor!r}")
         if not (math.isfinite(float(friction)) and float(friction) >= 0.0):
@@ -185,7 +185,7 @@ class RigidPlaneContact:
 
     @property
     def curved(self) -> bool:
-        """A circle: its geometric stiffness makes the tangent indefinite (LDL^T, not Cholesky)."""
+        """A round obstacle: its geometric stiffness makes the tangent indefinite (LDL^T, not Cholesky)."""
         return self.shape != 'plane'
 
     @property
