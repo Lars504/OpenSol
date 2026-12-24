@@ -1080,6 +1080,11 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 ## Vibrations of beam and frame (`line_dynamics.py`)
 - prestressed_modes: K + K_sigma of the static state of every load, checked by the pivot signs of its free block
   (`prestressed_stiffness`); `_external(t, mechanical, thermal)` picks the loads of a static state.
+- frequency_response (`LineFrequencyResponse`, a base class of both solvers): every mechanical load at t = 0 is the
+  drive, temperature changes are static (they act only through K_sigma of prestressed_modes). `_shown_u` holds Re u,
+  `_shown_imaginary` Im u (None in every other state, which is what `_shows_harmonic` reads). Element forces take
+  Re u - eta Im u and the bubbles q / (1 + j eta): a new output must do the same. The beam solves banded, the frame
+  through `frequency_response.HarmonicSystem` (its column map is the equilibration). No reduced sweeps.
 
 ## Frame (type frame; `frame.py`, `definition_frame.py`; 2D plane and 3D space frames on tensor meshes)
 - The members are geometry, not cells: lines / member_table rows in model coordinates [m] (2D: z = 0); the tensor

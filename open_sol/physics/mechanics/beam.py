@@ -3,7 +3,8 @@ section rotation theta (counterclockwise, = du_y/dx for Euler-Bernoulli) on the 
 with (u_x, u_y, theta) per node; Euler-Bernoulli (Hermite cubic) or Timoshenko (the interdependent interpolation
 element, phi = 12 E I / (kappa G A h^2)), both exact for end and nodal loads and uniform loads per cell. Stationary,
 eigenfrequency (consistent mass), linear_buckling (geometric stiffness of the static axial force) and time_dependent
-(quasi_static, Newmark, generalised-alpha with Rayleigh damping) studies. Host numpy / scipy banded solves."""
+(quasi_static, Newmark, generalised-alpha with Rayleigh damping) and frequency_response (line_dynamics.py) studies.
+Host numpy / scipy banded solves."""
 # Units: the section (area A, second moment I) is the whole cross-section, so forces are N, moments N m, loads per
 # length N/m. Internal forces at a section x (on the part left of the cut, from the right part): N tension positive,
 # M = E I dtheta/dx (sagging positive with u_y up), V = dM/dx; from the element's left end force s_L = K_e u_e - f_e
@@ -27,9 +28,11 @@ from ...core.constants import DTYPE, TENSOR_MESH
 from ...core.monitors import FieldProbe
 from ...core.renderer import FieldInfo, PhysicsRenderer
 from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
+from ...model.schema import FREQUENCY_RESPONSE_STUDY
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
-from .line_dynamics import prestressed_stiffness
+from .line_dynamics import LineFrequencyResponse, prestressed_stiffness
 from .line_thermal import EXPANSION_ARRAYS, TEMPERATURE_SLOT, LineTemperature, material_cells
+from .materials import LOSS_ARRAYS
 from .plate_shell_dynamics import check_structure_poisson, checked_rayleigh
 
 THEORIES = ('euler_bernoulli', 'timoshenko')
@@ -48,7 +51,13 @@ FIELD_INFOS = {info.name: info for info in (
     FieldInfo('bending_moment', 'Bending moment M', unit='N*m', signed=True, cmap='RdBu_r'),
     FieldInfo('shear_force', 'Shear force V = dM/dx', unit='N', signed=True, cmap='RdBu_r'),
     FieldInfo('axial_force', 'Axial force N (tension > 0)', unit='N', signed=True, cmap='RdBu_r'),
+    # frequency_response: Im of the complex displacement (the fields above hold real parts, phase 0)
+    FieldInfo('u_x_im', 'Axial displacement u_x, imaginary part', unit='m', signed=True, cmap='RdBu_r',
+              requires_study=FREQUENCY_RESPONSE_STUDY),
+    FieldInfo('u_y_im', 'Deflection u_y, imaginary part', unit='m', signed=True, cmap='RdBu_r',
+              requires_study=FREQUENCY_RESPONSE_STUDY),
 )}
+PROBE_COMPONENTS = tuple(name for name, info in FIELD_INFOS.items() if not info.requires_study)
 
 
 @dataclass(frozen=True, eq=False)
@@ -109,7 +118,7 @@ def _callable(value):
     return value if callable(value) else _constant(value)
 
 
-class BeamPhysics(PhysicsSolver):
+class BeamPhysics(LineFrequencyResponse, PhysicsSolver):
     """Beam on the window cells of a padding-free 1D tensor Domain (module header). Section constants are physics
     settings; youngs_modulus, poisson_ratio (Timoshenko: G = E / (2 (1 + nu))) and rho are per-cell material
     properties."""
@@ -190,6 +199,7 @@ class BeamPhysics(PhysicsSolver):
         self._v = np.zeros(self.n_dofs)
         self._a = None
         self._reaction = np.zeros(self.n_dofs)
+        self._clear_response()
         self._show(self._u, 0.0, None)
 
     def finalize(self) -> None:
@@ -240,21 +250,24 @@ class BeamPhysics(PhysicsSolver):
 
     def work_counters(self) -> dict:
         return {'static_solves': self.n_static_solves, 'time_steps': self.n_time_steps,
-                'eigen_solves': self.n_eigen_solves, 'buckling_solves': self.n_buckling_solves}
+                'eigen_solves': self.n_eigen_solves, 'buckling_solves': self.n_buckling_solves,
+                'frequency_solves': self.n_frequency_solves}
 
     def solution_state(self, materials=False) -> dict:
         if not self._solved:
             return {}
         return {'shown': self._shown_u.copy(), 'factor': self._shown_factor,
                 'loads': tuple(load.copy() for load in self._shown_loads), 'u': self._u.copy(), 'v': self._v.copy(),
-                'reaction': self._reaction.copy(), 'time': self.time}
+                'reaction': self._reaction.copy(), 'time': self.time, 'frequency': self._shown_frequency,
+                'imaginary': None if self._shown_imaginary is None else self._shown_imaginary.copy()}
 
     def restore_solution(self, state) -> None:
         if not state:
             return
         self._u, self._v, self._reaction = state['u'].copy(), state['v'].copy(), state['reaction'].copy()
         self.time = state['time']
-        self._show(state['shown'], state['time'], state['factor'], state['loads'])
+        self._show(state['shown'], state['time'], state['factor'], state['loads'], state['imaginary'],
+                   state['frequency'])
 
     # --- features --------------------------------------------------------------
 
@@ -336,8 +349,8 @@ class BeamPhysics(PhysicsSolver):
         return np.where(cells, array, 0.0)
 
     def add_probe(self, x, component) -> FieldProbe:
-        if component not in FIELD_INFOS:
-            raise ValueError(f"beam probe component {component!r} is not one of {', '.join(FIELD_INFOS)}")
+        if component not in PROBE_COMPONENTS:
+            raise ValueError(f"beam probe component {component!r} is not one of {', '.join(PROBE_COMPONENTS)}")
         element, _ = self._locate(x)
         probe = FieldProbe(element, 0, component)
         self.probes.append((probe, float(x)))
@@ -348,9 +361,17 @@ class BeamPhysics(PhysicsSolver):
         damping included)."""
         if not self._solved:
             raise ValueError(f"support '{support.name}': not solved yet")
-        totals = np.zeros(COMPONENTS)
-        np.add.at(totals, support.dofs % COMPONENTS, self._reaction[support.dofs])
-        return [float(value) for value in totals]
+        return [float(value) for value in self._support_totals(support, self._reaction)]
+
+    @staticmethod
+    def _support_totals(support, reaction) -> np.ndarray:
+        totals = np.zeros(COMPONENTS, dtype=reaction.dtype)
+        np.add.at(totals, support.dofs % COMPONENTS, reaction[support.dofs])
+        return totals
+
+    def harmonic_support_forces(self, support) -> dict:
+        """{F_x, F_y, M_z: complex amplitude} of the last frequency solve."""
+        return dict(zip(REACTION_COLUMNS[1:], self._support_totals(support, self._harmonic_reaction)))
 
     def end_values(self, end) -> list:
         """[u_x, u_y, rotation] of an end node in the shown state."""
@@ -364,6 +385,14 @@ class BeamPhysics(PhysicsSolver):
         def cells(name):
             return np.asarray(to_host(getattr(materials, name)), dtype=np.float64)[self._window].reshape(-1)
         return cells('youngs_modulus'), cells('poisson_ratio'), cells('rho')
+
+    def element_loss_factors(self) -> np.ndarray:
+        """(n_cells,) structural loss factor eta (0 where no material sets it)."""
+        return np.broadcast_to(material_cells(self.domain, LOSS_ARRAYS[0], self._window).reshape(-1), (self.n_cells,))
+
+    def _check_density(self, what):
+        if np.any(~(self._materials()[2] > 0.0)):
+            raise ValueError(f'{self._label()}: {what} needs rho > 0 on every cell')
 
     def _assemble(self):
         """Element blocks (stiffness, mass, unit geometric stiffness) and the global CSR K, M and C."""
@@ -498,20 +527,33 @@ class BeamPhysics(PhysicsSolver):
     def _free(self):
         return np.flatnonzero(~self.held)
 
-    def _solve_free(self, matrix, rhs):
-        """Free-dof solution of matrix u = rhs (held dofs 0) by the equilibrated banded LU."""
+    def _solve_free(self, matrix, rhs, cause='a mechanism the supports do not hold'):
+        """Free-dof solution of matrix u = rhs (held dofs 0; real or complex) by the equilibrated banded LU; cause: what
+        a singular matrix means."""
         from scipy.linalg import LinAlgError
 
         from ...fem.line_fem import band_solve, restrict
         free = self._free()
-        solution = np.zeros(self.n_dofs)
+        solution = np.zeros(self.n_dofs, dtype=np.result_type(matrix.dtype, rhs.dtype))
         try:
             solution[free] = band_solve(restrict(matrix, free), rhs[free])
         except LinAlgError as exc:
-            raise ValueError(f'{self._label()}: singular system ({exc}): a mechanism the supports do not hold') from None
+            raise ValueError(f'{self._label()}: singular system ({exc}): {cause}') from None
         if not np.all(np.isfinite(solution)):
             raise ValueError(f'{self._label()}: non-finite solution (a mechanism or a degenerate section)')
         return solution
+
+    def _solve_response(self, omega, loads):
+        """Complex (u, A u) of A(omega) u = loads, A the matrices of line_dynamics.ResponseMatrices: one banded LU."""
+        response = self._response
+        matrix = response.stiffness - (omega * omega) * response.mass
+        if response.loss is not None:
+            matrix = matrix + 1j * response.loss
+        if response.damping is not None:
+            matrix = matrix + (1j * omega) * response.damping
+        solution = self._solve_free(matrix.tocsr(), loads, 'an undamped resonance: add damping or move the frequency')
+        solution = solution.astype(np.complex128)
+        return solution, matrix @ solution
 
     def _static_solve(self, t):
         """K u = f(t) with the supports held; reactions K u - f."""
@@ -579,8 +621,7 @@ class BeamPhysics(PhysicsSolver):
         from ...fem.line_fem import line_eigenpairs
         if self._dirty:
             self._assemble()
-        if np.any(~(self._materials()[2] > 0.0)):
-            raise ValueError(f'{self._label()}: an eigenfrequency solve needs rho > 0 on every cell')
+        self._check_density('an eigenfrequency solve')
         started = time.perf_counter()
         free = self._free()
         count = int(n_resonances)
@@ -677,20 +718,25 @@ class BeamPhysics(PhysicsSolver):
 
     # --- outputs ------------------------------------------------------------------
 
-    def _show(self, displacement, t, factor, cell_loads=None):
-        """Show a displacement over every dof with its cell loads (None: unloaded, e.g. a mode shape)."""
+    def _show(self, displacement, t, factor, cell_loads=None, imaginary=None, frequency=None):
+        """Show a displacement over every dof with its cell loads (None: unloaded, e.g. a mode shape); imaginary,
+        frequency [Hz]: the imaginary part of a frequency response whose real part `displacement` is."""
+        self._shown_imaginary, self._shown_frequency = imaginary, frequency
         self._shown_u = np.array(displacement, dtype=np.float64)
         self._shown_loads = cell_loads if cell_loads is not None else tuple(np.zeros((4, self.n_cells)))
         self._shown_factor = factor
         self._shown_time = t
         self._outputs = None
 
-    def _section_forces(self, displacement, cell_loads, xi, elements=None) -> dict:
-        """{field: values} at xi of every element (or `elements`), module header formulas."""
+    def _section_forces(self, displacement, cell_loads, xi, elements=None, imaginary=None) -> dict:
+        """{field: values} at xi of every element (or `elements`), module header formulas; imaginary: Im u of a
+        frequency response (forces at phase 0 with the structural loss, line_dynamics)."""
         elements = np.arange(self.n_cells) if elements is None else np.asarray(elements)
         q_x, q_y, axial, moment = (np.asarray(load)[elements] for load in cell_loads)
         h = self.lengths[elements]
         local = displacement[self.element_dofs[elements]]
+        if imaginary is not None:
+            local = local - self.element_loss_factors()[elements, None] * imaginary[self.element_dofs[elements]]
         ends = np.einsum('mij,mj->mi', self.element_stiffness[elements], local)
         ends -= self._element_loads(q_x, q_y, axial, moment, h)
         xi = np.asarray(xi, dtype=np.float64)
@@ -710,7 +756,7 @@ class BeamPhysics(PhysicsSolver):
         axial, values_w, values_theta = self._shape(element, xi)
         local = displacement[self.element_dofs[element]]
         bending = local[[1, 2, 4, 5]]
-        q_x, q_y = (float(load[element]) for load in cell_loads[:2])
+        q_x, q_y = (float(load[element]) for load in cell_loads)
         h = float(self.lengths[element])
         bend = float(self.bending_stiffness[element])
         shear = float(self.shear_stiffness[element])
@@ -723,27 +769,53 @@ class BeamPhysics(PhysicsSolver):
     def _ensure_outputs(self) -> dict:
         """{field: (n_cells,) values at the cell centres} of the shown state."""
         if self._outputs is None:
-            displacement, loads = self._shown_u, self._shown_loads
-            outputs = self._section_forces(displacement, loads, 0.5)
-            local = displacement[self.element_dofs]
-            q_x, q_y = loads[:2]
-            h = self.lengths
-            shear_term = np.where(np.isfinite(self.shear_stiffness), q_y * h * h / (8.0 * self.shear_stiffness), 0.0)
-            phi = self.phi
-            outputs['u_x'] = 0.5 * (local[:, 0] + local[:, 3]) + q_x * h * h / (8.0 * self.axial_stiffness)
-            outputs['u_y'] = (0.5 * (local[:, 1] + local[:, 4]) + h * (local[:, 2] - local[:, 5]) / 8.0
-                              + q_y * h ** 4 / (384.0 * self.bending_stiffness) + shear_term)
-            outputs['rotation'] = (1.5 * (local[:, 4] - local[:, 1]) / h
-                                   + (0.5 * phi - 0.25) * (local[:, 2] + local[:, 5])) / (1.0 + phi)
+            outputs = self._section_forces(self._shown_u, self._shown_loads, 0.5, imaginary=self._shown_imaginary)
+            outputs.update(self._centre_kinematics(self._shown_u, self._bubble_loads()))
+            if self._shown_imaginary is None:
+                outputs['u_x_im'] = outputs['u_y_im'] = np.zeros(self.n_cells)
+            else:
+                imaginary = self._centre_kinematics(self._shown_imaginary, self._bubble_loads(imaginary=True))
+                outputs['u_x_im'], outputs['u_y_im'] = imaginary['u_x'], imaginary['u_y']
             self._outputs = outputs
         return self._outputs
+
+    def _bubble_loads(self, imaginary=False) -> tuple:
+        """The shown q_x, q_y as the bubbles take them: divided by 1 + j eta in a frequency response (real or imaginary
+        part)."""
+        q_x, q_y = self._shown_loads[:2]
+        if self._shown_imaginary is None:
+            return q_x, q_y
+        softening = 1.0 / (1.0 + 1j * self.element_loss_factors())
+        part = softening.imag if imaginary else softening.real
+        return q_x * part, q_y * part
+
+    def _centre_kinematics(self, displacement, loads) -> dict:
+        """{u_x, u_y, rotation: (n_cells,)} at the cell centres of a displacement with the bubbles of q_x, q_y."""
+        local = displacement[self.element_dofs]
+        q_x, q_y = loads
+        h = self.lengths
+        shear_term = np.where(np.isfinite(self.shear_stiffness), q_y * h * h / (8.0 * self.shear_stiffness), 0.0)
+        phi = self.phi
+        return {'u_x': 0.5 * (local[:, 0] + local[:, 3]) + q_x * h * h / (8.0 * self.axial_stiffness),
+                'u_y': (0.5 * (local[:, 1] + local[:, 4]) + h * (local[:, 2] - local[:, 5]) / 8.0
+                        + q_y * h ** 4 / (384.0 * self.bending_stiffness) + shear_term),
+                'rotation': (1.5 * (local[:, 4] - local[:, 1]) / h
+                             + (0.5 * phi - 0.25) * (local[:, 2] + local[:, 5])) / (1.0 + phi)}
 
     def value_at(self, x, component) -> float:
         """A field at x [m] of the shown state (exact element interpolation with the cell-load bubbles)."""
         element, xi = self._locate(x)
         if component in ('u_x', 'u_y', 'rotation'):
-            return self._kinematics(self._shown_u, self._shown_loads, element, xi)[component]
-        return float(self._section_forces(self._shown_u, self._shown_loads, xi, [element])[component][0])
+            return self._kinematics(self._shown_u, self._bubble_loads(), element, xi)[component]
+        return float(self._section_forces(self._shown_u, self._shown_loads, xi, [element],
+                                          self._shown_imaginary)[component][0])
+
+    def probe_phasors(self, x, components) -> dict:
+        """{u_x / u_y: complex amplitude} at x [m] of the shown frequency response."""
+        element, xi = self._locate(x)
+        real = self._kinematics(self._shown_u, self._bubble_loads(), element, xi)
+        imaginary = self._kinematics(self._shown_imaginary, self._bubble_loads(imaginary=True), element, xi)
+        return {name: complex(real[name], imaginary[name]) for name in components}
 
     def window_field(self, component):
         """Float32 (n_cells, 1) run-backend array of a field at the cell centres."""
@@ -757,6 +829,8 @@ class BeamPhysics(PhysicsSolver):
         if self.selected_buckling_mode is not None:
             mode = self.buckling_solve.modes[self.selected_buckling_mode - 1]
             return f'buckling mode {self.selected_buckling_mode}: {mode.text()}'
+        if self._shown_frequency is not None:
+            return f'f = {self._shown_frequency:.6g} Hz'
         return f't = {self._shown_time:.6g} s' if self.stepping else None
 
     def _record_probes(self, t, replace_same_time):

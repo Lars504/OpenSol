@@ -3,7 +3,8 @@ frame: u_x, u_y and the rotation theta_z per node) or a 3D model (space frame: t
 per node), two-node Euler-Bernoulli / Timoshenko frame elements (axial E A, St Venant torsion G J, bending about the
 local y and z axes) or axial-only truss members, end releases by static condensation, nodal / interior supports and
 springs, nodal, distributed and self-weight loads; stationary, eigenfrequency (consistent mass), linear_buckling
-(geometric stiffness of the static axial forces) and time_dependent studies. Host numpy / scipy (SuperLU)."""
+(geometric stiffness of the static axial forces), time_dependent and frequency_response (line_dynamics.py) studies. Host
+numpy / scipy (SuperLU)."""
 # Geometry. Members come from the features (drawn line objects, member tables) as straight segments in model
 # coordinates [m] (2D: z = 0). Member ends closer than NODE_TOLERANCE x the frame size are one node; a node (a member
 # end or a support / load / probe point) on the inside of another member splits it there (a T joint, an interior
@@ -38,10 +39,12 @@ from ...core.constants import DTYPE, TENSOR_MESH
 from ...core.monitors import FieldProbe
 from ...core.renderer import FieldInfo, PhysicsRenderer
 from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
+from ...model.schema import FREQUENCY_RESPONSE_STUDY
 from .beam import THEORIES, TIME_INTEGRATIONS, BeamEigenSolve, BeamResonance
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
-from .line_dynamics import prestressed_stiffness
+from .line_dynamics import LineFrequencyResponse, prestressed_stiffness
 from .line_thermal import EXPANSION_ARRAYS, TEMPERATURE_SLOT, LineTemperature, end_vectors, material_cells
+from .materials import LOSS_ARRAYS
 from .plate_shell_dynamics import (check_structure_poisson, checked_rayleigh, equilibrated_superlu, pivot_ratio,
                                    validated_check)
 
@@ -85,6 +88,9 @@ FIELD_INFOS = {info.name: info for info in (
     FieldInfo('torsion_moment', 'Torsion moment T', unit='N*m', signed=True, cmap='RdBu_r'),
     FieldInfo('bending_moment_y', 'Bending moment M_y (about local y)', unit='N*m', signed=True, cmap='RdBu_r'),
     FieldInfo('bending_moment_z', 'Bending moment M_z (about local z)', unit='N*m', signed=True, cmap='RdBu_r'),
+    # frequency_response: Im of the complex displacement (the fields above hold real parts, phase 0)
+    *(FieldInfo(f'{name}_im', f'Displacement {name}, imaginary part', unit='m', signed=True, cmap='RdBu_r',
+                requires_study=FREQUENCY_RESPONSE_STUDY) for name in DISPLACEMENT_NAMES[:3]),
 )}
 PROBE_COMPONENTS = _SHOWN_DISPLACEMENTS
 
@@ -335,7 +341,7 @@ def section_forces(ends, q_local, x) -> np.ndarray:
                      -ends[:, 5] + x * ends[:, 1] + 0.5 * q_y * x * x], axis=1)
 
 
-class FramePhysics(PhysicsSolver):
+class FramePhysics(LineFrequencyResponse, PhysicsSolver):
     """Frame on a 2D (plane) or 3D (space) Cartesian tensor model (module header). Members, supports and loads come
     from the features; youngs_modulus, poisson_ratio (G = E / (2 (1 + nu))) and rho are read per element at its
     midpoint cell."""
@@ -420,6 +426,8 @@ class FramePhysics(PhysicsSolver):
         self._shown_time = 0.0
         self._outputs = None
         self.finalize_notes = []
+        self._clear_response()
+        self._harmonic_system = None   # frequency_response.HarmonicSystem of the running sweep
 
     def finalize(self) -> None:
         self._assemble()
@@ -472,20 +480,23 @@ class FramePhysics(PhysicsSolver):
     def work_counters(self) -> dict:
         return {'static_solves': self.n_static_solves, 'time_steps': self.n_time_steps,
                 'eigen_solves': self.n_eigen_solves, 'buckling_solves': self.n_buckling_solves,
-                'factorizations': self.n_factorizations}
+                'factorizations': self.n_factorizations, 'frequency_solves': self.n_frequency_solves}
 
     def solution_state(self, materials=False) -> dict:
         if not self._solved:
             return {}
         return {'shown': self._shown_u.copy(), 'factor': self._shown_factor, 'loads': self._shown_loads.copy(),
-                'u': self._u.copy(), 'v': self._v.copy(), 'reaction': self._reaction.copy(), 'time': self.time}
+                'u': self._u.copy(), 'v': self._v.copy(), 'reaction': self._reaction.copy(), 'time': self.time,
+                'frequency': self._shown_frequency,
+                'imaginary': None if self._shown_imaginary is None else self._shown_imaginary.copy()}
 
     def restore_solution(self, state) -> None:
         if not state:
             return
         self._u, self._v, self._reaction = state['u'].copy(), state['v'].copy(), state['reaction'].copy()
         self.time = state['time']
-        self._show(state['shown'], state['time'], state['factor'], state['loads'])
+        self._show(state['shown'], state['time'], state['factor'], state['loads'], state['imaginary'],
+                   state['frequency'])
 
     # --- features --------------------------------------------------------------
 
@@ -626,13 +637,20 @@ class FramePhysics(PhysicsSolver):
         self._dirty = True
         return probe
 
+    def add_frequency_probe(self, label_position, components):
+        """LineFrequencyResponse.add_frequency_probe at a ((label, (x, y[, z]))) point, which becomes a node."""
+        label, position = label_position
+        point = FramePoint(str(label), self._points(label, [(label, position)])[0][1])
+        self._dirty = True
+        return super().add_frequency_probe(point, components)
+
     # --- topology ------------------------------------------------------------------
 
     def _split_points(self) -> list:
         """(label, (3,)) of every support, load and probe point (each becomes a node)."""
         points = [point for support in self._supports for point in support.points]
         points += [point for load_points, _ in self._nodal_loads for point in load_points]
-        points += [(point.label, point.position) for _, point in self.probes]
+        points += [(point.label, point.position) for _, point in self.probes + self.frequency_probes]
         return points
 
     def _build_topology(self):
@@ -746,6 +764,14 @@ class FramePhysics(PhysicsSolver):
             raise ValueError(f'{self._label()}: a member lies in a material with different alpha_xx, alpha_yy, '
                              'alpha_zz; members take one expansion coefficient: set alpha only')
         return arrays[0]
+
+    def element_loss_factors(self) -> np.ndarray:
+        """(m,) structural loss factor eta at the element midpoint cells (0 where no material sets it)."""
+        return np.broadcast_to(material_cells(self.domain, LOSS_ARRAYS[0], self._element_cells), (self.n_elements,))
+
+    def _check_density(self, what):
+        if np.any(~(self.rho > 0.0)):
+            raise ValueError(f'{self._label()}: {what} needs rho > 0 on every member')
 
     def _assemble(self):
         """Topology, element blocks, global K, M (C), the supports, loads and the checked K_ff factor."""
@@ -1015,6 +1041,24 @@ class FramePhysics(PhysicsSolver):
 
     # --- solves -------------------------------------------------------------------
 
+    def reset_frequency_response(self) -> None:
+        import scipy.sparse
+
+        from ...fem.line_fem import _equilibration
+        from .frequency_response import FrequencyTerm, HarmonicSystem
+        super().reset_frequency_response()
+        response = self._response
+        damping = () if response.damping is None else (
+            FrequencyTerm(response.damping, lambda omega: 1j * omega, 'Rayleigh damping', (1j, 1)),)
+        # the column map scales translations and rotations (N/m, N m) to a unit stiffness diagonal
+        self._harmonic_system = HarmonicSystem(
+            response.stiffness, response.loss, response.mass, ~self.held,
+            column_map=scipy.sparse.diags(_equilibration(response.stiffness)).tocsr(), terms=damping)
+
+    def _solve_response(self, omega, loads):
+        """Complex (u, A u) of the harmonic system at omega: one SuperLU per frequency."""
+        return self._harmonic_system.solve(omega, np.zeros(self.n_dofs), loads)
+
     def _static_solve(self, t):
         """K u = f(t) with the supports held; reactions K u - f."""
         if self._dirty:
@@ -1102,8 +1146,7 @@ class FramePhysics(PhysicsSolver):
         from ...fem.line_fem import line_eigenpairs
         if self._dirty:
             self._assemble()
-        if np.any(~(self.rho > 0.0)):
-            raise ValueError(f'{self._label()}: an eigenfrequency solve needs rho > 0 on every member')
+        self._check_density('an eigenfrequency solve')
         count = int(n_resonances)
         if count < 1:
             raise ValueError(f'{self._label()}: n_resonances must be >= 1, got {n_resonances!r}')
@@ -1213,8 +1256,10 @@ class FramePhysics(PhysicsSolver):
 
     # --- outputs ------------------------------------------------------------------
 
-    def _show(self, displacement, t, factor, loads):
-        """Show a displacement over every dof with its element loads (m, 6) (zero for a mode shape)."""
+    def _show(self, displacement, t, factor, loads, imaginary=None, frequency=None):
+        """Show a displacement over every dof with its element loads (m, 6) (zero for a mode shape); imaginary,
+        frequency [Hz]: the imaginary part of a frequency response whose real part `displacement` is."""
+        self._shown_imaginary, self._shown_frequency = imaginary, frequency
         self._shown_u = np.array(displacement, dtype=np.float64)
         self._shown_loads = np.array(loads, dtype=np.float64)
         self._shown_factor = factor
@@ -1228,11 +1273,15 @@ class FramePhysics(PhysicsSolver):
         full[:, list(self.components)] = values.reshape(-1, self.per_node)
         return full
 
-    def _end_state(self, displacement, element_loads) -> tuple:
+    def _end_state(self, displacement, element_loads, imaginary=None) -> tuple:
         """(start-end local forces (m, 12) s = K u - f with the released rotations recovered, local loads (m, 3),
-        element end displacements (m, 2, 6) global) of a state."""
-        ends_global = self.nodal_displacements(displacement)[self.element_nodes]
-        local = np.einsum('mai,mpi->mpa', self.axes, ends_global.reshape(-1, 4, 3)).reshape(-1, 12)
+        element end displacements (m, 2, 6) global) of a state; imaginary: Im u of a frequency response (forces at
+        phase 0 with the structural loss, line_dynamics)."""
+        ends_global = strained = self.nodal_displacements(displacement)[self.element_nodes]
+        if imaginary is not None:
+            strained = ends_global - (self.element_loss_factors()[:, None, None]
+                                      * self.nodal_displacements(imaginary)[self.element_nodes])
+        local = np.einsum('mai,mpi->mpa', self.axes, strained.reshape(-1, 4, 3)).reshape(-1, 12)
         loads, q_local = self._local_vectors(element_loads)
         full = (np.einsum('mij,mj->mi', self.condensation, local)
                 + np.einsum('mij,mj->mi', self.recovery, loads))
@@ -1240,7 +1289,7 @@ class FramePhysics(PhysicsSolver):
 
     def _ensure_outputs(self) -> dict:
         if self._outputs is None:
-            ends, q_local, ends_global = self._end_state(self._shown_u, self._shown_loads)
+            ends, q_local, ends_global = self._end_state(self._shown_u, self._shown_loads, self._shown_imaginary)
             self._outputs = {'ends': ends, 'q_local': q_local, 'ends_global': ends_global, 'fields': {}}
         return self._outputs
 
@@ -1258,8 +1307,16 @@ class FramePhysics(PhysicsSolver):
             index = SECTION_FORCE_NAMES.index(component)
             return section_forces(outputs['ends'][elements], outputs['q_local'][elements],
                                   xi * self.lengths[elements])[:, index]
-        ends = outputs['ends_global'][elements]
-        values = (1.0 - xi)[:, None] * ends[:, 0] + xi[:, None] * ends[:, 1]
+        def along(ends):
+            return (1.0 - xi)[:, None] * ends[:, 0] + xi[:, None] * ends[:, 1]
+        if component.endswith('_im') or (component == 'u_abs' and self._shown_imaginary is not None):
+            if self._shown_imaginary is None:
+                return np.zeros(xi.size)
+            imaginary = along(self.nodal_displacements(self._shown_imaginary)[self.element_nodes][elements])
+            if component != 'u_abs':
+                return imaginary[:, DISPLACEMENT_NAMES.index(component[:-3])]
+            return np.linalg.norm(along(outputs['ends_global'][elements])[:, :3] + 1j * imaginary[:, :3], axis=1)
+        values = along(outputs['ends_global'][elements])
         if component == 'u_abs':
             return np.linalg.norm(values[:, :3], axis=1)
         return values[:, DISPLACEMENT_NAMES.index(component)]
@@ -1284,6 +1341,31 @@ class FramePhysics(PhysicsSolver):
             return float(np.linalg.norm(values[:3]))
         return float(values[DISPLACEMENT_NAMES.index(component)])
 
+    def probe_phasors(self, point, components) -> dict:
+        """{u_x / u_y / u_z: complex amplitude} at the node of a probe point in the shown frequency response."""
+        node = self._node_of(point.position)
+        real, imaginary = (self.nodal_displacements(part)[node] for part in (self._shown_u, self._shown_imaginary))
+        return {name: complex(real[index], imaginary[index])
+                for index, name in enumerate(DISPLACEMENT_NAMES) if name in components}
+
+    @property
+    def supports(self) -> list:
+        return self._supports
+
+    def _support_forces(self, support, node, displacement, reaction) -> np.ndarray:
+        """(per_node,) force of a support on one of its nodes: the reaction it holds, or the spring force -k u."""
+        dofs = node * self.per_node + np.arange(self.per_node)
+        if support.springs is not None:
+            return -support.springs[list(self.components)] * displacement[dofs]
+        forces = np.where(self.held[dofs], reaction[dofs], 0.0)
+        return np.where([component in support.held for component in self.components], forces, 0.0)
+
+    def harmonic_support_forces(self, support) -> dict:
+        """{force column: complex amplitude} of the last frequency solve, summed over the support's nodes."""
+        total = sum(self._support_forces(support, node, self._harmonic_u, self._harmonic_reaction)
+                    for node in support.nodes)
+        return dict(zip(self.force_columns, total))
+
     def support_rows(self, support) -> list:
         """[[feature, x, y(, z), forces...]] per node of a support at the end of the last solve: the reaction (holds;
         dynamics: with inertia and damping) or the spring force -k u, global components."""
@@ -1291,12 +1373,7 @@ class FramePhysics(PhysicsSolver):
             raise ValueError(f"support '{support.name}': not solved yet")
         rows = []
         for node in support.nodes:
-            dofs = node * self.per_node + np.arange(self.per_node)
-            if support.springs is None:
-                forces = np.where(self.held[dofs], self._reaction[dofs], 0.0)
-                forces = np.where([component in support.held for component in self.components], forces, 0.0)
-            else:
-                forces = -support.springs[list(self.components)] * self._u[dofs]
+            forces = self._support_forces(support, node, self._u, self._reaction)
             position = self.node_xyz[node][:3 if self.space else 2]
             rows.append([support.name, *(float(value) for value in position), *(float(value) for value in forces)])
         return rows
@@ -1321,6 +1398,8 @@ class FramePhysics(PhysicsSolver):
         if self.selected_buckling_mode is not None:
             mode = self.buckling_solve.modes[self.selected_buckling_mode - 1]
             return f'buckling mode {self.selected_buckling_mode}: {mode.text()}'
+        if self._shown_frequency is not None:
+            return f'f = {self._shown_frequency:.6g} Hz'
         return f't = {self._shown_time:.6g} s' if self.stepping else None
 
     def _record_probes(self, t, replace_same_time):
