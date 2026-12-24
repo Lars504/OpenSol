@@ -284,8 +284,9 @@ SURFACE_FILM = PhysicsType(
                 'them, effective masses of the whole film. With em_fdfd_3d light: vacuum coupling of the '
                 'waves, deformation by light (optomechanics). '
                 'A time_dependent study solves the full film with waves of any height; mode_nonlinearity gives the frequency '
-                'shift with the height. Holes, slots and gaps full of helium are drawn and selected in a filled_volume feature; '
-                'a hole or gap that closes by itself is refused with that hint. The curvature energy of the liquid on a bent '
+                'shift with the height. Holes, slots and gaps full of helium are drawn and selected in a filled_volume feature, '
+                "or found by the run (hole_filling 'automatic': they fill and empty with the amount of helium); otherwise "
+                'one that closes by itself is refused with that hint. The curvature energy of the liquid on a bent '
                 'solid is included (wall_curvature). Not modelled: periodic (Bloch) cells, helium that gathers in inner '
                 'corners, vortices and persistent currents.',
     summary='A superfluid helium film a few nanometres thick on the surface of 3D objects: its thickness, and its waves '

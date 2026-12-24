@@ -24,8 +24,9 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
   `definition_vortices.py`, `selftests_vortices.py`, `selftests_pinning.py`.
 - Holes full of helium: `volume.py` `BulkPotential` (flow inside, eliminated onto the mouths by `LinearFilm.extend_potential`),
   `filling.py` (`FilledVolumes` = `solver.filled`, mouths, when holes fill and empty), `definition_filling.py` (feature
-  `filled_volume`, setting `wall_curvature`); `selftests_volume.py`, `selftests_filling.py` (static film), `selftests_filled.py`
-  (models).
+  `filled_volume`, setting `wall_curvature`); `hole_states.py` (`HoleStates` = `solver.holes`, None unless `hole_filling` is
+  'automatic': holes that fill and empty by themselves); `selftests_volume.py`, `selftests_filling.py` (static film),
+  `selftests_filled.py` (models), `selftests_auto_filling.py`.
 - `optics.py`, `optics_bor.py`, `optics_3d.py`: surface samples of an optical resonance, pull, coupling, optical potential.
 - `optomechanics.py` where light meets the waves (`FilmOptomechanicalCoupling`, `OpticalDeformation`, `film_mode_weights`);
   `definition_optomechanics.py`, `selftests_optomechanics.py`.
@@ -141,8 +142,8 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
 - Holes of an array cannot be selected one by one: `persistent_current` takes positions, one point per hole.
 
 ### Filled volumes and bent walls
-- A hole is full because a `filled_volume` feature says so (painting helium_4 only warns); the run checks that the state is
-  possible. Between the two limits of `filling.py` open and full are both stable. Its elements are never part of the solid.
+- With `hole_filling` 'drawn' a hole is full because a `filled_volume` feature says so (painting helium_4 only warns); the run
+  checks that the state is possible. Between the two limits of `filling.py` open and full are both stable. Its elements are never part of the solid.
 - `space.free_surface` marks the mouths: film elements of both spaces, whatever the film features coat. There `profile.thickness`
   is the HEIGHT of the liquid over the faces around, of either sign; the law, alpha and c3 mean nothing. Never take
   minima, means, speeds or logarithms over them: use `solver.film_elements`, `space.film_dofs`, `_local()`.
@@ -159,6 +160,21 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
 - Vortices, currents, film temperature, runs in time and `mode_nonlinearity` refuse filled volumes: `vortices.py` divides by the
   thickness, the others know the layer only.
 - The optical model holds the helium of filled volumes as material (helium_4), never as film: `thickness_error` is 0 on mouths.
+
+### Holes that fill by themselves
+- Candidates come from the drawing (`definition_filling.hole_places`): what differences cut away and objects painted empty or
+  helium_4, cut into connected pieces by `HoleStates.find`. A piece is a hole when it passes every check of a filled volume.
+  The outline must be in the mesh: always with gmsh, elsewhere only where grid planes follow it (error or warning).
+- The state follows from `helium_history` and the amount of helium of the solve alone, never from an earlier solve or sweep
+  value. Keep it so: no `start` for `rest_state` from another solve.
+- A state change exchanges `static_space`, `space` and all that depends on them: a solver attribute that is built from a film
+  space goes into the class attribute `space_parts` of its family, or is recomputed when `solver.static_space` is another
+  object. Topics must not keep film element, dof or quadrature arrays across `solver.invalidate()`.
+- Stored fields and layouts of element fields are the same in every state (`HoleStates.surroundings` marks what may change).
+- `static_potential` may be asked for on the space of a pass that fails later (holes still open): terms must work on each.
+- What filled volumes refuse is refused when the first hole fills (`HoleStates._refuse`), with 'removing' at once.
+- Light does not follow the state: `optomechanics` warns when the material painted in a hole disagrees, and raises where an
+  open hole is painted helium_4 (the film faces no surface there).
 
 ## Extending the types (topics)
 A topic is a runtime module plus `definition_<topic>.py`, added to `definition_topics.TOPICS` (its header lists the optional
@@ -209,8 +225,8 @@ values when called, never at registration.
 - `helium_data` holds bulk entropy and heat capacity: films of a few nm have more below about 1 K (surface excitations).
 
 ## Not built (seams)
-- Helium that gathers in inner corners (fillets); holes that fill or empty by themselves; menisci steeper than a graph; compressible
-  helium in filled volumes; odd waves through a hole that a mirror plane cuts lengthwise.
+- Helium that gathers in inner corners (fillets); an optical model that follows the state of holes; menisci steeper than a
+  graph; compressible helium in filled volumes; odd waves through a hole that a mirror plane cuts lengthwise.
 - Few-layer films near the Kosterlitz-Thouless transition: rho_s(T, h) enters as one function
   (`helium_data.superfluid_fraction`).
 - Bulk helium as an acoustic medium is pressure_acoustics' job; helium-3 films.

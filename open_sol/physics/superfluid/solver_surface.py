@@ -26,7 +26,7 @@ from ...fem.renderer3d import LagrangeSampleRenderer
 from .filling import cole_saam_limit, faceted_bends, place_text
 from .laws import WallFills
 from .renderer import film_field_infos
-from .solver import SuperfluidFilmBase
+from .solver import SuperfluidFilmBase, film_numbers
 from .space import exposed_facets, facet_sides
 from .space_surface import surface_film_space
 
@@ -46,6 +46,7 @@ class SurfaceFilmPhysics(SuperfluidFilmBase):
     name = 'superfluid_film_3d'
     type_text = '3D superfluid film'
     holds_volumes = True
+    space_parts = (*SuperfluidFilmBase.space_parts, '_faces', '_geometry', '_bends')
 
     def __init__(self, domain, *, up_direction='z', solids=None, empty=None, others=(), mirror_axes=(), **settings):
         if up_direction not in UP_DIRECTIONS:
@@ -57,7 +58,7 @@ class SurfaceFilmPhysics(SuperfluidFilmBase):
         self._uncoated = [] if solids is None else [np.asarray(to_host(solids), dtype=bool)]
         self._empty = None if empty is None else np.asarray(to_host(empty), dtype=bool)
         self._others = tuple(others)
-        self._faces = self._geometry = self._element_map = None
+        self._faces = self._geometry = self._bends = self._element_map = None
         super().__init__(domain, **settings)
 
     def prepare(self, domain) -> None:
@@ -153,6 +154,9 @@ class SurfaceFilmPhysics(SuperfluidFilmBase):
         self.element_sizes = np.sqrt((sides ** 2).sum(axis=-1)).max(axis=1)
         self.display = (np.concatenate([space.parent_elements, space.outer_elements]),
                         np.tile(np.arange(space.n_elements), 2))
+
+    def _film_notes(self) -> None:
+        space = self.static_space
         for name, mask in self._others:
             touching = int(np.asarray(to_host(mask), dtype=bool)[space.outer_elements].sum())
             if touching:
@@ -186,7 +190,8 @@ class SurfaceFilmPhysics(SuperfluidFilmBase):
     # ---- checks of the film at rest ----
     def _static_checks(self, profile) -> None:
         super()._static_checks(profile)
-        self._check_gaps(profile)
+        for _, error in self._closed_walls(profile, self._rest_potential):
+            raise error
         self._check_facets(profile)
         if self.gravity and self.up_axis in self.mirror_axes:
             heights = self._height(self.static_space.points)
@@ -196,22 +201,29 @@ class SurfaceFilmPhysics(SuperfluidFilmBase):
                                                  'makes it thicker below than above: the two halves are not alike. Set '
                                                  'gravity to 0 or draw the whole object')
 
-    def _check_gaps(self, profile) -> None:
-        """ValueError where the films of two faces that look at each other would meet and fill the gap."""
+    def _closed_walls(self, profile, potential):
+        yield from self._closed_gaps(profile)
+        yield from self._closed_facets(profile, potential)
+
+    def _closed_gaps(self, profile):
+        """_closed_walls where the films of two faces that look at each other would meet and fill the gap."""
         from scipy.spatial import cKDTree
         space, mesh, coated = self.static_space, self.mesh, self.film_elements
         middles = mesh.points[mesh.faces[space.element_entities[coated]]].mean(axis=1)
         normals = space.normals[coated].mean(axis=1)                         # of a curved face a little below length 1
         lengths = self.element_sizes[coated]
         thickness = space.element_means(profile.thickness)[coated]
+        numbers = film_numbers(coated, space.n_elements)
         for axis in set(self.mirror_axes):                  # half a gap is drawn: the other film is the mirror image
             facing = np.abs(normals[:, axis]) > 0.5
             plane = np.array(mesh.window)[np.where(normals[:, axis] > 0.0, axis + 3, axis)]
             left = np.where(facing, np.abs(plane - middles[:, axis]), np.inf)
-            if (thickness >= left).any():
+            closed = thickness >= left
+            if closed.any():
                 worst = int(np.argmin(left - thickness))
-                raise ValueError(f'{self.label}: a gap of {2.0 * left[worst]:.3g} m across the mirror plane is filled by the '
-                                 f'film ({thickness[worst]:.3g} m thick) and its image: {_FILL_IT}')
+                yield numbers[closed], ValueError(
+                    f'{self.label}: a gap of {2.0 * left[worst]:.3g} m across the mirror plane is filled by the '
+                    f'film ({thickness[worst]:.3g} m thick) and its image: {_FILL_IT}')
         # a pair is found from its longer face: |apart|^2 <= gap^2 + aside^2 with aside below that length
         near = cKDTree(middles).query_ball_point(middles, 2.0 * profile.maximum + lengths, workers=-1)
         counts = np.fromiter((len(entry) for entry in near), dtype=np.int64, count=len(near))
@@ -231,24 +243,34 @@ class SurfaceFilmPhysics(SuperfluidFilmBase):
         if closed.any():
             worst = int(np.argmin(np.where(closed, gap, np.inf)))
             x, y, z = middles[first[worst]]
-            raise ValueError(f'{self.label}: a gap of {gap[worst]:.3g} m near (x, y, z) = ({x:.6g}, {y:.6g}, {z:.6g}) m is '
-                             f'filled by the films of its two sides ({thickness[first[worst]]:.3g} and '
-                             f'{thickness[second[worst]]:.3g} m thick): {_FILL_IT}')
+            yield numbers[np.concatenate([first[closed], second[closed]])], ValueError(
+                f'{self.label}: a gap of {gap[worst]:.3g} m near (x, y, z) = ({x:.6g}, {y:.6g}, {z:.6g}) m is '
+                f'filled by the films of its two sides ({thickness[first[worst]]:.3g} and '
+                f'{thickness[second[worst]]:.3g} m thick): {_FILL_IT}')
 
-    def _check_facets(self, profile) -> None:
-        """Round walls on flat mesh faces, where the law sees no curvature: WallFills where a long hole of that curvature
-        would be full (filling.cole_saam_limit), a warning where the bend counts."""
-        space, sigma, density = self.static_space, self.helium.surface_tension, self.helium.density
-        if not self.wall_curvature or not sigma > 0.0 or self.mesh.curved:
-            return
-        labels, bends = faceted_bends(space)
+    def _facet_patches(self, profile, potential):
+        """Round walls drawn with flat mesh faces, where the law sees no curvature: (patch of each film element, bend [1/m]
+        and mu [m^2/s^2] of each patch, its first film element); None without a curvature energy or on curved faces."""
+        if not self.wall_curvature or not self.helium.surface_tension > 0.0 or self.mesh.curved:
+            return None
+        space = self.static_space
+        if self._bends is None:
+            self._bends = faceted_bends(space)
+        labels, bends = self._bends
         areas = np.bincount(labels, weights=space.element_areas)
-        pull = profile.chemical_potential[space.component_of_element] - space.element_average(self._rest_potential)
-        pull = np.bincount(labels, weights=space.element_areas * pull) / areas                              # mu of each patch
+        pull = profile.chemical_potential[space.component_of_element] - space.element_average(potential)
+        pull = np.bincount(labels, weights=space.element_areas * pull) / areas
         first = np.unique(labels, return_index=True)[1]
-        bends = np.where(space.free_surface[first], 0.0, bends)
-        remedy = ('Set geometry_order 2 in the mesh (gmsh or swept layers), whose round walls are curved, or switch '
-                  'wall_curvature off')
+        return labels, np.where(space.free_surface[first], 0.0, bends), pull, first
+
+    def _closed_facets(self, profile, potential):
+        """_closed_walls (WallFills) where a long hole with the bend of a wall of flat faces would be full
+        (filling.cole_saam_limit)."""
+        patches = self._facet_patches(profile, potential)
+        if patches is None:
+            return
+        labels, bends, pull, first = patches
+        space, sigma, density = self.static_space, self.helium.surface_tension, self.helium.density
         hollow = np.flatnonzero(bends > 0.0)
         if hollow.size:
             alpha = self.law.alpha[first[hollow], 0]
@@ -257,23 +279,34 @@ class SurfaceFilmPhysics(SuperfluidFilmBase):
             if beyond[worst] > 0.0:
                 patch = hollow[worst]
                 place = place_text(space.points[labels == patch].reshape(-1, 3).mean(axis=0))
-                raise WallFills(
+                yield np.flatnonzero(np.isin(labels, hollow[beyond > 0.0])), WallFills(
                     f'{self.label}: the round wall around {place} (radius {1.0 / bends[patch]:.3g} m, drawn with flat mesh '
                     'faces) holds no film in a long hole at this amount of helium '
-                    f'({self._flat_film(first[patch], pull[patch]):.3g} m on flat faces): it fills. A hole shorter than about '
-                    f'three radii can stay open, which this mesh cannot decide. {remedy}; or draw the helium in the hole as an '
-                    'object flush with the faces around it and select it in a filled_volume feature')
+                    f'({self.flat_film(first[patch], pull[patch]):.3g} m on flat faces): it fills. A hole shorter than about '
+                    f'three radii can stay open, which this mesh cannot decide. {_ROUND_WALLS}; or draw the helium in the hole '
+                    'as an object flush with the faces around it and select it in a filled_volume feature')
+
+    def _check_facets(self, profile) -> None:
+        """A warning where round walls of flat faces miss a bend that counts."""
+        patches = self._facet_patches(profile, self._rest_potential)
+        if patches is None:
+            return
+        _, bends, pull, _ = patches
+        sigma, density = self.helium.surface_tension, self.helium.density
         share = np.abs(bends) * sigma / density / np.maximum(np.abs(pull), 1e-300)
         worst = int(np.argmax(share))
         if share[worst] > _FACET_BEND:
             self.warn_once('facets', f'round walls are drawn with flat mesh faces, so the film does not feel their curvature '
                                      f'(radius {1.0 / abs(bends[worst]):.3g} m: {share[worst]:.2g} x the attraction of the wall '
-                                     f'at this film). {remedy} to silence this')
+                                     f'at this film). {_ROUND_WALLS} to silence this')
 
     # ---- reads on the surface ----
-    def film_point(self, position, what) -> tuple:
-        """(dofs (n,), weights (n,)) that read a film field at the film point nearest to a position (3,) [m];
-        ValueError for one that does not lie on the film."""
+    def film_point(self, position, what):
+        """(dofs (n,), weights (n,)) that read a film field at the film point nearest to a position (3,) [m], found again when
+        a hole filled or emptied since; ValueError for one that does not lie on the film."""
+        return _FilmPoint(self, position, what)
+
+    def _nearest_point(self, position, what) -> tuple:
         space, mesh = self.static_space, self.mesh
         corners = mesh.points[mesh.faces[space.element_entities]]
         distance, barycentric = _nearest_on_triangles(np.asarray(position, dtype=np.float64), corners)
@@ -340,8 +373,24 @@ class SurfaceFilmPhysics(SuperfluidFilmBase):
         return self._elements(), self.grid_field(component)
 
 
+_ROUND_WALLS = ('Set geometry_order 2 in the mesh (gmsh or swept layers), whose round walls are curved, or switch '
+                'wall_curvature off')
 _FILL_IT = ('it fills. Draw the helium in it as an object flush with the faces around the gap and select it in a filled_volume '
             'feature, coat other faces, or take less helium')
+
+
+class _FilmPoint:
+    """film_point: unpacks to (dofs, weights) of the present film space."""
+
+    def __init__(self, solver, position, what):
+        self._given = solver, position, what
+        self._space, self._row = solver.static_space, solver._nearest_point(position, what)
+
+    def __iter__(self):
+        solver, position, what = self._given
+        if solver.static_space is not self._space:
+            self._space, self._row = solver.static_space, solver._nearest_point(position, what)
+        return iter(self._row)
 
 
 def _nearest_on_triangles(point, corners) -> tuple:

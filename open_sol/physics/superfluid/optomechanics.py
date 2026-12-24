@@ -20,6 +20,8 @@ quantum studies, the static deformation of the film by stored light, and the mod
 # Filled volumes. Their free surfaces are film elements whose inner side is the helium: pull, coupling and force hold there as
 # they stand, and no thickness lies between the surface and the place of the fields (thickness_error: 0). The helium inside
 # belongs to the optical model (material helium_4); _filling says by how much it moves the resonance and whether it is there.
+# Holes that fill by themselves (hole_states): the light may move them, so the push of the light is sampled on whichever film
+# space a pass of the static solve stands on.
 #
 # Static deformation. The light does not know about the film in its solve, so the light comes first and the film at rest
 # is then solved with mu_opt as a static potential, once: the change of the field by the deformed film is of the order
@@ -30,6 +32,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from ...core.backend import to_host
 from ..mechanics.optomechanics import OPTOMECHANICS_TABLE_COLUMNS, OPTOMECHANICS_TABLE_UNITS
 from ..mechanics.optomechanics_open import OPTICAL_NORMALISATIONS, finish_table
 from .optics import (FILM_WAVES, THIN_FILM_ERROR, counter_propagating_coupling, counter_propagating_vacuum_rate,
@@ -62,9 +65,32 @@ def solved_resonance(optical, number, asker):
     return solve.resonances[number - 1]
 
 
-def film_samples(solver, optical, number, eps_helium, eps_ambient=None, optical_normalisation='automatic', degree=None):
-    """optics.SurfaceOpticalSamples of an optical resonance on every element of the film, in their order; ValueError when
-    film and light do not share the mesh."""
+def _behind_helium(solver) -> np.ndarray:
+    """(film elements,) bool: on the wall of an open hole (hole_filling 'automatic') that the drawing paints as liquid helium,
+    where the light sees no surface."""
+    space, result = solver.static_space, np.zeros(solver.static_space.n_elements, dtype=bool)
+    if solver.holes is not None:
+        for _, mask in solver.helium_regions:
+            result |= np.asarray(to_host(mask), dtype=bool)[space.outer_elements]
+        result &= (solver.holes.hole_of[space.outer_elements] >= 0) & ~space.free_surface
+    return result
+
+
+def _refuse_painted(solver, behind) -> None:
+    if behind.any():
+        numbers = np.unique(solver.holes.hole_of[solver.static_space.outer_elements[behind]])
+        names = ', '.join(sorted({solver.holes.names[number] for number in numbers}))
+        raise ValueError(f'{solver.label}: {len(numbers)} hole(s) ({names}) are open at this amount of helium, but the light was '
+                         "solved with liquid helium in them: give their objects the material 'vacuum', or take more helium")
+
+
+def film_samples(solver, optical, number, eps_helium, eps_ambient=None, optical_normalisation='automatic', degree=None,
+                 elements=None):
+    """optics.SurfaceOpticalSamples of an optical resonance on every element of the film (elements: those), in their order;
+    ValueError when film and light do not share the mesh."""
+    if elements is None:
+        _refuse_painted(solver, _behind_helium(solver))
+        elements = slice(None)
     space = solver.static_space
     solid = np.zeros(solver.n_grid_elements, dtype=bool)
     solid[space.parent_elements] = True
@@ -72,7 +98,7 @@ def film_samples(solver, optical, number, eps_helium, eps_ambient=None, optical_
     if mesh is not solver.mesh:
         raise ValueError(f"{solver.label}: the optical physics '{getattr(optical, 'name', '')}' runs on another mesh; the "
                          'film and its light need the same one')
-    return surface_optical_samples(optical, number, space.element_entities, solid, eps_helium, eps_ambient=eps_ambient,
+    return surface_optical_samples(optical, number, space.element_entities[elements], solid, eps_helium, eps_ambient=eps_ambient,
                                    mirror_factor=solver.mirror_factor, optical_normalisation=optical_normalisation,
                                    degree=degree)
 
@@ -115,6 +141,8 @@ def _thickness_message(solver, samples, error) -> list:
 
 def _filling(solver, optical, number, samples) -> tuple:
     """(shift [Hz] of the resonance by the helium in filled volumes, [(level, text)]); (0.0, []) without one."""
+    if solver.holes is not None:
+        return _hole_shift(solver, optical, number, samples)
     if solver.filled is None:
         return 0.0, []
     shift, eps = filling_shift(samples, optical, number, solver.filled.bulk.elements)
@@ -124,6 +152,34 @@ def _filling(solver, optical, number, samples) -> tuple:
                                 f'about {-shift:.4g} Hz')]
     return shift, [('warning', 'the light was solved without the helium in the filled volumes, which would lower its '
                                f'resonance by about {-shift:.4g} Hz: give their objects the material helium_4 (after the solid)')]
+
+
+def _hole_shift(solver, optical, number, samples) -> tuple:
+    """_filling with hole_filling 'automatic', where the drawing may paint a hole otherwise than it came out."""
+    total, wrong = 0.0, {True: [], False: []}
+    for hole in solver.holes.holes:
+        full = solver.holes.is_full(hole)
+        elements = (np.flatnonzero(solver.holes.hole_of == hole.number) if hole.number >= 0 else
+                    solver.filled.bulk.elements[solver.holes.hole_of[solver.filled.bulk.elements] < 0])
+        shift, eps = filling_shift(samples, optical, number, elements)
+        if full:
+            total += shift / _TWO_PI
+        if (eps == samples.eps_helium) != full:
+            wrong[full].append(hole)
+        if hole.number < 0:                                               # all drawn volumes at once
+            break
+    messages = []
+    if total and not wrong[True]:
+        messages.append(('info', f'the helium in the full holes is part of the light model and lowers the resonance by about '
+                                 f'{-total:.4g} Hz'))
+    for full, holes in wrong.items():
+        if holes:
+            names = ', '.join(sorted({hole.name for hole in holes}))
+            messages.append(('warning', f"{len(holes)} hole(s) ({names}) are {'full of helium' if full else 'open'} at this "
+                                        f"amount of helium, but the light was solved with {'empty space' if full else 'helium'} "
+                                        f"in them: give their objects the material {'helium_4' if full else 'vacuum'} (after the "
+                                        'solid; what a difference cuts out needs an object of its own)'))
+    return total, messages
 
 
 def _signed(amplitude) -> float:
@@ -335,43 +391,67 @@ class OpticalDeformation:
         return f"optical_deformation '{self.name}'"
 
     def reset(self) -> None:
-        self.values = self.samples = self.dark_thickness = self.error = None
+        self.values = self.samples = self.dark_film = self.error = None
+        self._optical = self._space = self._behind = None
 
     def potential(self, solver, space):
         """mu_opt [m^2/s^2] at the quadrature points; 0 before the light is known."""
-        return 0.0 if self.values is None else self.values
+        if self.values is None:
+            return 0.0
+        self._follow(solver)
+        return self.values
 
-    def bind(self, optical, solver, dark_thickness) -> list:
-        """Take the light of a solved optical physics; dark_thickness: (n_dofs,) without any light. The caller invalidates
-        the film. -> [(level, text)]."""
+    def bind(self, optical, solver, dark_film) -> list:
+        """Take the light of a solved optical physics; dark_film: DarkFilm without any light. The caller invalidates the film.
+        -> [(level, text)]."""
         solved_resonance(optical, self.optical_mode, self.label)
+        self._optical, self.dark_film = optical, dark_film
+        self._sample(solver)
+        _refuse_painted(solver, self._behind)
+        self.error = thickness_error(solver, optical, self.samples, self.effective_index)
+        energy = stored_photon_energy(self.samples, **self.drive)
+        return [('info', f"'{self.name}': the light of '{self.optical_physics}' ({energy:.4g} J) pulls on the film with up to "
+                         f'{solver.helium.density * float(np.abs(self.values).max()):.4g} Pa'),
+                *_thickness_message(solver, self.samples, self.error)]
+
+    def _follow(self, solver) -> None:
+        """Sample the light again where holes filled or emptied since."""
+        if solver.holes is not None and solver.static_space is not self._space:
+            self._sample(solver)
+
+    def _sample(self, solver) -> None:
+        """samples and values on the present film space."""
+        optical = self._optical
         space, reference = solver.static_space, solver.static_space.reference_points
         points = len(reference)
+        # while helium is added every solve starts with open holes: no pull on walls the light knows under helium
+        self._behind = _behind_helium(solver)
+        seen = np.flatnonzero(~self._behind)
         # the film's own quadrature points: a Gauss rule of `points` per edge (optics adds 2 on quadratic edges), a face
         # rule of degree 4 or 6
         for degree in ((2 * points - 1, 2 * points - 3) if reference.ndim == 1 else (4, 6)):
-            samples = film_samples(solver, optical, self.optical_mode, self.eps_helium, self.eps_ambient, degree=degree)
+            samples = film_samples(solver, optical, self.optical_mode, self.eps_helium, self.eps_ambient, degree=degree,
+                                   elements=seen)
             if samples.reference.shape == reference.shape and np.allclose(samples.reference, reference, atol=1e-12):
                 break
         else:
             raise RuntimeError(f'{self.label}: no optical quadrature rule matches the {points} points per film element')
-        self.values = optical_chemical_potential(samples, solver.helium.density, **self.drive)
-        if self.values.shape != (space.n_elements, space.n_points):
-            raise RuntimeError(f'{self.label}: potential of shape {self.values.shape} for {space.n_elements} film elements')
-        self.samples, self.dark_thickness = samples, dark_thickness
-        self.error = thickness_error(solver, optical, samples, self.effective_index)
-        energy = stored_photon_energy(samples, **self.drive)
-        return [('info', f"'{self.name}': the light of '{self.optical_physics}' ({energy:.4g} J) pulls on the film with up to "
-                         f'{solver.helium.density * float(np.abs(self.values).max()):.4g} Pa'),
-                *_thickness_message(solver, samples, self.error)]
+        values = optical_chemical_potential(samples, solver.helium.density, **self.drive)
+        if values.shape != (len(seen), space.n_points):
+            raise RuntimeError(f'{self.label}: potential of shape {values.shape} for {len(seen)} film elements')
+        self.values = np.zeros((space.n_elements, space.n_points))
+        self.values[seen] = values
+        self.samples, self._space = samples, space
 
     def result(self, solver) -> dict:
         """Table of one row (DEFORMATION_COLUMNS) and the light it belongs to; ValueError before the light is known."""
         if self.values is None:
             raise ValueError(f'not solved yet: {self.label} needs an optomechanics or quantum noise study')
         from ...core.constants import HBAR
+        change = self.dark_film.change(solver)
+        self._follow(solver)
+        _refuse_painted(solver, self._behind)
         samples = self.samples
-        change = solver.profile.thickness - self.dark_thickness
         energy = stored_photon_energy(samples, **self.drive)
         at_samples = _on_samples(solver, samples, change[:, None])[0]
         largest = float(np.abs(self.values).max())
@@ -385,6 +465,28 @@ class OpticalDeformation:
                 'ambient_permittivity': samples.eps_ambient}
 
 
+class DarkFilm:
+    """The film at rest without light, against which the light moves it."""
+
+    def __init__(self, solver):
+        self.thickness = solver.profile.thickness.copy()
+        self.entities = solver.static_space.dof_entities
+        self.full = None if solver.holes is None else solver.holes.full.copy()
+
+    def change(self, solver) -> np.ndarray:
+        """(n_dofs,) [m] thickness now less this one; 0 where a hole changed its state and only one of both films lies."""
+        thickness, entities = solver.profile.thickness, solver.static_space.dof_entities
+        if entities is self.entities or np.array_equal(entities, self.entities):
+            return thickness - self.thickness
+        place = np.minimum(np.searchsorted(self.entities, entities), len(self.entities) - 1)
+        common = self.entities[place] == entities
+        return np.where(common, thickness - self.thickness[place], 0.0)
+
+    def switched(self, solver) -> int:
+        """Number of holes in another state than without light."""
+        return 0 if self.full is None else int((self.full != solver.holes.full).sum())
+
+
 def apply_optical_loads(solver, physics_by_name) -> list:
     """Solve the film without light, then give every OpticalDeformation of solver.optical_loads its solved light and drop
     the film solved so far -> [(level, text)]."""
@@ -393,14 +495,17 @@ def apply_optical_loads(solver, physics_by_name) -> list:
     for load in solver.optical_loads:
         load.reset()
     solver.invalidate()
-    dark = solver.profile.thickness.copy()
+    dark = DarkFilm(solver)
     messages = []
     for load in solver.optical_loads:
         if load.optical_physics not in physics_by_name:
             raise ValueError(f"{load.label}: the model has no optical physics '{load.optical_physics}'")
         messages += load.bind(physics_by_name[load.optical_physics], solver, dark)
     solver.invalidate()
-    change = solver.profile.thickness - dark
+    change = dark.change(solver)
+    if dark.switched(solver):
+        messages.append(('warning', f'the light changes the state of {dark.switched(solver)} hole(s), full or open: the light '
+                                    'itself was solved without that change'))
     messages.append(('info', f'the light changes the film at rest by {float(change.min()):+.3g} to '
                              f'{float(change.max()):+.3g} m'))
     return messages

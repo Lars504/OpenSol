@@ -68,7 +68,8 @@ def solve_static_profile(space, law, density, surface_tension, potential=0.0, *,
     (n_components,)) and volume ([m^3], see the header; a line: cross-section x depth; the volume inside filled volumes
     is not part of it); start: (n_dofs,) thickness to begin with (e.g. the last step of a sweep); solver: a
     SparseDirectSolver (None: a host one); name: for messages and the iteration log; wall_name: f(film element) -> text
-    that names the wall under it in the message of WallFills (a ValueError)."""
+    that names the wall under it in the message of WallFills (a ValueError). A WallFills or RuntimeError of the iteration
+    carries the iterate it stopped at, thickness and chemical_potential; WallFills also film_element, its place."""
     from ...solvers.sparse_direct import SparseDirectSolver
     if space.azimuthal_order or space.held.any():
         raise ValueError(f'{name}: the static thickness is even about the axis and every mirror plane; solve it on a '
@@ -182,6 +183,9 @@ def _newton(space, law, density, potential, measure, tension, mu_0, h, held, sha
         else:
             raise RuntimeError(f'{name}: the static thickness did not converge in {MAX_ITERATIONS} Newton iterations '
                                f'(relative change {change:.3g}): check the potentials and the thickness range')
+    except (WallFills, RuntimeError) as error:
+        error.thickness, error.chemical_potential = h, mu_0
+        raise
     finally:
         release_factor(factor)
     return h, mu_0, iteration, change
@@ -215,8 +219,8 @@ def _check_bend(space, law, local, name, wall_name) -> None:
     fraction = law.bend_fraction(local)
     worst = np.unravel_index(int(np.argmax(fraction)), fraction.shape)
     if fraction[worst] > MAX_BEND_FRACTION:
-        raise WallFills(_filled_text(space, law, local, worst, name, wall_name)
-                        + f', more than {MAX_BEND_FRACTION:g} of the radius of its bend')
+        raise _wall_fills(space, law, local, worst, name, wall_name,
+                          f'more than {MAX_BEND_FRACTION:g} of the radius of its bend')
 
 
 def _check_stable(space, law, local, restoring, tangent, name, wall_name) -> None:
@@ -231,18 +235,20 @@ def _check_stable(space, law, local, restoring, tangent, name, wall_name) -> Non
     except RuntimeError:                                 # singular: at the limit
         inertia = None
     if inertia is None or inertia[0] < space.n_dofs:
-        raise WallFills(_filled_text(space, law, local, worst, name, wall_name)
-                        + ', and surface tension pulls it together faster than the wall holds it')
+        raise _wall_fills(space, law, local, worst, name, wall_name,
+                          'and surface tension pulls it together faster than the wall holds it')
 
 
-def _filled_text(space, law, local, place, name, wall_name) -> str:
+def _wall_fills(space, law, local, place, name, wall_name, reason) -> WallFills:
     at = ', '.join(f'{float(value):.6g}' for value in space.points[place])
     wall = '' if wall_name is None else f' of {wall_name(int(place[0]))}'
     bent = float(law.bend_fraction(local)[place])
     cause = ('The wall fills: treat the helium inside as a filled volume' if bent > 0.0
              else 'A film this thick does not stay on a body this small')
-    return (f'{name}: no thin film stays on the wall{wall} near {_POINT_NAMES[space.kind]} = ({at}) m. {cause}, or '
-            f'take less helium. There the film was {float(local[place]):.3g} m thick (kappa h = {bent:.2g})')
+    error = WallFills(f'{name}: no thin film stays on the wall{wall} near {_POINT_NAMES[space.kind]} = ({at}) m. {cause}, or '
+                      f'take less helium. There the film was {float(local[place]):.3g} m thick (kappa h = {bent:.2g}), {reason}')
+    error.film_element = int(place[0])
+    return error
 
 
 def _require_film(space, law, potential, mu_0, name) -> None:

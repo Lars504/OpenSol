@@ -128,7 +128,8 @@ AXISYMMETRIC_FILM = PhysicsType(
                 '(spread_vortices, persistent_current). '
                 'A time_dependent study solves the full film with waves of any height, symmetric about the axis; '
                 'mode_nonlinearity gives the frequency shift with the height. Ring slots and holes full of helium are '
-                'drawn and selected in a filled_volume feature; one that closes by itself is refused with that hint. The '
+                "drawn and selected in a filled_volume feature, or found by the run (hole_filling 'automatic': they fill and "
+                'empty with the amount of helium); otherwise one that closes by itself is refused with that hint. The '
                 'curvature energy of the liquid on bent walls is included (wall_curvature). Not modelled: helium that gathers '
                 'in inner corners, single vortices off the axis and their motion, large waves '
                 'of azimuthal order >= 1 in time.',

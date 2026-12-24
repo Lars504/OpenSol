@@ -17,7 +17,7 @@ import numpy as np
 from ...core.backend import to_host
 from ...fem.renderer import FEMFieldRenderer
 from .renderer import film_field_infos
-from .solver import SuperfluidFilmBase
+from .solver import SuperfluidFilmBase, film_numbers
 from .solver_flat import held_edge_dofs
 from .space import exposed_facets, facet_sides
 from .space_curve import outline_film_space
@@ -36,6 +36,7 @@ class AxisymmetricFilmPhysics(SuperfluidFilmBase):
     name = 'superfluid_film_axisymmetric'
     axisymmetric = True
     holds_volumes = True
+    space_parts = (*SuperfluidFilmBase.space_parts, '_edges')
 
     def __init__(self, domain, *, azimuthal_order=0, solids=None, empty=None, others=(), **settings):
         if int(azimuthal_order) != azimuthal_order or azimuthal_order < 0:
@@ -45,7 +46,7 @@ class AxisymmetricFilmPhysics(SuperfluidFilmBase):
         self._uncoated = [] if solids is None else [np.asarray(to_host(solids), dtype=bool)]
         self._empty = None if empty is None else np.asarray(to_host(empty), dtype=bool)
         self._others = tuple(others)
-        self._edges = None
+        self._edges = self._shown_elements = None
         super().__init__(domain, **settings)
 
     def prepare(self, domain) -> None:
@@ -129,7 +130,9 @@ class AxisymmetricFilmPhysics(SuperfluidFilmBase):
         self.element_sizes = space.edge_lengths
         self.display = (np.concatenate([space.parent_elements, space.outer_elements]),
                         np.tile(np.arange(space.n_elements), 2))
-        self._shown_elements = np.flatnonzero(np.isin(np.arange(self.mesh.n_elements), self.display[0]) | self.filled_mask)
+
+    def _film_notes(self) -> None:
+        space = self.static_space
         for name, mask in self._others:
             touching = int(np.asarray(to_host(mask), dtype=bool)[space.outer_elements].sum())
             if touching:
@@ -150,10 +153,11 @@ class AxisymmetricFilmPhysics(SuperfluidFilmBase):
     # ---- gaps ----
     def _static_checks(self, profile) -> None:
         super()._static_checks(profile)
-        self._check_gaps(profile)
+        for _, error in self._closed_walls(profile, self._rest_potential):
+            raise error
 
-    def _check_gaps(self, profile) -> None:
-        """ValueError where the films of two faces that look at each other would meet and fill the gap."""
+    def _closed_walls(self, profile, potential):
+        """Where the films of two faces that look at each other would meet and fill the gap."""
         from scipy.spatial import cKDTree
         space, mesh, coated = self.static_space, self.mesh, self.film_elements
         middles = mesh.points[mesh.edges[space.element_entities[coated]]].mean(axis=1)
@@ -173,11 +177,12 @@ class AxisymmetricFilmPhysics(SuperfluidFilmBase):
         if closed.any():
             worst = int(np.argmin(np.where(closed, gap, np.inf)))
             r, z = middles[first[worst]]
-            raise ValueError(f'{self.label}: a gap of {gap[worst]:.3g} m near (r, z) = ({r:.6g}, {z:.6g}) m is filled '
-                             f'by the films of its two sides ({thickness[first[worst]]:.3g} and '
-                             f'{thickness[second[worst]]:.3g} m thick): it fills. Draw the helium in it as an object flush '
-                             'with the faces around the gap and select it in a filled_volume feature, coat other faces, or '
-                             'take less helium')
+            yield (film_numbers(coated, space.n_elements)[np.concatenate([first[closed], second[closed]])], ValueError(
+                f'{self.label}: a gap of {gap[worst]:.3g} m near (r, z) = ({r:.6g}, {z:.6g}) m is filled '
+                f'by the films of its two sides ({thickness[first[worst]]:.3g} and '
+                f'{thickness[second[worst]]:.3g} m thick): it fills. Draw the helium in it as an object flush '
+                'with the faces around the gap and select it in a filled_volume feature, coat other faces, or '
+                'take less helium'))
 
     # ---- fields ----
     def field_dofs(self, name):
@@ -193,5 +198,10 @@ class AxisymmetricFilmPhysics(SuperfluidFilmBase):
     def fem_field(self, component) -> tuple:
         """(DofMap, host coefficients): one value per element beside the film."""
         from ...fem.dofs import lagrange_dofs
+        if self._shown_elements is None:       # the same ones whichever holes are full
+            shown = np.isin(np.arange(self.mesh.n_elements), self.display[0]) | self.filled_mask
+            if self.holes is not None:
+                shown |= self.holes.surroundings(self.mesh.edge_elements)
+            self._shown_elements = np.flatnonzero(shown)
         elements = self._shown_elements
         return lagrange_dofs(self.mesh, 0, elements), self.grid_field(component)[elements]
