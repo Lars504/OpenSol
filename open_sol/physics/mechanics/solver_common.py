@@ -22,6 +22,7 @@ from .materials import (EXPANSION_ARRAYS, LOSS_ARRAYS, MECHANICAL_SCHEMA, PHOTOE
                         STIFFNESS_ARRAYS, lame_coefficients, lame_from_moduli)
 from .nonlinear_start import LAST_START, MAX_STEP_CUTS, solve_from_start
 from .safety import UTILISATION, element_utilisation, require_solution
+from .solid_design import SolidDesign
 from .stress_measures import STRESS_COMPONENTS_2D, STRESS_MEASURES_2D, plane_measure
 from .tangent_update import newton_proposer
 from .viscoelastic import DISPLACEMENT, MIXED, element_moduli, group_indices, harmonic_parts, parameter_groups
@@ -177,7 +178,7 @@ def _copy_or_none(array):
     return None if array is None else np.array(array)
 
 
-class FEMSolidCommon(LinearSurfaceTerms, GasFilmSolver, HostInputCache):
+class FEMSolidCommon(LinearSurfaceTerms, GasFilmSolver, SolidDesign, HostInputCache):
     """The FEM solids' shared layer (SolidMechanicsFEMPhysics on triangles, SolidMechanicsFEMPhysics3D on tetrahedra):
     records and Newton reporting, element masks / values, the temperature change, density and loss reads, the loads
     flag, and the template methods of both kinds (relaxed Lame pair, viscoelastic moduli and group terms, harmonic

@@ -16,6 +16,27 @@ _ADJOINT_FLOAT64_ARRAYS = 12
 _ADJOINT_BUFFERS = 2   # kept rhs / solution of the adjoint solve (solve dtype, counted as float64)
 
 
+def density_params():
+    """The Params of the density itself (start, filter, projection) of a design_region: diffusion physics and solids."""
+    return (
+        Param('initial_density', 'float', 0.5, label='Initial density', unit='1', min=0.0, max=1.0,
+              help='rho of every design cell before the first iteration (the fixed design outside an optimization '
+                   'study).',
+              tip='Starting fill of the design area, from 0 (empty) to 1 (filled).'),
+        Param('filter_radius', 'float', 0.0, label='Filter radius', unit='m', min=0.0,
+              help='Radius R of the area-weighted conic density filter (as the em_fdfd_* design_region): smallest '
+                   'feature ~R, no checkerboards; 0 = none. Use >= 2 cells. Host memory ~ cells x (R / dx)^2.',
+              tip='Smallest feature the design can form, roughly; at least two mesh cells, 0 turns smoothing off.'),
+        Param('projection_beta', 'float', 0.0, label='Projection sharpness', unit='1', min=0.0,
+              help='beta of the tanh projection (as the em_fdfd_* design_region); 0 = none, typical final 8-32 with '
+                   'the optimization study continuation_stages.',
+              tip='How strongly intermediate fills are pushed to empty or filled: 0 keeps them.'),
+        Param('projection_eta', 'float', 0.5, label='Projection threshold', unit='1', min=0.0, max=1.0,
+              help='eta of the projection: filtered densities above it move toward 1.',
+              tip='Fill level that separates empty from filled when sharpening is on. 0.5 is neutral.'),
+    )
+
+
 def _design_params(value_label, value_unit, typical_min, typical_max, objective_unit):
     return (
         Param('value_min', 'float', typical_min, label=f'{value_label} at density 0', unit=value_unit, min=0.0,
@@ -32,21 +53,7 @@ def _design_params(value_label, value_unit, typical_min, typical_max, objective_
               help='SIMP exponent p of value = value_min + rho_bar^p (value_max - value_min): p > 1 makes intermediate '
                    'densities poor value for their cost, so designs turn binary; 1 = linear. Typical 3.',
               tip='How strongly half-filled cells are discouraged: 3 is usual, 1 treats them as a fair mix.'),
-        Param('initial_density', 'float', 0.5, label='Initial density', unit='1', min=0.0, max=1.0,
-              help='rho of every design cell before the first iteration (the fixed design outside an optimization '
-                   'study).',
-              tip='Starting fill of the design area, from 0 (empty) to 1 (filled).'),
-        Param('filter_radius', 'float', 0.0, label='Filter radius', unit='m', min=0.0,
-              help='Radius R of the area-weighted conic density filter (as the em_fdfd_* design_region): smallest '
-                   'feature ~R, no checkerboards; 0 = none. Use >= 2 cells. Host memory ~ cells x (R / dx)^2.',
-              tip='Smallest feature the design can form, roughly; at least two mesh cells, 0 turns smoothing off.'),
-        Param('projection_beta', 'float', 0.0, label='Projection sharpness', unit='1', min=0.0,
-              help='beta of the tanh projection (as the em_fdfd_* design_region); 0 = none, typical final 8-32 with '
-                   'the optimization study continuation_stages.',
-              tip='How strongly intermediate fills are pushed to empty or filled: 0 keeps them.'),
-        Param('projection_eta', 'float', 0.5, label='Projection threshold', unit='1', min=0.0, max=1.0,
-              help='eta of the projection: filtered densities above it move toward 1.',
-              tip='Fill level that separates empty from filled when sharpening is on. 0.5 is neutral.'),
+        *density_params(),
         Param('material_cost', 'float', 0.0, label='Material cost', unit=objective_unit, min=0.0,
               help=f'The optimization study maximises J - material_cost x fill fraction (the area-weighted mean '
                    f'rho_bar of the region): a smooth material budget, since an objective alone (minimise the mean '
@@ -80,7 +87,7 @@ def _objective_params(quantity_label, unit):
     )
 
 
-def _earlier_design_masks(vctx, physics_spec, feature_spec):
+def earlier_design_masks(vctx, physics_spec, feature_spec):
     """Preview masks of the enabled design_region features of this physics before this one."""
     masks = []
     for feature in physics_spec.features:
@@ -121,7 +128,7 @@ def _make_validate_design(refusal):
                                                    'adjoint does not cover: disable it'))
         mask = preview_selection_mask(vctx, feature_spec.selection)
         if mask is not None:
-            for name, other in _earlier_design_masks(vctx, physics_spec, feature_spec):
+            for name, other in earlier_design_masks(vctx, physics_spec, feature_spec):
                 if other is not None and (mask & other).any():
                     issues.append(Issue('error', path, f"shares cells with design_region '{name}': design regions of "
                                                        'one physics must not share cells'))
@@ -154,12 +161,12 @@ def _apply_objective(ctx, solver, feature_spec, values, selection):
                                        weight=values['weight'], exponent=values['exponent'])
 
 
-def _design_result(session, solver, region, feature_spec, options):
+def design_result(session, solver, region, feature_spec, options):
     from ..core.design_density import design_region_result
     return design_region_result(region)
 
 
-def _objective_result(session, solver, objective, feature_spec, options):
+def objective_result(session, solver, objective, feature_spec, options):
     from ..core.fv_adjoint import design_objective_result
     return design_objective_result(objective)
 
@@ -205,7 +212,7 @@ def diffusion_design_features(value_label, value_unit, typical_min, typical_max,
             f'material charge excluded), fill_fraction, note.'),
         summary=f'Marks an area whose {value_label.lower()} an optimization study may change cell by cell, between two '
                 'values, to improve the optimisation objectives.',
-        apply=_apply_design, result=_design_result, validate=_make_validate_design(refusal),
+        apply=_apply_design, result=design_result, validate=_make_validate_design(refusal),
         memory_estimate=_design_memory_estimate)
     objective = FeatureType(
         OBJECTIVE_FEATURE, 'Optimization objective', 'monitor', 'domain',
@@ -218,7 +225,7 @@ def diffusion_design_features(value_label, value_unit, typical_min, typical_max,
             f"({objective_unit}) and weighted; "
             f'extras quantity, weight, exponent, note (outside an optimization study: one NaN point).'),
         summary=f'Marks the average or the hottest {quantity_label} of an area as a goal for an optimization study.',
-        apply=_apply_objective, result=_objective_result, validate=_validate_objective,
+        apply=_apply_objective, result=objective_result, validate=_validate_objective,
         memory_estimate=_objective_memory_estimate)
     return design, objective
 

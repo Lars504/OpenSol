@@ -51,7 +51,7 @@ from ...fem.sampling3d import centroid_values_3d, evaluate_lagrange_3d
 from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
 from .bath import tetrahedra_mode_weights, tetrahedra_resonance_quality
 from .bloch3d import bloch_cell_3d
-from .fields import SWELLING_SLOT
+from .fields import DESIGN_FIELD, SWELLING_SLOT
 from .fields3d import (ELECTRIC_OUTPUT_ARRAYS_3D, ENERGY_OUTPUT_ARRAYS_3D, HARMONIC_IMAG_FIELDS_3D, INPUT_ARRAYS_3D,
                        OUTPUT_ARRAYS_3D, PRESSURE_FIELDS_3D, SOURCE_SLOTS_3D)
 from .driven_terms3d import ElasticBoundaryTerm3D, ElasticTermInputs, scattering_record
@@ -74,6 +74,7 @@ from .renderer3d import SolidRenderer3D
 from .fatigue import FATIGUE_FIELDS, fatigue_field, record_fatigue, reset_fatigue
 from .modal_superposition import MODAL_FIELDS, modal_field, shown_modal_fields
 from .safety import SAFETY_FIELDS, StressSamples, checked_fields, shown_field
+from .solid_design import shown_design_fields
 from .solver_common import (MATERIAL_STATE_ARRAYS, FEMSolidCommon, HarmonicOperators, _copy_or_none,
                             host_array as _host, mixed_harmonic_operators)
 from .stiffness3d import (check_positive_definite_3d, element_stiffness_3d, harmonic_matrix_pair_3d, stress_3d,
@@ -325,6 +326,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         self.electrostatic_bias = None                           # electrostatic_bias.ElectrostaticBias (feature)
         self.inertial_loads, self.modal_results = None, ()       # add_frame_load, add_modal_result (features)
         self.process_steps = None                                # process_steps.ProcessSteps (process_sequence)
+        self._init_design()                                      # solid_design.SolidDesign (optimization study)
         self.effective_cell = None                               # effective_cell.EffectiveCell (its feature)
 
     def finalize(self) -> None:
@@ -769,8 +771,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
     def renderer(self):
         infos = ({**SolidRenderer3D.field_infos, **DYNAMIC_FIELD_INFOS_3D} if self.dynamic
                  else SolidRenderer3D.field_infos)
-        return LagrangeSampleRenderer(self, 'solid', {**infos, **checked_fields(self), **shown_modal_fields(self, 3)},
-                                      self._time_label)
+        return LagrangeSampleRenderer(self, 'solid', {**infos, **checked_fields(self), **shown_modal_fields(self, 3),
+                                                      **shown_design_fields(self)}, self._time_label)
 
     def _time_label(self):
         return f'solve {self.n_solves}'
@@ -1724,6 +1726,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             return self._element_map, shown_field(component, self._utilisation())
         if component in FATIGUE_FIELDS:
             return self._element_map, fatigue_field(self, component)
+        if component == DESIGN_FIELD:
+            return self._element_map, self.design_density()
         if component in MODAL_FIELDS:
             return self.system.full, modal_field(self, component)
         if (component in self.output_arrays or component in PRESSURE_FIELDS_3D   # pressure: nodal, no state() array
@@ -1959,6 +1963,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         coupled = np.stack([_host(getattr(self.fields, name)) for name in ('body_force_x', 'body_force_y',
                                                                             'body_force_z')], axis=1)
         body = np.where(self._solid[:, None], self._body_force + coupled, 0.0)
+        body = self._designed_body_force(body)
         load += assemble_body_load_3d(full, tuple(body[:, component] for component in range(COMPONENTS)),
                                       elements=self._solid)
         if self.inertial_loads is not None:   # acceleration_load, centrifugal_load
