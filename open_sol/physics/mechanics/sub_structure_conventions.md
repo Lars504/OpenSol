@@ -1175,9 +1175,12 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   loads) into the end vectors, the shown state and `solution_state`. Whatever recovers N or M must subtract them
   (`ends = K u - f` does); a mode shape shows none.
 - An injection marks `temperature.changed`, not `_dirty`: the stiffness and its factor stay.
-- Time runs: heat_beam_thermal_strain transfers once before the first step; every step takes the temperature at its
-  start (one coupling interval old). `dt_limit` is finite, so the runner's flush does not step the line: the coupling's
-  own `flush` has a quasi_static target solve its last step again (`FinalTemperature`); steps with inertia never do.
+- Time runs of heat -> beam, frame, plate, shell (heat_beam_thermal_strain, heat_layered_thermal_strain; one term
+  `coupling.HeatToStructure`): one transfer before the first step; every step takes the temperature at its start (one
+  coupling interval old). `dt_limit` is finite, so the runner's flush does not step the structure: the term's own
+  `flush` has a quasi_static target solve its last step again and replace its samples (mixin
+  `final_temperature.FinalTemperature`); steps with inertia never do. A new target type takes the mixin and says in
+  `_temperature_changed` when a solve is due; other loads injected at the flush alone start no solve.
 - alpha arrays are optional (allocated when a material sets `alpha`): read them through `material_cells`, 0 otherwise.
   Frames refuse unequal alpha_xx, alpha_yy, alpha_zz on a member.
 
@@ -1301,7 +1304,9 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   the pressure load and the volume (another quadrature breaks that and the power balance).
 - `MindlinPlatePhysics._static_solve` hands over to `PlateFilm.solve` when `film` is set; no kept factor then (every
   Newton iteration factors plate and film), so layer_charge leaves out its linear capacitance. `film.bound` is dropped
-  by every re-assembly; port volumes and the last deflection survive it. The end-of-run flush never re-solves.
+  by every re-assembly; port volumes and the last deflection survive it. The end-of-run flush never re-solves, but for
+  a new temperature from heat: then the last step is taken again from the film state at its start (`step_back`), since
+  another solve on top would let its volume in twice.
 - quasi_static starts from the drawn gap, not from initial_values. newmark / generalized_alpha are errors, not
   overridable: the added mass of the liquid is not modelled and usually exceeds the plate's.
 - Not built: contact (a closing gap ends the run; a valve that closes is the port's `valve`), inertia of the fluid,
@@ -1437,8 +1442,9 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Layer stress fields (`LAYER_FIELD_INFOS`) are in PhysicsType.output_fields of both types but only in the renderer of
   a layered instance; stresses are per element (constant), no interlaminar or free-edge stress.
 - Coupling heat_layered_thermal_strain (definition_laminate, registered by definition_shell after both types): slot
-  temperature_rise, separate from heat_solid_thermal_strain. Not here: temperature-dependent layer constants,
-  viscoelastic or plastic layers, delamination, pyroelectricity, electrodes over part of a layer (use two layers).
+  temperature_rise, separate from heat_solid_thermal_strain; time runs: section "Thermal strain of beam and frame".
+  Not here: temperature-dependent layer constants, viscoelastic or plastic layers, delamination, pyroelectricity,
+  electrodes over part of a layer (use two layers).
 - deposition_table (plate) is laminate theory of its own (`blanket_states`): films keep the strain and bow of the wafer
   at their deposit, while the solved plate puts every layer on a flat plate at once; they agree for one film only.
 

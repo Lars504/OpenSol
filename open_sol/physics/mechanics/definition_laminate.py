@@ -10,11 +10,10 @@ import numpy as np
 from ...core import time_estimate as te
 from ...core.backend import to_host
 from ...core.constants import TRIANGLE_MESH
-from ...coupling.coupling_term import CouplingTerm
-from ...coupling.index_terms import after_source_step, physics_and_type
+from ...coupling.index_terms import physics_and_type
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, CouplingType, FeatureType, Issue, Param,
                              feature_path)
-from .coupling import make_temperature_rise_transform
+from .coupling import STRUCTURE_TIMING_TEXT, heat_to_structure
 from .definition_common import plain_value
 from .definition_constant_loads import CONSTANT_LAYER_PARAM, CONSTANT_LOAD, CONSTANT_LOAD_PARAM
 from .definition_structural_dynamics import TIME_FACTOR_PARAM, time_function
@@ -624,9 +623,7 @@ def layer_time_items(what, physics_spec, mesh) -> tuple:
 
 # ---- coupling: heat -> layers ----
 def _create_heat(ctx, coupling_spec, values, every):
-    return CouplingTerm(coupling_spec.source, 'T', coupling_spec.target, TEMPERATURE_SLOT,
-                        make_temperature_rise_transform(tuple(ctx.domain.materials.shape), ctx.xp), every=every,
-                        name=coupling_spec.name, after_source_step=after_source_step(ctx, coupling_spec, every))
+    return heat_to_structure(ctx, coupling_spec, TEMPERATURE_SLOT, every)
 
 
 def _validate_heat(vctx, coupling_spec, values):
@@ -656,8 +653,8 @@ HEAT_LAYERED_THERMAL_STRAIN = CouplingType(
     description="Each transfer writes dT = T - T0 of the heat physics (T0: the temperature free of thermal strain) per "
                 f'element into the {TEMPERATURE_SLOT} slot of a plate or shell with layers; the temperature is the '
                 'same through the thickness (add a thermal_load for a gradient) and adds to the thermal_load features. '
-                'Stationary: after the heat solve; time_dependent: after each heat step. One-way: the deformation does '
-                'not change the heat flow. An eigenfrequency study does not see it unless the heat runs first as a '
-                'background physics and the shell takes prestressed modes.',
+                f'Stationary: after the heat solve. {STRUCTURE_TIMING_TEXT} One-way: the deformation '
+                'does not change the heat flow. An eigenfrequency study does not see it unless the heat runs first as '
+                'a background physics and the shell takes prestressed modes.',
     create=_create_heat, validate=_validate_heat, writes=_writes_heat, mesh_transfer='value',
     value_kind='interpolate')
