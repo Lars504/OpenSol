@@ -562,7 +562,8 @@ NONLINEAR_SOLID = PhysicsType(
                 'the stored part counts; viscoelastic: the energy its branches dissipate), the degree of cure and the '
                 'temperature change per element; fatigue life '
                 '(cycle_fatigue, stress_fatigue, history_fatigue). A coupled time_dependent run uses '
-                'the temperature of the heat physics one step earlier (first order in the time step); the coupling '
+                'the temperature of the heat physics one step earlier (first order in the time step; a quasi_static '
+                'run ends with its last step taken again up to the final temperature); the coupling '
                 'solid_heat_inelastic_work returns the heat of the inelastic work. Not here: plane '
                 'stress, polygon obstacles, anisotropic elasticity of the inelastic and '
                 'hyperelastic laws (solid_mechanics covers the linear small-strain '
@@ -599,10 +600,11 @@ def _selftest_cases():
     from .selftests_nonlinear_thermal import NONLINEAR_THERMAL_CASES
     from .selftests_pressure_load import PRESSURE_LOAD_CASES
     from .selftests_stress_measures import NONLINEAR_STRESS_MEASURE_CASES
+    from .selftests_thermal_timing import THERMAL_TIMING_CASES
     from .selftests_viscoelastic_time import VISCOELASTIC_TIME_CASES
     return (NONLINEAR_SOLID_CASES + CONTACT_CASES + SELF_CONTACT_CASES + NONLINEAR_THERMAL_CASES
             + NONLINEAR_STRESS_MEASURE_CASES + INELASTIC_LAW_CASES + FATIGUE_CASES + VISCOELASTIC_TIME_CASES
-            + PRESSURE_LOAD_CASES + NONLINEAR_MATERIAL_CASES)
+            + PRESSURE_LOAD_CASES + NONLINEAR_MATERIAL_CASES + THERMAL_TIMING_CASES)
 
 
 def register(registry):

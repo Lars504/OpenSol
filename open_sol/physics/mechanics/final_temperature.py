@@ -1,10 +1,12 @@
-"""Last solve of a quasi-static time run of beam, frame, plate and shell on the final temperature of the heat physics
-that feeds them (called by coupling.HeatToStructure)."""
+"""Last solve of a quasi-static time run of beam, frame, plate, shell and the nonlinear solids on the final temperature
+of the heat physics (nonlinear solids: also the final swelling of the moisture physics) that feeds them (called by
+coupling.StrainTerm)."""
 
 
 class FinalTemperature:
-    """Mixin of BeamPhysics, FramePhysics, MindlinPlatePhysics and ShellPhysics. Its solver has stepping, dynamic, time,
-    _solved, _static_solve(t) and _record_probes(t, replace_same_time)."""
+    """Mixin of BeamPhysics, FramePhysics, MindlinPlatePhysics, ShellPhysics and NonlinearSolidPhysics. Its solver has
+    stepping, dynamic, time, _solved, _record_probes(t, replace_same_time) and either temperature and _static_solve(t)
+    or its own _temperature_changed and _solve_last_step."""
 
     def solve_final_temperature(self) -> None:
         """quasi_static: solve the last step again when the temperature has changed since (a step takes the temperature

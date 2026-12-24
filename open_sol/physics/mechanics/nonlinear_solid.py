@@ -48,6 +48,22 @@ reactions)."""
 # temperature alone. time_dependent: features at the time of each increment, the slot linearly from its last step's
 # value; the slot swelling_strain (an isotropic free strain added to alpha dT) likewise. A coupled solid steps before
 # the transfer of the same tick, so its temperature is that of the heat physics one step earlier (first order in dt).
+# The start temperature is there before the first step: dynamics start from a state that holds it (a0 has its thermal
+# force), quasi_static goes from the stress-free state to it over the first step.
+# End of a quasi_static run (_solve_last_step, called by coupling.StrainTerm): the last step [t0, t1] is taken again
+# from the state at its start (displacement, history, contacts, interfaces), so nothing of it counts twice, up to the
+# final temperature T2. Its first half goes to the temperature T1 where the step first ended, its second half from T1
+# to T2, by the ordinary increments:
+#   - one increment straight to T2 would skip a turn of the temperature at T1; plasticity, friction and the damage of an
+#     interface depend on the path (yield at the peak of a cycle, slip there), so T1 must be passed;
+#   - a further increment of zero duration after the lagged step would leave its stress unrelaxed: no creep, no
+#     relaxation of viscoelastic branches, no cure, and a cohesive interface without its viscosity. The halves add up to
+#     dt, so rate-dependent laws see the time of the step once; a law without rate sees T1 and T2 either way.
+# Loads, prescribed displacements and obstacles are those of the ends of the halves. The total work and the time of the
+# solid stay cumulative, so the heat of inelastic work of the step is not handed over again (coupling
+# solid_heat_inelastic_work: a window of zero length transfers nothing). Holds for every law, contact and interface; the
+# other steps of the run keep their lag, and so do all steps with inertia: a repeat would change the momentum the
+# earlier samples show.
 import math
 from types import SimpleNamespace
 
@@ -67,6 +83,7 @@ from . import constitutive
 from .anisotropic_elasticity import plane_elasticity
 from .material_points import ROTATION_LIMIT, MaterialGroup, MaterialPoints, TemperatureInput
 from .fatigue import FATIGUE_FIELDS, fatigue_field, record_fatigue
+from .final_temperature import FinalTemperature
 from .materials import EXPANSION_ARRAYS, STIFFNESS_TENSOR_ARRAYS
 from .contact import CONTACT_TOLERANCE, ContactSearchStale, RigidPlaneContact
 from .contact_pair import MortarContactPair
@@ -149,11 +166,18 @@ def _copied(history) -> tuple:
     return tuple({name: value.copy() for name, value in arrays.items()} for arrays in history)
 
 
+def _held(attributes) -> dict:
+    """Copy of the attributes (vars) of a contact or interface: arrays, lists and dicts copied (some are changed in
+    place: the rows of an interface, the origins of a self-contact), what they hold and the rest shared."""
+    return {name: value.copy() if isinstance(value, (np.ndarray, list, dict)) else value
+            for name, value in attributes.items()}
+
+
 class _NotConverged(Exception):
     """A Newton loop of one increment failed (the caller halves the increment)."""
 
 
-class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, PhysicsSolver):
+class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, FinalTemperature, PhysicsSolver):
     """See the module docstring. Features: hold_edges (prescribed u_x / u_y as callables of t, None = free),
     add_traction (nominal: per reference area, fixed direction), add_pressure_load (normal to the deformed surface),
     add_body_force (per reference volume), add_contact (RigidPlaneContact), add_contact_pair (MortarContactPair),
@@ -267,6 +291,7 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Physi
         self._temperature = TemperatureInput(n_elements)
         self._swelling = TemperatureInput(n_elements, slot='swelling_strain')   # isotropic free strain of a coupling
         self._expansion = None      # (n_elements, 3) alpha_xx, _yy, _zz (lazy: _expansion_coefficients)
+        self._last_step = None      # start of the last quasi_static step of a coupled solid (_step_start)
         self._loads_dirty = False   # the temperature changed after a stationary solve
         self.n_solves = 0           # converged stationary solves / time steps
 
@@ -336,16 +361,63 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Physi
         if self._dirty:
             self._assemble()
         end = t + float(dt)
-        increment = self._dynamic_increment if self.dynamic else self._quasi_static_increment
-        self._temperature.open_step(t, end)
-        self._swelling.open_step(t, end)
-        self._march(t, end, 0, increment)
-        self._temperature.close_step()
-        self._swelling.close_step()
+        inputs = self._temperature, self._swelling
+        if not self.dynamic:
+            self._last_step = self._step_start(t, end)
+        elif self._a is None:   # the initial state holds the start temperature
+            for slot in inputs:
+                slot.start_at_slot()
+        for slot in inputs:
+            slot.open_step(t, end)
+        self._march(t, end, 0, self._dynamic_increment if self.dynamic else self._quasi_static_increment)
+        for slot in inputs:
+            slot.close_step()
+        if self._last_step is not None:
+            self._last_step.reached = [slot.committed for slot in inputs]
         self.time = end
         self._solved = True
         self.n_solves += 1
         self._record_probes(end, False)
+
+    def _step_start(self, start, end):
+        """What _solve_last_step needs to take the quasi_static step [start, end] again; None without a coupled
+        temperature or swelling. The displacement and the history are never changed in place: kept by reference."""
+        inputs = self._temperature, self._swelling
+        if not any(slot.coupled for slot in inputs):
+            return None
+        return SimpleNamespace(start=start, end=end, displacement=self._u, history=self._history,
+                               contacts=[_held(vars(contact)) for contact in self.contacts],
+                               committed=[slot.committed for slot in inputs], reached=None)
+
+    def _temperature_changed(self) -> bool:
+        """FinalTemperature: a temperature or a swelling arrived that the last step does not hold."""
+        return self._temperature.behind or self._swelling.behind
+
+    def _solve_last_step(self) -> None:
+        """FinalTemperature: the last step again from the state at its start, over the temperature it ended at to the
+        present one (module header). May run again when another input arrives (swelling after temperature)."""
+        last = self._last_step
+        if last is None:
+            raise RuntimeError(f'{self._label()}: a temperature or swelling arrived after the last step, which was '
+                               'taken without any: couple it before the run starts (initial_transfer)')
+        self._u, self._history = last.displacement, last.history
+        for contact, attributes in zip(self.contacts, last.contacts):
+            vars(contact).clear()
+            vars(contact).update(_held(attributes))
+        if self.contacts:
+            self._contacts_rebound()   # the candidates of the step's start
+        inputs = self._temperature, self._swelling
+        middle = 0.5 * (last.start + last.end)
+        for slot, committed, reached in zip(inputs, last.committed, last.reached):
+            slot.start_from(committed)
+            slot.open_step_to(last.start, middle, reached)
+        self._march(last.start, middle, 0, self._quasi_static_increment)
+        for slot in inputs:
+            slot.close_step()
+            slot.open_step(middle, last.end)
+        self._march(middle, last.end, 0, self._quasi_static_increment)
+        for slot in inputs:
+            slot.close_step()
 
     def renderer(self):
         return FEMFieldRenderer(self, self.name, {**FIELD_INFOS, **checked_fields(self)}, self._time_label)
@@ -608,6 +680,7 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Physi
         self._rise = None   # dT per element of the committed state (None: no temperature input)
         self._temperature.reset()
         self._swelling.reset()
+        self._last_step = None
         self._outputs = None
 
     def _contact_groups(self) -> list:
