@@ -18,8 +18,9 @@ from .beam import (END_COLUMNS, FIELD_INFOS, PROBE_COMPONENTS, REACTION_COLUMNS,
 from .definition_buckling import buckling_table_feature
 from .definition_common import (DENSITY_PARAM, LOSS_PROPERTIES, background_context, frequency_probe_feature,
                                 harmonic_support_result, plain_value, solid_study)
-from .definition_constant_loads import (CONSTANT_COUPLED, CONSTANT_COUPLED_PARAM, constant_load_issues,
-                                        constant_time_items, with_constant_loads, with_constant_settings,
+from .definition_constant_loads import (BEAM_CONSTANT_LOAD_PARAM, CONSTANT_COUPLED, CONSTANT_COUPLED_PARAM,
+                                        CONSTANT_LOAD, constant_load_issues, constant_time_items,
+                                        response_constant_issues, with_constant_loads, with_constant_settings,
                                         without_displacement)
 from .definition_line_settlement import (SETTLEMENT_TEXT, settlement_issues, settlement_params,
                                          settlement_values)
@@ -63,8 +64,9 @@ _SETTINGS = (
     Param('prestressed_modes', 'bool', False, label='Modes of the loaded structure',
           help='Eigenfrequency study: solve the static state of every load and temperature change first (at t = 0) and '
                'add the geometric stiffness of its axial forces, so tension raises and compression lowers the '
-               'frequencies; refused past the buckling load. frequency_response: the same with the axial forces of the '
-               'temperature changes alone (the other loads are the drive). Off: the unloaded structure.',
+               'frequencies; refused past the buckling load. frequency_response: the same with the axial forces of '
+               'what does not drive (temperature changes, displaced supports, loads ticked constant_load). Off: the '
+               'unloaded structure.',
           tip='Tick to include how a pull tightens and a push softens the structure, as in a string or a loaded '
               'column.'),
     CONSTANT_COUPLED_PARAM,
@@ -145,7 +147,8 @@ def _apply_end_load(ctx, solver, feature_spec, values, selection):
     if selection.objects or len(ends) != 1:
         raise ValueError(f"end_load '{feature_spec.name}': select exactly one end, x_lo or x_hi")
     return solver.add_end_load(feature_spec.name, ends[0], *(_time_function(ctx, values[name])
-                                                            for name in ('F_x', 'F_y', 'M_z')))
+                                                            for name in ('F_x', 'F_y', 'M_z')),
+                               constant=values[CONSTANT_LOAD])
 
 
 def _end_result(session, solver, end, feature_spec, options):
@@ -157,13 +160,13 @@ def _end_result(session, solver, end, feature_spec, options):
 def _apply_point_load(ctx, solver, feature_spec, values, selection):
     loads = [_time_function(ctx, values[name]) for name in ('F_x', 'F_y', 'M_z')]
     for name in selection.objects:
-        solver.add_point_load(ctx.point(name)[0], *loads)
+        solver.add_point_load(ctx.point(name)[0], *loads, constant=values[CONSTANT_LOAD])
 
 
 def _apply_distributed_load(ctx, solver, feature_spec, values, selection):
     mask = ctx.domain_mask(selection.entities)
     solver.add_distributed_load(mask, ctx.eval_field(values['q_x'], mask), ctx.eval_field(values['q_y'], mask),
-                                _time_function(ctx, values['time_factor']))
+                                _time_function(ctx, values['time_factor']), constant=values[CONSTANT_LOAD])
 
 
 def _apply_thermal_load(ctx, solver, feature_spec, values, selection):
@@ -274,13 +277,14 @@ _FEATURES = (
     _support_feature('pinned', 'Pinned', 'Holds the selected end in place but lets it rotate.', 'u_x and u_y'),
     _support_feature('roller', 'Roller', 'Holds the selected end against transverse motion only (slides along the '
                                          'axis, rotates).', 'u_y'),
-    FeatureType('end_load', 'End load', 'boundary_condition', 'boundary', params=_LOAD_PARAMS, result_kind='table',
+    FeatureType('end_load', 'End load', 'boundary_condition', 'boundary',
+                params=(*_LOAD_PARAMS, BEAM_CONSTANT_LOAD_PARAM), result_kind='table',
                 summary='Applies a force and a moment at one end of the beam.',
                 description='Force (F_x, F_y) [N] and counterclockwise moment M_z [N m] at the selected end (exactly '
                             'one), expressions of t evaluated at the end of each step. Result \'table\' [feature, u_x, '
                             "u_y, rotation] of that end in the shown state (extras u_x, u_y, rotation).",
                 apply=_apply_end_load, result=_end_result, validate=_validate_end_feature, grids=(TENSOR_MESH,)),
-    FeatureType('point_load', 'Point load', 'source', 'point', params=_LOAD_PARAMS,
+    FeatureType('point_load', 'Point load', 'source', 'point', params=(*_LOAD_PARAMS, BEAM_CONSTANT_LOAD_PARAM),
                 object_kinds=('point',),
                 summary='Applies a force and a moment at points along the beam.',
                 description='Force and moment at each selected point x (consistent nodal loads of the element holding '
@@ -295,7 +299,7 @@ _FEATURES = (
                                    '-rho A g.',
                               tip='Force per length across the beam.'),
                         _time_param('time_factor', 'Time factor', '1', 'Multiplies q_x and q_y (may use t).',
-                                    'Scales the load in time.', default=1.0)),
+                                    'Scales the load in time.', default=1.0), BEAM_CONSTANT_LOAD_PARAM),
                 summary='Applies a force per length on the selected cells, such as self-weight.',
                 description='(q_x, q_y) x time_factor(t) [N/m] on the selected cells; q uses the cell centre value '
                             '(uniform per cell: the outputs include its exact in-cell bending). Several add.',
@@ -324,8 +328,8 @@ _FEATURES = (
     resonance_table_feature((TENSOR_MESH,)),
     buckling_table_feature((TENSOR_MESH,)),
 )
-_FEATURES = with_constant_loads(_FEATURES, ('end_load', 'point_load', 'distributed_load', 'thermal_load'),
-                                supports=tuple(_SETTLEMENTS))
+_DRIVES = ('end_load', 'point_load', 'distributed_load')   # of a frequency response, unless constant
+_FEATURES = with_constant_loads(_FEATURES, (*_DRIVES, 'thermal_load'), supports=tuple(_SETTLEMENTS))
 
 
 # ---- validation ----
@@ -371,16 +375,19 @@ def _validate(vctx, physics_spec, settings_values):
                                 'needs the beam mass'))
     issues += settlement_issues(vctx, physics_spec, settings_values, tuple(_SETTLEMENTS),
                                 lambda raw: plain_value(raw, vctx.parameters))
-    issues += line_constant_issues(vctx, physics_spec, settings_values, _SETTLEMENTS)
+    issues += line_constant_issues(vctx, physics_spec, settings_values, _SETTLEMENTS, _DRIVES)
     return issues + validate_thermal(vctx, physics_spec, settings_values)
 
 
-def line_constant_issues(vctx, physics_spec, settings_values, settlements, read_by=None) -> list:
-    """constant_load_issues of a line type; settlements {support type: names of its prescribed displacements}."""
+def line_constant_issues(vctx, physics_spec, settings_values, settlements, drives, read_by=None) -> list:
+    """constant_load_issues and response_constant_issues of a line type; settlements {support type: names of its
+    prescribed displacements}; drives: feature types that drive a frequency response unless constant."""
     names = tuple(dict.fromkeys(name for held in settlements.values() for name in held))
-    return constant_load_issues(vctx, physics_spec, settings_values, constant_settings=(CONSTANT_COUPLED,),
-                                no_load=without_displacement(tuple(settlements), names, vctx.parameters),
-                                read_by=read_by)
+    return (constant_load_issues(vctx, physics_spec, settings_values, constant_settings=(CONSTANT_COUPLED,),
+                                 no_load=without_displacement(tuple(settlements), names, vctx.parameters),
+                                 read_by={FREQUENCY_RESPONSE_STUDY: drives, **(read_by or {})})
+            + response_constant_issues(vctx, physics_spec, settings_values.get('prestressed_modes'), drives,
+                                       remedy='prestressed_modes (the vibration of the loaded structure)'))
 
 
 # ---- factory ----

@@ -7,11 +7,11 @@ study."""
 # omega^2 < 0, so no vibration about it exists.
 # Frequency response, exp(+j omega t): (K + j (K_eta + omega C) - omega^2 M) u = f on the free dofs. K_eta = sum eta_e
 # K_e with the material's mechanical_loss_factor eta (elastic stiffness of the elements; springs and K_sigma store
-# without loss), C = alpha M + beta K the Rayleigh damping, f every mechanical load at t = 0 as an amplitude of phase 0.
-# A temperature change is static: it never drives, but with prestressed_modes its axial forces give K_sigma (the
-# mechanical loads are the drive, so they do not). Shown: Re u with the forces Re((1 + j eta) K_e u) - f_e of the
-# element's elastic and structural-loss part (without the Rayleigh part, as in the time steps), so K_e acts on
-# Re u - eta Im u; between the nodes the load bubble is divided by 1 + j eta.
+# without loss), C = alpha M + beta K the Rayleigh damping, f the mechanical loads at t = 0 that are not marked
+# constant_load as amplitudes of phase 0. Constant loads, temperature changes and settled supports are static: they
+# never drive, but with prestressed_modes the axial forces of their state give K_sigma. Shown: Re u with the forces
+# Re((1 + j eta) K_e u) - f_e of the element's elastic and structural-loss part (without the Rayleigh part, as in the
+# time steps), so K_e acts on Re u - eta Im u; between the nodes the load bubble is divided by 1 + j eta.
 import math
 from dataclasses import dataclass
 
@@ -19,18 +19,31 @@ import numpy as np
 
 from ...core.harmonic_probe import HarmonicProbeRecord
 from ...fem.line_fem import _equilibration, _scaled, pattern_sum, restrict
+from .frequency_response import check_response_residual, resonance_text
+
+# parts of the loads, as _external takes them: every load; the drive of a frequency response (mechanical, not constant);
+# what stays static there (constant loads and temperatures)
+EVERY, DRIVING, STATIC = 'every', 'driving', 'static'
+PRESTRESS_SOURCES = {EVERY: 'the loads', STATIC: 'the constant loads, the temperature or the settled supports'}
+
+
+def takes(part, constant) -> bool:
+    """Whether a part holds a mechanical load marked (constant) or not."""
+    return part == EVERY or bool(constant) == (part == STATIC)
 
 
 @dataclass(frozen=True, eq=False)
 class ResponseMatrices:
     """One sweep's CSR matrices over every dof: K (+ K_sigma), K_eta (None: no loss), C (None: undamped), M, the drive
-    amplitude (n_dofs,) and its element loads."""
+    amplitude (n_dofs,), its element loads and the scale 1 / sqrt(K_ii) of the residual (translations and rotations
+    differ by the element length squared)."""
     stiffness: object
     loss: object
     damping: object
     mass: object
     loads: np.ndarray
     element_loads: object
+    scale: np.ndarray
 
 
 def prestressed_stiffness(label, stiffness, geometric, free, sources):
@@ -53,10 +66,11 @@ def prestressed_stiffness(label, stiffness, geometric, free, sources):
 
 
 class LineFrequencyResponse:
-    """FrequencyResponseSolver part of BeamPhysics and FramePhysics (module header). The solver gives _external,
-    _prestressed_stiffness, _global, element_stiffness, element_loss_factors(), _check_density(what), _show(...,
-    imaginary, frequency), supports, harmonic_support_forces(support), probe_phasors(location, components) and
-    _solve_response(omega, loads) -> complex (u, A u) over every dof on the matrices self._response."""
+    """FrequencyResponseSolver part of BeamPhysics and FramePhysics (module header). The solver gives _external(t,
+    part), _prestressed_stiffness(part), _global, held, element_stiffness, element_loss_factors(),
+    _check_density(what), _show(..., imaginary, frequency), supports, harmonic_support_forces(support),
+    probe_phasors(location, components) and _solve_response(omega, loads) -> complex (u, A u) over every dof on the
+    matrices self._response."""
 
     def _clear_response(self) -> None:
         """No probes, supports or matrices (prepare)."""
@@ -73,21 +87,23 @@ class LineFrequencyResponse:
         return record
 
     def reset_frequency_response(self) -> None:
-        """Assemble, take the drive (every mechanical load at t = 0) and clear the records of an earlier sweep."""
+        """Assemble, take the drive (the mechanical loads at t = 0 that are not constant) and clear the records of an
+        earlier sweep."""
         if self._dirty:
             self._assemble()
         self._check_density('a frequency response')
-        loads, element_loads = self._external(0.0, thermal=False)
+        loads, element_loads = self._external(0.0, DRIVING)
         if not np.any(loads):
             raise ValueError(f'{self._label()}: no load drives the frequency response: every mechanical load is 0 at t '
-                             '= 0 (loads are amplitudes there, a temperature change does not drive)')
+                             '= 0 or marked constant_load (loads are amplitudes there, a temperature change does not '
+                             'drive)')
         loss = self.element_loss_factors()
         if not np.all(np.isfinite(loss) & (loss >= 0.0)):
             raise ValueError(f'{self._label()}: mechanical_loss_factor must be finite and >= 0')
-        stiffness = self._prestressed_stiffness(mechanical=False) if self.prestressed_modes else self.stiffness
+        stiffness = self._prestressed_stiffness(STATIC) if self.prestressed_modes else self.stiffness
         self._response = ResponseMatrices(
             stiffness, self._global(loss[:, None, None] * self.element_stiffness) if np.any(loss) else None,
-            self.damping, self.mass, loads, element_loads)
+            self.damping, self.mass, loads, element_loads, _equilibration(stiffness))
         for record, _ in self.frequency_probes:
             record.clear()
         self._reactions = {}
@@ -98,14 +114,21 @@ class LineFrequencyResponse:
         if not (math.isfinite(frequency) and frequency > 0.0):
             raise ValueError(f'{self._label()}: a frequency response needs a frequency > 0 Hz, got {frequency!r}')
         response = self._response
-        displacement, product = self._solve_response(2.0 * math.pi * frequency, response.loads)
-        if not np.all(np.isfinite(displacement)):
-            raise ValueError(f'{self._label()}: no finite response at {frequency:.6g} Hz: an undamped resonance; add '
-                             'damping (mechanical_loss_factor, Rayleigh) or move the frequency')
+        try:
+            displacement, product = self._solve_response(2.0 * math.pi * frequency, response.loads)
+        except RuntimeError as exc:
+            if 'singular' not in str(exc):
+                raise
+            raise ValueError(f'{resonance_text(self._label(), frequency)} ({exc})') from None
+        reaction = product - response.loads
+        free = ~self.held
+        check_response_residual(self._label(), frequency, (response.scale * reaction)[free],
+                                (response.scale * response.loads)[free],
+                                ', or use fewer elements where one vibration wave spans more than about 1000')
         self.n_frequency_solves += 1
         self._solved = True
         self.selected_resonance = self.selected_buckling_mode = None
-        self._harmonic_u, self._harmonic_reaction = displacement, product - response.loads
+        self._harmonic_u, self._harmonic_reaction = displacement, reaction
         self._show(displacement.real, self.time, None, response.element_loads, displacement.imag, frequency)
         for record, location in self.frequency_probes:
             record.record(frequency, self.probe_phasors(location, record.components))

@@ -539,7 +539,7 @@ def _validate(vctx, physics_spec, settings_values):
                                'frame_probe', scaled_loads(vctx, physics_spec, _SCALED_LOADS))
     issues += settlement_issues(vctx, physics_spec, settings_values, tuple(_SETTLEMENTS),
                                 lambda raw: _plain(raw, vctx))
-    issues += line_constant_issues(vctx, physics_spec, settings_values, _SETTLEMENTS,
+    issues += line_constant_issues(vctx, physics_spec, settings_values, _SETTLEMENTS, _SCALED_LOADS,
                                    {LOAD_PATH_STUDY: _SCALED_LOADS})
     return issues + validate_thermal(vctx, physics_spec, settings_values)
 

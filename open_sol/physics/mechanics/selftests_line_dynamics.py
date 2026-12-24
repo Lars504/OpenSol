@@ -1,8 +1,9 @@
 """Self-tests of the vibrations of beams and frames (definition_beam registers them): the natural frequencies of a
 pinned member under an axial force, omega_n = omega_0n sqrt(1 + N / (n^2 N_cr)), from a pulled beam over a heated frame
-member to a string, with the refusal past the buckling load; and the frequency response of damped members against the
-beam functions of a complex wave number."""
+member to a string, with the refusals past the buckling load and on an undamped resonance; and the frequency response of
+damped members against the beam functions of a complex wave number."""
 import cmath
+import copy
 import math
 
 import numpy as np
@@ -33,7 +34,8 @@ def _spec(title, domain, dx, physics, study, geometry=(), loss=None):
 # frequencies are high by the consistent-mass error (n pi h / L)^4 / 1440 x omega_0n^2 / omega_n^2: 3.5e-7 at n = 3).
 # 'pulled' (beam): N = 3 N_cr. 'heated' (plane frame member between two pins): N = -E A alpha dT = -N_cr / 2. 'string'
 # (beam): I = 1e-13 m^4, N = 1000 N, so omega_n ~ n pi sqrt(N / (rho A)) / L. In the check: a beam pushed by 1.2 N_cr
-# is refused.
+# is refused; so is the undamped response of 'pulled' (its pull now a constant load) and of 'heated' to an end moment at
+# the first frequency found, which lies there only with the static axial force in the stiffness.
 _N_MODES = 3
 _MODE_TOLERANCE = 2e-6
 _PULL = 3.0
@@ -90,6 +92,17 @@ def _refusal(spec) -> str:
     return ''
 
 
+def _resonance_refusal(solver, frequency) -> str:
+    """The message of a response at `frequency` [Hz] ('' when it goes through), after one 1 % off that does."""
+    solver.reset_frequency_response()
+    solver.solve_frequency_response(1.01 * frequency)
+    try:
+        solver.solve_frequency_response(frequency)
+    except ValueError as exc:
+        return str(exc)
+    return ''
+
+
 def _check_prestressed(results_by_name):
     errors, details = {}, {}
     for run, physics, force, area, inertia in (
@@ -104,6 +117,15 @@ def _check_prestressed(results_by_name):
     message = _refusal(_pinned_beam('modes past the buckling load', -1.2 * _CRITICAL))
     errors['refused past buckling'] = 0.0 if 'exceed the buckling load (1 motion' in message else math.inf
     details['refused past buckling'] = message
+    beam, frame = (results_by_name[run].session.physics[name] for run, name in (('pulled', 'beam'),
+                                                                                ('heated', 'frame')))
+    beam._end_loads = [(unit, value, True) for unit, value, _ in beam._end_loads]
+    beam.add_end_load('turn', 'x_hi', 0.0, 0.0, 1.0)
+    frame.add_nodal_load('turn', [('a', (0.25, 0.25))], (0.0, 0.0, 0.0, 0.0, 0.0, 1.0))
+    for name, solver in (('beam', beam), ('frame', frame)):
+        message = _resonance_refusal(solver, solver.eigen_solve.resonances[0].frequency)
+        errors[f'{name} on resonance'] = 0.0 if 'an undamped resonance lies there' in message else math.inf
+        details[f'{name} on resonance'] = message
     return scaled_worst_result(errors, {name: _MODE_TOLERANCE for name in errors}, values=details)
 
 
@@ -114,6 +136,7 @@ def _check_prestressed(results_by_name):
 # 'heated' (plane frame member between pins, thermal N = -N_cr / 2 with prestressed_modes, a force at mid-span, eta
 #   only): E* I w'''' - N w'' - rho A omega^2 w = F delta gives w(L/2) = F (tan(b L / 2) / b - tanh(a L / 2) / a) / (2
 #   E* I (a^2 + b^2)), a^2, -b^2 the roots of E* I s^2 - N s - rho A omega^2; N stays real (it stores without loss).
+# 'pushed beam', 'pushed frame': the same N from an end force ticked constant_load on a member free to slide.
 # 'slow' (beam of two cells, uniform load at 1 mHz): the static cantilever over 1 + j eta between the nodes too (the
 #   bubble), clamp moment and shown bending moment those of the load, without a loss part.
 # 64 Hermite elements: relative error of omega_n^2 (n pi / 64)^4 / 720 ~ 1e-7 for n = 2, times 1 / eta at a resonance.
@@ -160,7 +183,19 @@ def _response_specs():
         _sweep(_HEATED_FREQUENCIES), [_point('a', 0.25, 0.25), _point('b', 1.25, 0.25), _point('tip', 0.75, 0.25),
                                       GeometrySpec('line', 'line', {'x0': 0.25, 'y0': 0.25, 'x1': 1.25, 'y1': 0.25})],
         _LOSS)
-    return {'cantilever': cantilever, 'mast': mast, 'heated': heated, 'slow': slow}
+    push = {'F_x': _PUSH * _CRITICAL, 'constant_load': True}
+    pushed_beam = _spec('beam under a constant thrust, harmonic force at mid-span', line, 2.0 * _LENGTH / _CELLS,
+                        PhysicsSpec('beam', 'beam', settings={**section, 'prestressed_modes': True}, features=[
+                            FeatureSpec('left', 'pinned', ['x_lo']), FeatureSpec('right', 'roller', ['x_hi']), probe,
+                            FeatureSpec('thrust', 'end_load', ['x_hi'], {**push, 'F_y': 0.0, 'M_z': 0.0}),
+                            FeatureSpec('drive', 'point_load', ['tip'], {'F_x': 0.0, 'F_y': _FORCE, 'M_z': 0.0})]),
+                        _sweep(_HEATED_FREQUENCIES), [_point('tip', 0.5 * _LENGTH)], _LOSS)
+    pushed_frame = copy.deepcopy(heated)
+    pushed_frame.physics[0].features[2:] = [
+        FeatureSpec('left', 'pinned', ['a']), FeatureSpec('right', 'roller', ['b']),
+        FeatureSpec('thrust', 'nodal_load', ['b'], push), FeatureSpec('drive', 'nodal_load', ['tip'], {'F_y': _FORCE})]
+    return {'cantilever': cantilever, 'mast': mast, 'heated': heated, 'slow': slow, 'pushed beam': pushed_beam,
+            'pushed frame': pushed_frame}
 
 
 def _phasors(record, component) -> list:
@@ -192,6 +227,17 @@ def _heated_response(frequency) -> complex:
     return _FORCE * (cmath.tan(b * half) / b - cmath.tanh(a * half) / a) / (2.0 * rigidity * (a * a + b * b))
 
 
+def _check_constant_alone(errors, details, run, spec):
+    """The constant thrust without prestressed_modes: an error, as it would change nothing."""
+    from ...model.validate import validate
+    spec = copy.deepcopy(spec)
+    spec.physics[0].settings['prestressed_modes'] = False
+    messages = [issue.message for issue in validate(spec) if issue.level == 'error']
+    name = f'{run} without prestressed_modes'
+    errors[name] = 0.0 if len(messages) == 1 and "'thrust' changes nothing here" in messages[0] else math.inf
+    details[name] = messages
+
+
 def _check_response(results_by_name):
     errors, details = {}, {}
 
@@ -211,9 +257,12 @@ def _check_response(results_by_name):
             compare(f'{run} tip {frequency:g} Hz', tip, expected[0])
             compare(f'{run} clamp force {frequency:g} Hz', force, -expected[1])
             compare(f'{run} clamp moment {frequency:g} Hz', moment, turn * expected[2])
-    record = results_by_name['heated'].result('frame', 'probe')
-    for frequency, value in zip(_HEATED_FREQUENCIES, _phasors(record, 'u_y')):
-        compare(f'heated mid-span {frequency:g} Hz', value, _heated_response(frequency))
+    for run, physics in (('heated', 'frame'), ('pushed beam', 'beam'), ('pushed frame', 'frame')):
+        record = results_by_name[run].result(physics, 'probe')
+        for frequency, value in zip(_HEATED_FREQUENCIES, _phasors(record, 'u_y')):
+            compare(f'{run} mid-span {frequency:g} Hz', value, _heated_response(frequency))
+        if run != 'heated':
+            _check_constant_alone(errors, details, run, results_by_name[run].spec)
     slow = results_by_name['slow']
     x = _LENGTH / 3.0
     static = _LOAD * x * x * (6.0 * _LENGTH ** 2 - 4.0 * _LENGTH * x + x * x) / (24.0 * _YOUNGS * _INERTIA)
@@ -235,7 +284,8 @@ LINE_DYNAMICS_CASES = (
         description=('frequency_response of a cantilever beam (structural loss and Rayleigh damping) and a frame mast '
                      'under a tip force against the beam functions of the complex wave number (tip amplitude, clamp '
                      'force and moment, on and off resonance), of a heated frame member under a mid-span force '
-                     '(lossless geometric stiffness of the thermal force), and of a slow uniform load between the '
+                     '(lossless geometric stiffness of the thermal force), the same from a constant thrust on a beam '
+                     'and a frame (an error without prestressed_modes), and of a slow uniform load between the '
                      f'nodes, within {_RESPONSE_TOLERANCE:g}. measured = error in tolerance units, tolerance 1.'),
         specs=_response_specs, check=_check_response),
     SelfTestCase(
@@ -243,7 +293,8 @@ LINE_DYNAMICS_CASES = (
         label='Beam and frame: natural frequencies under an axial force',
         description=('prestressed_modes: the three lowest frequencies of a pinned beam pulled by 3 N_cr, a frame '
                      'member heated between pins (N = -N_cr / 2) and a string against omega_0n sqrt(1 + N / (n^2 '
-                     f'N_cr)), within {_MODE_TOLERANCE:g}, and the refusal at 1.2 N_cr of compression. measured = error in '
-                     'tolerance units, tolerance 1.'),
+                     f'N_cr)), within {_MODE_TOLERANCE:g}, the refusal at 1.2 N_cr of compression and that of an '
+                     'undamped response on the first of these frequencies. measured = error in tolerance units, '
+                     'tolerance 1.'),
         specs=_prestressed_specs, check=_check_prestressed),
 )
