@@ -23,8 +23,9 @@ state, no changelog.
   KeyboardInterrupt escape (every other failure is status 'failed' with summary.json + log.txt); without, a failed
   build re-raises its exception (model errors: ModelError with `.issues`), a failed run raises RunError, and
   'timeout' (max_wall_time, checked at study checkpoints only) returns partial results. A summary digest (field,
-  result, sweep / sector result) that fails is an {'error'} entry plus one warning line, the status unchanged; a GPU
-  OOM there re-raises (a post-run failure), never an error entry.
+  result, sweep / sector result) that fails is an {'error'} entry plus one warning line, the status unchanged; a
+  result the study does not solve for (`ResultNotSolved`) has no entry (one info line), so readers of summary
+  'results' take a missing key; a GPU OOM there re-raises (a post-run failure), never an error entry.
 - A live Results holds its session (GPU memory) until `close()` / `with`. `r = run(...)` in a loop builds next to the
   old session: `run` warns (log + RuntimeWarning) while earlier Results are live, and a close skips its leak check
   while a later-built Results is live.

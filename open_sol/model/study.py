@@ -1033,6 +1033,11 @@ def _feature_results(session, emit, reported, summary=None):
                                           + time.perf_counter() - results_start)
 
 
+def not_solved_text(key, exc) -> str:
+    """Log text of a result left out by ResultNotSolved (sweep table, run summary: equal text is told once)."""
+    return f'this study gives no result {key} ({exc})'
+
+
 def _collected_feature_results(session, emit, reported):
     """_feature_results without the timing."""
     results = {}
@@ -1043,8 +1048,7 @@ def _collected_feature_results(session, emit, reported):
         except ResultNotSolved as exc:
             if (key, 'not solved') not in reported:            # apart from key: a failure at a later value still warns
                 reported.add((key, 'not solved'))
-                emit(LogEvent('info', f'sweep: this study gives no result {key} ({exc}); it is left out of the sweep '
-                                      'table'))
+                emit(LogEvent('info', f'sweep: {not_solved_text(key, exc)}; it is left out of the sweep table'))
         except Exception as exc:   # text only: one result must not fail the sweep value
             if gpu_memory.is_out_of_memory(exc):
                 raise

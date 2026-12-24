@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 
 from ..core.mirror import mirror_faces, unfold_faces, unfold_field
+from ..core.solver_base import ResultNotSolved
 from ..core.wavelengths import wavelength_label
 from ..io.model_io import export_volume
 from ..io.results_io import ResultsData, load_results, save_results
@@ -640,6 +641,8 @@ class Results(ResultsPages):
             physics, _, feature = key.partition('.')
             try:
                 data.results[key] = session.feature_result(physics, feature)
+            except ResultNotSolved:   # nothing is lost: this study gives no such result (run summary: an info line)
+                continue
             except Exception as exc:
                 problems.append(f'result {key}: {_error_text(exc)}')
         for key in self._unstacked_dft_keys():

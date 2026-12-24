@@ -184,8 +184,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   perturb the pencil.
 - `select_resonance(k)` shows the mode without a static solve: n_solves stays 0, so support reactions raise
   `core.solver_base.ResultNotSolved`: the GUIs show its text as a note table (`result_views.fetch_feature_results`),
-  run reports and sweep tables leave the result out with a warning, a derived value of it fails. A new result that a
-  study may not define raises the same class.
+  run reports and sweep tables leave the result out with one info line (any other exception: a warning), a derived
+  value of it fails. A new result that a study may not define raises the same class.
 - ModalPencil vouches its terms symmetric (`symmetric_known`, no check; see `_pencil`): a new term that breaks symmetry
   must drop the vouch. Hermitian (Bloch) counts on cuDSS / MUMPS / PARDISO: `arpack_shift_invert.count_below`.
 

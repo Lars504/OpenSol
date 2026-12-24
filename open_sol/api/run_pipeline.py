@@ -16,6 +16,7 @@ from .. import __version__
 from ..core import gpu_memory, host_memory
 from ..core.backend import default_backend_name
 from ..core.renderer import primary_field_info
+from ..core.solver_base import ResultNotSolved
 from ..io.results_io import LOG_FILE, SUMMARY_FILE, field_digest, json_safe, result_digest, write_json
 from ..model.analytic import (built_parameters, curve_error, feature_curve_samples, line_cell_curve_values,
                               parameters_with, sweep_curve_values, sweep_simulated)
@@ -25,7 +26,7 @@ from ..model.expressions import error_message
 from ..model.schema import Issue, get_registry, node_label, solver_backend
 from ..model.study import (LIVE_UPDATE_PARAM, BuildFailed, Built, LiveFrame, LiveResults, LogEvent, Progress,
                            RunControl, StudyFailed, StudyFinished, StudyStarted, SweepStep, field_meshes,
-                           release_session, run_study, tick_count_text)
+                           not_solved_text, release_session, run_study, tick_count_text)
 from .common import (_apply_backend, _as_spec, _dft_intensity_stack, _dft_max_intensity, _error_text,
                      _host_field_record, _issue_record, _log_line, _model_file, apply_parameters, cells_text)
 from .results import _LIVE_RESULTS, Results
@@ -715,8 +716,9 @@ def _digest_failure(collector, what, exc):
 
 def _result_digests(session, feature_results, results, stack_dft, collector):
     """'physics.feature' -> result_digest (or {'kind', 'error'}, logged as a warning; a GPU OOM raises); the host
-    result dicts go into results. dft_fields: stack_dft stacks 'intensity_all' now and takes the maxima from it, else
-    fetches them one frequency at a time."""
+    result dicts go into results. A result this study does not solve for (ResultNotSolved) is left out with an info
+    line, unless the sweep has told it. dft_fields: stack_dft stacks 'intensity_all' now and takes the maxima from it,
+    else fetches them one frequency at a time."""
     digests = {}
     for physics, feature, kind in feature_results:
         key = f'{physics}.{feature}'
@@ -728,6 +730,10 @@ def _result_digests(session, feature_results, results, stack_dft, collector):
             elif kind == 'dft_fields':
                 max_intensity = _dft_max_intensity(session, physics, feature, len(result['frequency']))
             digests[key] = json_safe(result_digest(result, max_intensity=max_intensity))
+        except ResultNotSolved as exc:
+            text = not_solved_text(key, exc)
+            if not any(text in line for line in collector.lines):
+                collector.add_line('info', f'summary: {text}; it is left out')
         except Exception as exc:   # one failing result must not cost the rest of the report; text only
             digests[key] = {'kind': kind, 'error': _digest_failure(collector, f'result {key}', exc)}
     return digests

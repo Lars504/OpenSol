@@ -1374,8 +1374,9 @@ _RESULTS_NOTES = (
         'issues, errors and traceback; timeout: max_wall_time was reached and the results are partial; partial: '
         'a sweep finished but some values failed (message "k/n sweep values failed ...", sweep.failed; their derived '
         'values are NaN and their results empty).',
-        'A digest that cannot be computed is {error: "Type: message"}. A partial sweep whose last value failed '
-        'keeps the sweep table but has empty fields and results.',
+        'A digest that cannot be computed is {error: "Type: message"}. A result that the study does not solve for '
+        '(support reactions in an eigenfrequency run) has no entry in results, the log says so. A partial sweep whose '
+        'last value failed keeps the sweep table but has empty fields and results.',
         'When writing the report itself fails, the status is failed (exit 1) and summary.json holds only '
         'open_sol_version, status, message ("post-run failure: Type: message; the study ended <its status>"), '
         'errors, traceback and files; when even that cannot be written, Results.summary() holds it with files null '
