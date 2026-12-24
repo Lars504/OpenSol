@@ -25,7 +25,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .assembly import (CHUNK_ELEMENTS, _element_groups, _tensor_blocks, _to_csr, append_blocks, assemble_edge_load,
-                       assemble_load, assemble_mass)
+                       assemble_edge_normal_load, assemble_load, assemble_mass)
 from .elements import REFERENCE_VERTICES, element_geometry, lagrange_basis, physical_gradients
 from .fixed_pattern import FixedPatternCsr, scatter_add
 from .quadrature import TRIANGLE_DEGREES
@@ -295,6 +295,15 @@ def assemble_edge_traction(dofs, edges, traction_x, traction_y, *, axisymmetric=
     for component, traction in enumerate((traction_x, traction_y)):
         result[component::COMPONENTS] = scale * assemble_edge_load(dofs, edges, traction, axisymmetric=axisymmetric)
     return result
+
+
+def assemble_edge_pressure(dofs, edges, outward, pressure, *, axisymmetric=False) -> np.ndarray:
+    """Vector (2 n,) of -int_edges p n N ds (axisymmetric: x 2 pi r) of a pressure p [Pa] pushing against the outward
+    normal n of mesh edges (fem.assembly.assemble_edge_normal_load: outward, pressure)."""
+    if not len(edges):
+        return np.zeros(COMPONENTS * dofs.n_dofs)
+    scale = RING if axisymmetric else 1.0
+    return -scale * assemble_edge_normal_load(dofs, edges, outward, pressure, axisymmetric=axisymmetric).reshape(-1)
 
 
 # ---- strains and recovery ----

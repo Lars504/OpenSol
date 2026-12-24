@@ -557,8 +557,12 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   back to double for good. A self-test needing a double cuDSS factor pins a cudss node.
 - solid_fem_kirsch sets h_min: the default dx / 100 floored the hole sizes (1 % low stresses).
 - An x / y body force is one centroid value per element (`ctx.eval_field`), so it caps P2 convergence at O(h^2)
-  (sphere_breathing_viscoelastic_frequency_response); in 2D no load is normal to a curved boundary (tractions in model
-  axes; the 3D boundary_load has `pressure`).
+  (sphere_breathing_viscoelastic_frequency_response).
+- Pressure along the normal (`edge_pressure.py`, `boundary_load` `pressure`; the 3D rule in 2D): kept beside the
+  tractions, applied only on edges with the solid on exactly one side, with the undeformed normal. A rule that asks where
+  a load acts reads `solver.loaded_edges()`, not `_tractions`. On an outer face both meshes turn it into a traction.
+  `fixed`, `displacement` and `boundary_load` take object outlines on triangles only (`_tensor_outline_issues`);
+  `surface_edges` drops the edges on periodic sides and inside an absorbing ring; tractions act on interior edges too.
 - Elastic PML ring (`pml2d.py` header): eigenfrequency and frequency_response, one stretch at 2 pi target_frequency in
   both (a sweep's reference: validation infos / warns on the reflection R^(f_min / target) below it). Every pencil
   term of the ring is stretched through `ElasticFEMSystem.stretch_arguments` (K via `_pencil_stiffness`, K_sigma,
