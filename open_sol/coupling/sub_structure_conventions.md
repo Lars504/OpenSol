@@ -169,7 +169,8 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   one shell; a further source of the normal force must exclude J_xy x B. The values are per area of the drawn mesh in
   global axes (the slot rule of `plate_shell_dynamics.CoupledLoads`), computed on the source mesh and moved by
   mesh_transfer 'value'. A mirror plane of the structure is only valid when J x B is mirrored there (`_mirror_issues`:
-  voltage-held or insulated face against the direction of B): a new source field needs its own rule. Self-test:
+  voltage-held or insulated face against the direction of B): a new source field needs its own rule. A shell with
+  patch features does not lie in the drawn plane: refused by both (`_placed_issues`, `_refuse_placed`). Self-test:
   `selftests_magnetic_structures.py`.
 - Magneto-elastic law (`definitions_magnetoelastic_law.py`; law `physics/magnetic/magnetoelastic_law.py`, writers
   `physics/magnetic/magnetoelastic_writers.py`, rules in their headers): magnetic_solid_magnetoelastic and

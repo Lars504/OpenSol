@@ -7,15 +7,19 @@ space, so the facets on both sides of a fold and of a closed seam are neighbours
 # shell turns them to global vectors (moments as conjugates of the global rotations: m_1 e_2 - m_2 e_1 for the plate's
 # (m_1, m_2) on (beta_1, beta_2) = (theta_2, -theta_1)); on a shared edge the two outward resultants cancel
 # in equilibrium: their sum less the applied edge load is the jump, at folds as on flat surfaces. A free edge: the
-# element's own resultant less the load. An edge with more than two elements does not occur (one surface mesh).
+# element's own resultant less the load. On a joint of several patches with matching nodes any number k of facets meets
+# (shell_patches): the jump is the balance of all of them. Edges on which the balance has another member count nothing
+# (left out, warned once): those under a rib (the force it takes up is no error) and those on the lines of a joint whose
+# nodes do not match (no edge faces another there).
 # eta_K^2 = sum over the edges of share x h_E x int_E (|dM|^2 / D + |dN|^2 / A + dQ^2 (1 / (kappa G h) + h_E^2 / D)) ds,
-# share 1/2 per side of a shared edge, 1 of a free one; dN the part of the force jump in the element's plane, dQ along
-# its normal; D, A, kappa G h the means of the section's diagonal stiffnesses (laminates: without the membrane-bending
-# coupling), so all terms are energies and add up. h_E^2 / D is what makes the shear term reliable for thin plates
-# (Stenberg and Lovadina's estimator: h (h^2 + t^2) |[Q . n]|^2 / t^3), where Q is a multiplier of the Kirchhoff
-# constraint and converges only in a weaker norm; where elements are larger than the thickness, MITC3's Q oscillates on
-# unstructured meshes and this term dominates the sum (far above the energy error: read ratios, not values). M and N are constant per element: as for P1 solids the jumps carry the
-# element residual (Carstensen and Verfuerth), so Q - div M and the loads are not added.
+# share 1 / k per facet at an edge of k (1/2 of a shared edge, 1 of a free one); dN the part of the force jump in the
+# element's plane, dQ along its normal; D, A, kappa G h the means of the section's diagonal stiffnesses (laminates:
+# without the membrane-bending coupling), so all terms are energies and add up. h_E^2 / D is what makes the shear term
+# reliable for thin plates (Stenberg and Lovadina's estimator: h (h^2 + t^2) |[Q . n]|^2 / t^3), where Q is a
+# multiplier of the Kirchhoff constraint and converges only in a weaker norm; where elements are larger than the
+# thickness, MITC3's Q oscillates on unstructured meshes and this term dominates the sum (far above the energy error:
+# read ratios, not values). M and N are constant per element: as for P1 solids the jumps carry the element residual
+# (Carstensen and Verfuerth), so Q - div M and the loads are not added.
 # Held components (both end nodes held in it) count nothing on edges of either kind: the support, on an outline or a
 # line inside, takes that jump. The rotations of a shell about the facet normal are only held by the drilling penalty,
 # its small moments are not counted. Point forces and supports leave their (true, singular) jumps. Lengths are those on
@@ -23,6 +27,7 @@ space, so the facets on both sides of a fold and of a closed seam are neighbours
 # Linear functions along an edge: int_E |v|^2 ds = L / 3 (|a|^2 + a . b + |b|^2) from the end values, exact.
 import numpy as np
 
+from ...core.model_check import model_check_of
 from .plate import _EDGES, triangle_gradients
 
 _OPPOSITE = np.array([2, 0, 1])                       # the corner across from local edge (0, 1), (1, 2), (2, 0)
@@ -47,10 +52,11 @@ def _shear_at_ends(shear, midpoint_strain, normals) -> np.ndarray:
     return np.einsum('mevd,med->mev', corners[:, _ENDS], normals)
 
 
-def _shared_jumps(nodes, resultants, held, applied=None) -> tuple:
+def _shared_jumps(nodes, resultants, held, applied=None, joined=False, left_out=None) -> tuple:
     """(jumps (m, 3, 2, c), share (m, 3)) of outward edge resultants (m, 3 edges, 2 ends in _EDGES order, c): on every
     element edge the sum over the elements at it less the applied load, held components 0. nodes (m, 3): the dof-owning
-    corner nodes; held (n_nodes, c); applied: (node pairs (k, 2), vectors (k, c)) lists."""
+    corner nodes; held (n_nodes, c); applied: (node pairs (k, 2), vectors (k, c)) lists; joined: more than two elements
+    may meet at an edge; left_out: node pairs (k, 2) of edges that count nothing."""
     m, _, _, width = resultants.shape
     ends = nodes[:, _ENDS].reshape(-1, 2)                                  # (3 m, 2)
     turned = ends[:, 0] > ends[:, 1]
@@ -60,7 +66,7 @@ def _shared_jumps(nodes, resultants, held, applied=None) -> tuple:
     keys, edge = np.unique(ends.min(axis=1) * count + ends.max(axis=1), return_inverse=True)
     edge = edge.reshape(-1)
     sharing = np.bincount(edge, minlength=keys.size)
-    if sharing.max() > 2:
+    if sharing.max() > 2 and not joined:
         raise RuntimeError(f'section_jumps: an edge with {int(sharing.max())} elements (one surface mesh expected)')
     total = np.stack([np.bincount(edge, weights=column, minlength=keys.size)
                       for column in values.reshape(3 * m, 2 * width).T], axis=1).reshape(keys.size, 2, width)
@@ -73,7 +79,9 @@ def _shared_jumps(nodes, resultants, held, applied=None) -> tuple:
                                                minlength=keys.size)[:, None]
     fixed = held[keys // count] & held[keys % count]                       # both end nodes, per component
     total *= ~fixed[:, None, :]
-    return total[edge].reshape(m, 3, 2, width), np.where(sharing[edge] == 2, 0.5, 1.0).reshape(m, 3)
+    if left_out is not None:
+        total[np.isin(keys, left_out.min(axis=1) * count + left_out.max(axis=1))] = 0.0
+    return total[edge].reshape(m, 3, 2, width), (1.0 / sharing[edge]).reshape(m, 3)
 
 
 def _squared(ends) -> np.ndarray:
@@ -119,6 +127,23 @@ def plate_indicator(solver) -> np.ndarray:
     return result
 
 
+def _left_out_edges(solver):
+    """Node pairs (k, 2) of the edges under ribs and of joints without matching nodes (module header), None without."""
+    pairs, what = [], []
+    if solver._rib_sums is not None:
+        pairs.append(solver._rib_sums.owner_pairs())
+        what.append('under ribs')
+    if solver._ties is not None:
+        pairs.append(solver.structure.loose_pairs)
+        what.append('on joints whose nodes do not match')
+    if not pairs:
+        return None
+    model_check_of(solver.domain).warn(
+        f"{solver._label()}: error indicator: the edges {' and '.join(what)} are left out",
+        'the mesh is not refined for errors right at those lines', key=(solver.name, 'left out edges'))
+    return np.concatenate(pairs)
+
+
 def shell_indicator(solver) -> np.ndarray:
     """eta^2 (n_elements,) [J] of the shown state of a ShellPhysics (module header)."""
     _require_state(solver, not solver._shown_is_state)
@@ -148,7 +173,8 @@ def shell_indicator(solver) -> np.ndarray:
     for pairs, functions, _ in solver._edge_loads:
         vector = [float(function(solver._load_time)) for function in functions] + [0.0] * 3
         applied.append((solver._node_map[pairs], np.broadcast_to(vector, (len(pairs), 6))))
-    jumps, share = _shared_jumps(nodes, resultants, solver.held.reshape(-1, 6), applied)
+    jumps, share = _shared_jumps(nodes, resultants, solver.held.reshape(-1, 6), applied,
+                                 solver.structure is not None, _left_out_edges(solver))
     force, moment = jumps[..., :3], jumps[..., 3:]
     across = np.einsum('mevi,mi->mev', force, frame[:, 2])
     in_plane = np.maximum(_squared(force) - _squared(across), 0.0)
