@@ -27,7 +27,7 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   `study._run_harmonic_pulse` uses `advance_uncoupled` for its stride-1 solvers too. elastic_waves and em_fdtd_ez / _hz
   have it (physics/acoustics, physics/em sub files).
 - Initial transfer (opt-in, a true `initial_transfer` attribute: `CouplingTerm(initial_transfer=True)` of
-  heat_currents_seebeck, the writer of heat_magnetic_curie): a staggered coupling
+  heat_currents_seebeck and heat_beam_thermal_strain, the writer of heat_magnetic_curie): a staggered coupling
   first transfers after tick 0's steps, so its target's initial state and first step miss the source (a thermocouple
   read 0 EMF for one step). With the flag, `advance` at tick 0 (a fresh run or after `Session.reset_run_records`;
   study and scripts alike) runs `_initial_transfers` before any step: quasi-static sources solved at t
@@ -60,7 +60,8 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
 - `flush()` (end of every time-dependent run, also after a cancel): the other couplings, the trailing solvers' partial
   window (em_heat_joule hands a transient target that window's power alone, a steady one the merged windows), the
   final `step(t, inf)` of the quasi-static physics, then the after_source_step couplings: their quasi-static targets
-  are left dirty, not re-solved.
+  are left dirty, not re-solved. heat_beam_thermal_strain overrides its `flush` to have a quasi-static beam or frame,
+  whose dt_limit is finite, solve its last step again.
 - Coupling protocol: the attributes `add_coupling` checks (+ optional `after_source_step`, default False); a relaxed
   stationary loop-back coupling also needs `transfer_value` / `write` on it or its `terms` (model/study.py).
 - Change check (`coupling_term.state_revisions`): `apply` skips a transfer while the revisions of the physics it reads
@@ -164,13 +165,14 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   n_solves / (n_steps, time); a quasi-static solid re-solves at its next step and in the final flush.
 - Magnetic forces on thin structures (`definitions_magnetic_structures.py`, equations and neglects in its header):
   plate, shell and membrane are 2D types whose mesh is the plan of the sheet, so only the 2D fields can feed them:
-  currents_sheet_lorentz_force (K x B of the in-plane film current) and magnetic_shell_maxwell_force (the in-plane
-  force of a z-invariant field x thickness). They act on different current components (J_xy, J_z), so both may sum into
-  one shell; a further source of the normal force must exclude J_xy x B. The values are per area of the drawn mesh in
-  global axes (the slot rule of `plate_shell_dynamics.CoupledLoads`), computed on the source mesh and moved by
-  mesh_transfer 'value'. A mirror plane of the structure is only valid when J x B is mirrored there (`_mirror_issues`:
-  voltage-held or insulated face against the direction of B): a new source field needs its own rule. A shell with
-  patch features does not lie in the drawn plane: refused by both (`_placed_issues`, `_refuse_placed`). Self-test:
+  currents_sheet_lorentz_force (K x B of the in-plane film current) and magnetic_shell_maxwell_force (the in-plane force
+  of a z-invariant field x thickness). They act on different current components (J_xy, J_z), so both may sum into one
+  shell; a further source of the normal force must exclude J_xy x B. The values are per area of the drawn mesh in global
+  axes (the slot rule of `plate_shell_dynamics.CoupledLoads`), computed on the source mesh and moved by mesh_transfer
+  'value'. A mirror plane of the structure is only valid when J x B is mirrored there (`_mirror_issues`: voltage-held or
+  insulated face against the direction of B): a new source field needs its own rule. A shell with patch features does
+  not lie in the drawn plane: refused by both (`_placed_issues`, `_refuse_placed`). Whether the force drives a
+  frequency_response or prestresses is the shell's `constant_coupled_loads` (physics/mechanics). Self-test:
   `selftests_magnetic_structures.py`.
 - Magneto-elastic law (`definitions_magnetoelastic_law.py`; law `physics/magnetic/magnetoelastic_law.py`, writers
   `physics/magnetic/magnetoelastic_writers.py`, rules in their headers): magnetic_solid_magnetoelastic and

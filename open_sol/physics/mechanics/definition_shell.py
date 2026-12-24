@@ -24,9 +24,10 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, LIN
 from .definition_beam import resonance_table_feature
 from .definition_buckling import buckling_table_feature
 from .definition_common import DENSITY_PARAM, background_context, plain_value, solid_study
-from .definition_constant_loads import (CONSTANT_COUPLED, CONSTANT_COUPLED_PARAM, SHELL_CONSTANT_LOAD_PARAM,
+from .definition_constant_loads import (CONSTANT_COUPLED, SHELL_CONSTANT_COUPLED_PARAM, SHELL_CONSTANT_LOAD_PARAM,
                                         constant_load_issues, constant_memory_items, constant_time_items,
-                                        response_constant_issues, with_constant_settings)
+                                        coupled_drive_issues, force_couplings, response_constant_issues,
+                                        with_constant_settings)
 from .definition_laminate import (HEAT_LAYERED_THERMAL_STRAIN, TEMPERATURE_SLOT_DOC, initial_stress_sources,
                                   layer_features, layer_memory_items, layer_time_items, layer_without_load,
                                   layers_carry_mass, stack_issues, stack_kwargs, stack_settings)
@@ -66,8 +67,9 @@ _SLOT_DOCS = {f'coupled_load_{axis}': (
           + (', magnetic_shell_maxwell_force' if axis != 'z' else '')
           + '), one value per mesh element and per area of the drawn mesh (= the mid-surface area on a flat sheet or a '
             'cylinder), added to the load features; each transfer replaces it, elements off the shell drop it. Enters '
-            'the stationary, linear_buckling (its static state) and time_dependent solves and, as an amplitude, the '
-            'frequency_response, not the eigenfrequency one.') for axis in 'xyz'}
+            'the stationary, load_path, linear_buckling (its static state) and time_dependent solves and the static '
+            'state of the eigenfrequency study with prestressed_modes or large_deflection. frequency_response: an '
+            'amplitude of the drive, with constant_coupled_loads a part of the static state.') for axis in 'xyz'}
 _SLOT_DOCS[TEMPERATURE_SLOT] = TEMPERATURE_SLOT_DOC
 
 _SETTINGS = (
@@ -143,10 +145,11 @@ _SETTINGS = (
                '= 0) and add the geometric stiffness of its membrane forces, so tension raises and compression lowers '
                'the frequencies. large_deflection always does so, with the tangent stiffness of the deformed shell. '
                'Off: the modes of the unloaded shell. frequency_response: the same stiffness, of the static state of '
-               'what does not drive (loads ticked constant_load, film stress, thermal loads, bias voltages).',
+               'what does not drive (loads ticked constant_load, film stress, thermal loads, bias voltages, coupled '
+               'forces with constant_coupled_loads).',
           tip='Tick to include the tightening effect of loads and film stress on the natural frequencies and on the '
               'frequency response.'),
-    CONSTANT_COUPLED_PARAM,
+    SHELL_CONSTANT_COUPLED_PARAM,
     *time_settings('shell'),
     *stack_settings('shell'),
 )
@@ -443,13 +446,21 @@ def _validate(vctx, physics_spec, settings_values):
     issues.extend(response_issues(vctx, physics_spec, ('shell_probe', 'energy_monitor')))
     driven = [feature.name for feature in physics_spec.features if feature.enabled and feature.type == 'layer'
               and (feature.params or {}).get('voltage')]
+    constant_coupled = bool(settings_values.get(CONSTANT_COUPLED))
     issues.extend(load_path_issues(vctx, physics_spec, settings_values.get('large_deflection'), 'large_deflection',
-                                   'shell_probe', scaled_loads(vctx, physics_spec, _SCALED_LOADS) + driven))
+                                   'shell_probe',
+                                   scaled_loads(vctx, physics_spec, _SCALED_LOADS, constant_coupled) + driven))
     issues.extend(constant_load_issues(vctx, physics_spec, settings_values, constant_settings=(CONSTANT_COUPLED,),
                                        no_load=layer_without_load, read_by={
-                                           FREQUENCY_RESPONSE_STUDY: _SCALED_LOADS, LOAD_PATH_STUDY: _SCALED_LOADS}))
+                                           FREQUENCY_RESPONSE_STUDY: _SCALED_LOADS, LOAD_PATH_STUDY: _SCALED_LOADS},
+                                       settings_read_by=(FREQUENCY_RESPONSE_STUDY, LOAD_PATH_STUDY)))
     issues.extend(response_constant_issues(vctx, physics_spec, settings_values.get('prestressed_modes')
-                                           or settings_values.get('large_deflection'), _SCALED_LOADS))
+                                           or settings_values.get('large_deflection'), _SCALED_LOADS,
+                                           force_couplings(vctx, physics_spec) if constant_coupled else ()))
+    if not constant_coupled:
+        issues.extend(coupled_drive_issues(
+            vctx, physics_spec, f'tick {CONSTANT_COUPLED} (with prestressed_modes or large_deflection): it then only '
+                                'prestresses the shell'))
     return issues
 
 

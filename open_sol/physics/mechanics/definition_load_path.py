@@ -2,6 +2,7 @@
 table and stop condition, validation and the estimate items."""
 from ...core.memory_estimate import FLOAT64_BYTES
 from ...model.schema import LOAD_PATH_STUDY, FeatureType, Issue, Param, feature_path
+from .definition_constant_loads import CONSTANT_COUPLED, CONSTANT_LOAD, force_couplings
 
 EQUILIBRIUM_PATH = 'equilibrium_path'
 _ITERATIONS_PER_POINT = 5   # factorisations per point: Newton, the slope there, cuts and limit points (guess)
@@ -69,8 +70,9 @@ def load_path_issues(vctx, physics_spec, large, setting, probe_type, live_loads)
         issues.append(Issue('error', path, f'a {LOAD_PATH_STUDY} study needs {setting}: without it the deflection is '
                                            'proportional to the load'))
     if not live_loads:
-        issues.append(Issue('error', path, f'the {LOAD_PATH_STUDY} study has no load to raise: add one, or untick '
-                                           'constant_load'))
+        issues.append(Issue('error', path, f'the {LOAD_PATH_STUDY} study has no load to raise (temperature and film '
+                                           f'stress stay constant): add one, or untick {CONSTANT_LOAD} or '
+                                           f'{CONSTANT_COUPLED}'))
     tabled = any(feature.enabled and feature.type == EQUILIBRIUM_PATH for feature in physics_spec.features)
     for feature in physics_spec.features:
         if feature.enabled and feature.type == probe_type:
@@ -81,12 +83,12 @@ def load_path_issues(vctx, physics_spec, large, setting, probe_type, live_loads)
     return issues
 
 
-def scaled_loads(vctx, physics_spec, load_types) -> list:
-    """Names of the enabled features of load_types without constant_load and of the couplings into the physics."""
+def scaled_loads(vctx, physics_spec, load_types, constant_coupled=False) -> list:
+    """Names of the enabled features of load_types without constant_load and, unless they stay constant, of the
+    couplings that bring a force (a temperature is never scaled)."""
     return ([feature.name for feature in physics_spec.features if feature.enabled and feature.type in load_types
-             and not (feature.params or {}).get('constant_load')]
-            + [coupling.name for coupling in vctx.spec.couplings
-               if coupling.enabled and coupling.target == physics_spec.name])
+             and not (feature.params or {}).get(CONSTANT_LOAD)]
+            + ([] if constant_coupled else force_couplings(vctx, physics_spec)))
 
 
 def path_memory_items(what, context, unknowns) -> tuple:

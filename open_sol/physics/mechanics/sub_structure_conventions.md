@@ -780,9 +780,14 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   `_empty_loads` (a source slot also to `_coupled_inputs`), or its constant part lands in the scaled loads too and
   counts twice; and it must not alter anything there that a second application may not repeat. A later support that
   sets a dof's value takes it out of the constant part (`drop_constant_hold`). `prepare` drops `constant_loads`.
-- load_path reads the frame's own `constant` entries, not the swapped inputs.
+- The mechanical loads of beam and frame also keep a `constant` flag each (last entry of the load lists), which
+  load_path (frame) and frequency_response read, not the swapped inputs.
 - Shell: no swap, each load keeps its `constant` flag, which the frequency response and load_path read too;
   layers and thermal loads have one for buckling only (`LayerStack.constant_conditions`).
+- `constant_coupled_loads` of the shell holds in all three studies: `_external(constant=True)` takes the source slots
+  and `_driving_loads` leaves them out. A coupled temperature is constant outside buckling anyway, so whoever counts
+  couplings as loads asks `force_couplings`. The plate has no such setting (a constant transverse force does not change
+  its linear vibration): validation warns that the force is a drive.
 
 ## Electrostatic bias (feature electrostatic_transducer; `electrostatic_bias.py`, `definition_electrostatic_bias.py`; FEM solids)
 - `solid.electrostatic_bias` (one per solid, None in prepare, set by the feature) couples solid and electrostatics
@@ -1170,6 +1175,9 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   loads) into the end vectors, the shown state and `solution_state`. Whatever recovers N or M must subtract them
   (`ends = K u - f` does); a mode shape shows none.
 - An injection marks `temperature.changed`, not `_dirty`: the stiffness and its factor stay.
+- Time runs: heat_beam_thermal_strain transfers once before the first step; every step takes the temperature at its
+  start (one coupling interval old). `dt_limit` is finite, so the runner's flush does not step the line: the coupling's
+  own `flush` has a quasi_static target solve its last step again (`FinalTemperature`); steps with inertia never do.
 - alpha arrays are optional (allocated when a material sets `alpha`): read them through `material_cells`, 0 otherwise.
   Frames refuse unequal alpha_xx, alpha_yy, alpha_zz on a member.
 
@@ -1180,12 +1188,15 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 
 ## Vibrations of beam and frame (`line_dynamics.py`)
 - prestressed_modes: K + K_sigma of the static state of every load, checked by the pivot signs of its free block
-  (`prestressed_stiffness`); `_external(t, mechanical, thermal)` picks the loads of a static state.
-- frequency_response (`LineFrequencyResponse`, a base class of both solvers): every mechanical load at t = 0 is the
-  drive, temperature changes are static (they act only through K_sigma of prestressed_modes). `_shown_u` holds Re u,
-  `_shown_imaginary` Im u (None in every other state, which is what `_shows_harmonic` reads). Element forces take
-  Re u - eta Im u and the bubbles q / (1 + j eta): a new output must do the same. The beam solves banded, the frame
+  (`prestressed_stiffness`); `_external(t, part)` picks the loads: EVERY, DRIVING or STATIC.
+- frequency_response (`LineFrequencyResponse`, a base class of both solvers): the mechanical loads at t = 0 without
+  constant_load are the drive; constant loads, temperature changes and settlements are static (they act only through
+  K_sigma of prestressed_modes, an error without it for the loads). A new load needs its `constant` flag. `_shown_u`
+  holds Re u, `_shown_imaginary` Im u (None in every other state, which is what `_shows_harmonic` reads). Element forces
+  take Re u - eta Im u and the bubbles q / (1 + j eta): a new output must do the same. The beam solves banded, the frame
   through `frequency_response.HarmonicSystem` (its column map is the equilibration). No reduced sweeps.
+- An undamped resonance is refused by the relative residual, with the limit and text of the plate and shell
+  (`frequency_response.check_response_residual`); about 2000 elements per wave reach the limit without a resonance.
 
 ## Frame (type frame; `frame.py`, `definition_frame.py`; 2D plane and 3D space frames on tensor meshes)
 - The members are geometry, not cells: lines / member_table rows in model coordinates [m] (2D: z = 0); the tensor
@@ -1230,8 +1241,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   `PathProblem` (equations, root choice, scaling: its header) and never adds an update itself: it calls `advance`, so
   rotation vectors stay composed. `load_path.LoadPathFollowing` lists the hooks a physics gives.
 - What the load factor scales is decided in `_path_loads` (frame) and `_driving_loads` / `_path_start` (shell): all
-  loads at t = 0 but those with `constant_load`, film stress, temperatures and bias voltages. A new load type needs its
-  `constant` flag there and its name in the definition's `_SCALED_LOADS`.
+  loads at t = 0 but those with `constant_load` (coupled forces: `constant_coupled_loads`), film stress, temperatures
+  and bias voltages. A new load type needs its `constant` flag there and its name in the definition's `_SCALED_LOADS`.
 - Only the constant part goes through the ordinary static solve and its refusal of unstable states. A point of the path
   is handed over by `LargeDeflection.show`, after which the next static solve starts from the unloaded structure.
 - A moment on a space frame makes the tangent unsymmetric: unstable_motions is then only 0 or 1 (the sign of det K), so
@@ -1303,7 +1314,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   solvers only give `_response_operators` (K, L, f), `_show_response`, `_response_charge`; a new effect goes there,
   never into a second harmonic system.
 - Constant and driving parts: every load, coupled load and layer `voltage` at t = 0 is an amplitude; film stress,
-  temperature, `bias_voltage` and loads ticked `constant_load` (shell) are not and enter only through the tangent
+  temperature, `bias_voltage` and, on the shell, loads ticked `constant_load` and coupled loads with
+  `constant_coupled_loads` are not and enter only through the tangent
   stiffness (plate: its prestress settings; shell: prestressed_modes, large_deflection). `Conditions.driven` marks the
   drive's values: a new part of the initial stress must decide its side in `LayerStack.conditions` /
   `drive_conditions` and in `LaminateSection.initial_resultants` / `stress`, or the drive carries a constant.
@@ -1318,7 +1330,7 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   linearised about `_u`, the static state of the constant parts. plate_probe / shell_probe / energy_monitor record
   nothing (warned): frequency_probe does.
 - An undamped pencil factors real; on a resonance the residual of the solve against the load is the error of the
-  amplitude and refuses above RESIDUAL_LIMIT. Reduced sweeps report their own residual instead.
+  amplitude and refuses above `frequency_response.RESIDUAL_LIMIT`. Reduced sweeps report their own residual instead.
 - base_acceleration is an ordinary load -M a in every study, displacements relative to the supports.
 - Not built: a driven plate over its fluid film (error), prescribed motion of single edges, dielectric loss, complex
   (damped) eigenmodes, noise.

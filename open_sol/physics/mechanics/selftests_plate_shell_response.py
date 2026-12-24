@@ -8,11 +8,11 @@ import math
 import numpy as np
 
 from ...core.constants import TRIANGLE_MESH
-from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY,
+from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, LOAD_PATH_STUDY, STATIONARY_STUDY,
                              SelfTestCase)
 from ...model.selftest_helpers import SubChecks, cpu_defaults, float32_value
-from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
-                           StudySpec)
+from ...model.spec import (CouplingSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
+                           PhysicsSpec, StudySpec)
 
 _PHYSICS = 'structure'
 _PLATE, _SHELL = 'plate', 'shell'   # = PLATE_TYPE_NAME, SHELL_TYPE_NAME (selftests import no definition)
@@ -231,6 +231,7 @@ def _check_flat(results_by_name):
     solver._dirty = True
     checks.add_raises('nothing drives', lambda: solver.solve_frequency_response(1.0))
     _check_refused_models(checks)
+    _check_coupled_force(checks)
     _check_estimates(checks, results_by_name)
     return checks.result()
 
@@ -261,6 +262,33 @@ def _check_refused_models(checks):
         spec = _spec(name, type_name, [*_hard_support(type_name), *extra], _response((1.0,)))
         errors = [issue.message for issue in validate(spec) if issue.level == 'error']
         checks.add(name, len(errors) == 1 and words in errors[0], value='; '.join(errors))
+
+
+def _check_coupled_force(checks):
+    """Validation of a magnetic force on a plate and a shell: a drive unless constant_coupled_loads, which needs a
+    static state; felt by the modes of the loaded shell; the only load of a load path."""
+    from ...model.validate import validate
+    kept, stressed, large = {'constant_coupled_loads': True}, {'prestressed_modes': True}, {'large_deflection': True}
+    response, modes, path = (StudySpec(type=name) for name in (FREQUENCY_RESPONSE_STUDY, EIGENFREQUENCY_STUDY,
+                                                               LOAD_PATH_STUDY))
+    drive, alone = 'acts as an amplitude', 'kept constant by constant_coupled_loads, changes nothing here'
+    no_load, nothing_left, unread = 'takes no load', 'no load to raise', 'constant_coupled_loads has no effect'
+    texts = (drive, alone, no_load, nothing_left, unread)
+    for name, type_name, study, settings, expected in (
+            ('plate driven', _PLATE, response, {}, {drive}), ('shell driven', _SHELL, response, {}, {drive}),
+            ('shell, constant', _SHELL, response, {**kept, **stressed}, set()),
+            ('shell, constant alone', _SHELL, response, kept, {alone}),
+            ('modes', _SHELL, modes, kept, {no_load, unread}),
+            ('modes of the loaded shell', _SHELL, modes, stressed, set()),
+            ('modes of the bent shell', _SHELL, modes, large, set()), ('path', _SHELL, path, large, set()),
+            ('path, constant', _SHELL, path, {**large, **kept}, {nothing_left})):
+        spec = _spec(name, type_name, _hard_support(type_name), study, settings)
+        spec.physics.append(PhysicsSpec('currents', 'electric_currents'))
+        spec.couplings.append(CouplingSpec('force', 'currents_sheet_lorentz_force', 'currents', _PHYSICS,
+                                           params={'conductor_thickness': 1e-3, 'B_x': 1.0}))
+        messages = [issue.message for issue in validate(spec)]
+        found = {text for text in texts if any(text in message for message in messages)}
+        checks.add(f'coupled force: {name}', found == expected, value=sorted(found))
 
 
 # ---- laminate_response: three layers with their own loss factors against one homogeneous layer with the average of the
@@ -370,6 +398,27 @@ def _state_specs():
     return specs
 
 
+def _check_constant_coupled(checks, solver):
+    """Half of the constant pressure replaced by a coupled load that stays constant: the same drive and response; as a
+    load path the coupled load stands in the start state, not in the scaled part."""
+    record = solver.frequency_probes[0][0]
+
+    def deflection():
+        return record._rows[-1][record.components.index('u_z')]
+    expected = deflection()
+    solver._pressures = [(0.5 * pressure if constant else pressure, factor, constant)
+                         for pressure, factor, constant in solver._pressures]
+    solver._dirty = True
+    solver.constant_coupled_loads = True
+    solver.inject_source('coupled_load_z', np.full(solver.domain.n_elements, 0.5 * _BASE_PRESSURE))
+    solver.reset_frequency_response()
+    solver.solve_frequency_response(1e-3)
+    checks.add_error('constant coupled load', abs(deflection() / expected - 1.0), 1e-7)
+    _, (start, _), (live, _), _ = solver._path_start()
+    checks.add_error('load path: coupled load at the start', abs(start[2::6].sum() / _BASE_PRESSURE - 1.0), 1e-9)
+    checks.add_error('load path: scaled part', abs(live[2::6].sum() - 1.0), 1e-9)
+
+
 def _check_state(results_by_name):
     checks = SubChecks()
     checks.add_error('film stress = prestress', _worst(_phasor(results_by_name['shell'], 'u_z'),
@@ -385,6 +434,7 @@ def _check_state(results_by_name):
                          slope=slope, deflection=at_rest(f'{name}_up'))
     solver = results_by_name['pressure_drive'].session.physics[_PHYSICS]
     checks.add('deflection beyond the thickness', bool(np.max(np.abs(solver._u)) > 1.0 * _THICKNESS))
+    _check_constant_coupled(checks, solver)
     return checks.result()
 
 
@@ -414,8 +464,9 @@ PLATE_SHELL_RESPONSE_CASES = (
         description=(f'A flat shell gives the response of the plate ({_MATCH_TOLERANCE:g}), the adaptive and modal '
                      'sweeps that of the direct one, Rayleigh damping beta = eta / omega that of the loss factor eta, '
                      'a slow drive the static deflection; 0 Hz, a model without a drive, an undamped resonance, '
-                     'a fluid film and a constant load without a static state are refused. error = number of failed '
-                     'sub-checks, tolerance 0.'),
+                     'a fluid film and a constant load without a static state are refused; what validation says of a '
+                     'magnetic force as drive, constant load and static load of modes and load path. error = number '
+                     'of failed sub-checks, tolerance 0.'),
         specs=_flat_specs, check=_check_flat),
     SelfTestCase(
         name='laminate_response',
@@ -431,6 +482,8 @@ PLATE_SHELL_RESPONSE_CASES = (
         description=('A film stress with prestressed_modes against the prestress setting of the plate '
                      f'({_MATCH_TOLERANCE:g}); large deflection under a constant pressure and bias voltage: the slow '
                      'response to a small pressure and to a voltage against the slope of the static deflection curve '
-                     f'({_SLOPE_TOLERANCE:g}). error = number of failed sub-checks, tolerance 0.'),
+                     f'({_SLOPE_TOLERANCE:g}), the same with half of the pressure as a constant coupled load, which '
+                     'also stays out of the scaled part of a load path. error = number of failed '
+                     'sub-checks, tolerance 0.'),
         specs=_state_specs, check=_check_state),
 )

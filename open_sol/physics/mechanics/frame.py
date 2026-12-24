@@ -44,9 +44,10 @@ from ...model.schema import FREQUENCY_RESPONSE_STUDY
 from .beam import THEORIES, TIME_INTEGRATIONS, BeamEigenSolve, BeamResonance
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
 from .buckling_loads import SplitLoads, require_stable, split_pencil
-from .line_dynamics import LineFrequencyResponse, prestressed_stiffness
+from .line_dynamics import DRIVING, EVERY, PRESTRESS_SOURCES, LineFrequencyResponse, prestressed_stiffness, takes
 from .line_settlement import settled_displacement, static_only
-from .line_thermal import EXPANSION_ARRAYS, TEMPERATURE_SLOT, LineTemperature, end_vectors, material_cells
+from .line_thermal import (EXPANSION_ARRAYS, TEMPERATURE_SLOT, FinalTemperature, LineTemperature, end_vectors,
+                           material_cells)
 from .load_path import LoadPathFollowing
 from .materials import LOSS_ARRAYS
 from .plate_shell_dynamics import (check_structure_poisson, checked_rayleigh, equilibrated_superlu, pivot_ratio,
@@ -347,7 +348,7 @@ def section_forces(ends, q_local, x) -> np.ndarray:
                      -ends[:, 5] + x * ends[:, 1] + 0.5 * q_y * x * x], axis=1)
 
 
-class FramePhysics(SplitLoads, LineFrequencyResponse, LoadPathFollowing, PhysicsSolver):
+class FramePhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, LoadPathFollowing, PhysicsSolver):
     """Frame on a 2D (plane) or 3D (space) Cartesian tensor model (module header). Members, supports and loads come
     from the features; youngs_modulus, poisson_ratio (G = E / (2 (1 + nu))) and rho are read per element at its
     midpoint cell."""
@@ -418,7 +419,8 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, LoadPathFollowing, Physics
         self._members = []
         self._groups = {}        # member / member_table feature name -> member names
         self._supports = []
-        # loads, each with `constant` last: not scaled by a load path but part of the state it starts from
+        # loads, each with `constant` last: not scaled by a load path (part of the state it starts from), no drive of a
+        # frequency response (part of its static state)
         self._nodal_loads = []   # (points, values (6 callables), constant)
         self._distributed = []   # (member names or None = every member, q (3,) [N/m], factor(t), constant)
         self._self_weight = []   # (g (3,) [m/s^2], factor(t), constant)
@@ -1015,17 +1017,19 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, LoadPathFollowing, Physics
         return np.bincount(self.element_dofs.ravel(), weights=self._element_vectors(loads).ravel(),
                            minlength=self.n_dofs)
 
-    def _external(self, t, mechanical=True, thermal=True):
-        """(load vector (n_dofs,), element loads (m, 6): q global [N/m] and the thermal resultants) at time t of the
-        mechanical and / or thermal loads."""
+    def _external(self, t, part=EVERY):
+        """(load vector (n_dofs,), element loads (m, 6): q global [N/m] and the thermal resultants) at time t of a part
+        of the loads (line_dynamics)."""
         loads = np.zeros(self.n_dofs)
         q = np.zeros((self.n_elements, 6))
-        for unit, element_q, value in self._load_terms if mechanical else ():
+        for (unit, element_q, value), constant in zip(self._load_terms, self._constant_terms):
+            if not takes(part, constant):
+                continue
             factor = float(value(t))
             loads += factor * unit
             if element_q is not None:
                 q[:, :3] += factor * element_q
-        resultants = self.temperature.resultants(t) if thermal else None
+        resultants = None if part == DRIVING else self.temperature.resultants(t)
         if resultants is not None:
             element_thermal = np.zeros((self.n_elements, 6))
             q[:, 3:] = element_thermal[:, 3:] = resultants
@@ -1312,13 +1316,13 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, LoadPathFollowing, Physics
         axial = section_forces(ends, q_local, 0.5 * self.lengths)[:, 0]
         return self._global(axial[:, None, None] * self.element_geometric)
 
-    def _prestressed_stiffness(self, mechanical=True):
-        """K + K_sigma of the static state of the thermal loads, settled supports and (mechanical) every other load at
-        the current time."""
-        loads, element_loads = self._external(self.time, mechanical=mechanical)
+    def _prestressed_stiffness(self, part=EVERY):
+        """K + K_sigma of the static state of the settled supports and a part of the loads (EVERY, STATIC) at the
+        current time."""
+        loads, element_loads = self._external(self.time, part)
         geometric = self._geometric_stiffness(self._solve_static(loads, self.time), element_loads)
         return prestressed_stiffness(self._label(), self.stiffness, geometric, self._free_dofs,
-                                     'the loads' if mechanical else 'the temperature or the settled supports')
+                                     PRESTRESS_SOURCES[part])
 
     def solve_eigenfrequencies(self, n_resonances):
         """BeamEigenSolve of the n_resonances undamped modes nearest target_frequency (K - omega^2 M on the free

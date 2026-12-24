@@ -5,11 +5,12 @@ parts of the shown state. Host numpy / scipy."""
 # (K (1 + j eta) + K_sigma + j omega C - omega^2 M) u = f, exp(+j omega t), C = alpha M + beta K (K_sigma included, as
 # plate_shell_dynamics.LinearDynamics), eta the mechanical_loss_factor of the drawn material or of a layer on the
 # elastic stiffness only (L = the loss operator; prestress and large deflection store energy without loss).
-# Constant and driving parts, as the FEM solids: every load, the coupled loads and the layers' voltages at t = 0 are the
-# amplitudes (phase 0) of the drive; film stress, temperature, the layers' bias voltage and the plate's prestress are
-# constant. A constant part is never shown and only enters through the stiffness: K_sigma of the plate's given
-# prestress; for the shell with prestressed_modes K_sigma of the static state of the constant parts and of the loads
-# marked constant_load, with large_deflection the tangent K_T there (the drive then acts on the deformed shell).
+# Constant and driving parts, as the FEM solids: every load, the coupled loads (shell: unless constant_coupled_loads)
+# and the layers' voltages at t = 0 are the amplitudes (phase 0) of the drive; film stress, temperature, bias voltages
+# of the layers and the plate's prestress are constant. A constant part is never shown and only enters through the
+# stiffness: K_sigma of the plate's given prestress; for the shell with prestressed_modes K_sigma of the static state of
+# the constant parts and of the loads marked constant, with large_deflection the tangent K_T there (the drive then acts
+# on the deformed shell).
 # The system is solved scaled, S A S y = S f, u = S y with S = 1 / sqrt(K_ii): translations and rotations differ by h^2,
 # which SuperLU's pivot test and the residual norm of a reduced sweep must not see. Moments, shear forces and layer
 # stresses of the shown state are Re(D kappa) with the elastic stiffness, as in a time-dependent run: the damping part
@@ -22,13 +23,10 @@ import numpy as np
 from ...core.harmonic_probe import HarmonicProbeRecord
 from ...core.renderer import FieldInfo
 from ...model.schema import FREQUENCY_RESPONSE_STUDY
-from .frequency_response import FrequencyTerm, HarmonicSystem, reaction_table
+from .frequency_response import FrequencyTerm, HarmonicSystem, check_response_residual, reaction_table, resonance_text
 from .plate_shell_dynamics import checked_rayleigh
 
 SWEEP_METHODS = ('direct', 'adaptive', 'modal')
-# largest |S (A u - f)| / |S f| on the free dofs of a direct solve: reached only where round-off sets the amplitude,
-# i.e. on an undamped resonance
-RESIDUAL_LIMIT = 1e-4
 
 
 def response_field(name, label, unit, signed=True) -> FieldInfo:
@@ -149,23 +147,18 @@ class FrequencyResponse:
         driven = self._driven_system()
         system, load = driven.system, driven.scale * driven.load
         before = system.factorizations
-        resonance = (f'{self._label()}: the response at {frequency:.6g} Hz is set by round-off: an undamped resonance '
-                     'lies there. Add damping (mechanical_loss_factor of the material, rayleigh_alpha, rayleigh_beta) '
-                     'or move the frequency')
         try:
             solution, product = system.solve(omega, np.zeros(load.size), load)
         except RuntimeError as exc:
             if 'singular' not in str(exc):
                 raise
-            raise ValueError(f'{resonance} ({exc})') from None
+            raise ValueError(f'{resonance_text(self._label(), frequency)} ({exc})') from None
         self.n_harmonic_factorizations += system.factorizations - before
         self.n_harmonic_solves += 1
         residual = product - load
         if system.reduced_model is None:   # a reduced model reports its own residuals
             free = system.free_dofs
-            error = float(np.linalg.norm(residual[free]) / np.linalg.norm(load[free]))
-            if not error <= RESIDUAL_LIMIT:
-                raise ValueError(f'{resonance} (relative residual {error:.1e})')
+            check_response_residual(self._label(), frequency, residual[free], load[free])
         displacement, reaction = driven.scale * solution, residual / driven.scale
         self._record_response(frequency, displacement, reaction)
         self._show_response(displacement, omega, frequency)

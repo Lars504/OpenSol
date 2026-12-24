@@ -46,14 +46,17 @@ def _has_expansion(vctx) -> bool:
 
 def validate_thermal(vctx, physics_spec, settings_values) -> list:
     """An error per thermal_load of a model without any expansion coefficient; a warning when the modes or
-    the frequency response leave the temperature out."""
+    the frequency response leave the temperature (features or coupling) out."""
     loads = [feature for feature in physics_spec.features
              if feature.enabled and feature.type == THERMAL_LOAD_FEATURE]
     if _has_expansion(vctx):
-        if (loads and vctx.study_type in (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY)
+        sources = [feature.name for feature in loads] + [
+            coupling.name for coupling in vctx.spec.couplings
+            if coupling.enabled and coupling.type == HEAT_BEAM_NAME and coupling.target == physics_spec.name]
+        if (sources and vctx.study_type in (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY)
                 and not settings_values.get('prestressed_modes')):
             return [Issue('warning', ('physics', physics_spec.name),
-                          f"the temperature change of {', '.join(feature.name for feature in loads)} does not enter "
+                          f"the temperature change of {', '.join(sources)} does not enter "
                           f'the {vctx.study_type} study: tick prestressed_modes to include its axial forces')]
         return []
     return [Issue('error', feature_path(physics_spec, feature),
@@ -63,10 +66,27 @@ def validate_thermal(vctx, physics_spec, settings_values) -> list:
 
 
 # ---- coupling: heat -> beam, frame ----
+class _HeatToLine(CouplingTerm):
+    """The heat -> beam / frame term: after the flush of a run a quasi_static target whose steps have reached its end
+    solves once more on the final temperature (line_thermal.FinalTemperature; one whose last window is still open
+    steps over it with that temperature anyway)."""
+
+    def __init__(self, runner, *args, **options):
+        super().__init__(*args, **options)
+        self._runner = runner
+
+    def flush(self, physics_by_name):
+        super().flush(physics_by_name)
+        target = physics_by_name[self.target]
+        if self._runner.t - target.time < 0.5 * self._runner.dt_sync:
+            target.solve_final_temperature()
+
+
 def _create_heat(ctx, coupling_spec, values, every):
-    return CouplingTerm(coupling_spec.source, 'T', coupling_spec.target, TEMPERATURE_SLOT,
-                        make_temperature_rise_transform(tuple(ctx.domain.materials.shape), ctx.xp), every=every,
-                        name=coupling_spec.name, after_source_step=after_source_step(ctx, coupling_spec, every))
+    return _HeatToLine(ctx.sim.runner, coupling_spec.source, 'T', coupling_spec.target, TEMPERATURE_SLOT,
+                       make_temperature_rise_transform(tuple(ctx.domain.materials.shape), ctx.xp), every=every,
+                       name=coupling_spec.name, after_source_step=after_source_step(ctx, coupling_spec, every),
+                       initial_transfer=True)
 
 
 def _validate_heat(vctx, coupling_spec, values):
@@ -91,6 +111,10 @@ HEAT_BEAM_THERMAL_STRAIN = CouplingType(
                 f'into the {TEMPERATURE_SLOT} slot: a beam takes the temperature of each of its cells, a frame that of the '
                 'cell at each element midpoint (a member crossing a temperature profile needs n_elements enough to '
                 'follow it). Uniform over the section: add a thermal_load for a gradient. Stationary: after the heat '
-                'solve; time_dependent: after each heat step. One-way: the deformation does not change the heat flow.',
+                'solve. time_dependent: the initial temperature before the first step, then after each heat step, so '
+                'every step of the structure sees the temperature at its start (one coupling interval old); a '
+                'quasi_static run ends with one more solve on the final temperature, the steps with inertia keep that '
+                'lag. The modes and the frequency response take the temperature only with prestressed_modes. One-way: '
+                'the deformation does not change the heat flow.',
     create=_create_heat, validate=_validate_heat, writes=_writes_heat, mesh_transfer='value',
     value_kind='interpolate')

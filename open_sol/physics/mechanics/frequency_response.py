@@ -37,6 +37,26 @@ SOLVE_COLUMN_BLOCK = 32          # extra right-hand sides per host block solve o
 SOLVE_BLOCK_BYTES = 256 * 2 ** 20   # and their transients (rhs, reduced and full solution: ~3 x 16 B x n per column)
 
 
+# largest |S (A u - f)| / |S f|, S = 1 / sqrt(K_ii), on the free dofs of a direct solve of a beam, frame, plate or
+# shell: exceeded only where round-off sets the amplitude, on an undamped resonance (or with elements far finer than a
+# wave)
+RESIDUAL_LIMIT = 1e-4
+
+
+def resonance_text(label, frequency) -> str:
+    return (f'{label}: the response at {frequency:.6g} Hz is set by round-off: an undamped resonance lies there. Add '
+            'damping (mechanical_loss_factor of the material, rayleigh_alpha, rayleigh_beta) or move the frequency')
+
+
+def check_response_residual(label, frequency, residual, load, remedy='') -> None:
+    """ValueError when the scaled residual of a response on the free dofs exceeds RESIDUAL_LIMIT of the scaled load (or
+    is not finite); remedy: more to do about it, appended to the text."""
+    size = float(np.linalg.norm(load))   # 0: every load acts on held dofs, nothing moves
+    error = float(np.linalg.norm(residual)) / (size if size > 0.0 else 1.0)
+    if not error <= RESIDUAL_LIMIT:
+        raise ValueError(f'{resonance_text(label, frequency)}{remedy} (relative residual {error:.1e})')
+
+
 @dataclass(frozen=True, eq=False)
 class FrequencyTerm:
     """A host CSR X over every dof (the operator's numbering, before the column map; real, or complex symmetric where an

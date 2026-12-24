@@ -252,7 +252,8 @@ class ShellPhysics(FrequencyResponse, LoadPathFollowing, PhysicsSolver):
     long_step = ONE_LONG_STEP
     response_components, response_forces = COMPONENTS, {'F_x': 0, 'F_y': 1, 'F_z': 2}
     response_displacements = {'u_x': 0, 'u_y': 1, 'u_z': 2}
-    constant_coupled_loads = False   # setting: a linear buckling solve does not scale the source slots
+    # setting: the source slots are constant loads (linear_buckling, load_path: not scaled; frequency_response: static)
+    constant_coupled_loads = False
 
     def __init__(self, domain, surface='flat', radius=1.0, thickness=1e-3, shear_correction=5.0 / 6.0,
                  drilling_factor=1e-3, target_frequency=0.0, height=None, closed_seam=False, stepping=False,
@@ -1014,7 +1015,7 @@ class ShellPhysics(FrequencyResponse, LoadPathFollowing, PhysicsSolver):
         for (vector, factor), is_constant in zip(self._load_terms, self._constant_terms):
             if is_constant or not constant:
                 loads += float(factor(t)) * vector
-        coupled = None if constant else self._coupled.vector()
+        coupled = None if constant and not self.constant_coupled_loads else self._coupled.vector()
         if coupled is not None:
             loads += self._tied(coupled)
         if self.layers:
@@ -1197,13 +1198,13 @@ class ShellPhysics(FrequencyResponse, LoadPathFollowing, PhysicsSolver):
         return stiffness, self._loss_stiffness(), load
 
     def _driving_loads(self) -> tuple:
-        """What _external(constant=True) leaves out, at t = 0: (load vector of the loads that are not constant and the
-        coupled ones, initial resultants (m, 6) of the layer voltages or None without layers)."""
+        """What _external(constant=True) leaves out, at t = 0: (load vector of the features and coupled loads that are
+        not constant, initial resultants (m, 6) of the layer voltages or None without layers)."""
         load = np.zeros(self.n_dofs)
         for (vector, factor), constant in zip(self._load_terms, self._constant_terms):
             if not constant:
                 load += float(factor(0.0)) * vector
-        coupled = self._coupled.vector()
+        coupled = None if self.constant_coupled_loads else self._coupled.vector()
         if coupled is not None:
             load += self._tied(coupled)
         if not self.layers:

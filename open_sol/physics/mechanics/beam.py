@@ -32,9 +32,9 @@ from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
 from ...model.schema import FREQUENCY_RESPONSE_STUDY
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
 from .buckling_loads import SplitLoads, require_stable, split_pencil
-from .line_dynamics import LineFrequencyResponse, prestressed_stiffness
+from .line_dynamics import DRIVING, EVERY, PRESTRESS_SOURCES, LineFrequencyResponse, prestressed_stiffness, takes
 from .line_settlement import settled_displacement, static_only
-from .line_thermal import EXPANSION_ARRAYS, TEMPERATURE_SLOT, LineTemperature, material_cells
+from .line_thermal import EXPANSION_ARRAYS, TEMPERATURE_SLOT, FinalTemperature, LineTemperature, material_cells
 from .materials import LOSS_ARRAYS
 from .plate_shell_dynamics import check_structure_poisson, checked_rayleigh, equilibrated_superlu
 
@@ -123,7 +123,7 @@ def _callable(value):
     return value if callable(value) else _constant(value)
 
 
-class BeamPhysics(SplitLoads, LineFrequencyResponse, PhysicsSolver):
+class BeamPhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, PhysicsSolver):
     """Beam on the window cells of a padding-free 1D tensor Domain (module header). Section constants are physics
     settings; youngs_modulus, poisson_ratio (Timoshenko: G = E / (2 (1 + nu))) and rho are per-cell material
     properties."""
@@ -187,10 +187,11 @@ class BeamPhysics(SplitLoads, LineFrequencyResponse, PhysicsSolver):
         self.element_dofs = (COMPONENTS * np.arange(self.n_cells)[:, None] + np.arange(2 * COMPONENTS)[None, :])
         self.held = np.zeros(self.n_dofs, dtype=bool)
         self.supports = []
-        self._end_loads = []    # (unit load vector (n_dofs,), value(t)) of end loads
-        self._point_loads = []  # (x [m], F_x(t), F_y(t), M_z(t))
+        # loads, each with `constant` last: no drive of a frequency response but part of its static state
+        self._end_loads = []    # (unit load vector (n_dofs,), value(t), constant) of end loads
+        self._point_loads = []  # (x [m], F_x(t), F_y(t), M_z(t), constant)
         self._loads = []        # end and point loads as (unit vector, value(t)), built by _assemble
-        self._distributed = []  # (q_x per cell, q_y per cell, factor(t)) [N/m]
+        self._distributed = []  # (q_x per cell, q_y per cell, factor(t), constant) [N/m]
         self.temperature = LineTemperature()
         self.probes = []        # (FieldProbe, x [m])
         self.eigen_solve = None
@@ -299,27 +300,28 @@ class BeamPhysics(SplitLoads, LineFrequencyResponse, PhysicsSolver):
         self._dirty = True
         return support
 
-    def add_end_load(self, name, face, force_x, force_y, moment) -> BeamEnd:
+    def add_end_load(self, name, face, force_x, force_y, moment, constant=False) -> BeamEnd:
         """Force (F_x, F_y) [N] and moment M_z [N m] (callables of t or numbers) at an end node."""
         node = self.end_node(face)
         for component, value in enumerate((force_x, force_y, moment)):
             unit = np.zeros(self.n_dofs)
             unit[COMPONENTS * node + component] = 1.0
-            self._end_loads.append((unit, _callable(value)))
+            self._end_loads.append((unit, _callable(value), bool(constant)))
         self._dirty = True
         return BeamEnd(name, node)
 
-    def add_point_load(self, x, force_x, force_y, moment) -> None:
+    def add_point_load(self, x, force_x, force_y, moment, constant=False) -> None:
         """Force and moment at x [m] on the line: the element's consistent nodal loads (exact shape functions, built
         at assembly: they depend on the Timoshenko phi of the element)."""
         self._locate(x)
-        self._point_loads.append((float(x), *(_callable(value) for value in (force_x, force_y, moment))))
+        self._point_loads.append((float(x), *(_callable(value) for value in (force_x, force_y, moment)),
+                                  bool(constant)))
         self._dirty = True
 
     def _point_load_units(self) -> list:
-        """(unit vector, value(t)) of every point load's force x, force y and moment."""
+        """(unit vector, value(t), constant) of every point load's force x, force y and moment."""
         units = []
-        for x, force_x, force_y, moment in self._point_loads:
+        for x, force_x, force_y, moment, constant in self._point_loads:
             element, xi = self._locate(x)
             _, values_w, values_theta = self._shape(element, xi)
             dofs = self.element_dofs[element]
@@ -330,15 +332,16 @@ class BeamPhysics(SplitLoads, LineFrequencyResponse, PhysicsSolver):
             transverse[bending] = values_w
             rotation = np.zeros(self.n_dofs)
             rotation[bending] = values_theta
-            units.extend(((axial, force_x), (transverse, force_y), (rotation, moment)))
+            units.extend((unit, value, constant) for unit, value in (
+                (axial, force_x), (transverse, force_y), (rotation, moment)))
         return units
 
-    def add_distributed_load(self, mask, q_x, q_y, factor) -> None:
+    def add_distributed_load(self, mask, q_x, q_y, factor, constant=False) -> None:
         """Load per length (q_x, q_y) [N/m] per window cell (full-grid arrays or numbers) on the masked cells, times
         factor(t) (callable or number)."""
         cells = np.asarray(to_host(mask), dtype=bool)[self._window].reshape(-1)
         q_x, q_y = (self._cell_values(value, cells, 'load') for value in (q_x, q_y))
-        self._distributed.append((q_x, q_y, _callable(factor)))
+        self._distributed.append((q_x, q_y, _callable(factor), bool(constant)))
         self._dirty = True
 
     def add_thermal_load(self, mask, change, gradient, factor) -> None:
@@ -509,25 +512,27 @@ class BeamPhysics(SplitLoads, LineFrequencyResponse, PhysicsSolver):
 
     # --- loads --------------------------------------------------------------------
 
-    def _cell_loads(self, t, mechanical=True, thermal=True):
+    def _cell_loads(self, t, part=EVERY):
         """Per cell at time t: (q_x, q_y) [N/m] of the mechanical loads and the N_th [N], M_th [N m] of the thermal
-        ones (line_thermal)."""
+        ones (line_thermal) of a part of the loads."""
         q_x, q_y = np.zeros(self.n_cells), np.zeros(self.n_cells)
-        for load_x, load_y, factor in self._distributed if mechanical else ():
-            value = float(factor(t))
-            q_x += value * load_x
-            q_y += value * load_y
-        resultants = self.temperature.resultants(t) if thermal else None
+        for load_x, load_y, factor, constant in self._distributed:
+            if takes(part, constant):
+                value = float(factor(t))
+                q_x += value * load_x
+                q_y += value * load_y
+        resultants = None if part == DRIVING else self.temperature.resultants(t)
         if resultants is None:
             return q_x, q_y, np.zeros(self.n_cells), np.zeros(self.n_cells)
         return q_x, q_y, resultants[:, 0], resultants[:, 2]
 
-    def _external(self, t, mechanical=True, thermal=True):
-        """(full load vector (n_dofs,), _cell_loads(t)) at time t of the mechanical and / or thermal loads."""
+    def _external(self, t, part=EVERY):
+        """(full load vector (n_dofs,), _cell_loads) at time t of a part of the loads (line_dynamics)."""
         loads = np.zeros(self.n_dofs)
-        for unit, value in self._loads if mechanical else ():
-            loads += float(value(t)) * unit
-        cell_loads = self._cell_loads(t, mechanical, thermal)
+        for unit, value, constant in self._loads:
+            if takes(part, constant):
+                loads += float(value(t)) * unit
+        cell_loads = self._cell_loads(t, part)
         np.add.at(loads, self.element_dofs, self._element_loads(*cell_loads, self.lengths))
         return loads, cell_loads
 
@@ -642,13 +647,12 @@ class BeamPhysics(SplitLoads, LineFrequencyResponse, PhysicsSolver):
         axial = self._section_forces(displacement, cell_loads, 0.5)['axial_force']
         return self._global(axial[:, None, None] * self.element_geometric)
 
-    def _prestressed_stiffness(self, mechanical=True):
-        """K + K_sigma of the static state of the thermal loads, settled supports and (mechanical) every other load at
-        the current time."""
-        loads, cell_loads = self._external(self.time, mechanical=mechanical)
+    def _prestressed_stiffness(self, part=EVERY):
+        """K + K_sigma of the static state of the settled supports and a part of the loads (EVERY, STATIC) at the
+        current time."""
+        loads, cell_loads = self._external(self.time, part)
         geometric = self._geometric_stiffness(self._solve_static(loads, self.time), cell_loads)
-        return prestressed_stiffness(self._label(), self.stiffness, geometric, self._free(),
-                                     'the loads' if mechanical else 'the temperature or the settled supports')
+        return prestressed_stiffness(self._label(), self.stiffness, geometric, self._free(), PRESTRESS_SOURCES[part])
 
     def solve_eigenfrequencies(self, n_resonances):
         """BeamEigenSolve of the n_resonances undamped modes nearest target_frequency (K - omega^2 M on the free
