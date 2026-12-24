@@ -450,23 +450,31 @@ def _check_release(results_by_name):
 # ---- superfluid_film_pins_and_waves. The lowest standing wave between the left and right edge of a square, eta = A cos
 # k x' cos w t, moves the helium in its middle at V sin w t, V = c3 A / (r d) (r = rho_s / rho, c3^2 = 3 r alpha / d^3):
 # the vortex there comes off its site at the first step that ends with V sin w t above the critical flow V / 2, stays
-# inside (V / w = 0.13 um, radius 0.4 um) and is caught again as the wave slows down. Half a period
+# inside (V / w = 0.13 um, radius 0.4 um) and is caught again as the wave slows down. Half a period. A strip beside the
+# square, a film of its own, holds a vortex of the opposite sense in the same wave: the mirrored path
 _WAVE = 0.01 * _THICKNESS
 _SOUND = math.sqrt(3.0 * _FRACTION * _ALPHA / _THICKNESS ** 3)
 _WAVE_SPEED = _SOUND * _WAVE / (_FRACTION * _THICKNESS)
 _PERIOD, _PAIR_DISTANCE = 4.0 * _RADIUS / _SOUND, 4e-6
+_STRIP = _MIDDLE + 1.6 * _RADIUS                                             # y of its middle [m]
 
 
 def _wave_specs():
-    low = _MIDDLE - _RADIUS
+    low, high = _MIDDLE - _RADIUS, _MIDDLE + _RADIUS
+
+    def site(name, y, quanta):
+        return FeatureSpec(name, 'pin_site', [], {'positions': [[_MIDDLE, y]], 'radius': 4.0 * _PIN,
+                                                  'critical_velocity': 0.5 * _WAVE_SPEED, 'occupied_quanta': quanta})
     return {'square': _spec('a wave tears a vortex off', [
+        FeatureSpec('beside', 'film', ['strip'], {'alpha_vdw': _ALPHA}),
         FeatureSpec('start', 'initial_thickness', [],
                     {'thickness_change': f'{_WAVE!r} * cos({0.5 * math.pi / _RADIUS!r} * (x - {low!r}))'}),
-        FeatureSpec('site', 'pin_site', [], {'positions': [[_MIDDLE, _MIDDLE]], 'radius': 4.0 * _PIN,
-                                             'critical_velocity': 0.5 * _WAVE_SPEED, 'occupied_quanta': 1}),
+        site('site', _MIDDLE, 1), site('other', _STRIP, -1),
         FeatureSpec('path', 'vortex_motion', [], {'friction': 0.1})],
-        StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 0.5 * _PERIOD, 'n_snapshots': 1}), [_square()],
-        _RADIUS / 5.0, 'square', settings={'time_step': 0.05 * _PERIOD})}
+        StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 0.5 * _PERIOD, 'n_snapshots': 1}),
+        [_square(), GeometrySpec('strip', 'rectangle', {'x0': low, 'y0': _STRIP - 0.4 * _RADIUS, 'x1': high,
+                                                        'y1': _STRIP + 0.4 * _RADIUS})],
+        _RADIUS / 5.0, 'square', size=(2.0 * _MIDDLE, _STRIP + 0.5 * _RADIUS), settings={'time_step': 0.05 * _PERIOD})}
 
 
 def _check_waves(results_by_name):
@@ -477,8 +485,12 @@ def _check_waves(results_by_name):
     series, events = path['series'], path['events']
     checks.add('released', bool(events) and events[0]['kind'] == 'release'
                and 0.0 <= _PERIOD / 12.0 - events[0]['time'] <= 0.0501 * _PERIOD, events)
-    kinds = _kinds(events)
-    checks.add('caught_again', kinds == ['release', 'capture'] and series['pinned'][-1] == 1.0, kinds)
+    kinds = sorted((event['kind'], event['vortex'], event['site']) for event in events)
+    checks.add('caught_again', kinds == [('capture', 1, 1), ('capture', 2, 2), ('release', 1, 1), ('release', 2, 2)]
+               and series['pinned'][-1] == 2.0, kinds)
+    ways = [np.asarray(series[f'x_{number}']) - _MIDDLE + sign * 1j * (np.asarray(series[f'y_{number}']) - middle)
+            for number, sign, middle in ((1, 1, _MIDDLE), (2, -1, _STRIP))]
+    checks.add_error('mirrored_on_the_other_film', float(np.abs(ways[1] - ways[0]).max() / np.abs(ways[0]).max()), 1e-2)
     work = float(np.abs(series['wave_work']).max())
     checks.add('ledger', work > 0.0 and series['friction_loss'][-1] > 0.0 and series['shaking_loss'][-1] > 0.0
                and series['capture_loss'][-1] > 0.0,
@@ -486,16 +498,16 @@ def _check_waves(results_by_name):
                 for name in ('wave_work', 'friction_loss', 'capture_loss', 'shaking_loss')})
     checks.add_error('balance', _drift(series['energy_balance']) / work if work else math.nan, 1e-4, work=work)
 
-    # a flow u of waves along the lower and upper edge, 1 % weaker 20 um from their middles: one vortex appears at the
-    # middle of one of them, 1.5 s* = 1.5 kappa / (4 pi u) away, of the sense that slows the flow there, for the energy
-    # e0 ln(2 s / a0), and drifts with u - kappa / (4 pi s)
+    # a flow u of waves along the lower and upper edge of the square, 1 % weaker 20 um from their middles: one vortex
+    # appears at the middle of one of them, 1.5 s* = 1.5 kappa / (4 pi u) away, of the sense that slows the flow there,
+    # for the energy e0 ln(2 s / a0), and drifts with u - kappa / (4 pi s)
     flow, along, time = _film_flow(results), 0.02, 1e-4
     vortices = _array(np.empty(0, dtype=complex), [])
     motion = VortexMotion(release_velocity=0.5 * along, edge_nucleation=True)
 
     def passing(elements, reference):
-        x = flow.interpolate(flow.space.dof_points, elements, reference)[:, 0] - _MIDDLE
-        return np.stack([along * (1.0 - 0.01 * (x / _RADIUS) ** 2), np.zeros(len(x))], axis=1)
+        x, y = (flow.interpolate(flow.space.dof_points, elements, reference) - _MIDDLE).T
+        return np.stack([along * (y < 1.1 * _RADIUS) * (1.0 - 0.01 * (x / _RADIUS) ** 2), np.zeros(len(x))], axis=1)
     history = _follow(flow, vortices, motion, time, 1, passing)
     place, away = _places(vortices.positions)[0], 1.5 * _SPEED / (2.0 * along)
     checks.add('nucleated_by_the_wave', _kinds(vortices.events) == ['nucleation']
@@ -750,7 +762,8 @@ PINNING_CASES = (
     SelfTestCase(
         'superfluid_film_pins_and_waves', 'Superfluid film: waves shake a pinned vortex loose',
         'A standing wave on a square frees the vortex on a site in its middle at the time its flow passes the '
-        'critical one, and it is caught again: constant energy balance with the work of the wave. A rough surface '
+        'critical one, and it is caught again: constant energy balance with the work of the wave; a second film beside '
+        'it with an opposite vortex shows the mirrored path. A rough surface '
         'holds a pair of vortices drifting 10 % below its critical velocity and lets one 10 % above it pass; share '
         'held on a way dx: 1 - exp(-dx / L). A held vortex and one of the opposite sense destroy each other.',
         _wave_specs, _check_waves),

@@ -1,5 +1,7 @@
 """Helium that fills holes, slots and gaps, in the film types that have a volume mesh ((r, z) outlines, 3D): the feature that
 says which objects are full, the curvature energy of films on bent walls, and what does not go together with them."""
+import math
+
 from ...core.constants import TRIANGLE_MESH
 from ...model.definition_helpers import enabled_feature_entities
 from ...model.expressions import evaluate_scalar
@@ -33,8 +35,9 @@ SURFACE_SETTINGS = AXISYMMETRIC_SETTINGS = (
 SURFACE_SCALARS = AXISYMMETRIC_SCALARS = {
     'bulk_volume': 'helium inside the filled volumes, up to the plane of their mouths [m^3] (0 without one; not part of '
                    'film_volume)',
-    'mouth_slope': 'largest slope of the free surface at the rim of a filled volume [1]: above 0.3 the numbers get rough, near '
-                   '1 the volume empties (0 without one)',
+    'mouth_slope': 'slope of the free surface at the rim of a filled volume [1], mean around the rim, of the steepest '
+                   'mouth: above 0.3 the numbers get rough, near 1 the volume empties (0 without one). At the narrow '
+                   'ends of a long hole the surface is steeper than this mean',
     'filling_optical_shift': 'optomechanics studies, change of the optical resonance by the helium in the filled volumes, to '
                              'first order in its permittivity [Hz] (first optomechanical_coupling)'}
 
@@ -102,17 +105,19 @@ AXISYMMETRIC_FEATURES = SURFACE_FEATURES = (
                     'decides, the run checks: a mouth that is not flush, a volume without one or without film at its rim are '
                     'refused; so is a filled volume that would empty (slope of the surface at the rim rho |mu_0| A / (sigma P) '
                     '> 0.9, area A, rim length P: a round hole of radius 100 nm on glass under films below 3.9 nm). Between '
-                    'that and the limit at which an open hole fills both states are stable. mean_thickness counts the film '
-                    'without mouths and the filled volume comes on top (bulk_volume); volume is all the helium. For light, give '
+                    'that and the limit at which an open hole fills both states are stable. mean_thickness x the '
+                    'coated area (without mouths) is the helium of the film with the dips in the mouths, which make '
+                    'the film itself a little thicker; the filled volume comes on top (bulk_volume); volume is all the '
+                    'helium. For light, give '
                     'the object the material helium_4. Mirror planes may cut a filled volume. Not with a film temperature, '
                     'time-dependent runs, mode_nonlinearity, vortices and persistent currents.',
         apply=_apply_filled, grids=(TRIANGLE_MESH,)),
 )
 
 
-def filled_share(spec, physics_spec, parameters) -> float:
-    """Expected share of the drawing (area of the cross-section, volume in 3D) inside filled volumes, from the boxes around
-    their objects; 0 when the geometry does not resolve."""
+def filled_size(spec, physics_spec, parameters) -> float:
+    """Expected size of the filled volumes in the drawing (cross-section [m^2], volume in 3D [m^3]), from the boxes
+    around their objects; 0 when the geometry does not resolve."""
     filled = enabled(physics_spec, FILLED_FEATURE)
     if not filled:
         return 0.0
@@ -125,9 +130,9 @@ def filled_share(spec, physics_spec, parameters) -> float:
         return 0.0
     total = 0.0
     for name, (x0, y0, x1, y1) in domain_object_boxes(spec, shapes, [feature.selection for feature in filled], skip_all=True):
-        share = (min(x1, width) - max(x0, 0.0)) / width * (min(y1, height) - max(y0, 0.0)) / height
+        sides = [min(x1, width) - max(x0, 0.0), min(y1, height) - max(y0, 0.0)]
         if depth is not None:
             z0, z1 = z_extent(name, shapes)
-            share *= (min(z1, depth) - max(z0, 0.0)) / depth
-        total += max(share, 0.0)
-    return min(total, 1.0)
+            sides.append(min(z1, depth) - max(z0, 0.0))
+        total += math.prod(max(side, 0.0) for side in sides)
+    return total

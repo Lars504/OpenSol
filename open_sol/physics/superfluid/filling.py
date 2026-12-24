@@ -10,7 +10,7 @@ volumes of a model with their free surfaces ("mouths"), and the check that these
 # Filled hole. Each mouth of area A and rim length P carries a meniscus of curvature |mu| / s. Force balance: s P sin(a)
 # = |mu| A, a = its angle at the rim against the coated face; the model takes the free surface as a graph over the mouth
 # with the slope
-#   S = |mu| A / (s P)   (circle: R / r_m, r_m = 2 s / |mu|),
+#   S = |mu| A / (s P)   (circle: R / r_m, r_m = 2 s / |mu|; other shapes: the mean around the rim),
 # error of a frequency about S^2. At S = 1 the surface meets the wall edge-on: the menisci retreat into the hole, which
 # empties. A film of thickness h_e on the wall makes that a little earlier in a cylinder:
 #   h_e^3 = alpha a^2 / (s R), a = R - h_e, mu_e = -2 s / a - alpha / (R h_e^2)
@@ -81,6 +81,7 @@ class Mouth:
     tilt: float                     # [deg] largest turn between the free surface and the film at the rim (0: no rim)
     tilted_at: np.ndarray           # [m] where
     bend: float                     # [deg] largest turn of a facet from the mean of the patch
+    normal: np.ndarray              # mean unit normal
 
     @property
     def radius(self) -> float:
@@ -90,10 +91,11 @@ class Mouth:
 
 class FilledVolumes:
     """The filled volumes of a film space (free_surface elements) and their BulkPotential of the same order: names (one
-    per volume), volumes [m^3], extents [m] (longest side of the box around each), mouths. names: [(name,
-    bool per mesh element)] of the features that fill."""
+    per volume), volumes [m^3], extents [m] (longest side of the box around each, with its mirror image), mouths. names:
+    [(name, bool per mesh element)] of the features that fill. mirror_axes: axes of the drawing across a mirror plane of
+    the model."""
 
-    def __init__(self, space, bulk, names):
+    def __init__(self, space, bulk, names, mirror_axes=()):
         self.bulk = bulk
         body = bulk.body_of_dof[bulk.element_dofs[:, 0]]
         count, points = bulk.n_bodies, bulk.dof_points
@@ -101,12 +103,24 @@ class FilledVolumes:
         low, high = np.full((count, points.shape[1]), np.inf), np.full((count, points.shape[1]), -np.inf)
         np.minimum.at(low, bulk.body_of_dof, points)
         np.maximum.at(high, bulk.body_of_dof, points)
-        self.extents = (high - low).max(axis=1)
+        self.low, self.high = low, high                      # (n, d) [m] corners of the boxes
         self.centres = 0.5 * (low + high)
         first = bulk.elements[np.unique(body, return_index=True)[1]]
         self.names = [next(name for name, mask in names if mask[element]) for element in first]
         self.mouths = _mouths(space, np.searchsorted(bulk.elements, space.parent_elements), body,
                               None if bulk.solid else bulk.axis_x)
+
+        # a volume that a mirror plane cuts goes on behind it: the plane is a side of the drawing
+        self.cut = np.zeros(low.shape, dtype=bool)
+        axes, points = sorted(set(mirror_axes)), space.mesh.points
+        start, end = points.min(axis=0)[axes], points.max(axis=0)[axes]
+        near = 1e-9 * (end - start)
+        self.cut[:, axes] = (low[:, axes] <= start + near) | (high[:, axes] >= end - near)
+        self.extents = ((high - low) * (1 + self.cut)).max(axis=1)
+
+    def goes_through(self, mouth) -> bool:
+        """Whether the volume has another mouth, drawn or behind the mirror plane opposite this one."""
+        return bool(self.mouths_of[mouth.volume] > 1 or (self.cut[mouth.volume] & (np.abs(mouth.normal) > 0.5)).any())
 
     @property
     def volume(self) -> float:
@@ -137,9 +151,10 @@ def _ridges(space, axis_x) -> tuple:
     edges = face_entities(mesh, 2, space.element_entities)[:, 3:] - mesh.n_points
     ids, local = np.unique(edges, return_inverse=True)
     ends = mesh.points[mesh.edges[ids]]
-    lengths = np.linalg.norm(ends[:, 1] - ends[:, 0], axis=1)
-    if mesh.curved:                                      # a shallow arc: chord + (8 / 3) sag^2 / chord
-        sag = np.linalg.norm(mesh.edge_midpoints[ids] - ends.mean(axis=1), axis=1)
+    chords = ends[:, 1] - ends[:, 0]
+    lengths = np.linalg.norm(chords, axis=1)
+    if mesh.curved:                         # a shallow arc: chord + (8 / 3) sag^2 / chord, sag across the chord
+        sag = np.linalg.norm(np.cross(mesh.edge_midpoints[ids] - ends.mean(axis=1), chords), axis=1) / lengths
         lengths = lengths + 8.0 / 3.0 * sag ** 2 / lengths
     return local.reshape(edges.shape), lengths
 
@@ -199,7 +214,8 @@ def _mouths(space, position, body, axis_x) -> tuple:
             volume=int(body[position[elements[0]]]), elements=elements, area=float(areas.sum()),
             perimeter=float(lengths[np.unique(ridge[own])].sum()), centre=areas @ middles[elements] / areas.sum(),
             rim=np.unique(dry[own]), tilt=0.0 if worst is None else float(turns[worst]),
-            tilted_at=middles[elements[0]] if worst is None else middles[wet[worst]], bend=bend))
+            tilted_at=middles[elements[0]] if worst is None else middles[wet[worst]], bend=bend,
+            normal=mean / max(size, 1e-300)))
     return tuple(result)
 
 

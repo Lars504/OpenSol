@@ -129,7 +129,8 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
   starts both anew (every `trajectories`, a run in time that begins again). A new film at rest only changes its `sites`.
 - The number of vortices can grow (release from holes, nucleation): histories are padded with NaN, `numbers` never repeat.
 - `solution_state` of the film copies the vortices, pins and history: the mover works in place. New state of a mover or pin
-  must join it, else a run resumed from a snapshot differs silently.
+  must join it, else a run resumed from a snapshot differs silently. The same holds for what a static solve leaves
+  beside `profile` (`mouth_slopes`).
 - Whether vortices move decides what a run solves: ask `definition_vortices.moves_vortices` (a vortex_motion alone does not).
 - Holes of an array cannot be selected one by one: `persistent_current` takes positions, one point per hole.
 
@@ -144,7 +145,10 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
   steep menisci the film is thicker than the number typed. The helium inside (`bulk_volume`) counts in the filling `volume` only.
 - `wall_curvature`: kappa > 0 hollow. Flat mesh facets have none: 3D round walls need geometry order 2, else the solver only
   compares with the limit of a long hole (`filling.faceted_bends`).
-- The meniscus is a graph over a flat mouth: error about the slope squared (`solver.mouth_slopes`), 0.9 and more is refused.
+- The meniscus is a graph over a flat mouth: error about the slope squared (`solver.mouth_slopes`, mean around each
+  rim), 0.9 and more is refused.
+- A mirror plane that cuts a volume hides a part of it: `Mouth` areas and rims are of the drawn part (no rim on the
+  plane), `FilledVolumes.extents` and `goes_through` know the image (`solver.mirror_axes`).
 - The flow gathers at the rim of a hole: frequencies converge from above, elements of about a fifth of the radius give 0.5 %.
 - Vortices, currents, film temperature, runs in time and `mode_nonlinearity` refuse filled volumes: `vortices.py` divides by the
   thickness, the others know the layer only.

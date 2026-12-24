@@ -391,4 +391,5 @@ def validate(vctx, physics_spec, values) -> list:
 def set_up(ctx, solver, physics_spec, values) -> None:
     """Whole film / drawn part of a model with mirror planes (the 3D film sets it itself)."""
     if physics_spec.type == AXISYMMETRIC_TYPE_NAME:
-        solver.mirror_factor = float(2 ** len(mirror_faces(ctx.spec)))
+        solver.mirror_axes = tuple('xy'.index(face[0]) for face in mirror_faces(ctx.spec))
+        solver.mirror_factor = float(2 ** len(solver.mirror_axes))

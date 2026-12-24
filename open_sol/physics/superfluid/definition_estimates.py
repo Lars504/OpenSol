@@ -23,7 +23,7 @@ from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, DAMPIN
                                 _expected_film, coated_area, enabled, film_fields, helium_state, study_values,
                                 wanted_resonances)
 from .laws import dispersion_omega
-from .definition_filling import filled_share
+from .definition_filling import filled_size
 from .definition_vortices import (FEATURES as VORTEX_RESULTS, FLOW_FEATURES, MOTION_FEATURE, PIN_TABLE_FEATURE,
                                   SPLITTING_FEATURE, SURFACE_PIN_FEATURE, flow_sources, moves_vortices)
 from .modes import EXTRA_PAIRS
@@ -57,6 +57,7 @@ _MOTION_SOLVES_GUESS = 3000.0    # 6 per step of the vortex motion, some 500 ste
 
 
 _BULK_POINTS = {2: {1: 0.5, 2: 2.0}, 3: {1: 0.18, 2: 1.35}}       # dofs per mesh element inside filled volumes, by dimension
+_TETRAHEDRON = 0.12                       # volume of a tetrahedron / size^3 (a regular one: 1 / (6 sqrt(2)))
 _BULK_ITEM, _BULK_ENTRIES = 'helium in filled volumes (matrices)', {1: 15, 2: 28}      # stored entries per dof
 
 
@@ -68,9 +69,12 @@ class FilmSize:
         self.order = element_order(settings_values)
         self.fields = film_fields(context.physics_spec)
         solid = mesh.kind == TETRAHEDRON_MESH
-        self.bulk = 0 if mesh.kind not in (TRIANGLE_MESH, TETRAHEDRON_MESH) else int(
-            filled_share(context.spec, context.physics_spec, context.parameters)
-            * int(mesh.n_cells if solid else mesh.n_elements) * _BULK_POINTS[3 if solid else 2][self.order])
+        self.bulk = 0
+        if mesh.kind in (TRIANGLE_MESH, TETRAHEDRON_MESH):     # at the smallest element size, as surface_counts
+            single = _TETRAHEDRON * float(mesh.dx_min) ** 3 if solid else _FACE_AREA * float(mesh.dx_min) ** 2
+            elements = min(filled_size(context.spec, context.physics_spec, context.parameters) / single,
+                           int(mesh.n_cells if solid else mesh.n_elements))
+            self.bulk = int(elements * _BULK_POINTS[3 if solid else 2][self.order])
         self.on_curve = (mesh.kind not in (TRIANGLE_MESH, TETRAHEDRON_MESH)
                          or context.physics_spec.type == AXISYMMETRIC_TYPE_NAME)
         if mesh.kind == TETRAHEDRON_MESH:

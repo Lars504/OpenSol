@@ -164,6 +164,7 @@ class SuperfluidFilmBase(PhysicsSolver):
     coordinate_grids = ('cartesian',)
     azimuthal_order = 0
     mirror_factor = 1.0        # whole film / drawn part (2 per mirror plane): effective masses of the whole film take it
+    mirror_axes = ()           # axes of the drawing across those planes, one entry per plane
     wall_curvature = True      # the curvature energy of films on bent walls (laws.SurfaceLaw; flat films have none)
     holds_volumes = False      # families with a volume mesh take add_filled
 
@@ -283,7 +284,7 @@ class SuperfluidFilmBase(PhysicsSolver):
         if self._background is not None or self.vortices is not None:     # vortices.py divides by the thickness of the film
             raise ValueError(f'{self.label}: vortices and persistent currents do not work with filled volumes: their flow '
                              'inside the volumes is not modelled')
-        self.filled = FilledVolumes(space, self._bulk_potential(full), self._filled)
+        self.filled = FilledVolumes(space, self._bulk_potential(full), self._filled, self.mirror_axes)
         check_mouths(self.filled, self.label)
         count = len(self.filled.volumes)
         self.finalize_notes.append(f"{count} filled volume{'s' if count > 1 else ''} hold{'' if count > 1 else 's'} "
@@ -711,11 +712,10 @@ class SuperfluidFilmBase(PhysicsSolver):
         if not self.helium.surface_tension > 0.0:
             return
         pull = profile.chemical_potential[space.component_of_element] - space.element_average(self._rest_potential)
-        through = np.zeros(0) if self.filled is None else self.filled.mouths_of
         for mouth in () if self.filled is None else self.filled.mouths:
             element = mouth.rim[0]
             fills = cole_saam_limit(mouth.radius, float(self.law.alpha[element, 0]), *given)[1]
-            if float(pull[mouth.elements].mean()) < fills and (through[mouth.volume] > 1 or self.mirror_factor > 1.0):
+            if float(pull[mouth.elements].mean()) < fills and self.filled.goes_through(mouth):
                 self.warn_once('two states', f"the filled volume of '{self.filled.names[mouth.volume]}' near "
                                              f'{place_text(mouth.centre)} could as well be open with a film on its wall: at '
                                              'this amount of helium both states are stable (a through hole fills only above '
@@ -1040,6 +1040,7 @@ class SuperfluidFilmBase(PhysicsSolver):
                 'phi_amplitude': None if shown is None else shown.phi_amplitude,
                 'label': None if shown is None else shown.label,
                 'resonance': None if shown is None else shown.resonance, 'profile': self._profile,
+                'rest': (self.mouth_slopes, self._rest_potential),
                 'temperature': None if shown is None else shown.temperature,
                 'bulk': None if shown is None else shown.bulk,
                 'vortices': None if self.vortices is None else self.vortices.solution_state(),
@@ -1051,6 +1052,7 @@ class SuperfluidFilmBase(PhysicsSolver):
                 self._driven.release()
             self._film = self._driven = None
             self._profile, self._last_thickness = state['profile'], state['profile'].thickness
+            self.mouth_slopes, self._rest_potential = state['rest']
         if self.vortices is not None:
             self.vortices.restore_solution(state['vortices'])
         if self.time_stepper is not None:
