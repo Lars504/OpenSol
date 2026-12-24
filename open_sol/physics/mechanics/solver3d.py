@@ -111,6 +111,11 @@ class SolidMechanics3DPhysics(SolidMechanicsBase):
             return self.eigen_solver.work_counters()
         return {}
 
+    def error_indicator(self):
+        """Kelly traction-jump eta^2 parts (3, nx, ny, nz) of the shown static stresses (solid_indicators)."""
+        from .solid_indicators import brick_indicator
+        return brick_indicator(self)
+
     # --- eigenfrequency study hooks -------------------------------------------
 
     def solve_eigenfrequencies(self, n_resonances):

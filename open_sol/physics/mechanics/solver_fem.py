@@ -30,8 +30,7 @@ from ...fem.elasticity import (AXIS_TOLERANCE, CENTROID, COMPONENTS, GUIDED_COMP
                                azimuthal_element_strains, element_strains, green_lagrange_strains,
                                guided_element_strains, initial_stress_force, local_dof_points)
 from ...fem.elements import element_geometry, lagrange_basis
-from ...fem.fixed_pattern import scatter_rows
-from ...fem.indicators import CHUNK_ITEMS, add_edge_terms, edge_sides, lagrange_at
+from ...fem.indicators import lagrange_at
 from ...fem.mixed_elasticity import (assemble_pressure_terms, axis_pressure_dofs, nodal_pressure, pressure_at,
                                      pressure_space)
 from ...fem.reduced_outputs import wants_fields
@@ -951,40 +950,35 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         return force_x * depth, force_y * depth
 
     def error_indicator(self):
-        """eta^2 per element (float64 (n_elements,)) of the last static solve for mesh refinement (S7.7):
-        Kelly traction jumps h_E / c int_E |sigma_0 n - sigma_1 n - t|^2 ds (1/2 per side of an edge between solid
-        elements; free, traction and periodic edges of the solid one-sided, components held along the whole edge
-        skipped), c = (c11 + c22) / 2 of the element; 2 pi r weights axisymmetric; nominal tractions after a
-        nonlinear solve. ValueError without a static solve."""
-        system, mesh = self.system, self.domain.mesh
+        """eta^2 per element (float64 (n_elements,)) of the last static solve for mesh refinement (S7.7): the Kelly
+        traction jumps of traction_jumps.traction_indicator with c = (c11 + c22) / 2 of the element (interface layers,
+        springs, crack faces and the edges of periodic sides at their own tractions); 2 pi r weights axisymmetric;
+        nominal tractions after a nonlinear solve. ValueError without a static solve."""
+        from ...core.error_indicators import compliance
+        from .traction_jumps import KnownTractions, traction_indicator
+        system = self.system
         if self._shows_mode or self._shows_harmonic or system.n_solves == 0:
             raise ValueError(f'{self._label()}: the error indicator needs a static solve (not a vibration mode or a '
                              'frequency response)')
         if self.process_steps is not None:
             raise ValueError(f'{self._label()}: the error indicator does not know process steps')
         self._refuse_connectors('the error indicator')
-        solid = self._solid
+        solid, dofs = self._solid, system.dofs
         diagonal = 0.5 * (_host(self._stiffness['c11']) + _host(self._stiffness['c22']))
-        compliance = np.where(solid & (diagonal > 0.0), 1.0 / np.where(diagonal > 0.0, diagonal, 1.0), 0.0)
-        applied = np.zeros((mesh.n_edges, COMPONENTS))
+        known = KnownTractions(dofs, system.unknown)
         for edges, t_x, t_y in self._tractions:   # an edge listed twice in one traction counts twice
-            applied += scatter_rows(mesh.n_edges, edges, np.broadcast_to([t_x, t_y], (np.size(edges), COMPONENTS)))
-        eta_squared = np.zeros(mesh.n_elements)
-        candidates = np.unique(mesh.element_edges[solid])
-        for start in range(0, candidates.size, CHUNK_ITEMS):
-            sides = edge_sides(mesh, candidates[start:start + CHUNK_ITEMS], solid, system.dofs.geometry_order)
-            jump = self._edge_tractions(sides, 0, np.arange(len(sides.edges)))
-            two_sided = np.flatnonzero(sides.two_sided)
-            if two_sided.size:
-                jump[two_sided] -= self._edge_tractions(sides, 1, two_sided)
-            jump -= applied[sides.edges][:, None, :]
-            ends = mesh.edges[sides.edges].astype(np.int64)
-            ids = ends if self.order == 1 else np.concatenate([ends, mesh.n_points + sides.edges[:, None]], axis=1)
-            held = system.held[np.searchsorted(system.full_dofs.global_ids, ids)].all(axis=1)   # (k, 2)
-            jump *= ~(held & ~sides.two_sided[:, None])[:, None, :]
-            weights = sides.weights * (2.0 * math.pi * sides.points[..., 0] if self._axisymmetric else 1.0)
-            add_edge_terms(eta_squared, sides, np.sum(np.sum(jump ** 2, axis=-1) * weights, axis=1), compliance)
-        return eta_squared
+            known.add_traction(edges, (t_x, t_y))
+        if self._coupled_traction is not None:
+            edges, t_x, t_y = self._coupled_traction
+            known.add_traction(edges, np.stack([t_x, t_y], axis=1))
+        for term in system.surface_terms:
+            known.add_surface_term(term, self._temperature_change())
+        for crack in self.cracks:
+            known.add_pressure(crack.facets, crack.pressure_at)
+        return traction_indicator(dofs, solid, np.where(solid, compliance(diagonal), 0.0), self._edge_tractions, known,
+                                  system.held[dofs.global_ids], split=system.interface_split,
+                                  axisymmetric=self._axisymmetric,
+                                  periodic_axes=[axis for axis in (0, 1) if self.periodic[axis]])
 
     def _edge_tractions(self, sides, side, rows):
         """(k, q, 2) traction sigma n (n out of side 0, thermal stress included) at the edge points of `rows` from the
