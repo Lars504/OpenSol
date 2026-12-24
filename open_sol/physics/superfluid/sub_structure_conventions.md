@@ -225,7 +225,8 @@ values when called, never at registration.
 - m_eff = eta^H A eta / omega^2, not int rho d eta^2 (the helium moves along the surface).
 - Degenerate modes (disk x / y pairs, equal separate films) are complete and energy-orthogonal but arbitrarily rotated;
   `cut_multiplet` says that a partner was left out.
-- A held volume is int h dA: on a line it is a cross-section times the depth.
+- A held volume is int h dA: on a line it is a cross-section times the depth. Areas, volumes, masses and energies of a 1D model are
+  per metre across: results that list them change the unit there.
 - The static thickness is stiff in h: start from `solve_static_profile`'s own guess or a neighbouring solution, never from 0.
 - Matrices of a space share the index arrays of its pattern: never sort, prune or eliminate zeros in place.
 - `FilmSystem` is rebuilt after add_*: an older `DrivenFilm` refuses to go on.

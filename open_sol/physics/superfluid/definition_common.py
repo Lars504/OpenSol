@@ -508,8 +508,12 @@ def _resonance_table_result(session, solver, point, feature_spec, options):
         normalisation += '; wave travelling around the axis (a standing wave has half the effective mass)'
     if solver.mirror_factor != 1.0:
         normalisation += f'; mass of the whole film, {solver.mirror_factor:g} x the drawn part (mirror planes)'
-    return {'kind': 'table', 'columns': [name for name, _ in RESONANCE_COLUMNS],
-            'units': [unit for _, unit in RESONANCE_COLUMNS], 'rows': rows, 'normalisation': normalisation,
+    units = dict(RESONANCE_COLUMNS)
+    if session.spec.dimensions == 1:
+        units['effective_mass'] = 'kg/m'       # per metre across
+        normalisation += '; zero-point thickness of a strip 1 m across'
+    return {'kind': 'table', 'columns': list(units), 'units': list(units.values()), 'rows': rows,
+            'normalisation': normalisation,
             'target_frequency': solve.info['target_frequency'], 'selected_resonance': solver.selected_resonance,
             'azimuthal_order': solver.azimuthal_order, 'warnings': list(solve.info['warnings'])}
 
@@ -666,7 +670,8 @@ RESULT_FEATURES = (
                         'zero-point thickness.',
                 description='Nearest target_frequency first: resonance_number, frequency, frequency_imag (> 0 decays) '
                             '[Hz], q_factor (inf undamped), effective_mass [kg] and zero_point_thickness sqrt(hbar / (2 '
-                            'm omega)) [m] for the largest thickness change (with a point selected: the change there), '
+                            'm omega)) [m] for the largest thickness change (with a point selected: the change there; a '
+                            '1D model: mass per metre across [kg/m], zero-point thickness of a strip 1 m across), '
                             'wavelength [m] of a plane wave of that frequency (mean over the film), '
                             'elements_per_wavelength (the coarsest place), equipartition_error |kinetic - surface| / '
                             '(kinetic + surface energy) (a check: about 0 for an undamped film at rest) and residual of '
