@@ -65,9 +65,9 @@ def _time_specs():
                       _run(turn), [GeometrySpec('disk', 'circle', {'cx': 1.1 * _DISK, 'cy': 1.1 * _DISK, 'r': _DISK})])}
 
 
-def _check_time(results_by_name):
-    checks = SubChecks()
-    record = results_by_name['small'].result(_PHYSICS, 'height')
+def _check_small(checks, results):
+    """The run 'small' against its standing wave."""
+    record = results.result(_PHYSICS, 'height')
     times, heights = np.asarray(record['t']), np.asarray(record['values'])
     step, omega = float(np.diff(times).mean()), float(_omega(math.pi / _SMALL_LENGTH))
     checks.add('steps', len(times) >= _SMALL_PERIODS * _SMALL_STEPS, len(times))
@@ -76,6 +76,11 @@ def _check_time(results_by_name):
     expected = np.cos(2.0 * math.atan(0.5 * omega * step) * np.arange(len(times)))
     sign = math.copysign(1.0, heights[0])
     checks.add_error('small_wave', float(np.abs(sign * heights / _SMALL_HEIGHT - expected).max()), 1e-4)
+
+
+def _check_time(results_by_name):
+    checks = SubChecks()
+    _check_small(checks, results_by_name['small'])
     for name, area in (('driven', _PUSH_LENGTH), ('disk', math.pi * _DISK ** 2)):
         energy = results_by_name[name].result(_PHYSICS, 'energy')
         total, work, loss = (np.asarray(energy[key]) for key in ('values', 'work', 'loss'))

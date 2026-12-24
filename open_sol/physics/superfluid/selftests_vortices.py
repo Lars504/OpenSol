@@ -86,8 +86,8 @@ def _flow_specs():
                       _RADIUS / 10.0, 'ring')}
 
 
-def _check_flow(results_by_name):
-    checks, disk = SubChecks(), results_by_name['disk']
+def _check_disk(checks, disk):
+    """The run 'disk' against the image vortex."""
     room = _RADIUS ** 2 - _PLACE ** 2
     checks.add_relative('drift', _cell(disk, 'list', 'velocity_y'), _TURNS * _PLACE, 2e-3)
     checks.add_bound('no_radial_drift', abs(_cell(disk, 'list', 'velocity_x')), 2e-3 * _TURNS * _PLACE)
@@ -101,6 +101,10 @@ def _check_flow(results_by_name):
     checks.add_relative('quarter_turn', math.atan2(y[-1], x[-1]), 0.5 * math.pi, 5e-3)
     checks.add_error('circle', float(np.abs(np.hypot(x, y) / _PLACE - 1.0).max()), 2e-3)
 
+
+def _check_flow(results_by_name):
+    checks = SubChecks()
+    _check_disk(checks, results_by_name['disk'])
     square = results_by_name['square']
     conformal = 4.0 * math.sqrt(math.pi) * 2.0 * _RADIUS / math.gamma(0.25) ** 2
     checks.add_relative('square_energy', _cell(square, 'flow', 'kinetic_energy'),

@@ -6,7 +6,8 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
 ## Layout
 - `laws.py` plain formulas (`VanDerWaals`: U and its derivatives, optional retardation; `SurfaceLaw`: the same on bent walls and
   0 on the free surface of filled volumes); `helium_data.py` bulk helium against temperature;
-  `helium_cell.py` a dose of gas shared by a whole cell (films on all walls, gas, pool); `selftests_cell.py`.
+  `helium_cell.py` a dose of gas shared by a whole cell (films on all walls, gas, pool); `selftests_cell.py`,
+  `selftests_dose.py` (the dose with light, evaporation, time and vortices).
 - `space.py` `FilmSpace` (integrals, reads, point sampling, film parts) and the planar family, `space_curve.py` 1D cells and
   (r, z) outlines, `space_surface.py` faces of a tetrahedron mesh. `exposed_facets` picks the coated edges / faces.
 - `static_profile.py` thickness at rest; `linear.py` `LinearFilm` (the extensible wave system), driven and static response;
@@ -24,8 +25,9 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
   `definition_vortices.py`, `selftests_vortices.py`, `selftests_pinning.py`.
 - Holes full of helium: `volume.py` `BulkPotential` (flow inside, eliminated onto the mouths by `LinearFilm.extend_potential`),
   `filling.py` (`FilledVolumes` = `solver.filled`, mouths, when holes fill and empty), `definition_filling.py` (feature
-  `filled_volume`, setting `wall_curvature`); `selftests_volume.py`, `selftests_filling.py` (static film), `selftests_filled.py`
-  (models).
+  `filled_volume`, setting `wall_curvature`); `hole_states.py` (`HoleStates` = `solver.holes`, None unless `hole_filling` is
+  'automatic': holes that fill and empty by themselves); `selftests_volume.py`, `selftests_filling.py` (static film),
+  `selftests_filled.py` (models), `selftests_auto_filling.py`.
 - `optics.py`, `optics_bor.py`, `optics_3d.py`: surface samples of an optical resonance, pull, coupling, optical potential.
 - `optomechanics.py` where light meets the waves (`FilmOptomechanicalCoupling`, `OpticalDeformation`, `film_mode_weights`);
   `definition_optomechanics.py`, `selftests_optomechanics.py`.
@@ -99,6 +101,10 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
 - Light: the study order is background, optical solve, `apply_optical_loads`, film waves. The optical model never contains the
   film (thin film; `thickness_error` estimates, nothing is corrected) and shares its mesh. A film without an enabled
   `optomechanical_coupling` is a background physics: solved before the light, so `optical_deformation` refuses it.
+- `helium_optical_shift` (pull x `profile.thickness`, the height of the dip on mouths, plus `filling_shift`) is against the
+  solid without helium, however the holes are painted: never add its hole part to a resonance solved with helium_4 there.
+- A sweep of the helium solves the light again at every value: `SweepSpec.reuse_build` needs `RerunSolver`, which neither film
+  nor cavity light is.
 - Scattering forward (film order 0; 3D any wave) is a frequency shift: g_om, g0. Counter-propagating light needs film order
   2 |M|; the film order is a setting, because mesh, held axis and matrices exist before the optics, and is checked in
   validation and again by `axial_wavenumber` between both solves. Its rate has an own column, the dispersive columns are NaN
@@ -141,8 +147,8 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
 - Holes of an array cannot be selected one by one: `persistent_current` takes positions, one point per hole.
 
 ### Filled volumes and bent walls
-- A hole is full because a `filled_volume` feature says so (painting helium_4 only warns); the run checks that the state is
-  possible. Between the two limits of `filling.py` open and full are both stable. Its elements are never part of the solid.
+- With `hole_filling` 'drawn' a hole is full because a `filled_volume` feature says so (painting helium_4 only warns); the run
+  checks that the state is possible. Between the two limits of `filling.py` open and full are both stable. Its elements are never part of the solid.
 - `space.free_surface` marks the mouths: film elements of both spaces, whatever the film features coat. There `profile.thickness`
   is the HEIGHT of the liquid over the faces around, of either sign; the law, alpha and c3 mean nothing. Never take
   minima, means, speeds or logarithms over them: use `solver.film_elements`, `space.film_dofs`, `_local()`.
@@ -159,6 +165,29 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
 - Vortices, currents, film temperature, runs in time and `mode_nonlinearity` refuse filled volumes: `vortices.py` divides by the
   thickness, the others know the layer only.
 - The optical model holds the helium of filled volumes as material (helium_4), never as film: `thickness_error` is 0 on mouths.
+
+### Holes that fill by themselves
+- Candidates come from the drawing (`definition_filling.hole_places`): what differences cut away and objects painted empty or
+  helium_4, cut into connected pieces by `HoleStates.find`. A piece is a hole when it passes every check of a filled volume.
+  The outline must be in the mesh: always with gmsh, elsewhere only where grid planes follow it (error or warning).
+- The state follows from `helium_history` and the amount of helium of the solve alone, never from an earlier solve or sweep
+  value. Keep it so: no `start` for `rest_state` from another solve.
+- A state change exchanges `static_space`, `space` and all that depends on them: a solver attribute that is built from a film
+  space goes into the class attribute `space_parts` of its family, or is recomputed when `solver.static_space` is another
+  object. Topics must not keep film element, dof or quadrature arrays across `solver.invalidate()`.
+- The film law knows no corners (flat walls have no bend, helium in fillets is not modelled): a 3D hole with inner corners or
+  on flat mesh facets fills at the limit of the largest circle in its mouth (`filling.largest_circle`), once its meniscus
+  holds. Without that rule a square hole would stay open until films meet in its middle.
+- A narrow oval hole has films at which it is neither open (its ends fill) nor full (its middle retreats): an error with the
+  range (`HoleStates._impossible`), in a sweep a noted value. Helium in the ends alone is the state that is missing.
+- A coarse rim matters little: gmsh elements of 25 to 60 nm (order 2) at a film bend of 10 nm find the filling film of holes of
+  70 and 100 nm to 0.5 %; badly shaped curved elements shift it by up to 3 %.
+- Stored fields and layouts of element fields are the same in every state (`HoleStates.surroundings` marks what may change).
+- `static_potential` may be asked for on the space of a pass that fails later (holes still open): terms must work on each.
+- What filled volumes refuse is refused when the first hole fills (`HoleStates._refuse`), with 'removing' at once.
+- Light does not follow the state. A full hole that was empty space to the light is the normal case of a sweep: an info, and
+  a warning only when the mouths carry so much of g0 or of the push that it is off by more than `optomechanics.FACE_ERROR`.
+  An open hole painted helium_4 raises (the film faces no surface there).
 
 ## Extending the types (topics)
 A topic is a runtime module plus `definition_<topic>.py`, added to `definition_topics.TOPICS` (its header lists the optional
@@ -209,8 +238,8 @@ values when called, never at registration.
 - `helium_data` holds bulk entropy and heat capacity: films of a few nm have more below about 1 K (surface excitations).
 
 ## Not built (seams)
-- Helium that gathers in inner corners (fillets); holes that fill or empty by themselves; menisci steeper than a graph; compressible
-  helium in filled volumes; odd waves through a hole that a mirror plane cuts lengthwise.
+- Helium that gathers in inner corners (fillets) or in the ends of an oval hole that is otherwise open; an optical model that
+  follows the state of holes; menisci steeper than a graph; compressible helium in filled volumes; odd waves through a hole that a mirror plane cuts lengthwise.
 - Few-layer films near the Kosterlitz-Thouless transition: rho_s(T, h) enters as one function
   (`helium_data.superfluid_fraction`).
 - Bulk helium as an acoustic medium is pressure_acoustics' job; helium-3 films.
@@ -223,9 +252,10 @@ values when called, never at registration.
   the drift near the surface, the temperature oscillation of the substrate, heat the film carries back into a heat physics,
   steady evaporation and return flow over a warm spot, helium properties that vary along the film in the waves, viscous
   flow of the normal fluid, a temperature in time-dependent runs.
-- Light: the film as a layer of the optical model and light solved again on the deformed film; a drive that sets the photon
-  number of `optical_deformation`; cooling and readout with two counter-propagating light waves; `feedback_cooling` of film
-  waves; `quantum_noise` in 3D (em_fdfd_3d has no cavity_drive); optics of planar films.
+- Light: one solve kept for a whole sweep of the helium; the film as a layer of the optical model and light solved
+  again on the deformed film; a drive that sets the photon number of `optical_deformation`; cooling and readout with
+  two counter-propagating light waves; `feedback_cooling` of film waves; `quantum_noise` in 3D (em_fdfd_3d has no
+  cavity_drive); optics of planar films.
 - Vortices on faces of 3D solids (the stream function is written for the drawing plane and for outlines; the features are in
   `NOT_ON_SURFACES`) and on 1D films; single vortices off the axis of an outline (only their mean flow around it: no motion,
   no mixing of azimuthal orders); pins on outlines and faces.

@@ -1,5 +1,6 @@
 """Helium that fills holes, slots and gaps: when an open hole fills and a filled one empties (closed forms), the filled
-volumes of a model with their free surfaces ("mouths"), and the check that these lie flush in the coated faces."""
+volumes of a model with their free surfaces ("mouths"), the check that these lie flush in the coated faces, and the walls on
+which no film stays."""
 # rho = density, s = sigma / rho (sigma = surface tension), alpha = van der Waals coefficient of the wall, mu < 0 the
 # chemical potential per mass at the place (mu_0 less the other potentials).
 #
@@ -12,10 +13,11 @@ volumes of a model with their free surfaces ("mouths"), and the check that these
 # with the slope
 #   S = |mu| A / (s P)   (circle: R / r_m, r_m = 2 s / |mu|; other shapes: the mean around the rim),
 # error of a frequency about S^2. At S = 1 the surface meets the wall edge-on: the menisci retreat into the hole, which
-# empties. A film of thickness h_e on the wall makes that a little earlier in a cylinder:
+# empties. A hole with one mouth fills from its closed end at the same mu, without a barrier. A film of thickness h_e on
+# the wall makes that a little earlier in a cylinder:
 #   h_e^3 = alpha a^2 / (s R), a = R - h_e, mu_e = -2 s / a - alpha / (R h_e^2)
 # (grand potentials per length of the filled and of the coated state are equal). Between mu_e and mu_c both states are
-# stable: the drawing says which one is meant.
+# stable: the drawing says which one is meant, or the way there (hole_states.py).
 #
 # Meniscus over the mouth of a hole of radius R, rim held: volume taken up per chemical potential rho pi R^4 / (8 sigma).
 from dataclasses import dataclass
@@ -28,6 +30,11 @@ LARGEST_SLOPE = 0.9             # S from which on the menisci retreat into the h
 FLUSH_ANGLE = 20.0              # [deg] largest turn between a mouth and the coated face beside it
 FACET_TURN = 50.0               # [deg] flat film faces that meet at less belong to one round wall
 _LIMIT_STEPS = 60
+_WALL_STEPS, _WALL_TOLERANCE = 40, 1e-8         # failing_walls: Newton steps, |delta h / h| of the last one
+
+
+class VolumeEmpties(ValueError):
+    """The free surface of a filled volume is too steep at its rim; slopes: (mouths,) of all of them."""
 
 
 # ---- closed forms ----
@@ -91,11 +98,10 @@ class Mouth:
 
 class FilledVolumes:
     """The filled volumes of a film space (free_surface elements) and their BulkPotential of the same order: names (one
-    per volume), volumes [m^3], extents [m] (longest side of the box around each, with its mirror image), mouths. names:
-    [(name, bool per mesh element)] of the features that fill. mirror_axes: axes of the drawing across a mirror plane of
-    the model."""
+    per volume), volumes [m^3], extents [m] (longest side of the box around each, with its mirror image), mouths. name_of:
+    f(mesh element) -> name of what fills it. mirror_axes: axes of the drawing across a mirror plane of the model."""
 
-    def __init__(self, space, bulk, names, mirror_axes=()):
+    def __init__(self, space, bulk, name_of, mirror_axes=()):
         self.bulk = bulk
         body = bulk.body_of_dof[bulk.element_dofs[:, 0]]
         count, points = bulk.n_bodies, bulk.dof_points
@@ -106,7 +112,8 @@ class FilledVolumes:
         self.low, self.high = low, high                      # (n, d) [m] corners of the boxes
         self.centres = 0.5 * (low + high)
         first = bulk.elements[np.unique(body, return_index=True)[1]]
-        self.names = [next(name for name, mask in names if mask[element]) for element in first]
+        self.first_elements = first                          # (n,) lowest mesh element of each
+        self.names = [name_of(element) for element in first]
         self.mouths = _mouths(space, np.searchsorted(bulk.elements, space.parent_elements), body,
                               None if bulk.solid else bulk.axis_x)
 
@@ -126,6 +133,11 @@ class FilledVolumes:
     def volume(self) -> float:
         """V_b [m^3] of all together."""
         return float(self.volumes.sum())
+
+    def text(self) -> str:
+        many = len(self.volumes) > 1
+        return (f"{len(self.volumes)} filled volume{'s' if many else ''} hold{'' if many else 's'} {self.volume:.4g} m^3 of "
+                f'helium behind {len(self.mouths)} free surface(s)')
 
     @cached_property
     def mouths_of(self) -> np.ndarray:
@@ -219,30 +231,175 @@ def _mouths(space, position, body, axis_x) -> tuple:
     return tuple(result)
 
 
-def check_mouths(volumes, label) -> None:
-    """ValueError unless every filled volume has a free surface, and every free surface is flat, touches film and lies
-    flush in the coated face around it."""
+def mouth_problems(volumes):
+    """Yields (volume, text) for every filled volume without a free surface, then for every free surface that is not flat,
+    touches no film or does not lie flush in the coated face around it."""
     for number, count in enumerate(volumes.mouths_of):
         if not count:
-            raise ValueError(f"{label}: the filled volume of '{volumes.names[number]}' around "
-                             f'{place_text(volumes.centres[number])} has no free surface: solids or the sides of the drawing '
-                             'close it on every side. Draw it so that at least one face of it meets empty space')
+            yield number, (f"the filled volume of '{volumes.names[number]}' around {place_text(volumes.centres[number])} has "
+                           'no free surface: solids or the sides of the drawing close it on every side. Draw it so that at '
+                           'least one face of it meets empty space')
     for mouth in volumes.mouths:
-        where = f"{label}: the free surface of the filled volume of '{volumes.names[mouth.volume]}'"
+        where = f"the free surface of the filled volume of '{volumes.names[mouth.volume]}'"
         if mouth.tilt > FLUSH_ANGLE:
-            raise ValueError(f'{where} near {place_text(mouth.tilted_at)} is turned by {mouth.tilt:.0f} degrees against the '
-                             'coated face beside it: the filled object sticks out of its hole or ends inside it. Draw it '
-                             'exactly as high as the solid, flush with the faces around')
-        if mouth.bend > FLUSH_ANGLE:
-            raise ValueError(f'{where} around {place_text(mouth.centre)} is not flat (its faces are turned by up to '
-                             f'{mouth.bend:.0f} degrees against each other): the filled object sticks out, or reaches the '
-                             'edge of the solid. Draw it flush with one flat face')
-        if not mouth.perimeter > 0.0:
-            raise ValueError(f'{where} around {place_text(mouth.centre)} touches no film at its rim: nothing sets its '
-                             'height. Coat the face around it, or select the solid that holds it in the film feature')
+            yield mouth.volume, (f'{where} near {place_text(mouth.tilted_at)} is turned by {mouth.tilt:.0f} degrees against '
+                                 'the coated face beside it: the filled object sticks out of its hole or ends inside it. Draw '
+                                 'it exactly as high as the solid, flush with the faces around')
+        elif mouth.bend > FLUSH_ANGLE:
+            yield mouth.volume, (f'{where} around {place_text(mouth.centre)} is not flat (its faces are turned by up to '
+                                 f'{mouth.bend:.0f} degrees against each other): the filled object sticks out, or reaches '
+                                 'the edge of the solid. Draw it flush with one flat face')
+        elif not mouth.perimeter > 0.0:
+            yield mouth.volume, (f'{where} around {place_text(mouth.centre)} touches no film at its rim: nothing sets its '
+                                 'height. Coat the face around it, or select the solid that holds it in the film feature')
 
 
-# ---- round walls made of flat faces ----
+def check_mouths(volumes, label) -> None:
+    """ValueError with the first of mouth_problems."""
+    for _, text in mouth_problems(volumes):
+        raise ValueError(f'{label}: {text}')
+
+
+def largest_circle(space, mouth) -> float:
+    """[m] radius of the largest circle in a Mouth of a film on faces: the largest distance from its rim, by a pattern search
+    from the best face centre. A mirror plane is a side of the drawing and no rim."""
+    from ...fem.dofs3d import face_entities
+    mesh = space.mesh
+    edges = [face_entities(mesh, 2, space.element_entities[elements])[:, 3:] - mesh.n_points
+             for elements in (mouth.elements, mouth.rim)]
+    rim = np.intersect1d(*edges)
+    first, last = mesh.points[mesh.edges[rim]].transpose(1, 0, 2)
+    if mesh.curved:                                                          # two chords of a round edge
+        middle = mesh.edge_midpoints[rim]
+        first, last = np.concatenate([first, middle]), np.concatenate([middle, last])
+    along = last - first
+    lengths = (along ** 2).sum(axis=1)
+
+    def distance(points):
+        apart = points[:, None] - first
+        share = np.clip((apart * along).sum(axis=-1) / lengths, 0.0, 1.0)
+        return np.sqrt(((apart - share[..., None] * along) ** 2).sum(axis=-1).min(axis=1))
+    centres = mesh.points[mesh.faces[space.element_entities[mouth.elements]]].mean(axis=1)
+    distances = distance(centres)
+    best, radius = centres[distances.argmax()], float(distances.max())
+    side = np.cross(mouth.normal, np.eye(3)[np.abs(mouth.normal).argmin()])
+    side /= np.linalg.norm(side)
+    angles = np.linspace(0.0, 2.0 * np.pi, 8, endpoint=False)[:, None]
+    ways = np.cos(angles) * side + np.sin(angles) * np.cross(mouth.normal, side)
+    low, high = np.array(mesh.window[:3]), np.array(mesh.window[3:])
+    step = 0.5 * radius
+    while step > 1e-4 * radius:
+        tried = np.clip(best + step * ways, low, high)
+        distances = distance(tried)
+        if distances.max() > radius:
+            best, radius = tried[distances.argmax()], float(distances.max())
+        else:
+            step *= 0.5
+    return radius
+
+
+# ---- pieces of a mesh ----
+def connected_pieces(element_nodes, mask) -> list:
+    """[ascending mesh elements] of the parts of `mask` (bool per element) that share no node, by their lowest element (as
+    the potential of a filled volume sees them, space.volume_links)."""
+    import scipy.sparse
+    from scipy.sparse.csgraph import connected_components
+    chosen = np.flatnonzero(mask)
+    if not chosen.size:
+        return []
+    cells = np.asarray(element_nodes)[chosen]
+    nodes, local = np.unique(cells, return_inverse=True)
+    count = len(cells)
+    graph = scipy.sparse.csr_matrix((np.ones(cells.size), (np.repeat(np.arange(count), cells.shape[1]),
+                                                           count + local.reshape(-1))), shape=(count + len(nodes),) * 2)
+    labels = connected_components(graph, directed=False)[1][:count]
+    first, labels = np.unique(labels, return_index=True, return_inverse=True)[1:]
+    rank = np.argsort(np.argsort(first))[labels]
+    order = np.argsort(rank, kind='stable')
+    return np.split(chosen[order], np.cumsum(np.bincount(rank))[:-1])
+
+
+# ---- walls on which no film stays ----
+def failing_walls(space, law, density, surface_tension, thickness, walls, potential=None, chemical_potential=None):
+    """(n,) bool: no film stays on these walls (film elements each, no dof in common) while the film around them is held at
+    `thickness` (n_dofs,), an iterate below the solution. With mu_0 and the potential (m, q) given, each wall is solved alone
+    from there: mu(h) of a concave wall is concave, so a film on the whole space would lie above the one found and exist only
+    if this one does. Without them (held volume) the wall as it stands is judged: thinner than half its bend, stable."""
+    from ...solvers.sparse_direct import superlu_inertia
+    from .static_profile import BOUNDARY_FRACTION, MAX_BEND_FRACTION
+    import scipy.sparse.linalg
+    result = np.zeros(len(walls), dtype=bool)
+    if not law.bends or not len(walls):
+        return result
+    around = np.ones(space.n_elements, dtype=bool)
+    around[np.concatenate(walls)] = False
+    held = np.zeros(space.n_dofs, dtype=bool)
+    held[space.element_dofs[around]] = True
+    dofs = [found[~held[found]] for found in (np.unique(space.element_dofs[wall]) for wall in walls)]
+    active = [number for number, wall in enumerate(walls) if len(wall) and len(dofs[number])]
+    h, tension = np.array(thickness, dtype=np.float64), space.stiffness(surface_tension)
+    for _ in range(_WALL_STEPS):
+        local = space.values_at_quadrature(h)
+        bent, restoring = law.bend_fraction(local), law.restoring(local)
+        tangent = space.combine((1.0, space.mass(density * restoring)), (1.0, tension))
+        force = None if chemical_potential is None else tension @ h + space.load(
+            density * (law.chemical_potential(local) + potential - chemical_potential))
+        step, going = np.zeros(space.n_dofs), []
+        for number in active:
+            wall, own = walls[number], dofs[number]
+            if bent[wall].max() > MAX_BEND_FRACTION:
+                result[number] = True
+                continue
+            try:
+                factor = scipy.sparse.linalg.splu(tangent[own][:, own].tocsc(), permc_spec='MMD_AT_PLUS_A',
+                                                  diag_pivot_thresh=0.0, options={'SymmetricMode': True})
+            except RuntimeError:                         # singular: at the limit
+                result[number] = True
+                continue
+            if not (restoring[wall] > 0.0).all():
+                inertia = superlu_inertia(factor)
+                if inertia is None or inertia[0] < len(own):
+                    result[number] = True
+                    continue
+            if force is None:
+                continue
+            step[own] = factor.solve(-force[own])
+            if np.abs(step[own] / h[own]).max() > _WALL_TOLERANCE:
+                going.append(number)
+        if not going:
+            break
+        active, local_step = going, space.values_at_quadrature(step)
+        deepest = max(float((-step / h).max()), float((-local_step / local).max()), law.closing_fraction(local, local_step))
+        h = h + step * (1.0 if deepest <= BOUNDARY_FRACTION else BOUNDARY_FRACTION / deepest)
+    return result
+
+
+# ---- corners and round walls made of flat faces ----
+def inner_corners(space, mirror_axes=()) -> tuple:
+    """(film element (k,), unit direction (k, 3)) of every edge at which two faces of a film on a solid meet at an inner
+    corner of FACET_TURN or more, a face and its image behind a mirror plane included."""
+    normals = _element_normals(space)
+    corners = space.mesh.points[space.mesh.faces[space.element_entities]]
+    middles, walls = corners.mean(axis=1), ~space.free_surface
+    first, second, _ = _neighbours(_ridges(space, None)[0])
+    pairs = [(first, normals[second], middles[second], walls[first] & walls[second])]
+    low, high = space.mesh.points.min(axis=0), space.mesh.points.max(axis=0)
+    for axis in sorted(set(mirror_axes)):
+        flip = np.where(np.arange(3) == axis, -1.0, 1.0)
+        for plane in (low[axis], high[axis]):
+            near = np.abs(corners[:, :, axis] - plane) <= 1e-9 * (high - low)[axis]
+            own = np.flatnonzero(near.sum(axis=1) == 2)
+            pairs.append((own, normals[own] * flip, middles[own] * flip + 2.0 * plane * (flip < 0.0), walls[own]))
+    found, along = [], []
+    for own, other, place, valid in pairs:
+        inner = ((place - middles[own]) * normals[own]).sum(axis=1) > 0.0
+        keep = np.flatnonzero(valid & inner & (_turn(normals[own], other) >= FACET_TURN))
+        direction = np.cross(normals[own[keep]], other[keep])
+        found.append(own[keep])
+        along.append(direction / np.linalg.norm(direction, axis=1, keepdims=True))
+    return np.concatenate(found), np.concatenate(along)
+
+
 def faceted_bends(space) -> tuple:
     """(patch (m,) of each film element, mean curvature (n,) [1/m] of each patch) of a film on flat mesh faces: faces that
     meet at less than FACET_TURN form a patch, whose curvature kappa_1 + kappa_2 is sum(turn x edge length) / area, > 0

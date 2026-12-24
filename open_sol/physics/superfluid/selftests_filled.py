@@ -110,19 +110,23 @@ _TEMPERATURE, _FACETS = 0.5, 8
 _STATE_HEIGHT = 1e-6                       # long: an open hole then fills at the limit of an endless one
 
 
+def _pressure(thickness):
+    """Filling of the gas pressure that gives a flat face `thickness` [m]: mu_0 = (k T / m) ln(p / p_sat) = -alpha / d^3."""
+    from .laws import HELIUM_4_MASS
+    from .solver import PRESSURE_RATIO, Filling
+    return Filling(PRESSURE_RATIO, math.exp(-_ALPHA / thickness ** 3 * HELIUM_4_MASS / (K_B * _TEMPERATURE)))
+
+
 def _hole_film(thickness, *, filled=True, top=0.0, column_solid=False, helium=False, volume=None,
-               branch=False):
+               branch=False, setting=None):
     """The solver of a plate (r < 3 a) with a hole, at the gas pressure that gives a flat face `thickness` [m], or with a
     total volume [m^3]; top: [m] the helium ends above the plate; branch: a level channel joins the hole to a ring slot
-    (2 a < r < 2.25 a) that opens on the upper face."""
+    (2 a < r < 2.25 a) that opens on the upper face; setting: f(solver) before finalize."""
     from ...fem.domain import TriangleDomain
-    from .laws import HELIUM_4_MASS
     from .selftests_filling import _rectangles
-    from .solver import ALPHA_ARRAY, PRESSURE_RATIO, VOLUME, Filling, HeliumState
+    from .solver import ALPHA_ARRAY, VOLUME, Filling, HeliumState
     from .solver_outline import AxisymmetricFilmPhysics
-    if volume is None:                     # mu_0 = (k T / m) ln(p / p_sat) = -alpha / d^3
-        ratio = math.exp(-_ALPHA / thickness ** 3 * HELIUM_4_MASS / (K_B * _TEMPERATURE))
-    amount = Filling(PRESSURE_RATIO, ratio) if volume is None else Filling(VOLUME, volume)
+    amount = _pressure(thickness) if volume is None else Filling(VOLUME, volume)
     step = _HOLE / 4.0
     levels = np.concatenate([[-0.2e-6], np.linspace(0.0, _STATE_HEIGHT, 21), [_STATE_HEIGHT + step, _STATE_HEIGHT + 0.2e-6]])
     mesh = _rectangles(np.linspace(0.0, _PLATE, 13), levels)
@@ -142,6 +146,8 @@ def _hole_film(thickness, *, filled=True, top=0.0, column_solid=False, helium=Fa
         film.helium_regions = [('helium_4', column)]
     if filled:
         film.add_filled('full', column)
+    if setting is not None:
+        setting(film)
     film.finalize()
     film.step()
     return film
@@ -337,7 +343,7 @@ _EDGES = np.array([0.0, 0.4, 0.75, 1.0, 1.25, 1.6, 2.0])
 _LEVELS = np.array([0.0, 0.25, 0.5, 0.8]) * _THICKNESS_3D
 
 
-def _placed(points, shape):
+def _placed(points, shape, axes=_AXES):
     """(n, 3) [m] of grid points (u, v, w), u about the nearest hole (their spacing is 4)."""
     centre = 4.0 * np.round(points[:, :1] / 4.0) * [1.0, 0.0]
     local = points[:, :2] - centre
@@ -345,12 +351,12 @@ def _placed(points, shape):
     rim = local / np.maximum(np.linalg.norm(local, axis=1, keepdims=True), 1e-300) if shape == 'ellipse' else (
         local / np.maximum(size, 1e-300))
     share = np.maximum(size - 1.0, 0.0)                                   # 0 on the rim, 1 on the side of the plate
-    plane = np.minimum(size, 1.0) * rim * _AXES * (1.0 - share) + share * local / 2.0 * _SIDES
+    plane = np.minimum(size, 1.0) * rim * axes * (1.0 - share) + share * local / 2.0 * _SIDES
     return np.column_stack([plane + 0.5 * centre * _SIDES, points[:, 2]])
 
 
 def _mirrored_plate(planes, shape='ellipse', count=3, thickness=_FILM, filled='hole', filling=None,
-                    gravity=0.0, setting=None, finer=1):
+                    gravity=0.0, setting=None, finer=1, axes=_AXES):
     """The 3D solver of the eighth plate mirrored about `planes` ((axis, grid coordinate) ..), the other planes through
     its middle declared; filled: 'hole', 'blind' (the outer half of its depth) or None (open, its wall coated); solved
     modes: count."""
@@ -369,13 +375,13 @@ def _mirrored_plate(planes, shape='ellipse', count=3, thickness=_FILM, filled='h
         new = points[:, axis] != place
         number = np.where(new, len(points) + np.cumsum(new) - 1, np.arange(len(points)))
         points, tets = np.concatenate([points, image[new]]), np.concatenate([tets, number[tets]])
-    mesh = build_tetrahedron_mesh(_placed(points, shape), tets)
+    mesh = build_tetrahedron_mesh(_placed(points, shape, axes), tets)
     ends, middles = mesh.points[mesh.edges], points[mesh.edges].mean(axis=1)
 
     def distance(places):
         return np.abs(places[..., :2] - 4.0 * np.round(places[..., :1] / 4.0) * [1.0, 0.0]).max(axis=-1)
     round_wall = (distance(points[mesh.edges]) == 1.0).all(axis=1) & (distance(middles) == 1.0)
-    mesh = replace(mesh, edge_midpoints=np.where(round_wall[:, None], _placed(middles, shape), ends.mean(axis=1)))
+    mesh = replace(mesh, edge_midpoints=np.where(round_wall[:, None], _placed(middles, shape, axes), ends.mean(axis=1)))
     centres = points[mesh.tets].mean(axis=1)
     inside, column = np.abs(centres[:, 2]) < 0.5 * _THICKNESS_3D, distance(centres) < 1.0
     hole = inside & column & (np.abs(centres[:, 2]) > (0.25 * _THICKNESS_3D if filled == 'blind' else 0.0))

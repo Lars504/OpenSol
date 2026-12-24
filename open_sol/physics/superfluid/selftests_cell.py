@@ -282,6 +282,46 @@ def _check_dose(results_by_name):
     return checks.result()
 
 
+# ---- superfluid_film_dose_sweeps: what an experiment turns, swept through a model (1D, a horizontal strip): the temperature
+# of a cell whose area was measured cold, of a gas at one pressure, and that pressure
+_WARMING, _PRESSURES, _LATER = (0.01, _WARM), (0.9, 0.97), 3e-9       # [K], p / p_sat, [m] of film when warm
+
+
+def _swept_strip(name, values, **settings):
+    spec = _with_scalars(_wall_spec(**{'up_direction': 'out_of_plane', name: 'swept', **settings}))
+    spec.parameters, spec.study.sweep = [ParameterSpec('swept', values[0])], SweepSpec('swept', list(values))
+    return spec
+
+
+def _sweep_specs():
+    from .helium_data import vapour_pressure
+    saturated = float(vapour_pressure(_WARM))
+    area = 10.0 * _fill() / (_RHO * 1.5e-9)
+    dose = {**_CELL, 'measured_temperature': _WARMING[0],
+            'fills': (_RHO * area * _LATER + _gas(_potential(_LATER))) / _fill()}
+    return {'cell_warmed': _swept_strip('temperature', _WARMING, **dose),
+            'gas_warmed': _swept_strip('temperature', (_WARM, 1.02 * _WARM), filling='gas_pressure',
+                                       gas_pressure=0.95 * saturated),
+            'gas_added': _swept_strip('gas_pressure', [share * saturated for share in _PRESSURES], filling='gas_pressure')}
+
+
+def _check_sweeps(results_by_name):
+    from .helium_data import vapour_pressure
+    checks = SubChecks()
+    sweeps = {name: results.summary()['sweep'] for name, results in results_by_name.items()}
+    saturated, warmer = (float(vapour_pressure(temperature)) for temperature in (_WARM, 1.02 * _WARM))
+
+    def film(ratio, temperature):
+        return np.cbrt(_ALPHA / (-_thermal(temperature) * math.log(ratio)))
+    cold = _LATER + _gas(_potential(_LATER)) * 1.5e-9 / (10.0 * _fill())          # the gas joins the films
+    for name, expected in (('cell_warmed', [cold, _LATER]),
+                           ('gas_warmed', [film(0.95, _WARM), film(0.95 * saturated / warmer, 1.02 * _WARM)]),
+                           ('gas_added', [film(share, _WARM) for share in _PRESSURES])):
+        found = np.array(sweeps[name]['derived']['mean_thickness'], dtype=np.float64)
+        checks.add_error(name, float(np.abs(found / expected - 1.0).max()), 1e-9, value=found.tolist())
+    return checks.result()
+
+
 CELL_CASES = (
     SelfTestCase(
         'superfluid_film_cell', 'Superfluid film: helium of a cell in films, gas and pool',
@@ -296,4 +336,9 @@ CELL_CASES = (
         'and reservoir_height (1e-12); fills swept over saturation on triangles with every amount as a derived value; a '
         'dose on an outline and on a slab; warning and refusals.',
         _dose_specs, _check_dose),
+    SelfTestCase(
+        'superfluid_film_dose_sweeps', 'Superfluid film: sweeps of temperature and gas pressure',
+        'A strip in a cell of measured area warmed to 1 K, where a third of the helium becomes gas, a gas of one pressure '
+        'warmed by 2 %, and two gas pressures: films against alpha / h^3 = (R T) ln(p_sat / p) and the balance of the cell.',
+        _sweep_specs, _check_sweeps),
 )

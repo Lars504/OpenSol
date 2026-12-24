@@ -1,0 +1,464 @@
+{
+  "title": "Filling the holes of a photonic crystal beam with helium, fill by fill (superfluid_film_3d, em_fdfd_3d, helium_dose)",
+  "description": "Helium gas is let into a cold cell, fill by fill. A film grows on a photonic crystal beam, then its holes fill one after the other, and the trapped light moves to longer wavelengths. The model decides which holes are full.\n\n### Model\n- A free-standing silicon beam (529 nm wide, 220 nm thick) with a row of round holes along x. Far from the centre they have a radius of 110 nm and lie 436 nm apart: a mirror for the light. Towards the centre the spacing shrinks to 327 nm and the radius to 85 nm, so the light stays trapped there.\n- The holes are only cut out of the beam (`crystal`); the three mirror holes behind hole 4 are copies of it (`mirror_holes`). Nothing is drawn or painted for the helium.\n- Eighth model: the centre of the cavity is the corner of the drawing, three planes through it are mirror planes (`x_lo`, `y_lo` antisymmetric, `z_lo` symmetric for the light).\n- Amount of helium, as in [arXiv:2508.19962](https://arxiv.org/abs/2508.19962): `n_fills` fills of 0.5 l at 7 mbar in a cell at 10 mK, the chip 3 mm above its bottom, 1.5 nm of film after 10 fills. The study sweeps `n_fills`.\n- `hole_filling` automatic, helium added: a hole starts with a film on its wall. The curved wall draws helium in, and above a certain film thickness no film can stay there: the hole fills and keeps a shallow dip (meniscus) at both ends.\n- The light is solved with empty holes and without the film. What the helium does to it follows from the field, to first order: `shift_pm` counts the film and the full holes.\n\n### What to expect\nWorked out by hand, not references. Film on the flat faces: 0.15 nm x fills.\n\n| Fills | Film | State | Shift |\n|---|---|---|---|\n| 10, 15, 20 | 1.5, 2.25, 3.0 nm | all holes open | about 50 pm per nm of film (measured on a similar beam), 7.5 pm per fill: 75, 110, 150 pm |\n| 21.5 | 3.2 nm | holes 0 and 1 full (from 20.6 and 21.0 fills on) | jumps by some 0.3 to 0.45 nm, nearly all from hole 1: the light is dark in hole 0 |\n| 22.5 | 3.4 nm | hole 2 full (21.9) | another 0.3 to 0.5 nm |\n| 24 | 3.6 nm | hole 3 and the mirror holes full (22.8, 23.3) | 1 to 1.6 nm in all, below the 2 nm measured with the whole beam in liquid helium |\n| 30 | 4.5 nm | all full | grows slowly again |\n\nThe fills at which the holes close follow from a film on the round wall and the faces around it (attraction, surface tension, bent wall), good to about one fill.\n\n### Sweep tab\n\n| Value | Meaning |\n|---|---|\n| `shift_pm` | change of the light wavelength by all the helium [pm], positive: longer |\n| `holes_full` | number of full holes in the drawn part |\n| `d_flat` | film on the flat faces [nm] |\n| `helium_in_holes` | helium in the drawn part of the full holes [m^3] |\n| `lambda_c` | wavelength of the light without helium; the same at every value |\n| `f_film` | frequency of the lowest helium wave; it changes when holes fill |\n| `g0_peak` | largest vacuum coupling rate g0 / 2 pi of the waves [Hz] |\n\n### Curves & tables tab\n- `film.holes`: state of every hole. `film.g0`: frequency, mass and coupling of the waves. `film.surface`: thickness everywhere.\n\n### Notes\n- Filling of the holes is a prediction, no measurement. It depends on `alpha_chip`: 0.9e-24 m^5/s^2 was fitted by the authors to their beam, whose silicon carried about half a nanometre of frozen nitrogen. Clean silicon attracts helium about 4 times as strongly, its holes fill at films about 1.6 times as thick.\n- Set `helium_history` to `removing` for a cell that is pumped out: the holes then stay full down to about 2.6 to 2.8 nm (17 to 19 fills).\n- First order: the film part is good to about 1 % per nm of film, the part of the holes to about 6 %. For `g0_peak` with full holes the light ignores the helium behind the liquid surfaces: a warning tells the error where it exceeds 2 %. For one amount of helium paint the holes instead (`superfluid_filled_nanobeam_3d`).\n- The light is solved again at every value although it does not change: 7 values take 7 times as long as one. Try a single value first.\n- Not run yet: `lambda_target` and the mesh are chosen on paper. If `lambda_c` is more than about 50 nm away, look at the field and move the target.\n- The bend of the film at the edge of a hole is only about 10 nm wide, but the fills at which the holes close need no finer mesh: on holes of 70 and 100 nm elements of 25 and of 60 nm gave the same film to 0.5 %. `h_hole` and `h_beam` matter for the light and the waves.\n- Needs the gmsh program; runs on the cpu.",
+  "version": 2,
+  "parameters": [
+    {
+      "name": "n_fills",
+      "expression": 20,
+      "description": "number of fills of gas let into the empty cell; swept"
+    },
+    {
+      "name": "d_per_fill",
+      "expression": "0.15*nm",
+      "description": "measured film thickness per fill, thin films [m]"
+    },
+    {
+      "name": "alpha_chip",
+      "expression": 9e-25,
+      "description": "van der Waals coefficient of the beam and the cell walls, fitted in arXiv:2508.19962 [m^5/s^2]"
+    },
+    {
+      "name": "z_chip",
+      "expression": 0.003,
+      "description": "height of the beam above the bottom of the cell [m]"
+    },
+    {
+      "name": "w_beam",
+      "expression": "529*nm",
+      "description": "beam width, along y [m]"
+    },
+    {
+      "name": "t_beam",
+      "expression": "220*nm",
+      "description": "beam thickness, along z [m]"
+    },
+    {
+      "name": "a_mir",
+      "expression": "436*nm",
+      "description": "cell length in the mirror [m]"
+    },
+    {
+      "name": "a_def",
+      "expression": "327*nm",
+      "description": "cell length at the cavity centre [m]"
+    },
+    {
+      "name": "r_mir",
+      "expression": "110*nm",
+      "description": "radius of the holes in the mirror [m]"
+    },
+    {
+      "name": "r_def",
+      "expression": "85*nm",
+      "description": "radius of the hole at the cavity centre [m]"
+    },
+    {
+      "name": "da",
+      "expression": "a_mir - a_def",
+      "description": "change of the cell length from centre to mirror [m]"
+    },
+    {
+      "name": "dr",
+      "expression": "r_mir - r_def",
+      "description": "change of the radius from centre to mirror [m]"
+    },
+    {
+      "name": "s1",
+      "expression": "3*(1/4)**2 - 2*(1/4)**3",
+      "description": "share of the mirror shape in hole 1 (0 = centre, 1 = mirror)"
+    },
+    {
+      "name": "s2",
+      "expression": "3*(2/4)**2 - 2*(2/4)**3",
+      "description": "share of the mirror shape in hole 2"
+    },
+    {
+      "name": "s3",
+      "expression": "3*(3/4)**2 - 2*(3/4)**3",
+      "description": "share of the mirror shape in hole 3"
+    },
+    {
+      "name": "x1",
+      "expression": "a_def + da*s1/2",
+      "description": "centre of hole 1: half of each neighbouring cell from the central hole [m]"
+    },
+    {
+      "name": "x2",
+      "expression": "x1 + a_def + da*(s1 + s2)/2",
+      "description": "centre of hole 2 [m]"
+    },
+    {
+      "name": "x3",
+      "expression": "x2 + a_def + da*(s2 + s3)/2",
+      "description": "centre of hole 3 [m]"
+    },
+    {
+      "name": "x4",
+      "expression": "x3 + a_def + da*(s3 + 1)/2",
+      "description": "centre of hole 4, the first full mirror hole [m] (1.53 um)"
+    },
+    {
+      "name": "L_beam",
+      "expression": "x4 + 4*a_mir",
+      "description": "drawn half length of the beam, one cell beyond the last hole [m] (3.27 um)"
+    },
+    {
+      "name": "pad",
+      "expression": "450*nm",
+      "description": "space between the beam and the absorbing layers along y and z [m]"
+    },
+    {
+      "name": "lambda_target",
+      "expression": "1550*nm",
+      "description": "wavelength the light solver searches around [m]"
+    },
+    {
+      "name": "h_beam",
+      "expression": "65*nm",
+      "description": "largest element size in the silicon [m]"
+    },
+    {
+      "name": "h_hole",
+      "expression": "40*nm",
+      "description": "largest element size in the holes [m]"
+    },
+    {
+      "name": "h_space",
+      "expression": "180*nm",
+      "description": "largest element size elsewhere [m]"
+    }
+  ],
+  "domain": {
+    "size_x": "L_beam",
+    "size_y": "w_beam/2 + pad",
+    "size_z": "t_beam/2 + pad"
+  },
+  "geometry": [
+    {
+      "name": "beam",
+      "kind": "box",
+      "params": {
+        "x0": 0.0,
+        "y0": 0.0,
+        "z0": 0.0,
+        "x1": "L_beam",
+        "y1": "w_beam/2",
+        "z1": "t_beam/2"
+      }
+    },
+    {
+      "name": "hole0",
+      "kind": "circle",
+      "params": {
+        "cx": 0.0,
+        "cy": 0.0,
+        "r": "r_def",
+        "z0": 0.0,
+        "z1": "t_beam/2"
+      }
+    },
+    {
+      "name": "hole1",
+      "kind": "circle",
+      "params": {
+        "cx": "x1",
+        "cy": 0.0,
+        "r": "r_def + s1*dr",
+        "z0": 0.0,
+        "z1": "t_beam/2"
+      }
+    },
+    {
+      "name": "hole2",
+      "kind": "circle",
+      "params": {
+        "cx": "x2",
+        "cy": 0.0,
+        "r": "r_def + s2*dr",
+        "z0": 0.0,
+        "z1": "t_beam/2"
+      }
+    },
+    {
+      "name": "hole3",
+      "kind": "circle",
+      "params": {
+        "cx": "x3",
+        "cy": 0.0,
+        "r": "r_def + s3*dr",
+        "z0": 0.0,
+        "z1": "t_beam/2"
+      }
+    },
+    {
+      "name": "hole4",
+      "kind": "circle",
+      "params": {
+        "cx": "x4",
+        "cy": 0.0,
+        "r": "r_mir",
+        "z0": 0.0,
+        "z1": "t_beam/2"
+      }
+    },
+    {
+      "name": "mirror_holes",
+      "kind": "array",
+      "params": {
+        "base": "hole4",
+        "nx": 4,
+        "ny": 1,
+        "pitch_x": "a_mir",
+        "pitch_y": "a_mir"
+      }
+    },
+    {
+      "name": "crystal",
+      "kind": "difference",
+      "params": {
+        "base": "beam",
+        "subtract": [
+          "hole0",
+          "hole1",
+          "hole2",
+          "hole3",
+          "mirror_holes"
+        ]
+      }
+    }
+  ],
+  "selections": [],
+  "materials": [
+    {
+      "name": "vacuum",
+      "library": null,
+      "properties": {
+        "eps_r": 1.0
+      },
+      "dispersion": null,
+      "selection": [
+        "all"
+      ]
+    },
+    {
+      "name": "silicon",
+      "library": "silicon",
+      "properties": {},
+      "dispersion": null,
+      "selection": [
+        "crystal"
+      ]
+    }
+  ],
+  "physics": [
+    {
+      "name": "em",
+      "type": "em_fdfd_3d",
+      "settings": {
+        "bc_x_lo": "antisymmetric",
+        "bc_y_lo": "antisymmetric",
+        "bc_z_lo": "symmetric",
+        "bc_x_hi": "cpml",
+        "bc_y_hi": "cpml",
+        "bc_z_hi": "cpml",
+        "pml_cells": 3,
+        "wavelength": "lambda_target",
+        "discretization": "quadratic"
+      },
+      "features": [
+        {
+          "name": "resonances",
+          "type": "resonance_table",
+          "selection": [],
+          "params": {},
+          "enabled": true
+        }
+      ],
+      "every": 1
+    },
+    {
+      "name": "film",
+      "type": "superfluid_film_3d",
+      "settings": {
+        "temperature": 0.01,
+        "filling": "helium_dose",
+        "fills": "n_fills",
+        "sample_height": "z_chip",
+        "area_from": "measured_point",
+        "measured_fills": 10,
+        "measured_thickness": "10*d_per_fill",
+        "hole_filling": "automatic",
+        "helium_history": "adding"
+      },
+      "features": [
+        {
+          "name": "coating",
+          "type": "film",
+          "selection": [
+            "crystal"
+          ],
+          "params": {
+            "alpha_vdw": "alpha_chip"
+          },
+          "enabled": true
+        },
+        {
+          "name": "g0",
+          "type": "optomechanical_coupling",
+          "selection": [],
+          "params": {
+            "optical_physics": "em",
+            "optical_mode": 1
+          },
+          "enabled": true
+        },
+        {
+          "name": "holes",
+          "type": "hole_table",
+          "selection": [],
+          "params": {},
+          "enabled": true
+        },
+        {
+          "name": "rest",
+          "type": "film_table",
+          "selection": [],
+          "params": {},
+          "enabled": true
+        },
+        {
+          "name": "shapes",
+          "type": "mode_shapes",
+          "selection": [],
+          "params": {},
+          "enabled": true
+        },
+        {
+          "name": "surface",
+          "type": "film_surface",
+          "selection": [],
+          "params": {},
+          "enabled": true
+        }
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {
+      "name": "tetrahedra",
+      "kind": "tetrahedra",
+      "mode": "nonuniform",
+      "dx": "h_space",
+      "max_ratio": 1.4,
+      "mesher": "gmsh",
+      "geometry_order": 2,
+      "refinements": [
+        {
+          "object": "crystal",
+          "dx": "h_beam"
+        },
+        {
+          "object": "hole0",
+          "dx": "h_hole"
+        },
+        {
+          "object": "hole1",
+          "dx": "h_hole"
+        },
+        {
+          "object": "hole2",
+          "dx": "h_hole"
+        },
+        {
+          "object": "hole3",
+          "dx": "h_hole"
+        },
+        {
+          "object": "mirror_holes",
+          "dx": "h_hole"
+        }
+      ]
+    }
+  ],
+  "solver_defaults": {
+    "backend": "cpu"
+  },
+  "study": {
+    "type": "optomechanics",
+    "settings": {
+      "n_mechanical_modes": 4,
+      "n_optical_resonances": 1
+    },
+    "stored_fields": [
+      "em.e_abs",
+      "film.film_eta_re"
+    ],
+    "stored_cuts": [
+      [
+        "z",
+        "1*nm"
+      ],
+      [
+        "y",
+        "1*nm"
+      ]
+    ],
+    "sweep": {
+      "parameter": "n_fills",
+      "values": [
+        10,
+        15,
+        20,
+        21.5,
+        22.5,
+        24,
+        30
+      ]
+    }
+  },
+  "derived_values": [
+    {
+      "name": "shift_pm",
+      "expression": "film_helium_wavelength_shift*1e12"
+    },
+    {
+      "name": "holes_full",
+      "expression": "film_holes_full"
+    },
+    {
+      "name": "d_flat",
+      "expression": "(alpha_chip/(9.80665*z_chip - film_helium_chemical_potential))**(1/3)*1e9"
+    },
+    {
+      "name": "helium_in_holes",
+      "expression": "film_bulk_volume"
+    },
+    {
+      "name": "lambda_c",
+      "expression": "wavelength",
+      "selection": [],
+      "operation": "at",
+      "source": "em.resonances",
+      "at": 0
+    },
+    {
+      "name": "f_film",
+      "expression": "frequency",
+      "selection": [],
+      "operation": "at",
+      "source": "film.g0",
+      "at": 0
+    },
+    {
+      "name": "g0_peak",
+      "expression": "abs(g0)",
+      "selection": [],
+      "operation": "max",
+      "source": "film.g0"
+    }
+  ],
+  "analytic_curves": []
+}
