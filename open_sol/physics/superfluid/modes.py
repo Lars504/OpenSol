@@ -26,10 +26,22 @@ scipy inside functions."""
 # vectors w, (w^H B w) y = (1 / omega) y: real omega, second-order accurate, degenerate modes K-orthogonal, real vectors
 # for a real pencil. Else the eigenvalues of P^H T_Q P (one more product per vector).
 #
-# Further fields (LinearFilm.add_field, a temperature) bring as many relaxations as they have dofs, omega = j x rate or 0.
-# All lie at a distance >= sigma from the target, waves up to about twice its frequency nearer: these are found completely.
-# The search neither asks for ever more pairs once it meets the relaxations nor completes what lies behind the nearest one
-# (crowded: says so).
+# Further fields (LinearFilm.add_field, a temperature) bring as many relaxations as they have dofs, omega = j x rate or
+# 0, all at a distance >= sigma from the target. Weakly coupled and without conduction (cold helium) they have nearly
+# one rate, and ARPACK cannot tell the members of such a cluster apart: a search that asks for one of them never
+# converges, though every wave is found. The operator is therefore, with the same factor and the same vectors,
+#   S = 1 + (m + 1) sigma T_Q,   psi = (omega + m sigma) / (omega - sigma),   m >= 1 (mirror).
+# m = 1: |psi| > 1 for Re omega > 0, = 1 on the whole imaginary axis, < 1 for Re omega < 0: the largest pairs are waves
+# as long as there are any. |psi| does not order them by distance; completeness needs its least value over |omega -
+# sigma| <= D, Re omega >= 0 (_least_size):
+#   (m + 1) sigma / D - 1 for D <= sigma (at sigma - D),   sqrt(1 + (m^2 - 1) sigma^2 / D^2) above (at Re omega = 0).
+# Everything known above this bound is locked, S searched again: once its largest pair lies below, no wave within D is
+# missing. m = 1 serves up to D = CLOSE sigma. Farther out m must be > 1 (1 + 2 D / sigma at first), and relaxations
+# count again: single ones within D are locked like waves, those of a cluster farther than D lie below the bound, but
+# the pair searched must not be one of them. If it does not converge soon, m is halved towards 1, which lifts waves over
+# relaxations. Below LEAST_MIRROR the relaxations are as near as the farthest wave wanted: crowded. Then the search with
+# m = 1 goes on down to the |psi| of the waves listed, at least to that of CLOSE: no wave is missing but for those near
+# 0 Hz (below seen_from) and those damped within about a period, and a warning says so.
 #
 # Filled volumes (LinearFilm.extend_potential) make the field 'phi' longer, not the list of fields: everything above
 # holds with c = 1 on the interior dofs of the part too. Their weights in the means are 0 (no capacity), the mean of the
@@ -59,7 +71,10 @@ RANK_TOLERANCE = 1e-12         # energy of a direction of the span against the l
 POSITIVE_FRACTION = 1e-6       # |Re omega| above this x |omega|: a wave (else a relaxation, not listed)
 FIELD_FRACTION = 1e-2          # the same with further fields (a temperature): Q above 0.005 is a wave
 ZERO_FRACTION = 1e-6           # and x the target: smaller Re omega is a standstill known to roundoff (further fields)
-RELAXATIONS = 40               # so many relaxations found instead of waves end the search for more (further fields)
+CLOSE = 0.8                    # D / sigma up to which m = 1 is used (header "Further fields", also the next three)
+LEAST_MIRROR = 2.0             # m > 1 is not taken below this
+MOST_RELAXATIONS = 8           # so many are locked one by one with m > 1
+FEW_RESTARTS = 20              # of a search with m > 1: more mean a cluster of relaxations
 MULTIPLET_TOLERANCE = 1e-3     # relative distance of the first mode left out to the last kept: a cut multiplet
 MAX_COMPLETENESS_ROUNDS = 60
 ZERO_LEVEL = 1e-12             # mean of e0 (header) against its absolute mean: below, none
@@ -122,7 +137,8 @@ class FilmModes:
     converged: bool                # the completeness search ended with nothing nearer
     n_unknowns: int
     operator_applications: int
-    crowded: bool = False          # relaxations of a further field lie nearer to the target than (some of) the waves wanted
+    crowded: bool = False          # relaxations of a further field lie as near to the target as the farthest waves:
+                                   # converged leaves out waves near 0 Hz and strongly damped ones (header)
 
     @property
     def frequencies(self) -> np.ndarray:
@@ -152,10 +168,13 @@ def solve_film_modes(film, target_frequency, n_modes=6, *, eigen_solver=None) ->
         warnings.warn(f'{film.name}: the mode search near {target_frequency:.6g} Hz did not converge; a mode may be missing '
                       'from the list (move the target frequency or ask for fewer modes)', RuntimeWarning, stacklevel=2)
     if search.crowded:
-        warnings.warn(f'{film.name}: relaxations of the film temperature lie as near to {target_frequency:.6g} Hz as '
-                      f'{"the farthest waves" if len(modes) >= n_modes else "the other waves"} asked for: waves with more '
-                      'than about twice the target frequency may be missing. Put target_frequency among the wanted ones '
-                      'or ask for fewer', RuntimeWarning, stacklevel=2)
+        found = (f'only {len(modes)} of {n_modes} waves can be told from relaxations of the film temperature near '
+                 f'{target_frequency:.6g} Hz' if len(modes) < n_modes else
+                 f'relaxations of the film temperature lie as near to {target_frequency:.6g} Hz as the farthest waves '
+                 f'asked for: waves below {search.seen_from / (2.0 * math.pi):.3g} Hz or damped within about a period '
+                 'may be missing')
+        warnings.warn(f'{film.name}: {found}. Put target_frequency among the wanted ones or ask for fewer',
+                      RuntimeWarning, stacklevel=2)
     return FilmModes(modes=tuple(modes), target_frequency=target_frequency, cut_multiplet=cut, converged=converged,
                      crowded=search.crowded,
                      n_unknowns=system.size, operator_applications=eigen_solver.operator_applications - before)
@@ -170,7 +189,9 @@ class _Search:
         self.random = np.random.default_rng(0)
         more = len(system.slices) > 2          # header "Further fields"
         self.positive, self.floor = (FIELD_FRACTION, ZERO_FRACTION * sigma) if more else (POSITIVE_FRACTION, 0.0)
-        self.more_fields, self.crowded, self._clear = more, False, np.inf
+        self.more_fields, self.crowded, self.seen_from = more, False, 0.0
+        # further fields: relaxations bar m > 1 (header); the largest m that may be tried, the pairs asked for with it
+        self._behind, self._mirror, self._asked = False, np.inf, 1
         phi, eta = system.slices['phi'], system.slices['eta']
         self._projections = [self._projection(phi, system.phi_parts, system.phi_weights, system.right_null),
                              self._projection(eta, system.eta_parts, system.eta_weights, system.volume_conserved)]
@@ -264,18 +285,30 @@ class _Search:
             means = means + 1j * np.bincount(parts, product.imag, minlength=len(active))
         return means
 
-    def apply(self, vector) -> np.ndarray:
-        """T_Q vector."""
-        return self.project(self.factor.solve_host(self.system.capacity @ self.project(np.asarray(vector).reshape(-1))))
+    def apply(self, vector, mirror=None) -> np.ndarray:
+        """T_Q vector; mirror (m of the header): S vector."""
+        projected = self.project(np.asarray(vector).reshape(-1))
+        result = self.project(self.factor.solve_host(self.system.capacity @ projected))
+        return result if mirror is None else projected + (mirror + 1.0) * self.sigma * result
 
-    def _eigs(self, operator, count) -> tuple:
-        """(theta, vectors) of the `count` largest |theta|, those that vanish left out; whether ARPACK converged."""
+    def _eigs(self, count, mirror=None, locked=None, max_restarts=None) -> tuple:
+        """(omega, vectors) of the `count` largest pairs of T_Q (S with a mirror) outside the orthonormal `locked`,
+        infinite omega left out; whether ARPACK converged."""
+        from ...solvers.arpack_shift_invert import MAX_RESTARTS
+
+        def operator(vector):
+            image = self.apply(vector, mirror)
+            return image if locked is None else self._outside(locked, image)
         start = self.project(self.random.standard_normal(self.system.size))
         theta, vectors, _, converged = self.eigen_solver.eigs(operator, self.system.size, count, start,
-                                                              real=self.system.real)
+                                                              real=self.system.real,
+                                                              max_restarts=max_restarts or MAX_RESTARTS)
         theta = np.asarray(theta)
         kept = np.abs(theta) > 1e-14 * max(float(np.abs(theta).max()) if theta.size else 0.0, 1e-300)
-        return theta[kept], np.asarray(vectors)[:, kept], converged
+        if mirror is not None:
+            theta = (theta - 1.0) / ((mirror + 1.0) * self.sigma)
+            kept &= np.abs(theta) * self.sigma > 1e-14
+        return self.sigma + 1.0 / theta[kept], np.asarray(vectors)[:, kept], converged
 
     def run(self) -> tuple:
         """(omega (k,), projected vectors (n, k), cut multiplet, complete) of the wanted modes, ascending in Re omega."""
@@ -283,19 +316,17 @@ class _Search:
         if limit < 1:
             raise ValueError(f'{self.label}: too few free dofs for a mode ({self.system.size}); refine the mesh')
         count = min((2 if self.sigma == 0.0 else 1) * self.n_modes + EXTRA_PAIRS, limit)
+        mirror = 1.0 if self.more_fields else None
         while True:
-            theta, vectors, converged = self._eigs(self.apply, count)
-            omega = self.sigma + 1.0 / theta
+            omega, vectors, converged = self._eigs(count, mirror)
             if int(self._waves(omega).sum()) >= self.n_modes or count == limit or not converged:
                 break
-            if self.more_fields and int(self._relaxing(omega).sum()) >= max(RELAXATIONS, 2 * self.n_modes):
+            if self.more_fields and (self._sizes(omega, mirror) <= 1.0 + ZERO_FRACTION).any():       # no wave is left
                 break
             count = min(2 * count, limit)
-        if not theta.size:
+        if not omega.size:
             raise RuntimeError(f'{self.label}: the eigen solve found no mode; move the target frequency')
 
-        if self.more_fields and self._relaxing(omega).any():
-            self._clear = (1.0 - 1e-6) * float(np.abs(omega[self._relaxing(omega)] - self.sigma).min())
         span, complete = self._basis(vectors), False
         for _ in range(MAX_COMPLETENESS_ROUNDS):
             omega, modes = self._reduced(span)
@@ -304,30 +335,75 @@ class _Search:
             if len(order) >= self.n_modes:
                 last = omega[order[self.n_modes - 1]]
                 reach = abs(last - self.sigma) + MULTIPLET_TOLERANCE * abs(last)
-            reach = min(reach, self._clear)
             if span.shape[1] >= limit:
                 complete = True
                 break
-            theta, vectors, found_all = self._eigs(lambda vector: self._outside(span, self.apply(vector)),
-                                                   min(max(2, self.n_modes // 2), limit - span.shape[1]))
-            nearer = np.abs(theta) * reach > 1.0
-            if not nearer.any():
+            if self.more_fields and not len(order):
+                break
+            vectors, found_all = (self._missing_waves(omega, modes, order, reach, limit) if self.more_fields else
+                                  self._missing(span, reach, limit))
+            if not vectors.shape[1]:
                 complete = found_all
                 break
-            grown = self._basis(np.column_stack([span, vectors[:, nearer]]))
+            grown = self._basis(np.column_stack([span, vectors]))
             if grown.shape[1] == span.shape[1]:
-                complete = True
+                complete = found_all
                 break
             span = grown
         if not len(order):
             raise RuntimeError(f'{self.label}: no oscillating mode near the target frequency (only relaxations): move '
                                'target_frequency to a wave')
         kept, rest = order[:self.n_modes], order[self.n_modes:]
-        self.crowded = self.more_fields and (len(kept) < self.n_modes or abs(omega[kept[-1]] - self.sigma) > self._clear)
+        self.crowded = self.more_fields and (self._behind or len(kept) < self.n_modes)
         cut = bool(len(rest)) and bool((np.abs(omega[rest[:1]] - omega[kept])
                                         < MULTIPLET_TOLERANCE * np.abs(omega[kept])).any())
         kept = kept[np.argsort(omega[kept].real)]
         return omega[kept], modes[:, kept], cut, complete
+
+    def _missing(self, span, reach, limit) -> tuple:
+        """(vectors of modes outside the span within reach (n, k), whether k = 0 means that there is none)."""
+        omega, vectors, converged = self._eigs(min(max(2, self.n_modes // 2), limit - span.shape[1]), locked=span)
+        return vectors[:, self._sizes(omega) * reach > 1.0], converged
+
+    # ---- further fields: a search that relaxations cannot disturb (header) ----
+    def _missing_waves(self, omega, modes, order, reach, limit) -> tuple:
+        """_missing with further fields, omega and modes those of the span: relaxations come along when m > 1."""
+        if np.isfinite(reach) and reach > CLOSE * self.sigma and not self._behind:
+            mirror = min(1.0 + 2.0 * reach / self.sigma, self._mirror)
+            while mirror >= LEAST_MIRROR and int(self._relaxing(omega).sum()) <= MOST_RELAXATIONS:
+                vectors, converged = self._above(omega, modes, mirror, self._least_size(mirror, reach), self._asked,
+                                                 limit, FEW_RESTARTS)
+                self._asked = 2 * self._asked if converged else 1
+                if converged or vectors.shape[1]:
+                    return vectors, converged
+                mirror = self._mirror = 0.5 * (mirror + 1.0)
+            self._behind = True
+        if self._behind or not np.isfinite(reach):                 # crowded, or fewer waves than wanted
+            smallest = float(self._sizes(omega[order[:self.n_modes]], 1.0).min())
+            bound = min((1.0 - 2.0 * MULTIPLET_TOLERANCE) * smallest, self._least_size(1.0, CLOSE * self.sigma))
+            bound = max(bound, 1.0 + ZERO_FRACTION)
+            self.seen_from = self.sigma * (bound - 1.0) / (bound + 1.0)
+        else:
+            bound = self._least_size(1.0, reach)
+        return self._above(omega, modes, 1.0, bound, max(2, self.n_modes // 2), limit)
+
+    def _above(self, omega, modes, mirror, bound, pairs, limit, max_restarts=None) -> tuple:
+        """(vectors of up to `pairs` pairs with |psi| > bound besides the modes given, whether ARPACK converged)."""
+        locked = modes[:, self._sizes(omega, mirror) > bound]
+        if locked.shape[1]:
+            locked = self._basis(locked)
+        found, vectors, converged = self._eigs(min(pairs, limit - locked.shape[1]), mirror, locked, max_restarts)
+        return vectors[:, self._sizes(found, mirror) > bound], converged
+
+    def _sizes(self, omega, mirror=None) -> np.ndarray:
+        """|theta| of T_Q, with a mirror |psi| of S, that belongs to omega."""
+        distance = np.abs(omega - self.sigma)
+        return 1.0 / distance if mirror is None else np.abs(omega + mirror * self.sigma) / distance
+
+    def _least_size(self, mirror, reach) -> float:
+        """Least |psi| of a wave within reach (header)."""
+        ratio = self.sigma / reach
+        return (mirror + 1.0) * ratio - 1.0 if ratio >= 1.0 else math.sqrt(1.0 + (mirror ** 2 - 1.0) * ratio ** 2)
 
     @staticmethod
     def _outside(span, vector) -> np.ndarray:

@@ -292,8 +292,11 @@ values when called, never at registration.
 - The static thickness is stiff in h: start from `solve_static_profile`'s own guess or a neighbouring solution, never from 0.
 - Matrices of a space share the index arrays of its pattern: never sort, prune or eliminate zeros in place.
 - `FilmSystem` is rebuilt after add_*: an older `DrivenFilm` refuses to go on.
-- A further field adds as many relaxations (Re omega = 0) as it has dofs, at a distance >= the target from it: waves above
-  about twice the target may be missing (`FilmModes.crowded`, a run warning), and a wave needs Q > 0.005 to be listed.
+- A further field adds as many relaxations (Re omega = 0) as it has dofs, at a distance >= the target from it, in cold helium
+  a cluster of one rate that ARPACK never resolves: never ask it for the pairs nearest the target, `modes._Search` searches an
+  operator in which waves come first (header "Further fields"). Where relaxations are as near as the farthest wave wanted
+  (`FilmModes.crowded`, a run warning) only waves near 0 Hz or damped within a period can be missing. A wave needs
+  Q > 0.005 to be listed.
 - Long waves of a strip have the exact resonance omega(2 k) = 2 omega(k) without surface tension: they steepen, and no
   amplitude-dependent frequency exists (`mode_nonlinearity`: nan with a warning).
 - Steps in time are stable at any length, but a front steeper than the elements makes the film undershoot (rupture error):

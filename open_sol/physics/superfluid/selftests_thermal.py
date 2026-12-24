@@ -4,6 +4,8 @@ loss alone and all together, their limits, the loss budget, the balances of a fi
 # d/dt (phi, eta, theta) = matrix @ (phi, eta, theta), omega = -j x eigenvalue. The constants are typed: near those of
 # helium at 1.2 K, the conductance and the conductivity made up for the test, no data.
 import math
+import warnings
+from typing import NamedTuple
 
 import numpy as np
 
@@ -21,6 +23,15 @@ _GAS = 1.380649e-23 / 6.64647908e-27              # k_B / m4 [J/(kg K)]
 _FLOW = _FRACTION * _RHO * _THICKNESS             # rho_s d
 _CAPACITY = _RHO * _THICKNESS * _SPECIFIC_HEAT
 _TOLERANCE = 2e-6                                 # quadratic cells: (k h)^4 / 1440 = 4e-7 at n = 2
+
+
+class _Liquid(NamedTuple):
+    temperature: float
+    entropy: float
+    specific_heat: float
+
+
+_WARM = _Liquid(_TEMPERATURE, _ENTROPY, _SPECIFIC_HEAT)
 
 
 def _coefficients(evaporation=0.0, conductance=0.0, conductivity=0.0) -> dict:
@@ -45,19 +56,20 @@ def _force(k) -> float:
     return 3.0 * _ALPHA / _THICKNESS ** 4 + _SIGMA * k ** 2 / _RHO
 
 
-def _matrix(k, coefficients) -> np.ndarray:
+def _matrix(k, coefficients, liquid=_WARM) -> np.ndarray:
     """d/dt (phi, eta, theta) of the plane wave."""
+    temperature, entropy, capacity = liquid.temperature, liquid.entropy, _RHO * _THICKNESS * liquid.specific_heat
     force, flow = _force(k), _FLOW * k ** 2
     mobility, heat = coefficients['mobility'], coefficients['heat']
     leak = coefficients['gas'] + coefficients['conductance'] + coefficients['conductivity'] * _THICKNESS * k ** 2
-    evaporated = mobility * np.array([0.0, force, heat / _TEMPERATURE])                       # J
-    return np.array([[0.0, -force, _ENTROPY], (np.array([flow, 0.0, 0.0]) - evaporated) / _RHO,
-                     (np.array([-_TEMPERATURE * _ENTROPY * flow, 0.0, -leak]) - heat * evaporated) / _CAPACITY])
+    evaporated = mobility * np.array([0.0, force, heat / temperature])                        # J
+    return np.array([[0.0, -force, entropy], (np.array([flow, 0.0, 0.0]) - evaporated) / _RHO,
+                     (np.array([-temperature * entropy * flow, 0.0, -leak]) - heat * evaporated) / capacity])
 
 
-def _wave(k, coefficients) -> tuple:
+def _wave(k, coefficients, liquid=_WARM) -> tuple:
     """(omega, (phi, eta, theta)) of the wave with Re omega > 0."""
-    values, vectors = np.linalg.eig(_matrix(k, coefficients))
+    values, vectors = np.linalg.eig(_matrix(k, coefficients, liquid))
     omega = -1j * values
     wave = int(np.argmax(omega.real))
     return complex(omega[wave]), vectors[:, wave]
@@ -78,18 +90,19 @@ def _budget(k, coefficients) -> dict:
 
 
 # ---- superfluid_film_temperature_waves (no runs) ----
-def _heated_film(evaporation=0.0, conductance=0.0, conductivity=0.0):
-    """(LinearFilm of the strip, its FilmHeat)."""
+def _heated_film(evaporation=0.0, conductance=0.0, conductivity=0.0, liquid=_WARM, space=None):
+    """(LinearFilm of the strip or another space, its FilmHeat)."""
     from .laws import VanDerWaals
     from .linear import film_about
     from .space_curve import line_film_space
     from .thermal import FilmHeat, vapour_exchange
-    film = film_about(line_film_space(np.linspace(0.0, _LENGTH, _CELLS + 1)), _THICKNESS, VanDerWaals(_ALPHA),
+    space = line_film_space(np.linspace(0.0, _LENGTH, _CELLS + 1)) if space is None else space
+    film = film_about(space, _THICKNESS, VanDerWaals(_ALPHA),
                       density=_RHO, superfluid_density=_FRACTION * _RHO, surface_tension=_SIGMA)
     exchange = (vapour_exchange(_TEMPERATURE, _LATENT, evaporation * _PRESSURE, _ACCOMMODATION, _POTENTIAL)
                 if evaporation else None)
-    return film, FilmHeat(film, _TEMPERATURE, entropy=_ENTROPY, specific_heat=_SPECIFIC_HEAT, conductivity=conductivity,
-                          conductance=conductance, exchange=exchange)
+    return film, FilmHeat(film, liquid.temperature, entropy=liquid.entropy, specific_heat=liquid.specific_heat,
+                          conductivity=conductivity, conductance=conductance, exchange=exchange)
 
 
 def _mode(film, omega):
@@ -152,10 +165,55 @@ def _check_waves(results_by_name):
     checks.add_relative('driven_work', 0.5 * np.vdot(fields[2], load).real / _TEMPERATURE,
                         sum(heat.losses(*fields).values()), 1e-8)
 
+    _check_cold(checks)
     checks.add_raises('target_zero', lambda: solve_film_modes(_heated_film()[0], 0.0, 1))
     checks.add_raises('no_temperature', lambda: FilmHeat(film, 0.0, entropy=1.0, specific_heat=1.0))
     checks.add_raises('accommodation', lambda: vapour_exchange(1.0, _LATENT, 1.0, 1.5))
     return checks.result()
+
+
+# Cold helium (0.3 K): almost no entropy, so the temperature of every dof decays at nearly the same rate G / (rho d c),
+# 81 relaxations of the strip within 0.2 %. In units of omega_1 they lie 2.55 from the target omega_1, waves 1, 2, 3 at
+# 0, 1, 2 (in front of them), wave 4 at 3: a search for 5 waves says that the relaxations are in the way.
+_COLD = _Liquid(0.3, 0.184, 0.543)
+_COLD_RATE = 2.35                                 # G / (rho d c) over omega_1
+_SQUARE_CELLS = 8
+# (waves asked for, operator applications allowed: 2 to 3 x what was measured; thousands when a cluster is searched)
+_STRIP_SEARCHES, _SQUARE_SEARCHES = ((1, 250), (2, 300), (3, 300), (5, 4000)), ((1, 250), (3, 300))
+
+
+def _square_space():
+    """Planar film of side _LENGTH on _SQUARE_CELLS^2 squares cut in half: x and y waves of one frequency."""
+    from ...fem.selftests_harmonic import _rectangle_mesh
+    from .space import planar_film_space
+    edges = np.linspace(0.0, _LENGTH, _SQUARE_CELLS + 1)
+    return planar_film_space(_rectangle_mesh(edges, edges))
+
+
+def _check_cold(checks) -> None:
+    from .modes import solve_film_modes
+    first = _wavenumber(1)
+    slowest = _wave(first, _coefficients(), _COLD)[0].real
+    losses = {'conductance': _COLD_RATE * slowest * _RHO * _THICKNESS * _COLD.specific_heat}
+    for shape, space, cells, sizes, searches in (
+            ('strip', None, _CELLS, np.arange(1.0, 6.0), _STRIP_SEARCHES),
+            ('square', _square_space(), _SQUARE_CELLS, np.sqrt([1.0, 1.0, 2.0]), _SQUARE_SEARCHES)):
+        film, _ = _heated_film(liquid=_COLD, space=space, **losses)
+        waves = np.array([_wave(size * first, _coefficients(**losses), _COLD)[0] for size in sizes])
+        for count, allowed in searches:
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter('always', RuntimeWarning)
+                found = solve_film_modes(film, slowest / (2.0 * math.pi), count)
+            omegas, name = np.array([mode.omega for mode in found.modes]), f'cold_{shape}_{count}'
+            behind = bool(abs(waves[count - 1] - slowest) > slowest * math.hypot(1.0, _COLD_RATE))
+            checks.add(f'{name}_complete', found.converged and found.crowded == behind and len(caught) == int(behind),
+                       [str(entry.message) for entry in caught])
+            checks.add_bound(f'{name}_applications', found.operator_applications, allowed)
+            tolerance = max(_TOLERANCE, 2.0 * (sizes[count - 1] * math.pi / cells) ** 4 / 1440.0)
+            checks.add_error(f'{name}_waves', float(np.abs(omegas / waves[:count] - 1.0).max()) if len(omegas) == count
+                             else math.inf, tolerance)
+            checks.add_relative(f'{name}_quality', omegas[0].real / (2.0 * omegas[0].imag),
+                                waves[0].real / (2.0 * waves[0].imag), 5.0 * tolerance)
 
 
 # ---- superfluid_film_temperature_model: the features: wave 1 with every loss, and the strip under heat q cos(k x)
@@ -270,7 +328,9 @@ THERMAL_FILM_CASES = (
         'Waves 1 and 2 of a 10 um strip against the 3 x 3 dispersion matrix without exchange, with a substrate conductance '
         f'alone, with evaporation alone and with all losses, complex frequency to {_TOLERANCE:g}: no loss at first, '
         'decay in the others, and the decay equal to the sum of the losses by channel; isothermal, adiabatic and '
-        'fast-evaporation limits; balance of mass, heat and work of a strip driven by heat; refusals.',
+        'fast-evaporation limits; balance of mass, heat and work of a strip driven by heat; refusals. Cold helium, '
+        'whose relaxations all have one rate, on a strip and a square: the search converges in few steps, finds every '
+        'wave (also the x / y pair) with its quality factor, and says when relaxations are nearer than waves wanted.',
         no_runs, _check_waves),
     SelfTestCase(
         'superfluid_film_temperature_model', 'Superfluid film: features of the film temperature (1D)',
