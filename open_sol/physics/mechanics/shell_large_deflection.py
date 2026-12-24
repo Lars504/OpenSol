@@ -24,9 +24,11 @@ tangent, an exact line search and load steps that are halved when an increment f
 # shell), i.e. relative to the change of load: measured against all forces, the reactions of a strong film tension would
 # hide a small pressure. Backstops at round-off: ROUND_OFF x the largest of the applied, initial-stress and internal
 # forces, or a full update below UPDATE_FLOOR of the solution (the error left is of its square).
-# Stability: the pivot signs of the last tangent's factor (Sylvester); any negative one is confirmed at the converged
-# state and refused (model_check): an equilibrium beyond a bifurcation, e.g. a flat film under compression, which a
-# real one leaves. A path that jumps to a far stable branch within one increment is not recognised.
+# Stability: the pivot signs of the tangent (Sylvester) at the converged state; a negative one is refused (model_check):
+# an equilibrium beyond a bifurcation, e.g. a flat film under compression, which a real one leaves. The factor of the
+# last iteration, one update old, stands in for it only when that update was below STALE_UPDATE of the solution and it
+# has no negative pivot: a straight sheet in compression converges in one iteration, whose tangent is that of the
+# unloaded shell. A path that jumps to a far stable branch within one increment is not recognised.
 from dataclasses import dataclass
 
 import numpy as np
@@ -39,6 +41,7 @@ from .plate_shell_dynamics import equilibrated_superlu
 LINE_SEARCH_SLOPE = 0.5       # |slope of the potential after / before| a full Newton step may leave
 UPDATE_FLOOR = 1e-8           # scaled update / scaled solution that counts as converged
 ROUND_OFF = 1e-13             # scaled residual / scaled forces that counts as zero
+STALE_UPDATE = 1e-3           # last update / solution up to which its tangent's pivot signs count for the solution
 ROTATION_WARNING = 0.3        # rad: largest bending rotation of a node before the curvature error (~4.5 %) is reported
 _ELEMENT_NODES = 3
 _COMPONENTS = 6
@@ -79,7 +82,6 @@ class LargeDeflection:
     topic = 'large deflection'
     unstable_advice = ('Add a small imperfection that selects the buckled shape (a transverse pressure, or an explicit '
                        'surface with a slight height)')
-    stable_by_last_factor = True   # no negative pivot in the last iteration's tangent (one update old) is enough
 
     def __init__(self, label, elements, diagonal, free, load_steps=1, tolerance=1e-6, max_iterations=30, max_cuts=6,
                  model_check=STRICT):
@@ -104,6 +106,7 @@ class LargeDeflection:
         self.n_factorizations = self.n_iterations = self.n_cuts = 0
         self.accepted = None      # (u, external, initial) of the last converged state
         self._factor = None       # HostFactor of the last Newton iteration of the running solve
+        self._last_change = 0.0   # weighted size of its update / of the state it gave
 
     # --- element quantities -------------------------------------------------------
 
@@ -233,7 +236,9 @@ class LargeDeflection:
             fraction = self._line_search(u, update, operator, resultants, residual)
             u = self._moved(u, fraction * update)
             self.n_iterations += 1
-            if fraction == 1.0 and self._weight(update) <= UPDATE_FLOOR * self._weight(u):
+            size, moved = self._weight(update), self._weight(u)
+            self._last_change = fraction * size / moved if moved > 0.0 else 1.0
+            if fraction == 1.0 and size <= UPDATE_FLOOR * moved:
                 return u
 
     def _moved(self, u, update) -> np.ndarray:
@@ -293,10 +298,12 @@ class LargeDeflection:
     # --- checks -------------------------------------------------------------------------
 
     def _check_stable(self, u, initial, factor):
-        """Refuse a converged state whose tangent has negative pivots (module header)."""
+        """Refuse a converged state whose tangent has negative pivots (module header); factor: of the last iteration,
+        None without one."""
         from ...fem.line_fem import _equilibration, _scaled
         from ...solvers.sparse_direct import superlu_counting_inertia, superlu_inertia
-        inertia = superlu_inertia(factor.lu) if factor is not None and self.stable_by_last_factor else None
+        recent = factor is not None and self._last_change <= STALE_UPDATE
+        inertia = superlu_inertia(factor.lu) if recent else None
         if inertia is not None and inertia[1] == 0:
             return
         matrix = self.pattern.reduced(self.tangent_data(self.tangent_operator(u), self.resultants(u, initial)))

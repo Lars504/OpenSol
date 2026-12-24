@@ -569,8 +569,9 @@ SHELL = PhysicsType(
 
 def _selftest_cases():
     from .selftests_laminate import LAMINATE_CASES   # layered plates and shells, large deflection
+    from .selftests_load_path import LOAD_PATH_CASES   # stability check, load path beyond limit points
     from .selftests_shell import SHELL_CASES
-    return SHELL_CASES + LAMINATE_CASES
+    return SHELL_CASES + LAMINATE_CASES + LOAD_PATH_CASES
 
 
 def register(registry):

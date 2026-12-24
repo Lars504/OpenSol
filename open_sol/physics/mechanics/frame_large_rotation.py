@@ -22,9 +22,8 @@ numpy / scipy."""
 #   g = (-N, .., N, ..) + sum_i P_i^T L_i^T m_i - G S,   S = sum_i L_i^T m_i - q x v,   v = the area of the deflection
 # (h^2 / 12) (0, t1_z - t2_z, t2_y - t1_y) that carries the load q. The tangent is its exact derivative, with E turning.
 # Between the ends of an element the shown moments leave out N x deflection from the chord (it goes with h^2).
-# Stability: pivot signs of the tangent as in shell_large_deflection.py, always at the converged state: a straight
-# column converges in one iteration, whose tangent is that of the unloaded frame. For the unsymmetric tangent of a
-# moment-loaded space frame an odd number of negative ones still tells a passed limit point (det K < 0).
+# Stability: pivot signs of the tangent as in shell_large_deflection.py. For the unsymmetric tangent of a moment-loaded
+# space frame an odd number of negative ones still tells a passed limit point (det K < 0).
 from dataclasses import dataclass
 
 import numpy as np
@@ -143,7 +142,6 @@ class LargeRotation(LargeDeflection):
     6)); diagonal and free as there, over the unknowns."""
     topic = 'large rotation'
     unstable_advice = 'Add a small load or a slight crookedness that selects the buckled shape'
-    stable_by_last_factor = False
 
     def __init__(self, label, elements, springs, diagonal, free, load_steps=1, tolerance=1e-6, max_iterations=30,
                  max_cuts=6, model_check=STRICT):
@@ -168,7 +166,7 @@ class LargeRotation(LargeDeflection):
         self.scale[positive] = 1.0 / np.sqrt(diagonal[positive])
         self.n_factorizations = self.n_iterations = self.n_cuts = 0
         self.accepted = None      # (u, nodal loads, element loads) of the last converged state
-        self._factor = None
+        self._factor, self._last_change = None, 0.0
 
     # --- unknowns -----------------------------------------------------------------
 
