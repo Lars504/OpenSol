@@ -4,7 +4,8 @@ per node), two-node Euler-Bernoulli / Timoshenko frame elements (axial E A, St V
 local y and z axes) or axial-only truss members, end releases by static condensation, nodal / interior supports and
 springs, nodal, distributed and self-weight loads; stationary, eigenfrequency (consistent mass), linear_buckling
 (geometric stiffness of the static axial forces), time_dependent and frequency_response (line_dynamics.py) studies;
-static large rotations (setting large_rotation) in frame_large_rotation.py. Host numpy / scipy (SuperLU)."""
+static large rotations (setting large_rotation) in frame_large_rotation.py, their load path (load_path study) in
+load_path.py. Host numpy / scipy (SuperLU)."""
 # Geometry. Members come from the features (drawn line objects, member tables) as straight segments in model
 # coordinates [m] (2D: z = 0). Member ends closer than NODE_TOLERANCE x the frame size are one node; a node (a member
 # end or a support / load / probe point) on the inside of another member splits it there (a T joint, an interior
@@ -45,6 +46,7 @@ from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
 from .line_dynamics import LineFrequencyResponse, prestressed_stiffness
 from .line_settlement import settled_displacement, static_only
 from .line_thermal import EXPANSION_ARRAYS, TEMPERATURE_SLOT, LineTemperature, end_vectors, material_cells
+from .load_path import LoadPathFollowing
 from .materials import LOSS_ARRAYS
 from .plate_shell_dynamics import (check_structure_poisson, checked_rayleigh, equilibrated_superlu, pivot_ratio,
                                    validated_check)
@@ -344,7 +346,7 @@ def section_forces(ends, q_local, x) -> np.ndarray:
                      -ends[:, 5] + x * ends[:, 1] + 0.5 * q_y * x * x], axis=1)
 
 
-class FramePhysics(LineFrequencyResponse, PhysicsSolver):
+class FramePhysics(LineFrequencyResponse, LoadPathFollowing, PhysicsSolver):
     """Frame on a 2D (plane) or 3D (space) Cartesian tensor model (module header). Members, supports and loads come
     from the features; youngs_modulus, poisson_ratio (G = E / (2 (1 + nu))) and rho are read per element at its
     midpoint cell."""
@@ -414,12 +416,14 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
         self._members = []
         self._groups = {}        # member / member_table feature name -> member names
         self._supports = []
-        self._nodal_loads = []   # (points, values (6 callables))
-        self._distributed = []   # (member names or None = every member, q (3,) [N/m], factor(t))
-        self._self_weight = []   # (g (3,) [m/s^2], factor(t))
+        # loads, each with `constant` last: not scaled by a load path but part of the state it starts from
+        self._nodal_loads = []   # (points, values (6 callables), constant)
+        self._distributed = []   # (member names or None = every member, q (3,) [N/m], factor(t), constant)
+        self._self_weight = []   # (g (3,) [m/s^2], factor(t), constant)
         self._thermal_loads = []   # (member names or None = every member, (dT, g_y, g_z), factor(t))
         self.temperature = LineTemperature()
         self.probes = []         # (FieldProbe, FramePoint)
+        self._probe_names = []   # their feature names
         self.eigen_solve = None
         self.selected_resonance = None
         self.buckling_solve = None
@@ -438,6 +442,7 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
         self.finalize_notes = []
         self._clear_response()
         self._harmonic_system = None   # frequency_response.HarmonicSystem of the running sweep
+        self._prepare_load_path()
         self._large = None             # frame_large_rotation.LargeRotation of the assembled frame (large_rotation)
 
     def finalize(self) -> None:
@@ -500,6 +505,7 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
             return {}
         return {'shown': self._shown_u.copy(), 'factor': self._shown_factor, 'loads': self._shown_loads.copy(),
                 'u': self._u.copy(), 'v': self._v.copy(), 'reaction': self._reaction.copy(), 'time': self.time,
+                'large_shown': self._large is not None and self._large.shown_only,
                 'large_rotation': None if self._large is None else self._large.accepted,
                 'frequency': self._shown_frequency,
                 'imaginary': None if self._shown_imaginary is None else self._shown_imaginary.copy()}
@@ -510,7 +516,7 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
         self._u, self._v, self._reaction = state['u'].copy(), state['v'].copy(), state['reaction'].copy()
         self.time = state['time']
         if self._large is not None:
-            self._large.accepted = state['large_rotation']
+            self._large.accepted, self._large.shown_only = state['large_rotation'], state['large_shown']
         self._show(state['shown'], state['time'], state['factor'], state['loads'], state['imaginary'],
                    state['frequency'])
 
@@ -611,17 +617,18 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
             raise ValueError(f"{self._label()}: '{name}': plane frame points lie at z = 0")
         return points
 
-    def add_nodal_load(self, name, points, values) -> None:
+    def add_nodal_load(self, name, points, values, constant=False) -> None:
         """Forces (F_x, F_y, F_z) [N] and moments (M_x, M_y, M_z) [N m] (callables of t or numbers) at the nodes of
-        points; a point inside a member becomes a node."""
+        points; a point inside a member becomes a node. constant (every load): held while a load path scales the
+        others."""
         values = tuple(_callable(value) for value in values)
         if len(values) != 6:
             raise ValueError(f'{self._label()}: a nodal load takes six values (F_x, F_y, F_z, M_x, M_y, M_z)')
         self._check_components(f"nodal_load '{name}'", values, FORCE_NAMES)
-        self._nodal_loads.append((self._points(name, points), values))
+        self._nodal_loads.append((self._points(name, points), values, bool(constant)))
         self._dirty = True
 
-    def add_member_load(self, members, q, factor) -> None:
+    def add_member_load(self, members, q, factor, constant=False) -> None:
         """Uniform load per length q (3,) [N/m] along global x, y, z on the members named (None = every member) times
         factor(t)."""
         q = np.asarray([float(value) for value in q], dtype=np.float64)
@@ -629,7 +636,7 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
             raise ValueError(f'{self._label()}: a member load needs three finite components (q_x, q_y, q_z)')
         if not self.space and q[2] != 0.0:
             raise ValueError(f'{self._label()}: q_z = {q[2]!r} is out of the plane of a plane frame')
-        self._distributed.append((None if members is None else tuple(members), q, _callable(factor)))
+        self._distributed.append((None if members is None else tuple(members), q, _callable(factor), bool(constant)))
         self._dirty = True
 
     def add_thermal_load(self, members, change, gradient_y, gradient_z, factor) -> None:
@@ -644,22 +651,24 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
         self._thermal_loads.append((None if members is None else tuple(members), values, _callable(factor)))
         self._dirty = True
 
-    def add_self_weight(self, gravity, factor) -> None:
+    def add_self_weight(self, gravity, factor, constant=False) -> None:
         """rho A g per length on every member (g (3,) [m/s^2]) times factor(t)."""
         gravity = np.asarray([float(value) for value in gravity], dtype=np.float64)
         if gravity.shape != (3,) or not np.all(np.isfinite(gravity)) or not np.any(gravity != 0.0):
             raise ValueError(f'{self._label()}: self_weight needs a finite, nonzero gravity vector')
         if not self.space and gravity[2] != 0.0:
             raise ValueError(f'{self._label()}: g_z = {gravity[2]!r} is out of the plane of a plane frame')
-        self._self_weight.append((gravity, _callable(factor)))
+        self._self_weight.append((gravity, _callable(factor), bool(constant)))
         self._dirty = True
 
-    def add_probe(self, label, position, component) -> FieldProbe:
+    def add_probe(self, label, position, component, name='') -> FieldProbe:
+        """A node's value per solve or time step; name: the feature's, under which a load path lists it."""
         if component not in PROBE_COMPONENTS:
             raise ValueError(f"frame probe component {component!r} is not one of {', '.join(PROBE_COMPONENTS)}")
         point = FramePoint(str(label), self._points(label, [(label, position)])[0][1])
         probe = FieldProbe(0, 0, component)
         self.probes.append((probe, point))
+        self._probe_names.append(name or f'probe_{len(self.probes)}')
         self._dirty = True
         return probe
 
@@ -675,7 +684,7 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
     def _split_points(self) -> list:
         """(label, (3,)) of every support, load and probe point (each becomes a node)."""
         points = [point for support in self._supports for point in support.points]
-        points += [point for load_points, _ in self._nodal_loads for point in load_points]
+        points += [point for load_points, _, _ in self._nodal_loads for point in load_points]
         points += [(point.label, point.position) for _, point in self.probes + self.frequency_probes]
         return points
 
@@ -940,9 +949,9 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
     def _assemble_loads(self):
         """(unit vector (n_dofs,), q per element (m, 3) global or None, value(t)) terms of every mechanical load; the
         thermal loads go to self.temperature."""
-        terms = []
+        terms, constants = [], []   # self._constant_terms: per term, constant
         per_node = self.per_node
-        for points, values in self._nodal_loads:
+        for points, values, constant in self._nodal_loads:
             for position_index, component in enumerate(self.components):
                 unit = np.zeros(self.n_dofs)
                 dofs = np.array([self._node_of(position) for _, position in points]) * per_node + position_index
@@ -951,15 +960,18 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
                     raise ValueError(f'{self._label()}: a nodal moment {FORCE_NAMES[component]} acts on a node joined '
                                      'only by truss members or pinned ends, which carries no moment (a mechanism)')
                 terms.append((unit, None, values[component]))
-        for names, q, factor in self._distributed:
+                constants.append(constant)
+        for names, q, factor, constant in self._distributed:
             loads = np.where(self._chosen_elements(names)[:, None], q, 0.0)
             terms.append((self._load_vector(loads), loads, factor))
-        for gravity, factor in self._self_weight:
+            constants.append(constant)
+        for gravity, factor, constant in self._self_weight:
             if np.any(~(self.rho > 0.0)):
                 raise ValueError(f'{self._label()}: self_weight needs rho > 0 on every member')
             loads = (self.rho * self.sections['area'])[:, None] * gravity
             terms.append((self._load_vector(loads), loads, factor))
-        self._load_terms = terms
+            constants.append(constant)
+        self._load_terms, self._constant_terms = terms, constants
         beam = ~self.element_truss
         self.temperature.bind(self._element_expansion(), self.youngs * self.sections['area'],
                               beam * self.youngs * self.sections['second_moment_y'],
@@ -1125,6 +1137,70 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
             raise ValueError(f'{self._label()}: a support prescribes the rotation of a node joined only by truss '
                              'members or pinned ends, which nothing would feel')
         return settled + self._solve(self._static_factor, loads - self.stiffness @ settled)
+
+    # --- load path (load_path.LoadPathFollowing) ------------------------------------
+
+    def _path_loads(self, constant) -> tuple:
+        """(nodal loads over the unknowns, element loads (m, 6)) at t = 0 of the constant loads, with every temperature,
+        or of the others."""
+        nodal, elements = np.zeros(self._large.n_dofs), np.zeros((self.n_elements, 6))
+        for (unit, element_q, value), fixed in zip(self._load_terms, self._constant_terms):
+            if fixed == constant:
+                if element_q is None:
+                    nodal[:self.n_dofs] += float(value(0.0)) * unit
+                else:
+                    elements[:, :3] += float(value(0.0)) * element_q
+        thermal = self.temperature.resultants(0.0) if constant else None
+        if thermal is not None:
+            elements[:, 3:] = thermal
+        return nodal, elements
+
+    def _path_start(self) -> tuple:
+        if not self.large_rotation:
+            raise ValueError(f'{self._label()}: a load path needs large_rotation (without it the deflection is '
+                             'proportional to the load)')
+        if self._dirty:
+            self._assemble()
+        constant, live = self._path_loads(True), self._path_loads(False)
+        self._large.shown_only = True   # from the unloaded frame
+        self._large.solve(*constant)
+        self.n_static_solves += 1
+        turning = np.zeros(self._large.n_dofs, dtype=bool)   # unknowns on which a moment makes the tangent unsymmetric
+        if self.space:
+            turning.reshape(-1, 6)[:, 3:] = True
+        moments = turning & self._large.free_mask & ((constant[0] != 0.0) | (live[0] != 0.0))
+        return self._large, constant, live, not np.any(moments)
+
+    def _path_weight(self) -> np.ndarray:
+        """Share of the members' length per translation, x the squared radius of gyration per rotation."""
+        section = self.sections
+        bending = section['second_moment_z'] + (section['second_moment_y'] if self.space else 0.0)
+        share = np.repeat((0.5 * self.lengths / self.lengths.sum())[:, None], 2 * self.per_node, axis=1)
+        turning = np.tile([component >= 3 for component in self.components], 2)
+        share[:, turning] *= (bending / section['area'])[:, None]
+        return np.bincount(self._large.dofs.ravel(), weights=share.ravel(), minlength=self._large.n_dofs)
+
+    def _show_path_state(self, u, loads, reaction, load_factor) -> None:
+        self._u, self._reaction = u[:self.n_dofs].copy(), reaction[:self.n_dofs]
+        self._solved = True
+        self.selected_resonance = self.selected_buckling_mode = None
+        self._show(self._u, 0.0, None, loads[1])
+
+    def _path_reactions(self) -> dict:
+        forces = {support.name: sum(self._support_forces(support, node, self._u, self._reaction)
+                                    for node in support.nodes) for support in self._supports}
+        return {name: dict(zip(self.force_columns, (float(value) for value in total)))
+                for name, total in forces.items()}
+
+    def _largest_displacement(self) -> float:
+        return float(np.linalg.norm(self.nodal_displacements()[:, :3], axis=1).max())
+
+    def _probe_values(self) -> dict:
+        return {name: self.node_value(self._node_of(point.position), probe.field_component)
+                for name, (probe, point) in zip(self._probe_names, self.probes)}
+
+    def _probe_unit(self, name) -> str:
+        return FIELD_INFOS[self.probes[self._probe_names.index(name)][0].field_component].unit
 
     def _refuse_large_rotation(self, what):
         if self.large_rotation:
@@ -1347,7 +1423,7 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
         self._shown_loads = np.array(loads, dtype=np.float64)
         self._shown_factor = factor
         self._shown_time = t
-        self._outputs = None
+        self._outputs = self.selected_path_point = None
 
     def nodal_displacements(self, displacement=None) -> np.ndarray:
         """(n_nodes, 6) global (u_x, u_y, u_z, theta_x, theta_y, theta_z) of the shown state (or `displacement`)."""
@@ -1488,6 +1564,8 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
         return rows
 
     def time_label(self):
+        if self.selected_path_point is not None:
+            return self.path_label()
         if self.selected_resonance is not None:
             resonance = self.eigen_solve.resonances[self.selected_resonance - 1]
             return f'resonance {self.selected_resonance}: {resonance.text()}'

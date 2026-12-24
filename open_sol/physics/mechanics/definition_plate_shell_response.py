@@ -23,12 +23,12 @@ LOSS_FACTOR_PARAM = replace(
         'by it. Used by the frequency response study.')
 LOSS_SCHEMA = {'mechanical_loss_factor': OPTIONAL_LOSS_SCHEMA['mechanical_loss_factor']}
 CONSTANT_LOAD_PARAM = Param(
-    'constant_load', 'bool', False, label='Constant load (frequency response)',
+    'constant_load', 'bool', False, label='Constant load',
     help='frequency_response study: the load does not vibrate; it only shapes and prestresses the shell about which '
-         'the other loads drive the vibration (needs prestressed_modes or large_deflection). The other studies ignore '
-         'the switch.',
-    tip='Tick for a load that stays constant while the others vibrate, such as weight or an overpressure. Only used by '
-        'the frequency response study.')
+         'the other loads drive the vibration (needs prestressed_modes or large_deflection). load_path study: the load '
+         'acts in full from the start, the load factor scales only the others. The other studies ignore the switch.',
+    tip='Tick for a load that stays constant while the others vibrate or grow, such as weight or an overpressure. Only '
+        'used by the frequency response and load path studies.')
 _RATE_UNIT = 'm/s^2'
 
 
