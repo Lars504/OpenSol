@@ -251,7 +251,10 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 ## Error indicators (`indicators.py`)
 - eta^2 per element (float64), energy-norm weighted like the tensor A2 hooks (1 / c, 0 where c is 0); hooks: grep
   `def error_indicator`. `edge_sides` / `add_edge_terms` / `lagrange_at` / `nedelec_at` are shared by em (fem_fdfd,
-  fem_modes), magnetic and membrane bending_fem: a change to the side / normal / edge-sign conventions touches them.
+  fem_modes), magnetic, membrane bending_fem and the solids: a change to the side / normal / edge-sign conventions
+  touches them. Tetrahedron faces: `indicators3d.face_sides` (same fields as EdgeSides, `add_edge_terms` takes both).
+  `split_sides(sides, cut)` turns shared facets into two one-sided ones where the dofs are doubled (interface layers,
+  cracks): without it the jump of the two bodies counts.
 
 ## Tetrahedra (host numpy, scipy inside functions)
 - The 2D modules stay 2D (no dimension switches); dimension-free pieces are imported by the 3D ones (assembly3d

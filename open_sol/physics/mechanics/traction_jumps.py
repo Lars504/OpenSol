@@ -214,7 +214,8 @@ def traction_indicator(dofs, solid, compliance, traction, known, held, split=Non
     """eta^2 per mesh element (float64 (n_elements,), 0 off `solid`; module header). dofs: the solid's Lagrange map (3D:
     the full mesh's); compliance (n_elements,) 1 / c_K; traction(sides, side, rows) -> (k, q, d) of the elements on
     `side` on the normals out of side 0; known: KnownTractions; held (n_dofs, d) bool on the map; split: the system's
-    interface_split (None without); axisymmetric: ring weights 2 pi r; periodic_axes (2D): axes whose sides move alike."""
+    interface_split (None without); axisymmetric: ring weights 2 pi r; periodic_axes (2D): axes whose
+    sides move alike."""
     mesh, volumetric = dofs.mesh, _dimension(dofs) == 3
     solid = np.asarray(solid, dtype=bool)
     eta_squared = np.zeros(mesh.n_elements)
