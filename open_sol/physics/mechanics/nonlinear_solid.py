@@ -704,6 +704,7 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Physi
             if self.contacts:
                 self._bind_contacts()
                 self._contacts_rebound()
+        self._load_time = t   # error_indicator: the loads and obstacles of the shown state
         for index in range(self.load_steps):
             self._march(index / self.load_steps, (index + 1) / self.load_steps, 0,
                         lambda start, end: self._load_increment(t, start, end))
@@ -985,6 +986,12 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Physi
         self._outputs = None
 
     # --- outputs -------------------------------------------------------------------
+
+    def error_indicator(self):
+        """eta^2 per mesh element of the committed state for mesh refinement (solid_indicators: jumps of the nominal
+        traction over edges, 3D: faces); ValueError before a solve."""
+        from .solid_indicators import nonlinear_solid_indicator
+        return nonlinear_solid_indicator(self)
 
     def _ensure_outputs(self) -> dict:
         """{output name: host values}: nodal ones on the full-mesh dof map, element ones per mesh element (0 off the

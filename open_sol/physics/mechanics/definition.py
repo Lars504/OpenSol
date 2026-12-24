@@ -2861,6 +2861,7 @@ def _selftest_cases(registry):
     from .selftests_brillouin_tensor import BRILLOUIN_TENSOR_CASES
     from .selftests_buckling import BUCKLING_CASES
     from .selftests_electrostatic_bias import ELECTROSTATIC_BIAS_CASES
+    from .selftests_error_indicators import ERROR_INDICATOR_CASES
     from .selftests_fracture import FRACTURE_CASES
     from .selftests_interface_layers import INTERFACE_LAYER_CASES
     from .selftests_modal_response import FRAME_MODAL_CASES_2D
@@ -2881,6 +2882,7 @@ def _selftest_cases(registry):
             + STRESS_MEASURE_CASES
             + ELECTROSTATIC_BIAS_CASES
             + INTERFACE_LAYER_CASES
+            + ERROR_INDICATOR_CASES
             + FRACTURE_CASES
             + FRAME_MODAL_CASES_2D
             + PROCESS_STEP_CASES_2D

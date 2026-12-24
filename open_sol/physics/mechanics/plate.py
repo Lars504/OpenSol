@@ -902,6 +902,12 @@ class MindlinPlatePhysics(FrequencyResponse, PhysicsSolver):
             self._outputs = outputs
         return self._outputs
 
+    def error_indicator(self):
+        """eta^2 per mesh element of the shown state for mesh refinement (section_jumps: jumps of the edge moment and
+        shear force); ValueError for a mode shape or without a solve."""
+        from .section_jumps import plate_indicator
+        return plate_indicator(self)
+
     # --- layered sections ---------------------------------------------------------
 
     def section_state(self) -> tuple:

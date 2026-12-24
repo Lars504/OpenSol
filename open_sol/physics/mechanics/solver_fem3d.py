@@ -1002,6 +1002,12 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
                                'vibration mode first')
         return self._electrode_values[electrode.name]
 
+    def error_indicator(self):
+        """eta^2 per tetrahedron of the last static solve for mesh refinement (solid_indicators: traction jumps over the
+        faces); ValueError without a static solve or with what it does not know."""
+        from .solid_indicators import tetrahedron_indicator
+        return tetrahedron_indicator(self)
+
     # --- eigenfrequency study hooks -------------------------------------------
 
     def solve_eigenfrequencies(self, n_resonances):

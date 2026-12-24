@@ -1,8 +1,9 @@
 """Error indicators on triangle meshes: eta^2 per element of a scalar Lagrange solution (element
 residual + Kelly edge jumps of the normal flux C grad u . n, energy-norm weighted, P1 / P2) and the edge sampling of
-both sides of an edge that the em_modes jumps (tangential H, normal D) share. Host numpy."""
+both sides of an edge that the em_modes jumps (tangential H, normal D), the solids, plate and shell share (tetrahedra:
+indicators3d.FaceSides, the same interface). Host numpy."""
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -47,8 +48,19 @@ class EdgeSides:
     lengths: np.ndarray      # (k,) [m]
 
     @property
+    def facets(self) -> np.ndarray:
+        """The mesh facets (edges) sampled: the dimension-free name of FaceSides too."""
+        return self.edges
+
+    @property
     def two_sided(self) -> np.ndarray:
         return self.elements[:, 1] >= 0
+
+    def trace_values(self, order, nodal) -> np.ndarray:
+        """(k, q, ...) values at the points of P1 / P2 trace node values (k, 2 | 3, ...) (lower node, higher node, edge:
+        interface_layers.facet_trace_dofs)."""
+        from .interface_layers import trace_basis
+        return np.einsum('qn,kn...->kq...', trace_basis(order, np.asarray(self.t))[0], nodal)
 
     def reference_points(self, side, rows=None) -> np.ndarray:
         """(k, q, 2) reference points of the sample points in the element of `side` (0 / 1) of the rows (None = all;
@@ -95,6 +107,28 @@ def edge_sides(mesh, edges, inside, geometry_order=2, degree=EDGE_DEGREE) -> Edg
                      normals=normals, lengths=weights.sum(axis=1))
 
 
+def split_sides(sides, cut):
+    """EdgeSides / FaceSides with the two-sided rows under the bool mask `cut` replaced by two one-sided rows, each with
+    the normal out of its own element: facets across which the field may jump (interface layers, cracks). The other
+    rows keep their order and come first."""
+    cut = np.asarray(cut, dtype=bool) & sides.two_sided
+    if not cut.any():
+        return sides
+    kept, torn = np.flatnonzero(~cut), np.flatnonzero(cut)
+    result = sides.select(np.concatenate([kept, torn, torn]))   # fancy indexing: fresh arrays
+    first, second = slice(kept.size, kept.size + torn.size), slice(kept.size + torn.size, None)
+    columns = {}
+    for name, missing in (('elements', -1), ('local', -1), ('signs', 0)):
+        values = getattr(result, name, None)
+        if values is not None:
+            values[second, 0] = values[second, 1]
+            values[first, 1] = values[second, 1] = missing
+            columns[name] = values
+    normals = np.array(result.normals)
+    normals[second] *= -1.0
+    return replace(result, normals=normals, **columns)
+
+
 def lagrange_at(dofs, coefficients, elements, reference_points) -> tuple:
     """(values (k, q), physical gradients (k, q, 2)) of a Lagrange field (coefficients in the DofMap's numbering, real or
     complex) at per-element reference points (k, q, 2) of mesh elements (k,) of the map."""
@@ -126,9 +160,9 @@ def nedelec_at(dofs, coefficients, elements, reference_points) -> tuple:
 
 
 def add_edge_terms(eta_squared, sides, terms, compliance=None) -> None:
-    """eta_squared (n_elements,) += h_E x share x compliance x terms per edge (terms (k,) = int_E |jump|^2 ds, or (k, 2)
-    per side), share 1/2 to each side of a two-sided edge, 1 to a one-sided one; compliance None = 1, else per
-    element."""
+    """eta_squared (n_elements,) += h_E x share x compliance x terms per edge or face (sides: EdgeSides or
+    indicators3d.FaceSides; terms (k,) = int_E |jump|^2 ds, or (k, 2) per side), share 1/2 to each side of a two-sided
+    edge, 1 to a one-sided one; compliance None = 1, else per element."""
     terms = np.asarray(terms, dtype=np.float64)
     two_sided = sides.two_sided
     for side in (0, 1):
