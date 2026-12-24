@@ -796,9 +796,12 @@ templates, describe. Current state, no changelog.
   elements of element meshes (`_built_counts`: their estimate is a size integral). Indicators: the solver's
   `solver_hooks.ErrorIndicatorSolver` hook (grep `def error_indicator`; triangles: fem sub file "Error indicators"),
   else `core.error_indicators` on `PhysicsType.indicator_fields`. Known gap: an FDFD TFSF plane wave's outline jump
-  is flagged as error. 3D 'adaptive': gmsh tetrahedra only (`mesh_refinement.adaptive_mesh_problem`, the one rule of
-  validate and `_setup`), new size points per level (gmsh3d turns many into one background view); the indicator is the
-  solver hook (em_fdfd_3d: `fem_indicator3d`, every column of the last driven frequency). Stop rule: the target and /
+  is flagged as error. 3D 'adaptive': gmsh tetrahedra get new size points per level (gmsh3d turns many into one
+  background view); builtin tetrahedra and tensor meshes get axis bands (`builtin_cell_parts` sums the elements' eta^2
+  per grid cell; a cylindrical sector: r and z only); swept prisms are refused (`mesh_refinement.adaptive_mesh_problem`,
+  the one rule of validate and `_setup`). A band refines whole slabs, so with its margin of 2 cells a coarse 3D grid
+  (< ~15 cells per axis) grows by more than `growth` even for one marked cell. A 3D tensor heat / diffusion physics has
+  no indicator (warning, it does not steer). Stop rule: the target and /
   or `AdaptationSpec.delta_s` (max |delta S| between levels of every `solver_hooks.ScatteringSolver`, frequencies
   matched; ignored with a warning when level 0 has no S matrices); rows carry delta_s and indicator_total (raw eta^2
   sum of the level, before the per-physics scaling).

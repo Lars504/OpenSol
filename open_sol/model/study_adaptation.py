@@ -1,6 +1,6 @@
 """Mesh refinement levels of one study (S7.7, StudySpec.adaptation): build and run the study per level, error
 indicator, stop rule (target derived value and / or the HFSS-style max |delta S| of S-matrix solvers), the next level's
-meshes ('adaptive' tensor bands / triangle and gmsh tetrahedron size points, or the 'uniform' sequence) and the
+meshes ('adaptive' axis bands / triangle and gmsh tetrahedron size points, or the 'uniform' sequence) and the
 convergence report (summary 'convergence', convergence.json) with a Richardson estimate over the last three levels."""
 import math
 from dataclasses import dataclass, replace
@@ -165,13 +165,11 @@ def _setup(spec, registry):
     parameters = evaluate_parameters(spec.parameters)
     meshes = list(adaptation.meshes) or [mesh_spec.name for mesh_spec in spec.used_meshes()]
     if adaptation.method == 'adaptive':
-        if spec.dimensions == 3:   # gmsh tetrahedra only (mesh_refinement module header)
-            for name in meshes:
-                problem = adaptive_mesh_problem(spec, spec.mesh_by_name(name), parameters)
-                if problem:
-                    raise ValueError(problem)
-        else:
-            refined_axes(spec, parameters)
+        for name in meshes:   # 3D swept prisms refused (mesh_refinement module header)
+            problem = adaptive_mesh_problem(spec, spec.mesh_by_name(name), parameters)
+            if problem:
+                raise ValueError(problem)
+        refined_axes(spec, parameters)   # evaluates the domain map
     return _Setup(adaptation, parameters, meshes, spec.dimensions)
 
 
@@ -296,7 +294,7 @@ def _memory_problem(spec, memory):
 
 # ---- error indicator ----
 def mesh_indicator(session, spec, mesh_name, estimate, registry, emit, totals=None):
-    """eta^2 of one mesh, tensor: parts (2, *window shape), triangles / tetrahedra: per element (n_elements,) of the
+    """eta^2 of one mesh, tensor: parts (n_axes, *window shape) (2 axes, 3 in 3D), triangles / tetrahedra: per element (n_elements,) of the
     built mesh; per physics on it its solver's error_indicator() (optional hook, same layout; the only source on element
     meshes) or the interpolation indicator of its PhysicsType.indicator_fields (() = the primary output field),
     each physics scaled to a unit total; a physics that gives none is skipped (warning). totals (a dict): the raw sum
@@ -305,7 +303,7 @@ def mesh_indicator(session, spec, mesh_name, estimate, registry, emit, totals=No
         widths, shape = None, (session.domains[mesh_name].mesh.n_elements,)
     else:
         widths = window_widths(estimate)
-        shape = (2,) + tuple(axis_widths.size for axis_widths in widths)
+        shape = (len(widths),) + tuple(axis_widths.size for axis_widths in widths)
     parts = np.zeros(shape)
     for physics_spec in spec.physics_on(mesh_name):
         solver = session.physics.get(physics_spec.name)
@@ -350,8 +348,9 @@ def _physics_indicator(session, solver, physics_spec, registry, estimate, widths
         else:   # a state field: full grid -> window
             sides = estimate.npml_sides
             state = to_host(solver.state()[component])
-            values = np.asarray(state)[sides.get('x_lo', 0):state.shape[0] - sides.get('x_hi', 0),
-                                       sides.get('y_lo', 0):state.shape[1] - sides.get('y_hi', 0)]
+            values = np.asarray(state)[tuple(
+                slice(sides.get(f'{axis}_lo', 0), size - sides.get(f'{axis}_hi', 0))
+                for axis, size in zip('xyz', state.shape))]
         values = np.asarray(values, dtype=np.float64)
         if values.shape != shape[1:]:
             raise ValueError(f'field {component} has shape {values.shape}, the mesh window {shape[1:]}')
