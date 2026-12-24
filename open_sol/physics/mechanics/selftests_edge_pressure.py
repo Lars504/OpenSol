@@ -89,9 +89,78 @@ def _strip_spec(kind):
                   {'discretization': 'linear'}, StudySpec(type=STATIONARY_STUDY), kind=kind)
 
 
+# Outlines cut by a mirror plane or the axis: a disc in a clamped block under a traction on its outline, half against
+# full; a disc (sphere) held on its outline under a body force b along y (z): with a guess u = c (R^2 - r^2) e the
+# Navier equation gives c = b / (2 lambda + 6 mu), sphere b / (2 lambda + 8 mu); held on the cut too, its centre
+# would stay at 0.
+_DISC, _BLOCK = 4.0 * _MM, (10.0 * _MM, 16.0 * _MM)   # radius; half width and height of the block
+_SHEAR, _BODY_FORCE = 50e6, 1e10                      # Pa on the outline, N/m^3
+_CUT_CELL = 2.0 * _MM
+_CUT_TOLERANCE, _CENTRE_TOLERANCE = 1e-3, 1e-5        # discretisation (the solution of the discs is quadratic)
+
+
+def _disc_block_spec(full):
+    """The load stands before the mirror plane in the feature list: the outline is cut whatever the order."""
+    centre = _BLOCK[0] if full else 0.0
+    features = [FeatureSpec('drag', 'boundary_load', ['disc'], {'t_x': 0.0, 't_y': _SHEAR}),
+                FeatureSpec('floor', 'fixed', ['y_lo'])]
+    if not full:
+        features.append(FeatureSpec('mirror', 'symmetry', ['x_lo']))
+    features += [FeatureSpec(name, 'solid_probe', [name], {'component': 'u_y'}) for name in ('middle', 'above')]
+    geometry = [GeometrySpec('disc', 'circle', {'cx': centre, 'cy': 0.5 * _BLOCK[1], 'r': _DISC})]
+    geometry += [GeometrySpec(name, 'point', {'x': centre, 'y': height * _BLOCK[1]})
+                 for name, height in (('middle', 0.5), ('above', 0.9))]
+    return _model('disc dragged in a block', (_BLOCK[0] * (2.0 if full else 1.0), _BLOCK[1]), geometry,
+                  [MaterialSpec('block', properties=_elastic(*_ELASTIC), selection=['all'])], features, _CUT_CELL, {},
+                  StudySpec(type=STATIONARY_STUDY))
+
+
+def _held_disc_spec(sphere):
+    features = [FeatureSpec('rim', 'fixed', ['disc']),
+                FeatureSpec('weight', 'body_force', ['disc'], {'f_x': 0.0, 'f_y': _BODY_FORCE}),
+                FeatureSpec('centre', 'solid_probe', ['centre'], {'component': 'u_y'})]
+    if not sphere:
+        features.append(FeatureSpec('mirror', 'symmetry', ['x_lo']))
+    return _model('half disc held on its outline', (1.5 * _DISC, 3.0 * _DISC),
+                  [GeometrySpec('disc', 'circle', {'cx': 0.0, 'cy': 1.5 * _DISC, 'r': _DISC}),
+                   GeometrySpec('centre', 'point', {'x': 0.0, 'y': 1.5 * _DISC})],
+                  [MaterialSpec('body', properties=_elastic(*_ELASTIC), selection=['disc'])], features, 0.5 * _DISC,
+                  {'geometry': 'axisymmetric'} if sphere else {}, StudySpec(type=STATIONARY_STUDY))
+
+
+def _check_cut_outlines(checks, results_by_name):
+    from ...model.builder import ModelError, build
+    half, full = results_by_name['half_block'], results_by_name['full_block']
+    force = _SHEAR * math.pi * _DISC
+    checks.add_relative('half block: force on the outline', _reaction(half, 'floor')[1], -force, _LAME_TOLERANCE)
+    checks.add_relative('full block: force on the outline', _reaction(full, 'floor')[1], -2.0 * force, _LAME_TOLERANCE)
+    for name in ('middle', 'above'):
+        checks.add_relative(f'half block: u_y {name} as in the full block', last_value(half, _SOLID, name),
+                            last_value(full, _SOLID, name), _CUT_TOLERANCE)
+    youngs, nu = _ELASTIC
+    lame_lambda, mu = youngs * nu / ((1.0 + nu) * (1.0 - 2.0 * nu)), youngs / (2.0 * (1.0 + nu))
+    for run, factor in (('held_disc', 6.0), ('held_sphere', 8.0)):
+        checks.add_relative(f'{run}: u at the centre, on the cut', last_value(results_by_name[run], _SOLID, 'centre'),
+                            _BODY_FORCE * _DISC ** 2 / (2.0 * lame_lambda + factor * mu), _CENTRE_TOLERANCE)
+    side = 2.0 * _DISC
+    message = ''
+    try:
+        build(_model('outline on mirror planes only', (side, side),
+                     [GeometrySpec('body', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': side, 'y1': side})],
+                     [MaterialSpec('body', properties=_elastic(*_ELASTIC), selection=['body'])],
+                     [FeatureSpec('drag', 'boundary_load', ['body'], {'t_y': _SHEAR}),
+                      FeatureSpec('mirror', 'symmetry', ['x_lo', 'x_hi', 'y_lo', 'y_hi'])], side, {},
+                     StudySpec(type=STATIONARY_STUDY)), log=lambda level, text: None).close()
+    except ModelError as error:
+        message = str(error)
+    checks.add('an outline on mirror planes only is refused', 'has no edge to act on' in message, message)
+
+
 def _specs():
     return {'cylinder': _lame_spec(False), 'sphere': _lame_spec(True), 'strip': _strip_spec(TRIANGLE_MESH),
-            'strip_cells': _strip_spec(TENSOR_MESH)}
+            'strip_cells': _strip_spec(TENSOR_MESH), 'half_block': _disc_block_spec(False),
+            'full_block': _disc_block_spec(True), 'held_disc': _held_disc_spec(False),
+            'held_sphere': _held_disc_spec(True)}
 
 
 def _wall_displacement(sphere):
@@ -143,6 +212,7 @@ def _check(results_by_name):
     checks.add('a rectangular-cell mesh refuses outlines',
                sum('needs a triangle mesh' in text for text in messages) == 3,
                messages)
+    _check_cut_outlines(checks, results_by_name)
     return checks.result()
 
 
@@ -159,6 +229,10 @@ EDGE_PRESSURE_CASES = (
                      'held and pressed on the outlines of void end pieces, and the same strip on rectangular cells '
                      f'pressed on outer faces: uniform stresses ({10.0 * _EXACT:g}) and reaction ({_EXACT:g}); the '
                      'pressure on a solid insert acts only where it borders the void. '
-                     'Objects on rectangular cells are refused. error = number of failed sub-checks, tolerance 0.'),
+                     'Objects on rectangular cells are refused. The outline of a disc cut by a mirror plane or the '
+                     'axis acts on its surface only: half of a clamped block with a dragged disc against the full one '
+                     f'(force {_LAME_TOLERANCE:g}, displacement {_CUT_TOLERANCE:g}); the centre of a disc and a sphere '
+                     f'held on the outline under a body force, closed form ({_CENTRE_TOLERANCE:g}). '
+                     'error = number of failed sub-checks, tolerance 0.'),
         specs=_specs, check=_check, max_wall_time=60.0),
 )

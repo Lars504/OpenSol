@@ -12,9 +12,10 @@ from ...fem.mesh import side_members
 _SIDE_TOLERANCE = 1e-9   # of the mesh extent: a node on a periodic side
 
 
-def surface_edges(solver, edges) -> np.ndarray:
+def surface_edges(solver, edges, mirror_faces=()) -> np.ndarray:
     """The edges of an object's outline a load or support may act on: those beside a window element (not inside an
-    absorbing ring) and off the periodic sides of the solid, where the outline is a cut through the repeated body."""
+    absorbing ring) and off every cut through the body: the model's mirror planes (outer faces `mirror_faces`), the
+    axis r = 0 and the periodic sides. The other outer faces are surface. ValueError when none is left."""
     mesh = solver.domain.mesh
     edges = np.asarray(edges, dtype=np.int64)
     first, second = side_members(mesh.edge_elements[edges], solver._window_elements)
@@ -25,6 +26,13 @@ def surface_edges(solver, edges) -> np.ndarray:
         slack = _SIDE_TOLERANCE * (high[axis] - low[axis])
         for side in (low[axis], high[axis]):
             keep &= ~(np.abs(ends - side) <= slack).all(axis=1)
+    for face in {*mirror_faces, *(('x_lo',) if solver.axisymmetric else ())}:
+        keep &= ~np.isin(edges, solver.system.face_edges(face))
+    if not keep.any():
+        raise ValueError(f'{solver._label()}: a load or support on objects has no edge to act on: their whole outline '
+                         'lies on mirror planes, the axis, periodic sides or in an absorbing layer, where the drawn '
+                         'part is cut and has no surface. Select an outer face or an object with an outline inside '
+                         'the window')
     return edges[keep]
 
 

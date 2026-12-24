@@ -21,10 +21,10 @@ _LOAD = 1e6                 # Pa
 _EXACT = 1e-12              # indicator / its scale of an exactly represented field (float32 materials cancel out)
 
 
-def _solved(spec):
+def _solved(spec, log=lambda level, message: None):
     """(eta^2 values, solver) of a static solve on the cpu; the session is closed."""
     from ...model.builder import build
-    session = build(spec, log=lambda level, message: None)
+    session = build(spec, log=log)
     try:
         solver = session.sim.physics[spec.physics[0].name]
         solver.step(0.0, math.inf)
@@ -99,6 +99,14 @@ def _check_patch(_results):
     eta, solver = _solved(_rubber_spec('nonlinear_solid_3d', 'linear', radius=1e5 * _SIDE))   # sagitta 1e-5 sides
     checks.add_error('nonlinear_solid_3d: contact with a large sphere',
                      eta.sum() / _scale(solver, _LOAD, 0.5 * _SIDE), 1e-6)
+    for type_name in ('solid_mechanics', 'solid_mechanics_3d'):   # the outline of 'lower' holds the elastic layer
+        spec, warned = _stack_spec(type_name), []
+        spec.physics[0].features.append(FeatureSpec('on_layer', 'boundary_load', ['lower'], {'t_x': _LOAD}))
+        eta, solver = _solved(spec, log=lambda level, message: warned.append(message)
+                              if 'error indicator' in message else None)
+        solver.error_indicator()
+        checks.add(f'{type_name}: a traction on an interface is reported as left out once', len(warned) == 1
+                   and 'a traction on an interface' in warned[0] and np.all(np.isfinite(eta)), warned)
     hole = GeometrySpec('hole', 'rectangle', {'x0': 0.25 * _SIDE, 'y0': 0.25 * _SIDE, 'x1': 0.75 * _SIDE,
                                               'y1': 0.5 * _SIDE})
     spec = _block('block with a hole under pressure all round', 'solid_mechanics', (_SIDE, _SIDE), 0.25 * _SIDE, {}, [
@@ -317,7 +325,8 @@ ERROR_INDICATOR_CASES = (
                     'tension and shear (the four element-mesh solids), a neo-Hookean block between mirror planes '
                     'squeezed by a following pressure and a rigid plane (2D P2, 3D P1 and P2) or a very large '
                     'sphere (1e-6), a block with a hole under pressure all round, a heated strip with periodic '
-                    'sides, a crack whose faces carry the pressure of the uniform state.',
+                    'sides, a crack whose faces carry the pressure of the uniform state. A traction on the '
+                    'interface of the linear solids is reported once as left out.',
         specs=lambda: {}, check=_check_patch),
     SelfTestCase(
         name='solid_indicator_rates',

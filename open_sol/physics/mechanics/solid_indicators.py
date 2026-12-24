@@ -15,7 +15,6 @@ import numpy as np
 
 from ...core.backend import to_host
 from ...core.error_indicators import axis_face_jumps, compliance
-from ...core.model_check import model_check_of
 from ...fem.elasticity3d import VOIGT_PAIRS, _voigt_of_gradient
 from ...fem.indicators3d import lagrange_on_faces
 from . import constitutive
@@ -70,8 +69,10 @@ def tetrahedron_indicator(solver) -> np.ndarray:
         return result
 
     stiffness = (solver._stiffness[:, 0, 0] + solver._stiffness[:, 1, 1] + solver._stiffness[:, 2, 2]) / 3.0
-    return traction_indicator(full, solid, np.where(solid, compliance(stiffness), 0.0), traction, known, system.held,
-                              split=system.interface_split)
+    result = traction_indicator(full, solid, np.where(solid, compliance(stiffness), 0.0), traction, known, system.held,
+                                split=system.interface_split)
+    known.report_left_out(solver)
+    return result
 
 
 # ---- linear, tensor bricks ----
@@ -191,9 +192,5 @@ def nonlinear_solid_indicator(solver) -> np.ndarray:
     held = system.held if volumetric else system.held[dofs.global_ids]
     result = traction_indicator(dofs, solver._solid, _nonlinear_compliance(solver), traction, known, held,
                                 split=system.interface_split, axisymmetric=solver.axisymmetric)
-    if known.left_out:
-        model_check_of(solver.domain).warn(
-            f"{label}: the error indicator leaves out the surfaces of {', '.join(known.left_out)}",
-            'the traction there is not known on the mesh facets: the elements beside them are judged by their other '
-            'edges or faces; give the contact surface its own mesh size', key=(solver.name, 'error indicator'))
+    known.report_left_out(solver)
     return result
