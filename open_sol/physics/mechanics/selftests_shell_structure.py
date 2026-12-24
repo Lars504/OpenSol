@@ -1,4 +1,4 @@
-"""Self-tests of shells of several pieces (shell_patches.py; definition_shell registers them): joined
+"""Self-tests of shells of several pieces (shell_patches.py, shell_ribs.py; definition_shell registers them): joined
 strips, a bracket, a T-section, a closed box, cylindrical pieces, and the refusals."""
 import math
 
@@ -306,6 +306,20 @@ def _half_tube():
         FeatureSpec('gas_two', 'pressure', ['two'], {'pressure': -1e5})], settings={'thickness': _THIN})
 
 
+def _tube_on_plate():
+    """A tube along Z (its seam a joint) welded to a circle drawn in a clamped plate, pulled down at its top."""
+    turn, radius = 0.2 * math.pi, 0.1
+    pieces = {'plate': (0.0, 0.4, 0.0, 0.4), 'tube': (0.5, 0.5 + turn, 0.0, 0.2)}
+    circle = GeometrySpec('ring', 'circle', {'cx': 0.2, 'cy': 0.2, 'r': radius})
+    return _spec('tube on a plate', pieces, turn / 23.5, [
+        _patch('tube', (0.5, 0.0), (0.2 + radius, 0.2, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), surface='cylinder',
+               radius=radius),
+        FeatureSpec('foot', 'joint', ['tube_bottom'], {'outlines': ['ring']}),
+        FeatureSpec('seam', 'joint', ['tube_left', 'tube_right']),
+        _clamp('plate_left', 'plate_right', 'plate_bottom', 'plate_top'),
+        _line_load('pull', 'tube_top', (0.0, 0.0, -1e3))], settings={'thickness': _THIN}, geometry=[circle])
+
+
 def _refusal_specs() -> dict:
     """{case: (spec, text its message must contain)}."""
     def changed(spec, **replacements):
@@ -340,6 +354,27 @@ def _driven_specs():
                              study=study)}
 
 
+def _check_validation(checks):
+    """Messages without a mesh: a joint of one line, both magnetic couplings into a placed piece; the estimates of a
+    joined shell with a rib."""
+    from ...coupling.selftests_magnetic_structures import _shell_spec
+    from ...model.meshing import estimate_memory
+    from ...model.schema import get_registry
+    from ...model.validate import validate
+    lone = _strip()
+    next(feature for feature in lone.physics[0].features if feature.name == 'weld').selection = ['a_right']
+    magnetic = _shell_spec()
+    magnetic.physics_by_name('structure').features.append(FeatureSpec('lift', 'patch', ['all'], {'position_z': 0.1}))
+    for name, spec, text, count in (('joint of one line', lone, 'at least two lines', 1),
+                                    ('magnetic forces', magnetic, 'pieces placed in space', 2)):
+        errors = [issue.message for issue in validate(spec) if issue.level == 'error']
+        checks.add(f'validation: {name}', sum(text in message for message in errors) == count, errors)
+    ribbed = _strip(extra=[FeatureSpec('edge', 'rib', ['a_top'])])
+    labels = [label for label, _ in estimate_memory(ribbed, {}, get_registry()).host_items]
+    checks.add('memory estimate', all(any(text in label for label in labels) for text in ('rib elements', 'joints,')),
+               labels)
+
+
 def _check_surfaces(results_by_name):
     checks = SubChecks()
     own, patch = _solved(_sector(False)), _solved(_sector(True))
@@ -354,15 +389,110 @@ def _check_surfaces(results_by_name):
     first = tube.structure.element_patch[tube.elements] == 0
     outward = np.where(first, normal, -normal) / growth
     checks.add_error('half tube: radial growth', np.abs(outward - 1.0).max(), 2e-2, mean=float(outward.mean()))
+    foot = _solved(_tube_on_plate())
+    ties = foot._ties        # nodes of the arc beside the chords of the coarser circle, by up to L^2 / (8 R)
+    checks.add('tube on a plate: nodes off the chords', ties is not None
+               and 1e-4 < np.linalg.norm(ties.offsets, axis=1).max() < 2e-3, foot.finalize_notes)
+    moved = np.array([1.0, 2.0, 3.0, 0.3, -0.2, 0.5])      # a rigid motion of all dof-owning nodes
+    nodal = np.concatenate([moved[:3] + np.cross(moved[3:], foot._xyz), np.broadcast_to(moved[3:], foot._xyz.shape)], 1)
+    checks.add_error('tube on a plate: rigid motion', np.abs(foot.structure.ties.matrix @ nodal.ravel()
+                                                             - nodal.ravel()).max(), 1e-12)
+    checks.add_error('tube on a plate: balance', _balance(foot, 'tube_top', (0.0, 0.0, -1e3)), _ROUND)
     for name, (spec, text) in _refusal_specs().items():
         message = _refused(spec)
         checks.add(f'refused: {name}', text in message, message=message)
     # the balance of a driven strip far below its first mode is the static one; the probe sits on a hanging node
+    _check_validation(checks)
     static = _solved(_strip(geometry=_HANGING_POINTS))
     node = int(static.domain.mesh.point_tags['node'])
     checks.add('the probe node hangs', node in static._ties.nodes)
     checks.add_relative('driven at 1 mHz', results_by_name['driven'].result(_PHYSICS, 'u')['series']['u_z_re'][0],
                         static._shown[6 * node + 2], 1e-6)
+    return checks.result()
+
+
+# ---- shell_rib_beam: a narrow strip with a flat bar standing on its centre line, a composite beam: I = b h^3 / 12 +
+# w H^3 / 12 + A_1 A_2 / (A_1 + A_2) e^2. The centre line may only bend in the X-Z plane.
+_STRIP, _BAR = (1.0, 0.05, 0.01), (0.005, 0.02)     # length, width, thickness; width, height [m]
+_LOSS = float32_value(0.02)
+
+
+def _ribbed(force, *, rib=None, settings=None, study=None, extra=(), loss=0.0):
+    length, width, thickness = _STRIP
+    spine = GeometrySpec('spine', 'line', {'x0': 0.0, 'y0': 0.5 * width, 'x1': length, 'y1': 0.5 * width})
+    middle = GeometrySpec('end', 'point', {'x': length, 'y': 0.5 * width})
+    spec = _spec('strip with a rib', {'sheet': (0.0, length, 0.0, width)}, 0.5 * width, [
+        FeatureSpec('bar', 'rib', ['spine'], {'width': _BAR[0], 'height': _BAR[1], **(rib or {})}),
+        _clamp('sheet_left'), FeatureSpec('guide', 'line_constraint', ['spine'], {'u_y': True, 'theta_x': True,
+                                                                                  'theta_z': True}),
+        _line_load('tip', 'sheet_right', np.asarray(force) / width), *extra],
+        settings={'thickness': thickness, **(settings or {})}, geometry=[spine, middle], study=study)
+    if loss:
+        spec.materials[0].properties['mechanical_loss_factor'] = loss
+    return spec
+
+
+def _driven_rib_specs():
+    study = StudySpec(type=FREQUENCY_RESPONSE_STUDY, settings={'frequencies': [1e-3]})
+    return {'driven': _ribbed((0.0, 0.0, -1.0), loss=_LOSS, study=study,
+                              extra=[FeatureSpec('u', 'frequency_probe', ['end'])])}
+
+
+def _check_rib_beam(results_by_name):
+    checks = SubChecks()
+    length, width, thickness = _STRIP
+    sheet, bar = width * thickness, _BAR[0] * _BAR[1]
+    arm = 0.5 * (thickness + _BAR[1])
+    second = (width * thickness ** 3 + _BAR[0] * _BAR[1] ** 3) / 12.0 + sheet * bar / (sheet + bar) * arm ** 2
+    centroid = bar / (sheet + bar) * arm                    # above the middle of the sheet
+    bending = _YOUNGS * second
+    bent = _solved(_ribbed((0.0, 0.0, -10.0)))
+    tip = _mean(bent, 'sheet_right')
+    checks.add_relative('tip force', tip[2], -10.0 * length ** 3 / (3.0 * bending), 1e-2)
+    rib = bent.ribs[0]
+    rows = np.array(bent.rib_rows(rib))
+    checks.add_error('distance along the line', np.abs(rows[:, 2] - rows[:, 3]).max(), 1e-12)
+    curvature = -10.0 * (length - rows[:, 3]) / bending     # d^2 w / dx^2, negative: compression below
+    away = (rows[:, 3] > 0.1) & (rows[:, 3] < 0.8)
+    middle = rows[:, 2].reshape(-1, 2).mean(axis=1).repeat(2)
+    axial = 10.0 * (length - middle) / bending * _YOUNGS * bar * (arm - centroid)
+    checks.add_error('axial force', np.abs(rows[away, 6] / axial[away] - 1.0).max(), 1e-2)
+    top = -_YOUNGS * curvature * (arm + 0.5 * _BAR[1] - centroid)
+    checks.add_error('stress at the top', np.abs(rows[away, 12] / top[away] - 1.0).max(), 2e-2)
+    checks.add_error('balance', _balance(bent, 'sheet_right', (0.0, 0.0, -10.0 / width)), _ROUND)
+    checks.add('error indicator', 0.0 < bent.error_indicator().sum() < math.inf, float(bent.error_indicator().sum()))
+    pushed = _solved(_ribbed((-100.0, 0.0, 0.0)))           # through the middle of the sheet: a constant moment
+    tip = _mean(pushed, 'sheet_right')
+    checks.add_relative('eccentric push: lift', abs(tip[2]), 100.0 * centroid * length ** 2 / (2.0 * bending), 1e-2)
+    checks.add_relative('eccentric push: shortening', -tip[0],
+                        100.0 * length * (1.0 / (_YOUNGS * (sheet + bar)) + centroid ** 2 / bending), 1e-2)
+    checks.add_relative('buckling', pushed.solve_buckling(1).modes[0].load_factor,
+                        math.pi ** 2 * bending / (4.0 * length ** 2 * 100.0), 1e-2)
+    checks.add_relative('first mode', pushed.solve_eigenfrequencies(1).resonances[0].frequency,
+                        1.8751040687 ** 2 / (2.0 * math.pi * length ** 2)
+                        * math.sqrt(bending / (_RHO * (sheet + bar))), 1e-2)
+    # the same bar by its section properties and own constants, below the sheet: the mirror image
+    from .shell_ribs import rectangle_torsion_constant
+    profile = {'shape': 'properties', 'area': bar, 'second_moment': _BAR[0] * _BAR[1] ** 3 / 12.0,
+               'second_moment_lateral': _BAR[1] * _BAR[0] ** 3 / 12.0,
+               'torsion_constant': rectangle_torsion_constant(*_BAR), 'side': 'below', 'rib_material': 'own',
+               'youngs_modulus': _YOUNGS, 'poisson_ratio': 0.0, 'rho': _RHO}
+    mirrored = _solved(_ribbed((-100.0, 0.0, 0.0), rib=profile))
+    checks.add_error('bar below by its properties', np.abs(_mean(mirrored, 'sheet_right') * [1, 1, -1, -1, -1, 1]
+                                                           - tip).max() / np.abs(tip).max(), _ROUND)
+    series = results_by_name['driven'].result(_PHYSICS, 'u')['series']
+    checks.add_relative('loss of sheet and rib', -series['u_z_im'][0] / series['u_z_re'][0], _LOSS, 1e-6)
+    # a rib over a joint with hanging nodes, turned in space
+    stiffener = FeatureSpec('edge', 'rib', ['a_top', 'b_top'], {'width': 0.01, 'height': 0.03})
+    tips = [_mean(_solved(_strip(turn, geometry=_HANGING_POINTS, extra=[stiffener])), 'b_right')
+            for turn in (np.eye(3), _TURN)]
+    moved = np.concatenate([_TURN @ tips[0][:3], _TURN @ tips[0][3:]])
+    checks.add_error('turned in space', np.abs(tips[1] - moved).max() / np.abs(moved).max(), _ROUND)
+    message = _refused(_ribbed((0.0, 0.0, -10.0), settings={'large_deflection': True}))
+    checks.add('refused: large deflection', 'large_deflection has no ribs' in message, message=message)
+    message = _refused(_strip(extra=[FeatureSpec('off', 'rib', ['beside'])], geometry=[
+        GeometrySpec('beside', 'line', {'x0': 0.55, 'y0': 0.0, 'x1': 0.55, 'y1': _WIDTH})]))
+    checks.add('refused: a line off the shell', 'leaves the shell' in message, message=message)
     return checks.result()
 
 
@@ -391,4 +521,13 @@ SHELL_STRUCTURE_CASES = (
                     'chains of interpolated nodes, skew directions, missing joints and supports on following nodes are '
                     'refused; the response at 1 mHz of a hanging node is the static one.',
         specs=_driven_specs, check=_check_surfaces),
+    SelfTestCase(
+        name='shell_rib_beam',
+        label='Shell with a rib: composite beam in bending, compression, buckling and vibration',
+        description='A narrow strip with a flat bar on its centre line against the composite section: tip force, axial '
+                    'force and stress of the bar, eccentric compression, buckling load and first mode (1 %, stress 2 '
+                    '%); the bar below the sheet given by its section properties is the mirror image; the loss factor '
+                    'of sheet and bar; a rib across a joint with nodes that do not match, turned in space; '
+                    'large_deflection and lines off the shell are refused.',
+        specs=_driven_rib_specs, check=_check_rib_beam),
 )

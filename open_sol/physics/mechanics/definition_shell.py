@@ -3,7 +3,7 @@ cylindrical, spherical or explicit z = f(x, y) surface mapped from the 2D triang
 height, closed seam, thickness, shear correction, drilling factor, eigen target, time integration), features
 (supports, edge, line and point constraints, pressure, surface / edge / line loads, point force, initial values, probe,
 energy monitor, resonance and buckling tables), validation, domain requirements (the periodic mesh of a closed seam),
-estimates and the self-test loader; patches and joints: definition_shell_structure, layered sections:
+estimates and the self-test loader; patches, joints and ribs: definition_shell_structure, layered sections:
 definition_laminate, frequency response: definition_plate_shell_response. Registered by
 definition.register (mechanics)."""
 import math
@@ -536,7 +536,7 @@ def _newton_item(unknowns, iterations, per_step):
 
 SHELL = PhysicsType(
     name=SHELL_TYPE_NAME,
-    label='Shell (flat facets on flat, cylindrical, spherical or explicit surfaces, joined pieces)',
+    label='Shell (flat facets on flat, cylindrical, spherical or explicit surfaces, joined pieces, ribs)',
     default_instance_name='shell',
     group='structural',
     summary='Thin and thick shells: a flat sheet, a cylindrical or spherical panel or tube, a height field, or several '
@@ -548,7 +548,7 @@ SHELL = PhysicsType(
                 'arcs, poles excluded) or an explicit height field Z = f(x, y) (slopes by central differences); a '
                 'cylinder or spherical band may close its seam (x span 2 pi R, periodic mesh). Structures of several '
                 'pieces: patch features place drawn domains in space (flat or cylindrical), joint features weld the '
-                'lines on which they meet (L, T, cross joints, closed boxes). Six '
+                'lines on which they meet (L, T, cross joints, closed boxes), rib features add beams along lines. Six '
                 'global dofs per node (u_X, u_Y, u_Z, theta_X, theta_Y, theta_Z); per facet a CST membrane, MITC3 '
                 'bending + transverse shear and a small drilling penalty in the facet frame. Thickness, shear '
                 'correction and radius as settings, E, nu, rho per element. Supports fixed, pinned, prescribed '
@@ -598,7 +598,7 @@ SHELL = PhysicsType(
 def _selftest_cases():
     from .selftests_laminate import LAMINATE_CASES   # layered plates and shells, large deflection
     from .selftests_shell import SHELL_CASES
-    from .selftests_shell_structure import SHELL_STRUCTURE_CASES   # patches, joints
+    from .selftests_shell_structure import SHELL_STRUCTURE_CASES   # patches, joints, ribs
     return SHELL_CASES + LAMINATE_CASES + SHELL_STRUCTURE_CASES
 
 

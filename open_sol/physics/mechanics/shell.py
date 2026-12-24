@@ -46,7 +46,8 @@ eigenfrequency (consistent mass), linear_buckling (geometric stiffness of the me
 # operator and every load vector are reduced by E^T . E right after their assembly, hanging dofs count as unused and
 # _expand gives their values, so all solves see the reduced system only. No penalty and no extra drilling stiffness at a
 # joint: a rotation about the normal of one patch is a bending rotation of the other, whose stiffness holds it; the
-# moment about a facet's normal goes through its in-plane forces, not through the drilling penalty. Not
+# moment about a facet's normal goes through its in-plane forces, not through the drilling penalty. Ribs (shell_ribs)
+# add their stiffness, mass and geometric stiffness on the shell's dofs before that reduction. Not
 # here: shells meshed in 3D (tetrahedral models' sheets are planar zero-thickness EM conditions), curved / higher-order
 # (MITC6) elements, Allman membrane (the CST membrane locks in bending-dominated curved shells: refine), large-
 # deflection dynamics, finite curvature, follower pressure.
@@ -74,6 +75,7 @@ from .plate_shell_dynamics import energies as state_energies
 from .plate_shell_response import FrequencyResponse, ShownResponse, element_loss_factors, response_field
 from .shell_large_deflection import LargeDeflection, ShellElements
 from .shell_patches import ShellStructure
+from .shell_ribs import ShellRibs
 
 COMPONENTS = 6            # u_X, u_Y, u_Z, theta_X, theta_Y, theta_Z per node
 SURFACES = ('flat', 'cylinder', 'sphere', 'explicit')
@@ -333,6 +335,8 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
         self._surface_loads = []  # (per-element (n_elements, 3) global force per area [Pa], factor(t), constant)
         self._edge_loads = []     # (node pairs (k, 2), three force-per-length callables of t [N/m], constant)
         self._point_forces = []   # (node, three force callables of t [N], constant)
+        self.ribs = []            # shell_ribs.ShellRib; _rib_sums: their matrices on this assembly (None: no rib)
+        self._rib_sums = None
         self._mirrors = []        # symmetry supports of a shell of patches: (support, face, its mesh edges)
         self._base_accelerations = []   # three callables a_X, a_Y, a_Z of t [m/s^2] of the supports
         self._load_terms = []     # (load vector (n_dofs,), factor(t)), built by _assemble
@@ -687,6 +691,22 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
         self._point_forces.append((int(node), self._force_functions(force, 'point force'), bool(constant)))
         self._dirty = True
 
+    def add_rib(self, rib):
+        """A shell_ribs.ShellRib: a beam welded to the shell along mesh edges."""
+        if self.large_deflection:
+            raise ValueError(f"{self._label()}: rib '{rib.name}': large_deflection has no ribs (their eccentric "
+                             'connection is linear in the rotations): model the rib as a patch of the shell on a '
+                             'joint, or switch large_deflection off')
+        self.ribs.append(rib)
+        self._dirty = True
+        return rib
+
+    def rib_rows(self, rib) -> list:
+        """ShellRib.rows of the shown state (a frequency response: its real part, a mode: of the shape)."""
+        if not self._solved:
+            raise ValueError(f"rib '{rib.name}': not solved yet")
+        return rib.rows(self._shown)
+
     def set_initial_values(self, nodes, displacement, velocity) -> None:
         """Initial global (u, theta) and their rates (k, 6) at mesh nodes (k,) for the dynamic time integrations (held
         dofs start at 0; closed seam: written to the x_lo partner); before the first step."""
@@ -833,6 +853,9 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
         shape = (self.n_dofs, self.n_dofs)
         self.stiffness = scipy.sparse.csr_matrix((stiffness.ravel(), (self._rows, self._columns)), shape=shape)
         self.mass = scipy.sparse.csr_matrix((mass.ravel(), (self._rows, self._columns)), shape=shape)
+        self._rib_sums = None
+        if self.ribs:
+            self._bind_ribs(e3, (e, nu, rho[self.elements]))
         if self._ties is not None:
             self.stiffness, self.mass = (self._ties.reduce_matrix(matrix) for matrix in (self.stiffness, self.mass))
         self._load_terms = self._build_load_terms(owners, area, e3)
@@ -856,13 +879,22 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
         self._outputs = self._layer_outputs = None
         self._dirty = False
 
+    def _bind_ribs(self, normals, material):
+        """Add the ribs' stiffness and mass; material: (E, nu, rho) (m,) of the facets."""
+        loss = element_loss_factors(self.domain.materials, self.elements)
+        material = (*material, np.zeros(len(self.elements)) if loss is None else loss)
+        for rib in self.ribs:
+            rib.bind(self._label(), self.domain.mesh, self._xyz, self._node_map, self.elements, normals, material)
+        self._rib_sums = ShellRibs(self.ribs, self.n_dofs)
+        self.stiffness = self.stiffness + self._rib_sums.stiffness()
+        self.mass = self.mass + self._rib_sums.mass()
+
     def _check_tied_supports(self):
-        """A dof held on a hanging node is held through its main line: both nodes there must be held in it."""
-        held, ties = self.held.reshape(-1, COMPONENTS), self._ties
-        free = held[ties.nodes] & ~held[ties.masters].all(axis=1)
+        """A dof held on a hanging node is held through its main line: the dofs it follows there must be held."""
+        free = self._ties.loosely_held(self.held)
         if free.any():
             node, component = np.argwhere(free)[0]
-            place = ', '.join(f'{value:.6g}' for value in self._xyz[ties.nodes[node]])
+            place = ', '.join(f'{value:.6g}' for value in self._xyz[self._ties.nodes[node]])
             raise ValueError(f'{self._label()}: a support holds {DOF_NAMES[component]} at ({place}) m on a joint whose '
                              'nodes do not match, where the node follows the other line: put the support on that line '
                              'too, or give the lines the same length and element size')
@@ -1133,8 +1165,12 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
     def _loss_stiffness(self):
         """Loss operator L (n_dofs, n_dofs) of the loss factors on the shell as deformed (None without one): the
         elastic tangent with the loss section, at no stress."""
-        loss = self._facet_loss_stiffness()
-        return loss if loss is None or self._ties is None else self._ties.reduce_matrix(loss)
+        shell = self._facet_loss_stiffness()
+        ribs = None if self._rib_sums is None else self._rib_sums.loss_stiffness()
+        if shell is None and ribs is None:
+            return None
+        loss = shell if ribs is None else ribs if shell is None else shell + ribs
+        return loss if self._ties is None else self._ties.reduce_matrix(loss)
 
     def _facet_loss_stiffness(self):
         """The loss operator of the facets (hanging nodes with their own dofs), None without a loss factor."""
@@ -1197,8 +1233,10 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
         return full
 
     def _geometric_stiffness(self, displacement):
-        """K_sigma (n_dofs, n_dofs) of the membrane forces of a static state."""
+        """K_sigma (n_dofs, n_dofs) of the membrane forces, and the axial forces of the ribs, of a static state."""
         geometric = self._geometric(self._membrane_forces(displacement))
+        if self._rib_sums is not None:
+            geometric = geometric + self._rib_sums.geometric(self._expand(displacement))
         return geometric if self._ties is None else self._ties.reduce_matrix(geometric)
 
     def _geometric(self, forces):

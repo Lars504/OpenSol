@@ -8,8 +8,9 @@ space, so the facets on both sides of a fold and of a closed seam are neighbours
 # (m_1, m_2) on (beta_1, beta_2) = (theta_2, -theta_1)); on a shared edge the two outward resultants cancel
 # in equilibrium: their sum less the applied edge load is the jump, at folds as on flat surfaces. A free edge: the
 # element's own resultant less the load. On a joint of several patches with matching nodes any number k of facets meets
-# (shell_patches): the jump is the balance of all of them. Edges on the lines of a joint whose nodes do not match
-# count nothing (left out, warned once): no edge faces another there.
+# (shell_patches): the jump is the balance of all of them. Edges on which the balance has another member count nothing
+# (left out, warned once): those under a rib (the force it takes up is no error) and those on the lines of a joint whose
+# nodes do not match (no edge faces another there).
 # eta_K^2 = sum over the edges of share x h_E x int_E (|dM|^2 / D + |dN|^2 / A + dQ^2 (1 / (kappa G h) + h_E^2 / D)) ds,
 # share 1 / k per facet at an edge of k (1/2 of a shared edge, 1 of a free one); dN the part of the force jump in the
 # element's plane, dQ along its normal; D, A, kappa G h the means of the section's diagonal stiffnesses (laminates:
@@ -127,13 +128,20 @@ def plate_indicator(solver) -> np.ndarray:
 
 
 def _left_out_edges(solver):
-    """Node pairs (k, 2) of the edges of joints without matching nodes (module header), None without."""
-    if solver._ties is None:
+    """Node pairs (k, 2) of the edges under ribs and of joints without matching nodes (module header), None without."""
+    pairs, what = [], []
+    if solver._rib_sums is not None:
+        pairs.append(solver._rib_sums.owner_pairs())
+        what.append('under ribs')
+    if solver._ties is not None:
+        pairs.append(solver.structure.loose_pairs)
+        what.append('on joints whose nodes do not match')
+    if not pairs:
         return None
     model_check_of(solver.domain).warn(
-        f"{solver._label()}: error indicator: the edges on joints whose nodes do not match are left out",
+        f"{solver._label()}: error indicator: the edges {' and '.join(what)} are left out",
         'the mesh is not refined for errors right at those lines', key=(solver.name, 'left out edges'))
-    return solver.structure.loose_pairs
+    return np.concatenate(pairs)
 
 
 def shell_indicator(solver) -> np.ndarray:
