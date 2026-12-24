@@ -924,8 +924,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Laws of both kinematics in one body share the weak form int P : grad du; a small-strain law is not objective, so
   `_commit` warns above ROTATION_LIMIT in a mixed body.
 - `strain_*` outputs are total (thermal part included), `inelastic_work_density` counts the energy stored by kinematic
-  hardening; for viscoelastic it is the dissipated energy alone. No heat comes back from plastic work, relaxation or
-  cure.
+  hardening; for viscoelastic it is the dissipated energy alone. Heat from it: solid_heat_inelastic_work
+  (coupling sub file), which reads `element_history` and `time`; none from cure or friction.
 - Time functions: features hand callables of t evaluated at the END of each step (`_time_function`, Param
   time_dependent), never follow_time setters (those set start-of-step values, wrong for an implicit step).
 - Stationary: everything at t is ramped over load_steps (load factor scales loads, held values and plane motions);

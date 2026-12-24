@@ -509,9 +509,10 @@ NONLINEAR_SOLID = PhysicsType(
                 'the stored part counts; viscoelastic: the energy its branches dissipate), the degree of cure and the '
                 'temperature change per element; fatigue life '
                 '(cycle_fatigue, stress_fatigue, history_fatigue). A coupled time_dependent run uses '
-                'the temperature of the heat physics one step earlier (first order in the time step). Not here: plane '
+                'the temperature of the heat physics one step earlier (first order in the time step); the coupling '
+                'solid_heat_inelastic_work returns the heat of the inelastic work. Not here: plane '
                 'stress, self-contact, polygon obstacles, anisotropic elasticity of the inelastic and '
-                'hyperelastic laws, the heat of plastic work (solid_mechanics covers the linear small-strain '
+                'hyperelastic laws (solid_mechanics covers the linear small-strain '
                 'studies, its geometric_nonlinearity the elastic large-deflection statics).',
     settings=_SETTINGS,
     features=_FEATURES,

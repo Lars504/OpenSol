@@ -460,10 +460,11 @@ NONLINEAR_SOLID_3D = PhysicsType(
                 'work density int sigma : d eps_in (solid_average: its mean over domains; with kinematic hardening '
                 'the stored part counts; viscoelastic: the energy its branches dissipate), the degree of cure and the '
                 'temperature change per element. A coupled time_dependent run uses '
-                'the temperature of the heat physics one step earlier (first order in the time step). No mean '
+                'the temperature of the heat physics one step earlier (first order in the time step); the coupling '
+                'solid_heat_inelastic_work returns the heat of the inelastic work. No mean '
                 'dilatation or mixed formulation: linear tetrahedra lock in plastic, creep and nearly incompressible '
                 'deformation (quadratic is the default). Not here: self-contact, adhesion, '
-                'anisotropic elasticity of the inelastic and hyperelastic laws, the heat of plastic work and curved '
+                'anisotropic elasticity of the inelastic and hyperelastic laws and curved '
                 '(P2 geometry) elements (solid_mechanics_3d covers the linear small-strain studies, its '
                 'geometric_nonlinearity the elastic large-deflection statics).',
     settings=_SETTINGS_3D,

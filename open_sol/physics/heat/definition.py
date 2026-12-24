@@ -2669,7 +2669,8 @@ HEAT_PHYSICS = PhysicsType(
     output_fields=tuple(HeatRenderer.field_infos.values()),
     source_slots={'volumetric_power': ('W/m^3', 'Field Q: each transfer replaces it (PML ring ignored) with the sum '
                                                 'of the heating couplings (em_heat_joule, currents_heat_joule, '
-                                                'fluid_heat_convection, the magnetic and AC loss couplings).'),
+                                                'fluid_heat_convection, the magnetic and AC loss couplings, '
+                                                'solid_heat_inelastic_work, ...).'),
                   THERMOELECTRIC_SLOT: ('W/(m^2 K)', 'S J per element, one (d, n_elements) array (triangles / '
                                                      'tetrahedra only): the Peltier heat flux S T J enters as the '
                                                      'load int S T J . grad w, T of the solve before (lagged). '
