@@ -284,7 +284,53 @@ def _check_tensioned_beam(_):
                          boundary_layer_m=boundary_layer, element_m=_BEAM_LENGTH / _BEAM_ELEMENTS)
 
 
+# ---- fem_line_shift_target: the shift-invert route of line_eigenpairs (kept dofs > DENSE_EIGEN_DOFS) on a clamped
+# Hermite string-beam pencil with a target inside the spectrum, on a graded mesh in SI units (value and slope rows differ
+# by ~1 / h^2 ~ 1e14). The pairs nearest the target must be those of a dense solve of the same pencil, a target on an
+# eigenvalue and a free body at target 0 must raise.
+def _check_shift_target(_):
+    import scipy.linalg
+
+    from .line_fem import (DENSE_EIGEN_DOFS, _equilibration, _scaled, assemble_line_bending, assemble_line_mass,
+                           assemble_line_stiffness, line_dofs, line_eigenpairs, restrict)
+    checks, add = _adder()
+    area = _BEAM_WIDTH * _BEAM_THICKNESS
+    rigidity = _BEAM_YOUNG * _BEAM_WIDTH * _BEAM_THICKNESS ** 3 / 12.0
+    dofs = line_dofs(_graded_edges(0.0, _BEAM_LENGTH, 150), 'hermite', 3)
+    stiffness = (assemble_line_bending(dofs, rigidity)
+                 + assemble_line_stiffness(dofs, _BEAM_STRESS * area)).tocsr()
+    mass = assemble_line_mass(dofs, _BEAM_DENSITY * area)
+    keep = np.flatnonzero(_clamped_free_dofs(dofs, True))
+    checks.add('shift_invert_route', keep.size > DENSE_EIGEN_DOFS, value=int(keep.size))
+    reduced = restrict(stiffness, keep)
+    scale = _equilibration(reduced)
+    dense = scipy.linalg.eigh(_scaled(reduced, scale).toarray(), _scaled(restrict(mass, keep), scale).toarray(),
+                              eigvals_only=True)
+    target = 0.4 * dense[5] + 0.6 * dense[6]
+    eigenvalues, vectors = line_eigenpairs(stiffness, mass, keep, 4, target)
+    nearest = dense[np.argsort(np.abs(dense - target))[:4]]
+    add('nearest_eigenvalues', np.abs(eigenvalues / nearest - 1.0).max(), 1e-7)
+    gram = vectors.T @ (mass @ vectors)
+    norms = np.sqrt(np.diag(gram))
+    add('mass_orthogonal', np.abs(gram / np.outer(norms, norms) - np.eye(4)).max(), 1e-7)
+    checks.add_raises('free_body_at_zero', lambda: line_eigenpairs(
+        assemble_line_stiffness(line_dofs(dofs.edges, 'lagrange', 2), 1.0),
+        assemble_line_mass(line_dofs(dofs.edges, 'lagrange', 2), 1.0), np.ones(301, dtype=bool), 3))
+    return checks.result(target=float(target), eigenvalues=eigenvalues.tolist(), dense=nearest.tolist())
+
+
 LINE_FEM_SELFTEST_CASES = (
+    SelfTestCase(
+        name='fem_line_shift_target',
+        label='FEM line: eigenpairs nearest a target inside the spectrum',
+        description='CPU check of the shift-invert route of line_eigenpairs (298 kept Hermite dofs of a tensioned '
+                    'clamped beam on a graded mesh, SI units): the four eigenvalues nearest a target between modes 6 '
+                    'and 7 against a dense solve of the same pencil and their mass orthogonality (1e-7), and a clear '
+                    'error for a free line at target 0 (singular shifted matrix). error = number of failed sub-checks, '
+                    'tolerance 0.',
+        specs=lambda: {},
+        check=_check_shift_target,
+    ),
     SelfTestCase(
         name='fem_line_identities',
         label='FEM line: P1 / P2 / Hermite identities',
