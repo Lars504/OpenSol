@@ -39,14 +39,14 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/potential/: lines 1701-1793
 - open_sol/physics/semiconductor/: lines 1795-1867
 - open_sol/physics/species/: lines 1869-1878
-- open_sol/physics/superfluid/: lines 1880-1937
-- open_sol/quantum/: lines 1939-1951
-- open_sol/quantum_well/: lines 1953-1960
-- open_sol/rcwa/: lines 1962-1971
-- open_sol/solvers/: lines 1973-1995
-- open_sol/thin_film/: lines 1997-2003
-- open_sol/viz/: lines 2005-2019
-- open_sol/web/: lines 2021-2058
+- open_sol/physics/superfluid/: lines 1880-1940
+- open_sol/quantum/: lines 1942-1954
+- open_sol/quantum_well/: lines 1956-1963
+- open_sol/rcwa/: lines 1965-1974
+- open_sol/solvers/: lines 1976-1998
+- open_sol/thin_film/: lines 2000-2006
+- open_sol/viz/: lines 2008-2022
+- open_sol/web/: lines 2024-2061
 
 ## open_sol/
 
@@ -1880,10 +1880,12 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 ## open_sol/physics/superfluid/
 
 - `__init__.py`: Superfluid helium-4 films (third sound) on solid surfaces: film laws (laws), the finite element film spaces on planes, curves and 3D surfaces (space, space_curve, space_surface), the static thickness (static_profile), the linear wave ...
+- `corners.py`: Helium that gathers in the inner corners of a coated solid: the fillet at rest (radius, cross-section and its change with the chemical potential), the corner lines of a film space, and their terms in the film waves
 - `definition.py`: The physics type 'superfluid_film' (a superfluid film on the plane of a 2D model or the line of a 1D model) and the registration of every superfluid film type, their templates and self-tests.
 - `definition_3d.py`: The physics type 'superfluid_film_3d': a superfluid film on the free faces of solid objects in a 3D model on a tetrahedron mesh (solver_surface), with its surface results (export, moving surface).
 - `definition_axisymmetric.py`: The physics type 'superfluid_film_axisymmetric': a superfluid film on the outline of solids of revolution drawn in the (r, z) plane, at one azimuthal order (solver_outline).
 - `definition_common.py`: What the definitions of all superfluid film types share: type names, settings, the helium and filling objects made of them, the features of the film itself (coating, held edges, loads, damping, probes, tables) and their validation.
+- `definition_corners.py`: Helium that gathers in the inner corners of the coated solid (corners.py), in the film types on a drawn solid ((r, z) outlines, 3D): the feature that includes it, its table, and what does not go together with it.
 - `definition_estimates.py`: Memory and run-time estimates of the superfluid film types and the solve methods built on them, counted from static_profile (Newton on n film points), linear and modes (pencil of 2 n unknowns, 3 n with a film temperature).
 - `definition_filling.py`: Helium that fills holes, slots and gaps, in the film types that have a volume mesh ((r, z) outlines, 3D): the feature that says which objects are full, holes that fill and empty by themselves, the curvature energy of films on bent walls, ...
 - `definition_nonlinear.py`: The superfluid film at finite wave heights: the time-dependent study of the full film (settings, pressure signals, initial states, records) and the table of how the frequency of a wave shifts with its height.
@@ -1909,6 +1911,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests.py`: Self-tests of the superfluid film types against closed forms: standing waves of a strip with surface tension, Bessel modes of a disk (plane and outline), waves around a sphere, a damped driven strip, films above a bath and of shared or ...
 - `selftests_auto_filling.py`: Self-tests of hole_filling 'automatic' (hole_states.py): holes that fill and empty by themselves against the same states drawn with filled_volume, their hysteresis, and what in a drawing is a hole.
 - `selftests_cell.py`: Self-tests of helium given as in an experiment (helium_cell): fills of gas shared between films, gas and pool of a cell, the mean film on its walls, and the fillings gas_pressure and helium_dose of the film types.
+- `selftests_corners.py`: Self-tests of the helium in inner corners (corners.py): the fillet at rest against the integrated film equation and a ring of constant mean curvature, waves around the foot of a post and along a groove against closed forms, damping and ...
 - `selftests_dose.py`: Self-tests of films given as fills of gas inside the other features: the optical shift by all the helium at rest over a sweep of the fills (film against a layered cavity, a hole that fills against light solved with it full), and the waves ...
 - `selftests_filled.py`: Self-tests of filled_volume through the models: a plate with one hole full of helium as an outline and in 3D, the open and the filled state of one hole against their limits, refusals, and light that feels the helium in a hole.
 - `selftests_filling.py`: Self-tests of the film on bent walls and on the free surface of filled holes, on the film spaces (no model runs): the wall of a hole up to the thickness at which it fills, waves on it and around a sphere, curvature signs in both spaces, ...

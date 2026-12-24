@@ -77,7 +77,9 @@ class FilmMode:
     total_energy: float            # [J] (1/4) x^H K x
     residual: float                # |K x - omega B x| / (|K x| + |omega B x|), scaled pencil
     extra: dict = field(default_factory=dict)      # added fields; 'bulk': phi^ at the interior dofs of filled volumes;
-                                   # 'solid', 'solid_rate' (k,): amplitudes a and v^ (rate j v^) of a moving wall's modes
+                                   # 'solid', 'solid_rate' (k,): amplitudes a and v^ (rate j v^) of a moving wall's
+                                   # modes; 'corner' (k,): change of the cross-section of the helium in inner corners
+                                   # [m^2]
     solid_share: float = 0.0       # energy of the solid itself / total (0: wall at rest)
 
     @property
@@ -411,6 +413,8 @@ def _mode(system, omega, vector) -> FilmMode:
     surface = 0.5 * float(np.vdot(eta, film.restoring_matrix @ eta).real)
     flow = np.concatenate([phi, values['bulk']]) if film.extended else phi
     kinetic, share = 0.5 * float(np.vdot(flow, film.potential_stiffness @ flow).real), 0.0
+    if film.corners is not None:
+        surface += 0.5 * float(np.vdot(values['corner'], film.corners.restoring @ values['corner']).real)
     if wall is not None:
         amplitude, rate = values['solid'], values['solid_rate']
         elastic = 0.5 * float(np.vdot(amplitude, wall.stiffness @ amplitude).real)

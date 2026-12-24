@@ -12,7 +12,7 @@ scipy inside functions."""
 # held at 0. For the P2 functions that vanish at r = 0 the integrand m^2 N_i N_j / r is a polynomial on a flat edge, which
 # the Gauss points (never at r = 0) integrate exactly.
 # Corners keep one shared dof: thickness and potential are continuous and the flux of one side enters the other. The
-# film's own curvature at a corner (radius ~ thickness) is not resolved.
+# film's own curvature at a corner (radius ~ thickness) is not resolved; the helium that gathers there: corners.py.
 # Curvature of the wall (> 0: concave towards the helium): along the arc kappa_s = n . x'' / |x'|^2 of the quadratic
 # edge (n out of the solid; relative error (angle of the edge)^2 / 16; 0 on straight edges), around the axis kappa_phi =
 # -n_r / r (wall of a hole of radius R: n_r = -1, 1 / R; outside of a sphere: -1 / R).

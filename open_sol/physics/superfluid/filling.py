@@ -375,29 +375,56 @@ def failing_walls(space, law, density, surface_tension, thickness, walls, potent
 
 
 # ---- corners and round walls made of flat faces ----
-def inner_corners(space, mirror_axes=()) -> tuple:
-    """(film element (k,), unit direction (k, 3)) of every edge at which two faces of a film on a solid meet at an inner
-    corner of FACET_TURN or more, a face and its image behind a mirror plane included."""
-    normals = _element_normals(space)
-    corners = space.mesh.points[space.mesh.faces[space.element_entities]]
+@dataclass(frozen=True, eq=False)
+class CornerRidges:
+    """Edges at which two film faces on a solid meet inwards: film elements first and second (first again: its image
+    behind a mirror plane, mirrored), their outward normals (k, 3), mesh edge, crowded: more than two film faces share
+    it."""
+    first: np.ndarray
+    second: np.ndarray
+    first_normal: np.ndarray
+    second_normal: np.ndarray
+    edge: np.ndarray
+    mirrored: np.ndarray
+    crowded: np.ndarray
+
+
+def corner_ridges(space, mirror_axes=(), smallest_turn=FACET_TURN) -> CornerRidges:
+    """CornerRidges of a film on faces, where the faces turn by smallest_turn [deg] or more."""
+    from ...fem.dofs3d import face_entities
+    mesh, normals = space.mesh, _element_normals(space)
+    corners = mesh.points[mesh.faces[space.element_entities]]
     middles, walls = corners.mean(axis=1), ~space.free_surface
-    first, second, _ = _neighbours(_ridges(space, None)[0])
-    pairs = [(first, normals[second], middles[second], walls[first] & walls[second])]
-    low, high = space.mesh.points.min(axis=0), space.mesh.points.max(axis=0)
+    edges = face_entities(mesh, 2, space.element_entities)[:, 3:] - mesh.n_points                 # ab, ac, bc
+    ids, ridges = np.unique(edges, return_inverse=True)
+    ridges = np.asarray(ridges).reshape(edges.shape)
+    first, second, shared = _neighbours(ridges)
+    crowded = np.bincount(ridges.ravel())[shared] > 2
+    pairs = [(first, second, normals[second], middles[second], walls[first] & walls[second], ids[shared], crowded)]
+    low, high = mesh.points.min(axis=0), mesh.points.max(axis=0)
     for axis in sorted(set(mirror_axes)):
         flip = np.where(np.arange(3) == axis, -1.0, 1.0)
         for plane in (low[axis], high[axis]):
             near = np.abs(corners[:, :, axis] - plane) <= 1e-9 * (high - low)[axis]
             own = np.flatnonzero(near.sum(axis=1) == 2)
-            pairs.append((own, normals[own] * flip, middles[own] * flip + 2.0 * plane * (flip < 0.0), walls[own]))
-    found, along = [], []
-    for own, other, place, valid in pairs:
+            side = np.where(~near[own, 2], 0, np.where(~near[own, 1], 1, 2))
+            pairs.append((own, own, normals[own] * flip, middles[own] * flip + 2.0 * plane * (flip < 0.0), walls[own],
+                          edges[own, side], np.zeros(len(own), dtype=bool)))
+    found = []
+    for number, (own, partner, other, place, valid, edge, many) in enumerate(pairs):
         inner = ((place - middles[own]) * normals[own]).sum(axis=1) > 0.0
-        keep = np.flatnonzero(valid & inner & (_turn(normals[own], other) >= FACET_TURN))
-        direction = np.cross(normals[own[keep]], other[keep])
-        found.append(own[keep])
-        along.append(direction / np.linalg.norm(direction, axis=1, keepdims=True))
-    return np.concatenate(found), np.concatenate(along)
+        keep = np.flatnonzero(valid & inner & (_turn(normals[own], other) >= smallest_turn))
+        found.append((own[keep], partner[keep], normals[own[keep]], other[keep], edge[keep],
+                      np.full(len(keep), number > 0), many[keep]))
+    return CornerRidges(*(np.concatenate(parts) for parts in zip(*found)))
+
+
+def inner_corners(space, mirror_axes=()) -> tuple:
+    """(film element (k,), unit direction (k, 3)) of every edge at which two faces of a film on a solid meet at an inner
+    corner of FACET_TURN or more, a face and its image behind a mirror plane included."""
+    found = corner_ridges(space, mirror_axes)
+    along = np.cross(found.first_normal, found.second_normal)
+    return found.first, along / np.linalg.norm(along, axis=1, keepdims=True)
 
 
 def faceted_bends(space) -> tuple:

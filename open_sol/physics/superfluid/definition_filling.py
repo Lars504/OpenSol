@@ -53,10 +53,10 @@ SURFACE_SETTINGS = AXISYMMETRIC_SETTINGS = (
                '4.5 nm on flat faces); the way there decides. adding: every hole starts open and fills once no film stays on '
                'its wall or two films meet; one closed at one end fills from there as soon as a meniscus holds. removing: '
                'every hole starts full and empties when its free surface meets the rim too steeply (rho |mu| A / (sigma P) '
-               '> 0.9). A hole with inner corners fills as the largest round hole that fits in it: helium in the corners before '
-               'that is not modelled. A narrow oval hole has films between the two limits (e.g. half axes 110 x 50 nm on glass: '
-               '3.0 to 3.4 nm) at which only its ends hold helium: there the run stops with an error, a sweep notes it and '
-               'goes on. The hole_table lists both limits.',
+               '> 0.9). A hole with inner corners fills as the largest round hole that fits in it; the feature '
+               'corner_helium adds the helium in its corners before that. A narrow oval hole has films between the two '
+               'limits (e.g. half axes 110 x 50 nm on glass: 3.0 to 3.4 nm) at which only its ends hold helium: there '
+               'the run stops with an error, a sweep notes it and goes on. The hole_table lists both limits.',
           tip='Holes fill later than they empty, so the same amount of helium can leave a hole open or full.\n\nChoose whether '
               'helium was added to an empty chip or removed from a full one.'),
     Param('wall_curvature', 'bool', True, label='Curvature of the walls',

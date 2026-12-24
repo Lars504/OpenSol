@@ -175,6 +175,8 @@ class FilmHeat:
                              'conductivity and conductance >= 0')
         self._mass = space.mass(1.0)
         self.capacity = space.mass(film.density * specific_heat * film.thickness)
+        if film.corners is not None:                         # corners.py: as warm as the film beside them
+            self.capacity = (self.capacity + film.density * specific_heat * film.corners.contents).tocsr()
         self._mobility = self._heat = np.zeros(space.n_dofs)                                   # K, L* per dof
         self._conducting = {}                                                                  # channel -> its matrix
         if exchange is not None:
@@ -195,7 +197,8 @@ class FilmHeat:
     def _add_terms(self) -> None:
         film, start, entropy = self.film, self.temperature, self.entropy
         film.add_field(TEMPERATURE, self.capacity)
-        film.add_rate_term('phi', TEMPERATURE, film.density * entropy * self._mass)
+        film.add_rate_term('phi', TEMPERATURE, film.density * entropy * self._mass if film.corners is None else
+                           entropy * film.grown_inertia)
         film.add_rate_term(TEMPERATURE, 'phi', -start * entropy * film.film_flux())
         flow, wall = film.flow, film.wall
         if wall is not None:
@@ -219,7 +222,8 @@ class FilmHeat:
             film.add_rate_term(TEMPERATURE, TEMPERATURE, -matrix)
 
     # ---- solutions: peak phasors eta [m], phi_amplitude (the potential is j phi_amplitude) [m^2/s], temperature [K]; solid:
-    # (a, v^) of a moving wall (FilmMode.extra 'solid', 'solid_rate') ----
+    # (a, v^) of a moving wall (FilmMode.extra 'solid', 'solid_rate'); corner: change of the helium in corners
+    # ('corner') ----
     def _surface_force(self, eta, phi_amplitude, solid=None) -> np.ndarray:
         """Load of rho F eta, the Bernoulli term of a background flow and the lifted surface of a moving wall included."""
         force = self.film.restoring_matrix @ eta
@@ -244,14 +248,18 @@ class FilmHeat:
                 load = load + self._conducting[name] @ temperature
         return load
 
-    def energy(self, eta, phi_amplitude, temperature, solid=None) -> tuple:
-        """(film, thermal): time means of the two parts of E2 [J], flow and surface (with the energy of a vibrating solid),
-        rho d c theta^2 / T0."""
+    def energy(self, eta, phi_amplitude, temperature, solid=None, corner=None) -> tuple:
+        """(film, thermal): time means of the two parts of E2 [J], flow and surface (with the energy of a vibrating
+        solid and of the helium in corners), rho d c theta^2 / T0."""
+        if (corner is None) != (self.film.corners is None):
+            raise ValueError(f'{self.film.name}: the energy of a wave needs its helium in the corners')
         potential = 1j * np.asarray(phi_amplitude)
         flux = self.film.film_flux() @ potential
         if self.film.flow is not None:
             flux = flux + self.film.flow.conj().T @ eta
         film = (np.vdot(potential, flux) + np.vdot(eta, self._surface_force(eta, phi_amplitude, solid))).real
+        if corner is not None:
+            film += np.vdot(corner, self.film.corners.restoring @ corner).real
         if solid is not None:
             wall, (amplitude, rate) = self.film.wall, solid
             film += (np.vdot(amplitude, wall.lifted.T @ eta + wall.stiffness @ amplitude)
@@ -287,7 +295,7 @@ def mode_losses(heat, mode) -> dict:
     fields = mode.eta, mode.phi_amplitude, mode.extra[TEMPERATURE]
     if wall is not None:
         fields += ((mode.extra['solid'], mode.extra['solid_rate']),)
-    film, thermal = heat.energy(*fields)
+    film, thermal = heat.energy(*fields, corner=mode.extra.get('corner'))
     powers = heat.losses(*fields)
     if wall is not None:
         powers['solid'] = 0.5 * mode.omega.real * float(np.vdot(fields[3][0], wall.stiffness @ fields[3][0]).imag)
@@ -467,6 +475,8 @@ def _smallest_extent(solver, mask) -> float:
 def _scaled(system, mode) -> np.ndarray:
     """Scaled vector of a FilmMode in a FilmSystem of the same fields."""
     values, vector = {'phi': mode.phi_amplitude, 'eta': mode.eta, **mode.extra}, np.zeros(system.size, dtype=np.complex128)
+    if 'corner' in values:
+        values['eta'] = np.concatenate([values['eta'], values['corner']])
     for name, part in {**system.slices, **system.solid_slices}.items():
         vector[part] = values[name][system.free[name]] if name in system.free else values[name]
     return vector / system.scale
@@ -489,4 +499,6 @@ class LossRecord:
 
     def sample(self, solver, response) -> None:
         heat, fields = solver.film_heat.heat, (response.eta, response.phi_amplitude, response.extra[TEMPERATURE])
-        self.driven.append((response.omega / (2.0 * math.pi), *heat.energy(*fields), heat.losses(*fields)))
+        self.driven.append((response.omega / (2.0 * math.pi),
+                            *heat.energy(*fields, corner=response.extra.get('corner')),
+                            heat.losses(*fields)))

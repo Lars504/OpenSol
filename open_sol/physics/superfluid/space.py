@@ -250,12 +250,15 @@ class FilmSpace:
             raise ValueError(f'superfluid film: interpolate needs {self.n_dofs} values, got shape {values.shape}')
         return values
 
-    def nodal_average(self, density) -> np.ndarray:
+    def nodal_average(self, density, elements=None) -> np.ndarray:
         """(n_dofs,) averages of quadrature values around each dof, weights N_i^2 dA: between the smallest and the
-        largest value nearby (no overshoot, unlike an L2 projection)."""
-        squares = self._basis ** 2
-        return (self._scatter((self.weights * self.at_quadrature(density)) @ squares)
-                / self._scatter(self.weights @ squares))
+        largest value nearby (no overshoot, unlike an L2 projection). elements: bool (m,), only these count (nan at a
+        dof without one)."""
+        squares, weights = self._basis ** 2, self.weights
+        if elements is not None and not np.all(elements):
+            weights = weights * np.asarray(elements)[:, None]
+        with np.errstate(invalid='ignore'):
+            return self._scatter((weights * self.at_quadrature(density)) @ squares) / self._scatter(weights @ squares)
 
     # ---- reads ----
     def _local(self, field) -> np.ndarray:

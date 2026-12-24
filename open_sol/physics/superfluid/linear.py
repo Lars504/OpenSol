@@ -56,6 +56,12 @@ response. Host numpy, scipy inside functions."""
 #   (the second term is the pressure of the first on the stretching wall; a constant in chi changes nothing). A solid that
 #   carries its film along, P v = phi, is not damped by it.
 # A film temperature: thermal.py. A background flow over a vibrating wall is refused.
+#
+# Inner corners (add_corners, corners.py). The helium in them flows and takes up helium along the edge: 'eta' grows by
+# a, the change of its cross-section at the k dofs of the corner lines, phi is the film's own there:
+#   L += line flow,   A -> diag(A, K_aa),   capacity [rho M, C] (rows phi; columns eta, a),   equation 'phi' has k more
+# rows. Terms of the equation 'phi' need these rows too (grown_inertia, potential_source give them). a has a scale of
+# its own. Not yet with a flow or a moving wall (its B and C would get a block of rows for a).
 import math
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -136,6 +142,7 @@ class LinearFilm:
         self.capacities = {'phi': self.inertia, 'eta': self.inertia}
         self._held = {'phi': space.held, 'eta': space.held}
         self.wall = None              # MovingWall of add_wall_motion
+        self.corners = None           # corners.CornerTerms of add_corners
         self.flow = None              # N of add_background_flow (header), None at rest: further fields read it
         self._terms = []                                                                           # (equation, field, G)
         self._wall_terms = []         # the same with 'solid_rate' or 'solid' in them, dense (add_wall_term)
@@ -193,9 +200,38 @@ class LinearFilm:
         self.bulk_parts, self.bulk_held, self.extended = parts, held, True
         self._forget()
 
+    def add_corners(self, corners) -> None:
+        """Helium in inner corners (corners.CornerTerms; module header), before every term and field. Solutions then
+        carry the change of its cross-section 'corner' (k,) [m^2]."""
+        if self._terms or len(self.fields) > 2 or self.wall is not None or self.corners is not None:
+            raise ValueError(f'{self.name}: the helium in corners comes once, before damping and further fields, and '
+                             'not on a vibrating solid')
+        count = len(corners.dof_parts)
+        for matrix, shape in ((corners.inertia, (self.space.n_dofs, count)), (corners.restoring, (count, count)),
+                              (corners.flow, (self.space.n_dofs,) * 2), (corners.contents, (self.space.n_dofs,) * 2)):
+            if matrix.shape != shape or not np.isfinite(matrix.data).all():
+                raise ValueError(f'{self.name}: a matrix of the corners is not finite or of the shape {matrix.shape}, '
+                                 f'expected {shape}')
+        if not (corners.restoring.diagonal() > 0.0).all():
+            raise ValueError(f'{self.name}: the helium in a corner must grow with its chemical potential')
+        self.corners = corners
+        self.potential_stiffness = (self.potential_stiffness + _padded(corners.flow,
+                                                                       self.potential_stiffness.shape)).tocsr()
+        self._forget()
+
+    @property
+    def grown_inertia(self):
+        """Rows of the equation 'phi' x film dofs: rho M, with corners [rho M, C]^T below each other."""
+        if self.corners is None:
+            return self.inertia
+        import scipy.sparse
+        return scipy.sparse.vstack([self.inertia, self.corners.inertia.T], format='csr')
+
     def add_wall_motion(self, wall) -> None:
         """The film on a vibrating solid: a MovingWall (wall_motion.moving_wall makes it), after extend_potential and before
         every term and field. Solutions then carry the amplitudes 'solid' (a) and 'solid_rate' (v^)."""
+        if self.corners is not None:
+            raise ValueError(f'{self.name}: helium in inner corners is not known on a vibrating solid yet')
         if self._terms or len(self.fields) > 2:
             raise ValueError(f'{self.name}: the motion of the wall comes before damping, further fields and a flow, which must '
                              'know it')
@@ -222,7 +258,7 @@ class LinearFilm:
         """A further field with the rate equation capacity dy/dt = 0 (terms by add_rate_term); capacity: invertible
         square sparse matrix (n, n), n free to differ from the film's n_dofs; held (n,) bool: dofs fixed at 0 (None:
         the space's held dofs when the size is n_dofs, else none)."""
-        if name in self.capacities or name in ('bulk', 'solid', 'solid_rate'):       # values to_fields adds
+        if name in self.capacities or name in ('bulk', 'solid', 'solid_rate', 'corner'):       # values to_fields adds
             raise ValueError(f'{self.name}: the linear film already has a field {name!r}')
         if capacity.shape[0] != capacity.shape[1]:
             raise ValueError(f'{self.name}: the capacity matrix of {name!r} must be square, got {capacity.shape}')
@@ -239,17 +275,22 @@ class LinearFilm:
     def add_rate_term(self, equation, field_name, matrix) -> None:
         """Add matrix @ field to the right-hand side of the rate equation of `equation` (time-domain signs, module
         header); sparse (dofs of equation, dofs of field), real or complex; 'phi' and 'eta' count the film's dofs,
-        whether or not filled volumes extend the potential."""
+        whether or not filled volumes extend the potential; with corners the equation 'phi' has their rows below."""
         for name in (equation, field_name):
             if name not in self.capacities:
                 raise ValueError(f"{self.name}: no field {name!r} in the linear film (it has {', '.join(self.fields)}; "
                                  'add_field first)')
-        shape = (self.capacities[equation].shape[0], self.capacities[field_name].shape[0])
+        shape = (self._rows_of(equation), self.capacities[field_name].shape[0])
         if matrix.shape != shape:
             raise ValueError(f'{self.name}: the term of {field_name!r} in the rate of {equation!r} must have the shape '
                              f'{shape}, got {matrix.shape}')
         self._terms.append((equation, field_name, matrix.tocsr()))
         self._forget()
+
+    def _rows_of(self, equation) -> int:
+        """Test functions of a rate equation: those of eta (and a) for 'phi', of phi for 'eta'."""
+        more = 0 if self.corners is None or equation != 'phi' else len(self.corners.dof_parts)
+        return self.capacities[equation].shape[0] + more
 
     def add_wall_term(self, equation, field_name, matrix) -> None:
         """add_rate_term with 'solid_rate' as the equation (the force on the modes of the solid) or 'solid_rate' / 'solid' as
@@ -275,7 +316,7 @@ class LinearFilm:
     def add_flow_damping(self, rate) -> None:
         """Friction of the superflow against the wall at the rate Gamma [1/s] (module header "Moving wall"; Q = omega / Gamma
         of a wave on a wall at rest)."""
-        self.add_rate_term('phi', 'phi', -rate * self.inertia)
+        self.add_rate_term('phi', 'phi', -rate * self.grown_inertia)
         if self.wall is None:
             return
         carried, stretched = self._carried_potential(), self.wall.stretched
@@ -303,6 +344,8 @@ class LinearFilm:
         velocity = np.asarray(velocity)
         if self.wall is not None:
             raise ValueError(f'{self.name}: a background flow over a vibrating solid is not known')
+        if self.corners is not None:
+            raise ValueError(f'{self.name}: a background flow is not known with helium in inner corners')
         if np.iscomplexobj(velocity):
             raise ValueError(f'{self.name}: the background flow must be a real velocity')
         mobile = self.superfluid_density if mobile_density is None else self.space.at_quadrature(mobile_density)
@@ -324,8 +367,12 @@ class LinearFilm:
     # ---- sources (right-hand sides F_e, dof vectors) ----
     def potential_source(self, potential) -> np.ndarray:
         """F_phi of an oscillating potential per mass [m^2/s^2] (coefficient, complex amplitude): -load(rho potential); a
-        pressure p [Pa] pushing the film onto the solid is the potential p / rho."""
-        return -self.space.load(self.density * self.space.at_quadrature(potential))
+        pressure p [Pa] pushing the film onto the solid is the potential p / rho. With corners their rows follow."""
+        load = -self.space.load(self.density * self.space.at_quadrature(potential))
+        if self.corners is None:
+            return load
+        nodal = self.space.nodal_average(potential, ~self.space.free_surface)[self.corners.lines.dofs]
+        return np.concatenate([load, -self.corners.inertia[self.corners.lines.dofs] @ nodal])
 
     def mass_source(self, flux) -> np.ndarray:
         """F_eta of an oscillating mass flux [kg/(m^2 s)] INTO the film (condensation; evaporation < 0)."""
@@ -343,9 +390,9 @@ class LinearFilm:
         film at a fixed chemical potential). The omega -> 0 limit of a drive is the held one. Film fields at rest only."""
         from ...solvers.cudss_factor import release_factor
         from ...solvers.sparse_direct import SparseDirectSolver
-        if len(self.fields) > 2 or self._terms or self.wall is not None:
-            raise ValueError(f'{self.name}: the static response is that of a film at rest without further fields on a wall '
-                             'at rest')
+        if len(self.fields) > 2 or self._terms or self.wall is not None or self.corners is not None:
+            raise ValueError(f'{self.name}: the static response is that of a film at rest without further fields and '
+                             'corners on a wall at rest')
         space, free = self.space, ~self.space.held
         matrix = self.restoring_matrix[free][:, free]
         real = not np.iscomplexobj(matrix.data)
@@ -427,9 +474,9 @@ def _mirrored(blocks, conjugate) -> bool:
 class FilmSystem:
     """Scaled pencil (K, B) of a LinearFilm on its free dofs, x = scale z: K, B CSR (n, n) (K real when it can be);
     symmetric (K = K^T: one-triangle factors), hermitian (real frequencies while K is positive); right_null,
-    volume_conserved: bool per film part (module header "Constants"). slices: field -> its unknowns, 'phi' and 'eta' without
-    the amplitudes of a moving wall, which follow them: solid_slices ('solid_rate', 'solid'); own_size: unknowns before
-    those of added fields."""
+    volume_conserved: bool per film part (module header "Constants"). slices: field -> its unknowns, 'eta' with the
+    cross-sections of corners behind the film's dofs, 'phi' and 'eta' without the amplitudes of a moving wall, which
+    follow them: solid_slices ('solid_rate', 'solid'); own_size: unknowns before those of added fields."""
 
     def __init__(self, film):
         import scipy.sparse
@@ -442,6 +489,12 @@ class FilmSystem:
         elif film.space.free_surface.any():
             raise ValueError(f'{film.name}: the film has the free surface of a filled volume, but no volume below it '
                              'was added (extend_potential)')
+        corners = film.corners
+        if corners is not None:                                         # the grown 'eta': film dofs, then a
+            free[1] = np.concatenate([free[1], ~film.space.held[corners.lines.dofs]])
+        restoring = (film.restoring_matrix if corners is None else
+                     scipy.sparse.block_diag([film.restoring_matrix, corners.restoring], format='csr'))
+        inertia = film.inertia if corners is None else film.grown_inertia.T.tocsr()
         counts = [len(mask) for mask in free]
         self.free = dict(zip(names, free))
         used = np.array([int(mask.sum()) for mask in free])
@@ -462,7 +515,7 @@ class FilmSystem:
         equations = ('eta', 'phi') + names[2:]
         blocks = {(row, column): [] for row in range(len(names)) for column in range(len(names))}
         for equation, column_name, matrix in [('eta', 'phi', film.potential_stiffness),
-                                              ('phi', 'eta', -film.restoring_matrix)] + film._terms:
+                                              ('phi', 'eta', -restoring)] + film._terms:
             row, column = equations.index(equation), names.index(column_name)
             factor = _ROW_FACTORS.get(equation, -1j) * (1j if column_name == 'phi' else 1.0)
             factor = factor.real if complex(factor).imag == 0.0 else factor
@@ -476,16 +529,18 @@ class FilmSystem:
                                                              [factor for factor, _ in terms])
             elif row == column:                                    # an added field without a term of its own
                 stiffness[row][column] = scipy.sparse.csr_matrix((int(free[row].sum()),) * 2)
-        capacity[0][1] = _padded(film.inertia, (counts[0], counts[1]))[free[0]][:, free[1]]
-        capacity[1][0] = _padded(film.inertia, (counts[1], counts[0]))[free[1]][:, free[0]]
+        capacity[0][1] = _padded(inertia, (counts[0], counts[1]))[free[0]][:, free[1]]
+        capacity[1][0] = _padded(film.grown_inertia, (counts[1], counts[0]))[free[1]][:, free[0]]
         for k in range(2, len(names)):
             capacity[k][k] = film.capacities[names[k]][free[k]][:, free[k]]
 
         if film.extended and not (stiffness[0][0].diagonal() > 0.0).all():
             raise ValueError(f'{film.name}: a point of the free surface has no filled volume below it')
-        flux, restoring = (float(np.abs(stiffness[k][k].diagonal()).mean()) for k in (0, 1))
-        rate = math.sqrt(flux * restoring) / float(film.inertia.diagonal().mean())   # the mesh's own frequency scale
-        sizes = np.array([flux, restoring] + [rate * float(np.abs(capacity[k][k].diagonal()).mean())
+        own = int((~film._held['eta']).sum())                           # of the film in 'eta'
+        flux, level = (float(np.abs(part).mean()) for part in (stiffness[0][0].diagonal(),
+                                                               stiffness[1][1].diagonal()[:own]))
+        rate = math.sqrt(flux * level) / float(film.inertia.diagonal().mean())       # the mesh's own frequency scale
+        sizes = np.array([flux, level] + [rate * float(np.abs(capacity[k][k].diagonal()).mean())
                                               for k in range(2, len(names))])
         if not (np.isfinite(sizes).all() and (sizes > 0.0).all()):
             raise ValueError(f'{film.name}: a capacity or stiffness matrix of the linear film has no diagonal')
@@ -496,6 +551,16 @@ class FilmSystem:
                     if table[row][column] is not None:
                         table[row][column] = table[row][column] * (scales[row] * scales[column])
         scale = [np.full(size, number) for size, number in zip(used, scales)]
+        if corners is not None and used[1] > own:                       # a [m^2] against eta [m]: a scale of its own
+            ratio = float(np.abs(stiffness[1][1].diagonal()[own:]).mean()) ** -0.5
+            factors = np.concatenate([np.ones(own), np.full(used[1] - own, ratio)])
+            scale[1], turn = scale[1] * factors, scipy.sparse.diags(factors)
+            for table in (stiffness, capacity):
+                for k in range(len(names)):
+                    if table[1][k] is not None:
+                        table[1][k] = (turn @ table[1][k]).tocsr()
+                    if table[k][1] is not None:
+                        table[k][1] = (table[k][1] @ turn).tocsr()
         if moving:
             stiffness, capacity, scale = self._with_wall(stiffness, capacity, scale, free)
         self.scale = np.concatenate(scale)
@@ -554,7 +619,9 @@ class FilmSystem:
         if self.film.extended:
             labels = np.concatenate([labels, self.film.bulk_parts])
         parts = labels[self.free['phi']]
-        self.phi_parts, self.eta_parts = parts, space.component_of_dof[self.free['eta']]
+        behind = [] if self.film.corners is None else [self.film.corners.dof_parts]
+        self.phi_parts = parts
+        self.eta_parts = np.concatenate([space.component_of_dof, *behind])[self.free['eta']]
         count = len(parts)
         constants = sparse.csr_matrix((np.ones(count), (np.arange(phi.start, phi.stop), parts)),
                                       shape=(self.size, space.n_components))
@@ -580,14 +647,17 @@ class FilmSystem:
     # ---- conversions ----
     def to_fields(self, vector) -> dict:
         """Dof arrays per field of a scaled solution z (n,): x = scale z, 0 on held dofs; 'phi' at the film's dofs,
-        'bulk' (only with filled volumes) at the interior dofs of extend_potential, 'solid' and 'solid_rate' (k,) with a
-        moving wall."""
+        'bulk' (only with filled volumes) at the interior dofs of extend_potential, 'corner' (k,) with corners, 'solid'
+        and 'solid_rate' (k,) with a moving wall."""
         solution = self.scale * vector
         values = {name: _expanded(solution[part], self.free[name]) for name, part in self.slices.items()}
         values.update((name, solution[part]) for name, part in self.solid_slices.items())
         if self.film.extended:
             count = self.film.space.n_dofs
             values['phi'], values['bulk'] = values['phi'][:count], values['phi'][count:]
+        if self.film.corners is not None:
+            count = self.film.space.n_dofs
+            values['eta'], values['corner'] = values['eta'][:count], values['eta'][count:]
         return values
 
     def right_hand_side(self, sources) -> np.ndarray:
@@ -600,7 +670,7 @@ class FilmSystem:
                                  f"{', '.join(equations)})")
             row = equations[equation]
             values = np.asarray(values)
-            expected = (self.film.capacities[row].shape[0],)
+            expected = (self.film._rows_of(equation),)
             if values.shape != expected:
                 raise ValueError(f'{self.film.name}: the source of {equation!r} has shape {values.shape}, expected '
                                  f'{expected}')
@@ -614,7 +684,8 @@ class FilmSystem:
 @dataclass(frozen=True, eq=False)
 class FilmResponse:
     """Peak phasors (exp(+j omega t)) of a driven film: eta [m], velocity_potential = j phi_amplitude [m^2/s] (n_dofs,);
-    extra: the added fields, 'bulk' (phi^ at the interior dofs of filled volumes)."""
+    extra: the added fields, 'bulk' (phi^ at the interior dofs of filled volumes), 'corner' (change of the cross-section
+    of the helium in inner corners [m^2])."""
     omega: float
     eta: np.ndarray
     phi_amplitude: np.ndarray

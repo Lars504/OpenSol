@@ -287,8 +287,8 @@ SURFACE_FILM = PhysicsType(
                 'shift with the height. Holes, slots and gaps full of helium are drawn and selected in a filled_volume feature, '
                 "or found by the run (hole_filling 'automatic': they fill and empty with the amount of helium); otherwise "
                 'one that closes by itself is refused with that hint. The curvature energy of the liquid on a bent '
-                'solid is included (wall_curvature). Not modelled: periodic (Bloch) cells, helium that gathers in inner '
-                'corners, vortices and persistent currents.',
+                'solid is included (wall_curvature). Helium that gathers in inner corners: corner_helium. '
+                'Not modelled: periodic (Bloch) cells, vortices and persistent currents.',
     summary='A superfluid helium film a few nanometres thick on the surface of 3D objects: its thickness, and its waves '
             '(third sound) with their frequencies, effective masses and response to a pressure. Draw the objects on a '
             'tetrahedron mesh.',

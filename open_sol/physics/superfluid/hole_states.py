@@ -8,8 +8,9 @@ and which of them are full of helium at the amount of helium of a solve."""
 #   adding    every solve starts with all holes open. A hole is full once no film stays on its wall (filling.failing_walls,
 #             films that meet: solver._closed_walls), or, closed at one end, once a meniscus holds in it: slope < LARGEST_SLOPE.
 #             A hole whose wall has inner corners, or is round on flat mesh faces (3D), has no bend there in the film law:
-#             helium gathers in the corners unseen until round gas alone is left, of the radius of the largest circle in the
-#             mouth. It is full from the limit of a long round hole of that radius on, as a wall on which no film stays.
+#             helium gathers in the corners (seen by the waves with corner_helium only) until round gas alone is left,
+#             of the radius of the largest circle in the mouth. It is full from the limit of a long round hole of that
+#             radius on, as a wall on which no film stays.
 #   removing  every solve starts with all holes full. A hole empties where the meniscus slope reaches LARGEST_SLOPE.
 # A state changes one way only, so a solve takes at most one pass per hole; at a known chemical potential removing needs one
 # solve in all, adding one more only after a wall failed. With a held amount mu follows from each pass; when the holes share

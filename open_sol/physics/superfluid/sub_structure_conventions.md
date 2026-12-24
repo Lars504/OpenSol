@@ -29,6 +29,9 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
   `filled_volume`, setting `wall_curvature`); `hole_states.py` (`HoleStates` = `solver.holes`, None unless `hole_filling` is
   'automatic': holes that fill and empty by themselves); `selftests_volume.py`, `selftests_filling.py` (static film),
   `selftests_filled.py` (models), `selftests_auto_filling.py`.
+- `corners.py` helium in inner corners of outlines and 3D faces: `corner_lines` -> `CornerLines` (`solver.corners`,
+  always found), `CornerHelium` (`solver.corner_helium()`, None without the feature), its terms in the waves
+  (`LinearFilm.add_corners`), derivation in its header; `definition_corners.py`, `selftests_corners.py`.
 - `wall_motion.py` the film on a vibrating solid: `SolidModes` (taken from `modal_overlap_data` of the solid's solver),
   `WallMotion` (`solver.wall_motion`), `moving_wall` -> `linear.MovingWall`; derivation in its header;
   `selftests_wall_motion.py`; coupling type in `coupling/definitions_superfluid_motion.py`.
@@ -177,6 +180,20 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
   thickness, the others know the layer only.
 - The optical model holds the helium of filled volumes as material (helium_4), never as film: `thickness_error` is 0 on mouths.
 
+### Helium in inner corners
+- The film space holds the film right to the corner; everything about corners is the EXCESS over that (A, its
+  derivative, flow, heat capacity). `film_volume`, `mean_thickness` and shown thickness stay those of the film.
+- The field 'eta' grows by a, the change of A at the dofs of the lines, like 'phi' by the interior of holes; both at
+  once work. Terms and sources of the equation 'phi' need its rows: `film.grown_inertia`, `film.potential_source`, never
+  `film.inertia` alone (wrong shapes raise). Energies need `extra['corner']`: `modes._mode`, `thermal.energy`.
+- The rows of a have no rate of a: infinite frequencies only, never a slow one.
+- Without the feature the corners only serve a warning. What does not know them is refused in
+  `definition_corners.validate` and again in `solver.refuse_corners`: a new topic with a term on the film lifts or
+  extends both.
+- `rest_state` must not ask for `corner_helium()` (it needs the profile that is being solved).
+- A corner line is judged by reach (`check_feet`) at rest and by speed (`check_speed`) per wave; both raise far outside.
+- Mesh: the effect needs no fine mesh at the corner; the closed forms are met to 1e-5 with elements of 1 um at 100 kHz.
+
 ### Holes that fill by themselves
 - Candidates come from the drawing (`definition_filling.hole_places`): what differences cut away and objects painted empty or
   helium_4, cut into connected pieces by `HoleStates.find`. A piece is a hole when it passes every check of a filled volume.
@@ -186,9 +203,9 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
 - A state change exchanges `static_space`, `space` and all that depends on them: a solver attribute that is built from a film
   space goes into the class attribute `space_parts` of its family, or is recomputed when `solver.static_space` is another
   object. Topics must not keep film element, dof or quadrature arrays across `solver.invalidate()`.
-- The film law knows no corners (flat walls have no bend, helium in fillets is not modelled): a 3D hole with inner corners or
-  on flat mesh facets fills at the limit of the largest circle in its mouth (`filling.largest_circle`), once its meniscus
-  holds. Without that rule a square hole would stay open until films meet in its middle.
+- The film law knows no corners (flat walls have no bend; corner_helium does not enter it): a 3D hole with inner corners
+  or on flat mesh facets fills at the limit of the largest circle in its mouth (`filling.largest_circle`), once its
+  meniscus holds. Without that rule a square hole would stay open until films meet in its middle.
 - A narrow oval hole has films at which it is neither open (its ends fill) nor full (its middle retreats): an error with the
   range (`HoleStates._impossible`), in a sweep a noted value. Helium in the ends alone is the state that is missing.
 - A coarse rim matters little: gmsh elements of 25 to 60 nm (order 2) at a film bend of 10 nm find the filling film of holes of
@@ -274,7 +291,11 @@ values when called, never at registration.
   responses, flow and vortices, counter-propagating light, damping or a temperature of the film with full holes, normal helium
   in holes, compressible helium, the change of the attraction when the wall bends, joint modes at 0 Hz, a bath temperature from
   a heat physics, the solid deformed by light under the film; planar and 1D films.
-- Helium that gathers in inner corners (fillets) or in the ends of an oval hole that is otherwise open; an optical model that
+- Helium in inner corners: on a vibrating solid and with light (the seam is in the header of `corners.py`), with
+  vortices, in time, in `mode_nonlinearity`, with steady evaporation; its own evaporation and heat to the wall; corners
+  between a coated and a bare face, planar and 1D films; the way of the flow through the fillet, r^3 pieces where lines
+  meet.
+- Helium in the ends of an oval hole that is otherwise open; an optical model that
   follows the state of holes; menisci steeper than a graph; compressible helium in filled volumes; odd waves through a hole that a mirror plane cuts lengthwise.
 - Few-layer films near the Kosterlitz-Thouless transition: rho_s(T, h) enters as one function
   (`helium_data.superfluid_fraction`).

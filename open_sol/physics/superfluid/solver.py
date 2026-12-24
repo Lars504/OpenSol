@@ -9,6 +9,10 @@ solver_surface (faces of solids in 3D)."""
 #   film          LinearFilm about d on `space`, with the terms of the registered contributors
 #   filled        filling.FilledVolumes (None: no object is full of helium), the free surfaces are film elements of both spaces
 #                 (space.free_surface: "mouths"); their thickness is a height over the face around them, of either sign
+#   corners       corners.CornerLines of the film space, found with or without the feature corner_helium (then only for
+#   a
+#                 warning); corner_turn [deg]: with it their helium (corner_helium()) flows in the waves and counts in
+#                 `volume`
 #   eigen_solve   FilmResonanceSolve of an eigenfrequency study, or `response` of a driven solve
 # Registration points (every callable gets this solver first; `name` = the feature, unique per point):
 #   add_static_potential(name, f)   f(solver, space) -> V [m^2/s^2], coefficient of the static film equation
@@ -45,7 +49,9 @@ import numpy as np
 from ...core.backend import to_host
 from ...core.constants import DTYPE
 from ...core.solver_base import ONE_LONG_STEP, SUB_STEPS, PhysicsSolver, ResultNotSolved, quasi_static_step
-from .filling import (LARGEST_SLOPE, SMALL_SLOPE, FilledVolumes, VolumeEmpties, check_mouths, cole_saam_limit,
+from .corners import check_feet, check_speed, corner_lines, missed_text, volume_with_corners
+from .filling import (FACET_TURN, LARGEST_SLOPE, SMALL_SLOPE, FilledVolumes, VolumeEmpties, check_mouths,
+                      cole_saam_limit,
                       cylinder_meniscus_limit, meniscus_limit, mouth_slope, place_text)
 from .helium_cell import MEASURED_POINT, dose_state, gas_deficit
 from .laws import (SurfaceLaw, VanDerWaals, WallFills, atomic_layers, crossover_wavelength, dispersion_wavenumber,
@@ -189,7 +195,8 @@ class SuperfluidFilmBase(PhysicsSolver):
     mirror_axes = ()           # axes of the drawing across those planes, one entry per plane
     wall_curvature = True      # the curvature energy of films on bent walls (laws.SurfaceLaw; flat films have none)
     holds_volumes = False      # families with a volume mesh take add_filled
-    space_parts = ('static_space', 'space', 'filled', 'element_sizes', 'display')     # what a hole that fills changes
+    space_parts = ('static_space', 'space', 'filled', 'element_sizes', 'display',
+                   'corners')     # what a hole that fills changes
 
     def __init__(self, domain, *, helium, filling, gravity=0.0, order=2, retardation_length=None, target_frequency=0.0,
                  wave_study=True, linear_solver=None, eigen_solver=None):
@@ -217,6 +224,9 @@ class SuperfluidFilmBase(PhysicsSolver):
         self.holes = None                      # hole_states.HoleStates: holes that fill and empty by themselves
         self.helium_regions = []               # (material, bool per mesh element) painted as liquid helium
         self.filled = None                     # filling.FilledVolumes, made by finalize
+        self.corners = None                    # corners.CornerLines of the present film space (None: no inner corner)
+        self.corner_turn = None                # [deg] smallest turn of an inner corner, set by add_corner_helium
+        self._corner_state = None              # (profile, lines, CornerHelium) of corner_helium()
         self._static_potentials, self._linear_terms, self._drives = {}, {}, {}
         self._mode_observers, self._response_observers, self._source_slots = {}, {}, {}
         self.time_stepper = None
@@ -290,6 +300,10 @@ class SuperfluidFilmBase(PhysicsSolver):
         else:
             self.holes.find(self)
         self._film_notes()
+        if self.corner_turn is not None:
+            self.finalize_notes.append(
+                f'no inner corner of {self.corner_turn:g} degrees or more holds helium' if self.corners is None else
+                f'helium in {self.corners.count} inner corner line(s), {self.corners.lengths.sum():.4g} m long')
         self._find_volumes()
         self.law                               # refuses a film on objects without a van der Waals coefficient
         self._publish()
@@ -305,6 +319,19 @@ class SuperfluidFilmBase(PhysicsSolver):
                 self.space.hold_dofs(held)
         else:
             self.space = self.static_space
+        self.corners = self._find_corners()
+
+    def _find_corners(self):
+        """corners.CornerLines of static_space; without the feature None too where they are not clear."""
+        if self.static_space.kind not in ('outline', 'surface'):
+            return None
+        try:
+            return corner_lines(self.static_space, self.mirror_axes,
+                                FACET_TURN if self.corner_turn is None else self.corner_turn)
+        except ValueError as error:
+            if self.corner_turn is None:
+                return None
+            raise ValueError(f'{self.label}: {error}') from error
 
     def new_volumes(self):
         """FilledVolumes of static_space, None when nothing is full."""
@@ -393,6 +420,8 @@ class SuperfluidFilmBase(PhysicsSolver):
         shifts = ('helium_optical_shift', 'helium_wavelength_shift')
         if self.holds_volumes:
             values.update(bulk_volume=self.bulk_volume, mouth_slope=float(self.mouth_slopes.max(initial=0.0)))
+            if self.corner_turn is not None:
+                values['helium_in_corners'] = self.corner_volume
             shifts = ('filling_optical_shift', *shifts)
             if self.holes is not None:
                 values.update(self.holes.scalars())
@@ -428,6 +457,34 @@ class SuperfluidFilmBase(PhysicsSolver):
             raise ValueError(f"{self.label}: '{name}': a flat film has no volume that helium could fill; use the 3D or the "
                              'axisymmetric film')
         self._filled.append((name, self._window_values(mask).astype(bool)))
+
+    def add_corner_helium(self, name, smallest_turn=FACET_TURN) -> None:
+        """Helium in the inner corners where two coated faces turn by smallest_turn [deg] or more (corners.py)."""
+        self._check_open(name)
+        if self.corner_turn is not None:
+            raise ValueError(f"{self.label}: '{name}': the helium in corners is there already; keep one such feature")
+        if not (math.isfinite(smallest_turn) and 0.0 < smallest_turn < 180.0):
+            raise ValueError(f"{self.label}: '{name}' needs a smallest turn between 0 and 180 degrees, "
+                             f"got {smallest_turn!r}")
+        self.corner_turn = float(smallest_turn)
+
+    def refuse_corners(self) -> None:
+        """ValueError with what does not know the helium in corners yet (corners.py, "Seam")."""
+        if self.corner_turn is None:
+            return
+        reasons = ((not self.helium.surface_tension > 0.0, 'without surface tension nothing rounds the helium in a '
+                                                           'corner'),
+                   (self.time_stepper is not None, 'a time-dependent run knows the thin film only'),
+                   (self._background is not None or self.vortices is not None, 'the steady flow of vortices and '
+                                                                               'currents along corners is not '
+                                                                               'modelled'),
+                   (self.solid_name is not None, 'the pull of a vibrating solid on it is not modelled'),
+                   (bool(self.optical_loads or self.optomechanical_couplings), 'its coupling to light is not modelled'),
+                   (self.evaporation is not None, 'the way of the evaporated helium back through the corners is not '
+                                                  'modelled'))
+        for found, text in reasons:
+            if found:
+                raise ValueError(f'{self.label}: helium in inner corners (corner_helium) does not work here: {text}')
 
     def add_static_potential(self, name, contributor) -> None:
         self._register(self._static_potentials, name, contributor)
@@ -663,7 +720,7 @@ class SuperfluidFilmBase(PhysicsSolver):
         if kind == MEAN_THICKNESS:             # each part keeps its own helium
             return {'potential': potential, 'volume': value * self.part_areas}
         if kind == VOLUME:                     # the parts share it through the vapour
-            if not value > self.bulk_volume:
+            if not value > self.bulk_volume:             # with corner_helium rest_state takes their share off
                 raise ValueError(f'{self.label}: the filled volumes alone hold {self.bulk_volume:.4g} m^3, all the helium is '
                                  f'{value:.4g} m^3: nothing is left for the film. Give more helium or fill fewer holes')
             return {'potential': potential, 'volume': value - self.bulk_volume}
@@ -711,16 +768,77 @@ class SuperfluidFilmBase(PhysicsSolver):
         """A warning where the drawn helium is no small part of a dose, which leaves it out (a line has no mass)."""
         if self.filling.kind != HELIUM_DOSE or self.static_space.kind == 'line':
             return
-        drawn = self.helium.density * self.mirror_factor * (float(profile.volume.sum()) + self.bulk_volume)
+        volume = float(profile.volume.sum()) + self.bulk_volume + self.corner_volume
+        drawn = self.helium.density * self.mirror_factor * volume
         given = self.filling.dose.mass(self.filling.value)
         if drawn > LARGE_SHARE * given:
-            self.warn_once('dose', f'the drawn film and filled volumes hold {drawn:.3g} kg, '
+            where = 'film and filled volumes' if self.corner_turn is None else 'film, filled volumes and corners'
+            self.warn_once('dose', f'the drawn {where} hold {drawn:.3g} kg, '
                                    f'{100.0 * drawn / given:.2g} % of the helium given ({given:.3g} kg): helium_dose takes '
                                    'the drawing as small beside the walls of the cell. Use the filling volume for a sealed '
                                    'cell that is drawn completely')
 
+    # ---- helium in inner corners ----
+    @property
+    def _corner_tension(self) -> float:
+        return self.helium.surface_tension / self.helium.density
+
+    def corner_helium(self):
+        """corners.CornerHelium of the film at rest; None without the feature corner_helium or an inner corner."""
+        if self.corner_turn is None or self.corners is None:
+            return None
+        profile, kept = self.profile, self._corner_state
+        if kept is None or kept[0] is not profile or kept[1] is not self.corners:
+            held = self.corners.at_rest(self.static_space, self.law, profile.chemical_potential, self._rest_potential,
+                                        self._corner_tension)
+            if held is None:
+                raise ValueError(f'{self.label}: at an inner corner the film is not below saturation: the helium there '
+                                 'has no rounded surface of its own. Take less helium')
+            if not ((held.fillet.area > 0.0).all() and (held.fillet.compliance > 0.0).all()):
+                raise ValueError(f'{self.label}: the film is as thick as the helium in an inner corner is round, '
+                                 'or the radius of that corner line smaller than the rounding: such a corner is not '
+                                 'known (leave corner_helium out, or change the amount of helium)')
+            self._corner_state = kept = profile, self.corners, held
+        return kept[2]
+
+    @property
+    def corner_volume(self) -> float:
+        """[m^3] of helium in inner corners beyond the film, drawn part (0 without corner_helium)."""
+        held = self.corner_helium()
+        return 0.0 if held is None else float(held.volumes.sum())
+
+    def _check_corners(self, profile) -> None:
+        if self.corners is None:
+            return
+        held, text = self.corner_helium(), ''
+        if held is not None:
+            text = check_feet(self.corners, held, self.helium, self.label)
+        elif self.corner_turn is None:
+            text = missed_text(self.static_space, self.law, self.corners, self.helium, profile, self._rest_potential)
+        if text:
+            self.warn_once('corners', text)
+
+    def _corner_speed_text(self, omega, change, phi, total) -> str:
+        """check_speed for a wave with the peak energies `total` (surface + flow) [J]."""
+        held = self.corner_helium()
+        if held is None:
+            return ''
+        energies = held.energies(change, phi, self.helium.density, self.helium.density * self.bulk_fraction,
+                                 self.azimuthal_order)
+        return check_speed(self.corners, held, self.helium, omega, energies, total, self.label)
+
+    def corner_share(self, mode) -> float:
+        """Energy of the helium in corners / total of a modes.FilmMode."""
+        held = self.corner_helium()
+        if held is None:
+            return 0.0
+        energies = held.energies(mode.extra['corner'], mode.phi_amplitude, self.helium.density,
+                                 self.helium.density * self.bulk_fraction, self.azimuthal_order)
+        return float(energies.sum()) / (mode.surface_energy + mode.kinetic_energy)
+
     def _solve_static(self) -> None:
         self._require_built()
+        self.refuse_corners()
         if self.holes is None:
             profile, slopes, potential = self.rest_state(start=self._last_thickness)
         else:                                  # from the rule of the holes alone: a sweep gives the same in any order
@@ -745,10 +863,19 @@ class SuperfluidFilmBase(PhysicsSolver):
             places.append(element)
             parent = space.parent_elements[element]
             return 'the film ' + ', '.join(f"'{name}'" for name, mask, _ in self._regions if mask[parent])
+
+        def solve(start, **amount):
+            return solve_static_profile(space, self.law, self.helium.density, self.helium.surface_tension,
+                                        start=start, solver=self.linear_solver, name=self.label,
+                                        wall_name=wall_name, **amount)
         try:
-            profile = solve_static_profile(space, self.law, self.helium.density, self.helium.surface_tension,
-                                           start=start, solver=self.linear_solver, name=self.label,
-                                           wall_name=wall_name, **amount)
+            if self.filling.kind == VOLUME and self.corner_turn is not None and self.corners is not None:
+                profile = volume_with_corners(self.corners, space, self.law, self._corner_tension, amount['volume'],
+                                              amount['potential'],
+                                              lambda volume,
+                                              start: solve(start, potential=amount['potential'], volume=volume))
+            else:
+                profile = solve(start, **amount)
         except WallFills as error:
             raise _passed_on(WallFills(str(error) + self._filling_text(places)), error, amount['potential']) from error
         except RuntimeError as error:
@@ -862,6 +989,7 @@ class SuperfluidFilmBase(PhysicsSolver):
         if self.holes is None:                 # else the hole_table tells it
             self._check_two_states(profile)
         self._check_dose(profile)
+        self._check_corners(profile)
         layers = float(atomic_layers(profile.minimum, self.helium.density))
         if layers < MIN_ATOMIC_LAYERS:
             self.warn_once('thin', f'the film is only {layers:.2g} atomic layers thick ({profile.minimum:.3g} m) at its '
@@ -899,6 +1027,10 @@ class SuperfluidFilmBase(PhysicsSolver):
         film = film_about(space, profile.thickness, self.law, density=helium.density,
                           superfluid_density=helium.density * self._local()[1],
                           surface_tension=helium.surface_tension, name=self.label)
+        held = self.corner_helium()
+        if held is not None:
+            self.refuse_corners()
+            film.add_corners(held.terms(helium.density, helium.density * self.bulk_fraction, self.azimuthal_order))
         if self.filled is not None:
             film.extend_potential(*self.filled.bulk.coupling(space, helium.density * self.bulk_fraction))
         if self.solid_name is not None:
@@ -1038,6 +1170,10 @@ class SuperfluidFilmBase(PhysicsSolver):
         if self.wall_motion is not None:
             from .wall_motion import compression_texts
             notes += compression_texts(self, modes, FIRST_SOUND_SPEED)
+        if self.corner_turn is not None and self.corners is not None:
+            notes += list(dict.fromkeys(filter(None, (self._corner_speed_text(
+                mode.omega.real, mode.extra['corner'], mode.phi_amplitude, mode.surface_energy + mode.kinetic_energy)
+                for mode in modes))))
         highest = max((mode.frequency for mode in modes), default=0.0)
         text = self._resolution_text(highest) if highest > 0.0 else ''
         notes += [entry for entry in (text, self._compression_text(highest)) if entry]
@@ -1098,6 +1234,15 @@ class SuperfluidFilmBase(PhysicsSolver):
                 sources[equation] = sources[equation] + load if equation in sources else np.asarray(load)
         self.response = self._driven.solve(omega, sources)
         self.counters['driven_solves'] += 1
+        if film.corners is not None:
+            change, eta, phi = self.response.extra['corner'], self.response.eta, self.response.phi_amplitude
+            flow = np.concatenate([phi, self.response.extra['bulk']]) if film.extended else phi
+            total = 0.5 * float((np.vdot(eta, film.restoring_matrix @ eta) + np.vdot(change,
+                                                                                     film.corners.restoring @ change)
+                                 + np.vdot(flow, film.potential_stiffness @ flow)).real)
+            text = self._corner_speed_text(omega, change, phi, total)
+            if text:
+                self.warn_once('corner speed', text)
         for record in self.records:
             record.sample(self, self.response)
         for observer in self._response_observers.values():

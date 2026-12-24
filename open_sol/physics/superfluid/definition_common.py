@@ -113,8 +113,9 @@ FILLING_SETTINGS = (
               '- Fills of gas: what is set in an experiment, the gas let into the cold cell.'),
     Param('mean_thickness', 'float', DEFAULT_THICKNESS, label='Mean film thickness', unit='m', min=0.0,
           min_exclusive=True, visible_if=_GIVEN[MEAN_THICKNESS],
-          help='Volume / area of each connected film part, filled volumes and their free surfaces left out. '
-               'The model holds from about 3 atomic layers (1 nm); above 10 nm set a retardation length.',
+          help='Volume / area of each connected film part, filled volumes, their free surfaces and the helium of '
+               'corner_helium left out. The model holds from about 3 atomic layers (1 nm); above 10 nm set a '
+               'retardation length.',
           tip='Average thickness of the film. 2 to 30 nm is typical.'),
     Param('reservoir_height', 'float', 0.05, label='Height above the bath', unit='m', min=0.0, min_exclusive=True,
           visible_if=_GIVEN[RESERVOIR_HEIGHT],
@@ -128,8 +129,8 @@ FILLING_SETTINGS = (
           tip='Gas pressure relative to that over bulk liquid. Closer to 1 means a thicker film.'),
     Param('volume', 'float', 1e-18, label='Liquid volume', unit='m^3', min=0.0, min_exclusive=True,
           visible_if=_GIVEN[VOLUME],
-          help='Of all drawn film together, filled volumes included (a 1D model: per metre across, m^2; an '
-               'axisymmetric one: of the whole ring).',
+          help='Of all drawn film together, filled volumes and the helium of corner_helium included (a 1D model: per '
+               'metre across, m^2; an axisymmetric one: of the whole ring).',
           tip='Volume of liquid spread over the drawn film.'),
     Param('gas_pressure', 'float', 1.8e-3, label='Gas pressure', unit='Pa', min=0.0, min_exclusive=True,
           visible_if=_GIVEN[GAS_PRESSURE],
@@ -491,6 +492,7 @@ RESONANCE_COLUMNS = (('resonance_number', '1'), ('frequency', 'Hz'), ('frequency
 
 # only on a vibrating solid: energy of the solid / total, its strongest mode (resonance_number there) and the shift from it
 SOLID_COLUMNS = (('solid_share', '1'), ('solid_mode', '1'), ('shift_from_solid', 'Hz'))
+CORNER_COLUMNS = (('corner_share', '1'),)   # only with corner_helium: energy of the helium in inner corners / total
 
 
 def _resonance_table_result(session, solver, point, feature_spec, options):
@@ -509,6 +511,8 @@ def _resonance_table_result(session, solver, point, feature_spec, options):
         if solver.wall_motion is not None:                 # joint modes with a vibrating solid (wall_motion.py)
             index, bare = solver.wall_motion.strongest(mode), solver.solid_modes
             rows[-1] += [mode.solid_share, int(bare.numbers[index]), resonance.frequency - float(bare.frequencies[index])]
+        if solver.corner_turn is not None:
+            rows[-1].append(solver.corner_share(mode))
     normalisation = ('largest thickness change' if point is None
                      else f"thickness change at the point '{feature_spec.selection[0]}'")
     if point is None and solver.wall_motion is not None:
@@ -517,7 +521,8 @@ def _resonance_table_result(session, solver, point, feature_spec, options):
         normalisation += '; wave travelling around the axis (a standing wave has half the effective mass)'
     if solver.mirror_factor != 1.0:
         normalisation += f'; mass of the whole film, {solver.mirror_factor:g} x the drawn part (mirror planes)'
-    units = dict(RESONANCE_COLUMNS + (SOLID_COLUMNS if solver.wall_motion is not None else ()))
+    units = dict(RESONANCE_COLUMNS + (SOLID_COLUMNS if solver.wall_motion is not None else ())
+                 + (CORNER_COLUMNS if solver.corner_turn is not None else ()))
     if session.spec.dimensions == 1:
         units['effective_mass'] = 'kg/m'       # per metre across
         normalisation += '; zero-point thickness of a strip 1 m across'
@@ -659,7 +664,8 @@ LOAD_FEATURES = (
                               tip='How fast the energy of every wave decays. The quality factor is 2 pi f over this '
                                   'rate.'),),
                 summary='Damps every wave at a given rate, for example a measured one.',
-                description='A friction term on the superfluid velocity, uniform over the film. A number put in, not a '
+                description='A friction term on the superfluid velocity, uniform over the film (and the helium in '
+                            'inner corners with corner_helium). A number put in, not a '
                             'model of the cause (film_temperature with evaporation models one). On a vibrating solid it acts on the '
                             'superflow relative to the wall. An eigenfrequency study then '
                             'needs target_frequency > 0.',
@@ -689,7 +695,8 @@ RESULT_FEATURES = (
                             'coupling solid_superfluid_motion also solid_share (kinetic and elastic energy of the solid / '
                             'total), solid_mode (resonance_number of the strongest mode of the bare solid in its own table) '
                             'and shift_from_solid [Hz] (frequency minus that of solid_mode); masses are then for the larger '
-                            'of thickness change and displacement of the solid under the film.',
+                            'of thickness change and displacement of the solid under the film. With corner_helium also '
+                            'corner_share (energy of the helium in inner corners / total).',
                 apply=_apply_resonance_table, result=_resonance_table_result, validate=_validate_eigen_result,
                 grids=FILM_GRIDS),
     FeatureType('film_table', 'Film table', 'monitor', None, result_kind='table',
