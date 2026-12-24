@@ -42,8 +42,6 @@ STRESS_EXPONENT_MIN = 3.0      # below, d (rho^(1/2) sigma)^P / d rho is singula
 _OWN_ROUTES = (*MODULUS_ARRAYS, *STIFFNESS_TENSOR_ARRAYS, *STIFFNESS_TENSOR_ARRAYS_3D, *VISCOELASTIC_ARRAYS)
 
 
-
-
 def shown_design_fields(physics) -> dict:
     """{name: FieldInfo} a renderer of `physics` lists for its design regions."""
     return {DESIGN_FIELD: DESIGN_FIELD_INFO} if physics.design_regions else {}
