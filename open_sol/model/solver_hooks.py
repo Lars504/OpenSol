@@ -78,6 +78,15 @@ class PullInSolver(Protocol):
 
 
 @runtime_checkable
+class LoadPathSolver(Protocol):
+    """load_path: solve_load_path(options, progress) (the study's param dict; progress(points kept, label) after every
+    point, which may raise to cancel) -> a path with labels() (one text per point), summary() and warnings, about the
+    static state of the constant loads, which it solves first; then point k selected."""
+    def solve_load_path(self, options, progress=None): ...
+    def select_path_point(self, number): ...
+
+
+@runtime_checkable
 class PeriodicSteadyStateSolver(Protocol):
     """periodic_steady_state: solve_periodic_steady_state(options) -> an outcome with .labels (one text per stored
     sample of the period) and .summary (log line), from rest (the study's param dict: period, highest_order,
@@ -179,7 +188,8 @@ class HarmonicAdjointSolver(HarmonicSolver, AdjointSolver, Protocol):
 
 @runtime_checkable
 class DesignAdjointSolver(AdjointSolver, Protocol):
-    """optimization on a solver solving its own frequencies (em_fdfd_nonlinear, em_fdfd_3d, em_fdtd_3d)."""
+    """optimization on a solver solving its own frequencies (em_fdfd_nonlinear, em_fdfd_3d, em_fdtd_3d) or a
+    steady state (diffusion physics, linear static solids)."""
     def solve_design(self): ...
 
 
@@ -296,8 +306,9 @@ class SourceReadingSolver(Protocol):
 
 @runtime_checkable
 class ErrorIndicatorSolver(Protocol):
-    """Optional (StudySpec.adaptation): the solver's own refinement indicator, eta^2 parts (2, *window) on a tensor
-    mesh, (n_elements,) on triangles (the only source there: no interpolation fallback). It wins over
+    """Optional (StudySpec.adaptation): the solver's own refinement indicator, eta^2 parts (n_axes, *window) on a
+    tensor mesh (2 axes; 3 in 3D), (n_elements,) on triangles and tetrahedra (the only source there: no interpolation
+    fallback). It wins over
     PhysicsType.indicator_fields and raises where it does not apply (study_adaptation warns and skips the physics, no
     fallback)."""
     def error_indicator(self): ...

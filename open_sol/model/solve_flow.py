@@ -57,7 +57,7 @@ from ..solvers.roles import BACKENDS, GRID_KINDS, PRECISIONS, SOLVER_ROLES, reso
 from .builder import CHECK_MESHING_STAGE
 from .definition_helpers import MODAL_NONLINEARITY_FEATURES, PHYSICS_DRIVE_FEATURES
 from .schema import (EIGENFREQUENCY_STUDY, ELECTROSTATIC_PULL_IN_STUDY, FREQUENCY_DOMAIN_STUDY,
-                     FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY,
+                     FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY, LOAD_PATH_STUDY,
                      MESH_PARAMS, MODE_ANALYSIS_STUDY, NONLINEAR_STUDY, OPTIMIZATION_STUDY, OPTOMECHANICS_STUDY,
                      OPTOMECHANICAL_STUDIES, PERIODIC_STEADY_STATE_STUDY, QUANTUM_NOISE_STUDY, STATIONARY_STUDY,
                      THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY, known_physics,
@@ -1940,7 +1940,8 @@ def _study_steps(spec, study_type, counts, run_time, registry):
             ('Buckling solve', f'{modes} buckling modes' if modes else '',
              'The static state of every load, then the stress stiffness of that state and the search for the '
              'smallest positive load factors at which the loaded structure buckles: the eigenvalue solver prepares '
-             'the system once, then iterates until the load factors converge; one snapshot per buckling mode '
+             'the system once, then iterates until the load factors converge. Loads marked constant are solved once '
+             'more alone; the factors then multiply the other loads only. One snapshot per buckling mode '
              "('buckling mode k: ...'), mode 1 stays loaded.", [], _SOLVED_JOBS)]
     if name == ELECTROSTATIC_PULL_IN_STUDY:
         points = values.get('equilibria')
@@ -1950,6 +1951,14 @@ def _study_steps(spec, study_type, counts, run_time, registry):
              'voltage and shape repeat; the largest voltage is then refined (pull-in), and with a stop the closed '
              "state is followed back to the release voltage. One snapshot per equilibrium ('bias point k: V = "
              "...'); the pull-in point stays loaded.", [], _SOLVED_JOBS)]
+    if name == LOAD_PATH_STUDY:
+        points = values.get('path_points')
+        return background + [
+            ('Load path', f'at most {points} equilibria' if points else '',
+             'The constant loads are solved first. Then all other loads grow together with one load factor, step by '
+             'step along the curve of load over displacement: each step solves displacement and load factor together, '
+             'so the curve is followed over its peaks, where the structure snaps through. One snapshot per '
+             "equilibrium ('path point k: load factor = ..., stable'); the last one stays loaded.", [], _SOLVED_JOBS)]
     if name == PERIODIC_STEADY_STATE_STUDY:
         return background + [
             ('Periodic steady-state solve', 'all harmonics of one period at once',
@@ -1970,11 +1979,11 @@ def _study_steps(spec, study_type, counts, run_time, registry):
     if name == OPTIMIZATION_STUDY:
         iterations = values.get('iterations')
         return [('Optimization loop', f'up to {iterations} iterations' if iterations else '',
-                 'A gradient-based optimiser (L-BFGS-B, restarted per continuation stage) changes the material '
-                 'densities of the design region: each evaluation writes them into the material values, solves every '
-                 'physics the objective reads (each robust scenario when chosen) and gets the gradient from one extra '
-                 '(adjoint) solve per solve (in the 3D time domain: one forward pulse and one adjoint pulse per '
-                 'objective port); one snapshot per accepted iteration.', [], _ALL_JOBS)]
+                 'A gradient-based optimiser (L-BFGS-B, or MMA under a volume limit, restarted per continuation stage) '
+                 'changes the material densities of the design region: each evaluation writes them into the '
+                 'material values, solves every physics the objective reads (each robust scenario when chosen) and '
+                 'gets the gradient from one extra (adjoint) solve per solve (in the 3D time domain: one forward pulse '
+                 'and one adjoint pulse per objective port); one snapshot per accepted iteration.', [], _ALL_JOBS)]
     if name == OPTOMECHANICS_STUDY:
         return background + [('Optical and mechanical solves', '',
                               'The static state of the solids and superfluid films, the optical modes or resonances '

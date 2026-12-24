@@ -15,8 +15,7 @@ from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, I
                                      host_real_lu_bytes, solver_item)
 from ...core.monitors import probe_result
 from ...fem.diffusion import cudss_back_end, cudss_diffusion_estimate
-from ...coupling.coupling_term import CouplingTerm
-from ...coupling.index_terms import after_source_step
+from ...fem.object_surfaces import object_facets
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_ORDER_PARAM, DIFFUSION_DIRECT_BACK_ENDS,
                                          axisymmetric_issues, azimuthal_order_issues, azimuthal_order_of,
                                          cg_solver_issues, coupling_target, cudss_external, eigen_factorization,
@@ -30,15 +29,16 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_
                                          reduced_sweep_time_items, validate_points_inside)
 from ...model.expressions import Expression, ExpressionError
 from ...model.geometry import bounding_box, expand_entities, line_orientation, rasterize
-from ...model.schema import (LINEAR_BUCKLING_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, CouplingType, DomainRequirements, FeatureType,
-                             Issue, Param, PhysicsType, SolverRole, feature_path, refusal_issue)
+from ...model.schema import (LINEAR_BUCKLING_STUDY, OPTIMIZATION_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
+                             CouplingType, DomainRequirements, FeatureType, Issue, Param, PhysicsType, SolverRole,
+                             feature_path, refusal_issue)
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, LANCZOS_APPLICATIONS_PER_BASIS
 from ...solvers.direct_estimates import CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE
 from ...solvers.host_direct import factor_label
 from ...solvers.pcg import workspace_bytes
 from . import (definition3d, definition_beam, definition_frame, definition_nonlinear_solid,
                definition_nonlinear_solid3d, definition_plate, definition_shell)
-from .coupling import make_temperature_rise_transform
+from .coupling import SOLID_TIMING_TEXT, heat_to_structure
 from .definition_brillouin import (BRILLOUIN_SCATTERING_FEATURE, brillouin_issues, brillouin_memory_items,
                                    brillouin_time_items)
 from .definition_bloch2d import (BAND_TEMPLATE_2D, bloch_issues_2d, complex_bloch_pencil_2d, periodic_axes_2d,
@@ -75,6 +75,7 @@ from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALL
 from .definition_fracture import CRACK_FEATURE, crack_facets, crack_feature
 from .definition_interface_layer import (SPRING_FEATURE, elastic_layer_feature, spring_held, spring_support_feature,
                                          with_interface_layers)
+from .definition_object_surfaces import CUT_TEXT, roller_cut_issues
 from .definition_material_laws import stress_free_temperature_issues
 from .definition_gas_film import (LINE_SQUEEZE_FILM_FEATURE, SLIDE_FILM, SLIDE_FILM_FEATURE, SQUEEZE_FILM, gas_films,
                                   padded_pencil_items, triangle_film_issues)
@@ -93,8 +94,8 @@ from .definition_frequency_response import (ADMITTANCE_FEATURE, FREQUENCY_RESPON
                                             frequency_response_host_items, frequency_response_issues)
 from .definition_viscoelastic import (VISCOELASTIC_WORK, scaled_fill, split_viscoelastic_items, viscoelastic_counts,
                                       viscoelastic_issues, viscoelastic_memory_items, viscoelastic_time_items)
-from .fields import (AZIMUTHAL_IMAG_FIELDS, ENERGY_DENSITY_FIELDS, HARMONIC_IMAG_FIELDS, INPUT_ARRAYS, OUTPUT_ARRAYS,
-                     PRESSURE_FIELDS, SWELLING_SLOT)
+from .fields import (AZIMUTHAL_IMAG_FIELDS, DESIGN_FIELD_INFO, ENERGY_DENSITY_FIELDS, HARMONIC_IMAG_FIELDS,
+                     INPUT_ARRAYS, OUTPUT_ARRAYS, PRESSURE_FIELDS, SWELLING_SLOT)
 from .generalized_plane_strain import BENDING_CHOICES, BENDING_TERMS
 from .materials import (DENSITY_SCHEMA, LOSS_ARRAYS, MECHANICAL_SCHEMA, OPTIONAL_LOSS_SCHEMA, OPTIONAL_PIEZO_SCHEMA,
                         OPTIONAL_PRESTRESS_SCHEMA, OPTIONAL_PYROELECTRIC_SCHEMA, OPTIONAL_STIFFNESS_SCHEMA,
@@ -107,6 +108,8 @@ from .piezo import PIEZO_COMPONENTS
 from .pml2d import DEFAULT_PML_CELLS, DEFAULT_PML_REFLECTION, pml_padding
 from .definition_optomechanics import (OPTICAL_TYPES, OPTOMECHANICAL_COUPLING_FEATURE, OPTOMECHANICAL_STUDIES,
                                        backward_scattering, optomechanics_cases)
+from .definition_constant_loads import (CONSTANT_COUPLED_PARAM, CONSTANT_INITIAL_STRESS_PARAM, with_constant_loads,
+                                        with_constant_settings)
 from .definition_electrostatic_bias import (PULL_IN_STUDIES, electrostatic_transducer_feature, pull_in_issues,
                                             with_transducer_time)
 from .definition_electromechanical import (electromechanical_coupling_feature, piezo_optomechanics_issues,
@@ -117,8 +120,9 @@ from .definition_modal_response import modal_field_issues, modal_response_featur
 from .definition_process_steps import process_features, process_issues, with_process_time
 from .definition_reduced_model import reduced_model_features
 from .definition_rigid_connector import connector_held, connector_issues, rigid_connector_feature
-from .definition_rotating_frame import frame_features
+from .definition_rotating_frame import ACCELERATION_LOAD, CENTRIFUGAL_LOAD, frame_features
 from .definition_safety import derived_field_issues, safety_factor_feature
+from .definition_solid_design import design_issues, design_solve_counts, solid_design_features
 from .modal import EXTRA_EIGENVALUES
 from .renderer import SolidRenderer
 from .selftests import HEATED_WAVEGUIDE_STRESS_DESCRIPTION, HEATED_WAVEGUIDE_STRESS_LABEL, heated_waveguide_stress_spec
@@ -149,13 +153,16 @@ _HELD_COMPONENT_NAMES = ('x', 'y', 'z')   # held components of the displacement 
 _HELD_DISPLACEMENTS = ('u_x', 'u_y', 'u_z')
 _AZIMUTHAL_LOAD_FEATURES = ('boundary_load', 'segment_load', 'body_force')   # refused in a frequency response at m >= 1
 _PLANE_TRACTIONS = ('t_x', 't_y')
+_SURFACE_LOADS = _PLANE_TRACTIONS + ('pressure',)   # boundary_load
+_OUTLINE_FEATURES = ('fixed', 'displacement', 'boundary_load')   # also on object outlines (triangle meshes)
 _PLANE_BODY_FORCES = ('f_x', 'f_y')
 # probe quantities: the outputs, the energy densities (triangles) and the rates of a dynamic solid (triangles)
 _PROBE_INFOS = {**SolidRenderer.field_infos, **DYNAMIC_FIELD_INFOS_2D}
 _PROBE_FIELDS = OUTPUT_ARRAYS + STRESS_MEASURES_2D + ENERGY_DENSITY_FIELDS + DYNAMIC_FIELDS_2D
 _BOTH_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)   # features the triangle solid (solver_fem) runs too
 _FEM_STUDIES = (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, EIGENFREQUENCY_STUDY,   # studies of the solid on a triangle mesh
-                FREQUENCY_RESPONSE_STUDY, *OPTOMECHANICAL_STUDIES, LINEAR_BUCKLING_STUDY, *PULL_IN_STUDIES)
+                FREQUENCY_RESPONSE_STUDY, *OPTOMECHANICAL_STUDIES, LINEAR_BUCKLING_STUDY, *PULL_IN_STUDIES,
+                OPTIMIZATION_STUDY)
 
 # The 'linear' SolverRole of solid_mechanics (local: no other type uses it): tensor
 # mesh = block-Jacobi CSR pcg (no scalar multigrid: it does not fit the vector problem), 'mixed' = float32 inner CG on
@@ -420,6 +427,8 @@ _U_PHI_PARAM = replace(
          'translation by X along x (phi = 0) is u_x = X, u_z = -X at m = 1. Empty leaves it free.',
     tip='Only with an azimuthal order of 1 or more: the displacement around the axis. Empty leaves it free.')
 _FACE_ONLY_TEXT = 'Outer faces only (on an object boundary use Fixed (domain)); every node of the face, corners included.'
+_OUTLINE_TEXT = ('Outer faces, on a triangle mesh also domain objects (every node of their outline, e.g. the wall of a '
+                 'hole); a rectangular-cell mesh refuses objects (Fixed (domain) holds a region there). ' + CUT_TEXT)
 
 
 # ---- feature apply / result callbacks (worker thread, GPU) ----
@@ -429,9 +438,16 @@ def _support(solver, feature_spec, mask):
 
 
 def _apply_fixed(ctx, solver, feature_spec, values, selection):
-    """u = 0 on the selected outer faces (u_z too in a guided modal solve)."""
-    return _support(solver, feature_spec, union_masks([solver.hold_face(face, 0.0, 0.0, u_z=0.0)
-                                                       for face in selection.outer_faces]))
+    """u = 0 on the selected outer faces and (triangles) object outlines (u_z too in a guided modal solve)."""
+    return _support(solver, feature_spec, _hold_selection(ctx, solver, selection, 0.0, 0.0, 0.0))
+
+
+def _hold_selection(ctx, solver, selection, u_x, u_y, u_z):
+    """Held dof mask of the selected outer faces and (triangles) the surface part of the selected objects' outlines."""
+    masks = [solver.hold_face(face, u_x, u_y, u_z=u_z) for face in selection.outer_faces]
+    if selection.objects:
+        masks.append(solver.hold_outline(object_facets(ctx, solver, selection.objects), u_x, u_y, u_z))
+    return union_masks(masks)
 
 
 def _apply_roller(ctx, solver, feature_spec, values, selection):
@@ -443,10 +459,9 @@ def _apply_roller(ctx, solver, feature_spec, values, selection):
 
 def _apply_displacement(ctx, solver, feature_spec, values, selection):
     """Prescribed u_x and / or u_y (None = free; u_z = U_phi of an azimuthal order m >= 1, validated) on the selected
-    outer faces; the held values follow a reused sweep build (triangle meshes), values of t the time steps."""
+    outer faces and (triangles) object outlines; the held values follow a reused sweep build (triangle meshes), values of t the time steps."""
     values, functions = time_values(ctx, values, _HELD_DISPLACEMENTS)
-    held = union_masks([solver.hold_face(face, values['u_x'], values['u_y'], u_z=values['u_z'])
-                        for face in selection.outer_faces])
+    held = _hold_selection(ctx, solver, selection, values['u_x'], values['u_y'], values['u_z'])
     _follow_held(ctx, solver, feature_spec, values, functions, held)
     return _support(solver, feature_spec, held)
 
@@ -486,22 +501,30 @@ def _held_value(parameters, value):
 
 
 def _apply_boundary_load(ctx, solver, feature_spec, values, selection):
-    """Traction on the selected outer faces; follows a reused sweep build (triangle meshes: the change merges into the
-    faces' traction entry); values of t follow the time steps (triangles)."""
-    def add_traction(t_x, t_y):
+    """Traction and pressure on the selected outer faces and (triangles) object outlines; follows a reused sweep build
+    (triangles: the change merges into the entry of the same edges); values of t follow the time steps (triangles). An
+    outer face is straight, so its pressure p is the traction -p along the face's outward axis on both mesh kinds."""
+    outline = object_facets(ctx, solver, selection.objects) if selection.objects else None
+
+    def add_load(t_x, t_y, pressure):
         for face in selection.outer_faces:
-            solver.add_face_traction(face, t_x, t_y)
-    values, functions = time_values(ctx, values, _PLANE_TRACTIONS)
-    add_traction(values['t_x'], values['t_y'])
-    _follow_traction(ctx, solver, feature_spec, values, functions, add_traction)
+            traction = [t_x, t_y]
+            traction[_COMPONENT_NAMES.index(face[0])] += pressure if face.endswith('_lo') else -pressure
+            solver.add_face_traction(face, *traction)
+        if outline is not None:
+            solver.add_edge_traction(outline, t_x, t_y)
+            if pressure:
+                solver.add_edge_pressure(outline, pressure)
+    values, functions = time_values(ctx, values, _SURFACE_LOADS)
+    add_load(*(values[name] for name in _SURFACE_LOADS))
+    _follow_loads(ctx, solver, feature_spec, values, functions, add_load, _SURFACE_LOADS)
     return None
 
 
-def _follow_traction(ctx, solver, feature_spec, values, functions, add_traction):
+def _follow_loads(ctx, solver, feature_spec, values, functions, add_load, names):
     """Values of t: the FEM solid adds their changes per step (definition_dynamics); else the reused-sweep follower."""
-    if not follow_time_loads(solver, functions, _PLANE_TRACTIONS, values, add_traction,
-                             f"feature '{feature_spec.name}'"):
-        follow_load(ctx, solver, feature_spec, values, _PLANE_TRACTIONS, add_traction)
+    if not follow_time_loads(solver, functions, names, values, add_load, f"feature '{feature_spec.name}'"):
+        follow_load(ctx, solver, feature_spec, values, names, add_load)
 
 
 def _apply_segment_load(ctx, solver, feature_spec, values, selection):
@@ -520,7 +543,7 @@ def _apply_segment_load(ctx, solver, feature_spec, values, selection):
                 solver.add_segment_traction((x0, y0), (x1, y1), t_x, t_y)
     values, functions = time_values(ctx, values, _PLANE_TRACTIONS)
     add_traction(values['t_x'], values['t_y'])
-    _follow_traction(ctx, solver, feature_spec, values, functions, add_traction)
+    _follow_loads(ctx, solver, feature_spec, values, functions, add_traction, _PLANE_TRACTIONS)
     return None
 
 
@@ -656,7 +679,7 @@ def _axis_values(value, parameters, heights):
 
 
 _FACE_FEATURES = ('fixed', 'roller', 'displacement', 'boundary_load', 'electrode', SQUEEZE_FILM,
-                  SLIDE_FILM)   # act on selected outer faces
+                  SLIDE_FILM, SPRING_FEATURE)   # act on selected outer faces
 _GPS_TERM_AXES = {1: 'x', 2: 'y'}   # generalized plane strain terms h_1 = x - x_ref, h_2 = y - y_ref (BENDING_TERMS)
 
 
@@ -721,9 +744,9 @@ def _segment_plane_issues(vctx, physics_spec, own_mirrors):
 
 
 def _held_components(vctx, feature):
-    """[(face, component)] an enabled support feature holds on outer faces ([('domain', 'x'), ('domain', 'y')] for
-    fixed_domain, per set component for prescribed_displacement_domain); [] when its values or selection do not resolve
-    (reported elsewhere)."""
+    """[(face or object, component)] an enabled support feature holds on outer faces and object outlines ([('domain',
+    'x'), ('domain', 'y')] for fixed_domain, per set component for prescribed_displacement_domain); [] when its values or
+    selection do not resolve (reported elsewhere)."""
     if feature.type == 'fixed_domain':
         return [('domain', 'x'), ('domain', 'y')]
     if feature.type == SPRING_FEATURE:
@@ -738,6 +761,8 @@ def _held_components(vctx, feature):
         faces = [entity for entity in expand_entities(vctx.spec, feature.selection) if entity in FACES]
     except (ValueError, TypeError):
         return []
+    if feature.type in _OUTLINE_FEATURES:
+        faces += vctx.objects(feature.selection)
     if feature.type == 'fixed':
         return [(face, component) for face in faces for component in _COMPONENT_NAMES]
     if feature.type in ROLLER_FEATURES:
@@ -793,7 +818,7 @@ def _support_issues(vctx, physics_spec, path, axial_wavenumber=None, guided_by_s
                             f'no support holds u_{free}, so the solid can slide along {free}: add a Roller on a '
                             f"{free}_lo / {free}_hi face, a Fixed face or a Displacement with u_{free} set"))
     for (face, component), names in sorted(holders.items()):
-        if face != 'domain' and len(names) > 1:
+        if face in FACES and len(names) > 1:
             issues.append(Issue('warning', path,
                                 f"u_{component} on outer face {face} is held by features {', '.join(names)}; the last "
                                 f"one ('{names[-1]}') sets its value"))
@@ -958,6 +983,16 @@ def _tensor_probe_issues(physics_spec):
             for feature in physics_spec.features
             if feature.enabled and feature.type == 'solid_probe'
             and feature.params.get('component') in ENERGY_DENSITY_FIELDS]
+
+
+def _tensor_outline_issues(vctx, physics_spec):
+    """Rectangular-cell mesh: an error per support or load on an object outline (triangle meshes only)."""
+    return [Issue('error', feature_path(physics_spec, feature),
+                  f"{feature.type} on the outline of an object ({', '.join(vctx.objects(feature.selection))}) needs a "
+                  "triangle mesh (MeshSpec kind 'triangles'); on this rectangular-cell mesh select outer faces (inside "
+                  'the domain: Fixed (domain) holds an object, a segment load acts on a drawn line)')
+            for feature in physics_spec.features
+            if feature.enabled and feature.type in _OUTLINE_FEATURES and vctx.objects(feature.selection)]
 
 
 def _pml_issues(vctx, physics_spec, settings_values, path, triangles):
@@ -1172,12 +1207,14 @@ def _validate_solid(vctx, physics_spec, settings_values):
     drive_issues = brillouin_issues(vctx, physics_spec, settings_values, drive_planes)
     issues.extend(model_mirror_issues(vctx, physics_spec, path, FACES, axis_held=is_axisymmetric(settings_values),
                                       reported=drive_planes))
+    issues.extend(roller_cut_issues(vctx, physics_spec, is_axisymmetric(settings_values)))
     if triangles:
         issues.extend(_triangle_issues(vctx, physics_spec, settings_values, path))
         element_name = f"{settings_values.get('discretization', 'quadratic')} triangle"
     else:
         issues.extend(cg_solver_issues(vctx, physics_spec, path))
         issues.extend(_tensor_probe_issues(physics_spec))
+        issues.extend(_tensor_outline_issues(vctx, physics_spec))
         element_name = 'bilinear'
     issues.extend(drive_issues)
     issues.extend(material_issues(vctx, physics_spec, path, SOLID_TYPE_NAME, element_name, tensor=True,
@@ -1197,6 +1234,7 @@ def _validate_solid(vctx, physics_spec, settings_values):
     issues.extend(dynamics_issues(vctx, physics_spec, settings_values, path, triangles, 'triangle', 2))
     issues.extend(process_issues(vctx, physics_spec, settings_values, path, triangles))
     issues.extend(connector_issues(vctx, physics_spec, settings_values, path, triangles))
+    issues.extend(design_issues(vctx, physics_spec, settings_values, path, triangles, SOLID_MECHANICS.settings, 2))
     return issues
 
 
@@ -1328,7 +1366,8 @@ def _fem_memory_estimate(settings_values, mesh, context):
         # host Newton tangents (2D) refactorise the kept plan on the device
         held, passing, factors = linear_factor_items(vector_dofs, entries, linear_back_end, on_gpu, fill,
                                                      kept=static,
-                                                     refreshed=bool(settings_values.get('geometric_nonlinearity')))
+                                                     refreshed=bool(settings_values.get('geometric_nonlinearity')
+                                                                    or study == OPTIMIZATION_STUDY))
         run_items += held
         transient_items += passing
         one_at_a_time = not static   # released before the pencil's factor is planned
@@ -1600,7 +1639,7 @@ def _fem_method(settings_values, context, parts, viscoelastic_steps, *, eigen, v
             modes=item_labels(parts['reduced'][3:]), outputs=outputs, outputs_work=(FULL_OUTPUTS_ITEM,),
             outputs_also=VISCOELASTIC_WORK['fields'], set_up=where, element=element,
             formulation=formulation_of(piezoelectric=piezoelectric, ring=ring, viscoelastic=viscoelastic))
-    follows = stiffness_follows_state(context)
+    follows = stiffness_follows_state(context) or study == OPTIMIZATION_STUDY   # each design has its own stiffness
     if nonlinear and static:
         solve_steps = newton_steps(back_end, load_steps=int(settings_values.get('load_steps') or 1),
                                    iterations_per_step=_NEWTON_ITERATIONS_PER_STEP,
@@ -2094,7 +2133,11 @@ def _reduced_sweep_extra_time(sweep, host_solve_ops) -> tuple:
 def _static_counts(settings_values, context):
     """(per_step, follows, outer solves, their kind, assemblies, their kind, linear solves) of a stationary /
     time_dependent solid: re-solved when a coupling writes into it or the stiffness follows a state (per step of a
-    time_dependent study), plus the generalized plane-strain unit solves per assembly."""
+    time_dependent study), plus the generalized plane-strain unit solves per assembly; an optimization study: one
+    assembly per design (the gradient passes counted as one more pass of loads and outputs, a guess)."""
+    if context.study.type == OPTIMIZATION_STUDY:
+        evaluations, kind, solves = design_solve_counts(context)
+        return False, True, 2.0 * evaluations, kind, evaluations, kind, solves
     follows = stiffness_follows_state(context)
     driven = coupling_target(context) or follows
     per_step = context.time_dependent and driven
@@ -2433,9 +2476,9 @@ _FREQUENCY_PROBE_2D = replace(_FREQUENCY_PROBE_BASE, description=_FREQUENCY_PROB
 
 # ---- type ----
 _FEATURES = (
-    FeatureType('fixed', 'Fixed', 'boundary_condition', 'boundary', allow_interior=False, result_kind='table',
-                summary='Clamps the selected domain edges: they cannot move in any direction.',
-                description=f'u_x = u_y = 0 (and u_z of guided modes). {_FACE_ONLY_TEXT} {_SUPPORT_RESULT_TEXT}',
+    FeatureType('fixed', 'Fixed', 'boundary_condition', 'boundary', result_kind='table',
+                summary='Clamps the selected edges: they cannot move in any direction.',
+                description=f'u_x = u_y = 0 (and u_z of guided modes). {_OUTLINE_TEXT} {_SUPPORT_RESULT_TEXT}',
                 apply=_apply_fixed, result=_support_result, grids=_BOTH_GRIDS),
     FeatureType('roller', 'Roller', 'boundary_condition', 'boundary', allow_interior=False, result_kind='table',
                 summary='Lets the selected domain edges slide along themselves but not move away from or into the '
@@ -2472,14 +2515,14 @@ _FEATURES = (
                                            'em_fdfd_bor optics a mirror plane without a pec / pmc optical wall')
                             + f' {_SUPPORT_RESULT_TEXT}',
                 apply=_apply_roller, result=_support_result, validate=_validate_symmetry, grids=_BOTH_GRIDS),
-    FeatureType('displacement', 'Displacement', 'boundary_condition', 'boundary', allow_interior=False,
+    FeatureType('displacement', 'Displacement', 'boundary_condition', 'boundary',
                 params=timed(following((displacement_param('u_x', 'x'), displacement_param('u_y', 'y'),
                                         _U_PHI_PARAM))),
                 result_kind='table',
-                summary='Moves the selected domain edges by a given displacement, for example to stretch a sample.',
+                summary='Moves the selected edges by a given displacement, for example to stretch a sample.',
                 description='Prescribed u_x and / or u_y (and u_z = U_phi of an azimuthal_order m >= 1); an empty '
                             'component stays free (all empty: validation error; u_z of guided modes free). A later '
-                            f'support on the same component sets its value (warning). {_FACE_ONLY_TEXT} '
+                            f'support on the same component sets its value (warning). {_OUTLINE_TEXT} '
                             f'{_SUPPORT_RESULT_REF}',
                 apply=_apply_displacement, result=_support_result, validate=_validate_displacement,
                 grids=_BOTH_GRIDS),
@@ -2514,7 +2557,7 @@ _FEATURES = (
                             f'component sets its value. {_SUPPORT_RESULT_REF}',
                 apply=_apply_prescribed_displacement_domain, result=_support_result, validate=_validate_displacement,
                 grids=(TRIANGLE_MESH,)),
-    FeatureType('boundary_load', 'Boundary load', 'boundary_condition', 'boundary', allow_interior=False,
+    FeatureType('boundary_load', 'Boundary load', 'boundary_condition', 'boundary',
                 params=timed(following((Param('t_x', 'float', 0.0, label='Traction x', unit='Pa',
                               help='Along +x (a pressure p pushing into x_hi: t_x = -p).',
                               tip='Force per area along x on the face; on the right edge a negative value pushes '
@@ -2522,11 +2565,26 @@ _FEATURES = (
                         Param('t_y', 'float', -1e6, label='Traction y', unit='Pa',
                               help='Along +y (a pressure p on y_hi: t_y = -p). Typical 1e5-1e8.',
                               tip='Force per area along y on the face; on the top edge a negative value presses down.'
-                                  '\n\nTypical 0.1 to 100 MPa.')))),
-                summary='Applies a force per area on the selected domain edges.',
-                description='Traction (t_x, t_y) in model axes (not the face normal) on outer faces as consistent nodal '
-                            'forces, per m of depth (axisymmetric: whole rings in N; x_hi the cylinder r = R, a y face '
-                            'the annulus). Several add; on a held component it only enters the reaction.',
+                                  '\n\nTypical 0.1 to 100 MPa.'),
+                        Param('pressure', 'float', 0.0, label='Pressure', unit='Pa',
+                              help='Along the inward normal of the surface at every point (p > 0 pushes into the '
+                                   'solid), added to t_x, t_y: set t_y = 0 for a pressure alone. On an object: only '
+                                   'the edges of its outline with the solid on exactly one side (a hole: its wall); '
+                                   'undeformed normals and lengths, also with geometric_nonlinearity (a dead load, no '
+                                   'follower).',
+                              tip='Presses perpendicular to the surface everywhere, also on the curved wall of a '
+                                  'hole. Positive pushes into the solid.\n\nSet the tractions to 0 for a pressure '
+                                  'alone.')))),
+                summary='Applies a force per area or a pressure on the selected edges.',
+                description='Traction (t_x, t_y) in model axes plus a pressure along the inward normal on outer faces '
+                            'as consistent nodal forces, per m of depth (axisymmetric: whole rings in N; x_hi the '
+                            'cylinder r = R, a y face the annulus); on a triangle mesh also on domain objects (their '
+                            'outline: a traction between two solid elements is a line force on both, a pressure skips '
+                            'those edges and is a build error with no other; the parts of an outline on a mirror plane '
+                            '(Symmetry feature) or the axis are cuts and carry no load, a roller face counts as '
+                            'surface; a rectangular-cell mesh refuses objects). '
+                            'With quadratic elements the normal and length are those of the curved outline at every '
+                            'point. Several add; on a held component it only enters the reaction.',
                 apply=_apply_boundary_load, grids=_BOTH_GRIDS),
     FeatureType('segment_load', 'Boundary load (segment)', 'boundary_condition', 'line', object_kinds=('line',),
                 params=timed(following((Param('t_x', 'float', 0.0, label='Traction x', unit='Pa',
@@ -2612,10 +2670,14 @@ _FEATURES = (
     ELECTRODE_SIGNAL,
     replace(ADMITTANCE_FEATURE, grids=_BOTH_GRIDS),
     initial_values_feature((TRIANGLE_MESH,), 'xy'),
+    *solid_design_features(TRIANGLE_MESH, 2),
 )
+_FEATURES = with_constant_loads(
+    _FEATURES, ('boundary_load', 'segment_load', 'body_force', 'temperature_change', ACCELERATION_LOAD,
+                CENTRIFUGAL_LOAD), supports=('displacement', 'prescribed_displacement_domain'))
 
 _FIELD_INFOS = (*SolidRenderer.field_infos.values(), *DYNAMIC_FIELD_INFOS_2D.values(), *SAFETY_FIELD_INFOS.values(),
-                *FATIGUE_FIELD_INFOS.values(), *MODAL_FIELD_INFOS[2].values())
+                *FATIGUE_FIELD_INFOS.values(), *MODAL_FIELD_INFOS[2].values(), DESIGN_FIELD_INFO)
 # om_integrand, the imaginary parts, the energy densities and the derived stress measures: not in state()
 _STATE_FIELD_INFOS = tuple(info for info in _FIELD_INFOS
                            if not (info.requires_study or info.on_request) and info.name not in ENERGY_DENSITY_FIELDS)
@@ -2702,11 +2764,13 @@ SOLID_MECHANICS = PhysicsType(
                 'order: twice the phi mean, so ring integrals give totals); not physical in a PML ring. Bloch band '
                 f'diagrams: periodic_x / _y, template {BAND_TEMPLATE_2D}; also piezoelectric (an electrode '
                 'grating of one IDT period gives the SAW stopband edges at the zone edge; on triangles also its '
-                'frequency_response). A 3D model '
+                'frequency_response). optimization (triangles, linear static): design_region and adjoint_objective '
+                '(stiffest shape under a volume limit, compliant mechanisms, stress peaks). A 3D model '
                 f'(size_z set) uses {SOLID_3D_TYPE_NAME}.',
     settings=(_GEOMETRY_PARAM, AZIMUTHAL_ORDER_PARAM, _OUT_OF_PLANE_PARAM, _THICKNESS_PARAM, _AXIAL_FORCE_PARAM,
               _BENDING_PARAM, _BENDING_MOMENT_X_PARAM, _BENDING_MOMENT_Y_PARAM, _TARGET_FREQUENCY_PARAM,
-              STRESS_STIFFENING_PARAM, *GEOMETRIC_NONLINEARITY_PARAMS, _AXIAL_WAVENUMBER_PARAM, _PIEZOELECTRIC_PARAM,
+              STRESS_STIFFENING_PARAM, CONSTANT_INITIAL_STRESS_PARAM, CONSTANT_COUPLED_PARAM,
+              *GEOMETRIC_NONLINEARITY_PARAMS, _AXIAL_WAVENUMBER_PARAM, _PIEZOELECTRIC_PARAM,
               _DISCRETIZATION_PARAM, FORMULATION_PARAM, *_pml_params(), *periodic_params_2d(), *DYNAMICS_PARAMS),
     features=_FEATURES,
     material_properties=(MATERIAL_PROPERTIES + (DENSITY_PARAM, PHOTOELASTIC_P44_PARAM) + PIEZO_MATERIAL_PROPERTIES
@@ -2720,7 +2784,7 @@ SOLID_MECHANICS = PhysicsType(
     output_fields=_FIELD_INFOS,
     source_slots=_SLOT_DOCS,
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES,
-                       FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY, *PULL_IN_STUDIES),
+                       FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY, *PULL_IN_STUDIES, OPTIMIZATION_STUDY),
     default_study={'type': STATIONARY_STUDY},
     # eigen: the real symmetric eigsh_shifted pencil (piezo: indefinite), cudss_mixed refined to full accuracy per solve
     solver_roles={'linear': SOLID_LINEAR_ROLE, 'eigen': eigen_role(MODAL_STUDIES + BUCKLING_STUDIES,
@@ -2728,7 +2792,7 @@ SOLID_MECHANICS = PhysicsType(
                                                                 auto_factorizations={TRIANGLE_MESH: 'cudss'})},
     frequency_sweep_methods=('direct', 'adaptive', 'modal'),   # frequency_response.HarmonicSystem.plan_reduced
     backends=('gpu', 'cpu'),   # cpu: scipy CSR + numpy block-Jacobi twin; modal, guided, piezo solves are host anyway
-    create=with_interface_layers(_create_solid, {CRACK_FEATURE: crack_facets}),
+    create=with_constant_settings(with_interface_layers(_create_solid, {CRACK_FEATURE: crack_facets})),
     validate=_validate_solid,
     memory_estimate=with_dynamics_memory(with_buckling_memory(_memory_estimate, TRIANGLE_MESH, 2), TRIANGLE_MESH, 2),
     time_estimate=with_fatigue_time(with_transducer_time(
@@ -2755,17 +2819,13 @@ def _writes_thermal_strain(vctx, coupling_spec):
 
 
 def _create_thermal_strain(ctx, coupling_spec, values, every):
-    """CouplingTerm of heat T into temperature_rise (the transform reads the heat rise in solve precision; 2D or 3D
-    buffer of the material grid's shape). A nonlinear solid needs the rise at the start of its first step (initial
-    transfer) and refuses temperature-dependent constants counted from another temperature than heat's T0."""
-    nonlinear = {physics.name: physics.type for physics in ctx.spec.physics}[coupling_spec.target] in _NONLINEAR_SOLIDS
-    if nonlinear:
+    """coupling.StrainTerm of heat T into temperature_rise (the transform reads the heat rise in solve precision; 2D or
+    3D buffer of the material grid's shape). A nonlinear solid refuses temperature-dependent constants counted from
+    another temperature than heat's T0."""
+    if ctx.spec.physics_by_name(coupling_spec.target).type in _NONLINEAR_SOLIDS:
         ctx.sim.physics[coupling_spec.target].check_stress_free_temperature(
             ctx.sim.physics[coupling_spec.source].T0, f"'{coupling_spec.source}'")
-    return CouplingTerm(coupling_spec.source, 'T', coupling_spec.target, 'temperature_rise',
-                        make_temperature_rise_transform(tuple(ctx.domain.materials.shape), ctx.xp), every=every,
-                        name=coupling_spec.name, after_source_step=after_source_step(ctx, coupling_spec, every),
-                        initial_transfer=nonlinear)
+    return heat_to_structure(ctx, coupling_spec, 'temperature_rise', every)
 
 
 def _validate_thermal_strain(vctx, coupling_spec, values):
@@ -2798,14 +2858,13 @@ HEAT_SOLID_THERMAL_STRAIN = CouplingType(
                 'temperature; the rise in solve precision) into the temperature_rise slot of a '
                 f'{SOLID_TYPE_NAME} (2D heat) or {SOLID_3D_TYPE_NAME} (3D heat), which re-solves with the thermal load '
                 'C alpha dT (alpha_zz: see that property). Window only (the PML ring of the slot reads 0). Stationary: '
-                'after the heat solve; time_dependent: after each heat step. One writer of the slot (a second, or a '
+                'after the heat solve. One writer of the slot (a second, or a '
                 'field_transfer to temperature_rise, is a validation error); temperature_change features add to it. '
                 f'2D optics: with {STRAIN_OPTIC_COUPLING} deformation on, heat_em_thermo_optic on the same EM physics '
                 'drops its (1 + alpha dT) factor (the strain supplies the deformation). '
                 f"A {' or '.join(_NONLINEAR_SOLIDS)} takes the same rise as the thermal strain of its material laws and "
-                'as the temperature of their temperature factors (its reference_temperature must equal T0 then); it '
-                "also reads heat's start state before the first step. In a time_dependent run a tick uses the rise of "
-                'the previous one, interpolated over the step.',
+                'as the temperature of their temperature factors (its reference_temperature must equal T0 then). '
+                + SOLID_TIMING_TEXT,
     create=_create_thermal_strain,
     validate=_validate_thermal_strain,
     writes=_writes_thermal_strain,
@@ -2841,6 +2900,8 @@ def _selftest_cases(registry):
     from .selftests_prestress_string import PRESTRESS_STRING_CASES
     from .selftests_reduced_sweep import REDUCED_SWEEP_CASES
     from .selftests_segment_load import SEGMENT_LOAD_CASES
+    from .selftests_cut_objects import CUT_OBJECT_CASES
+    from .selftests_edge_pressure import EDGE_PRESSURE_CASES
     from .selftests_stress_measures import STRESS_MEASURE_CASES
     from .selftests_quantum import QUANTUM_BATH_CASES
     from .selftests_thermoelastic import THERMOELASTIC_CASES
@@ -2849,7 +2910,9 @@ def _selftest_cases(registry):
     from .selftests_brillouin_spectrum import BRILLOUIN_SPECTRUM_CASES
     from .selftests_brillouin_tensor import BRILLOUIN_TENSOR_CASES
     from .selftests_buckling import BUCKLING_CASES
+    from .selftests_buckling_loads import CONSTANT_SOLID_CASES   # triangles and tetrahedra
     from .selftests_electrostatic_bias import ELECTROSTATIC_BIAS_CASES
+    from .selftests_error_indicators import ERROR_INDICATOR_CASES
     from .selftests_fracture import FRACTURE_CASES
     from .selftests_interface_layers import INTERFACE_LAYER_CASES
     from .selftests_modal_response import FRAME_MODAL_CASES_2D
@@ -2857,6 +2920,7 @@ def _selftest_cases(registry):
     from .selftests_reduced_model import REDUCED_MODEL_CASES_2D
     from .selftests_rigid_connector import RIGID_CONNECTOR_CASES_2D
     from .selftests_dynamics import DYNAMICS_CASES_2D
+    from .selftests_solid_design import SOLID_DESIGN_CASES_2D
     em_types = tuple(sorted(physics_type.name for physics_type in registry.physics_types()
                             if physics_type.family == _EM_FAMILY))
     return (PIEZO_TRIANGLES_CASES
@@ -2865,15 +2929,18 @@ def _selftest_cases(registry):
             + PRESTRESS_STRING_CASES + PML_2D_CASES + AZIMUTHAL_CASES + NONLINEAR_CASES + DUFFING_CASES
             + REDUCED_SWEEP_CASES + ELECTROMECHANICAL_CASES + GAS_FILM_2D_CASES
             + THERMOELASTIC_CASES + QUANTUM_BATH_CASES + BLOCH_2D_CASES + VISCOELASTIC_CASES + BRILLOUIN_DRIVE_CASES
-            + BRILLOUIN_SPECTRUM_CASES + BRILLOUIN_TENSOR_CASES + BUCKLING_CASES + DYNAMICS_CASES_2D
-            + STRESS_MEASURE_CASES
+            + BRILLOUIN_SPECTRUM_CASES + BRILLOUIN_TENSOR_CASES + BUCKLING_CASES + CONSTANT_SOLID_CASES
+            + DYNAMICS_CASES_2D
+            + STRESS_MEASURE_CASES + CUT_OBJECT_CASES + EDGE_PRESSURE_CASES
             + ELECTROSTATIC_BIAS_CASES
             + INTERFACE_LAYER_CASES
+            + ERROR_INDICATOR_CASES
             + FRACTURE_CASES
             + FRAME_MODAL_CASES_2D
             + PROCESS_STEP_CASES_2D
             + REDUCED_MODEL_CASES_2D
             + RIGID_CONNECTOR_CASES_2D
+            + SOLID_DESIGN_CASES_2D
             + optomechanics_cases(em_types)
             + backend_cases(em_types))
 

@@ -3,6 +3,7 @@
 supports and springs at points, nodal / member / self-weight loads, probes, member force, frame shape, resonance and
 buckling tables), validation, estimates and the self-test loader. Registered by definition.register (mechanics)."""
 import math
+from dataclasses import replace
 
 from ...core import time_estimate as te
 from ...core.constants import TENSOR_MESH
@@ -11,11 +12,24 @@ from ...core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_E
 from ...core.monitors import probe_result
 from ...model.definition_helpers import merged_materials, validate_points_inside
 from ...model.geometry import expand_entities
-from ...model.schema import (EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
-                             FeatureType, Issue, Param, PhysicsType, feature_path)
-from .definition_beam import _RHO_PARAM, _SETTINGS as _BEAM_SETTINGS, _time_function, resonance_table_feature
+from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY, LOAD_PATH_STUDY,
+                             STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
+                             feature_path)
+from .definition_beam import (_RHO_PARAM, _SETTINGS as _BEAM_SETTINGS, LINE_OPTIONAL_SCHEMA, LOSS_FACTOR_PARAM,
+                              _time_function, frequency_time_items, line_constant_issues, resonance_table_feature)
 from .definition_buckling import buckling_table_feature
-from .definition_common import background_context, plain_value, solid_study
+from .definition_common import (background_context, frequency_probe_feature, harmonic_support_result, plain_value,
+                                solid_study)
+from .definition_constant_loads import (FRAME_CONSTANT_LOAD_PARAM, constant_memory_items, constant_time_items,
+                                        with_constant_loads, with_constant_settings)
+from .definition_line_settlement import (SETTLEMENT_TEXT, settlement_issues, settlement_params,
+                                         settlement_values)
+from .definition_line_thermal import (EXPANSION_PARAM, HEAT_BEAM_THERMAL_STRAIN,
+                                      TEMPERATURE_SLOT_DOC, THERMAL_LOAD_FEATURE, thermal_load_feature,
+                                      validate_thermal)
+from .definition_load_path import (equilibrium_path_feature, load_path_issues, path_iterations, path_memory_items,
+                                   scaled_loads)
+from .definition_shell import _SETTINGS as _SHELL_SETTINGS
 from .frame import (DISPLACEMENT_NAMES, DISPLACEMENT_UNITS, FIELD_INFOS, FORCE_NAMES, FORCE_UNITS, MEMBER_KINDS,
                     NEGATIVE_SPRING_CONSEQUENCE, PROBE_COMPONENTS, RELEASES, ROLLER_NORMALS, SECTION_FORCE_NAMES,
                     SECTION_FORCE_UNITS, THEORIES, FrameMarker, FramePhysics, frame_section)
@@ -24,11 +38,15 @@ from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 FRAME_TYPE_NAME = 'frame'
 _MEMBER_TYPES = ('member', 'member_table')
 _SUPPORT_TYPES = ('fixed', 'pinned', 'roller', 'spring_support')
+_SCALED_LOADS = ('nodal_load', 'member_load', 'self_weight')
 _DYNAMIC = ('newmark', 'generalized_alpha')
 _ELEMENT_BLOCKS = 8              # local K, M, K_G, T_c, W and global K, M, K_G (12 x 12 float64) per element
 _PYTHON_CALLS_PER_SOLVE = 80     # loads, factor solve, outputs (guess)
 _FACTOR_FILL = 4.0               # SuperLU L + U entries per stored K entry of a frame (guess: sparse joint graphs)
 _DENSE_EIGEN_DOFS = 600          # frame.DENSE_BUCKLING_DOFS (line_fem.DENSE_EIGEN_DOFS is below it)
+
+_NEWTON_ITERATIONS = 8           # iterations per load step of the time estimate (guess)
+_NEWTON_SETTINGS = ('load_steps', 'newton_tolerance', 'max_iterations', 'max_cuts')   # as the shell's
 
 _SETTINGS = (
     Param('theory', 'choice', 'euler_bernoulli', label='Beam theory', choices=THEORIES,
@@ -44,7 +62,16 @@ _SETTINGS = (
                'Euler-Bernoulli frequencies (the beam type keeps it for Timoshenko only).',
           tip='Includes the turning inertia of the cross-sections in vibrations. Matters only for short, deep '
               'members.'),
-)
+    Param('large_rotation', 'bool', False, label='Large rotations',
+          help='Equilibrium of the deformed frame with rotations of any size (corotational elements, finite rotations '
+               'in space frames, Newton with load steps): P-delta, snap-through up to the limit point (beyond it: '
+               'load_path study), members that roll up. Strains stay small, loads keep their direction and size (dead '
+               'loads). Stationary, load_path and quasi_static studies; pinned member ends in plane frames only. An '
+               'unstable equilibrium is refused (a load_path study shows it).',
+          tip='Tick when members turn by more than about 0.1 rad or when axial forces come near the buckling load.\n\n'
+              'Use several elements per span: each should bend by less than about 0.3 rad.'),
+) + tuple(replace(param, visible_if=(('large_rotation', (True,)),)) for param in _SHELL_SETTINGS
+          if param.name in _NEWTON_SETTINGS)
 
 
 # ---- section and member parameters ----
@@ -152,16 +179,23 @@ def _points(ctx, selection):
     return [(name, _position(ctx, name)) for name in selection.objects]
 
 
+_SETTLEMENTS = {'fixed': DISPLACEMENT_NAMES, 'pinned': DISPLACEMENT_NAMES[:3], 'roller': ('displacement',)}
+
+
 def _support_apply(kind):
     def apply(ctx, solver, feature_spec, values, selection):
         if kind == 'spring_support':
             return solver.add_spring_support(feature_spec.name, _points(ctx, selection),
                                              [values[name] for name in _SPRING_NAMES])
-        return solver.add_support(feature_spec.name, _points(ctx, selection), kind, values.get('normal', 'y'))
+        return solver.add_support(feature_spec.name, _points(ctx, selection), kind, values.get('normal', 'y'),
+                                  settlement_values(ctx, values, _SETTLEMENTS[kind], _time_function))
     return apply
 
 
 def _support_result(session, solver, support, feature_spec, options):
+    table = harmonic_support_result(solver, support)
+    if table is not None:
+        return table
     rows = solver.support_rows(support)
     axes = ['x', 'y', 'z'] if solver.space else ['x', 'y']
     columns = ['feature', *axes, *solver.force_columns]
@@ -173,18 +207,28 @@ def _support_result(session, solver, support, feature_spec, options):
 
 def _apply_nodal_load(ctx, solver, feature_spec, values, selection):
     solver.add_nodal_load(feature_spec.name, _points(ctx, selection),
-                          [_time_function(ctx, values[name]) for name in FORCE_NAMES])
+                          [_time_function(ctx, values[name]) for name in FORCE_NAMES], values['constant_load'])
+
+
+def _named_members(values, selection):
+    """Drawn members and member features a load selects; None = every member."""
+    return list(selection.objects) + list(values['member_features']) or None
+
+
+def _apply_thermal_load(ctx, solver, feature_spec, values, selection):
+    solver.add_thermal_load(_named_members(values, selection), *(
+        values[name] for name in ('temperature_change', 'temperature_gradient_y', 'temperature_gradient_z')),
+        _time_function(ctx, values['time_factor']))
 
 
 def _apply_member_load(ctx, solver, feature_spec, values, selection):
-    names = list(selection.objects) + list(values['member_features'])
-    solver.add_member_load(names or None, [values[name] for name in ('q_x', 'q_y', 'q_z')],
-                           _time_function(ctx, values['time_factor']))
+    solver.add_member_load(_named_members(values, selection), [values[name] for name in ('q_x', 'q_y', 'q_z')],
+                           _time_function(ctx, values['time_factor']), values['constant_load'])
 
 
 def _apply_self_weight(ctx, solver, feature_spec, values, selection):
     solver.add_self_weight([values[name] for name in ('g_x', 'g_y', 'g_z')],
-                           _time_function(ctx, values['time_factor']))
+                           _time_function(ctx, values['time_factor']), values['constant_load'])
 
 
 def _apply_probe(ctx, solver, feature_spec, values, selection):
@@ -192,13 +236,18 @@ def _apply_probe(ctx, solver, feature_spec, values, selection):
         raise ValueError(f"frame_probe '{feature_spec.name}' needs exactly one point object, got "
                          f'{len(selection.objects)}')
     name = selection.objects[0]
-    return solver.add_probe(name, _position(ctx, name), values['component'])
+    return solver.add_probe(name, _position(ctx, name), values['component'], feature_spec.name)
 
 
 def _probe_result(session, solver, probe, feature_spec, options):
     unit = 'm' if probe.field_component == 'u_abs' else DISPLACEMENT_UNITS[
         DISPLACEMENT_NAMES.index(probe.field_component)]
     return probe_result(probe, unit=unit)
+
+
+def _apply_frequency_probe(ctx, solver, feature_spec, values, selection):
+    name = selection.objects[0]
+    return solver.add_frequency_probe((name, _position(ctx, name)), DISPLACEMENT_NAMES[:ctx.dimensions])
 
 
 def _apply_marker(ctx, solver, feature_spec, values, selection):
@@ -223,7 +272,7 @@ def _frame_shape_result(session, solver, marker, feature_spec, options):
             'segments': np.array(solver.element_nodes, dtype=np.int32),
             'displacement': np.array(displacement, dtype=np.float64),
             'local_axes': np.array(solver.axes, dtype=np.float64),
-            'truss': np.array(solver.element_truss, dtype=bool),
+            'truss': np.array(solver.element_truss, dtype=bool), **solver.large_shape(),
             'section_forces': np.array(solver.element_section_forces(), dtype=np.float64),
             'space': int(solver.space), 'state_label': solver.time_label() or 'static state'}
 
@@ -241,6 +290,7 @@ _LOAD_PARAMS = (
     _time_param('M_y', 'Moment y', 'N*m', 'Moment about global y (may use t); 0 in 2D models.',
                 'Moment about y (3D).'),
     _time_param('M_z', 'Moment z', 'N*m', 'Counterclockwise moment about global z (may use t).', 'Moment about z.'),
+    FRAME_CONSTANT_LOAD_PARAM,
 )
 _SPRING_NAMES = ('k_x', 'k_y', 'k_z', 'k_rotation_x', 'k_rotation_y', 'k_rotation_z')
 _SPRING_PARAMS = tuple(
@@ -257,18 +307,25 @@ _SPRING_PARAMS = tuple(
 _SUPPORT_TEXT = (" Result 'table' [feature, x, y(, z), forces]: one row per node with the force and moment components "
                  '(2D: F_x, F_y, M_z; 3D: F_x .. M_z, global axes) the support exerts on the frame at the end of the '
                  'last solve (with dynamics the inertia and damping forces too); extras F_x ... the sums over the rows '
-                 '(moments summed as they are, not about a common point).')
+                 '(moments summed as they are, not about a common point). frequency_response: those sums as complex '
+                 'amplitudes per frequency (F_x_re, F_x_im, ...).')
 _POINT_TEXT = ('A point inside a member becomes a node there (an interior support); a point on no member is an '
                'error.')
 
 
 def _support_feature(kind, label, summary, held_text, params=()):
+    if kind in _SETTLEMENTS:
+        params, held_text = params + settlement_params(_SETTLEMENTS[kind]), held_text + SETTLEMENT_TEXT
     return FeatureType(kind, label, 'boundary_condition', 'point', params=params, object_kinds=('point',),
                        result_kind='table', summary=summary,
-                       description=f'{held_text} at the nodes of the selected points. {_POINT_TEXT}{_SUPPORT_TEXT}',
+                       description=f'At the nodes of the selected points: {held_text}. {_POINT_TEXT}{_SUPPORT_TEXT}',
                        apply=_support_apply(kind), result=_support_result, validate=validate_points_inside,
                        grids=(TENSOR_MESH,))
 
+
+_MEMBER_FEATURES_PARAM = Param('member_features', 'names', (), label='Member features',
+                               help='Member / member_table features whose members also carry the load.',
+                               tip='Member groups loaded besides the selected lines.')
 
 _FEATURES = (
     FeatureType('member', 'Members (drawn lines)', 'domain_condition', 'line', params=_SECTION_PARAMS,
@@ -310,14 +367,29 @@ _FEATURES = (
                               'global +z (0 in 2D models).', tip='Force per length along z (3D).'),
                         _time_param('time_factor', 'Time factor', '1', 'Multiplies q (may use t).',
                                     'Scales the load in time.', default=1.0),
-                        Param('member_features', 'names', (), label='Member features',
-                              help='Member / member_table features whose members also carry the load.',
-                              tip='Member groups loaded besides the selected lines.')),
+                        FRAME_CONSTANT_LOAD_PARAM, _MEMBER_FEATURES_PARAM),
                 summary='Applies a uniform force per length on members.',
                 description='Uniform load per length of member (global axes) on the selected drawn members and the '
                             'members of member_features; an empty selection and no member_features: every member. '
                             'Consistent element loads (exact end forces and in-span section forces).',
                 apply=_apply_member_load, grids=(TENSOR_MESH,)),
+    thermal_load_feature(
+        params=(Param('temperature_change', 'float', 0.0, label='Temperature change', unit='K',
+                      help='T minus the temperature free of thermal strain, at the centroid of the section.',
+                      tip='How much hotter the members are than when they were joined.'),
+                Param('temperature_gradient_y', 'float', 0.0, label='Gradient along local y', unit='K/m',
+                      help='dT/dy over the section along the local y axis (2D: in the plane, 90 degrees '
+                           'counterclockwise from the member direction); free curvature dtheta_z/dx = -alpha dT/dy. '
+                           'Truss bars: no effect.',
+                      tip='How much hotter the section gets per metre along its local y axis; the member bows '
+                          'towards the hot side.'),
+                Param('temperature_gradient_z', 'float', 0.0, label='Gradient along local z', unit='K/m',
+                      help='dT/dz along the local z axis (space frames; 0 in 2D models); free curvature dtheta_y/dx = '
+                           '+alpha dT/dz.',
+                      tip='How much hotter the section gets per metre along its local z axis (3D models).')),
+        where='on the selected drawn members and the members of member_features (nothing selected: every member)',
+        target='line', apply=_apply_thermal_load, extra_params=(_MEMBER_FEATURES_PARAM,), object_kinds=('line',),
+        min_entities=0),
     FeatureType('self_weight', 'Self-weight', 'domain_condition', None,
                 params=(Param('g_x', 'float', 0.0, label='Gravity x', unit='m/s^2', help='Gravity along x.',
                               tip='Gravity along x.'),
@@ -327,7 +399,7 @@ _FEATURES = (
                         Param('g_z', 'float', 0.0, label='Gravity z', unit='m/s^2',
                               help='Gravity along z (3D models with z up: -9.81; 0 in 2D).', tip='Gravity along z.'),
                         _time_param('time_factor', 'Time factor', '1', 'Multiplies the weight (may use t).',
-                                    'Scales the weight in time.', default=1.0)),
+                                    'Scales the weight in time.', default=1.0), FRAME_CONSTANT_LOAD_PARAM),
                 summary='Loads every member with its own weight.',
                 description='rho A g per member length on every member (rho of the element midpoint cells; needs rho '
                             '> 0).',
@@ -346,7 +418,7 @@ _FEATURES = (
                             'position along the member from its start (m), section forces in local axes]: 2D '
                             'axial_force, shear_force_y, bending_moment_z (the beam type N, V, M); 3D also '
                             'shear_force_z, torsion_moment, bending_moment_y (frame module header signs), of the shown '
-                            'state.',
+                            'state. large_rotation: in the axes turned with each element.',
                 apply=_apply_marker, result=_member_forces_result, grids=(TENSOR_MESH,)),
     FeatureType('frame_shape', 'Frame shape', 'monitor', None, result_kind='table',
                 summary='The frame drawn in 3D with its deformed shape, and the node displacements.',
@@ -355,11 +427,18 @@ _FEATURES = (
                             'for space frames: undeformed members grey, the magnified deformed shape (Hermite curves) '
                             'coloured by |u|), nodes (n, 3), segments int32 (m, 2) element node indices, displacement '
                             '(n, 6), local_axes (m, 3, 3) rows e1, e2, e3, truss bool (m,), section_forces (m, 2, 6) '
-                            'at the element ends, space, state_label.',
+                            'at the element ends, space, state_label; with large_rotation also deformed_axes (m, 3, 3) '
+                            'and end_rotations (m, 2, 3), the turned element frames and the end rotations against the '
+                            'chords in them (drawn at true size). Rotations of a space frame are then rotation '
+                            'vectors (axis x angle up to pi).',
                 apply=_apply_marker, result=_frame_shape_result, grids=(TENSOR_MESH,)),
+    frequency_probe_feature(_apply_frequency_probe, DISPLACEMENT_NAMES[:3], (TENSOR_MESH,)),
     resonance_table_feature((TENSOR_MESH,)),
     buckling_table_feature((TENSOR_MESH,)),
+    equilibrium_path_feature('frame_probe', (TENSOR_MESH,), 'forces [N] and moments [N m], as its own table'),
 )
+_FEATURES = with_constant_loads(_FEATURES, (*_SCALED_LOADS, 'thermal_load'),
+                                supports=tuple(_SETTLEMENTS))
 
 
 # ---- validation ----
@@ -429,7 +508,7 @@ def _validate(vctx, physics_spec, settings_values):
                     issues.append(Issue('error', fpath, f"member '{label}' end ({x:.6g}, {y:.6g}) m lies outside the "
                                                         f'domain [0, {size[0]:.6g}] x [0, {size[1]:.6g}] m'))
     groups = {feature.name for feature in members}
-    for feature in _enabled(physics_spec, ('member_load',)):
+    for feature in _enabled(physics_spec, ('member_load', THERMAL_LOAD_FEATURE)):
         values = _feature_values(vctx, physics_spec, feature)
         if values is not None:
             unknown = [name for name in values['member_features'] if name not in groups]
@@ -439,7 +518,8 @@ def _validate(vctx, physics_spec, settings_values):
                                     f"feature; choose from {', '.join(sorted(groups)) or 'none'}"))
     if dimensions == 2:
         issues += _plane_issues(vctx, physics_spec)
-    needs_mass = (vctx.study_type == EIGENFREQUENCY_STUDY or bool(_enabled(physics_spec, ('self_weight',)))
+    needs_mass = (vctx.study_type in (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY)
+                  or bool(_enabled(physics_spec, ('self_weight',)))
                   or (vctx.study_type == TIME_DEPENDENT_STUDY and settings_values.get('time_integration') in _DYNAMIC))
     for material, properties, _ in merged_materials(vctx):
         if properties is None or not material.selection:
@@ -453,13 +533,45 @@ def _validate(vctx, physics_spec, settings_values):
             issues.append(Issue('error', ('material', material.name),
                                 f"material '{material.name}' has no density rho > 0: the frame's {vctx.study_type} "
                                 'study or self_weight needs the member mass'))
+    if settings_values.get('large_rotation'):
+        issues += _large_rotation_issues(vctx, physics_spec, settings_values, members)
+    issues += load_path_issues(vctx, physics_spec, settings_values.get('large_rotation'), 'large_rotation',
+                               'frame_probe', scaled_loads(vctx, physics_spec, _SCALED_LOADS))
+    issues += settlement_issues(vctx, physics_spec, settings_values, tuple(_SETTLEMENTS),
+                                lambda raw: _plain(raw, vctx))
+    issues += line_constant_issues(vctx, physics_spec, settings_values, _SETTLEMENTS, _SCALED_LOADS,
+                                   {LOAD_PATH_STUDY: _SCALED_LOADS})
+    return issues + validate_thermal(vctx, physics_spec, settings_values)
+
+
+def _large_rotation_issues(vctx, physics_spec, settings_values, members):
+    """large_rotation: a static study, rigid beam ends in a space frame."""
+    path = ('physics', physics_spec.name, 'settings', 'large_rotation')
+    issues = []
+    if vctx.study_type not in (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, LOAD_PATH_STUDY):
+        issues.append(Issue('error', path, f'the {vctx.study_type} study is linear about the undeformed frame: switch '
+                                           'large_rotation off (stationary, load_path and quasi_static '
+                                           'time_dependent studies have it)'))
+    elif vctx.study_type == TIME_DEPENDENT_STUDY and settings_values.get('time_integration') in _DYNAMIC:
+        issues.append(Issue('error', path, 'large_rotation is static: set time_integration quasi_static (inertia of '
+                                           'large rotations is not built)'))
+    if vctx.spec.dimensions == 3:
+        for feature in members:
+            values = _feature_values(vctx, physics_spec, feature)
+            if values is not None and values['kind'] == 'beam' and 'pinned' in (values['release_start'],
+                                                                                values['release_end']):
+                issues.append(Issue('error', feature_path(physics_spec, feature),
+                                    'large_rotation with pinned member ends is built for plane frames only: use '
+                                    'truss members or rigid ends'))
     return issues
 
 
 def _plane_issues(vctx, physics_spec):
     """2D models: out-of-plane load, spring, gravity and roller values must be 0 / unused."""
     out_of_plane = {'nodal_load': ('F_z', 'M_x', 'M_y'), 'spring_support': ('k_z', 'k_rotation_x', 'k_rotation_y'),
-                    'member_load': ('q_z',), 'self_weight': ('g_z',)}
+                    'member_load': ('q_z',), 'self_weight': ('g_z',),
+                    THERMAL_LOAD_FEATURE: ('temperature_gradient_z',), 'fixed': ('u_z', 'rotation_x', 'rotation_y'),
+                    'pinned': ('u_z',)}
     issues = []
     for feature in physics_spec.features:
         if not feature.enabled:
@@ -482,7 +594,9 @@ def _create(ctx, physics_spec, values):
     return FramePhysics(ctx.domain, theory=values['theory'], rotary_inertia=values['rotary_inertia'],
                         stepping=stepping, time_integration=values['time_integration'], time_step=values['time_step'],
                         rho_infinity=values['rho_infinity'], rayleigh_alpha=values['rayleigh_alpha'],
-                        rayleigh_beta=values['rayleigh_beta'], target_frequency=values['target_frequency'])
+                        rayleigh_beta=values['rayleigh_beta'], target_frequency=values['target_frequency'],
+                        prestressed_modes=values['prestressed_modes'], large_rotation=values['large_rotation'],
+                        **{name: values[name] for name in _NEWTON_SETTINGS})
 
 
 # ---- estimates ----
@@ -525,10 +639,21 @@ def _memory_estimate(settings_values, mesh, context):
     items = [('frame: element blocks (K, M, K_G, condensation)', _ELEMENT_BLOCKS * 144 * FLOAT64_BYTES * elements),
              ('frame: global K, M, C, K_G (host CSR)', 4 * FLOAT64_CSR_ENTRY_BYTES * entries),
              ('frame: K_ff factor (SuperLU, host)', int(_FACTOR_FILL * FLOAT64_CSR_ENTRY_BYTES * entries)),
-             ('frame: rasterised fields (host cache)', len(FIELD_INFOS) * FLOAT32_BYTES * cells)]
+             ('frame: rasterised fields (host cache)', FLOAT32_BYTES * cells * sum(
+                 info.available_in(context.spec.study.type) for info in FIELD_INFOS.values()))]
+    if settings_values.get('large_rotation'):   # 30 working blocks, the tangent with its index maps, one factor
+        items.append(('frame: Newton tangent and factor (large rotations, host)',
+                      30 * 144 * FLOAT64_BYTES * elements
+                      + int((3 + _FACTOR_FILL) * FLOAT64_CSR_ENTRY_BYTES * entries)))
+    items += path_memory_items('frame', context, dofs)
     if context.spec.study.type in (EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY):
         dense = min(dofs, _DENSE_EIGEN_DOFS)
         items.append(('frame: dense eigen pencil (small frames)', 2 * FLOAT64_BYTES * dense * dense))
+    items += constant_memory_items('frame', context, settings_values, entries)
+    if context.spec.study.type == FREQUENCY_RESPONSE_STUDY:   # K_eta, scaled free blocks of K, K_eta, M, C, A(omega)
+        items += [('frame: loss and scaled harmonic matrices (host CSR)', 8 * FLOAT64_CSR_ENTRY_BYTES * entries),
+                  ('frame: complex harmonic factor (SuperLU, host)',
+                   int(2 * _FACTOR_FILL * FLOAT64_CSR_ENTRY_BYTES * entries))]
     return MemoryEstimate.from_items(host_items=tuple(items),
                                      run_items=(('frame: rasterised field (one per read)', FLOAT32_BYTES * cells),))
 
@@ -546,6 +671,16 @@ def _time_estimate(settings_values, mesh, context):
              te.TimeItem('frame: loads, factor solve and outputs', 'solve', 1.0, 'guess',
                          (te.HostStream(4 * _FACTOR_FILL * FLOAT64_CSR_ENTRY_BYTES * entries + 32 * dofs),
                           te.PythonCalls(_PYTHON_CALLS_PER_SOLVE)), per_step=stepping)]
+    if settings_values.get('large_rotation'):
+        steps = 1 if stepping else int(settings_values.get('load_steps') or 1)
+        items.append(te.TimeItem('frame: Newton iterations (large rotations)', 'solve',
+                                 _NEWTON_ITERATIONS * steps + path_iterations(context), 'guess',
+                                 (te.HostStream(100 * 144 * FLOAT64_BYTES * elements
+                                                + 10 * _FACTOR_FILL * FLOAT64_CSR_ENTRY_BYTES * entries),
+                                  te.PythonCalls(4 * _PYTHON_CALLS_PER_SOLVE)), per_step=stepping))
+    items += frequency_time_items('frame', context, 10 * _FACTOR_FILL * FLOAT64_CSR_ENTRY_BYTES * entries)
+    items += constant_time_items('frame', context, settings_values, entries, (   # the factor of K + K_sigma
+        te.HostStream(10 * _FACTOR_FILL * FLOAT64_CSR_ENTRY_BYTES * entries), te.PythonCalls(_PYTHON_CALLS_PER_SOLVE)))
     dt_limit = float(settings_values.get('time_step') or math.inf) if stepping else math.inf
     return te.TimeEstimate(tuple(items), dt_limit=dt_limit)
 
@@ -569,26 +704,38 @@ FRAME = PhysicsType(
                 'local y and z axes (I_y, I_z, shear areas A_y, A_z), local axes from a reference vector; truss bars '
                 '(E A only). Members meeting at ends are one node, a point or member end inside a member splits it; '
                 'joints rigid or pinned (end moment releases by static condensation). Supports fixed / pinned / '
-                'roller and springs at any point of the frame (interior supports), nodal loads, uniform member loads '
-                'and self-weight (time-dependent factors). E, nu, rho from the material of the cell at each element '
-                'midpoint. Studies: stationary, eigenfrequency (consistent mass with torsional and optional rotary '
-                'inertia), linear_buckling (geometric stiffness of the static axial forces, with the torsional term), '
-                'time_dependent (quasi_static, Newmark, generalized-alpha, Rayleigh damping). Outputs: support '
-                'reaction tables, member end forces (member_forces), node displacements with a 3D line drawing '
+                'roller (with prescribed displacements in static states) and springs at any point of the '
+                'frame (interior supports), nodal loads, uniform member loads and self-weight '
+                '(time-dependent factors), temperature changes with gradients over the section '
+                '(thermal_load, or heat through heat_beam_thermal_strain). E, nu, rho, alpha from the material of the '
+                'cell at each element midpoint. large_rotation: equilibrium of the deformed frame with rotations of '
+                'any size (corotational, dead loads, small strains; stationary, quasi_static and load_path). '
+                'Studies: stationary, eigenfrequency (consistent mass with torsional and optional rotary inertia; '
+                'prestressed_modes: about the loaded state), linear_buckling (geometric stiffness of the static axial '
+                'forces, with the torsional term; loads ticked constant_load stay while the load factor multiplies the '
+                'others), load_path (equilibria through limit points: snap-through, snap-back), '
+                'time_dependent (quasi_static, Newmark, generalized-alpha, Rayleigh damping), frequency_response '
+                '(complex amplitudes at every frequency; mechanical_loss_factor and Rayleigh damping). Outputs: '
+                'support reaction tables, member end forces (member_forces), node displacements with a 3D line drawing '
                 '(frame_shape), probes, and fields rasterised along the members on the cells (displacements, '
                 'rotations, N, V_y, V_z, T, M_y, M_z; 0 off the members). Unstable frames fail at the build with '
-                'the mechanism nodes named. Not here: large rotations / P-delta stepping, warping torsion, '
-                'eccentric connections and rigid offsets, prescribed displacements, members crossing without a '
+                'the mechanism nodes named. Not here: inertia and vibrations of largely '
+                'rotated frames, loads that turn with the member, warping torsion, '
+                'eccentric connections and rigid offsets, moving supports in dynamic steps, members crossing without a '
                 'shared node, curved members, frames on polar / spherical domains.',
     settings=_SETTINGS,
     features=_FEATURES,
-    material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, _RHO_PARAM),
+    material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, EXPANSION_PARAM, _RHO_PARAM,
+                         LOSS_FACTOR_PARAM),
     material_schema={'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0},
+    optional_material_schema=LINE_OPTIONAL_SCHEMA,
+    source_slots=TEMPERATURE_SLOT_DOC,
     output_fields=tuple(FIELD_INFOS.values()),
-    supported_studies=(STATIONARY_STUDY, EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, TIME_DEPENDENT_STUDY),
+    supported_studies=(STATIONARY_STUDY, EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, TIME_DEPENDENT_STUDY,
+                       FREQUENCY_RESPONSE_STUDY, LOAD_PATH_STUDY),
     default_study={'type': STATIONARY_STUDY},
     backends=('gpu', 'cpu'),   # host numpy / scipy on both; the shown fields on the run backend
-    create=_create,
+    create=with_constant_settings(_create),
     validate=_validate,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
@@ -600,10 +747,12 @@ FRAME = PhysicsType(
 
 def _selftest_cases():
     from .selftests_frame import FRAME_CASES
-    return FRAME_CASES
+    from .selftests_frame_large_rotation import FRAME_LARGE_ROTATION_CASES
+    return FRAME_CASES + FRAME_LARGE_ROTATION_CASES
 
 
 def register(registry):
-    """The frame type and its self-test loader."""
+    """The frame type, the heat coupling of beams and frames (after the beam) and the self-test loader."""
     registry.register_physics(FRAME)
+    registry.register_coupling(HEAT_BEAM_THERMAL_STRAIN)
     registry.register_selftests(_selftest_cases)

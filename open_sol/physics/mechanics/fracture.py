@@ -164,9 +164,9 @@ class Crack:
             self._place_rings(solver, tip, f'{label}: tip at ({tip.point[0]:.6g}, {tip.point[1]:.6g}) m')
 
     def _refuse_line_loads(self, solver, label) -> None:
-        for edges, _, _ in solver._tractions:   # also a load that is 0 now: it may follow the time or a sweep
+        for edges in solver.loaded_edges():
             if np.intersect1d(edges, self.facets).size:
-                raise ValueError(f'{label}: a segment load acts on the crack line, which has two faces: use the '
+                raise ValueError(f'{label}: a load acts on the crack line, which has two faces: use the '
                                  'pressure of the crack')
         for term in solver.system.surface_terms:
             if np.intersect1d(getattr(term, 'requested', ()), self.facets).size:
@@ -232,7 +232,7 @@ class Crack:
         found[_MATERIALS] = _edge_distance(mesh, changes, point)
         held = system.held[system.dofs.global_ids].any(axis=1)
         found[_SUPPORT] = _point_distance(system.dofs.dof_points()[held], point)
-        loaded = [np.asarray(edges, dtype=np.int64) for edges, _, _ in solver._tractions]
+        loaded = solver.loaded_edges()
         found[_LOAD] = _edge_distance(mesh, np.concatenate(loaded) if loaded else np.zeros(0, dtype=np.int64), point)
         return found
 

@@ -126,6 +126,7 @@ class ElasticFEMSystem3D(DirectElasticSystem):
             if value is not None:
                 dof_mask[dof_ids, component] = True
                 self.held_values[dof_ids, component] = float(value)
+                self.drop_constant_hold(dof_ids, component)
         self.held |= dof_mask
         self.operator_dirty = True
         return dof_mask

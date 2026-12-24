@@ -51,7 +51,7 @@ from ...fem.sampling3d import centroid_values_3d, evaluate_lagrange_3d
 from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
 from .bath import tetrahedra_mode_weights, tetrahedra_resonance_quality
 from .bloch3d import bloch_cell_3d
-from .fields import SWELLING_SLOT
+from .fields import DESIGN_FIELD, SWELLING_SLOT
 from .fields3d import (ELECTRIC_OUTPUT_ARRAYS_3D, ENERGY_OUTPUT_ARRAYS_3D, HARMONIC_IMAG_FIELDS_3D, INPUT_ARRAYS_3D,
                        OUTPUT_ARRAYS_3D, PRESSURE_FIELDS_3D, SOURCE_SLOTS_3D)
 from .driven_terms3d import ElasticBoundaryTerm3D, ElasticTermInputs, scattering_record
@@ -74,6 +74,7 @@ from .renderer3d import SolidRenderer3D
 from .fatigue import FATIGUE_FIELDS, fatigue_field, record_fatigue, reset_fatigue
 from .modal_superposition import MODAL_FIELDS, modal_field, shown_modal_fields
 from .safety import SAFETY_FIELDS, StressSamples, checked_fields, shown_field
+from .solid_design import shown_design_fields
 from .solver_common import (MATERIAL_STATE_ARRAYS, FEMSolidCommon, HarmonicOperators, _copy_or_none,
                             host_array as _host, mixed_harmonic_operators)
 from .stiffness3d import (check_positive_definite_3d, element_stiffness_3d, harmonic_matrix_pair_3d, stress_3d,
@@ -125,6 +126,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
     consistent mass (no piezoelectric, PML, periodic axes, prestress or mixed formulation)."""
 
     _output_groups = _OUTPUT_GROUPS
+    _coupled_inputs = (*FEMSolidCommon._coupled_inputs, 'fields.body_force_z')
     _dynamic_fields = DYNAMIC_FIELDS_3D
     _dynamic_shown_flags = ('_shows_mode', '_shows_harmonic', '_shows_complex')
 
@@ -247,6 +249,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             raise ValueError(f'{self._label()}: SolidMechanicsFEMPhysics3D needs a tetrahedron mesh (fem '
                              'TetrahedronDomain); a tensor grid uses SolidMechanics3DPhysics')
         self.domain = domain
+        self.constant_loads = None   # buckling_loads: rebuilt by the features
         domain.materials.add_properties(self.material_schema)
         if self.piezoelectric:
             domain.materials.add_properties(PIEZO_DEFAULTS_3D)   # no-op for the arrays a material allocated
@@ -325,6 +328,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         self.electrostatic_bias = None                           # electrostatic_bias.ElectrostaticBias (feature)
         self.inertial_loads, self.modal_results = None, ()       # add_frame_load, add_modal_result (features)
         self.process_steps = None                                # process_steps.ProcessSteps (process_sequence)
+        self._init_design()                                      # solid_design.SolidDesign (optimization study)
         self.effective_cell = None                               # effective_cell.EffectiveCell (its feature)
 
     def finalize(self) -> None:
@@ -551,7 +555,6 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         refused = self._static_refused()
         linear_only = self._linear_static_only() if self.geometric_nonlinearity else ''
         nonlinear = self.geometric_nonlinearity and not linear_only
-        solid = self._solid
         tangent = None
         if refused:
             stress = None if initial is None else StressField(prescribed=initial)
@@ -571,8 +574,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
                 self._static_solve()
             finally:
                 system.linear_solver.positive_definite = True
-            stress = StressField(prescribed=initial, material=self._stiffness, displacement=system.unknown.copy(),
-                                 thermal=np.where(solid[:, None], self._free_stress(), 0.0))
+            stress = self._static_stress()
             text = 'stress stiffening: K_sigma of the static state (every load, initial stress and thermal strain)'
         elif (background := self._fixed_stress(thermal=True)) is None:
             stress = None
@@ -610,6 +612,15 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             else:
                 system.release_factor()
         return text
+
+    def _static_stress(self) -> StressField:
+        """The total stress of the linear static state in system.unknown."""
+        return StressField(prescribed=self._initial_stress(), material=self._stiffness,
+                           displacement=self.system.unknown.copy(),
+                           thermal=np.where(self._solid[:, None], self._free_stress(), 0.0))
+
+    def _static_geometric(self):
+        return self._geometric_stiffness(self._static_stress())
 
     def _pencil_handover(self) -> bool:
         """True when the static K_ff factor can be the real symmetric modal pencil's first shift factor: the 'linear'
@@ -769,8 +780,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
     def renderer(self):
         infos = ({**SolidRenderer3D.field_infos, **DYNAMIC_FIELD_INFOS_3D} if self.dynamic
                  else SolidRenderer3D.field_infos)
-        return LagrangeSampleRenderer(self, 'solid', {**infos, **checked_fields(self), **shown_modal_fields(self, 3)},
-                                      self._time_label)
+        return LagrangeSampleRenderer(self, 'solid', {**infos, **checked_fields(self), **shown_modal_fields(self, 3),
+                                                      **shown_design_fields(self)}, self._time_label)
 
     def _time_label(self):
         return f'solve {self.n_solves}'
@@ -858,6 +869,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         for component, value in enumerate((u_x, u_y, u_z)):
             if value is not None:
                 self.system.held_values[mask[:, component], component] = float(value)
+                self.system.drop_constant_hold(mask[:, component], component)
         self._loads_dirty = True
         if self.prestressed:   # K_sigma / K_T of the static state follow the held values
             self._drop_prestress()
@@ -999,6 +1011,12 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             raise RuntimeError(f"{self._label()}: electrode '{electrode.name}' values need a static solve or a shown "
                                'vibration mode first')
         return self._electrode_values[electrode.name]
+
+    def error_indicator(self):
+        """eta^2 per tetrahedron of the last static solve for mesh refinement (solid_indicators: traction jumps over the
+        faces); ValueError without a static solve or with what it does not know."""
+        from .solid_indicators import tetrahedron_indicator
+        return tetrahedron_indicator(self)
 
     # --- eigenfrequency study hooks -------------------------------------------
 
@@ -1724,6 +1742,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             return self._element_map, shown_field(component, self._utilisation())
         if component in FATIGUE_FIELDS:
             return self._element_map, fatigue_field(self, component)
+        if component == DESIGN_FIELD:
+            return self._element_map, self.design_density()
         if component in MODAL_FIELDS:
             return self.system.full, modal_field(self, component)
         if (component in self.output_arrays or component in PRESSURE_FIELDS_3D   # pressure: nodal, no state() array
@@ -1959,6 +1979,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         coupled = np.stack([_host(getattr(self.fields, name)) for name in ('body_force_x', 'body_force_y',
                                                                             'body_force_z')], axis=1)
         body = np.where(self._solid[:, None], self._body_force + coupled, 0.0)
+        body = self._designed_body_force(body)
         load += assemble_body_load_3d(full, tuple(body[:, component] for component in range(COMPONENTS)),
                                       elements=self._solid)
         if self.inertial_loads is not None:   # acceleration_load, centrifugal_load

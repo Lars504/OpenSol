@@ -626,6 +626,24 @@ def assemble_edge_load(dofs, edges, source=1.0, *, degree=None, axisymmetric=Fal
     return scatter_local(dofs.n_dofs, element_dofs, local)
 
 
+def assemble_edge_normal_load(dofs, edges, outward, source=1.0, *, axisymmetric=False) -> np.ndarray:
+    """(n_dofs, 2) int_edges g n phi_i ds (axisymmetric: x r) with the unit normal n of every point, of the curved edge
+    where the map follows it; outward (k,) bool: n = (t_y, -t_x) of the tangent t from the lower to the higher node
+    (False: against it); source as assemble_edge_mass's coefficient. Every edge needs an element of the map (ValueError:
+    outward would lose its edge). n ds = (y', -x') dt is a polynomial, so a uniform g is integrated exactly."""
+    edges = np.ascontiguousarray(edges, dtype=np.int64)
+    degree = dofs.order + 2 + int(axisymmetric)
+    element_dofs, values, weights = _edge_terms(dofs, edges, source, degree, axisymmetric)
+    if len(element_dofs) != len(edges):
+        raise ValueError(f'assemble_edge_normal_load: {len(edges) - len(element_dofs)} of {len(edges)} edges have no '
+                         'element of the dof map')
+    t, _ = gauss_line(degree + (2 if dofs.geometry_order == 2 else 0))   # the points of _edge_terms
+    tangents = edge_geometry(dofs.mesh, edges, t, dofs.geometry_order)[2]
+    weights = np.where(np.asarray(outward, dtype=bool), 1.0, -1.0)[:, None] * weights
+    return np.stack([scatter_local(dofs.n_dofs, element_dofs, np.einsum('kqi,kq->ki', values, weights * normal))
+                     for normal in (tangents[..., 1], -tangents[..., 0])], axis=1)
+
+
 # ---- Dirichlet ----
 @dataclass(frozen=True, eq=False)
 class DirichletSystem:

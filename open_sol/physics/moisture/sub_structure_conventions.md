@@ -20,6 +20,9 @@ the header of `solver.py`, laws and sources in `laws.py`.
   given a small D. Per-element laws are 0 there, the temperature stays a valid number.
 - An ambient on bodies takes the outline of their union: other absorbing material behind it is an error, another drawn
   body an overridable refusal. The surroundings are the domain background.
+- `interface_moisture` on bodies leaves out the cuts (`fem.object_surfaces.selected_facets`): the axis and
+  mirror planes, which only another physics can make. An ambient needs no cut rule: it takes facets
+  between two elements only.
 - Relative humidity always refers to p_sat at a stated temperature; `saturation_pressure` raises outside 273.16 to
   647.096 K (validation repeats it through `temperature_problem`).
 

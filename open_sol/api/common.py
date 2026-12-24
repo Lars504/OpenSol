@@ -133,7 +133,8 @@ def _finished_designs(spec, design) -> list:
             layout = results.result(physics.name, feature.name).get('layout')
             if layout is None or ('density' not in layout and 'outline' not in layout):
                 raise ValueError(f"'{physics.name}.{feature.name}' has no planar design to draw: a 3D design needs "
-                                 "extrude_axis 'z', and a saved run its results.npz (saved with arrays)")
+                                 "extrude_axis 'z', a saved run its results.npz (saved with arrays); a design on a "
+                                 'triangle mesh (solid_mechanics) has one density per triangle and no mask')
             designs.append((physics.name, feature.name, layout))
     if not designs:
         raise ValueError('the model has no enabled design_region, shape_region or poling_design: there is no design to '

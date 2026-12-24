@@ -471,8 +471,11 @@ _SPEC_FIELD_HELP = {
                             'or parity sectors.',
     'AdaptationSpec.target': 'Derived value name whose relative change between levels stops the refinement '
                              "(required unless delta_s is set; '' = delta_s alone).",
-    'AdaptationSpec.method': "'adaptive' (error indicator marks where to refine; 3D: tetrahedra meshed by gmsh, "
-                             'em_fdfd_3d residual indicator) or \'uniform\' (every mesh size x growth^(-1/2) per level).',
+    'AdaptationSpec.method': "'adaptive' (error indicator marks where to refine: triangles and gmsh tetrahedra "
+                             'locally, tensor meshes and builtin tetrahedra by bands along each axis, swept prisms '
+                             'not at all; an element mesh needs a physics with an indicator of its own, e.g. heat on '
+                             "triangles, the solids, plate, shell, em_fdfd_3d) or 'uniform' (every mesh size x "
+                             'growth^(-1 / dimensions) per level).',
     'AdaptationSpec.delta_s': 'HFSS-style stop for physics with S matrices (em_fdfd_3d ports, frequency_domain): '
                               'converged when the largest |S_ij(level k) - S_ij(level k-1)| over every solved '
                               'frequency is <= delta_s (with a target: both must converge); null = off. Typical 0.01 '

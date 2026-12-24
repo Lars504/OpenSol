@@ -1,9 +1,12 @@
 """Refined MeshSpecs of the S7.7 refinement levels (CPU, no GPU work): a mesh frozen to explicit numeric sizes, the
-'uniform' sequence (every size x factor), the 'adaptive' tensor bands from marked indicator cells and the adaptive
-triangle / gmsh tetrahedron sizes (MeshSpec.size_points at the nodes of marked elements, rebuilt by the mesher)."""
-# 3D 'adaptive': tetrahedra meshed by gmsh only (adaptive_mesh_problem). Builtin tetrahedra are Kuhn splits of a
-# tensor grid graded along whole axes and swept prisms grade per layer, so neither can refine locally; 3D tensor
-# meshes have no 3D band planner. Tetrahedra follow the triangle rule in 3D: h_new = h min(1, (eta_target /
+'uniform' sequence (every size x factor), the 'adaptive' axis bands from marked indicator cells (tensor meshes in 1D /
+2D / 3D and the builtin tetrahedra) and the adaptive triangle / gmsh tetrahedron sizes (MeshSpec.size_points at the
+nodes of marked elements, rebuilt by the mesher)."""
+# Axis bands: a band refines the whole slab of cells behind it, so in 3D a marked cell also refines the three slabs
+# through it (count ~ growth x the old one all the same: the bisection counts the real grid). Builtin tetrahedra are
+# Kuhn splits of a tensor grid: their eta^2 is summed per grid cell (builtin_cell_parts) and the grid gets the bands.
+# Refused (adaptive_mesh_problem): swept prisms (a gmsh footprint with z layers: size points cannot refine the layers,
+# bands cannot refine the footprint). gmsh tetrahedra follow the triangle rule in 3D: h_new = h min(1, (eta_target /
 # eta)^(1 / (p + 1))) per window element (h its mean edge), eta_target by bisection so the plain predicted count sum
 # max((h / h_new)^3, 1) ~ growth x the window elements (the gmsh ramp around the points adds some: the next level's
 # estimate is the judge), size points [x, y, z, h] at the nodes of the marked elements where finer than the mesh
@@ -30,29 +33,24 @@ GRADING_ROUNDS = 3             # triangles: threshold rounds correcting the plai
 
 
 def adaptive_mesh_problem(spec, mesh_spec, parameters) -> str:
-    """'' when 'adaptive' can refine this mesh, else the reason (3D: only tetrahedra meshed by gmsh without swept
-    layers; module header)."""
+    """'' when 'adaptive' can refine this mesh, else the reason (3D tetrahedra with swept layers; module header)."""
     if spec.dimensions != 3:
         return ''
     values = mesh_values(mesh_spec, parameters)
-    if values['kind'] != TETRAHEDRON_MESH:
-        return (f"mesh '{mesh_spec.name}': adaptive refinement of a 3D {values['kind']} mesh is not supported (use a "
-                "tetrahedra mesh with mesher 'gmsh', or method 'uniform')")
-    if values['mesher'] != 'gmsh' or values['sweep_axis'] == 'z':
-        return (f"mesh '{mesh_spec.name}': adaptive refinement needs mesher 'gmsh' without swept layers (builtin "
-                "tetrahedra and swept prisms grade whole axes / layers, so they cannot refine locally); use mesher "
-                "'gmsh' or method 'uniform'")
+    if values['kind'] == TETRAHEDRON_MESH and values['sweep_axis'] == 'z':
+        return (f"mesh '{mesh_spec.name}': adaptive refinement cannot refine swept prism layers (the footprint and "
+                "the layers are graded apart, so nothing refines locally); set sweep_axis 'none' or use method "
+                "'uniform'")
     return ''
 
 
 def refined_axes(spec, parameters) -> tuple:
-    """Axes the adaptive bands refine: ('x', 'y') on a 2D Cartesian window, ('x',) on a 1D model or a polar /
-    spherical window (radius only: the angle takes no bands); ValueError in 3D (tetrahedra refine by size points)."""
-    if spec.dimensions == 3:
-        raise ValueError("adaptive bands are 2D / 1D only; 3D refines gmsh tetrahedra by size points")
+    """Axes the adaptive bands refine: ('x', 'y'[, 'z']) on a Cartesian window, ('x',) on a 1D model or a polar /
+    spherical window, ('x', 'z') on a cylindrical sector (the angle takes no bands)."""
+    axial = ('z',) if spec.dimensions == 3 else ()
     if spec.dimensions == 1 or domain_map(spec, parameters).mapped:
-        return ('x',)
-    return ('x', 'y')
+        return ('x',) + axial
+    return ('x', 'y') + axial
 
 
 def frozen_mesh_spec(spec, mesh_spec, parameters, registry, shapes):
@@ -115,11 +113,12 @@ def uniform_mesh_spec(frozen, factor):
 def adaptive_mesh_spec(spec, frozen, estimate, parts, growth, anisotropic, parameters, registry, shapes,
                        triangle_mesh=None, element_order=2):
     """(MeshSpec, its estimate, marked cells) of the next 'adaptive' level of a tensor mesh: the cells of largest
-    eta^2 (parts: per refined_axes axis, window-shaped) marked by bisection so the estimated cell count ~ growth x
+    eta^2 (parts: per grid axis, window-shaped) marked by bisection so the estimated cell count ~ growth x
     estimate.n_cells, turned into axis bands at about half the local width (BAND_MARGIN_CELLS on each side); None
-    when no cell has a positive indicator. Triangles: adaptive_triangle_spec (parts = eta^2 per element of
-    triangle_mesh, the built fem TriangleMesh); gmsh tetrahedra: adaptive_tetrahedron_spec (triangle_mesh = the built
-    TetrahedronMesh). ValueError for other 3D meshes or a mesh that must stay uniform."""
+    when no cell has a positive indicator. Builtin tetrahedra: the same on the cells of their tensor grid (parts =
+    eta^2 per element of triangle_mesh, the built fem TetrahedronMesh). Triangles: adaptive_triangle_spec (triangle_mesh
+    = the built TriangleMesh); gmsh tetrahedra: adaptive_tetrahedron_spec. ValueError for swept prisms or a mesh that
+    must stay uniform."""
     if frozen.kind in (TRIANGLE_MESH, TETRAHEDRON_MESH):
         if triangle_mesh is None:
             raise ValueError(f"mesh '{frozen.name}': adaptive refinement of an element mesh needs the built mesh")
@@ -127,10 +126,13 @@ def adaptive_mesh_spec(spec, frozen, estimate, parts, growth, anisotropic, param
             problem = adaptive_mesh_problem(spec, frozen, parameters)
             if problem:
                 raise ValueError(problem)
-            return adaptive_tetrahedron_spec(spec, frozen, triangle_mesh, parts, element_order, growth, parameters,
-                                             registry)
-        return adaptive_triangle_spec(spec, frozen, triangle_mesh, parts, element_order, growth, parameters, registry,
-                                      shapes)
+            if frozen.mesher != 'builtin':
+                return adaptive_tetrahedron_spec(spec, frozen, triangle_mesh, parts, element_order, growth, parameters,
+                                                 registry)
+            parts = builtin_cell_parts(frozen.name, triangle_mesh, parts, _window_axes(estimate))
+        else:
+            return adaptive_triangle_spec(spec, frozen, triangle_mesh, parts, element_order, growth, parameters,
+                                          registry, shapes)
     axes = refined_axes(spec, parameters)
     on_mesh = spec.physics_on(frozen.name)
     uniform_features = _features_requiring_uniform_mesh(on_mesh, registry) + [
@@ -141,23 +143,24 @@ def adaptive_mesh_spec(spec, frozen, estimate, parts, growth, anisotropic, param
                          "cannot apply; use adaptation method 'uniform'")
     windows = _window_axes(estimate)
     parts = np.asarray(parts, dtype=np.float64)
-    if parts.shape != (2, windows['x'][0].size, windows['y'][0].size):
+    counts = tuple(widths.size for widths, _ in windows.values())
+    if parts.shape != (len(counts), *counts):
         raise ValueError(f"mesh '{frozen.name}': indicator parts of shape {parts.shape} do not match its window "
-                         f"({windows['x'][0].size} x {windows['y'][0].size} cells)")
+                         f"({' x '.join(str(count) for count in counts)} cells)")
     custom = {axis_spec.axis for axis_spec in frozen.axes if axis_spec.edges}
     axes = tuple(axis for axis in axes if axis not in custom)   # a custom-edge axis ignores bands
     if not axes:
         raise ValueError(f"mesh '{frozen.name}': every refinable axis has custom edges; use adaptation method "
                          "'uniform'")
     base = replace(frozen, mode='nonuniform')
-    if spec.dimensions == 2 and not domain_map(spec, parameters).mapped:
+    if spec.dimensions > 1 and frozen.kind == TENSOR_MESH and not domain_map(spec, parameters).mapped:
         base = replace(base, refinements=list(base.refinements) + snap_refinements(spec, shapes, base))
     total = parts.sum(axis=0)
     order = np.argsort(-total, axis=None)
     n_positive = int(np.count_nonzero(total > 0.0))
     if n_positive == 0:
         return None
-    axis_index = {axis: index for index, axis in enumerate(('x', 'y'))}
+    axis_index = {axis: index for index, axis in enumerate(windows)}
     largest = np.max(parts[[axis_index[axis] for axis in axes]], axis=0)
     qualifies = {axis: (parts[axis_index[axis]] >= ANISOTROPY_SHARE * largest) if anisotropic
                  else np.ones(total.shape, dtype=bool) for axis in axes}
@@ -374,8 +377,8 @@ def adaptive_tetrahedron_spec(spec, frozen, mesh, eta_squared, element_order, gr
 
 
 def snap_refinements(spec, shapes, mesh_spec) -> list:
-    """RefinementSpecs at SNAP_DX_FRACTION x dx (margin 0) of every domain object with flat x / y faces that the mesh
-    does not refine yet, so its faces stay cell edges once bands grade the grid."""
+    """RefinementSpecs at SNAP_DX_FRACTION x dx (margin 0) of every domain object with flat x / y (3D: z) faces that
+    the mesh does not refine yet, so its faces stay cell edges once bands grade the grid."""
     refined = {refinement.object for refinement in mesh_spec.refinements}
     snaps = []
     for obj in spec.geometry:
@@ -383,7 +386,7 @@ def snap_refinements(spec, shapes, mesh_spec) -> list:
         if shape is None or obj.name in refined or GEOMETRY_KINDS[shape.kind].entity_kind != 'domain':
             continue
         faces = axis_parallel_faces(obj.name, shapes)
-        if faces.get('x') or faces.get('y'):
+        if faces.get('x') or faces.get('y') or (spec.dimensions == 3 and faces.get('z')):
             snaps.append(RefinementSpec(obj.name, float(mesh_spec.dx) * SNAP_DX_FRACTION, 0.0))
     return snaps
 
@@ -441,20 +444,49 @@ def window_cells(estimate) -> int:
 
 
 def window_widths(estimate) -> tuple:
-    """(dx window widths, dy window widths) float64 of a 2D tensor estimate."""
-    windows = _window_axes(estimate)
-    return windows['x'][0], windows['y'][0]
+    """(dx, dy[, dz]) float64 window widths of a tensor estimate."""
+    return tuple(widths for widths, _ in _window_axes(estimate).values())
 
 
 def _window_axes(estimate):
-    """{'x' / 'y': (window widths, window edges [m])} of a tensor estimate (edges in its physical / logical frame)."""
+    """{'x' / 'y'[ / 'z']: (window widths, window edges [m])} of a tensor estimate (edges in its physical / logical
+    frame) or of the tensor grid of builtin tetrahedra (the PML shell cut off)."""
+    if estimate.kind == TETRAHEDRON_MESH:
+        sizing, windows = estimate.sizing, {}
+        if not sizing.axis_edges:
+            raise ValueError(f"mesh '{estimate.name}': its tetrahedra have no grid edges (not a builtin mesh)")
+        for axis, edges in zip('xyz', sizing.axis_edges):
+            lo, hi = (round(sizing.pml_widths[f'{axis}_{side}'] / sizing.h_max) for side in ('lo', 'hi'))
+            window = np.asarray(edges, dtype=np.float64)[lo:len(edges) - hi]
+            windows[axis] = (np.diff(window), window)
+        return windows
     sides = estimate.npml_sides
     windows = {}
-    for axis, widths in (('x', estimate.dx_cells), ('y', estimate.dy_cells)):
+    axes = [('x', estimate.dx_cells), ('y', estimate.dy_cells)]
+    if estimate.dz_cells is not None:
+        axes.append(('z', estimate.dz_cells))
+    for axis, widths in axes:
         lo, hi = int(sides.get(f'{axis}_lo', 0)), int(sides.get(f'{axis}_hi', 0))
         windows[axis] = (np.asarray(widths[lo:len(widths) - hi], dtype=np.float64),
                          np.asarray(estimate.window_edges(axis), dtype=np.float64))
     return windows
+
+
+def builtin_cell_parts(name, mesh, eta_squared, windows) -> np.ndarray:
+    """(3, nx, ny, nz) axis parts of the eta^2 per element of builtin tetrahedra: the sum over the tetrahedra of each
+    grid cell of `windows` (_window_axes), shared equally by the axes (the Kuhn split has no preferred one)."""
+    eta_squared = np.nan_to_num(np.asarray(eta_squared, dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0)
+    if eta_squared.shape != (mesh.n_elements,):
+        raise ValueError(f"mesh '{name}': indicator of shape {eta_squared.shape} does not match its {mesh.n_elements} "
+                         'elements')
+    window = np.asarray(mesh.window_elements(), dtype=bool)
+    centres = mesh.points[mesh.tets[window]].mean(axis=1)
+    shape = tuple(widths.size for widths, _ in windows.values())
+    cells = [np.clip(np.searchsorted(edges, centres[:, k], side='right') - 1, 0, shape[k] - 1)
+             for k, (_, edges) in enumerate(windows.values())]
+    totals = np.bincount(np.ravel_multi_index(cells, shape), np.maximum(eta_squared[window], 0.0),
+                         minlength=math.prod(shape)).reshape(shape)
+    return np.broadcast_to(totals / 3.0, (3, *shape))
 
 
 def _refinement_spec(refinement):

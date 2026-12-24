@@ -277,14 +277,25 @@ def non_rerun_physics(session) -> list:
     return [name for name, solver in session.runner.physics.items() if not isinstance(solver, RerunSolver)]
 
 
+def design_repaints(session) -> list:
+    """Texts of the material values a kept build would repaint over a design region: the design scaled them once at the
+    build, so the sweep builds every value instead."""
+    painted = [follower for follower in session.context.parameter_followers if follower.painted is not None]
+    return [f"{follower.label} (design region of '{name}')" for follower in painted
+            for name, solver in session.runner.physics.items()
+            if any(region.repainted_by(*follower.painted) for region in getattr(solver, 'design_regions', None) or ())]
+
+
 class ParameterFollower:
     """Feature values of a reused sweep build: update(parameters) calls setter(*values) when one changed (setters are
     incremental, like BuildContext.follow_time's). followed: per value its raw expression of parameters, or None to
     pass fixed[i] (the build's own value object: a free None, an x / y field) unchanged every time. keys: (id of the
-    raw spec dict, name) of the followed values (unfollowed_values; a material repaint has none)."""
+    raw spec dict, name) of the followed values (unfollowed_values; a material repaint has none). painted:
+    (MaterialGrid, array names, mask) a material repaint writes (design_repaints), None: a feature value or setting."""
 
-    def __init__(self, label, followed, fixed, setter, parameters, keys=()):
+    def __init__(self, label, followed, fixed, setter, parameters, keys=(), painted=None):
         self.label = label
+        self.painted = painted
         self.keys = frozenset(keys)
         self._followed = tuple(followed)
         self._fixed = tuple(fixed)

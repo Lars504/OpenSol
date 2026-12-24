@@ -646,11 +646,14 @@ no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); fil
 - `open_sol/physics/mechanics/`: layout, backends, SolidMechanicsPhysics / ElasticSystem, anisotropic stiffness,
   eigenfrequency (2D, 3D), piezoelectric solids, frequency response, guided modes, 2D Bloch cells, optomechanical g0,
   spontaneous Brillouin (brillouin_scattering), squeeze film, ElasticSystem3D, triangle and tetrahedron meshes,
-  prestress / damped modes / complex records, geometric nonlinearity (held factor, device tangents), linear buckling,
-  nonlinear_solid / nonlinear_solid_3d (material laws, dynamics, contact), beam (1D), springs to ground, thin elastic
+  prestress / damped modes / complex records, geometric nonlinearity (held factor, device tangents), linear buckling
+  (constant and scaled loads), topology optimisation of linear solids, error indicators of every structural type,
+  nonlinear_solid / nonlinear_solid_3d (material laws, dynamics, contact, round obstacles, self-contact), beam (1D),
+  thermal loads, vibrations and support settlement of beam and frame, springs to ground, thin elastic
   layers and cohesive interfaces (doubled dofs), acceleration, centrifugal and Coriolis loads, random vibration and
-  shock from superposed modes, process steps (deposit, etch, release), frame (2D / 3D), plate (Mindlin), shell (flat
-  facets on flat / cylindrical surfaces, large deflection), layered sections of both (film stress, thermal strain,
+  shock from superposed modes, process steps (deposit, etch, release), frame (2D / 3D, large rotations), plate
+  (Mindlin), shell (flat facets on flat / cylindrical surfaces; patches in space, joints, ribs; large deflection with
+  dynamics), load path beyond limit points (shell, frame), layered sections of both (film stress, thermal strain,
   piezoelectric layers), fluid film under a plate (two-way fluid-structure interaction: micropumps, valves),
   thermoelastic damping, fatigue life (cycle counting, life laws), mechanical bath (quantum features, mode numbering),
   viscoelastic moduli and the N-term harmonic system, mixed u-p formulation, reused sweep builds, couplings and optics

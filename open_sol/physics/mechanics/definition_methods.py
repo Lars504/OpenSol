@@ -1193,12 +1193,12 @@ def _scheme_symbols(alpha_m, alpha_f, gamma, beta, dt) -> tuple:
 
 
 def buckling_method(base, context, *, unknowns, n_modes, n_basis, stiffened=(), stiffened_work=(), factor=(),
-                    basis=(), ring=-1) -> SolveMethod:
+                    basis=(), ring=-1, constant=False) -> SolveMethod:
     """SolveMethod of a linear_buckling study (FEMSolidCommon.solve_buckling, buckling.solve_buckling) in place of the
     static `base` method of the wrapped estimate: its static solve of every load (the 'linear' factor freed after it),
     K_sigma (stiffened / stiffened_work: its memory and run-time labels; ring: Formulation.ring), the 'eigen' job's one
     factor of K (factor) and ARPACK's regular inverse Lanczos on -K_sigma x = mu K x (basis: n_basis vectors), then the
-    load factors 1 / mu and the shown mode."""
+    load factors 1 / mu and the shown mode. constant: some loads stay constant (their state and K_sigma join K)."""
     from ...model.definition_helpers import eigen_factorization
     from ...solvers.arpack_shift_invert import (APPLICATIONS_ITEM, CUDSS_FACTORIZATIONS, FACTORISATIONS_ITEM,
                                                 LDLT_FACTORIZATIONS, PLAN_ITEM)
@@ -1221,14 +1221,18 @@ def buckling_method(base, context, *, unknowns, n_modes, n_basis, stiffened=(), 
     buckling = (
         MethodStep('stiffen', 'Assemble the stress stiffness of the static state',
                    'The stress of the static state gives the geometric stiffness K_sigma, in proportion to the loads. '
-                   'K and K_sigma are cut to the free displacements.',
+                   'K and K_sigma are cut to the free displacements.'
+                   + (' The constant loads are solved once more alone: their K_sigma is added to K, and the K_sigma '
+                      'used below is that of the other loads.' if constant else ''),
                    terms=('stress_stiffening',), creates=_held(stiffened), work=tuple(stiffened_work),
                    equation=geometric['equation'].replace(first, r'\left( \mathbf{K}_{\sigma} \right)_{ij} &= ', 1),
                    symbols=tuple(geometric['symbols'])
                    + ((r'\sigma_{0}', 'stress of the static state of every load'),)),
         MethodStep('buckling_factorise', f'Factorise the stiffness once ({kind}, {factor_label(factorization)})',
                    f'The elastic stiffness K of the {int(unknowns):,} free displacements is split into triangular '
-                   f'factors {where}: every round of the iteration solves with them. No shift is needed.',
+                   f'factors {where}: every round of the iteration solves with them. No shift is needed.'
+                   + (' A negative pivot means that the constant loads alone buckle the structure: refused.'
+                      if constant else ''),
                    role='eigen', terms=('ldlt' if ldlt else 'lu',), creates=_held(factor, until='buckling_iterate'),
                    work=(FACTORISATIONS_ITEM,), also_work=(PLAN_ITEM,),
                    equation=r'\mathbf{K} = ' + (r'\mathbf{L}\,\mathbf{D}\,\mathbf{L}^{T}' if ldlt
@@ -1248,7 +1252,8 @@ def buckling_method(base, context, *, unknowns, n_modes, n_basis, stiffened=(), 
                              r'\Rightarrow \quad -\mathbf{K}_{\sigma} \phi = \mu \mathbf{K} \phi, \quad \mu = '
                              r'\frac{1}{\lambda} \\ \mathbf{v}_{k+1} &= \mathbf{K}^{-1} \left( -\mathbf{K}_{\sigma} '
                              r'\right) \mathbf{v}_{k}'),
-                   symbols=((r'\lambda', 'load factor: the loads times it buckle the structure'),
+                   symbols=((r'\lambda', 'load factor: the loads times it buckle the structure'
+                             + (' (the constant loads stay)' if constant else '')),
                             (r'\phi', 'buckling mode: the shape it buckles in'),
                             (r'\mu', 'the eigenvalue the iteration finds: largest for the smallest load factor'),
                             (r'\mathbf{v}_{k}, \mathbf{v}_{k+1}', 'the latest field of the basis and the next one')),

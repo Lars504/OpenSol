@@ -27,7 +27,7 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   `study._run_harmonic_pulse` uses `advance_uncoupled` for its stride-1 solvers too. elastic_waves and em_fdtd_ez / _hz
   have it (physics/acoustics, physics/em sub files).
 - Initial transfer (opt-in, a true `initial_transfer` attribute: `CouplingTerm(initial_transfer=True)` of
-  heat_currents_seebeck, the writer of heat_magnetic_curie): a staggered coupling
+  heat_currents_seebeck, mechanics `coupling.StrainTerm`, the writer of heat_magnetic_curie): a staggered one
   first transfers after tick 0's steps, so its target's initial state and first step miss the source (a thermocouple
   read 0 EMF for one step). With the flag, `advance` at tick 0 (a fresh run or after `Session.reset_run_records`;
   study and scripts alike) runs `_initial_transfers` before any step: quasi-static sources solved at t
@@ -42,6 +42,11 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   takes the mean heat since the last one and empties it (one reader; `every` not below the heat's). Runaway raises in
   drift_diffusion above `maximum_temperature`. frequency_response refuses the dissipation one (it reads the solved
   physics).
+- Heat of inelastic work (`definitions_inelastic_heat.py`): solid_heat_inelastic_work (both nonlinear solids -> heat,
+  'sum') is a CouplingTerm that overrides `transfer_value`, because these solids have no state fields; it keeps the
+  work and time of its last transfer itself: a mean power per window, so the work reaches heat whole whatever the
+  strides (`every` not below the heat's). Another way for the history to change than a step (a restart, a remap of the
+  mesh) must tell the term.
 - Carriers of nonlinear optics (`definitions_two_photon.py`): em_semiconductor_two_photon_generation takes pairs from
   the fields (`nlfd.absorption.pair_generation_density`), never from an absorbed power: that also holds linear and
   free-carrier loss and counts one pair per photon, so em_semiconductor_generation refuses a two-photon absorber.
@@ -55,7 +60,10 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
 - `flush()` (end of every time-dependent run, also after a cancel): the other couplings, the trailing solvers' partial
   window (em_heat_joule hands a transient target that window's power alone, a steady one the merged windows), the
   final `step(t, inf)` of the quasi-static physics, then the after_source_step couplings: their quasi-static targets
-  are left dirty, not re-solved.
+  are left dirty, not re-solved (`flushed_last(coupling)`: which these are). The term of the thermal strain and swelling
+  couplings (mechanics `coupling.StrainTerm`) overrides its `flush` to have its quasi-static target end on the final
+  value (mechanics sub file). Couplings that read this target and stand before the term in the model hand over its state
+  from before that solve; nothing solves with it afterwards.
 - Coupling protocol: the attributes `add_coupling` checks (+ optional `after_source_step`, default False); a relaxed
   stationary loop-back coupling also needs `transfer_value` / `write` on it or its `terms` (model/study.py).
 - Change check (`coupling_term.state_revisions`): `apply` skips a transfer while the revisions of the physics it reads
@@ -159,12 +167,14 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   n_solves / (n_steps, time); a quasi-static solid re-solves at its next step and in the final flush.
 - Magnetic forces on thin structures (`definitions_magnetic_structures.py`, equations and neglects in its header):
   plate, shell and membrane are 2D types whose mesh is the plan of the sheet, so only the 2D fields can feed them:
-  currents_sheet_lorentz_force (K x B of the in-plane film current) and magnetic_shell_maxwell_force (the in-plane
-  force of a z-invariant field x thickness). They act on different current components (J_xy, J_z), so both may sum into
-  one shell; a further source of the normal force must exclude J_xy x B. The values are per area of the drawn mesh in
-  global axes (the slot rule of `plate_shell_dynamics.CoupledLoads`), computed on the source mesh and moved by
-  mesh_transfer 'value'. A mirror plane of the structure is only valid when J x B is mirrored there (`_mirror_issues`:
-  voltage-held or insulated face against the direction of B): a new source field needs its own rule. Self-test:
+  currents_sheet_lorentz_force (K x B of the in-plane film current) and magnetic_shell_maxwell_force (the in-plane force
+  of a z-invariant field x thickness). They act on different current components (J_xy, J_z), so both may sum into one
+  shell; a further source of the normal force must exclude J_xy x B. The values are per area of the drawn mesh in global
+  axes (the slot rule of `plate_shell_dynamics.CoupledLoads`), computed on the source mesh and moved by mesh_transfer
+  'value'. A mirror plane of the structure is only valid when J x B is mirrored there (`_mirror_issues`: voltage-held or
+  insulated face against the direction of B): a new source field needs its own rule. A shell with patch features does
+  not lie in the drawn plane: refused by both (`_placed_issues`, `_refuse_placed`). Whether the force drives a
+  frequency_response or prestresses is the shell's `constant_coupled_loads` (physics/mechanics). Self-test:
   `selftests_magnetic_structures.py`.
 - Magneto-elastic law (`definitions_magnetoelastic_law.py`; law `physics/magnetic/magnetoelastic_law.py`, writers
   `physics/magnetic/magnetoelastic_writers.py`, rules in their headers): magnetic_solid_magnetoelastic and
@@ -211,9 +221,9 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
 - One-way couplings that hand values over element by element share the endpoint rules `index_terms.one_mesh_issues`.
 - Moisture (`definitions_moisture.py`): heat -> moisture_transport 'temperature' (absolute T per element, initial
   transfer) and moisture -> solids 'swelling_strain' (`solver.swelling_strain()` = beta C, added to alpha dT). Same
-  element mesh; no piezoelectric solid. The swelling term is an initial transfer for nonlinear solids in time_dependent
-  runs only: in a stationary study it would solve the moisture before a coupled temperature arrived, since initial
-  transfers run in coupling order. Self-test `selftests_moisture.py`.
+  element mesh; no piezoelectric solid. The swelling term is mechanics' `coupling.StrainTerm`, as the thermal strain;
+  its initial transfer never solves the moisture (transient in every run that has one). Self-tests
+  `selftests_moisture.py` and, in time, mechanics `selftests_thermal_timing.py`.
 - Electromigration (`definitions_migration.py`): electric_currents -> 'electric_field' (d, n), heat ->
   'temperature_state' (T and grad T, (1 + d, n)), linear solids -> 'initial_stress' (mean normal stress, once: the
   transform returns None after the first time step). Same element mesh, initial transfers, one-way; a solid that is

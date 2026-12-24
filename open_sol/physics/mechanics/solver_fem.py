@@ -2,7 +2,8 @@
 industry-standard quadratic) or P1 elements on the solid window elements, isoparametric on curved boundaries; plane
 strain / plane stress / generalized plane strain or axisymmetric (r, z) whole rings; isotropic or anisotropic c_ij
 (stiffness.ElementStiffness, per element: D12), thermal strain, initial stress, supports, tractions on outer faces /
-lines, body forces; one factor of K per assembly (system_fem.ElasticFEMSystem); vibration modes (modal.solve_modes; a
+lines / object outlines, pressure along the normal (edge_pressure.py), body forces; one factor of K per
+assembly (system_fem.ElasticFEMSystem); vibration modes (modal.solve_modes; a
 loss factor: damped modes; stress stiffening: K + K_sigma of the static state; a free body about a target > 0; an
 elastic PML ring: radiation Q; an azimuthal order m >= 1 of the axisymmetric solid) and the elastic frequency response
 with complex probes / reactions per frequency; strain / kinetic energy densities. Geometric nonlinearity
@@ -30,19 +31,19 @@ from ...fem.elasticity import (AXIS_TOLERANCE, CENTROID, COMPONENTS, GUIDED_COMP
                                azimuthal_element_strains, element_strains, green_lagrange_strains,
                                guided_element_strains, initial_stress_force, local_dof_points)
 from ...fem.elements import element_geometry, lagrange_basis
-from ...fem.fixed_pattern import scatter_rows
-from ...fem.indicators import CHUNK_ITEMS, add_edge_terms, edge_sides, lagrange_at
+from ...fem.indicators import lagrange_at
 from ...fem.mixed_elasticity import (assemble_pressure_terms, axis_pressure_dofs, nodal_pressure, pressure_at,
                                      pressure_space)
 from ...fem.reduced_outputs import wants_fields
 from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
-from .fields import (AZIMUTHAL_IMAG_FIELDS, ENERGY_DENSITY_FIELDS, HARMONIC_IMAG_FIELDS, INPUT_ARRAYS, OUTPUT_ARRAYS,
-                     PRESSURE_FIELDS, SOURCE_SLOTS, SWELLING_SLOT)
+from .fields import (AZIMUTHAL_IMAG_FIELDS, DESIGN_FIELD, ENERGY_DENSITY_FIELDS, HARMONIC_IMAG_FIELDS, INPUT_ARRAYS,
+                     OUTPUT_ARRAYS, PRESSURE_FIELDS, SOURCE_SLOTS, SWELLING_SLOT)
 from .bath import triangle_mode_weights, triangle_resonance_quality
 from .brillouin_drive import SolidDriveInputs
 from .frequency_response import REACTION_WORK, FrequencyPoint
 from .gas_film import FilmGeometry, harmonic_system
 from .guided_modes import with_group_velocities
+from .edge_pressure import EdgePressures
 from .generalized_plane_strain import (BENDING_TERMS, condition_matrix, condition_targets, strain_term_values,
                                        terms_about_origin)
 from .materials import (DENSITY_SCHEMA, EXPANSION_ARRAYS, LOSS_ARRAYS, MECHANICAL_SCHEMA, PRESTRESS_ARRAYS,
@@ -56,6 +57,7 @@ from .renderer import SolidRenderer
 from .fatigue import FATIGUE_FIELDS, fatigue_field, record_fatigue, reset_fatigue
 from .modal_superposition import MODAL_FIELDS, modal_field, shown_modal_fields
 from .safety import SAFETY_FIELDS, StressSamples, shown_field
+from .solid_design import shown_design_fields
 from .solver import (GENERALIZED_PLANE_STRAIN, GEOMETRIES, OUT_OF_PLANE_CONDITIONS, PLANE_STRAIN, PLANE_STRESS,
                      PhysicsDriveHooks, refuse_reduced_drive_columns)
 from .solver_common import (MATERIAL_STATE_ARRAYS, FEMSolidCommon, HarmonicOperators, _copy_or_none,
@@ -297,6 +299,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             raise ValueError(f'{self._label()}: SolidMechanicsFEMPhysics needs a triangle mesh (fem TriangleDomain); a '
                              'tensor grid uses SolidMechanicsPhysics')
         self.domain = domain
+        self.constant_loads = None   # buckling_loads: rebuilt by the features
         domain.materials.add_properties(self.material_schema)
         self.system = ElasticFEMSystem(domain.mesh, self.order, self._axisymmetric, self._label, self.linear_solver,
                                        backend=domain.backend.name, azimuthal_order=self.azimuthal_order)
@@ -327,6 +330,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         self._element_dofs = None                    # P0 map of the input / material fields (fem_field)
         self._body_force = np.zeros((n_elements, COMPONENTS))   # applied [N/m^3] per element
         self._tractions = []                         # [(mesh edges, t_x, t_y)] of the features
+        self._pressures = EdgePressures(self)        # along the normal (add_edge_pressure)
         self.squeeze_films = []                      # gas_film.GasFilm runtimes (gas_film.GasFilmSolver)
         self._coupled_traction = None                # (mesh edges, t_x, t_y per mesh edge) of set_coupled_traction
         self._stiffness = None                       # host ElementStiffness of the last assembly (every element)
@@ -374,6 +378,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         self.inertial_loads, self.modal_results = None, ()   # their features (add_frame_load, add_modal_result)
         self.process_steps = None        # process_steps.ProcessSteps (process_sequence)
         self.cracks = ()                 # fracture.Crack of the crack features (add_crack)
+        self._init_design()              # solid_design.SolidDesign (optimization study)
 
     def _hold_axis(self):
         """Regularity on the axis (x_lo): m = 0 u_r = 0; m = 1 u_z = 0 and u_phi = -u_r (tied); m >= 2 every
@@ -613,8 +618,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
                     f'(every load, initial stress and thermal strain; {self._nonlinear_text()})')
         elif with_loads:
             self._static_solve()
-            stress = StressField(prescribed=None if initial is None else initial[:, rows], material=self._coefficients,
-                                 displacement=system.unknown.copy(), thermal=self._thermal_rows())
+            stress = self._static_stress()
             text = 'stress stiffening: K_sigma of the static state (every load, initial stress and thermal strain)'
             if system.pml is not None:
                 text += '; the PML ring solved as a clamped elastic continuation'
@@ -647,6 +651,19 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         if not refused:   # the pencil / harmonic factorisations follow: free the static factor (cuDSS: device memory)
             system.release_factor()
         return text
+
+    def _static_stress(self) -> StressField:
+        """The total stress of the linear static state in system.unknown."""
+        initial = self._initial_stress()
+        return StressField(prescribed=None if initial is None else initial[:, self._stress_rows()],
+                           material=self._coefficients, displacement=self.system.unknown.copy(),
+                           thermal=self._thermal_rows())
+
+    def _static_geometric(self):
+        return self.system.geometric_stiffness(self._static_stress())
+
+    def _no_pressures(self):
+        return EdgePressures(self)
 
     def _guided_field(self, stress) -> StressField:
         """The plane StressField of a static state in the guided rows (xx, yy, zz, xy): initial stress with its zz,
@@ -803,6 +820,15 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         self._hold_axial(ids, u_z)
         return system.hold(ids, u_x, u_y, u_z)
 
+    def hold_outline(self, edges, u_x=None, u_y=None, u_z=None):
+        """hold_face on the dofs of an object's outline (mesh edges, the surface part: fem.object_surfaces);
+        returns the held dof mask."""
+        if u_z not in (None, 0.0) and not self.azimuthal_order:
+            raise ValueError(f'hold_outline: u_z (U_phi) needs an azimuthal order >= 1 to be held != 0, got {u_z!r}')
+        ids = self.system.global_ids_of_edges(edges)
+        self._hold_axial(ids, u_z)
+        return self.system.hold(ids, u_x, u_y, u_z)
+
     def hold_cells(self, mask, u_x=0.0, u_y=0.0, u_z=0.0):
         """Hold components [m] (None = free; u_z = u_phi of an azimuthal order m >= 1, any value there, else only None
         or 0) on every dof of the window elements under the element mask (n_elements,); a value may be a callable of
@@ -841,6 +867,20 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         if self.prestressed:   # a loaded static state (K_sigma / K_T, the harmonic factor keyed on it) follows the loads
             self._prestress = None
 
+    def add_edge_pressure(self, edges, pressure: float) -> None:
+        """Add a pressure p [Pa] pushing into the solid, along its undeformed normal, on the mesh edges with the solid on
+        exactly one side (edge_pressure.py; ValueError at the load assembly when none is left); an entry on the same
+        edges takes the sum, as in add_edge_traction."""
+        self._pressures.add(edges, pressure)
+        self._loads_dirty = True
+        if self.prestressed:   # as add_edge_traction
+            self._prestress = None
+
+    def loaded_edges(self) -> list:
+        """The mesh edges of every applied traction and pressure, one array per load (also a load that is 0 now: it may
+        follow the time or a sweep)."""
+        return [entry[0] for entry in (*self._tractions, *self._pressures.entries)]
+
     def set_held_values(self, dof_mask, u_x=None, u_y=None, u_z=None) -> None:
         """Set the held values [m] (None = unchanged) on a hold's dof mask (n_global, components) in place: the held set
         and the assembly stay (a reused sweep build's prescribed displacement)."""
@@ -849,6 +889,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         for component, value in tuple(enumerate((u_x, u_y, u_z)))[:mask.shape[1]]:
             if value is not None:
                 held_values[mask[:, component], component] = float(value)
+                self.system.drop_constant_hold(mask[:, component], component)
         self._loads_dirty = True
         if self.prestressed:   # K_sigma / K_T of the static state follow the held values
             self._prestress = None
@@ -951,40 +992,39 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         return force_x * depth, force_y * depth
 
     def error_indicator(self):
-        """eta^2 per element (float64 (n_elements,)) of the last static solve for mesh refinement (S7.7):
-        Kelly traction jumps h_E / c int_E |sigma_0 n - sigma_1 n - t|^2 ds (1/2 per side of an edge between solid
-        elements; free, traction and periodic edges of the solid one-sided, components held along the whole edge
-        skipped), c = (c11 + c22) / 2 of the element; 2 pi r weights axisymmetric; nominal tractions after a
-        nonlinear solve. ValueError without a static solve."""
-        system, mesh = self.system, self.domain.mesh
+        """eta^2 per element (float64 (n_elements,)) of the last static solve for mesh refinement (S7.7): the Kelly
+        traction jumps of traction_jumps.traction_indicator with c = (c11 + c22) / 2 of the element (interface layers,
+        springs, crack faces and the edges of periodic sides at their own tractions); 2 pi r weights axisymmetric;
+        nominal tractions after a nonlinear solve. ValueError without a static solve."""
+        from ...core.error_indicators import compliance
+        from .traction_jumps import KnownTractions, traction_indicator
+        system = self.system
         if self._shows_mode or self._shows_harmonic or system.n_solves == 0:
             raise ValueError(f'{self._label()}: the error indicator needs a static solve (not a vibration mode or a '
                              'frequency response)')
         if self.process_steps is not None:
             raise ValueError(f'{self._label()}: the error indicator does not know process steps')
         self._refuse_connectors('the error indicator')
-        solid = self._solid
+        solid, dofs = self._solid, system.dofs
         diagonal = 0.5 * (_host(self._stiffness['c11']) + _host(self._stiffness['c22']))
-        compliance = np.where(solid & (diagonal > 0.0), 1.0 / np.where(diagonal > 0.0, diagonal, 1.0), 0.0)
-        applied = np.zeros((mesh.n_edges, COMPONENTS))
+        known = KnownTractions(dofs, system.unknown)
         for edges, t_x, t_y in self._tractions:   # an edge listed twice in one traction counts twice
-            applied += scatter_rows(mesh.n_edges, edges, np.broadcast_to([t_x, t_y], (np.size(edges), COMPONENTS)))
-        eta_squared = np.zeros(mesh.n_elements)
-        candidates = np.unique(mesh.element_edges[solid])
-        for start in range(0, candidates.size, CHUNK_ITEMS):
-            sides = edge_sides(mesh, candidates[start:start + CHUNK_ITEMS], solid, system.dofs.geometry_order)
-            jump = self._edge_tractions(sides, 0, np.arange(len(sides.edges)))
-            two_sided = np.flatnonzero(sides.two_sided)
-            if two_sided.size:
-                jump[two_sided] -= self._edge_tractions(sides, 1, two_sided)
-            jump -= applied[sides.edges][:, None, :]
-            ends = mesh.edges[sides.edges].astype(np.int64)
-            ids = ends if self.order == 1 else np.concatenate([ends, mesh.n_points + sides.edges[:, None]], axis=1)
-            held = system.held[np.searchsorted(system.full_dofs.global_ids, ids)].all(axis=1)   # (k, 2)
-            jump *= ~(held & ~sides.two_sided[:, None])[:, None, :]
-            weights = sides.weights * (2.0 * math.pi * sides.points[..., 0] if self._axisymmetric else 1.0)
-            add_edge_terms(eta_squared, sides, np.sum(np.sum(jump ** 2, axis=-1) * weights, axis=1), compliance)
-        return eta_squared
+            known.add_traction(edges, (t_x, t_y))
+        for edges, pressure in self._pressures.entries:
+            known.add_pressure(self._pressures.exposed(edges)[0], pressure)
+        if self._coupled_traction is not None:
+            edges, t_x, t_y = self._coupled_traction
+            known.add_traction(edges, np.stack([t_x, t_y], axis=1))
+        for term in system.surface_terms:
+            known.add_surface_term(term, self._temperature_change())
+        for crack in self.cracks:
+            known.add_pressure(crack.facets, crack.pressure_at)
+        result = traction_indicator(dofs, solid, np.where(solid, compliance(diagonal), 0.0), self._edge_tractions,
+                                    known, system.held[dofs.global_ids], split=system.interface_split,
+                                    axisymmetric=self._axisymmetric,
+                                    periodic_axes=[axis for axis in (0, 1) if self.periodic[axis]])
+        known.report_left_out(self)
+        return result
 
     def _edge_tractions(self, sides, side, rows):
         """(k, q, 2) traction sigma n (n out of side 0, thermal stress included) at the edge points of `rows` from the
@@ -1722,6 +1762,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             return self._p0_dofs(), shown_field(component, self._utilisation())
         if component in FATIGUE_FIELDS:
             return self._p0_dofs(), fatigue_field(self, component)
+        if component == DESIGN_FIELD:
+            return self._p0_dofs(), self.design_density()
         if component in MODAL_FIELDS:
             return self.system.full_dofs, modal_field(self, component)
         if (component in OUTPUT_ARRAYS or component in _IMAG_FIELDS or component in _CENTROID_FIELDS
@@ -1741,6 +1783,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             return xp.asarray(shown_field(component, self._utilisation()), dtype=DTYPE)[self._window_device]
         if component in FATIGUE_FIELDS:
             return xp.asarray(fatigue_field(self, component), dtype=DTYPE)[self._window_device]
+        if component == DESIGN_FIELD:
+            return xp.asarray(self.design_density(), dtype=DTYPE)[self._window_device]
         if component in MODAL_FIELDS:   # of the nodal values
             centroids = (modal_field(self, component)[self.system.full_dofs.element_dofs]
                          @ lagrange_basis(self.order, CENTROID)[0][0])
@@ -2010,8 +2054,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         if self.azimuthal_order:
             coupled = (np.any(_host(self.fields.body_force_x)[self._solid] != 0.0)
                        or np.any(_host(self.fields.body_force_y)[self._solid] != 0.0))
-            if (any(t_x or t_y for _, t_x, t_y in self._tractions) or self._body_force[self._solid].any() or coupled
-                    or self._coupled_traction is not None):
+            if (any(t_x or t_y for _, t_x, t_y in self._tractions) or self._pressures.loaded
+                    or self._body_force[self._solid].any() or coupled or self._coupled_traction is not None):
                 raise ValueError(f'{self._label()}: azimuthal order {self.azimuthal_order}: cos(m phi) tractions and '
                                  'body forces are not modelled; drive the frequency response by prescribed '
                                  'displacements')
@@ -2019,12 +2063,14 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         load = np.zeros(COMPONENTS * dofs.n_dofs)
         for edges, t_x, t_y in self._tractions:
             load += assemble_edge_traction(dofs, edges, t_x, t_y, axisymmetric=axisymmetric)
+        self._pressures.add_load(load)
         if self._coupled_traction is not None:
             load += assemble_edge_traction(dofs, *self._coupled_traction, axisymmetric=axisymmetric)
         coupled = np.stack([_host(self.fields.body_force_x), _host(self.fields.body_force_y)], axis=1)
         # window members only: an elastic PML ring takes no load (a coupled slot reaches its elements by the clamped-
         # centroid rule; without a ring every member is a window element)
         body = np.where((self._solid & self._window_elements)[:, None], self._body_force + coupled, 0.0)
+        body = self._designed_body_force(body)
         load += assemble_body_load(dofs, body[:, 0], body[:, 1], axisymmetric=axisymmetric)
         if self.inertial_loads is not None:   # acceleration_load, centrifugal_load
             load += self.inertial_loads.vector()
@@ -2345,7 +2391,7 @@ class SolidFEMRenderer(SolidRenderer):
         super().__init__(physics)
         if physics.dynamic:
             self.field_infos = {**self.field_infos, **DYNAMIC_FIELD_INFOS_2D}
-        self.field_infos = {**self.field_infos, **shown_modal_fields(physics, 2)}
+        self.field_infos = {**self.field_infos, **shown_modal_fields(physics, 2), **shown_design_fields(physics)}
 
     def device_field(self, component: str):
         self.field_info(component)
