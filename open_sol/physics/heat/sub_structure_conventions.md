@@ -42,6 +42,12 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
   an `add_cell_loss` on the weighted cells, not `add_volumetric_loss`) and radiation read the `BoxValues` of
   `perimeter_flux_weights` on its box. A k = 0 neighbour is no wall: the surface is the object union's voxel faces
   wherever the neighbour is outside the selected objects (self-test heat_object_surfaces_3d).
+- Conditions and records on objects act on the surface only, one rule (`fem.object_surfaces`: `object_facets`,
+  `selected_facets` with the outer faces whole): on element meshes facets on a mirror plane of the model or the axis are
+  cuts and dropped, none left raises. An insulated cut face without a symmetry feature looks like a surface: no warning
+  (common in ordinary models), only the help text. Tensor meshes: the window edge exposes no perimeter, so a cut is
+  never loaded; an object without any perimeter raises (`_perimeter`), except a heat_flux or convection with cut cells
+  (their outline). contact_layer takes the whole outline: its one-sided facets are dropped at finalize.
 - Radiation: Newton linearisation where T > 0, the secant slope c Ta^3 elsewhere; T <= 0 (or NaN) on a radiating
   cell / boundary raises (`check_radiating_temperature`) at every transient step and at steady convergence. The
   converged steady loop leaves the operator clean (no re-linearisation), so heat_balance runs with radiation.
