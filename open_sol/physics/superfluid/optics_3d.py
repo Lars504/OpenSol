@@ -7,7 +7,7 @@ optics (host numpy)."""
 import numpy as np
 
 from ...core.constants import TETRAHEDRON_MESH
-from ..mechanics.optomechanics_3d import INTERFACE_DEGREE, nedelec_overlap
+from ..mechanics.optomechanics_3d import INTERFACE_DEGREE, VOLUME_DEGREE, _element_samples, nedelec_overlap
 from .optics import SurfaceOpticalSamples, ambient_permittivity, film_facets
 
 MAX_FACE_DEGREE = 6        # highest rule of fem.quadrature3d.triangle_face_rule (it caps silently)
@@ -51,6 +51,19 @@ def tetrahedra_surface_samples(optical, number, film, solid_elements, eps_helium
         omega=overlap.omega, energy=overlap.energy, q_factor=overlap.q_factor, mirror_factor=mirror_factor,
         open_omega=None if opened is None else opened.omega, open_energy=None if opened is None else opened.energy,
         open_reason=overlap.open_reason)
+
+
+def tetrahedra_field_squares(optical, number, elements) -> tuple:
+    """(int |E|^2 dV over each element [V^2 m], diagonal eps (k, 3)) of resonance `number` of a solved em_fdfd_3d physics on
+    mesh elements (int indices)."""
+    from ...fem.quadrature3d import tetrahedron_rule
+    from ...fem.sampling3d import nedelec_at_reference
+    fem, rule = optical.fem, tetrahedron_rule(VOLUME_DEGREE)
+    _, weights = _element_samples(fem.mesh, elements, rule)
+    reference = np.broadcast_to(rule.points, (len(elements),) + rule.points.shape)
+    field = _field(fem, optical.eigen_solve.resonances[number - 1], elements, reference, nedelec_at_reference)
+    return ((weights * (np.abs(field) ** 2).sum(axis=-1)).sum(axis=1),
+            np.asarray(fem.element_materials(fem.omega)[0], dtype=np.complex128)[elements])
 
 
 def _field(fem, resonance, elements, reference, evaluate) -> np.ndarray:

@@ -7,6 +7,8 @@ solver_surface (faces of solids in 3D)."""
 #   space         film space of the waves: order m, held dofs at 0; same dofs, elements and quadrature points
 #   profile       static thickness d on static_space (static_profile.solve_static_profile)
 #   film          LinearFilm about d on `space`, with the terms of the registered contributors
+#   filled        filling.FilledVolumes (None: no object is full of helium), the free surfaces are film elements of both spaces
+#                 (space.free_surface: "mouths"); their thickness is a height over the face around them, of either sign
 #   eigen_solve   FilmResonanceSolve of an eigenfrequency study, or `response` of a driven solve
 # Registration points (every callable gets this solver first; `name` = the feature, unique per point):
 #   add_static_potential(name, f)   f(solver, space) -> V [m^2/s^2], coefficient of the static film equation
@@ -29,7 +31,9 @@ solver_surface (faces of solids in 3D)."""
 # What a contributor returns may depend on coupled fields: it calls invalidate() when they change.
 #
 # Potentials: V = g x (height coordinate) + the registered ones, mu_0 = 0 for bulk helium at the coordinate -H
-# (reservoir_height), mu_0 < 0 for a gas below saturation (pressure_ratio), else mu_0 follows from the held volume.
+# (reservoir_height), mu_0 < 0 for a gas below saturation (pressure_ratio), else mu_0 follows from the held volume. Areas,
+# mean thickness, speeds and wavelengths are those of the film without mouths; the helium inside filled volumes, up to
+# the plane of the mouths, belongs to the setting `volume` alone.
 # Phasors exp(+j omega t), peak values; a resonance is scaled to a largest thickness change of 1 m.
 import math
 import warnings
@@ -40,8 +44,10 @@ import numpy as np
 from ...core.backend import to_host
 from ...core.constants import DTYPE
 from ...core.solver_base import ONE_LONG_STEP, SUB_STEPS, PhysicsSolver, ResultNotSolved, quasi_static_step
-from .laws import (VanDerWaals, atomic_layers, crossover_wavelength, dispersion_wavenumber, healing_length,
-                   pressure_deficit, third_sound_speed)
+from .filling import (LARGEST_SLOPE, SMALL_SLOPE, FilledVolumes, check_mouths, cole_saam_limit, cylinder_meniscus_limit,
+                      meniscus_limit, mouth_slope, place_text)
+from .laws import (SurfaceLaw, VanDerWaals, WallFills, atomic_layers, crossover_wavelength, dispersion_wavenumber,
+                   healing_length, pressure_deficit, third_sound_speed)
 from .linear import DrivenFilm, film_about
 from .modes import solve_film_modes
 from .renderer import STATE_FIELD_NAMES
@@ -57,6 +63,10 @@ TYPICAL_RETARDATION = 23e-9                # [m] of silicon (materials/silica.py
 FEW_ELEMENTS = {1: 10.0, 2: 4.0}           # elements per wavelength below which a warning follows, by element order
 LOST_ELEMENTS = 2.0                        # below: no wave of that length on the mesh
 RESOLVED_HEALING = 1.0                     # elements longer than this x the healing length blur a thickness step
+FIRST_SOUND_SPEED = 238.0                  # [m/s] of bulk helium at low temperature
+COMPRESSIBLE = 0.01                        # (omega l / c1)^2 of a filled volume above which a warning follows
+_BULK_THICKNESS = 1.0                      # [m] a film this thick is bulk helium, for HeliumState.superfluid_fraction
+_NM = 1e-9
 
 
 @dataclass(frozen=True)
@@ -137,6 +147,7 @@ class ShownWave:
     label: str
     resonance: int | None = None
     temperature: np.ndarray | None = None
+    bulk: np.ndarray | None = None         # phi^ at the interior dofs of filled volumes
 
     @property
     def velocity_potential(self) -> np.ndarray:
@@ -153,6 +164,8 @@ class SuperfluidFilmBase(PhysicsSolver):
     coordinate_grids = ('cartesian',)
     azimuthal_order = 0
     mirror_factor = 1.0        # whole film / drawn part (2 per mirror plane): effective masses of the whole film take it
+    wall_curvature = True      # the curvature energy of films on bent walls (laws.SurfaceLaw; flat films have none)
+    holds_volumes = False      # families with a volume mesh take add_filled
 
     def __init__(self, domain, *, helium, filling, gravity=0.0, order=2, retardation_length=None, target_frequency=0.0,
                  wave_study=True, linear_solver=None, eigen_solver=None):
@@ -176,6 +189,9 @@ class SuperfluidFilmBase(PhysicsSolver):
         self.records = []                      # .reset(), .sample(solver, response) per driven frequency
         self._regions = []                     # (feature, bool per mesh element / window cell, typed alpha or None)
         self._held = []                        # (feature, family data of _held_dofs)
+        self._filled = []                      # (feature, bool per mesh element) of add_filled
+        self.helium_regions = []               # (material, bool per mesh element) painted as liquid helium
+        self.filled = None                     # filling.FilledVolumes, made by finalize
         self._static_potentials, self._linear_terms, self._drives = {}, {}, {}
         self._mode_observers, self._response_observers, self._source_slots = {}, {}, {}
         self.time_stepper = None
@@ -189,6 +205,8 @@ class SuperfluidFilmBase(PhysicsSolver):
         self.optical_loads = []                # optomechanics.OpticalDeformation: static potentials made by light
         self.static_space = self.space = None
         self._last_thickness = None            # the next static solve starts from it
+        self.mouth_slopes = np.zeros(0)        # of the free surfaces of filled volumes at rest (filling.mouth_slope)
+        self._rest_potential = None            # (m, q) V of the last static solve
         self._warned = set()
         self._law = self._profile = self._film = self._driven = None
         self.eigen_solve = self.response = self.shown = self.selected_resonance = None
@@ -239,8 +257,37 @@ class SuperfluidFilmBase(PhysicsSolver):
                 self.space.hold_dofs(held)
         else:
             self.space = self.static_space
+        self._find_volumes()
         self.law                               # refuses a film on objects without a van der Waals coefficient
         self._publish()
+
+    def _find_volumes(self) -> None:
+        """self.filled with the checks of the drawing: what filled volumes refuse, mouths, helium painted but not filled."""
+        space = self.static_space
+        full = self.filled_mask
+        for name, mask in self.helium_regions:
+            beside = int((self._window_values(mask).astype(bool) & ~full)[space.outer_elements].sum()
+                         if self.holds_volumes else 0)
+            if beside:
+                self.finalize_warnings.append(
+                    f"the material '{name}' is liquid helium and lies beside {beside} film elements, but the film takes it as "
+                    'empty space with a film on the walls: select its objects in a filled_volume feature if they are full')
+        if not self._filled:
+            return
+        if self.time_stepper is not None:
+            raise ValueError(f'{self.label}: a time-dependent run knows the thin film only, no filled volumes')
+        if self.film_heat is not None and self.film_heat.name is not None:
+            raise ValueError(f"{self.label}: '{self.film_heat.name}' (film temperature) does not work with filled volumes")
+        if not self.helium.surface_tension > 0.0:
+            raise ValueError(f'{self.label}: the free surface of a filled volume needs a surface tension > 0')
+        if self._background is not None or self.vortices is not None:     # vortices.py divides by the thickness of the film
+            raise ValueError(f'{self.label}: vortices and persistent currents do not work with filled volumes: their flow '
+                             'inside the volumes is not modelled')
+        self.filled = FilledVolumes(space, self._bulk_potential(full), self._filled)
+        check_mouths(self.filled, self.label)
+        count = len(self.filled.volumes)
+        self.finalize_notes.append(f"{count} filled volume{'s' if count > 1 else ''} hold{'' if count > 1 else 's'} "
+                                   f'{self.filled.volume:.4g} m^3 of helium behind {len(self.filled.mouths)} free surface(s)')
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Static thickness (again only after invalidate); a time stepper takes over in a time-dependent run."""
@@ -278,10 +325,16 @@ class SuperfluidFilmBase(PhysicsSolver):
             return {}
         profile, areas = self._profile, self.part_areas
         thickness = float(profile.volume.sum() / areas.sum())
-        speed = np.sqrt(self.static_space.integral(self.sound_speed() ** 2) / self.static_space.area)
+        speed = np.sqrt(self.static_space.integral(self.sound_speed() ** 2) / areas.sum())
         values = {'film_area': float(areas.sum()), 'film_volume': float(profile.volume.sum()),
                   'mean_thickness': thickness, 'min_thickness': profile.minimum, 'max_thickness': profile.maximum,
                   'third_sound_speed': float(speed)}
+        if self.holds_volumes:
+            values.update(bulk_volume=self.bulk_volume, mouth_slope=float(self.mouth_slopes.max(initial=0.0)))
+            shift = next((coupling.table['filling_optical_shift'] for coupling in self.optomechanical_couplings
+                          if coupling.table is not None), None)
+            if shift is not None:
+                values['filling_optical_shift'] = shift
         if self.time_stepper is not None:
             values.update(self.time_stepper.scalars(self))
         return values
@@ -302,6 +355,14 @@ class SuperfluidFilmBase(PhysicsSolver):
         """Coated part of the grid: bool per element (cell), full grid; alpha [m^5/s^2]: typed, else the material's."""
         self._check_open(name)
         self._regions.append((name, self._window_values(mask).astype(bool), alpha))
+
+    def add_filled(self, name, mask) -> None:
+        """Objects full of helium: bool per element, full grid."""
+        self._check_open(name)
+        if not self.holds_volumes:
+            raise ValueError(f"{self.label}: '{name}': a flat film has no volume that helium could fill; use the 3D or the "
+                             'axisymmetric film')
+        self._filled.append((name, self._window_values(mask).astype(bool)))
 
     def add_static_potential(self, name, contributor) -> None:
         self._register(self._static_potentials, name, contributor)
@@ -431,14 +492,50 @@ class SuperfluidFilmBase(PhysicsSolver):
             mask |= region
         return mask
 
+    @property
+    def filled_mask(self) -> np.ndarray:
+        """Bool per grid element: full of helium."""
+        mask = np.zeros(self.n_grid_elements, dtype=bool)
+        for _, region in self._filled:
+            mask |= region
+        return mask
+
+    def _filled_elements(self, window, solids):
+        """filled_mask inside the window (bool per element), None without a filled volume; ValueError where a feature selects
+        nothing or a solid. solids: masks of the solids without film."""
+        if not self._filled:
+            return None
+        for name, region in self._filled:
+            inside = region & window
+            if not inside.any():
+                raise ValueError(f"{self.label}: '{name}' selects no mesh element inside the drawing")
+            solid = inside & np.logical_or.reduce([self.region_mask, *solids])
+            if solid.any():
+                raise ValueError(f"{self.label}: {int(solid.sum())} of the {int(inside.sum())} mesh elements '{name}' fills "
+                                 'with helium are solid (coated, uncoated or of a solid material): draw the helium as its own '
+                                 'object with the material vacuum or helium_4, listed after the solid')
+        return self.filled_mask & window
+
+    def _bulk_potential(self, elements):
+        """volume.BulkPotential of the waves' azimuthal order on the filled elements (bool)."""
+        raise NotImplementedError
+
+    @property
+    def film_elements(self):
+        """Index of the film elements without the free surfaces of filled volumes: a bool mask, or all of them."""
+        free = self.static_space.free_surface
+        return ~free if free.any() else slice(None)
+
     def elements_in(self, mask) -> np.ndarray:
-        """Bool (m,) film elements on the masked grid elements (an outline: on the masked solids)."""
+        """Bool (m,) film elements on the masked grid elements (an outline: on the masked solids; the free surface of a
+        filled volume: on its objects)."""
         return self._window_values(mask).astype(bool)[self.static_space.parent_elements]
 
     # ---- film law ----
     @property
     def law(self):
-        """VanDerWaals of the substrate under every film element (alpha (m, 1))."""
+        """The substrate under every film element (alpha (m, 1); on free surfaces of filled volumes a stand-in, their law is 0):
+        laws.VanDerWaals, or laws.SurfaceLaw with bent walls or filled volumes."""
         if self._law is None:
             self._require_built()
             parents = self.static_space.parent_elements
@@ -446,19 +543,27 @@ class SuperfluidFilmBase(PhysicsSolver):
             for _, mask, alpha in self._regions:
                 if alpha is not None:
                     local[mask[parents]] = alpha
+            free = self.static_space.free_surface
+            local[free] = local[~free].min() if not free.all() else 1.0
             if not (np.isfinite(local).all() and (local > 0.0).all()):
                 bare = [name for name, mask, _ in self._regions
                         if (mask[parents] & ~(local > 0.0)).any()]
                 raise ValueError(f"{self.label}: the film of {', '.join(repr(name) for name in bare)} lies on an object "
                                  'whose material has no van der Waals coefficient. Type alpha_vdw [m^5/s^2] in the film '
                                  'feature or the material (the library has it for silica, silicon and calcium fluoride)')
-            self._law = VanDerWaals(local[:, None], self.retardation_length)
+            self._law = SurfaceLaw.on_space(self.static_space, VanDerWaals(local[:, None], self.retardation_length),
+                                            self.helium.surface_tension, self.helium.density,
+                                            curvature=self.wall_curvature)
         return self._law
 
     # ---- static thickness ----
     def static_potential(self, space) -> np.ndarray:
-        """(m, q) V [m^2/s^2] of the static equation: gravity and the registered potentials."""
+        """(m, q) V [m^2/s^2] of the static equation: gravity, the registered potentials, and on the free surface of a filled
+        volume in a bent face the capillary pressure of that bend (the law is 0 there)."""
         potential = np.zeros((space.n_elements, space.n_points))
+        if self.wall_curvature and space.free_surface.any():
+            bend = -self.helium.surface_tension / self.helium.density * space.curvatures.sum(axis=-1)
+            potential = potential + np.where(space.free_surface[:, None], bend, 0.0)
         if self.gravity:
             potential = potential + self.gravity * self._height(space.points)
         for name, contributor in self._static_potentials.items():
@@ -470,8 +575,14 @@ class SuperfluidFilmBase(PhysicsSolver):
 
     @property
     def part_areas(self) -> np.ndarray:
-        """(n_components,) area [m^2] of each film part."""
-        return self.static_space.component_sums(self.static_space.load(1.0))
+        """(n_components,) coated area [m^2] of each film part, without the mouths of filled volumes."""
+        space = self.static_space
+        return space.component_sums(space.load(1.0 if self.filled is None else (~space.free_surface).astype(np.float64)))
+
+    @property
+    def bulk_volume(self) -> float:
+        """[m^3] of helium inside filled volumes, up to the plane of their mouths."""
+        return 0.0 if self.filled is None else self.filled.volume
 
     @property
     def profile(self):
@@ -486,7 +597,10 @@ class SuperfluidFilmBase(PhysicsSolver):
         if kind == MEAN_THICKNESS:             # each part keeps its own helium
             return {'potential': potential, 'volume': value * self.part_areas}
         if kind == VOLUME:                     # the parts share it through the vapour
-            return {'potential': potential, 'volume': value}
+            if not value > self.bulk_volume:
+                raise ValueError(f'{self.label}: the filled volumes alone hold {self.bulk_volume:.4g} m^3, all the helium is '
+                                 f'{value:.4g} m^3: nothing is left for the film. Give more helium or fill fewer holes')
+            return {'potential': potential, 'volume': value - self.bulk_volume}
         if kind == PRESSURE_RATIO:
             return {'potential': potential, 'chemical_potential': -float(pressure_deficit(value,
                                                                                          self.helium.temperature))}
@@ -501,15 +615,30 @@ class SuperfluidFilmBase(PhysicsSolver):
 
     def _solve_static(self) -> None:
         self._require_built()
-        space = self.static_space
+        space, places = self.static_space, []
         amount = self._held_amount(self.static_potential(space))
+        if 'chemical_potential' in amount:     # known before the solve, which finds no meniscus that steep
+            self._check_menisci(self._mouth_slopes(np.full(space.n_components, amount['chemical_potential']),
+                                                   amount['potential']))
+
+        def wall_name(element):
+            places.append(element)
+            parent = space.parent_elements[element]
+            return 'the film ' + ', '.join(f"'{name}'" for name, mask, _ in self._regions if mask[parent])
         try:
             profile = solve_static_profile(space, self.law, self.helium.density, self.helium.surface_tension,
                                            start=self._last_thickness, solver=self.linear_solver, name=self.label,
-                                           **amount)
+                                           wall_name=wall_name, **amount)
+        except WallFills as error:
+            raise WallFills(str(error) + self._filling_text(places)) from error
         except RuntimeError as error:
-            raise RuntimeError(f'{error}. A potential or substrate that changes steeply within an element does this: '
+            steep = ('' if self.filled is None else ', and so does a filled volume whose liquid surface is about to retreat '
+                                                    'into it (too little helium)')
+            raise RuntimeError(f'{error}. A potential or substrate that changes steeply within an element does this{steep}: '
                                "refine the mesh there, or set discretization 'linear'") from error
+        slopes = self._mouth_slopes(profile.chemical_potential, amount['potential'])
+        self._check_menisci(slopes)
+        self.mouth_slopes, self._rest_potential = slopes, amount['potential']
         self._profile, self._last_thickness = profile, profile.thickness
         self._film = None
         self.n_solves += 1
@@ -519,8 +648,100 @@ class SuperfluidFilmBase(PhysicsSolver):
         self._static_checks(profile)
         self._publish()
 
+    # ---- holes that fill and empty ----
+    def _flat_film(self, element, chemical_potential) -> float:
+        """[m] thickness on a flat face of the substrate under a film element at mu [m^2/s^2] < 0."""
+        return float(VanDerWaals(float(self.law.alpha[element, 0]), self.retardation_length)
+                     .equilibrium_thickness(-chemical_potential))
+
+    def _filling_text(self, places) -> str:
+        """After laws.WallFills: what to do, and the limits of a long hole with the bend of that wall."""
+        text = (". To fill it: draw the helium in the hole as an object flush with the faces around it and select it in a "
+                'filled_volume feature')
+        bend = float(self.static_space.curvatures[places[-1]].max()) if places else 0.0
+        if not bend > 0.0:
+            return text
+        element, radius = places[-1], 1.0 / bend
+        given = float(self.law.alpha[element, 0]), self.helium.surface_tension, self.helium.density
+        thickness, fills = cole_saam_limit(radius, *given)
+        empties = cylinder_meniscus_limit(radius, *given)[1]
+        return (f'{text}. A long hole of radius {radius:.3g} m fills when the film on its wall reaches {thickness / _NM:.3g} nm '
+                f'({self._flat_film(element, fills) / _NM:.3g} nm on flat faces); once full it stays full down to '
+                f'{self._flat_film(element, empties) / _NM:.3g} nm on flat faces')
+
+    def _mouth_slopes(self, chemical_potential, potential) -> np.ndarray:
+        """Slope of every free surface at its rim (filling.mouth_slope); chemical_potential (n_components,), potential (m, q)
+        of the static equation."""
+        space = self.static_space
+        if self.filled is None:
+            return np.zeros(0)
+        means = space.element_average(potential)
+        slopes = []
+        for mouth in self.filled.mouths:
+            areas = space.element_areas[mouth.elements]
+            pull = (chemical_potential[space.component_of_element[mouth.elements[0]]]
+                    - float(areas @ means[mouth.elements]) / mouth.area)
+            slopes.append(float(mouth_slope(pull, mouth.area, mouth.perimeter, self.helium.surface_tension,
+                                            self.helium.density)))
+        return np.array(slopes)
+
+    def _check_menisci(self, slopes) -> None:
+        """ValueError where a filled volume empties, a warning where its free surface is steep."""
+        if not slopes.size:
+            return
+        worst = int(np.argmax(slopes))
+        slope, mouth = float(slopes[worst]), self.filled.mouths[worst]
+        limit = LARGEST_SLOPE * float(meniscus_limit(mouth.area, mouth.perimeter, self.helium.surface_tension,
+                                                     self.helium.density))
+        thinnest = self._flat_film(mouth.rim[0], -limit) / _NM
+        where = f"the filled volume of '{self.filled.names[mouth.volume]}' near {place_text(mouth.centre)}"
+        if slope >= LARGEST_SLOPE:
+            raise ValueError(f'{self.label}: {where} empties below a film of {thinnest:.3g} nm on flat faces: with this little '
+                             f'helium its free surface (area {mouth.area:.3g} m^2, rim {mouth.perimeter:.3g} m) would meet the '
+                             f'rim at a slope of {slope:.2g} and retreats into the hole. Take more helium, or leave the hole '
+                             'open (take its object out of the filled_volume feature)')
+        if slope > SMALL_SLOPE:
+            self.warn_once('meniscus', f'{where}: its free surface meets the rim at a slope of {slope:.2g}, the model takes it '
+                                       f'as nearly flat (error about {100.0 * slope ** 2:.0f} % at this mouth). It empties '
+                                       f'below a film of {thinnest:.3g} nm on flat faces')
+
+    def _check_two_states(self, profile) -> None:
+        """A note where the other state of a hole, open or filled, is stable as well."""
+        space, given = self.static_space, (self.helium.surface_tension, self.helium.density)
+        if not self.helium.surface_tension > 0.0:
+            return
+        pull = profile.chemical_potential[space.component_of_element] - space.element_average(self._rest_potential)
+        through = np.zeros(0) if self.filled is None else self.filled.mouths_of
+        for mouth in () if self.filled is None else self.filled.mouths:
+            element = mouth.rim[0]
+            fills = cole_saam_limit(mouth.radius, float(self.law.alpha[element, 0]), *given)[1]
+            if float(pull[mouth.elements].mean()) < fills and (through[mouth.volume] > 1 or self.mirror_factor > 1.0):
+                self.warn_once('two states', f"the filled volume of '{self.filled.names[mouth.volume]}' near "
+                                             f'{place_text(mouth.centre)} could as well be open with a film on its wall: at '
+                                             'this amount of helium both states are stable (a through hole fills only above '
+                                             f'{self._flat_film(element, fills) / _NM:.3g} nm on flat faces). The drawing '
+                                             'decides')
+                break
+        bends = getattr(self.law, 'bends', ())
+        if not bends:
+            return
+        bend = np.where(space.free_surface, 0.0, space.element_average(np.max(
+            [np.broadcast_to(kappa, (space.n_elements, space.n_points)) for kappa in bends], axis=0)))
+        hollow = np.flatnonzero(bend > 0.0)
+        if not hollow.size:
+            return
+        empties = cylinder_meniscus_limit(1.0 / bend[hollow], self.law.alpha[hollow, 0], *given)[1]
+        full = hollow[pull[hollow] > empties]
+        if full.size:
+            element = int(full[np.argmax(bend[full])])
+            self.warn_once('two states', f'the hollow wall of radius {1.0 / bend[element]:.3g} m near '
+                                         f'{place_text(space.points[element].mean(axis=0))} carries a film, but at this '
+                                         'amount of helium a hole of this size could as well be full: both states are stable, the '
+                                         'drawing decides (filled_volume fills it)')
+
     def _static_checks(self, profile) -> None:
         """Run warnings about the range of the model."""
+        self._check_two_states(profile)
         layers = float(atomic_layers(profile.minimum, self.helium.density))
         if layers < MIN_ATOMIC_LAYERS:
             self.warn_once('thin', f'the film is only {layers:.2g} atomic layers thick ({profile.minimum:.3g} m) at its '
@@ -534,7 +755,7 @@ class SuperfluidFilmBase(PhysicsSolver):
                                     f'{TYPICAL_RETARDATION:.2g} m (silicon) third sound would be {100.0 * error:.0f} % '
                                     'slower at this thickness. Set retardation_length, with the alpha_vdw that was '
                                     'measured together with it')
-        alpha = self.law.alpha[:, 0]
+        alpha = self.law.alpha[self.film_elements, 0]
         if profile.healing_length > 0.0 and np.ptp(alpha) > 1e-6 * alpha.max():
             size = float(self.element_sizes.max())
             if size > RESOLVED_HEALING * profile.healing_length:
@@ -552,36 +773,47 @@ class SuperfluidFilmBase(PhysicsSolver):
         return self._film
 
     def new_film(self, terms=True):
-        """A fresh LinearFilm about the static thickness; terms False: without the registered ones (no flow, no damping)."""
+        """A fresh LinearFilm about the static thickness, with the helium in filled volumes; terms False: without the
+        registered ones (no flow, no damping)."""
         profile, space, helium = self.profile, self.space, self.helium
-        local = space.values_at_quadrature(profile.thickness)
         film = film_about(space, profile.thickness, self.law, density=helium.density,
-                          superfluid_density=helium.density * np.asarray(helium.superfluid_fraction(local)),
+                          superfluid_density=helium.density * self._local()[1],
                           surface_tension=helium.surface_tension, name=self.label)
+        if self.filled is not None:
+            film.extend_potential(*self.filled.bulk.coupling(space, helium.density * self.bulk_fraction))
         contributors = self._linear_terms.values() if terms else ()
         for contributor in sorted(contributors, key=lambda entry: getattr(entry, 'runs_last', False)):
             contributor(self, film)
         return film
 
+    @property
+    def bulk_fraction(self) -> float:
+        """rho_s / rho of the helium in filled volumes."""
+        return float(self.helium.superfluid_fraction(np.array(_BULK_THICKNESS)))
+
     def _local(self) -> tuple:
-        """((m, q) static thickness, superfluid fraction) at the quadrature points."""
-        local = self.static_space.values_at_quadrature(self.profile.thickness)
+        """((m, q) static thickness, superfluid fraction) at the quadrature points; on the free surface of filled volumes
+        _BULK_THICKNESS and the fraction of the bulk."""
+        space = self.static_space
+        local = space.values_at_quadrature(self.profile.thickness)
+        local = np.where(space.free_surface[:, None], _BULK_THICKNESS, local)
         return local, np.broadcast_to(self.helium.superfluid_fraction(local), local.shape)
 
     def sound_speed(self) -> np.ndarray:
-        """(m, q) speed c3 [m/s] of long waves."""
+        """(m, q) speed c3 [m/s] of long waves (0 on the free surface of filled volumes)."""
         local, fraction = self._local()
         return third_sound_speed(local, self.law, fraction)
 
     def wavelength(self, frequency) -> np.ndarray:
-        """(m, q) wavelength [m] of a plane wave at a frequency [Hz] > 0, surface tension included."""
+        """(film elements, q) wavelength [m] of a plane wave at a frequency [Hz] > 0, surface tension included; without the
+        free surface of filled volumes (film_elements)."""
         local, fraction = self._local()
         return 2.0 * math.pi / dispersion_wavenumber(2.0 * math.pi * float(frequency), local, self.law, fraction,
-                                                     self.helium.surface_tension, self.helium.density)
+                                                     self.helium.surface_tension, self.helium.density)[self.film_elements]
 
     def elements_per_wavelength(self, frequency) -> float:
         """Fewest elements (longest edge) per wavelength over the film."""
-        return float((self.wavelength(frequency).min(axis=1) / self.element_sizes).min())
+        return float((self.wavelength(frequency).min(axis=1) / self.element_sizes[self.film_elements]).min())
 
     def _resolution_text(self, frequency) -> str:
         """'' when the mesh carries waves of that frequency, else what is wrong."""
@@ -591,6 +823,17 @@ class SuperfluidFilmBase(PhysicsSolver):
         return (f'the mesh has only {count:.2g} elements per wavelength at {frequency:.6g} Hz '
                 f'(wanted: {FEW_ELEMENTS[self.order]:g} or more with '
                 f"{'quadratic' if self.order == 2 else 'linear'} elements): refine it along the film")
+
+    def _compression_text(self, frequency) -> str:
+        """'' where the helium in filled volumes is as good as incompressible at a frequency [Hz], else a warning."""
+        if self.filled is None:
+            return ''
+        error = (2.0 * math.pi * frequency * float(self.filled.extents.max()) / FIRST_SOUND_SPEED) ** 2
+        if error <= COMPRESSIBLE:
+            return ''
+        return (f'the helium in filled volumes is taken as incompressible: with volumes up to '
+                f'{self.filled.extents.max():.3g} m long the error at {frequency:.6g} Hz is about {100.0 * error:.0f} % (first '
+                'sound: pressure_acoustics)')
 
     def solve_eigenfrequencies(self, n_resonances) -> FilmResonanceSolve:
         """The n resonances nearest target_frequency (0: the lowest), nearest first; resonance 1 is shown."""
@@ -609,8 +852,7 @@ class SuperfluidFilmBase(PhysicsSolver):
         modes = sorted(found.modes, key=lambda mode: abs(mode.frequency - self.target_frequency))
         highest = max((mode.frequency for mode in modes), default=0.0)
         text = self._resolution_text(highest) if highest > 0.0 else ''
-        if text:
-            notes.append(text)
+        notes += [entry for entry in (text, self._compression_text(highest)) if entry]
         self.response = None
         self.eigen_solve = FilmResonanceSolve(
             self.label, tuple(FilmResonance(number, mode) for number, mode in enumerate(modes, 1)),
@@ -634,7 +876,7 @@ class SuperfluidFilmBase(PhysicsSolver):
         self.selected_resonance = int(number)
         self.show(ShownWave(resonance.mode.eta, resonance.mode.phi_amplitude,
                             f'resonance {number}: {resonance.text()}', int(number),
-                            resonance.mode.extra.get('temperature')))
+                            resonance.mode.extra.get('temperature'), resonance.mode.extra.get('bulk')))
 
     def reset_frequency_response(self) -> None:
         """Forget the records of an earlier sweep."""
@@ -652,6 +894,9 @@ class SuperfluidFilmBase(PhysicsSolver):
         text = self._resolution_text(frequency)
         if text:
             self.warn_once('resolution', text)
+        text = self._compression_text(float(frequency))
+        if text:
+            self.warn_once('compressible', text)
         if self._driven is None:
             self._driven = DrivenFilm(film, self.linear_solver)
         sources = {}
@@ -665,7 +910,8 @@ class SuperfluidFilmBase(PhysicsSolver):
         for observer in self._response_observers.values():
             observer(self, self.response)
         self.show(ShownWave(self.response.eta, self.response.phi_amplitude, f'f = {float(frequency):.6g} Hz',
-                            temperature=self.response.extra.get('temperature')))
+                            temperature=self.response.extra.get('temperature'),
+                            bulk=self.response.extra.get('bulk')))
 
     # ---- light and heat bath (model.solver_hooks: OptomechanicalSolver, OpticalLoadSolver, MechanicalBathSolver) ----
     def set_axial_wavenumber(self, wavenumber) -> None:
@@ -762,6 +1008,25 @@ class SuperfluidFilmBase(PhysicsSolver):
         area = np.bincount(elements, weights=weights, minlength=self.n_grid_elements)
         return np.divide(total, area, out=np.zeros_like(total), where=area > 0.0)
 
+    def grid_field(self, component) -> np.ndarray:
+        """(n_grid_elements,) shown values of a component: on_grid(element_field), and in filled volumes the velocity potential
+        and the speed of the helium inside (means over each element; 3D: also the velocity components)."""
+        values = self.on_grid(self.element_field(component))
+        shown = self.shown
+        if self.filled is None or shown is None or shown.bulk is None or not component.startswith(
+                ('film_potential', 'film_velocity')) or component == 'film_velocity_background':
+            return values
+        bulk = self.filled.bulk
+        means, gradients, squares = bulk.element_flow(1j * bulk.dof_values(self.space, shown.phi_amplitude, shown.bulk))
+        axis, part = component.removeprefix('film_').rsplit('_', 1)
+        axis = axis.removeprefix('velocity_')
+        if component == 'film_velocity_abs':
+            values[bulk.elements] = np.sqrt(squares)
+        elif axis == 'potential' or axis in ('x', 'y', 'z') and bulk.solid:
+            inside = means if axis == 'potential' else gradients[:, 'xyz'.index(axis)]
+            values[bulk.elements] = inside.real if part == 're' else inside.imag
+        return values
+
     def _publish(self) -> None:
         self.fields = {name: self._grid_array(self.on_grid(self.element_field(name))) for name in STATE_FIELD_NAMES}
         self._fields_outdated = False
@@ -776,6 +1041,7 @@ class SuperfluidFilmBase(PhysicsSolver):
                 'label': None if shown is None else shown.label,
                 'resonance': None if shown is None else shown.resonance, 'profile': self._profile,
                 'temperature': None if shown is None else shown.temperature,
+                'bulk': None if shown is None else shown.bulk,
                 'vortices': None if self.vortices is None else self.vortices.solution_state(),
                 'time_stepper': None if self.time_stepper is None else self.time_stepper.solution_state()}
 
@@ -791,7 +1057,7 @@ class SuperfluidFilmBase(PhysicsSolver):
             self.time_stepper.restore_solution(state['time_stepper'])
         self.shown = (None if state['eta'] is None else
                       ShownWave(state['eta'], state['phi_amplitude'], state['label'], state['resonance'],
-                                state['temperature']))
+                                state['temperature'], state.get('bulk')))
         self.state_revision += 1
         self._publish()
 
@@ -826,21 +1092,23 @@ class SuperfluidFilmBase(PhysicsSolver):
 
     def film_parts(self) -> list:
         """One dict per connected film part: area, volume, thickness (min, mean, max), layers, speed, lengths,
-        chemical potential, superfluid fraction."""
+        chemical potential, superfluid fraction; free surfaces of filled volumes only join the parts (their meniscus counts
+        in the volume)."""
         if self._profile is None:
             raise ResultNotSolved(f'{self.label}: the film table needs a solve first')
         space, profile, helium = self.static_space, self._profile, self.helium
-        labels, count = space.component_of_element, space.n_components
+        coated, coated_dofs = self.film_elements, slice(None) if self.filled is None else space.film_dofs
+        labels, count = space.component_of_element[coated], space.n_components
         local, fraction = self._local()
         areas = self.part_areas
         lowest, highest = np.full(count, np.inf), np.zeros(count)
-        np.minimum.at(lowest, labels, local.min(axis=1))
-        np.maximum.at(highest, labels, local.max(axis=1))
-        np.minimum.at(lowest, space.component_of_dof, profile.thickness)
-        np.maximum.at(highest, space.component_of_dof, profile.thickness)
+        np.minimum.at(lowest, labels, local[coated].min(axis=1))
+        np.maximum.at(highest, labels, local[coated].max(axis=1))
+        np.minimum.at(lowest, space.component_of_dof[coated_dofs], profile.thickness[coated_dofs])
+        np.maximum.at(highest, space.component_of_dof[coated_dofs], profile.thickness[coated_dofs])
 
         def mean(values):
-            weighted = (space.weights * np.broadcast_to(values, local.shape)).sum(axis=1)
+            weighted = (space.weights * np.broadcast_to(values, local.shape))[coated].sum(axis=1)
             return np.bincount(labels, weights=weighted, minlength=count) / areas
         speeds = mean(third_sound_speed(local, self.law, fraction))
         healing = mean(healing_length(local, self.law, helium.surface_tension, helium.density))

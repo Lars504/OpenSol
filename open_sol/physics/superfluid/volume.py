@@ -182,6 +182,27 @@ class BulkPotential:
         matrix.has_canonical_format = True
         return matrix
 
+    def element_flow(self, potential) -> tuple:
+        """Of a potential Phi (n_dofs,), means over each filled element: Phi (m,), grad Phi (m, d) in the coordinates of the
+        mesh, |grad Phi|^2 (m,) with (order / r)^2 |Phi|^2; rho_b / 2 x the last x element_volumes is its kinetic energy."""
+        potential = np.asarray(potential)[self.element_dofs]
+        count, size = len(self.elements), self.mesh.points.shape[1]
+        means, squares = np.empty(count, dtype=potential.dtype), np.empty(count)
+        gradients = np.empty((count, size), dtype=potential.dtype)
+        for positions, rule_weights, values, slopes, measure, inverse, radius in self._groups():
+            weights = measure * rule_weights
+            weights = weights / weights.sum(axis=1, keepdims=True)
+            local = potential[positions]
+            at = local @ values.T
+            inverse = np.broadcast_to(inverse, (len(local), len(values)) + inverse.shape[2:])
+            gradient = np.einsum('mn,qna,mqac->mqc', local, slopes, inverse, optimize=True)
+            square = (np.abs(gradient) ** 2).sum(axis=-1)
+            if self.azimuthal_order:
+                square = square + (self.azimuthal_order / radius) ** 2 * np.abs(at) ** 2
+            means[positions], squares[positions] = (weights * at).sum(axis=1), (weights * square).sum(axis=1)
+            gradients[positions] = np.einsum('mq,mqc->mc', weights, gradient)
+        return means, gradients, squares
+
     # ---- the join to the film ----
     @cached_property
     def _bodies(self) -> tuple:

@@ -2,8 +2,9 @@
 model path with it), a flat square against the closed form and the planar type, a held side, and which faces carry film;
 plus the 3D template."""
 # Closed forms as in the selftests header: omega^2 = r d k^2 (f + sigma k^2 / rho). Sphere: k^2 = l (l + 1) / R^2, 2 l + 1
-# waves each (the flat-film operator of the model; the curvature energy of the liquid would give (l - 1) (l + 2) in the
-# surface tension term). Square of side a with free edges: k^2 = (pi / a)^2 (m^2 + n^2); one side held: m -> m + 1/2.
+# waves each; with the curvature energy of the liquid (the law of the solver, not of the ball case, whose law is flat) the
+# surface tension term has (l - 1) (l + 2) / R^2 in place of k^2 (selftests._sphere_omega). Square of side a with free edges:
+# k^2 = (pi / a)^2 (m^2 + n^2); one side held: m -> m + 1/2.
 import math
 
 import numpy as np
@@ -14,20 +15,21 @@ from ...model.selftest_helpers import SubChecks, no_runs
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            RefinementSpec, SolverDefaultsSpec, StudySpec)
 from .selftests import (_ALPHA, _FLAT, _FRACTION, _PHYSICS, _RHO, _SIGMA, _TABLE, _THICKNESS, _add_equipartition, _column,
-                        _film, _mass, _modes_study, _omega, _spec, _triangles)
+                        _film, _mass, _modes_study, _omega, _sphere_omega, _spec, _triangles)
 
 _SURFACE = 'superfluid_film_3d'            # = definition_common.SURFACE_TYPE_NAME (selftests never import definitions)
 _LEVELS = ((1, 3), (2, 5))                 # (l, number of waves)
 _SPHERE_COUNT = sum(count for _, count in _LEVELS)
 
 
-def _sphere_omegas(radius):
-    """The 8 angular frequencies of l = 1 and 2."""
-    return np.concatenate([np.full(count, _omega(math.sqrt(degree * (degree + 1)) / radius)) for degree, count in _LEVELS])
+def _sphere_omegas(radius, omega):
+    """The 8 angular frequencies omega(l, radius) of l = 1 and 2."""
+    return np.concatenate([np.full(count, omega(degree, radius)) for degree, count in _LEVELS])
 
 
 # ---- superfluid_film_3d_ball (no runs): the surface of a curved ball mesh. At 0.2 um the surface tension term is half of
-# the van der Waals one at l = 2. Quadratic faces of about R / 5: relative error (k h)^4 / 720 and of the P2 surface < 1e-3.
+# the van der Waals one at l = 2; the law has no wall curvature: k^2 in the surface tension term. Quadratic faces of
+# about R / 5: relative error (k h)^4 / 720 and of the P2 surface < 1e-3.
 _BALL_RADIUS, _BALL_CELLS, _BALL_TOLERANCE = 0.2e-6, 10, 1e-3
 
 
@@ -50,7 +52,8 @@ def _check_ball(results_by_name):
     modes = solve_film_modes(film, 0.0, _SPHERE_COUNT).modes
     checks.add('count', len(modes) == _SPHERE_COUNT, len(modes))
     if len(modes) == _SPHERE_COUNT:
-        found, expected = np.array([mode.omega.real for mode in modes]), _sphere_omegas(radius)
+        found = np.array([mode.omega.real for mode in modes])
+        expected = _sphere_omegas(radius, lambda degree, size: _omega(math.sqrt(degree * (degree + 1)) / size))
         checks.add_error('frequency', float(np.abs(found / expected - 1.0).max()), _BALL_TOLERANCE,
                          found=(found / (2.0 * math.pi)).tolist(), expected=(expected / (2.0 * math.pi)).tolist())
         # any wave of l = 1 is cos(angle to some axis): int = 4 pi R^2 / 3; the mesh misses its crest by a few degrees
@@ -146,7 +149,8 @@ def _check_sphere(results_by_name):
         checks.add('skipped', True, 'gmsh not found (set OPEN_SOL_GMSH or put gmsh on PATH)')
         return checks.result()
     results = results_by_name['sphere']
-    found, expected = np.sort(_column(results, 'frequency')), _sphere_omegas(_SPHERE_RADIUS) / (2.0 * math.pi)
+    found = np.sort(_column(results, 'frequency'))
+    expected = _sphere_omegas(_SPHERE_RADIUS, _sphere_omega) / (2.0 * math.pi)
     checks.add('count', len(found) == _SPHERE_COUNT, len(found))
     if len(found) == _SPHERE_COUNT:
         checks.add_error('frequency', float(np.abs(found / expected - 1.0).max()), _SPHERE_TOLERANCE,

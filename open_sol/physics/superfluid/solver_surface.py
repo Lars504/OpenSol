@@ -9,8 +9,12 @@ and its surface triangles for exports and animations. Host numpy, scipy inside f
 # Mirror planes of the model (core.mirror) are such window sides, and no flux with d eta / dn = 0 is the even wave: the
 # drawn film is 1 / mirror_factor of the whole one, whose waves have the same frequency and mirror_factor x the effective
 # mass of the drawn part. Odd waves are not found. Tables of the film at rest are of the drawn part.
-# The weak forms are those of a flat film on the bent surface (space_surface header): a sphere of radius R gives sigma l (l
-# + 1) / R^2, without the curvature energy of the liquid surface (exact: sigma (l - 1) (l + 2) / R^2).
+# Objects full of helium (add_filled, not part of the solid) carry no film on their walls; their free faces are liquid surfaces
+# and belong to the film whatever the film features coat (space.free_surface). A mirror plane cuts them like the film.
+# The weak forms are those of a flat film on the bent surface (space_surface header); the curvature energy of the liquid
+# surface is in the film law (laws.SurfaceLaw, setting wall_curvature): a sphere of radius R gives sigma (l - 1) (l + 2) / R^2,
+# sigma l (l + 1) / R^2 without it. Flat mesh faces have no curvature: _check_facets then compares hollow walls with the
+# limit of a long hole.
 import io
 import math
 from itertools import chain
@@ -19,6 +23,8 @@ import numpy as np
 
 from ...core.backend import to_host
 from ...fem.renderer3d import LagrangeSampleRenderer
+from .filling import cole_saam_limit, faceted_bends, place_text
+from .laws import WallFills
 from .renderer import film_field_infos
 from .solver import SuperfluidFilmBase
 from .space import exposed_facets, facet_sides
@@ -28,6 +34,7 @@ UP_DIRECTIONS = ('z', 'y', 'x')            # what gravity points against
 _OPPOSITE = -0.5                           # n_i . n_j below which two faces look at each other
 _POINT_TOLERANCE = 0.25                    # x the longest edge of a face: a point this far off it still lies on the film
 _UNEVEN_GRAVITY = 1e-3                     # height term against alpha / h^3 across a mirror plane
+_FACET_BEND = 0.02                         # capillary pressure of a round wall drawn flat against alpha / h^3: a warning
 
 
 class SurfaceFilmPhysics(SuperfluidFilmBase):
@@ -38,6 +45,7 @@ class SurfaceFilmPhysics(SuperfluidFilmBase):
 
     name = 'superfluid_film_3d'
     type_text = '3D superfluid film'
+    holds_volumes = True
 
     def __init__(self, domain, *, up_direction='z', solids=None, empty=None, others=(), mirror_axes=(), **settings):
         if up_direction not in UP_DIRECTIONS:
@@ -93,29 +101,37 @@ class SurfaceFilmPhysics(SuperfluidFilmBase):
     def n_grid_elements(self) -> int:
         return self.mesh.n_elements
 
-    def _solid(self) -> np.ndarray:
-        return self.region_mask & np.asarray(self.mesh.window_elements(), dtype=bool)
+    def _bodies(self) -> tuple:
+        """(coated solid, full of helium or None), bool per element inside the window."""
+        window = np.asarray(self.mesh.window_elements(), dtype=bool)
+        return self.region_mask & window, self._filled_elements(window, self._uncoated)
+
+    def _bulk_potential(self, elements):
+        from .volume import BulkPotential
+        return BulkPotential(self.mesh, elements, self.order)
 
     def film_faces(self) -> np.ndarray:
-        """Int64 mesh faces that carry the film, ascending."""
+        """Int64 mesh faces that carry the film, ascending, free surfaces of filled volumes included."""
         if self._faces is not None:
             return self._faces
-        mesh, solid = self.mesh, self._solid()
+        mesh, (solid, filled) = self.mesh, self._bodies()
+        body = solid if filled is None else solid | filled
         covered = ~np.asarray(mesh.window_elements(), dtype=bool)
         for mask in self._uncoated:
             covered = covered | mask
-        faces = exposed_facets(mesh.face_elements, solid, covered)
-        if not faces.size:
+        faces = exposed_facets(mesh.face_elements, body, covered)
+        inner, _ = facet_sides(mesh.face_elements, faces, body)
+        mouths = np.zeros(len(faces), dtype=bool) if filled is None else filled[inner]
+        if mouths.all():
             raise ValueError(f'{self.label}: the objects of the film features have no free face inside the model: each is '
                              'covered by another solid or fills the whole space')
-        inner, _ = facet_sides(mesh.face_elements, faces, solid)
         corners = mesh.points[mesh.faces[faces]]                                                 # (k, 3, 3)
         normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
         outward = np.einsum('kc,kc->k', normals, corners[:, 0] - mesh.centroids(inner))
         normals *= (np.where(outward > 0.0, 1.0, -1.0) / np.linalg.norm(normals, axis=1))[:, None]
         coated = np.zeros(len(faces), dtype=bool)
         for name, mask, _ in self._regions:
-            facing, own = self._facings[name], mask[inner]
+            facing, own = self._facings[name], mask[inner] & ~mouths
             if facing is not None:
                 own = own & (normals @ facing[0] >= facing[1])
             if not own.any():
@@ -123,11 +139,12 @@ class SurfaceFilmPhysics(SuperfluidFilmBase):
                                  + ('' if facing is None else ' points into the chosen direction')
                                  + ': the feature coats nothing')
             coated |= own
-        self._faces = faces[coated]
+        self._faces = faces[coated | mouths]
         return self._faces
 
     def _new_space(self, azimuthal_order):
-        return surface_film_space(self.mesh, self.film_faces(), self._solid(), order=self.order)
+        solid, filled = self._bodies()
+        return surface_film_space(self.mesh, self.film_faces(), solid, order=self.order, filled_elements=filled)
 
     def _film_ready(self) -> None:
         space, mesh = self.static_space, self.mesh
@@ -170,9 +187,10 @@ class SurfaceFilmPhysics(SuperfluidFilmBase):
     def _static_checks(self, profile) -> None:
         super()._static_checks(profile)
         self._check_gaps(profile)
+        self._check_facets(profile)
         if self.gravity and self.up_axis in self.mirror_axes:
             heights = self._height(self.static_space.points)
-            pull = float(self.law.alpha.min()) / profile.maximum ** 3
+            pull = float(self.law.alpha[self.film_elements].min()) / profile.maximum ** 3
             if self.gravity * float(np.ptp(heights)) > _UNEVEN_GRAVITY * pull:
                 self.warn_once('mirror gravity', 'a mirror plane lies across the up direction, but the weight of the film '
                                                  'makes it thicker below than above: the two halves are not alike. Set '
@@ -181,11 +199,11 @@ class SurfaceFilmPhysics(SuperfluidFilmBase):
     def _check_gaps(self, profile) -> None:
         """ValueError where the films of two faces that look at each other would meet and fill the gap."""
         from scipy.spatial import cKDTree
-        space, mesh = self.static_space, self.mesh
-        middles = mesh.points[mesh.faces[space.element_entities]].mean(axis=1)
-        normals = space.normals.mean(axis=1)                                 # of a curved face a little below length 1
-        lengths = self.element_sizes
-        thickness = space.element_means(profile.thickness)
+        space, mesh, coated = self.static_space, self.mesh, self.film_elements
+        middles = mesh.points[mesh.faces[space.element_entities[coated]]].mean(axis=1)
+        normals = space.normals[coated].mean(axis=1)                         # of a curved face a little below length 1
+        lengths = self.element_sizes[coated]
+        thickness = space.element_means(profile.thickness)[coated]
         for axis in set(self.mirror_axes):                  # half a gap is drawn: the other film is the mirror image
             facing = np.abs(normals[:, axis]) > 0.5
             plane = np.array(mesh.window)[np.where(normals[:, axis] > 0.0, axis + 3, axis)]
@@ -193,8 +211,7 @@ class SurfaceFilmPhysics(SuperfluidFilmBase):
             if (thickness >= left).any():
                 worst = int(np.argmin(left - thickness))
                 raise ValueError(f'{self.label}: a gap of {2.0 * left[worst]:.3g} m across the mirror plane is filled by the '
-                                 f'film ({thickness[worst]:.3g} m thick) and its image. Helium that fills a gap is not '
-                                 'modelled: coat other faces, or take less helium')
+                                 f'film ({thickness[worst]:.3g} m thick) and its image: {_FILL_IT}')
         # a pair is found from its longer face: |apart|^2 <= gap^2 + aside^2 with aside below that length
         near = cKDTree(middles).query_ball_point(middles, 2.0 * profile.maximum + lengths, workers=-1)
         counts = np.fromiter((len(entry) for entry in near), dtype=np.int64, count=len(near))
@@ -216,8 +233,42 @@ class SurfaceFilmPhysics(SuperfluidFilmBase):
             x, y, z = middles[first[worst]]
             raise ValueError(f'{self.label}: a gap of {gap[worst]:.3g} m near (x, y, z) = ({x:.6g}, {y:.6g}, {z:.6g}) m is '
                              f'filled by the films of its two sides ({thickness[first[worst]]:.3g} and '
-                             f'{thickness[second[worst]]:.3g} m thick). Helium that fills a gap is not modelled: coat '
-                             'other faces, or take less helium')
+                             f'{thickness[second[worst]]:.3g} m thick): {_FILL_IT}')
+
+    def _check_facets(self, profile) -> None:
+        """Round walls on flat mesh faces, where the law sees no curvature: WallFills where a long hole of that curvature
+        would be full (filling.cole_saam_limit), a warning where the bend counts."""
+        space, sigma, density = self.static_space, self.helium.surface_tension, self.helium.density
+        if not self.wall_curvature or not sigma > 0.0 or self.mesh.curved:
+            return
+        labels, bends = faceted_bends(space)
+        areas = np.bincount(labels, weights=space.element_areas)
+        pull = profile.chemical_potential[space.component_of_element] - space.element_average(self._rest_potential)
+        pull = np.bincount(labels, weights=space.element_areas * pull) / areas                              # mu of each patch
+        first = np.unique(labels, return_index=True)[1]
+        bends = np.where(space.free_surface[first], 0.0, bends)
+        remedy = ('Set geometry_order 2 in the mesh (gmsh or swept layers), whose round walls are curved, or switch '
+                  'wall_curvature off')
+        hollow = np.flatnonzero(bends > 0.0)
+        if hollow.size:
+            alpha = self.law.alpha[first[hollow], 0]
+            beyond = pull[hollow] - cole_saam_limit(1.0 / bends[hollow], alpha, sigma, density)[1]
+            worst = int(np.argmax(beyond))
+            if beyond[worst] > 0.0:
+                patch = hollow[worst]
+                place = place_text(space.points[labels == patch].reshape(-1, 3).mean(axis=0))
+                raise WallFills(
+                    f'{self.label}: the round wall around {place} (radius {1.0 / bends[patch]:.3g} m, drawn with flat mesh '
+                    'faces) holds no film in a long hole at this amount of helium '
+                    f'({self._flat_film(first[patch], pull[patch]):.3g} m on flat faces): it fills. A hole shorter than about '
+                    f'three radii can stay open, which this mesh cannot decide. {remedy}; or draw the helium in the hole as an '
+                    'object flush with the faces around it and select it in a filled_volume feature')
+        share = np.abs(bends) * sigma / density / np.maximum(np.abs(pull), 1e-300)
+        worst = int(np.argmax(share))
+        if share[worst] > _FACET_BEND:
+            self.warn_once('facets', f'round walls are drawn with flat mesh faces, so the film does not feel their curvature '
+                                     f'(radius {1.0 / abs(bends[worst]):.3g} m: {share[worst]:.2g} x the attraction of the wall '
+                                     f'at this film). {remedy} to silence this')
 
     # ---- reads on the surface ----
     def film_point(self, position, what) -> tuple:
@@ -234,7 +285,8 @@ class SurfaceFilmPhysics(SuperfluidFilmBase):
         return matrix.indices, matrix.data
 
     def surface_geometry(self) -> dict:
-        """The film as flat triangles between its dofs (a quadratic face in 4): points (n, 3) [m], triangles (k, 3) int32
+        """The film, free surfaces of filled volumes included (as flat faces: their height is the thickness there), as flat
+        triangles between its dofs (a quadratic face in 4): points (n, 3) [m], triangles (k, 3) int32
         counter-clockwise seen from outside, normals (n, 3) out of the solid (area mean; 0 where the sides of a sharp
         edge cancel), areas (n,) [m^2] around each point."""
         if self._geometry is None:
@@ -285,7 +337,11 @@ class SurfaceFilmPhysics(SuperfluidFilmBase):
 
     def lagrange_field(self, component) -> tuple:
         """(DofMap3D, host coefficients): one value per element beside the film, 0 elsewhere."""
-        return self._elements(), self.on_grid(self.element_field(component))
+        return self._elements(), self.grid_field(component)
+
+
+_FILL_IT = ('it fills. Draw the helium in it as an object flush with the faces around the gap and select it in a filled_volume '
+            'feature, coat other faces, or take less helium')
 
 
 def _nearest_on_triangles(point, corners) -> tuple:

@@ -102,6 +102,9 @@ def _film_surface_result(session, solver, chosen, feature_spec, options):
               **{f'normal_{axis}': normals[:, index].copy() for index, axis in enumerate('xyz')},
               'area': geometry['areas'].copy()}
     units = {name: 'm' for name in series}
+    if solver.filled is not None:              # there `thickness` is the height of the liquid over the face around
+        series['free_surface'] = (~solver.static_space.film_dofs).astype(np.float64)
+        units['free_surface'] = '1'
     units.update(area='m^2', **{f'normal_{axis}': '1' for axis in 'xyz'})
     result = {'kind': 'xy', 'x': np.arange(1, len(points) + 1, dtype=np.float64), 'x_label': 'Point number', 'x_unit': '1',
               'y_label': f'film surface ({label})', 'series': series, 'series_units': units,
@@ -187,9 +190,10 @@ FEATURES = (
         description='Exact nodal values against the point number: x, y, z, thickness [m], of the wave eta_re, eta_im, '
                     'eta_abs [m] (a resonance: largest value 1 m), the unit normal out of the solid normal_x / _y / _z '
                     '(mean of the faces around the point) and area [m^2] that belongs to the point. Array triangles (k, 3): '
-                    'point indices from 0, counter-clockwise seen from outside. With export on: export_file / export_text '
-                    f"('<feature>{VTK_EXTENSION}', {EXPORT_CLASH_NOTE}) with the scalars film_thickness, film_eta_re / _im / "
-                    '_abs and the vectors normal and displacement_re.',
+                    'point indices from 0, counter-clockwise seen from outside. With filled volumes also free_surface (1 on '
+                    'their mouths, where the thickness is the height of the liquid over the faces around). With export '
+                    f"on: export_file / export_text ('<feature>{VTK_EXTENSION}', {EXPORT_CLASH_NOTE}) with the scalars "
+                    'film_thickness, film_eta_re / _im / _abs and the vectors normal and displacement_re.',
         apply=_apply_film_surface, result=_film_surface_result, grids=_GRIDS),
     FeatureType(
         MODE_SHAPES_FEATURE, 'Moving film surface', 'monitor', None, result_kind='mode_shapes',
@@ -280,14 +284,15 @@ SURFACE_FILM = PhysicsType(
                 'them, effective masses of the whole film. With em_fdfd_3d light: vacuum coupling of the '
                 'waves, deformation by light (optomechanics). '
                 'A time_dependent study solves the full film with waves of any height; mode_nonlinearity gives the frequency '
-                'shift with the height. Not modelled: periodic (Bloch) cells, the curvature energy of '
-                'the liquid on a bent solid, helium filling a gap or a corner (a gap closed by its two films is refused), '
-                'vortices and persistent currents.',
+                'shift with the height. Holes, slots and gaps full of helium are drawn and selected in a filled_volume feature; '
+                'a hole or gap that closes by itself is refused with that hint. The curvature energy of the liquid on a bent '
+                'solid is included (wall_curvature). Not modelled: periodic (Bloch) cells, helium that gathers in inner '
+                'corners, vortices and persistent currents.',
     summary='A superfluid helium film a few nanometres thick on the surface of 3D objects: its thickness, and its waves '
             '(third sound) with their frequencies, effective masses and response to a pressure. Draw the objects on a '
             'tetrahedron mesh.',
     group='fluid',
-    settings=(_UP_DIRECTION, *COMMON_SETTINGS, *topic_settings()),
+    settings=(_UP_DIRECTION, *COMMON_SETTINGS, *topic_settings(SURFACE_TYPE_NAME)),
     features=FEATURES,
     material_properties=MATERIAL_PROPERTIES,
     material_schema={ALPHA_ARRAY: 0.0},
@@ -303,8 +308,8 @@ SURFACE_FILM = PhysicsType(
     memory_estimate=memory_estimate,
     time_estimate=time_estimate,
     dimensions=(3,),
-    scalar_outputs=lambda settings_values, physics_spec: scalar_names(topic_scalars()),
-    scalar_outputs_help=scalars_help(topic_scalars()),
+    scalar_outputs=lambda settings_values, physics_spec: scalar_names(topic_scalars(SURFACE_TYPE_NAME)),
+    scalar_outputs_help=scalars_help(topic_scalars(SURFACE_TYPE_NAME)),
     solver_roles=SOLVER_ROLES,
     backends=('gpu', 'cpu'),               # host solves either way; the element fields on the Domain's backend
     grids=_GRIDS,

@@ -203,6 +203,7 @@ films' rows above; templates `superfluid_silica_disk` and `superfluid_disk_reson
 | [fluid/superfluid_film_damping_temperature.json](fluid/superfluid_film_damping_temperature.json) | Quality factor of a wave from 0.3 to 1.2 K, split into evaporation and heat into the glass (film_temperature, evaporation, substrate_conductance, loss_table). The boundary conductance is an illustrative value. |
 | [fluid/superfluid_vortex_pinning.json](fluid/superfluid_vortex_pinning.json) | A current around a hole, swept from 4 to 9 quanta, tears a vortex off a pinning site and carries it to the next one (pin_site, persistent_current, vortex_motion, pin_table). The strengths of the sites are illustrative. Not run yet. |
 | [multiphysics/superfluid_microdisk_g0.json](multiphysics/superfluid_microdisk_g0.json) | Vacuum coupling rate g0 between the ring waves of the film and a whispering-gallery resonance of a silica microdisk (em_fdfd_bor, optomechanics study). |
+| [multiphysics/superfluid_filled_nanobeam_3d.json](multiphysics/superfluid_filled_nanobeam_3d.json) | Photonic crystal beam whose holes are full of helium (superfluid_film_3d with filled_volume, em_fdfd_3d, three mirror planes): waves through the holes, their g0 with the trapped light, the shift of the light by the helium in the holes. Needs gmsh. Not run yet. |
 
 ## Mechanics
 

@@ -21,7 +21,7 @@ from ...model.schema import OPTOMECHANICS_STUDY, QUANTUM_NOISE_STUDY, SelfTestCa
 from ...model.selftest_helpers import SubChecks
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, PhysicsSpec, RefinementSpec,
                            StudySpec)
-from .selftests import _OUTLINE, _PHYSICS, _TYPED, _column, _film, _mass, _omega, _spec, _triangles
+from .selftests import (_OUTLINE, _PHYSICS, _TYPED, _column, _film, _mass, _omega, _sphere_omega, _spec, _triangles)
 
 _LIGHT, _COUPLING, _SHIFT, _PUSH, _BATH, _DRIVE, _BUDGET = 'em', 'g0', 'shift', 'push', 'bath', 'drive', 'budget'
 _TWO_PI = 2.0 * math.pi
@@ -99,7 +99,7 @@ def _check_sphere(results_by_name):
     frequency, pull = _column(results, 'frequency', _COUPLING), _column(results, 'g_om', _COUPLING)
     g0, moved = _column(results, 'g0', _COUPLING), _column(results, 'zero_point_motion', _COUPLING)
     checks.add('waves_found', len(frequency) == _WAVES, len(frequency))
-    checks.add_relative('lowest_wave_frequency', frequency[0], float(_omega(math.sqrt(6.0) / _RADIUS)) / _TWO_PI, 2e-3)
+    checks.add_relative('lowest_wave_frequency', frequency[0], float(_sphere_omega(2, _RADIUS)) / _TWO_PI, 2e-3)
     checks.add_relative('lowest_wave_pull', abs(pull[0] / shift['uniform_g_om']), abs(wave_ratio), _WAVE_TOLERANCE)
     # half a sphere is drawn and no mirror plane declared: int P_2^2 dA = 2 pi R^2 / 5
     mass = _mass(math.sqrt(6.0) / _RADIUS, _TWO_PI * _RADIUS ** 2 / 5.0)
@@ -227,5 +227,6 @@ SUPERFLUID_LIGHT_CASES = (
         'A slab across a closed box (tetrahedra) with a film on its top: shift per uniform thickness from the layered '
         'cavity, frequency, mass and coupling rate of the wave cos(2 pi x / a), the same numbers from half the drawing with '
         f'a mirror plane, to {_TOLERANCE_3D:g}; no shift by the odd wave.',
-        lambda: {'full': _slab_model(False), 'half': _slab_model(True)}, _check_slab, max_wall_time=900.0, heavy=True, backends=('cpu',)),
+        lambda: {'full': _slab_model(False), 'half': _slab_model(True)}, _check_slab, max_wall_time=900.0, heavy=True,
+        backends=('cpu',)),
 )

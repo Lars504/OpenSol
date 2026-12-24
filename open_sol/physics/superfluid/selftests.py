@@ -27,6 +27,14 @@ def _omega(wavenumber, thickness=_THICKNESS):
     return np.sqrt(_FRACTION * thickness * k_squared * (3.0 * _ALPHA / thickness ** 4 + _SIGMA * k_squared / _RHO))
 
 
+def _sphere_omega(degree, radius, thickness=_THICKNESS):
+    """[rad/s] of the waves P_l on a coated sphere: the closed form with k^2 = l (l + 1) / R^2 and the curvature energy of the
+    liquid, sigma k^2 -> sigma (k^2 - 2 / (R + h)^2), i.e. sigma (l - 1) (l + 2) / R^2 for a thin film."""
+    k_squared = np.asarray(degree) * (np.asarray(degree) + 1.0) / radius ** 2
+    bend = 2.0 * _SIGMA / (_RHO * (radius + thickness) ** 2)
+    return np.sqrt(_omega(np.sqrt(k_squared), thickness) ** 2 - _FRACTION * thickness * k_squared * bend)
+
+
 def _mass(wavenumber, square_integral):
     """m_eff of the header; square_integral = int |eta|^2 dA [m^2]."""
     return _RHO * square_integral / (_FRACTION * _THICKNESS * wavenumber ** 2)
@@ -199,7 +207,7 @@ def _check_outline_disk(results_by_name):
 
 
 # ---- superfluid_film_sphere: a sphere coated all over (half circle about the axis, curved edges, both poles): eta =
-# P_l^m, k^2 = l (l + 1) / R^2, l >= max(m, 1); the surface tension term of the model is sigma lap eta
+# P_l^m, k^2 = l (l + 1) / R^2, l >= max(m, 1), surface tension term sigma (l - 1) (l + 2) / R^2 (_sphere_omega)
 # A ring hole painted as air inside it: its wall is a film part of its own with faster waves (m = 1: k > 1 / r_outer = 5 / R)
 _SPHERE_RADIUS, _SPHERE_DEGREES = 5e-6, (1, 2, 3)
 _HOLE_INNER, _HOLE_OUTER, _HOLE_HEIGHT = 0.05 * _SPHERE_RADIUS, 0.2 * _SPHERE_RADIUS, 0.15 * _SPHERE_RADIUS
@@ -223,7 +231,7 @@ def _sphere_specs():
 
 def _check_sphere(results_by_name):
     checks = SubChecks()
-    expected = _omega([math.sqrt(degree * (degree + 1)) / _SPHERE_RADIUS for degree in _SPHERE_DEGREES]) / (2.0 * math.pi)
+    expected = _sphere_omega(np.array(_SPHERE_DEGREES), _SPHERE_RADIUS) / (2.0 * math.pi)
     for name, results in results_by_name.items():
         found = np.sort(_column(results, 'frequency'))
         checks.add(f'{name}_count', len(found) == len(expected), len(found))
@@ -432,7 +440,8 @@ SUPERFLUID_FILM_CASES = (
     SelfTestCase(
         'superfluid_film_sphere', 'Superfluid film: waves around a sphere (r, z)',
         'A sphere of 5 um radius coated all over, orders 0 and 1: k^2 = l (l + 1) / R^2 for l = 1, 2, 3 to 2e-4 (curved '
-        'edges, both poles), the coated area 4 pi R^2 to 1e-4, and the coated wall of a hole inside it.',
+        'edges, both poles, curvature energy of the liquid), the coated area 4 pi R^2 to 1e-4, and the coated wall of a hole '
+        'inside it.',
         _sphere_specs, _check_sphere),
     SelfTestCase(
         'superfluid_film_driven', 'Superfluid film: damped strip driven by a pressure (1D)',

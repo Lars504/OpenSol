@@ -17,6 +17,10 @@ quantum studies, the static deformation of the film by stored light, and the mod
 # Mirror planes: solver.mirror_factor = whole film / drawn part multiplies the mass; the pull per amplitude is that of the
 # drawn part alone (optics header).
 #
+# Filled volumes. Their free surfaces are film elements whose inner side is the helium: pull, coupling and force hold there as
+# they stand, and no thickness lies between the surface and the place of the fields (thickness_error: 0). The helium inside
+# belongs to the optical model (material helium_4); _filling says by how much it moves the resonance and whether it is there.
+#
 # Static deformation. The light does not know about the film in its solve, so the light comes first and the film at rest
 # is then solved with mu_opt as a static potential, once: the change of the field by the deformed film is of the order
 # (eps_h - 1) x thickness / decay length and left out. The studies hand over the solved optics between the two solves
@@ -29,7 +33,7 @@ import numpy as np
 from ..mechanics.optomechanics import OPTOMECHANICS_TABLE_COLUMNS, OPTOMECHANICS_TABLE_UNITS
 from ..mechanics.optomechanics_open import OPTICAL_NORMALISATIONS, finish_table
 from .optics import (FILM_WAVES, THIN_FILM_ERROR, counter_propagating_coupling, counter_propagating_vacuum_rate,
-                     forward_pull, optical_chemical_potential, sampled_thickness_error, stored_photon_energy,
+                     filling_shift, forward_pull, optical_chemical_potential, sampled_thickness_error, stored_photon_energy,
                      surface_optical_samples)
 
 FORWARD, COUNTER_PROPAGATING = 'forward', 'counter_propagating'
@@ -97,6 +101,7 @@ def thickness_error(solver, optical, samples, effective_index=None) -> float:
     if effective_index is None and samples.azimuthal_order is None:
         effective_index = solid_index(solver, optical)
     thickness = _on_samples(solver, samples, solver.profile.thickness[:, None])[0]
+    thickness[solver.static_space.free_surface] = 0.0                     # samples lie in the order of the film elements
     return sampled_thickness_error(samples, thickness, effective_index)
 
 
@@ -106,6 +111,19 @@ def _thickness_message(solver, samples, error) -> list:
     return [('warning', f'the film is up to {solver.profile.maximum:.3g} m thick and the light ({samples.wavelength:.4g} m) '
                         f'falls off so fast in front of the solid that pull and force are overstated by about {error:.0%}: '
                         'they are taken at the surface of the solid (thin film)')]
+
+
+def _filling(solver, optical, number, samples) -> tuple:
+    """(shift [Hz] of the resonance by the helium in filled volumes, [(level, text)]); (0.0, []) without one."""
+    if solver.filled is None:
+        return 0.0, []
+    shift, eps = filling_shift(samples, optical, number, solver.filled.bulk.elements)
+    shift /= _TWO_PI
+    if eps == samples.eps_helium:
+        return shift, [('info', f'the helium in the filled volumes is part of the light model and lowers the resonance by '
+                                f'about {-shift:.4g} Hz')]
+    return shift, [('warning', 'the light was solved without the helium in the filled volumes, which would lower its '
+                               f'resonance by about {-shift:.4g} Hz: give their objects the material helium_4 (after the solid)')]
 
 
 def _signed(amplitude) -> float:
@@ -193,6 +211,7 @@ class FilmOptomechanicalCoupling:
         samples = film_samples(solver, optical, self.optical_mode, self.eps_helium, self.eps_ambient,
                                self.optical_normalisation)
         error = thickness_error(solver, optical, samples, self.effective_index)
+        shift, filling = _filling(solver, optical, self.optical_mode, samples)
         modes = solve.modes
         shapes = (np.stack([mode.eta for mode in modes], axis=1) if modes
                   else np.zeros((solver.static_space.n_dofs, 0)))
@@ -216,12 +235,13 @@ class FilmOptomechanicalCoupling:
             'mechanical_azimuthal_order': None if samples.azimuthal_order is None else solver.azimuthal_order,
             'film_wave': 'rings' if solver.azimuthal_order == 0 else ('travelling' if forward else self.film_wave),
             'helium_permittivity': samples.eps_helium, 'ambient_permittivity': samples.eps_ambient,
-            'film_thickness': float(solver.profile.volume.sum() / solver.static_space.area), 'thickness_error': error,
+            'film_thickness': float(solver.profile.volume.sum() / solver.part_areas.sum()), 'thickness_error': error,
+            'filling_optical_shift': shift,
             'uniform_g_om': complex(uniform).real, 'rate_column': 'g0' if forward else RATE_COLUMN,
             'dispersive': forward}
         finish_table(table, self, SimpleNamespace(open=True if samples.is_open else None, q_factor=samples.q_factor,
                                                   open_reason=samples.open_reason))
-        self.messages = [*self.messages, *self._notes(solver, samples, error, references)]
+        self.messages = [*self.messages, *filling, *self._notes(solver, samples, error, references)]
         table['notes'] = [text for _, text in self.messages]
         self.table = table
         return table
@@ -391,7 +411,8 @@ def film_mode_weights(solver, number, weighting) -> tuple:
     """(points (n, d) [m], weights (n,)) of resonance `number`: the peak energy per quadrature point [J] of a unit wave.
     strain: 1/2 (rho f |eta|^2 + sigma |grad eta|^2), the energy of the surface; kinetic: 1/2 rho_s d |grad phi|^2;
     dissipation: the kinetic one, since the friction of the film model acts on the flow (linear damping loses rate x
-    kinetic energy everywhere). Points lie just inside the solid, whose temperature the film takes."""
+    kinetic energy everywhere). Points lie just inside the solid, whose temperature the film takes. Helium in filled volumes
+    takes that of the nearest coated wall: its energy and that of its free surface count at the nearest film point."""
     if weighting not in WEIGHTINGS:
         raise ValueError(f"weighting must be one of {', '.join(WEIGHTINGS)}, got {weighting!r}")
     mode = solved_mode(solver, number)
@@ -406,10 +427,30 @@ def film_mode_weights(solver, number, weighting) -> tuple:
     points = np.array(space.points, dtype=np.float64)
     if space.normals.shape == points.shape and points.shape[-1] > 1:      # a surface in the model, not its plane
         points -= _INSET * np.asarray(solver.element_sizes)[:, None, None] * space.normals
+    weights = space.weights * density
+    if solver.filled is not None:
+        return _on_walls(solver, mode, points, weights, weighting != 'strain')
     points = points.reshape(-1, points.shape[-1])
     if points.shape[1] == 1:                                              # a line
         points = np.column_stack([points[:, 0], np.zeros(len(points))])
-    return points, (space.weights * density).reshape(-1)
+    return points, weights.reshape(-1)
+
+
+def _on_walls(solver, mode, points, weights, flowing) -> tuple:
+    """film_mode_weights with filled volumes: (m, q) weights of free surfaces, and with `flowing` the kinetic energy inside the
+    volumes, moved to the nearest points (m, q, d) of the film."""
+    from scipy.spatial import cKDTree
+    space, free, bulk = solver.space, solver.space.free_surface, solver.filled.bulk
+    kept, result = points[~free].reshape(-1, points.shape[-1]), weights[~free].reshape(-1).copy()
+    places, moved = [space.points[free].reshape(-1, points.shape[-1])], [weights[free].reshape(-1)]
+    if flowing:
+        squares = bulk.element_flow(bulk.dof_values(space, mode.phi_amplitude, mode.extra['bulk']))[2]
+        corners = bulk.mesh.tets if bulk.solid else bulk.mesh.triangles
+        places.append(bulk.mesh.points[corners[bulk.elements]].mean(axis=1))
+        moved.append(0.5 * solver.helium.density * solver.bulk_fraction * squares * bulk.element_volumes)
+    nearest = cKDTree(kept).query(np.concatenate(places))[1]
+    np.add.at(result, nearest, np.concatenate(moved))
+    return kept, result
 
 
 def solved_mode(solver, number):

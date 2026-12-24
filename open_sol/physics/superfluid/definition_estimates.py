@@ -23,6 +23,7 @@ from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, DAMPIN
                                 _expected_film, coated_area, enabled, film_fields, helium_state, study_values,
                                 wanted_resonances)
 from .laws import dispersion_omega
+from .definition_filling import filled_share
 from .definition_vortices import (FEATURES as VORTEX_RESULTS, FLOW_FEATURES, MOTION_FEATURE, PIN_TABLE_FEATURE,
                                   SPLITTING_FEATURE, SURFACE_PIN_FEATURE, flow_sources, moves_vortices)
 from .modes import EXTRA_PAIRS
@@ -55,13 +56,21 @@ _FLOW_FACTOR, FLOW_ITEM = 'factor of the vortex flow', 'flow of the vortices and
 _MOTION_SOLVES_GUESS = 3000.0    # 6 per step of the vortex motion, some 500 steps
 
 
+_BULK_POINTS = {2: {1: 0.5, 2: 2.0}, 3: {1: 0.18, 2: 1.35}}       # dofs per mesh element inside filled volumes, by dimension
+_BULK_ITEM, _BULK_ENTRIES = 'helium in filled volumes (matrices)', {1: 15, 2: 28}      # stored entries per dof
+
+
 class FilmSize:
     """Counts of a film on an estimated mesh: elements, points (dofs of one field), entries (stored, one field),
-    local (dofs per element), on_curve."""
+    local (dofs per element), on_curve, bulk (dofs of the potential inside filled volumes)."""
 
     def __init__(self, settings_values, mesh, context):
         self.order = element_order(settings_values)
         self.fields = film_fields(context.physics_spec)
+        solid = mesh.kind == TETRAHEDRON_MESH
+        self.bulk = 0 if mesh.kind not in (TRIANGLE_MESH, TETRAHEDRON_MESH) else int(
+            filled_share(context.spec, context.physics_spec, context.parameters)
+            * int(mesh.n_cells if solid else mesh.n_elements) * _BULK_POINTS[3 if solid else 2][self.order])
         self.on_curve = (mesh.kind not in (TRIANGLE_MESH, TETRAHEDRON_MESH)
                          or context.physics_spec.type == AXISYMMETRIC_TYPE_NAME)
         if mesh.kind == TETRAHEDRON_MESH:
@@ -89,8 +98,8 @@ class FilmSize:
 
     @property
     def unknowns(self) -> int:
-        """Of the wave system: every field at every point."""
-        return self.fields * self.points
+        """Of the wave system: every field at every point, and the potential inside filled volumes."""
+        return self.fields * self.points + self.bulk
 
 
 def surface_counts(mesh, area, order) -> tuple:
@@ -100,7 +109,7 @@ def surface_counts(mesh, area, order) -> tuple:
 
 
 def _factor_bytes(size, unknowns, complex_values) -> int:
-    if size.on_curve:
+    if size.on_curve and not size.bulk:
         return int(2 * _CURVE_BAND_ENTRIES * unknowns * (COMPLEX128_BYTES if complex_values else FLOAT64_BYTES))
     return int(FEM_FILL_FACTOR * (host_lu_bytes if complex_values else host_real_lu_bytes)(unknowns))
 
@@ -186,6 +195,8 @@ def memory_estimate(settings_values, mesh, context) -> MemoryEstimate:
             (_MATRICES, matrices * FLOAT64_CSR_ENTRY_BYTES * (2 if damped and waves else 1)),
             (_VECTORS, 12 * COMPLEX128_BYTES * size.points),
             (static_factor, _factor_bytes(size, size.points, False))]
+    if size.bulk and waves:
+        host.append((_BULK_ITEM, 4 * _BULK_ENTRIES[size.order] * size.bulk * FLOAT64_CSR_ENTRY_BYTES))
     names = {'static': static_factor}
     if _flowing(context) and not _ring_flow(context):
         host.append((solver_item('linear', _FLOW_FACTOR), _factor_bytes(size, size.points, False)))

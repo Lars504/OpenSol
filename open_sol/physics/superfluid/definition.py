@@ -98,7 +98,7 @@ SUPERFLUID_FILM = PhysicsType(
             'with their frequencies, effective masses and response to a pressure. Use a triangle mesh, or a 1D model '
             'for a strip.',
     group='fluid',
-    settings=(_UP_DIRECTION, *COMMON_SETTINGS, *topic_settings()),
+    settings=(_UP_DIRECTION, *COMMON_SETTINGS, *topic_settings(FILM_TYPE_NAME)),
     features=FEATURES,
     material_properties=MATERIAL_PROPERTIES,
     material_schema={ALPHA_ARRAY: 0.0},
@@ -113,8 +113,8 @@ SUPERFLUID_FILM = PhysicsType(
     steps_in_time=lambda settings_values: True,
     memory_estimate=memory_estimate,
     time_estimate=time_estimate,
-    scalar_outputs=lambda settings_values, physics_spec: scalar_names(topic_scalars()),
-    scalar_outputs_help=scalars_help(topic_scalars()),
+    scalar_outputs=lambda settings_values, physics_spec: scalar_names(topic_scalars(FILM_TYPE_NAME)),
+    scalar_outputs_help=scalars_help(topic_scalars(FILM_TYPE_NAME)),
     dimensions=(1, 2),
     spaces_2d=('planar',),
     solver_roles=SOLVER_ROLES,
@@ -126,6 +126,7 @@ SUPERFLUID_FILM = PhysicsType(
 
 def _selftest_cases():
     from .selftests import SUPERFLUID_FILM_CASES
+    from .selftests_filled import FILLED_CASES
     from .selftests_filling import FILLING_CASES
     from .selftests_nonlinear import NONLINEAR_FILM_CASES
     from .selftests_optomechanics import SUPERFLUID_LIGHT_CASES
@@ -135,7 +136,8 @@ def _selftest_cases():
     from .selftests_volume import SUPERFLUID_VOLUME_CASES
     from .selftests_vortices import VORTEX_CASES
     return (SUPERFLUID_FILM_CASES + SURFACE_FILM_CASES + THERMAL_FILM_CASES + VORTEX_CASES
-            + PINNING_CASES + SUPERFLUID_LIGHT_CASES + NONLINEAR_FILM_CASES + SUPERFLUID_VOLUME_CASES + FILLING_CASES)
+            + PINNING_CASES + SUPERFLUID_LIGHT_CASES + NONLINEAR_FILM_CASES + SUPERFLUID_VOLUME_CASES + FILLING_CASES
+            + FILLED_CASES)
 
 
 def register(registry):

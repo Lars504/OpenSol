@@ -107,8 +107,8 @@ FILLING_SETTINGS = (
               '- Total volume: the amount of liquid in the drawn film.'),
     Param('mean_thickness', 'float', DEFAULT_THICKNESS, label='Mean film thickness', unit='m', min=0.0,
           min_exclusive=True, visible_if=_GIVEN[MEAN_THICKNESS],
-          help='Volume / area of each connected film part. The model holds from about 3 atomic layers (1 nm); above '
-               '10 nm set a retardation length.',
+          help='Volume / area of each connected film part, filled volumes and their free surfaces left out. '
+               'The model holds from about 3 atomic layers (1 nm); above 10 nm set a retardation length.',
           tip='Average thickness of the film. 2 to 30 nm is typical.'),
     Param('reservoir_height', 'float', 0.05, label='Height above the bath', unit='m', min=0.0, min_exclusive=True,
           visible_if=_GIVEN[RESERVOIR_HEIGHT],
@@ -122,7 +122,8 @@ FILLING_SETTINGS = (
           tip='Gas pressure relative to that over bulk liquid. Closer to 1 means a thicker film.'),
     Param('volume', 'float', 1e-18, label='Liquid volume', unit='m^3', min=0.0, min_exclusive=True,
           visible_if=_GIVEN[VOLUME],
-          help='Of all drawn film together (a 1D model: per metre across, m^2; an axisymmetric one: of the whole ring).',
+          help='Of all drawn film together, filled volumes included (a 1D model: per metre across, m^2; an '
+               'axisymmetric one: of the whole ring).',
           tip='Volume of liquid spread over the drawn film.'),
     Param('gravity', 'float', STANDARD_GRAVITY, label='Gravity', unit='m/s^2', min=0.0,
           help='Pulls the film down along the up direction. Beside the van der Waals attraction of a thin film it only '
@@ -558,7 +559,9 @@ RESULT_FEATURES = (
                             'and largest thickness, atomic layers of the mean, superfluid fraction, third sound speed '
                             'sqrt(3 (rho_s / rho) alpha / h^3), healing length sqrt(sigma / (rho f)), crossover '
                             'wavelength (shorter ripples are driven by surface tension) (area means) and chemical '
-                            'potential.',
+                            'potential. Free surfaces of filled volumes join the films around them into one part and add '
+                            'their meniscus to its volume, nothing to the other columns; the helium inside is the scalar '
+                            'bulk_volume.',
                 result=_film_table_result, grids=FILM_GRIDS),
 )
 PROFILE_FEATURE = FeatureType(

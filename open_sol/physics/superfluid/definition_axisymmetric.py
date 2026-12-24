@@ -127,14 +127,16 @@ AXISYMMETRIC_FILM = PhysicsType(
                 'waves, deformation by light (optomechanics, quantum_noise). Vortices enter as their mean flow around the axis '
                 '(spread_vortices, persistent_current). '
                 'A time_dependent study solves the full film with waves of any height, symmetric about the axis; '
-                'mode_nonlinearity gives the frequency shift with the height. Not modelled: helium filling a gap or a '
-                'corner (a gap closed by its two films is refused), single vortices off the axis and their motion, large waves '
+                'mode_nonlinearity gives the frequency shift with the height. Ring slots and holes full of helium are '
+                'drawn and selected in a filled_volume feature; one that closes by itself is refused with that hint. The '
+                'curvature energy of the liquid on bent walls is included (wall_curvature). Not modelled: helium that gathers '
+                'in inner corners, single vortices off the axis and their motion, large waves '
                 'of azimuthal order >= 1 in time.',
     summary='A superfluid helium film on a round object such as a disk, toroid or sphere: its thickness, and the '
             'third-sound waves on it by their number of crests around the axis, with frequency and effective mass. Draw the '
             'cross-section on a triangle mesh.',
     group='fluid',
-    settings=(_GEOMETRY, AZIMUTHAL_ORDER, *COMMON_SETTINGS, *topic_settings()),
+    settings=(_GEOMETRY, AZIMUTHAL_ORDER, *COMMON_SETTINGS, *topic_settings(AXISYMMETRIC_TYPE_NAME)),
     features=FEATURES,
     material_properties=MATERIAL_PROPERTIES,
     material_schema={ALPHA_ARRAY: 0.0},
@@ -152,8 +154,8 @@ AXISYMMETRIC_FILM = PhysicsType(
     dimensions=(2,),
     spaces_2d=(AXISYMMETRIC,),
     space_settings=AXISYMMETRIC_SPACE_SETTINGS,
-    scalar_outputs=lambda settings_values, physics_spec: scalar_names(topic_scalars()),
-    scalar_outputs_help=scalars_help(topic_scalars()),
+    scalar_outputs=lambda settings_values, physics_spec: scalar_names(topic_scalars(AXISYMMETRIC_TYPE_NAME)),
+    scalar_outputs_help=scalars_help(topic_scalars(AXISYMMETRIC_TYPE_NAME)),
     solver_roles=SOLVER_ROLES,
     backends=('gpu', 'cpu'),
     grids=(TRIANGLE_MESH,),

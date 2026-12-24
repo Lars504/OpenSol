@@ -7,6 +7,8 @@ triangle mesh, at one azimuthal order m."""
 # (uncoated_solid features, objects with a solid's material data) nor the absorbing ring of an optical model. A selected
 # object that another material makes empty (a hole painted as vacuum) is empty there: its wall carries film. Edges on the
 # window sides have no vacuum: a film that reaches one ends there with no flux, as on a mirror plane.
+# Objects full of helium (add_filled, not part of the solid) carry no film on their walls; their free edges are liquid surfaces
+# and belong to the film whatever the film features coat (space.free_surface).
 # Order m: fields ~ exp(-j m phi), energies and masses are those of the travelling wave (space_curve header).
 import math
 
@@ -33,6 +35,7 @@ class AxisymmetricFilmPhysics(SuperfluidFilmBase):
 
     name = 'superfluid_film_axisymmetric'
     axisymmetric = True
+    holds_volumes = True
 
     def __init__(self, domain, *, azimuthal_order=0, solids=None, empty=None, others=(), **settings):
         if int(azimuthal_order) != azimuthal_order or azimuthal_order < 0:
@@ -72,20 +75,31 @@ class AxisymmetricFilmPhysics(SuperfluidFilmBase):
     def n_grid_elements(self) -> int:
         return self.mesh.n_elements
 
+    def _bodies(self) -> tuple:
+        """(coated solid, full of helium or None), bool per element inside the window."""
+        window = np.asarray(to_host(self.domain.window_elements()), dtype=bool)
+        return self.region_mask & window, self._filled_elements(window, self._uncoated)
+
+    def _bulk_potential(self, elements):
+        from .volume import BulkPotential
+        return BulkPotential(self.mesh, elements, self.order, self.azimuthal_order, axis_x=float(self.mesh.window[0]))
+
     def _film_edges(self) -> np.ndarray:
-        """Int64 mesh edges that carry the film."""
+        """Int64 mesh edges that carry the film, free surfaces of filled volumes included."""
         if self._edges is not None:
             return self._edges
         mesh = self.mesh
         window = np.asarray(to_host(self.domain.window_elements()), dtype=bool)
-        solid = self.region_mask & window
+        solid, filled = self._bodies()
+        body = solid if filled is None else solid | filled
         covered = ~window
         for mask in self._uncoated:
             covered = covered | mask
-        edges = exposed_facets(mesh.edge_elements, solid, covered)
-        if not edges.size:
+        edges = exposed_facets(mesh.edge_elements, body, covered)
+        inner, _ = facet_sides(mesh.edge_elements, edges, body)
+        mouths = np.zeros(len(edges), dtype=bool) if filled is None else filled[inner]
+        if mouths.all():
             raise ValueError(f'{self.label}: the objects of the film features have no free face inside the drawing')
-        inner, _ = facet_sides(mesh.edge_elements, edges, solid)
         ends = mesh.points[mesh.edges[edges]]                                                    # (k, 2, 2)
         tangents = ends[:, 1] - ends[:, 0]
         normals = np.stack([tangents[:, 1], -tangents[:, 0]], axis=1)
@@ -98,24 +112,24 @@ class AxisymmetricFilmPhysics(SuperfluidFilmBase):
         coated = np.zeros(len(edges), dtype=bool)
         for name, mask, _ in self._regions:
             coated |= mask[inner] & np.array(self._faces[name])[facing]
+        coated &= ~mouths
         if not coated.any():
             raise ValueError(f'{self.label}: no free face of the selected objects points the way the film features coat '
                              '(coat_top, coat_side, coat_underside)')
-        self._edges = edges[coated]
+        self._edges = edges[coated | mouths]
         return self._edges
 
     def _new_space(self, azimuthal_order):
-        mesh = self.mesh
-        solid = self.region_mask & np.asarray(to_host(self.domain.window_elements()), dtype=bool)
-        return outline_film_space(mesh, self._film_edges(), solid, azimuthal_order=azimuthal_order,
-                                  axis_x=float(mesh.window[0]), order=self.order)
+        solid, filled = self._bodies()
+        return outline_film_space(self.mesh, self._film_edges(), solid, azimuthal_order=azimuthal_order,
+                                  axis_x=float(self.mesh.window[0]), order=self.order, filled_elements=filled)
 
     def _film_ready(self) -> None:
         space = self.static_space
         self.element_sizes = space.edge_lengths
         self.display = (np.concatenate([space.parent_elements, space.outer_elements]),
                         np.tile(np.arange(space.n_elements), 2))
-        self._shown_elements = np.unique(self.display[0])
+        self._shown_elements = np.flatnonzero(np.isin(np.arange(self.mesh.n_elements), self.display[0]) | self.filled_mask)
         for name, mask in self._others:
             touching = int(np.asarray(to_host(mask), dtype=bool)[space.outer_elements].sum())
             if touching:
@@ -141,11 +155,11 @@ class AxisymmetricFilmPhysics(SuperfluidFilmBase):
     def _check_gaps(self, profile) -> None:
         """ValueError where the films of two faces that look at each other would meet and fill the gap."""
         from scipy.spatial import cKDTree
-        space, mesh = self.static_space, self.mesh
-        middles = mesh.points[mesh.edges[space.element_entities]].mean(axis=1)
-        normals = space.normals.mean(axis=1)
-        lengths = space.edge_lengths
-        thickness = space.element_means(profile.thickness)
+        space, mesh, coated = self.static_space, self.mesh, self.film_elements
+        middles = mesh.points[mesh.edges[space.element_entities[coated]]].mean(axis=1)
+        normals = space.normals[coated].mean(axis=1)
+        lengths = space.edge_lengths[coated]
+        thickness = space.element_means(profile.thickness)[coated]
         pairs = cKDTree(middles).query_pairs(2.0 * profile.maximum + float(lengths.max()), output_type='ndarray')
         if not len(pairs):
             return
@@ -161,8 +175,9 @@ class AxisymmetricFilmPhysics(SuperfluidFilmBase):
             r, z = middles[first[worst]]
             raise ValueError(f'{self.label}: a gap of {gap[worst]:.3g} m near (r, z) = ({r:.6g}, {z:.6g}) m is filled '
                              f'by the films of its two sides ({thickness[first[worst]]:.3g} and '
-                             f'{thickness[second[worst]]:.3g} m thick). Helium that fills a gap is not modelled: coat '
-                             'other faces, or take less helium')
+                             f'{thickness[second[worst]]:.3g} m thick): it fills. Draw the helium in it as an object flush '
+                             'with the faces around the gap and select it in a filled_volume feature, coat other faces, or '
+                             'take less helium')
 
     # ---- fields ----
     def field_dofs(self, name):
@@ -179,4 +194,4 @@ class AxisymmetricFilmPhysics(SuperfluidFilmBase):
         """(DofMap, host coefficients): one value per element beside the film."""
         from ...fem.dofs import lagrange_dofs
         elements = self._shown_elements
-        return lagrange_dofs(self.mesh, 0, elements), self.on_grid(self.element_field(component))[elements]
+        return lagrange_dofs(self.mesh, 0, elements), self.grid_field(component)[elements]

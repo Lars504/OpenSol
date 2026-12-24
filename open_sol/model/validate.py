@@ -69,7 +69,8 @@ _GMSH_ENVIRONMENT = 'OPEN_SOL_GMSH'   # path of the gmsh program (MeshSpec.meshe
 # quadratic solid on tetrahedra (DofMap3D.isoparametric), and the boundary panels / ray walls of fem.surface_triangles
 # (sub-triangles on the P2 faces); every other Lagrange physics (heat, potential, magnetostatics, ...) stays affine
 _CURVED_SOLID_TYPE = 'solid_mechanics_3d'   # discretization 'linear' stays affine too
-_CURVED_GEOMETRY_TYPES = ('em_fdfd_3d', _CURVED_SOLID_TYPE, 'pressure_acoustics_bem_3d', 'ray_acoustics_3d')
+_CURVED_GEOMETRY_TYPES = ('em_fdfd_3d', _CURVED_SOLID_TYPE, 'pressure_acoustics_bem_3d', 'ray_acoustics_3d',
+                          'superfluid_film_3d')
 
 
 def validate(spec, registry=None, mesh_estimate=None, mesh_error=None, memory_budget=None, host_budget=None,

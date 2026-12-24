@@ -43,7 +43,8 @@ class FlatFilmPhysics(SuperfluidFilmBase):
             self.finalize_warnings.append(
                 f"vacuum or gas lies on coated objects (material {', '.join(covered)}), but the film goes on across that "
                 'place: a flat film follows the selected objects, not their materials. For a hole, cut it out with a '
-                "difference object; for an object without film, leave it out of the film feature's selection")
+                "difference object; for an object without film, leave it out of the film feature's selection; holes full of "
+                'helium need the physics type superfluid_film_3d or superfluid_film_axisymmetric')
 
 
 class PlanarFilmPhysics(FlatFilmPhysics):

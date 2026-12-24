@@ -9,7 +9,7 @@ import numpy as np
 
 from ...core.constants import TRIANGLE_MESH
 from ...fem.indicators import edge_sides
-from ..mechanics.optomechanics_fem import INTERFACE_DEGREE, bor_optical_samples
+from ..mechanics.optomechanics_fem import INTERFACE_DEGREE, bor_optical_samples, element_rule
 from .optics import SurfaceOpticalSamples, ambient_permittivity, film_facets
 
 
@@ -48,3 +48,16 @@ def bor_surface_samples(optical, number, film, solid_elements, eps_helium, eps_a
         q_factor=overlap.q_factor, azimuthal_order=order, radius=radius, mirror_factor=mirror_factor,
         open_omega=None if opened is None else opened.omega, open_energy=None if opened is None else opened.energy,
         open_reason=overlap.open_reason)
+
+
+def bor_field_squares(optical, number, elements) -> tuple:
+    """(int |E|^2 dV over each element [V^2 m] (full ring), diagonal eps (k, 3)) of resonance `number` of a solved
+    em_fdfd_bor physics on mesh elements (int indices)."""
+    from ..em.fem_bor import electric_field_at, resonance_coefficients
+    assembly, resonance = optical.assembly, optical.eigen_solve.resonances[number - 1]
+    order, layout = int(resonance.azimuthal_order), assembly.layout
+    reference, points, weights = element_rule(layout.mesh, elements, geometry_order=layout.nedelec.geometry_order)
+    field = electric_field_at(assembly, resonance_coefficients(layout, order, resonance.field), order, elements, reference)[0]
+    weights = 2.0 * math.pi * (points[..., 0] - float(layout.axis_x)) * weights
+    eps = np.stack([assembly.materials.component(name)[elements] for name in ('r', 'phi', 'z')], axis=-1)
+    return (weights * (np.abs(field) ** 2).sum(axis=-1)).sum(axis=1), np.asarray(eps, dtype=np.complex128)

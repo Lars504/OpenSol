@@ -68,6 +68,7 @@ from ..mechanics.optomechanics_open import squared
 
 THIN_FILM_ERROR = 0.1        # film_thickness_error above which the thin-film overlap deserves a warning
 AMBIENT_TOLERANCE = 1e-2     # relative difference allowed between eps_ambient and the optical model's own ambient
+FILLING_TOLERANCE = 0.2      # x (eps_h - eps_a): how far the optical model may be from either in a filled volume
 FILM_WAVES = ('travelling', 'standing')   # film normalisations of counter_propagating_vacuum_rate
 _TWO_PI = 2.0 * math.pi
 
@@ -151,6 +152,29 @@ def surface_optical_samples(optical, number, film, solid_elements, eps_helium, *
         raise ValueError(f'mirror_factor must be >= 1 (2 per mirror plane), got {mirror_factor!r}')
     return sampler(optical, int(number), film, solid_elements, _real_permittivity(eps_helium, 'eps_helium'),
                    eps_ambient, float(mirror_factor), optical_normalisation, degree)
+
+
+def filling_shift(samples, optical, number, elements) -> tuple:
+    """(d omega [rad/s], eps) by helium in place of the ambient in mesh elements (int indices) of the volume, to first order,
+        d omega = -(omega / 2) (eps_h - eps_a) int eps0 |E|^2 dV / U,
+    with the solved field (relative error about eps_h - eps_a, whether it was solved with or without that helium); eps: the
+    permittivity of the optical model there. samples: of the same resonance `number`. ValueError when the elements hold neither
+    the ambient nor helium in the optical model."""
+    if samples.azimuthal_order is None:
+        from .optics_3d import tetrahedra_field_squares as squares
+    else:
+        from .optics_bor import bor_field_squares as squares
+    elements = np.asarray(elements, dtype=np.int64)
+    weighted, eps = squares(optical, int(number), elements)
+    step = samples.eps_helium - samples.eps_ambient
+    found = float(np.median(eps.real))
+    closest = min((samples.eps_ambient, samples.eps_helium), key=lambda value: abs(value - found))
+    if np.abs(eps - closest).max() > FILLING_TOLERANCE * abs(step):
+        raise ValueError('superfluid film: the filled volumes hold neither helium (permittivity '
+                         f'{samples.eps_helium:.6g}) nor empty space ({samples.eps_ambient:.6g}) in the optical model, but '
+                         f'{eps.flat[int(np.argmax(np.abs(eps - closest)))]:.6g}: give their objects the material helium_4')
+    share = EPS0 * float(weighted.sum()) * (1.0 / complex(samples.energy)).real
+    return -0.5 * samples.omega * step * share, closest
 
 
 def _real_permittivity(value, name) -> float:
