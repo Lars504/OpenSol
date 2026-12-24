@@ -164,7 +164,8 @@ class FilmVortices:
             if not mask.any():
                 raise ValueError(f'{self.label}: {what} holds no mesh element')
             if (mask & film).any():
-                raise ValueError(f'{self.label}: {what} carries film itself; select the object inside the hole')
+                raise ValueError(f'{self.label}: {what} carries film itself; select an object that lies in the '
+                                 'hole and is not coated')
             hole = edges.hole_around(centroids[mask], what)
             if hole in users:
                 raise ValueError(f"{self.label}: persistent_current '{users[hole]}' and '{name}' give the circulation of the "

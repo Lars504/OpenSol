@@ -160,6 +160,9 @@ def _check_waves(results_by_name):
 
 # ---- superfluid_film_temperature_model: the features: wave 1 with every loss, and the strip under heat q cos(k x)
 _FLUX, _ABSORBED, _SHIFTS = 1e-3, 0.5, (0.5, 1.0, 1.5)
+# On resonance a frequency error e changes the power by about 1300 e: Q = 149, and the part of theta in phase with the heat
+# is 0.22 of it. e = (k h)^4 / 1440 gives 3.5e-5 with 40 cells, 2.2e-6 with 80; the float32 cell width adds 3e-6.
+_MODEL_CELLS = 80
 
 
 def _model_spec(title, features, study, target=0.0):
@@ -177,7 +180,7 @@ def _model_spec(title, features, study, target=0.0):
         title=f'Self-test: {title}', domain=DomainSpec(size_x=_LENGTH, size_y=None),
         geometry=[GeometrySpec('quarter', 'point', {'x': 0.25 * _LENGTH, 'y': 0.0})],
         physics=[PhysicsSpec(_PHYSICS, 'superfluid_film', settings=settings, features=[*common, *features])],
-        meshes=[MeshSpec(mode='uniform', dx=_LENGTH / _CELLS)], solver_defaults=cpu_defaults(), study=study)
+        meshes=[MeshSpec(mode='uniform', dx=_LENGTH / _MODEL_CELLS)], solver_defaults=cpu_defaults(), study=study)
 
 
 def _model_specs():

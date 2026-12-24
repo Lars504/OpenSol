@@ -80,8 +80,9 @@ def _flow_specs():
                         _RADIUS / 10.0, 'square'),
         'ring': _spec('persistent current around a hole',
                       [FeatureSpec('current', 'persistent_current', ['post'], {'quantum_number': _QUANTA}), *_tables()],
-                      _still(), [_circle('disk', _RADIUS), _circle('post', _HOLE),
-                                 GeometrySpec('ring', 'difference', {'base': 'disk', 'subtract': ['post']})],
+                      # the subtracted shape is used up by the difference: a copy of it marks the hole
+                      _still(), [_circle('disk', _RADIUS), _circle('cut', _HOLE), _circle('post', _HOLE),
+                                 GeometrySpec('ring', 'difference', {'base': 'disk', 'subtract': ['cut']})],
                       _RADIUS / 10.0, 'ring')}
 
 

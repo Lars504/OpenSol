@@ -49,6 +49,7 @@ class FEMBORPhysics(TriangleEMPhysics):
         self._assembly = None         # fem_bor.FEMBORAssembly of the last eigen solve
         self._coefficients = None     # stacked [e; w] of the selected resonance
         self._selected_order = None
+        self.quantum_features = []        # model.definition_quantum.QuantumFeatureRecord (feature apply order)
         self.loss_budget_request = None   # request_loss_budget (loss_budget, cavity_drive, quantum_readout)
         self._loss_budgets = {}       # {resonance number: resonance_budget.element_budget dict} of the last eigen solve
 

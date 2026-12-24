@@ -326,10 +326,12 @@ FLAT_FEATURES = (
         apply=_apply_cluster, validate=_validate_cluster, grids=_GRIDS),
     FeatureType(
         CURRENT_FEATURE, 'Persistent current', 'domain_condition', 'domain', max_entities=1, params=(_QUANTUM_NUMBER,),
-        summary=_CURRENT_TEXT + 'select the object inside the hole.',
+        summary=_CURRENT_TEXT + 'select an object that lies in the hole.',
         description='The circulation around the hole that holds the selected object (an object without film, fully enclosed '
-                    'by film) is quantum_number x h / m_4; holes without this feature have none. A vortex pinned in a hole '
-                    'or on a pedestal is such a current. One feature per hole.',
+                    'by film) is quantum_number x h / m_4; holes without this feature have none. The object only marks the '
+                    'hole and need not fill it. A shape subtracted by a difference is used up and cannot be selected: draw '
+                    'a copy of it, or any smaller object, in the hole. A vortex pinned in a hole or on a pedestal is such a '
+                    'current. One feature per hole.',
         apply=_apply_hole_current, validate=_validate_quantum_number, grids=_GRIDS),
     FeatureType(
         MOTION_FEATURE, 'Motion of the vortices', 'domain_condition', None, result_kind='xy',
