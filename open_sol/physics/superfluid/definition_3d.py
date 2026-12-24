@@ -308,7 +308,8 @@ SURFACE_FILM = PhysicsType(
     memory_estimate=memory_estimate,
     time_estimate=time_estimate,
     dimensions=(3,),
-    scalar_outputs=lambda settings_values, physics_spec: scalar_names(topic_scalars(SURFACE_TYPE_NAME)),
+    scalar_outputs=lambda settings_values, physics_spec: scalar_names(topic_scalars(SURFACE_TYPE_NAME),
+                                                                       settings_values),
     scalar_outputs_help=scalars_help(topic_scalars(SURFACE_TYPE_NAME)),
     solver_roles=SOLVER_ROLES,
     backends=('gpu', 'cpu'),               # host solves either way; the element fields on the Domain's backend

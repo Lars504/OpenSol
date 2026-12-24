@@ -31,9 +31,10 @@ solver_surface (faces of solids in 3D)."""
 # What a contributor returns may depend on coupled fields: it calls invalidate() when they change.
 #
 # Potentials: V = g x (height coordinate) + the registered ones, mu_0 = 0 for bulk helium at the coordinate -H
-# (reservoir_height), mu_0 < 0 for a gas below saturation (pressure_ratio), else mu_0 follows from the held volume. Areas,
-# mean thickness, speeds and wavelengths are those of the film without mouths; the helium inside filled volumes, up to
-# the plane of the mouths, belongs to the setting `volume` alone.
+# (reservoir_height), mu_0 < 0 for a gas below saturation (pressure_ratio, gas_pressure); helium_dose: mu_0 of the cell,
+# 0 at the surface of its pool (helium_cell); else mu_0 follows from the held volume. Areas, mean thickness, speeds and
+# wavelengths are those of the film without mouths; the helium inside filled volumes, up to the plane of the mouths,
+# belongs to the setting `volume` alone.
 # Phasors exp(+j omega t), peak values; a resonance is scaled to a largest thickness change of 1 m.
 import math
 import warnings
@@ -46,6 +47,7 @@ from ...core.constants import DTYPE
 from ...core.solver_base import ONE_LONG_STEP, SUB_STEPS, PhysicsSolver, ResultNotSolved, quasi_static_step
 from .filling import (LARGEST_SLOPE, SMALL_SLOPE, FilledVolumes, check_mouths, cole_saam_limit, cylinder_meniscus_limit,
                       meniscus_limit, mouth_slope, place_text)
+from .helium_cell import MEASURED_POINT, dose_state, gas_deficit
 from .laws import (SurfaceLaw, VanDerWaals, WallFills, atomic_layers, crossover_wavelength, dispersion_wavenumber,
                    healing_length, pressure_deficit, third_sound_speed)
 from .linear import DrivenFilm, film_about
@@ -56,7 +58,9 @@ from .static_profile import solve_static_profile
 ALPHA_ARRAY = 'alpha_vdw'                  # MaterialGrid array [m^5/s^2]
 MEAN_THICKNESS, RESERVOIR_HEIGHT = 'mean_thickness', 'reservoir_height'
 PRESSURE_RATIO, VOLUME = 'pressure_ratio', 'volume'
-FILLINGS = (MEAN_THICKNESS, RESERVOIR_HEIGHT, PRESSURE_RATIO, VOLUME)
+GAS_PRESSURE, HELIUM_DOSE = 'gas_pressure', 'helium_dose'
+FILLINGS = (MEAN_THICKNESS, RESERVOIR_HEIGHT, PRESSURE_RATIO, VOLUME, GAS_PRESSURE, HELIUM_DOSE)
+LARGE_SHARE = 0.01                         # drawn film / helium of a dose above which a warning follows
 MIN_ATOMIC_LAYERS = 3.0                    # thinner: a continuous superfluid film is doubtful
 NON_RETARDED_LIMIT = 10e-9                 # [m] thicker: the plain 1 / h^3 law misses 12 % or more of c3
 TYPICAL_RETARDATION = 23e-9                # [m] of silicon (materials/silica.py), for the size of that error only
@@ -81,13 +85,17 @@ class HeliumState:
 
 @dataclass(frozen=True)
 class Filling:
-    """What fixes the amount of helium: kind (FILLINGS) and its value [m], [m], [1] or [m^3]."""
+    """What fixes the amount of helium: kind (FILLINGS) and its value [m], [m], [1], [m^3], [Pa] or fills [1] of `dose`
+    (helium_cell.HeliumDose, for helium_dose alone)."""
     kind: str
     value: float
+    dose: object = None
 
     def __post_init__(self):
         if self.kind not in FILLINGS:
             raise ValueError(f"superfluid film: unknown filling {self.kind!r}; valid: {', '.join(FILLINGS)}")
+        if (self.dose is None) != (self.kind != HELIUM_DOSE):
+            raise ValueError(f'superfluid film: a HeliumDose belongs to the filling {HELIUM_DOSE}, and only to it')
 
 
 @dataclass(frozen=True, eq=False)
@@ -208,6 +216,7 @@ class SuperfluidFilmBase(PhysicsSolver):
         self._last_thickness = None            # the next static solve starts from it
         self.mouth_slopes = np.zeros(0)        # of the free surfaces of filled volumes at rest (filling.mouth_slope)
         self._rest_potential = None            # (m, q) V of the last static solve
+        self.helium_amounts = {}               # scalars of the fillings gas_pressure and helium_dose (_held_amount)
         self._warned = set()
         self._law = self._profile = self._film = self._driven = None
         self.eigen_solve = self.response = self.shown = self.selected_resonance = None
@@ -336,6 +345,7 @@ class SuperfluidFilmBase(PhysicsSolver):
                           if coupling.table is not None), None)
             if shift is not None:
                 values['filling_optical_shift'] = shift
+        values.update(self.helium_amounts)
         if self.time_stepper is not None:
             values.update(self.time_stepper.scalars(self))
         return values
@@ -595,6 +605,7 @@ class SuperfluidFilmBase(PhysicsSolver):
     def _held_amount(self, potential) -> dict:
         """solve_static_profile's chemical_potential or volume (and the potential it goes with) for the filling."""
         kind, value = self.filling.kind, self.filling.value
+        self.helium_amounts = {}
         if kind == MEAN_THICKNESS:             # each part keeps its own helium
             return {'potential': potential, 'volume': value * self.part_areas}
         if kind == VOLUME:                     # the parts share it through the vapour
@@ -605,6 +616,12 @@ class SuperfluidFilmBase(PhysicsSolver):
         if kind == PRESSURE_RATIO:
             return {'potential': potential, 'chemical_potential': -float(pressure_deficit(value,
                                                                                          self.helium.temperature))}
+        if kind == GAS_PRESSURE:
+            deficit = gas_deficit(value, self.helium.temperature)
+            self.helium_amounts = {'helium_chemical_potential': -deficit, 'gas_pressure': value}
+            return {'potential': potential, 'chemical_potential': -deficit}
+        if kind == HELIUM_DOSE:
+            return self._dosed_amount(potential)
         if not self.gravity:
             raise ValueError(f'{self.label}: a film fed from a reservoir needs gravity > 0 (its thickness follows from '
                              'the height above the level)')
@@ -613,6 +630,40 @@ class SuperfluidFilmBase(PhysicsSolver):
             raise ValueError(f'{self.label}: part of the film lies {-lowest:.3g} m below the level of the reservoir; '
                              'raise reservoir_height (the height of the coordinate origin above the level)')
         return {'potential': potential + self.gravity * value, 'chemical_potential': 0.0}
+
+    def _dosed_amount(self, potential) -> dict:
+        """_held_amount of a dose of gas shared with the cell (helium_cell): the drawn film is a test body at its mu."""
+        dose, helium = self.filling.dose, self.helium
+        alpha = self.law.alpha[self.film_elements, 0]
+        single = float(np.ptp(alpha)) <= 1e-6 * float(alpha.max())
+        try:
+            state = dose_state(dose, self.filling.value, float(alpha[0]) if single else None, self.retardation_length,
+                               density=helium.density, temperature=helium.temperature, gravity=self.gravity)
+        except ValueError as error:
+            raise ValueError(f'{self.label}: {error}') from error
+        if not single and dose.area_from == MEASURED_POINT:
+            self.warn_once('measured point', 'the drawn film lies on solids with different van der Waals coefficients: '
+                                             'measured_thickness is read as that of a film on a solid with cell_alpha')
+        above = dose.sample_height - state.level
+        lowest = above + float(np.min(self._height(self.static_space.points)))
+        if not lowest > 0.0:
+            raise ValueError(f'{self.label}: part of the drawn film lies {-lowest:.3g} m below the liquid level or the '
+                             'bottom of the cell; raise sample_height (the height of the coordinate origin above the '
+                             'bottom)')
+        self.helium_amounts = state.scalars()
+        return {'potential': potential + self.gravity * above, 'chemical_potential': state.chemical_potential}
+
+    def _check_dose(self, profile) -> None:
+        """A warning where the drawn helium is no small part of a dose, which leaves it out (a line has no mass)."""
+        if self.filling.kind != HELIUM_DOSE or self.static_space.kind == 'line':
+            return
+        drawn = self.helium.density * self.mirror_factor * (float(profile.volume.sum()) + self.bulk_volume)
+        given = self.filling.dose.mass(self.filling.value)
+        if drawn > LARGE_SHARE * given:
+            self.warn_once('dose', f'the drawn film and filled volumes hold {drawn:.3g} kg, '
+                                   f'{100.0 * drawn / given:.2g} % of the helium given ({given:.3g} kg): helium_dose takes '
+                                   'the drawing as small beside the walls of the cell. Use the filling volume for a sealed '
+                                   'cell that is drawn completely')
 
     def _solve_static(self) -> None:
         self._require_built()
@@ -742,6 +793,7 @@ class SuperfluidFilmBase(PhysicsSolver):
     def _static_checks(self, profile) -> None:
         """Run warnings about the range of the model."""
         self._check_two_states(profile)
+        self._check_dose(profile)
         layers = float(atomic_layers(profile.minimum, self.helium.density))
         if layers < MIN_ATOMIC_LAYERS:
             self.warn_once('thin', f'the film is only {layers:.2g} atomic layers thick ({profile.minimum:.3g} m) at its '
@@ -1040,7 +1092,7 @@ class SuperfluidFilmBase(PhysicsSolver):
                 'phi_amplitude': None if shown is None else shown.phi_amplitude,
                 'label': None if shown is None else shown.label,
                 'resonance': None if shown is None else shown.resonance, 'profile': self._profile,
-                'rest': (self.mouth_slopes, self._rest_potential),
+                'rest': (self.mouth_slopes, self._rest_potential), 'helium_amounts': self.helium_amounts,
                 'temperature': None if shown is None else shown.temperature,
                 'bulk': None if shown is None else shown.bulk,
                 'vortices': None if self.vortices is None else self.vortices.solution_state(),
@@ -1053,6 +1105,7 @@ class SuperfluidFilmBase(PhysicsSolver):
             self._film = self._driven = None
             self._profile, self._last_thickness = state['profile'], state['profile'].thickness
             self.mouth_slopes, self._rest_potential = state['rest']
+            self.helium_amounts = state['helium_amounts']
         if self.vortices is not None:
             self.vortices.restore_solution(state['vortices'])
         if self.time_stepper is not None:

@@ -84,11 +84,11 @@ SUPERFLUID_FILM = PhysicsType(
     default_instance_name='film',
     description='A thin film of superfluid helium-4 on a flat solid surface: on the drawing plane (triangles) or a line (1D, '
                 'per metre across). Thickness h at rest from -alpha / h^3 + V - (sigma / rho) lap h = mu_0 (van der Waals '
-                'attraction, height, pressure, surface tension) at a given mean thickness, volume, bath height or gas '
-                'pressure; third-sound waves about it from rho eta_t = -div(rho_s h grad phi), phi_t = -(3 alpha / h^4) '
-                'eta + (sigma / rho) lap eta, solved as one real symmetric system in (phi, eta): resonances with their '
-                'effective mass and zero-point thickness, or the response to an oscillating pressure. Film edges let no '
-                'helium through and leave the surface free. The normal fluid stands still. The waves keep their temperature '
+                'attraction, height, pressure, surface tension) at a given mean thickness, volume, bath height, gas '
+                'pressure or dose of gas let into the cell; third-sound waves about it from rho eta_t = -div(rho_s h grad '
+                'phi), phi_t = -(3 alpha / h^4) eta + (sigma / rho) lap eta, solved as one real symmetric system in '
+                '(phi, eta): resonances with their effective mass and zero-point thickness, or the response to an '
+                'oscillating pressure. Film edges let no helium through and leave the surface free. The normal fluid stands still. The waves keep their temperature '
                 'unless a film_temperature feature is added (evaporation, heat into the solid). Vortices, persistent currents '
                 'around holes and their effect on the waves come with the vortex features (triangles). A '
                 'time_dependent study solves the full film, waves of any height included (steep fronts, solitary waves), and '
@@ -113,7 +113,7 @@ SUPERFLUID_FILM = PhysicsType(
     steps_in_time=lambda settings_values: True,
     memory_estimate=memory_estimate,
     time_estimate=time_estimate,
-    scalar_outputs=lambda settings_values, physics_spec: scalar_names(topic_scalars(FILM_TYPE_NAME)),
+    scalar_outputs=lambda settings_values, physics_spec: scalar_names(topic_scalars(FILM_TYPE_NAME), settings_values),
     scalar_outputs_help=scalars_help(topic_scalars(FILM_TYPE_NAME)),
     dimensions=(1, 2),
     spaces_2d=('planar',),
@@ -126,6 +126,7 @@ SUPERFLUID_FILM = PhysicsType(
 
 def _selftest_cases():
     from .selftests import SUPERFLUID_FILM_CASES
+    from .selftests_cell import CELL_CASES
     from .selftests_filled import FILLED_CASES
     from .selftests_filling import FILLING_CASES
     from .selftests_nonlinear import NONLINEAR_FILM_CASES
@@ -137,7 +138,7 @@ def _selftest_cases():
     from .selftests_vortices import VORTEX_CASES
     return (SUPERFLUID_FILM_CASES + SURFACE_FILM_CASES + THERMAL_FILM_CASES + VORTEX_CASES
             + PINNING_CASES + SUPERFLUID_LIGHT_CASES + NONLINEAR_FILM_CASES + SUPERFLUID_VOLUME_CASES + FILLING_CASES
-            + FILLED_CASES)
+            + FILLED_CASES + CELL_CASES)
 
 
 def register(registry):

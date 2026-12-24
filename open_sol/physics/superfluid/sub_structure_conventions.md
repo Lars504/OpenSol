@@ -5,7 +5,8 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
 
 ## Layout
 - `laws.py` plain formulas (`VanDerWaals`: U and its derivatives, optional retardation; `SurfaceLaw`: the same on bent walls and
-  0 on the free surface of filled volumes); `helium_data.py` bulk helium against temperature.
+  0 on the free surface of filled volumes); `helium_data.py` bulk helium against temperature;
+  `helium_cell.py` a dose of gas shared by a whole cell (films on all walls, gas, pool); `selftests_cell.py`.
 - `space.py` `FilmSpace` (integrals, reads, point sampling, film parts) and the planar family, `space_curve.py` 1D cells and
   (r, z) outlines, `space_surface.py` faces of a tetrahedron mesh. `exposed_facets` picks the coated edges / faces.
 - `static_profile.py` thickness at rest; `linear.py` `LinearFilm` (the extensible wave system), driven and static response;
@@ -57,8 +58,13 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
   argument (`add_background_flow(mobile_density=)`), never assume rho_s.
 - `static_space` (order 0, nothing held) and `space` (order m, held dofs) have the same dofs, elements and quadrature points:
   a dof or element array of one is valid on the other.
-- Filling: a mean thickness is held per connected part, a volume over all parts together (one chemical potential), bath and
-  gas set the chemical potential. The waves conserve the volume of each part in every case.
+- Filling: a mean thickness is held per connected part, a volume over all parts together (one chemical potential), bath, gas
+  and dose set the chemical potential. The waves conserve the volume of each part in every case.
+- `helium_dose`: the drawn film is a test body, never part of the balance of the cell (a warning above 1 %); mu = 0 is the
+  surface of the pool, or the bottom of the cell without one, so V holds g x (sample_height - level). `helium_amounts` holds
+  the scalars of the last static solve.
+- A new filling kind enters `solver.FILLINGS`, `_held_amount`, `definition_common.filling` / `_amount_issues` /
+  `_expected_film` (raises for an unknown one) and `scalar_names`.
 - Shown fields are per grid element: a planar or line film on itself, an outline on the elements at both sides of each film
   edge. Values along the film come from `film_profile` / `solver.arc_profile`. Resonances are scaled to a largest eta of 1 m.
 - Default shown field: `film_eta_re` where the run solves waves (`renderer.WAVE_STUDIES`), else `film_thickness`. The built

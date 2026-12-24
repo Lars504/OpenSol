@@ -20,9 +20,10 @@ from ...solvers.host_direct import HOST_DIRECT_DOUBLE_BACK_ENDS, factor_label
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
 from . import helium_data
+from .helium_cell import AREA_SOURCES, CELL_AREA, MEASURED_POINT, HeliumDose, dose_state, gas_deficit
 from .laws import STANDARD_GRAVITY, VanDerWaals, dispersion_wavenumber, pressure_deficit, reservoir_deficit
-from .solver import (ALPHA_ARRAY, FEW_ELEMENTS, FILLINGS, LOST_ELEMENTS, MEAN_THICKNESS, PRESSURE_RATIO,
-                     RESERVOIR_HEIGHT, VOLUME, Filling, HeliumState)
+from .solver import (ALPHA_ARRAY, FEW_ELEMENTS, FILLINGS, GAS_PRESSURE, HELIUM_DOSE, LOST_ELEMENTS, MEAN_THICKNESS,
+                     PRESSURE_RATIO, RESERVOIR_HEIGHT, VOLUME, Filling, HeliumState)
 
 FILM_TYPE_NAME, AXISYMMETRIC_TYPE_NAME = 'superfluid_film', 'superfluid_film_axisymmetric'
 SURFACE_TYPE_NAME = 'superfluid_film_3d'
@@ -94,17 +95,22 @@ HELIUM_SETTINGS = (
 FILLING_SETTINGS = (
     Param('filling', 'choice', MEAN_THICKNESS, label='Amount of helium', choices=FILLINGS,
           choice_labels=((MEAN_THICKNESS, 'Mean film thickness'), (RESERVOIR_HEIGHT, 'Height above a bath'),
-                         (PRESSURE_RATIO, 'Pressure of the gas'), (VOLUME, 'Total volume')),
+                         (PRESSURE_RATIO, 'Gas pressure / saturated pressure'), (VOLUME, 'Total volume'),
+                         (GAS_PRESSURE, 'Gas pressure'), (HELIUM_DOSE, 'Fills of gas (as in an experiment)')),
           help='mean_thickness: every connected film part keeps area x thickness. reservoir_height: the film is in '
                'equilibrium with a bath of liquid below it. pressure_ratio: with gas below its saturated pressure. '
                'volume: a sealed cell, its film parts exchange helium through the vapour until their chemical '
-               'potentials agree. The film is then thinner where a potential (height, pressure, a weaker attraction) '
-               'pushes it away.',
+               'potentials agree. gas_pressure: as pressure_ratio, from the pressure in Pa. helium_dose: fills of gas '
+               'from a loading volume at room temperature condense in a cold cell and spread over all its walls, the '
+               'gas and, once the films are saturated, a pool at the bottom; the drawn film is a small part of it at '
+               'the same chemical potential. The film is then thinner where a potential (height, pressure, a weaker '
+               'attraction) pushes it away.',
           tip='What sets how thick the film is.\n\n'
               '- Mean film thickness: you know it, for example from a measurement.\n'
               '- Height above a bath: the film creeps up from liquid below.\n'
-              '- Pressure of the gas: a film adsorbed from gas below saturation.\n'
-              '- Total volume: the amount of liquid in the drawn film.'),
+              '- Gas pressure / saturated pressure, gas pressure: a film adsorbed from gas below saturation.\n'
+              '- Total volume: the amount of liquid in the drawn film.\n'
+              '- Fills of gas: what is set in an experiment, the gas let into the cold cell.'),
     Param('mean_thickness', 'float', DEFAULT_THICKNESS, label='Mean film thickness', unit='m', min=0.0,
           min_exclusive=True, visible_if=_GIVEN[MEAN_THICKNESS],
           help='Volume / area of each connected film part, filled volumes and their free surfaces left out. '
@@ -125,6 +131,89 @@ FILLING_SETTINGS = (
           help='Of all drawn film together, filled volumes included (a 1D model: per metre across, m^2; an '
                'axisymmetric one: of the whole ring).',
           tip='Volume of liquid spread over the drawn film.'),
+    Param('gas_pressure', 'float', 1.8e-3, label='Gas pressure', unit='Pa', min=0.0, min_exclusive=True,
+          visible_if=_GIVEN[GAS_PRESSURE],
+          help='Absolute pressure of the helium gas at the film (1 mbar = 100 Pa), below the saturated vapour pressure '
+               'p_sat of the temperature (2.1e-3 Pa at 0.5 K, 16 Pa at 1 K, 470 Pa at 1.5 K): chemical potential (k T '
+               '/ m) ln(p / p_sat). A film of some nm lies a few per cent below p_sat, and 1 mK at 0.5 K changes p_sat '
+               'by 3 %: pressure and temperature must be known that well. Below about 0.27 K no vapour is left (error: '
+               'use helium_dose). A gauge at room temperature on a thin tube reads another pressure than the cold cell '
+               '(thermomolecular effect).',
+          tip='Pressure of the helium gas around the film, in the cold. 1 mbar is 100 Pa.\n\nVery cold helium has no '
+              'measurable gas: give the fills instead.'),
+    Param('fills', 'float', 20.0, label='Number of fills', unit='1', min=0.0, visible_if=_GIVEN[HELIUM_DOSE],
+          help='Fills of the loading volume let into the cell since it was empty, together fills x fill_pressure x '
+               'fill_volume / (R T) mol (ideal gas); parts of a fill count too. Sweep it for a filling curve. 0, or '
+               'less than one atomic layer on the sample, is an error.',
+          tip='How often the loading volume was emptied into the cold cell. More fills make a thicker film, until it '
+              'is saturated and liquid collects at the bottom.'),
+    Param('fill_pressure', 'float', 700.0, label='Pressure of a fill', unit='Pa', min=0.0, min_exclusive=True,
+          visible_if=_GIVEN[HELIUM_DOSE],
+          help='In the loading volume before it is opened to the cell (1 mbar = 100 Pa); all of it is taken to reach '
+               'the cell, else give the drop of the pressure. Defaults of the dose: the setup of arXiv:2402.18259 and '
+               '2508.19962, 7 mbar in 0.5 l per fill.',
+          tip='Gas pressure in the loading volume before each fill. 1 mbar is 100 Pa.\n\nTypical: 700 Pa.'),
+    Param('fill_volume', 'float', 0.5e-3, label='Loading volume', unit='m^3', min=0.0, min_exclusive=True,
+          visible_if=_GIVEN[HELIUM_DOSE], help='At room temperature (1 l = 1e-3 m^3).',
+          tip='Volume that holds the gas of one fill. 1 litre is 1e-3 m^3.'),
+    Param('fill_temperature', 'float', 293.0, label='Temperature of the loading volume', unit='K', min=0.0,
+          min_exclusive=True, visible_if=_GIVEN[HELIUM_DOSE], help='Of the gas when fill_pressure is read.',
+          tip='Usually room temperature, 293 K.'),
+    Param('cell_volume', 'float', 1e-3, label='Volume of the cell', unit='m^3', min=0.0, min_exclusive=True,
+          visible_if=_GIVEN[HELIUM_DOSE],
+          help='Inside of the cold cell (1 l = 1e-3 m^3). It sets the helium that stays gas, ideal at the pressure of '
+               'the film: next to nothing below 0.5 K, 7.5e-6 kg per litre at 1 K and saturation, 13 fills of 7 mbar x '
+               '0.5 l.',
+          tip='Free volume of the cold cell. It matters above about 0.7 K, where part of the helium stays gas.'),
+    Param('sample_height', 'float', 3e-3, label='Height above the bottom of the cell', unit='m', min=0.0,
+          min_exclusive=True, visible_if=_GIVEN[HELIUM_DOSE],
+          help='Of the origin of the drawing; along the up direction the drawing adds its own coordinate. It limits '
+               'the film: above h = (alpha / (g height))^(1/3) (31 nm at 3 mm with alpha 0.9e-24) more helium only '
+               'fills the pool.',
+          tip='How far the sample lies above the bottom of the cell, where liquid collects. Higher means a thinner '
+              'saturated film.'),
+    Param('cell_height', 'float', None, label='Height of the cell', unit='m', min=0.0, min_exclusive=True,
+          optional=True, visible_if=_GIVEN[HELIUM_DOSE],
+          help='The walls are then spread evenly over 0 .. cell_height, with thinner films higher up, and the pool has '
+               'the cross-section cell_volume / cell_height; one that reaches the sample is an error. Empty: every '
+               'wall at the height of the sample and the level of the pool at the bottom, however much helium is '
+               'given.',
+          tip='Inner height of the cell.\n\nEmpty: all walls are taken at the height of the sample.'),
+    Param('area_from', 'choice', MEASURED_POINT, label='Adsorbing area', choices=AREA_SOURCES,
+          choice_labels=((MEASURED_POINT, 'From one measured thickness'), (CELL_AREA, 'Typed area')),
+          visible_if=_GIVEN[HELIUM_DOSE],
+          help='All surface in the cell that takes a film. measured_point: follows from the measured film thickness '
+               'measured_thickness after measured_fills fills (scalar output adsorbing_area). cell_area: typed.',
+          tip='How much surface the helium spreads over. One measured film thickness tells it better than the size of '
+              'the cell.'),
+    Param('measured_fills', 'float', 10.0, label='Fills of the measured point', unit='1', min=0.0, min_exclusive=True,
+          visible_if=_GIVEN[HELIUM_DOSE],
+          help='For area_from measured_point: fills, as those of `fills`, after which the film was measured_thickness '
+               'thick.',
+          tip='Number of fills after which the film thickness was measured. Not used with a typed area.'),
+    Param('measured_thickness', 'float', 1.5e-9, label='Measured film thickness', unit='m', min=0.0, min_exclusive=True,
+          visible_if=_GIVEN[HELIUM_DOSE],
+          help='For area_from measured_point: on the sample after measured_fills fills, below the saturated film. A '
+               'measured 0.15 nm per fill of 7 mbar (arXiv:2508.19962) is 1.5 nm after 10 fills.',
+          tip='Film thickness on the sample at that point, for example from the shift of an optical resonance. Not '
+              'used with a typed area.'),
+    Param('measured_temperature', 'float', None, label='Temperature of the measured point', unit='K', min=0.0,
+          max=helium_data.T_MAX, optional=True, visible_if=_GIVEN[HELIUM_DOSE],
+          help='For area_from measured_point: at which it was measured. Empty: that of the film. Give it when '
+               'temperature is swept, else the area is found anew at every temperature.',
+          tip='Temperature during that measurement.\n\nEmpty: the temperature of the film.'),
+    Param('cell_area', 'float', 26.4, label='Adsorbing area of the cell', unit='m^2', min=0.0, min_exclusive=True,
+          visible_if=_GIVEN[HELIUM_DOSE],
+          help='For area_from cell_area. It can be far larger than the plain walls (rough and porous parts, cold '
+               'traps): 7 mbar x 0.5 l at 293 K are 4.0e-9 m^3 of liquid, at the measured 0.15 nm 26 m^2, against 0.05 '
+               'm^2 of plain walls of a cell of 10 cm x 10 cm (if all the gas arrives).',
+          tip='All surface in the cell that takes a film, often much more than the plain walls. Not used with a '
+              'measured point.'),
+    Param('cell_alpha', 'float', None, label='Van der Waals coefficient of the cell walls', unit='m^5/s^2', min=0.0,
+          min_exclusive=True, optional=True, visible_if=_GIVEN[HELIUM_DOSE],
+          help='Empty: that of the drawn film, which must then have a single one. With several on the drawn film a '
+               'measured_thickness is that on a solid with cell_alpha. The retardation length is the same.',
+          tip='How strongly the walls of the cell attract helium.\n\nEmpty: as the drawn solid.'),
     Param('gravity', 'float', STANDARD_GRAVITY, label='Gravity', unit='m/s^2', min=0.0,
           help='Pulls the film down along the up direction. Beside the van der Waals attraction of a thin film it only '
                'matters over heights of millimetres, and as what a bath height means.',
@@ -168,16 +257,30 @@ _SCALARS = {'film_area': 'coated area [m^2]', 'film_volume': 'liquid in the film
             'mean_thickness': 'volume / area [m]', 'min_thickness': 'smallest thickness [m]',
             'max_thickness': 'largest thickness [m]',
             'third_sound_speed': 'root mean square of the local speed of long waves [m/s]'}
+_GAS_SCALARS = {'helium_chemical_potential': 'per mass, 0 for bulk helium (helium_dose: for the surface of a pool at '
+                                             'the bottom of the cell) [m^2/s^2]',
+                'gas_pressure': 'of the helium gas [Pa]'}
+_DOSE_SCALARS = {**_GAS_SCALARS, 'helium_in_films': 'on all walls [kg]', 'helium_in_gas': '[kg]',
+                 'helium_in_pool': 'liquid at the bottom of the cell, 0 below saturation [kg]',
+                 'adsorbing_area': 'of all walls [m^2]',
+                 'saturated_thickness': 'of a flat film at sample_height above a pool at the bottom [m]'}
 
 
-def scalar_names(topics) -> tuple:
-    """PhysicsType.scalar_outputs; topics: definition_topics.topic_scalars()."""
-    return (*_SCALARS, *topics)
+def scalar_names(topics, values) -> tuple:
+    """PhysicsType.scalar_outputs; topics: definition_topics.topic_scalars(), values: resolved settings."""
+    given = {GAS_PRESSURE: _GAS_SCALARS, HELIUM_DOSE: _DOSE_SCALARS}.get(values['filling'], ())
+    return (*_SCALARS, *topics, *given)
+
+
+def _listed(scalars) -> str:
+    return '; '.join(f'{name}: {text}' for name, text in scalars.items())
 
 
 def scalars_help(topics) -> str:
     return ('Of the film at rest, all film parts together (a 1D model: per metre across): '
-            + '; '.join(f'{name}: {text}' for name, text in {**_SCALARS, **topics}.items()) + '.')
+            f'{_listed({**_SCALARS, **topics})}. With the filling helium_dose, of the whole cell: '
+            f'{_listed(_DOSE_SCALARS)} '
+            f"(gas_pressure: only {' and '.join(_GAS_SCALARS)}).")
 
 
 def helium_state(values) -> HeliumState:
@@ -198,10 +301,27 @@ def helium_state(values) -> HeliumState:
     return HeliumState(temperature, density, tension if values['surface_tension'] else 0.0, superfluid_fraction)
 
 
+def helium_dose(values) -> HeliumDose:
+    """HeliumDose of resolved settings."""
+    names = ('fill_pressure', 'fill_volume', 'fill_temperature', 'cell_volume', 'sample_height', 'area_from',
+             'measured_fills', 'measured_thickness', 'cell_area', 'cell_height', 'cell_alpha', 'measured_temperature')
+    measured, typed = values['measured_temperature'], values['helium_properties'] == TYPED
+    return HeliumDose(**{name: values[name] for name in names},
+                      measured_density=None if measured is None or typed else float(helium_data.density(measured)))
+
+
+def filling(values) -> Filling:
+    """Filling of resolved settings."""
+    kind = values['filling']
+    if kind == HELIUM_DOSE:
+        return Filling(kind, float(values['fills']), helium_dose(values))
+    return Filling(kind, float(values[kind]))
+
+
 def solver_settings(ctx, physics_spec, values) -> dict:
     """Keyword arguments every film solver takes, from resolved settings and the model's solver nodes."""
     runtimes = ctx.solvers(physics_spec.name)
-    return {'helium': helium_state(values), 'filling': Filling(values['filling'], float(values[values['filling']])),
+    return {'helium': helium_state(values), 'filling': filling(values),
             'gravity': values['gravity'], 'order': element_order(values),
             'retardation_length': values['retardation_length'], 'target_frequency': values['target_frequency'],
             'wave_study': ctx.study_type in EIGEN_STUDIES + (FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY),
@@ -622,6 +742,7 @@ def film_validation(vctx, physics_spec, values, order_m=0) -> list:
     if values['filling'] == RESERVOIR_HEIGHT and not values['gravity'] > 0.0:
         issues.append(Issue('error', path, 'a film fed from a bath needs gravity > 0: its thickness follows from the '
                                            'height above the level'))
+    issues += _amount_issues(vctx, physics_spec, values, path)
     study, waves = vctx.study_type, solves_waves(vctx, physics_spec)
     if waves and study in EIGEN_STUDIES and not values['target_frequency'] > 0.0:
         damped = enabled(physics_spec, *DAMPING_FEATURES)
@@ -662,12 +783,52 @@ def factor_size_issues(vctx, physics_spec, values, path, points=None, where='fil
     return []
 
 
-def _expected_film(vctx, physics_spec, values):
-    """(thickness [m], VanDerWaals) expected from the settings with the first coefficient found; None when unknown."""
+def _expected_dose(values, alpha):
+    """helium_cell.CellState of resolved settings on a drawn film with one coefficient (None: several); ValueError."""
+    given, helium = filling(values), helium_state(values)
+    return dose_state(given.dose, given.value, alpha, values['retardation_length'], density=helium.density,
+                      temperature=helium.temperature, gravity=float(values['gravity']))
+
+
+def _amount_issues(vctx, physics_spec, values, path) -> list:
+    """What is wrong with a gas pressure or a dose: errors, but a warning where it rests on a guessed coefficient (the
+    run repeats the check with those of the mesh)."""
+    kind = values['filling']
+    if kind not in (GAS_PRESSURE, HELIUM_DOSE):
+        return []
+    typed = {plain_number(feature.params.get('alpha_vdw'), vctx.parameters)
+             for feature in enabled(physics_spec, FILM_FEATURE)}
+    certain = None not in typed
+    try:
+        if kind == GAS_PRESSURE:
+            gas_deficit(float(values['gas_pressure']), float(values['temperature']))
+            return []
+        given = filling(values)                # what needs no coefficient
+        given.dose.mass(given.value)
+    except ValueError as error:
+        return [Issue('error', path, str(error))]
+    several = certain and len(typed) > 1
+    alpha = None if several else _expected_alpha(vctx, physics_spec)
+    if not several and not (alpha and alpha > 0.0):     # no film or no coefficient: reported there
+        return []
+    try:
+        _expected_dose(values, alpha)
+    except ValueError as error:
+        return [Issue('error' if certain else 'warning', path, str(error))]
+    return []
+
+
+def _expected_alpha(vctx, physics_spec):
+    """The first van der Waals coefficient found: of a film feature, else of a selected material; None without one."""
     alpha = next((number for feature in enabled(physics_spec, FILM_FEATURE)
                   if (number := plain_number(feature.params.get('alpha_vdw'), vctx.parameters))), None)
-    alpha = alpha or next((number for _, properties, _ in selected_material_data(vctx.spec)
+    return alpha or next((number for _, properties, _ in selected_material_data(vctx.spec)
                            if (number := plain_number(properties.get(ALPHA_ARRAY), vctx.parameters))), None)
+
+
+def _expected_film(vctx, physics_spec, values):
+    """(thickness [m], VanDerWaals) expected from the settings with the first coefficient found; None when unknown."""
+    alpha = _expected_alpha(vctx, physics_spec)
     if not alpha or alpha < 0.0:
         return None
     law, kind = VanDerWaals(alpha, values['retardation_length']), values['filling']
@@ -678,8 +839,14 @@ def _expected_film(vctx, physics_spec, values):
             deficit = pressure_deficit(values['pressure_ratio'], values['temperature'])
         elif kind == RESERVOIR_HEIGHT:
             deficit = reservoir_deficit(values['reservoir_height'], values['gravity'])
-        else:
+        elif kind == GAS_PRESSURE:
+            deficit = gas_deficit(values['gas_pressure'], values['temperature'])
+        elif kind == HELIUM_DOSE:
+            return _expected_dose(values, alpha).thickness, law
+        elif kind == VOLUME:                   # the coated area is known to the run only
             return None
+        else:
+            raise NotImplementedError(f'superfluid film: no expected thickness for the filling {kind!r}')
         return float(law.equilibrium_thickness(deficit)), law
     except ValueError:                         # refused at its setting
         return None
