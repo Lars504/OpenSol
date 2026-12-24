@@ -23,8 +23,8 @@ from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, DAMPIN
                                 _expected_film, coated_area, enabled, film_fields, helium_state, study_values,
                                 wanted_resonances)
 from .laws import dispersion_omega
-from .definition_vortices import (CLUSTER_FEATURE, FEATURES as VORTEX_RESULTS, FLOW_FEATURES, MOTION_FEATURE,
-                                  SPLITTING_FEATURE, VORTEX_FEATURE, flow_sources)
+from .definition_vortices import (FEATURES as VORTEX_RESULTS, FLOW_FEATURES, MOTION_FEATURE, PIN_TABLE_FEATURE,
+                                  SPLITTING_FEATURE, SURFACE_PIN_FEATURE, flow_sources, moves_vortices)
 from .modes import EXTRA_PAIRS
 from .nonlinear import STEPS_PER_PERIOD, WAVE_ELEMENTS
 from .renderer import STATE_FIELD_NAMES
@@ -119,7 +119,8 @@ def _damped(context) -> bool:
 
 def _flowing(context) -> bool:
     """A feature that makes the film's vortices.FilmVortices (also a table of a film without any)."""
-    return bool(enabled(context.physics_spec, *FLOW_FEATURES, *(feature.name for feature in VORTEX_RESULTS)))
+    return bool(enabled(context.physics_spec, *FLOW_FEATURES, MOTION_FEATURE, SURFACE_PIN_FEATURE, PIN_TABLE_FEATURE,
+                        *(feature.name for feature in VORTEX_RESULTS)))
 
 
 def _ring_flow(context) -> bool:
@@ -132,8 +133,7 @@ def _flow_solves(context) -> float:
     count = 1.0
     if enabled(context.physics_spec, SPLITTING_FEATURE):
         count += flow_sources(context.physics_spec)
-    if (enabled(context.physics_spec, MOTION_FEATURE)
-            and enabled(context.physics_spec, VORTEX_FEATURE, CLUSTER_FEATURE)):
+    if moves_vortices(context.physics_spec):
         count += _MOTION_SOLVES_GUESS
     return count
 

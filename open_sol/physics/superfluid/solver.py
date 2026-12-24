@@ -776,6 +776,7 @@ class SuperfluidFilmBase(PhysicsSolver):
                 'label': None if shown is None else shown.label,
                 'resonance': None if shown is None else shown.resonance, 'profile': self._profile,
                 'temperature': None if shown is None else shown.temperature,
+                'vortices': None if self.vortices is None else self.vortices.solution_state(),
                 'time_stepper': None if self.time_stepper is None else self.time_stepper.solution_state()}
 
     def restore_solution(self, state) -> None:
@@ -784,6 +785,8 @@ class SuperfluidFilmBase(PhysicsSolver):
                 self._driven.release()
             self._film = self._driven = None
             self._profile, self._last_thickness = state['profile'], state['profile'].thickness
+        if self.vortices is not None:
+            self.vortices.restore_solution(state['vortices'])
         if self.time_stepper is not None:
             self.time_stepper.restore_solution(state['time_stepper'])
         self.shown = (None if state['eta'] is None else

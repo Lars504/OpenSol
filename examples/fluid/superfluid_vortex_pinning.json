@@ -1,0 +1,71 @@
+{
+  "title": "A current tears a vortex off its pin and carries it to the next one (superfluid_film)",
+  "description": "A vortex in a helium film sits on a rough spot. The flow around a hole pulls at it. With enough flow it comes off, drifts around the hole and gets stuck on a second spot.\n\n### Model\n- A film of `d_film` = 10 nm on a silica ring: outer radius `R_disk` = 20 um, hole of `R_hole` = 2.5 um, seen from above.\n- `current`: helium that flows around the hole for ever, `N_hole` quanta of h / m_4 = 9.97e-8 m^2/s. The study sweeps `N_hole` from 4 to 9.\n- `start`: a pinning site 10 um from the middle, much smaller than a mesh element. It holds one counter-clockwise vortex and lets go when the superflow there is faster than `v_start` = 10.5 mm/s.\n- `stop`: an empty, stronger and wider site a third of a turn further on (`v_stop` = 20 mm/s).\n- `path` follows the vortex for `t_run` = 4 ms, without friction. A site grips a vortex that comes within its radius.\n- **The strengths of the sites are illustrations**, not measured values.\n\n### Physics\n- A vortex has no mass of its own here: it drifts with the superflow. On a site the flow pulls it sideways (Magnus force) with rho_s d (h / m_4) v, d being the film thickness.\n- The site pulls back with at most 8 U / (3 sqrt(3) b), where U is its depth and b its radius. The ratio of the two is the load: above 1 the vortex comes off.\n- The speed at the site is that of the current plus that of the mirror images of the vortex in both edges, for r = 10 um: v = h / (2 pi m_4 r) (N + r^2 / (R_disk^2 - r^2) - R_hole^2 / (r^2 - R_hole^2)).\n\n### Sweep tab\n\n| Value | Meaning | What to look at |\n|---|---|---|\n| `load_start` | flow at `start` over its critical velocity, before the vortex moves | crosses 1 between 6 and 7 quanta; formula dashed, expected within 1e-2 |\n| `x_end`, `y_end` | place of the vortex at the end | at `start` (32, 22) um up to 6 quanta, at `stop` (17, 30.7) um from 7 on |\n| `heat_lost` | energy the vortex gives off when it is caught | 0 up to 6 quanta |\n\n### Curves & tables tab\n- `path`: x_1 and y_1 are flat while the vortex is held. From 7 quanta on they follow a circle for 1.4 to 1.8 ms, then they are flat again. `pinned` is 0 on the way. `events` lists the release and the capture.\n- `energy_balance` stays constant: energy of flow and pins plus what was given off.\n- `pins`: one row per site and per edge. `barrier_over_kt` tells how safely heat leaves the vortex in place; the barrier shrinks to 0 as the load reaches 1.\n\n### Field tab\n`film_velocity_background` is the speed of the steady flow with the vortex still on `start`.\n\n### Notes\n- The vortex leaves `start` on a circle about 0.2 um wider: the energy it needed to get out comes from the flow. `stop` is 0.5 um wide and catches it all the same. Make `b_stop` smaller than that and the vortex passes.\n- Set `friction` of `path` above 0 to let the vortex spiral outwards, away from the current.\n- Set `release_velocity` of `path` to let the hole lose its current vortex by vortex.\n- Give `path` no site but a `surface_pinning` feature for a surface that is rough everywhere.\n- Heat does not lift vortices out in this model; the table only reports the barrier.",
+  "version": 2,
+  "parameters": [
+    {"name": "R_disk", "expression": "20*um", "description": "outer radius of the film [m]"},
+    {"name": "R_hole", "expression": "2.5*um", "description": "radius of the hole [m]"},
+    {"name": "d_film", "expression": "10*nm", "description": "thickness of the helium film [m]"},
+    {"name": "N_hole", "expression": 7, "description": "quanta of the current around the hole; swept"},
+    {"name": "r_pin", "expression": "10*um", "description": "distance of both sites from the middle [m]"},
+    {"name": "b_start", "expression": "0.3*um", "description": "radius of the first site [m]"},
+    {"name": "v_start", "expression": 0.0105, "description": "critical velocity of the first site [m/s]; illustrative"},
+    {"name": "b_stop", "expression": "0.5*um", "description": "radius of the second site [m]"},
+    {"name": "v_stop", "expression": 0.02, "description": "critical velocity of the second site [m/s]; illustrative"},
+    {"name": "t_run", "expression": 4e-3, "description": "time over which the vortex is followed [s]"},
+    {"name": "alpha_si", "expression": 2.6e-24, "description": "van der Waals coefficient of silica [m^5/s^2]"},
+    {"name": "rho_he", "expression": 145.12, "description": "density of liquid helium [kg/m^3]"},
+    {"name": "sigma_he", "expression": 3.471e-4, "description": "surface tension of liquid helium [N/m]"},
+    {"name": "m_he", "expression": 6.6464731e-27, "description": "mass of a helium-4 atom [kg]"},
+    {"name": "v_ref", "expression": "h_const/(2*pi*m_he*r_pin)*(N_hole + r_pin**2/(R_disk**2 - r_pin**2) - R_hole**2/(r_pin**2 - R_hole**2))", "description": "analytic superflow at the first site [m/s]"},
+    {"name": "load_ref", "expression": "v_ref/v_start", "description": "analytic load of the first site"},
+    {"name": "W_box", "expression": "2.2*R_disk", "description": "side of the drawing [m]"}
+  ],
+  "domain": {"size_x": "W_box", "size_y": "W_box"},
+  "geometry": [
+    {"name": "plate", "kind": "circle", "params": {"cx": "W_box/2", "cy": "W_box/2", "r": "R_disk"}},
+    {"name": "cut", "kind": "circle", "params": {"cx": "W_box/2", "cy": "W_box/2", "r": "R_hole"}},
+    {"name": "ring", "kind": "difference", "params": {"base": "plate", "subtract": ["cut"]}},
+    {"name": "start_place", "kind": "point", "params": {"x": "W_box/2 + r_pin", "y": "W_box/2"}},
+    {"name": "stop_place", "kind": "point", "params": {"x": "W_box/2 - r_pin/2", "y": "W_box/2 + sqrt(3)/2*r_pin"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "silica", "library": "silica", "properties": {}, "dispersion": null, "selection": ["ring"]}
+  ],
+  "physics": [
+    {
+      "name": "film",
+      "type": "superfluid_film",
+      "settings": {"helium_properties": "typed", "helium_density": "rho_he", "helium_surface_tension": "sigma_he",
+                   "superfluid_fraction": 1.0, "gravity": 0.0, "mean_thickness": "d_film"},
+      "features": [
+        {"name": "coating", "type": "film", "selection": ["ring"], "params": {"alpha_vdw": "alpha_si"}, "enabled": true},
+        {"name": "current", "type": "persistent_current", "selection": [],
+         "params": {"positions": [["W_box/2", "W_box/2"]], "quantum_number": "N_hole"}, "enabled": true},
+        {"name": "start", "type": "pin_site", "selection": ["start_place"],
+         "params": {"radius": "b_start", "critical_velocity": "v_start", "occupied_quanta": 1}, "enabled": true},
+        {"name": "stop", "type": "pin_site", "selection": ["stop_place"],
+         "params": {"radius": "b_stop", "critical_velocity": "v_stop"}, "enabled": true},
+        {"name": "path", "type": "vortex_motion", "selection": [], "params": {"duration": "t_run", "samples": 200},
+         "enabled": true},
+        {"name": "pins", "type": "pin_table", "selection": [], "params": {}, "enabled": true},
+        {"name": "flow", "type": "flow_table", "selection": [], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "R_disk/12"}],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["film.film_velocity_background"],
+            "sweep": {"parameter": "N_hole", "values": [4, 5, 6, 7, 8, 9]}},
+  "derived_values": [
+    {"name": "load_start", "expression": "load", "selection": [], "operation": "at", "source": "film.pins", "at": 0,
+     "reference": "load_ref", "tolerance": 1e-2},
+    {"name": "x_end", "expression": "x_1", "selection": [], "operation": "last", "source": "film.path"},
+    {"name": "y_end", "expression": "y_1", "selection": [], "operation": "last", "source": "film.path"},
+    {"name": "heat_lost", "expression": "capture_loss", "selection": [], "operation": "last", "source": "film.path"}
+  ],
+  "analytic_curves": []
+}

@@ -17,8 +17,10 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
   (`solver.film_heat`: what features and the heat coupling give); `definition_thermal.py`, `selftests_thermal.py`; the
   coupling is `coupling/definitions_superfluid.py`.
 - `vortex_flow.py` stream function of vortices and hole currents on a planar film (`FilmEdges`, `FilmFlow`), closed form
-  around an axis (`RingFlow`); `vortex_motion.py` point-vortex dynamics; `vortices.py` `FilmVortices` (`solver.vortices`:
-  sources, coupling to the film, totals, splitting); `definition_vortices.py`, `selftests_vortices.py`.
+  around an axis (`RingFlow`); `vortex_motion.py` point-vortex dynamics, release from holes and edges; `vortex_pinning.py`
+  pins without any mesh (sites, rough surface, the rules of capture and release); `vortices.py` `FilmVortices`
+  (`solver.vortices`: sources, pins on the film at rest, coupling to the film, totals, splitting, snapshots);
+  `definition_vortices.py`, `selftests_vortices.py`, `selftests_pinning.py`.
 - `optics.py`, `optics_bor.py`, `optics_3d.py`: surface samples of an optical resonance, pull, coupling, optical potential.
 - `optomechanics.py` where light meets the waves (`FilmOptomechanicalCoupling`, `OpticalDeformation`, `film_mode_weights`);
   `definition_optomechanics.py`, `selftests_optomechanics.py`.
@@ -111,6 +113,21 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
 - Film edges, a `held_edge` too, and the cut line of a half drawing are walls for the steady flow.
 - Vortices move through `vortex_motion` only: as time participant of a film stepped in time (the film at rest keeps the dent
   of the first arrangement), or over a `duration` on the film at rest; the waves of the study then still see the drawn places.
+- A thin or thick region that the mesh resolves needs no pin: the flow energy depends on the local thickness. `pin_site` is for
+  places far smaller than an element. A hole filled with helium is thick film, it pushes vortices out and holds no
+  `hole_quanta`; only a hole of the film does.
+- A thickness step narrower than an element makes the drift of a vortex within about two elements of it wrong (20 % seen): keep
+  vortices and sites four elements away or refine there.
+- Pins: `VortexArray.held` is `FREE`, the number of a site or `SURFACE`; a held vortex sits at the centre of its site and is an
+  ordinary source for flow, splitting and energy. State changes happen between accepted steps, never inside one.
+  `FilmVortices._sites` holds the pins as given, `_pin_sites` with depths [J] from the film at rest (made again with the film).
+- One `Pinning` per moving `VortexArray`: it keeps the ledger of energies and the random generator. `motion.reset()`
+  starts both anew (every `trajectories`, a run in time that begins again). A new film at rest only changes its `sites`.
+- The number of vortices can grow (release from holes, nucleation): histories are padded with NaN, `numbers` never repeat.
+- `solution_state` of the film copies the vortices, pins and history: the mover works in place. New state of a mover or pin
+  must join it, else a run resumed from a snapshot differs silently.
+- Whether vortices move decides what a run solves: ask `definition_vortices.moves_vortices` (a vortex_motion alone does not).
+- Holes of an array cannot be selected one by one: `persistent_current` takes positions, one point per hole.
 
 ## Extending the types (topics)
 A topic is a runtime module plus `definition_<topic>.py`, added to `definition_topics.TOPICS` (its header lists the optional
@@ -180,7 +197,10 @@ values when called, never at registration.
   waves; `quantum_noise` in 3D (em_fdfd_3d has no cavity_drive); optics of planar films.
 - Vortices on faces of 3D solids (the stream function is written for the drawing plane and for outlines; the features are in
   `NOT_ON_SURFACES`) and on 1D films; single vortices off the axis of an outline (only their mean flow around it: no motion,
-  no mixing of azimuthal orders); pinning sites, creation of vortices, the sound a moving vortex sends out.
+  no mixing of azimuthal orders); pins on outlines and faces.
+- Vortices: pairs that appear inside the film, creep of held vortices by heat (the pin table shows depth and barrier over
+  k_B T), damping of waves by held vortices (`shaking_loss` reports it), the sound a moving vortex sends out (`capture_loss`
+  stands for it at a site), a generator of random sites, the 1 / r^2 tail of a thick disk smaller than the mesh.
 - Finite heights: azimuthal order >= 1 in time (planar type instead), odd symmetry at a `held_edge` (it acts as a reservoir),
   shifts between two different waves (cross-Kerr), shifts with damping or flow, a dry spot that opens and closes, moving
   contact lines.

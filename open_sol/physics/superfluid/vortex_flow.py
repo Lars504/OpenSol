@@ -30,6 +30,14 @@ and RingFlow (the part of such a flow that is uniform around the axis, on an out
 # the local superfluid velocity without the vortex's own circular flow, plus a drift along lines of constant thickness.
 # Angular momentum about any point: L = int D (x x v0)_z = -2 int psi dA - 2 sum_h c_h A_h (A_h: area of hole h), as the
 # total momentum int D v0 of a flow inside closed edges is 0.
+#
+# Speed along an edge line. With t along the line, the film on its left, n = -z x t out of the film: t . v0 = (1/D) d
+# psi / dn, and the equation above tested with the basis function w_j of an edge dof gives its mean weighted with w_j,
+#   int w_j t . v0 dl = int (1/D) grad rho . grad w_j + sum_p c_p int [..] . grad w_j
+#                     + sum_p (kappa n_p / (2 pi)) int w_j (d ln r_p / dn) dl,  n_p = n_i of a vortex, -n_i of the image.
+# The first two are the residual of the solve in the rows it leaves out; divided by int w_j (Lobatto rule) and
+# averaged over an edge they give the speed there more evenly than the one-sided gradient of rho, and their sum over a
+# line is exactly its circulation. The logarithms are read at the middle of the edge.
 from dataclasses import dataclass
 
 import numpy as np
@@ -37,6 +45,7 @@ import numpy as np
 from .laws import CIRCULATION_QUANTUM
 
 UNIFORM_TOLERANCE = 1e-6       # relative variation of D below which the film counts as uniform
+_EDGE_MIDDLES = np.array([[0.5, 0.5], [0.0, 0.5], [0.5, 0.0]])      # reference points, local edge k opposite corner k
 EDGE_SEGMENTS = 8              # straight pieces per curved mesh edge in distance and inside tests
 MIN_IMAGE_STRETCH = 0.05       # 1 - distance x curvature below this: the image lies far away and is left out
 IMAGE_CLEARANCE = 0.5          # an image closer to the film than this x its distance to the mirroring edge is left out
@@ -59,7 +68,9 @@ def _cross(first, second) -> np.ndarray:
 class FilmEdges:
     """The closed edge lines ("loops") of a planar FilmSpace, every film part with one outer loop. edges (k,) mesh edges
     sorted by loop; loop_of_edge (k,); areas (loops,) [m^2] enclosed, > 0 outer, < 0 holes; holes (h,) loop numbers;
-    hole_of_loop (loops,): position in holes, -1 for an outer loop; dofs: per loop its film dofs."""
+    hole_of_loop (loops,): position in holes, -1 for an outer loop; dofs: per loop its film dofs. Along the edges in the
+    same order: rim_elements (k,) film element beside each edge, rim_reference (k, 2) and rim_points (k, 2) [m] its
+    middle there and in the drawing, rim_tangents (k, 2) unit vectors with the film on the left."""
 
     def __init__(self, space, name='superfluid film'):
         import scipy.sparse
@@ -93,6 +104,7 @@ class FilmEdges:
         first, middle, last = ends[:, 0], ends[:, 1], ends[:, 2]
         pieces = 0.5 * _cross(first, last) + (2.0 / 3.0) * _cross(middle - 0.5 * (first + last), last - first)
         self.areas = np.bincount(self.loop_of_edge, weights=pieces, minlength=self.n_loops)
+        self._describe_rims(beside, local, forward)
         self.curved = (mesh.edge_curve[self.edges] >= 0) & (dofs.geometry_order == 2)
         count = EDGE_SEGMENTS if self.curved.any() else 1
         points = along(np.linspace(0.0, 1.0, count + 1))
@@ -113,6 +125,34 @@ class FilmEdges:
         if (outer != 1).any():
             raise ValueError(f'{name}: film part {int(np.argmax(outer != 1)) + 1} has {int(outer[outer != 1][0])} outer '
                              'edge lines, expected one (does the drawn film touch itself at a corner?)')
+
+    def _describe_rims(self, beside, local, forward) -> None:
+        from ...fem.elements import edge_geometry
+        dofs, count = self.space.dofs, len(self.edges)
+        points, lengths, tangents = edge_geometry(self.mesh, self.edges, np.array([0.0, 0.5, 1.0]), dofs.geometry_order)
+        self.rim_elements = dofs.element_position[beside].astype(np.int64)
+        self.rim_reference, self.rim_points = _EDGE_MIDDLES[local], points[:, 1]
+        self.rim_tangents = np.where(forward[:, None], 1.0, -1.0) * tangents[:, 1]
+        own, rows = self.space.element_dofs[self.rim_elements], np.arange(count)
+        rim_dofs, share = [own[rows, (local + 1) % 3], own[rows, (local + 2) % 3]], [0.5, 0.5]
+        if self.space.order == 2:                                    # Lobatto: 1/6, 4/6, 1/6 of the edge
+            ends, middle = 0.5 * (lengths[:, 0] + lengths[:, 2]) / 6.0, 4.0 * lengths[:, 1] / 6.0
+            rim_dofs, share = rim_dofs + [own[rows, 3 + local]], share + [1.0]
+            weights = np.stack([ends, ends, middle], axis=1)
+        else:
+            weights = np.stack([0.5 * lengths[:, 1]] * 2, axis=1)
+        self._rim_dofs, self._rim_share = np.stack(rim_dofs, axis=1), np.array(share)            # (k, 3) or (k, 2)
+        around = np.bincount(self._rim_dofs.ravel(), weights.ravel(), minlength=self.space.n_dofs)
+        self._rim_lengths = around[self._rim_dofs] @ self._rim_share
+
+    def rim_means(self, residual) -> np.ndarray:
+        """(k,) mean over each edge of a density whose integrals with the basis functions are residual (n_dofs,)."""
+        return np.asarray(residual)[self._rim_dofs] @ self._rim_share / self._rim_lengths
+
+    def rim_fastest(self, along) -> np.ndarray:
+        """(loops,) edge with the largest |along| (k,) of each loop."""
+        order = np.lexsort((-np.abs(along), self.loop_of_edge))
+        return order[np.searchsorted(self.loop_of_edge, np.arange(self.n_loops))]
 
     @property
     def hole_areas(self) -> np.ndarray:
@@ -243,6 +283,7 @@ class FlowSolution:
     owners: np.ndarray            # (p,) vortex each source belongs to
     elements: np.ndarray          # (n,) film element of each vortex
     reference: np.ndarray         # (n, 2)
+    load: np.ndarray              # (n_dofs,) the sum over the sources of the equation for rho
 
     def _at_quadrature(self, cores) -> tuple:
         flow = self.flow
@@ -286,6 +327,17 @@ class FlowSolution:
                  * self.quanta[:, None] * slope / thickness[:, None])
         return turned(slope_psi / thickness[:, None] + drift)
 
+    def velocity_at(self, points, elements, reference) -> np.ndarray:
+        """(n, 2) v0 [m/s] of the whole flow at points (n, 2) [m] in film elements (n,), reference coordinates (n, 2)
+        (FilmEdges.locate); no core: not at a vortex."""
+        flow = self.flow
+        thickness, slope = flow.at_points(elements, reference)
+        values, gradients = _logarithms(points, self.sources, self.coefficients, flow.length, np.zeros(len(self.sources)))
+        root = np.sqrt(thickness)[:, None]
+        slope_psi = (flow.interpolate(flow.nodal_slope(self.rest), elements, reference) + root * gradients
+                     + values[:, None] * slope / (2.0 * root))
+        return turned(slope_psi / thickness[:, None])
+
     def energy(self, core_radius) -> float:
         """Kinetic energy [J] of the flow outside hollow cores of radius a0 [m]."""
         flow = self.flow
@@ -295,6 +347,28 @@ class FlowSolution:
         own = CIRCULATION_QUANTUM * self.quanta * thickness / _TWO_PI * np.log(core_radius / flow.length)
         return float(-0.5 * (self.constants @ self.circulations)
                      - 0.5 * CIRCULATION_QUANTUM * (self.quanta @ (own + regular)))
+
+    def rim_flow(self, wave_slope=None) -> np.ndarray:
+        """(k,) [m/s] speed along every edge of the edge lines (FilmEdges.edges) at its middle, > 0 with the film on the
+        left (outer lines: counter-clockwise, holes: clockwise). wave_slope (k, 2) [m/s]: further velocity there. A
+        vortex much closer to an edge than the edge is long passes faster below its own place than this shows."""
+        flow = self.flow
+        edges = flow.edges
+        along = edges.rim_means(flow.stiffness @ self.rest - self.load)
+        if len(self.sources):
+            turns = self.quanta[self.owners]
+            turns[len(self.quanta):] *= -1.0                                                    # images
+            swirl = _logarithms(edges.rim_points, self.sources, CIRCULATION_QUANTUM / _TWO_PI * turns, flow.length,
+                                np.zeros(len(self.sources)))[1]
+            along = along - (swirl * turned(edges.rim_tangents)).sum(axis=1)
+        return along if wave_slope is None else along + (wave_slope * edges.rim_tangents).sum(axis=1)
+
+    def rim_speeds(self, wave_slope=None) -> tuple:
+        """(largest speed along each edge line (loops,) [m/s], the middle of the edge where it flows (loops, 2) [m],
+        sign (loops,) of the flow against the direction with the film on the left): rim_flow."""
+        along = self.rim_flow(wave_slope)
+        fastest = self.flow.edges.rim_fastest(along)
+        return np.abs(along[fastest]), self.flow.edges.rim_points[fastest], np.sign(along[fastest])
 
     def angular_momentum(self) -> float:
         """L_z [kg m^2/s], the same about every point."""
@@ -418,7 +492,7 @@ class FilmFlow:
         solution = self._factor.solve_host(rhs)
         self.n_solves += 1
         return FlowSolution(self, positions, quanta, circulations, solution[self.n_free:],
-                            self._spread @ solution + fixed, sources, coefficients, owners, elements, reference)
+                            self._spread @ solution + fixed, sources, coefficients, owners, elements, reference, load)
 
     def _slope_load(self, sources, coefficients, roots) -> np.ndarray:
         """-sum_p c_p int [(D^-1/2 - D_p^-1/2) grad ln r_p - ln(r_p / l) grad D^-1/2] . grad w dA."""

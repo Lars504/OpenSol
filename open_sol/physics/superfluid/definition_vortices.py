@@ -1,6 +1,7 @@
-"""The vortex features of the superfluid film types: vortices, random clusters, persistent currents, their tables, the
-splitting of waves that run with and against the flow, and the motion of vortices."""
-# Runtime: vortices.FilmVortices (one per film solver, made by the first of these features), vortex_flow, vortex_motion.
+"""The vortex features of the superfluid film types: vortices, random clusters, persistent currents, pins that hold
+vortices, their tables, the splitting of waves that run with and against the flow, and the motion of vortices."""
+# Runtime: vortices.FilmVortices (one per film solver, made by the first of these features), vortex_flow, vortex_motion,
+# vortex_pinning.
 # A stream function needs a surface that unrolls onto the drawing plane or a flow uniform around an axis: no feature of
 # this module exists for the 3D type (NOT_ON_SURFACES), and none for 1D models (grids: triangles only).
 import math
@@ -10,18 +11,22 @@ import numpy as np
 from ...core.constants import TRIANGLE_MESH
 from ...core.solver_base import ResultNotSolved
 from ...model.definition_helpers import validate_points_inside
-from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path
+from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path, resolve_values
 from .definition_common import AXISYMMETRIC_TYPE_NAME, EIGEN_STUDIES, SURFACE_TYPE_NAME, enabled
 from .laws import CIRCULATION_QUANTUM
 
 VORTEX_FEATURE, CLUSTER_FEATURE, CURRENT_FEATURE = 'vortex', 'vortex_cluster', 'persistent_current'
 SPREAD_FEATURE, MOTION_FEATURE = 'spread_vortices', 'vortex_motion'
 SPLITTING_FEATURE, VORTEX_TABLE_FEATURE, FLOW_TABLE_FEATURE = 'vortex_splitting', 'vortex_table', 'flow_table'
-FLOW_FEATURES = (VORTEX_FEATURE, CLUSTER_FEATURE, CURRENT_FEATURE, SPREAD_FEATURE)      # those that make a flow
+PIN_FEATURE, SURFACE_PIN_FEATURE, PIN_TABLE_FEATURE = 'pin_site', 'surface_pinning', 'pin_table'
+# those that make a flow (a pin with a vortex on it; an empty one still makes the film's FilmVortices, estimated alike)
+FLOW_FEATURES = (VORTEX_FEATURE, CLUSTER_FEATURE, CURRENT_FEATURE, SPREAD_FEATURE, PIN_FEATURE)
 CORE_RADIUS = 1e-10            # = vortices.CORE_RADIUS (source there); the runtime modules load with the solver only
 COUNTER_CLOCKWISE, CLOCKWISE, MIXED = 'counter_clockwise', 'clockwise', 'mixed'
 _SIGNS = {COUNTER_CLOCKWISE: 1, CLOCKWISE: -1, MIXED: 0}
-MAX_TRACKS = 50                # vortices whose paths the motion result lists
+AT_RADIUS, NEVER = 'at_radius', 'never'                        # vortex_motion.capture
+STRENGTHS = ('depth', 'thickness_change', 'critical_velocity')  # pin_site: exactly one is given
+MAX_TRACKS = 50                # vortices whose paths, and holes whose quanta, the motion result lists
 _GRIDS = (TRIANGLE_MESH,)
 
 
@@ -31,11 +36,37 @@ def _vortices(solver):
 
 
 # ---- apply ----
-def _apply_vortex(ctx, solver, feature_spec, values, selection):
+def _places(ctx, feature_spec, values, selection) -> list:
+    """(x, y) [m] of the selected points, then of the typed rows."""
     places = [ctx.point(name) for name in selection.objects] + [tuple(row) for row in values['positions'] or ()]
     if not places:
-        raise ValueError(f"vortex '{feature_spec.name}': select point objects or type positions")
+        raise ValueError(f"{feature_spec.type} '{feature_spec.name}': select point objects or type positions")
+    return places
+
+
+def _apply_vortex(ctx, solver, feature_spec, values, selection):
+    places = _places(ctx, feature_spec, values, selection)
     _vortices(solver).add_vortices(feature_spec.name, places, [int(values['quantum_number'])] * len(places))
+    return None
+
+
+def _apply_pins(ctx, solver, feature_spec, values, selection):
+    given = [name for name in STRENGTHS if values[name] is not None]
+    if len(given) != 1:
+        raise ValueError(f"{PIN_FEATURE} '{feature_spec.name}': {_strength_text(given)}")
+    _vortices(solver).add_pins(feature_spec.name, _places(ctx, feature_spec, values, selection), radius=values['radius'],
+                               strength=(given[0], float(values[given[0]])), capture_radius=values['capture_radius'],
+                               quanta=int(values['occupied_quanta']))
+    return None
+
+
+def _strength_text(given) -> str:
+    return (f"needs exactly one of {', '.join(STRENGTHS)}, which say in different ways how strongly it holds a vortex; "
+            f"given: {', '.join(given) or 'none'}")
+
+
+def _apply_surface_pinning(ctx, solver, feature_spec, values, selection):
+    _vortices(solver).set_surface_pinning(feature_spec.name, values['critical_velocity'], values['mean_free_path'])
     return None
 
 
@@ -47,8 +78,41 @@ def _apply_cluster(ctx, solver, feature_spec, values, selection):
 
 
 def _apply_hole_current(ctx, solver, feature_spec, values, selection):
-    _vortices(solver).add_hole_current(feature_spec.name, ctx.domain_mask(selection.entities), values['quantum_number'])
+    name, vortices = feature_spec.name, _vortices(solver)
+    problem = _hole_marks_text(bool(selection.entities), values)
+    if problem:
+        raise ValueError(f"{CURRENT_FEATURE} '{name}': {problem}")
+    if values['positions']:
+        vortices.add_hole_currents_at(name, values['positions'], _quanta_per_hole(values))
+    else:
+        vortices.add_hole_current(name, ctx.domain_mask(selection.entities), values['quantum_number'])
     return None
+
+
+def _quanta_per_hole(values) -> list:
+    """Quantum number of every row of positions."""
+    listed = values['quantum_numbers']
+    return [int(values['quantum_number'])] * len(values['positions']) if listed is None else [int(own) for own in listed]
+
+
+def _hole_marks_text(selected, values) -> str:
+    """What is wrong with the marks and quantum numbers of a persistent_current of a planar film; '' for nothing."""
+    positions, listed = values['positions'] or (), values['quantum_numbers']
+    if selected and positions:
+        return ('is marked twice, by an object and by positions: use one of them (a second feature for further holes)')
+    if not selected and not positions:
+        return ('marks no hole: select an object that lies in the hole, or type positions, one point in each hole')
+    if listed is None:
+        return ('quantum_number is 0, which is no flow: use 1, -1, .. or disable the feature'
+                if values['quantum_number'] == 0 else '')
+    if not positions:
+        return 'quantum_numbers belongs to typed positions: use quantum_number for the hole of the selected object'
+    if len(listed) != len(positions):
+        return (f'quantum_numbers has {len(listed)} entries for {len(positions)} positions: give one per row, or leave it '
+                'empty for quantum_number in every hole')
+    if any(own != round(own) for own in listed):
+        return 'quantum_numbers must be whole numbers: a circulation is a multiple of h / m_4'
+    return '' if any(listed) else 'every entry of quantum_numbers is 0, which is no flow: disable the feature'
 
 
 def _apply_ring_current(ctx, solver, feature_spec, values, selection):
@@ -114,7 +178,10 @@ def _apply_motion(ctx, solver, feature_spec, values, selection):
     from .vortex_motion import VortexMotion
     vortices = _vortices(solver)
     vortices.set_motion(VortexMotion(values['friction'], values['transverse_friction'], values['core_radius'],
-                                     values['capture_distance'], name=solver.label))
+                                     values['capture_distance'], name=solver.label,
+                                     release_velocity=values['release_velocity'],
+                                     edge_nucleation=values['edge_nucleation']),
+                        capture=values['capture'] == AT_RADIUS, seed=values['seed'])
     solver.add_time_participant(feature_spec.name, vortices)
     return _Motion(values['duration'], values['samples'])
 
@@ -123,10 +190,16 @@ def _apply_motion(ctx, solver, feature_spec, values, selection):
 _SPLITTING_COLUMNS = (('resonance_at_rest', '1'), ('frequency_at_rest', 'Hz'), ('source', '1'), ('number', '1'),
                       ('x', 'm'), ('y', 'm'), ('quantum_number', '1'), ('splitting_at_rest', 'Hz'),
                       ('first_order_splitting', 'Hz'), ('solved_splitting', 'Hz'))
+_LEDGER_SERIES = (('friction_loss', 'friction_loss'), ('capture_loss', 'capture_loss'), ('removal_loss', 'removal_loss'),
+                  ('release_work', 'release_work'), ('wave_work', 'work'), ('shaking_loss', 'shaking_loss'))
 _VORTEX_COLUMNS = (('source', '1'), ('number', '1'), ('x', 'm'), ('y', 'm'), ('quantum_number', '1'),
                    ('velocity_x', 'm/s'), ('velocity_y', 'm/s'), ('edge_distance', 'm'))
 _FLOW_COLUMNS = (('kinetic_energy', 'J'), ('angular_momentum', 'kg m^2/s'), ('circulation', 'm^2/s'),
                  ('circulation_quanta', '1'), ('largest_speed', 'm/s'), ('largest_speed_over_third_sound', '1'))
+_PIN_COLUMNS = (('place', '1'), ('number', '1'), ('feature', '1'), ('x', 'm'), ('y', 'm'), ('radius', 'm'), ('depth', 'J'),
+                ('depth_over_kt', '1'), ('critical_velocity', 'm/s'), ('orbit_frequency', 'Hz'), ('vortex', '1'),
+                ('quanta', '1'), ('speed', 'm/s'), ('load', '1'), ('displacement', 'm'), ('barrier', 'J'),
+                ('barrier_over_kt', '1'))
 
 
 def _table(columns, rows, **extra) -> dict:
@@ -147,7 +220,18 @@ def _require_solved(solver, feature_spec) -> None:
 
 def _vortex_table_result(session, solver, core_radius, feature_spec, options):
     _require_solved(solver, feature_spec)
-    return _table(_VORTEX_COLUMNS, solver.vortices.rows(core_radius))
+    vortices = solver.vortices
+    rows = vortices.rows(core_radius)
+    if not vortices.has_pins:
+        return _table(_VORTEX_COLUMNS, rows)
+    return _table((*_VORTEX_COLUMNS, ('state', '1')), [(*row, state) for row, state in zip(rows, vortices.states())])
+
+
+def _pin_table_result(session, solver, core_radius, feature_spec, options):
+    _require_solved(solver, feature_spec)
+    vortices = solver.vortices
+    return _table(_PIN_COLUMNS, vortices.pin_rows(core_radius),
+                  release_velocity=None if vortices.motion is None else vortices.motion.release_velocity)
 
 
 def _flow_table_result(session, solver, core_radius, feature_spec, options):
@@ -167,14 +251,27 @@ def _motion_result(session, solver, motion, feature_spec, options):
     series = {'vortices': np.array(history.numbers, dtype=np.float64), 'kinetic_energy': np.array(history.energies),
               'angular_momentum': np.array(history.momenta)}
     units = {'vortices': '1', 'kinetic_energy': 'J', 'angular_momentum': 'kg m^2/s'}
+    vortices, extra = solver.vortices, {}
+    if vortices.has_pins or vortices.motion.release_velocity is not None:
+        from .vortex_pinning import FREE
+        series['pinned'], units['pinned'] = (np.array(history.held) != FREE).sum(axis=1).astype(np.float64), '1'
+        energies = {'pin_energy': np.array(history.pin_energies),
+                    'total_energy': np.array(history.energies) + np.array(history.pin_energies),
+                    **{name: history.booked(booked) for name, booked in _LEDGER_SERIES}, 'energy_balance': history.balance()}
+        series.update(energies)
+        units.update(dict.fromkeys(energies, 'J'))
+        extra['events'] = [dict(event) for event in history.events]
+    quanta = np.array(history.hole_quanta, dtype=np.float64)                                    # (t, holes)
+    for hole in np.flatnonzero(quanta.any(axis=0))[:MAX_TRACKS]:
+        series[f'hole_quanta_{hole + 1}'], units[f'hole_quanta_{hole + 1}'] = quanta[:, hole], '1'
     shown = min(history.count, MAX_TRACKS)
     for number in range(shown):
         for axis, name in enumerate(('x', 'y')):
             series[f'{name}_{number + 1}'], units[f'{name}_{number + 1}'] = places[:, number, axis], 'm'
     return {'kind': 'xy', 'x': np.array(history.times), 'x_label': 'Time', 'x_unit': 's', 'y_label': 'vortex motion',
             'series': series, 'series_units': units, 'paths_left_out': history.count - shown,
-            'lost': [{'time': time, 'where': where, 'vortices': list(numbers)}
-                     for time, where, numbers in (history.lost or solver.vortices.present.lost)]}
+            'lost': [{'time': time, 'where': where, 'vortices': list(numbers)} for time, where, numbers in history.lost],
+            **extra}
 
 
 # ---- validation ----
@@ -186,21 +283,63 @@ def _validate_quantum_number(vctx, physics_spec, feature_spec, values):
     return []
 
 
+def _validate_positions(vctx, physics_spec, feature_spec, values):
+    """Typed positions inside the drawing."""
+    if vctx.domain_map is None:
+        return []
+    return [Issue('error', feature_path(physics_spec, feature_spec),
+                  f'the typed position ({x:.6g}, {y:.6g}) m lies outside the drawing')
+            for x, y in values['positions'] or () if not vctx.domain_map.contains(x, y)]
+
+
+def _validate_places(vctx, physics_spec, feature_spec, values):
+    """At least one place, selected or typed, and all of them inside the drawing."""
+    issues = validate_points_inside(vctx, physics_spec, feature_spec, values)
+    if not values['positions'] and not feature_spec.selection:
+        issues.append(Issue('error', feature_path(physics_spec, feature_spec),
+                            'has no place: select point objects on the film, or type positions'))
+    return issues + _validate_positions(vctx, physics_spec, feature_spec, values)
+
+
 def _validate_vortex(vctx, physics_spec, feature_spec, values):
     path = feature_path(physics_spec, feature_spec)
     issues = (_validate_quantum_number(vctx, physics_spec, feature_spec, values)
-              + validate_points_inside(vctx, physics_spec, feature_spec, values))
-    positions = [tuple(row) for row in values['positions'] or ()]
-    if not positions and not feature_spec.selection:
-        issues.append(Issue('error', path, 'has no place: select point objects on the film, or type positions'))
-    if vctx.domain_map is not None:
-        issues += [Issue('error', path, f'the typed position ({x:.6g}, {y:.6g}) m lies outside the drawing')
-                   for x, y in positions if not vctx.domain_map.contains(x, y)]
+              + _validate_places(vctx, physics_spec, feature_spec, values))
     if abs(values['quantum_number']) > 1:
         issues.append(Issue('info', path, 'a vortex of several quanta costs more energy than as many single ones and falls '
                                           'apart in a real film; only around a hole do several stay together '
                                           '(persistent_current)'))
     return issues
+
+
+def _validate_hole_current(vctx, physics_spec, feature_spec, values):
+    problem = _hole_marks_text(bool(feature_spec.selection), values)
+    issues = [Issue('error', feature_path(physics_spec, feature_spec), problem)] if problem else []
+    return issues + _validate_positions(vctx, physics_spec, feature_spec, values)
+
+
+def _validate_pins(vctx, physics_spec, feature_spec, values):
+    path = feature_path(physics_spec, feature_spec)
+    issues = _validate_places(vctx, physics_spec, feature_spec, values)
+    given = [name for name in STRENGTHS if values[name] is not None]
+    if len(given) != 1:
+        issues.append(Issue('error', path, _strength_text(given)))
+    elif values[given[0]] == 0.0:
+        issues.append(Issue('error', path, f'{given[0]} is 0: such a place holds nothing; remove or disable the feature'))
+    if values['radius'] <= CORE_RADIUS:
+        issues.append(Issue('error', path, f"radius {values['radius']:.3g} m is not larger than the vortex core "
+                                           f'({CORE_RADIUS:.3g} m): give the radius of the place, not that of the vortex'))
+    if values['capture_radius'] is not None and values['capture_radius'] > values['radius']:
+        issues.append(Issue('error', path, 'capture_radius is larger than radius: outside the radius the site has no force; '
+                                           'lower it or leave it empty'))
+    if _repels(values) and values['occupied_quanta']:
+        issues.append(Issue('error', path, 'pushes vortices away and cannot hold one: set occupied_quanta to 0, or make the '
+                                           'site attract (depth > 0, thickness_change < 0)'))
+    return issues
+
+
+def _repels(values) -> bool:
+    return (values['depth'] or 0.0) < 0.0 or (values['thickness_change'] or 0.0) > 0.0
 
 
 def _validate_cluster(vctx, physics_spec, feature_spec, values):
@@ -243,6 +382,59 @@ def _validate_motion(vctx, physics_spec, feature_spec, values):
     if not live and values['duration'] is None:
         issues.append(Issue('warning', path, f'the vortices stay where they are in a {vctx.study_type} study: give a duration '
                                              'to follow them over the film at rest, or run a time-dependent study'))
+    if values['edge_nucleation'] and values['release_velocity'] is None:
+        issues.append(Issue('error', path, 'edge_nucleation needs release_velocity, the speed along an edge at which vortices '
+                                           'appear: no value of a real edge is built in'))
+    return issues
+
+
+def _param(feature, name):
+    """Raw value of a parameter, None where it is not given."""
+    return feature.params.get(name) if isinstance(feature.params, dict) else None
+
+
+def _drawn_places(vctx, feature):
+    """(values, (n, 2) places [m]) of a feature with places; None when they do not resolve (reported there)."""
+    declared = next(entry for entry in FLAT_FEATURES if entry.name == feature.type)
+    try:
+        values = resolve_values(declared.params, feature.params, vctx.parameters)
+    except (ValueError, TypeError, AttributeError):
+        return None
+    shapes = [vctx.shapes.get(name) for name in vctx.objects(feature.selection)]
+    places = [(shape.values['x'], shape.values['y']) for shape in shapes if shape is not None and shape.kind == 'point']
+    return values, np.array(places + [tuple(row) for row in values['positions'] or ()], dtype=np.float64).reshape(-1, 2)
+
+
+def _validate_pinning(vctx, physics_spec, moving) -> list:
+    """Pins against the motion and the drawn vortices."""
+    issues, surfaces = [], enabled(physics_spec, SURFACE_PIN_FEATURE)
+    for feature in surfaces[1:]:
+        issues.append(Issue('error', feature_path(physics_spec, feature),
+                            f'a film has one {SURFACE_PIN_FEATURE} feature: remove or disable the others'))
+    pins = enabled(physics_spec, PIN_FEATURE)
+    if (pins or surfaces) and not moving:
+        text = ('' if not surfaces and any(_param(feature, 'occupied_quanta') for feature in pins)
+                and vctx.study_type != TIME_DEPENDENT_STUDY else
+                f"without a '{MOTION_FEATURE}' feature no vortex moves, so none is caught or torn off: add one")
+        if text:
+            level = 'warning' if vctx.study_type == TIME_DEPENDENT_STUDY else 'info'
+            issues += [Issue(level, feature_path(physics_spec, feature), text) for feature in (*pins, *surfaces)]
+    if not moving or (_param(moving[0], 'capture') or AT_RADIUS) == NEVER:
+        return issues
+    vortices = [(feature, found[1]) for feature in enabled(physics_spec, VORTEX_FEATURE)
+                if (found := _drawn_places(vctx, feature)) is not None and len(found[1])]
+    for feature in pins:
+        found = _drawn_places(vctx, feature)
+        if found is None or not len(found[1]) or _repels(found[0]):
+            continue
+        reach = found[0]['radius'] if found[0]['capture_radius'] is None else found[0]['capture_radius']
+        for vortex, places in vortices:
+            apart = np.linalg.norm(places[:, None] - found[1], axis=-1).min(axis=1)
+            near = int((apart < reach).sum())
+            if near:
+                issues.append(Issue('info', feature_path(physics_spec, vortex),
+                                    f"{near} of {len(places)} within the capture radius of '{feature.name}': held there "
+                                    'from the start, unless the flow is too fast'))
     return issues
 
 
@@ -254,9 +446,10 @@ def validate(vctx, physics_spec, values) -> list:
     for feature in moving[1:]:
         issues.append(Issue('error', feature_path(physics_spec, feature),
                             f'a film has one {MOTION_FEATURE} feature: remove or disable the others'))
-    if moving and not enabled(physics_spec, VORTEX_FEATURE, CLUSTER_FEATURE):
+    if moving and not moves_vortices(physics_spec):
         issues.append(Issue('error', feature_path(physics_spec, moving[0]),
                             f"there is no vortex to move: add a '{VORTEX_FEATURE}' or '{CLUSTER_FEATURE}' feature"))
+    issues += _validate_pinning(vctx, physics_spec, moving)
     for feature in enabled(physics_spec, SPLITTING_FEATURE):
         if physics_spec.type == AXISYMMETRIC_TYPE_NAME and not int(values['azimuthal_order']):
             issues.append(Issue('error', feature_path(physics_spec, feature),
@@ -285,6 +478,9 @@ _PART = Param('part', 'int', 1, label='Film part', min=1,
               help='Number of the connected film part, as in the film_table.',
               tip='Which piece of film, when the drawing holds several separate ones.')
 
+_POSITIONS = Param('positions', 'table', None, label='Positions', optional=True, columns=(('x', 'm'), ('y', 'm')),
+                   help='One site per row, besides the selected point objects.',
+                   tip='Places of the sites, if you do not draw them as points.')
 _CURRENT_TEXT = 'A flow that never stops around a hole of the film: '
 FLAT_FEATURES = (
     FeatureType(
@@ -325,14 +521,81 @@ FLAT_FEATURES = (
                     'point); sweep the seed for an average over arrangements.',
         apply=_apply_cluster, validate=_validate_cluster, grids=_GRIDS),
     FeatureType(
-        CURRENT_FEATURE, 'Persistent current', 'domain_condition', 'domain', max_entities=1, params=(_QUANTUM_NUMBER,),
-        summary=_CURRENT_TEXT + 'select an object that lies in the hole.',
+        CURRENT_FEATURE, 'Persistent current', 'domain_condition', 'domain', min_entities=0, max_entities=1,
+        params=(_QUANTUM_NUMBER,
+                Param('positions', 'table', None, label='Positions', optional=True, columns=(('x', 'm'), ('y', 'm')),
+                      help='Instead of an object: one point in each hole that has a current, for the holes of an array, whose '
+                           'copies cannot be selected one by one. A point on the film, in no hole, or two in the same hole '
+                           'are refused.',
+                      tip='Points that mark the holes, one in each, if you do not select an object.'),
+                Param('quantum_numbers', 'float_list', None, label='Quanta per hole', optional=True, min=-10000, max=10000,
+                      help='One whole number per row of positions (0: no current around that hole). Empty: quantum_number '
+                           'around every one.',
+                      tip='Different numbers of quanta for the holes in the list of positions.\n\nEmpty: the same for all.')),
+        summary=_CURRENT_TEXT + 'select an object that lies in the hole, or type a point in it.',
         description='The circulation around the hole that holds the selected object (an object without film, fully enclosed '
                     'by film) is quantum_number x h / m_4; holes without this feature have none. The object only marks the '
                     'hole and need not fill it. A shape subtracted by a difference is used up and cannot be selected: draw '
-                    'a copy of it, or any smaller object, in the hole. A vortex pinned in a hole or on a pedestal is such a '
-                    'current. One feature per hole.',
-        apply=_apply_hole_current, validate=_validate_quantum_number, grids=_GRIDS),
+                    'a copy of it, or any smaller object, in the hole, or type positions, which mark many holes at once. A '
+                    'vortex pinned in a hole or on a pedestal is such a current. A hole filled with helium is thick film, '
+                    'not a hole of the film: no current can be held around it. A hole keeps its quanta unless '
+                    'vortex_motion has a release_velocity or a vortex reaches it. One mark per hole.',
+        apply=_apply_hole_current, validate=_validate_hole_current, grids=_GRIDS),
+    FeatureType(
+        PIN_FEATURE, 'Pinning site', 'domain_condition', 'point', object_kinds=('point',), min_entities=0,
+        params=(_POSITIONS,
+                Param('radius', 'float', None, label='Radius', unit='m', min=0.0, min_exclusive=True,
+                      help='Distance b at which the force of the site ends. It may be far smaller than a mesh element; a '
+                           'thinner region that the mesh resolves needs no site, the flow follows its thickness anyway.',
+                      tip='Size of the pit or bump that holds the vortex. Set it to that of your surface.'),
+                Param('depth', 'float', None, label='Depth', unit='J', optional=True,
+                      help='Energy U that a vortex of one quantum gains at the centre; n quanta: n^2 U. < 0: the site pushes '
+                           'vortices away.', tip='How much energy it takes to pull a vortex out, in joules.'),
+                Param('thickness_change', 'float', None, label='Thickness change', unit='m', optional=True,
+                      help='Of the film at the site, < 0: thinner, which attracts: U = -rho_s (h / m_4)^2 dh ln(b / a0) / '
+                           '(4 pi), what a vortex saves in the middle of a disk of radius b with that much less helium.',
+                      tip='How much thinner the film is there. Negative: thinner, holds a vortex. Positive: pushes it away.'),
+                Param('critical_velocity', 'float', None, label='Critical velocity', unit='m/s', min=0.0,
+                      min_exclusive=True, optional=True,
+                      help='Speed of the superflow that tears a vortex of one quantum off (n quanta: n times it).',
+                      tip='The flow speed at which the site lets go of a vortex.'),
+                Param('capture_radius', 'float', None, label='Capture radius', unit='m', min=0.0, min_exclusive=True,
+                      optional=True,
+                      help='A free vortex that comes this close to an empty site is held (vortex_motion.capture). At most '
+                           'the radius. Empty: the radius.',
+                      tip='How close a vortex must come to be caught.\n\nEmpty: the radius of the site.'),
+                Param('occupied_quanta', 'int', 0, label='Vortex on the site', min=-10000, max=10000,
+                      help='Quantum number of a vortex that every site of this feature holds at the start; 0: empty.',
+                      tip='Put a vortex on the site from the start: 1 or -1. 0 leaves it empty.')),
+        summary='A spot of the surface that holds a vortex until the flow past it is too fast.',
+        description='A place smaller than the mesh with the energy -n^2 U (1 - r^2 / b^2)^2 for a vortex of n quanta at the '
+                    'distance r < b (a model shape). Largest force 8 n^2 U / (3 sqrt(3) b); the vortex is torn off when the '
+                    'Magnus force rho_s d (h / m_4) |n v| of the superflow v there (d: thickness), waves of a '
+                    'time-dependent run included, exceeds it. A held vortex sits at the centre and acts on the film like any other. A site '
+                    'holds one vortex. Give exactly one of depth, thickness_change and critical_velocity. The site itself '
+                    'must lie on the film, farther than its radius from every edge and apart from other sites. Vortices '
+                    'are caught and torn off with a vortex_motion feature only.',
+        apply=_apply_pins, validate=_validate_pins, grids=_GRIDS),
+    FeatureType(
+        SURFACE_PIN_FEATURE, 'Rough surface', 'domain_condition', None,
+        params=(Param('critical_velocity', 'float', None, label='Critical velocity', unit='m/s', min=0.0,
+                      min_exclusive=True,
+                      help='A free vortex (one quantum; n quanta: n times it) in a slower superflow stops, a held one in a '
+                           'faster one comes free. Known: below 0.002 m/s on a reflowed silica resonator '
+                           '(Sachkou et al., Science 366, 1480 (2019)); on rough gold a flow of 1.5 m/s still '
+                           'left most vortices pinned (Ellis and Li, Phys. Rev. Lett. 71, 1577 (1993), as cited there).',
+                      tip='Flow speed below which a vortex sticks to the surface. Smooth glass: under 2 mm/s. Rough metal: '
+                          'metres per second.'),
+                Param('mean_free_path', 'float', None, label='Mean free path', unit='m', min=0.0, min_exclusive=True,
+                      optional=True,
+                      help='A vortex in slow flow is held after a random way with this mean (seed: vortex_motion). Empty: at '
+                           'once.',
+                      tip='How far a vortex drifts on average before it sticks.\n\nEmpty: it sticks at once.')),
+        summary='Vortices stick anywhere on the film while the flow past them is slow, like dry friction.',
+        description='One threshold for the whole film instead of single sites (the rules of Sachkou et al., Science 366, 1480 '
+                    '(2019), supplement S3). A vortex stops where it is and no pinning energy is counted. In an '
+                    'oscillating flow it sticks and slips. Acts through a vortex_motion feature. One per film.',
+        apply=_apply_surface_pinning, grids=_GRIDS),
     FeatureType(
         MOTION_FEATURE, 'Motion of the vortices', 'domain_condition', None, result_kind='xy',
         params=(Param('friction', 'float', 0.0, label='Mutual friction', unit='1', min=0.0,
@@ -353,6 +616,29 @@ FLAT_FEATURES = (
                       tip='How close a vortex must come to another of opposite sense, or to an edge, to vanish.\n\nEmpty: '
                           'two core radii.'),
                 _CORE_RADIUS,
+                Param('capture', 'choice', AT_RADIUS, label='Capture by pinning sites', choices=(AT_RADIUS, NEVER),
+                      choice_labels=((AT_RADIUS, 'Held at the capture radius'), (NEVER, 'Never held')),
+                      help='at_radius: a vortex that comes within the capture radius of a pin_site sits still at its centre '
+                           'until the flow tears it off; the energy it loses is counted as capture_loss (it stands for the '
+                           'sound a trapped vortex sends out, which the model does not contain). never: it moves in the '
+                           'force of the site and circles its centre, without friction for ever; the steps then follow every '
+                           'turn: for wide sites and short times (occupied_quanta still starts held).',
+                      tip='Whether a pinning site grips a vortex that comes close, or only pulls at it.'),
+                Param('release_velocity', 'float', None, label='Release velocity', unit='m/s', min=0.0, min_exclusive=True,
+                      optional=True,
+                      help='When the superflow along the wall of a hole is faster than this (waves of a time-dependent run '
+                           'included), a vortex of one quantum leaves the hole and its current falls by one. It appears '
+                           'where the flow carries it away, not at the wall. The last quantum of a hole stays: its own '
+                           'flow cannot carry it off. The next vortex waits until the first one no longer adds to the '
+                           'flow along the wall. Empty: holes keep their quanta. No value is built in: a smooth wall '
+                           'would release none below the speed of third sound, what a rough one does has to be measured.',
+                      tip='Flow speed at which a hole starts to lose the flow around it, vortex by vortex.\n\nEmpty: never.'),
+                Param('edge_nucleation', 'bool', False, label='New vortices at outer edges',
+                      help='The same at the outer edges of the film: vortices enter there above release_velocity.',
+                      tip='Also lets fast flow along the outer edge create vortices.'),
+                Param('seed', 'int', 1, min=0, max=2 ** 31 - 1, label='Random seed',
+                      help='Of the random ways of surface_pinning.mean_free_path; the same seed gives the same run.',
+                      tip='Change it for another random run of the same kind.'),
                 Param('duration', 'float', None, label='Duration', unit='s', min=0.0, min_exclusive=True, optional=True,
                       help='Studies other than time_dependent: the vortices are followed this long over the film at rest, '
                            'from their drawn places; the waves of the study still see them there. A vortex halfway out on '
@@ -366,9 +652,31 @@ FLAT_FEATURES = (
                     'time-dependent study they move with the film and also ride on its waves (the thickness that sets '
                     'their flow is that at rest). Result against time: number of vortices, kinetic_energy (constant without '
                     f'friction until one is lost), angular_momentum, and x_k, y_k of the first {MAX_TRACKS} vortices; '
-                    'lost: when and where each vanished. Not included: pinning, new vortices, the sound a moving vortex '
-                    'sends out.',
+                    'lost: when and where each vanished; hole_quanta_k around the hole k (as in the vortex_table) where it '
+                    f'is not 0 all the time, {MAX_TRACKS} at most. With pin_site or surface_pinning features or a '
+                    'release_velocity also: pinned (number held), pin_energy, total_energy (flow and pins: '
+                    'constant without friction, waves and events), the energies booked so far: friction_loss, capture_loss '
+                    '(to a pin), removal_loss (vortices that vanish), release_work (vortices that appear), wave_work (done '
+                    'by the waves on free vortices); energy_balance, total_energy + losses - works, stays constant up to '
+                    'numerical errors. shaking_loss, what friction takes while waves shake held vortices, is only '
+                    'reported: the waves are not damped by it. events: time, kind, vortex and place of every capture, '
+                    'release and loss. '
+                    'Not included: creep of held vortices by heat, pairs that appear inside the film, the sound a moving '
+                    'vortex sends out.',
         apply=_apply_motion, result=_motion_result, validate=_validate_motion, grids=_GRIDS),
+    FeatureType(
+        PIN_TABLE_FEATURE, 'Pin table', 'monitor', None, params=(_CORE_RADIUS,), result_kind='table',
+        summary='Lists the pinning sites and the edges: how strongly they hold vortices and how hard the flow pulls.',
+        description="Rows of place 'site': x, y, radius, depth U and U over k_B T, critical_velocity and orbit_frequency "
+                    '(small circles around the centre) of the vortex held there, or of a single quantum; vortex: its number, '
+                    'speed of the steady flow past it, load = speed / critical_velocity (released above 1), displacement '
+                    'of its place of rest from the centre, barrier: energy left to lift it over the rim under that load. '
+                    "Rows 'hole' and 'outer_edge': quanta around the line, largest speed of the steady flow along it and "
+                    'where, and the barrier against one more vortex leaving a smooth wall at that speed, (h / m_4)^2 rho_s '
+                    'd / (4 pi) x (ln(h / (2 pi m_4 a0 v)) - 1), d the thickness there. Barriers over k_B T tell whether '
+                    'heat could lift a vortex out: only reported, the motion has no such creep. After a time-dependent study: at the end, '
+                    'without the waves.',
+        apply=_apply_table, result=_pin_table_result, grids=_GRIDS),
 )
 AXISYMMETRIC_FEATURES = (
     FeatureType(
@@ -420,7 +728,7 @@ FEATURES = (
         description='Rows: every vortex (number, x, y, quantum_number, velocity with which the flow of all others, the edges '
                     'and the slope of the film carry it, without friction and waves; distance to the nearest edge) and the '
                     'current around every hole. On an outline: one row per feature, x the (mean) radius. After a '
-                    'time-dependent study: where they are at the end.',
+                    'time-dependent study: where they are at the end. With pins the column state says pinned or free.',
         apply=_apply_table, result=_vortex_table_result, grids=_GRIDS),
     FeatureType(
         FLOW_TABLE_FEATURE, 'Flow table', 'monitor', None, params=(_CORE_RADIUS,), result_kind='table',
@@ -435,6 +743,15 @@ FEATURES = (
 NOT_ON_SURFACES = tuple(feature.name for feature in FEATURES)
 
 
+def moves_vortices(physics_spec) -> bool:
+    """There is a vortex_motion and something for it to move: a vortex, also on a pin, or holes and edges that may send
+    some out."""
+    moving = enabled(physics_spec, MOTION_FEATURE)
+    return bool(moving) and (bool(enabled(physics_spec, VORTEX_FEATURE, CLUSTER_FEATURE))
+                             or any(_param(feature, 'occupied_quanta') for feature in enabled(physics_spec, PIN_FEATURE))
+                             or _param(moving[0], 'release_velocity') is not None)
+
+
 def flow_sources(physics_spec) -> int:
     """Vortices and currents the enabled features make (0: a film at rest), for the estimates."""
     total = 0
@@ -443,7 +760,9 @@ def flow_sources(physics_spec) -> int:
         if feature.type == CLUSTER_FEATURE:
             count = params.get('count', 10)
             total += int(count) if isinstance(count, (int, float)) and math.isfinite(count) else 10
-        elif feature.type == VORTEX_FEATURE:
+        elif feature.type in (VORTEX_FEATURE, PIN_FEATURE, CURRENT_FEATURE):
+            if feature.type == PIN_FEATURE and not params.get('occupied_quanta'):
+                continue
             positions = params.get('positions')
             total += max(1, len(feature.selection or ()) + (len(positions) if isinstance(positions, (list, tuple)) else 0))
         else:

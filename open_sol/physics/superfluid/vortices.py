@@ -1,6 +1,7 @@
 """FilmVortices: the vortices and persistent currents of one superfluid film solver. It gives the film its background flow
-(waves and thickness at rest), moves the vortices, and compares waves with and against the flow (splitting of the +-m
-pairs, first-order theory and full solve). Host numpy, scipy inside functions."""
+(waves and thickness at rest), moves the vortices and holds them on pins, and compares waves with and against the flow
+(splitting of the +-m pairs, first-order theory and full solve; for rho_s / rho = 1 the first order equals eq. (11) of
+S. Forstner et al., New J. Phys. 21, 053029 (2019)). Host numpy, scipy inside functions."""
 # Coupling to the film. With v0 the flow of the vortices at rest (vortex_flow.py), w = d(rho_s h)/dh and v_s = v0 + grad
 # phi, the film equations about d(x) gain
 #   rho eta_t += -div(w eta v0),   rho phi_t += -w v0 . grad phi - (1/2) w' v0^2 eta          (LinearFilm.add_background_flow)
@@ -29,17 +30,25 @@ pairs, first-order theory and full solve). Host numpy, scipy inside functions.""
 # v_phi averaged around the axis = kappa x (enclosed quanta) / (2 pi r): a vortex of n quanta at radius r_v of a disk splits
 # the pair J_m(k r) by
 #   omega_+ - omega_- = (m kappa n / pi) (rho_s / rho) int_(r_v)^R J_m^2(k r) dr / r / int_0^R J_m^2(k r) r dr     (disk_splitting)
-# (derived here; S. Forstner et al., New J. Phys. 21 (2019) 053029, treat the same coupling: it depends on the profile of
-# the mode and on r_v, vanishes for a vortex at the edge, falls as 1 / area, and adds up over the vortices).
+# (derived here; for rho_s / rho = 1 the same as eq. (11) of S. Forstner et al., New J. Phys. 21, 053029 (2019), checked: it
+# depends on the profile of the mode and on r_v, vanishes for a vortex at the edge, falls as 1 / area, and adds up over the
+# vortices).
+#
+# Pins (vortex_pinning.py) hold vortices in place; for the waves a held vortex is one like any other. A site may be given by
+# its critical velocity or by a change of the thickness: both become a depth [J] with the film at rest at the site. What a
+# wave loses by shaking a held vortex is reported, not taken from it.
 import math
+from dataclasses import dataclass
 
 import numpy as np
 
+from ...core.constants import K_B
 from .laws import CIRCULATION_QUANTUM, third_sound_speed
 from .modes import solve_film_modes
 from .static_profile import solve_static_profile
 from .vortex_flow import FilmEdges, FilmFlow, RingFlow, turned
 from .vortex_motion import VortexArray, VortexHistory
+from .vortex_pinning import FREE, PIN_FORCE, Pinning, PinSites, SurfacePinning, step_depth, wall_barrier
 
 CORE_RADIUS = 1e-10            # [m] "approximately 1 A": G. W. Rayfield, F. Reif, Phys. Rev. 136 (1964) A1194 (vortex rings
                                # in superfluid helium-4)
@@ -81,6 +90,22 @@ def disk_splitting(order, wavenumber, radius, vortex_radius, quanta=1.0, density
     return m * CIRCULATION_QUANTUM * quanta / math.pi * density_ratio * above / below / (2.0 * math.pi)
 
 
+@dataclass(frozen=True, eq=False)
+class _Site:
+    """One pinning site as given: place (2,) [m], radius [m], strength ('depth' [J] | 'thickness_change' [m] |
+    'critical_velocity' [m/s], value), capture radius [m], quanta of the vortex it holds at the start (0: none)."""
+    feature: str
+    position: np.ndarray
+    radius: float
+    strength: tuple
+    capture_radius: float
+    quanta: int
+
+    @property
+    def text(self) -> str:
+        return f"the site of pin_site '{self.feature}' at ({self.position[0]:.6g}, {self.position[1]:.6g}) m"
+
+
 def film_vortices(solver) -> 'FilmVortices':
     """The solver's FilmVortices, made and registered on first use."""
     found = solver.vortices
@@ -96,11 +121,15 @@ class FilmVortices:
         self.solver = solver
         self._points, self._clusters = [], []      # (feature, positions, quanta), (feature, cluster dict)
         self._holes = []                           # (feature, element mask, quanta)
+        self._marked_holes = []                    # (feature, points in holes, quanta)
+        self._sites, self._surface = [], None      # _Site, SurfacePinning: what vortex_pinning.Pinning is made of
         self._rings = []                           # (feature, quanta, radii | None, part)
         self.edges = self.flow = self.rings = None
         self.present = None                        # VortexArray now; `initial` as placed
         self.initial = None
         self.motion, self.history = None, None     # VortexMotion of a vortex_motion feature
+        self._capture, self._seed = True, 1        # its settings for the pins
+        self._pin_sites = None                     # PinSites of the film at rest now (None: no sites)
         self._resting = False                      # inside the static solve without the flow
         self._sense = 1.0                          # -1 while the waves of the reversed flow are solved
         self._solution = self._velocity = None     # FlowSolution of `present` and its velocity
@@ -126,6 +155,29 @@ class FilmVortices:
     def add_hole_current(self, name, mask, quanta) -> None:
         """Circulation of `quanta` around the hole of the film that holds the masked mesh elements."""
         self._holes.append((name, np.asarray(self.solver._window_values(mask), dtype=bool), int(quanta)))
+
+    def add_hole_currents_at(self, name, points, quanta) -> None:
+        """Circulations of quanta (n,) around the holes that hold the points (n, 2) [m], one point per hole."""
+        points = np.asarray(points, dtype=np.float64).reshape(-1, 2)
+        if len(points) != len(quanta):
+            raise ValueError(f"{self.label}: persistent_current '{name}' has {len(quanta)} quantum numbers for {len(points)} "
+                             'positions')
+        self._marked_holes.append((name, points, [int(own) for own in quanta]))
+
+    def add_pins(self, name, places, *, radius, strength, capture_radius=None, quanta=0) -> None:
+        """Pinning sites at places (n, 2) [m] (fields: _Site; capture_radius None: the radius)."""
+        reach = float(radius) if capture_radius is None else float(capture_radius)
+        self._sites += [_Site(name, place, float(radius), tuple(strength), reach, int(quanta))
+                        for place in np.asarray(places, dtype=np.float64).reshape(-1, 2)]
+
+    def set_surface_pinning(self, name, critical_velocity, mean_free_path=None) -> None:
+        if self._surface is not None:
+            raise ValueError(f"{self.label}: only one surface_pinning feature per film; disable '{name}' or the other one")
+        self._surface = SurfacePinning(critical_velocity, mean_free_path)
+
+    @property
+    def has_pins(self) -> bool:
+        return bool(self._sites) or self._surface is not None
 
     def add_ring(self, name, quanta, part, radii=None) -> None:
         """Outline: a current through film part `part` around the axis, or vortices of `quanta` in all spread between two
@@ -167,15 +219,26 @@ class FilmVortices:
                 raise ValueError(f'{self.label}: {what} carries film itself; select an object that lies in the '
                                  'hole and is not coated')
             hole = edges.hole_around(centroids[mask], what)
-            if hole in users:
-                raise ValueError(f"{self.label}: persistent_current '{users[hole]}' and '{name}' give the circulation of the "
-                                 'same hole')
-            users[hole] = name
-            hole_quanta[hole] = quanta
+            self._give_hole(users, hole_quanta, hole, what, quanta)
+        for name, points, quanta in self._marked_holes:
+            on_film = edges.locate(points)[0] >= 0
+            for index, (point, own) in enumerate(zip(points, quanta)):
+                what = f"position {index + 1} of persistent_current '{name}', ({point[0]:.6g}, {point[1]:.6g}) m,"
+                if on_film[index]:
+                    raise ValueError(f'{self.label}: {what} lies on the film: it must lie in the hole that the current flows '
+                                     'around')
+                self._give_hole(users, hole_quanta, edges.hole_around(point[None], what), what, own)
+        self._check_sites(edges)
         positions = [np.empty((0, 2))] + [own for _, own, _ in self._points]
         quanta = [np.empty(0, dtype=np.int64)] + [own for _, _, own in self._points]
         for name, own, _ in self._points:
             self._require_on_film(edges, own, name)
+        occupied = [index for index, site in enumerate(self._sites) if site.quanta]
+        for index in occupied:
+            self._require_on_film(edges, self._sites[index].position[None], self._sites[index].feature)
+        on_sites = sum(map(len, positions)) + np.arange(len(occupied))
+        positions += [self._sites[index].position[None] for index in occupied]
+        quanta += [np.array([self._sites[index].quanta], dtype=np.int64) for index in occupied]
         for name, cluster in self._clusters:
             placed = self._random_places(edges, name, cluster, np.concatenate(positions))
             positions.append(placed)
@@ -191,8 +254,37 @@ class FilmVortices:
                 raise ValueError(f'{self.label}: vortices {first + 1} and {second + 1} lie {apart[first, second]:.3g} m apart, '
                                  'within a few core radii: their flow cannot be told apart; place one vortex with the sum '
                                  'of their quantum numbers, or move them')
+        initial.held[on_sites] = occupied
         self.edges, self.initial, self.present = edges, initial, initial.copy()
         self.history = VortexHistory(len(initial))
+
+    def _give_hole(self, users, hole_quanta, hole, what, quanta) -> None:
+        """Book the quanta of hole `hole`; users: hole -> what gave it before."""
+        if hole in users:
+            raise ValueError(f'{self.label}: {users[hole]} and {what} give the circulation of the same hole: keep one of them')
+        users[hole], hole_quanta[hole] = what, quanta
+
+    def _check_sites(self, edges) -> None:
+        """The pinning sites lie on the film and clear of its edges (PinSites refuses those that overlap)."""
+        if not self._sites:
+            return
+        positions = np.array([site.position for site in self._sites])
+        elements, away = edges.locate(positions)[0], edges.nearest(positions)[0]
+        for site, element, distance in zip(self._sites, elements, away):
+            if element < 0:
+                raise ValueError(f'{self.label}: {site.text} does not lie on the film: move it (a hole of the film holds '
+                                 'vortices as a persistent_current)')
+            if distance < site.radius:
+                raise ValueError(f'{self.label}: {site.text} reaches over the edge of the film ({distance:.3g} m away, radius '
+                                 f'{site.radius:.3g} m): move it inwards or make it smaller')
+            if site.radius <= self._pin_core:
+                raise ValueError(f'{self.label}: {site.text} has a radius of {site.radius:.3g} m, not more than the vortex core '
+                                 f'({self._pin_core:.3g} m): enlarge it')
+
+    @property
+    def _pin_core(self) -> float:
+        """Core radius a0 [m] of the pins and the motion."""
+        return CORE_RADIUS if self.motion is None else self.motion.core_radius
 
     def _require_on_film(self, edges, positions, name) -> None:
         elements, _ = edges.locate(positions)
@@ -250,8 +342,73 @@ class FilmVortices:
             if np.allclose(density, self._density, rtol=1e-12, atol=0.0):
                 return
             self.flow.release()
+        release = None if self.motion is None else self.motion.release_velocity
+        if release is not None and release >= self._speeds.max():
+            raise ValueError(f'{self.label}: release_velocity {release:.3g} m/s of vortex_motion is not below the speed of '
+                             f'third sound ({self._speeds.max():.3g} m/s), which no flow of a stable film reaches: lower it, or '
+                             'leave it empty so that holes keep their quanta')
         self._density = density
         self.flow = FilmFlow(self.edges, density, solver=solver.linear_solver, name=self.label)
+        if self.has_pins:
+            self._set_pins()
+
+    # ---- pins ----
+    def _set_pins(self) -> None:
+        """The pins of the film at rest as it is now. What they did so far stays when only the film changed."""
+        self._pin_sites = self._sites_on_film() if self._sites else None
+        motion = self.motion
+        if motion is not None and motion.pinning is not None:
+            motion.pinning.sites = self._pin_sites
+            return
+        if motion is not None:
+            motion.pinning = Pinning(self._pin_sites, self._surface, capture=self._capture,
+                                     temperature=self.solver.helium.temperature, seed=self._seed)
+        held = np.flatnonzero(self.present.held >= 0)
+        if not len(held):
+            return
+        solution, sites = self.solution, self.present.held[held]
+        speeds = np.linalg.norm(solution.vortex_velocities(self._pin_core)[held], axis=1)
+        limits = self._pin_sites.critical_speed(sites, self.present.quanta[held], self._mass_at(self.present.positions[held]))
+        for number, site, speed, limit in zip(self.present.numbers[held], sites, speeds, limits):
+            if speed > limit:
+                self.solver.warn_once(f'pin {site}', f'{self._sites[site].text} cannot hold its vortex (number {number}): the '
+                                      f'flow of the others passes it at {speed:.3g} m/s, its critical velocity is '
+                                      f'{limit:.3g} m/s. What is drawn is no state of rest, a vortex_motion releases it at once')
+
+    def _mass_at(self, points) -> np.ndarray:
+        """(n,) D = rho_s d [kg/m^2] of the film at rest at points (n, 2) on it."""
+        return self.flow.at_points(*self.edges.locate(points))[0]
+
+    def _sites_on_film(self):
+        """PinSites with every strength as a depth U [J]."""
+        sites = self._sites
+        positions = np.array([site.position for site in sites])
+        elements, reference = self.edges.locate(positions)
+        mass = self.flow.at_points(elements, reference)[0]
+        thickness = self.flow.interpolate(self._rest_thickness, elements, reference)
+        depths = np.empty(len(sites))
+        for index, site in enumerate(sites):
+            kind, value = site.strength
+            if kind == 'thickness_change':
+                if value <= -thickness[index]:
+                    raise ValueError(f'{self.label}: {site.text} takes away {-value:.3g} m of a film that is '
+                                     f'{thickness[index]:.3g} m thick there: a place without film is a hole, draw it as one')
+                depths[index] = step_depth(mass[index] / thickness[index], value, site.radius, self._pin_core)
+            elif kind == 'critical_velocity':
+                depths[index] = value * CIRCULATION_QUANTUM * mass[index] * site.radius / PIN_FORCE
+            elif kind == 'depth':
+                depths[index] = value
+            else:
+                raise ValueError(f'{self.label}: {site.text} has a strength of the unknown kind {kind!r}')
+        radii = np.array([site.radius for site in sites])
+        limits, speeds = PIN_FORCE * depths / (CIRCULATION_QUANTUM * mass * radii), self._speeds[elements].mean(axis=1)
+        strongest = int(np.argmax(limits / speeds))
+        if limits[strongest] >= speeds[strongest]:
+            self.solver.warn_once('strong pins', f'{sites[strongest].text} holds a vortex up to {limits[strongest]:.3g} m/s, '
+                                                 f'above the speed of third sound there ({speeds[strongest]:.3g} m/s): no '
+                                                 'flow that the film stands tears a single quantum off')
+        return PinSites(positions, radii, depths, np.array([site.capture_radius for site in sites]),
+                        [f'{index + 1} ({site.feature})' for index, site in enumerate(sites)])
 
     def _require_flow(self) -> None:
         """The flow of the present film (after a solver.invalidate() the static solve makes it anew)."""
@@ -396,11 +553,70 @@ class FilmVortices:
         return rows + [('current', hole + 1, None, None, int(quanta), None, None, None)
                        for hole, quanta in enumerate(present.hole_quanta)]
 
+    def states(self) -> list:
+        """'pinned' or 'free' of every vortex, None for the currents, in the order of `rows`."""
+        self._require_flow()
+        return ['free' if held == FREE else 'pinned' for held in self.present.held] + [None] * len(self.present.hole_quanta)
+
+    def pin_rows(self, core_radius) -> list:
+        """(place, number, feature, x, y, radius, depth [J], depth / k_B T, critical velocity, orbit frequency [Hz], vortex
+        held, quanta, speed of the steady flow, load, displacement, barrier [J], barrier / k_B T) of every site, then of every
+        edge line; None where a value has no meaning. Sites without a vortex: as one quantum would find them."""
+        self._require_flow()
+        if self.outline:
+            raise ValueError(f'{self.label}: pins exist on planar films only')
+        present, solution, rows = self.present, self.solution, []
+        heat = K_B * self.solver.helium.temperature
+
+        def over_heat(energy):
+            return None if heat == 0.0 else float(energy) / heat
+        if self._sites:
+            pins, numbers = self._pin_sites, np.arange(len(self._sites))
+            holder = np.full(len(self._sites), -1, dtype=np.int64)
+            on_site = np.flatnonzero(present.held >= 0)
+            holder[present.held[on_site]] = on_site
+            taken = holder >= 0
+            quanta = np.ones(len(self._sites), dtype=np.int64)
+            quanta[taken] = present.quanta[holder[taken]]
+            velocity = np.zeros((len(self._sites), 2))
+            if taken.any():
+                velocity[taken] = solution.vortex_velocities(core_radius)[holder[taken]]
+            mass = self._mass_at(np.array([site.position for site in self._sites]))
+            speeds = np.linalg.norm(velocity, axis=1)
+            limits, orbits = pins.critical_speed(numbers, quanta, mass), pins.orbit_rate(numbers, quanta, mass)
+            offsets = np.linalg.norm(pins.rest_offset(numbers, quanta, mass, velocity), axis=1)
+            barriers = pins.barrier(numbers, quanta, mass, speeds)
+            for index, site in enumerate(self._sites):
+                own, attracts = bool(taken[index]), pins.depths[index] > 0.0
+                rows.append(('site', index + 1, site.feature, *map(float, site.position), site.radius,
+                             float(pins.depths[index]), over_heat(pins.depths[index]),
+                             float(limits[index]) if attracts else None,
+                             float(orbits[index]) / (2.0 * math.pi) if attracts else None,
+                             int(present.numbers[holder[index]]) if own else None, int(quanta[index]) if own else 0,
+                             float(speeds[index]) if own else None,
+                             float(speeds[index] / limits[index]) if own else None, float(offsets[index]) if own else None,
+                             float(barriers[index]) if attracts else None, over_heat(barriers[index]) if attracts else None))
+        edges, space = self.edges, self.edges.space
+        speeds, points, _ = solution.rim_speeds()
+        part = space.component_of_dof[space.element_dofs[solution.elements, 0]]                 # of every vortex
+        for loop in range(edges.n_loops):
+            hole, own = int(edges.hole_of_loop[loop]), edges.part_of_loop[loop]
+            dofs = edges.dofs[loop]
+            nearest = dofs[np.argmin(((space.dof_points[dofs] - points[loop]) ** 2).sum(axis=1))]
+            quanta = (present.hole_quanta[hole] if hole >= 0 else
+                      present.quanta[part == own].sum() + present.hole_quanta[edges.part_of_loop[edges.holes] == own].sum())
+            barrier = wall_barrier(self.flow.mass_thickness[nearest], speeds[loop], core_radius)
+            rows.append(('hole' if hole >= 0 else 'outer_edge', (hole if hole >= 0 else int(own)) + 1, None,
+                         *map(float, points[loop]), None, None, None, None, None, None, int(quanta), float(speeds[loop]),
+                         None, None, float(barrier), over_heat(barrier)))
+        return rows
+
     # ---- motion ----
-    def set_motion(self, motion) -> None:
+    def set_motion(self, motion, capture=True, seed=1) -> None:
+        """The mover; capture: sites hold what comes close, seed: of the random ways on a rough surface."""
         if self.motion is not None:
             raise ValueError(f'{self.label}: only one vortex_motion feature per film')
-        self.motion = motion
+        self.motion, self._capture, self._seed = motion, bool(capture), int(seed)
 
     def _wave_drive(self, space, potential):
         """f(elements, reference) -> grad phi [m/s] of a film field at points."""
@@ -410,14 +626,13 @@ class FilmVortices:
     def trajectories(self, duration, samples) -> VortexHistory:
         """History of the vortices over duration [s] on the film at rest, from their initial places."""
         self._require_flow()
-        vortices, history = self.initial.copy(), VortexHistory(len(self.initial))
-        core, times = self.motion.core_radius, np.linspace(0.0, float(duration), int(samples) + 1)
-        self.motion.next_step = None
-        history.record(0.0, vortices, self.flow, core)
+        motion, vortices, history = self.motion, self.initial.copy(), VortexHistory(len(self.initial))
+        core, times = motion.core_radius, np.linspace(0.0, float(duration), int(samples) + 1)
+        motion.reset()
+        history.record(0.0, vortices, self.flow, core, motion=motion)
         for start, end in zip(times[:-1], times[1:]):
-            self.motion.advance(vortices, self.flow, start, end - start)
-            history.record(end, vortices, self.flow, core)
-        history.lost = list(vortices.lost)
+            motion.advance(vortices, self.flow, start, end - start)
+            history.record(end, vortices, self.flow, core, motion=motion)
         return history
 
     # time participant of the film's time stepper (solver header)
@@ -428,23 +643,53 @@ class FilmVortices:
         times = self.history.times
         if times and t < times[-1] - 0.5 * dt:                   # the run starts again
             self.present, self.history, self._solution = self.initial.copy(), VortexHistory(len(self.initial)), None
-            self.motion.next_step = None
+            self.motion.reset()
         if not self.history.times:
-            self.history.record(t, self.present, self.flow, self.motion.core_radius)
+            self.history.record(t, self.present, self.flow, self.motion.core_radius, motion=self.motion)
         self.motion.advance(self.present, self.flow, t, dt, self._wave_drive(solver.static_space, state.phi))
         self._solution = self._velocity = None
-        self.history.record(t + dt, self.present, self.flow, self.motion.core_radius)
+        self.history.record(t + dt, self.present, self.flow, self.motion.core_radius, motion=self.motion)
 
     def dt_limit(self) -> float:
         """Time in which the fastest vortex crosses its solid-body core: the waves see the flow of the last step."""
         if self.flow is None or not len(self.present):
             return math.inf
-        solution = self.solution
-        speeds = np.linalg.norm(solution.vortex_velocities(self.motion.core_radius), axis=1)
-        cores = self._cores(solution.elements, solution.quanta)
-        room = self.motion._room(self.present, self.edges)
+        solution, present = self.solution, self.present
+        velocities, cores = solution.vortex_velocities(self.motion.core_radius), self._cores(solution.elements, solution.quanta)
+        if self._pin_sites is not None:                 # circles in a site inside the core do not show in the flow
+            wide = self._pin_sites.radii[self._pin_sites.nearest(present.positions)[0]] > cores
+            mass = self.flow.at_points(solution.elements, solution.reference)[0]
+            velocities = velocities + wide[:, None] * self.motion.pinning.pin_velocity(present, mass)
+        speeds = np.where(present.held == FREE, np.linalg.norm(velocities, axis=1), 0.0)
+        room = self.edges.nearest(present.positions)[0]
+        if len(present) > 1:
+            room = np.minimum(room, present.separations().min(axis=1))
         seen = (speeds > 0.0) & (room > cores)          # a pair closer than its cores has almost no flow far away
         return float((cores[seen] / speeds[seen]).min()) if seen.any() else math.inf
+
+    # ---- snapshots ----
+    def solution_state(self) -> dict | None:
+        """What restore_solution needs to go on from here (None: nothing placed yet, or a ring flow, which never changes).
+        Copies: the mover works in place."""
+        if self.present is None:
+            return None
+        return {'present': self.present.copy(), 'history': self.history.copy(),
+                'motion': None if self.motion is None else self.motion.solution_state()}
+
+    def restore_solution(self, state) -> None:
+        if self.present is None:
+            if state is None:
+                return
+            self._require_flow()                        # a solver that has not solved yet: places, flow and pins
+        if state is None:                               # taken before the vortices were placed
+            self.present, self.history = self.initial.copy(), VortexHistory(len(self.initial))
+            if self.motion is not None:
+                self.motion.reset()
+        else:
+            self.present, self.history = state['present'].copy(), state['history'].copy()
+            if self.motion is not None:
+                self.motion.restore_solution(state['motion'])
+        self._solution = self._velocity = None
 
     # ---- splitting ----
     def splitting(self, eigen_solve) -> tuple:

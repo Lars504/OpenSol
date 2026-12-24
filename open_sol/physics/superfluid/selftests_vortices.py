@@ -137,7 +137,9 @@ def _splitting_specs():
                FeatureSpec('halfway', 'spread_vortices', [], {'net_quanta': _STRENGTH, 'inner_radius': _PLACE})]
     return {
         'none': disk([]),
-        'two': disk([_vortex('middle', 0.0, quanta=-_STRENGTH), _vortex('halfway', _PLACE, quanta=-_STRENGTH)]),
+        # a vortex on a pinning site is one like any other for the waves
+        'two': disk([_vortex('middle', 0.0, quanta=-_STRENGTH), FeatureSpec('halfway', 'pin_site', [], {
+            'positions': [[_MIDDLE + _PLACE, _MIDDLE]], 'radius': 1e-7, 'depth': 1e-21, 'occupied_quanta': -_STRENGTH})]),
         'outline': _spec('splitting of ring waves', _splitting_features(outline),
                          StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 1}),
                          [GeometrySpec('disk', 'rectangle', {'x0': 0.0, 'y0': 0.2 * _RADIUS, 'x1': _RADIUS,
@@ -285,8 +287,8 @@ VORTEX_CASES = (
         _flow_specs, _check_flow),
     SelfTestCase(
         'superfluid_film_vortex_splitting', 'Superfluid film: splitting of waves by vortices',
-        'Lowest waves (m = 1) of a disk with four quanta in the middle and four halfway out, on the plane (clockwise) and as an '
-        'outline (counter-clockwise): first-order parts against Bessel integrals, their sum against the solve with flow; no '
+        'Lowest waves (m = 1) of a disk with four quanta in the middle and four halfway out, on the plane (clockwise; the '
+        'second on a pinning site) and as an outline (counter-clockwise): first-order parts against Bessel integrals, their sum against the solve with flow; no '
         'splitting beyond that of the mesh without vortices.',
         _splitting_specs, _check_splitting),
     SelfTestCase(
