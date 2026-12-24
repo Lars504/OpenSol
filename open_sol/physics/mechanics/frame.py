@@ -3,8 +3,8 @@ frame: u_x, u_y and the rotation theta_z per node) or a 3D model (space frame: t
 per node), two-node Euler-Bernoulli / Timoshenko frame elements (axial E A, St Venant torsion G J, bending about the
 local y and z axes) or axial-only truss members, end releases by static condensation, nodal / interior supports and
 springs, nodal, distributed and self-weight loads; stationary, eigenfrequency (consistent mass), linear_buckling
-(geometric stiffness of the static axial forces), time_dependent and frequency_response (line_dynamics.py) studies. Host
-numpy / scipy (SuperLU)."""
+(geometric stiffness of the static axial forces), time_dependent and frequency_response (line_dynamics.py) studies;
+static large rotations (setting large_rotation) in frame_large_rotation.py. Host numpy / scipy (SuperLU)."""
 # Geometry. Members come from the features (drawn line objects, member tables) as straight segments in model
 # coordinates [m] (2D: z = 0). Member ends closer than NODE_TOLERANCE x the frame size are one node; a node (a member
 # end or a support / load / probe point) on the inside of another member splits it there (a T joint, an interior
@@ -351,7 +351,8 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
 
     def __init__(self, domain, theory='euler_bernoulli', rotary_inertia=True, stepping=False,
                  time_integration='newmark', time_step=1e-3, rho_infinity=0.8, rayleigh_alpha=0.0, rayleigh_beta=0.0,
-                 target_frequency=0.0, prestressed_modes=False):
+                 target_frequency=0.0, prestressed_modes=False, large_rotation=False, load_steps=1,
+                 newton_tolerance=1e-6, max_iterations=30, max_cuts=6):
         if theory not in THEORIES:
             raise ValueError(f"frame: theory must be one of {', '.join(THEORIES)}, got {theory!r}")
         if time_integration not in TIME_INTEGRATIONS:
@@ -373,6 +374,12 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
         self.rayleigh = checked_rayleigh(domain, 'frame', rayleigh_alpha, rayleigh_beta)
         self.target_frequency = float(target_frequency)
         self.prestressed_modes = bool(prestressed_modes)
+        self.large_rotation = bool(large_rotation)
+        self._newton = {'load_steps': load_steps, 'tolerance': newton_tolerance, 'max_iterations': max_iterations,
+                        'max_cuts': max_cuts}
+        if self.large_rotation and self.dynamic:
+            raise ValueError(f'frame: large_rotation is static: set time_integration quasi_static, not '
+                             f'{time_integration} (inertia of large rotations is not built)')
         self._alpha_m, self._alpha_f, self._gamma, self._beta = time_parameters(time_integration, rho_infinity)
         self.material_schema = {'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0}
         self.prepare(domain)   # features add members, supports and loads right after create, before finalize
@@ -428,6 +435,7 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
         self.finalize_notes = []
         self._clear_response()
         self._harmonic_system = None   # frequency_response.HarmonicSystem of the running sweep
+        self._large = None             # frame_large_rotation.LargeRotation of the assembled frame (large_rotation)
 
     def finalize(self) -> None:
         self._assemble()
@@ -480,13 +488,16 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
     def work_counters(self) -> dict:
         return {'static_solves': self.n_static_solves, 'time_steps': self.n_time_steps,
                 'eigen_solves': self.n_eigen_solves, 'buckling_solves': self.n_buckling_solves,
-                'factorizations': self.n_factorizations, 'frequency_solves': self.n_frequency_solves}
+                'factorizations': self.n_factorizations, 'frequency_solves': self.n_frequency_solves,
+                **({} if self._large is None else {'newton_iterations': self._large.n_iterations,
+                                                   'load_step_halvings': self._large.n_cuts})}
 
     def solution_state(self, materials=False) -> dict:
         if not self._solved:
             return {}
         return {'shown': self._shown_u.copy(), 'factor': self._shown_factor, 'loads': self._shown_loads.copy(),
                 'u': self._u.copy(), 'v': self._v.copy(), 'reaction': self._reaction.copy(), 'time': self.time,
+                'large_rotation': None if self._large is None else self._large.accepted,
                 'frequency': self._shown_frequency,
                 'imaginary': None if self._shown_imaginary is None else self._shown_imaginary.copy()}
 
@@ -495,6 +506,8 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
             return
         self._u, self._v, self._reaction = state['u'].copy(), state['v'].copy(), state['reaction'].copy()
         self.time = state['time']
+        if self._large is not None:
+            self._large.accepted = state['large_rotation']
         self._show(state['shown'], state['time'], state['factor'], state['loads'], state['imaginary'],
                    state['frequency'])
 
@@ -797,6 +810,7 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
                                                   self.theory == 'timoshenko', self.rotary_inertia)
         transform, recovery = condensation(stiffness, self.release_start, self.release_end, self.element_truss)
         self.local_stiffness, self.condensation, self.recovery = stiffness, transform, recovery
+        self.local_geometric = geometric
         selected = np.array([6 * end + component for end in (0, 1) for component in self.components])
         self._selected = selected
 
@@ -820,6 +834,8 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
         self._factors = {}
         self._free_dofs = np.flatnonzero(~self.held)
         self._static_factor = self._factor('static', self.stiffness)
+        if self.large_rotation:
+            self._large = self._large_solver()
         self._a = None
         if not (self._assembled and self._u.size == self.n_dofs):   # a re-assembly (materials changed) keeps the state
             self._u = np.zeros(self.n_dofs)
@@ -834,6 +850,31 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
         if self.auto_held_nodes:
             self.finalize_notes.append(f'{self._label()}: rotations held at {self.auto_held_nodes} node(s) joined only '
                                        'by truss members or pinned ends (they carry no moment)')
+
+    def _large_solver(self):
+        """LargeRotation of the assembled frame; a pinned member end of a plane frame gets its own rotation unknown
+        behind the nodal dofs."""
+        from .frame_large_rotation import FrameElements, LargeRotation
+        released = np.stack([self.release_start, self.release_end], axis=1) & ~self.element_truss[:, None]
+        if self.space and np.any(released):
+            names = dict.fromkeys(self._members[self.element_member[k]].name for k in np.flatnonzero(released.any(1)))
+            raise ValueError(f"{self._label()}: large_rotation with pinned member ends is built for plane frames only "
+                             f"(member(s) {', '.join(list(names)[:5])}): use truss members or rigid ends")
+        dofs = self.element_dofs.copy()
+        elements, ends = np.nonzero(released)
+        dofs[elements, ends * self.per_node + self.per_node - 1] = self.n_dofs + np.arange(elements.size)
+        own = self.local_stiffness[elements, 6 * ends + 5, 6 * ends + 5]
+        nodes = np.flatnonzero(self.springs.reshape(-1, self.per_node).any(axis=1))
+        springs = np.zeros((nodes.size, 6))
+        springs[:, list(self.components)] = self.springs.reshape(-1, self.per_node)[nodes]
+        chords = self.node_xyz[self.element_nodes[:, 1]] - self.node_xyz[self.element_nodes[:, 0]]
+        return LargeRotation(
+            self._label(), FrameElements(chords, self.lengths, self.axes, self.local_stiffness, self.local_geometric,
+                                         self.element_truss, dofs, self._selected, self.space),
+            (nodes[:, None] * self.per_node + np.arange(self.per_node), springs),
+            np.concatenate([self.stiffness.diagonal(), own]),
+            np.concatenate([~self.held, np.ones(elements.size, dtype=bool)]),
+            model_check=validated_check(self.domain), **self._newton)
 
     def _global(self, blocks):
         """Host CSR (n_dofs, n_dofs) of element blocks (m, d, d)."""
@@ -1046,6 +1087,7 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
 
         from ...fem.line_fem import _equilibration
         from .frequency_response import FrequencyTerm, HarmonicSystem
+        self._refuse_large_rotation('a frequency response')
         super().reset_frequency_response()
         response = self._response
         damping = () if response.damping is None else (
@@ -1059,13 +1101,26 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
         """Complex (u, A u) of the harmonic system at omega: one SuperLU per frequency."""
         return self._harmonic_system.solve(omega, np.zeros(self.n_dofs), loads)
 
+    def _refuse_large_rotation(self, what):
+        if self.large_rotation:
+            raise ValueError(f'{self._label()}: {what} is linear about the undeformed frame: switch large_rotation off')
+
     def _static_solve(self, t):
-        """K u = f(t) with the supports held; reactions K u - f."""
+        """K u = f(t) with the supports held (large_rotation: the Newton solve); reactions K u - f."""
         if self._dirty:
             self._assemble()
         loads, q = self._external(t)
-        self._u = self._solve(self._static_factor, loads)
-        self._reaction = self.stiffness @ self._u - loads
+        if self._large is not None:
+            nodal = np.zeros(self._large.n_dofs)
+            for unit, element_q, value in self._load_terms:
+                if element_q is None:
+                    nodal[:self.n_dofs] += float(value(t)) * unit
+            solution = self._large.solve(nodal, q)
+            self._u = solution[:self.n_dofs].copy()
+            self._reaction = self._large.state_forces(solution, nodal, q)[2][:self.n_dofs]
+        else:
+            self._u = self._solve(self._static_factor, loads)
+            self._reaction = self.stiffness @ self._u - loads
         self.n_static_solves += 1
         self._solved = True
         self.selected_resonance = self.selected_buckling_mode = None
@@ -1144,6 +1199,7 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
         dofs, line_fem.line_eigenpairs; prestressed_modes: K + K_sigma of the static state of every load); mode 1
         shown."""
         from ...fem.line_fem import line_eigenpairs
+        self._refuse_large_rotation('an eigenfrequency solve')
         if self._dirty:
             self._assemble()
         self._check_density('an eigenfrequency solve')
@@ -1194,6 +1250,7 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
         count = int(n_modes)
         if count < 1:
             raise ValueError(f'{self._label()}: n_modes must be >= 1, got {n_modes!r}')
+        self._refuse_large_rotation('a buckling solve')
         started = time.perf_counter()
         self._static_solve(self.time)
         geometric = self._geometric_stiffness(self._u, self._shown_loads)
@@ -1278,6 +1335,10 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
         element end displacements (m, 2, 6) global) of a state; imaginary: Im u of a frequency response (forces at
         phase 0 with the structural loss, line_dynamics)."""
         ends_global = strained = self.nodal_displacements(displacement)[self.element_nodes]
+        if self._large is not None:   # the shown state is the last converged one
+            if self._large.accepted is None:
+                return np.zeros((self.n_elements, 12)), np.zeros((self.n_elements, 3)), ends_global
+            return (*self._large.state_forces(*self._large.accepted)[:2], ends_global)
         if imaginary is not None:
             strained = ends_global - (self.element_loss_factors()[:, None, None]
                                       * self.nodal_displacements(imaginary)[self.element_nodes])
@@ -1286,6 +1347,13 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
         full = (np.einsum('mij,mj->mi', self.condensation, local)
                 + np.einsum('mij,mj->mi', self.recovery, loads))
         return np.einsum('mij,mj->mi', self.local_stiffness, full) - loads, q_local, ends_global
+
+    def large_shape(self) -> dict:
+        """{deformed_axes (m, 3, 3), end_rotations (m, 2, 3)} of a converged large_rotation state, else {}."""
+        if self._large is None or self._large.accepted is None:
+            return {}
+        axes, turns = self._large.shape(self._large.accepted[0])
+        return {'deformed_axes': np.array(axes), 'end_rotations': np.array(turns)}
 
     def _ensure_outputs(self) -> dict:
         if self._outputs is None:
@@ -1356,6 +1424,8 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
         """(per_node,) force of a support on one of its nodes: the reaction it holds, or the spring force -k u."""
         dofs = node * self.per_node + np.arange(self.per_node)
         if support.springs is not None:
+            if self._large is not None:
+                return -self._large.spring_forces(support.springs[None], displacement[dofs][None])[0]
             return -support.springs[list(self.components)] * displacement[dofs]
         forces = np.where(self.held[dofs], reaction[dofs], 0.0)
         return np.where([component in support.held for component in self.components], forces, 0.0)

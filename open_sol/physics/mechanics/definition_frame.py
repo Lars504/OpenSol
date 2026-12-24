@@ -3,6 +3,7 @@
 supports and springs at points, nodal / member / self-weight loads, probes, member force, frame shape, resonance and
 buckling tables), validation, estimates and the self-test loader. Registered by definition.register (mechanics)."""
 import math
+from dataclasses import replace
 
 from ...core import time_estimate as te
 from ...core.constants import TENSOR_MESH
@@ -21,6 +22,7 @@ from .definition_common import (background_context, frequency_probe_feature, har
 from .definition_line_thermal import (EXPANSION_PARAM, HEAT_BEAM_THERMAL_STRAIN,
                                       TEMPERATURE_SLOT_DOC, THERMAL_LOAD_FEATURE, thermal_load_feature,
                                       validate_thermal)
+from .definition_shell import _SETTINGS as _SHELL_SETTINGS
 from .frame import (DISPLACEMENT_NAMES, DISPLACEMENT_UNITS, FIELD_INFOS, FORCE_NAMES, FORCE_UNITS, MEMBER_KINDS,
                     NEGATIVE_SPRING_CONSEQUENCE, PROBE_COMPONENTS, RELEASES, ROLLER_NORMALS, SECTION_FORCE_NAMES,
                     SECTION_FORCE_UNITS, THEORIES, FrameMarker, FramePhysics, frame_section)
@@ -34,6 +36,9 @@ _ELEMENT_BLOCKS = 8              # local K, M, K_G, T_c, W and global K, M, K_G 
 _PYTHON_CALLS_PER_SOLVE = 80     # loads, factor solve, outputs (guess)
 _FACTOR_FILL = 4.0               # SuperLU L + U entries per stored K entry of a frame (guess: sparse joint graphs)
 _DENSE_EIGEN_DOFS = 600          # frame.DENSE_BUCKLING_DOFS (line_fem.DENSE_EIGEN_DOFS is below it)
+
+_NEWTON_ITERATIONS = 8           # iterations per load step of the time estimate (guess)
+_NEWTON_SETTINGS = ('load_steps', 'newton_tolerance', 'max_iterations', 'max_cuts')   # as the shell's
 
 _SETTINGS = (
     Param('theory', 'choice', 'euler_bernoulli', label='Beam theory', choices=THEORIES,
@@ -49,7 +54,15 @@ _SETTINGS = (
                'Euler-Bernoulli frequencies (the beam type keeps it for Timoshenko only).',
           tip='Includes the turning inertia of the cross-sections in vibrations. Matters only for short, deep '
               'members.'),
-)
+    Param('large_rotation', 'bool', False, label='Large rotations',
+          help='Equilibrium of the deformed frame with rotations of any size (corotational elements, finite rotations '
+               'in space frames, Newton with load steps): P-delta, snap-through up to the limit point, members that '
+               'roll up. Strains stay small, loads keep their direction and size (dead loads). Stationary and '
+               'quasi_static studies; pinned member ends in plane frames only. An unstable equilibrium is refused.',
+          tip='Tick when members turn by more than about 0.1 rad or when axial forces come near the buckling load.\n\n'
+              'Use several elements per span: each should bend by less than about 0.3 rad.'),
+) + tuple(replace(param, visible_if=(('large_rotation', (True,)),)) for param in _SHELL_SETTINGS
+          if param.name in _NEWTON_SETTINGS)
 
 
 # ---- section and member parameters ----
@@ -246,7 +259,7 @@ def _frame_shape_result(session, solver, marker, feature_spec, options):
             'segments': np.array(solver.element_nodes, dtype=np.int32),
             'displacement': np.array(displacement, dtype=np.float64),
             'local_axes': np.array(solver.axes, dtype=np.float64),
-            'truss': np.array(solver.element_truss, dtype=bool),
+            'truss': np.array(solver.element_truss, dtype=bool), **solver.large_shape(),
             'section_forces': np.array(solver.element_section_forces(), dtype=np.float64),
             'space': int(solver.space), 'state_label': solver.time_label() or 'static state'}
 
@@ -389,7 +402,7 @@ _FEATURES = (
                             'position along the member from its start (m), section forces in local axes]: 2D '
                             'axial_force, shear_force_y, bending_moment_z (the beam type N, V, M); 3D also '
                             'shear_force_z, torsion_moment, bending_moment_y (frame module header signs), of the shown '
-                            'state.',
+                            'state. large_rotation: in the axes turned with each element.',
                 apply=_apply_marker, result=_member_forces_result, grids=(TENSOR_MESH,)),
     FeatureType('frame_shape', 'Frame shape', 'monitor', None, result_kind='table',
                 summary='The frame drawn in 3D with its deformed shape, and the node displacements.',
@@ -398,7 +411,10 @@ _FEATURES = (
                             'for space frames: undeformed members grey, the magnified deformed shape (Hermite curves) '
                             'coloured by |u|), nodes (n, 3), segments int32 (m, 2) element node indices, displacement '
                             '(n, 6), local_axes (m, 3, 3) rows e1, e2, e3, truss bool (m,), section_forces (m, 2, 6) '
-                            'at the element ends, space, state_label.',
+                            'at the element ends, space, state_label; with large_rotation also deformed_axes (m, 3, 3) '
+                            'and end_rotations (m, 2, 3), the turned element frames and the end rotations against the '
+                            'chords in them (drawn at true size). Rotations of a space frame are then rotation '
+                            'vectors (axis x angle up to pi).',
                 apply=_apply_marker, result=_frame_shape_result, grids=(TENSOR_MESH,)),
     frequency_probe_feature(_apply_frequency_probe, DISPLACEMENT_NAMES[:3], (TENSOR_MESH,)),
     resonance_table_feature((TENSOR_MESH,)),
@@ -498,7 +514,31 @@ def _validate(vctx, physics_spec, settings_values):
             issues.append(Issue('error', ('material', material.name),
                                 f"material '{material.name}' has no density rho > 0: the frame's {vctx.study_type} "
                                 'study or self_weight needs the member mass'))
+    if settings_values.get('large_rotation'):
+        issues += _large_rotation_issues(vctx, physics_spec, settings_values, members)
     return issues + validate_thermal(vctx, physics_spec, settings_values)
+
+
+def _large_rotation_issues(vctx, physics_spec, settings_values, members):
+    """large_rotation: a static study, rigid beam ends in a space frame."""
+    path = ('physics', physics_spec.name, 'settings', 'large_rotation')
+    issues = []
+    if vctx.study_type not in (STATIONARY_STUDY, TIME_DEPENDENT_STUDY):
+        issues.append(Issue('error', path, f'the {vctx.study_type} study is linear about the undeformed frame: switch '
+                                           'large_rotation off (stationary and quasi_static time_dependent studies '
+                                           'have it)'))
+    elif vctx.study_type == TIME_DEPENDENT_STUDY and settings_values.get('time_integration') in _DYNAMIC:
+        issues.append(Issue('error', path, 'large_rotation is static: set time_integration quasi_static (inertia of '
+                                           'large rotations is not built)'))
+    if vctx.spec.dimensions == 3:
+        for feature in members:
+            values = _feature_values(vctx, physics_spec, feature)
+            if values is not None and values['kind'] == 'beam' and 'pinned' in (values['release_start'],
+                                                                                values['release_end']):
+                issues.append(Issue('error', feature_path(physics_spec, feature),
+                                    'large_rotation with pinned member ends is built for plane frames only: use '
+                                    'truss members or rigid ends'))
+    return issues
 
 
 def _plane_issues(vctx, physics_spec):
@@ -529,7 +569,8 @@ def _create(ctx, physics_spec, values):
                         stepping=stepping, time_integration=values['time_integration'], time_step=values['time_step'],
                         rho_infinity=values['rho_infinity'], rayleigh_alpha=values['rayleigh_alpha'],
                         rayleigh_beta=values['rayleigh_beta'], target_frequency=values['target_frequency'],
-                        prestressed_modes=values['prestressed_modes'])
+                        prestressed_modes=values['prestressed_modes'], large_rotation=values['large_rotation'],
+                        **{name: values[name] for name in _NEWTON_SETTINGS})
 
 
 # ---- estimates ----
@@ -574,6 +615,10 @@ def _memory_estimate(settings_values, mesh, context):
              ('frame: K_ff factor (SuperLU, host)', int(_FACTOR_FILL * FLOAT64_CSR_ENTRY_BYTES * entries)),
              ('frame: rasterised fields (host cache)', FLOAT32_BYTES * cells * sum(
                  info.available_in(context.spec.study.type) for info in FIELD_INFOS.values()))]
+    if settings_values.get('large_rotation'):   # 30 working blocks, the tangent with its index maps, one factor
+        items.append(('frame: Newton tangent and factor (large rotations, host)',
+                      30 * 144 * FLOAT64_BYTES * elements
+                      + int((3 + _FACTOR_FILL) * FLOAT64_CSR_ENTRY_BYTES * entries)))
     if context.spec.study.type in (EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY):
         dense = min(dofs, _DENSE_EIGEN_DOFS)
         items.append(('frame: dense eigen pencil (small frames)', 2 * FLOAT64_BYTES * dense * dense))
@@ -598,6 +643,12 @@ def _time_estimate(settings_values, mesh, context):
              te.TimeItem('frame: loads, factor solve and outputs', 'solve', 1.0, 'guess',
                          (te.HostStream(4 * _FACTOR_FILL * FLOAT64_CSR_ENTRY_BYTES * entries + 32 * dofs),
                           te.PythonCalls(_PYTHON_CALLS_PER_SOLVE)), per_step=stepping)]
+    if settings_values.get('large_rotation'):
+        steps = 1 if stepping else int(settings_values.get('load_steps') or 1)
+        items.append(te.TimeItem('frame: Newton iterations (large rotations)', 'solve', _NEWTON_ITERATIONS * steps,
+                                 'guess', (te.HostStream(100 * 144 * FLOAT64_BYTES * elements
+                                                         + 10 * _FACTOR_FILL * FLOAT64_CSR_ENTRY_BYTES * entries),
+                                           te.PythonCalls(4 * _PYTHON_CALLS_PER_SOLVE)), per_step=stepping))
     items += frequency_time_items('frame', context, 10 * _FACTOR_FILL * FLOAT64_CSR_ENTRY_BYTES * entries)
     dt_limit = float(settings_values.get('time_step') or math.inf) if stepping else math.inf
     return te.TimeEstimate(tuple(items), dt_limit=dt_limit)
@@ -625,17 +676,17 @@ FRAME = PhysicsType(
                 'roller and springs at any point of the frame (interior supports), nodal loads, uniform member loads '
                 'and self-weight (time-dependent factors), temperature changes with gradients over the section '
                 '(thermal_load, or heat through heat_beam_thermal_strain). E, nu, rho, alpha from the material of the '
-                'cell at each element '
-                'midpoint. Studies: stationary, eigenfrequency (consistent mass with torsional and optional rotary '
-                'inertia; prestressed_modes: about the loaded state), linear_buckling (geometric stiffness of the '
-                'static axial forces, with the torsional term), '
+                'cell at each element midpoint. large_rotation: equilibrium of the deformed frame with rotations of '
+                'any size (corotational, dead loads, small strains; stationary and quasi_static). Studies: stationary, '
+                'eigenfrequency (consistent mass with torsional and optional rotary inertia; prestressed_modes: about '
+                'the loaded state), linear_buckling (geometric stiffness of the static axial forces, with the torsional term), '
                 'time_dependent (quasi_static, Newmark, generalized-alpha, Rayleigh damping), frequency_response '
                 '(complex amplitudes at every frequency; mechanical_loss_factor and Rayleigh damping). Outputs: '
-                'support '
-                'reaction tables, member end forces (member_forces), node displacements with a 3D line drawing '
+                'support reaction tables, member end forces (member_forces), node displacements with a 3D line drawing '
                 '(frame_shape), probes, and fields rasterised along the members on the cells (displacements, '
                 'rotations, N, V_y, V_z, T, M_y, M_z; 0 off the members). Unstable frames fail at the build with '
-                'the mechanism nodes named. Not here: large rotations / P-delta stepping, warping torsion, '
+                'the mechanism nodes named. Not here: inertia and vibrations of largely '
+                'rotated frames, paths past a limit point, loads that turn with the member, warping torsion, '
                 'eccentric connections and rigid offsets, prescribed displacements, members crossing without a '
                 'shared node, curved members, frames on polar / spherical domains.',
     settings=_SETTINGS,
@@ -662,7 +713,8 @@ FRAME = PhysicsType(
 
 def _selftest_cases():
     from .selftests_frame import FRAME_CASES
-    return FRAME_CASES
+    from .selftests_frame_large_rotation import FRAME_LARGE_ROTATION_CASES
+    return FRAME_CASES + FRAME_LARGE_ROTATION_CASES
 
 
 def register(registry):

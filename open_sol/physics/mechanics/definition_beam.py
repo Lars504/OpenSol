@@ -438,7 +438,8 @@ BEAM = PhysicsType(
                 'cell centre and at '
                 'probes (exact element interpolation with the in-cell bending of uniform loads): u_x, u_y, rotation, '
                 'bending moment M = E I dtheta/dx, shear force V = dM/dx, axial force N. Not here: frames (several '
-                'members, joints), 3D beams with torsion, interior supports, large rotations.',
+                'members, joints), 3D beams with torsion, interior supports, large rotations (type frame on a 2D or 3D model '
+                'has all of these: setting large_rotation).',
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, EXPANSION_PARAM, _RHO_PARAM,

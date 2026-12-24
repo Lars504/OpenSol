@@ -1105,10 +1105,24 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   `_groups`); the definition validates the feature names, the runtime resolves both at assembly.
 - Mode shapes (eigen, buckling) are scaled to a peak translation of 1; a mode that barely translates (torsion of a
   straight member) to a peak rotation of 1 rad (`_translation_normalised`).
-- frame_shape's extras (figure 'frame', nodes, segments, displacement, local_axes, truss) are what
-  `viz/frame_figure.py` draws (Hermite curves, node rotations even at released ends); change both together.
+- frame_shape's extras (figure 'frame', nodes, segments, displacement, local_axes, truss; large_rotation:
+  deformed_axes, end_rotations) are what `viz/frame_figure.py` draws (Hermite curves, node rotations even at released
+  ends); change both together.
 - Not built: prescribed displacements, rigid offsets / eccentric connections, warping torsion, tapered members,
-  P-delta (geometrically nonlinear) statics, member loads other than uniform (point loads go on a point node).
+  member loads other than uniform (point loads go on a point node).
+
+### Large rotations (setting large_rotation, `frame_large_rotation.py`; stationary, quasi_static)
+- `LargeRotation` subclasses the shell's `LargeDeflection` and shares its load steps, halvings, messages and stability
+  check: a change there reaches both. Only the element quantities, `_moved` (the update of u) and `_line_search` differ.
+- Space-frame rotations in u are rotation vectors of finite rotations: never add, average or interpolate them; go
+  through `_moved` / `composed`. The tangent is by spins about the fixed axes, not by the vector's components.
+- It works on the uncondensed blocks (`local_stiffness`, `local_geometric`): a pinned end of a plane frame has its own
+  rotation unknown behind the n_dofs nodal ones (space frames refuse pinned ends). `accepted[0]` holds all of them,
+  `_u` only the nodal ones. Section forces and reactions come from `state_forces`, not from `ends = K u - f`.
+- The member loads turn with the elements, so they reach Newton as element loads (m, 6), only nodal loads as a vector.
+  A new load type needs its term in `_element_forces` and its derivative in `tangent_data` (the self-test differentiates
+  numerically: put the load there).
+- The undeformed frame must be stable (the linear factor is checked first), so cable nets are refused.
 
 ## Plate (type plate; `plate.py`, `definition_plate.py`; Reissner-Mindlin MITC3 on triangles)
 - Flat plate in the x, y plane only: dofs (w, beta_x, beta_y) per mesh point (P1, corners of mesh.triangles; P2

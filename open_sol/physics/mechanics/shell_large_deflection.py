@@ -74,7 +74,12 @@ def _quadratic(gradient) -> np.ndarray:
 
 class LargeDeflection:
     """Newton solver of one assembled shell; keeps the last converged displacement and its loads (accepted) to start the
-    next solve from. diagonal: that of the linear stiffness (n_dofs,); free: bool (n_dofs,)."""
+    next solve from. diagonal: that of the linear stiffness (n_dofs,); free: bool (n_dofs,). Base class of the frames'
+    LargeRotation (frame_large_rotation.py), which replaces the element quantities and the hooks below."""
+    topic = 'large deflection'
+    unstable_advice = ('Add a small imperfection that selects the buckled shape (a transverse pressure, or an explicit '
+                       'surface with a slight height)')
+    stable_by_last_factor = True   # no negative pivot in the last iteration's tangent (one update old) is enough
 
     def __init__(self, label, elements, diagonal, free, load_steps=1, tolerance=1e-6, max_iterations=30, max_cuts=6,
                  model_check=STRICT):
@@ -177,7 +182,7 @@ class LargeDeflection:
         except _NotConverged as exc:
             origin = 'zero load' if first else 'the last converged state'
             raise ValueError(
-                f'{self.label}: large deflection: no equilibrium found beyond {100.0 * self._reached:.4g} % of the '
+                f'{self.label}: {self.topic}: no equilibrium found beyond {100.0 * self._reached:.4g} % of the '
                 f'load from {origin} after {self.max_cuts} halvings of the load step ({exc}). Either the load passes a '
                 'limit point (snap-through, buckling collapse), where no nearby static state exists, or the increments '
                 'are too coarse: raise load_steps or max_iterations, or load it gradually in a quasi-static '
@@ -226,10 +231,13 @@ class LargeDeflection:
                 raise _NotConverged(f'residual still {error / start:.2g} of its start after {iteration} iterations')
             update = self._solve_tangent(operator, resultants, residual)
             fraction = self._line_search(u, update, operator, resultants, residual)
-            u = u + fraction * update
+            u = self._moved(u, fraction * update)
             self.n_iterations += 1
             if fraction == 1.0 and self._weight(update) <= UPDATE_FLOOR * self._weight(u):
                 return u
+
+    def _moved(self, u, update) -> np.ndarray:
+        return u + update
 
     def _weight(self, vector) -> float:
         """Stiffness-weighted size of a displacement (its energy scale)."""
@@ -283,7 +291,7 @@ class LargeDeflection:
         """Refuse a converged state whose tangent has negative pivots (module header)."""
         from ...fem.line_fem import _equilibration, _scaled
         from ...solvers.sparse_direct import superlu_counting_inertia, superlu_inertia
-        inertia = None if factor is None else superlu_inertia(factor.lu)
+        inertia = superlu_inertia(factor.lu) if factor is not None and self.stable_by_last_factor else None
         if inertia is not None and inertia[1] == 0:
             return
         matrix = self.pattern.reduced(self.tangent_data(self.tangent_operator(u), self.resultants(u, initial)))
@@ -299,8 +307,7 @@ class LargeDeflection:
         elif inertia[1]:
             self.model_check.refuse(
                 f'{self.label}: the computed equilibrium is unstable ({inertia[1]} motion(s) with a negative '
-                'stiffness): the load is beyond a buckling point. Add a small imperfection that selects the buckled '
-                'shape (a transverse pressure, or an explicit surface with a slight height)',
+                f'stiffness): the load is beyond a buckling point. {self.unstable_advice}',
                 'the unbuckled state is returned, which a real structure leaves at the smallest disturbance',
                 key=(self.label, 'unstable'))
 
