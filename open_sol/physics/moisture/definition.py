@@ -4,8 +4,6 @@ the registry (physics/moisture/__init__.py must not import it). The heat and swe
 coupling/definitions_moisture.py."""
 import math
 
-import numpy as np
-
 from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import FLOAT64_BYTES, MemoryEstimate, combine
 from ...core.time_estimate import (DIFFUSION_RHS_ITEM, TimeEstimate, TimeItem, combine as combine_time,
@@ -13,7 +11,9 @@ from ...core.time_estimate import (DIFFUSION_RHS_ITEM, TimeEstimate, TimeItem, c
 from ...fem.diffusion import (active_dofs, cudss_back_end, fem_diffusion_estimate, fem_solve_host_ops, fem_time_system,
                               painted_fraction)
 from ...fem.diffusion3d import fem_diffusion_estimate_3d
-from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, CG_DIFFUSION_LINEAR_ROLE, axisymmetric_issues,
+from ...fem.object_surfaces import selected_facets
+from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, CG_DIFFUSION_LINEAR_ROLE, OUTLINE_CUT_TEXT,
+                                         axisymmetric_issues,
                                          cg_solver_issues, evaluates_to, face_conflicts, geometry_param,
                                          is_axisymmetric, linear_solver_direct, linear_solver_mixed,
                                          linear_solver_multigrid, linear_solver_precision, merged_materials,
@@ -206,12 +206,8 @@ def _apply_point(ctx, solver, feature_spec, values, selection):
 
 def _apply_surface(ctx, solver, feature_spec, values, selection):
     body = solver.element_mask(ctx.domain_mask(selection.objects)) if selection.objects else None
-    facets = [solver.face_facets(face) for face in selection.outer_faces]
-    if selection.objects:
-        three_d = ctx.domain.grid_kind == TETRAHEDRON_MESH
-        facets.append((ctx.boundary_faces if three_d else ctx.boundary_edges)(selection.objects))
-    return solver.add_record(SurfaceRecord(feature_spec.name, values['quantity'], np.unique(np.concatenate(facets)),
-                                           body))
+    return solver.add_record(SurfaceRecord(feature_spec.name, values['quantity'],
+                                           selected_facets(ctx, solver, selection), body))
 
 
 def _apply_content(ctx, solver, feature_spec, values, selection):
@@ -271,7 +267,9 @@ _FEATURES = (
                             "key 'largest' (n,): the largest nodal value there, same unit. Concentration on the side "
                             'of the selected bodies, on the other side where they take up no water. No gap opens in '
                             'this model: the vapour pressure is that of the dissolved water in equilibrium, no '
-                            'vapour volume and no popcorn failure is modelled.',
+                            'vapour volume and no popcorn failure is modelled. '
+                            f'{OUTLINE_CUT_TEXT}. This physics has no symmetry feature of its own: the mirror planes '
+                            'are those of the other physics; without one select bodies that stay off the cut.',
                 apply=_apply_surface, result=_record_result, grids=_GRIDS),
     FeatureType('moisture_content', 'Water content', 'monitor', 'domain', result_kind='timeseries',
                 params=(_quantity_param(CONTENT_QUANTITIES,

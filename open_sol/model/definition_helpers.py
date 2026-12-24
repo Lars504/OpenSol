@@ -1177,8 +1177,8 @@ def make_apply_inward_flux(param_name):
     length / cell area (with solver_defaults.conformal_boundaries the drawn outline length of each cut cell). A
     time_dependent value of t is re-set per step (ctx.follow_time: face values in place, perimeters by the change).
     On a triangle mesh the object outlines carry the flux as an edge (line) source (solver.add_edge_flux), on a
-    tetrahedron mesh the object interfaces as a face (sheet) source (solver.add_surface_flux); on a mirror plane of the
-    model an outline carries nothing (rectangular cells: on no window side)."""
+    tetrahedron mesh the object interfaces as a face (sheet) source (solver.add_surface_flux), each its surface part
+    only (fem.object_surfaces; rectangular cells: on no window side)."""
     def apply_inward_flux(ctx, solver, feature_spec, values, selection):
         faces = list(selection.outer_faces)
         if ctx.domain.grid_kind in FREE_MESH_KINDS:
@@ -1208,19 +1208,8 @@ def make_apply_inward_flux(param_name):
 
 def _apply_inward_flux_elements(ctx, solver, feature_spec, value, selection):
     """Triangle / tetrahedron-mesh inward flux: Neumann on the window faces, an edge / face source on the object
-    outlines / interfaces (both re-set per step for a value of t), without their facets on model mirror planes: the
-    object continues there."""
-    def outline_facets():
-        facets_of = ctx.boundary_faces if tetrahedra else ctx.boundary_edges
-        facets = facets_of(selection.objects)
-        planes = list(mirror_faces(ctx.spec))
-        if planes:
-            facets = np.setdiff1d(facets, facets_of(planes))
-        if not len(facets):
-            raise ValueError(f"feature '{feature_spec.name}': the outline of {', '.join(selection.objects)} lies on "
-                             'mirror planes of the model only, where the object continues: no flux enters there')
-        return facets
-
+    outlines / interfaces (both re-set per step for a value of t), the part that is surface."""
+    from ..fem.object_surfaces import object_facets   # lazy: definitions share this module, builds use the mesh
     handle = []   # the outline condition, made at the first value
     tetrahedra = ctx.domain.grid_kind == TETRAHEDRON_MESH
 
@@ -1232,12 +1221,18 @@ def _apply_inward_flux_elements(ctx, solver, feature_spec, value, selection):
         if handle:
             (solver.set_surface_flux if tetrahedra else solver.set_edge_flux)(handle[0], inward_flux)
         elif tetrahedra:
-            handle.append(solver.add_surface_flux(outline_facets(), inward_flux))
+            handle.append(solver.add_surface_flux(object_facets(ctx, solver, selection.objects), inward_flux))
         else:
-            handle.append(solver.add_edge_flux(outline_facets(), inward_flux))
+            handle.append(solver.add_edge_flux(object_facets(ctx, solver, selection.objects), inward_flux))
 
     ctx.follow_time(value, set_inward_flux, solver, f"feature '{feature_spec.name}' inward flux")
     return None
+
+
+# help text of a surface condition or record of a physics without a hold of its own on a cut (heat, moisture)
+OUTLINE_CUT_TEXT = ('Triangles and tetrahedra: of an object only the surface counts. Where its outline lies on a '
+                    'mirror plane of the model or on the axis r = 0 the body is only cut and nothing acts; on every '
+                    'other window edge it counts as surface, also where the face has no condition of its own')
 
 
 def held_outline(solver, entities) -> dict:

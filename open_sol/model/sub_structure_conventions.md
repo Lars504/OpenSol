@@ -487,7 +487,8 @@ templates, describe. Current state, no changelog.
   `HeatPhysics._weighted_cells`), never via a window-sized array. 3D sectors refuse it (metric face areas).
 - An object outline ends where the object continues: a source on the outline carries nothing on a model mirror plane.
   Rectangular perimeters count every window side as covered; the edge tags / object faces of element meshes include
-  them, so a new outline source there drops the mirror-plane facets (`make_apply_inward_flux`, `CurrentSourceHost`).
+  them, so a new outline source there takes `fem.object_surfaces.object_facets` (`make_apply_inward_flux`;
+  `CurrentSourceHost` of the AC / transient currents drops them itself).
 - Session reads: Session checks arguments, picks the mesh view and delegates to `session.access` (root "Meshes per
   physics"); a cross-mesh read asks the SOURCE view's access (`values_on_window(target, ...)`, `values_at(points)`).
   `Session.values_at(physics, field, points)` is the public point read on the physics' own mesh (tensor: Cartesian 2D

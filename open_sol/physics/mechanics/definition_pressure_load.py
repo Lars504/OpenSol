@@ -2,12 +2,12 @@
 surface normal, on the deformed or the undeformed surface (pressure_load.PressureLoad): params, apply, result and
 validation."""
 from ...core.constants import TETRAHEDRON_MESH
+from ...fem.object_surfaces import selected_facets
 from ...model.schema import FeatureType, Param, feature_path, refusal_issue
 from .constitutive import HYPERELASTIC
 from .definition_common import _solid_settings
 from .definition_material_laws import used_laws
 from .definition_object_surfaces import CUT_TEXT
-from .object_surfaces import selected_facets
 from .pressure_load import SMALL_STRAIN_CONSEQUENCE
 
 PRESSURE_FEATURE = 'pressure_load'

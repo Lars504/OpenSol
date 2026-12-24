@@ -1,4 +1,4 @@
-"""Model-layer side of object_surfaces.py, shared by the solids on element meshes: the help text on what counts as the
+"""Model-layer side of fem.object_surfaces, shared by the solids on element meshes: the help text on what counts as the
 surface of a selected object, and the warning where a load or support on an object reaches a Roller face."""
 import numpy as np
 
@@ -24,7 +24,7 @@ def roller_cut_issues(vctx, physics_spec, axisymmetric=False) -> list:
     rollers = {}   # face -> name of its Roller
     for feature, entities in enabled_feature_entities(vctx, physics_spec, ('roller',)):
         rollers.update((face, feature.name) for face in entities if face in FACES_3D)
-    cuts = {*mirror_faces(vctx.spec), *(('x_lo',) if axisymmetric else ())}   # left out by object_surfaces
+    cuts = {*mirror_faces(vctx.spec), *(('x_lo',) if axisymmetric else ())}   # left out by fem.object_surfaces
     rollers = {face: name for face, name in rollers.items() if face not in cuts}
     grid = vctx.domain_map
     if not rollers or grid is None or grid.mapped or vctx.domain_size is None:

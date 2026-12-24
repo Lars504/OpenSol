@@ -1,5 +1,5 @@
 """Self-test of loads, supports and springs on objects that a mirror plane or the axis cuts, in all four solids on
-element meshes (object_surfaces.py), of the symmetry feature of the nonlinear solids and of the warning at roller faces
+element meshes (fem.object_surfaces), of the symmetry feature of the nonlinear solids and of the warning at roller faces
 (definition_object_surfaces.py)."""
 import numpy as np
 

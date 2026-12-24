@@ -20,6 +20,7 @@ from ...fem.elasticity3d import (TANGENT_DEVICE_GEOMETRY_VALUES, TANGENT_GRADIEN
 from ...fem.tangent_kernel3d import element_flops
 from ...fem.fixed_pattern import EXPAND_ENTRIES, device_pattern_bytes
 from ...fem.squeeze_film import GAS_TABLE_COLUMNS, GAS_TABLE_UNITS, gas_damping_totals
+from ...fem.object_surfaces import object_facets
 from ...model.definition_gas_film import SQUEEZE_FILM_GAS_STATE_PARAMS
 from ...model.definition_helpers import (CG_ELASTIC_3D_LINEAR_ROLE, DISCRETIZATION_PARAM,
                                          cg_solver_issues, cudss_external, eigen_factorization, eigen_role,
@@ -73,7 +74,6 @@ from .definition_frequency_response import ADMITTANCE_FEATURE, FREQUENCY_RESPONS
 from .definition_interface_layer import (SPRING_FEATURE, elastic_layer_feature, spring_held, spring_support_feature,
                                          with_interface_layers)
 from .definition_object_surfaces import CUT_TEXT, roller_cut_issues
-from .object_surfaces import object_facets
 from .definition_iterative_solid import (iterative_issues, iterative_memory, iterative_size_issues, iterative_solid,
                                          iterative_steps, iterative_time)
 from .definition_ports3d import WAVEGUIDE_PORT_FEATURES, waveguide_port_time

@@ -12,6 +12,7 @@ from ...core.memory_estimate import (FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT
 from ...core.mirror import feature_mirror_faces
 from ...core.monitors import probe_result
 from ...fem.diffusion import active_dofs, lagrange_entries_per_dof
+from ...fem.object_surfaces import selected_facets
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZATION_PARAM,
                                          cudss_external, element_order, geometry_param, is_axisymmetric,
                                          merged_materials, own_mirror_face_conflicts, selected_material_data,
@@ -42,7 +43,6 @@ from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 from .materials import OPTIONAL_STIFFNESS_SCHEMA, OPTIONAL_STIFFNESS_SCHEMA_3D
 from .nonlinear_solid import (DYNAMIC_INTEGRATIONS, ELEMENT_OUTPUTS, FIELD_INFOS, SOURCE_SLOTS, TIME_INTEGRATIONS,
                               NonlinearSolidPhysics)
-from .object_surfaces import selected_facets
 from .plate_shell_dynamics import RAYLEIGH_CONSEQUENCE
 from .fatigue import FATIGUE_FIELD_INFOS
 from .safety import SAFETY_FIELD_INFOS
