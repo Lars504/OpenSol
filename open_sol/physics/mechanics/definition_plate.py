@@ -319,7 +319,8 @@ PLATE = PhysicsType(
 def _selftest_cases():
     from .selftests_plate import PLATE_CASES
     from .selftests_plate_film import PLATE_FILM_CASES
-    return PLATE_CASES + PLATE_FILM_CASES
+    from .selftests_plate_shell_response import PLATE_SHELL_RESPONSE_CASES
+    return PLATE_CASES + PLATE_FILM_CASES + PLATE_SHELL_RESPONSE_CASES
 
 
 def register(registry):

@@ -62,7 +62,7 @@ from .laminate import LAYER_FIELD_INFOS, TEMPERATURE_SLOT, LaminateSection, Laye
 from .plate import mitc3_blocks
 from .plate_shell_dynamics import (TIME_INTEGRATIONS, CoupledLoads, LinearDynamics, check_rigid_motions,
                                    check_structure_poisson, energy_monitor, host_solve, host_superlu,
-                                   record_energy_monitors, restrict, time_callable)
+                                   record_energy_monitors, restrict, shift_invert_modes, time_callable)
 from .plate_shell_dynamics import energies as state_energies
 from .shell_large_deflection import LargeDeflection, ShellElements
 
@@ -924,9 +924,8 @@ class ShellPhysics(PhysicsSolver):
 
     def solve_eigenfrequencies(self, n_resonances):
         """ShellEigenSolve of the n_resonances modes nearest target_frequency (shift-invert eigsh of K - omega^2 M on
-        the free dofs); mode 1 shown. prestressed_modes / large_deflection: about the static state of the loads at t =
-        0, K = its tangent stiffness (module header)."""
-        import scipy.sparse.linalg
+        the free dofs: plate_shell_dynamics.shift_invert_modes); mode 1 shown. prestressed_modes / large_deflection:
+        about the static state of the loads at t = 0, K = its tangent stiffness (module header)."""
         if self._dirty:
             self._assemble()
         if np.any(~(self._surface_density > 0.0)):
@@ -937,16 +936,13 @@ class ShellPhysics(PhysicsSolver):
             raise ValueError(f'{self._label()}: n_resonances must lie in [1, {free.size - 1}], got {n_resonances!r}')
         started = time.perf_counter()
         prestressed = self.prestressed_modes or self.large_deflection
-        stiffness = (self._prestressed_stiffness(free) if prestressed else self.stiffness[free][:, free]).tocsc()
-        mass = self.mass[free][:, free].tocsc()
+        stiffness = self._prestressed_stiffness(free) if prestressed else restrict(self.stiffness, free)
         shift = (2.0 * math.pi * self.target_frequency) ** 2
-        values, vectors = scipy.sparse.linalg.eigsh(stiffness, k=count, M=mass, sigma=shift, which='LM')
-        order = np.argsort(np.abs(values - shift), kind='stable')
-        if np.any(values <= 0.0):
-            raise ValueError(f'{self._label()}: non-positive omega^2 ({values}): a rigid motion the supports leave'
-                             + (' or a prestress at the buckling load' if prestressed else ''))
+        cause = 'a rigid motion the supports leave' + (' or a prestress at the buckling load' if prestressed else '')
+        values, vectors = shift_invert_modes(stiffness, restrict(self.mass, free), count, shift, self._label(), cause,
+                                             model_check_of(self.domain))
         resonances = []
-        for index in order:
+        for index in range(count):
             full = np.zeros(self.n_dofs)
             full[free] = vectors[:, index]
             omega = math.sqrt(float(values[index]))

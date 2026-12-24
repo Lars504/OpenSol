@@ -45,7 +45,8 @@ from .laminate import LAYER_FIELD_INFOS, TEMPERATURE_SLOT, LaminateSection, Laye
 from .plate_film import FILM_FIELD_INFOS, FILM_IGNORED, PlateFilm
 from .plate_shell_dynamics import (TIME_INTEGRATIONS, CoupledLoads, LinearDynamics, check_rigid_motions,
                                    check_structure_poisson, energy_monitor, host_solve, host_superlu,
-                                   record_energy_monitors, restrict, time_callable, validated_check)
+                                   record_energy_monitors, restrict, shift_invert_modes, time_callable,
+                                   validated_check)
 from .plate_shell_dynamics import energies as state_energies
 
 COMPONENTS = 3            # w, beta_x, beta_y per node
@@ -656,8 +657,7 @@ class MindlinPlatePhysics(PhysicsSolver):
 
     def solve_eigenfrequencies(self, n_resonances):
         """PlateEigenSolve of the n_resonances modes nearest target_frequency (shift-invert eigsh of K - omega^2 M on
-        the free dofs); mode 1 shown."""
-        import scipy.sparse.linalg
+        the free dofs: plate_shell_dynamics.shift_invert_modes); mode 1 shown."""
         self._leave_out_film('natural frequencies')
         if self._dirty:
             self._assemble()
@@ -668,15 +668,13 @@ class MindlinPlatePhysics(PhysicsSolver):
         if not 1 <= count < free.size:
             raise ValueError(f'{self._label()}: n_resonances must lie in [1, {free.size - 1}], got {n_resonances!r}')
         started = time.perf_counter()
-        stiffness = self.stiffness[free][:, free].tocsc()
-        mass = self.mass[free][:, free].tocsc()
         shift = (2.0 * math.pi * self.target_frequency) ** 2
-        values, vectors = scipy.sparse.linalg.eigsh(stiffness, k=count, M=mass, sigma=shift, which='LM')
-        order = np.argsort(np.abs(values - shift), kind='stable')
-        if np.any(values <= 0.0):
-            raise ValueError(f'{self._label()}: non-positive omega^2 ({values}): a rigid motion the supports leave')
+        cause = 'a rigid motion the supports leave' + (
+            ' or a prestress at or beyond the buckling load' if self._geometric is not None else '')
+        values, vectors = shift_invert_modes(restrict(self.stiffness, free), restrict(self.mass, free), count, shift,
+                                             self._label(), cause, model_check_of(self.domain))
         resonances = []
-        for index in order:
+        for index in range(count):
             full = np.zeros(self.n_dofs)
             full[free] = vectors[:, index]
             w = full[0::3]

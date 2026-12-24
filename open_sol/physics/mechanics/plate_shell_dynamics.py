@@ -3,7 +3,7 @@ acceleration: alpha_m = alpha_f = 0) steps of M a + C v + K u = f(t) on the free
 M + beta K, one host SuperLU factor of the effective matrix kept per step size, the rest-start acceleration, energies
 and end-of-step reactions. Also the coupled force-per-area source slots of the plate and shell types (CoupledLoads),
 the equilibrated host SuperLU of the plate, shell and frame types (plate / shell factors
-refused below PIVOT_FLOOR), the plate / shell rigid-motion check and the checks of values with a soft range (negative
+refused below PIVOT_FLOOR), the shift-invert modes and the rigid-motion check of plates and shells and the checks of values with a soft range (negative
 Rayleigh coefficients, poisson_ratio >= 0.5) shared by the mechanics solvers."""
 # The scheme is the beam's (beam.BeamPhysics._dynamic_step) with nonlinear_solid.time_parameters: unknown u1, a1 =
 # (u1 - u0 - dt v0) / (beta dt^2) - (1 / (2 beta) - 1) a0, v1 = v0 + dt ((1 - gamma) a0 + gamma a1), residual R(u1) =
@@ -27,6 +27,15 @@ _KEPT_FACTORS = 2   # step sizes whose effective-matrix factor is kept (a runner
 # primary test), several 1e-15 .. 7e-13; supported shells and plates >= 1e-3 at dx ~ 3 h, 9e-8 at dx = 300 h (the
 # pivots fall as (h / dx)^2: refused beyond dx ~ 3000 h). The frame keeps its own floor (frame.PIVOT_FLOOR).
 PIVOT_FLOOR = 1e-9
+# shift_invert_modes: relative moves of a shift > 0 tried in turn when it sits on a mode; |omega^2 / shift - 1| of a mode
+# below SHIFT_GUARD counts as sitting on it (its factor amplifies that mode ~1 / SHIFT_GUARD times more than the others,
+# whose digits are lost at the same rate); largest scaled residual of an accepted mode, relative to the forces K x and
+# omega^2 M x + shift M x (its omega^2 is wrong by far less: the error is of second order)
+SHIFT_MOVES = (0.0, 1e-4, -2.3e-4, 5.1e-4)
+SHIFT_GUARD = 1e-6
+MODE_RESIDUAL = 1e-6
+INDEFINITE_CONSEQUENCE = ('the listed frequencies are those of the motions with a positive stiffness: a motion that grows '
+                          'instead of vibrating is left out unless it is among the modes asked for')
 PIVOT_CONSEQUENCE = ('the solution may hold an arbitrary share of a nearly free motion, and about as many digits are '
                      'lost as the pivot ratio has zeros: compare with stiffer supports or other element sizes')
 MAX_STRUCTURE_POISSON = 1.0      # plane-stress constants of plates, shells, frames and beams: 1 / (1 - nu^2)
@@ -92,13 +101,14 @@ class HostFactor:
         return self.scale * superlu_solve(self.lu, self.scale * rhs)
 
 
-def equilibrated_superlu(matrix) -> HostFactor:
+def equilibrated_superlu(matrix, scale=None) -> HostFactor:
     """HostFactor of a symmetric host sparse matrix by sparse_direct._host_superlu (symmetric mode, MMD on A^T + A,
     BLAS-limited): unequilibrated, SuperLU's pivot test compares translation rows with rotation rows (other units). A
-    zero diagonal keeps scale 1; scipy's RuntimeError on an exactly singular factor passes through."""
+    zero diagonal keeps scale 1 (scale (n,): the caller's instead); scipy's RuntimeError on an exactly singular factor
+    passes through."""
     from ...fem.line_fem import _equilibration, _scaled
     from ...solvers.sparse_direct import _host_superlu
-    scale = _equilibration(matrix)
+    scale = _equilibration(matrix) if scale is None else scale
     return HostFactor(_host_superlu(_scaled(matrix, scale).tocsc()), scale)
 
 
@@ -137,6 +147,61 @@ def host_solve(factor, rhs, label):
     if not np.all(np.isfinite(solution)):
         raise ValueError(f'{label}: non-finite solution (a near-singular system: check the supports)')
     return solution
+
+
+def shift_invert_modes(stiffness, mass, count, shift, label, cause, model_check=STRICT) -> tuple:
+    """(omega^2 [1/s^2] (count,), vectors (n, count)) of K x = omega^2 M x nearest shift (nearest first; host sparse
+    matrices of the free dofs, M positive definite, 1 <= count < n): ARPACK shift-invert on an equilibrated host factor
+    of K - shift M. Shift 0: a singular K (a free rigid motion, a prestress at the buckling load) or one with negative
+    pivots is refused; `cause` names what it may be. Shift > 0: one that sits on a mode is moved slightly, the modes
+    ranked about the one asked for. ValueError for a mode with omega^2 <= 0 or a residual above MODE_RESIDUAL."""
+    # K - shift M is indefinite above the first mode: the symmetric-mode SuperLU keeps a diagonal pivot down to 0.1 of
+    # its column and exchanges rows below that, so its growth is bounded but its pivots prove nothing about the modes:
+    # every accepted mode is checked by its residual instead.
+    import scipy.sparse.linalg
+
+    from ...solvers.sparse_direct import superlu_inertia
+    n = int(stiffness.shape[0])
+    start = np.random.default_rng(0).standard_normal(n)   # reproducible modes
+    placeholder = scipy.sparse.linalg.LinearOperator((n, n), matvec=_unused_operator, dtype=np.float64)
+    mass = mass.tocsc()
+    # the scale of |diag K| + shift diag M does not degenerate where the two cancel
+    scale = 1.0 / np.sqrt(np.abs(stiffness.diagonal()) + shift * mass.diagonal())
+    refused = 'the shift sits on a mode'
+    for move in SHIFT_MOVES if shift > 0.0 else (0.0,):
+        sigma = shift * (1.0 + move)
+        if shift > 0.0:
+            try:
+                factor = equilibrated_superlu(stiffness - sigma * mass, scale)
+            except RuntimeError:   # 'Factor is exactly singular'
+                continue
+        else:
+            factor = host_superlu(stiffness, label, f'stiffness for the modes nearest 0 Hz ({cause}; a target_frequency '
+                                                    '> 0 finds the modes of a free structure)', model_check)
+            inertia = superlu_inertia(factor.lu)
+            if inertia is not None and inertia[1]:
+                model_check.refuse(f'{label}: {inertia[1]} motion(s) with a negative stiffness, omega^2 < 0: {cause}',
+                                   INDEFINITE_CONSEQUENCE, key=(label, 'negative stiffness'))
+        inverse = scipy.sparse.linalg.LinearOperator((n, n), matvec=factor.solve, dtype=np.float64)
+        values, vectors = scipy.sparse.linalg.eigsh(placeholder, k=count, M=mass, sigma=sigma, which='LM',
+                                                    OPinv=inverse, v0=start)
+        if shift > 0.0 and float(np.min(np.abs(values - sigma))) < SHIFT_GUARD * sigma:
+            continue
+        if np.any(values <= 0.0):
+            raise ValueError(f'{label}: non-positive omega^2 ({values}): {cause}')
+        elastic, inertial = scale[:, None] * (stiffness @ vectors), scale[:, None] * (mass @ vectors)
+        size = np.linalg.norm(elastic, axis=0) + (values + shift) * np.linalg.norm(inertial, axis=0)
+        residual = float(np.max(np.linalg.norm(elastic - values * inertial, axis=0) / size))
+        if residual <= MODE_RESIDUAL:
+            order = np.argsort(np.abs(values - shift), kind='stable')
+            return values[order], vectors[:, order]
+        refused = f'the largest relative residual is {residual:.1e} (> {MODE_RESIDUAL:g})'
+    raise ValueError(f'{label}: no reliable modes near omega^2 = {shift:.6g} 1/s^2: {refused}; change target_frequency, '
+                     'or check for elements thousands of times wider than the thickness')
+
+
+def _unused_operator(vector):
+    raise RuntimeError('shift-invert eigsh applied K (only its inverse and M are used)')
 
 
 def check_rigid_motions(label, positions, corners, held, motion_rows, embedding, remedy) -> None:

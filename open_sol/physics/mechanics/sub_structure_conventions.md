@@ -1101,7 +1101,7 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   object outlines hold w only (soft) or everything (clamped): a tangential hold along a slanted outline needs a
   rotated dof pair (not built). Nodes no plate element touches are held (`_unused`).
 - Host scipy, no solver roles: static solves keep one SuperLU factor of K_ff (`plate_shell_dynamics.host_superlu`,
-  BLAS-limited; quasi_static steps reuse it), eigsh shift-invert for modes; the estimates use the 2D SuperLU
+  BLAS-limited; quasi_static steps reuse it), modes by `shift_invert_modes`; the estimates use the 2D SuperLU
   heuristics x 3. `_dirty` (features, materials) drops every kept factor.
 - Singular systems (plate and shell): SuperLU factors a K singular to round-off without complaint and the solve
   returns an arbitrary null-space part, so every `host_superlu` (static, buckling, mass, effective dynamic matrix)
@@ -1110,7 +1110,11 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   PIVOT_FLOOR. That floor is a backstop (the round-off pivot of a free motion grows with the mesh): the static and
   buckling solves first run `_check_rigid_motions` (the 3D solid's Gram rank test per connected part on the held
   dofs, naming the motion). The
-  dynamics and eigen solves skip it (a free body is valid there; the eigen solve refuses omega^2 <= 0). Validation
+  dynamics and eigen solves skip it (a free body is valid there; the eigen solve refuses omega^2 <= 0). Modes
+  (`shift_invert_modes`, both types): at target 0 the pivot floor and negative pivots refuse; at a target > 0 K - sigma
+  M is indefinite and the pivots prove nothing, so the modes' residuals are checked and a target sitting on a mode
+  moves the shift by ~1e-4 (the ranking stays about the target). Never call eigsh without OPinv: scipy would factor
+  the unscaled matrix itself. Validation
   catches the common cases without a mesh: a shell with no hold on some translation (no symmetry face), a plate held
   only by simply_supported on one straight face. Rigid motions in the dof conventions: `_check_rigid_motions`.
 - Prestress (settings N_xx, N_yy, N_xy) is a given uniform membrane force, not solved: its K_sigma (on w only) is in
