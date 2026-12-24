@@ -166,6 +166,7 @@ class LargeRotation(LargeDeflection):
         self.scale[positive] = 1.0 / np.sqrt(diagonal[positive])
         self.n_factorizations = self.n_iterations = self.n_cuts = 0
         self.accepted = None      # (u, nodal loads, element loads) of the last converged state
+        self.shown_only = False
         self._factor, self._last_change = None, 0.0
 
     # --- unknowns -----------------------------------------------------------------
@@ -366,6 +367,11 @@ class LargeRotation(LargeDeflection):
         """Size of the member and thermal loads: their forces on the undeformed frame."""
         start = np.zeros(self.n_dofs)
         return self._forces(start, self.tangent_operator(start), loads)
+
+    def element_load_forces(self, u, state, loads) -> np.ndarray:
+        """Change of the internal forces by the member and thermal loads (they enter linearly), so their nodal loads
+        with the opposite sign, on the frame turned to u."""
+        return self._forces(u, state, loads) - self._forces(u, state, np.zeros_like(loads))
 
     def _line_search(self, u, update, state, loads, residual) -> float:
         """Full steps; an update against its own force ends the increment (the tangent is not positive)."""

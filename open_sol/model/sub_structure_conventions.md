@@ -721,6 +721,9 @@ templates, describe. Current state, no changelog.
   study takes the names in the curve's `moved` out of `recorder.fixed_physics` (they were solved as background); a
   hook that re-solves a background physics per point must report it the same way. Every FEM solid has the methods;
   one without an electrostatic_transducer raises, validation says it first (mechanics `pull_in_issues`).
+- Load path (`study_load_path`, `solver_hooks.LoadPathSolver`; mechanics shell and frame): equilibria over one load
+  factor as `_numbered_snapshots` ('path point k', the last live); the hook solves the static state of the constant
+  loads itself and reads the study's settings by name.
 - Periodic steady state (`study_periodic`, `solver_hooks.PeriodicSteadyStateSolver`; the harmonic balance of
   magnetic_fields_transient and magnetic_fields_transient_3d): a study run on a type whose `steps_in_time` is True
   without stepping it; the hook starts from rest (it calls the solver's `reset_records`) and its samples are

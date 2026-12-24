@@ -78,6 +78,15 @@ class PullInSolver(Protocol):
 
 
 @runtime_checkable
+class LoadPathSolver(Protocol):
+    """load_path: solve_load_path(options, progress) (the study's param dict; progress(points kept, label) after every
+    point, which may raise to cancel) -> a path with labels() (one text per point), summary() and warnings, about the
+    static state of the constant loads, which it solves first; then point k selected."""
+    def solve_load_path(self, options, progress=None): ...
+    def select_path_point(self, number): ...
+
+
+@runtime_checkable
 class PeriodicSteadyStateSolver(Protocol):
     """periodic_steady_state: solve_periodic_steady_state(options) -> an outcome with .labels (one text per stored
     sample of the period) and .summary (log line), from rest (the study's param dict: period, highest_order,

@@ -59,7 +59,8 @@ from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
 from ...fem.assembly import scatter_local
 from ...fem.renderer import FEMFieldRenderer
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
-from .laminate import LAYER_FIELD_INFOS, TEMPERATURE_SLOT, LaminateSection, LayerStack, curvature_fit
+from .laminate import LAYER_FIELD_INFOS, TEMPERATURE_SLOT, Conditions, LaminateSection, LayerStack, curvature_fit
+from .load_path import LoadPathFollowing
 from .plate import mitc3_blocks
 from .plate_shell_dynamics import (TIME_INTEGRATIONS, CoupledLoads, LinearDynamics, check_rigid_motions,
                                    base_acceleration_load, check_structure_poisson, energy_monitor, host_solve,
@@ -228,7 +229,7 @@ def _unit(vectors, label, what):
     return vectors / length[..., None]
 
 
-class ShellPhysics(FrequencyResponse, PhysicsSolver):
+class ShellPhysics(FrequencyResponse, LoadPathFollowing, PhysicsSolver):
     """Flat-facet MITC3 + CST shell on the window elements with youngs_modulus > 0 (module header)."""
 
     long_step = ONE_LONG_STEP
@@ -321,6 +322,7 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
         self._constant_terms = []   # per load term: constant
         self._coupled = CoupledLoads(COUPLED_LOAD_SLOTS, COMPONENTS, domain.n_elements)
         self.probes = []          # (FieldProbe, node)
+        self._probe_names = []    # their feature names
         self.energy_monitors = []
         self.eigen_solve = self.buckling_solve = None
         self.selected_resonance = self.selected_buckling_mode = None
@@ -346,6 +348,7 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
         self._shown_is_state, self._shown_conditions, self._layer_outputs = True, None, None
         self._newton = None               # LargeDeflection of the assembled shell
         self._prepare_response()
+        self._prepare_load_path()
 
     def _seam(self, mesh, points):
         """(node map (n_points,) to the dof-owning node, x_hi seam nodes) of the closed seam (module header); the
@@ -433,6 +436,8 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
     def _time_label(self):
         if self.shown_response is not None:
             return self.shown_response.text()
+        if self.selected_path_point is not None:
+            return self.path_label()
         if self.selected_resonance is not None:
             return (f'resonance {self.selected_resonance}: '
                     f'{self.eigen_solve.resonances[self.selected_resonance - 1].text()}')
@@ -496,7 +501,7 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
         self._loads0 = None if state['loads0'] is None else state['loads0'].copy()
         self.time = state['time']
         self._coupled.restore(state['coupled'])
-        self.selected_resonance = self.selected_buckling_mode = None
+        self.selected_resonance = self.selected_buckling_mode = self.selected_path_point = None
         self._shown, self._shown_v = state['shown'].copy(), state['shown_v'].copy()
         self._shown_is_state, self.shown_response = state['shown_is_state'], state['response']
         self._outputs = self._layer_outputs = None
@@ -651,12 +656,14 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
         self.energy_monitors.append(monitor)
         return monitor
 
-    def add_probe(self, node, component) -> FieldProbe:
+    def add_probe(self, node, component, name='') -> FieldProbe:
+        """A node's value per solve or time step; name: the feature's, under which a load path lists it."""
         if component not in FIELD_INFOS and component not in LAYER_FIELD_INFOS:   # the latter refused without layers
             raise ValueError(f"shell probe component {component!r} is not one of "
                              f"{', '.join((*FIELD_INFOS, *LAYER_FIELD_INFOS))}")
         probe = FieldProbe(int(node), 0, component)
         self.probes.append((probe, int(node)))
+        self._probe_names.append(name or f'probe_{len(self.probes)}')
         return probe
 
     def reaction(self, support) -> np.ndarray:
@@ -972,7 +979,7 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
         self._shown_v = np.zeros(self.n_dofs) if velocity is None else self._expand(velocity)
         self._shown_is_state = velocity is not None
         self._shown_conditions = self._conditions if self._shown_is_state else None
-        self._outputs = self._layer_outputs = self.shown_response = None
+        self._outputs = self._layer_outputs = self.shown_response = self.selected_path_point = None
 
     def solve_eigenfrequencies(self, n_resonances):
         """ShellEigenSolve of the n_resonances modes nearest target_frequency (shift-invert eigsh of K - omega^2 M on
@@ -1035,6 +1042,15 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
         voltages at t = 0 as amplitudes, on the deformed shell with large_deflection."""
         prestressed = self.prestressed_modes or self.large_deflection
         stiffness = self._prestressed_stiffness(constant=True) if prestressed else self.stiffness
+        load, driven = self._driving_loads()
+        if driven is not None:
+            load += (-self._newton.stress_forces(self._u, driven) if self.large_deflection
+                     else self._resultant_load(driven))
+        return stiffness, self._loss_stiffness(), load
+
+    def _driving_loads(self) -> tuple:
+        """What _external(constant=True) leaves out, at t = 0: (load vector of the loads that are not constant and the
+        coupled ones, initial resultants (m, 6) of the layer voltages or None without layers)."""
         load = np.zeros(self.n_dofs)
         for (vector, factor), constant in zip(self._load_terms, self._constant_terms):
             if not constant:
@@ -1042,11 +1058,59 @@ class ShellPhysics(FrequencyResponse, PhysicsSolver):
         coupled = self._coupled.vector()
         if coupled is not None:
             load += coupled
+        if not self.layers:
+            return load, None
+        return load, np.concatenate(self._section.initial_resultants(self.layers.drive_conditions(0.0)), axis=1)
+
+    # --- load path (load_path.LoadPathFollowing) ------------------------------------
+
+    def _path_start(self) -> tuple:
+        if not self.large_deflection:
+            raise ValueError(f'{self._label()}: a load path needs large_deflection (without it the deflection is '
+                             'proportional to the load)')
+        if self._dirty:
+            self._assemble()
+        self._newton.shown_only = True   # from the unloaded shell
+        self._static_solve(constant=True)
+        self._path_conditions = self._conditions
+        _, load, initial = self._newton.accepted
+        live, driven = self._driving_loads()
+        return self._newton, (load, initial), (live, np.zeros_like(initial) if driven is None else driven), True
+
+    def _path_weight(self) -> np.ndarray:
+        """Share of the shell's area per translation, x h^2 / 12 per rotation (h the thickness or stack height)."""
+        height = self.thickness if self._section is None else self._section.height
+        share = np.repeat((self._area / (3.0 * self._area.sum()))[:, None], 18, axis=1).reshape(-1, 6, 3)
+        share[:, 1::2] *= np.broadcast_to(height, self._area.shape)[:, None, None] ** 2 / 12.0
+        return scatter_local(self.n_dofs, self._element_dofs, share.reshape(-1, 18))
+
+    def _show_path_state(self, u, loads, reaction, load_factor) -> None:
         if self.layers:
-            driven = np.concatenate(self._section.initial_resultants(self.layers.drive_conditions(0.0)), axis=1)
-            load += (-self._newton.stress_forces(self._u, driven) if self.large_deflection
-                     else self._resultant_load(driven))
-        return stiffness, self._loss_stiffness(), load
+            constant, drive = self._path_conditions, self.layers.drive_conditions(0.0)
+            self._conditions = Conditions(tuple(fixed + load_factor * scaled for fixed, scaled in
+                                                zip(constant.voltages, drive.voltages)),
+                                          constant.temperature, constant.gradient)
+            self._initial = loads[1]
+            self._initial_load = self._resultant_load(self._initial)
+        self._u, self._v, self._a, self._reaction = u, np.zeros(self.n_dofs), None, reaction
+        self._solved = True
+        self.selected_resonance = self.selected_buckling_mode = None
+        self._show(u, self._v)
+
+    def _path_reactions(self) -> dict:
+        return {support.name: dict(zip(('F_x', 'F_y', 'F_z'), (float(value) for value in self.reaction(support))))
+                for support in self.supports}
+
+    def _largest_displacement(self) -> float:
+        return float(self._nodal(self._shown, 'displacement').max())
+
+    def _probe_values(self) -> dict:
+        return {name: self.value_at_node(node, probe.field_component)
+                for name, (probe, node) in zip(self._probe_names, self.probes)}
+
+    def _probe_unit(self, name) -> str:
+        component = self.probes[self._probe_names.index(name)][0].field_component
+        return {**FIELD_INFOS, **LAYER_FIELD_INFOS}[component].unit
 
     def _loss_stiffness(self):
         """Loss operator L (n_dofs, n_dofs) of the loss factors on the shell as deformed (None without one): the

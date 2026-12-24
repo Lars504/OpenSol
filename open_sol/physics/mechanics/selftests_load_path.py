@@ -1,10 +1,14 @@
 """Self-tests of the stability check of large deflections and of the load path beyond limit points (definition_shell
-registers them): a thin straight strip in compression is accepted below and refused beyond its buckling load."""
+registers them): the arc-length core on a two-bar truss behind a spring (closed form: limit loads, snap-back, branch
+point); the same truss as a frame and a shallow shell strip through the load_path study; a thin straight strip in
+compression, accepted below and refused beyond its buckling load."""
 import math
 
+import numpy as np
+
 from ...core.constants import TRIANGLE_MESH
-from ...model.schema import STATIONARY_STUDY, SelfTestCase
-from ...model.selftest_helpers import SubChecks, cpu_defaults, float32_value
+from ...model.schema import LOAD_PATH_STUDY, STATIONARY_STUDY, SelfTestCase
+from ...model.selftest_helpers import SubChecks, cpu_defaults, float32_value, no_runs
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
 
@@ -24,6 +28,315 @@ def _shell_spec(title, size, cells, thickness, features, study, settings=None, p
                                                           **(settings or {})}, features=list(features))],
         meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=size[0] / cells)],
         solver_defaults=cpu_defaults(), study=study)
+
+
+# ---- arc_length_two_bar: two bars of half span b, height H, length L = sqrt(b^2 + H^2) and stiffness E A in Green
+# strain, joined at an apex that moves down by w and sideways by v; the load P = lambda acts through a spring k on the
+# apex, its end moves by d. For v = 0: P = (E A / L^3) w (H - w) (2 H - w), so the limit loads are +- (2 / (3 sqrt 3))
+# E A (H / L)^3 at H - w = +- H / sqrt 3, and d = w + P / k turns back (snap-back) for k < E A H^2 / L^3, the largest
+# downward slope of P. The sideways stiffness 2 (E A / L^3) (b^2 + ((H - w)^2 - H^2) / 2) reaches zero before the limit
+# point when H^2 > 3 b^2: there the path crosses a branch point. Unknowns (v, w, d), E A = L^3, so lambda has that unit.
+class _TwoBar:
+    """arc_length.PathProblem of the truss (its methods; the class itself needs no base)."""
+    weight = np.array([1.0, 1.0, 1.0])
+
+    def __init__(self, half_span, height, spring, dead=0.0):
+        self.b, self.height, self.spring, self.dead = half_span, height, spring, dead
+        self.state = None
+
+    def equilibrium(self, u, load_factor):
+        self.state = v, w, d = u
+        rise = self.height - w
+        rest = self.b ** 2 + self.height ** 2
+        strains = [((self.b + side * v) ** 2 + rise ** 2 - rest) / 2.0 for side in (1.0, -1.0)]
+        pull = self.spring * (d - w)
+        internal = np.array([(self.b + v) * strains[0] - (self.b - v) * strains[1], -rise * sum(strains) - pull, pull])
+        return (np.array([0.0, 0.0, load_factor + self.dead]) - internal, np.array([0.0, 0.0, 1.0]),
+                float(np.abs(internal).max()))
+
+    def factorize(self):
+        v, w, _ = self.state
+        rise, tangent = self.height - w, np.zeros((3, 3))
+        for side in (1.0, -1.0):
+            reach = side * self.b + v
+            strain = (reach ** 2 + rise ** 2 - self.b ** 2 - self.height ** 2) / 2.0
+            along = np.array([reach, -rise, 0.0])
+            tangent += np.outer(along, along) + strain * np.diag([1.0, 1.0, 0.0])
+        tangent[1:, 1:] += self.spring * np.array([[1.0, -1.0], [-1.0, 1.0]])
+        return _DenseFactor(tangent)
+
+    @staticmethod
+    def measure(force):
+        return float(np.linalg.norm(force))
+
+    @staticmethod
+    def advance(state, increment):
+        return state + increment
+
+
+class _DenseFactor:
+    def __init__(self, matrix):
+        self.matrix = matrix
+
+    def solve(self, rhs):
+        return np.linalg.solve(self.matrix, rhs)
+
+    def negative(self):
+        return int(np.count_nonzero(np.linalg.eigvalsh(self.matrix) < 0.0))
+
+
+_CORE_TOLERANCE = 1e-9
+
+
+def _check_two_bar(results_by_name):
+    from .arc_length import LIMIT_TOLERANCE, PathOptions, follow_path
+    checks = SubChecks()
+    height, limit = 0.5, 2.0 / (3.0 * math.sqrt(3.0)) * 0.5 ** 3
+    options = PathOptions(load_max=2.0 * limit, load_min=-2.0 * limit, first_load_step=0.05 * limit,
+                          largest_load_step=0.2 * limit, max_points=300, tolerance=1e-12)
+    for name, spring, dead in (('soft spring', 0.5 * height ** 2, 0.0), ('stiff spring', 4.0 * height ** 2, 0.0),
+                               ('dead load', 4.0 * height ** 2, 0.3 * limit)):
+        problem = _TwoBar(1.0, height, spring, dead)
+        start = np.zeros(3)
+        for _ in range(30 if dead else 0):   # the state of the dead load alone
+            residual = problem.equilibrium(start, 0.0)[0]
+            start = start + problem.factorize().solve(residual)
+        path = follow_path(problem, start, options)
+        w = np.array([point.state[1] for point in path.points])
+        d = np.array([point.state[2] for point in path.points])
+        factors = np.array([point.load_factor for point in path.points])
+        load = w * (height - w) * (2.0 * height - w)
+        checks.add_error(f'{name}: limit loads', max(abs(found.load_factor + dead - sign * limit) / limit
+                                                     for found, sign in zip(path.limits, (1.0, -1.0))),
+                         LIMIT_TOLERANCE)
+        checks.add(f'{name}: two limit points', [found.maximum for found in path.limits] == [True, False])
+        checks.add_error(f'{name}: points on the curve', float(np.abs(factors + dead - load).max()) / limit,
+                         _CORE_TOLERANCE)
+        checks.add_error(f'{name}: spring', float(np.abs(d - w - load / spring).max()) / height, _CORE_TOLERANCE)
+        checks.add(f'{name}: ends on the largest load', path.complete and factors[-1] == options.load_max)
+        checks.add(f'{name}: snap-back', bool(np.any(np.diff(d) < 0.0)) == (spring < height ** 2))
+        unstable = np.abs(height - w) < height / math.sqrt(3.0) * (1.0 - 1e-6)
+        counts = np.array([point.negative for point in path.points])
+        regular = np.array([not point.kind.startswith('limit') for point in path.points])
+        checks.add(f'{name}: unstable motions', bool(np.all((counts == unstable)[regular])))
+        checks.add(f'{name}: no branch point', not path.warnings, path.warnings)
+    height, narrow = 0.5, 0.2
+    limit = 2.0 / (3.0 * math.sqrt(3.0)) * height ** 3
+    path = follow_path(_TwoBar(narrow, height, 4.0 * height ** 2), np.zeros(3),
+                       PathOptions(load_max=2.0 * limit, load_min=-2.0 * limit, first_load_step=0.05 * limit,
+                                   largest_load_step=0.1 * limit, max_points=300))
+    rise = math.sqrt(height ** 2 - 2.0 * narrow ** 2)
+    branch = (height - rise) * rise * (height + rise)
+    counts = [point.negative for point in path.points]
+    first = next(index for index, count in enumerate(counts) if count)
+    checks.add('branch point bracketed', path.points[first - 1].load_factor < branch < path.points[first].load_factor,
+               (path.points[first - 1].load_factor, branch, path.points[first].load_factor))
+    checks.add('branch points reported', sum('branch' in text for text in path.warnings) == 2, len(path.warnings))
+    return checks.result()
+
+
+# ---- load_path_truss: the two bars above as truss members of a plane frame (small strains: the frame measures the
+# elongation against the first length). The equilibrium at an apex height y: P = 2 E A (1 - l / L) y / l, l = sqrt(b^2 +
+# y^2): the points of the path lie on it, the limit loads are its extrema (dP/dy = 0: l^3 = L b^2), and the two
+# supports carry the load. A constant part c of the load shifts the curve.
+_TRUSS_SPAN, _TRUSS_HEIGHT = 1.0, 0.1
+_TRUSS_AREA = 1e-4
+_TRUSS_LENGTH = math.hypot(_TRUSS_SPAN, _TRUSS_HEIGHT)
+_TRUSS_TOLERANCE = 2e-6
+_TRUSS_CONSTANT = 0.25          # share of the constant load / the limit load
+
+
+def _truss_load(height):
+    length = np.sqrt(_TRUSS_SPAN ** 2 + height ** 2)
+    return 2.0 * _YOUNGS * _TRUSS_AREA * (1.0 - length / _TRUSS_LENGTH) * height / length
+
+
+_TRUSS_LIMIT = float(_truss_load(math.sqrt((_TRUSS_LENGTH * _TRUSS_SPAN ** 2) ** (2.0 / 3.0) - _TRUSS_SPAN ** 2)))
+
+
+def _path_study(**settings):
+    return StudySpec(type=LOAD_PATH_STUDY, settings=settings)
+
+
+def _truss_specs():
+    base = 0.05
+    points = {'left': (0.0, base + _TRUSS_HEIGHT), 'right': (2.0 * _TRUSS_SPAN, base + _TRUSS_HEIGHT),
+              'apex': (_TRUSS_SPAN, base + 2.0 * _TRUSS_HEIGHT)}
+    members = [[*points['left'], 0.0, *points['apex'], 0.0], [*points['apex'], 0.0, *points['right'], 0.0]]
+    features = [FeatureSpec('bars', 'member_table', params={'members': members, 'kind': 'truss', 'area': _TRUSS_AREA}),
+                FeatureSpec('feet', 'pinned', ['left', 'right']),
+                FeatureSpec('weight', 'nodal_load', ['apex'], {'F_y': -_TRUSS_CONSTANT * _TRUSS_LIMIT,
+                                                               'constant_load': True}),
+                FeatureSpec('push', 'nodal_load', ['apex'], {'F_y': -_TRUSS_LIMIT}),
+                FeatureSpec('u', 'frame_probe', ['apex'], {'component': 'u_y'}),
+                FeatureSpec('path', 'equilibrium_path', params={'stop_probe': 'structure.u', 'stop_value': 0.25})]
+    return {'space': _bent_spec(1.0, _path_study(load_factor_max=3.0, largest_load_step=0.2),
+                                FeatureSpec('path', 'equilibrium_path')),
+            'space_static': _bent_spec(_BENT_STATIC_FACTOR, StudySpec(type=STATIONARY_STUDY)), 'truss': ModelSpec(
+        title='Self-test: two-bar truss', domain=DomainSpec(size_x=2.0 * _TRUSS_SPAN, size_y=0.4),
+        geometry=[GeometrySpec(name, 'point', {'x': x, 'y': y}) for name, (x, y) in points.items()],
+        materials=[MaterialSpec('base', properties={'youngs_modulus': _YOUNGS, 'poisson_ratio': 0.0, 'rho': _RHO},
+                                selection=['all'])],
+        physics=[PhysicsSpec(_PHYSICS, 'frame', settings={'large_rotation': True, 'newton_tolerance': 1e-9},
+                             features=features)],
+        meshes=[MeshSpec(name='cells', kind='tensor', mode='uniform', dx=0.1)], solver_defaults=cpu_defaults(),
+        study=_path_study(load_factor_max=5.0, load_factor_min=-5.0, largest_load_step=0.25))}
+
+
+# 'space', 'space_static': a shallow bent beam in space, clamped at both ends, whose apex is held sideways (free, it
+# swings around without a limit point), pushed down and twisted about x and z: rotations with changing axes, moments
+# that make the tangent unsymmetric. No closed form: a
+# point before the first limit point is the state of the ordinary static solve at its load, and the feet carry the
+# force at every point.
+_BENT_LOAD = {'F_y': -2500.0, 'M_x': 50.0, 'M_z': 10.0}   # stretching alone snaps at 0.385 E A (H / L)^3 = 2.7 kN
+_BENT_STATIC_FACTOR = 0.01
+
+
+def _bent_spec(factor, study, *more):
+    points = {'left': (0.0, 0.05, 0.5), 'apex': (1.0, 0.15, 0.5), 'right': (2.0, 0.05, 0.5)}
+    ends = [*points.values()]
+    features = [FeatureSpec('beams', 'member_table', params={
+        'members': [[*a, *b] for a, b in zip(ends[:-1], ends[1:])], 'n_elements': 4, 'area': 1e-4,
+        'second_moment_y': 1e-7, 'second_moment_z': 5e-9, 'torsion_constant': 5e-8,
+        'reference_y': 1.0, 'reference_z': 0.0}),
+        FeatureSpec('feet', 'fixed', ['left', 'right']), FeatureSpec('guide', 'roller', ['apex'], {'normal': 'z'}),
+        FeatureSpec('push', 'nodal_load', ['apex'], {name: factor * value for name, value in _BENT_LOAD.items()}),
+        FeatureSpec('u', 'frame_probe', ['apex'], {'component': 'u_y'}), *more]
+    return ModelSpec(
+        title='Self-test: bent beam in space', domain=DomainSpec(size_x=2.0, size_y=1.0, size_z=1.0),
+        geometry=[GeometrySpec(name, 'point', dict(zip('xyz', place))) for name, place in points.items()],
+        materials=[MaterialSpec('base', properties={'youngs_modulus': _YOUNGS, 'poisson_ratio': 0.0, 'rho': _RHO},
+                                selection=['all'])],
+        physics=[PhysicsSpec(_PHYSICS, 'frame', settings={'large_rotation': True, 'newton_tolerance': 1e-9},
+                             features=features)],
+        meshes=[MeshSpec(name='cells', kind='tensor', mode='uniform', dx=0.25)], solver_defaults=cpu_defaults(),
+        study=study)
+
+
+def _columns(results, feature='path'):
+    table = results.result(_PHYSICS, feature)
+    return table, {name: np.array([row[index] for row in table['rows']], dtype=np.float64)
+                   for index, name in enumerate(table['columns'])}
+
+
+def _check_truss(results_by_name):
+    checks = SubChecks()
+    results = results_by_name['truss']
+    table, columns = _columns(results)
+    load = (columns['load_factor'] + _TRUSS_CONSTANT) * _TRUSS_LIMIT
+    curve = _truss_load(_TRUSS_HEIGHT + columns['u'])
+    checks.add_error('points on the curve', float(np.abs(load - curve).max()) / _TRUSS_LIMIT, _TRUSS_TOLERANCE)
+    limits = table['limit_load_factors']
+    checks.add_error('limit loads', max(abs(limits[0] + _TRUSS_CONSTANT - 1.0), abs(limits[1] + _TRUSS_CONSTANT + 1.0)),
+                     _TRUSS_TOLERANCE)
+    checks.add_error('support reactions', float(np.abs(columns['feet_F_y'] - load).max()) / _TRUSS_LIMIT,
+                     _TRUSS_TOLERANCE)
+    first, last = np.flatnonzero(columns['limit_point'])
+    checks.add('unstable between the limits', bool(
+        np.all(columns['unstable_motions'][first + 1:last] == 1) and not np.any(columns['unstable_motions'][:first])
+        and not np.any(columns['unstable_motions'][last + 1:])), columns['unstable_motions'].tolist())
+    checks.add('stopped by the probe', "'u'" in table['ended'] and columns['u'][-1] <= -0.25, table['ended'])
+    checks.add('one snapshot per point', len(results.snapshots()) == len(table['rows'])
+               and 'load factor' in results.snapshots()[-1][1], results.snapshots()[-1][1])
+    _check_bent(checks, results_by_name)
+    return checks.result()
+
+
+def _check_bent(checks, results_by_name):
+    table, columns = _columns(results_by_name['space'])
+    solve = results_by_name['space'].session.physics[_PHYSICS].path_solve
+    factors, limits = columns['load_factor'], np.flatnonzero(columns['limit_point'])
+    checks.add('space: passes two limit points', limits.size == 2 and factors[-1] == 3.0,
+               (table['limit_load_factors'], table['ended'], solve.warnings))
+    checks.add_error('space: reaction', float(np.abs(columns['feet_F_y'] + factors * _BENT_LOAD['F_y']).max())
+                     / abs(_BENT_LOAD['F_y']), _TRUSS_TOLERANCE)
+    index = max(int(limits[0]) - 1, 1) if limits.size else 1
+    static = results_by_name['space_static'].session.physics[_PHYSICS]
+    points, values, constant = static._nodal_loads[0]
+    ratio = factors[index] / _BENT_STATIC_FACTOR
+    static._nodal_loads[0] = (points, [lambda t, value=value: ratio * value(t) for value in values], constant)
+    static._dirty = True
+    static.step()
+    difference = np.abs(static._u - solve.points[index].state).max() / np.abs(static._u).max()
+    checks.add_error('space: load control before the limit', float(difference), _TRUSS_TOLERANCE)
+
+
+# ---- shell_snap_through: a shallow arch strip z = H sin(k x), k = pi / L, hinged at both ends, under a downward
+# pressure p sin(k x). The arch stays a sine of height a (shallow arch, no shear strain; E A, E I per width):
+#     p = E I k^4 (H - a) + E A k^4 (H^2 - a^2) a / 4,
+# so the limit points lie at a^2 = (H^2 - 4 I / A) / 3. H = thickness: high enough to snap (H > thickness / sqrt 3), too
+# low to tip over sideways first (that needs H > 2.345 x 2 sqrt(I / A) = 1.35 thickness). Neglected: (k H)^2 = 1e-3, the
+# shear strain (2e-4), and the 16 flat pieces, (k h)^2 / 12 = 3e-3. Exact: a point before the limit is the state of the
+# ordinary static solve at its load, and the reactions grow with the load factor alone.
+_ARCH = (1.0, 0.125)
+_ARCH_THICKNESS = 0.01
+_ARCH_HEIGHT = _ARCH_THICKNESS
+_ARCH_WAVE = math.pi / _ARCH[0]
+_ARCH_TOLERANCE = 1e-2
+_ARCH_EXACT_TOLERANCE = 1e-6
+
+
+def _arch_pressure(height):
+    bending = _YOUNGS * _ARCH_THICKNESS ** 3 / 12.0
+    return _ARCH_WAVE ** 4 * (bending * (_ARCH_HEIGHT - height)
+                              + _YOUNGS * _ARCH_THICKNESS * (_ARCH_HEIGHT ** 2 - height ** 2) * height / 4.0)
+
+
+_ARCH_LIMIT_HEIGHT = math.sqrt((_ARCH_HEIGHT ** 2 - _ARCH_THICKNESS ** 2 / 3.0) / 3.0)
+_ARCH_LOAD = 1.5 * _arch_pressure(_ARCH_LIMIT_HEIGHT)
+
+
+def _arch_specs():
+    def spec(factor, study, *more):
+        wave = f'sin({_ARCH_WAVE!r}*x)'
+        features = [FeatureSpec('hinges', 'pinned', ['x_lo', 'x_hi']),
+                    FeatureSpec('width', 'constraint', ['y_lo', 'y_hi'],
+                                {'u_y': True, 'theta_x': True, 'theta_z': True}),
+                    FeatureSpec('push', 'pressure', ['all'], {'pressure': f'{-factor * _ARCH_LOAD!r}*{wave}'}),
+                    FeatureSpec('u', 'shell_probe', ['centre'], {'component': 'u_z'}), *more]
+        settings = {'surface': 'explicit', 'surface_height': f'{_ARCH_HEIGHT!r}*{wave}', 'newton_tolerance': 1e-9}
+        return _shell_spec('shallow arch', _ARCH, 16, _ARCH_THICKNESS, features, study, settings,
+                           {'centre': (0.5 * _ARCH[0], 0.0)})
+    return {'path': spec(1.0, _path_study(), FeatureSpec('path', 'equilibrium_path')),
+            'static': spec(_ARCH_STATIC_FACTOR, StudySpec(type=STATIONARY_STUDY))}
+
+
+_ARCH_STATIC_FACTOR = 0.01       # load of the ordinary solve as built; the check raises it to a load of the path
+
+
+def _check_arch(results_by_name):
+    checks = SubChecks()
+    table, columns = _columns(results_by_name['path'])
+    solve = results_by_name['path'].session.physics[_PHYSICS].path_solve
+    limits = np.array(table['limit_load_factors'])
+    snaps = [limit.maximum for limit in solve.path.limits] == [True, False]
+    checks.add('a maximum, then a minimum', snaps, (limits.tolist(), table['ended'], solve.warnings))
+    if not snaps:
+        return checks.result()
+    exact = [_arch_pressure(sign * _ARCH_LIMIT_HEIGHT) / _ARCH_LOAD for sign in (1.0, -1.0)]
+    checks.add_error('limit loads', float(np.abs(limits - exact).max()) / exact[0], _ARCH_TOLERANCE)
+    curve = _arch_pressure(_ARCH_HEIGHT + columns['u']) / _ARCH_LOAD
+    checks.add_error('points on the curve', float(np.abs(columns['load_factor'] - curve).max()) / exact[0],
+                     _ARCH_TOLERANCE)
+    first, last = np.flatnonzero(columns['limit_point'])
+    counts = columns['unstable_motions']
+    checks.add('stable, one unstable motion, stable', bool(
+        not np.any(counts[:first]) and np.all(counts[first + 1:last] == 1) and not np.any(counts[last + 1:])),
+        counts.tolist())
+    checks.add('ends at the full load', table['last_load_factor'] == 1.0 and not solve.warnings, solve.warnings)
+    static = results_by_name['static'].session.physics[_PHYSICS]
+    index = first - 1
+    values, _, constant = static._pressures[0]
+    static._pressures[0] = (values, lambda t: columns['load_factor'][index] / _ARCH_STATIC_FACTOR, constant)
+    static._dirty = True
+    static._static_solve()
+    difference = np.abs(static._u - solve.points[index].state).max() / np.abs(static._u).max()
+    checks.add_error('load control before the limit', float(difference), _ARCH_EXACT_TOLERANCE)
+    total = columns['hinges_F_z'][-1]
+    checks.add_error('reactions grow with the load', float(
+        np.abs(columns['hinges_F_z'] - total * columns['load_factor']).max()) / total, _ARCH_EXACT_TOLERANCE)
+    checks.add_error('total reaction', abs(total / (2.0 / _ARCH_WAVE * _ARCH[1] * _ARCH_LOAD) - 1.0), _ARCH_TOLERANCE)
+    return checks.result()
 
 
 # ---- shell_buckled_refused: a strip of length L and thickness h, clamped at x = 0, free at x = L, under a compressive
@@ -57,6 +370,31 @@ def _check_buckled(results_by_name):
 
 
 LOAD_PATH_CASES = (
+    SelfTestCase(
+        name='arc_length_two_bar',
+        label='Arc length: two-bar truss behind a spring',
+        description=('The arc-length core alone on three unknowns: limit loads +- 2 / (3 sqrt 3) E A (H / L)^3, points '
+                     f'on the closed-form curve ({_CORE_TOLERANCE:g}), snap-back behind a soft spring only, a dead '
+                     'load, one unstable motion between the limit points, and a reported branch point of a narrow '
+                     'truss. error = number of failed sub-checks, tolerance 0.'),
+        specs=no_runs, check=_check_two_bar),
+    SelfTestCase(
+        name='load_path_truss',
+        label='Load path: snap-through of a two-bar truss (frame)',
+        description=('A load_path study of a shallow two-bar truss with a constant part of the load: points, limit '
+                     f'loads and support reactions against the exact curve ({_TRUSS_TOLERANCE:g}), stability, the stop '
+                     'at a probe value; a bent beam in space against the ordinary static solve before its limit '
+                     'point, with its reactions. error = number of failed sub-checks, tolerance 0.'),
+        specs=_truss_specs, check=_check_truss),
+    SelfTestCase(
+        name='shell_snap_through',
+        label='Load path: snap-through of a shallow shell strip',
+        description=('A load_path study of a hinged sine arch strip under a sine pressure, 16 cells long: limit loads '
+                     f'and points against the shallow-arch solution ({_ARCH_TOLERANCE:g}), one unstable motion between '
+                     'the limit points, the end exactly at the full load, the state before the maximum equal to the '
+                     f'ordinary static solve ({_ARCH_EXACT_TOLERANCE:g}), and the support reactions. error = number of '
+                     'failed sub-checks, tolerance 0.'),
+        specs=_arch_specs, check=_check_arch),
     SelfTestCase(
         name='shell_buckled_refused',
         label='Shell: a compressed strip beyond its buckling load is refused',

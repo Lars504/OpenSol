@@ -17,7 +17,7 @@ from ...core.memory_estimate import FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate, hos
 from ...core.monitors import probe_result
 from ...model.definition_helpers import validate_points_inside
 from ...model.expressions import Expression, compile_expression
-from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY,
+from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY, LOAD_PATH_STUDY,
                              STATIONARY_STUDY, TIME_DEPENDENT_STUDY, DomainRequirements, FeatureType, Issue, Param,
                              PhysicsType, feature_path)
 from .definition_beam import resonance_table_feature
@@ -26,6 +26,8 @@ from .definition_common import DENSITY_PARAM, background_context, plain_value, s
 from .definition_laminate import (HEAT_LAYERED_THERMAL_STRAIN, TEMPERATURE_SLOT_DOC, initial_stress_sources,
                                   layer_features, layer_memory_items, layer_time_items, layers_carry_mass, stack_issues,
                                   stack_kwargs, stack_settings)
+from .definition_load_path import (equilibrium_path_feature, load_path_issues, path_iterations, path_memory_items,
+                                   scaled_loads)
 from .definition_plate_shell_response import (CONSTANT_LOAD_PARAM, LOSS_FACTOR_PARAM, LOSS_SCHEMA,
                                               constant_load_issues, response_features, response_issues,
                                               response_memory_items, response_support_result, response_time_items)
@@ -47,6 +49,7 @@ _NEWTON_ITERATIONS = 8          # iterations per load step of the time estimate 
 _ENTRIES_PER_NODE = 252         # 6 dofs x 6 dofs x ~7 neighbouring nodes
 _PYTHON_CALLS = 150             # assembly and outputs (guess)
 _RADIUS_VISIBLE = (('surface', CLOSABLE_SURFACES),)
+_SCALED_LOADS = ('pressure', 'surface_load', 'edge_load', 'point_force', 'base_acceleration')
 _HOLDING = ('fixed', 'pinned', 'constraint', 'symmetry', 'point_constraint')
 _DOF_LABELS = ('u_X', 'u_Y', 'u_Z', 'theta_X', 'theta_Y', 'theta_Z')
 _RATE_NAMES = ('v_x', 'v_y', 'v_z', 'omega_x', 'omega_y', 'omega_z')
@@ -108,8 +111,8 @@ _SETTINGS = (
                'eigenfrequency and frequency_response studies): Green-Lagrange membrane strains (stretching at any '
                'rotation) with a curvature '
                'linear in the rotations (error about 1 - cos(rotation): 4.5 % at 0.3 rad, reported there), Newton with '
-               'the exact tangent. Loads keep their direction. Not with newmark / generalized_alpha or '
-               'linear_buckling.',
+               'the exact tangent. Loads keep their direction. Beyond a limit point: load_path '
+               'study. Not with newmark / generalized_alpha or linear_buckling.',
           tip='Tick when the deflection is not small against the thickness: the shell then stretches and stiffens as '
               'it bends.\n\nSlower: the equations are solved several times.'),
     Param('load_steps', 'int', 1, label='Load steps', min=1, visible_if=_LARGE,
@@ -126,7 +129,7 @@ _SETTINGS = (
           tip='Iterations tried before the load step is cut in half.'),
     Param('max_cuts', 'int', 6, label='Largest number of halvings', min=0, visible_if=_LARGE,
           help='Times one load step may be halved; then the run stops and names the load fraction reached (a limit '
-               'point: snap-through or collapse).',
+               'point: snap-through or collapse; the load_path study passes it).',
           tip='How often a failing load step is cut in half before the run stops.'),
     Param('prestressed_modes', 'bool', False, label='Modes of the loaded shell',
           help='Eigenfrequency study: solve the static state of the loads, film stresses and thermal loads first (at t '
@@ -219,7 +222,7 @@ def _apply_probe(ctx, solver, feature_spec, values, selection):
     if len(selection.objects) != 1:
         raise ValueError(f"shell_probe '{feature_spec.name}' needs exactly one point object, got "
                          f'{len(selection.objects)}')
-    return solver.add_probe(ctx.point_node(selection.objects[0]), values['component'])
+    return solver.add_probe(ctx.point_node(selection.objects[0]), values['component'], feature_spec.name)
 
 
 def _probe_result(session, solver, probe, feature_spec, options):
@@ -368,6 +371,7 @@ _FEATURES = tuple(
     energy_monitor_feature('shell'),
     resonance_table_feature((TRIANGLE_MESH,)),
     buckling_table_feature((TRIANGLE_MESH,)),
+    equilibrium_path_feature('shell_probe', (TRIANGLE_MESH,), 'F_x, F_y, F_z [N]'),
     *response_features('shell', ('u_x', 'u_y', 'u_z'), ('x', 'y', 'z'),
                        lambda solver, functions: solver.add_base_acceleration(functions)),
 )
@@ -408,6 +412,10 @@ def _validate(vctx, physics_spec, settings_values):
     issues.extend(stack_issues(vctx, physics_spec, settings_values, 'shell_probe'))
     issues.extend(_nonlinear_issues(vctx, physics_spec, settings_values, path))
     issues.extend(response_issues(vctx, physics_spec, ('shell_probe', 'energy_monitor')))
+    driven = [feature.name for feature in physics_spec.features if feature.enabled and feature.type == 'layer'
+              and (feature.params or {}).get('voltage')]
+    issues.extend(load_path_issues(vctx, physics_spec, settings_values.get('large_deflection'), 'large_deflection',
+                                   'shell_probe', scaled_loads(vctx, physics_spec, _SCALED_LOADS) + driven))
     issues.extend(constant_load_issues(vctx, physics_spec, settings_values.get('prestressed_modes')
                                        or settings_values.get('large_deflection')))
     return issues
@@ -467,7 +475,8 @@ def _memory_estimate(settings_values, mesh, context):
               (6 if stepping else 4) * FLOAT64_CSR_ENTRY_BYTES * entries),
              ('shell: SuperLU factors (host heuristic)', (12 if stepping else 6) * host_real_lu_bytes(unknowns, 2)),
              *layer_memory_items('shell', context.physics_spec, mesh),
-             *response_memory_items('shell', context, settings_values, unknowns, entries, 6))
+             *response_memory_items('shell', context, settings_values, unknowns, entries, 6),
+             *path_memory_items('shell', context, unknowns))
     if settings_values.get('large_deflection'):   # rest, operator, tangent blocks and their slots per element
         items += (('shell: large-deflection element arrays (host)',
                    2 * int(mesh.n_nodes) * 8 * (4 * 18 * 18 + 3 * 6 * 18)),)
@@ -497,7 +506,8 @@ def _time_estimate(settings_values, mesh, context):
                           (te.HostLU(unknowns, dimensions=2, scale=6.0), te.HostSolve(unknowns, dimensions=2,
                                                                                       scale=6.0))),)
     if settings_values.get('large_deflection'):
-        items += (_newton_item(unknowns, _NEWTON_ITERATIONS * int(settings_values.get('load_steps') or 1), False),)
+        iterations = _NEWTON_ITERATIONS * int(settings_values.get('load_steps') or 1) + path_iterations(context)
+        items += (_newton_item(unknowns, iterations, False),)
     return te.TimeEstimate(items)
 
 
@@ -530,7 +540,8 @@ SHELL = PhysicsType(
                 'eigenfrequency (consistent mass with rotary inertia), linear_buckling (geometric stiffness of the '
                 'membrane forces), time_dependent (quasi_static, Newmark, generalized-alpha, Rayleigh damping; '
                 'initial values, energy monitors) and frequency_response (loads, base acceleration and layer voltages '
-                'as amplitudes about the unloaded, prestressed or deformed shell; loss factors, Rayleigh damping). '
+                'as amplitudes about the unloaded, prestressed or deformed shell; loss factors, Rayleigh damping) and '
+                'load_path (large_deflection: equilibria through limit points, snap-through and snap-back). '
                 'Outputs per element: u_X, u_Y, u_Z, |u|, u . n, rotations, '
                 'velocities, membrane forces N_11, N_22, N_12 (N/m), moments M_11, M_22, M_12 (N m / m) and shear '
                 'forces Q_1, Q_2 in the facet frame (1: mesh x, hoop on the cylinder); scalars kinetic, strain and '
@@ -551,7 +562,7 @@ SHELL = PhysicsType(
     output_fields=(*_ALL_FIELDS.values(), *RESPONSE_FIELD_INFOS.values()),
     source_slots=_SLOT_DOCS,
     supported_studies=(STATIONARY_STUDY, EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, TIME_DEPENDENT_STUDY,
-                       FREQUENCY_RESPONSE_STUDY),
+                       FREQUENCY_RESPONSE_STUDY, LOAD_PATH_STUDY),
     frequency_sweep_methods=SWEEP_METHODS,
     default_study={'type': STATIONARY_STUDY},
     backends=('gpu', 'cpu'),   # host numpy / scipy on both

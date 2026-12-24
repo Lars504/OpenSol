@@ -105,6 +105,7 @@ class LargeDeflection:
         self.scale[positive] = 1.0 / np.sqrt(diagonal[positive])
         self.n_factorizations = self.n_iterations = self.n_cuts = 0
         self.accepted = None      # (u, external, initial) of the last converged state
+        self.shown_only = False   # it is a point of a load path (load_path.py): no start for the next solve
         self._factor = None       # HostFactor of the last Newton iteration of the running solve
         self._last_change = 0.0   # weighted size of its update / of the state it gave
 
@@ -174,7 +175,7 @@ class LargeDeflection:
         """The displacement (n_dofs,) in equilibrium with the external load vector and the initial resultants (m, 6);
         ValueError naming the load fraction reached when the smallest increment fails. The accepted state changes only
         on success."""
-        first = self.accepted is None
+        first = self.accepted is None or self.shown_only
         start = (np.zeros(self.n_dofs), np.zeros(self.n_dofs), np.zeros((self.m, 6))) if first else self.accepted
         steps = self.load_steps if first else 1
         self._factor, self._reached = None, 0.0
@@ -189,13 +190,17 @@ class LargeDeflection:
                 f'load from {origin} after {self.max_cuts} halvings of the load step ({exc}). Either the load passes a '
                 'limit point (snap-through, buckling collapse), where no nearby static state exists, or the increments '
                 'are too coarse: raise load_steps or max_iterations, or load it gradually in a quasi-static '
-                'time-dependent study') from None
+                'time-dependent study; a load_path study follows the equilibria beyond a limit point') from None
         finally:
             factor, self._factor = self._factor, None
         self._check_stable(u, initial, factor)
-        self.accepted = (u, external.copy(), initial.copy())
+        self.accepted, self.shown_only = (u, external.copy(), initial.copy()), False
         self._note_rotation(u)
         return u
+
+    def show(self, u, external, initial) -> None:
+        """An equilibrium found elsewhere as the accepted state; the next solve starts from the unloaded structure."""
+        self.accepted, self.shown_only = (u, external, initial), True
 
     def _march(self, u, start, target, low, high, depth):
         try:
@@ -216,6 +221,8 @@ class LargeDeflection:
 
     def _increment(self, u, external, initial):
         """Newton iterations from u (not modified) at fixed loads."""
+        if not (np.any(external) or np.any(initial) or np.any(u)):
+            return u   # unloaded and undeformed: its internal forces are round-off, with no load to measure them by
         applied = max(self._norm(external), self._norm(self._initial_forces(initial)))
         for iteration in range(self.max_iterations + 1):
             operator, resultants = self.tangent_operator(u), self.resultants(u, initial)
@@ -255,7 +262,11 @@ class LargeDeflection:
 
     def stress_forces(self, u, resultants) -> np.ndarray:
         """Nodal forces int C(u)^T (N, M) dA of resultants (m, 6) alone on the shell deformed to u."""
-        local = self.area[:, None] * np.einsum('mai,ma->mi', self.tangent_operator(u), resultants)
+        return self.element_load_forces(u, self.tangent_operator(u), resultants)
+
+    def element_load_forces(self, u, operator, loads) -> np.ndarray:
+        """Internal forces of element loads (m, 6) (here: initial resultants) alone, at the tangent_operator of u."""
+        local = self.area[:, None] * np.einsum('mai,ma->mi', operator, loads)
         return scatter_local(self.n_dofs, self.dofs, local)
 
     def _solve_tangent(self, operator, resultants, residual) -> np.ndarray:
