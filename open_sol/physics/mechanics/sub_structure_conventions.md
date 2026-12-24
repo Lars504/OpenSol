@@ -1077,6 +1077,10 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - alpha arrays are optional (allocated when a material sets `alpha`): read them through `material_cells`, 0 otherwise.
   Frames refuse unequal alpha_xx, alpha_yy, alpha_zz on a member.
 
+## Vibrations of beam and frame (`line_dynamics.py`)
+- prestressed_modes: K + K_sigma of the static state of every load, checked by the pivot signs of its free block
+  (`prestressed_stiffness`); `_external(t, mechanical, thermal)` picks the loads of a static state.
+
 ## Frame (type frame; `frame.py`, `definition_frame.py`; 2D plane and 3D space frames on tensor meshes)
 - The members are geometry, not cells: lines / member_table rows in model coordinates [m] (2D: z = 0); the tensor
   mesh only supplies (E, nu, rho) at each element midpoint cell and the window the fields are rasterised on (a cell

@@ -28,6 +28,7 @@ from ...core.monitors import FieldProbe
 from ...core.renderer import FieldInfo, PhysicsRenderer
 from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
+from .line_dynamics import prestressed_stiffness
 from .line_thermal import EXPANSION_ARRAYS, TEMPERATURE_SLOT, LineTemperature, material_cells
 from .plate_shell_dynamics import check_structure_poisson, checked_rayleigh
 
@@ -118,7 +119,7 @@ class BeamPhysics(PhysicsSolver):
 
     def __init__(self, domain, theory='euler_bernoulli', area=1e-4, second_moment=1e-8, shear_correction=5.0 / 6.0,
                  stepping=False, time_integration='newmark', time_step=1e-3, rho_infinity=0.8, rayleigh_alpha=0.0,
-                 rayleigh_beta=0.0, target_frequency=0.0):
+                 rayleigh_beta=0.0, target_frequency=0.0, prestressed_modes=False):
         if theory not in THEORIES:
             raise ValueError(f"beam: theory must be one of {', '.join(THEORIES)}, got {theory!r}")
         if time_integration not in TIME_INTEGRATIONS:
@@ -142,6 +143,7 @@ class BeamPhysics(PhysicsSolver):
         self.time_step = float(time_step)
         self.rayleigh = checked_rayleigh(domain, 'beam', rayleigh_alpha, rayleigh_beta)
         self.target_frequency = float(target_frequency)
+        self.prestressed_modes = bool(prestressed_modes)
         self._alpha_m, self._alpha_f, self._gamma, self._beta = time_parameters(time_integration, rho_infinity)
         self.material_schema = {'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0}
         self.prepare(domain)   # features add supports / loads right after create, before finalize
@@ -469,24 +471,25 @@ class BeamPhysics(PhysicsSolver):
 
     # --- loads --------------------------------------------------------------------
 
-    def _cell_loads(self, t, scale=1.0):
-        """Per cell at time t: (q_x, q_y) [N/m] and the thermal N_th [N], M_th [N m] of line_thermal."""
+    def _cell_loads(self, t, mechanical=True, thermal=True):
+        """Per cell at time t: (q_x, q_y) [N/m] of the mechanical loads and the N_th [N], M_th [N m] of the thermal
+        ones (line_thermal)."""
         q_x, q_y = np.zeros(self.n_cells), np.zeros(self.n_cells)
-        for load_x, load_y, factor in self._distributed:
-            value = scale * float(factor(t))
+        for load_x, load_y, factor in self._distributed if mechanical else ():
+            value = float(factor(t))
             q_x += value * load_x
             q_y += value * load_y
-        thermal = self.temperature.resultants(t)
-        if thermal is None:
+        resultants = self.temperature.resultants(t) if thermal else None
+        if resultants is None:
             return q_x, q_y, np.zeros(self.n_cells), np.zeros(self.n_cells)
-        return q_x, q_y, thermal[:, 0], thermal[:, 2]
+        return q_x, q_y, resultants[:, 0], resultants[:, 2]
 
-    def _external(self, t):
-        """(full load vector (n_dofs,), _cell_loads(t)) at time t."""
+    def _external(self, t, mechanical=True, thermal=True):
+        """(full load vector (n_dofs,), _cell_loads(t)) at time t of the mechanical and / or thermal loads."""
         loads = np.zeros(self.n_dofs)
-        for unit, value in self._loads:
+        for unit, value in self._loads if mechanical else ():
             loads += float(value(t)) * unit
-        cell_loads = self._cell_loads(t)
+        cell_loads = self._cell_loads(t, mechanical, thermal)
         np.add.at(loads, self.element_dofs, self._element_loads(*cell_loads, self.lengths))
         return loads, cell_loads
 
@@ -557,9 +560,22 @@ class BeamPhysics(PhysicsSolver):
         self._reaction = mass @ a1 + stiffness @ u1 - loads1 + (damping @ v1 if damping is not None else 0.0)
         self._show(u1, end, None, cell_loads)
 
+    def _geometric_stiffness(self, displacement, cell_loads):
+        """CSR sum N K_G1 of the axial forces N (at the middle of every cell) of a static state."""
+        axial = self._section_forces(displacement, cell_loads, 0.5)['axial_force']
+        return self._global(axial[:, None, None] * self.element_geometric)
+
+    def _prestressed_stiffness(self, mechanical=True):
+        """K + K_sigma of the static state of the thermal and (mechanical) every other load at the current time."""
+        loads, cell_loads = self._external(self.time, mechanical=mechanical)
+        geometric = self._geometric_stiffness(self._solve_free(self.stiffness, loads), cell_loads)
+        return prestressed_stiffness(self._label(), self.stiffness, geometric, self._free(),
+                                     'the loads' if mechanical else 'the temperature')
+
     def solve_eigenfrequencies(self, n_resonances):
         """BeamEigenSolve of the n_resonances undamped modes nearest target_frequency (K - omega^2 M on the free
-        dofs, line_fem.line_eigenpairs); mode 1 shown."""
+        dofs, line_fem.line_eigenpairs; prestressed_modes: K + K_sigma of the static state of every load); mode 1
+        shown."""
         from ...fem.line_fem import line_eigenpairs
         if self._dirty:
             self._assemble()
@@ -575,7 +591,8 @@ class BeamPhysics(PhysicsSolver):
             warnings.append(f'{count} modes asked, the line has {free.size} free dofs')
             count = free.size
         target = (2.0 * math.pi * self.target_frequency) ** 2
-        values, vectors = line_eigenpairs(self.stiffness, self.mass, free, count, target)
+        stiffness = self._prestressed_stiffness() if self.prestressed_modes else self.stiffness
+        values, vectors = line_eigenpairs(stiffness, self.mass, free, count, target)
         if np.any(np.iscomplex(values)) or np.any(values.real <= 0.0):
             raise ValueError(f'{self._label()}: non-positive or complex omega^2 ({values}): check rho > 0 and the '
                              'supports')
@@ -612,9 +629,7 @@ class BeamPhysics(PhysicsSolver):
             raise ValueError(f'{self._label()}: n_modes must be >= 1, got {n_modes!r}')
         started = time.perf_counter()
         self._static_solve(self.time)
-        forces = self._section_forces(self._u, self._cell_loads(self.time), 0.5)
-        axial = forces['axial_force']
-        geometric = self._global(axial[:, None, None] * self.element_geometric)
+        geometric = self._geometric_stiffness(self._u, self._shown_loads)
         free = self._free()
         stiffness = restrict(self.stiffness, free)
         scale = _equilibration(stiffness)

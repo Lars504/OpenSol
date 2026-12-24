@@ -17,7 +17,7 @@ from .beam import END_COLUMNS, FIELD_INFOS, REACTION_COLUMNS, SUPPORT_HOLDS, THE
 from .definition_buckling import buckling_table_feature
 from .definition_common import DENSITY_PARAM, background_context, plain_value, solid_study
 from .definition_line_thermal import (EXPANSION_PARAM, EXPANSION_SCHEMA, TEMPERATURE_SLOT_DOC, thermal_load_feature,
-                                      validate_expansion)
+                                      validate_thermal)
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 from .plate_shell_dynamics import RAYLEIGH_CONSEQUENCE
 
@@ -50,6 +50,12 @@ _SETTINGS = (
     Param('target_frequency', 'float', 0.0, label='Eigenfrequency target', unit='Hz', min=0.0,
           help='Eigenfrequency study: the modes nearest this frequency come first (0: the lowest modes).',
           tip='The eigenfrequency study finds the modes closest to this frequency; 0 gives the lowest ones.'),
+    Param('prestressed_modes', 'bool', False, label='Modes of the loaded structure',
+          help='Eigenfrequency study: solve the static state of every load and temperature change first (at t = 0) and '
+               'add the geometric stiffness of its axial forces, so tension raises and compression lowers the '
+               'frequencies; refused past the buckling load. Off: the modes of the unloaded structure.',
+          tip='Tick to include how a pull tightens and a push softens the structure, as in a string or a loaded '
+              'column.'),
     Param('time_integration', 'choice', 'newmark', label='Time integration', choices=TIME_INTEGRATIONS,
           help='time_dependent study: quasi_static (a static solve at the end of every step), newmark (average '
                'acceleration, no numerical damping) or generalized_alpha (Chung-Hulbert, damps the highest modes by '
@@ -333,7 +339,7 @@ def _validate(vctx, physics_spec, settings_values):
             issues.append(Issue('error', ('material', material.name),
                                 f"material '{material.name}' has no density rho > 0: the {vctx.study_type} study "
                                 'needs the beam mass'))
-    return issues + validate_expansion(vctx, physics_spec)
+    return issues + validate_thermal(vctx, physics_spec, settings_values)
 
 
 # ---- factory ----
@@ -343,7 +349,8 @@ def _create(ctx, physics_spec, values):
                        second_moment=values['second_moment'], shear_correction=values['shear_correction'],
                        stepping=stepping, time_integration=values['time_integration'], time_step=values['time_step'],
                        rho_infinity=values['rho_infinity'], rayleigh_alpha=values['rayleigh_alpha'],
-                       rayleigh_beta=values['rayleigh_beta'], target_frequency=values['target_frequency'])
+                       rayleigh_beta=values['rayleigh_beta'], target_frequency=values['target_frequency'],
+                       prestressed_modes=values['prestressed_modes'])
 
 
 # ---- estimates ----
@@ -394,7 +401,7 @@ BEAM = PhysicsType(
                 'as settings and E, nu, rho per cell. Ends supported fixed / pinned / roller; end, point and '
                 'distributed loads (time-dependent); temperature changes with a gradient through the depth '
                 '(thermal_load, or heat through heat_beam_thermal_strain). Studies: stationary, eigenfrequency '
-                '(consistent mass), '
+                '(consistent mass; prestressed_modes: about the loaded state), '
                 'linear_buckling (geometric stiffness of the static axial force) and time_dependent (quasi_static, '
                 'Newmark average acceleration, generalized-alpha, Rayleigh damping). Outputs per cell centre and at '
                 'probes (exact element interpolation with the in-cell bending of uniform loads): u_x, u_y, rotation, '
@@ -422,8 +429,9 @@ BEAM = PhysicsType(
 
 def _selftest_cases():
     from .selftests_beam import BEAM_CASES
-    from .selftests_line_thermal import LINE_THERMAL_CASES   # beam and frame
-    return BEAM_CASES + LINE_THERMAL_CASES
+    from .selftests_line_dynamics import LINE_DYNAMICS_CASES   # beam and frame
+    from .selftests_line_thermal import LINE_THERMAL_CASES
+    return BEAM_CASES + LINE_THERMAL_CASES + LINE_DYNAMICS_CASES
 
 
 def register(registry):

@@ -40,6 +40,7 @@ from ...core.renderer import FieldInfo, PhysicsRenderer
 from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
 from .beam import THEORIES, TIME_INTEGRATIONS, BeamEigenSolve, BeamResonance
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
+from .line_dynamics import prestressed_stiffness
 from .line_thermal import EXPANSION_ARRAYS, TEMPERATURE_SLOT, LineTemperature, end_vectors, material_cells
 from .plate_shell_dynamics import (check_structure_poisson, checked_rayleigh, equilibrated_superlu, pivot_ratio,
                                    validated_check)
@@ -344,7 +345,7 @@ class FramePhysics(PhysicsSolver):
 
     def __init__(self, domain, theory='euler_bernoulli', rotary_inertia=True, stepping=False,
                  time_integration='newmark', time_step=1e-3, rho_infinity=0.8, rayleigh_alpha=0.0, rayleigh_beta=0.0,
-                 target_frequency=0.0):
+                 target_frequency=0.0, prestressed_modes=False):
         if theory not in THEORIES:
             raise ValueError(f"frame: theory must be one of {', '.join(THEORIES)}, got {theory!r}")
         if time_integration not in TIME_INTEGRATIONS:
@@ -365,6 +366,7 @@ class FramePhysics(PhysicsSolver):
         self.time_step = float(time_step)
         self.rayleigh = checked_rayleigh(domain, 'frame', rayleigh_alpha, rayleigh_beta)
         self.target_frequency = float(target_frequency)
+        self.prestressed_modes = bool(prestressed_modes)
         self._alpha_m, self._alpha_f, self._gamma, self._beta = time_parameters(time_integration, rho_infinity)
         self.material_schema = {'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0}
         self.prepare(domain)   # features add members, supports and loads right after create, before finalize
@@ -918,19 +920,20 @@ class FramePhysics(PhysicsSolver):
         return np.bincount(self.element_dofs.ravel(), weights=self._element_vectors(loads).ravel(),
                            minlength=self.n_dofs)
 
-    def _external(self, t):
-        """(load vector (n_dofs,), element loads (m, 6): q global [N/m] and the thermal resultants) at time t."""
+    def _external(self, t, mechanical=True, thermal=True):
+        """(load vector (n_dofs,), element loads (m, 6): q global [N/m] and the thermal resultants) at time t of the
+        mechanical and / or thermal loads."""
         loads = np.zeros(self.n_dofs)
         q = np.zeros((self.n_elements, 6))
-        for unit, element_q, value in self._load_terms:
+        for unit, element_q, value in self._load_terms if mechanical else ():
             factor = float(value(t))
             loads += factor * unit
             if element_q is not None:
                 q[:, :3] += factor * element_q
-        thermal = self.temperature.resultants(t)
-        if thermal is not None:
+        resultants = self.temperature.resultants(t) if thermal else None
+        if resultants is not None:
             element_thermal = np.zeros((self.n_elements, 6))
-            q[:, 3:] = element_thermal[:, 3:] = thermal
+            q[:, 3:] = element_thermal[:, 3:] = resultants
             loads += self._load_vector(element_thermal)
         return loads, q
 
@@ -1079,9 +1082,23 @@ class FramePhysics(PhysicsSolver):
         value = chosen[peak, int(np.argmax(np.abs(chosen[peak])))]
         return vector / (magnitude[peak] * math.copysign(1.0, value))
 
+    def _geometric_stiffness(self, displacement, element_loads):
+        """CSR sum N K_G1 of the axial forces N (at the element middles) of a static state."""
+        ends, q_local, _ = self._end_state(displacement, element_loads)
+        axial = section_forces(ends, q_local, 0.5 * self.lengths)[:, 0]
+        return self._global(axial[:, None, None] * self.element_geometric)
+
+    def _prestressed_stiffness(self, mechanical=True):
+        """K + K_sigma of the static state of the thermal and (mechanical) every other load at the current time."""
+        loads, element_loads = self._external(self.time, mechanical=mechanical)
+        geometric = self._geometric_stiffness(self._solve(self._static_factor, loads), element_loads)
+        return prestressed_stiffness(self._label(), self.stiffness, geometric, self._free_dofs,
+                                     'the loads' if mechanical else 'the temperature')
+
     def solve_eigenfrequencies(self, n_resonances):
         """BeamEigenSolve of the n_resonances undamped modes nearest target_frequency (K - omega^2 M on the free
-        dofs, line_fem.line_eigenpairs); mode 1 shown."""
+        dofs, line_fem.line_eigenpairs; prestressed_modes: K + K_sigma of the static state of every load); mode 1
+        shown."""
         from ...fem.line_fem import line_eigenpairs
         if self._dirty:
             self._assemble()
@@ -1097,7 +1114,8 @@ class FramePhysics(PhysicsSolver):
             warnings.append(f'{count} modes asked, the frame has {free.size} free dofs')
             count = free.size
         target = (2.0 * math.pi * self.target_frequency) ** 2
-        values, vectors = line_eigenpairs(self.stiffness, self.mass, free, count, target)
+        stiffness = self._prestressed_stiffness() if self.prestressed_modes else self.stiffness
+        values, vectors = line_eigenpairs(stiffness, self.mass, free, count, target)
         if np.any(np.iscomplex(values)) or np.any(values.real <= 0.0):
             raise ValueError(f'{self._label()}: non-positive or complex omega^2 ({values}): check rho > 0 and the '
                              'supports')
@@ -1135,9 +1153,7 @@ class FramePhysics(PhysicsSolver):
             raise ValueError(f'{self._label()}: n_modes must be >= 1, got {n_modes!r}')
         started = time.perf_counter()
         self._static_solve(self.time)
-        ends, q_local, _ = self._end_state(self._u, self._shown_loads)
-        axial = section_forces(ends, q_local, 0.5 * self.lengths)[:, 0]
-        geometric = self._global(axial[:, None, None] * self.element_geometric)
+        geometric = self._geometric_stiffness(self._u, self._shown_loads)
         free = self._free_dofs
         if free.size < 2:
             raise ValueError(f'{self._label()}: {free.size} free dof(s), nothing can buckle')

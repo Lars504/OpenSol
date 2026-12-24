@@ -18,7 +18,7 @@ from .definition_buckling import buckling_table_feature
 from .definition_common import background_context, plain_value, solid_study
 from .definition_line_thermal import (EXPANSION_PARAM, EXPANSION_SCHEMA, HEAT_BEAM_THERMAL_STRAIN,
                                       TEMPERATURE_SLOT_DOC, THERMAL_LOAD_FEATURE, thermal_load_feature,
-                                      validate_expansion)
+                                      validate_thermal)
 from .frame import (DISPLACEMENT_NAMES, DISPLACEMENT_UNITS, FIELD_INFOS, FORCE_NAMES, FORCE_UNITS, MEMBER_KINDS,
                     NEGATIVE_SPRING_CONSEQUENCE, PROBE_COMPONENTS, RELEASES, ROLLER_NORMALS, SECTION_FORCE_NAMES,
                     SECTION_FORCE_UNITS, THEORIES, FrameMarker, FramePhysics, frame_section)
@@ -485,7 +485,7 @@ def _validate(vctx, physics_spec, settings_values):
             issues.append(Issue('error', ('material', material.name),
                                 f"material '{material.name}' has no density rho > 0: the frame's {vctx.study_type} "
                                 'study or self_weight needs the member mass'))
-    return issues + validate_expansion(vctx, physics_spec)
+    return issues + validate_thermal(vctx, physics_spec, settings_values)
 
 
 def _plane_issues(vctx, physics_spec):
@@ -515,7 +515,8 @@ def _create(ctx, physics_spec, values):
     return FramePhysics(ctx.domain, theory=values['theory'], rotary_inertia=values['rotary_inertia'],
                         stepping=stepping, time_integration=values['time_integration'], time_step=values['time_step'],
                         rho_infinity=values['rho_infinity'], rayleigh_alpha=values['rayleigh_alpha'],
-                        rayleigh_beta=values['rayleigh_beta'], target_frequency=values['target_frequency'])
+                        rayleigh_beta=values['rayleigh_beta'], target_frequency=values['target_frequency'],
+                        prestressed_modes=values['prestressed_modes'])
 
 
 # ---- estimates ----
@@ -607,7 +608,8 @@ FRAME = PhysicsType(
                 '(thermal_load, or heat through heat_beam_thermal_strain). E, nu, rho, alpha from the material of the '
                 'cell at each element '
                 'midpoint. Studies: stationary, eigenfrequency (consistent mass with torsional and optional rotary '
-                'inertia), linear_buckling (geometric stiffness of the static axial forces, with the torsional term), '
+                'inertia; prestressed_modes: about the loaded state), linear_buckling (geometric stiffness of the '
+                'static axial forces, with the torsional term), '
                 'time_dependent (quasi_static, Newmark, generalized-alpha, Rayleigh damping). Outputs: support '
                 'reaction tables, member end forces (member_forces), node displacements with a 3D line drawing '
                 '(frame_shape), probes, and fields rasterised along the members on the cells (displacements, '
