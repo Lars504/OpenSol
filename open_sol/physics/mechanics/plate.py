@@ -43,6 +43,7 @@ from ...fem.assembly import scatter_local
 from ...fem.renderer import FEMFieldRenderer
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
 from .buckling_loads import require_stable, split_pencil
+from .final_temperature import FinalTemperature
 from .laminate import LAYER_FIELD_INFOS, TEMPERATURE_SLOT, LaminateSection, LayerStack, curvature_fit
 from .plate_film import FILM_FIELD_INFOS, FILM_IGNORED, PlateFilm
 from .plate_shell_dynamics import (TIME_INTEGRATIONS, CoupledLoads, LinearDynamics, check_rigid_motions,
@@ -168,7 +169,7 @@ def mitc3_blocks(points, flexural, shear, nu, label, modulus=None) -> Mitc3Block
     return Mitc3Blocks(stiffness, area, gradients, bending, modulus, strain)
 
 
-class MindlinPlatePhysics(FrequencyResponse, PhysicsSolver):
+class MindlinPlatePhysics(FrequencyResponse, FinalTemperature, PhysicsSolver):
     """MITC3 Reissner-Mindlin plate on the window elements with youngs_modulus > 0 (module header)."""
 
     long_step = ONE_LONG_STEP
@@ -234,6 +235,7 @@ class MindlinPlatePhysics(FrequencyResponse, PhysicsSolver):
         self.probes = []          # (FieldProbe, node)
         self.energy_monitors = []
         self.film = None          # plate_film.PlateFilm of the fluid_film features (fluid_film())
+        self._film_step = None    # (film state at the start, dt) of the last step under a coupled temperature
         self.eigen_solve = self.buckling_solve = None
         self.selected_resonance = self.selected_buckling_mode = None
         self.time = 0.0
@@ -297,11 +299,25 @@ class MindlinPlatePhysics(FrequencyResponse, PhysicsSolver):
         if self.dynamic:
             self._dynamic_step(t, end)
         else:
+            if self.film is not None and self.layers.injected is not None:
+                self._film_step = self.film.state(), float(dt)
             self._static_solve(end, float(dt))
         self.time = end
         self.n_time_steps += 1
         self._solved = True
         self._record_probes(end, False)
+
+    def _temperature_changed(self) -> bool:
+        return self.layers.changed
+
+    def _solve_last_step(self) -> None:
+        """FinalTemperature: with a film the same step again, from the state at its start."""
+        if self.film is None:
+            self._static_solve(self.time)
+            return
+        start, dt = self._film_step
+        self.film.step_back(start)
+        self._static_solve(self.time, dt)
 
     def renderer(self):
         infos = {**FIELD_INFOS, **(LAYER_FIELD_INFOS if self.layers else {}), **RESPONSE_FIELD_INFOS}

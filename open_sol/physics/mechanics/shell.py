@@ -69,6 +69,7 @@ from ...fem.assembly import scatter_local
 from ...fem.renderer import FEMFieldRenderer
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
 from .buckling_loads import require_stable, split_pencil
+from .final_temperature import FinalTemperature
 from .laminate import LAYER_FIELD_INFOS, TEMPERATURE_SLOT, Conditions, LaminateSection, LayerStack, curvature_fit
 from .load_path import LoadPathFollowing
 from .plate import mitc3_blocks
@@ -246,7 +247,7 @@ def _unit(vectors, label, what):
     return vectors / length[..., None]
 
 
-class ShellPhysics(FrequencyResponse, LoadPathFollowing, PhysicsSolver):
+class ShellPhysics(FrequencyResponse, LoadPathFollowing, FinalTemperature, PhysicsSolver):
     """Flat-facet MITC3 + CST shell on the window elements with youngs_modulus > 0 (module header)."""
 
     long_step = ONE_LONG_STEP
@@ -475,6 +476,9 @@ class ShellPhysics(FrequencyResponse, LoadPathFollowing, PhysicsSolver):
         self.n_time_steps += 1
         self._solved = True
         self._record_probes(end, False)
+
+    def _temperature_changed(self) -> bool:
+        return self.layers.changed
 
     def renderer(self):
         infos = {**FIELD_INFOS, **(LAYER_FIELD_INFOS if self.layers else {}), **RESPONSE_FIELD_INFOS}

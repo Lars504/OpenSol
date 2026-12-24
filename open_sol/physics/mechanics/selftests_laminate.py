@@ -1,19 +1,20 @@
 """Self-tests of layered plates and shells and of the shell's large deflection (definition_shell registers them):
 section stiffness of a homogeneous, a cross-ply and a sandwich stack against hand formulas; the bimetal strip formula
-(Timoshenko 1925) for a heated two-layer sheet and its thin-film limit (Stoney), exact on any mesh because the curvature
-is uniform; a piezoelectric unimorph cantilever; the Navier series of a cross-ply plate; a strip between immovable
-hinges at a deflection of ~3 thicknesses against the exact cylindrical-bending solution of a long rectangular plate; the
-modes of a film in tension; the Newton tangent against differences of the internal force. Cases with an exact discrete
-solution have round-off tolerances; the mesh-dependent ones (Navier, strip, modes) are estimates for the meshes used."""
+(Timoshenko 1925) for a heated two-layer sheet and its thin-film limit (Stoney), exact on any mesh because the
+curvature is uniform; a piezoelectric unimorph cantilever; layered strips heated in time by a heat physics; the Navier
+series of a cross-ply plate; a strip between immovable hinges at a deflection of ~3 thicknesses against the exact
+cylindrical-bending solution of a long rectangular plate; the modes of a film in tension; the Newton tangent against
+differences of the internal force. Cases with an exact discrete solution have round-off tolerances; the mesh-dependent
+ones (Navier, strip, modes) are estimates for the meshes used."""
 import math
 
 import numpy as np
 
 from ...core.constants import TRIANGLE_MESH
-from ...model.schema import EIGENFREQUENCY_STUDY, STATIONARY_STUDY, SelfTestCase
+from ...model.schema import EIGENFREQUENCY_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks, cpu_defaults, float32_value, no_runs
-from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
-                           StudySpec)
+from ...model.spec import (CouplingSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
+                           PhysicsSpec, StudySpec)
 
 _PHYSICS = 'structure'
 _FACES = ['x_lo', 'x_hi', 'y_lo', 'y_hi']
@@ -180,6 +181,113 @@ def _check_unimorph(results_by_name):
                      abs(float(electrode['open_circuit_voltage'])) / _VOLTAGE, _OPEN_TOLERANCE)
     checks.add_bound('free capacitance above the blocked one', float(electrode['capacitance'])
                      / float(electrode['capacitance_blocked']), 1.0, at_least=True)
+    return checks.result()
+
+
+# ---- laminate_heat_in_time: an insulated strip at T0 + 20 K heated by 10 K per step. A step takes the temperature at
+# its start: 20, 30, 40, 50 K; a quasi_static run ends on the final 60 K, the newmark ones ('ringing') keep their last
+# step.
+# Cantilevers of two equal halves with expansions -a, +a and no curvature across (faces y: symmetry): curvature
+# (1 + nu) x the free bimetal's, the middle surface keeps its length, so with large deflection the strip is an arc.
+# Between clamps nothing moves: support force E h a dT / (1 - nu) per width (both halves +a), moment -E a dT h^2 /
+# (4 (1 - nu)) (halves -a, +a).
+_START_K, _STEP_K, _STEPS, _TIME_STEP = 20.0, 10.0, 4, 0.1
+_HEAT_SIZE, _HEAT_CELLS, _HALF, _HEAT_ALPHA = (0.2, 0.05), 4, (5e-3, 100e9), 2e-6
+_HEAT_CAPACITY, _HEAT_COUPLING = 1e6, 'heat_layered_thermal_strain'   # J/(m^3 K); definition_laminate.HEAT_LAYERED_NAME
+_HEAT_TOLERANCE = 2e-5            # float32 temperatures near 300 K against 20 K
+_FILM_GAP, _FILM_VISCOSITY = 5e-3, 1e-2
+_FILM_LOAD_TOLERANCE = 1e-2       # the pressure of the film moves the tip by some 1e-3
+_FILM_VOLUME_TOLERANCE = 1e-4     # float32 samples of the volume, which changes by some percent
+
+
+def _heat_in_time_specs():
+    def halves(bottom, **top):
+        half = {'constants': 'isotropic', 'E': _HALF[1], 'nu': 0.3, 'rho': 2700.0}
+        return [_layer('lower', _HALF[0], alpha_1=bottom * _HEAT_ALPHA, **half),
+                _layer('upper', _HALF[0], alpha_1=_HEAT_ALPHA, **half, **top)]
+
+    def structure(name, type_name, held, layers, records, scheme='quasi_static', **settings):
+        clamp = 'clamped' if type_name == 'plate' else 'fixed'
+        return PhysicsSpec(name, type_name, settings={'time_integration': scheme, 'time_step': _TIME_STEP, **settings},
+                           features=[*(FeatureSpec(face, clamp, [face]) for face in held),
+                                     FeatureSpec('sides', 'symmetry', ['y_lo', 'y_hi']), *layers, *records])
+
+    ends = ('x_lo', 'x_hi')
+    tip = FeatureSpec('tip', 'plate_probe', ['tip'], {'component': 'w'})
+    structures = [
+        structure('plate', 'plate', ends[:1], halves(-1.0, piezoelectric='e31_f', e_31f=_E31_F), [
+            tip, FeatureSpec('energy', 'energy_monitor', params={'quantity': 'strain_energy'}),
+            FeatureSpec('electrode', 'layer_charge', [], {'layer': 'upper'})]),
+        structure('plate_ringing', 'plate', ends, halves(-1.0), [
+            FeatureSpec('moment', 'plate_probe', ['centre'], {'component': 'moment_xx'})], 'newmark'),
+        structure('filmed', 'plate', ends[:1], halves(-1.0), [
+            tip, FeatureSpec('film', 'fluid_film', ['all'], {'gap': _FILM_GAP, 'viscosity': _FILM_VISCOSITY,
+                                                             'density': 1.0}),
+            FeatureSpec('port', 'film_port', ['x_hi'], {'pressure': 0.0}),
+            FeatureSpec('volume', 'film_monitor', params={'quantity': 'film_volume'}),
+            FeatureSpec('flow', 'film_monitor', params={'quantity': 'port_flow', 'port': 'port'})]),
+        structure('shell', 'shell', ends, halves(1.0), []),
+        structure('shell_ringing', 'shell', ends, halves(1.0), [], 'newmark'),
+        structure('bent', 'shell', ends[:1], halves(-1.0), [
+            FeatureSpec('tip', 'shell_probe', ['tip'], {'component': 'u_z'})], large_deflection=True),
+        structure('column', 'shell', ends, halves(1.0), [], large_deflection=True)]
+    heat = PhysicsSpec('heat', 'heat', settings={'T0': 300.0, 'time_mode': 'transient', 'time_step': _TIME_STEP},
+                       features=[
+        FeatureSpec('start', 'initial_temperature', ['all'], {'temperature': 300.0 + _START_K}),
+        FeatureSpec('source', 'heat_source', ['all'], {'Q': _HEAT_CAPACITY * _STEP_K / _TIME_STEP})])
+    spec = _spec('layered strips heated in time', 'plate', (), StudySpec(
+        type=TIME_DEPENDENT_STUDY, settings={'duration': _STEPS * _TIME_STEP}), _HEAT_SIZE, _HEAT_CELLS)
+    spec.materials[0].properties.update(k=40.0, cp=_HEAT_CAPACITY / _RHO)
+    spec.physics = [heat, *structures]
+    spec.couplings = [CouplingSpec(f'warm_{physics.name}', _HEAT_COUPLING, 'heat', physics.name)
+                      for physics in structures]
+    return {'heated': spec}
+
+
+def _check_heat_in_time(results_by_name):
+    checks = SubChecks()
+    results = results_by_name['heated']
+    solvers = results.session.physics
+    length, width = _HEAT_SIZE
+    lagging = _START_K + _STEP_K * np.arange(_STEPS)
+    final = np.array([*lagging[:-1], _START_K + _STEP_K * _STEPS])
+
+    def series(physics, feature):
+        return np.asarray(results.result(physics, feature)['values'], dtype=np.float64)
+
+    def compare(name, measured, expected, tolerance):
+        same = measured.shape == expected.shape
+        checks.add_error(name, np.max(np.abs(measured / expected - 1.0)) if same else math.inf, tolerance,
+                         value=measured.tolist(), expected=expected.tolist())
+
+    curvature = 1.3 * bimetal_curvature(_HALF, _HALF, 2.0 * _HEAT_ALPHA) * final   # |w_,xx|, the hotter growth on top
+    held = _HALF[1] * _HEAT_ALPHA / (1.0 - 0.3)                                    # stress per kelvin
+    compare('plate: tip', series('plate', 'tip'), -0.5 * curvature * length ** 2, _HEAT_TOLERANCE)
+    energy = series('plate', 'energy')
+    compare('plate: strain energy in time', energy / energy[0], (final / final[0]) ** 2, _HEAT_TOLERANCE)
+    # D3 = e (eps_x + eps_y - 2 alpha dT) at the middle of the upper half, eps_y = 0
+    strain = curvature[-1] * 0.5 * _HALF[0] - 2.0 * _HEAT_ALPHA * final[-1]
+    checks.add_relative('plate: charge', results.result('plate', 'electrode')['charge'],
+                        -_E31_F * strain * length * width, _HEAT_TOLERANCE)
+    compare('newmark plate: moment', series('plate_ringing', 'moment'), -held * _HALF[0] ** 2 * lagging,
+            _HEAT_TOLERANCE)
+    compare('plate on a film: tip', series('filmed', 'tip'), -0.5 * curvature * length ** 2, _FILM_LOAD_TOLERANCE)
+    volume, flow = series('filmed', 'volume'), series('filmed', 'flow')
+    checks.add_relative('film: flow of the last step', flow[-1] * _TIME_STEP, volume[-1] - volume[-2],
+                        _FILM_VOLUME_TOLERANCE, samples=len(flow))
+    checks.add_relative('film: volume let in', results.result('filmed', 'port')['inflow_volume'],
+                        volume[-1] - _FILM_GAP * length * width, _FILM_VOLUME_TOLERANCE)
+    compare('large deflection: tip', series('bent', 'tip'), -(1.0 - np.cos(curvature * length)) / curvature,
+            _HEAT_TOLERANCE)
+    for name, rise in (('shell', final), ('column', final), ('shell_ringing', lagging)):
+        checks.add_relative(f'{name}: support force', results.result(name, 'x_lo')['F_x'],
+                            held * 2.0 * _HALF[0] * width * rise[-1], _HEAT_TOLERANCE)
+    for name in ('plate_ringing', 'shell_ringing'):
+        checks.add(f'{name}: no static solve', solvers[name].n_static_solves == 0, value=solvers[name].n_static_solves)
+    # a last temperature far beyond buckling is refused as in a step
+    column = solvers['column']
+    column.inject_source('temperature_rise', np.full(column.domain.n_elements, 1e4))
+    checks.add_raises('column: buckled by the last temperature', column.solve_final_temperature)
     return checks.result()
 
 
@@ -360,6 +468,16 @@ LAMINATE_CASES = (
                      f'the open-circuit voltage is 0 ({_OPEN_TOLERANCE:g}) and the free capacitance exceeds the '
                      'blocked one.'),
         specs=_unimorph_specs, check=_check_unimorph),
+    SelfTestCase(
+        name='laminate_heat_in_time',
+        label='Layered plate and shell heated in time by a heat physics',
+        description=('heat_layered_thermal_strain on two-layer strips of 4 cells under a heating ramp: the initial '
+                     'temperature in the first step, the final one in every record of a quasi_static run (tip against '
+                     'the bimetal formula, with large deflection against an arc, strain energy, electrode charge, '
+                     f'support force between clamps; {_HEAT_TOLERANCE:g}), no extra solve after a newmark run, a '
+                     'plate on a fluid film whose last step is taken once, a buckled last state refused. error = '
+                     'number of failed sub-checks, tolerance 0.'),
+        specs=_heat_in_time_specs, check=_check_heat_in_time),
     SelfTestCase(
         name='laminate_cross_ply_navier',
         label='Layered plate: simply supported cross-ply plate under pressure (Navier)',
