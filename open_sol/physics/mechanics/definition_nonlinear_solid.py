@@ -13,27 +13,29 @@ from ...core.monitors import probe_result
 from ...fem.diffusion import active_dofs, lagrange_entries_per_dof
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZATION_PARAM,
                                          cudss_external, element_order, geometry_param, is_axisymmetric,
-                                         merged_materials, uses_time, validate_points_inside)
+                                         merged_materials, selected_material_data, uses_time,
+                                         validate_points_inside)
 from ...model.expressions import Expression, evaluate_scalar
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              SolverRole, feature_path)
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .constitutive import HYPERELASTIC, REDUCED
-from .definition_common import (DENSITY_PARAM, background_context, material_issues, plain_value,
-                                solid_study, support_result, union_masks)
+from .definition_common import (CIJ_ONLY, DENSITY_PARAM, STIFFNESS_TENSOR_PROPERTIES, background_context,
+                                material_issues, plain_value, solid_study, support_result, union_masks)
 from .definition_contact import CONTACT_FEATURES
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, factor_fill, host_factor_items,
                                    linear_factor_items)
 from .definition_interface_layer import (SPRING_FEATURE, cohesive_interface_feature, elastic_layer_feature,
                                          spring_support_feature, with_interface_layers)
-from .definition_material_laws import (EXPANSION_PROPERTIES, EXPANSION_SCHEMA, LAW_SETTINGS, law_assignment,
-                                       law_issues, linear_elastic_only, material_features, relaxation_items,
+from .definition_material_laws import (EXPANSION_PROPERTIES, EXPANSION_SCHEMA, LAW_SETTINGS, constant_stiffness,
+                                       law_assignment, law_issues, material_features, relaxation_items, sets_tensor,
                                        used_laws)
 from .definition_methods import linear_back_end
 from .definition_fatigue import fatigue_features, fatigue_issues, with_fatigue_time
 from .definition_pressure_load import pressure_load_feature
 from .definition_safety import derived_field_issues, safety_factor_feature
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
+from .materials import OPTIONAL_STIFFNESS_SCHEMA
 from .nonlinear_solid import (DYNAMIC_INTEGRATIONS, ELEMENT_OUTPUTS, FIELD_INFOS, SOURCE_SLOTS, TIME_INTEGRATIONS,
                               NonlinearSolidPhysics)
 from .plate_shell_dynamics import RAYLEIGH_CONSEQUENCE
@@ -298,7 +300,8 @@ def _validate(vctx, physics_spec, settings_values):
         issues.append(Issue('error', path, 'no support (fixed, roller, displacement or spring): the solid can move as a '
                                            'rigid body (contact alone does not hold it at assembly)'))
     element_name = f"{settings_values.get('discretization', 'quadratic')} triangle"
-    issues.extend(material_issues(vctx, physics_spec, path, NONLINEAR_SOLID_TYPE_NAME, element_name))
+    issues.extend(material_issues(vctx, physics_spec, path, NONLINEAR_SOLID_TYPE_NAME, element_name,
+                                  tensor=CIJ_ONLY))
     issues.extend(derived_field_issues(vctx, physics_spec, ()))
     issues.extend(fatigue_issues(vctx, physics_spec))
     time_integration = settings_values.get('time_integration')
@@ -306,10 +309,10 @@ def _validate(vctx, physics_spec, settings_values):
         for material, properties, _ in merged_materials(vctx):
             if properties is None or not material.selection:
                 continue
-            youngs = plain_value(properties.get('youngs_modulus'), vctx.parameters)
+            stiffness = [plain_value(properties.get(name), vctx.parameters) for name in ('youngs_modulus', 'c11')]
             rho = plain_value(properties.get('rho'), vctx.parameters)
             unset = properties.get('rho') is None or (rho is not None and rho <= 0.0)   # x, y values: the run checks
-            if youngs is not None and youngs > 0.0 and unset:
+            if unset and any(value is not None and value > 0.0 for value in stiffness):
                 issues.append(Issue('error', ('material', material.name),
                                     f"material '{material.name}' has no density rho > 0: {time_integration} needs the "
                                     f'mass of every solid element of {physics_spec.name}'))
@@ -376,12 +379,14 @@ def _contact_rounds(context) -> bool:
                for feature in _contact_features(context))
 
 
-def group_point_items(physics_spec, settings_values, columns, points) -> list:
+def group_point_items(spec, physics_spec, settings_values, columns, points) -> list:
     """Host items of the per-group copies of F, P, A and the stress (`columns` F columns) of a solid with several
-    material laws (one law runs without them) and of the branch stresses of viscoelastic ones."""
+    material laws or c_ij beside isotropic domains (one group runs without them) and of the branch stresses of
+    viscoelastic ones."""
     laws = used_laws(physics_spec, settings_values)
     items = relaxation_items(laws, points)
-    if len(laws) > 1:
+    crystals = [sets_tensor(properties) for _, properties, _ in selected_material_data(spec)]
+    if len(laws) > 1 or len(set(crystals)) > 1:
         items.append(('nonlinear solid: point data gathered per material law (host)',
                       FLOAT64_BYTES * (2 * columns + columns * columns + 9) * points))
     return items
@@ -400,8 +405,8 @@ def _memory_estimate(settings_values, mesh, context):
     host_items = [('nonlinear solid: tangent pattern, data and free-dof copy (host CSR)',
                    3 * FLOAT64_CSR_ENTRY_BYTES * entries),
                   ('nonlinear solid: quadrature-point data of a Newton iteration (host)', _POINT_BYTES * points)]
-    host_items.extend(group_point_items(context.physics_spec, settings_values, REDUCED, points))
-    if linear_elastic_only(context.physics_spec, settings_values):
+    host_items.extend(group_point_items(context.spec, context.physics_spec, settings_values, REDUCED, points))
+    if constant_stiffness(context.physics_spec, settings_values):
         host_items.append(('nonlinear solid: kept elastic stiffness values (host float64)', FLOAT64_BYTES * entries))
     if dynamic:
         host_items.append(('nonlinear solid: mass and damping matrices (host CSR)',
@@ -436,7 +441,7 @@ def _time_estimate(settings_values, mesh, context):
     stepping = _stepping(context, settings_values)
     increments = 1.0 if stepping else float(settings_values.get('load_steps') or 1)
     iterations = increments * _NEWTON_ITERATIONS_GUESS * (_CONTACT_ROUNDS_GUESS if _contact_rounds(context) else 1)
-    elastic = linear_elastic_only(context.physics_spec, settings_values)
+    elastic = constant_stiffness(context.physics_spec, settings_values)
     iteration_bytes = (_ELASTIC_ENTRY_PASSES * FLOAT64_CSR_ENTRY_BYTES * entries if elastic
                        else _POINT_STREAM_BYTES * points + 2 * FLOAT64_BYTES * entries)
     items = [te.TimeItem('nonlinear solid: Newton assembly (material model, internal force, tangent)', 'iteration',
@@ -463,7 +468,7 @@ def _build_time_estimate(settings_values, mesh, context, shapes):
     _, _, elements, points = _counts(settings_values, mesh, context.spec)
     block_entries = (6 * element_order(settings_values)) ** 2 * elements
     stream_bytes = _BUILD_ASSEMBLIES * FEM_ASSEMBLY_BYTES_PER_COO * block_entries
-    if linear_elastic_only(context.physics_spec, settings_values):
+    if constant_stiffness(context.physics_spec, settings_values):
         stream_bytes += _POINT_STREAM_BYTES * points
     ops = (te.HostStream(stream_bytes), te.PythonCalls(_BUILD_ASSEMBLIES * FEM_ASSEMBLY_CALLS + _POINT_CALLS))
     return te.TimeEstimate((te.TimeItem('stiffness, tangent pattern and reference state', 'setup', 1.0, 'exact', ops),))
@@ -483,11 +488,13 @@ NONLINEAR_SOLID = PhysicsType(
     summary='Large deformation, plasticity, creep, thermal expansion, contact with friction (rigid obstacles, other '
             'bodies) and dynamics with inertia of a 2D solid (plane strain or axisymmetric) on a triangle mesh.',
     description='2D nonlinear solid (plane strain or axisymmetric (r, z)) on triangles, P1 / P2: a material law per '
-                'domain (setting material_model for all, feature material_model for some: linear elastic, '
+                'domain (setting material_model for all, feature material_model for some: linear elastic '
+                '(isotropic, or a crystal by its c_ij entries), '
                 'neo-Hookean, Mooney-Rivlin, J2 plasticity with isotropic and kinematic hardening, Norton / Garofalo '
                 'creep, Anand viscoplasticity, Chaboche plasticity (Voce and Armstrong-Frederick hardening), '
                 'viscoelasticity with temperature shift and cure, or published constants of a solder), thermal strain '
-                'alpha dT and temperature factors of the yield stress, hardening and creep rate (temperature_change '
+                'alpha dT and temperature factors of the stiffness, '
+                'yield stress, hardening and creep rate (temperature_change '
                 'features, heat_solid_thermal_strain), total-Lagrangian Newton with the consistent tangent on one '
                 'fixed sparse pattern and recursive halving of failed increments; contact '
                 '(penalty or augmented Lagrangian, optional Coulomb friction) with rigid moving planes, discs and '
@@ -502,14 +509,17 @@ NONLINEAR_SOLID = PhysicsType(
                 'the stored part counts; viscoelastic: the energy its branches dissipate), the degree of cure and the '
                 'temperature change per element; fatigue life '
                 '(cycle_fatigue, stress_fatigue, history_fatigue). A coupled time_dependent run uses '
-                'the temperature of the heat physics one step earlier (first order in the time step). Not here: plane '
-                'stress, self-contact, polygon obstacles, anisotropic elasticity, a youngs_modulus of '
-                'the temperature and the heat of plastic work (solid_mechanics covers the linear small-strain '
+                'the temperature of the heat physics one step earlier (first order in the time step); the coupling '
+                'solid_heat_inelastic_work returns the heat of the inelastic work. Not here: plane '
+                'stress, self-contact, polygon obstacles, anisotropic elasticity of the inelastic and '
+                'hyperelastic laws (solid_mechanics covers the linear small-strain '
                 'studies, its geometric_nonlinearity the elastic large-deflection statics).',
     settings=_SETTINGS,
     features=_FEATURES,
-    material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, _RHO_PARAM, *EXPANSION_PROPERTIES),
+    material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, _RHO_PARAM, *EXPANSION_PROPERTIES,
+                         *STIFFNESS_TENSOR_PROPERTIES),
     material_schema={'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0, **EXPANSION_SCHEMA},
+    optional_material_schema=dict(OPTIONAL_STIFFNESS_SCHEMA),
     source_slots=SOURCE_SLOT_DOCS,
     output_fields=(*FIELD_INFOS.values(), *SAFETY_FIELD_INFOS.values(), *FATIGUE_FIELD_INFOS.values()),
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY),
@@ -530,13 +540,15 @@ def _selftest_cases():
     from .selftests_contact import CONTACT_CASES
     from .selftests_fatigue import FATIGUE_CASES
     from .selftests_inelastic_laws import INELASTIC_LAW_CASES
+    from .selftests_nonlinear_materials import NONLINEAR_MATERIAL_CASES
     from .selftests_nonlinear_solid import NONLINEAR_SOLID_CASES
     from .selftests_nonlinear_thermal import NONLINEAR_THERMAL_CASES
     from .selftests_pressure_load import PRESSURE_LOAD_CASES
     from .selftests_stress_measures import NONLINEAR_STRESS_MEASURE_CASES
     from .selftests_viscoelastic_time import VISCOELASTIC_TIME_CASES
     return (NONLINEAR_SOLID_CASES + CONTACT_CASES + NONLINEAR_THERMAL_CASES + NONLINEAR_STRESS_MEASURE_CASES
-            + INELASTIC_LAW_CASES + FATIGUE_CASES + VISCOELASTIC_TIME_CASES + PRESSURE_LOAD_CASES)
+            + INELASTIC_LAW_CASES + FATIGUE_CASES + VISCOELASTIC_TIME_CASES + PRESSURE_LOAD_CASES
+            + NONLINEAR_MATERIAL_CASES)
 
 
 def register(registry):

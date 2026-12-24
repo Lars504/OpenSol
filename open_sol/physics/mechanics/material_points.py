@@ -15,54 +15,96 @@ TemperatureInput (the temperature rise per element: coupled values and features 
 # body: P = J_th P_e F_th^-T, A_iJkL = J_th A_e,iJkL / (theta_J theta_L), sigma = P_e F_e^T / J_e. A free body then
 # takes F = F_th with no stress at any dT.
 # Temperature factors: constant(T) = constant x factor(T), T = reference temperature + dT of the point at the END of the
-# step (backward Euler, as the laws' own updates). Evaluated once per increment, not per Newton iteration.
+# step (backward Euler, as the laws' own updates). Evaluated once per increment, not per Newton iteration. E and nu
+# take them too (constitutive.ELASTIC_FACTORS): the solid then has no constant stiffness (MaterialPoints.linear_elastic
+# False), its reference moduli (Rayleigh K0) are those at the reference temperature.
+# Anisotropic elasticity (c_ij elements, anisotropic_elasticity.PointStiffness): groups of linear_elastic only, apart
+# from the isotropic points of the same law; youngs_modulus_factor scales all of C, poisson_ratio_factor has no meaning
+# there.
 import math
 
 import numpy as np
 
 from . import constitutive
-from .constitutive import LAWS, LawStep, Parameters
+from .constitutive import ELASTIC_FACTORS, LAWS, LawStep, Parameters
 from .viscoelastic_laws import transition_strain
 
 ROTATION_LIMIT = 0.05   # [rad] of a small-strain body beside a hyperelastic one; spurious strain theta^2 / 2 ~ 1.3e-3
-POSITIVE_FACTORS = ('yield_stress_factor',)   # > 0 at every temperature met; the other factors >= 0
+POSITIVE_FACTORS = ('yield_stress_factor', 'youngs_modulus_factor')   # > 0 at every temperature met
+ANISOTROPIC_REFUSAL = ('only linear_elastic takes an anisotropic stiffness. Give these domains a material_model '
+                       'feature with linear_elastic, or a material with youngs_modulus and poisson_ratio alone')
+SIGNED_FACTORS = ('poisson_ratio_factor',)   # any sign: the product must lie in (-1, 0.5); the other factors >= 0
+
+
+def elastic_factor_refusal(model) -> str:
+    """Why a law without constitutive.ELASTIC_FACTORS cannot take them."""
+    if not LAWS[model].elastic_constants:
+        return 'its stress does not come from youngs_modulus and poisson_ratio'
+    return ('its branch stresses are kept as increments of constant moduli, so a stiffness of the temperature would '
+            'leave a stress behind after a closed temperature cycle; its temperature dependence is the shift_model')
 
 
 class MaterialGroup:
     """The points of one law: rows (index array into the mesh's points, None = all of them), elements (mesh element per
     point), youngs_modulus / poisson_ratio per point, constants {name: number} and factors {factor name: callable of T
-    [K] (array -> array or number)}."""
+    [K] (array -> array or number)}; stiffness: a PointStiffness in place of E and nu (linear_elastic only)."""
 
-    def __init__(self, model, rows, elements, youngs_modulus, poisson_ratio, constants, factors, label):
+    def __init__(self, model, rows, elements, youngs_modulus, poisson_ratio, constants, factors, label, stiffness=None):
         self.model, self.law = model, LAWS[model]
         self.rows, self.elements = rows, elements
         self.count = len(elements)
         self.constants = dict(constants)
         self.label = label
+        refused = [name for name in ELASTIC_FACTORS.values()
+                   if (factors or {}).get(name) is not None and name not in self.law.factors.values()]
+        if refused:
+            raise ValueError(f"{label}: {model} takes no {', '.join(refused)} ({elastic_factor_refusal(model)})")
         self.factors = {name: function for name, function in (factors or {}).items()
                         if function is not None and name in self.law.factors.values()}
         self._moduli = {'youngs_modulus': youngs_modulus, 'poisson_ratio': poisson_ratio}
+        if stiffness is not None:
+            if model != 'linear_elastic':
+                raise ValueError(f'{label}: {model} covers elements with c_ij entries (a crystal): '
+                                 f'{ANISOTROPIC_REFUSAL}')
+            if 'poisson_ratio_factor' in self.factors:
+                raise ValueError(f'{label}: poisson_ratio_factor has no meaning on elements with c_ij entries; '
+                                 'youngs_modulus_factor scales the whole stiffness')
+            self._moduli = {'stiffness': stiffness}
         self.parameters = Parameters(**self._moduli, **self.constants)   # without factors
+
+    @property
+    def constant_stiffness(self) -> bool:
+        """Linear elastic with moduli that do not follow the temperature."""
+        return self.model == 'linear_elastic' and not self.factors
 
     def parameters_at(self, temperature) -> Parameters:
         """The constants at the points' temperature [K] ((N,) array or number); ValueError for a factor out of range."""
         if not self.factors:
             return self.parameters
-        values, scaled = dict(self.constants), set()
+        values, scaled = {**self._moduli, **self.constants}, set()
         for constant, factor_name in self.law.factors.items():
             function = self.factors.get(factor_name)
             if function is None:
                 continue
             factor = np.asarray(function(temperature), dtype=np.float64)
             low = float(factor.min()) if factor.size else 1.0   # a NaN passes min, and fails both tests below
-            if not np.all(np.isfinite(factor)) or low < 0.0 or (low == 0.0 and factor_name in POSITIVE_FACTORS):
-                bound = '> 0' if factor_name in POSITIVE_FACTORS else '>= 0'
+            signed = factor_name in SIGNED_FACTORS
+            if (not np.all(np.isfinite(factor)) or (low < 0.0 and not signed)
+                    or (low == 0.0 and factor_name in POSITIVE_FACTORS)):
+                bound = 'real' if signed else '> 0' if factor_name in POSITIVE_FACTORS else '>= 0'
                 raise ValueError(f'{self.label}: {factor_name} of {self.model} must be finite and {bound}, got '
                                  f'{low:.6g} for temperatures {float(np.min(temperature)):.6g} to '
                                  f'{float(np.max(temperature)):.6g} K')
+            if constant == 'youngs_modulus' and 'stiffness' in values:
+                values['stiffness'] = values['stiffness'].scaled(factor)
+                continue
             values[constant] = values[constant] * factor
+            if constant == 'poisson_ratio' and np.any((values[constant] <= -1.0) | (values[constant] >= 0.5)):
+                raise ValueError(f'{self.label}: poisson_ratio x {factor_name} must lie in (-1, 0.5), got '
+                                 f'{float(np.min(values[constant])):.6g} to {float(np.max(values[constant])):.6g} for '
+                                 f'temperatures {float(np.min(temperature)):.6g} to {float(np.max(temperature)):.6g} K')
             scaled.add(constant)
-        parameters = Parameters(**self._moduli, **values, varying=frozenset(scaled))
+        parameters = Parameters(**values, varying=frozenset(scaled))
         self.check_softening(parameters)
         return parameters
 
@@ -119,7 +161,7 @@ class MaterialPoints:
         self.groups = tuple(groups)
         self.n_points = int(n_points)
         self.reference_temperature = float(reference_temperature)
-        self.linear_elastic = all(group.model == 'linear_elastic' for group in self.groups)
+        self.linear_elastic = all(group.constant_stiffness for group in self.groups)   # K is kept
         kinds = {group.law.finite for group in self.groups}
         self.mixed_kinematics = len(kinds) > 1
 

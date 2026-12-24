@@ -42,6 +42,11 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   takes the mean heat since the last one and empties it (one reader; `every` not below the heat's). Runaway raises in
   drift_diffusion above `maximum_temperature`. frequency_response refuses the dissipation one (it reads the solved
   physics).
+- Heat of inelastic work (`definitions_inelastic_heat.py`): solid_heat_inelastic_work (both nonlinear solids -> heat,
+  'sum') is a CouplingTerm that overrides `transfer_value`, because these solids have no state fields; it keeps the
+  work and time of its last transfer itself: a mean power per window, so the work reaches heat whole whatever the
+  strides (`every` not below the heat's). Another way for the history to change than a step (a restart, a remap of the
+  mesh) must tell the term.
 - Carriers of nonlinear optics (`definitions_two_photon.py`): em_semiconductor_two_photon_generation takes pairs from
   the fields (`nlfd.absorption.pair_generation_density`), never from an absorbed power: that also holds linear and
   free-carrier loss and counts one pair per photon, so em_semiconductor_generation refuses a two-photon absorber.

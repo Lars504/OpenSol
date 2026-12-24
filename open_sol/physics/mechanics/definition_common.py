@@ -244,7 +244,8 @@ _TENSOR_TEXT_C11 = (
     'stress / axisymmetric / generalized: also c13, c23, c33); any entry allocates the eight besides c16 / c26, which '
     'only c16 or c26 allocates (as in elastic_waves); guided modes (axial_wavenumber) refuse c_ij. solid_mechanics_3d '
     'reads all 21 on tetrahedra only (a tensor mesh refuses them); any entry allocates all 21; a c_ij-only cell needs '
-    'the nine orthotropic ones.')
+    'the nine orthotropic ones. nonlinear_solid (the ten; planar needs the zz row too) and nonlinear_solid_3d (all 21) '
+    'read them in their linear_elastic domains; another material law on such a cell is refused.')
 # solid_mechanics_3d on tetrahedra only: the entries with a yz (4) or xz (5) index
 _TENSOR_ROLES_3D = {'c14': 'xx-yz', 'c15': 'xx-xz', 'c24': 'yy-yz', 'c25': 'yy-xz', 'c34': 'zz-yz', 'c35': 'zz-xz',
                     'c44': 'yz-yz', 'c45': 'yz-xz', 'c46': 'yz-xy', 'c55': 'xz-xz', 'c56': 'xz-xy'}
@@ -850,13 +851,17 @@ def pyroelectric_solid_issues(vctx, physics_spec, path, piezoelectric) -> list:
     return issues
 
 
+CIJ_ONLY = 'c_ij'   # `tensor` of a solid that reads the c_ij entries but no shear_modulus / bulk_modulus
+
+
 def _stiff(properties, parameters, tensor, fluid=False):
-    """True when a merged material evaluates to a youngs_modulus > 0 (tensor: or a c11 > 0, the c_ij entries, or a
-    shear_modulus / bulk_modulus set: the FEM meshes' moduli route); fluid (the mixed formulation of a frequency
-    response): a viscosity > 0 counts too (a liquid joins the solid)."""
+    """True when a merged material evaluates to a youngs_modulus > 0 (tensor: or a c11 > 0, the c_ij entries, or,
+    unless tensor is CIJ_ONLY, a shear_modulus / bulk_modulus set: the FEM meshes' moduli route); fluid (the mixed
+    formulation of a frequency response): a viscosity > 0 counts too (a liquid joins the solid)."""
     return (evaluates_to(properties.get('youngs_modulus'), parameters, lambda value: value > 0.0)
             or (tensor and (evaluates_to(properties.get('c11'), parameters, lambda value: value > 0.0)
-                            or any(properties.get(name) is not None for name in MODULUS_ARRAYS)))
+                            or (tensor != CIJ_ONLY
+                                and any(properties.get(name) is not None for name in MODULUS_ARRAYS))))
             or (fluid and evaluates_to(properties.get('viscosity'), parameters, lambda value: value > 0.0)))
 
 
@@ -876,7 +881,8 @@ def materials_setting(vctx, names) -> list:
 
 def material_issues(vctx, physics_spec, path, type_name, element_name, tensor=False, fluid=False):
     """Stiffness checks over the spec materials, reported by the first physics of type_name: no youngs_modulus (tensor:
-    or c11, shear_modulus / bulk_modulus; fluid, the mixed formulation: or a viscosity) anywhere (error), poisson_ratio
+    or c11, shear_modulus / bulk_modulus, CIJ_ONLY: or c11; fluid, the mixed formulation: or a viscosity) anywhere
+    (error), poisson_ratio
     unset (info), above the locking limit (warning naming element_name, e.g. 'bilinear') or above the solids' range
     (error)."""
     if not reports_model_checks(vctx, physics_spec, type_name):
@@ -912,7 +918,8 @@ def material_issues(vctx, physics_spec, path, type_name, element_name, tensor=Fa
                                 f'{LOCKING_POISSON_RATIO:g}: {element_name} elements lock (grow too stiff) toward 0.5, '
                                 'so displacements come out too small'))
     if conducting_fraction(vctx, stiff) == 0.0 and not selected_stiff:
-        stiffness_text = ('a youngs_modulus, c11, shear_modulus or bulk_modulus > 0' if tensor else 'a youngs_modulus')
+        stiffness_text = ('a youngs_modulus or c11 > 0' if tensor == CIJ_ONLY else
+                          'a youngs_modulus, c11, shear_modulus or bulk_modulus > 0' if tensor else 'a youngs_modulus')
         if fluid:
             stiffness_text += ' or a viscosity > 0 (a liquid of the mixed formulation)'
         issues.append(Issue('error', path, f'no physical cell has {stiffness_text}: assign a material with stiffness '

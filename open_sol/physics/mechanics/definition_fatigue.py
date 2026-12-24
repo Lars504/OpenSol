@@ -10,7 +10,7 @@ from ...model.definition_helpers import element_order, is_axisymmetric, study_du
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path,
                              refusal_issue)
 from .definition_common import background_context, plain_value, solid_study
-from .definition_material_laws import linear_elastic_only
+from .definition_material_laws import constant_stiffness, linear_elastic_only
 from .definition_safety import _selected_solids, solver_name
 from .fatigue import (ACCUMULATED, AVERAGE, FATIGUE_FIELDS, LOCAL, SHOWN_LOG_LIFE, SIGNED_MAX_PRINCIPAL,
                       SIGNED_MEASURES, SIGNED_VON_MISES, STRAIN_QUANTITY, STRAIN_RANGE, STRAIN_UNIT, STRESS_UNIT,
@@ -374,9 +374,10 @@ def _not_proportional(physics_spec) -> str:
                 f'the cycle is unknown; run the cycle in a {TIME_DEPENDENT_STUDY} study')
     if physics_spec.type not in _NONLINEAR_TYPES:
         return ''
-    if not linear_elastic_only(physics_spec, settings):
-        return ('with a nonlinear material law the stress does not scale with the load, so the state at the other end '
-                f'of the cycle is unknown; run the cycle in a {TIME_DEPENDENT_STUDY} study')
+    if not constant_stiffness(physics_spec, settings):
+        return ('with a nonlinear material law or a stiffness that follows the temperature the stress does not scale '
+                'with the load, so the state at the other end of the cycle is unknown; '
+                f'run the cycle in a {TIME_DEPENDENT_STUDY} study')
     if any(feature.enabled and feature.type in _CONTACT_TYPES for feature in physics_spec.features):
         return ('with contact the stress does not scale with the load, so the state at the other end of the cycle is '
                 f'unknown; run the cycle in a {TIME_DEPENDENT_STUDY} study')
