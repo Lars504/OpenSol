@@ -67,7 +67,7 @@ from . import constitutive
 from .material_points import ROTATION_LIMIT, MaterialGroup, MaterialPoints, TemperatureInput
 from .fatigue import FATIGUE_FIELDS, fatigue_field, record_fatigue
 from .materials import EXPANSION_ARRAYS
-from .contact import ContactSearchStale, RigidPlaneContact
+from .contact import CONTACT_TOLERANCE, ContactSearchStale, RigidPlaneContact
 from .contact_pair import MortarContactPair
 from .interface_solids import NonlinearSurfaceTerms
 from .plate_shell_dynamics import checked_rayleigh, validated_check
@@ -166,8 +166,8 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Physi
     def __init__(self, domain, material_model='linear_elastic', material_parameters=None, geometry='planar',
                  discretization='quadratic', stepping=False, time_integration='quasi_static', time_step=1e-3,
                  rho_infinity=0.8, rayleigh_alpha=0.0, rayleigh_beta=0.0, load_steps=1, tolerance=1e-8,
-                 max_iterations=25, max_cuts=6, contact_iterations=20, contact_tolerance=1e-4, linear_solver=None,
-                 reference_temperature=293.15, temperature_factors=None):
+                 max_iterations=25, max_cuts=6, contact_iterations=20, contact_tolerance=CONTACT_TOLERANCE,
+                 linear_solver=None, reference_temperature=293.15, temperature_factors=None):
         if not (math.isfinite(float(reference_temperature)) and float(reference_temperature) > 0.0):
             raise ValueError(f'reference_temperature must be finite and > 0 [K], got {reference_temperature!r}')
         if geometry not in GEOMETRIES or discretization not in DISCRETIZATIONS:

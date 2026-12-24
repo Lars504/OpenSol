@@ -32,6 +32,7 @@ from ...fem.finite_strain3d import FiniteStrainAssembler3D
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_lagrange_3d
 from . import constitutive
+from .contact import CONTACT_TOLERANCE
 from .contact3d import CONTACT_TABLE_COLUMNS_3D, RigidPlaneContact3D
 from .contact_pair3d import MortarContactPair3D
 from .fatigue import FATIGUE_FIELDS, fatigue_field, record_fatigue
@@ -130,8 +131,8 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
     def __init__(self, domain, material_model='linear_elastic', material_parameters=None, discretization='quadratic',
                  stepping=False, time_integration='quasi_static', time_step=1e-3, rho_infinity=0.8, rayleigh_alpha=0.0,
                  rayleigh_beta=0.0, load_steps=1, tolerance=1e-8, max_iterations=25, max_cuts=6,
-                 contact_iterations=20, contact_tolerance=1e-4, linear_solver=None, reference_temperature=293.15,
-                 temperature_factors=None):
+                 contact_iterations=20, contact_tolerance=CONTACT_TOLERANCE, linear_solver=None,
+                 reference_temperature=293.15, temperature_factors=None):
         super().__init__(domain, material_model=material_model, material_parameters=material_parameters,
                          geometry='planar', discretization=discretization, stepping=stepping,
                          time_integration=time_integration, time_step=time_step, rho_infinity=rho_infinity,

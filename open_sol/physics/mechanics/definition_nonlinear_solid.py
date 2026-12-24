@@ -21,6 +21,7 @@ from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .constitutive import HYPERELASTIC, REDUCED
 from .definition_common import (DENSITY_PARAM, background_context, material_issues, plain_value,
                                 solid_study, support_result, union_masks)
+from .contact import CONTACT_TOLERANCE
 from .definition_contact import CONTACT_FEATURES
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, factor_fill, host_factor_items,
                                    linear_factor_items)
@@ -125,7 +126,8 @@ _SETTINGS = (
                'pressures and updates of the frozen friction bound mu p; error when they still change by more than '
                'contact_tolerance.',
           tip='Rounds of the contact loop (augmented Lagrangian, friction).'),
-    Param('contact_tolerance', 'float', 1e-3, label='Contact tolerance', unit='1', min=0.0, min_exclusive=True,
+    Param('contact_tolerance', 'float', CONTACT_TOLERANCE, label='Contact tolerance', unit='1', min=0.0,
+          min_exclusive=True,
           help='Largest change of the contact pressures and friction tractions between rounds, relative to the '
                'largest pressure, that ends the rounds (friction: |F_t| / F_n of gross sliding is mu to about this).',
           tip='Relative pressure change at which the contact loop stops.'),

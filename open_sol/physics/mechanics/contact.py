@@ -43,6 +43,7 @@ from ...fem.elasticity import RING, vector_dofs
 from ...fem.fixed_pattern import scatter_add
 
 CONTACT_METHODS = ('penalty', 'augmented_lagrangian')
+CONTACT_TOLERANCE = 1e-3   # default of contact_tolerance: the settings of both nonlinear solids and their constructors
 CONTACT_SHAPES = ('plane', 'disc', 'bore')   # disc: the solid outside the circle; bore: the solid inside it
 CONTACT_TABLE_COLUMNS = ('feature', 'F_x', 'F_y', 'F_n', 'gap_min', 'pressure_max', 'contact_length', 'F_t',
                          'stick_length')
