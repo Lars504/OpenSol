@@ -19,6 +19,8 @@ from .definition_beam import (_RHO_PARAM, _SETTINGS as _BEAM_SETTINGS, LINE_OPTI
 from .definition_buckling import buckling_table_feature
 from .definition_common import (background_context, frequency_probe_feature, harmonic_support_result, plain_value,
                                 solid_study)
+from .definition_line_settlement import (SETTLEMENT_TEXT, settlement_issues, settlement_params,
+                                         settlement_values)
 from .definition_line_thermal import (EXPANSION_PARAM, HEAT_BEAM_THERMAL_STRAIN,
                                       TEMPERATURE_SLOT_DOC, THERMAL_LOAD_FEATURE, thermal_load_feature,
                                       validate_thermal)
@@ -170,12 +172,16 @@ def _points(ctx, selection):
     return [(name, _position(ctx, name)) for name in selection.objects]
 
 
+_SETTLEMENTS = {'fixed': DISPLACEMENT_NAMES, 'pinned': DISPLACEMENT_NAMES[:3], 'roller': ('displacement',)}
+
+
 def _support_apply(kind):
     def apply(ctx, solver, feature_spec, values, selection):
         if kind == 'spring_support':
             return solver.add_spring_support(feature_spec.name, _points(ctx, selection),
                                              [values[name] for name in _SPRING_NAMES])
-        return solver.add_support(feature_spec.name, _points(ctx, selection), kind, values.get('normal', 'y'))
+        return solver.add_support(feature_spec.name, _points(ctx, selection), kind, values.get('normal', 'y'),
+                                  settlement_values(ctx, values, _SETTLEMENTS[kind], _time_function))
     return apply
 
 
@@ -300,9 +306,11 @@ _POINT_TEXT = ('A point inside a member becomes a node there (an interior suppor
 
 
 def _support_feature(kind, label, summary, held_text, params=()):
+    if kind in _SETTLEMENTS:
+        params, held_text = params + settlement_params(_SETTLEMENTS[kind]), held_text + SETTLEMENT_TEXT
     return FeatureType(kind, label, 'boundary_condition', 'point', params=params, object_kinds=('point',),
                        result_kind='table', summary=summary,
-                       description=f'{held_text} at the nodes of the selected points. {_POINT_TEXT}{_SUPPORT_TEXT}',
+                       description=f'At the nodes of the selected points: {held_text}. {_POINT_TEXT}{_SUPPORT_TEXT}',
                        apply=_support_apply(kind), result=_support_result, validate=validate_points_inside,
                        grids=(TENSOR_MESH,))
 
@@ -516,6 +524,8 @@ def _validate(vctx, physics_spec, settings_values):
                                 'study or self_weight needs the member mass'))
     if settings_values.get('large_rotation'):
         issues += _large_rotation_issues(vctx, physics_spec, settings_values, members)
+    issues += settlement_issues(vctx, physics_spec, settings_values, tuple(_SETTLEMENTS),
+                                lambda raw: _plain(raw, vctx))
     return issues + validate_thermal(vctx, physics_spec, settings_values)
 
 
@@ -545,7 +555,8 @@ def _plane_issues(vctx, physics_spec):
     """2D models: out-of-plane load, spring, gravity and roller values must be 0 / unused."""
     out_of_plane = {'nodal_load': ('F_z', 'M_x', 'M_y'), 'spring_support': ('k_z', 'k_rotation_x', 'k_rotation_y'),
                     'member_load': ('q_z',), 'self_weight': ('g_z',),
-                    THERMAL_LOAD_FEATURE: ('temperature_gradient_z',)}
+                    THERMAL_LOAD_FEATURE: ('temperature_gradient_z',), 'fixed': ('u_z', 'rotation_x', 'rotation_y'),
+                    'pinned': ('u_z',)}
     issues = []
     for feature in physics_spec.features:
         if not feature.enabled:
@@ -673,8 +684,9 @@ FRAME = PhysicsType(
                 'local y and z axes (I_y, I_z, shear areas A_y, A_z), local axes from a reference vector; truss bars '
                 '(E A only). Members meeting at ends are one node, a point or member end inside a member splits it; '
                 'joints rigid or pinned (end moment releases by static condensation). Supports fixed / pinned / '
-                'roller and springs at any point of the frame (interior supports), nodal loads, uniform member loads '
-                'and self-weight (time-dependent factors), temperature changes with gradients over the section '
+                'roller (with prescribed displacements in static states) and springs at any point of the '
+                'frame (interior supports), nodal loads, uniform member loads and self-weight '
+                '(time-dependent factors), temperature changes with gradients over the section '
                 '(thermal_load, or heat through heat_beam_thermal_strain). E, nu, rho, alpha from the material of the '
                 'cell at each element midpoint. large_rotation: equilibrium of the deformed frame with rotations of '
                 'any size (corotational, dead loads, small strains; stationary and quasi_static). Studies: stationary, '
@@ -687,7 +699,7 @@ FRAME = PhysicsType(
                 'rotations, N, V_y, V_z, T, M_y, M_z; 0 off the members). Unstable frames fail at the build with '
                 'the mechanism nodes named. Not here: inertia and vibrations of largely '
                 'rotated frames, paths past a limit point, loads that turn with the member, warping torsion, '
-                'eccentric connections and rigid offsets, prescribed displacements, members crossing without a '
+                'eccentric connections and rigid offsets, moving supports in dynamic steps, members crossing without a '
                 'shared node, curved members, frames on polar / spherical domains.',
     settings=_SETTINGS,
     features=_FEATURES,

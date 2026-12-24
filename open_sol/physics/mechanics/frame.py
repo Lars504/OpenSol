@@ -43,6 +43,7 @@ from ...model.schema import FREQUENCY_RESPONSE_STUDY
 from .beam import THEORIES, TIME_INTEGRATIONS, BeamEigenSolve, BeamResonance
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
 from .line_dynamics import LineFrequencyResponse, prestressed_stiffness
+from .line_settlement import settled_displacement, static_only
 from .line_thermal import EXPANSION_ARRAYS, TEMPERATURE_SLOT, LineTemperature, end_vectors, material_cells
 from .materials import LOSS_ARRAYS
 from .plate_shell_dynamics import (check_structure_poisson, checked_rayleigh, equilibrated_superlu, pivot_ratio,
@@ -143,11 +144,13 @@ class FrameMembers:
 
 @dataclass(eq=False)
 class FrameSupport:
-    """A support feature: name, points ((label, (3,) [m]), ...), held global components (hold) or spring
-    stiffnesses (6,) [N/m, N m/rad] (spring); nodes resolved at assembly."""
+    """A support feature: name, points ((label, (3,) [m]), ...), held global components (hold) with their
+    prescribed values (callables of t or None for 0), or spring stiffnesses (6,) [N/m, N m/rad]
+    (spring); nodes resolved at assembly."""
     name: str
     points: tuple
     held: tuple = ()
+    values: tuple = ()
     springs: np.ndarray | None = None
     nodes: np.ndarray | None = None
 
@@ -554,9 +557,10 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
                 raise ValueError(f"{self._label()}: {label} sets {what[component]} = {_callable(value)(0.0)!r}, "
                                  'out of the plane of a plane frame (use u_x, u_y and rotation_z only)')
 
-    def add_support(self, name, points, kind, normal='y') -> FrameSupport:
-        """Hold the SUPPORT_HOLDS[kind] global components (roller: the translation along `normal`) at zero at the
-        nodes of points ((label, (x, y[, z])), ...)."""
+    def add_support(self, name, points, kind, normal='y', values=()) -> FrameSupport:
+        """Hold the SUPPORT_HOLDS[kind] global components (roller: the translation along `normal`) at the nodes of
+        points ((label, (x, y[, z])), ...), at the prescribed values (per component a callable of t or None; default
+        zero)."""
         if kind == 'roller':
             if normal not in ROLLER_NORMALS:
                 raise ValueError(f"{self._label()}: roller normal must be one of {', '.join(ROLLER_NORMALS)}")
@@ -565,11 +569,20 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
             held = SUPPORT_HOLDS[kind]
         else:
             raise ValueError(f"{self._label()}: support kind must be fixed, pinned or roller, got {kind!r}")
+        values = dict(zip(held, tuple(values) or (None,) * len(held)))
+        if any(value is not None for component, value in values.items() if component not in self.components):
+            raise ValueError(f"{self._label()}: support '{name}' prescribes a displacement out of the plane of a plane "
+                             'frame')
+        static_only(self._label(), name, values.values(), self.dynamic)
+        if self.large_rotation and any(value is not None for value in values.values()):
+            raise ValueError(f"{self._label()}: support '{name}': prescribed displacements are not built with "
+                             'large_rotation')
         held = tuple(component for component in held if component in self.components)
         if not held:
             raise ValueError(f"{self._label()}: roller '{name}' with normal {normal} holds nothing in the plane of a "
                              'plane frame: use normal x or y')
-        return self._support(FrameSupport(str(name), self._points(name, points), held=held))
+        return self._support(FrameSupport(str(name), self._points(name, points), held=held,
+                                          values=tuple(values[component] for component in held)))
 
     def add_spring_support(self, name, points, stiffness) -> FrameSupport:
         """Springs to ground (6,) [N/m along x, y, z; N m/rad about x, y, z] at the nodes of points."""
@@ -1101,6 +1114,18 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
         """Complex (u, A u) of the harmonic system at omega: one SuperLU per frequency."""
         return self._harmonic_system.solve(omega, np.zeros(self.n_dofs), loads)
 
+    def _solve_static(self, loads, t) -> np.ndarray:
+        """K u = loads on the free dofs with the supports at their prescribed values at t."""
+        settled = settled_displacement(self._label(), self.n_dofs, (
+            (support.name, support.nodes * self.per_node + self.components.index(component), value)
+            for support in self._supports for component, value in zip(support.held, support.values)), t)
+        if settled is None:
+            return self._solve(self._static_factor, loads)
+        if np.any(settled[self._auto_held]):
+            raise ValueError(f'{self._label()}: a support prescribes the rotation of a node joined only by truss '
+                             'members or pinned ends, which nothing would feel')
+        return settled + self._solve(self._static_factor, loads - self.stiffness @ settled)
+
     def _refuse_large_rotation(self, what):
         if self.large_rotation:
             raise ValueError(f'{self._label()}: {what} is linear about the undeformed frame: switch large_rotation off')
@@ -1119,7 +1144,7 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
             self._u = solution[:self.n_dofs].copy()
             self._reaction = self._large.state_forces(solution, nodal, q)[2][:self.n_dofs]
         else:
-            self._u = self._solve(self._static_factor, loads)
+            self._u = self._solve_static(loads, t)
             self._reaction = self.stiffness @ self._u - loads
         self.n_static_solves += 1
         self._solved = True
@@ -1188,11 +1213,12 @@ class FramePhysics(LineFrequencyResponse, PhysicsSolver):
         return self._global(axial[:, None, None] * self.element_geometric)
 
     def _prestressed_stiffness(self, mechanical=True):
-        """K + K_sigma of the static state of the thermal and (mechanical) every other load at the current time."""
+        """K + K_sigma of the static state of the thermal loads, settled supports and (mechanical) every other load at
+        the current time."""
         loads, element_loads = self._external(self.time, mechanical=mechanical)
-        geometric = self._geometric_stiffness(self._solve(self._static_factor, loads), element_loads)
+        geometric = self._geometric_stiffness(self._solve_static(loads, self.time), element_loads)
         return prestressed_stiffness(self._label(), self.stiffness, geometric, self._free_dofs,
-                                     'the loads' if mechanical else 'the temperature')
+                                     'the loads' if mechanical else 'the temperature or the settled supports')
 
     def solve_eigenfrequencies(self, n_resonances):
         """BeamEigenSolve of the n_resonances undamped modes nearest target_frequency (K - omega^2 M on the free

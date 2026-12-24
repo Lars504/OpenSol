@@ -16,7 +16,8 @@ Host numpy / scipy banded solves."""
 # Timoshenko mass and geometric stiffness use the Hermite (Euler-Bernoulli) forms, plus the rotary inertia rho I: exact
 # as h -> 0 up to the rotary-inertia x shear coupling (O(phi (r / L)^2)); the buckling load of a Timoshenko column is
 # the Engesser-type P_E / (1 + P_E / (kappa G A)) only to that order. Supports hold dofs at the ends only (no interior
-# supports), at zero; buckling and eigenfrequency need a body held against rigid motion (no free-free modes).
+# supports), at zero or at prescribed values (line_settlement.py, static states); buckling and
+# eigenfrequency need a body held against rigid motion (no free-free modes).
 import math
 import time
 from dataclasses import dataclass
@@ -31,6 +32,7 @@ from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
 from ...model.schema import FREQUENCY_RESPONSE_STUDY
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
 from .line_dynamics import LineFrequencyResponse, prestressed_stiffness
+from .line_settlement import settled_displacement, static_only
 from .line_thermal import EXPANSION_ARRAYS, TEMPERATURE_SLOT, LineTemperature, material_cells
 from .materials import LOSS_ARRAYS
 from .plate_shell_dynamics import check_structure_poisson, checked_rayleigh
@@ -86,9 +88,11 @@ class BeamEigenSolve:
 
 @dataclass(frozen=True, eq=False)
 class BeamSupport:
-    """A support feature: its name and the held dofs (flat indices)."""
+    """A support feature: its name, the held dofs (flat indices) and per held component the prescribed value(t) or None
+    (0), repeated for every end (values[k] belongs to dofs[k])."""
     name: str
     dofs: np.ndarray
+    values: tuple = ()
 
 
 @dataclass(frozen=True, eq=False)
@@ -276,16 +280,19 @@ class BeamPhysics(LineFrequencyResponse, PhysicsSolver):
             raise ValueError(f"{self._label()}: supports and end loads act on the ends x_lo / x_hi, got {face!r}")
         return 0 if face == 'x_lo' else self.n_cells
 
-    def add_support(self, name, faces, kind) -> BeamSupport:
-        """Hold the SUPPORT_HOLDS[kind] components at zero at the end nodes of `faces`."""
+    def add_support(self, name, faces, kind, values=()) -> BeamSupport:
+        """Hold the SUPPORT_HOLDS[kind] components at the end nodes of `faces`, at the prescribed values (per component
+        a callable of t or None; default zero)."""
         if kind not in SUPPORT_HOLDS:
             raise ValueError(f"{self._label()}: support kind must be one of {', '.join(SUPPORT_HOLDS)}, got {kind!r}")
         if not faces:
             raise ValueError(f"{self._label()}: support '{name}' selects no end (x_lo / x_hi)")
         dofs = np.array([COMPONENTS * self.end_node(face) + component for face in faces
                          for component in SUPPORT_HOLDS[kind]], dtype=np.int64)
+        values = tuple(values) or (None,) * len(SUPPORT_HOLDS[kind])
+        static_only(self._label(), name, values, self.dynamic)
         self.held[dofs] = True
-        support = BeamSupport(name, dofs)
+        support = BeamSupport(name, dofs, values * len(faces))
         self.supports.append(support)
         self._dirty = True
         return support
@@ -543,6 +550,15 @@ class BeamPhysics(LineFrequencyResponse, PhysicsSolver):
             raise ValueError(f'{self._label()}: non-finite solution (a mechanism or a degenerate section)')
         return solution
 
+    def _solve_static(self, loads, t):
+        """K u = loads on the free dofs with the supports at their prescribed values at t."""
+        settled = settled_displacement(self._label(), self.n_dofs, (
+            (support.name, [dof], value) for support in self.supports
+            for dof, value in zip(support.dofs, support.values)), t)
+        if settled is None:
+            return self._solve_free(self.stiffness, loads)
+        return settled + self._solve_free(self.stiffness, loads - self.stiffness @ settled)
+
     def _solve_response(self, omega, loads):
         """Complex (u, A u) of A(omega) u = loads, A the matrices of line_dynamics.ResponseMatrices: one banded LU."""
         response = self._response
@@ -560,7 +576,7 @@ class BeamPhysics(LineFrequencyResponse, PhysicsSolver):
         if self._dirty:
             self._assemble()
         loads, cell_loads = self._external(t)
-        self._u = self._solve_free(self.stiffness, loads)
+        self._u = self._solve_static(loads, t)
         self._reaction = self.stiffness @ self._u - loads
         self.n_static_solves += 1
         self._solved = True
@@ -608,11 +624,12 @@ class BeamPhysics(LineFrequencyResponse, PhysicsSolver):
         return self._global(axial[:, None, None] * self.element_geometric)
 
     def _prestressed_stiffness(self, mechanical=True):
-        """K + K_sigma of the static state of the thermal and (mechanical) every other load at the current time."""
+        """K + K_sigma of the static state of the thermal loads, settled supports and (mechanical) every other load at
+        the current time."""
         loads, cell_loads = self._external(self.time, mechanical=mechanical)
-        geometric = self._geometric_stiffness(self._solve_free(self.stiffness, loads), cell_loads)
+        geometric = self._geometric_stiffness(self._solve_static(loads, self.time), cell_loads)
         return prestressed_stiffness(self._label(), self.stiffness, geometric, self._free(),
-                                     'the loads' if mechanical else 'the temperature')
+                                     'the loads' if mechanical else 'the temperature or the settled supports')
 
     def solve_eigenfrequencies(self, n_resonances):
         """BeamEigenSolve of the n_resonances undamped modes nearest target_frequency (K - omega^2 M on the free

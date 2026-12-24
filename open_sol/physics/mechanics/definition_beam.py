@@ -18,6 +18,8 @@ from .beam import (END_COLUMNS, FIELD_INFOS, PROBE_COMPONENTS, REACTION_COLUMNS,
 from .definition_buckling import buckling_table_feature
 from .definition_common import (DENSITY_PARAM, LOSS_PROPERTIES, background_context, frequency_probe_feature,
                                 harmonic_support_result, plain_value, solid_study)
+from .definition_line_settlement import (SETTLEMENT_TEXT, settlement_issues, settlement_params,
+                                         settlement_values)
 from .definition_line_thermal import (EXPANSION_PARAM, EXPANSION_SCHEMA, TEMPERATURE_SLOT_DOC, thermal_load_feature,
                                       validate_thermal)
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
@@ -113,11 +115,15 @@ def _ends_of(selection):
     return [face for face in selection.outer_faces if face in _ENDS]
 
 
+_SETTLEMENTS = {'fixed': ('u_x', 'u_y', 'rotation'), 'pinned': ('u_x', 'u_y'), 'roller': ('u_y',)}
+
+
 def _support_apply(kind):
     def apply(ctx, solver, feature_spec, values, selection):
         if selection.objects:
             raise ValueError(f"{kind} '{feature_spec.name}': a beam is supported at its ends x_lo / x_hi only")
-        return solver.add_support(feature_spec.name, _ends_of(selection), kind)
+        return solver.add_support(feature_spec.name, _ends_of(selection), kind,
+                                  settlement_values(ctx, values, _SETTLEMENTS[kind], _time_function))
     return apply
 
 
@@ -251,7 +257,9 @@ _SUPPORT_TEXT = (" Result 'table' [feature, F_x, F_y, M_z] (extras F_x, F_y, M_z
 
 def _support_feature(kind, label, summary, held_text):
     return FeatureType(kind, label, 'boundary_condition', 'boundary', result_kind='table', summary=summary,
-                       description=f'Holds {held_text} at the selected ends (x_lo / x_hi) at zero.{_SUPPORT_TEXT}',
+                       params=settlement_params(_SETTLEMENTS[kind]),
+                       description=f'Holds {held_text} at the selected ends (x_lo / x_hi){SETTLEMENT_TEXT}.'
+                                   f'{_SUPPORT_TEXT}',
                        apply=_support_apply(kind), result=_support_result, validate=_validate_end_feature,
                        grids=(TENSOR_MESH,))
 
@@ -355,6 +363,8 @@ def _validate(vctx, physics_spec, settings_values):
             issues.append(Issue('error', ('material', material.name),
                                 f"material '{material.name}' has no density rho > 0: the {vctx.study_type} study "
                                 'needs the beam mass'))
+    issues += settlement_issues(vctx, physics_spec, settings_values, tuple(_SETTLEMENTS),
+                                lambda raw: plain_value(raw, vctx.parameters))
     return issues + validate_thermal(vctx, physics_spec, settings_values)
 
 
@@ -428,9 +438,10 @@ BEAM = PhysicsType(
     description='Straight in-plane beam along x on the cells of a 1D model: axial u_x, deflection u_y and section '
                 'rotation per node; Euler-Bernoulli (Hermite cubic) or Timoshenko (exact two-node interdependent '
                 'interpolation element, shear kappa G A, rotary inertia rho I) with the section (area, second moment) '
-                'as settings and E, nu, rho per cell. Ends supported fixed / pinned / roller; end, point and '
-                'distributed loads (time-dependent); temperature changes with a gradient through the depth '
-                '(thermal_load, or heat through heat_beam_thermal_strain). Studies: stationary, eigenfrequency '
+                'as settings and E, nu, rho per cell. Ends supported fixed / pinned / roller, with prescribed '
+                'displacements in static states; end, point and distributed loads (time-dependent); temperature '
+                'changes with a gradient through the depth (thermal_load, or heat through '
+                'heat_beam_thermal_strain). Studies: stationary, eigenfrequency '
                 '(consistent mass; prestressed_modes: about the loaded state), '
                 'linear_buckling (geometric stiffness of the static axial force), time_dependent (quasi_static, '
                 'Newmark average acceleration, generalized-alpha, Rayleigh damping) and frequency_response '
@@ -465,8 +476,9 @@ BEAM = PhysicsType(
 def _selftest_cases():
     from .selftests_beam import BEAM_CASES
     from .selftests_line_dynamics import LINE_DYNAMICS_CASES   # beam and frame
+    from .selftests_line_settlement import LINE_SETTLEMENT_CASES
     from .selftests_line_thermal import LINE_THERMAL_CASES
-    return BEAM_CASES + LINE_THERMAL_CASES + LINE_DYNAMICS_CASES
+    return BEAM_CASES + LINE_THERMAL_CASES + LINE_DYNAMICS_CASES + LINE_SETTLEMENT_CASES
 
 
 def register(registry):

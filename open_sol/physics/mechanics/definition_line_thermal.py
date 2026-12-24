@@ -5,7 +5,8 @@ from ...core.constants import TENSOR_MESH
 from ...coupling.coupling_term import CouplingTerm
 from ...coupling.index_terms import after_source_step, physics_and_type
 from ...model.definition_helpers import merged_materials
-from ...model.schema import EIGENFREQUENCY_STUDY, CouplingType, FeatureType, Issue, feature_path
+from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, CouplingType, FeatureType, Issue,
+                             feature_path)
 from .coupling import make_temperature_rise_transform
 from .definition_common import MATERIAL_PROPERTIES
 from .definition_structural_dynamics import TIME_FACTOR_PARAM
@@ -44,15 +45,16 @@ def _has_expansion(vctx) -> bool:
 
 
 def validate_thermal(vctx, physics_spec, settings_values) -> list:
-    """An error per thermal_load of a model without any expansion coefficient; a warning when the modes of an
-    eigenfrequency study leave the temperature out."""
+    """An error per thermal_load of a model without any expansion coefficient; a warning when the modes or
+    the frequency response leave the temperature out."""
     loads = [feature for feature in physics_spec.features
              if feature.enabled and feature.type == THERMAL_LOAD_FEATURE]
     if _has_expansion(vctx):
-        if loads and vctx.study_type == EIGENFREQUENCY_STUDY and not settings_values.get('prestressed_modes'):
+        if (loads and vctx.study_type in (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY)
+                and not settings_values.get('prestressed_modes')):
             return [Issue('warning', ('physics', physics_spec.name),
                           f"the temperature change of {', '.join(feature.name for feature in loads)} does not enter "
-                          'the modes: tick prestressed_modes to include its axial forces')]
+                          f'the {vctx.study_type} study: tick prestressed_modes to include its axial forces')]
         return []
     return [Issue('error', feature_path(physics_spec, feature),
                   f"thermal_load '{feature.name}' has no effect: no material sets the thermal expansion coefficient "

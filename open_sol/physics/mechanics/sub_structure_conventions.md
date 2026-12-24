@@ -1065,8 +1065,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - linear_buckling reuses buckling.BucklingSolve / BucklingMode (shapes normalised to a peak translation, not by
   `peak_normalised`, which would mix rotations in); eigenfrequency returns its own BeamEigenSolve.
 - Loads are callables of t evaluated at the end of each step (as nonlinear_solid); the dynamic step reuses
-  `nonlinear_solid.time_parameters`. Not built: interior supports, prescribed displacements (frames with joints,
-  torsion and interior supports: type frame below).
+  `nonlinear_solid.time_parameters`. Not built: interior supports (frames with joints, torsion and interior
+  supports: type frame below).
 
 ## Thermal strain of beam and frame (`line_thermal.py`, `definition_line_thermal.py`)
 - `solver.temperature` (LineTemperature) holds the thermal_load terms and the injected `temperature_rise`; its
@@ -1076,6 +1076,11 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - An injection marks `temperature.changed`, not `_dirty`: the stiffness and its factor stay.
 - alpha arrays are optional (allocated when a material sets `alpha`): read them through `material_cells`, 0 otherwise.
   Frames refuse unequal alpha_xx, alpha_yy, alpha_zz on a member.
+
+## Prescribed support displacements of beam and frame (`line_settlement.py`, `definition_line_settlement.py`)
+- Only `_solve_static` puts the prescribed values on the held dofs (stationary, quasi_static, the static state of
+  buckling and prestress); every other solve holds them at 0. Two supports with different values on one dof raise.
+  Refused in dynamic steps and with large_rotation, by the definition and by `add_support`.
 
 ## Vibrations of beam and frame (`line_dynamics.py`)
 - prestressed_modes: K + K_sigma of the static state of every load, checked by the pivot signs of its free block
@@ -1108,7 +1113,7 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - frame_shape's extras (figure 'frame', nodes, segments, displacement, local_axes, truss; large_rotation:
   deformed_axes, end_rotations) are what `viz/frame_figure.py` draws (Hermite curves, node rotations even at released
   ends); change both together.
-- Not built: prescribed displacements, rigid offsets / eccentric connections, warping torsion, tapered members,
+- Not built: rigid offsets / eccentric connections, warping torsion, tapered members,
   member loads other than uniform (point loads go on a point node).
 
 ### Large rotations (setting large_rotation, `frame_large_rotation.py`; stationary, quasi_static)
