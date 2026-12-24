@@ -18,6 +18,9 @@ from .beam import (END_COLUMNS, FIELD_INFOS, PROBE_COMPONENTS, REACTION_COLUMNS,
 from .definition_buckling import buckling_table_feature
 from .definition_common import (DENSITY_PARAM, LOSS_PROPERTIES, background_context, frequency_probe_feature,
                                 harmonic_support_result, plain_value, solid_study)
+from .definition_constant_loads import (CONSTANT_COUPLED, CONSTANT_COUPLED_PARAM, constant_load_issues,
+                                        constant_time_items, with_constant_loads, with_constant_settings,
+                                        without_displacement)
 from .definition_line_settlement import (SETTLEMENT_TEXT, settlement_issues, settlement_params,
                                          settlement_values)
 from .definition_line_thermal import (EXPANSION_PARAM, EXPANSION_SCHEMA, TEMPERATURE_SLOT_DOC, thermal_load_feature,
@@ -64,6 +67,7 @@ _SETTINGS = (
                'temperature changes alone (the other loads are the drive). Off: the unloaded structure.',
           tip='Tick to include how a pull tightens and a push softens the structure, as in a string or a loaded '
               'column.'),
+    CONSTANT_COUPLED_PARAM,
     Param('time_integration', 'choice', 'newmark', label='Time integration', choices=TIME_INTEGRATIONS,
           help='time_dependent study: quasi_static (a static solve at the end of every step), newmark (average '
                'acceleration, no numerical damping) or generalized_alpha (Chung-Hulbert, damps the highest modes by '
@@ -320,6 +324,8 @@ _FEATURES = (
     resonance_table_feature((TENSOR_MESH,)),
     buckling_table_feature((TENSOR_MESH,)),
 )
+_FEATURES = with_constant_loads(_FEATURES, ('end_load', 'point_load', 'distributed_load', 'thermal_load'),
+                                supports=tuple(_SETTLEMENTS))
 
 
 # ---- validation ----
@@ -365,7 +371,16 @@ def _validate(vctx, physics_spec, settings_values):
                                 'needs the beam mass'))
     issues += settlement_issues(vctx, physics_spec, settings_values, tuple(_SETTLEMENTS),
                                 lambda raw: plain_value(raw, vctx.parameters))
+    issues += line_constant_issues(vctx, physics_spec, settings_values, _SETTLEMENTS)
     return issues + validate_thermal(vctx, physics_spec, settings_values)
+
+
+def line_constant_issues(vctx, physics_spec, settings_values, settlements, read_by=None) -> list:
+    """constant_load_issues of a line type; settlements {support type: names of its prescribed displacements}."""
+    names = tuple(dict.fromkeys(name for held in settlements.values() for name in held))
+    return constant_load_issues(vctx, physics_spec, settings_values, constant_settings=(CONSTANT_COUPLED,),
+                                no_load=without_displacement(tuple(settlements), names, vctx.parameters),
+                                read_by=read_by)
 
 
 # ---- factory ----
@@ -411,6 +426,7 @@ def _time_estimate(settings_values, mesh, context):
     items = [te.TimeItem('beam: assembly, loads and banded solve', 'solve', 1.0, 'guess',
                          (te.HostStream(stream), te.PythonCalls(_PYTHON_CALLS_PER_SOLVE)), per_step=stepping)]
     items += frequency_time_items('beam', context, stream)
+    items += constant_time_items('beam', context, settings_values, _ELEMENT_ENTRIES * cells)
     dt_limit = float(settings_values.get('time_step') or math.inf) if stepping else math.inf
     return te.TimeEstimate(tuple(items), dt_limit=dt_limit)
 
@@ -443,7 +459,8 @@ BEAM = PhysicsType(
                 'changes with a gradient through the depth (thermal_load, or heat through '
                 'heat_beam_thermal_strain). Studies: stationary, eigenfrequency '
                 '(consistent mass; prestressed_modes: about the loaded state), '
-                'linear_buckling (geometric stiffness of the static axial force), time_dependent (quasi_static, '
+                'linear_buckling (geometric stiffness of the static axial force; loads ticked constant_load stay while '
+                'the load factor multiplies the others), time_dependent (quasi_static, '
                 'Newmark average acceleration, generalized-alpha, Rayleigh damping) and frequency_response '
                 '(complex amplitudes at every frequency; mechanical_loss_factor and Rayleigh damping). Outputs per '
                 'cell centre and at '
@@ -463,7 +480,7 @@ BEAM = PhysicsType(
                        FREQUENCY_RESPONSE_STUDY),
     default_study={'type': STATIONARY_STUDY},
     backends=('gpu', 'cpu'),   # host numpy / scipy on both; the shown fields on the run backend
-    create=_create,
+    create=with_constant_settings(_create),
     validate=_validate,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
@@ -475,10 +492,11 @@ BEAM = PhysicsType(
 
 def _selftest_cases():
     from .selftests_beam import BEAM_CASES
+    from .selftests_buckling_loads import CONSTANT_LINE_CASES   # beam and frame
     from .selftests_line_dynamics import LINE_DYNAMICS_CASES   # beam and frame
     from .selftests_line_settlement import LINE_SETTLEMENT_CASES
     from .selftests_line_thermal import LINE_THERMAL_CASES
-    return BEAM_CASES + LINE_THERMAL_CASES + LINE_DYNAMICS_CASES + LINE_SETTLEMENT_CASES
+    return BEAM_CASES + LINE_THERMAL_CASES + LINE_DYNAMICS_CASES + LINE_SETTLEMENT_CASES + CONSTANT_LINE_CASES
 
 
 def register(registry):

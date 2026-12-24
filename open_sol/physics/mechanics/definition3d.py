@@ -40,6 +40,8 @@ from .definition_band_kerr import (BAND_ITEM, KERR_ITEM, band_dispersion_feature
                                    kerr_coefficients_feature)
 from .definition_buckling import (BUCKLING_STUDIES, buckling_issues, buckling_table_feature, with_buckling_memory,
                                   with_buckling_time)
+from .definition_constant_loads import (CONSTANT_COUPLED_PARAM, CONSTANT_INITIAL_STRESS_PARAM, with_constant_loads,
+                                        with_constant_settings)
 from .definition_electrostatic_bias import (PULL_IN_STUDIES, electrostatic_transducer_feature, pull_in_issues,
                                             with_transducer_time)
 from .definition_dynamics import (DYNAMICS_PARAMS, SCALARS_HELP, dynamics_issues, dynamics_settings,
@@ -91,7 +93,7 @@ from .definition_modal_response import modal_field_issues, modal_response_featur
 from .definition_process_steps import process_features, process_issues, with_process_time
 from .definition_reduced_model import reduced_model_features
 from .definition_rigid_connector import connector_held, connector_issues, rigid_connector_feature
-from .definition_rotating_frame import frame_features
+from .definition_rotating_frame import ACCELERATION_LOAD, CENTRIFUGAL_LOAD, frame_features
 from .definition_safety import derived_field_issues, safety_factor_feature
 from .definition_solid_design import design_issues, design_solve_counts, solid_design_features
 from .definition_quantum_mech import feedback_cooling_feature, mechanical_bath_feature
@@ -2627,6 +2629,9 @@ _FEATURES = (
     *solid_design_features(TETRAHEDRON_MESH, 3),
     *WAVEGUIDE_PORT_FEATURES,   # elastic waveguide ports of the frequency response (definition_ports3d)
 )
+_FEATURES = with_constant_loads(
+    _FEATURES, ('boundary_load', 'body_force', 'temperature_change', ACCELERATION_LOAD, CENTRIFUGAL_LOAD),
+    supports=('displacement', 'prescribed_displacement_domain'))
 
 _FIELD_INFOS = (*SolidRenderer3D.field_infos.values(), *DYNAMIC_FIELD_INFOS_3D.values(), *SAFETY_FIELD_INFOS.values(),
                 *FATIGUE_FIELD_INFOS.values(), *MODAL_FIELD_INFOS[3].values(), DESIGN_FIELD_INFO)
@@ -2716,6 +2721,7 @@ SOLID_MECHANICS_3D = PhysicsType(
                 'solid_em_strain_optic_3d: the stress-induced index change of the 3D optical types; the optical force '
                 'on the solid is 2D only.',
     settings=(DISCRETIZATION_PARAM, FORMULATION_PARAM, _TARGET_FREQUENCY_PARAM, STRESS_STIFFENING_PARAM,
+              CONSTANT_INITIAL_STRESS_PARAM, CONSTANT_COUPLED_PARAM,
               *GEOMETRIC_NONLINEARITY_PARAMS, _PIEZOELECTRIC_PARAM, _ELECTRODE_EDGE_SIZE_PARAM, *_periodic_params(),
               *_pml_params(), *DYNAMICS_PARAMS),
     features=_FEATURES,
@@ -2741,7 +2747,7 @@ SOLID_MECHANICS_3D = PhysicsType(
                                       auto_factorizations={TETRAHEDRON_MESH: 'cudss'}, block_eigen=True)},
     frequency_sweep_methods=('direct', 'adaptive', 'modal'),   # tetrahedra: frequency_response.HarmonicSystem
     backends=('gpu', 'cpu'),   # cpu: numpy twins of the kernels3d RawKernels (Gauss points), numba product
-    create=with_interface_layers(_create_solid_3d),
+    create=with_constant_settings(with_interface_layers(_create_solid_3d)),
     domain_requirements=_domain_requirements,
     mesh_edge_sizes=_mesh_edge_sizes,
     validate=_validate_solid_3d,

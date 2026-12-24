@@ -109,6 +109,8 @@ from .piezo import PIEZO_COMPONENTS
 from .pml2d import DEFAULT_PML_CELLS, DEFAULT_PML_REFLECTION, pml_padding
 from .definition_optomechanics import (OPTICAL_TYPES, OPTOMECHANICAL_COUPLING_FEATURE, OPTOMECHANICAL_STUDIES,
                                        backward_scattering, optomechanics_cases)
+from .definition_constant_loads import (CONSTANT_COUPLED_PARAM, CONSTANT_INITIAL_STRESS_PARAM, with_constant_loads,
+                                        with_constant_settings)
 from .definition_electrostatic_bias import (PULL_IN_STUDIES, electrostatic_transducer_feature, pull_in_issues,
                                             with_transducer_time)
 from .definition_electromechanical import (electromechanical_coupling_feature, piezo_optomechanics_issues,
@@ -119,7 +121,7 @@ from .definition_modal_response import modal_field_issues, modal_response_featur
 from .definition_process_steps import process_features, process_issues, with_process_time
 from .definition_reduced_model import reduced_model_features
 from .definition_rigid_connector import connector_held, connector_issues, rigid_connector_feature
-from .definition_rotating_frame import frame_features
+from .definition_rotating_frame import ACCELERATION_LOAD, CENTRIFUGAL_LOAD, frame_features
 from .definition_safety import derived_field_issues, safety_factor_feature
 from .definition_solid_design import design_issues, design_solve_counts, solid_design_features
 from .modal import EXTRA_EIGENVALUES
@@ -2668,6 +2670,9 @@ _FEATURES = (
     initial_values_feature((TRIANGLE_MESH,), 'xy'),
     *solid_design_features(TRIANGLE_MESH, 2),
 )
+_FEATURES = with_constant_loads(
+    _FEATURES, ('boundary_load', 'segment_load', 'body_force', 'temperature_change', ACCELERATION_LOAD,
+                CENTRIFUGAL_LOAD), supports=('displacement', 'prescribed_displacement_domain'))
 
 _FIELD_INFOS = (*SolidRenderer.field_infos.values(), *DYNAMIC_FIELD_INFOS_2D.values(), *SAFETY_FIELD_INFOS.values(),
                 *FATIGUE_FIELD_INFOS.values(), *MODAL_FIELD_INFOS[2].values(), DESIGN_FIELD_INFO)
@@ -2762,7 +2767,8 @@ SOLID_MECHANICS = PhysicsType(
                 f'(size_z set) uses {SOLID_3D_TYPE_NAME}.',
     settings=(_GEOMETRY_PARAM, AZIMUTHAL_ORDER_PARAM, _OUT_OF_PLANE_PARAM, _THICKNESS_PARAM, _AXIAL_FORCE_PARAM,
               _BENDING_PARAM, _BENDING_MOMENT_X_PARAM, _BENDING_MOMENT_Y_PARAM, _TARGET_FREQUENCY_PARAM,
-              STRESS_STIFFENING_PARAM, *GEOMETRIC_NONLINEARITY_PARAMS, _AXIAL_WAVENUMBER_PARAM, _PIEZOELECTRIC_PARAM,
+              STRESS_STIFFENING_PARAM, CONSTANT_INITIAL_STRESS_PARAM, CONSTANT_COUPLED_PARAM,
+              *GEOMETRIC_NONLINEARITY_PARAMS, _AXIAL_WAVENUMBER_PARAM, _PIEZOELECTRIC_PARAM,
               _DISCRETIZATION_PARAM, FORMULATION_PARAM, *_pml_params(), *periodic_params_2d(), *DYNAMICS_PARAMS),
     features=_FEATURES,
     material_properties=(MATERIAL_PROPERTIES + (DENSITY_PARAM, PHOTOELASTIC_P44_PARAM) + PIEZO_MATERIAL_PROPERTIES
@@ -2784,7 +2790,7 @@ SOLID_MECHANICS = PhysicsType(
                                                                 auto_factorizations={TRIANGLE_MESH: 'cudss'})},
     frequency_sweep_methods=('direct', 'adaptive', 'modal'),   # frequency_response.HarmonicSystem.plan_reduced
     backends=('gpu', 'cpu'),   # cpu: scipy CSR + numpy block-Jacobi twin; modal, guided, piezo solves are host anyway
-    create=with_interface_layers(_create_solid, {CRACK_FEATURE: crack_facets}),
+    create=with_constant_settings(with_interface_layers(_create_solid, {CRACK_FEATURE: crack_facets})),
     validate=_validate_solid,
     memory_estimate=with_dynamics_memory(with_buckling_memory(_memory_estimate, TRIANGLE_MESH, 2), TRIANGLE_MESH, 2),
     time_estimate=with_fatigue_time(with_transducer_time(
@@ -2906,6 +2912,7 @@ def _selftest_cases(registry):
     from .selftests_brillouin_spectrum import BRILLOUIN_SPECTRUM_CASES
     from .selftests_brillouin_tensor import BRILLOUIN_TENSOR_CASES
     from .selftests_buckling import BUCKLING_CASES
+    from .selftests_buckling_loads import CONSTANT_SOLID_CASES   # triangles and tetrahedra
     from .selftests_electrostatic_bias import ELECTROSTATIC_BIAS_CASES
     from .selftests_error_indicators import ERROR_INDICATOR_CASES
     from .selftests_fracture import FRACTURE_CASES
@@ -2924,7 +2931,8 @@ def _selftest_cases(registry):
             + PRESTRESS_STRING_CASES + PML_2D_CASES + AZIMUTHAL_CASES + NONLINEAR_CASES + DUFFING_CASES
             + REDUCED_SWEEP_CASES + ELECTROMECHANICAL_CASES + GAS_FILM_2D_CASES
             + THERMOELASTIC_CASES + QUANTUM_BATH_CASES + BLOCH_2D_CASES + VISCOELASTIC_CASES + BRILLOUIN_DRIVE_CASES
-            + BRILLOUIN_SPECTRUM_CASES + BRILLOUIN_TENSOR_CASES + BUCKLING_CASES + DYNAMICS_CASES_2D
+            + BRILLOUIN_SPECTRUM_CASES + BRILLOUIN_TENSOR_CASES + BUCKLING_CASES + CONSTANT_SOLID_CASES
+            + DYNAMICS_CASES_2D
             + STRESS_MEASURE_CASES + EDGE_PRESSURE_CASES
             + ELECTROSTATIC_BIAS_CASES
             + INTERFACE_LAYER_CASES

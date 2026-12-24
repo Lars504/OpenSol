@@ -1068,13 +1068,15 @@ class ArpackShiftInvertSolver:
         self.operator_applications += applications[0]
         return eigenvalues, vectors, applications[0], converged, tolerance
 
-    def eigsh_buckling(self, stiffness, geometric, n_wanted, start_vector=None):
+    def eigsh_buckling(self, stiffness, geometric, n_wanted, start_vector=None, unstable=''):
         """(mu, vectors, applications, converged, factor) of the n_wanted largest algebraic mu of -K_sigma x = mu K x
         (linear buckling: the load factors lambda = 1 / mu of (K + lambda K_sigma) x = 0, smallest positive first) of
         real symmetric host scipy matrices, K positive definite (supports hold every rigid motion), K_sigma indefinite:
         one counted real symmetric factor of K (factorize_host; the caller releases it) and scipy eigsh in ARPACK
         regular inverse mode (mode 2, K inner product: OP = K^-1 (-K_sigma), Minv by the factor), no shift. A shift
-        -invert about sigma = 0 would need -K_sigma definite; buckling mode needs sigma != 0 and a guessed load."""
+        -invert about sigma = 0 would need -K_sigma definite; buckling mode needs sigma != 0 and a guessed load.
+        unstable (K with the geometric stiffness of loads that stay constant, which may not be positive definite): the
+        text of the ValueError for a factor with negative pivots (_shift_inertia), counted before the iteration."""
         import scipy.sparse.linalg
         stiffness = stiffness.tocsr().astype(np.float64, copy=False)
         geometric = geometric.tocsr().astype(np.float64, copy=False)
@@ -1085,6 +1087,12 @@ class ArpackShiftInvertSolver:
             raise ValueError(f'eigsh_buckling: {n_wanted} load factors asked of {n_unknowns} unknowns (need 0 < n < '
                              'unknowns)')
         factor = self.factorize_host(stiffness, real=True, symmetric=True)
+        if unstable:
+            try:
+                self._require_definite(factor, stiffness, unstable)
+            except BaseException:
+                getattr(factor, 'release', lambda: None)()
+                raise
         applications = [0]
 
         def inverse(vector):
@@ -1117,6 +1125,18 @@ class ArpackShiftInvertSolver:
         self.n_eigen_solves += 1
         self.operator_applications += applications[0]
         return np.real(mu), np.real(vectors), applications[0], converged, factor
+
+    def _require_definite(self, factor, stiffness, text):
+        """ValueError(text) for negative pivots of the factor of a real symmetric matrix (exactly singular: too)."""
+        try:
+            inertia = self._shift_inertia(factor, stiffness, 0.0)
+        except RuntimeError as exc:   # the counting SuperLU: exactly singular
+            raise ValueError(f'{text} ({exc})') from None
+        if inertia is None:
+            raise ValueError('eigsh_buckling: the pivot signs of this factorization cannot be counted, which constant '
+                             "loads need: choose the eigen solver's factorization 'auto' or 'superlu'")
+        if inertia.n_below:
+            raise ValueError(text)
 
     def work_counters(self) -> dict:
         """Work so far (summary 'solvers' record of its (physics, role)): the runtime's work_counters remapped to eigen_*

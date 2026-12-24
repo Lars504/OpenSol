@@ -1940,7 +1940,8 @@ def _study_steps(spec, study_type, counts, run_time, registry):
             ('Buckling solve', f'{modes} buckling modes' if modes else '',
              'The static state of every load, then the stress stiffness of that state and the search for the '
              'smallest positive load factors at which the loaded structure buckles: the eigenvalue solver prepares '
-             'the system once, then iterates until the load factors converge; one snapshot per buckling mode '
+             'the system once, then iterates until the load factors converge. Loads marked constant are solved once '
+             'more alone; the factors then multiply the other loads only. One snapshot per buckling mode '
              "('buckling mode k: ...'), mode 1 stays loaded.", [], _SOLVED_JOBS)]
     if name == ELECTROSTATIC_PULL_IN_STUDY:
         points = values.get('equilibria')

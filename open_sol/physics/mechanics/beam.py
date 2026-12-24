@@ -2,9 +2,9 @@
 section rotation theta (counterclockwise, = du_y/dx for Euler-Bernoulli) on the cells of the line, two-node elements
 with (u_x, u_y, theta) per node; Euler-Bernoulli (Hermite cubic) or Timoshenko (the interdependent interpolation
 element, phi = 12 E I / (kappa G A h^2)), both exact for end and nodal loads and uniform loads per cell. Stationary,
-eigenfrequency (consistent mass), linear_buckling (geometric stiffness of the static axial force) and time_dependent
-(quasi_static, Newmark, generalised-alpha with Rayleigh damping) and frequency_response (line_dynamics.py) studies.
-Host numpy / scipy banded solves."""
+eigenfrequency (consistent mass), linear_buckling (geometric stiffness of the static axial force; loads that stay
+constant: buckling_loads.py), time_dependent (quasi_static, Newmark, generalised-alpha with Rayleigh damping) and
+frequency_response (line_dynamics.py) studies. Host numpy / scipy banded solves."""
 # Units: the section (area A, second moment I) is the whole cross-section, so forces are N, moments N m, loads per
 # length N/m. Internal forces at a section x (on the part left of the cut, from the right part): N tension positive,
 # M = E I dtheta/dx (sagging positive with u_y up), V = dM/dx; from the element's left end force s_L = K_e u_e - f_e
@@ -31,11 +31,12 @@ from ...core.renderer import FieldInfo, PhysicsRenderer
 from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
 from ...model.schema import FREQUENCY_RESPONSE_STUDY
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
+from .buckling_loads import SplitLoads, require_stable, split_pencil
 from .line_dynamics import LineFrequencyResponse, prestressed_stiffness
 from .line_settlement import settled_displacement, static_only
 from .line_thermal import EXPANSION_ARRAYS, TEMPERATURE_SLOT, LineTemperature, material_cells
 from .materials import LOSS_ARRAYS
-from .plate_shell_dynamics import check_structure_poisson, checked_rayleigh
+from .plate_shell_dynamics import check_structure_poisson, checked_rayleigh, equilibrated_superlu
 
 THEORIES = ('euler_bernoulli', 'timoshenko')
 TIME_INTEGRATIONS = ('quasi_static', 'newmark', 'generalized_alpha')
@@ -122,7 +123,7 @@ def _callable(value):
     return value if callable(value) else _constant(value)
 
 
-class BeamPhysics(LineFrequencyResponse, PhysicsSolver):
+class BeamPhysics(SplitLoads, LineFrequencyResponse, PhysicsSolver):
     """Beam on the window cells of a padding-free 1D tensor Domain (module header). Section constants are physics
     settings; youngs_modulus, poisson_ratio (Timoshenko: G = E / (2 (1 + nu))) and rho are per-cell material
     properties."""
@@ -172,6 +173,7 @@ class BeamPhysics(LineFrequencyResponse, PhysicsSolver):
         if domain.grid_kind != TENSOR_MESH or not getattr(coordinates, 'line', False):
             raise ValueError(f'{self._label()}: needs a 1D model (DomainSpec size_y null)')
         self.domain = domain
+        self.constant_loads = None   # buckling_loads: rebuilt by the features
         self.xp = domain.xp
         domain.materials.add_properties(self.material_schema)
         window_x, window_y = domain.physical_window()
@@ -571,6 +573,23 @@ class BeamPhysics(LineFrequencyResponse, PhysicsSolver):
         solution = solution.astype(np.complex128)
         return solution, matrix @ solution
 
+    def _empty_loads(self) -> dict:
+        """buckling_loads.SplitLoads hook."""
+        return {**{name: [] for name in ('_end_loads', '_point_loads', '_loads', '_distributed', 'supports',
+                                         'temperature.terms')}, 'temperature.injected': None}
+
+    def _constant_geometric(self):
+        """K_sigma of the static state of the constant loads alone (buckling_loads); None without any."""
+        if not self.splits_loads:
+            return None
+        inputs = self.constant_load_inputs()
+        if self.constant_coupled_loads:
+            inputs.share(('temperature.injected',))
+        with inputs.active():
+            self._loads = self._end_loads + self._point_load_units()
+            loads, cell_loads = self._external(self.time)
+            return self._geometric_stiffness(self._solve_static(loads, self.time), cell_loads)
+
     def _static_solve(self, t):
         """K u = f(t) with the supports held; reactions K u - f."""
         if self._dirty:
@@ -677,7 +696,8 @@ class BeamPhysics(LineFrequencyResponse, PhysicsSolver):
     def solve_buckling(self, n_modes):
         """BucklingSolve: the static state of every load (axial force N per cell, its mean over the cell), K_G =
         sum N K_G1, then the smallest positive lambda of (K + lambda K_G) phi = 0 (-K_G phi = mu K phi, lambda = 1 /
-        mu: dense eigh up to DENSE_BUCKLING_DOFS free dofs, ARPACK 'LA' above); mode 1 shown."""
+        mu: dense eigh up to DENSE_BUCKLING_DOFS free dofs, ARPACK 'LA' on one factor of K above); mode 1 shown.
+        Constant loads: K + K_G of their state in place of K, K_G that of the others (buckling_loads)."""
         import scipy.linalg
         import scipy.sparse.linalg
 
@@ -687,11 +707,16 @@ class BeamPhysics(LineFrequencyResponse, PhysicsSolver):
             raise ValueError(f'{self._label()}: n_modes must be >= 1, got {n_modes!r}')
         started = time.perf_counter()
         self._static_solve(self.time)
-        geometric = self._geometric_stiffness(self._u, self._shown_loads)
+        elastic, geometric = self.stiffness, self._geometric_stiffness(self._u, self._shown_loads)
+        constant = self._constant_geometric()
+        if constant is not None:
+            elastic, geometric = split_pencil(self._label(), elastic, geometric, constant)
         free = self._free()
-        stiffness = restrict(self.stiffness, free)
+        stiffness = restrict(elastic, free)
         scale = _equilibration(stiffness)
         stiffness = _scaled(stiffness, scale)
+        if constant is not None:
+            require_stable(self._label(), stiffness)
         pencil = _scaled(-restrict(geometric, free), scale)
         if not np.any(pencil.data):
             raise ValueError(f'{self._label()}: no axial force in the static state: apply an axial load')
@@ -700,7 +725,10 @@ class BeamPhysics(LineFrequencyResponse, PhysicsSolver):
             mu, vectors = scipy.linalg.eigh(pencil.toarray(), stiffness.toarray())
             converged = mu.size
         else:
-            mu, vectors = scipy.sparse.linalg.eigsh(pencil.tocsc(), k=wanted, M=stiffness.tocsc(), which='LA')
+            factor = equilibrated_superlu(stiffness)
+            inverse = scipy.sparse.linalg.LinearOperator(stiffness.shape, matvec=factor.solve, dtype=np.float64)
+            mu, vectors = scipy.sparse.linalg.eigsh(pencil.tocsc(), k=wanted, M=stiffness.tocsc(), Minv=inverse,
+                                                    which='LA')
             converged = mu.size
         top = float(np.max(np.abs(mu))) if mu.size else 0.0
         positive = np.flatnonzero(mu > MU_FLOOR * top)
@@ -709,7 +737,8 @@ class BeamPhysics(LineFrequencyResponse, PhysicsSolver):
         for index in order:
             full = np.zeros(self.n_dofs)
             full[free] = scale * vectors[:, index]
-            modes.append(BucklingMode(load_factor=float(1.0 / mu[index]), displacement=_translation_normalised(full)))
+            modes.append(BucklingMode(load_factor=float(1.0 / mu[index]), displacement=_translation_normalised(full),
+                                      scaled_only=constant is not None))
         warnings = []
         if len(modes) < count:
             warnings.append(f'{len(modes)} of {count} positive buckling load factors found: the beam is mostly in '
@@ -719,7 +748,7 @@ class BeamPhysics(LineFrequencyResponse, PhysicsSolver):
             'n_requested': count, 'n_free': int(free.size), 'eigenvalues_requested': int(wanted),
             'eigenvalues_converged': int(converged), 'negative': int(mu.size - positive.size),
             'operator_applications': 0, 'factor_seconds': 0.0, 'eigen_seconds': seconds, 'wall_seconds': seconds,
-            'warnings': warnings})
+            'warnings': warnings, **({} if constant is None else {'constant_loads': True})})
         self.n_buckling_solves += 1
         self.selected_resonance = None
         if modes:

@@ -3,9 +3,9 @@ frame: u_x, u_y and the rotation theta_z per node) or a 3D model (space frame: t
 per node), two-node Euler-Bernoulli / Timoshenko frame elements (axial E A, St Venant torsion G J, bending about the
 local y and z axes) or axial-only truss members, end releases by static condensation, nodal / interior supports and
 springs, nodal, distributed and self-weight loads; stationary, eigenfrequency (consistent mass), linear_buckling
-(geometric stiffness of the static axial forces), time_dependent and frequency_response (line_dynamics.py) studies;
-static large rotations (setting large_rotation) in frame_large_rotation.py, their load path (load_path study) in
-load_path.py. Host numpy / scipy (SuperLU)."""
+(geometric stiffness of the static axial forces; loads that stay constant: buckling_loads.py), time_dependent and
+frequency_response (line_dynamics.py) studies; static large rotations (setting large_rotation) in
+frame_large_rotation.py, their load path (load_path study) in load_path.py. Host numpy / scipy (SuperLU)."""
 # Geometry. Members come from the features (drawn line objects, member tables) as straight segments in model
 # coordinates [m] (2D: z = 0). Member ends closer than NODE_TOLERANCE x the frame size are one node; a node (a member
 # end or a support / load / probe point) on the inside of another member splits it there (a T joint, an interior
@@ -43,6 +43,7 @@ from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
 from ...model.schema import FREQUENCY_RESPONSE_STUDY
 from .beam import THEORIES, TIME_INTEGRATIONS, BeamEigenSolve, BeamResonance
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
+from .buckling_loads import SplitLoads, require_stable, split_pencil
 from .line_dynamics import LineFrequencyResponse, prestressed_stiffness
 from .line_settlement import settled_displacement, static_only
 from .line_thermal import EXPANSION_ARRAYS, TEMPERATURE_SLOT, LineTemperature, end_vectors, material_cells
@@ -346,7 +347,7 @@ def section_forces(ends, q_local, x) -> np.ndarray:
                      -ends[:, 5] + x * ends[:, 1] + 0.5 * q_y * x * x], axis=1)
 
 
-class FramePhysics(LineFrequencyResponse, LoadPathFollowing, PhysicsSolver):
+class FramePhysics(SplitLoads, LineFrequencyResponse, LoadPathFollowing, PhysicsSolver):
     """Frame on a 2D (plane) or 3D (space) Cartesian tensor model (module header). Members, supports and loads come
     from the features; youngs_modulus, poisson_ratio (G = E / (2 (1 + nu))) and rho are read per element at its
     midpoint cell."""
@@ -401,6 +402,7 @@ class FramePhysics(LineFrequencyResponse, LoadPathFollowing, PhysicsSolver):
                 or coordinates.grid != 'cartesian'):
             raise ValueError(f'{self._label()}: needs a 2D or 3D Cartesian model on rectangular cells')
         self.domain = domain
+        self.constant_loads = None   # buckling_loads: rebuilt by the features
         self.xp = domain.xp
         self.space = int(getattr(domain, 'dimensions', 2)) == 3
         self.components = SPACE_COMPONENTS if self.space else PLANE_COMPONENTS
@@ -769,13 +771,14 @@ class FramePhysics(LineFrequencyResponse, LoadPathFollowing, PhysicsSolver):
         for (label, position), node in zip(points, point_node):
             if not used[node]:
                 raise ValueError(f"{self._label()}: point '{label}' at {self._where(position)} lies on no member")
-        self._point_nodes = {id(position): int(node) for (_, position), node in zip(points, point_node)}
+        self._point_nodes = {tuple(position.tolist()): int(node)
+                             for (_, position), node in zip(points, point_node)}
         self.n_nodes, self.n_elements = len(self.node_xyz), m
         self.n_dofs = self.per_node * self.n_nodes
         self.tolerance = tolerance
 
     def _node_of(self, position) -> int:
-        return self._point_nodes[id(position)]
+        return self._point_nodes[tuple(position.tolist())]
 
     def _where(self, position) -> str:
         values = position if self.space else position[:2]
@@ -1138,6 +1141,27 @@ class FramePhysics(LineFrequencyResponse, LoadPathFollowing, PhysicsSolver):
                              'members or pinned ends, which nothing would feel')
         return settled + self._solve(self._static_factor, loads - self.stiffness @ settled)
 
+    def _empty_loads(self) -> dict:
+        """buckling_loads.SplitLoads hook."""
+        return {**{name: [] for name in ('_supports', '_nodal_loads', '_distributed', '_self_weight', '_thermal_loads',
+                                         'temperature.terms')}, 'temperature.injected': None}
+
+    def _constant_geometric(self):
+        """K_sigma of the static state of the constant loads alone (buckling_loads); None without any."""
+        if not self.splits_loads:
+            return None
+        inputs = self.constant_load_inputs()
+        if self.constant_coupled_loads:
+            inputs.share(('temperature.injected',))
+        for name in ('_load_terms', '_constant_terms'):   # rebuilt inside
+            inputs.put(name, [])
+        with inputs.active():
+            for support in self._supports:
+                support.nodes = np.array([self._node_of(position) for _, position in support.points], dtype=np.int64)
+            self._assemble_loads()
+            loads, element_loads = self._external(self.time)
+            return self._geometric_stiffness(self._solve_static(loads, self.time), element_loads)
+
     # --- load path (load_path.LoadPathFollowing) ------------------------------------
 
     def _path_loads(self, constant) -> tuple:
@@ -1344,7 +1368,8 @@ class FramePhysics(LineFrequencyResponse, LoadPathFollowing, PhysicsSolver):
     def solve_buckling(self, n_modes):
         """BucklingSolve: the static state of every load (element axial force N at the element middle), K_G = sum N
         K_G1, then the smallest positive lambda of (K + lambda K_G) phi = 0 (-K_G phi = mu K phi, lambda = 1 / mu:
-        dense eigh up to DENSE_BUCKLING_DOFS free dofs, else ARPACK 'LA' with the cached K_ff factor); mode 1 shown."""
+        dense eigh up to DENSE_BUCKLING_DOFS free dofs, else ARPACK 'LA' with the cached K_ff factor); mode 1 shown.
+        Constant loads: K + K_G of their state in place of K, K_G that of the others (buckling_loads)."""
         import scipy.linalg
         import scipy.sparse.linalg
 
@@ -1355,11 +1380,14 @@ class FramePhysics(LineFrequencyResponse, LoadPathFollowing, PhysicsSolver):
         self._refuse_large_rotation('a buckling solve')
         started = time.perf_counter()
         self._static_solve(self.time)
-        geometric = self._geometric_stiffness(self._u, self._shown_loads)
+        elastic, geometric = self.stiffness, self._geometric_stiffness(self._u, self._shown_loads)
+        constant = self._constant_geometric()
+        if constant is not None:
+            elastic, geometric = split_pencil(self._label(), elastic, geometric, constant)
         free = self._free_dofs
         if free.size < 2:
             raise ValueError(f'{self._label()}: {free.size} free dof(s), nothing can buckle')
-        stiffness = restrict(self.stiffness, free)
+        stiffness = restrict(elastic, free)
         pencil = -restrict(geometric, free)
         if not np.any(pencil.data):
             raise ValueError(f'{self._label()}: no axial force in the static state: apply a load that compresses a '
@@ -1367,6 +1395,8 @@ class FramePhysics(LineFrequencyResponse, LoadPathFollowing, PhysicsSolver):
         wanted = min(count, free.size - 1)
         if free.size <= DENSE_BUCKLING_DOFS:
             scale = _equilibration(stiffness)
+            if constant is not None:
+                require_stable(self._label(), _scaled(stiffness, scale))
             mu, vectors = scipy.linalg.eigh(_scaled(pencil, scale).toarray(), _scaled(stiffness, scale).toarray())
             vectors = scale[:, None] * vectors
         else:
@@ -1374,7 +1404,12 @@ class FramePhysics(LineFrequencyResponse, LoadPathFollowing, PhysicsSolver):
                 raise ValueError(f'{self._label()}: linear buckling with a negative spring stiffness is solved up to '
                                  f'{DENSE_BUCKLING_DOFS} free dofs only, got {free.size} (its eigensolver needs a '
                                  'positive definite stiffness)')
-            lu, scale = self._static_factor
+            if constant is None:
+                lu, scale = self._static_factor
+            else:
+                factor = equilibrated_superlu(stiffness)
+                lu, scale = factor.lu, factor.scale
+                require_stable(self._label(), _scaled(stiffness, scale), lu)
             from ...solvers.sparse_direct import superlu_solve
             inverse = scipy.sparse.linalg.LinearOperator(
                 (free.size, free.size), dtype=np.float64, matvec=lambda vector: scale * superlu_solve(
@@ -1389,7 +1424,8 @@ class FramePhysics(LineFrequencyResponse, LoadPathFollowing, PhysicsSolver):
             full = np.zeros(self.n_dofs)
             full[free] = vectors[:, index]
             modes.append(BucklingMode(load_factor=float(1.0 / mu[index]),
-                                      displacement=self._translation_normalised(full)))
+                                      displacement=self._translation_normalised(full),
+                                      scaled_only=constant is not None))
         warnings = []
         if len(modes) < count:
             warnings.append(f'{len(modes)} of {count} positive buckling load factors found: the frame is mostly in '
@@ -1399,7 +1435,7 @@ class FramePhysics(LineFrequencyResponse, LoadPathFollowing, PhysicsSolver):
             'n_requested': count, 'n_free': int(free.size), 'eigenvalues_requested': int(wanted),
             'eigenvalues_converged': int(mu.size), 'negative': int(mu.size - positive.size),
             'operator_applications': 0, 'factor_seconds': 0.0, 'eigen_seconds': seconds, 'wall_seconds': seconds,
-            'warnings': warnings})
+            'warnings': warnings, **({} if constant is None else {'constant_loads': True})})
         self.n_buckling_solves += 1
         self.selected_resonance = None
         if modes:

@@ -20,6 +20,7 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, LIN
 from .definition_beam import resonance_table_feature
 from .definition_buckling import buckling_table_feature
 from .definition_common import DENSITY_PARAM, background_context, solid_study
+from .definition_constant_loads import constant_memory_items
 from .definition_laminate import (TEMPERATURE_SLOT_DOC, in_plane_note, layer_features, layer_memory_items,
                                   layer_time_items, layers_carry_mass, stack_issues, stack_kwargs, stack_settings)
 from .definition_plate_film import FILM_FEATURE_TYPES, film_issues, film_memory_items, film_time_items
@@ -40,6 +41,7 @@ _ALL_FIELDS = {**FIELD_INFOS, **LAYER_FIELD_INFOS, **FILM_FIELD_INFOS}
 _ENTRIES_PER_NODE = 63          # 3 dofs x 3 dofs x ~7 neighbouring nodes
 _PYTHON_CALLS = 120             # assembly and outputs (guess)
 _PRESTRESS = ('prestress_n_xx', 'prestress_n_yy', 'prestress_n_xy')
+_CONSTANT_PRESTRESS = ('constant_n_xx', 'constant_n_yy', 'constant_n_xy')   # not scaled by linear_buckling
 _SLOT_DOCS = {
     'coupled_pressure': ('Pa', 'Force per area along +z from couplings (currents_sheet_lorentz_force), one value per '
                                'mesh element, added to the pressure features; each transfer replaces it, elements '
@@ -68,6 +70,15 @@ _SETTINGS = (
       for name, label, symbol, tip in (('prestress_n_xx', 'Prestress N_xx', 'N_xx', 'In-plane force along x'),
                                        ('prestress_n_yy', 'Prestress N_yy', 'N_yy', 'In-plane force along y'),
                                        ('prestress_n_xy', 'Prestress N_xy', 'N_xy', 'In-plane shear force'))),
+    *(Param(name, 'float', 0.0, label=label, unit='N/m',
+            help=f'{symbol} of a second uniform in-plane force (tension > 0) that adds to the prestress in every '
+                 'study; linear_buckling keeps it constant while the load factor multiplies the prestress alone.',
+            tip=f'{tip} that is always there (N/m, tension positive), while the buckling study raises the prestress '
+                'above it.')
+      for name, label, symbol, tip in (
+          ('constant_n_xx', 'Constant prestress N_xx', 'N_xx', 'In-plane force along x'),
+          ('constant_n_yy', 'Constant prestress N_yy', 'N_yy', 'In-plane force along y'),
+          ('constant_n_xy', 'Constant prestress N_xy', 'N_xy', 'In-plane shear force'))),
     *time_settings('plate'),
     *stack_settings('plate'),
 )
@@ -191,7 +202,8 @@ _FEATURES = tuple(
     energy_monitor_feature('plate'),
     resonance_table_feature((TRIANGLE_MESH,)),
     buckling_table_feature((TRIANGLE_MESH,)),
-    *response_features('plate', ('w',), ('z',), lambda solver, functions: solver.add_base_acceleration(functions[0])),
+    *response_features('plate', ('w',), ('z',), lambda solver, functions, values: solver.add_base_acceleration(
+        functions[0])),
 )
 
 
@@ -224,7 +236,7 @@ def _validate(vctx, physics_spec, settings_values):
     if vctx.study_type == LINEAR_BUCKLING_STUDY and not any(settings_values.get(name) for name in _PRESTRESS):
         issues.append(Issue('error', path, f'the {LINEAR_BUCKLING_STUDY} study of the plate scales its in-plane '
                                            'prestress: set prestress_n_xx, prestress_n_yy or prestress_n_xy (the '
-                                           'transverse loads do not enter the buckling pencil)'))
+                                           'transverse loads and the constant prestress are not scaled)'))
     if not layers_carry_mass(physics_spec):
         issues.extend(mass_issues(vctx, settings_values, 'plate'))
     issues.extend(stack_issues(vctx, physics_spec, settings_values, 'plate_probe'))
@@ -239,8 +251,9 @@ def _create(ctx, physics_spec, values):
     stepping = solid_study(ctx.spec, physics_spec.name) == TIME_DEPENDENT_STUDY
     return MindlinPlatePhysics(ctx.domain, thickness=values['thickness'], shear_correction=values['shear_correction'],
                                target_frequency=values['target_frequency'], stepping=stepping,
-                               prestress=tuple(values[name] for name in _PRESTRESS), **stack_kwargs(values),
-                               **dynamics_kwargs(values))
+                               prestress=tuple(values[name] for name in _PRESTRESS),
+                               constant_prestress=tuple(values[name] for name in _CONSTANT_PRESTRESS),
+                               **stack_kwargs(values), **dynamics_kwargs(values))
 
 
 # ---- estimates ----
@@ -259,6 +272,7 @@ def _memory_estimate(settings_values, mesh, context):
     items = (('plate: K, M, K_sigma (C, effective) and their free-dof copies (host CSR)',
               matrices * FLOAT64_CSR_ENTRY_BYTES * entries),
              ('plate: SuperLU factors (host heuristic)', (6 if stepping else 3) * host_real_lu_bytes(unknowns, 2)),
+             *constant_memory_items('plate', context, settings_values, entries, _CONSTANT_PRESTRESS),
              *film_memory_items(context.physics_spec, mesh), *layer_memory_items('plate', context.physics_spec, mesh),
              *response_memory_items('plate', context, settings_values, unknowns, entries, 3))
     return MemoryEstimate.from_items(host_items=items)
@@ -300,7 +314,8 @@ PLATE = PhysicsType(
                 'shear locking for thin plates), the thickness and shear correction as settings, E, nu, rho per '
                 'element. Supports clamped, simply supported (hard on outer faces), symmetry; pressure and point '
                 'forces (time-dependent), a uniform in-plane prestress N_xx, N_yy, N_xy (settings; its geometric '
-                'stiffness enters every study). Studies: stationary, eigenfrequency (consistent mass with rotary '
+                'stiffness enters every study), with a part constant_n_* that the load factor of linear_buckling '
+                'leaves alone. Studies: stationary, eigenfrequency (consistent mass with rotary '
                 'inertia), linear_buckling (the prestress times the load factor) and time_dependent (quasi_static, '
                 'Newmark average acceleration, generalized-alpha, Rayleigh damping; initial values, energy '
                 'monitors) and frequency_response (loads, base acceleration and layer voltages as amplitudes; loss '

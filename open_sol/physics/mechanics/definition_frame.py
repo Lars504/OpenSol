@@ -16,10 +16,12 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, LIN
                              STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              feature_path)
 from .definition_beam import (_RHO_PARAM, _SETTINGS as _BEAM_SETTINGS, LINE_OPTIONAL_SCHEMA, LOSS_FACTOR_PARAM,
-                              _time_function, frequency_time_items, resonance_table_feature)
+                              _time_function, frequency_time_items, line_constant_issues, resonance_table_feature)
 from .definition_buckling import buckling_table_feature
 from .definition_common import (background_context, frequency_probe_feature, harmonic_support_result, plain_value,
                                 solid_study)
+from .definition_constant_loads import (FRAME_CONSTANT_LOAD_PARAM, constant_memory_items, constant_time_items,
+                                        with_constant_loads, with_constant_settings)
 from .definition_line_settlement import (SETTLEMENT_TEXT, settlement_issues, settlement_params,
                                          settlement_values)
 from .definition_line_thermal import (EXPANSION_PARAM, HEAT_BEAM_THERMAL_STRAIN,
@@ -279,11 +281,6 @@ def _time_param(name, label, unit, help_text, tip, default=0.0):
     return Param(name, 'float', default, label=label, unit=unit, time_dependent=True, help=help_text, tip=tip)
 
 
-_CONSTANT_LOAD = Param(
-    'constant_load', 'bool', False, label='Constant load',
-    help='load_path study: the load acts in full from the start, the load factor scales only the others. The other '
-         'studies ignore the switch. Temperatures are always constant there.',
-    tip='Tick for a load that stays while the others grow, such as weight. Only used by the load path study.')
 _LOAD_PARAMS = (
     _time_param('F_x', 'Force x', 'N', 'Force along global +x (may use t).', 'Force along x.'),
     _time_param('F_y', 'Force y', 'N', 'Force along global +y (may use t).', 'Force along y.'),
@@ -293,7 +290,7 @@ _LOAD_PARAMS = (
     _time_param('M_y', 'Moment y', 'N*m', 'Moment about global y (may use t); 0 in 2D models.',
                 'Moment about y (3D).'),
     _time_param('M_z', 'Moment z', 'N*m', 'Counterclockwise moment about global z (may use t).', 'Moment about z.'),
-    _CONSTANT_LOAD,
+    FRAME_CONSTANT_LOAD_PARAM,
 )
 _SPRING_NAMES = ('k_x', 'k_y', 'k_z', 'k_rotation_x', 'k_rotation_y', 'k_rotation_z')
 _SPRING_PARAMS = tuple(
@@ -370,7 +367,7 @@ _FEATURES = (
                               'global +z (0 in 2D models).', tip='Force per length along z (3D).'),
                         _time_param('time_factor', 'Time factor', '1', 'Multiplies q (may use t).',
                                     'Scales the load in time.', default=1.0),
-                        _CONSTANT_LOAD, _MEMBER_FEATURES_PARAM),
+                        FRAME_CONSTANT_LOAD_PARAM, _MEMBER_FEATURES_PARAM),
                 summary='Applies a uniform force per length on members.',
                 description='Uniform load per length of member (global axes) on the selected drawn members and the '
                             'members of member_features; an empty selection and no member_features: every member. '
@@ -402,7 +399,7 @@ _FEATURES = (
                         Param('g_z', 'float', 0.0, label='Gravity z', unit='m/s^2',
                               help='Gravity along z (3D models with z up: -9.81; 0 in 2D).', tip='Gravity along z.'),
                         _time_param('time_factor', 'Time factor', '1', 'Multiplies the weight (may use t).',
-                                    'Scales the weight in time.', default=1.0), _CONSTANT_LOAD),
+                                    'Scales the weight in time.', default=1.0), FRAME_CONSTANT_LOAD_PARAM),
                 summary='Loads every member with its own weight.',
                 description='rho A g per member length on every member (rho of the element midpoint cells; needs rho '
                             '> 0).',
@@ -440,6 +437,8 @@ _FEATURES = (
     buckling_table_feature((TENSOR_MESH,)),
     equilibrium_path_feature('frame_probe', (TENSOR_MESH,), 'forces [N] and moments [N m], as its own table'),
 )
+_FEATURES = with_constant_loads(_FEATURES, (*_SCALED_LOADS, 'thermal_load'),
+                                supports=tuple(_SETTLEMENTS))
 
 
 # ---- validation ----
@@ -540,6 +539,8 @@ def _validate(vctx, physics_spec, settings_values):
                                'frame_probe', scaled_loads(vctx, physics_spec, _SCALED_LOADS))
     issues += settlement_issues(vctx, physics_spec, settings_values, tuple(_SETTLEMENTS),
                                 lambda raw: _plain(raw, vctx))
+    issues += line_constant_issues(vctx, physics_spec, settings_values, _SETTLEMENTS,
+                                   {LOAD_PATH_STUDY: _SCALED_LOADS})
     return issues + validate_thermal(vctx, physics_spec, settings_values)
 
 
@@ -648,6 +649,7 @@ def _memory_estimate(settings_values, mesh, context):
     if context.spec.study.type in (EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY):
         dense = min(dofs, _DENSE_EIGEN_DOFS)
         items.append(('frame: dense eigen pencil (small frames)', 2 * FLOAT64_BYTES * dense * dense))
+    items += constant_memory_items('frame', context, settings_values, entries)
     if context.spec.study.type == FREQUENCY_RESPONSE_STUDY:   # K_eta, scaled free blocks of K, K_eta, M, C, A(omega)
         items += [('frame: loss and scaled harmonic matrices (host CSR)', 8 * FLOAT64_CSR_ENTRY_BYTES * entries),
                   ('frame: complex harmonic factor (SuperLU, host)',
@@ -677,6 +679,8 @@ def _time_estimate(settings_values, mesh, context):
                                                 + 10 * _FACTOR_FILL * FLOAT64_CSR_ENTRY_BYTES * entries),
                                   te.PythonCalls(4 * _PYTHON_CALLS_PER_SOLVE)), per_step=stepping))
     items += frequency_time_items('frame', context, 10 * _FACTOR_FILL * FLOAT64_CSR_ENTRY_BYTES * entries)
+    items += constant_time_items('frame', context, settings_values, entries, (   # the factor of K + K_sigma
+        te.HostStream(10 * _FACTOR_FILL * FLOAT64_CSR_ENTRY_BYTES * entries), te.PythonCalls(_PYTHON_CALLS_PER_SOLVE)))
     dt_limit = float(settings_values.get('time_step') or math.inf) if stepping else math.inf
     return te.TimeEstimate(tuple(items), dt_limit=dt_limit)
 
@@ -706,9 +710,10 @@ FRAME = PhysicsType(
                 '(thermal_load, or heat through heat_beam_thermal_strain). E, nu, rho, alpha from the material of the '
                 'cell at each element midpoint. large_rotation: equilibrium of the deformed frame with rotations of '
                 'any size (corotational, dead loads, small strains; stationary, quasi_static and load_path). '
-                'Studies: stationary, eigenfrequency (consistent mass with torsional and optional rotary inertia; prestressed_modes: about '
-                'the loaded state), linear_buckling (geometric stiffness of the static axial forces, with the torsional term), '
-                'load_path (equilibria through limit points: snap-through, snap-back), '
+                'Studies: stationary, eigenfrequency (consistent mass with torsional and optional rotary inertia; '
+                'prestressed_modes: about the loaded state), linear_buckling (geometric stiffness of the static axial '
+                'forces, with the torsional term; loads ticked constant_load stay while the load factor multiplies the '
+                'others), load_path (equilibria through limit points: snap-through, snap-back), '
                 'time_dependent (quasi_static, Newmark, generalized-alpha, Rayleigh damping), frequency_response '
                 '(complex amplitudes at every frequency; mechanical_loss_factor and Rayleigh damping). Outputs: '
                 'support reaction tables, member end forces (member_forces), node displacements with a 3D line drawing '
@@ -730,7 +735,7 @@ FRAME = PhysicsType(
                        FREQUENCY_RESPONSE_STUDY, LOAD_PATH_STUDY),
     default_study={'type': STATIONARY_STUDY},
     backends=('gpu', 'cpu'),   # host numpy / scipy on both; the shown fields on the run backend
-    create=_create,
+    create=with_constant_settings(_create),
     validate=_validate,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,

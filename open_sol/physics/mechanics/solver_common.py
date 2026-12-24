@@ -14,6 +14,7 @@ from ...core.model_check import model_check_of
 from ...core.solver_base import PhysicsSolver, quasi_static_step
 from ...fem.reduced_outputs import field_policy
 from ...solvers.pcg import SOLVER_DTYPE_NAMES, PCGSolver
+from .buckling_loads import SplitLoads
 from .duffing import START_FRACTION, fit_mode, sample_mode, solves_per_mode
 from .fields import SWELLING_SLOT
 from .gas_film import GasFilmSolver
@@ -178,7 +179,7 @@ def _copy_or_none(array):
     return None if array is None else np.array(array)
 
 
-class FEMSolidCommon(LinearSurfaceTerms, GasFilmSolver, SolidDesign, HostInputCache):
+class FEMSolidCommon(SplitLoads, LinearSurfaceTerms, GasFilmSolver, SolidDesign, HostInputCache):
     """The FEM solids' shared layer (SolidMechanicsFEMPhysics on triangles, SolidMechanicsFEMPhysics3D on tetrahedra):
     records and Newton reporting, element masks / values, the temperature change, density and loss reads, the loads
     flag, and the template methods of both kinds (relaxed Lame pair, viscoelastic moduli and group terms, harmonic
@@ -899,12 +900,50 @@ class FEMSolidCommon(LinearSurfaceTerms, GasFilmSolver, SolidDesign, HostInputCa
     # --- linear buckling study hooks (model.solver_hooks.BucklingSolver; buckling.py) ----
     buckling_solve = None          # buckling.BucklingSolve of the last solve_buckling
     selected_buckling_mode = None  # 1-based buckling mode shown, None = another solution
+    constant_initial_stress = False   # setting: the materials' initial stress is a constant load (buckling_loads)
+    _coupled_inputs = ('fields.temperature_rise', 'fields.swelling_strain', 'fields.body_force_x',
+                       'fields.body_force_y', '_coupled_traction')   # buckling_loads paths of the source slots
+
+    def _empty_loads(self) -> dict:
+        """SplitLoads hook: the inputs of a static solve, without a load (a crack's face pressure always scales)."""
+        fields, system = self.fields, self.system
+        inputs = {path: None for path in (*self._coupled_inputs, 'inertial_loads', '_host_inputs')}
+        for name in ('temperature_rise_ext', *(path.split('.')[1] for path in self._coupled_inputs
+                                               if path.startswith('fields.') and path != 'fields.swelling_strain')):
+            inputs[f'fields.{name}'] = self.domain.xp.zeros_like(getattr(fields, name))
+        # a later support of another feature puts its dofs' constant part back to 0 (system.hold, set_held_values)
+        system.constant_held = np.zeros_like(system.held_values)
+        return {**inputs, 'system.held_values': system.constant_held, '_body_force': np.zeros_like(self._body_force),
+                '_tractions': [], '_pressures': self._no_pressures(), 'cracks': (), '_supports': [],
+                '_time_followers': []}
+
+    def _constant_geometric(self):
+        """K_sigma of the static state of the constant loads alone (buckling_loads), None without any."""
+        if not (self.splits_loads or self.constant_initial_stress):
+            return None
+        inputs = self.constant_load_inputs()
+        if self.constant_coupled_loads:
+            inputs.share(self._coupled_inputs)
+        inputs.put('_host_inputs', None if self.constant_initial_stress else {'initial_stress': None})
+        with inputs.active():
+            self.system.solve(self._total_load())
+            return self._static_geometric()
+
+    def _no_pressures(self):
+        """Hook: the empty value of _pressures."""
+        return []
+
+    def _static_geometric(self):
+        """Hook: K_sigma of the linear static state in system.unknown."""
+        raise NotImplementedError
 
     def solve_buckling(self, n_modes):
         """BucklingSolver hook: the static solve of every load (shown until a mode is selected; its K_sigma kept as
         the prestress of later pencils, as solve_static_state(True)), then up to n_modes smallest positive load factors
         of (K + lambda K_sigma) phi = 0 (K the elastic stiffness, supports homogeneous) -> buckling.BucklingSolve, kept
-        as buckling_solve. ValueError where no linear static state exists (_buckling_refused, _static_refused)."""
+        as buckling_solve; with constant loads their state is solved first (on the same K factor) and the factors
+        multiply the others (buckling_loads). ValueError where no linear static state exists (_buckling_refused,
+        _static_refused)."""
         from .buckling import solve_buckling
         self.buckling_solve = None
         self.selected_buckling_mode = None
@@ -922,6 +961,7 @@ class FEMSolidCommon(LinearSurfaceTerms, GasFilmSolver, SolidDesign, HostInputCa
         if static:
             raise ValueError(f'{self._label()}: linear buckling needs the static state of the loads, but {static} has '
                              'none: add supports that stop every rigid motion')
+        constant = self._constant_geometric()
         self.solve_static_state(with_loads=True)
         geometric = self._prestress[1]
         # tetrahedra may keep the static K_ff factor for a modal pencil: the buckling factor is the eigen runtime's
@@ -929,7 +969,7 @@ class FEMSolidCommon(LinearSurfaceTerms, GasFilmSolver, SolidDesign, HostInputCa
         if geometric is None:
             raise ValueError(f'{self._label()}: linear buckling found no geometric stiffness of the static state')
         self.buckling_solve = solve_buckling(system.operator, geometric, system.free, system.components, n_modes,
-                                             self.eigen_solver)
+                                             self.eigen_solver, constant=constant, label=self._label())
         return self.buckling_solve
 
     def _buckling_refused(self) -> str:

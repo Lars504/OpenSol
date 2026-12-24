@@ -3,9 +3,9 @@ deflection w along z and normal rotations (beta_x, beta_y) (in-plane displacemen
 (P1 w and beta; the transverse shear strain gamma = grad w + beta interpolated in the lowest-order Nedelec space by its
 tangential values at the edge midpoints: no shear locking for thin plates), the thickness a physics setting. Stationary
 (pressure and point forces), eigenfrequency (consistent mass rho h, rotary inertia rho h^3 / 12), linear_buckling (a
-uniform in-plane prestress N_xx, N_yy, N_xy scaled by the load factor) and time_dependent (quasi_static, Newmark,
-generalised-alpha with Rayleigh damping: plate_shell_dynamics) and frequency_response (plate_shell_response) studies.
-Host numpy assembly, scipy sparse solves."""
+uniform in-plane prestress N_xx, N_yy, N_xy scaled by the load factor; constant_prestress stays) and time_dependent
+(quasi_static, Newmark, generalised-alpha with Rayleigh damping: plate_shell_dynamics) and frequency_response
+(plate_shell_response) studies. Host numpy assembly, scipy sparse solves."""
 # Bending: kappa = (d beta_x/dx, d beta_y/dy, d beta_x/dy + d beta_y/dx), M = D_b kappa, D_b = D [[1, nu, 0], [nu, 1,
 # 0], [0, 0, (1 - nu) / 2]], D = E h^3 / (12 (1 - nu^2)): for a thin plate beta -> -grad w, so M_xx = -D (w_xx + nu
 # w_yy) (positive when the plate curves down along x under an upward load). Shear: Q = kappa G h gamma_h, gamma_h =
@@ -42,6 +42,7 @@ from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
 from ...fem.assembly import scatter_local
 from ...fem.renderer import FEMFieldRenderer
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
+from .buckling_loads import require_stable, split_pencil
 from .laminate import LAYER_FIELD_INFOS, TEMPERATURE_SLOT, LaminateSection, LayerStack, curvature_fit
 from .plate_film import FILM_FIELD_INFOS, FILM_IGNORED, PlateFilm
 from .plate_shell_dynamics import (TIME_INTEGRATIONS, CoupledLoads, LinearDynamics, check_rigid_motions,
@@ -176,7 +177,7 @@ class MindlinPlatePhysics(FrequencyResponse, PhysicsSolver):
     def __init__(self, domain, thickness=1e-3, shear_correction=5.0 / 6.0, target_frequency=0.0, stepping=False,
                  time_integration='newmark', time_step=1e-4, rho_infinity=0.8, rayleigh_alpha=0.0, rayleigh_beta=0.0,
                  prestress=(0.0, 0.0, 0.0), stack_reference='middle', stack_offset=0.0, stress_layer='',
-                 stress_position='extreme'):
+                 stress_position='extreme', constant_prestress=(0.0, 0.0, 0.0)):
         for label, value in (('thickness', thickness), ('shear_correction', shear_correction),
                              ('time_step', time_step)):
             if not (math.isfinite(float(value)) and float(value) > 0.0):
@@ -186,9 +187,11 @@ class MindlinPlatePhysics(FrequencyResponse, PhysicsSolver):
         if time_integration not in TIME_INTEGRATIONS:
             raise ValueError(f"plate: time_integration must be one of {', '.join(TIME_INTEGRATIONS)}, got "
                              f'{time_integration!r}')
-        prestress = tuple(float(value) for value in prestress)
-        if len(prestress) != 3 or not all(math.isfinite(value) for value in prestress):
-            raise ValueError(f'plate: prestress must be three finite values (N_xx, N_yy, N_xy), got {prestress!r}')
+        prestress, constant_prestress = (tuple(float(value) for value in forces)
+                                         for forces in (prestress, constant_prestress))
+        for forces in (prestress, constant_prestress):
+            if len(forces) != 3 or not all(math.isfinite(value) for value in forces):
+                raise ValueError(f'plate: prestress must be three finite values (N_xx, N_yy, N_xy), got {forces!r}')
         self.thickness = float(thickness)
         self.shear_correction = float(shear_correction)
         self.target_frequency = float(target_frequency)
@@ -196,7 +199,8 @@ class MindlinPlatePhysics(FrequencyResponse, PhysicsSolver):
         self.time_integration = time_integration
         self.dynamic = self.stepping and time_integration != 'quasi_static'
         self.time_step = float(time_step)
-        self.prestress = prestress
+        self.constant_prestress = constant_prestress   # the part a linear buckling solve does not scale
+        self.prestress = tuple(scaled + constant for scaled, constant in zip(prestress, constant_prestress))
         self.rayleigh_settings = (rayleigh_alpha, rayleigh_beta)
         self.layers = LayerStack(domain.n_elements, stack_reference, stack_offset, stress_layer, stress_position)
         # validates the scheme constants now; bound to K and M at every assembly
@@ -533,13 +537,20 @@ class MindlinPlatePhysics(FrequencyResponse, PhysicsSolver):
         self._elastic = scipy.sparse.csr_matrix((stiffness.ravel(), (rows, columns)), shape=shape)
         self.mass = scipy.sparse.csr_matrix((mass.ravel(), (rows, columns)), shape=shape)
         # K_sigma of the prestress on w (module header); the stiffness of every study but linear_buckling's K
-        n_xx, n_yy, n_xy = self.prestress
-        self._geometric = None
-        if any(self.prestress):
+        def geometric_blocks(forces):
+            n_xx, n_yy, n_xy = forces
             membrane = np.array([[n_xx, n_xy], [n_xy, n_yy]])
             pair = area[:, None, None] * np.einsum('mkd,de,mle->mkl', blocks.gradients, membrane, blocks.gradients)
             geometric = np.zeros((m, 9, 9))
             geometric[:, 0::3, 0::3] = pair
+            return geometric
+
+        self._geometric = self._constant_geometric = None   # of the whole prestress, of its constant part
+        if any(self.constant_prestress):
+            constant = geometric_blocks(self.constant_prestress)
+            self._constant_geometric = scipy.sparse.csr_matrix((constant.ravel(), (rows, columns)), shape=shape)
+        if any(self.prestress) or self._constant_geometric is not None:
+            geometric = geometric_blocks(self.prestress)
             self._geometric = scipy.sparse.csr_matrix((geometric.ravel(), (rows, columns)), shape=shape)
             self.stiffness = scipy.sparse.csr_matrix(((stiffness + geometric).ravel(), (rows, columns)), shape=shape)
         else:
@@ -797,7 +808,8 @@ class MindlinPlatePhysics(FrequencyResponse, PhysicsSolver):
     def solve_buckling(self, n_modes):
         """BucklingSolve of the prestress (module header): the smallest positive lambda of (K + lambda K_sigma) phi =
         0 (-K_sigma phi = mu K phi, lambda = 1 / mu: ARPACK regular mode, 'LA', K^-1 by one LU of the symmetrically
-        scaled elastic K_ff); shapes at a peak |w| of 1 m; mode 1 shown."""
+        scaled elastic K_ff); shapes at a peak |w| of 1 m; mode 1 shown. constant_prestress: its K_sigma joins K, lambda
+        multiplies the rest (buckling_loads)."""
         import scipy.sparse.linalg
 
         from ...fem.line_fem import _equilibration, _scaled
@@ -814,12 +826,17 @@ class MindlinPlatePhysics(FrequencyResponse, PhysicsSolver):
         self._check_rigid_motions()
         free = self._free()
         wanted = min(count, free.size - 1)
-        stiffness = restrict(self._elastic, free)
+        elastic, geometric, constant = self._elastic, self._geometric, self._constant_geometric
+        if constant is not None:
+            elastic, geometric = split_pencil(self._label(), elastic, geometric, constant)
+        stiffness = restrict(elastic, free)
         scale = _equilibration(stiffness)
         stiffness = _scaled(stiffness, scale).tocsc()
-        pencil = _scaled(-restrict(self._geometric, free), scale)
+        pencil = _scaled(-restrict(geometric, free), scale)
         factor = host_superlu(stiffness, self._label(), 'plate stiffness (hold w on a line or at three points not in a '
                                                        'line)', model_check_of(self.domain))
+        if constant is not None:
+            require_stable(self._label(), stiffness, factor.lu)
         factor_seconds = time.perf_counter() - started
         inverse = scipy.sparse.linalg.LinearOperator(stiffness.shape, matvec=lambda b: host_solve(factor, b,
                                                                                                     self._label()),
@@ -832,7 +849,8 @@ class MindlinPlatePhysics(FrequencyResponse, PhysicsSolver):
         for index in order:
             full = np.zeros(self.n_dofs)
             full[free] = scale * vectors[:, index]
-            modes.append(BucklingMode(load_factor=float(1.0 / mu[index]), displacement=self._peak_w(full)))
+            modes.append(BucklingMode(load_factor=float(1.0 / mu[index]), displacement=self._peak_w(full),
+                                      scaled_only=constant is not None))
         warnings = []
         if len(modes) < count:
             warnings.append(f'{len(modes)} of {count} positive buckling load factors found: the prestress is mostly '
@@ -842,7 +860,8 @@ class MindlinPlatePhysics(FrequencyResponse, PhysicsSolver):
             'n_requested': count, 'n_free': int(free.size), 'eigenvalues_requested': int(wanted),
             'eigenvalues_converged': int(mu.size), 'negative': int(mu.size - positive.size),
             'operator_applications': 0, 'factor_seconds': factor_seconds, 'eigen_seconds': seconds - factor_seconds,
-            'wall_seconds': seconds, 'warnings': warnings})
+            'wall_seconds': seconds, 'warnings': warnings,
+            **({} if constant is None else {'constant_loads': True})})
         self.n_buckling_solves += 1
         self._solved = True
         self.selected_resonance = None

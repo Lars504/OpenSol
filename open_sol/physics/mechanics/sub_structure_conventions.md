@@ -753,13 +753,32 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   from `_prestress[1]`, so the kept prestress is the buckling one afterwards (an eigen pencil would read the same).
   K is `system.operator` (never `_pencil_stiffness`: with stress_stiffening that would add K_sigma twice).
   Per-class hooks `_buckling_refused` / `_show_buckling_shape`; a new FEM solid needs both.
-- Load factor = every load, prescribed displacement, initial stress and thermal strain scaled together. Only positive
-  factors are reported (ARPACK 'LA' on -K_sigma x = mu K x): a new caller wanting the reversed load negates the loads.
+- Load factor = every load, prescribed displacement, initial stress and thermal strain scaled together, but the constant
+  ones (next section). Only positive factors are reported (ARPACK 'LA' on -K_sigma x = mu K x): a new caller wanting the
+  reversed load negates the loads.
 - Estimates: `with_buckling_memory` / `with_buckling_time` wrap the type's estimators, which price the static solve as
   a stationary one (study type not in MODAL_STUDIES); a branch that starts to special-case linear_buckling there must
   drop the wrapper's static double count. The wrapper replaces the static method by
   `definition_methods.buckling_method` (static steps, K_sigma, K factor, Lanczos, modes): the base method must be one
   with the static keys (assemble / loads / factorise / solve / fields, ValueError otherwise).
+
+## Constant and scaled loads of linear buckling (`buckling_loads.py`, `definition_constant_loads.py`; every type)
+- (K + K_sigma(constant) + lambda K_sigma(scaled)) phi = 0, K_sigma(scaled) = K_sigma(every load) - K_sigma(constant)
+  (`split_pencil`): the static state shown stays that of every load (lambda = 1), one more solve on the same K factor
+  gives the constant one. Without constant loads nothing of this runs. K + K_sigma(constant) must be positive definite
+  (`require_stable`: pivot signs; solids: `eigsh_buckling(unstable=)`), else the refusal of `unstable_text`.
+- Marking: the switch `constant_load` on each load feature and on supports that prescribe displacements; a physics
+  setting for what no feature makes: `constant_coupled_loads` (source slots), `constant_initial_stress` (solids), the
+  plate's `constant_n_xx / _yy / _xy`, which add to the prestress in every study. Springs belong to K; the pressure in a
+  crack always scales. BucklingMode.text, the solve info and the table say what the factor multiplies.
+- Solids, beam and frame (`SplitLoads`): `with_constant_loads` applies a ticked feature a second time with the solver's
+  load attributes swapped (`ConstantLoads.active`). So a new load type of these solvers adds the attribute it writes to
+  `_empty_loads` (a source slot also to `_coupled_inputs`), or its constant part lands in the scaled loads too and
+  counts twice; and it must not alter anything there that a second application may not repeat. A later support that
+  sets a dof's value takes it out of the constant part (`drop_constant_hold`). `prepare` drops `constant_loads`.
+- load_path reads the frame's own `constant` entries, not the swapped inputs.
+- Shell: no swap, each load keeps its `constant` flag, which the frequency response and load_path read too;
+  layers and thermal loads have one for buckling only (`LayerStack.constant_conditions`).
 
 ## Electrostatic bias (feature electrostatic_transducer; `electrostatic_bias.py`, `definition_electrostatic_bias.py`; FEM solids)
 - `solid.electrostatic_bias` (one per solid, None in prepare, set by the feature) couples solid and electrostatics
@@ -1235,7 +1254,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   only by simply_supported on one straight face. Rigid motions in the dof conventions: `_check_rigid_motions`.
 - Prestress (settings N_xx, N_yy, N_xy) is a given uniform membrane force, not solved: its K_sigma (on w only) is in
   `stiffness` for every study (eigenfrequencies and dynamics see it), while linear_buckling pencils the elastic
-  `_elastic` against `_geometric`. No prestress = no buckling (validation error); transverse loads never enter.
+  `_elastic` (+ `_constant_geometric`, of the constant part) against `_geometric`. No prestress = no buckling
+  (validation error); transverse loads never enter.
 - Plate and shell dynamics share `plate_shell_dynamics.LinearDynamics` (the beam's Newmark / generalised-alpha scheme
   and `nonlinear_solid.time_parameters` on sparse host operators: free-dof blocks, one effective-matrix factor per
   dt, at most two kept) and `definition_structural_dynamics.py` (time settings, time functions, initial_values,
@@ -1273,11 +1293,12 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   solvers only give `_response_operators` (K, L, f), `_show_response`, `_response_charge`; a new effect goes there,
   never into a second harmonic system.
 - Constant and driving parts: every load, coupled load and layer `voltage` at t = 0 is an amplitude; film stress,
-  temperature, `bias_voltage` and loads ticked `constant_load` (shell; the frame's flag serves load_path only) are not
-  and enter only through the tangent stiffness (plate: its prestress settings; shell: prestressed_modes,
-  large_deflection). `Conditions.driven` marks the drive's values: a new part of the initial stress must decide its
-  side in `LayerStack.conditions` / `drive_conditions` and in `LaminateSection.initial_resultants` / `stress`, or the drive carries a constant.
-  `_constant_terms` runs parallel to the shell's `_load_terms`: append to both.
+  temperature, `bias_voltage` and loads ticked `constant_load` (shell) are not and enter only through the tangent
+  stiffness (plate: its prestress settings; shell: prestressed_modes, large_deflection). `Conditions.driven` marks the
+  drive's values: a new part of the initial stress must decide its side in `LayerStack.conditions` /
+  `drive_conditions` and in `LaminateSection.initial_resultants` / `stress`, or the drive carries a constant.
+  `_constant_terms` runs parallel to the shell's `_load_terms`: append to both (linear buckling and load_path read it
+  too).
 - Losses: `mechanical_loss_factor` of the drawn material, `loss_factor` per layer; `LaminateSection.loss_section` is
   first order in eta for D* and H (exact for one eta). L is assembled from the loss moduli by the stiffness code itself
   (`mitc3_blocks`, `ShellElements`), so a new stiffness term needs its loss twin. The modes and time steps do not read
@@ -1338,7 +1359,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   deflections of many thicknesses): the membrane force is then too high; refine until it settles.
 - Prestress enters modes only with prestressed_modes (K + K_sigma of the linear static state, refused past buckling) or
   large_deflection (K_T of the deformed state); the linear static solve itself never sees K_sigma. linear_buckling
-  scales every load of the static state, film stress, thermal strain and voltages included, with lambda.
+  scales every load of the static state, film stress, thermal strain and voltages included, with lambda, but the
+  constant ones.
 
 ## Shells of several pieces (`shell_patches.py`, `definition_shell_structure.py`; features patch, joint)
 - Pieces are domains of the one parameter mesh, separated by strips without material; formulas, joint rules and what is
