@@ -1,6 +1,6 @@
 """The 'frequency_response' StudyType: background physics to a stationary fixed point, then
-the driven time-harmonic response of every solver with solve_frequency_response (solid_mechanics, membrane, plate,
-shell, pressure_acoustics, drift_diffusion, superfluid_film(_axisymmetric, _3d)) at each
+the driven time-harmonic response of every solver with solve_frequency_response (solid_mechanics, beam, frame, membrane,
+plate, shell, pressure_acoustics, drift_diffusion, superfluid_film(_axisymmetric, _3d)) at each
 frequency of a list in Hz, one labelled snapshot per frequency (setting snapshots: all, last or none)."""
 # A frequency-domain study (a frequency list in Hz) for the mechanics; the EM frequency_domain study stays
 # wavelength-based. Each frequency is one complex factorisation per solved physics (a cuDSS factor reuses its plan).
@@ -18,7 +18,7 @@ _FREQUENCY_STAGE = 'Frequency solves'
 _DRIVE_STAGE = 'Optical drives'   # bind_physics_drives of the solved PhysicsDriveSolvers (only when one has drives)
 _DRIVE_TICK_UNIT = 'drive column set'
 # the frequency-response types (missing-physics remedy)
-_SOLVED_TYPES_TEXT = ('solid_mechanics, solid_mechanics_3d, membrane, plate, shell, pressure_acoustics, '
+_SOLVED_TYPES_TEXT = ('solid_mechanics, solid_mechanics_3d, beam, frame, membrane, plate, shell, pressure_acoustics, '
                       'drift_diffusion, superfluid_film, superfluid_film_axisymmetric or superfluid_film_3d')
 SNAPSHOT_CHOICES = ('all', 'last', 'none')   # setting snapshots: frequencies that keep a snapshot
 SWEEP_METHOD_CHOICES = ('direct', 'adaptive', 'modal')   # setting sweep_method (fem.reduced_harmonic for the others)
@@ -279,7 +279,9 @@ _DESCRIPTION = (
     "counters in the summary; triangles and solid_mechanics_3d: the 'linear' sparse_direct solver, SuperLU or cuDSS "
     'LDL^T with the plan reused). '
     'With stress_stiffening the initial_stress is first relaxed by a static solve (loads stay the drive) and its '
-    'K_sigma joins K (real, no loss). A free body is allowed (regular at f > 0). membrane: the pressure_load / '
+    'K_sigma joins K (real, no loss). A free body is allowed (regular at f > 0). beam, frame: the same equation with '
+    'Rayleigh damping besides mechanical_loss_factor, every mechanical load at t = 0 the drive; temperature changes '
+    'are static and stiffen or soften the structure with prestressed_modes. membrane: the pressure_load / '
     "line_force / point_force phasors, one complex factor per frequency on its 'linear' sparse_direct solver. "
     'plate, shell: (K (1 + j eta) + j omega (alpha M + beta K) - omega^2 M) u = f, one complex host SuperLU factor '
     'per frequency; loads, base_acceleration and layer voltages at t = 0 are the amplitudes, film stress, temperature, '

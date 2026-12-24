@@ -1131,8 +1131,31 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - linear_buckling reuses buckling.BucklingSolve / BucklingMode (shapes normalised to a peak translation, not by
   `peak_normalised`, which would mix rotations in); eigenfrequency returns its own BeamEigenSolve.
 - Loads are callables of t evaluated at the end of each step (as nonlinear_solid); the dynamic step reuses
-  `nonlinear_solid.time_parameters`. Not built: interior supports, prescribed displacements (frames with joints,
-  torsion and interior supports: type frame below).
+  `nonlinear_solid.time_parameters`. Not built: interior supports (frames with joints, torsion and interior
+  supports: type frame below).
+
+## Thermal strain of beam and frame (`line_thermal.py`, `definition_line_thermal.py`)
+- `solver.temperature` (LineTemperature) holds the thermal_load terms and the injected `temperature_rise`; its
+  resultants (N_th, M_th) travel with the element loads (beam `_cell_loads`: 4 rows; frame: columns 3 to 5 of the (m, 6)
+  loads) into the end vectors, the shown state and `solution_state`. Whatever recovers N or M must subtract them
+  (`ends = K u - f` does); a mode shape shows none.
+- An injection marks `temperature.changed`, not `_dirty`: the stiffness and its factor stay.
+- alpha arrays are optional (allocated when a material sets `alpha`): read them through `material_cells`, 0 otherwise.
+  Frames refuse unequal alpha_xx, alpha_yy, alpha_zz on a member.
+
+## Prescribed support displacements of beam and frame (`line_settlement.py`, `definition_line_settlement.py`)
+- Only `_solve_static` puts the prescribed values on the held dofs (stationary, quasi_static, the static state of
+  buckling and prestress); every other solve holds them at 0. Two supports with different values on one dof raise.
+  Refused in dynamic steps and with large_rotation, by the definition and by `add_support`.
+
+## Vibrations of beam and frame (`line_dynamics.py`)
+- prestressed_modes: K + K_sigma of the static state of every load, checked by the pivot signs of its free block
+  (`prestressed_stiffness`); `_external(t, mechanical, thermal)` picks the loads of a static state.
+- frequency_response (`LineFrequencyResponse`, a base class of both solvers): every mechanical load at t = 0 is the
+  drive, temperature changes are static (they act only through K_sigma of prestressed_modes). `_shown_u` holds Re u,
+  `_shown_imaginary` Im u (None in every other state, which is what `_shows_harmonic` reads). Element forces take
+  Re u - eta Im u and the bubbles q / (1 + j eta): a new output must do the same. The beam solves banded, the frame
+  through `frequency_response.HarmonicSystem` (its column map is the equilibration). No reduced sweeps.
 
 ## Frame (type frame; `frame.py`, `definition_frame.py`; 2D plane and 3D space frames on tensor meshes)
 - The members are geometry, not cells: lines / member_table rows in model coordinates [m] (2D: z = 0); the tensor
@@ -1153,10 +1176,24 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   `_groups`); the definition validates the feature names, the runtime resolves both at assembly.
 - Mode shapes (eigen, buckling) are scaled to a peak translation of 1; a mode that barely translates (torsion of a
   straight member) to a peak rotation of 1 rad (`_translation_normalised`).
-- frame_shape's extras (figure 'frame', nodes, segments, displacement, local_axes, truss) are what
-  `viz/frame_figure.py` draws (Hermite curves, node rotations even at released ends); change both together.
-- Not built: prescribed displacements, rigid offsets / eccentric connections, warping torsion, tapered members,
-  P-delta (geometrically nonlinear) statics, member loads other than uniform (point loads go on a point node).
+- frame_shape's extras (figure 'frame', nodes, segments, displacement, local_axes, truss; large_rotation:
+  deformed_axes, end_rotations) are what `viz/frame_figure.py` draws (Hermite curves, node rotations even at released
+  ends); change both together.
+- Not built: rigid offsets / eccentric connections, warping torsion, tapered members,
+  member loads other than uniform (point loads go on a point node).
+
+### Large rotations (setting large_rotation, `frame_large_rotation.py`; stationary, quasi_static)
+- `LargeRotation` subclasses the shell's `LargeDeflection` and shares its load steps, halvings, messages and stability
+  check: a change there reaches both. Only the element quantities, `_moved` (the update of u) and `_line_search` differ.
+- Space-frame rotations in u are rotation vectors of finite rotations: never add, average or interpolate them; go
+  through `_moved` / `composed`. The tangent is by spins about the fixed axes, not by the vector's components.
+- It works on the uncondensed blocks (`local_stiffness`, `local_geometric`): a pinned end of a plane frame has its own
+  rotation unknown behind the n_dofs nodal ones (space frames refuse pinned ends). `accepted[0]` holds all of them,
+  `_u` only the nodal ones. Section forces and reactions come from `state_forces`, not from `ends = K u - f`.
+- The member loads turn with the elements, so they reach Newton as element loads (m, 6), only nodal loads as a vector.
+  A new load type needs its term in `_element_forces` and its derivative in `tangent_data` (the self-test differentiates
+  numerically: put the load there).
+- The undeformed frame must be stable (the linear factor is checked first), so cable nets are refused.
 
 ## Plate (type plate; `plate.py`, `definition_plate.py`; Reissner-Mindlin MITC3 on triangles)
 - Flat plate in the x, y plane only: dofs (w, beta_x, beta_y) per mesh point (P1, corners of mesh.triangles; P2

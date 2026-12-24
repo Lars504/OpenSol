@@ -11,21 +11,30 @@ from ...core.monitors import probe_result
 from ...model.definition_helpers import merged_materials, uses_time, validate_points_inside
 from ...model.expressions import Expression, evaluate_scalar
 from ...model.geometry import expand_entities
-from ...model.schema import (EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
-                             FeatureType, Issue, Param, PhysicsType, feature_path)
-from .beam import END_COLUMNS, FIELD_INFOS, REACTION_COLUMNS, SUPPORT_HOLDS, THEORIES, TIME_INTEGRATIONS, BeamPhysics
+from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY, STATIONARY_STUDY,
+                             TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path)
+from .beam import (END_COLUMNS, FIELD_INFOS, PROBE_COMPONENTS, REACTION_COLUMNS, SUPPORT_HOLDS, THEORIES,
+                   TIME_INTEGRATIONS, BeamPhysics)
 from .definition_buckling import buckling_table_feature
-from .definition_common import DENSITY_PARAM, background_context, plain_value, solid_study
+from .definition_common import (DENSITY_PARAM, LOSS_PROPERTIES, background_context, frequency_probe_feature,
+                                harmonic_support_result, plain_value, solid_study)
+from .definition_line_settlement import (SETTLEMENT_TEXT, settlement_issues, settlement_params,
+                                         settlement_values)
+from .definition_line_thermal import (EXPANSION_PARAM, EXPANSION_SCHEMA, TEMPERATURE_SLOT_DOC, thermal_load_feature,
+                                      validate_thermal)
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
+from .materials import LOSS_ARRAYS, OPTIONAL_LOSS_SCHEMA
 from .plate_shell_dynamics import RAYLEIGH_CONSEQUENCE
 
 BEAM_TYPE_NAME = 'beam'
 _ENDS = FACES[:2]
 _DYNAMIC = ('newmark', 'generalized_alpha')
-_DYNAMIC_VISIBLE = (('time_integration', _DYNAMIC),)
 _TIMOSHENKO_VISIBLE = (('theory', ('timoshenko',)),)
 _ELEMENT_ENTRIES = 36            # 6 x 6 block per cell (K, M, K_G each)
 _PYTHON_CALLS_PER_SOLVE = 60     # loads, banded solve, outputs (guess)
+
+LOSS_FACTOR_PARAM = next(param for param in LOSS_PROPERTIES if param.name == LOSS_ARRAYS[0])
+LINE_OPTIONAL_SCHEMA = {**EXPANSION_SCHEMA, LOSS_ARRAYS[0]: OPTIONAL_LOSS_SCHEMA[LOSS_ARRAYS[0]]}   # beam and frame
 
 _SETTINGS = (
     Param('theory', 'choice', 'euler_bernoulli', label='Beam theory', choices=THEORIES,
@@ -48,6 +57,13 @@ _SETTINGS = (
     Param('target_frequency', 'float', 0.0, label='Eigenfrequency target', unit='Hz', min=0.0,
           help='Eigenfrequency study: the modes nearest this frequency come first (0: the lowest modes).',
           tip='The eigenfrequency study finds the modes closest to this frequency; 0 gives the lowest ones.'),
+    Param('prestressed_modes', 'bool', False, label='Modes of the loaded structure',
+          help='Eigenfrequency study: solve the static state of every load and temperature change first (at t = 0) and '
+               'add the geometric stiffness of its axial forces, so tension raises and compression lowers the '
+               'frequencies; refused past the buckling load. frequency_response: the same with the axial forces of the '
+               'temperature changes alone (the other loads are the drive). Off: the unloaded structure.',
+          tip='Tick to include how a pull tightens and a push softens the structure, as in a string or a loaded '
+              'column.'),
     Param('time_integration', 'choice', 'newmark', label='Time integration', choices=TIME_INTEGRATIONS,
           help='time_dependent study: quasi_static (a static solve at the end of every step), newmark (average '
                'acceleration, no numerical damping) or generalized_alpha (Chung-Hulbert, damps the highest modes by '
@@ -63,18 +79,19 @@ _SETTINGS = (
           tip='Numerical damping of the generalized-alpha scheme: 1 none, 0 the most.'),
     Param('rayleigh_alpha', 'float', 0.0, label='Rayleigh mass coefficient', unit='1/s',
           soft_min=0.0, soft_consequence=RAYLEIGH_CONSEQUENCE,
-          visible_if=_DYNAMIC_VISIBLE,
-          help='alpha of the damping C = alpha M + beta K (modal damping ratio alpha / (2 omega) + beta omega / 2).',
+          help='alpha of the damping C = alpha M + beta K (modal damping ratio alpha / (2 omega) + beta omega / 2) of '
+               'the newmark / generalized_alpha steps and the frequency_response study.',
           tip='Mass-proportional damping (damps low frequencies).'),
     Param('rayleigh_beta', 'float', 0.0, label='Rayleigh stiffness coefficient', unit='s',
           soft_min=0.0, soft_consequence=RAYLEIGH_CONSEQUENCE,
-          visible_if=_DYNAMIC_VISIBLE, help='beta of the damping C = alpha M + beta K.',
+          help='beta of the damping C = alpha M + beta K (time steps and frequency_response).',
           tip='Stiffness-proportional damping (damps high frequencies).'),
 )
 _RHO_PARAM = replace(
     DENSITY_PARAM,
-    help='Mass density: rho A per length (and rho I with Timoshenko) in the eigenfrequency study and the dynamic time '
-         'integrations, where every cell needs rho > 0. Typical: steel 7850, aluminium 2700.',
+    help='Mass density: rho A per length (and rho I with Timoshenko) in the eigenfrequency and frequency_response '
+         'studies and the dynamic time integrations, where every cell needs rho > 0. Typical: steel 7850, aluminium '
+         '2700.',
     tip='Mass density, used by eigenfrequencies and dynamics.')
 
 
@@ -98,15 +115,22 @@ def _ends_of(selection):
     return [face for face in selection.outer_faces if face in _ENDS]
 
 
+_SETTLEMENTS = {'fixed': ('u_x', 'u_y', 'rotation'), 'pinned': ('u_x', 'u_y'), 'roller': ('u_y',)}
+
+
 def _support_apply(kind):
     def apply(ctx, solver, feature_spec, values, selection):
         if selection.objects:
             raise ValueError(f"{kind} '{feature_spec.name}': a beam is supported at its ends x_lo / x_hi only")
-        return solver.add_support(feature_spec.name, _ends_of(selection), kind)
+        return solver.add_support(feature_spec.name, _ends_of(selection), kind,
+                                  settlement_values(ctx, values, _SETTLEMENTS[kind], _time_function))
     return apply
 
 
 def _support_result(session, solver, support, feature_spec, options):
+    table = harmonic_support_result(solver, support)
+    if table is not None:
+        return table
     forces = solver.reaction(support)
     return {'kind': 'table', 'columns': list(REACTION_COLUMNS), 'units': ['', 'N', 'N', 'N*m'],
             'rows': [[support.name, *forces]], **dict(zip(REACTION_COLUMNS[1:], forces))}
@@ -138,6 +162,13 @@ def _apply_distributed_load(ctx, solver, feature_spec, values, selection):
                                 _time_function(ctx, values['time_factor']))
 
 
+def _apply_thermal_load(ctx, solver, feature_spec, values, selection):
+    mask = ctx.domain_mask(selection.entities)
+    solver.add_thermal_load(mask, *(ctx.eval_field(values[name], mask)
+                                    for name in ('temperature_change', 'temperature_gradient')),
+                            _time_function(ctx, values['time_factor']))
+
+
 def _apply_probe(ctx, solver, feature_spec, values, selection):
     if len(selection.objects) != 1:
         raise ValueError(f"beam_probe '{feature_spec.name}' needs exactly one point object, got "
@@ -147,6 +178,10 @@ def _apply_probe(ctx, solver, feature_spec, values, selection):
 
 def _probe_result(session, solver, probe, feature_spec, options):
     return probe_result(probe, unit=FIELD_INFOS[probe.field_component].unit)
+
+
+def _apply_frequency_probe(ctx, solver, feature_spec, values, selection):
+    return solver.add_frequency_probe(ctx.point(selection.objects[0])[0], ('u_x', 'u_y'))
 
 
 class _ResonanceTable:
@@ -216,12 +251,15 @@ _LOAD_PARAMS = (
     _time_param('M_z', 'Moment', 'N*m', 'Counterclockwise moment about z (may use t).', 'Bending moment applied here.'),
 )
 _SUPPORT_TEXT = (" Result 'table' [feature, F_x, F_y, M_z] (extras F_x, F_y, M_z): the force and moment the support "
-                 'exerts on the beam at the end of the last solve (with dynamics the inertia and damping forces too).')
+                 'exerts on the beam at the end of the last solve (with dynamics the inertia and damping forces too). '
+                 'frequency_response: the complex amplitudes per frequency (F_x_re, F_x_im, ...).')
 
 
 def _support_feature(kind, label, summary, held_text):
     return FeatureType(kind, label, 'boundary_condition', 'boundary', result_kind='table', summary=summary,
-                       description=f'Holds {held_text} at the selected ends (x_lo / x_hi) at zero.{_SUPPORT_TEXT}',
+                       params=settlement_params(_SETTLEMENTS[kind]),
+                       description=f'Holds {held_text} at the selected ends (x_lo / x_hi){SETTLEMENT_TEXT}.'
+                                   f'{_SUPPORT_TEXT}',
                        apply=_support_apply(kind), result=_support_result, validate=_validate_end_feature,
                        grids=(TENSOR_MESH,))
 
@@ -258,9 +296,19 @@ _FEATURES = (
                 description='(q_x, q_y) x time_factor(t) [N/m] on the selected cells; q uses the cell centre value '
                             '(uniform per cell: the outputs include its exact in-cell bending). Several add.',
                 apply=_apply_distributed_load, grids=(TENSOR_MESH,)),
+    thermal_load_feature(
+        params=(Param('temperature_change', 'float', 0.0, label='Temperature change', unit='K', field_dependent=True,
+                      help='T minus the temperature free of thermal strain, at the centroid of the section (may use x; '
+                           'uniform per cell).',
+                      tip='How much hotter the beam is than when it was fitted between its supports.'),
+                Param('temperature_gradient', 'float', 0.0, label='Gradient through the depth', unit='K/m',
+                      field_dependent=True,
+                      help='dT/dy over the section (may use x; uniform per cell); free curvature -alpha dT/dy.',
+                      tip='How much hotter it gets per metre towards the top. A beam that is hotter on top bows up.')),
+        where='on the selected cells', target='domain', apply=_apply_thermal_load),
     FeatureType('beam_probe', 'Beam probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
-                params=(Param('component', 'choice', 'u_y', label='Quantity', choices=tuple(FIELD_INFOS),
-                              choice_labels=tuple((name, info.label) for name, info in FIELD_INFOS.items()),
+                params=(Param('component', 'choice', 'u_y', label='Quantity', choices=PROBE_COMPONENTS,
+                              choice_labels=tuple((name, FIELD_INFOS[name].label) for name in PROBE_COMPONENTS),
                               help='Field recorded at the point (exact element interpolation).',
                               tip='Which quantity to record.'),),
                 result_kind='timeseries',
@@ -268,6 +316,7 @@ _FEATURES = (
                 description="Result 'timeseries' of the chosen field at the point's x: one sample per stationary solve, "
                             'per time step (t = end of the step).',
                 apply=_apply_probe, result=_probe_result, validate=validate_points_inside, grids=(TENSOR_MESH,)),
+    frequency_probe_feature(_apply_frequency_probe, ('u_x', 'u_y'), (TENSOR_MESH,)),
     resonance_table_feature((TENSOR_MESH,)),
     buckling_table_feature((TENSOR_MESH,)),
 )
@@ -300,7 +349,7 @@ def _validate(vctx, physics_spec, settings_values):
         issues.append(Issue('error', path, 'the supports leave a rigid motion: hold u_x somewhere (fixed / pinned) and '
                                            'u_y at both ends (pinned / roller) or u_y and the rotation at one end '
                                            '(fixed)'))
-    needs_mass = (vctx.study_type == EIGENFREQUENCY_STUDY
+    needs_mass = (vctx.study_type in (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY)
                   or (vctx.study_type == TIME_DEPENDENT_STUDY and settings_values.get('time_integration') in _DYNAMIC))
     for material, properties, _ in merged_materials(vctx):
         if properties is None or not material.selection:
@@ -314,7 +363,9 @@ def _validate(vctx, physics_spec, settings_values):
             issues.append(Issue('error', ('material', material.name),
                                 f"material '{material.name}' has no density rho > 0: the {vctx.study_type} study "
                                 'needs the beam mass'))
-    return issues
+    issues += settlement_issues(vctx, physics_spec, settings_values, tuple(_SETTLEMENTS),
+                                lambda raw: plain_value(raw, vctx.parameters))
+    return issues + validate_thermal(vctx, physics_spec, settings_values)
 
 
 # ---- factory ----
@@ -324,7 +375,8 @@ def _create(ctx, physics_spec, values):
                        second_moment=values['second_moment'], shear_correction=values['shear_correction'],
                        stepping=stepping, time_integration=values['time_integration'], time_step=values['time_step'],
                        rho_infinity=values['rho_infinity'], rayleigh_alpha=values['rayleigh_alpha'],
-                       rayleigh_beta=values['rayleigh_beta'], target_frequency=values['target_frequency'])
+                       rayleigh_beta=values['rayleigh_beta'], target_frequency=values['target_frequency'],
+                       prestressed_modes=values['prestressed_modes'])
 
 
 # ---- estimates ----
@@ -343,6 +395,10 @@ def _memory_estimate(settings_values, mesh, context):
         dofs = 3 * (cells + 1)
         dense = min(dofs, 600)
         items.append(('beam: dense eigen pencil (short lines)', 2 * FLOAT64_BYTES * dense * dense))
+    if context.spec.study.type == FREQUENCY_RESPONSE_STUDY:   # K_eta; A as sum, block and scaled block; 16 bands
+        items += [('beam: loss matrix (host CSR)', FLOAT64_CSR_ENTRY_BYTES * entries),
+                  ('beam: complex harmonic matrix and its bands', 2 * (3 * FLOAT64_CSR_ENTRY_BYTES * entries
+                                                                    + 16 * 3 * FLOAT64_BYTES * (cells + 1)))]
     return MemoryEstimate.from_items(host_items=tuple(items))
 
 
@@ -354,8 +410,18 @@ def _time_estimate(settings_values, mesh, context):
     stream = 40 * FLOAT64_CSR_ENTRY_BYTES * _ELEMENT_ENTRIES * cells
     items = [te.TimeItem('beam: assembly, loads and banded solve', 'solve', 1.0, 'guess',
                          (te.HostStream(stream), te.PythonCalls(_PYTHON_CALLS_PER_SOLVE)), per_step=stepping)]
+    items += frequency_time_items('beam', context, stream)
     dt_limit = float(settings_values.get('time_step') or math.inf) if stepping else math.inf
     return te.TimeEstimate(tuple(items), dt_limit=dt_limit)
+
+
+def frequency_time_items(what, context, stream_bytes) -> list:
+    """One complex factorisation, solve and field update per frequency of a frequency_response study."""
+    if context.spec.study.type != FREQUENCY_RESPONSE_STUDY:
+        return []
+    points = float(context.study.counts.get('harmonic_points', 1))
+    return [te.TimeItem(f'{what}: complex factorisation and solve', 'solve', points, 'exact',
+                        (te.HostStream(4 * stream_bytes), te.PythonCalls(4 * _PYTHON_CALLS_PER_SOLVE)))]
 
 
 def _steps_in_time(settings_values):
@@ -372,19 +438,29 @@ BEAM = PhysicsType(
     description='Straight in-plane beam along x on the cells of a 1D model: axial u_x, deflection u_y and section '
                 'rotation per node; Euler-Bernoulli (Hermite cubic) or Timoshenko (exact two-node interdependent '
                 'interpolation element, shear kappa G A, rotary inertia rho I) with the section (area, second moment) '
-                'as settings and E, nu, rho per cell. Ends supported fixed / pinned / roller; end, point and '
-                'distributed loads (time-dependent). Studies: stationary, eigenfrequency (consistent mass), '
-                'linear_buckling (geometric stiffness of the static axial force) and time_dependent (quasi_static, '
-                'Newmark average acceleration, generalized-alpha, Rayleigh damping). Outputs per cell centre and at '
+                'as settings and E, nu, rho per cell. Ends supported fixed / pinned / roller, with prescribed '
+                'displacements in static states; end, point and distributed loads (time-dependent); temperature '
+                'changes with a gradient through the depth (thermal_load, or heat through '
+                'heat_beam_thermal_strain). Studies: stationary, eigenfrequency '
+                '(consistent mass; prestressed_modes: about the loaded state), '
+                'linear_buckling (geometric stiffness of the static axial force), time_dependent (quasi_static, '
+                'Newmark average acceleration, generalized-alpha, Rayleigh damping) and frequency_response '
+                '(complex amplitudes at every frequency; mechanical_loss_factor and Rayleigh damping). Outputs per '
+                'cell centre and at '
                 'probes (exact element interpolation with the in-cell bending of uniform loads): u_x, u_y, rotation, '
                 'bending moment M = E I dtheta/dx, shear force V = dM/dx, axial force N. Not here: frames (several '
-                'members, joints), 3D beams with torsion, interior supports, large rotations.',
+                'members, joints), 3D beams with torsion, interior supports, large rotations (type frame on a 2D or 3D model '
+                'has all of these: setting large_rotation).',
     settings=_SETTINGS,
     features=_FEATURES,
-    material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, _RHO_PARAM),
+    material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, EXPANSION_PARAM, _RHO_PARAM,
+                         LOSS_FACTOR_PARAM),
     material_schema={'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0},
+    optional_material_schema=LINE_OPTIONAL_SCHEMA,
+    source_slots=TEMPERATURE_SLOT_DOC,
     output_fields=tuple(FIELD_INFOS.values()),
-    supported_studies=(STATIONARY_STUDY, EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, TIME_DEPENDENT_STUDY),
+    supported_studies=(STATIONARY_STUDY, EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, TIME_DEPENDENT_STUDY,
+                       FREQUENCY_RESPONSE_STUDY),
     default_study={'type': STATIONARY_STUDY},
     backends=('gpu', 'cpu'),   # host numpy / scipy on both; the shown fields on the run backend
     create=_create,
@@ -399,7 +475,10 @@ BEAM = PhysicsType(
 
 def _selftest_cases():
     from .selftests_beam import BEAM_CASES
-    return BEAM_CASES
+    from .selftests_line_dynamics import LINE_DYNAMICS_CASES   # beam and frame
+    from .selftests_line_settlement import LINE_SETTLEMENT_CASES
+    from .selftests_line_thermal import LINE_THERMAL_CASES
+    return BEAM_CASES + LINE_THERMAL_CASES + LINE_DYNAMICS_CASES + LINE_SETTLEMENT_CASES
 
 
 def register(registry):
