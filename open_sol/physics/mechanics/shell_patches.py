@@ -13,19 +13,22 @@ by interpolation from one line's edges where they do not. Host numpy / scipy."""
 # facets, their normals and drilling directions come from the mapped corners, so each side of a fold has its own.
 #
 # Joints: all lines of a joint are one line in space. One of them is the main line (every node of the others lies on it
-# within TOLERANCE x the size of the structure; of the possible ones that with the fewest nodes), the others follow:
-# - a node that meets a node of the main line shares its six dofs: both get one dof-owning node (node_map, as a closed
-#   seam). Classes are closed over all joints, so three plates may meet in a corner. Exact: the joint is the same as a
-#   mesh that has the line once.
-# - any other node hangs on the main line's edge (a, b) it lies on: u = (1 - t) u_a + t u_b for all six dofs (rotations
-#   are global, so a rigid joint needs no turning), eliminated from the system: K -> E^T K E, f -> E^T f, E the
-#   expansion of the dof-owning nodes to all (Ties). Every rigid motion passes, so do forces and moments (E^T conserves
-#   both, the node being on the segment). The two edges coincide at the nodes only: between them they may part by O(h^2)
-#   and constant stress is passed on with a local error in the row of elements at the line. It vanishes where every node
-#   of the main line is a node of the other one, hence the choice of the coarser line as main line.
+# within TOLERANCE x the size of the structure, arcs see below; of the possible ones that with the fewest nodes), the
+# - others follow: a node that meets a node of the main line shares its six dofs: both get one dof-owning node
+#   (node_map, as a closed seam). Classes are closed over all joints, so three plates may meet in a corner. Exact: the
+#   joint is the same as a mesh that has the line once.
+# - any other node hangs on the main line's edge (a, b) it lies on: theta = (1 - t) theta_a + t theta_b, u = (1 - t) u_a
+#   + t u_b + theta x d (rotations are global, so a rigid joint needs no turning), eliminated from the system: K -> E^T
+#   K E, f -> E^T f, E the expansion of the dof-owning nodes to all (Ties). d is the offset of the node from the edge, 0
+#   on straight lines; on curved ones the edges are chords and nodes of the other line may lie off them by the height of
+#   the arc, L^2 / (8 R), which is estimated from the turns of the main line and allowed _ARC_SLACK times (a turn above
+#   _LARGEST_TURN is a corner, not an arc). Every rigid motion passes, and E^T conserves forces and moments. The two
+#   lines coincide at the nodes only: between them they may part by O(h^2) and constant stress is passed on with a local
+#   error in the row of elements at the line. It vanishes where every node of the main line is a node of the other one,
+#   hence the choice of the coarser line as main line.
 # Refused: hanging nodes of one joint that carry those of another (a chain: put all lines that meet there into one
 # joint, or give them one element size), and hanging nodes with large_deflection, whose Newton solver knows shared nodes
-# only. A line on a curved edge has its nodes on the curve and its edges on chords: such joints need matching nodes.
+# only.
 from dataclasses import dataclass
 
 import numpy as np
@@ -35,6 +38,7 @@ from ...core.model_check import model_check_of
 PATCH_SURFACES = ('flat', 'cylinder')
 TOLERANCE = 1e-6             # x the size of the structure in space: points this close are one
 _ORTHOGONAL = 1e-6           # largest |cos| of the angle between the two directions of a patch
+_ARC_SLACK, _LARGEST_TURN = 1.5, 0.6   # of the height of an arc over its chord; turn [rad] between two chords of an arc
 _COMPONENTS = 6
 
 
@@ -110,24 +114,30 @@ class Joint:
 
 
 class Ties:
-    """Hanging nodes (k,) of the non-matching joints, their main-line nodes (k, 2) and weights (k, 2), all dof-owning
-    nodes; no main-line node hangs. matrix: E (n_dofs, n_dofs) of the module header, 0 columns on hanging dofs."""
+    """Hanging nodes (k,) of the non-matching joints, their main-line nodes (k, 2), weights (k, 2) and offsets (k, 3)
+    from the main line's edge, all dof-owning nodes; no main-line node hangs. matrix: E (n_dofs, n_dofs) of the module
+    header, 0 columns on hanging dofs."""
 
-    def __init__(self, nodes, masters, weights, n_points):
+    def __init__(self, nodes, masters, weights, offsets, n_points):
         import scipy.sparse
-        self.nodes, self.masters, self.weights = nodes, masters, weights
+        self.nodes, self.masters, self.weights, self.offsets = nodes, masters, weights, offsets
+        count = len(nodes)
+        block = np.broadcast_to(np.eye(_COMPONENTS), (count, _COMPONENTS, _COMPONENTS)).copy()   # (u, theta)
+        x, y, z = offsets.T
+        for row, column, value in ((0, 1, z), (0, 2, -y), (1, 0, -z), (1, 2, x), (2, 0, y), (2, 1, -x)):   # theta x d
+            block[:, row, 3 + column] = value
+        values = weights[:, :, None, None] * block[:, None]                      # (k, 2, 6, 6)
         held = np.arange(_COMPONENTS)
-        rows = _COMPONENTS * nodes[:, None, None] + held[None, None, :]
-        columns = _COMPONENTS * masters[:, :, None] + held[None, None, :]
+        rows = np.broadcast_to(_COMPONENTS * nodes[:, None, None, None] + held[:, None], values.shape)
+        columns = np.broadcast_to(_COMPONENTS * masters[:, :, None, None] + held, values.shape)
+        filled = values != 0.0
         n_dofs = _COMPONENTS * n_points
         own = np.ones(n_points, dtype=bool)
         own[nodes] = False
         kept = np.flatnonzero(np.repeat(own, _COMPONENTS))
-        shape = columns.shape
         self.matrix = scipy.sparse.csr_matrix(
-            (np.concatenate([np.ones(kept.size), np.broadcast_to(weights[:, :, None], shape).ravel()]),
-             (np.concatenate([kept, np.broadcast_to(rows, shape).ravel()]), np.concatenate([kept, columns.ravel()]))),
-            shape=(n_dofs, n_dofs))
+            (np.concatenate([np.ones(kept.size), values[filled]]),
+             (np.concatenate([kept, rows[filled]]), np.concatenate([kept, columns[filled]]))), shape=(n_dofs, n_dofs))
         self.transposed = self.matrix.T.tocsr()
 
     def reduce_matrix(self, matrix):
@@ -140,7 +150,16 @@ class Ties:
 
     def expand(self, nodal) -> None:
         """Write the hanging nodes' rows of nodal values (n_points, c) in place."""
-        nodal[self.nodes] = np.einsum('ka,kac->kc', self.weights, nodal[self.masters])
+        values = np.einsum('ka,kac->kc', self.weights, nodal[self.masters])
+        values[:, :3] += np.cross(values[:, 3:], self.offsets)
+        nodal[self.nodes] = values
+
+    def loosely_held(self, held) -> np.ndarray:
+        """(k, 6) whether a held dof of a hanging node (mask over every dof) leans on a free dof of the main line."""
+        import scipy.sparse
+        free = scipy.sparse.diags((~held).astype(np.float64))
+        leans = np.asarray((abs(self.matrix) @ free).sum(axis=1)).reshape(-1, _COMPONENTS)[self.nodes] > 0.0
+        return held.reshape(-1, _COMPONENTS)[self.nodes] & leans
 
 
 def _on_segments(points, starts, ends) -> tuple:
@@ -153,6 +172,25 @@ def _on_segments(points, starts, ends) -> tuple:
     nearest = np.argmin(distance, axis=1)
     rows = np.arange(len(points))
     return distance[rows, nearest], nearest, along[rows, nearest]
+
+
+def _arc_heights(points, pairs) -> np.ndarray:
+    """(k,) height of the arc over each edge (k, 2) of a line, from its turns at the nodes it shares with one other
+    edge; 0 on straight lines and beside corners."""
+    direction = points[pairs[:, 1]] - points[pairs[:, 0]]
+    length = np.linalg.norm(direction, axis=1)
+    height = np.zeros(len(pairs))
+    order = np.argsort(pairs.ravel(), kind='stable')      # the edge ends node by node
+    ends = pairs.ravel()[order]
+    first, count = np.unique(ends, return_index=True, return_counts=True)[1:]
+    one, two = order[first[count == 2]], order[first[count == 2] + 1]
+    # both directions pointing away from the node: opposite on a straight line
+    away = [np.where(end % 2 == 0, 1.0, -1.0)[:, None] * (direction / length[:, None])[end // 2] for end in (one, two)]
+    turn = 2.0 * np.arcsin(np.clip(0.5 * np.linalg.norm(away[0] + away[1], axis=1), 0.0, 1.0))
+    curvature = np.where(turn < _LARGEST_TURN, 2.0 * turn / (length[one // 2] + length[two // 2]), 0.0)
+    for end in (one, two):
+        np.maximum.at(height, end // 2, curvature * length[end // 2] ** 2 / 8.0)
+    return height
 
 
 def _place(point) -> str:
@@ -232,7 +270,7 @@ class ShellStructure:
         _, group = connected_components(graph, directed=False)
         self.node_map = np.unique(group, return_index=True)[1][group].astype(np.int64)   # the lowest node of each class
         if hanging:
-            self._tie(hanging)
+            self._tie(hanging, tolerance)
             self.loose_pairs = self.node_map[np.concatenate(loose)]
 
     def _follow(self, joint, tolerance) -> tuple:
@@ -250,24 +288,27 @@ class ShellStructure:
         for index in sorted(range(len(lines)), key=lambda number: len(lines[number][2])):
             name, pairs, _ = lines[index]
             starts, ends = self.xyz[pairs[:, 0]], self.xyz[pairs[:, 1]]
-            found, worst = {}, (0.0, '', 0)
+            allowed = tolerance + _ARC_SLACK * _arc_heights(self.xyz, pairs)
+            found, worst = {}, (-np.inf, '', 0, 0.0, 0.0)   # gap beyond the allowed one, line, node, gap, allowed
             for other, (other_name, _, nodes) in enumerate(lines):
                 if other != index:
                     found[other] = _on_segments(self.xyz[nodes], starts, ends)
-                    far = int(np.argmax(found[other][0]))
-                    worst = max(worst, (float(found[other][0][far]), other_name, int(nodes[far])))
+                    gap, limit = found[other][0], allowed[found[other][1]]
+                    far = int(np.argmax(gap - limit))
+                    worst = max(worst, (float(gap[far] - limit[far]), other_name, int(nodes[far]), float(gap[far]),
+                                        float(limit[far])))
             if best is None or worst[0] < best[0][0]:
                 best = worst, index, found
-            if worst[0] <= tolerance:
+            if worst[0] <= 0.0:
                 break
         worst, index, found = best
         main, pairs, main_nodes = lines[index]
-        if worst[0] > tolerance:
+        if worst[0] > 0.0:
             raise ValueError(
                 f"{self.label}: joint '{joint.name}': the lines are not one line in space: '{worst[1]}' is up to "
-                f"{worst[0]:.6g} m away from '{main}', at {_place(self.xyz[worst[2]])} (allowed: {tolerance:.3g} m). "
+                f"{worst[3]:.6g} m away from '{main}', at {_place(self.xyz[worst[2]])} (allowed: {worst[4]:.3g} m). "
                 "Check the position and directions of the patches (fields 'position_x', 'position_y', 'position_z'); "
-                'one line must cover the others, and lines on curved edges need the same element size')
+                'one line must cover the others')
         tree = cKDTree(self.xyz[main_nodes])
         matches, nodes_left, masters, weights = [], [], [], []
         for other, (_, segment, along) in found.items():
@@ -283,7 +324,7 @@ class ShellStructure:
         return (np.array(matches, dtype=np.int64).reshape(-1, 2),
                 (np.concatenate(nodes_left), np.concatenate(masters), np.concatenate(weights)))
 
-    def _tie(self, hanging):
+    def _tie(self, hanging, tolerance):
         """ties of the hanging nodes [(joint name, nodes, masters, weights)], each class once; chains refused."""
         names = np.concatenate([np.full(len(nodes), number) for number, (_, nodes, _, _) in enumerate(hanging)])
         nodes = self.node_map[np.concatenate([entry[1] for entry in hanging])]
@@ -300,7 +341,10 @@ class ShellStructure:
                 'hangs between nodes of a line that another joint interpolates as well, a chain the joints do not '
                 'resolve: put all lines that meet there into one joint, or give the lines the same length and '
                 'element size so that their nodes meet')
-        self.ties = Ties(own, masters[first], weights[first], self.n_points)
+        foot = np.einsum('ka,kai->ki', weights[first], self.xyz[masters[first]])
+        offsets = self.xyz[own] - foot
+        offsets[np.linalg.norm(offsets, axis=1) <= tolerance] = 0.0   # on a straight line: round-off
+        self.ties = Ties(own, masters[first], weights[first], offsets, self.n_points)
 
     # --- checks at the assembly --------------------------------------------------------
 
