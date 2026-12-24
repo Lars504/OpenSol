@@ -1,0 +1,325 @@
+{
+ "title": "Light holds a vortex in a dark spot on a silicon nitride disk (superfluid_film)",
+ "description": "Light that runs around a small silicon nitride disk squeezes the helium film on it into bright, thick and dark, thin places. A vortex that starts between them is caught by one of the dark spots. Not run yet: every number below is a hand estimate.\n\n**Heat is left out, and in a real disk it wins.** With `Q_light` = 1e7 the disk loses 86 uW while it holds this light. A glass microsphere warmed by 0.24 mK per absorbed pW at 0.28 K (4.1e-9 W/K, arXiv:2208.05660), so a few nW absorbed are already about 1 K. If this disk is cooled as well as that sphere, it stays within 0.03 K (10 % of `T_film`) only if less than about 0.12 nW, 1.4e-6 of the lost light, is absorbed: an absorption Q above 7e12. Silicon nitride reaches about 1e9 to 1e10, the best glass about 1e11. **So the trap shown here is the push of light alone, not what steady light in a disk of today would give.**\n\n### Model\n- A silicon nitride disk (n = 2.0, 0.5 um thick) of radius `R_disk` = 5.31 um seen from above, with a film of `d_film` = 10 nm on its top face at `T_film` = 0.3 K.\n- `light`: the lowest TE mode at 1.55 um with `M_light` = 32 wavelengths around: effective index 1.75, bright ring at `r_ring` = 4.84 um, half width `w_ring` = 0.445 um. These four numbers come from the mode of a flat disk (Bessel function inside, radiated wave outside). The disk holds this light: radiation alone would give Q = 2.7e7.\n- Light goes both ways with unequal strength: `contrast` = 0.4 of full standing-wave spots. `N_photon` = 5.5e6 photons are stored.\n- `f_pull` = 1.13 GHz per nm of film on the top face: f (eps_he - 1) / (2 L), with f = 193.4 THz, eps_he - 1 = 0.057 and L = 4.91 um, the integral of eps E^2 over the height divided by E^2 at the surface. An `optomechanical_coupling` of the axisymmetric film type gives the value of your disk.\n- `alpha_disk` = 3e-24 m^5/s^2 **is assumed**: we know of no measurement on silicon nitride; silica has 2.6e-24, silicon 3.5e-24.\n- `start`: one counter-clockwise vortex, 3.9 um from the middle. `path` follows it for `t_run` = 0.6 ms.\n- `traps` lists the dark spots that can hold a vortex. Its friction 2e-6 was measured on smooth silica at 0.5 K (7.5 nm film, arXiv:1902.04409).\n- **`path` has a friction of 0.3 to keep the run short.** With 2e-6 the vortex would circle for a minute before it comes to rest in a trap.\n\n### Physics\n- The electric field pulls helium to bright places. The film is thicker there, and a vortex costs energy in proportion to the thickness around it. So it is drawn to thin, dark places.\n- A vortex is also pulled to the rim by its own mirror image. The bright ring works as a fence against that. The traps lie just inside the ring, not on it.\n- In a trap the vortex moves in small circles against its own sense of rotation. Friction makes it settle, heat makes it jump out: here into one of the two neighbouring traps.\n- That light traps a vortex this way follows from published parts (energy of a vortex on an uneven film, arXiv:0807.0413, and the push of light on a film). We know of no measurement and no published calculation of the whole.\n\n### Curves & tables tab\n\n| Where | Value | Hand estimate |\n|---|---|---|\n| `light` | `peak_pressure` | 260 Pa |\n| `light` | `largest_increase`, `largest_decrease` | +1.7 nm under the ring, -0.38 nm far from it |\n| `light` | `stored_energy`, `power_lost` | 7.0e-13 J, 86 uW |\n| `traps` | number of traps | 2 x 32 = 64 alike; the 6 deepest are listed |\n| `traps` | distance from the middle | 4.19 um, the pass 0.23 um beside it |\n| `traps` | `depth` | 4.3e-23 J, 3.1 K, 10 k_B T |\n| `traps` | `orbit_frequency` | 5.1 kHz |\n| `traps` | `escape_speed` | 2.2 mm/s for a flow that rises slowly; a sudden one needs only about 0.7 of it |\n| `traps` | `loss_over_kt` | 2.2e-4: friction takes almost nothing per orbit, so heat acts slowly |\n| `traps` | `time_held` | 7 hours; `held_at_least` 3 s |\n| `path` | end | 4.19 um from the middle, in a dark spot (at 8.4 degrees by hand; which one hangs on small details) |\n\n`time_held` goes as 1 / friction: 4 days with 1.4e-7. The times are orders of magnitude: an error of 1 k_B T in the depth is a factor of 3, and at 0.5 K instead of 0.3 K 7 hours are 13 minutes.\n\n### Field tab\n- `film_thickness`: thick ring with 64 crests.\n- `vortex_energy`: energy of one vortex placed anywhere. The traps are the small hollows inside the ring.\n\n### Notes\n- To see what heat does, add a heat physics with your absorbed power and the coupling `heat_superfluid_temperature`: `traps` then uses the thickness and the temperature it gives.\n- Two vortices push each other much harder than this light holds them: 16 mm/s at a distance of 1 um against the 2.2 mm/s of the trap. Two on opposite sides of the disk feel 0.4 mm/s and may stay, a vortex in every dark spot does not.\n- More light is not always better: it pushes the valley inwards, away from the crests. At 1.1e7 photons the traps are about half as deep as here. Below about 3.5e6 photons at this contrast the fence is too low and there are no traps.\n- Full contrast (1) leaves gaps in the fence at the dark spots, the vortex slips through to the rim.\n- With one more vortex, a pin or a current around a hole the table still describes a single vortex alone.\n- Run time: some minutes on one processor core (estimate), below 1 GB of memory. A larger `h_fine` is faster, but the table warns when a trap is narrower than 3 elements.",
+ "version": 2,
+ "parameters": [
+  {
+   "name": "R_disk",
+   "expression": "5.31*um",
+   "description": "radius of the disk [m]"
+  },
+  {
+   "name": "d_film",
+   "expression": "10*nm",
+   "description": "mean thickness of the helium film [m]"
+  },
+  {
+   "name": "T_film",
+   "expression": 0.3,
+   "description": "temperature of the film [K]"
+  },
+  {
+   "name": "r_ring",
+   "expression": "4.84*um",
+   "description": "radius of the bright ring, from the mode of the disk [m]"
+  },
+  {
+   "name": "w_ring",
+   "expression": "0.445*um",
+   "description": "half width of the ring at 1/e of its brightness [m]"
+  },
+  {
+   "name": "M_light",
+   "expression": 32,
+   "description": "wavelengths of the light around the ring"
+  },
+  {
+   "name": "contrast",
+   "expression": 0.4,
+   "description": "standing-wave contrast: 0 light one way, 1 equal light both ways"
+  },
+  {
+   "name": "N_photon",
+   "expression": 5500000.0,
+   "description": "photons stored in the disk"
+  },
+  {
+   "name": "f_pull",
+   "expression": 1.13e+18,
+   "description": "fall of the optical frequency per metre of film on the top face [Hz/m]"
+  },
+  {
+   "name": "Q_light",
+   "expression": 10000000.0,
+   "description": "loaded quality factor of the light; only for the power it loses"
+  },
+  {
+   "name": "friction_film",
+   "expression": 2e-06,
+   "description": "mutual friction for the times in the trap table; measured at 0.5 K on silica"
+  },
+  {
+   "name": "friction_path",
+   "expression": 0.3,
+   "description": "mutual friction of the followed vortex; large to keep the run short"
+  },
+  {
+   "name": "r_start",
+   "expression": "3.9*um",
+   "description": "distance of the vortex from the middle at the start [m]"
+  },
+  {
+   "name": "t_run",
+   "expression": 0.0006,
+   "description": "time over which the vortex is followed [s]"
+  },
+  {
+   "name": "alpha_disk",
+   "expression": 3e-24,
+   "description": "van der Waals coefficient of the disk [m^5/s^2]; assumed, between silica and silicon"
+  },
+  {
+   "name": "rho_he",
+   "expression": 145.12,
+   "description": "density of liquid helium [kg/m^3]"
+  },
+  {
+   "name": "sigma_he",
+   "expression": 0.000354,
+   "description": "surface tension of liquid helium [N/m]"
+  },
+  {
+   "name": "depth_ref",
+   "expression": "4.3e-23",
+   "description": "hand estimate of the depth of a trap [J]"
+  },
+  {
+   "name": "h_fine",
+   "expression": "0.07*um",
+   "description": "mesh size around the traps [m]"
+  },
+  {
+   "name": "W_box",
+   "expression": "2.2*R_disk",
+   "description": "side of the drawing [m]"
+  }
+ ],
+ "domain": {
+  "size_x": "W_box",
+  "size_y": "W_box"
+ },
+ "geometry": [
+  {
+   "name": "plate",
+   "kind": "circle",
+   "params": {
+    "cx": "W_box/2",
+    "cy": "W_box/2",
+    "r": "R_disk"
+   }
+  },
+  {
+   "name": "valley_outer",
+   "kind": "circle",
+   "params": {
+    "cx": "W_box/2",
+    "cy": "W_box/2",
+    "r": "4.65*um"
+   }
+  },
+  {
+   "name": "valley_inner",
+   "kind": "circle",
+   "params": {
+    "cx": "W_box/2",
+    "cy": "W_box/2",
+    "r": "3.7*um"
+   }
+  },
+  {
+   "name": "valley",
+   "kind": "difference",
+   "params": {
+    "base": "valley_outer",
+    "subtract": [
+     "valley_inner"
+    ]
+   }
+  }
+ ],
+ "selections": [],
+ "materials": [
+  {
+   "name": "nitride",
+   "library": "silicon_nitride",
+   "properties": {},
+   "dispersion": null,
+   "selection": [
+    "plate",
+    "valley"
+   ]
+  }
+ ],
+ "physics": [
+  {
+   "name": "film",
+   "type": "superfluid_film",
+   "settings": {
+    "helium_properties": "typed",
+    "temperature": "T_film",
+    "helium_density": "rho_he",
+    "helium_surface_tension": "sigma_he",
+    "superfluid_fraction": 1.0,
+    "gravity": 0.0,
+    "mean_thickness": "d_film"
+   },
+   "features": [
+    {
+     "name": "coating",
+     "type": "film",
+     "selection": [
+      "plate",
+      "valley"
+     ],
+     "params": {
+      "alpha_vdw": "alpha_disk"
+     },
+     "enabled": true
+    },
+    {
+     "name": "light",
+     "type": "light_pattern",
+     "selection": [],
+     "params": {
+      "shape": "ring",
+      "center_x": "W_box/2",
+      "center_y": "W_box/2",
+      "ring_radius": "r_ring",
+      "ring_width": "w_ring",
+      "wave_number": "M_light",
+      "contrast": "contrast",
+      "photon_number": "N_photon",
+      "frequency_pull": "f_pull",
+      "optical_quality": "Q_light"
+     },
+     "enabled": true
+    },
+    {
+     "name": "start",
+     "type": "vortex",
+     "selection": [],
+     "params": {
+      "positions": [
+       [
+        "W_box/2 + r_start",
+        "W_box/2"
+       ]
+      ]
+     },
+     "enabled": true
+    },
+    {
+     "name": "path",
+     "type": "vortex_motion",
+     "selection": [],
+     "params": {
+      "friction": "friction_path",
+      "duration": "t_run",
+      "samples": 100
+     },
+     "enabled": true
+    },
+    {
+     "name": "traps",
+     "type": "trap_table",
+     "selection": [],
+     "params": {
+      "friction": "friction_film",
+      "largest_number": 6
+     },
+     "enabled": true
+    }
+   ],
+   "every": 1
+  }
+ ],
+ "couplings": [],
+ "meshes": [
+  {
+   "name": "triangles",
+   "kind": "triangles",
+   "mode": "nonuniform",
+   "dx": "0.13*um",
+   "max_ratio": 1.3,
+   "refinements": [
+    {
+     "object": "valley",
+     "dx": "h_fine"
+    }
+   ]
+  }
+ ],
+ "solver_defaults": {
+  "backend": "cpu"
+ },
+ "study": {
+  "type": "stationary",
+  "settings": {},
+  "stored_fields": [
+   "film.film_thickness",
+   "film.vortex_energy"
+  ],
+  "sweep": null
+ },
+ "derived_values": [
+  {
+   "name": "depth_deepest",
+   "expression": "depth",
+   "selection": [],
+   "operation": "at",
+   "source": "film.traps",
+   "at": 0,
+   "reference": "depth_ref",
+   "tolerance": 0.2
+  },
+  {
+   "name": "depth_in_kt",
+   "expression": "depth_over_kt",
+   "selection": [],
+   "operation": "at",
+   "source": "film.traps",
+   "at": 0
+  },
+  {
+   "name": "held",
+   "expression": "time_held",
+   "selection": [],
+   "operation": "at",
+   "source": "film.traps",
+   "at": 0
+  },
+  {
+   "name": "loss_per_orbit",
+   "expression": "loss_over_kt",
+   "selection": [],
+   "operation": "at",
+   "source": "film.traps",
+   "at": 0
+  },
+  {
+   "name": "x_end",
+   "expression": "x_1",
+   "selection": [],
+   "operation": "last",
+   "source": "film.path"
+  },
+  {
+   "name": "y_end",
+   "expression": "y_1",
+   "selection": [],
+   "operation": "last",
+   "source": "film.path"
+  }
+ ],
+ "analytic_curves": []
+}

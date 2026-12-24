@@ -39,14 +39,14 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/potential/: lines 1703-1795
 - open_sol/physics/semiconductor/: lines 1797-1869
 - open_sol/physics/species/: lines 1871-1880
-- open_sol/physics/superfluid/: lines 1882-1946
-- open_sol/quantum/: lines 1948-1960
-- open_sol/quantum_well/: lines 1962-1969
-- open_sol/rcwa/: lines 1971-1980
-- open_sol/solvers/: lines 1982-2004
-- open_sol/thin_film/: lines 2006-2012
-- open_sol/viz/: lines 2014-2032
-- open_sol/web/: lines 2034-2071
+- open_sol/physics/superfluid/: lines 1882-1950
+- open_sol/quantum/: lines 1952-1964
+- open_sol/quantum_well/: lines 1966-1973
+- open_sol/rcwa/: lines 1975-1984
+- open_sol/solvers/: lines 1986-2008
+- open_sol/thin_film/: lines 2010-2016
+- open_sol/viz/: lines 2018-2036
+- open_sol/web/: lines 2038-2075
 
 ## open_sol/
 
@@ -1891,6 +1891,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_estimates.py`: Memory and run-time estimates of the superfluid film types and the solve methods built on them, counted from static_profile (Newton on n film points), linear and modes (pencil of 2 n unknowns, 3 n with a film temperature).
 - `definition_filling.py`: Helium that fills holes, slots and gaps, in the film types that have a volume mesh ((r, z) outlines, 3D): the feature that says which objects are full, holes that fill and empty by themselves, the curvature energy of films on bent walls, ...
 - `definition_film_view.py`: The automatic result 'film_view' of every film type: what a picture of the solved film needs (film_view.py).
+- `definition_light.py`: Light that traps vortices on flat superfluid films: the features light_pattern (steady light as a pattern) and trap_table (where the film holds a vortex, how firmly and for how long).
 - `definition_nonlinear.py`: The superfluid film at finite wave heights: the time-dependent study of the full film (settings, pressure signals, initial states, records) and the table of how the frequency of a wave shifts with its height.
 - `definition_optomechanics.py`: Topic 'light' of the superfluid film types: the features optomechanical_coupling (shift and scattering of an optical resonance by film waves), optical_deformation (the film at rest under stored light) and mechanical_bath, their validation ...
 - `definition_thermal.py`: The temperature of the superfluid film types: features that let a wave change the temperature of the film (entropy, evaporation, heat into the substrate), a heat drive, the loss table, and the slot through which a heat physics sets the ...
@@ -1903,6 +1904,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `helium_data.py`: Bulk properties of liquid helium-4 at saturated vapour pressure against temperature (superfluid fraction, density, entropy, specific heat, latent heat, vapour pressure, surface tension, first sound), numpy in / out.
 - `hole_states.py`: HoleStates: holes that fill and empty by themselves (hole_filling 'automatic')
 - `laws.py`: Plain formulas of a superfluid helium-4 film: the van der Waals film potential (optionally retarded) with its derivatives, the same on a bent wall with the curvature energy of the liquid surface (SurfaceLaw), equilibrium thickness, ...
+- `light_pattern.py`: LightPattern: steady light over a flat superfluid film, given as a pattern in the drawing plane
 - `linear.py`: LinearFilm: small waves of a superfluid film about its static thickness as one system K x = omega B x that later topics extend (background flow, damping, further fields), with the driven response at a frequency and the static response
 - `mode_nonlinearity.py`: How the frequency of a film wave changes with its height, to second order in the amplitude: ModeNonlinearity solves the static and the second-harmonic response a mode drives and gives the shift per squared amplitude and per phonon
 - `modes.py`: Third-sound modes of a LinearFilm: shift-invert eigen solve of its pencil at a target frequency, complete to degenerate partners, and the mode data (effective mass, zero-point thickness, energies, equipartition)
@@ -1925,6 +1927,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_pinning.py`: Self-tests of vortex pinning on superfluid films: places of rest, critical flow, capture and the energy balance of pinning sites, release from holes and edges, vortices torn off by waves, rough surfaces, snapshots, marks of holes.
 - `selftests_surface.py`: Self-tests of the superfluid film on faces of 3D solids: waves around a sphere (curved ball mesh without gmsh, and the model path with it), a flat square against the closed form and the planar type, a held side, and which faces carry film; ...
 - `selftests_thermal.py`: Self-tests of the film temperature (thermal): standing waves of a strip against the 3 x 3 dispersion matrix with each loss alone and all together, their limits, the loss budget, the balances of a film driven by heat, and the features.
+- `selftests_traps.py`: Self-tests of light on flat superfluid films and of the vortex traps it makes: thickness under a pattern of light, energy of a vortex over uneven film, orbits, escape speed, traps of a ring of light, escape by heat, refusals.
 - `selftests_view.py`: Self-tests of the picture data of a film (result 'film_view'): places, lift directions, thickness, waves and their turning pattern, states of a run in time, vortices and currents against hand values; storage; depth order of the lit ...
 - `selftests_volume.py`: Self-tests of superfluid helium that fills holes (volume.BulkPotential, LinearFilm.extend_potential): ripples of a well in (r, z) and of a box, a plug between two free surfaces with its driven, damped and turning forms, and a meniscus that ...
 - `selftests_vortices.py`: Self-tests of vortices and persistent currents on superfluid films: drift, energy and angular momentum against closed forms, a current around a hole, the splitting of waves on a disk (plane and outline), pairs in motion, refusals.
@@ -1942,6 +1945,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `vortex_flow.py`: Incompressible flow of point vortices and persistent currents on a superfluid film at rest: FilmEdges (the closed edge lines of a planar film), FilmFlow (its stream function by finite elements, the logarithms at the vortices kept analytic) ...
 - `vortex_motion.py`: Motion of point vortices on a planar superfluid film: carried by the local superfluid velocity, slowed by mutual friction with the resting normal fluid, held by pins, released by holes and edges, removed when opposite vortices meet or one ...
 - `vortex_pinning.py`: Pinning of point vortices on a superfluid film: sites of a smooth potential that hold one vortex each (PinSites), a rough surface that holds slow vortices anywhere (SurfacePinning), the rules by which a vortex is caught and torn off ...
+- `vortex_traps.py`: VortexTraps: where the uneven thickness of a planar superfluid film at rest holds a vortex, how firmly and for how long: the energy of one vortex over the film, its minima, the passes out of them, escape by heat
 - `vortices.py`: FilmVortices: the vortices and persistent currents of one superfluid film solver
 - `wall_motion.py`: WallMotion: the vibrations of the solid that carries a superfluid film, as terms of the film's linear system (the moving wall of linear.LinearFilm.add_wall_motion), from the modes a mechanics solver found
 

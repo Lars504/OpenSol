@@ -24,6 +24,10 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
   pins without any mesh (sites, rough surface, the rules of capture and release); `vortices.py` `FilmVortices`
   (`solver.vortices`: sources, pins on the film at rest, coupling to the film, totals, splitting, snapshots);
   `definition_vortices.py`, `selftests_vortices.py`, `selftests_pinning.py`.
+- Light that holds vortices, planar films only: `light_pattern.py` `LightPattern` (steady light as a pattern g(x, y), a static
+  potential), `vortex_traps.py` `VortexTraps` (`solver.vortex_traps`: energy of one vortex over the film, minima, passes,
+  escape by heat; motion law and rates in its header), `definition_light.py` (features `light_pattern`, `trap_table`),
+  `selftests_traps.py`.
 - Holes full of helium: `volume.py` `BulkPotential` (flow inside, eliminated onto the mouths by `LinearFilm.extend_potential`),
   `filling.py` (`FilledVolumes` = `solver.filled`, mouths, when holes fill and empty), `definition_filling.py` (feature
   `filled_volume`, setting `wall_curvature`); `hole_states.py` (`HoleStates` = `solver.holes`, None unless `hole_filling` is
@@ -164,6 +168,19 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
   must join it, else a run resumed from a snapshot differs silently. The same holds for what a static solve leaves
   beside `profile` (`mouth_slopes`).
 - Whether vortices move decides what a run solves: ask `definition_vortices.moves_vortices` (a vortex_motion alone does not).
+- A vortex in a minimum of its energy W circles AGAINST its own sense (x' = -M grad W, `vortex_traps.mobility`), and it is
+  drawn to thin film with the logarithm of the length of the dent, not of the film: a ripple k has ln(2 / (k a0)) - 0.577.
+- `trap_table` reads the whole static thickness (light, substrate, fountain pressure of a coupled heat physics) and describes one
+  vortex alone. Its numbers come from exact solves; the field `vortex_energy` is an estimate corrected at some places.
+- Escape by heat: Langer's rate alone is far too fast at small friction (loss per orbit << k_B T): `time_held` has the factor
+  P Y(loss / (P k_B T)) for P passes about as low (they share the loss), `held_at_least` has P only. A round trap has a ring of
+  passes, not a saddle: own formula, by friction only. Low walls between the passes: a time at small friction only.
+- The pass of a trap is where the vortex really gets away (a trap as deep, an edge): `_Basins` merges hollows below 1 k_B T (at
+  0 K 5 % of the host) into the deeper one. Minima and passes with the wrong curvatures get no numbers.
+- `trap_table` uses the local temperature: that of the solid below with a coupled heat physics, else the typed one.
+- `light_pattern`: the peak is the largest value ON the film, not that of the formula. Heat is not in it and usually wins.
+- One standing ring of light alone holds nothing on its dark spots (they are saddles towards the rim). Traps lie just inside
+  a bright ring whose contrast leaves the fence closed.
 - Holes of an array cannot be selected one by one: `persistent_current` takes positions, one point per hole.
 
 ### Filled volumes and bent walls
@@ -333,7 +350,11 @@ values when called, never at registration.
 - Light: one solve kept for a whole sweep of the helium; the film as a layer of the optical model and light solved
   again on the deformed film; a drive that sets the photon number of `optical_deformation`; cooling and readout with
   two counter-propagating light waves; `feedback_cooling` of film waves; `quantum_noise` in 3D (em_fdfd_3d has no
-  cavity_drive); optics of planar films.
+  cavity_drive); an optical solve for planar films (`light_pattern` takes the pattern and the pull as given); the pull per photon
+  against the radius as a table from the axisymmetric type.
+- Light that holds vortices: light switched or moved in time, its heat from the light itself (only through a coupled heat
+  physics), the light solved again on the dented film, traps of several vortices together, traps on outlines and faces of 3D
+  solids, motion shaken by heat (the times are rates, no random path).
 - Vortices on faces of 3D solids (the stream function is written for the drawing plane and for outlines; the features are in
   `NOT_ON_SURFACES`) and on 1D films; single vortices off the axis of an outline (only their mean flow around it: no motion,
   no mixing of azimuthal orders); pins on outlines and faces.

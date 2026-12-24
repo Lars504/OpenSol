@@ -1,0 +1,686 @@
+"""VortexTraps: where the uneven thickness of a planar superfluid film at rest holds a vortex, how firmly and for how
+long: the energy of one vortex over the film, its minima, the passes out of them, escape by heat. Host numpy."""
+# Energy. W(x) = energy of the flow with one vortex of quantum n = +-1 at x less that without it, hole currents kept
+# (vortex_flow.py "Kinetic energy"); D = rho_s d of the film at rest with everything that shapes it (light, substrate,
+# gravity, fountain pressure of a coupled heat physics), other free vortices left out. On a nearly flat film, e0 =
+# kappa^2 / (4 pi):
+#   W ~ e0 D ln(c / a0),   c the conformal radius of the film ((R^2 - r^2) / R on a disk),
+# and a ripple dD exp(j k x) adds e0 dD [ln(2 / (k a0)) - gamma_E] (int dD v^2 / 2 over the flow kappa / (2 pi r)
+# outside the core): the logarithm ends at the length of the pattern. The force -(rho_s kappa^2 / 4 pi) ln(l / a0) grad
+# d towards thin film is eq. 65 of A. M. Turner, V. Vitelli, D. R. Nelson, Rev. Mod. Phys. 82, 1301 (2010)
+# (arXiv:0807.0413). That light holds a vortex this way combines this with the optical potential of the film; no
+# published measurement or calculation is known.
+#
+# Motion law, the one vortex_motion.py integrates, with s = sign n, friction a, a', g = 1 / (kappa D), J = z x:
+#   x' = -M grad W,   M = g [a + s (1 - a') J],   dW / dt = -g a |grad W|^2.
+# In a minimum with the curvatures H the vortex circles against its own sense with g (1 - a') sqrt(det H) and settles at
+# the slowest decay of -M H. A flow u past it adds the force kappa D |u|: escape_speed = largest slope of W on the
+# straight way to the lowest pass / (kappa D): a flow of the least favourable direction that rises slowly. A sudden one
+# starts an orbit: with tiny friction 0.72 of it carries the vortex over a sine wall (1 - cos x = x sin x where it
+# turns, there sin x = 0.72).
+#
+# Escape by heat, barrier B = W(pass) - W(minimum), T of the film at the trap, noise of the strength of the friction:
+#  saddle     k = P Y(delta / P) (lambda / 2 pi) sqrt(det H_min / |det H_pass|) exp(-B / kT) / A, lambda > 0 the growing
+#             eigenvalue of -M H_pass (J. S. Langer, Ann. Phys. 54, 258 (1969); for a mobility with an antisymmetric
+#             part C. Landim, M. Mariani, I. Seo, arXiv:1701.00985). Its limit for a -> 0 does not depend on a, but a
+#             vortex that loses less than kT per orbit does not refill the states at the pass as fast as they empty:
+#               delta = energy lost in one orbit near the pass / kT = (a / (1 - a')) <1 / I>^-1 / kT,
+#               I(E) = int |grad W| dl along the orbit of energy E, <..> = the mean with the weight exp(-(B - E) / kT),
+#               Y = exp[(1 / 2 pi) int ln(1 - exp(-delta (x^2 + 1/4))) dx / (x^2 + 1/4)]
+#             (V. I. Mel'nikov, S. V. Meshkov, J. Chem. Phys. 85, 1018 (1986)): Y = 1 for large, delta for small
+#             delta: k ~ a then, however many passes there are.
+#             P = number of passes an orbit meets, one h above the lowest counted as exp(-h / kT), each less the wall
+#             beside it: P = sum over the minima - sum over the maxima of exp(-h / kT) along the rim of the basin. They
+#             share the loss: exact for equal passes, the way from one to the next is one step of the equation behind Y.
+#             A >= 1, the room in side hollows of the basin: int exp(-W / kT) dA over all of it / over its main part.
+#             Simulated escapes agree (one and two passes, delta 1e-3 to 40).
+#  ring       A round trap has a ring of passes at the distance l, det H_pass = 0. Only friction drives a vortex
+#             outwards there, for any size of a: with c the curvature across, where the whole rim lies within
+#             ROUND kT, u = half its height / kT:
+#               k = (g a) 2 pi l exp(-u) I_0(u) sqrt(kT c / 2 pi) sqrt(det H_min) / (2 pi kT) exp(-B / kT) / A.
+#  slow_loss  walls between the passes below CLEAR kT and delta < SLOW P: the saddle rate with the limit g (1 - a')
+#             sqrt(det H_min) / 2 pi of the fraction, which needs no curvature at the pass.
+#  else no rate: neither_saddle_nor_ring, or no_pass (the energy falls to the sides there too). Without a loss per orbit
+#  from the map: loss_unknown, no time_held.
+# held_at_least = 1 / the rate without the factor Y. The vortex that got out is taken as gone. Below SHALLOW kT nothing
+# is given. The mobility is that at the minimum.
+#
+# Search. W on all points of the film: the two terms above, ln(-lap) dD / 2 by resolvents (-lap + s)^-1 (trapezoidal
+# rule in ln s), then the difference from exact solves at some places, spread over the film as a membrane. The points in
+# rising order fill basins (watershed). Where two meet, the shallower one has its way out: into the deeper one. The
+# deeper one goes on with the other as a part of it, until it meets one as deep (within a hollow) or an edge. A hollow
+# shallower than max(ripples of the mesh, HOLLOW kT; at T = 0 EVEN x the depth of its host) is no trap but part of its
+# host. The deepest traps are refined with exact solves (Newton, slopes from the velocity of the vortex, curvatures from
+# their differences). All numbers of the table come from these, but the loss per orbit, the count of passes and the room
+# in side hollows, which are read off the map: good to 1e-3 e0 D inside a disk, to 0.2 e0 D near the corners of a small
+# plate, as the two terms above know one wall at a time.
+import math
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from ...core.constants import K_B
+from .laws import CIRCULATION_QUANTUM
+from .vortex_flow import FilmEdges, FilmFlow, turned
+
+SAMPLES = 50                   # places of exact solves behind the map
+LOG_STEP = 2.0                 # of the trapezoidal rule in ln s: error 6e-4
+LOG_TAIL = 4.0                 # beyond the range of k^2 on the mesh
+NOISE = (1e-3, 1e-4)           # basins flatter than these x (range of the pattern part, e0 D) are ripples of the mesh
+DIFFERENCE = (0.3, 0.1)        # x element size, x distance minimum - pass (the larger one): step of the curvatures
+NEWTON_STEPS, NEWTON_ERROR = 9, 1e-2           # x element size
+SOFT = 1e-3                    # x the largest curvature: smaller ones count as this in a Newton step
+ESCAPE_SAMPLES = 7             # places on the way out
+SHALLOW = 3.0                  # x kT
+ROUND, CLEAR, SLOW = 0.1, 2.0, 0.3             # module header
+HOLLOW, EVEN = 1.0, 0.05       # module header "Search"
+LEVEL = 0.05                   # x the curvature across: a pass that falls faster than this to its sides is none
+FEW_ELEMENTS, FEW_THICKNESSES = 3.0, 5.0       # distance minimum - pass below which a warning follows
+LONGEST = 690.0                # ln of the longest time given
+_EULER = 0.5772156649015329
+_PIECES = {3: ((0, 1, 2),), 6: ((0, 5, 4), (1, 3, 5), (2, 4, 3), (3, 4, 5))}     # flat triangles of a P1 / P2 element
+COLUMNS = (('trap', '1'), ('sense', '1'), ('x', 'm'), ('y', 'm'), ('thickness', 'm'), ('temperature', 'K'),
+           ('depth', 'J'), ('depth_over_kt', '1'), ('way_out', '1'), ('pass_x', 'm'), ('pass_y', 'm'),
+           ('orbit_frequency', 'Hz'), ('escape_speed', 'm/s'), ('settling_time', 's'), ('loss_over_kt', '1'),
+           ('time_held', 's'), ('held_at_least', 's'), ('escape', '1'))
+
+
+# ---- rates (no film) ----
+def mobility(mass, friction=0.0, transverse=0.0, sense=1) -> np.ndarray:
+    """M (2, 2) [1 / (kg / s)] of the module header; mass D [kg/m^2]."""
+    return np.array([[friction, -sense * (1.0 - transverse)], [sense * (1.0 - transverse), friction]]) / (
+        CIRCULATION_QUANTUM * mass)
+
+
+def loss_factor(delta) -> float:
+    """Y(delta) of the module header, with x = tan(t) / 2."""
+    if not delta > 0.0:
+        return 0.0
+    count = 20000
+    angle = (np.arange(count) + 0.5) * math.pi / count - 0.5 * math.pi
+    return math.exp(float(np.log(-np.expm1(-delta / (4.0 * np.cos(angle) ** 2))).sum()) / count)
+
+
+def saddle_rate(well, saddle, law) -> float:
+    """(lambda / 2 pi) sqrt(det H_min / |det H_pass|) [1/s] of curvatures (2, 2) [J/m^2] and a mobility."""
+    growing = float(np.linalg.eigvals(-law @ saddle).real.max())
+    return growing / (2.0 * math.pi) * math.sqrt(np.linalg.det(well) / -np.linalg.det(saddle))
+
+
+def ring_rate(well, distance, across, wall, law, heat) -> float:
+    """The factor of exp(-B / kT) [1/s] of a ring of passes; across: curvature > 0 there, wall [J]: highest - lowest
+    place of the ring."""
+    from scipy.special import i0e
+    length = 2.0 * math.pi * distance * float(i0e(0.5 * wall / heat))
+    return (law[0, 0] * length * math.sqrt(heat * across / (2.0 * math.pi)) * math.sqrt(np.linalg.det(well))
+            / (2.0 * math.pi * heat))
+
+
+@dataclass(eq=False)
+class Trap:
+    """One minimum: place (2,) [m], energy W there [J], curvature (2, 2), mass D, thickness; outlet (2,), barrier B [J],
+    outlet_curvature, way_out; steepest [J/m] on the way; on the map: orbits (heights below the pass [J], I [J]), walls
+    (k, 2) [J] (pass, wall beside it) above the lowest pass (`_persistence` of the rim; None: one pass of a ring with
+    the curvature of the outlet), blur [J] of the walls by the mesh, hollows (energies above W, areas, part of the main
+    basin) of a basin with side hollows."""
+    place: np.ndarray
+    energy: float
+    curvature: np.ndarray
+    mass: float
+    thickness: float
+    size: float                                # element size at the minimum
+    outlet: np.ndarray = None
+    barrier: float = math.nan
+    outlet_curvature: np.ndarray = None
+    way_out: str = ''
+    steepest: float = math.nan
+    orbits: tuple = ()
+    walls: np.ndarray = None
+    blur: float = 0.0
+    hollows: tuple = ()
+    temperature: float = 0.0
+
+    @property
+    def distance(self) -> float:
+        return float(np.linalg.norm(self.outlet - self.place))
+
+    def loss(self, heat, friction, transverse) -> float | None:
+        """delta of the module header; None: not known."""
+        if transverse >= 1.0:
+            return math.inf                    # no orbits: friction alone moves the vortex
+        if not self.orbits:
+            return None
+        heights = np.linspace(0.0, min(self.orbits[0][-1], 20.0 * heat), 401)
+        weights = np.exp(-heights / heat)
+        mean = np.trapezoid(weights / np.interp(heights, *self.orbits), heights) / np.trapezoid(weights, heights)
+        return friction / (1.0 - transverse) / (mean * heat)
+
+    def room(self, heat) -> float:
+        """A of the module header."""
+        if not self.hollows:
+            return 1.0
+        energies, areas, main = self.hollows
+        weights = areas * np.exp(-np.maximum(energies, 0.0) / heat)
+        return max(1.0, float(weights.sum() / weights[main].sum())) if weights[main].sum() > 0.0 else 1.0
+
+    def escape(self, heat, friction, transverse, sense) -> tuple:
+        """(delta, time held, held at least, regime) at k_B T = heat; None: nothing can be said, the regime says why."""
+        if not friction:
+            return None, None, None, 'no_friction_given' if friction is None else 'no_friction'
+        if not heat > 0.0:
+            return None, None, None, 'no_temperature'
+        if self.barrier < SHALLOW * heat:
+            return None, None, None, 'too_shallow'
+        law, soft = mobility(self.mass, friction, transverse, sense), np.linalg.eigvalsh(self.outlet_curvature)
+        if soft[1] < LEVEL * soft[0]:
+            return None, None, None, 'no_pass'
+        delta, walls = self.loss(heat, friction, transverse), self.walls
+        if walls is None:
+            walls = np.array([[0.0, 2.0 * max(float(soft[1]), 0.0) * self.distance ** 2]])
+        top = float(walls[:, 1].max())
+        real = walls[(walls[:, 1] - walls[:, 0] > self.blur) | (walls[:, 0] == 0.0)]
+        count = float((np.exp(-real[:, 0] / heat) - np.exp(-real[:, 1] / heat)).sum())
+        well = math.sqrt(np.linalg.det(self.curvature))
+        if top <= ROUND * heat + self.blur:
+            regime, bound = 'ring', ring_rate(self.curvature, self.distance, -soft[0], top, law, heat)
+            rate = bound
+        elif real[:, 1].min() >= CLEAR * heat:
+            regime, bound = 'saddle', count * saddle_rate(self.curvature, self.outlet_curvature, law)
+            rate = None if delta is None else bound * loss_factor(delta / count)
+        elif delta is not None and delta < SLOW * count:
+            regime, bound = 'slow_loss', count * abs(law[1, 0]) * well / (2.0 * math.pi)
+            rate = bound * loss_factor(delta / count)
+        else:
+            return delta, None, None, 'neither_saddle_nor_ring'
+        exponent = self.barrier / heat + math.log(self.room(heat))
+        times = [None if own is None else exponent - math.log(own) for own in (rate, bound)]
+        times = [None if own is None or own > LONGEST else math.exp(own) for own in times]
+        if rate is None:
+            return None, None, times[1], 'loss_unknown'
+        return delta, *times, regime if times[0] is not None else 'practically_for_ever'
+
+
+# ---- the map ----
+def half_log_laplacian(space, values, smallest) -> np.ndarray:
+    """(1/2) ln(-lap x m^2) values (n_dofs,) of a film field whose mean vanishes on every part (free edges); smallest:
+    element size [m]."""
+    from ...solvers.sparse_direct import SparseDirectSolver
+    stiffness, mass, solver = space.stiffness(1.0), space.mass(1.0), SparseDirectSolver(backend='cpu')
+    low, high = math.log(math.pi ** 2 / (4.0 * space.area)) - LOG_TAIL, math.log((math.pi / smallest) ** 2) + LOG_TAIL
+    count = max(2, math.ceil((high - low) / LOG_STEP))
+    step, reference = (high - low) / count, 0.5 * (low + high)
+    load, result = mass @ values, reference * values
+    for t in low + step * np.arange(count + 1):
+        s = math.exp(t)
+        factor = solver.factorize_host(space.combine((1.0, stiffness), (s, mass)), real=True, symmetric=True,
+                                       positive_definite=True)
+        result = result + step * (values / (1.0 + math.exp(reference - t)) - s * factor.solve_host(load))
+    return 0.5 * result
+
+
+def _persistence(values, adjacency) -> np.ndarray:
+    """(k, 2) heights (minimum, where it joins a lower one) of values (n,) on a graph (CSR), the lowest first; the
+    lowest minimum of a separate part: its largest value."""
+    root, lowest, found = np.full(len(values), -1, dtype=np.int64), {}, []
+
+    def top_of(v):
+        while root[v] != v:
+            root[v] = root[root[v]]
+            v = root[v]
+        return v
+    largest = {}
+    for v in np.argsort(values, kind='stable'):
+        height, around = float(values[v]), adjacency.indices[adjacency.indptr[v]:adjacency.indptr[v + 1]]
+        roots = sorted({int(top_of(w)) for w in around if root[w] >= 0}, key=lambda own: lowest[own])
+        if not roots:
+            roots, lowest[int(v)] = [int(v)], height
+        root[v] = roots[0]
+        largest[roots[0]] = height
+        for own in roots[1:]:
+            found.append((lowest.pop(own), height))
+            root[own] = roots[0]
+    return np.array(sorted(found + [(low, largest[own]) for own, low in lowest.items()]), dtype=np.float64)
+
+
+class _Basins:
+    """Watershed of values (n,) on a graph (CSR adjacency): labels (n,), the basin of every point; passes {basin: (point
+    of its way out, basin beyond, [(basin that is part of it, height where that joined), ..])}. outlets: per closed edge
+    line its points, taken as lowest; noise [J], heat (n,) k_B T [J]: what counts as a hollow (module header)."""
+
+    def __init__(self, values, adjacency, outlets, noise, heat):
+        count = len(values)
+        self.labels = np.full(count, -1, dtype=np.int64)
+        self.parent, self.lowest, self.point = [], [], []            # per basin: joined to, value, point of its minimum
+        self.parts = []                                              # per root: [(basin in it, height where it joined)]
+        self.passes, self.absorbed = {}, {}                          # absorbed: hollow -> its host
+        self.n_edges, self.n_hollows = len(outlets), 0               # n_hollows: larger than the noise
+        for number, points in enumerate(outlets):
+            self.labels[points] = self._new(-math.inf, -1)
+        start, columns = adjacency.indptr, adjacency.indices
+        inner = np.flatnonzero(self.labels < 0)
+        labels, values = self.labels, np.asarray(values, dtype=np.float64)
+        for v in inner[np.argsort(values[inner], kind='stable')]:
+            around = columns[start[v]:start[v + 1]]
+            around = around[labels[around] >= 0]
+            if not len(around):
+                labels[v] = self._new(float(values[v]), int(v))
+                continue
+            height = np.where(labels[around] < self.n_edges, -math.inf, values[around])
+            order = around[np.argsort(height, kind='stable')]
+            labels[v] = labels[order[0]]
+            near = labels[order]
+            if (near == near[0]).all():
+                continue
+            touching = {}                                            # root -> basin of its lowest neighbour here
+            for own in near:
+                touching.setdefault(self._root(own), int(own))
+            host, *others = sorted(touching, key=lambda root: self.lowest[root])
+            for root in others:
+                self._meet(int(v), float(values[v]), host, root, touching, noise, float(heat[v]))
+
+    def _meet(self, v, height, host, root, touching, noise, heat) -> None:
+        """The basins host and root, not deeper, join at point v."""
+        depth, edge = height - self.lowest[root], host < self.n_edges
+        if root >= self.n_edges:
+            small = noise if edge else max(noise, HOLLOW * heat if heat > 0.0 else EVEN * (height - self.lowest[host]))
+            if root not in self.passes and depth < small:
+                self.absorbed[root] = touching[host]
+                self.n_hollows += depth >= noise
+                for own, _ in self.parts[root]:
+                    self.passes.pop(own, None)
+                    self.absorbed.setdefault(own, touching[host])
+            else:
+                if root not in self.passes:
+                    self.passes[root] = (v, touching[host], list(self.parts[root]))
+                if not edge and host not in self.passes and self.lowest[root] - self.lowest[host] < small:
+                    self.passes[host] = (v, touching[root], list(self.parts[host]))
+        self.parts[host] += [(own, height) for own, _ in self.parts[root]]
+        self.parent[root] = host
+
+    def _new(self, value, point) -> int:
+        own = len(self.parent)
+        self.parent.append(own)
+        self.lowest.append(value)
+        self.point.append(point)
+        self.parts.append([(own, -math.inf)])
+        return own
+
+    def _root(self, label) -> int:
+        label = int(label)
+        while self.parent[label] != label:
+            self.parent[label] = self.parent[self.parent[label]]
+            label = self.parent[label]
+        return label
+
+    def basin(self, label) -> int:
+        """The basin a hollow belongs to (else label)."""
+        while label in self.absorbed:
+            label = self.absorbed[label]
+        return label
+
+    def joined(self, label) -> np.ndarray:
+        """Per basin: height where it joined the trap label (-inf itself, +inf never before its way out)."""
+        heights = np.full(len(self.parent), math.inf)
+        for own, height in self.passes[label][2]:
+            heights[own] = height
+        return heights
+
+
+def film_temperature(solver) -> np.ndarray:
+    """(n_dofs,) T [K] of the film: that of the solid below when a heat physics is coupled, else the typed one."""
+    entities, injected = solver.static_space.dof_entities, solver.film_heat.surface_temperature
+    if injected is None:
+        return np.full(len(entities), float(solver.helium.temperature))
+    return np.asarray(injected[entities], dtype=np.float64)
+
+
+@dataclass(eq=False)
+class _Analysis:
+    """Traps of one sense, deepest first, with the map (n_dofs,) [J] and remarks."""
+    traps: list
+    energy_map: np.ndarray
+    notes: list = field(default_factory=list)
+
+
+class VortexTraps:
+    """Module header, for one planar film solver (`solver.vortex_traps`). friction, transverse_friction None: those of
+    its vortex_motion."""
+
+    def __init__(self, solver, name, *, core_radius, friction=None, transverse_friction=None, largest_number=40):
+        if solver.vortex_traps is not None:
+            raise ValueError(f"{solver.label}: '{name}' and '{solver.vortex_traps.name}' are both a trap_table: one "
+                             'per film')
+        self.solver, self.name, self.core = solver, name, float(core_radius)
+        self._friction, self._transverse = friction, transverse_friction
+        self.largest_number = int(largest_number)
+        self._own = self._found = None         # (profile, flow), (profile, {sense: _Analysis})
+        solver.vortex_traps = self
+
+    @property
+    def label(self) -> str:
+        return f"{self.solver.label}: trap_table '{self.name}'"
+
+    def friction(self) -> tuple:
+        """(a or None when nobody gives it, a')."""
+        motion = None if self.solver.vortices is None else self.solver.vortices.motion
+        first = self._friction if self._friction is not None or motion is None else motion.friction
+        second = self._transverse if self._transverse is not None or motion is None else motion.transverse
+        return first, 0.0 if second is None else second
+
+    # ---- the film ----
+    def _flow(self) -> tuple:
+        """(FilmFlow, hole circulations (h,), thickness (n_dofs,)) of the film at rest."""
+        solver, profile = self.solver, self.solver.profile
+        if solver.vortices is not None:
+            vortices = solver.vortices
+            vortices._require_flow()
+            return (vortices.flow, CIRCULATION_QUANTUM * vortices.present.hole_quanta.astype(np.float64),
+                    vortices._rest_thickness)
+        if self._own is None or self._own[0] is not profile:
+            if self._own is not None:
+                self._own[1].release()
+            helium, thickness = solver.helium, profile.thickness
+            density = helium.density * np.asarray(helium.superfluid_fraction(thickness)) * thickness
+            edges = FilmEdges(solver.static_space, solver.label)
+            self._own = profile, FilmFlow(edges, density, solver=solver.linear_solver, name=solver.label)
+        flow = self._own[1]
+        return flow, np.zeros(len(flow.edges.holes)), profile.thickness
+
+    def analyses(self) -> dict:
+        """{0: _Analysis} when both senses see the same energy, else {1: .., -1: ..}."""
+        profile = self.solver.profile
+        if self._found is None or self._found[0] is not profile:
+            flow, circulations, thickness = self._flow()
+            senses = (1, -1) if circulations.any() else (0,)
+            self._found = profile, {sense: _Search(self, flow, circulations, thickness, sense or 1).run()
+                                    for sense in senses}
+        return self._found[1]
+
+    # ---- results ----
+    def energy_map(self) -> np.ndarray:
+        """(n_dofs,) W [J] of a counter-clockwise quantum (estimate, header "Search"); 0 on outer edges."""
+        found = self.analyses()
+        return found[1 if 1 in found else 0].energy_map
+
+    @property
+    def deepest(self) -> float:
+        """[J] barrier of the deepest trap, 0 without one."""
+        return max((trap.barrier for found in self.analyses().values() for trap in found.traps), default=0.0)
+
+    def table(self) -> tuple:
+        """(rows of COLUMNS, notes)."""
+        friction, transverse = self.friction()
+        rows, notes = [], []
+        for sense, found in self.analyses().items():
+            notes += [note for note in found.notes if note not in notes]
+            for number, trap in enumerate(found.traps, start=1):
+                heat = K_B * trap.temperature
+                law, settling = mobility(trap.mass, friction or 0.0, transverse, sense or 1), None
+                orbit = abs(law[1, 0]) * math.sqrt(np.linalg.det(trap.curvature)) / (2.0 * math.pi)
+                if friction:
+                    settling = 1.0 / float(np.linalg.eigvals(law @ trap.curvature).real.min())
+                delta, held, least, regime = trap.escape(heat, friction, transverse, sense or 1)
+                name = {0: 'either', 1: 'counter_clockwise', -1: 'clockwise'}[sense]
+                rows.append([number, name, *map(float, trap.place), trap.thickness, trap.temperature,
+                             trap.barrier, None if heat == 0.0 else trap.barrier / heat, trap.way_out,
+                             *map(float, trap.outlet), orbit,
+                             trap.steepest / (CIRCULATION_QUANTUM * trap.mass), settling, delta, held, least, regime])
+        if not rows:
+            notes.append('the film holds no trap: nowhere does the energy of a vortex have a minimum (it falls '
+                         'towards every edge: a dip of the thickness must outdo that pull)')
+        if rows and friction is None:
+            notes.append('no times: nobody gives the mutual friction (friction here or in a vortex_motion)')
+        return rows, notes
+
+
+class _Search:
+    """The traps of one sense."""
+
+    def __init__(self, owner, flow, circulations, thickness, sense):
+        self.owner, self.flow, self.circulations, self.sense = owner, flow, circulations, sense
+        self.thickness, self.core, self.space, self.edges = thickness, owner.core, flow.space, flow.edges
+        self.sizes, self.temperature = owner.solver.element_sizes, film_temperature(owner.solver)
+        self.adjacency = flow.space.from_data(np.ones(flow.space.pattern.nnz))
+        empty = flow.solve(np.empty((0, 2)), np.empty(0), circulations)
+        self.still, self.streams = empty.energy(self.core), empty.rest
+        self.unit = CIRCULATION_QUANTUM ** 2 / (4.0 * math.pi)       # e0
+        self.notes = []
+
+    def exact(self, place) -> tuple | None:
+        """(W [J], grad W (2,) [J/m], D, thickness, element size) of the vortex at place (2,); None off the film."""
+        found = self.flow.solve(place[None], [self.sense], self.circulations)
+        if found is None:
+            return None
+        mass = float(self.flow.at_points(found.elements, found.reference)[0][0])
+        slope = CIRCULATION_QUANTUM * self.sense * mass * turned(found.vortex_velocities(self.core)[0])
+        thickness = float(self.flow.interpolate(self.thickness, found.elements, found.reference)[0])
+        return found.energy(self.core) - self.still, slope, mass, thickness, float(self.sizes[found.elements[0]])
+
+    # ---- map ----
+    def _estimate(self) -> tuple:
+        """(W (n_dofs,), size of basins that are ripples of the mesh [J])."""
+        flow, space, edges = self.flow, self.space, self.edges
+        mass, measure, part = flow.mass_thickness, space.load(1.0), space.component_of_dof
+        mean = (space.component_sums(mass * measure) / space.component_sums(measure))[part]
+        away, _, loop, bend = edges.nearest(space.dof_points)
+        radius = np.maximum(away * np.maximum(2.0 - bend * away, 0.0), self.core)
+        curved = np.bincount(loop, bend != 0.0, minlength=edges.n_loops) > 0.0
+        for index in np.flatnonzero((bend == 0.0) & curved[loop]):     # as far from a whole arc: no nearest place
+            around = self.adjacency.indices[self.adjacency.indptr[index]:self.adjacency.indptr[index + 1]]
+            radius[index] = min(radius[index], radius[around[bend[around] != 0.0]].max(initial=0.0) or math.inf)
+        change = mass - mean
+        values = self.unit * mean * np.log(radius / self.core) - CIRCULATION_QUANTUM * self.sense * self.streams
+        ripple = 0.0
+        if not flow.uniform:
+            pattern = self.unit * ((math.log(2.0 / self.core) - _EULER) * change
+                                   - half_log_laplacian(space, change, float(self.sizes.min())))
+            values, ripple = values + pattern, NOISE[0] * float(np.ptp(pattern))
+        values += self._correction(values)
+        for number, dofs in enumerate(edges.dofs):
+            hole = edges.hole_of_loop[number]
+            values[dofs] = 0.0
+            if hole >= 0:                      # the quantum joins the current of the hole
+                joined = self.circulations.copy()
+                joined[hole] += CIRCULATION_QUANTUM * self.sense
+                values[dofs] = flow.solve(np.empty((0, 2)), np.empty(0), joined).energy(self.core) - self.still
+        return values, max(ripple, NOISE[1] * self.unit * float(mean.max()))
+
+    def _correction(self, values) -> np.ndarray:
+        """Exact - estimate at SAMPLES points well inside, as a membrane between them."""
+        import scipy.sparse
+        from ...solvers.sparse_direct import SparseDirectSolver
+        space, points = self.space, self.space.dof_points
+        size = math.sqrt(space.area / SAMPLES)
+        inside = np.ones(space.n_dofs, dtype=bool)
+        inside[np.concatenate(self.edges.dofs)] = False
+        inside = np.flatnonzero(inside)
+        cells = np.floor(points[inside] / size).astype(np.int64)
+        off = np.abs(points[inside] / size - cells - 0.5).max(axis=1)
+        order = np.lexsort((off, cells[:, 1], cells[:, 0]))
+        first = np.ones(len(order), dtype=bool)
+        first[1:] = (np.diff(cells[order], axis=0) != 0).any(axis=1)
+        chosen = inside[order[first]]
+        errors, weights = np.zeros(space.n_dofs), np.zeros(space.n_dofs)
+        for index in chosen:
+            found = self.exact(points[index])
+            if found is not None:
+                errors[index], weights[index] = found[0] - values[index], 10.0
+        matrix = (space.stiffness(1.0) + scipy.sparse.diags(weights)).tocsr()
+        parts = np.bincount(space.component_of_dof, weights, minlength=space.n_components)
+        if not (parts > 0.0).all():            # a part of the film without an inner point holds no vortex
+            matrix = matrix + scipy.sparse.diags(np.where(parts[space.component_of_dof] > 0.0, 0.0, 1.0))
+        factor = SparseDirectSolver(backend='cpu').factorize_host(matrix.tocsr(), real=True, symmetric=True,
+                                                                  positive_definite=True)
+        return factor.solve_host(weights * errors)
+
+    # ---- exact places ----
+    def _curvature(self, place, size, length) -> np.ndarray | None:
+        step, columns = max(DIFFERENCE[0] * size, DIFFERENCE[1] * length), []
+        for axis in np.eye(2):
+            ahead, behind = self.exact(place + step * axis), self.exact(place - step * axis)
+            if ahead is None or behind is None:
+                return None
+            columns.append((ahead[1] - behind[1]) / (2.0 * step))
+        matrix = np.array(columns)
+        return 0.5 * (matrix + matrix.T)
+
+    def _stationary(self, start, saddle, away) -> tuple | None:
+        """(place, exact(place), curvature) of the minimum or the pass near start; None when there is none. away: [m]
+        between them."""
+        place, curvature = np.array(start, dtype=np.float64), None
+        for count in range(NEWTON_STEPS):
+            found = self.exact(place)
+            if found is None:
+                return None
+            size = found[4]
+            if count % 4 == 0:
+                curvature = self._curvature(place, size, away)
+                if curvature is None:
+                    return None
+            values, vectors = np.linalg.eigh(curvature)
+            stiff = np.maximum(np.abs(values), SOFT * np.abs(values).max()) * (np.array([-1.0, 1.0]) if saddle else 1.0)
+            step = -vectors @ ((vectors.T @ found[1]) / stiff)
+            length = float(np.linalg.norm(step))
+            place = place + step * min(1.0, size / length if length else 1.0)
+            if length < NEWTON_ERROR * size:
+                break
+        found, curvature = self.exact(place), self._curvature(place, size, away)
+        if found is None or curvature is None:
+            return None
+        values = np.linalg.eigvalsh(curvature)
+        if saddle:                             # not a maximum, which falls to all sides
+            return (place, found, curvature) if values[0] < 0.0 and values[1] >= LEVEL * values[0] else None
+        return (place, found, curvature) if values[0] > 0.0 else None
+
+    def _orbits(self, values, basins, label, level) -> tuple:
+        """(heights below the pass, I) on the map: int |grad W| dl along the lines of equal energy in a basin."""
+        dofs = self.space.element_dofs
+        pieces = np.concatenate([dofs[:, list(own)] for own in _PIECES[dofs.shape[1]]])
+        joined, height = basins.joined(label)[basins.labels[pieces]], values[pieces]
+        kept = ((joined < level) & (height < level)).any(axis=1)
+        pieces, joined = pieces[kept], joined[kept].min(axis=1)
+        points, height = self.space.dof_points[pieces], values[pieces]
+        first, second = points[:, 1] - points[:, 0], points[:, 2] - points[:, 0]
+        double = first[:, 0] * second[:, 1] - first[:, 1] * second[:, 0]
+        rise = height[:, 1:] - height[:, :1]
+        slope = np.hypot(second[:, 1] * rise[:, 0] - first[:, 1] * rise[:, 1],
+                         first[:, 0] * rise[:, 1] - second[:, 0] * rise[:, 0]) / np.abs(double)
+        depth = level - float(values[basins.point[label]])
+        below, integrals = depth * np.concatenate([[0.0], np.geomspace(0.01, 0.9, 12)]), []
+        for own_level in level - below:
+            under = height < own_level
+            mixed = np.flatnonzero(under.any(axis=1) & ~under.all(axis=1) & (joined < own_level))
+            odd = np.where(under[mixed].sum(axis=1) == 1, under[mixed].argmax(axis=1), (~under[mixed]).argmax(axis=1))
+            crossings = []
+            for turn in (1, 2):
+                other = (odd + turn) % 3
+                a, b = height[mixed, odd], height[mixed, other]
+                share = ((own_level - a) / (b - a))[:, None]
+                crossings.append((1.0 - share) * points[mixed, odd] + share * points[mixed, other])
+            integrals.append(float((slope[mixed] * np.linalg.norm(crossings[1] - crossings[0], axis=1)).sum()))
+        integrals = np.array(integrals)
+        return (below, integrals) if (integrals > 0.0).all() else ()
+
+    def _rim(self, values, basins, label) -> np.ndarray:
+        """`_persistence` of the energy along the rim of a basin, less the lowest pass."""
+        inside = (basins.joined(label) < math.inf)[basins.labels]
+        rows, columns = np.repeat(np.arange(len(values)), np.diff(self.adjacency.indptr)), self.adjacency.indices
+        across = inside[rows] & ~inside[columns]
+        beyond = np.full(len(values), math.inf)
+        np.minimum.at(beyond, rows[across], values[columns[across]])
+        rim = np.flatnonzero(np.isfinite(beyond))
+        walls = _persistence(np.maximum(values[rim], beyond[rim]), self.adjacency[rim][:, rim])
+        return walls - walls[0, 0]
+
+    def _hollows(self, values, basins, label, level) -> tuple:
+        """Trap.hollows on the map; () for a basin in one piece."""
+        joined = basins.joined(label)[basins.labels]
+        if len(basins.passes[label][2]) == 1:
+            return ()
+        inside = np.flatnonzero((joined < level) & (values < level))
+        return (values[inside] - float(values[basins.point[label]]), self.space.load(1.0)[inside],
+                joined[inside] == -math.inf)
+
+    # ---- all together ----
+    def run(self) -> _Analysis:
+        values, noise = self._estimate()
+        edges = self.edges
+        basins = _Basins(values, self.adjacency, edges.dofs, noise, K_B * self.temperature)
+        labels = list(basins.passes)
+        if basins.n_hollows:
+            self.notes.append(f'{basins.n_hollows} hollow(s) too shallow to be a trap of their own (about 1 k_B T; at '
+                              '0 K 5 % of the trap they lie in) count as part of a deeper trap')
+        labels.sort(key=lambda label: basins.lowest[label] - values[basins.passes[label][0]])
+        limit = self.owner.largest_number
+        if len(labels) > limit:
+            self.notes.append(f'{len(labels)} traps found, only the {limit} deepest are listed (largest_number)')
+            labels = labels[:limit]
+        found, names, lost = [], {}, dict.fromkeys(('minimum', 'pass', 'place of its own'), 0)
+        for label in labels:
+            trap = self._trap(values, basins, label)
+            if isinstance(trap, Trap) and any(np.linalg.norm(trap.place - other.place) < 0.5 * trap.size
+                                              for other in found):
+                trap = 'place of its own'
+            if not isinstance(trap, Trap):
+                lost[trap] += 1
+                continue
+            names[label] = trap
+            found.append(trap)
+        if any(lost.values()):
+            self.notes.append(f"{sum(lost.values())} shallow minimum(s) of the map left out: exact solves find no "
+                              + ', '.join(f'{name} ({count})' for name, count in lost.items() if count))
+        found.sort(key=lambda trap: -trap.barrier)
+        for label, trap in names.items():
+            partner = basins.basin(basins.passes[label][1])
+            if partner < edges.n_loops:
+                hole = int(edges.hole_of_loop[partner])
+                trap.way_out = f'hole {hole + 1}' if hole >= 0 else 'outer_edge'
+            else:
+                trap.way_out = f'trap {found.index(names[partner]) + 1}' if partner in names else 'other_trap'
+        self._warn(found)
+        return _Analysis(found, values, self.notes)
+
+    def _trap(self, values, basins, label) -> Trap | str:
+        """The refined trap, or what the exact solves do not find."""
+        points, start = self.space.dof_points, basins.passes[label][0]
+        distance = float(np.linalg.norm(points[start] - points[basins.point[label]]))
+        low = self._stationary(points[basins.point[label]], False, distance)
+        if low is None:
+            return 'minimum'
+        place, (energy, _, mass, thickness, size), curvature = low
+        trap = Trap(place, energy, curvature, mass, thickness, size)
+        found = self.flow.solve(place[None], [self.sense], self.circulations)
+        trap.temperature = float(self.flow.interpolate(self.temperature, found.elements, found.reference)[0])
+        high = self._stationary(points[start], True, distance)
+        if high is None or high[1][0] <= energy:
+            return 'pass'
+        trap.outlet, trap.barrier, trap.outlet_curvature = high[0], float(high[1][0] - energy), high[2]
+        away = trap.outlet - place
+        along = away / np.linalg.norm(away)
+        slopes = np.array([0.0] + [float(self.exact(place + share * away)[1] @ along)
+                                   for share in np.arange(1, ESCAPE_SAMPLES + 1) / (ESCAPE_SAMPLES + 1.0)] + [0.0])
+        top = int(np.argmax(slopes))
+        before, middle, after = slopes[max(top - 1, 0)], slopes[top], slopes[min(top + 1, len(slopes) - 1)]
+        bend = before - 2.0 * middle + after
+        trap.steepest = float(middle - (after - before) ** 2 / (8.0 * bend) if bend < 0.0 else middle)
+        level = float(values[start])
+        trap.orbits = self._orbits(values, basins, label, level)
+        trap.hollows = self._hollows(values, basins, label, level)
+        trap.walls = self._rim(values, basins, label)
+        # two points of one element on both sides of the crest lie up to half an element from it
+        trap.blur = abs(float(np.linalg.eigvalsh(trap.outlet_curvature)[0])) * high[1][4] ** 2 / 8.0
+        return trap
+
+    def _warn(self, traps) -> None:
+        solver, texts = self.owner.solver, []
+        coarse = [trap for trap in traps if trap.distance < FEW_ELEMENTS * trap.size]
+        if coarse:
+            texts.append(f'{len(coarse)} trap(s) are less than {FEW_ELEMENTS:g} mesh elements wide (from the minimum '
+                         f'to the pass {coarse[0].distance:.3g} m): refine the mesh there')
+        small = [trap for trap in traps if trap.distance < FEW_THICKNESSES * trap.thickness]
+        if small:
+            texts.append(f'{len(small)} trap(s) are narrower than {FEW_THICKNESSES:g} film thicknesses, where the film '
+                         'equation does not hold')
+        self.notes += texts
+        for text in texts:
+            solver.warn_once(text, f'{self.owner.label}: {text}')

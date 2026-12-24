@@ -38,6 +38,9 @@ def film_field_infos(axes, wave_study=False) -> dict:
                            cmap='viridis'))
     infos.append(FieldInfo('film_velocity_return', 'Speed of the superflow that feeds the evaporation', unit='m/s',
                            cmap='viridis'))
+    if tuple(axes) == ('x', 'y'):              # flat films
+        infos.append(FieldInfo('vortex_energy', 'Energy of one vortex placed there (needs a trap_table)', unit='J',
+                               cmap='viridis'))
     return {info.name: info for info in infos}
 
 

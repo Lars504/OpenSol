@@ -232,6 +232,7 @@ class SuperfluidFilmBase(PhysicsSolver):
         self.time_participants = {}            # name -> object that moves with the film (module header)
         self._background = None                # (feature, f) of set_background_velocity
         self.vortices = None                   # vortices.FilmVortices, made by the first vortex feature
+        self.vortex_traps = None               # vortex_traps.VortexTraps of a trap_table feature
         self.optomechanical_couplings = []     # filled by a feature of that name; studies and tables read it
         self.solid_name = self.solid_physics = None      # solid whose vibrations move the wall (follow_solid), its solver
         self.solid_modes = self.wall_motion = None       # wall_motion.SolidModes of this study, WallMotion of the present film
@@ -429,6 +430,8 @@ class SuperfluidFilmBase(PhysicsSolver):
         if table is not None:
             values.update({name: table[name] for name in shifts})
         values.update(self.helium_amounts)
+        if self.vortex_traps is not None:
+            values['trap_depth'] = self.vortex_traps.deepest
         if self.time_stepper is not None:
             values.update(self.time_stepper.scalars(self))
         return values
@@ -1312,6 +1315,9 @@ class SuperfluidFilmBase(PhysicsSolver):
             if self.time_stepper is not None and self.shown is not None:
                 return self.time_stepper.thickness
             return np.zeros(self.static_space.n_dofs) if self._profile is None else self._profile.thickness
+        if component == 'vortex_energy':                  # 0 without a trap_table
+            traps = None if self._profile is None else self.vortex_traps
+            return np.zeros(self.static_space.n_dofs) if traps is None else traps.energy_map()
         if self.shown is None:
             return np.zeros(self.static_space.n_dofs)
         name, part = component.rsplit('_', 1)
