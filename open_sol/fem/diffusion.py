@@ -436,7 +436,6 @@ class FEMDiffusionSystemCommon:
             diagonal += nodal_capacity
         return consistent, diagonal
 
-    # ---- infinite elements ----
     # ---- drives linear in an element (corner_fields; vector (n_elements, d + 1, d) at its corners) ----
     def _solved_map(self) -> tuple:
         """(dof map of the last assembly, u in its numbering, its mesh elements, the map's full-numbering ids)."""
@@ -498,6 +497,7 @@ class FEMDiffusionSystemCommon:
         return self._full_load(corner_fields.carried_load(dofs, u, offset, vector, elements, self._drive_degree(),
                                                           self._ring_weighted(), hats, released), ids)
 
+    # ---- infinite elements ----
     def set_infinite_elements(self, mapping) -> np.ndarray:
         """Make `mapping` (fem.infinite_elements.InfiniteElementMap of this mesh) the infinite-element layer: its
         stiffness integrates over the mapped exterior (`stretch`), its outer surface and the elements beyond it

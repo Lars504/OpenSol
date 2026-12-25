@@ -10,43 +10,43 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/circuit/: lines 124-137
 - open_sol/core/: lines 139-214
 - open_sol/coupling/: lines 216-292
-- open_sol/fem/: lines 294-405
-- open_sol/gui/: lines 407-443
-- open_sol/io/: lines 445-453
-- open_sol/laser/: lines 455-462
-- open_sol/materials/: lines 464-532
-- open_sol/mesh_study/: lines 534-544
-- open_sol/model/: lines 546-682
-- open_sol/photonic_circuit/: lines 684-703
-- open_sol/photonic_link/: lines 705-719
-- open_sol/physics/: lines 721-725
-- open_sol/physics/acoustics/: lines 727-780
-- open_sol/physics/ale/: lines 782-788
-- open_sol/physics/em/: lines 790-932
-- open_sol/physics/em/solvers/: lines 934-958
-- open_sol/physics/em3d/: lines 960-1054
-- open_sol/physics/eme/: lines 1056-1077
-- open_sol/physics/fluid/: lines 1079-1110
-- open_sol/physics/heat/: lines 1112-1155
-- open_sol/physics/magnetic/: lines 1157-1322
-- open_sol/physics/mechanics/: lines 1324-1596
-- open_sol/physics/membrane/: lines 1598-1624
-- open_sol/physics/migration/: lines 1626-1634
-- open_sol/physics/moisture/: lines 1636-1644
-- open_sol/physics/nlfd/: lines 1646-1679
-- open_sol/physics/particles/: lines 1681-1689
-- open_sol/physics/pde/: lines 1691-1703
-- open_sol/physics/potential/: lines 1705-1797
-- open_sol/physics/semiconductor/: lines 1799-1871
-- open_sol/physics/species/: lines 1873-1882
-- open_sol/physics/superfluid/: lines 1884-1953
-- open_sol/quantum/: lines 1955-1967
-- open_sol/quantum_well/: lines 1969-1976
-- open_sol/rcwa/: lines 1978-1987
-- open_sol/solvers/: lines 1989-2011
-- open_sol/thin_film/: lines 2013-2019
-- open_sol/viz/: lines 2021-2039
-- open_sol/web/: lines 2041-2078
+- open_sol/fem/: lines 294-406
+- open_sol/gui/: lines 408-444
+- open_sol/io/: lines 446-454
+- open_sol/laser/: lines 456-463
+- open_sol/materials/: lines 465-533
+- open_sol/mesh_study/: lines 535-545
+- open_sol/model/: lines 547-683
+- open_sol/photonic_circuit/: lines 685-704
+- open_sol/photonic_link/: lines 706-720
+- open_sol/physics/: lines 722-726
+- open_sol/physics/acoustics/: lines 728-781
+- open_sol/physics/ale/: lines 783-789
+- open_sol/physics/em/: lines 791-933
+- open_sol/physics/em/solvers/: lines 935-959
+- open_sol/physics/em3d/: lines 961-1055
+- open_sol/physics/eme/: lines 1057-1078
+- open_sol/physics/fluid/: lines 1080-1111
+- open_sol/physics/heat/: lines 1113-1156
+- open_sol/physics/magnetic/: lines 1158-1323
+- open_sol/physics/mechanics/: lines 1325-1597
+- open_sol/physics/membrane/: lines 1599-1625
+- open_sol/physics/migration/: lines 1627-1635
+- open_sol/physics/moisture/: lines 1637-1645
+- open_sol/physics/nlfd/: lines 1647-1680
+- open_sol/physics/particles/: lines 1682-1690
+- open_sol/physics/pde/: lines 1692-1704
+- open_sol/physics/potential/: lines 1706-1798
+- open_sol/physics/semiconductor/: lines 1800-1872
+- open_sol/physics/species/: lines 1874-1883
+- open_sol/physics/superfluid/: lines 1885-1954
+- open_sol/quantum/: lines 1956-1968
+- open_sol/quantum_well/: lines 1970-1977
+- open_sol/rcwa/: lines 1979-1988
+- open_sol/solvers/: lines 1990-2012
+- open_sol/thin_film/: lines 2014-2020
+- open_sol/viz/: lines 2022-2040
+- open_sol/web/: lines 2042-2079
 
 ## open_sol/
 
@@ -303,6 +303,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `bem_regions.py`: Piecewise-homogeneous dielectrics around conductors by Laplace boundary elements, without a volume mesh of the fields: the skeleton of flat panels between the regions of a triangle (planar or axisymmetric (r, z)) or tetrahedron mesh ...
 - `boundary_layers.py`: Graded boundary layers of the built-in triangle mesher: stretched element rows along chosen PSLG segments (object sides, window sides), built before the Delaunay refinement as fixed nodes offset from the side by the layer heights d_k = ...
 - `coefficient_pde.py`: Coefficient-form PDE building blocks on triangle and tetrahedron meshes (physics-neutral; physics/pde owns the coefficients): CoefficientSpace = Lagrange P1 / P2 space of N interleaved fields (dof N d + k) on the active elements, its ...
+- `corner_fields.py`: Element loads of vector fields that are linear in each element, given by their values at its corners (n_elements, d + 1, d): the drives between two scalar Lagrange solutions of order 2, whose gradients are linear in an element ...
 - `curved3d.py`: Curved (second-order isoparametric) tetrahedra: analytic surfaces (spheres, cylinder mantles, ruled mantles between two parallel ellipses: elliptic cylinders, cone frusta, tapered rounded corners) of the fem.gmsh3d solids, mid-edge ...
 - `cylinder_trace.py`: Non-matching tie of Nedelec dofs across a cylinder: CylinderTrace (degree 1), the triangulated cylinder surface unrolled to (angle, height), gives for a copy of itself turned by any angle the line integrals of the fixed side's tangential ...
 - `diffusion.py`: FEM scalar diffusion on triangle meshes: -div(C grad u) + a u (+ c du/dt) = f by Lagrange P1 / P2 on the conducting window elements
@@ -330,7 +331,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `harmonic.py`: Complex scalar harmonic FEM on triangle meshes: ScalarHarmonicSystem solves -div(a grad u) + (b + j omega c - omega^2 m) u = f by Lagrange P1 / P2 on an element selection, planar or axisymmetric (r, z), with a fem.pml ring, Dirichlet / ...
 - `harmonic3d.py`: Complex scalar harmonic FEM on tetrahedron meshes: ScalarHarmonicSystem3D, the fem.harmonic system -div(a grad u) + (b + j omega c - omega^2 m) u = f by Lagrange P1 / P2 on an element selection, with a fem.pml shell, Dirichlet / Neumann / ...
 - `harmonic_resonances.py`: Physics-neutral complex resonances of a harmonic FEM pencil K u = omega^2 M u: shift-invert ARPACK about a target frequency [Hz] (solvers.arpack_shift_invert), PML modes dropped by their energy share outside the window, an optional region ...
-- `indicators.py`: Error indicators on triangle meshes: eta^2 per element of a scalar Lagrange solution (element residual + Kelly edge jumps of the normal flux C grad u . n, energy-norm weighted, P1 / P2) and the edge sampling of both sides of an edge that ...
+- `indicators.py`: Error indicators on triangle and tetrahedron meshes: eta^2 per element of a scalar Lagrange solution (element residual + Kelly facet jumps of the normal flux C grad u . n, energy-norm weighted, P1 / P2) and the edge sampling of both sides ...
 - `indicators3d.py`: Both sides of tetrahedron faces for the face-jump error indicators (the 3D twin of indicators.EdgeSides): face_sides pairs the elements beside mesh faces and samples points, weights and unit normals, lagrange_on_faces evaluates a vector ...
 - `infinite_elements.py`: Infinite-element coordinate maps (physics-neutral): InfiniteElementMap stretches a layer of elements around the modelled region onto the unbounded exterior by the rational depth map s -> s P / (P - s) (Cartesian per axis, cylindrical about ...
 - `interface_layers.py`: Interface layers on element meshes: thin resistive / dielectric films and contact resistances as a jump of a scalar Lagrange unknown across interior facets (edges on triangles, faces on tetrahedra). split_interface groups the elements ...
