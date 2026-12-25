@@ -25,6 +25,11 @@ vibrating wall: matrices for linear.LinearFilm.add_background_flow, on outlines 
 #   F = R [(tr J) v0 - J . v0 - J^T . v0]   (G: grad psi leaves the tangent part of J . v0),
 #   U_i . (F[U_j] + R (v0 . grad) U_j) = R U_i . [(tr J) v0 - J^T . v0 + n (n . J . v0)]:
 # the wall that tilts along the flow stays. G, E and W are real, the pencil is complex.
+# Quadrature. v0 ~ 1 / distance next to a vortex is summed with the points of the film's elements, wherever the vortex
+# lies in its element; the core of 0.2 elements (vortices.py) bounds it. Against triangles that shrink to the vortex, 6
+# to 13 elements per radius of a disk: W to 1.5e-3 for a wall that stretches in its plane (all force on the vortex),
+# G, E and W together to 1e-4 of the splitting of a pair half film, half solid, 5e-4 of one 99.8 % solid. N, as on a
+# solid at rest, to 1.2e-3 (7e-4 at 13 elements): the elements halved for the flow alone do not serve here.
 #
 # Outline of order m, u = (U_r, U_z, j U_phi) exp(-j m phi) (wall_motion.py), v0 = v e_phi, t the tangent,
 # a = t . dU/ds, b = (U_r + m U_phi) / r, U_s = t . U:

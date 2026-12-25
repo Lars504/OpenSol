@@ -1,4 +1,4 @@
-"""The vortex features of the 3D superfluid film type: vortices and persistent currents on the surface of a solid at rest,
+"""The vortex features of the 3D superfluid film type: vortices and persistent currents on the surface of a solid,
 their tables and the splitting of the waves that run with and against the flow."""
 # Runtime: vortices_surface.SurfaceVortices. The features have the names of their planar relatives (definition_vortices), whose
 # refusals by other topics (filled volumes, corner helium, mode_nonlinearity) therefore hold here too.
@@ -7,9 +7,10 @@ from ...core.mirror import mirror_faces
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, FeatureType, Issue, Param,
                              feature_path)
 from .definition_common import FILM_TEMPERATURE_FEATURE, SOLID_COLUMNS, SURFACE_TYPE_NAME, enabled
-from .definition_vortices import (_CORE_RADIUS, CURRENT_FEATURE, FLOW_TABLE_FEATURE, SPLITTING_FEATURE, VORTEX_FEATURE,
-                                  VORTEX_TABLE_FEATURE, _apply_hole_current, _apply_splitting, _apply_table, _hole_marks_text,
-                                  _require_solved, _table, _validate_quantum_number, _validate_splitting, _vortices)
+from .definition_vortices import (_CORE_RADIUS, _ON_A_SOLID, CURRENT_FEATURE, FLOW_TABLE_FEATURE, SPLITTING_FEATURE,
+                                  VORTEX_FEATURE, VORTEX_TABLE_FEATURE, _apply_hole_current, _apply_splitting,
+                                  _apply_table, _hole_marks_text, _require_solved, _table, _validate_quantum_number,
+                                  _validate_splitting, _vortices)
 from .definition_vortices import _splitting_result as _planar_splitting_result
 
 STUDIES_WITH_FLOW = (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY)
@@ -106,14 +107,14 @@ SURFACE_FEATURES = (
                            'nearest point of the film is taken).',
                       tip='Where the vortices sit, as x, y, z on the surface.')),
         summary='Whirls in the film: the helium circles around each of them with a fixed, quantised strength.',
-        description='One quantised vortex at every position, on a solid at rest. Flow along the surface, around edges and corners: '
+        description='One quantised vortex at every position. Flow along the surface, around edges and corners: '
                     'rho_s h v0 = n x grad psi, div(grad psi / (rho_s h)) = kappa sum n_i delta_i. On a closed film (a coated '
                     'sphere) the quanta must add up to 0: a vortex on top needs one of the opposite sign, e.g. -1 below, or a '
                     'post without film (uncoated_solid), around which the flow then runs. Mesh for the waves only: for the flow '
                     'the elements near a vortex are halved until its edge, corner or the far side of a thin plate is resolved. '
                     'Within 0.2 element sizes of a vortex the liquid turns like a solid body. Vortices do not move. Refused: '
                     'runs in time, optomechanics studies, mirror planes, film_temperature, evaporation, filled_volume, '
-                    'corner_helium, a vibrating solid.',
+                    f'corner_helium. {_ON_A_SOLID}',
         apply=_apply_vortex, validate=_validate_vortex, grids=_GRIDS),
     FeatureType(
         CURRENT_FEATURE, 'Persistent current', 'domain_condition', 'domain', min_entities=0, max_entities=1,
@@ -132,7 +133,8 @@ SURFACE_FEATURES = (
                     'marks the edge it touches all along, else its centre. Lines without this feature carry 0, except that what '
                     'comes in must go out: the currents around all edges of a film part add up to its vortices, and the '
                     'longest edge that is not named takes the rest (the only edge: the vortices alone decide). Around the wall '
-                    'of a through-hole with vortices beside it the line counts: vortex_table lists all lines and their quanta.',
+                    'of a through-hole with vortices beside it the line counts: vortex_table lists all lines and their '
+                    f'quanta. {_ON_A_SOLID}',
         apply=_apply_hole_current, validate=_validate_current, grids=_GRIDS),
     FeatureType(
         SPLITTING_FEATURE, 'Splitting of the waves', 'monitor', None, result_kind='table',
@@ -145,8 +147,10 @@ SURFACE_FEATURES = (
                     'of a body or mesh that is not round, part of both totals. axis_x, _y, _z: axis about which the two '
                     'waves run; > 0: the wave that is counter-clockwise seen from the tip of the axis is faster. No axis (waves '
                     'around the arm of a ring): > 0 where the wave that runs with a positive quantum of the first source is '
-                    'faster. A vortex of a closed film counts alone with its return flow spread over the surface. Costs one '
-                    'more resonance solve.',
+                    'faster. A vortex of a closed film counts alone with its return flow spread over the surface. On a '
+                    'vibrating solid the rows are pairs of joint modes, with solid_share (energy of the solid / total) '
+                    'of the pair without flow. Pairs that the flow splits by less than 0.001 of the largest have no '
+                    'row. Costs one more resonance solve.',
         apply=_apply_splitting, result=_splitting_result, validate=_validate_splitting, grids=_GRIDS),
     FeatureType(
         VORTEX_TABLE_FEATURE, 'Vortex table', 'monitor', None, params=(_CORE_RADIUS,), result_kind='table',

@@ -189,9 +189,12 @@ objects and every registration point are in the header of `solver.py`. Here is o
   term with v or a force, else false damping appears. An energy of a mode with a flow needs the parts of N and G
   (`modes._mode`).
 - On faces in 3D the same matrices are real and the pencil complex. `velocity` must be tangent to the mesh elements, not
-  to the ideal surface (else refused), as n x grad_s psi is. W on a vortex converges with the element size only, where
-  the vortex lies inside an element and the wall moves there: put a mesh node on it.
-- Joint splittings near a crossing follow the detuning: 0.5 pm of a 6.4 nm film change them by 0.2 %.
+  to the ideal surface (else refused), as n x grad_s psi is.
+- Pairs of joint modes in 3D (`vortices_surface`): the sense comes from a pattern that turns with film and solid
+  (`_solid_turns`), never from a rigid turn put into `wall_flow` (that is helium that turns over a solid at rest).
+  Near a crossing the flow couples the two groups of joint modes as strongly as the partners within one.
+- Joint splittings near a crossing follow the detuning: 0.5 pm of a 6.4 nm film change them by 0.2 %. Between two meshes
+  or types compare them at one solid_share, tuned with the film thickness.
 - A dark joint mode is a difference of two numbers (film, solid) and has the errors of both.
 
 ## Pictures (`film_view`; print and page: viz sub file)
@@ -203,10 +206,10 @@ objects and every registration point are in the header of `solver.py`. Here is o
 
 ## Not built (seams)
 - Vibrating solid: drives and driven responses (with a flow chi_xy - chi_yx), a flow with film temperature, full holes,
-  corners or light, vortices off the axis, flow on 3D bodies (`wall_flow` knows them, the coupling refuses them),
-  counter-propagating light, damping or temperature of the film with full holes, normal or compressible helium in
-  holes, change of the attraction by bending, joint modes at 0 Hz, bath temperature from a heat physics, a solid
-  deformed by the light under the film, planar and 1D films.
+  corners, light or mirror planes, vortices that move against the wall, counter-propagating light, damping or
+  temperature of the film with full holes, normal or compressible helium in holes, change of the attraction by
+  bending, joint modes at 0 Hz, bath temperature from a heat physics, a solid deformed by the light under the film,
+  planar and 1D films.
 - Inner corners: vortices, runs in time, `mode_nonlinearity`; own evaporation and heat to the wall; a strain that
   opens the corner; light solved again with this helium; corners between a coated and a bare face; planar and 1D
   films; the way of the flow through the fillet, r^3 pieces where lines meet.
@@ -235,10 +238,10 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Convex edges: corners where three creases meet, walls that change the angle of an edge as they vibrate, 45 degree
   chamfers on 3D meshes of flat facets (`convex_edges`).
 - Vortices: 1D films, single ones off the axis of an outline (only their mean flow), motion, pins and clusters on 3D
-  faces, there also a flow with mirror planes, film temperature or a vibrating solid; pins on outlines, pairs that
-  appear inside the film, creep by heat, damping of waves by held vortices (`shaking_loss` reports it), sound of a
-  moving vortex (`capture_loss` stands for it at a site), a generator of random sites, the 1 / r^2 tail of a thick
-  disk smaller than the mesh.
+  faces, there also a flow with mirror planes or film temperature; pins on outlines, pairs that appear inside the
+  film, creep by heat, damping of waves by held vortices (`shaking_loss` reports it), sound of a moving vortex
+  (`capture_loss` stands for it at a site), a generator of random sites, the 1 / r^2 tail of a thick disk smaller
+  than the mesh.
 - Finite heights: order m >= 1 in time (use the planar type), odd symmetry at a `held_edge` (it acts as a reservoir),
   shifts between two waves (cross-Kerr) or with damping or flow, a dry spot that opens and closes, moving contact
   lines.
