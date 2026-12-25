@@ -43,7 +43,7 @@ S. Forstner et al., New J. Phys. 21, 053029 (2019)). Host numpy, scipy inside fu
 # depends on the profile of the mode and on r_v, vanishes for a vortex at the edge, falls as 1 / area, and adds up over the
 # vortices).
 #
-# On a vibrating wall (outlines) the modes are the joint ones, x = ((phi^, v^), (eta, a)), K0 and the scaling those of
+# On a vibrating wall the modes are the joint ones, x = ((phi^, v^), (eta, a)), K0 and the scaling those of
 # film and solid, and the flow changes K and the capacity B (wall_flow.py): x_a^H (K1 - omega B1) x_b with P = eta^H N
 # phi^ + a^H G phi^ and x_a^H B1 x_b = j (T - T^H), T_ab = eta_a^H E a_b - a_a^H W a_b / 2.
 #
@@ -800,11 +800,13 @@ class FilmVortices:
         weights = 1.0 / np.array([4.0 * mode.total_energy for mode in modes])                   # 1 / x^H K0 x
         scale = np.sqrt(omega * weights)
 
-        def coupling(velocity):
+        def scaled(product):
             """sqrt(omega_a omega_b) x_a^H K1 x_b in the scaled basis [rad/s]."""
-            product = (eta.conj().T @ (self._coupling_matrix(rest, velocity) @ phi) if rest.wall is None else
-                       self._wall_coupling(rest, velocity, phi, eta, omega))
             return 1j * (product - product.conj().T) * scale[:, None] * scale
+
+        def coupling(velocity):
+            return scaled(self._film_coupling(rest, velocity, phi, eta) if rest.wall is None else
+                          self._wall_coupling(rest, velocity, phi, eta, omega))
         total = coupling(self.velocity(rest.space))
         sources, parts = [], []
         for source, velocity in self.single_flows():
@@ -814,7 +816,9 @@ class FilmVortices:
         if self.outline:
             return self._ring_rows(eigen_solve, rest, modes, weights, energies, sources, parts, total)
         rows, notes = [], []
-        turns = [coupling(flow) for flow in self._rigid_rotations(rest.space)]
+        turns = [scaled(self._film_coupling(rest, flow, phi, eta)) for flow in self._rigid_rotations(rest.space)]
+        if rest.wall is not None:
+            turns = [turn + part for turn, part in zip(turns, self._solid_turns(rest, modes))]
         least = LEAST_TURN * float(mobile_fractions(solver.helium, rest.thickness)[0].mean())
         solved = [(mode.frequency, self._shares(mode, rest, energies, weights)) for mode in eigen_solve.modes]
         levels, states = np.linalg.eigh(np.diag(omega) + total)                                  # between all modes in hand
@@ -861,6 +865,11 @@ class FilmVortices:
         paired = np.zeros(len(omega))
         for _, basis in pairs:
             paired += (basis ** 2).sum(axis=1)
+        if rows and rest.wall is not None and (paired[asked] < 0.5).any():
+            alone = np.sort(omega[asked][paired[asked] < 0.5]) / (2.0 * math.pi)
+            notes.append(f"no row for the joint waves at {', '.join(f'{value:.6g}' for value in alone)} Hz: they have "
+                         'no partner, or the flow turns them hardly at all beside the others here (modes of the solid '
+                         'that do not move the film much)')
         last = (away >= away.max() - MULTIPLET_TOLERANCE * omega) & (paired < 0.5)
         if found.cut_multiplet and last[np.argsort(away, kind='stable')[:len(eigen_solve.modes)]].any():
             notes.append('a resonance at the end of the list may have its partner beyond it, such a pair has no row: '
@@ -886,13 +895,17 @@ class FilmVortices:
                 np.concatenate([rest.restoring_matrix @ level + wall.lifted @ moved,
                                 wall.lifted.T @ level + wall.stiffness.real @ moved]))
 
+    def _film_coupling(self, rest, velocity, phi, eta) -> np.ndarray:
+        """eta^H N phi^, the part of P (header "Splitting") without a wall."""
+        count = rest.space.n_dofs
+        return eta[:count].conj().T @ (self._coupling_matrix(rest, velocity) @ phi[:count])
+
     def _wall_coupling(self, rest, velocity, phi, eta, omega) -> np.ndarray:
         """P - T omega (header "Splitting") on a vibrating wall."""
         mobile = rest.density * mobile_fractions(self.solver.helium, rest.thickness)[0]
         own, count = wall_flow(rest, velocity, mobile[..., None] * velocity), rest.space.n_dofs
         level, moved, potential = eta[:count], eta[count:], phi[:count]
-        product = (level.conj().T @ (self._coupling_matrix(rest, velocity) @ potential)
-                   + moved.conj().T @ (own.stretched @ potential))
+        product = self._film_coupling(rest, velocity, phi, eta) + moved.conj().T @ (own.stretched @ potential)
         rates = level.conj().T @ (own.carried @ moved) - 0.5 * moved.conj().T @ (own.turning @ moved)
         return product - rates * omega
 

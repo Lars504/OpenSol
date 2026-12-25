@@ -5,11 +5,11 @@ import math
 
 import numpy as np
 
-from ...core.constants import TRIANGLE_MESH
+from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...model.schema import EIGENFREQUENCY_STUDY, QUANTUM_NOISE_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks, cpu_defaults, no_runs
 from ...model.spec import (CouplingSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
-                           PhysicsSpec, StudySpec)
+                           PhysicsSpec, RefinementSpec, StudySpec)
 from .selftests import _ALPHA, _FRACTION, _RHO, _SIGMA
 from .selftests_vortices import CIRCULATION_QUANTUM
 from .selftests_wall_motion import (_FILM, _R, _SIDES, _SOLID, _SPHERE_FILM, _WAVES, _ball, _coefficients_of, _film_on,
@@ -95,6 +95,8 @@ def _check_rigid(results_by_name):
 _QUANTA, _SLIDE_ORDER = 1, 4
 _DISK, _THICK, _POST, _HIGH, _TUNED = 1.5e-6, 0.15e-6, 0.08e-6, 4e-6, 6.397e-9
 _DISK_SPLITTINGS = {'axis': (2196.0, 2721.6), 'halfway': (1867.2, 2301.3)}
+_SEGMENTS, _TUNED_3D = 16, 6.3905e-9                    # the film that gives this mesh the solid_share of the outline
+_THICK_FILM, _HEAVY_SPLITTING = 12e-9, (187.5,)         # a pair 98.8 % solid (outline: halfway, thick film)
 
 
 def _flow_features(quanta, radius=None):
@@ -131,9 +133,37 @@ def _disk_model(radius):
         solver_defaults=cpu_defaults(), study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 2}))
 
 
+def _solid_disk_model(thickness, target, count):
+    """The same disk in 3D with one vortex halfway out: a mesh of _SEGMENTS equal sectors, so that it splits no pair."""
+    middle = 1.2 * _DISK
+    return ModelSpec(
+        title='Self-test: one vortex on a disk that swings on its post, 3D',
+        domain=DomainSpec(size_x=2.0 * middle, size_y=2.0 * middle, size_z=_HIGH + 2 * _THICK),
+        geometry=[GeometrySpec(name, 'cylinder_z', {'cx': middle, 'cy': middle, 'r': radius, 'z0': low, 'z1': high})
+                  for name, radius, low, high in (('disk', _DISK, _HIGH, _HIGH + _THICK), ('post', _POST, 0.0, _HIGH))],
+        materials=[MaterialSpec('silica', library='silica', selection=['disk', 'post'])],
+        physics=[PhysicsSpec(_WAVES, 'superfluid_film_3d',
+                             settings={'temperature': 0.3, 'mean_thickness': thickness, 'target_frequency': target,
+                                       'wall_curvature': False},
+                             features=[FeatureSpec('coating', 'film', ['disk']),
+                                       FeatureSpec('turning', 'vortex', [], {
+                                           'positions': [[middle + 0.5 * _DISK, middle, _HIGH + _THICK]]}),
+                                       FeatureSpec(_SPLITTING, 'vortex_splitting')]),
+                 PhysicsSpec(_SOLID, 'solid_mechanics_3d',
+                             settings={'discretization': 'quadratic', 'target_frequency': target},
+                             features=[FeatureSpec('foot', 'fixed', ['z_lo'])])],
+        couplings=[CouplingSpec('ride', 'solid_superfluid_motion', _SOLID, _WAVES)],
+        meshes=[MeshSpec(name='elements', kind=TETRAHEDRON_MESH, mode='nonuniform', dx=0.2e-6, sweep_axis='z',
+                         polar_segments=_SEGMENTS, geometry_order=2,
+                         refinements=[RefinementSpec('post', _POST, margin=0.0, dx_z=0.3e-6),
+                                      RefinementSpec('disk', 0.2e-6, margin=0.0, dx_z=0.5 * _THICK)])],
+        solver_defaults=cpu_defaults(), study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': count}))
+
+
 def _flow_specs():
     return {'sphere': _turning_sphere(_QUANTA), 'back': _turning_sphere(-_QUANTA), 'axis': _disk_model(None),
-            'halfway': _disk_model(0.5 * _DISK)}
+            'halfway': _disk_model(0.5 * _DISK), 'solid': _solid_disk_model(_TUNED_3D, 1.016e6, 4),
+            'heavy': _solid_disk_model(_THICK_FILM, 1.0179e6, 2)}
 
 
 def _totals(results) -> dict:
@@ -228,7 +258,14 @@ def _check_flow(results_by_name):
     checks.add_error('sphere_other_sense', float(np.abs(np.array(back['solved_splitting']) / solved + 1.0).max()), 1e-6)
     checks.add_error('sphere_share', float(np.abs(np.array(along['solid_share']) - _joint(2)[1]).max()), 1e-2)
     _check_slide(checks, results_by_name['sphere'])
-    for name, expected in _DISK_SPLITTINGS.items():
+    solid = _totals(results_by_name['solid'])
+    # the film alone turns too little of the heavy pair to find its axis
+    for name, rows in (('solid', solid), ('heavy', _totals(results_by_name['heavy']))):
+        checks.add_error(f'{name}_axis', float(np.abs(np.array(rows['axis_z']) - 1.0).max()), 1e-6)
+    checks.add_error('solid_share', float(np.abs(np.array(solid['solid_share']) - _totals(
+        results_by_name['halfway'])['solid_share']).max()), 1e-3, found=solid['solid_share'])
+    for name, expected in (*_DISK_SPLITTINGS.items(), ('solid', _DISK_SPLITTINGS['halfway']),
+                           ('heavy', _HEAVY_SPLITTING)):
         rows = _totals(results_by_name[name])
         for column in ('first_order_splitting', 'solved_splitting'):
             checks.add_error(f'{name}_{column}', float(np.abs(np.array(rows[column]) / expected - 1.0).max()), 5e-3,
@@ -246,6 +283,15 @@ def _check_flow(results_by_name):
         change(spec.physics[0], spec)
         errors = ' | '.join(issue.message for issue in validate(spec) if issue.level == 'error')
         checks.add(f'validation_{name}', text in errors if text else not errors, errors)
+    for name, (text, change) in {
+            'mirror': ('mirror plane', lambda spec: spec.physics[1].features.append(FeatureSpec(
+                'half', 'symmetry', ['x_lo']))),
+            'light': ('eigenfrequency study only', lambda spec: setattr(
+                spec.study, 'type', QUANTUM_NOISE_STUDY))}.items():
+        spec = _solid_disk_model(_TUNED_3D, 1.016e6, 4)
+        change(spec)
+        errors = ' | '.join(issue.message for issue in validate(spec) if issue.level == 'error')
+        checks.add(f'validation_solid_{name}', text in errors, errors)
     return checks.result()
 
 
@@ -440,10 +486,12 @@ SUPERFLUID_WALL_FLOW_CASES = (
         '(1e-3).',
         no_runs, _check_surface),
     SelfTestCase(
-        'superfluid_vibrating_sphere_flow', 'Vortices on a vibrating sphere and disk (r, z)',
+        'superfluid_vibrating_sphere_flow', 'Vortices on a vibrating sphere and disk (r, z), and on the disk in 3D',
         'The crossing of superfluid_vibrating_sphere with vortices at the poles: splitting of each joint mode against '
         'a quadrature over the closed modes, first order against two solves with flow (1e-2 each), the opposite sign '
         'for opposite quanta. A wall that slides in itself leaves a film with rho_s = rho alone (1e-3). A disk on a '
-        'post with a vortex on the axis and one halfway out, each joint mode by itself (5e-3). Refused models.',
+        'post with a vortex on the axis and one halfway out, each joint mode by itself (5e-3). The same disk in 3D '
+        'with one vortex halfway out: splitting (5e-3), solid_share (1e-3), axis, also of a pair 98.8 % solid (thick '
+        'film). Refused models.',
         _flow_specs, _check_flow),
 )

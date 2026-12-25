@@ -1,4 +1,4 @@
-"""SurfaceVortices: the vortices and persistent currents of a superfluid film on a 3D solid at rest: where they sit, their
+"""SurfaceVortices: the vortices and persistent currents of a superfluid film on a 3D solid: where they sit, their
 flow (vortex_flow_surface) and what it does to the waves (vortices.FilmVortices). Host numpy."""
 # Vortices stay where they are. A vortex of n > 0 quanta turns counter-clockwise seen from outside the solid at its place, a
 # current of n > 0 seen from the + side of the axis (x, y or z) nearest to the normal of the line it runs along.
@@ -20,6 +20,16 @@ flow (vortex_flow_surface) and what it does to the waves (vortices.FilmVortices)
 # c = x, y, z; t / |t| with its largest component > 0. A pair that turns about none (waves around the tube of a ring) has no
 # axis: > 0 is then the sense of a positive quantum of the first source that acts on it.
 #
+# On a vibrating solid a pair may be mostly solid: H of the turn is then that of a pattern that turns with film and
+# solid, not of a film that turns over the solid. The film's part is m (rho_s / rho) x its share of the energy, the
+# solid's, with D_c u = ((c x X) . grad) u - c x u and s_a the solid_share, is
+#   (j / 2) (A - A^H)_ab,   A_ab = sqrt(s_a s_b) int u_a* . D_c u_b dA / sqrt(int |u_a|^2 dA int |u_b|^2 dA),
+# m s_a in a pair of a round body, ring by ring, so the coated surface tells it as well as the volume.
+#
+# Where a film wave crosses one of the solid, two groups of equal joint modes lie side by side, both part film: the flow
+# couples each to the other as strongly as within itself. Partners are then looked for within a group of EQUAL_MODES
+# first.
+#
 # Equal waves. A body of high symmetry has more than two waves of one frequency (2 l + 1 on a sphere); with some of them missing
 # the flow between the others gives a wrong splitting. _modes_at_rest takes whole groups only.
 import math
@@ -32,6 +42,7 @@ from .modes import solve_film_modes
 from .surface_loops import SurfaceLoops, place_of
 from .vortex_flow_surface import SurfaceFlow
 from .vortices import CORE_RADIUS, EXTRA_MODES, MIN_EDGE_CORES, FilmVortices
+from .wall_motion import surface_motion
 
 LEAST_FLOW = 1e-3              # x the largest coupling by the flow: below it two waves are no pair
 OFF_FILM = 0.25                # x the size of a film element: a vortex typed this far off the film still lies on it
@@ -287,6 +298,21 @@ class SurfaceVortices(FilmVortices):
         flows = [np.cross(axis, space.points) for axis in np.eye(3)]
         return [flow - (flow * space.normals).sum(axis=-1, keepdims=True) * space.normals for flow in flows]
 
+    def _solid_turns(self, rest, modes) -> list:
+        """The part of the vibrating solid in H_ab of the rigid rotations (module header)."""
+        space = rest.space
+        moved = np.stack([rest.wall.shapes @ mode.extra['solid'] for mode in modes])                   # (k, n_dofs, 3)
+        sizes, products = np.empty(len(modes)), np.empty((3, len(modes), len(modes)), dtype=moved.dtype)
+        for index, (mode, shape) in enumerate(zip(modes, moved)):
+            values, slopes = surface_motion(space, shape)
+            sizes[index] = math.sqrt(mode.solid_share / space.integral((np.abs(values) ** 2).sum(axis=-1)))
+            for product, axis in zip(products, np.eye(3)):
+                turned = np.einsum('mqcd,mqd->mqc', slopes, np.cross(axis, space.points)) - np.cross(axis, values)
+                loads = np.stack([space.load(turned[..., c]) for c in range(3)], axis=1)
+                product[:, index] = np.einsum('knc,nc->k', moved.conj(), loads)
+        products *= sizes[:, None] * sizes
+        return [0.5j * (product - product.conj().T) for product in products]
+
     def _modes_at_rest(self, rest, asked):
         """Modes at rest with all their equals: more than asked for where many crowd, without those at the end of the
         list, whose equals may lie beyond it."""
@@ -315,7 +341,15 @@ class SurfaceVortices(FilmVortices):
         if not shares.any():
             shares = np.sqrt([1.0, 2.0, 3.0])
         uneven = sum(share * turn for share, turn in zip(shares / np.abs(shares).max(), turns))
-        return self._pairs(omega, total, uneven, LEAST_FLOW * float(np.abs(total).max()), notes)
+        least = LEAST_FLOW * float(np.abs(total).max())
+        if self.solver.solid_name is not None:
+            order = np.argsort(omega, kind='stable')
+            group = np.empty(len(omega), dtype=np.int64)
+            group[order] = np.concatenate([[0], np.cumsum(np.diff(omega[order]) > EQUAL_MODES * omega[order][1:])])
+            beside = group[:, None] == group
+            partner = (beside & (np.abs(total) >= least)).any(axis=1)
+            total = np.where(beside | ~(partner[:, None] & partner), total, 0.0)
+        return self._pairs(omega, total, uneven, least, notes)
 
     @staticmethod
     def _sense_of(within, turns, least, sources, parts) -> tuple:
