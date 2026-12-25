@@ -517,6 +517,8 @@ Masks and paint order:
 - `_run_time_dependent` has no pass at t = 0. A coupling that must reach the initial state of its target sets
   `CouplingTerm(initial_transfer=True)`; the first `advance` runs it, so reused builds and scripts get it too. The
   snapshot at t0 is recorded before.
+- Derived series at t0: only `session.ScalarNotReported` is quiet there. A solver without a value yet leaves the key out
+  of `scalars()`; a NaN or another exception is reported as a failure.
 
 ## Reused sweep builds (`SweepSpec.reuse_build`, `sweep_reuse`)
 - `reuse_issues` is the one list of what refuses it; `_run_sweep` fails a refused spec through `_fail_sweep_setup`.

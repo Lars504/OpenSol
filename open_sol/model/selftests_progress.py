@@ -3,8 +3,8 @@ RunControl.checkpoint (also when cancelled while paused), a paused transient run
 count running time only while summary wall_time stays the wall clock, and app_state.run_status takes the paused
 time off a sweep's time remaining; registered by study.register. Warnings of
 computed results reach the run log once (study.tell_result_warnings), what a run that ended early or a study without
-some result gives to the readers of api.Results, and a build's memory warning knows the host items of the cpu
-backend."""
+some result gives to the readers of api.Results, a build's memory warning knows the host items of the cpu backend, and
+a derived series is quiet about values that come with the first step."""
 import threading
 import time
 
@@ -155,6 +155,64 @@ def _build_memory_checks(add):
     add('gpu_pool', 'kept 1.0 MiB estimated, 190.0 MiB held' in warning('gpu', 190), warning('gpu', 190))
 
 
+def _start_point_checks(add):
+    """The derived series of a made-up run in time whose solver reports its scalars only from the first step on."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from .session import Session
+    from .spec import DerivedValueSpec
+    from .study import _SnapshotRecorder
+    texts = {'flow': 'heat_Q', 'twice': '2*flow', 'never': 'heat_never', 'wrong': 'heat_typo + 1', 'split': '1/t'}
+    field = SimpleNamespace(values=np.zeros(1), triangulation=None, display=None)
+
+    class MadeSession(Session):
+        """Session of one solver 'heat' (scalar outputs Q and never) without a mesh or a build."""
+
+        def __init__(self, scalars):
+            derived = [DerivedValueSpec(name, text, operation='expression') for name, text in texts.items()]
+            self.spec = SimpleNamespace(derived_values=derived, analytic_curves=[],
+                                        study=SimpleNamespace(stored_cuts=[], stored_fields=['heat.T']))
+            self.runner = SimpleNamespace(couplings=[], physics={}, tick=0, t=0.0)
+            self.physics = {'heat': SimpleNamespace(scalars=lambda: scalars)}
+            self.domain, self.parameters, self.features = SimpleNamespace(dimensions=2), {}, {}
+            self._scalar_names = {'heat_Q': ('heat', 'Q'), 'heat_never': ('heat', 'never')}
+            self.snapshots, self.keep_solutions, self.closed = [], False, False
+            self._parent = self._field_reads = self._plane_reads = None
+
+        def available_fields(self):
+            return [('heat', SimpleNamespace(name='T'))]
+
+        def window_shape(self, physics=None):
+            return 1, 1
+
+        def stored_field(self, *_arguments, **_options):
+            return field
+
+    def check(label, before, after, expected, axis='time'):
+        """expected: the names warned of at the start and at the end, for the scalars reported there."""
+        scalars, events, told = dict(before), [], []
+        session = MadeSession(scalars)
+        recorder = _SnapshotRecorder(session, events.append, series_axis=axis)
+        for tick in (0, 4):
+            if tick:
+                scalars.clear()
+                scalars.update(after)
+            session.runner.tick, session.runner.t = tick, 0.5 * tick
+            recorder.record(final=tick > 0, wavelength=1e-6)
+            told.append(' '.join(event.message.split("'")[1] for event in events))
+            events.clear()
+        series = recorder.derived_series()['series']
+        wanted = [2.0 * record.get('Q', np.nan) for record in (before, after)]
+        add(label, told == expected and np.array_equal(series['twice'], wanted, equal_nan=True),
+            {'told': told, 'twice': series['twice']})
+    check('start_is_quiet', {}, {'Q': 3.0}, ['wrong split', 'never'])
+    check('never_reported', {}, {}, ['wrong split', 'flow twice never'])
+    check('lost_later', {'Q': 1.0}, {}, ['wrong split', 'flow twice never'])
+    check('first_wavelength', {}, {'Q': 3.0}, ['flow twice never wrong split', ''], axis='wavelength')
+
+
 def _check_result_warnings(_results_by_name):
     """Two runs' results of made-up solvers through the log of one study, and their digests."""
     from types import SimpleNamespace
@@ -194,6 +252,7 @@ def _check_result_warnings(_results_by_name):
     checks.add('digest', result_digest(results['film.b']) == {**plain, 'warnings': ['thin']})
     checks.add('plain_digest', result_digest(table) == result_digest({**table, 'warnings': []}) == plain)
     _build_memory_checks(checks.add)
+    _start_point_checks(checks.add)
     return checks.result()
 
 
@@ -267,7 +326,10 @@ PROGRESS_SELFTEST_CASES = (
                     'runtime_warnings of their solvers reach the log of a study once each, also over a second sweep '
                     "value; texts the study has logged are not repeated; a result's digest keeps its warnings and is "
                     'unchanged without any. A made-up build whose memory exceeds the device arrays warns on the cpu '
-                    'backend only beyond the host items too. error = number of failed sub-checks, tolerance 0.',
+                    'backend only beyond the host items too. The derived series of a made-up run in time stays quiet '
+                    'about a scalar output missing only before the first step, and warns once of one that is missing '
+                    'later or never comes, of a wrong name and of a division by zero. error = number of failed '
+                    'sub-checks, tolerance 0.',
         specs=no_runs,
         check=_check_result_warnings,
         backends=('cpu',),
