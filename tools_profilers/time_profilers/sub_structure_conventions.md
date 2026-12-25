@@ -1,93 +1,78 @@
 # tools_profilers/time_profilers — conventions & gotchas
 
-Usage and what is measured: `README.md` here. Root rules: structure_conventions.md. Module docstrings and header
-comments hold the mechanics; this file keeps the cross-file rules.
+Read the first section always, then those of the files you touch (`grep '^#'`). Usage and what is measured: `README.md`
+here; how a script works: its module docstring. Root rules: structure_conventions.md.
 
-## Layout and imports
-- `solver_profiler.py` (CLI, parent: enumerates, never factorises, makes no CUDA context) -> `solver_catalog.py`,
-  `report.py`, `model_cases.py`; each case is a child `python -m tools_profilers.time_profilers.case_runner`
-  (`problems.py` + `runners.py`, or `model_cases.prepare` / `run_model`), started with cwd = the repository root
-  (`REPO_ROOT`) so `-m` finds both packages.
-- Nothing here is checked: open_sol's import_contracts, structure_index, selftests and selftest cache scan only
-  `open_sol/`. The runners, problems and profiler parts mirror open_sol's consumers by name and signature (module
-  docstrings name them): after changing such a consumer, a private method or a summary / info key, grep
-  `tools_profilers/` and rerun the profiler that uses it.
-- open_sol is imported inside functions in solver_profiler's modules (the parent stays light until it enumerates) and
-  in `profiler_harness.py` (run_all loads it on its own).
-- open_sol's gmsh disk cache is turned off (`OPEN_SOL_MESH_CACHE` '') by `tools_profilers/__init__.py` (every `-m` run
-  and its children) and `case_profilers/profiler_harness.py` (script runs): a new entry point outside both sets it
-  too, or its profile times a disk read instead of gmsh.
+## Read always
+- No check of open_sol scans this folder (import contracts, structure index, self-tests). Runners, problems and part
+  lists mirror the consumers in open_sol by name and signature: after changing such a consumer, a private method or a
+  summary key, grep `tools_profilers/` and rerun the profiler that uses it.
+- Import open_sol inside functions only in solver_profiler's modules and in `profiler_harness.py`: the parent and
+  run_all must start without it.
+- open_sol's gmsh disk cache must be off (`OPEN_SOL_MESH_CACHE` = ''). `tools_profilers/__init__.py` and
+  `profiler_harness.py` do it; an entry point outside both does it too, else its profile times a disk read.
 
-## solver_profiler
-- Solver choices come from the registry (`solver_catalog.solver_candidates`), never a hand list; `runners.RUNNERS`
-  needs an entry for every SolverType that can fill a profiled role (a missing one: KeyError, status 'error').
-- The child prints exactly one `RESULT_MARKER` line; before it one `PARTIAL_MARKER` line for the assembly and one per
-  finished repeat, from which the parent rebuilds a killed / timed-out case: a new case-level field the tables need
-  goes into the assembly partial too.
-- Timers cover the solver call only: inputs of a timed call (the scaled refactor copy, dtype casts) are made before
-  its timer starts, and every reading goes through `runners._clock` (device synchronise first).
-- `ProblemClass.ignored_settings` pins a setting the consumer provably ignores (the claim is checked against
-  open_sol's code: see the ProblemClass docstring); never use it to drop a choice that only seems redundant.
-- Matrix-free 'modes' problems build their 'linear' solver through the pcg SolverType's create and
-  `definition_common.solid_linear_solver` on stand-ins of the build context (`problems.elastic_modes_system`): a
-  change of either context's attributes shows up there as an AttributeError.
+## solver_profiler (`solver_profiler.py`, `solver_catalog.py`, `case_runner.py`, `runners.py`, `problems.py`)
+- The solver choices come from the registry (`solver_catalog.solver_candidates`), never from a list by hand. Every
+  SolverType that can fill a profiled role needs a `runners.RUNNERS` entry.
+- The parent rebuilds a killed case from the partial lines of the child: a new field of a case that the tables need
+  goes into the partial line of the assembly too.
+- Prepare the inputs of a timed call (scaled refactor copy, dtype casts) before its timer starts, and read every clock
+  through `runners._clock`, which synchronises the device.
+- `ProblemClass.ignored_settings` is a claim about the consumer in open_sol: recheck it when that code changes.
+- `problems.elastic_modes_system` builds its solver on stand-ins of the build context: a new attribute that the pcg
+  create or `definition_common.solid_linear_solver` reads is added there.
 
-## case_profilers
-- One `profiler_solver_<type>[_<variant>].py` per solver engine on `profiler_harness.py`; the shared part lists
-  (`profiler_*_parts.py`, `_common.py`) and the harness's `case_specs` / `refined` / `without_exact_cg` are imported,
-  never copied into a script. Scripts import their siblings by bare name and run as scripts (not `-m`) from any folder;
-  output in `out/` (git-ignored).
-- Parts are wrapped before the registry exists (`wrapped_timers` in `main`): StudyType / FeatureType callbacks keep
-  the function objects of registration time, so time what a callback calls, never the callback itself.
-- A target that does not resolve is listed in the report ("parts that did not resolve"), never raised. The harness's
-  `SOLVER_ROLE_PARTS` names private phases (cuDSS, `_PardisoFactor` / `_MumpsFactor`, multigrid): a new solver
-  module or library adapter adds its phases there, and after renaming one check that report section.
-- Every timed call synchronises the GPU at entry and exit: time per-phase functions, never per-step kernels (compare
-  with `--no-sync`).
-- Selftest specs put the double, tolerance 1e-12 `exact_cg` node on every pcg physics; a profile on it times the
-  selftest's accuracy, not production (~70 % of the tensor 3D profile once). Drop it (`without_exact_cg`) or keep
-  only the setting under study on it (tensor 3D `_production`).
-- `--compare` / `--solver-type` leave a role as written only when its physics' validation error names the compared
-  node in quotes (`_refused_roles`): a physics validate refusing a solver node value names the node (`"... solver
-  '<node>': ..."`, membrane, em_modes), else the variant runs and fails its build.
-- A command's plotted point sums its runs' walls: a solver twin of a model gets its own script
-  (`*_double_factor.py`, `*_3d_block_eigen.py`), not a run added to an existing one.
-- A result-changing option goes into the folder name (`output_name`) or into `case_input` in `main` (the reuse hash),
-  else profiles of different settings share a report or a changed profile is reused.
-- `run_all_profilers.py` reads the harness's stdout markers, variant names (`variant_run` / `base_run`) and
-  `PROFILED_CODE` from the harness module it loads on its own (`_standalone`), so the harness module level stays
-  stdlib only, as `open_sol/model/selftest_cache.py`'s does; run_all must not import open_sol.
-- `run_all_profilers.main` is shared: another suite replaces module globals (`COMMANDS`, `OUT`, `SOLVERS`, ...:
-  `example_profilers/run_all_examples.py`) before calling it, so its helpers read them at call time, never bind them
-  at import or as defaults.
+## Case scripts (`case_profilers/profiler_solver_*.py`)
+- One script per solver engine. Shared part lists (`profiler_*_parts.py`, `_common.py`) and helpers of the harness are
+  imported, never copied. Scripts import siblings by bare name and run as scripts, not with `-m`.
+- Time what a StudyType or FeatureType callback calls, never the callback itself: the registry keeps the function
+  object of its registration.
+- Time functions of a phase, never kernels of a step: every timed call synchronises the GPU at entry and exit. Compare
+  with `--no-sync`.
+- Self-test specs put the `exact_cg` node (double, tolerance 1e-12) on every pcg physics; a profile on it times the
+  accuracy of the self-test (~70 % of the tensor 3D profile once). Drop it with `without_exact_cg`.
+- A twin of a model with another solver gets its own script, not a run in an existing one: the plotted point of a
+  command sums the walls of its runs.
+- `check_profiles.py` runs all scripts in one process: a `__main__` block only calls the harness `main()`, reads
+  sys.argv at call time and leaves no module state that harms the next script.
+
+## Harness (`profiler_harness.py`)
+- A target that does not resolve is only listed in the report ("parts that did not resolve"): look there after a
+  rename. A new solver module or library adapter adds its phases to `SOLVER_ROLE_PARTS`.
+- An option that changes results goes into the folder name (`output_name`) or into `case_input` in `main`, else
+  profiles of different settings share a report or a changed one is reused.
+- `--compare` / `--solver-type` leave a role as written only when the validation error of its physics names the
+  compared node in quotes (`_refused_roles`). A physics that refuses a solver node therefore writes
+  "... solver '<node>': ...", else the variant runs and fails in its build.
+- Reuse (`--if-changed`): the units come from the code objects of the timed cProfile, not from a tracer, which would
+  slow the runs. Not seen: code of the warm-up and of other threads.
+- A new quantity per run goes into the `RunPieces` piece, else a resumed profile loses it.
+- Solution check: the tag of the self-test (`ORIGIN_ATTRIBUTE`) survives deepcopy, `refined` and edits in place, but
+  not a spec rebuilt from `to_dict()`. The check runs on the scaled spec, so a check() reads dx and dt from the
+  results, never from the constants of its case.
+
+## run_all and plot (`run_all_profilers.py`, `profile_points_page.html`)
+- run_all loads the harness and `open_sol/model/selftest_cache.py` as single files: both stay stdlib only at module
+  level.
+- `main` is shared: `run_all_examples.py` replaces module globals (`COMMANDS`, `OUT`, `SOLVERS`, ...) before calling it.
+  Helpers read them at call time, never bind them at import or as defaults.
 - `profile_points.json` is the only record of first / previous / current: `load_points` never drops what it cannot
-  read; a layout change or a renamed variant needs a mapping there (`RENAMED_VARIANTS`), a renamed COMMANDS entry
-  starts a new series. A new library back end needs a harness `LIBRARY_GROUPS` entry (else it is grouped by array
-  library and precision); a new opt-in solver type a harness `TYPE_GROUPS` entry and a run_all `_typed` SOLVERS entry
-  (one `SOLVER_COLORS` slot each: more SOLVERS than slots raises).
-- Keys read by name on both sides (silently empty when renamed on one): runs.json fields run_all reads
-  (`wall_seconds`, `gpu_peak_bytes`, `host_peak_bytes`, `status`, `groups`, `automatic_groups`), the page data keys
-  `profile_points_page.html` reads, and open_sol's `factorizations` / `eigen_factorizations` role counters (no counter
-  = the run counts, so a renamed counter counts runs that never factorised).
-- Reuse (`--if-changed`): the units of a profile come from the timed cProfile's code objects through
-  `selftest_cache.code_units(keep=_profiled_path, module_refs=False, second_hop=False)` (no settrace: a tracer would
-  slow the timed runs); code of the warm-up and of other threads is not seen. A new per-run quantity goes into the
-  `RunPieces` piece, else a resumed profile loses it. `check_profiles.py` runpy-runs every script in one process under
-  `CHECK_ONLY`: a script's `__main__` block reaches harness `main()` without other work, reads its options from
-  sys.argv at call time and keeps module state harmless for the next script. A source run_all must see goes under
-  `FINGERPRINT_FOLDERS`; a file a run writes must not (it would defeat the memory).
-- Solution check: `case_specs` tags each spec (`ORIGIN_ATTRIBUTE`); deepcopy, `refined` and in-place edits keep it,
-  a spec rebuilt from `to_dict()` or loaded from an example loses it ('no selftest'). The check runs on the scaled
-  spec (`scaled_spec`: dx / refine, time_step / steps), so a check() whose reference depends on dx or dt reads it from
-  the results (heat `_decay_rate` takes dt from the probe spacing), never from its case constants.
+  read. A new layout or a renamed variant needs a mapping there (`RENAMED_VARIANTS`); a renamed `COMMANDS` entry starts
+  a new series.
+- A new library back end joins the harness's `LIBRARY_GROUPS`, else it is grouped by array library and precision. A new
+  opt-in solver type joins `TYPE_GROUPS` and gets a `_typed` entry in `SOLVERS`, with one `SOLVER_COLORS` slot each.
+- Read by name on both sides, silently empty when renamed on one: the fields of runs.json (`wall_seconds`,
+  `gpu_peak_bytes`, `host_peak_bytes`, `status`, `groups`, `automatic_groups`) and the data keys of
+  `profile_points_page.html`. Also open_sol's role counters `factorizations` / `eigen_factorizations`: without the
+  counter a run counts although it never factorised.
+- A source that run_all must see lies under `FINGERPRINT_FOLDERS`; a file that a run writes must not, since it would
+  start every command again.
 
-## example_profilers
-- The performance set (`example_profiler.py` `GROUPS`, one group = one command = one plotted point): a module's
-  examples by selftest wall, one or two of a few seconds, several short ones only when each is under ~2 s; span over
-  engines, studies and mesh kinds before adding seconds. `run_all_examples.py` takes `GROUPS`.
-- Built on case_profilers, never a copy: the harness (`OUT_ROOT` set before `main`), the shared part lists and the
-  PARTS / loaders of the case scripts that profile an example; parts deduplicated by target (`unique_parts`).
-- Engine parts come from the code (`engine_hooks`: lifecycle calls + the methods of `model/solver_hooks.py`'s
-  Protocols, minus `UNTIMED_HOOKS`); explicit steppers leave out `step` (one GPU sync per time step).
-- The examples run on `--backend` (default gpu), not on their own `solver_defaults.backend`, so a profile can differ
-  from the example selftest's run (em_fdfd's dbr cavity: cpu there).
+## example_profilers (`example_profiler.py`, `run_all_examples.py`)
+- Choose the examples of a `GROUPS` entry by self-test wall: one or two of a few seconds, several only when each is
+  under ~2 s. Cover engines, studies and mesh kinds before adding seconds.
+- Built on case_profilers, never a copy: harness (`OUT_ROOT` set before `main`), part lists, and the PARTS and loaders
+  of the case scripts. Pass part lists through `unique_parts`.
+- The examples run on `--backend` (default gpu), not on their own `solver_defaults.backend`: a profile can differ from
+  the self-test's run.
