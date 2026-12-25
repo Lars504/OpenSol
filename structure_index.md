@@ -16,37 +16,37 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/laser/: lines 456-463
 - open_sol/materials/: lines 465-533
 - open_sol/mesh_study/: lines 535-545
-- open_sol/model/: lines 547-684
-- open_sol/photonic_circuit/: lines 686-705
-- open_sol/photonic_link/: lines 707-721
-- open_sol/physics/: lines 723-727
-- open_sol/physics/acoustics/: lines 729-782
-- open_sol/physics/ale/: lines 784-790
-- open_sol/physics/em/: lines 792-934
-- open_sol/physics/em/solvers/: lines 936-960
-- open_sol/physics/em3d/: lines 962-1056
-- open_sol/physics/eme/: lines 1058-1079
-- open_sol/physics/fluid/: lines 1081-1112
-- open_sol/physics/heat/: lines 1114-1157
-- open_sol/physics/magnetic/: lines 1159-1324
-- open_sol/physics/mechanics/: lines 1326-1598
-- open_sol/physics/membrane/: lines 1600-1626
-- open_sol/physics/migration/: lines 1628-1636
-- open_sol/physics/moisture/: lines 1638-1646
-- open_sol/physics/nlfd/: lines 1648-1681
-- open_sol/physics/particles/: lines 1683-1691
-- open_sol/physics/pde/: lines 1693-1705
-- open_sol/physics/potential/: lines 1707-1799
-- open_sol/physics/semiconductor/: lines 1801-1873
-- open_sol/physics/species/: lines 1875-1884
-- open_sol/physics/superfluid/: lines 1886-1963
-- open_sol/quantum/: lines 1965-1977
-- open_sol/quantum_well/: lines 1979-1986
-- open_sol/rcwa/: lines 1988-1997
-- open_sol/solvers/: lines 1999-2021
-- open_sol/thin_film/: lines 2023-2029
-- open_sol/viz/: lines 2031-2049
-- open_sol/web/: lines 2051-2088
+- open_sol/model/: lines 547-685
+- open_sol/photonic_circuit/: lines 687-706
+- open_sol/photonic_link/: lines 708-722
+- open_sol/physics/: lines 724-728
+- open_sol/physics/acoustics/: lines 730-783
+- open_sol/physics/ale/: lines 785-791
+- open_sol/physics/em/: lines 793-935
+- open_sol/physics/em/solvers/: lines 937-961
+- open_sol/physics/em3d/: lines 963-1057
+- open_sol/physics/eme/: lines 1059-1080
+- open_sol/physics/fluid/: lines 1082-1113
+- open_sol/physics/heat/: lines 1115-1158
+- open_sol/physics/magnetic/: lines 1160-1325
+- open_sol/physics/mechanics/: lines 1327-1599
+- open_sol/physics/membrane/: lines 1601-1627
+- open_sol/physics/migration/: lines 1629-1637
+- open_sol/physics/moisture/: lines 1639-1647
+- open_sol/physics/nlfd/: lines 1649-1682
+- open_sol/physics/particles/: lines 1684-1692
+- open_sol/physics/pde/: lines 1694-1706
+- open_sol/physics/potential/: lines 1708-1800
+- open_sol/physics/semiconductor/: lines 1802-1874
+- open_sol/physics/species/: lines 1876-1885
+- open_sol/physics/superfluid/: lines 1887-1967
+- open_sol/quantum/: lines 1969-1983
+- open_sol/quantum_well/: lines 1985-1992
+- open_sol/rcwa/: lines 1994-2003
+- open_sol/solvers/: lines 2005-2027
+- open_sol/thin_film/: lines 2029-2035
+- open_sol/viz/: lines 2037-2055
+- open_sol/web/: lines 2057-2094
 
 ## open_sol/
 
@@ -250,7 +250,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definitions_species.py`: Coupling types into species_transport: fluid_species_velocity (the flow carries the species), potential_species_drift (the potential of electrostatics / electric_currents moves the ions) and currents_species_electrode (the current of ...
 - `definitions_strain_optic3d.py`: Coupling type solid_em_strain_optic_3d (solid_mechanics_3d -> the 3D optical types): the stress-induced change of the refractive index (law, strain and signs: physics/mechanics/strain_optic3d.py); discovered and registered by ...
 - `definitions_superfluid.py`: Coupling types between a heat physics and a superfluid film on its solid, both steady; discovered and registered by definitions.register. heat_superfluid_temperature: the temperature of the solid sets the thickness of the film at rest ...
-- `definitions_superfluid_motion.py`: Coupling type solid_superfluid_motion: the vibrations of a solid and the waves of its superfluid helium film (and of the helium in filled holes) as joint modes of an eigenfrequency, optomechanics or quantum_noise study; discovered and ...
+- `definitions_superfluid_motion.py`: Coupling type solid_superfluid_motion: the vibrations of a solid and the waves of its superfluid helium film (and of the helium in filled holes) as joint modes of an eigenfrequency, optomechanics or quantum_noise study, or driven together ...
 - `definitions_thermoelectric.py`: Thermoelectric coupling types between electric_currents / electric_currents_transient and heat on one triangle / tetrahedron mesh (Seebeck, Peltier, Thomson); discovered and registered by definitions.register.
 - `definitions_two_photon.py`: Couplings between two-photon carriers and drift_diffusion: em_semiconductor_two_photon_generation (the pair rate of the two-photon absorption of em_fdfd_nonlinear -> generation) and semiconductor_em_free_carriers (N, P -> index change and ...
 - `index_terms.py`: E13 index-contributor helpers shared by the coupling definitions and physics/mechanics (imports only coupling_term and physics.em.index_reference, so a physics definition.py may import it); also the off-diagonal eps_xy_update 'sum' term of ...
@@ -665,6 +665,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `study_port_sweep.py`: The 'port_sweep' StudyType: background physics to a stationary fixed point, then one pulse per port and mode of the swept physics (em_fdtd_3d, em_fdtd_ez / _hz with an 'sparameters' feature) on one build, so that one study measures every ...
 - `study_pull_in.py`: The 'electrostatic_pull_in' StudyType: background physics to a stationary fixed point, then per solid with an electrostatic_transducer feature its equilibria of voltage over deflection, through pull-in and (with a stop) the release ...
 - `study_quantum_noise.py`: The quantum_noise study: optical and mechanical modes at the classical operating point, then Gaussian quantum noise (cooling, readout spectra, feedback, squeezing) over the analysis frequencies
+- `study_quantum_scattering.py`: Stages of the quantum_noise study for light that film waves turn around (optomechanical_coupling with scattering counter_propagating): the cavity drive with the wave that runs with the laser and the one against it, the spectra of the light ...
 - `study_sampling.py`: Run loop of a parameter study (StudySpec.parameter_study): one build and run per parameter set (random samples, corners, a grid or a list: model.parameter_study), on the study loop's machinery (model.study); keeps the derived values of ...
 - `study_sectors.py`: Parity-sector runs of one study (symmetry 2.6, study setting parity_sectors): one build and run per symmetric / antisymmetric combination of the model's mirror faces (per sweep value with a parameter sweep), merged into one summary and one ...
 - `study_thermal_noise.py`: The 'thermal_noise' StudyType: background physics to a stationary fixed point, the mode solve of every em_modes physics, then the thermorefractive noise spectra of every heat physics (thermorefractive_noise features) on a log- or linearly ...
@@ -1893,6 +1894,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_axisymmetric.py`: The physics type 'superfluid_film_axisymmetric': a superfluid film on the outline of solids of revolution drawn in the (r, z) plane, at one azimuthal order (solver_outline).
 - `definition_common.py`: What the definitions of all superfluid film types share: type names, settings, the helium and filling objects made of them, the features of the film itself (coating, held edges, loads, damping, probes, tables) and their validation.
 - `definition_corners.py`: Helium that gathers in the inner corners of the coated solid (corners.py), in the film types on a drawn solid ((r, z) outlines, 3D): the feature that includes it, its table, and what does not go together with it.
+- `definition_driven.py`: The feature response_tensor of the superfluid film types on a drawn solid ((r, z) outlines, 3D): how far a vibrating solid moves along one direction per force along another, with its film and the flow in it (driven_wall.py).
 - `definition_estimates.py`: Memory and run-time estimates of the superfluid film types and the solve methods built on them, counted from static_profile (Newton on n film points), linear and modes (pencil of 2 n unknowns, 3 n with a film temperature).
 - `definition_filling.py`: Helium that fills holes, slots and gaps, in the film types that have a volume mesh ((r, z) outlines, 3D): the feature that says which objects are full, holes that fill and empty by themselves, the curvature energy of films on bent walls, ...
 - `definition_film_view.py`: The automatic result 'film_view' of every film type: what a picture of the solved film needs (film_view.py).
@@ -1903,6 +1905,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_topics.py`: The topic modules of the superfluid film types (damping, heat, optics, vortices, ..): one entry in TOPICS adds a definition_<topic>.py to every film type.
 - `definition_vortices.py`: The vortex features of the superfluid film types: vortices, random clusters, persistent currents, pins that hold vortices, their tables, the splitting of waves that run with and against the flow, and the motion of vortices.
 - `definition_vortices_3d.py`: The vortex features of the 3D superfluid film type: vortices and persistent currents on the surface of a solid, their tables and the splitting of the waves that run with and against the flow.
+- `driven_wall.py`: DrivenWall: a vibrating solid and the superfluid film on it, driven together at one frequency after another (a frequency_response study with the coupling solid_superfluid_motion), and ResponseTensor: how far the body moves along one ...
 - `evaporation.py`: Steady evaporation of a superfluid film that a warm solid heats: the heat the film takes from the solid at every place as a law q(T) for a heat physics (heat.surface_law), the mass that evaporates, and the superflow that brings it back
 - `filling.py`: Helium that fills holes, slots and gaps: when an open hole fills and a filled one empties (closed forms), the filled volumes of a model with their free surfaces ("mouths"), the check that these lie flush in the coated faces, and the walls ...
 - `film_view.py`: The picture of a solved film: core.film_scene.FilmScene of any film solver (strip, plane, outline, faces of a 3D solid) with its thickness, waves, stored states of a run in time, flow, vortices, helium in corners and holes, and the solid
@@ -1926,6 +1929,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_corners.py`: Self-tests of the helium in inner corners (corners.py): the fillet at rest against the integrated film equation and a ring of constant mean curvature, waves around the foot of a post and along a groove against closed forms, damping and ...
 - `selftests_corners_coupled.py`: Self-tests of the helium in inner corners (corners.py) together with what the film couples to: a vibrating solid, light and the return flow of steady evaporation, against closed forms.
 - `selftests_dose.py`: Self-tests of films given as fills of gas inside the other features: the optical shift by all the helium at rest over a sweep of the fills (film against a layered cavity, a hole that fills against light solved with it full), and the waves ...
+- `selftests_driven_wall.py`: Self-tests of a vibrating solid driven together with its superfluid film (driven_wall.py): a gyroscope on springs, the force of the helium on a wall of any motion, a disk on a post with a vortex against its joint modes, a shaken support, ...
 - `selftests_filled.py`: Self-tests of filled_volume through the models: a plate with one hole full of helium as an outline and in 3D, the open and the filled state of one hole against their limits, refusals, and light that feels the helium in a hole.
 - `selftests_filling.py`: Self-tests of the film on bent walls and on the free surface of filled holes, on the film spaces (no model runs): the wall of a hole up to the thickness at which it fills, waves on it and around a sphere, curvature signs in both spaces, ...
 - `selftests_nonlinear.py`: Self-tests of superfluid films at finite wave heights: small waves in time, energy and volume, a simple wave, a solitary wave, the frequency shift of a strip against its closed form and against runs in time, and of a disk in two film types.
@@ -1964,7 +1968,8 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 ## open_sol/quantum/
 
-- `__init__.py`: Quantum package: Gaussian quantum-noise numerics on host numpy (linear open systems, covariances, spectra, conditional states, feedback) and assemblers from plain numbers for cavity optomechanics, piezo-optomechanical transducers, ...
+- `__init__.py`: Quantum package: Gaussian quantum-noise numerics on host numpy (linear open systems, covariances, spectra, conditional states, feedback) and assemblers from plain numbers for cavity optomechanics, light scattered backwards by running sound ...
+- `counter_propagating.py`: Light scattered backwards by running waves, from plain numbers (host numpy): CounterPropagatingLight, the two light waves of one ring resonance, pumped in one direction or both, with the sound waves that turn them around: optical damping, ...
 - `feedback.py`: Measurement-based cooling of a mechanical mode (host numpy): cold damping through a derivative low-pass filter on a homodyne current (closed loop by state augmentation), the conditional-state occupation (the best any filter of the record ...
 - `gaussian.py`: Linear open quantum systems (Gaussian, host numpy, scipy inside functions): GaussianSystem built from named modes, a quadratic Hamiltonian, Lindblad channels and Brownian baths, compiled into a LinearModel for steady covariances, ...
 - `levitated.py`: Optically levitated particle read out in free space (host numpy): one centre-of-mass axis as a GaussianSystem (gas Brownian bath, photon recoil as a continuous position measurement) with its equilibrium, conditional and cold-damping ...
@@ -1972,6 +1977,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `optomechanics.py`: Dispersive and dissipative cavity optomechanics from plain numbers (host numpy): the classical steady state of one driven optical mode with its static mechanical pull, the linearised GaussianSystem with one or several mechanical modes, and ...
 - `parametric.py`: Squeezed-light sources below threshold from plain numbers (host numpy): degenerate and non-degenerate parametric oscillators, Kerr (four-wave-mixing) squeezing linearised about a pumped mode, their output spectra per port with escape and ...
 - `selftests.py`: Self-test checks of the quantum package (CPU, no model run) against closed forms: linear open systems (damped cavity, Lindblad and Brownian oscillators, eigen vs solve spectra, FDT weights, measures), optomechanics (sideband cooling, ...
+- `selftests_counter_propagating.py`: Self-test checks of quantum.counter_propagating (CPU, no model run): closed forms of one pump on a smooth ring (cooling, heating, sidebands, threshold; sidebands resolved and not), and the operator equations written out here for light from ...
 - `selftests_transducer.py`: Self-test checks of quantum.transducer (CPU, no model run) against closed forms: the vibration - circuit coupling by its zero-point charge, by the open / short frequencies and by the circuit equation, the decay into a line, conversion ...
 - `sensing.py`: Quantum limits of estimating a parameter from a coherent output field (host numpy): quantum Fisher information (Cramer-Rao bound), the Fisher information a homodyne or intensity (split-detector) measurement extracts, their ratio as a ...
 - `transducer.py`: Piezo-optomechanical transducers from plain numbers: the coupling rate of a vibration to a microwave circuit (electromechanical_coupling, coupling_from_frequencies) or to a transmission line (line_coupling), and the linearised microwave - ...
