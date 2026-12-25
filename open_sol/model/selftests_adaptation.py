@@ -4,10 +4,11 @@ report, indicators (interpolation, Kelly face jumps, energy-weighted EM, a cpu-b
 disc-heater / rib-modes runs of uniform sequences and adaptive tensor bands, the L-shaped conductor and rib on
 triangles."""
 import math
+from dataclasses import replace
 
 import numpy as np
 
-from ..core.constants import TRIANGLE_MESH
+from ..core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from .schema import MODE_ANALYSIS_STUDY, STATIONARY_STUDY, SelfTestCase
 from .selftest_helpers import SubChecks, normalized_result, with_exact_cg
 from .spec import (AdaptationSpec, CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
@@ -47,6 +48,9 @@ _FEM_BEND_TOLERANCE = 1e-3   # relative: the Peltier heat of a bent conductor of
 _FEM_EM_RATIO = 6.0          # quadratic edge elements: eta^2 total at h over h / 2 at least this (h^4: 16)
 # element sizes of that pair [m] (2 / 4 elements across the 90 nm slab height); 30 / 15 nm recorded ratio 25.1
 _FEM_EM_SIZES = (45e-9, 22.5e-9)
+_FEM_DEPTH = 0.25e-6         # [m] the same models as slabs of tetrahedra, one Kuhn cell of this size thick
+_TET_CELLS = (4, 8)          # cells per side of the two P1 cubes
+_TET_EFFECTIVITY_CHANGE = 0.1
 _FEM_GROWTH_RANGE = (1.3, 2.4)   # adapted / old window elements at growth 1.7 (mesher spread)
 # A3 L-shaped conductor (re-entrant corner, V ~ r^(2/3)) and the triangle rib
 _LSHAPE_SIDE, _LSHAPE_H = 2e-6, 0.25e-6
@@ -476,6 +480,21 @@ def _fem_heat_spec():
     return spec
 
 
+def _extruded(spec):
+    """A planar triangle spec of this module as a slab _FEM_DEPTH thick on builtin tetrahedra; currents and charges per
+    metre of depth become totals."""
+    spec.domain = replace(spec.domain, size_z=_FEM_DEPTH)
+    spec.geometry = [GeometrySpec(obj.name, 'box', {**obj.params, 'z0': 0.0, 'z1': _FEM_DEPTH})
+                     for obj in spec.geometry]
+    for physics in spec.physics:
+        for feature in physics.features:
+            for name in ('current', 'charge'):
+                if name in feature.params:
+                    feature.params[name] *= _FEM_DEPTH
+    spec.meshes = [MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=_FEM_DEPTH, mesher='builtin')]
+    return spec
+
+
 def _thermoelectric_etas(spec, passes, joule):
     """((eta^2 of heat, the same without the Peltier flux), (of the currents, without the Seebeck current)) of a couple
     after `passes` hand-made loops on the cpu; heat takes S J . grad T and joule x J^2 / sigma."""
@@ -492,7 +511,8 @@ def _thermoelectric_etas(spec, passes, joule):
             currents.step(0.0, math.inf)
             carried = currents.seebeck_heat_flux()
             state, sigma = currents.state(), currents.domain.materials.sigma_dc_xx
-            square = sum(np.asarray(to_host(state[name]), dtype=np.float64) ** 2 for name in ('J_x', 'J_y'))
+            square = sum(np.asarray(to_host(state[name]), dtype=np.float64) ** 2
+                         for name in ('J_x', 'J_y', 'J_z') if name in state)
             safe = np.where(sigma > 0.0, sigma, 1.0)
             heat.inject_source('thermoelectric_flux', carried)
             heat.inject_source('volumetric_power', (carried * gradient).sum(axis=0) + joule * square / safe)
@@ -540,8 +560,9 @@ def _bend_spec(seebeck):
     return spec
 
 
-def _single_eta(type_name, material, features, right=None, **settings):
-    """(eta^2, the same from the coefficient and the volume source alone) of one physics on _fem_layers_spec, cpu."""
+def _single_eta(form, type_name, material, features, right=None, **settings):
+    """(eta^2, the same from the coefficient and the volume source alone) of one physics on form(_fem_layers_spec),
+    cpu."""
     from ..fem.indicators import diffusion_indicator
     from .builder import build
     spec = _fem_layers_spec()
@@ -553,7 +574,7 @@ def _single_eta(type_name, material, features, right=None, **settings):
                             mesher='builtin')]
     spec.solver_defaults = SolverDefaultsSpec(backend='cpu')
     spec.study = StudySpec(type=STATIONARY_STUDY)
-    session = build(spec, log=lambda level, message: None)
+    session = build(form(spec), log=lambda level, message: None)
     try:
         solver = session.sim.physics['single']
         solver.step(0.0, math.inf)
@@ -563,25 +584,26 @@ def _single_eta(type_name, material, features, right=None, **settings):
         session.close()
 
 
-def _check_driven_fluxes(checks):
-    """Fluxes and sources beside c grad u in the indicators of heat, heat_fluid, electric_currents, electrostatics."""
+def _check_driven_fluxes(checks, form=lambda spec: spec):
+    """Fluxes and sources beside c grad u in the indicators of heat, heat_fluid, electric_currents, electrostatics;
+    form: the planar triangle specs as they are, or _extruded."""
     # J and grad T uniform per layer: T and V are piecewise linear, exact on P1
-    for name, (own, without) in zip(('peltier', 'seebeck'), _thermoelectric_etas(_couple_spec(), 12, joule=0.0)):
+    for name, (own, without) in zip(('peltier', 'seebeck'), _thermoelectric_etas(form(_couple_spec()), 12, joule=0.0)):
         checks.add_bound(f'{name}_junction', own / without, _FEM_DRIVEN_EXACT)
     # one material: S T J changes neither T nor, though the discrete J jumps between elements, its indicator
-    (plain, _), _ = _thermoelectric_etas(_bend_spec(0.0), 1, joule=1.0)
-    (bent, without), _ = _thermoelectric_etas(_bend_spec(2e-4), 3, joule=1.0)
+    (plain, _), _ = _thermoelectric_etas(form(_bend_spec(0.0)), 1, joule=1.0)
+    (bent, without), _ = _thermoelectric_etas(form(_bend_spec(2e-4)), 3, joule=1.0)
     checks.add_error('peltier_bend', bent / plain - 1.0, _FEM_BEND_TOLERANCE, without=without / plain)
     # a polarised layer between a held and a charged (tied) face: V piecewise linear
     held = FeatureSpec('held', 'voltage', ['x_hi'], {'voltage': 0.0})
-    own, without = _single_eta('electrostatics', {'eps_dc': 1.0}, [
+    own, without = _single_eta(form, 'electrostatics', {'eps_dc': 1.0}, [
         held, FeatureSpec('charged', 'voltage', ['x_lo'], {'drive': 'charge', 'charge': 1e-15}),
         FeatureSpec('warm', 'temperature_change', ['right'], {'delta_T': 1.0})],
         right={'eps_dc': 10.0, 'pyroelectric_x': 1e-4}, discretization='linear')
     checks.add_bound('polarised_layer', own / without, _FEM_DRIVEN_EXACT)
     # a heated flow whose T rises linearly: Q = rho cp u dT/dx, leaving with its conducted heat
     source, slope = 1e14, 1e6   # W/m^3, K/m
-    own, without = _single_eta('heat_fluid', {'k': 0.5, 'rho': 1e3, 'cp': 4e3}, [
+    own, without = _single_eta(form, 'heat_fluid', {'k': 0.5, 'rho': 1e3, 'cp': 4e3}, [
         FeatureSpec('flow', 'velocity', ['all'], {'u_x': source / (4e6 * slope), 'u_y': 0.0}),
         FeatureSpec('heating', 'heat_source', ['all'], {'Q': source}),
         FeatureSpec('inflow', 'temperature', ['x_lo'], {'temperature': 300.0}),
@@ -681,6 +703,58 @@ def _check_triangle_parts(_results):
     add('size_points_problems', size_points_problem([]) == '' and size_points_problem([[0.0, 0.0, 1e-7]]) == ''
         and bool(size_points_problem([[0.0, 0.0, -1.0]])) and bool(size_points_problem([[0.0, 0.0]]))
         and bool(size_points_problem({'x': 1})))
+    return checks.result()
+
+
+def _check_tetrahedron_parts(_results):
+    """The indicator checks of _check_triangle_parts on Kuhn tetrahedra (no study run); error = number of failed
+    sub-checks."""
+    from ..fem.diffusion import EdgeCondition
+    from ..fem.diffusion3d import FEMDiffusionSystem3D, coefficient_tensor_3d
+    from ..fem.indicators import diffusion_indicator
+    from ..fem.mesh3d import interface_faces, structured_box_mesh
+    checks = SubChecks()
+
+    def solve(mesh, order, conductivity, conditions, source=0.0, film=None):
+        """(system, eta^2) of the unit cube with u = 1 on x_lo; conditions: on x_hi."""
+        tensor = coefficient_tensor_3d(*(np.broadcast_to(conductivity, (mesh.n_elements,)),) * 3)
+        system = FEMDiffusionSystem3D(mesh, order)
+        system.set_face_condition('x_lo', EdgeCondition('dirichlet', value=1.0))
+        for kind, values in conditions:
+            system.add_surface_condition(system.face_faces('x_hi'), EdgeCondition(kind, **values))
+        if film is not None:
+            system.add_interface_layer(film, 2.0)
+        system.assemble(tensor)
+        density = np.full(mesh.n_elements, source)
+        system.solve(density)
+        energy = float(system.element_integrals(tensor)['dissipation'].sum())
+        return energy, float(diffusion_indicator(system, tensor, density).sum())
+
+    edges = np.array([0.0, 0.2, 0.5, 0.9, 1.0])   # x = 0.5: a layer boundary
+    mesh = structured_box_mesh(edges, edges, edges)
+    right = mesh.centroids()[:, 0] > 0.5
+    film = interface_faces(mesh, right)
+    film = film[(mesh.face_elements[film] >= 0).all(axis=1)]
+    held = [('dirichlet', {'value': 0.0})]
+    for order in (1, 2):   # piecewise linear, also across a film and out through conditions that add up
+        for name, conditions, layer in (('layers', held, None), ('film', held, film),
+                                        ('flux_and_robin', [('neumann', {'value': 0.7}),
+                                                            ('robin', {'h': 2.0, 'external': 3.0})], None)):
+            energy, total = solve(mesh, order, np.where(right, 4.0, 1.0), conditions, film=layer)
+            checks.add_bound(f'p{order}_{name}_exact', total / energy, _FEM_EXACT)
+    # u = 1 - x + f x (1 - x) / 2: exact in P2; P1: the energy error^2 is the energy it lacks
+    source = 10.0
+    energy, quadratic_total = solve(mesh, 2, 1.0, held, source)
+    checks.add_bound('p2_parabola_exact', quadratic_total / energy, _FEM_EXACT)
+    totals, effectivities = [], []
+    for cells in _TET_CELLS:
+        edges = np.linspace(0.0, 1.0, cells + 1)
+        found, total = solve(structured_box_mesh(edges, edges, edges), 1, 1.0, held, source)
+        totals.append(total)
+        effectivities.append(math.sqrt(total / (energy - found)))
+    checks.add('p1_parabola_rate', _FEM_P1_RATIO[0] <= totals[0] / totals[1] <= _FEM_P1_RATIO[1], totals)
+    checks.add_relative('p1_effectivity', effectivities[1], effectivities[0], _TET_EFFECTIVITY_CHANGE)
+    _check_driven_fluxes(checks, _extruded)
     return checks.result()
 
 
@@ -820,6 +894,20 @@ ADAPTATION_SELFTEST_CASES = (
                     'tolerance 0.',
         specs=lambda: {},
         check=_check_triangle_parts),
+    SelfTestCase(
+        name='adaptation_tetrahedron_parts',
+        label='Mesh refinement levels on tetrahedra: error indicators of heat and the potential physics',
+        description='CPU checks of the error indicator of a scalar diffusion solve on Kuhn tetrahedra (no study run). '
+                    'It vanishes (<= 1e-18 of the energy) for piecewise-linear solutions on P1 and P2 across a k 1 | 4 '
+                    'layer boundary, across a thin film, and through a face with a flux and a convective condition '
+                    'at once, and for the source parabola on P2. P1 with the source: eta^2 falls 2.5 to 6.5x when h '
+                    'halves (h^2) and eta / energy error changes by < 10 %. As on triangles, solutions a drive bends '
+                    'beside c grad u count as exact (<= 1e-8 of the indicator without the drive): a Peltier junction '
+                    'of heat, its Seebeck junction and current-driven face, a pyroelectric layer beside a charged '
+                    'face; a heated flow with linear T (<= 0.1: exponential fitting); a bent conductor of one material '
+                    'keeps the indicator it has with S = 0 (1e-3). error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_check_tetrahedron_parts),
     SelfTestCase(
         name='adaptation_fem_lshape',
         label='Mesh refinement levels on triangles: adaptive L-shaped conductor (corner singularity)',

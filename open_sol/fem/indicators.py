@@ -1,5 +1,5 @@
-"""Error indicators on triangle meshes: eta^2 per element of a scalar Lagrange solution (element
-residual + Kelly edge jumps of the normal flux C grad u . n, energy-norm weighted, P1 / P2) and the edge sampling of
+"""Error indicators on triangle and tetrahedron meshes: eta^2 per element of a scalar Lagrange solution (element
+residual + Kelly facet jumps of the normal flux C grad u . n, energy-norm weighted, P1 / P2) and the edge sampling of
 both sides of an edge that the em_modes jumps (tangential H, normal D), the solids, plate and shell share (tetrahedra:
 indicators3d.FaceSides, the same interface). Host numpy."""
 import math
@@ -16,8 +16,6 @@ EDGE_DEGREE = 4          # Gauss rule along edges (jumps of P2 fluxes are linear
 RESIDUAL_DEGREE = 4      # element rule of the residual integral (CURVED_DEGREE on curved elements)
 CHUNK_ITEMS = 32768      # edges / elements per evaluation block
 SOURCE_TOLERANCE = 1e-2    # CarriedFlux: a node whose load of j is below this x its element parts has no source of j
-# edge condition codes of diffusion_indicator
-_NONE, _NEUMANN, _ROBIN, _DIRICHLET = 0, 1, 2, 3
 
 
 def element_sizes(mesh) -> np.ndarray:
@@ -176,12 +174,12 @@ def add_edge_terms(eta_squared, sides, terms, compliance=None) -> None:
         scatter_add(eta_squared, elements, share)
 
 
-# ---- scalar diffusion (fem.diffusion.FEMDiffusionSystem) ----
+# ---- scalar diffusion (fem.diffusion.FEMDiffusionSystem, diffusion3d.FEMDiffusionSystem3D) ----
 @dataclass(frozen=True, eq=False)
 class CarriedFlux:
     """A flux s (u + offset) j that a source-free vector j carries besides -C grad u (Peltier heat S T J), as the solve
     has it: the load int s (u + offset) j . grad v."""
-    vector: np.ndarray        # (n_elements, 2) s j
+    vector: np.ndarray        # (n_elements, d) s j
     coefficient: np.ndarray   # (n_elements,) s
     carriers: np.ndarray      # bool (n_elements,) j can flow here
     offset: float
@@ -190,75 +188,119 @@ class CarriedFlux:
 def diffusion_indicator(system, tensor, source_density=None, load_flux=None, carried=None,
                         convection=None) -> np.ndarray:
     """eta^2 per mesh element (float64 (n_elements,), 0 off the free active ones) of the last solve of a
-    FEMDiffusionSystem with coefficient tensors (n_elements, 2, 2): h_K^2 / c_K int_K R^2 with R = f + a (u_ext - u) +
-    div(C grad u), plus h_E / c_K int_E J^2 over its edges (1/2 per side of an interior edge), J = (C grad u . n) jump
-    minus outline line sources; Neumann / Robin / insulated edges one-sided, Dirichlet and held edges none; c_K = the
-    mean diagonal of C; r-weighted when axisymmetric. Point sources are not counted.
-    Every other term of the solve is passed in, else its flux jumps read as errors: load_flux g (n_elements, 2), the
-    load int g . grad v (C grad u - g instead of C grad u); carried, a CarriedFlux; convection b (n_elements, 2) of
-    b . grad u. No residual in an infinite-element layer and no jump on edges of _untested_edges."""
-    dofs = system.dofs
-    if dofs is None or system.n_solves == 0:
+    FEMDiffusionSystem[3D] with coefficient tensors (n_elements, d, d): h_K^2 / c_K int_K R^2 with R = f + a (u_ext - u)
+    + div(C grad u), plus h_E / c_K int_E J^2 over its facets (edges, tetrahedra: faces; 1/2 per side of an interior
+    one), J = (C grad u . n) jump minus surface sources; Neumann / Robin / insulated facets one-sided, Dirichlet and
+    held facets none; c_K = the mean diagonal of C; r-weighted when axisymmetric. Point sources are not counted.
+    Every other term of the solve is passed in, else its flux jumps read as errors: load_flux g (n_elements, d), the
+    load int g . grad v (C grad u - g instead of C grad u); carried, a CarriedFlux; convection b (n_elements, d) of
+    b . grad u. No residual in an infinite-element layer and no jump on facets of _untested_facets."""
+    tetrahedra = hasattr(system.mesh, 'tets')
+    if system.n_solves == 0 or (system.active if tetrahedra else system.dofs) is None:
         raise RuntimeError(f'{system.label()}: the error indicator needs a solve first')
-    mesh = system.mesh
+    if tetrahedra:
+        from .indicators3d import TetrahedronView
+        view = TetrahedronView(system)
+    else:
+        view = TriangleView(system)
     tensor = np.asarray(tensor, dtype=np.float64)
-    count = mesh.n_elements
+    count, dimension = tensor.shape[:2]
     held = np.zeros(count, dtype=bool)
     for mask, _, _ in system.held:
         held |= mask
     if system.stretch is not None:   # the operator there is C on the mapped exterior, not the tensor
         held |= system.stretch.layer
-    free = np.zeros(count, dtype=bool)
-    free[dofs.elements] = True
-    free &= ~held
-    diagonal = 0.5 * (tensor[:, 0, 0] + tensor[:, 1, 1])
+    free = view.active & ~held
+    diagonal = np.trace(tensor, axis1=1, axis2=2) / dimension
     compliance = np.where(diagonal > 0.0, 1.0 / np.where(diagonal > 0.0, diagonal, 1.0), 0.0)
-    u = system.values[dofs.global_ids]
     density = (np.zeros(count) if source_density is None
                else np.broadcast_to(np.asarray(source_density, dtype=np.float64), (count,)))
     eta_squared = np.zeros(count)
     if carried is not None:   # div(s (u + offset) j) = s j . grad u: div j = 0, a step of s is a jump
         convection = carried.vector if convection is None else convection + carried.vector
-    _add_residuals(eta_squared, system, tensor, u, density, np.flatnonzero(free), compliance, load_flux, convection)
-    _add_flux_jumps(eta_squared, system, tensor, u, free, held, compliance, load_flux, carried)
+    _add_residuals(eta_squared, view, tensor, density, np.flatnonzero(free), compliance, load_flux, convection)
+    _add_flux_jumps(eta_squared, view, tensor, free, held, compliance, load_flux, carried)
     return eta_squared
 
 
-def _add_residuals(eta_squared, system, tensor, u, density, elements, compliance, load_flux, convection) -> None:
+class TriangleView:
+    """What diffusion_indicator reads of a solved FEMDiffusionSystem: its last assembly's map, the mesh under
+    dimension-free names, the solution on elements and beside edges (tetrahedra: indicators3d.TetrahedronView, the
+    same names)."""
+
+    def __init__(self, system):
+        mesh, self.dofs = system.mesh, system.dofs
+        self.system, self.mesh = system, mesh
+        self.values = system.values[self.dofs.global_ids]
+        self.active = np.zeros(mesh.n_elements, dtype=bool)
+        self.active[self.dofs.elements] = True
+        self.nodes = mesh.triangles
+        self.facets, self.facet_elements, self.element_facets = mesh.edges, mesh.edge_elements, mesh.element_edges
+        self.conditions = list(system._all_edge_conditions())   # (edges, condition, sequence)
+        self.axisymmetric = system.axisymmetric
+
+    def diameters(self) -> np.ndarray:
+        return element_diameters(self.mesh)
+
+    def rule_blocks(self, elements, tensor):
+        """(chunk, values (k, q), gradients (k, q, d), weights (k, q), div(C grad u) (k, 1 | q) or None on P1, radii
+        (k, q) when axisymmetric else None) over the elements, each at the points of its residual rule."""
+        mesh, dofs, u = self.mesh, self.dofs, self.values
+        curved = (curved_elements(mesh, elements) if self.system.geometry_order == 2
+                  else np.zeros(len(elements), dtype=bool))
+        isoparametric = dofs.geometry_order == 2   # the curved group runs on the P2 map
+        for group, degree, on_p2_map in ((~curved, RESIDUAL_DEGREE, False), (curved, CURVED_DEGREE, isoparametric)):
+            chosen = elements[group]
+            rule = triangle_rule(degree)
+            basis, reference_gradients = lagrange_basis(dofs.order, rule.points)   # the shared rule: one basis
+            for start in range(0, chosen.size, CHUNK_ITEMS):
+                chunk = chosen[start:start + CHUNK_ITEMS]
+                geometry = element_geometry(mesh, chunk, rule.points, dofs.geometry_order)   # values and weights alike
+                local = u[dofs.element_dofs[dofs.element_position[chunk]]]
+                values = np.einsum('qn,kn->kq', basis, local)
+                gradients = np.einsum('kqnc,kn->kqc', physical_gradients(reference_gradients, geometry.inverse), local)
+                weights = rule.weights[None, :] * geometry.determinant
+                divergence = None
+                if dofs.order == 2:
+                    divergence = (_divergence_p2_curved(mesh, local, chunk, tensor, gradients, geometry.inverse)
+                                  if on_p2_map else _divergence_p2(mesh, dofs, u, chunk, tensor)[:, None])
+                yield (chunk, values, gradients, weights, divergence,
+                       geometry.points[..., 0] if self.axisymmetric else None)
+
+    def sides(self, facets, inside) -> EdgeSides:
+        return edge_sides(self.mesh, facets, inside, self.dofs.geometry_order)
+
+    def beside(self, sides, side, rows) -> tuple:
+        """(values (k, q), gradients (k, q, d)) at the sample points of `rows` in their element on `side`."""
+        return lagrange_at(self.dofs, self.values, sides.elements[rows, side], sides.reference_points(side, rows))
+
+    def hat_loads(self, elements, vector) -> np.ndarray:
+        """(k, n) int_K vector . grad(phi) of the hat functions of the elements' corners (times the centroid radius when
+        axisymmetric)."""
+        corners = self.mesh.points[self.nodes[elements]]
+        opposite = np.roll(corners, 1, axis=1) - np.roll(corners, -1, axis=1)   # 2 A grad(phi) = its quarter turn
+        load = 0.5 * (opposite[..., 1] * vector[:, None, 0] - opposite[..., 0] * vector[:, None, 1])
+        return load * corners[..., 0].mean(axis=1)[:, None] if self.axisymmetric else load
+
+
+def _add_residuals(eta_squared, view, tensor, density, elements, compliance, load_flux, convection) -> None:
     """eta_squared += h_K^2 / c_K int_K R^2 (r dA axisymmetric) on the free elements."""
-    mesh, dofs = system.mesh, system.dofs
-    curved = (curved_elements(mesh, elements) if system.geometry_order == 2
-              else np.zeros(len(elements), dtype=bool))
-    diameters = element_diameters(mesh)
-    isoparametric = dofs.geometry_order == 2   # the curved group runs on the P2 map
-    for group, degree, on_p2_map in ((~curved, RESIDUAL_DEGREE, False), (curved, CURVED_DEGREE, isoparametric)):
-        chosen = elements[group]
-        rule = triangle_rule(degree)
-        basis, reference_gradients = lagrange_basis(dofs.order, rule.points)   # the shared rule: one basis
-        for start in range(0, chosen.size, CHUNK_ITEMS):
-            chunk = chosen[start:start + CHUNK_ITEMS]
-            geometry = element_geometry(mesh, chunk, rule.points, dofs.geometry_order)   # values and weights alike
-            local = u[dofs.element_dofs[dofs.element_position[chunk]]]
-            values = np.einsum('qn,kn->kq', basis, local)
-            gradients = np.einsum('kqnc,kn->kqc', physical_gradients(reference_gradients, geometry.inverse), local)
-            weights = rule.weights[None, :] * geometry.determinant
-            residual = (density[chunk, None] + system.loss_drive[chunk, None]
-                        - system.loss_coefficient[chunk, None] * values)
-            if dofs.order == 2 and on_p2_map:
-                residual = residual + _divergence_p2_curved(mesh, local, chunk, tensor, gradients, geometry.inverse)
-            elif dofs.order == 2:
-                residual = residual + _divergence_p2(mesh, dofs, u, chunk, tensor)[:, None]
-            if convection is not None:
-                residual = residual - np.einsum('kc,kqc->kq', convection[chunk], gradients)
-            if system.axisymmetric:
-                radius = geometry.points[..., 0]
-                flux_r = np.einsum('kc,kqc->kq', tensor[chunk, 0, :], gradients)
-                if load_flux is not None:
-                    flux_r = flux_r - load_flux[chunk, 0, None]
-                residual = residual + flux_r / np.where(radius > 0.0, radius, np.inf)
-                weights = weights * radius
-            integral = np.sum(residual ** 2 * weights, axis=1)
-            eta_squared[chunk] += diameters[chunk] ** 2 * compliance[chunk] * integral   # chunk indices are unique
+    system, diameters = view.system, view.diameters()
+    for chunk, values, gradients, weights, divergence, radius in view.rule_blocks(elements, tensor):
+        residual = (density[chunk, None] + system.loss_drive[chunk, None]
+                    - system.loss_coefficient[chunk, None] * values)
+        if divergence is not None:
+            residual = residual + divergence
+        if convection is not None:
+            residual = residual - np.einsum('kc,kqc->kq', convection[chunk], gradients)
+        if radius is not None:
+            flux_r = np.einsum('kc,kqc->kq', tensor[chunk, 0, :], gradients)
+            if load_flux is not None:
+                flux_r = flux_r - load_flux[chunk, 0, None]
+            residual = residual + flux_r / np.where(radius > 0.0, radius, np.inf)
+            weights = weights * radius
+        integral = np.sum(residual ** 2 * weights, axis=1)
+        eta_squared[chunk] += diameters[chunk] ** 2 * compliance[chunk] * integral   # chunk indices are unique
 
 
 def _p2_reference_hessians() -> np.ndarray:
@@ -307,79 +349,80 @@ def _divergence_p2(mesh, dofs, u, elements, tensor) -> np.ndarray:
     return result
 
 
-def _on_edges(value, edges):
-    """A condition value (number or per mesh edge array) on the listed edges."""
+def _on_facets(value, facets):
+    """A condition value (number or per mesh facet array) on the listed facets."""
     value = np.asarray(value, dtype=np.float64)
-    return value if value.ndim == 0 else value[edges]
+    return value if value.ndim == 0 else value[facets]
 
 
-def _edge_conditions(system) -> tuple:
-    """Per mesh edge (code, neumann value, robin h, robin external) of the face and outline conditions (later
-    sequence wins)."""
-    n_edges = system.mesh.n_edges
-    code = np.full(n_edges, _NONE, dtype=np.int8)
-    value, h, external = np.zeros(n_edges), np.zeros(n_edges), np.zeros(n_edges)
-    entries = [(sequence, system.face_edges(face), condition)
-               for face, (condition, sequence) in system.face_conditions.items()]
-    entries += [(sequence, edges, condition) for edges, condition, sequence in system.edge_conditions]
-    for _, edges, condition in sorted(entries, key=lambda entry: entry[0]):
-        if not len(edges):
+def _facet_conditions(view) -> tuple:
+    """Per mesh facet (held by a Dirichlet condition, inward flux, robin h, robin external): as in the solve a
+    Dirichlet condition holds its facets whatever else sits there, and the others add up (convection and radiation)."""
+    n_facets = len(view.facets)
+    dirichlet = np.zeros(n_facets, dtype=bool)
+    value, h, external = np.zeros(n_facets), np.zeros(n_facets), np.zeros(n_facets)
+    for facets, condition, _ in view.conditions:
+        if not len(facets):
             continue
-        kind = {'neumann': _NEUMANN, 'robin': _ROBIN, 'dirichlet': _DIRICHLET}[condition.kind]
-        code[edges] = kind
-        value[edges] = condition.value if kind == _NEUMANN else 0.0
-        h[edges] = _on_edges(condition.h, edges) if kind == _ROBIN else 0.0   # numbers or per mesh edge
-        external[edges] = _on_edges(condition.external, edges) if kind == _ROBIN else 0.0
-    return code, value, h, external
+        if condition.kind == 'dirichlet':
+            dirichlet[facets] = True
+        elif condition.kind == 'neumann':
+            value[facets] += condition.value
+        else:   # h (external - u) + h' (external' - u)
+            before, added = h[facets], _on_facets(condition.h, facets)
+            total, drive = before + added, _on_facets(condition.external, facets)
+            external[facets] = np.where(before > 0.0, (before * external[facets] + added * drive)
+                                        / np.where(total > 0.0, total, 1.0), drive)
+            h[facets] = total
+    return dirichlet, value, h, external
 
 
-def _untested_edges(system):
-    """Bool (n_edges,) of the edges whose flux only the reactions of the solve know, None without any: tied electrodes
-    and periodic faces, a BEM exterior, conducting shells, films under an electrode."""
-    mesh, periodic, split = system.mesh, system.periodic, system.interface_split
+def _untested_facets(view):
+    """Bool (n_facets,) of the facets whose flux only the reactions of the solve know, None without any: tied electrodes
+    and periodic faces, a BEM exterior, conducting shells, films under an electrode, conductances between facing
+    surfaces (tetrahedra)."""
+    system, periodic, split = view.system, view.system.periodic, view.system.interface_split
     films = None if split is None else split.electrode_sides
-    if periodic is None and films is None and system.exterior is None and not system.shells:
+    links = getattr(system, 'assembled_links', {})
+    if periodic is None and films is None and system.exterior is None and not system.shells and not links:
         return None
-    untested = np.zeros(mesh.n_edges, dtype=bool)
+    untested = np.zeros(len(view.facets), dtype=bool)
     if periodic is not None:
         tie = np.full(system.full.n_dofs, -1, dtype=np.int64)
         tie[periodic.tied] = periodic.root_of
-        first, second = tie[mesh.edges].T
-        outline = (mesh.edge_elements < 0).any(axis=1)
+        roots = tie[view.facets]
+        outline = (view.facet_elements < 0).any(axis=1)
         for face in system.face_conditions:
-            outline[system.face_edges(face)] = True
-        untested |= (first >= 0) & (second >= 0) & (outline | (first == second))
+            outline[system._window_side(face)] = True
+        untested |= (roots >= 0).all(axis=1) & (outline | (roots == roots[:, :1]).all(axis=1))
     if films is not None:
         untested[films.facets] = True
     if system.exterior is not None:
         for face in system.exterior.faces:
-            untested[system.face_edges(face)] = True
+            untested[system._window_side(face)] = True
     for facets, _, _ in system.shells:
         untested[facets] = True
+    for link in links.values():
+        untested[link.faces] = True
     return untested
 
 
-def _source_free_edges(mesh, carried, axisymmetric) -> np.ndarray:
-    """Bool (n_edges,): j of a CarriedFlux has no source on the edge, i.e. its load int j . grad(phi) vanishes at one
-    of the end nodes at least (hat functions phi; the solve of j balances exactly that). Nodes at carriers with s = 0,
+def _source_free_facets(view, carried) -> np.ndarray:
+    """Bool (n_facets,): j of a CarriedFlux has no source on the facet, i.e. its load int j . grad(phi) vanishes at one
+    of its nodes at least (hat functions phi; the solve of j balances exactly that). Nodes at carriers with s = 0,
     where j is not known, do not count."""
     known = carried.carriers & (carried.coefficient != 0.0)
-    nodes = mesh.triangles[known]
-    corners = mesh.points[nodes]
-    opposite = np.roll(corners, 1, axis=1) - np.roll(corners, -1, axis=1)   # 2 A grad(phi) = its quarter turn
-    vector = carried.vector[known] / carried.coefficient[known, None]
-    load = 0.5 * (opposite[..., 1] * vector[:, None, 0] - opposite[..., 0] * vector[:, None, 1])
-    if axisymmetric:
-        load *= corners[..., 0].mean(axis=1)[:, None]
-    balance, size = (np.bincount(nodes.ravel(), values.ravel(), minlength=mesh.n_points)
+    nodes = view.nodes[known]
+    load = view.hat_loads(np.flatnonzero(known), carried.vector[known] / carried.coefficient[known, None])
+    balance, size = (np.bincount(nodes.ravel(), values.ravel(), minlength=view.mesh.n_points)
                      for values in (load, np.abs(load)))
     free = np.abs(balance) <= SOURCE_TOLERANCE * size
-    free[mesh.triangles[carried.carriers & ~known]] = False
-    return free[mesh.edges].any(axis=1)
+    free[view.nodes[carried.carriers & ~known]] = False
+    return free[view.facets].any(axis=1)
 
 
 def _carried_jump(sides, carried, first, second, source_free) -> np.ndarray:
-    """(k, q) jump of s (u + offset) j . n (first, second: u of both sides). On source-free edges j . n is continuous
+    """(k, q) jump of s (u + offset) j . n (first, second: u of both sides). On source-free facets j . n is continuous
     (the mean of the sides that know it) and 0 where the carriers end; the difference of its two discrete values there
     is the error of j, to which a solution on constant s does not react."""
     elements = np.maximum(sides.elements, 0)
@@ -396,33 +439,33 @@ def _carried_jump(sides, carried, first, second, source_free) -> np.ndarray:
             - s[:, 1, None] * (second + carried.offset) * normal[:, 1])
 
 
-def _add_flux_jumps(eta_squared, system, tensor, u, free, held, compliance, load_flux, carried) -> None:
-    """eta_squared += h_E / c_K int_E J^2 (r ds axisymmetric) on the edges of the free elements (see
+def _add_flux_jumps(eta_squared, view, tensor, free, held, compliance, load_flux, carried) -> None:
+    """eta_squared += h_E / c_K int_E J^2 (r ds axisymmetric) on the facets of the free elements (see
     diffusion_indicator)."""
-    mesh, dofs = system.mesh, system.dofs
-    code, value, h, external = _edge_conditions(system)
-    untested = _untested_edges(system)
-    source_free = None if carried is None else _source_free_edges(mesh, carried, system.axisymmetric)
-    candidates = np.unique(mesh.element_edges[free])
+    dirichlet, value, h, external = _facet_conditions(view)
+    untested = _untested_facets(view)
+    source_free = None if carried is None else _source_free_facets(view, carried)
+    listed = np.zeros(len(view.facets), dtype=bool)
+    listed[view.element_facets[free]] = True
+    candidates = np.flatnonzero(listed)
     for start in range(0, candidates.size, CHUNK_ITEMS):
-        sides = edge_sides(mesh, candidates[start:start + CHUNK_ITEMS], free, dofs.geometry_order)
-        pairs = mesh.edge_elements[sides.edges]
+        sides = view.sides(candidates[start:start + CHUNK_ITEMS], free)
+        pairs = view.facet_elements[sides.facets]
         other = np.where(pairs[:, 0] == sides.elements[:, 0], pairs[:, 1], pairs[:, 0])
         next_to_held = (other >= 0) & held[np.maximum(other, 0)]
-        keep = (code[sides.edges] != _DIRICHLET) & ~(~sides.two_sided & next_to_held)
+        keep = ~dirichlet[sides.facets] & ~(~sides.two_sided & next_to_held)
         if untested is not None:
-            keep &= ~untested[sides.edges]
+            keep &= ~untested[sides.facets]
         if not keep.any():
             continue
         sides = sides.select(keep)
-        edges = sides.edges
-        values, gradients = lagrange_at(dofs, u, sides.elements[:, 0], sides.reference_points(0))
+        facets = sides.facets
+        values, gradients = view.beside(sides, 0, np.arange(len(facets)))
         jump = np.einsum('kqc,kcd,kqd->kq', sides.normals, tensor[sides.elements[:, 0]], gradients)
         two_sided = sides.two_sided
         if two_sided.any():
             rows = np.flatnonzero(two_sided)
-            other_values, other_gradients = lagrange_at(dofs, u, sides.elements[rows, 1],
-                                                        sides.reference_points(1, rows))
+            other_values, other_gradients = view.beside(sides, 1, rows)
             jump[rows] -= np.einsum('kqc,kcd,kqd->kq', sides.normals[rows], tensor[sides.elements[rows, 1]],
                                     other_gradients)
             if load_flux is not None:
@@ -434,7 +477,7 @@ def _add_flux_jumps(eta_squared, system, tensor, u, free, held, compliance, load
             if two_sided.any():
                 second[rows] = other_values
             jump -= _carried_jump(sides, carried, values, second, source_free)
-        line_source = value[edges, None] + h[edges, None] * (external[edges, None] - values)
-        jump = jump - line_source
-        weights = sides.weights * sides.points[..., 0] if system.axisymmetric else sides.weights
+        surface_source = value[facets, None] + h[facets, None] * (external[facets, None] - values)
+        jump = jump - surface_source
+        weights = sides.weights * sides.points[..., 0] if view.axisymmetric else sides.weights
         add_edge_terms(eta_squared, sides, np.sum(jump ** 2 * weights, axis=1), compliance)

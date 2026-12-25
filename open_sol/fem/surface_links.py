@@ -44,6 +44,7 @@ class SurfaceLink:
         starts[1:] = (slave_faces[1:] != slave_faces[:-1]) | (master_faces[1:] != master_faces[:-1])
         self.first = np.flatnonzero(starts)              # first point of each face pair
         self.pair = np.cumsum(starts) - 1                # face pair of each point
+        self.faces = np.unique(np.concatenate([slave_faces, master_faces]))
         self.elements = np.stack([np.asarray(side[1], dtype=np.int64) for side in (slave, master)], axis=1)   # (n, 2)
         bases, dofs = [], []
         for faces, elements, nodes, coordinates in (slave, master):

@@ -1110,6 +1110,26 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, Ele
         return (np.asarray(to_host(self.fields['source_ext']), dtype=np.float64)
                 + np.asarray(to_host(self.fields['source']), dtype=np.float64))
 
+    def error_indicator(self):
+        """eta^2 per element (float64 (n_elements,)) of the last solve for mesh refinement (S7.7):
+        fem.indicators.diffusion_indicator with the sources source_ext + source (+ the mean charge of nonlinear
+        electrolytes; linear ones are the system's loss) and the flux of _driven_flux."""
+        source = self._source()
+        if self.electrolyte_newton is not None:
+            self.electrolyte_newton.add_charge_density(source, self.system.element_integrals()['measure'])
+        with self._linearised_reactions():   # an electrode's current density as the Robin flux of its facets
+            return diffusion_indicator(self.system, self._tensor, source, load_flux=self._driven_flux())
+
+    def _driven_flux(self):
+        """The part of J / D of the last solve that is not c E and entered it as int flux . grad v: -sigma S grad T,
+        sigma u x B, p dT; host (n_elements, d), None without any."""
+        parts = [-self._seebeck_flux] if self._seebeck_flux is not None else []
+        if self.motional is not None and self.motional.flux is not None:
+            parts.append(self.motional.flux)
+        if self._pyroelectric_polarisation is not None:
+            parts.append(self._pyroelectric_polarisation)
+        return sum(parts) if parts else None
+
     def _publish_fields(self, integrals, gradient):
         """V at the centroids, E = -grad V and flux = c E (+ P = p dT, pyroelectric; element means), q_joule = the
         element dissipation density (its integral = the stiffness energy, so V I balances exactly; + the current shells'
@@ -1419,26 +1439,6 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
         if self.motional is not None and component in (CURRENT_Z_FIELD, *FORCE_FIELDS):
             return self.element_field(self.motional.state()[component])
         raise KeyError(f"{spec.label} '{self.name}' has no field '{component}'")
-
-    def error_indicator(self):
-        """eta^2 per element (float64 (n_elements,)) of the last solve for mesh refinement (S7.7):
-        fem.indicators.diffusion_indicator with the sources source_ext + source (+ the mean charge of nonlinear
-        electrolytes; linear ones are the system's loss) and the flux of _driven_flux."""
-        source = self._source()
-        if self.electrolyte_newton is not None:
-            self.electrolyte_newton.add_charge_density(source, self.system.element_integrals()['measure'])
-        with self._linearised_reactions():   # an electrode's current density as the Robin flux of its edges
-            return diffusion_indicator(self.system, self._tensor, source, load_flux=self._driven_flux())
-
-    def _driven_flux(self):
-        """The part of J / D of the last solve that is not c E and entered it as int flux . grad v: -sigma S grad T,
-        sigma u x B, p dT; host (n_elements, 2), None without any."""
-        parts = [-self._seebeck_flux] if self._seebeck_flux is not None else []
-        if self.motional is not None and self.motional.flux is not None:
-            parts.append(self.motional.flux)
-        if self._pyroelectric_polarisation is not None:
-            parts.append(self._pyroelectric_polarisation)
-        return sum(parts) if parts else None
 
     # --- internals ------------------------------------------------------------
     def _publish(self):
