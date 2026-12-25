@@ -1,7 +1,8 @@
 """Quantum package: Gaussian quantum-noise numerics on host numpy (linear open systems, covariances, spectra, conditional
-states, feedback) and assemblers from plain numbers for cavity optomechanics, piezo-optomechanical transducers,
-squeezed-light sources, levitated particles and quantum-limited sensing; imports only core.constants and numpy at module
-level (scipy inside functions)."""
+states, feedback) and assemblers from plain numbers for cavity optomechanics, light scattered backwards by running sound
+waves, piezo-optomechanical transducers, squeezed-light sources, levitated particles and quantum-limited sensing;
+imports only core.constants and numpy at module level (scipy inside functions)."""
+from .counter_propagating import CounterPropagatingLight, RunningWave
 from .feedback import (cold_damping, cold_damping_filter, cold_damping_occupation_rwa, conditional_occupation_rwa,
                        conditional_state, minimum_occupation, optimal_feedback_damping_rwa, transduction)
 from .gaussian import (DecayChannel, GaussianSystem, LinearModel, NoiseInput, UnstableSystemError, input_covariance,
@@ -41,4 +42,5 @@ __all__ = [
     'squeezed_noise', 'squeezed_fisher_rate',
     'Transducer', 'TransducerMode', 'MicrowaveResonator', 'TransmissionLine', 'electromechanical_coupling',
     'coupling_from_frequencies', 'line_coupling', 'motional_capacitance', 'resonator_capacitance',
+    'CounterPropagatingLight', 'RunningWave',
 ]

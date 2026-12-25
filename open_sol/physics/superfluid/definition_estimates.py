@@ -15,7 +15,8 @@ from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof
 from ...model.definition_helpers import (eigen_factorization, element_order, frequency_sweep_counts,
                                          linear_solver_cudss, numpy_calls, resolved_back_end)
-from ...model.schema import FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES, TIME_DEPENDENT_STUDY
+from ...model.schema import (FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES, QUANTUM_NOISE_STUDY,
+                             TIME_DEPENDENT_STUDY)
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, arnoldi_basis_size
 from ...solvers.solve_steps import PencilNotation, direct_solve_steps, frequency_sweep_steps, shift_invert_steps
 from ...solvers.direct_estimates import time_item_labels
@@ -311,6 +312,10 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
         cudss = eigen_factorization(context.solvers) in CUDSS_FACTORIZATIONS
         # the splitting table: the waves at rest, on an outline also those of the reversed flow
         searches = 1.0 + (0 if not enabled(context.physics_spec, SPLITTING_FEATURE) else 2 if _ring_flow(context) else 1)
+        # light that waves turn around, driven: the waves against the flow (optomechanics.opposite_waves)
+        searches += float(study == QUANTUM_NOISE_STUDY and _ring_flow(context) and _flowing(context) and any(
+            isinstance(feature.params, dict) and feature.params.get('scattering') == 'counter_propagating'
+            for feature in enabled(context.physics_spec, COUPLING_FEATURE)))
         parts.append(context.solver_work(
             'eigen', unknowns=float(size.unknowns), nnz=float(size.fields ** 2 * size.entries),
             value_bytes=16 if _damped(context) else 8,

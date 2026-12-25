@@ -19,7 +19,9 @@ from ...model.definition_quantum import (LOSS_BUDGET_COLUMNS, LOSS_BUDGET_FEATUR
                                          record_result)
 from ...model.definition_quantum import (CAVITY_DRIVE_FEATURE, COOLING_COLUMNS, DISPLACEMENT_SERIES,
                                          DRIVE_EXTERNAL_PORT, DRIVE_MODE_SERIES, DRIVE_PARAMS, DRIVE_PORT_PARAM,
-                                         DRIVE_SERIES, QUANTUM_READOUT_FEATURE, READOUT_PARAMS)
+                                         DRIVE_SERIES, QUANTUM_READOUT_FEATURE, READOUT_PARAMS, SCATTERING_COLUMNS,
+                                         SCATTERING_DRIVE_PARAMS, SCATTERING_SERIES, SCATTERING_WAVE_SERIES,
+                                         SIDEBAND_PARAMS, SIDEBAND_SPECTRUM_FEATURE)
 from ...model.definition_quantum import (COUPLING_PARAM, PARAMETRIC_COUPLING_PROCESS, PARAMETRIC_DEGENERATE,
                                          PARAMETRIC_KERR, PARAMETRIC_KERR_PAIR, PARAMETRIC_NONDEGENERATE,
                                          PARAMETRIC_PAIR_PROCESSES, PARAMETRIC_PAIR_SERIES, PARAMETRIC_PROCESSES,
@@ -491,6 +493,35 @@ _DRIVE_DESCRIPTION = (
     f"columns {', '.join(COOLING_COLUMNS)} at the main detuning (sideband_asymmetry = n / (n + 1)). Detuning sign: "
     'negative = red = cooling. An unstable detuning (blue side above the parametric instability) fails the run naming '
     'it. One cavity_drive per model.')
+_SCATTERING_DESCRIPTION = (
+    ' Film waves that turn the light around (a superfluid_film_axisymmetric of twice the azimuthal order, its '
+    'optomechanical_coupling with scattering counter_propagating, a mechanical_bath): H = hbar g a+^dagger a- (b + '
+    "b'^dagger) + h.c. The laser drives a+, which runs around the axis counter-clockwise like exp(-j M phi); "
+    'backward_power drives a- too, mode_splitting couples the two by a fixed roughness. The wave b WITH the laser is '
+    "amplified and sends light back below the laser frequency (red), the wave b' AGAINST it is damped and sends light "
+    'back above it (blue), at every detuning; without a flow in the film both have one frequency, with vortices or a '
+    "persistent_current the partner is solved in the reversed flow. For the other direction of the laser reverse the "
+    f"quantum numbers. Series photon_number, {', '.join(name for name, _ in SCATTERING_SERIES)}, then per wave "
+    f"'<name>_with:<film>:<mode>' and '<name>_against:<film>:<mode>' of "
+    f"{', '.join(name for name, _ in SCATTERING_WAVE_SERIES)} (sideband_rate: "
+    f'photons / s that the wave sends back out of the port). threshold_power [W]: the laser power at which the first '
+    'wave grows by itself (Brillouin lasing; backward_power in proportion); above it the main detuning fails the run, '
+    'a point of detuning_scan is nan. turned_share: photons in the sidebands / of the laser, must stay << 1. The bath '
+    f"tables get {SCATTERING_COLUMNS[0][0]} .. {SCATTERING_COLUMNS[-1][0]}. The baths act as rotating_wave whatever "
+    f'bath_model says (running waves; error 1 / Q). input_state coherent and detuning_reference effective only; not '
+    'together with dispersive couplings to the same resonance.')
+_SIDEBAND_DESCRIPTION = (
+    'Spectrum of the light that film waves turn around (quantum_noise study, the cavity_drive on this physics with an '
+    'optomechanical_coupling of scattering counter_propagating), leaving through the port at the main detuning. Result '
+    "'xy' vs distance from the laser [Hz] (the study frequencies; unless they are a typed list, points that resolve "
+    'the line of every wave are added): backward_red and backward_blue = photons per second and hertz below and above '
+    'the laser frequency (without the laser line; vacuum gives 0), with _power in W/Hz and with _noise = 1 + '
+    'detection_efficiency x flux, the noise of the beat with a strong second laser in units of its shot noise; '
+    'forward_* with backward_power or mode_splitting (else the light that goes on has shot noise only). backward_red '
+    'is the wave that runs with the laser, backward_blue the one against it: a flow in the film moves them to '
+    'different distances. Extra sidebands: per line {physics, mode, wave (with / against), direction, side, distance '
+    '[Hz], linewidth [Hz], rate [photons / s], height [photons / s / Hz], height_power [W/Hz]}; also photon_number, '
+    'detuning [Hz], uncertainty_margin, commutator_residual, output_commutator_error, notes.')
 _READOUT_DESCRIPTION = (
     'Homodyne detection of the light leaving a port of the driven resonance ({ports}) in the quantum_noise study, at '
     'the main detuning of the cavity_drive (on the same physics). Result \'xy\' vs analysis frequency [Hz] (the '
@@ -559,6 +590,19 @@ def _drive_result(session, solver, record, feature_spec, options):
 def _readout_result(session, solver, record, feature_spec, options):
     return record_result(record, f'the quantum readout is solved by the {QUANTUM_NOISE_STUDY} study (with a '
                                  f'{CAVITY_DRIVE_FEATURE})')
+
+
+def _sideband_apply(ctx, solver, feature_spec, values, selection):
+    return _record(solver, _owning_physics(ctx.spec, feature_spec), feature_spec, SIDEBAND_SPECTRUM_FEATURE, values)
+
+
+def _sideband_result(session, solver, record, feature_spec, options):
+    return record_result(record, f'the sidebands are solved by the {QUANTUM_NOISE_STUDY} study (with a '
+                                 f'{CAVITY_DRIVE_FEATURE})')
+
+
+def _sideband_validate(vctx, physics_spec, feature_spec, values):
+    return _quantum_study_issues(vctx, feature_path(physics_spec, feature_spec), SIDEBAND_SPECTRUM_FEATURE)
 
 
 def _quantum_study_issues(vctx, path, kind):
@@ -666,14 +710,26 @@ def _drive_grids(kind) -> dict:
 def cavity_drive_feature(kind):
     """FeatureType 'cavity_drive' of an EM family (DRIVE_KINDS: 'fdfd' em_fdfd_ez / _hz on tensor grids, 'bor',
     'modes')."""
-    params = ((_FDFD_DRIVE_PORT_PARAM,) if kind == 'fdfd' else ()) + DRIVE_PARAMS
+    params = (((_FDFD_DRIVE_PORT_PARAM,) if kind == 'fdfd' else ()) + DRIVE_PARAMS
+              + (SCATTERING_DRIVE_PARAMS if kind == 'bor' else ()))
     return FeatureType(CAVITY_DRIVE_FEATURE, 'Cavity drive', 'monitor', None, params=params, result_kind='xy',
-                       description=_DRIVE_DESCRIPTION.format(ports=_PORTS_TEXT[kind]),
+                       description=(_DRIVE_DESCRIPTION.format(ports=_PORTS_TEXT[kind])
+                                    + (_SCATTERING_DESCRIPTION if kind == 'bor' else '')),
                        summary='A laser drives one light resonance: the stored photons, how strongly the light pushes '
                                'on the vibrations, how much it cools (red detuning) or heats (blue) them and the '
                                'lowest vibration energy reached, for each laser detuning. For the quantum noise study.',
                        apply=_drive_apply(kind), result=_drive_result, validate=_drive_validate(kind),
                        memory_estimate=_drive_memory(kind), **_drive_grids(kind))
+
+
+def sideband_spectrum_feature():
+    """FeatureType 'sideband_spectrum' of em_fdfd_bor."""
+    return FeatureType(SIDEBAND_SPECTRUM_FEATURE, 'Sidebands of turned light', 'monitor', None, params=SIDEBAND_PARAMS,
+                       result_kind='xy', description=_SIDEBAND_DESCRIPTION,
+                       summary='Shows the light that waves on a helium film send back towards the laser: one line '
+                               'below the laser frequency from the wave that runs with the light, one above it from '
+                               'the wave that runs against it. For the quantum noise study.',
+                       apply=_sideband_apply, result=_sideband_result, validate=_sideband_validate, grids=BOTH_GRIDS)
 
 
 def quantum_readout_feature(kind):

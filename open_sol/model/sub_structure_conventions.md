@@ -606,7 +606,7 @@ Masks and paint order:
   the plane; tetrahedra would need polygon-element areas) and `shape_params(plane)`; `shape_outline` and
   `validate_shape` take the same plane.
 
-## Optomechanics and quantum noise (`study_optomechanics`, `study_quantum_noise`, `quantum_seam`, `definition_quantum`)
+## Optomechanics and quantum noise (`study_optomechanics`, `study_quantum_*`, `quantum_seam`, `definition_quantum`)
 - Both studies run the public helpers of `study_optomechanics`: a change there changes both. Without quantum features
   the quantum_noise run equals optomechanics (selftest quantum_noise_optomechanics_parity).
 - A coupling whose optical resonance was not found has a table with 'absent' True and nan rows: code that chooses a
@@ -619,7 +619,10 @@ Masks and paint order:
 - Which optical physics is solved: `quantum_optical_physics` on the spec, `record_optical_physics` on the run. Change
   both.
 - A quantum feature kind needs a handler in `_QUANTUM_STAGES` or an entry in `SOLVER_FILLED_KINDS`, else validation and
-  run refuse it. The order of the stages matters: bath, drive, readout, feedback, transducer, source.
+  run refuse it. The order of the stages matters: bath, drive, sidebands, readout, feedback, transducer, source.
+- A drive whose light film waves turn around (coupling table 'dispersive' False) is `study_quantum_scattering`:
+  `run.drive` then holds 'waves' and 'scattering' instead of 'mechanical', 'drive' and 'cooling', and what reads those
+  is refused in `scattering_relation_issues`. The names of its wave series end in _with / _against.
 - Later stages read the bath only from `run.mechanical_modes`, never the tables of the solid again.
 - A source's numbers are computed once (`_parametric_numbers`). A readout that names a source is filled from them: it
   needs no drive and is not in `run.readouts`.

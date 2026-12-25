@@ -1,0 +1,315 @@
+"""Light scattered backwards by running waves, from plain numbers (host numpy): CounterPropagatingLight, the two light
+waves of one ring resonance, pumped in one direction or both, with the sound waves that turn them around: optical
+damping, occupations, sidebands, spectra of the light leaving in each direction and the threshold of
+self-oscillation."""
+# Two light waves of one resonance, a_+ ("forward", the way of the laser) and a_- ("backward"), and sound waves with
+# twice their number of crests around the ring, b with the forward light, b' against it. In the frame of the laser
+# (package conventions of gaussian.py, Delta = w_L - w_c, red < 0), J the scattering by a fixed roughness, g the
+# vacuum rate:
+#   H = -Delta (a_+^+ a_+ + a_-^+ a_-) + Om b^+ b + Om' b'^+ b'
+#       + [J a_+^+ a_- + a_+^+ a_- (g b + g' b'^+) + h.c.]
+# (the momentum around the ring allows no other terms). The phases of g, g' are phases of b, b'; that of J shifts the
+# relative phase of a_+ and a_-, which matters only with light from both sides: J and a backward power exclude each
+# other.
+#
+# Steady state, chi_0 = 1 / (kappa / 2 - i Delta), s = sqrt(kappa_in P / (hbar w_L)),
+# D = sum g^2 / (Om - i Gamma / 2) + sum g'^2 / (Om' + i Gamma' / 2):
+#   al_+ = chi_0 (s_+ - i (J + S) al_-),   al_- = chi_0 (s_- - i (J + S^*) al_+),   S = -D al_+ al_-^*
+# S is the resting grating that both light waves press into the wave medium, a shift -D |al_other|^2 of each of them,
+# absent with one pump and J = 0. It is found by iteration; it is small at powers near the threshold of one pump
+# (D n ~ kappa / 2 Q).
+#
+# Linearised, a wave b with the light: da_+ ~ -i g al_- b, da_- ~ -i g al_+ b^+; b' against it: da_+ ~ -i g' al_- b'^+,
+# da_- ~ -i g' al_+ b'. With R(W) the 2 x 2 optical resolvent and e(W) = g R(W) source, source = (0, al_+) at the
+# lower (red, W = -Om) and (al_-, 0) at the upper sideband (blue, W = +Om) of b, exchanged for b':
+#   photons leaving in direction c through a port:  kappa_port |e_c|^2 (n + 1) red, kappa_port |e_c|^2 n blue [1/s],
+#   optical damping Gamma_opt = kappa (|e_blue|^2 - |e_red|^2)   (first order in g^2 n / kappa).
+# One pump, J = 0, G = g sqrt(n_+): the light amplifies the wave that runs with it (Gamma - A, only a red sideband,
+# every red photon leaves a quantum) and damps the one against it (Gamma' + A', only a blue sideband), at every
+# detuning:
+#   A = G^2 kappa / (kappa^2 / 4 + (Delta - Om)^2),   A' = G'^2 kappa / (kappa^2 / 4 + (Delta + Om')^2),
+#   n_b = (Gamma n_th + A) / (Gamma - A),   n_b' = Gamma' n_th' / (Gamma' + A')   (no back-action limit of the cooling),
+#   threshold A = Gamma:
+#   P = hbar w_L Gamma (kappa^2 / 4 + (Delta - Om)^2) (kappa^2 / 4 + Delta^2) / (g^2 kappa kappa_in).
+# The numbers below come from the whole linear system (drift eigenvalues, covariance), the rates of single sidebands and
+# the start of the search for the threshold from the first-order formulas.
+#
+# Baths: b is a complex amplitude, (b + b^+) / sqrt(2) no displacement (that is b + b'^+), so a friction on the
+# momentum of one running wave means nothing: every bath is a rotating-wave channel (error 1 / Q), and the output
+# commutators hold.
+#
+# Detuning from the resonance as the light holds it: the even shift by the stored light belongs to waves that are not
+# here. Left out: the pump lost to the scattered light (`turned_share` tells it), noise of the laser, all above
+# threshold.
+import cmath
+import math
+from dataclasses import dataclass
+
+import numpy as np
+
+from ..core.constants import HBAR
+from ..core.model_check import STRICT
+from .gaussian import (GaussianSystem, UnstableSystemError, nonnegative, positive, thermal_input, total_kappa,
+                       unique_channels)
+from .measures import occupation, thermal_occupation
+
+FORWARD, BACKWARD = 'forward', 'backward'
+DIRECTIONS = (FORWARD, BACKWARD)
+RED, BLUE = 'red', 'blue'
+SEVERAL_STATES = 0.1          # shift by the resting grating / kappa above which other steady states may exist
+FAINT = 1e-6                  # x the strongest sideband of a wave: weaker ones are not listed
+_TWO_PI = 2.0 * math.pi
+_GRATING_STEPS, _GRATING_TOLERANCE = 500, 1e-13
+_THRESHOLD_STEPS = 80         # doublings of the power in the search for the threshold
+_THRESHOLD_TOLERANCE = 1e-10
+_LINE_OFFSETS = np.concatenate([[0.0], np.geomspace(1e-2, 1e3, 71)])      # half widths around a line
+
+
+@dataclass(frozen=True, eq=False)
+class RunningWave:
+    """One sound wave running around the ring: name, frequency Om / (2 pi) [Hz], quality factor, vacuum scattering rate
+    g / (2 pi) [Hz] (header), bath temperature [K], and whether it runs with the forward light."""
+    name: str
+    frequency: float
+    quality_factor: float
+    rate: float
+    temperature: float
+    with_light: bool
+
+    def __post_init__(self):
+        if not isinstance(self.name, str) or not self.name or self.name in DIRECTIONS:
+            raise ValueError(f'a running wave needs a name other than {DIRECTIONS}, got {self.name!r}')
+        positive(f"frequency of wave '{self.name}'", self.frequency)
+        positive(f"quality_factor of wave '{self.name}'", self.quality_factor)
+        nonnegative(f"rate of wave '{self.name}'", self.rate)
+        nonnegative(f"temperature of wave '{self.name}'", self.temperature)
+
+    @property
+    def omega(self):
+        """Om [rad/s]."""
+        return _TWO_PI * float(self.frequency)
+
+    @property
+    def gamma(self):
+        """Om / Q [rad/s] (energy damping rate)."""
+        return self.omega / float(self.quality_factor)
+
+    @property
+    def rate_angular(self):
+        """g [rad/s]."""
+        return _TWO_PI * float(self.rate)
+
+    @property
+    def n_thermal(self):
+        return thermal_occupation(self.omega, self.temperature)
+
+
+class CounterPropagatingLight:
+    """Header. optical_frequency [Hz] of both light waves, channels: DecayChannels of either (linewidths [Hz]), waves:
+    RunningWaves; the laser enters by channel `port` with power [W] forwards and backward_power [W] the other way,
+    detuning [Hz]; splitting [Hz]: distance of the two peaks that a fixed roughness makes of the resonance (2 J / 2 pi).
+    ValueError without a steady state; a system above threshold can be built, `stable` tells it, and its spectra raise
+    UnstableSystemError."""
+
+    def __init__(self, optical_frequency, channels, waves, port, power, detuning, backward_power=0.0, splitting=0.0,
+                 model_check=STRICT):
+        self.omega_optical = _TWO_PI * positive('optical_frequency', optical_frequency)
+        self.channels, self.waves = unique_channels(channels), tuple(waves)
+        self.kappa = total_kappa(self.channels)
+        names = [wave.name for wave in self.waves]
+        if not names or len(set(names)) != len(names):
+            raise ValueError(f'the running waves need unique names, got {names}')
+        if port not in [channel.name for channel in self.channels]:
+            raise ValueError(f'port {port!r} is no channel of the resonance')
+        self.port = port
+        self.kappa_port = next(channel.kappa for channel in self.channels if channel.name == port)
+        positive('linewidth of the port', self.kappa_port)
+        self.powers = (positive('power', power), nonnegative('backward_power', backward_power))
+        self.delta = _TWO_PI * float(detuning)
+        self.scatter = 0.5 * _TWO_PI * nonnegative('splitting', splitting)
+        if not math.isfinite(self.delta) or self.omega_optical + self.delta <= 0.0:
+            raise ValueError(f'detuning {detuning!r} Hz must be finite and leave a laser frequency > 0')
+        if self.scatter and self.powers[1]:
+            raise ValueError('light from both sides on a split resonance: the result depends on the phase between the '
+                             'two lasers and the roughness, which is not known. Give backward_power or splitting, '
+                             'not both')
+        self.model_check = model_check
+        self.pull = sum(wave.rate_angular ** 2 / complex(wave.omega, (-0.5 if wave.with_light else 0.5) * wave.gamma)
+                        for wave in self.waves)                                                           # D
+        self.alpha, self.grating = self._steady(1.0)
+        self.system = self._system(self.alpha, self.grating)
+        self.model = self.system.model()
+        self.model.model_check = model_check
+        self._covariance = self._stable = None
+
+    # ---- steady state and linear system ----
+    def _optical_drift(self, grating):
+        """(2, 2) complex drift of (a_+, a_-) [rad/s]."""
+        own, turn = 1j * self.delta - 0.5 * self.kappa, self.scatter + grating
+        return np.array([[own, -1j * turn], [-1j * np.conj(turn), own]])
+
+    def _steady(self, scale) -> tuple:
+        """((al_+, al_-) with al_+ > 0, S [rad/s]) at `scale` x the powers."""
+        laser = HBAR * (self.omega_optical + self.delta)
+        source = np.sqrt(self.kappa_port * scale * np.array(self.powers) / laser).astype(np.complex128)
+        grating = strongest = 0.0
+        for _ in range(_GRATING_STEPS):
+            alpha = np.linalg.solve(-self._optical_drift(grating), source)
+            strongest = max(strongest, abs(self.pull) * float((np.abs(alpha) ** 2).max()))
+            found = -self.pull * alpha[0] * np.conj(alpha[1])
+            if abs(found - grating) <= _GRATING_TOLERANCE * self.kappa:
+                return alpha * cmath.exp(-1j * cmath.phase(alpha[0])), complex(found)
+            grating = found
+        raise ValueError('no steady state found: the grating that the two light waves press into the sound waves '
+                         f'shifts the resonance by up to {strongest / _TWO_PI:.3g} Hz, against a linewidth of '
+                         f'{self.kappa / _TWO_PI:.3g} Hz: lower the power')
+
+    def _system(self, alpha, grating) -> GaussianSystem:
+        system = GaussianSystem((*DIRECTIONS, *(wave.name for wave in self.waves)))
+        for direction in DIRECTIONS:
+            system.add_frequency(direction, -self.delta)
+            for channel in self.channels:
+                system.add_port(f'{direction}:{channel.name}', direction, channel.kappa, channel.input_covariance)
+        turn = self.scatter + grating
+        system.add_beam_splitter(FORWARD, BACKWARD, abs(turn), cmath.phase(turn))
+        for wave in self.waves:
+            system.add_frequency(wave.name, wave.omega)
+            system.add_port(f'{wave.name}_bath', wave.name, wave.gamma, thermal_input(wave.n_thermal))
+            gains, swaps = (BACKWARD, FORWARD) if wave.with_light else (FORWARD, BACKWARD)
+            pump, other = alpha if wave.with_light else alpha[::-1]
+            # rate (exp(i phase) a^+ b^+ + h.c.): add_two_mode_squeezing at phase - pi / 2
+            system.add_two_mode_squeezing(gains, wave.name, wave.rate_angular * abs(pump),
+                                            cmath.phase(pump) - 0.5 * math.pi)
+            system.add_beam_splitter(swaps, wave.name, wave.rate_angular * abs(other), cmath.phase(other))
+        return system
+
+    # ---- numbers ----
+    @property
+    def photon_numbers(self) -> tuple:
+        """(forward, backward) mean photon numbers of the light at the laser frequency."""
+        return tuple(float(value) for value in np.abs(self.alpha) ** 2)
+
+    @property
+    def grating_shift(self) -> float:
+        """Shift of the light waves by the resting grating / kappa (header: D n), n the geometric mean: 0 for one pump
+        on a smooth ring."""
+        return abs(self.pull) * math.sqrt(self.photon_numbers[0] * self.photon_numbers[1]) / self.kappa
+
+    @property
+    def stable(self) -> bool:
+        if self._stable is None:
+            try:
+                self.model.check_stable()
+                self._stable = True
+            except UnstableSystemError:
+                self._stable = False
+        return self._stable
+
+    @property
+    def covariance(self):
+        """Steady covariance; UnstableSystemError above threshold."""
+        if self._covariance is None:
+            self._covariance = self.model.steady_covariance()
+        return self._covariance
+
+    def _wave(self, name) -> RunningWave:
+        wave = next((wave for wave in self.waves if wave.name == name), None)
+        if wave is None:
+            raise ValueError(f'unknown wave {name!r}; waves: {[wave.name for wave in self.waves]}')
+        return wave
+
+    def _emission(self, wave, omega, side):
+        """|e_c|^2 (2,) of the header per photon direction, at the frequency omega [rad/s] of the wave."""
+        first = (side == RED) != wave.with_light                    # which light the sideband is made of
+        source = np.array([self.alpha[1], 0.0] if first else [0.0, self.alpha[0]])
+        shift = -omega if side == RED else omega
+        resolvent = np.linalg.inv(-1j * shift * np.eye(2) - self._optical_drift(self.grating))
+        return np.abs(wave.rate_angular * (resolvent @ source)) ** 2
+
+    def rate_damping(self, name) -> float:
+        """First-order optical damping [rad/s] (header)."""
+        wave = self._wave(name)
+        blue, red = (float(self._emission(wave, wave.omega, side).sum()) for side in (BLUE, RED))
+        return self.kappa * (blue - red)
+
+    def wave_numbers(self, name) -> dict:
+        """'coupling_rate' g sqrt(n) of the forward light, 'optical_damping', 'optical_spring' (drift eigenvalue minus
+        the bare one; damping < 0: amplified) [Hz], 'frequency' and 'linewidth' [Hz] with the light, 'occupation' (nan
+        above threshold) and 'thermal_occupation'."""
+        wave = self._wave(name)
+        value = self.model.mode_eigenvalue(name)
+        return {'coupling_rate': float(wave.rate) * abs(self.alpha[0]),
+                'optical_damping': (-2.0 * value.real - wave.gamma) / _TWO_PI,
+                'optical_spring': (value.imag - wave.omega) / _TWO_PI, 'frequency': value.imag / _TWO_PI,
+                'linewidth': -2.0 * value.real / _TWO_PI,
+                'occupation': (float(occupation(self.covariance, self.model.mode_names.index(name))) if self.stable
+                               else math.nan),
+                'thermal_occupation': wave.n_thermal}
+
+    def sidebands(self, name) -> list:
+        """The lines this wave gives the outgoing light: dicts of 'direction', 'side' (red: below the laser), 'distance'
+        and 'linewidth' [Hz], 'rate' [photons / s through the port], 'height' [photons / s / Hz: the whole spectrum
+        there], those below FAINT left out."""
+        wave, numbers = self._wave(name), self.wave_numbers(name)
+        lines = []
+        for side in (RED, BLUE):
+            quanta = numbers['occupation'] + (1.0 if side == RED else 0.0)
+            emitted = self._emission(wave, _TWO_PI * numbers['frequency'], side)
+            at = [numbers['frequency'] * (-1.0 if side == RED else 1.0)]
+            lines += [{'direction': direction, 'side': side, 'distance': numbers['frequency'],
+                       'linewidth': numbers['linewidth'], 'rate': self.kappa_port * float(share) * quanta,
+                       'height': float(self.output_flux(at, direction)[0])}
+                      for direction, share in zip(DIRECTIONS, emitted)]
+        strongest = max(line['rate'] for line in lines)
+        return [line for line in lines if line['rate'] > FAINT * strongest]
+
+    @property
+    def turned_share(self) -> float:
+        """Photons in the sidebands inside the resonator / photons at the laser frequency: the part of the pump that
+        this linear theory does not take from it."""
+        index = [self.model.mode_names.index(direction) for direction in DIRECTIONS]
+        found = sum(max(float(occupation(self.covariance, place)), 0.0) for place in index)
+        return found / sum(self.photon_numbers)
+
+    def output_flux(self, frequencies, direction):
+        """Photons / s / Hz (n_f,) leaving through the port in `direction` at laser + f [Hz] (f < 0: below the laser),
+        without the line of the laser itself; vacuum gives 0."""
+        if direction not in DIRECTIONS:
+            raise ValueError(f'direction must be one of {DIRECTIONS}, got {direction!r}')
+        return self.model.output_flux(frequencies, f'{direction}:{self.port}')
+
+    def line_frequencies(self):
+        """Ascending frequencies > 0 [Hz] that resolve the line of every wave."""
+        lines = []
+        for wave in self.waves:
+            numbers = self.wave_numbers(wave.name)
+            lines += [numbers['frequency'] + 0.5 * sign * numbers['linewidth'] * _LINE_OFFSETS for sign in (-1.0, 1.0)]
+        grid = np.unique(np.concatenate(lines))
+        return grid[grid > 0.0]
+
+    # ---- threshold ----
+    def _growth_at(self, scale) -> float:
+        return float(np.linalg.eigvals(self._system(*self._steady(scale)).drift()).real.max())
+
+    def threshold_factor(self) -> float:
+        """Factor on the power (on both powers) at which a wave starts to oscillate by itself; inf when the light
+        amplifies none, nan when no steady state leads up to it. Searched from the first-order estimate."""
+        from scipy.optimize import brentq
+        estimates = [wave.gamma / -damping for wave, damping in
+                     ((wave, self.rate_damping(wave.name)) for wave in self.waves) if damping < 0.0]
+        if not estimates:
+            return math.inf
+        low = high = min(estimates)
+        try:
+            for _ in range(_THRESHOLD_STEPS):
+                if self._growth_at(high) >= 0.0:
+                    break
+                low, high = high, 1.5 * high
+            else:
+                return math.inf
+            while self._growth_at(low) >= 0.0:
+                low /= 1.5
+            return float(math.exp(brentq(lambda power: self._growth_at(math.exp(power)), math.log(low), math.log(high),
+                                         xtol=_THRESHOLD_TOLERANCE, rtol=4.0 * np.finfo(float).eps)))
+        except ValueError:                                        # _steady: no steady state at that power
+            return math.nan

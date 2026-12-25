@@ -27,11 +27,12 @@ PARAMETRIC_SOURCE_FEATURE = 'parametric_source'
 MECHANICAL_BATH_FEATURE = 'mechanical_bath'
 FEEDBACK_COOLING_FEATURE = 'feedback_cooling'
 TRANSDUCER_FEATURE = 'microwave_optical_transducer'
+SIDEBAND_SPECTRUM_FEATURE = 'sideband_spectrum'
 # features on an optical physics: the quantum_noise study eigen- (or mode-) solves every physics carrying an enabled one
 # and every physics a nonlinear_mode_coupling names as its partner (quantum_optical_physics / record_optical_physics:
 # the one rule of validation, estimates and run)
 OPTICAL_QUANTUM_FEATURES = (LOSS_BUDGET_FEATURE, CAVITY_DRIVE_FEATURE, QUANTUM_READOUT_FEATURE,
-                            NONLINEAR_COUPLING_FEATURE, PARAMETRIC_SOURCE_FEATURE)
+                            NONLINEAR_COUPLING_FEATURE, PARAMETRIC_SOURCE_FEATURE, SIDEBAND_SPECTRUM_FEATURE)
 PARTNER_PHYSICS_PARAM = 'partner_physics'   # nonlinear_mode_coupling: the second optical physics it reads
 # the resonance (mode) number, 1-based, an optical quantum feature uses on its own physics / on partner_physics; the
 # quantum_noise study selects it for display unless an optomechanical_coupling names that physics (its optical_mode)
@@ -74,6 +75,17 @@ DISPLACEMENT_SERIES = (('displacement_imprecision', 'm^2/Hz'), ('displacement_ba
                        ('displacement_thermal', 'm^2/Hz'), ('displacement_zero_point', 'm^2/Hz'),
                        ('displacement_cross', 'm^2/Hz'), ('displacement_total', 'm^2/Hz'),
                        ('displacement_sql', 'm^2/Hz'))
+# cavity_drive whose light the waves turn around (scattering counter_propagating): DRIVE_SERIES, SCATTERING_SERIES, then
+# SCATTERING_WAVE_SERIES per wave with _with (it runs with the laser) and _against behind the name; the mechanical_bath
+# tables get SCATTERING_COLUMNS, the same two by two
+WAVE_SENSES = ('with', 'against')
+SCATTERING_SERIES = (('photon_number_backward', '1'), ('threshold_power', 'W'), ('turned_share', '1'))
+SCATTERING_WAVE_SERIES = (('coupling_rate', 'Hz'), ('optical_damping', 'Hz'), ('optical_spring', 'Hz'),
+                          ('occupation', '1'), ('sideband_rate', '1/s'))
+SCATTERING_COLUMNS = tuple((f'{name}_{sense}', unit) for sense in WAVE_SENSES for name, unit in (
+    ('frequency', 'Hz'), ('quality_factor', '1'), ('scattering_rate', 'Hz'), *SCATTERING_WAVE_SERIES))
+# sideband_spectrum (x = distance from the laser [Hz]): per direction of the light and side of the laser (red: below)
+SIDEBAND_SERIES = (('', '1'), ('_power', 'W/Hz'), ('_noise', '1'))
 # feedback_cooling (x = feedback damping [Hz])
 FEEDBACK_SERIES = (('occupation', '1'), ('occupation_rotating_wave', '1'), ('realised_damping', 'Hz'),
                    ('conditional_occupation', '1'))
@@ -518,6 +530,29 @@ DRIVE_PARAMS = (
           visible_if=(('input_state', ('thermal',)),),
           help='Classical noise added to both quadratures of the input light, in shot-noise units (0 = coherent).',
           tip='Extra noise of the laser in both quadratures, in units of the ideal laser noise.'),
+)
+BACKWARD_POWER_PARAM, MODE_SPLITTING_PARAM = 'backward_power', 'mode_splitting'
+# cavity_drive on em_fdfd_bor alone: light that film waves turn around
+SCATTERING_DRIVE_PARAMS = (
+    Param(BACKWARD_POWER_PARAM, 'float', 0.0, label='Power from the other side', unit='W', min=0.0,
+          help='Only with an optomechanical_coupling of scattering counter_propagating: power [W] of light of the same '
+               'laser that enters the port the other way round and drives the wave that travels against the first one. '
+               'Not together with mode_splitting (the phase between the two would matter).',
+          tip='Laser power sent around the resonator in the opposite direction, for light that waves turn around. 0: '
+              'the laser enters from one side only.'),
+    Param(MODE_SPLITTING_PARAM, 'float', 0.0, label='Splitting by roughness', unit='Hz', min=0.0,
+          help='Only with an optomechanical_coupling of scattering counter_propagating: distance [Hz] of the two peaks '
+               'into which a fixed roughness splits the resonance (it scatters light backwards at half that rate). The '
+               'detuning then counts from the middle between the peaks. 0 = a smooth resonator.',
+          tip='Distance between the two peaks of a split resonance, in hertz. Real resonators often show two peaks '
+              'because roughness reflects a little light. 0: one peak.'),
+)
+SIDEBAND_PARAMS = (
+    Param('detection_efficiency', 'float', 1.0, label='Detection efficiency', unit='1', min=0.0, min_exclusive=True,
+          max=1.0,
+          help='Efficiency eta in (0, 1] of the detector behind the port, in the _noise series alone: beaten with a '
+               'strong second laser the light gives 1 + eta x flux, in units of the shot noise.',
+          tip='Fraction of the outgoing light that the detector measures (1 = perfect).'),
 )
 READOUT_PARAMS = (
     Param('detection_efficiency', 'float', 1.0, label='Detection efficiency', unit='1', min=0.0, min_exclusive=True,

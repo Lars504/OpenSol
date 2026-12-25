@@ -22,13 +22,16 @@ from .definition_quantum import (ELECTROMECHANICAL_PARAM, TRANSDUCER_CIRCUIT_RES
                                  TRANSDUCER_SERIES)
 from .definition_quantum import (COUPLING_PARAM, PARAMETRIC_COUPLING_PROCESS, PARAMETRIC_KERR, PARAMETRIC_KERR_PAIR,
                                  PARAMETRIC_PAIR_PROCESSES, PARAMETRIC_PAIR_SERIES, PARAMETRIC_SERIES,
-                                 PARAMETRIC_SOURCE_FEATURE, PUMP_POWER_INPUT)
+                                 PARAMETRIC_SOURCE_FEATURE, PUMP_POWER_INPUT, SIDEBAND_SPECTRUM_FEATURE)
 from .schema import QUANTUM_NOISE_STUDY, STATIONARY_STUDY, Issue, Param, StudyType, feature_path
 from .solver_hooks import EigenfrequencySolver, ModeCouplingSolver, ModeSolver
 from .study import (Cancelled, LogEvent, _background_fixed_point_params, _background_stage, _count_progress,
                     _frequency_range_issues, _scipy_issues, _selected_physics, _solve_static_states, joint_order, joint_sources)
 from .study_optomechanics import (MECHANICAL_STAGE, MODE_COUNT_PARAMS, OPTICAL_STAGE, coupled_optical_modes,
                                   optomechanical_roles, solve_mechanical_stage, solve_optical_stage)
+from .study_quantum_scattering import (COUNTER_PROPAGATING, scattering_couplings, scattering_relation_issues,
+                                       solve_scattering_drive, solve_sideband_spectrum, standing_text,
+                                       unscattered_drive_problems)
 
 STUDY_NAME = QUANTUM_NOISE_STUDY
 QUANTUM_STAGE = 'Quantum noise'   # progress stage of the quantum stage handlers (only with records they handle)
@@ -61,8 +64,9 @@ class QuantumRun:
     # row), one per bathed mode; [] before it or without a mechanical_bath
     mechanical_modes: list = field(default_factory=list)
     # the drive stage's operating point: {'record', 'optical' (quantum_seam.OpticalModeData), 'mechanical' ([the
-    # coupled MechanicalModeData]), 'drive' (DriveData, main detuning first), 'cooling' (the seam's cooling dict)};
-    # None before it or without a cavity_drive
+    # coupled MechanicalModeData]), 'drive' (DriveData, main detuning first), 'cooling' (the seam's cooling dict)}, or
+    # for light that waves turn around {'record', 'optical', 'waves' ([RunningWaveData]), 'scattering'
+    # (ScatteringDriveData)}; None before it or without a cavity_drive
     drive: dict | None = None
     # the readout stage's quantum_seam.ReadoutData per quantum_readout feature name (feedback / later stages reuse it);
     # a readout named by a parametric_source is not in it (it detects no driven resonance)
@@ -151,24 +155,15 @@ def _drive_optical_mode(run, record, number=None, linewidth='linewidth', externa
                            (('kappa', kappa_source), ('kappa_external', external_source)), port)
 
 
-def _scattering_text(physics, coupling, drive) -> str:
-    """Why a coupling between two counter-propagating light waves cannot meet a cavity_drive."""
-    return (f"'{physics}.{coupling}' scatters the resonance driven by the {CAVITY_DRIVE_FEATURE} '{drive}' into its "
-            'counter-propagating partner: the motion does not shift its frequency, and cooling, readout and feedback of '
-            'one driven resonance do not describe two light waves. Use scattering forward, or disable one of the two')
-
-
 def _drive_couplings(run, record) -> dict:
-    """{solid: name of its first evaluated optomechanical_coupling naming the driven physics and optical_mode};
-    ValueError for one whose table holds no frequency shift (counter-propagating light): the drive needs a dispersive g0."""
+    """{solid: name of its first evaluated optomechanical_coupling naming the driven physics and optical_mode},
+    dispersive ones: counter-propagating light took solve_scattering_drive."""
     number = int(record.values[OPTICAL_MODE_PARAM])
     couplings = {}
     for name in run.mechanical:
         for coupling in getattr(run.solver(name), 'optomechanical_couplings', ()):
             if (coupling.optical_physics == record.physics and int(coupling.optical_mode) == number
                     and coupling.table is not None):
-                if not coupling.table.get('dispersive', True):
-                    raise ValueError(_scattering_text(name, coupling.name, record.feature))
                 couplings.setdefault(name, coupling.name)
     return couplings
 
@@ -299,7 +294,8 @@ def _cooling_rows(run, mechanical, numbers, notes):
 def _solve_cavity_drive(run, records):
     """Quantum stage of CAVITY_DRIVE_FEATURE (one record: validation): OpticalModeData from the loss budget and the
     overrides, the coupled bathed vibration modes, the detunings, model.quantum_seam.cooling; fills the 'xy' result,
-    the mechanical_bath quantum columns, run.drive and the summary 'drive'."""
+    the mechanical_bath quantum columns, run.drive and the summary 'drive'. Light that film waves turn around:
+    study_quantum_scattering."""
     from .quantum_seam import DriveData, cooling, drive_input_covariance
     if len(records) != 1:
         raise ValueError(f"{len(records)} {CAVITY_DRIVE_FEATURE} features "
@@ -310,7 +306,13 @@ def _solve_cavity_drive(run, records):
     if record.physics not in run.optical:
         raise ValueError(f"{CAVITY_DRIVE_FEATURE} '{record.feature}': physics '{record.physics}' was not solved as "
                          'optical physics')
-    optical = _drive_optical_mode(run, record)
+    optical, scattering = _drive_optical_mode(run, record), scattering_couplings(run, record)
+    if scattering:
+        solve_scattering_drive(run, record, optical, scattering, lambda waves: _drive_detunings(record, optical, waves))
+        return
+    problems = unscattered_drive_problems(values)
+    if problems:
+        raise ValueError(f"{CAVITY_DRIVE_FEATURE} '{record.feature}': {'; '.join(problems)}")
     mechanical, notes = _drive_mechanical_modes(run, record)
     detunings = _drive_detunings(record, optical, mechanical)
     covariance = drive_input_covariance(values['input_state'], values['squeezing_db'], values['antisqueezing_db'],
@@ -873,10 +875,12 @@ def _solve_parametric_source(run, records):
 # entries to run.summary, raises ValueError for a run-time impossibility (unstable detuning, missing Q: integration
 # design B4.2) and calls run.checkpoint() between records. Order: the bath first (the bath numbers every later stage
 # reads), then the drive (run.drive: the operating point; it appends the quantum columns to the bath tables), the
-# readout (run.readouts), the feedback (reads both), the transducer (reads the drive), then the parametric sources
-# (run.parametric: computed once, by the readout stage first when a readout detects a source). The handlers call
-# model.quantum_seam (imported inside them: classical runs never load open_sol.quantum).
+# sidebands (light that waves turn around), the readout (run.readouts), the feedback (reads both), the transducer (reads
+# the drive), then the parametric sources (run.parametric: computed once, by the readout stage first when a readout
+# detects a source). The handlers call model.quantum_seam (imported inside them: classical runs never load
+# open_sol.quantum).
 _QUANTUM_STAGES = ((MECHANICAL_BATH_FEATURE, _solve_mechanical_bath), (CAVITY_DRIVE_FEATURE, _solve_cavity_drive),
+                   (SIDEBAND_SPECTRUM_FEATURE, solve_sideband_spectrum),
                    (QUANTUM_READOUT_FEATURE, _solve_quantum_readout),
                    (FEEDBACK_COOLING_FEATURE, _solve_feedback_cooling),
                    (TRANSDUCER_FEATURE, _solve_transducer),
@@ -1094,7 +1098,8 @@ def _drive_relation_issues(vctx, enabled, drive, sourced=None) -> list:
     transducers = [(physics, feature) for physics, feature in enabled if feature.type == TRANSDUCER_FEATURE]
     issues = []
     if drive is None:
-        for physics, feature in readouts + feedbacks + transducers:
+        spectra = [(physics, feature) for physics, feature in enabled if feature.type == SIDEBAND_SPECTRUM_FEATURE]
+        for physics, feature in readouts + feedbacks + transducers + spectra:
             issues.append(Issue('error', feature_path(physics, feature), f'{feature.type} needs an enabled '
                                                                           f'{CAVITY_DRIVE_FEATURE} (the driven '
                                                                           'resonance it reads)'))
@@ -1103,16 +1108,18 @@ def _drive_relation_issues(vctx, enabled, drive, sourced=None) -> list:
     drive_values = _feature_values(vctx, drive_physics, drive_feature) or {}
     drive_mode = drive_values.get(OPTICAL_MODE_PARAM)
     coupled, joined = [], _joined(vctx)
+    scattering, dispersive = [], []                       # (physics, feature) of the couplings to the driven resonance
     for physics, feature in enabled:
         if feature.type != _COUPLING_FEATURE:
             continue
         values = _feature_values(vctx, physics, feature) or {}
         if values.get('optical_physics') != drive_physics.name:
             continue
-        if values.get('scattering') == 'counter_propagating' and drive_mode in (None, values.get(OPTICAL_MODE_PARAM)):
-            issues.append(Issue('error', feature_path(physics, feature),
-                                _scattering_text(physics.name, feature.name, drive_feature.name)))
-            continue
+        if drive_mode in (None, values.get(OPTICAL_MODE_PARAM)):
+            turned = values.get('scattering') == COUNTER_PROPAGATING
+            (scattering if turned else dispersive).append((physics, feature))
+            if turned and values.get('film_wave') == 'standing':
+                issues.append(Issue('error', feature_path(physics, feature), standing_text(physics.name, feature.name)))
         if physics.name not in joined:
             coupled.append(physics.name)
         if drive_mode is not None and values.get(OPTICAL_MODE_PARAM) not in (None, drive_mode):
@@ -1120,6 +1127,9 @@ def _drive_relation_issues(vctx, enabled, drive, sourced=None) -> list:
                                 f"optical_mode {values[OPTICAL_MODE_PARAM]} differs from the {CAVITY_DRIVE_FEATURE} "
                                 f"'{drive_feature.name}' (resonance {drive_mode}): the drive needs the g0 of the "
                                 'driven resonance'))
+    issues += scattering_relation_issues(enabled, scattering, dispersive, drive, drive_values)
+    if scattering:                                        # the detectors of one resonance are refused there
+        readouts, feedbacks, transducers = [], [], []
     bathed = {physics.name for physics, feature in enabled if feature.type == MECHANICAL_BATH_FEATURE}
     for name in dict.fromkeys(coupled):
         if name not in bathed:
@@ -1280,8 +1290,8 @@ _DESCRIPTION = (
     'Quantum noise of coupled optical and mechanical modes (linearised, Gaussian states): the optical and mechanical '
     'eigenmodes of the optomechanics study, then the quantum features turn them into figures of merit over the '
     'analysis frequencies. Roles: every solid_mechanics (or solid_mechanics_3d) physics with an '
-    'optomechanical_coupling feature is mechanical (a superfluid_film_axisymmetric with one too; scattering '
-    'counter_propagating cannot meet a cavity_drive); the physics those features name, and every physics carrying an '
+    'optomechanical_coupling feature is mechanical (a superfluid_film_axisymmetric with one too); the physics '
+    'those features name, and every physics carrying an '
     f"optical quantum feature ({', '.join(OPTICAL_QUANTUM_FEATURES)}) or named by one as partner_physics, are optical (em_modes: cross-section "
     'modes; em_fdfd_ez / _hz / _bor: n_optical_resonances resonances near the wavelength setting); every other physics '
     'runs as a stationary background physics first, its couplings into the solved physics applied once; couplings or '
@@ -1304,7 +1314,12 @@ _DESCRIPTION = (
     'minimum_occupation, conditional_occupation}], transducers [{feature, physics, mode, peak_efficiency, '
     'peak_frequency, bandwidth [Hz], added_noise_up, added_noise_down [photons]}], parametric '
     '[{feature, physics, process, pump_parameter, '
-    'threshold_power [W] (None without a pump power), best_squeezing_db, frequency_of_best [Hz]}]}. Quantum stages: '
+    'threshold_power [W] (None without a pump power), best_squeezing_db, frequency_of_best [Hz]}]}. With scattering '
+    'counter_propagating (film waves that turn the light around) the drive describes the light both ways around the '
+    'axis with the wave that runs with the laser and the one against it (cavity_drive); its summary has '
+    'threshold_power and modes [{physics, mode, wave (with / against), optical_damping, occupation}], '
+    'sideband_spectrum gives the light that leaves (summary sidebands), readout, feedback and transducer are errors. '
+    'Quantum stages: '
     'cavity_drive (one; every solid coupled to the driven resonance needs a mechanical_bath; an unstable detuning '
     'fails the run naming it), quantum_readout (on the driven physics, at the main detuning) and feedback_cooling (on '
     'a coupled solid, from a named readout) need the drive, microwave_optical_transducer (on a coupled piezoelectric '

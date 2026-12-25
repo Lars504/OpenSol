@@ -401,6 +401,110 @@ def cooling(optical, mechanical, drive, model_check=STRICT) -> dict:
             'mode_names': [mode.name for mode in modes]}
 
 
+# ---- light scattered into the counter-propagating wave (quantum.counter_propagating: its header) ----
+@dataclass(frozen=True, eq=False)
+class RunningWaveData:
+    """One wave running around the axis that turns the driven light around: mode = number of the solved wave, with_light
+    = it runs with the forward light (False: its partner that runs the other way), rate = the vacuum scattering rate
+    g."""
+    physics: str
+    mode: int
+    with_light: bool
+    omega: float                 # rad/s
+    quality_factor: float
+    rate: float                  # rad/s, >= 0
+    bath_temperature: float      # K
+
+    @property
+    def name(self) -> str:
+        """Unique name: '<physics>:<mode>:with' / ':against'."""
+        return f"{self.physics}:{self.mode}:{'with' if self.with_light else 'against'}"
+
+
+@dataclass(frozen=True, eq=False)
+class ScatteringDriveData:
+    """A laser on a resonance whose light the waves turn around: power and backward_power [W] at the port, detunings
+    (n_det,) [rad/s] (main detuning first) from the resonance as the light holds it, mode_splitting [rad/s] = the
+    distance of the two peaks that a fixed roughness makes of the resonance."""
+    power: float
+    detunings: np.ndarray
+    backward_power: float = 0.0
+    mode_splitting: float = 0.0
+
+
+def _scattering_system(optical, waves, drive, detuning, model_check):
+    """quantum.CounterPropagatingLight at one detuning [rad/s]: rad/s -> Hz here."""
+    return quantum.CounterPropagatingLight(
+        optical.omega / _TWO_PI, _channels(optical),
+        [quantum.RunningWave(wave.name, wave.omega / _TWO_PI, wave.quality_factor, wave.rate / _TWO_PI,
+                             wave.bath_temperature, wave.with_light) for wave in waves],
+        optical.port, float(drive.power), float(detuning) / _TWO_PI, float(drive.backward_power),
+        float(drive.mode_splitting) / _TWO_PI, model_check)
+
+
+# scattering(): per detuning and wave, (result key, wave_numbers key, x 2 pi)
+_WAVE_KEYS = (('coupling_rate', 'coupling_rate', True), ('optical_damping', 'optical_damping', True),
+              ('optical_spring', 'optical_spring', True), ('occupation', 'occupation', False))
+
+
+def scattering(optical, waves, drive, model_check=STRICT) -> dict:
+    """The driven light and the running waves (list of RunningWaveData) that turn it around, at every detuning of
+    `drive` (ScatteringDriveData): (n_det,) 'photon_number', 'photon_number_backward', 'threshold_power' [W, of the
+    forward laser, the backward one in proportion; inf: no wave is amplified, nan: not found], 'turned_share' (photons
+    in the sidebands / photons of the laser, inside the resonator), 'grating_shift' (/ kappa); (n_det, n_waves)
+    'coupling_rate' g sqrt(n), 'optical_damping' (< 0: amplified), 'optical_spring' [rad/s], 'occupation',
+    'sideband_rate' [photons / s leaving backwards through the port in the sidebands of that wave]; floats
+    'uncertainty_margin' (nan: every point above threshold) and 'commutator_residual'. Above threshold turned_share,
+    occupation and sideband_rate are nan."""
+    detunings = np.asarray(drive.detunings, dtype=np.float64)
+    per_wave = {key: np.full((detunings.size, len(waves)), math.nan)
+                for key in (*(name for name, _, _ in _WAVE_KEYS), 'sideband_rate')}
+    points = {key: np.full(detunings.size, math.nan) for key in (
+        'photon_number', 'photon_number_backward', 'threshold_power', 'turned_share', 'grating_shift')}
+    margins, commutator = [], 0.0
+    for index, detuning in enumerate(detunings):
+        system = _scattering_system(optical, waves, drive, detuning, model_check)
+        points['photon_number'][index], points['photon_number_backward'][index] = system.photon_numbers
+        points['threshold_power'][index] = float(drive.power) * system.threshold_factor()
+        points['grating_shift'][index] = system.grating_shift
+        commutator = max(commutator, system.system.commutator_residual())
+        if system.stable:
+            points['turned_share'][index] = system.turned_share
+            margins.append(_uncertainty_margin(system.covariance))
+        for column, wave in enumerate(waves):
+            numbers = system.wave_numbers(wave.name)
+            for key, name, rate in _WAVE_KEYS:
+                per_wave[key][index, column] = _TWO_PI * numbers[name] if rate else numbers[name]
+            if system.stable:
+                per_wave['sideband_rate'][index, column] = sum(
+                    line['rate'] for line in system.sidebands(wave.name) if line['direction'] == 'backward')
+    return {**points, **per_wave, 'uncertainty_margin': min(margins, default=math.nan),
+            'commutator_residual': commutator}
+
+
+def scattered_spectra(optical, waves, drive, frequencies, resolve_lines, model_check=STRICT) -> dict:
+    """Light leaving the port at the main detuning of `drive` (below threshold): 'frequencies' [Hz] > 0, the distance
+    from the laser (`frequencies`; resolve_lines: with further ones inside their range that resolve the line of each
+    wave), 'flux' {(direction, side): (n_f,) photons / s / Hz without the laser's own line}, side 'red' (below the
+    laser) or 'blue'; 'lines' (quantum.CounterPropagatingLight.sidebands of every wave, with its 'physics', 'mode',
+    'wave'), 'photon_number', 'uncertainty_margin', 'commutator_residual', 'output_commutator_error'."""
+    system = _scattering_system(optical, waves, drive, np.asarray(drive.detunings)[0], model_check)
+    system.model.check_stable()
+    frequencies = np.asarray(frequencies, dtype=np.float64)
+    if resolve_lines:
+        found = system.line_frequencies()
+        frequencies = np.union1d(frequencies, found[(found >= frequencies[0]) & (found <= frequencies[-1])])
+    flux = {(direction, side): system.output_flux(sign * frequencies, direction)
+            for direction in ('backward', 'forward') for side, sign in (('red', -1.0), ('blue', 1.0))}
+    lines = [{'physics': wave.physics, 'mode': wave.mode, 'wave': 'with' if wave.with_light else 'against', **line}
+             for wave in waves for line in system.sidebands(wave.name)]
+    both_sides = np.concatenate([-frequencies, frequencies])
+    return {'frequencies': frequencies, 'flux': flux, 'lines': lines, 'photon_number': system.photon_numbers[0],
+            'uncertainty_margin': _uncertainty_margin(system.covariance),
+            'commutator_residual': system.system.commutator_residual(),
+            'output_commutator_error': system.model.output_commutator_error(both_sides)}
+
+
 def _wrap_half_turn(angle):
     """Angle(s) [rad] folded into (-pi/2, pi/2] (a quadrature and its negative are one quadrature)."""
     return angle - math.pi * np.ceil(angle / math.pi - 0.5)

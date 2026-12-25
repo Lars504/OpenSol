@@ -25,6 +25,7 @@ from ...model.spec import (CouplingSpec, DomainSpec, FeatureSpec, GeometrySpec, 
 from .selftests import (_OUTLINE, _PHYSICS, _TYPED, _column, _film, _mass, _omega, _sphere_omega, _spec, _triangles)
 
 _LIGHT, _COUPLING, _SHIFT, _PUSH, _BATH, _DRIVE, _BUDGET = 'em', 'g0', 'shift', 'push', 'bath', 'drive', 'budget'
+_LINES = 'lines'
 _TWO_PI = 2.0 * math.pi
 
 # ---- superfluid_film_light_sphere: 1.5 um radius, n = 2, Q about 1e4; band of 75 nm elements around the surface (8 per
@@ -191,8 +192,21 @@ def _check_standing(checks, results, rate):
 
 
 # ---- superfluid_film_quantum: the sphere's lowest wave under a laser on resonance (no damping, no cooling there): photon
-# number of the total and external linewidth, thermal quanta at the film's own temperature
+# number of the total and external linewidth, thermal quanta at the film's own temperature. With 2 M crests the wave
+# turns the light around instead (quantum.counter_propagating has the formulas): one quantum of circulation makes the
+# wave with the light faster than the one against it, and with the circulation reversed the two change places
 _POWER, _EXTERNAL, _QUALITY = 1e-4, 5e10, 1e4          # W, Hz, 1
+_TURNED, _TURNED_POWER = ('forth', 'back'), 1e-5       # one quantum of circulation, minus one
+
+
+def _turned_model(quanta=1, film=(), extra=(), drive=None, **coupling):
+    """The wave of 2 M crests with a current, under the laser of _quantum_model."""
+    spec = _quantum_model({'azimuthal_order': 2 * _ORDER}, **{'scattering': 'counter_propagating', **coupling})
+    light, helium = spec.physics
+    helium.features += [FeatureSpec('current', 'persistent_current', params={'quantum_number': quanta}), *film]
+    light.features[-1].params.update({'power': _TURNED_POWER, **(drive or {})})
+    light.features += [FeatureSpec(_LINES, 'sideband_spectrum'), *extra]
+    return spec
 
 
 def _quantum_model(film=None, **coupling):
@@ -225,10 +239,19 @@ def _check_quantum(results_by_name):
     thermal = 1.0 / math.expm1(HBAR * _TWO_PI * frequency / (K_B * _TYPED['temperature']))
     checks.add_relative('thermal_quanta', _column(results, 'thermal_occupation', _BATH)[0], thermal, 1e-9)
     checks.add_relative('driven_quanta', drive['series'][f'occupation:{_PHYSICS}:1'][0], thermal, 1e-2)
-    refused = [issue.message for issue in validate(_quantum_model({'azimuthal_order': 2 * _ORDER},
-                                                                  scattering='counter_propagating'))
-               if issue.level == 'error']
-    checks.add('scattering_refused_by_the_drive', any('counter-propagating partner' in text for text in refused), refused)
+    _check_turned(checks, results_by_name)
+    readout = FeatureSpec('readout', 'quantum_readout')
+    for name, text, model in (
+            ('dispersive_too', 'the two in one run', _turned_model(film=[_light(_SHIFT)])),
+            ('readout', 'works on one resonance', _turned_model(extra=[readout])),
+            ('standing', 'film_wave standing', _turned_model(film_wave='standing')),
+            ('squeezed', 'only an ideal laser', _turned_model(drive={'input_state': 'squeezed', 'squeezing_db': 3.0})),
+            ('bare', 'detuning_reference bare', _turned_model(drive={'detuning_reference': 'bare'})),
+            ('phase', 'the phase between', _turned_model(drive={'backward_power': 1e-6, 'mode_splitting': 1e9})),
+            ('nothing_turned', 'has an effect only where', _turned_model(scattering='forward',
+                                                                         drive={'mode_splitting': 1e9}))):
+        found = [issue.message for issue in validate(model) if issue.level == 'error']
+        checks.add(f'refused_{name}', any(text in message for message in found), found)
 
     def current(name, quanta):
         return FeatureSpec(name, 'persistent_current', params={'quantum_number': quanta})
@@ -244,6 +267,32 @@ def _check_quantum(results_by_name):
         expected = not found if still else len(found) == 1 and 'no pattern stands still' in found[0]
         checks.add(f'standing_{name}', expected, found)
     return checks.result()
+
+
+def _check_turned(checks, results_by_name):
+    """The models of _TURNED: the partner wave against the one solved with the flow reversed, spectrum and occupations
+    against the closed forms on resonance with a broad line."""
+    rows = {name: {key.split(':')[0]: values[0] for key, values in results.result(_LIGHT, _DRIVE)['series'].items()}
+            for name, results in ((name, results_by_name[name]) for name in _TURNED)}
+    columns = {name: (lambda key, results=results_by_name[name]: _column(results, key, _BATH)[0]) for name in _TURNED}
+    forth, back = columns['forth'], columns['back']
+    for key in ('frequency', 'scattering_rate'):
+        for sense, other in (('with', 'against'), ('against', 'with')):
+            checks.add_relative(f'{key}_{sense}', forth(f'{key}_{sense}'), back(f'{key}_{other}'), 1e-6)
+    checks.add('flow_speeds_up', forth('frequency_with') > forth('frequency_against'))
+    row, drive = rows['forth'], results_by_name['forth'].result(_LIGHT, _DRIVE)
+    for sense, sign in (('with', 1.0), ('against', 0.0)):
+        frequency = forth(f'frequency_{sense}')
+        strength = 4.0 * forth(f'coupling_rate_{sense}') ** 2 / drive['linewidth']
+        damping = frequency / _QUALITY
+        thermal = 1.0 / math.expm1(HBAR * _TWO_PI * frequency / (K_B * _TYPED['temperature']))
+        expected = (damping * thermal + sign * strength) / (damping + (1.0 - 2.0 * sign) * strength)
+        checks.add_relative(f'quanta_{sense}', row[f'occupation_{sense}'], expected, 1e-3)
+        checks.add_relative(f'photons_{sense}', row[f'sideband_rate_{sense}'], drive['escape_efficiency'] * _TWO_PI
+                            * strength * (expected + sign), 1e-3)
+    spectrum = results_by_name['forth'].result(_LIGHT, _LINES)
+    for line, side in zip(spectrum['sidebands'], ('red', 'blue')):
+        checks.add_relative(f'peak_{side}', float(np.max(spectrum['series'][f'backward_{side}'])), line['height'], 1e-3)
 
 
 # ---- superfluid_film_light_edges: silicon disk, radius 1 um, 0.22 um thick, film order 0; the light converges slowly
@@ -396,9 +445,13 @@ SUPERFLUID_LIGHT_CASES = (
     SelfTestCase(
         'superfluid_film_quantum', 'Superfluid film: a film wave in the quantum noise study',
         'The lowest wave on that sphere with a laser on resonance: linewidth from the loss budget on triangles, photon '
-        'number, thermal quanta at the temperature of the film, occupation without cooling at zero detuning; a drive on '
-        'counter-propagating light is refused, and so is a standing film wave on a film with a net flow.',
-        lambda: {'driven': _quantum_model()}, _check_quantum, backends=('cpu',)),
+        'number, thermal quanta at the temperature of the film, occupation without cooling at zero detuning. A wave '
+        'that turns the light around, with a flow: the partner against the flow is the wave of the reversed flow, its '
+        'quanta and the light that comes back follow the closed forms (1e-3). Refused: such light together with a '
+        'coupling that shifts the resonance, a readout or squeezed light, a standing film wave on a film with a net '
+        'flow.',
+        lambda: {'driven': _quantum_model(), **{name: _turned_model(quanta) for name, quanta in zip(_TURNED, (1, -1))}},
+        _check_quantum, backends=('cpu',)),
     SelfTestCase(
         'superfluid_film_light_edges', 'Superfluid film: light at the sharp edges of a disk',
         'What the mesh misses of the pull at the sharp edges of a silicon disk: exponents of the field at 90 deg edges '
