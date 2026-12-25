@@ -124,17 +124,22 @@ class SurfaceLawTerm:
         system.operator_dirty = True
 
     def solve(self, source, load) -> None:
-        """system.solve(source, load) with the unknowns of the law at the values that fit the temperature."""
+        """system.solve(source, load) with the unknowns of the law at the values that fit the temperature. Every later
+        solve starts at the first one: a rise can be 1e-6 K where 1 W/m^2 gives 0.1 K, and the rounding of such a start
+        stays in the balance."""
         system = self.heat.system
         system.solve(source, load)
         inflows = self.law.inflows()
         if inflows is None:
             return
         alone = self.temperature()
+        start = None if system._solution is None else system._solution.copy()                  # None: no free unknown
         responses = []
         for inflow in inflows:
             system.solve(*self._with(source, load, inflow))
             responses.append(self.temperature() - alone)
+            if start is not None:
+                system._solution[...] = start
         changes = self.law.close(alone, np.array(responses))
         system.solve(*self._with(source, load, changes @ inflows))
 
