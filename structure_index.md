@@ -39,14 +39,14 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/potential/: lines 1706-1798
 - open_sol/physics/semiconductor/: lines 1800-1872
 - open_sol/physics/species/: lines 1874-1883
-- open_sol/physics/superfluid/: lines 1885-1954
-- open_sol/quantum/: lines 1956-1968
-- open_sol/quantum_well/: lines 1970-1977
-- open_sol/rcwa/: lines 1979-1988
-- open_sol/solvers/: lines 1990-2012
-- open_sol/thin_film/: lines 2014-2020
-- open_sol/viz/: lines 2022-2040
-- open_sol/web/: lines 2042-2079
+- open_sol/physics/superfluid/: lines 1885-1956
+- open_sol/quantum/: lines 1958-1970
+- open_sol/quantum_well/: lines 1972-1979
+- open_sol/rcwa/: lines 1981-1990
+- open_sol/solvers/: lines 1992-2014
+- open_sol/thin_film/: lines 2016-2022
+- open_sol/viz/: lines 2024-2042
+- open_sol/web/: lines 2044-2081
 
 ## open_sol/
 
@@ -1934,6 +1934,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_view.py`: Self-tests of the picture data of a film (result 'film_view'): places, lift directions, thickness, waves and their turning pattern, states of a run in time, vortices and currents against hand values; storage; depth order of the lit ...
 - `selftests_volume.py`: Self-tests of superfluid helium that fills holes (volume.BulkPotential, LinearFilm.extend_potential): ripples of a well in (r, z) and of a box, a plug between two free surfaces with its driven, damped and turning forms, and a meniscus that ...
 - `selftests_vortices.py`: Self-tests of vortices and persistent currents on superfluid films: drift, energy and angular momentum against closed forms, a current around a hole, the splitting of waves on a disk (plane and outline), pairs in motion, refusals.
+- `selftests_wall_flow.py`: Self-tests of vortices and currents on a vibrating solid (wall_flow.py): a body that moves as a whole, one that tilts as a gyroscope, a wall that slides under its film, the joint modes of an elastic sphere and of a disk on a post.
 - `selftests_wall_motion.py`: Self-tests of a superfluid film on a vibrating solid (wall_motion.py, coupling solid_superfluid_motion): bodies on springs that carry all their helium along, elastic spheres in (r, z) with a crossing of film and solid, their losses and ...
 - `sharp_edges.py`: What the mesh at sharp edges of the solid misses of the light's pull on a superfluid film: exponent of the field at an edge, its strength from the solved field, the missing part of the pull
 - `solver.py`: SuperfluidFilmBase: the solver every superfluid film type shares (static thickness, third-sound resonances, driven response, shown fields) over a FilmSpace, with the registration points through which features and topic modules extend it
@@ -1951,6 +1952,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `vortex_pinning.py`: Pinning of point vortices on a superfluid film: sites of a smooth potential that hold one vortex each (PinSites), a rough surface that holds slow vortices anywhere (SurfacePinning), the rules by which a vortex is caught and torn off ...
 - `vortex_traps.py`: VortexTraps: where the uneven thickness of a planar superfluid film at rest holds a vortex, how firmly and for how long: the energy of one vortex over the film, its minima, the passes out of them, escape by heat
 - `vortices.py`: FilmVortices: the vortices and persistent currents of one superfluid film solver
+- `wall_flow.py`: wall_flow: what a steady flow of the film (vortices, persistent currents) adds to the joint waves of film and vibrating wall: matrices for linear.LinearFilm.add_background_flow, on outlines
 - `wall_motion.py`: WallMotion: the vibrations of the solid that carries a superfluid film, as terms of the film's linear system (the moving wall of linear.LinearFilm.add_wall_motion), from the modes a mechanics solver found
 
 ## open_sol/quantum/
