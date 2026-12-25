@@ -842,6 +842,9 @@ type's vocabulary and refusals are in its help texts and validation.
   self-test em_trap_bor_force (selftests_optical_trap). Keep the beam line's end below 1 % of the beam's peak (the
   validation warning): near the trap equilibrium F_z is a small difference of large terms, and a cut edge at 5 % of
   the peak moved q_z by -0.013 (23 %), at 1.5 % by -0.004; 20 vs 10 nm cells moved it by 0.0006.
+- Driven SuperLU factors keep the diagonal pivots (`host_fdfd.diagonal_pivot_factorization`, header: sparse_direct's
+  threshold 0.1 swaps rows of a curl-curl operator from ~20 cells per wavelength on, 70x the time and 9x the memory
+  in em_trap_bor_force). The eigen search still factorises through sparse_direct (microdisk template: 2x the entries).
 - 2D fill is mild (SuperLU copes to ~1e6 unknowns): cuDSS (unmeasured) buys host relief at the largest many-order
   grids. Not yet: the 2.16 metric layer, a measured line-block vs SuperLU crossover, line-block port mode solves.
 - Self-tests: selftests_bor, selftests_bor_orders, selftests_bor_backend; examples em/analytic_bor_*. SuperLU-only

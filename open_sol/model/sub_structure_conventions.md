@@ -401,7 +401,9 @@ templates, describe. Current state, no changelog.
 - Build memory: the ledger's `peak_bytes` (pool reserved minus used at the start) relies on `build_session` emptying
   the pool first and no `free_all_blocks` during the build. The record (`Session.build_memory`, BuildFailed /
   StudyFailed `.build_memory`, summary.json) is CPU data only, so it travels with an exception without its frames.
-  Build, run and outside-pool records are judged by `builder.estimate_verdict` ('over' / 'unaccounted'). Free pool
+  Build, run and outside-pool records are judged by `builder.estimate_verdict` ('over' / 'unaccounted'); a cpu build
+  against the range up to all host items (`_memory_record`: its trace holds them too), so only an array no item lists
+  and that exceeds the unbuilt and library-held host items (a SuperLU factor) is seen there. Free pool
   blocks stranded beside earlier open Results hide temporaries from the high-water marks (`estimate_gap` takes the
   nearest point of [measured, measured + unseen]): a run beside open Results reads low (adaptation_tensor_strip_heater
   second run: build peak -61 %, alone -12 %), so judge estimators on a fresh process.

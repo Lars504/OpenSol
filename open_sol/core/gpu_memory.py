@@ -1,5 +1,6 @@
 """GPU memory of the cupy pool and the device: budget, status, release, out-of-memory detection and per-object
-accounting. GPU functions run on the GPU-owning thread only; format_bytes is the only one the GUI thread calls."""
+accounting. GPU functions run on the GPU-owning thread only; the GUI thread calls format_bytes and
+estimate_range_text alone."""
 import gc
 import importlib
 import time
@@ -20,7 +21,7 @@ __all__ = [
     'LEAK_TOLERANCE_BYTES', 'DEFAULT_BUDGET_FRACTION', 'DEFAULT_HEADROOM_BYTES', 'DeviceInfo', 'MemoryStatus',
     'device_info', 'budget_device_info', 'memory_status', 'cpu_device_info', 'cpu_memory_status', 'pool_used_bytes', 'pool_reserved_bytes', 'set_budget', 'budget_bytes', 'pool_room_bytes', 'pool_high_water_bytes', 'release_cached_blocks', 'phase_start', 'phase_end', 'release_all',
     'is_out_of_memory', 'out_of_memory_message', 'drop_exception_frames', 'owned_bytes', 'format_bytes',
-    'MemoryLedger', 'ledger_text',
+    'MemoryLedger', 'ledger_text', 'estimate_range_text',
 ]
 
 LEAK_TOLERANCE_BYTES = 1 << 20          # pool use left above a closed session's baseline reported as a leak
@@ -470,9 +471,16 @@ def ledger_text(record) -> str:
             f"build peak {format_bytes(record.get('peak_bytes'))} of budget {format_bytes(record.get('budget'))}")
     estimate = record.get('estimate')
     if estimate:
-        text += (f"; estimated {format_bytes(estimate.get('gpu_steady'))} kept, "
-                 f"{format_bytes(estimate.get('gpu_build_peak'))} build peak")
+        text += (f"; estimated {estimate_range_text(estimate, 'gpu_steady')} kept, "
+                 f"{estimate_range_text(estimate, 'gpu_build_peak')} build peak")
     return text
+
+
+def estimate_range_text(estimate, key) -> str:
+    """Text of `key` (gpu_steady / gpu_build_peak) of a build record's estimate: '11.5 MiB', on the cpu backend the
+    range '11.5 MiB - 1.20 GiB' up to all its host items (host_range_bytes, builder._memory_record)."""
+    text, host_range = format_bytes(estimate.get(key)), estimate.get('host_range_bytes')
+    return f'{text} - {format_bytes(estimate[key] + host_range)}' if host_range else text
 
 
 STAGE_TIME_FLOOR = 0.05   # s: shorter build stages are left out of ledger_time_text

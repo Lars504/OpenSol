@@ -46,8 +46,8 @@ _MODEL_TOLERANCE = 1e-2              # relative height and stiffnesses vs exact 
 _BOR_CELL = 20e-9
 # window (r, z) cells; 216 x 192 with the CPML. The beam line runs to r = 4 um: a line end where the beam still holds
 # 5 % of its peak (r 1.8 um) moved q_z 'past' by -0.013, 1.5 % (r 2.7 um) by -0.004; 20 vs 10 nm cells changed it by
-# 0.0006 (.temp_scratchpad/bor_force_refinement). ~1.2e5 unknowns: the cpu 'auto' takes PARDISO (~0.5 s), SuperLU took
-# 9 - 27 s at 6e4 - 9e4 unknowns.
+# 0.0006 (.temp_scratchpad/bor_force_refinement). ~1.2e5 unknowns: the cpu 'auto' takes PARDISO (~0.5 s), without it
+# SuperLU (~2.7 s, 0.3 GiB per factor: host_fdfd.diagonal_pivot_factorization).
 _BOR_CELLS = (200, 160)
 _BOR_LINE_END_LEVEL = 1e-2           # beam |E| at the line end / its peak on the line: above it the specs refuse
 _BOR_PML = 16
@@ -368,5 +368,5 @@ TRAP_SELFTEST_CASES = (
             'F_z c / (n P).'),
         specs=_bor_force_specs,
         check=_check_bor_force,
-        max_wall_time=240.0),
+        max_wall_time=60.0),
 )

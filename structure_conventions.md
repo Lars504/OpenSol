@@ -490,9 +490,10 @@ no model); the CLI wraps them (web's circuit view: `api.photonic_circuits`); fil
   runs at 1/64 rate on consumer GPUs: core sub file "Run-time estimate"; model sub file "Run-time estimate rules").
 
 ### GPU memory and session lifetime
-- GPU functions only on the GPU-owning thread (the worker, or the `api.run` caller); `gpu_memory.format_bytes` is the
-  only one the GUI thread calls. cupy's pool runs under a budget: overruns raise OutOfMemoryError. Pool releases go
-  through `gpu_memory`, never a bare `free_all_blocks`, and never in step loops: `release_all` between jobs / builds /
+- GPU functions only on the GPU-owning thread (the worker, or the `api.run` caller); `gpu_memory.format_bytes` and
+  `estimate_range_text` are the only ones the GUI thread calls. cupy's pool runs under a budget: overruns raise
+  OutOfMemoryError. Pool releases go through `gpu_memory`, never a bare `free_all_blocks`, and never in step loops:
+  `release_all` between jobs / builds /
   sweep values, `release_cached_blocks` (or `pool_room_bytes(release_cached=True)`) mid-run before sizing to the free
   device memory or after a once-per-grid build whose freed chunks are smaller than what follows (the FDFD term plan;
   cupy never merges freed chunks) (core sub file "GPU memory").
