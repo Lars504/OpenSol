@@ -543,8 +543,9 @@ Masks and paint order:
 
 ## Parity sectors (`study_sectors`, setting `study._PARITY_SECTORS_PARAM`)
 - `run_study` dispatches to them before the sweep. The merge assumes a linear model; enabled couplings only warn.
-- The model's own signs run last, so the live session, the summary fields and plain feature results are those of the
-  last sector. Combined values are in summary `parity_sectors` alone.
+- The model's own signs run last, so the live session and plain feature results are those of the last sector.
+- The summary's `derived` holds the combined values, NaN for an eigen study or a missing sector. Values per sector and
+  combined feature results are in summary `parity_sectors` alone.
 - Open: the GUI unfolds by the user's spec, wrong when physics disagree on the sign of a face.
 
 ## Mesh refinement levels (`study_adaptation`, `mesh_refinement`)
@@ -604,6 +605,8 @@ Masks and paint order:
 ## Optomechanics and quantum noise (`study_optomechanics`, `study_quantum_noise`, `quantum_seam`, `definition_quantum`)
 - Both studies run the public helpers of `study_optomechanics`: a change there changes both. Without quantum features
   the quantum_noise run equals optomechanics (selftest quantum_noise_optomechanics_parity).
+- A coupling whose optical resonance was not found has a table with 'absent' True and nan rows: code that chooses a
+  coupling skips it.
 - `em.definition_common.eigen_solved` says which FDFD physics is eigen-solved. One that no optomechanical_coupling
   names runs as background, yet `_check_background_study` refuses readers of it, because its type lists the study.
 - `open_sol.quantum` is imported by `quantum_seam` alone, and physics imports the seam only inside functions.

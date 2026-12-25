@@ -62,7 +62,8 @@ rules".
 - A coupling or template with partners from another physics package registers here (root "Import rules"); a physics
   definition keeps only couplings with fixed endpoint names.
 - Couplings that hand over values element by element on one mesh share `definitions.one_mesh_issues`. The superfluid
-  ones cannot: the axisymmetric film type has no `geometry` setting.
+  ones keep checks of their own (`definitions_superfluid._pair_issues`, `definitions_superfluid_motion`): a new shared
+  rule goes there too.
 - A (d, n_elements) slot (thermoelectric, piezoresistive, Hall) is same-mesh only: `mesh_transfer` stays None, because
   `field_dofs` would take it for a P0 scalar.
 - Hook couplings (`definitions_ale.py`, contact conduction, free carriers of two-photon absorption): the transform calls

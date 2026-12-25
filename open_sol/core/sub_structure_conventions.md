@@ -330,6 +330,8 @@ Life of an assembly:
 Refreshes:
 - `refresh_diagonal`, `refresh_capacity`, `update_face_value` and `refresh_held_values` return False when they cannot
   act; the caller then assembles. Call `update_face_value` before `set_fixed`: it refuses a dirty operator.
+- `update_face_value` is right only because the assembly puts no c_xy flux through outer faces: if you add one, it must
+  refuse or renew that part.
 - A new in-place change of the matrix or rhs bumps `operator_revision`, else `restore_solution` restores a wrong face
   rhs.
 - Extra solves of other values on the live assembly go between `value_state` and `restore_value_state`. A new array that

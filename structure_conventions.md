@@ -117,9 +117,10 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
 - cupy at module level only in `core.backend`; others `from ..core.backend import cp / cupyx_sparse / cupyx_ndimage`.
   scipy, nvmath, klayout, kfactory and gdsfactory only inside functions; mumps, pydiso and threadpoolctl only in
   functions of `solvers.host_direct`; PySide6 and pyqtgraph only in `gui`.
-- core imports only core, solvers only solvers and core, fem never model, physics or coupling. `physics/<package>`
-  never imports the model runtime (meshing, builder, study, session, validate): a rule that both need goes to core or
-  `model.definition_helpers`. `open_sol.materials` only inside functions there, since it imports physics.em.
+- core imports only core (`CONTRACTS` lists the exceptions), solvers only solvers and core, fem never model, physics or
+  coupling. `physics/<package>` never imports the model runtime (meshing, builder, study, session, validate): a rule
+  that both need goes to core or `model.definition_helpers`. `open_sol.materials` only inside functions there, since it
+  imports physics.em.
 - Other physics packages import physics.em and acoustics imports mechanics, never the reverse.
 - Cycles are broken by an import inside a function: keep it there.
 - `get_registry()` runs every `register`: physics packages in name order, then `coupling/definitions_*.py`, found by
@@ -206,8 +207,8 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
   `context.solvers`), never the raw settings of a node. A model that needs other values adds a solver node
   (self-tests: `selftest_helpers.with_exact_cg`).
 - A host SuperLU factor goes through `SparseDirectSolver`, or a direct `splu` runs inside
-  `host_direct.limited_blas_threads(SUPERLU_BLAS_THREADS)` and solves by `sparse_direct.superlu_solve`: with threaded
-  BLAS it is 3x slower on an idle machine, 50 to 300x on a loaded one.
+  `host_direct.limited_blas_threads(sparse_direct.SUPERLU_BLAS_THREADS)` and solves by `sparse_direct.superlu_solve`:
+  with threaded BLAS it is 3x slower on an idle machine, 50 to 300x on a loaded one.
 - 'auto' may become PARDISO: code that branches on `runtime.back_end` calls `hint_unknowns(n)` first.
 - Refactor one pencil at many frequencies by `SparseDirectSolver.pencil` and `factorize_pencil`, never by building
   A(omega) on the host for `factorize_host`: its host checks cost more than the factorisation (250 of 370 ms).
@@ -303,7 +304,7 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
 
 ### GPU memory and session lifetime
 - Only the GPU-owning thread (the worker, or the caller of `api.run`) calls GPU functions; the GUI thread only
-  `gpu_memory.format_bytes`.
+  `gpu_memory.format_bytes` and `estimate_range_text`.
 - The pool has a budget and raises OutOfMemoryError above it. Release by `gpu_memory.release_all` between jobs and
   `release_cached_blocks` in a run before sizing to the free memory, or after a build whose freed chunks are smaller
   than what follows (cupy never merges freed chunks). Never a bare `free_all_blocks`, never in a step loop.

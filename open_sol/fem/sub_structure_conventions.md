@@ -81,8 +81,8 @@ header; its conventions often stand in the comment block right below the imports
 Coefficients:
 - A constant tensor goes per element (`np.broadcast_to(K, (n_elements, 2, 2))`): a bare (2, 2) array reads as
   per-element values.
-- `SplitCoefficient.degree` is honoured by the 2D stiffness and all 3D Nedelec assemblers. The 3D Lagrange assemblers
-  refuse it: they take one `degree=` per call.
+- `SplitCoefficient.degree` is honoured by the 2D stiffness and `nedelec_blocks_3d`. The 3D Lagrange assemblers refuse
+  it: they take one `degree=` per call. The other Nedelec block functions take no SplitCoefficient.
 - `nedelec_off_diagonal_blocks_3d`: the axial part is antisymmetric (row = test, column = trial), so transposing it
   reverses g. Blocks come in the order of `elements`.
 - `nedelec_curl_tangent_blocks_3d` (Newton tangents) is affine only and raises on a curved mesh.
@@ -108,7 +108,6 @@ Patterns:
 - Objects of `FixedPatternCsr` / `kept_pattern` / `full()` / `reduced()` share index arrays: never sort, sum_duplicates
   or write into them. Own copies: `full(copy_pattern=True)`, `TangentAssembler3D.tangent()`.
 - The reduced CSR is canonical: factor it with `factorize_host_operator(symmetric_known=True)`.
-
 
 Block patterns (`FixedPatternCsr(block=3)`):
 - The stiffness, `TangentAssembler3D`, K_sigma and the scalar mass of one element set share one kept base per mesh
@@ -393,8 +392,8 @@ The map:
   `quadrature_degree`.
 - Radial kinds need the inner nodes on a circle / sphere (1e-6). Overridden, the stretch starts at the largest inner
   radius.
-- The layer carries the stiffness only: a mass or loss term would need another factor (loss, capacity and sources there
-  raise).
+- For scalar unknowns the layer carries the stiffness only: loss, capacity and sources there raise, since they would
+  need another factor. The Nedelec mass term has its own (`InfiniteElementMap.vector_mass_coefficient`).
 - A Nedelec unknown in the layer is the pullback F^T A': its B is det F F^-1 B'.
 - Beside periodic or sector ties the stretch must commute with the symmetry (`InfiniteElementMap.check_symmetry`), else
   tied dofs see different exteriors. potential keeps its own copy (`check_stretch_periodic`).
