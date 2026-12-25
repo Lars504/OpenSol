@@ -10,7 +10,7 @@ from ...fem.diffusion import lagrange_entries_per_dof
 from ...model.definition_helpers import element_order
 from ...model.schema import LINEAR_BUCKLING_STUDY, FeatureType, Issue, feature_path
 from .buckling import BUCKLING_TABLE_COLUMNS, BucklingTable, buckling_table_result
-from .definition_common import background_context, initial_stress_materials
+from .definition_common import background_context, initial_stress_materials, solid_scalar_dofs
 from .definition_constant_loads import (CONSTANT_COUPLED, CONSTANT_INITIAL_STRESS, constant_load_issues,
                                         has_constant_part, without_displacement)
 from .definition_methods import buckling_method
@@ -110,11 +110,11 @@ def buckling_table_feature(grids):
 
 
 # ---- estimates ----
-def _counts(settings_values, mesh, dimensions):
-    """(vector unknowns, stored entries of K) of the FEM solid from the mesh estimate counts (every element solid)."""
+def _counts(settings_values, mesh, dimensions, spec):
+    """(vector unknowns, stored entries of K) of the FEM solid from the mesh estimate counts (the solid's
+    share: solid_scalar_dofs)."""
     order = element_order(settings_values)
-    scalar_dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
-    unknowns = dimensions * scalar_dofs
+    unknowns = dimensions * solid_scalar_dofs(spec, mesh, settings_values)
     return unknowns, int(round(dimensions * lagrange_entries_per_dof(mesh, order) * unknowns))
 
 
@@ -135,7 +135,7 @@ def with_buckling_memory(estimate, fem_kind, dimensions):
         if len(base.methods) != 1:
             raise ValueError(f'linear buckling: the wrapped estimate carries {len(base.methods)} solve methods, '
                              'expected the static one')
-        unknowns, entries = _counts(settings_values, mesh, dimensions)
+        unknowns, entries = _counts(settings_values, mesh, dimensions, context.spec)
         n_modes = int(context.spec.study.settings.get('n_modes', 3) or 3)
         basis = max(2 * n_modes + 1, _MIN_BASIS)
         split = has_constant_part(context.physics_spec, settings_values, LINEAR_BUCKLING_STUDY, _CONSTANT_SETTINGS)
@@ -161,7 +161,7 @@ def with_buckling_time(estimate, fem_kind, dimensions):
         context = background_context(context, context.physics_spec)
         if mesh.kind != fem_kind or context.study.type != LINEAR_BUCKLING_STUDY:
             return base
-        unknowns, entries = _counts(settings_values, mesh, dimensions)
+        unknowns, entries = _counts(settings_values, mesh, dimensions, context.spec)
         eigenpairs = float(context.count('buckling_modes', 3) or 3)
         # constant loads: a second static state on the same factor (its solve is small) and its K_sigma
         split = has_constant_part(context.physics_spec, settings_values, LINEAR_BUCKLING_STUDY, _CONSTANT_SETTINGS)

@@ -134,7 +134,9 @@ def _messages(issues, level, path, text):
 def _check_per_physics_spec(results_by_name):
     """Every sub-check pass / fail; error = number of failed sub-checks, tolerance 0."""
     from .. import api
-    from .meshing import TRIANGLE_FILL, estimate_memory, estimate_mesh, estimate_meshes, triangle_sizing
+    from ..physics.mechanics.definition import _fem_solid_counts
+    from .meshing import (TRIANGLE_FILL, built_mesh_estimates, element_mesh, estimate_memory, estimate_mesh,
+                          estimate_meshes, triangle_sizing)
     from .schema import get_registry, solver_grid
     from .validate import validate
 
@@ -221,6 +223,18 @@ def _check_per_physics_spec(results_by_name):
                                          refinements=[RefinementSpec('dot', _TRIANGLE_H / 4)])], geometry=[dot])
     refined_count = estimate_mesh(refined, {}, registry).n_elements
     add('triangle_count_refined', refined_count > 1.2 * estimate.n_elements, [refined_count, estimate.n_elements])
+    beam = GeometrySpec('beam', 'rectangle', {'x0': 2e-6, 'y0': 1.8e-6, 'x1': 8e-6, 'y1': 2.1e-6})
+    solid = _meshes_spec([PhysicsSpec('solid', 'solid_mechanics')], [MeshSpec(kind=TRIANGLE_MESH, dx=_TRIANGLE_H)],
+                         geometry=[beam])
+    solid.materials = [MaterialSpec('steel', properties={'youngs_modulus': 200e9, 'poisson_ratio': 0.3},
+                                    selection=['beam'])]
+    sized = estimate_meshes(solid, {}, registry)
+    counts = [_fem_solid_counts({}, mesh, solid, 2)[0]
+              for mesh in (sized['mesh'], built_mesh_estimates(solid, {}, registry, sized)['mesh'])]
+    x, y = element_mesh(solid, {}, registry, 'mesh')[0].centroids().T
+    inside = int(np.count_nonzero((x > 2e-6) & (x < 8e-6) & (y > 1.8e-6) & (y < 2.1e-6)))
+    add('solid_counts_its_own_elements', counts[1] == inside and abs(counts[0] / inside - 1.0) < _ESTIMATE_RTOL,
+        {'sized': counts[0], 'built': counts[1], 'elements in the beam': inside})
     floored = _meshes_spec([PhysicsSpec('heat', 'heat')], [
         MeshSpec(kind=TRIANGLE_MESH, mode='nonuniform', dx=_TRIANGLE_H,
                  refinements=[RefinementSpec('dot', _TRIANGLE_H / 200)])], geometry=[dot])
@@ -255,8 +269,8 @@ _ESTIMATE_RTOL = 0.15   # triangle element estimate / builtin-mesher elements
 
 
 def _check_triangle_estimate(results_by_name):
-    """Estimate / built element ratios of the builtin mesher (uniform, refined circle, thin film, rib window and PML ring);
-    measured = the largest |ratio - 1|."""
+    """Estimate / built element ratios of the builtin mesher (uniform, refined circle, thin film, thin plate and rounded
+    rectangle at the plain element size, rib window and PML ring); measured = the largest |ratio - 1|."""
     from .expressions import evaluate_parameters
     from .meshing import estimate_mesh
     from .schema import get_registry
@@ -272,12 +286,18 @@ def _check_triangle_estimate(results_by_name):
     film = GeometrySpec('film', 'rectangle', {'x0': 0.0, 'y0': 2.005e-6, 'x1': _SIZE[0], 'y1': 2.015e-6})
     thin_film = _meshes_spec([], [MeshSpec(kind=TRIANGLE_MESH, mode='nonuniform', dx=_TRIANGLE_H,
                                            refinements=[RefinementSpec('film', 10e-9)])], geometry=[film])
+    # no size rule at a sharp thin plate (the angle rule splits its sides); fine corner arcs, coarse sides
+    plate = GeometrySpec('plate', 'rectangle', {'x0': 2e-6, 'y0': 2e-6, 'x1': 8e-6, 'y1': 2.03e-6})
+    thin_plate = _meshes_spec([], [MeshSpec(kind=TRIANGLE_MESH, dx=_TRIANGLE_H)], geometry=[plate])
+    bar = GeometrySpec('bar', 'rounded_rectangle', {'x0': 2e-6, 'y0': 1.5e-6, 'x1': 8e-6, 'y1': 2.5e-6, 'r': 0.05e-6})
+    rounded = _meshes_spec([], [MeshSpec(kind=TRIANGLE_MESH, dx=_TRIANGLE_H)], geometry=[bar])
     ringed = _rib_modes_spec(None)
     ringed.meshes = [MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=100e-9)]
     walled = ringed.copy()
     walled.physics[0].settings.update(bc_x_hi='pec', bc_y_lo='pec', bc_y_hi='pec')
     ratios, counts = {}, {}
-    for name, spec in (('uniform', plain), ('refined_circle', refined), ('thin_film', thin_film)):
+    for name, spec in (('uniform', plain), ('refined_circle', refined), ('thin_film', thin_film),
+                       ('thin_plate', thin_plate), ('rounded_corners', rounded)):
         built = triangulate(spec, {}, registry).n_elements
         estimate = estimate_mesh(spec, {}, registry).n_elements
         ratios[name], counts[name] = estimate / built, {'estimate': estimate, 'built': built}
@@ -433,10 +453,10 @@ MESH_SELFTEST_CASES = (
     SelfTestCase(
         name='mesh_per_physics_spec',
         label='Per-physics meshes, triangle sizes and adaptation: spec and validation',
-        description='CPU checks of the S7.2 / S7.5 / S7.7 spec (no build, no GPU) on a 10 x 4 um domain: a legacy '
-                    '"mesh" object loads as meshes[0] (and with "meshes" too is refused); heat on a uniform 100 nm '
-                    'mesh and electric_currents on a 200 nm one give per-mesh estimates of 4000 and 1000 cells, a '
-                    'memory estimate equal to the sum of its per-mesh parts, the heat part equal to heat alone on '
+        description='CPU checks of the S7.2 / S7.5 / S7.7 spec (no physics built, no GPU) on a 10 x 4 um domain: a '
+                    'legacy "mesh" object loads as meshes[0] (and with "meshes" too is refused); heat on a uniform '
+                    '100 nm mesh and electric_currents on a 200 nm one give per-mesh estimates of 4000 and 1000 cells, '
+                    'a memory estimate equal to the sum of its per-mesh parts, the heat part equal to heat alone on '
                     'that mesh, and no error at ("meshes",) for several meshes; validation errors for two '
                     'em_fdfd_ez physics on different meshes, a heat_electric_pyroelectric coupling across meshes, a '
                     'fluid_heat_convection into the heat a thermal_noise study solves, an '
@@ -444,7 +464,8 @@ MESH_SELFTEST_CASES = (
                     '(solver_grid triangles); '
                     'an unused mesh warning; the triangle element estimate of a physics-free model (TRIANGLE_FILL 2.3 '
                     'x 4 / sqrt(3) x area / h^2 within 1e-3), h_min = h / 100, growth 1.3, and more elements with a '
-                    'refined circle; the h_min floor warning for a circle refined to h / 200 (below the default '
+                    'refined circle; a 6 x 0.3 um beam counts the elements inside it (equal on its built mesh, '
+                    'within 15 % before); the h_min floor warning for a circle refined to h / 200 (below the default '
                     'h_min), silent with h_min = h / 400 set; api.check meshes records; an AdaptationSpec round trip, unknown target error and '
                     'target rename (also of a \'sweep\' analytic-curve series). error = number of failed sub-checks, '
                     'tolerance 0.',
@@ -457,7 +478,8 @@ MESH_SELFTEST_CASES = (
         description='CPU (no build, no GPU): the raster element estimate (meshing.TRIANGLE_FILL / TRIANGLE_EDGE_FILL) '
                     'against the elements fem.mesher builds for a physics-free 10 x 4 um window at h 250 nm, the same '
                     'with a 0.5 um circle refined to h / 4 (graded), the same with a 10 nm film across the window '
-                    'refined to 10 nm (no raster pixel centre inside it: the pixel-mean band density), and the TFLN '
+                    'refined to 10 nm (no raster pixel centre inside it: the pixel-mean band density), an '
+                    'unrefined sharp plate of 6 x 0.03 um and a 6 x 1 um bar with corners of 50 nm, and the TFLN '
                     'rib of adaptation_rib_modes at h 100 nm with its cpml faces: window elements (estimate of the '
                     'pec-walled twin) and PML ring elements apart. measured = the largest |estimate / built - 1|; '
                     'passes at <= 0.15.',

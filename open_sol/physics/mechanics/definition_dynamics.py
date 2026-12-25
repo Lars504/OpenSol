@@ -13,7 +13,7 @@ from ...fem.diffusion import lagrange_entries_per_dof
 from ...model.definition_helpers import element_order, merged_materials, uses_time
 from ...model.expressions import TIME_NAMES, Expression, ExpressionError, evaluate_scalar, referenced_names
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path
-from .definition_common import background_context, plain_value, solid_study
+from .definition_common import background_context, plain_value, solid_scalar_dofs, solid_study
 from .definition_methods import dynamics_method
 from .materials import SHEAR_BRANCH_ARRAYS, BULK_BRANCH_ARRAYS
 from .plate_shell_dynamics import RAYLEIGH_CONSEQUENCE
@@ -391,13 +391,14 @@ def _material_issues(vctx, physics_spec, scheme, plane_stress) -> list:
 
 
 # ---- estimates ----
-def _counts(settings_values, mesh, dimensions) -> tuple:
-    """(vector unknowns, stored entries of K) of the FEM solid on the mesh estimate (every element solid)."""
+def _counts(settings_values, mesh, dimensions, spec) -> tuple:
+    """(vector unknowns, stored entries of K) of the FEM solid on the mesh estimate (the solid's share:
+    solid_scalar_dofs; piezoelectric: + the potential, on every node, void included)."""
     order = element_order(settings_values)
-    scalar_dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
-    if settings_values.get('piezoelectric'):   # + the potential
+    unknowns = dimensions * solid_scalar_dofs(spec, mesh, settings_values)
+    if settings_values.get('piezoelectric'):
         dimensions += 1
-    unknowns = dimensions * scalar_dofs
+        unknowns += int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
     return unknowns, int(round(dimensions * lagrange_entries_per_dof(mesh, order) * unknowns))
 
 
@@ -419,7 +420,7 @@ def with_dynamics_memory(estimate, fem_kind, dimensions):
         if len(base.methods) != 1:
             raise ValueError(f'structural dynamics: the wrapped estimate carries {len(base.methods)} solve methods, '
                              'expected the static one')
-        unknowns, entries = _counts(settings_values, mesh, dimensions)
+        unknowns, entries = _counts(settings_values, mesh, dimensions, context.spec)
         extra = MemoryEstimate.from_items(host_items=(
             (COPIES_ITEM, _CSR_COPIES * FLOAT64_CSR_ENTRY_BYTES * entries),
             (FACTOR_ITEM, host_real_lu_bytes(unknowns, dimensions)),
@@ -439,7 +440,7 @@ def with_dynamics_time(estimate, fem_kind, dimensions):
         base = estimate(settings_values, mesh, context)
         if not _is_dynamic(settings_values, mesh, fem_kind, context):
             return base
-        unknowns, entries = _counts(settings_values, mesh, dimensions)
+        unknowns, entries = _counts(settings_values, mesh, dimensions, context.spec)
         items = (te.TimeItem(STEP_ITEM, 'step', 1.0, 'exact',
                              (te.HostStream(_STEP_PRODUCTS * FLOAT64_CSR_ENTRY_BYTES * entries
                                             + _VECTORS * FLOAT64_BYTES * unknowns),), per_step=True),)

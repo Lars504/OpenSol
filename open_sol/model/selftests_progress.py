@@ -230,7 +230,7 @@ def _check_ended_runs(_results_by_name):
     with tempfile.TemporaryDirectory() as folder:
         for label, spec, limit, wanted in (
                 ('failed', film('swirl', 'vortex', positions=[[22e-6, 22e-6]], quantum_number=10000), None,
-                 "the run failed: ValueError: superfluid film 'film': the vortices"),
+                 "the run failed: ValueError: superfluid film 'film': around a vortex"),
                 ('stopped', film('history', 'energy_history'), 1e-9, 'the run ended timeout: stopped after')):
             with api.run(spec, out_dir=folder, backend='cpu', max_wall_time=limit) as results:
                 compare(f'{label}_live', results, ('ResultNotSolved',), wanted)

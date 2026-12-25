@@ -10,7 +10,7 @@ from ...core.memory_estimate import FLOAT64_BYTES, MemoryEstimate
 from ...model.definition_helpers import element_order, is_axisymmetric
 from ...model.geometry import expand_entities
 from ...model.schema import (EIGENFREQUENCY_STUDY, STATIONARY_STUDY, FeatureType, Issue, Param, feature_path)
-from .definition_common import SYMMETRY_FEATURE
+from .definition_common import SYMMETRY_FEATURE, solid_scalar_dofs
 from .definition_rotating_frame import displacement_dofs
 
 PROCESS_STEP, PROCESS_HISTORY = 'process_step', 'process_history'
@@ -270,7 +270,7 @@ def with_process_time(estimate, fem_kind, dimensions):
         if mesh.kind != fem_kind or not steps:
             return base
         order = element_order(settings_values)
-        unknowns = dimensions * float(int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0))
+        unknowns = dimensions * float(solid_scalar_dofs(context.spec, mesh, settings_values))
         entries = _ENTRIES_PER_UNKNOWN[dimensions, order] * unknowns
         actions = [_action(step) for step in steps]
         assemblies = 1.0 + sum(action != TEMPERATURE for action in actions)

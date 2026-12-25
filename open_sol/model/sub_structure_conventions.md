@@ -266,7 +266,7 @@ Masks and paint order:
 - Reuse is on in the GUI worker, in `run_study` around loops and in `run_estimation`. It is off elsewhere, because a
   mesh kept from another self-test case would hide the mesher from the selftest cache.
 - A size rule has a twin in the estimate, which decides memory, run time and MAX_MESH_CELLS: `triangle_sizing` /
-  `tetrahedron_sizing` serve both; `triangle_size_field` (raster) pairs with `mesher_size_field`, every gmsh size field
+  `tetrahedron_sizing` serve both; `raster_density` pairs with `mesher_size_field`, every gmsh size field
   with `tetrahedron_element_density`. Change both.
 - Every size is floored at h_min (default h_max / 100): a finer refinement needs an explicit h_min. The warning sees
   the base parameter values only, so a model whose sweep shrinks a refinement sets h_min below its smallest value.
@@ -276,8 +276,10 @@ Masks and paint order:
 ## Triangle meshes (MeshSpec kind 'triangles'; `triangle_meshing`; mesh data: fem sub file)
 - `triangulate` tags elements by the build-mask rule (`element_masks`, bit-identical to rasterize): never a second point
   test.
-- After a change of the mesher's refinement rule recalibrate TRIANGLE_FILL / TRIANGLE_EDGE_FILL (selftest
-  mesh_triangle_estimate).
+- The builtin mesher also refines where no size asks for it: at gaps narrower than h (sharp thin plates) and outline
+  pieces shorter than h. `narrow_features` counts these triangles.
+- After a change of the mesher's refinement rule recalibrate TRIANGLE_FILL / TRIANGLE_EDGE_FILL and
+  `narrow_features.FEATURE_GROWTH` (selftest mesh_triangle_estimate).
 - `mirror_x` / `mirror_y` mesh half the window and reflect it. Material objects that are not symmetric only warn.
 
 ## Tetrahedron meshes (MeshSpec kind 'tetrahedra'; `tetrahedral_meshing`)
@@ -287,7 +289,8 @@ Masks and paint order:
 - gmsh counts are estimates (TETRAHEDRON_FILL, uncalibrated); builtin and polar swept counts are exact, since mesher and
   estimate share `builtin_axis_edges` / `polar_sizing`.
 - A physics whose unknowns live on part of the mesh scales its estimate by `material_elements` (elements per material by
-  the builder's rule; solid_mechanics_3d counts the stiff ones).
+  the builder's rule, exact once the mesh is built; solids: `definition_common.solid_share` with the ring of an elastic
+  PML).
 - A physics other than EM gets a PML ring by any boundary_config with npml_sides (`pml3d.PMLPadding`).
 - Builtin: an unrefined film thinner than h_max / 4 keeps one face only: refine it to resolve both. Cells of a rounded
   segment may reach 1.5 x their target size.

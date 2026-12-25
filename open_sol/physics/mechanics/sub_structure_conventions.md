@@ -567,7 +567,7 @@ discretisations are in the module headers and are not repeated here.
   'follows', True)`. Its facet rules stay exact for the polynomials, else closed surfaces lose their balance.
 - 3D state, holds and outputs live on the FULL-mesh map. No F-bar: P1 locks for J2, creep and nearly incompressible laws
   (validation warns). Curved meshes are refused.
-- Estimates count unknowns, elements and points of the stiff materials only (`definition3d._solid_fraction`), since
+- Estimates count unknowns, elements and points of the stiff materials only (`definition_common.solid_share`), since
   contact models surround the body with void.
 
 ## Material laws (`constitutive`, `material_points`, `*_laws`, `cure`, `inelastic_data`, `anisotropic_elasticity`)
@@ -884,6 +884,8 @@ discretisations are in the module headers and are not repeated here.
 ## Memory estimates (`definition.py`, `definition3d.py`, `definition_estimates / _methods / _viscoelastic.py`)
 - Every FEM solid books its factors by the helpers of `definition_estimates.py`, never by items of its own. `definition`
   imports `definition3d`, so a piece that both need lives in neither.
+- Matrices and factors count the solid's elements (`_fem_solid_counts`, `solid_scalar_dofs`), element fields the whole
+  mesh. The fields a run stores are an item of their own (`definition_helpers.shown_field_items`, 2D triangles).
 - Term dtypes follow the code: ShiftPencil keeps a real M float64 in a complex pencil; a frequency-response pencil is
   real or complex by the rule of "Frequency response".
 - An elastic PML makes the 2D harmonic matrices complex: a new stretched allocation follows the `stretched` flag.

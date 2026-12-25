@@ -2,19 +2,22 @@
 solver, the material vocabulary (one Param object per name), support helpers, the CPU material / state / modal-study /
 prestress checks, the study a solid takes (StudySpec.solved_physics), the symmetry (mirror plane) rules and the
 resonance_table / frequency_probe / thermoelastic_damping / duffing_coefficients / duffing_response features."""
+import math
 from dataclasses import replace
 
-from ...core.constants import TETRAHEDRON_MESH
+from ...core.constants import FACES, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import MemoryEstimate, host_real_lu_bytes
 from ...core.mirror import mirror_faces
 from ...model.definition_helpers import (MODAL_NONLINEARITY_FEATURES, conducting_fraction, eigen_search, element_order,
                                          enabled_feature_entities, evaluates_to, material_follows_state,
                                          merged_materials, mirror_feature_issues, on_triangles, optional_material_param,
-                                         pyroelectric_params, reports_model_checks, static_permittivity_param)
+                                         pyroelectric_params, reports_model_checks, spec_merged_materials,
+                                         static_permittivity_param, study_frequencies)
 from ...model.expressions import ExpressionError, evaluate_scalar
-from ...model.geometry import expand_entities
-from ...model.schema import (EIGENFREQUENCY_STUDY, FREE_MESH_KINDS, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES,
-                             STATIONARY_STUDY, FeatureType, Issue, Param, feature_path, resolve_values)
+from ...model.geometry import expand_entities, material_selections
+from ...model.schema import (EIGENFREQUENCY_STUDY, FREE_MESH_KINDS, FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY,
+                             OPTOMECHANICAL_STUDIES, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType,
+                             Issue, Param, feature_path, resolve_values)
 from ...solvers.pcg import resolve_max_iterations
 from .material_params import (PHOTOELASTIC_P11_PARAM, PHOTOELASTIC_P12_PARAM, POISSON_RATIO_PARAM,
                               YOUNGS_MODULUS_PARAM)
@@ -1044,6 +1047,23 @@ def modal_kept_count(context) -> int:
     return count
 
 
+def shown_state_count(context) -> int:
+    """States whose fields the study stores (memory estimators): the kept modes, the frequencies or output times, else
+    1."""
+    study, values = context.spec.study.type, _study_values(context)
+    if study in (EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES):
+        return modal_kept_count(context)
+    if study == LINEAR_BUCKLING_STUDY:
+        return int(values.get('n_modes') or 1)
+    if study == FREQUENCY_RESPONSE_STUDY and values and values.get('snapshots', 'all') == 'all':
+        return len(study_frequencies(values))
+    if study == TIME_DEPENDENT_STUDY and values:
+        interval = float(values.get('output_interval') or 0.0)
+        return (int(math.ceil(float(values.get('duration') or 0.0) / interval)) + 1 if interval > 0.0
+                else int(values.get('n_snapshots') or 1))
+    return 1
+
+
 def eigen_search_issues(vctx, path, piezoelectric, tensor_mesh_3d=False):
     """Errors for an eigenfrequency search 'targets' / 'band' the solid cannot serve: a 3D tensor mesh (lowest modes
     only), 'band' of a piezoelectric solid (indefinite coupled pencil: no inertia count)."""
@@ -1160,13 +1180,69 @@ def _validate_thermoelastic_damping(vctx, physics_spec, feature_spec, values):
     return issues
 
 
-def _thermoelastic_damping_memory(values, n_selected_cells, mesh):
+# ---- the solid's part of an element mesh (estimates) ----
+def stiff_material_names(spec, settings_values=None) -> list:
+    """Names of the spec materials with stiffness (youngs_modulus, c11, shear_modulus or bulk_modulus set; formulation
+    mixed in a frequency response also a viscosity: a liquid joins the solid): the elements that carry displacements.
+    spec bound to the solid's study (background_context)."""
+    names = ('youngs_modulus', 'c11', 'shear_modulus', 'bulk_modulus')
+    if settings_values and settings_values.get('formulation') == MIXED and spec.study.type == FREQUENCY_RESPONSE_STUDY:
+        names += ('viscosity',)
+    return [material.name for material, properties, _ in spec_merged_materials(spec)
+            if properties is not None   # reported by validate
+            and any(properties.get(name) is not None and not (isinstance(properties.get(name), (int, float))
+                                                              and properties.get(name) == 0)
+                    for name in names)]
+
+
+def pml_ring_share(mesh, settings_values) -> float:
+    """Share of a triangle mesh estimate's elements in the absorbing ring, all of it solid at most, when the solid has
+    an elastic PML (pml_<face>), else 0 (void); a tetrahedron mesh counts its shell in material_elements."""
+    if mesh.kind != TRIANGLE_MESH or not any((settings_values or {}).get(f'pml_{face}') for face in FACES):
+        return 0.0
+    return int(mesh.ring_elements) / max(int(mesh.n_elements), 1)
+
+
+def solid_share(spec, mesh, settings_values=None) -> float:
+    """Share of an element mesh estimate's elements that carry displacements: those stiff_material_names paint
+    (material_elements; 1 without them) and the ring of an elastic PML."""
+    painted = getattr(mesh, 'material_elements', None)
+    if not painted or not int(mesh.n_elements):
+        return 1.0
+    stiff = sum(painted.get(name, 0.0) for name in stiff_material_names(spec, settings_values))
+    return min(stiff / int(mesh.n_elements) + pml_ring_share(mesh, settings_values), 1.0)
+
+
+def solid_outline_edges(spec, mesh, settings_values) -> int:
+    """Mesh edges on the outlines of the stiff objects of a built triangle mesh (0 on size-based counts and
+    tetrahedra): a thin plate has more nodes per element than the whole mesh."""
+    outlines = getattr(mesh, 'outline_edges', None)
+    if not outlines:
+        return 0
+    stiff = set(stiff_material_names(spec, settings_values))
+    objects = {name for material, entities in zip(spec.materials, material_selections(spec, failed=()))
+               if material.name in stiff for name in entities}
+    return sum(count for name, count in outlines.items() if name in objects or 'all' in objects)
+
+
+def solid_scalar_dofs(spec, mesh, settings_values) -> int:
+    """Lagrange dofs per component of the FEM solid on an element mesh estimate: its share of the elements' dofs, + on
+    triangles the outline ones that a share leaves out (n elements with b outline edges have n / 2 + b / 2 nodes and
+    3 n / 2 + b / 2 edges); at most every dof of the mesh."""
+    quadratic = element_order(settings_values) == 2
+    full = int(mesh.n_nodes) + (int(mesh.n_edges) if quadratic else 0)
+    outline = solid_outline_edges(spec, mesh, settings_values) * (1.0 if quadratic else 0.5)
+    return max(min(int(round(full * solid_share(spec, mesh, settings_values) + outline)), full), 1)
+
+
+def _thermoelastic_damping_memory(values, n_selected_cells, mesh, context):
     """Host items of one thermoelastic_damping evaluation (heuristic, uncalibrated): the thermal conductance, capacity
     and complex operator of the solid's scalar dofs (P2 on element meshes, cell corners on a tensor mesh) and the
     complex SuperLU factor of one mode at a time."""
     kind = mesh.kind
     if kind in FREE_MESH_KINDS:
-        unknowns = int(mesh.n_nodes) + int(mesh.n_edges)
+        unknowns = solid_scalar_dofs(context.spec, mesh, dict(_solid_settings(context, context.physics_spec),
+                                                              discretization='quadratic'))
         entries = (27 if kind == TETRAHEDRON_MESH else 15) * unknowns
     else:
         unknowns = int(mesh.n_cells)
@@ -1202,7 +1278,8 @@ def thermoelastic_damping_feature(grids, where_text):
             'azimuthal_order >= 1, Bloch cells; PML elements take no part. Q_TED versus a parameter: derived value '
             "source '<physics>.<this feature>', expression q_ted, operation at, at = 0."),
         apply=_apply_thermoelastic_damping, result=_thermoelastic_damping_result,
-        validate=_validate_thermoelastic_damping, memory_estimate=_thermoelastic_damping_memory, grids=grids)
+        validate=_validate_thermoelastic_damping, memory_estimate=_thermoelastic_damping_memory,
+        memory_estimate_context=True, grids=grids)
 
 
 # ---- duffing_coefficients / duffing_response features (both FEM types; physics/mechanics/duffing.py) ----
@@ -1378,8 +1455,7 @@ def _duffing_memory(values, n_selected_cells, mesh, context):
     vectors. The Newton tangent and its factor are the physics' 'static state' items, reused after the eigen pencil is
     released (one factor at a time)."""
     components = 3 if mesh.kind == TETRAHEDRON_MESH else 2
-    edges = int(mesh.n_edges) if element_order(_solid_settings(context, context.physics_spec)) == 2 else 0
-    unknowns = components * (int(mesh.n_nodes) + edges)
+    unknowns = components * solid_scalar_dofs(context.spec, mesh, _solid_settings(context, context.physics_spec))
     return MemoryEstimate.from_items(host_items=(
         ('duffing_coefficients mode vectors (mode, M mode, load, static and solved states, warm-start copies)',
          8 * 10 * unknowns),))

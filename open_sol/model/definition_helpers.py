@@ -744,6 +744,35 @@ _COMPLEX_BYTES = 16
 _REDUCED_SKETCH_BYTES_PER_UNKNOWN = 40   # fem.reduced_harmonic sketch: 8 int32 targets + 8 int8 signs per unknown
 
 
+# fields a study and its report keep (model.study, Session.field on triangle meshes)
+SNAPSHOT_PIXELS = 250_000   # per stored snapshot field
+SNAPSHOT_BYTE_LIMIT = 1 << 30   # intermediate snapshots stop above 1 GB (the final state is always stored)
+TRIANGLE_FIELD_PIXELS = (65_536, 4_000_000)   # field(): raster pixels, 4 per element within these bounds
+# kept point location and P2 sampling operator of a raster; point locator and display triangulation (measured)
+_SAMPLING_BYTES_PER_PIXEL, _SAMPLING_BYTES_PER_ELEMENT = 250, 500
+
+
+def shown_field_items(context, mesh, order, n_states) -> list:
+    """Host (label, bytes) items of the fields of one physics on a triangle mesh that a run keeps for its report and
+    snapshots: per output field (all, or its StudySpec.stored_fields) the float32 raster and node values, once for the
+    report and per stored state (n_states; the study keeps SNAPSHOT_BYTE_LIMIT + the last one), and the sampling of one
+    raster. context: a MemoryContext; order: of the nodal fields."""
+    study, name = context.spec.study, context.physics_spec.name
+    stored = sum(str(key).partition('.')[0] == name for key in study.stored_fields)
+    if not study.stored_fields:
+        stored = sum(info.available_in(study.type) and not info.on_request
+                     for info in context.registry.physics_type(context.physics_spec.type).output_fields)
+    low, high = TRIANGLE_FIELD_PIXELS
+    elements, nodes = int(mesh.n_elements), int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
+    raster = min(high, max(low, 4 * elements))
+    report = stored * 4 * (raster + nodes)   # float32
+    state = report if elements <= SNAPSHOT_PIXELS else stored * 4 * (2 * SNAPSHOT_PIXELS + nodes)
+    return [('fields of the stored states (float32 rasters and node values)',
+             min(n_states * state, SNAPSHOT_BYTE_LIMIT + 2 * state)),
+            ('fields of the report (float32 rasters and node values) and the raster sampling',
+             report + (_SAMPLING_BYTES_PER_PIXEL * raster + _SAMPLING_BYTES_PER_ELEMENT * elements if stored else 0))]
+
+
 def frequency_sweep_counts(context) -> dict:
     """Run-time counts of a frequency_response study for a physics' time recipe (StudyType.time_counts + settings):
     method, points, factorizations (+ _kind), back substitutions solves (+ _kind), field_points (frequencies whose fields

@@ -6,6 +6,7 @@ import cmath
 import copy
 import hashlib
 import heapq
+import itertools
 import math
 import re
 from dataclasses import dataclass, field, replace
@@ -79,6 +80,7 @@ _SUBPIXEL_VARIATION = 1.25      # estimate: raster pixels where size points vary
 _SUBPIXEL_SPACING = 0.5         # ... at this x the finest size there,
 _MAX_SUBSAMPLES = 32            # ... at most this many samples per axis
 _MAX_TOTAL_SUBSAMPLES = 8_000_000
+_MAX_CURVATURE_SUBSAMPLES = 200_000   # the same for curved outlines alone (many of them: their errors average out)
 _SUBSAMPLE_CHUNK = 1_000_000
 
 
@@ -226,6 +228,7 @@ class TriangleMeshEstimate:
     dissection: object = field(default=None, compare=False, repr=False)
     # 2D, built mesh only: domain object name -> mesh edges on its outline ({} on size-based counts)
     outline_edges: dict = field(default_factory=dict)
+    ring_elements: int = 0        # of n_elements, in the absorbing ring (not in material_elements)
 
     @property
     def n_cells(self):
@@ -713,7 +716,7 @@ def _refuse_unbuildable_mesh(spec, name, estimate, log):
 def built_mesh_counts(mesh) -> dict:
     """{'n_elements', 'n_nodes', 'n_edges'(, 'n_faces': tetrahedra)} of a built fem TriangleMesh / TetrahedronMesh
     (plain ints) + 'dissection': its fem.dissection.MeshDissection (factor entries counted lazily on first ask) +
-    'outline_edges' {domain object name: edges on its outline} (triangles)."""
+    'outline_edges' {domain object name: edges on its outline} and 'ring_elements' (triangles)."""
     from ..fem.dissection import MeshDissection
     counts = {'n_elements': int(mesh.n_elements), 'n_nodes': int(mesh.n_points), 'n_edges': int(mesh.n_edges)}
     n_faces = getattr(mesh, 'n_faces', None)
@@ -721,6 +724,7 @@ def built_mesh_counts(mesh) -> dict:
         counts['n_faces'] = int(n_faces)
     else:
         counts['outline_edges'] = {name: len(mesh.edge_tags[name]) for name in mesh.region_names}
+        counts['ring_elements'] = int(np.count_nonzero(mesh.pml_faces))
     counts['dissection'] = MeshDissection(mesh)
     return counts
 
@@ -759,6 +763,8 @@ def with_smallest_counts(estimate):
     counts = (dict(n_elements=6, n_nodes=8, n_edges=19, n_faces=18) if estimate.kind == TETRAHEDRON_MESH
               else dict(n_elements=2, n_nodes=4, n_edges=5))
     element_ratio = counts['n_elements'] / max(estimate.n_elements, 1)
+    if estimate.kind == TRIANGLE_MESH:
+        counts['ring_elements'] = int(estimate.ring_elements * element_ratio)
     return replace(estimate, **counts, material_elements={name: count * element_ratio for name, count
                                                           in estimate.material_elements.items()})
 
@@ -797,14 +803,37 @@ def mesh_memory_problem(estimate, host_budget) -> str:
 def built_mesh_estimates(spec, parameters, registry, mesh_estimates, shapes=None, log=None) -> dict:
     """mesh_estimates {mesh name: estimate} with every element mesh built (element_mesh: a kept one is reused, one
     that cannot fit in memory raises ValueError) and its counts in place (with_built_counts: its MeshDissection
-    attached): the numbers a memory or size judgement is final on."""
+    attached; the elements of each material counted on the mesh): the numbers a memory or size judgement is final
+    on."""
     built = {}
     for name, estimate in mesh_estimates.items():
         if awaits_built_mesh(estimate):
             mesh, _reused = element_mesh(spec, parameters, registry, name, shapes=shapes, log=log, estimate=estimate)
-            estimate = with_built_counts(estimate, built_mesh_counts(mesh))
+            shapes = resolve_geometry(spec, parameters) if shapes is None else shapes
+            estimate = replace(with_built_counts(estimate, built_mesh_counts(mesh)),
+                               material_elements=_built_material_elements(spec, shapes, mesh))
         built[name] = estimate
     return built
+
+
+def _built_material_elements(spec, shapes, mesh) -> dict:
+    """{material name: elements it paints} counted on a built mesh by the builder's rules (element masks and paint
+    order; triangles: window elements, the absorbing ring left out)."""
+    if hasattr(mesh, 'pml_faces'):
+        from .triangle_meshing import element_masks
+        window = mesh.pml_faces == 0
+        centroids = mesh.centroids()[window]
+
+        def member(name):
+            return element_masks(shapes, (name,), mesh.window, centroids)[name]
+        ones = np.ones(len(centroids))
+    else:
+        from .tetrahedral_meshing import element_membership
+
+        def member(name):
+            return element_membership(mesh, name, shapes)
+        ones = np.ones(int(mesh.n_elements))
+    return _painted_elements(spec, shapes, ones, lambda name: (slice(None), member(name)))
 
 
 def make_domain(spec, parameters, registry=None, *, resolved_geometry=None, mesh=None, log=None, model_check=STRICT):
@@ -1849,9 +1878,10 @@ def size_point_function(size_points, growth, h_max):
     def sizes(points):
         points = np.asarray(points, dtype=np.float64).reshape(-1, dimensions)
         result = np.full(len(points), float(h_max))
-        for size, tree in trees:
-            distance, _ = tree.query(points, distance_upper_bound=(h_max - size) / slope)
-            np.minimum(result, size + slope * distance, out=result)
+        for size, tree in trees:   # ascending sizes: a source lowers only points still above its size
+            active = np.flatnonzero(result > size)
+            distance, _ = tree.query(points[active], distance_upper_bound=(h_max - size) / slope)
+            result[active] = np.minimum(result[active], size + slope * distance)
         return result
     return sizes
 
@@ -1870,11 +1900,10 @@ def _absorbing_cells(boundary_config, faces=FACES):
 
 def triangle_size_field(sizing, shapes, x_centres, y_centres) -> np.ndarray:
     """Target element size h [m] at the (nx, ny) points of 1D uniform centre arrays: min(h_max, object sizes inside /
-    along / at their objects growing by (growth - 1) x distance outside, curvature_factor x radius near circle and
-    ellipse outlines), floored at h_min (S7.5 2.2). The raster form of the estimate: an ellipse takes its smallest
-    radius of curvature all round, where fem's mesher_size_field uses the local one (so the estimate counts more
-    elements near flat ellipse parts: an upper bound). Region and outline sources of one size share one distance
-    transform of their union (sized_unions)."""
+    along / at their objects growing by (growth - 1) x distance outside, curvature_factor x radius near the outlines of
+    circles that the raster resolves, sizing.size_points), floored at h_min (S7.5 2.2). The raster form of the estimate;
+    the other curved outlines come in as size points (_curvature_points). Region and outline sources of one size share
+    one distance transform of their union (sized_unions)."""
     from scipy.ndimage import binary_erosion
     x_centres = np.asarray(x_centres, dtype=np.float64)
     y_centres = np.asarray(y_centres, dtype=np.float64)
@@ -1906,9 +1935,9 @@ def triangle_size_field(sizing, shapes, x_centres, y_centres) -> np.ndarray:
                 add_source(np.hypot(np.maximum(np.maximum(x0 - x, x - x1), 0.0),
                                     np.maximum(np.maximum(y0 - y, y - y1), 0.0)), object_size)
     for name, shape in shapes.items():
-        radius = _smallest_curvature_radius(shape)
-        if radius is None or sizing.curvature_factor * radius >= sizing.h_max:
+        if shape.kind != 'circle' or not max(sampling) <= sizing.curvature_factor * shape.values['r'] < sizing.h_max:
             continue
+        radius = float(shape.values['r'])
         window, mask = rasterize_window(name, shapes, x_centres, y_centres, np)
         if mask.any():
             unions.add(sizing.curvature_factor * radius, window, mask & ~binary_erosion(mask))
@@ -1917,6 +1946,58 @@ def triangle_size_field(sizing, shapes, x_centres, y_centres) -> np.ndarray:
         point_sizes = size_point_function(sizing.size_points, sizing.growth, sizing.h_max)
         np.minimum(size, point_sizes(np.column_stack([x.ravel(), y.ravel()])).reshape(x.shape), out=size)
     return np.maximum(size, sizing.h_min)
+
+
+def _curvature_points(sizing, shapes, pixel_sides) -> np.ndarray:
+    """Float64 (n, 3) [x, y, h] size points of the curved outlines that triangle_size_field leaves out, by the mesher's
+    own rule (SizeField.add_curve: the arcs of a rounded rectangle, an ellipse at its local radius; a spline has none:
+    the mesher sees its chords), and of circles whose curvature size is below a pixel."""
+    from ..fem.mesher import SizeField
+    from .triangle_meshing import _shape_curves
+    size_field = SizeField(sizing.h_max, sizing.growth, sizing.h_min)
+    for shape in shapes.values():
+        if shape.kind == 'circle' and max(pixel_sides) <= sizing.curvature_factor * shape.values['r']:
+            continue
+        for curve in _shape_curves(shape):
+            size_field.add_curve(curve, sizing.curvature_factor, sizing.h_min)
+    return quantised_size_points(size_field.source_points(), sizing.h_min)
+
+
+def raster_density(sizing, shapes, centres, pixel_sides) -> tuple:
+    """(4 / (sqrt(3) h^2) per raster pixel, smallest h [m]) of the 2D size field: object sizes (thin and point objects
+    by their pixel means: _thin_source_density), curved outlines and size points."""
+    thin = _thin_sources(sizing, shapes, pixel_sides)
+    raster_sizing = replace(
+        sizing, object_sizes={name: size for name, size in sizing.object_sizes.items() if name not in thin},
+        size_points=np.concatenate([sizing.size_points, _curvature_points(sizing, shapes, pixel_sides)]))
+    if len(raster_sizing.size_points):
+        max_subsamples = _MAX_TOTAL_SUBSAMPLES if len(sizing.size_points) else _MAX_CURVATURE_SUBSAMPLES
+        density, smallest = _size_point_density(raster_sizing, shapes, centres, pixel_sides, max_subsamples)
+    else:
+        size = triangle_size_field(raster_sizing, shapes, *centres)
+        density, smallest = 4.0 / (math.sqrt(3.0) * size ** 2), float(size.min())
+    if thin:
+        density = np.maximum(density, _thin_source_density(sizing, thin, centres, pixel_sides))
+        smallest = min(smallest, min(size for _, size in thin.values()))
+    return density, smallest
+
+
+def narrow_density(sizing, shapes, size_field, centres, pixel_sides) -> tuple:
+    """(density per raster pixel to add to raster_density, smallest edge [m]) of the triangles that the builtin mesher
+    needs at thin plates, narrow gaps and short outline pieces (narrow_features); gmsh's mesher keeps stretched ones:
+    none. size_field: the mesher's."""
+    from .narrow_features import narrow_feature_counts
+    counts = [len(axis_centres) for axis_centres in centres]
+    density = np.zeros(counts)
+    if sizing.mesher != 'builtin':
+        return density, math.inf
+    window = (0.0, 0.0, counts[0] * pixel_sides[0], counts[1] * pixel_sides[1])
+    places, extra, smallest = narrow_feature_counts(shapes, window, size_field, sizing, max(pixel_sides),
+                                                    TRIANGLE_FILL * 4.0 / math.sqrt(3.0))
+    pixels = [np.clip((places[:, axis] / pixel_sides[axis]).astype(np.int64), 0, counts[axis] - 1)
+              for axis in range(2)]
+    np.add.at(density, tuple(pixels), extra / (TRIANGLE_FILL * pixel_sides[0] * pixel_sides[1]))
+    return density, smallest
 
 
 class SizedUnions:
@@ -1953,19 +2034,48 @@ def _segment_distance(x, y, values):
     return np.hypot(x - (start_x + fraction * along_x), y - (start_y + fraction * along_y))
 
 
-def _smallest_curvature_radius(shape):
-    """Smallest radius of curvature [m] of a circle / ellipse / rounded-rectangle / spline outline (ellipse: b^2 / a,
-    a >= b; spline: at its samples), a sphere or z cylinder surface; None otherwise."""
+_CURVED_KINDS = ('circle', 'sphere', 'cylinder_z', 'ellipse', 'rounded_rectangle', SPLINE_KIND)
+
+
+def _curved_surface_sizes(shape, curvature_factor, centres, block, mask, voxel) -> tuple:
+    """(bool mask, element size [m] per True voxel) of the curved surface of a 3D shape (_CURVED_KINDS) from the voxels
+    it holds (bool `mask` over the block of the raster `centres`): curvature_factor x the smallest radius nearby, inf
+    on flat parts; a spline and a tapered ellipse or rounded rectangle their smallest radius all round (an upper
+    bound)."""
+    from scipy.ndimage import binary_erosion
+
+    from .triangle_meshing import _shape_curves
+    values = shape.values
+    section = {'x': (1, 2), 'y': (0, 2)}.get(values.get('axis') or 'z', (0, 1))   # the axes the shape is drawn in
+    if shape.kind == 'sphere' or values.get('sidewall_angle'):
+        surface = mask & ~binary_erosion(mask)
+    else:   # the flat end faces carry no curvature
+        cross = np.zeros((3, 3, 3), dtype=bool)
+        cross[1, 1, 1] = True
+        for axis in section:
+            for step in (0, 2):
+                cross[tuple(step if k == axis else 1 for k in range(3))] = True
+        surface = mask & ~binary_erosion(mask, structure=cross)
+    count = int(surface.sum())
     if shape.kind in ('circle', 'sphere', 'cylinder_z'):
-        return float(shape.values['r'])
-    if shape.kind == 'rounded_rectangle' and shape.values['r'] > 0.0:
-        return float(shape.values['r'])
-    if shape.kind == 'ellipse':
-        major, minor = sorted((float(shape.values['a']), float(shape.values['b'])), reverse=True)
-        return minor ** 2 / major
-    if shape.kind == SPLINE_KIND and 0.0 < shape.values['curvature_radius'] < math.inf:
-        return float(shape.values['curvature_radius'])
-    return None
+        return surface, np.full(count, curvature_factor * float(values['r']))
+    if shape.kind == SPLINE_KIND:   # at its samples
+        return surface, np.full(count, curvature_factor * (float(values['curvature_radius']) or math.inf))
+    curves = _shape_curves(shape)   # none for corners of radius 0
+    radii = np.full(count, math.inf)
+    if values.get('sidewall_angle'):
+        turn = np.linspace(0.0, 2.0 * math.pi, 721)
+        radii[:] = min((float(np.min(curve.curvature_radius(turn))) for curve in curves), default=math.inf)
+        return surface, curvature_factor * radii
+    index = np.nonzero(surface)
+    points = np.column_stack([np.asarray(centres[axis])[block[axis]][index[axis]] for axis in section])
+    # a corner arc can lie anywhere within a voxel of the last voxel centre it leaves inside
+    reach = voxel if shape.kind == 'rounded_rectangle' else 0.5 * voxel
+    for offset in itertools.product((-reach, 0.0, reach), repeat=2):
+        for curve in curves:
+            t = curve.parameters(points + np.array(offset))
+            radii = np.where(curve.covers(t), np.minimum(radii, curve.curvature_radius(t)), radii)
+    return surface, curvature_factor * radii
 
 
 def triangle_raster(size_x, size_y) -> tuple:
@@ -1997,23 +2107,15 @@ def triangle_counts(density, pixel_sides, pml_widths, pml_layers) -> dict:
 
 
 def _triangle_estimate(spec, mesh_spec, parameters, registry, shapes):
-    """TriangleMeshEstimate: triangle_counts of triangle_size_field over the triangle_raster of the window (thin and
-    point objects by their pixel means instead: _thin_source_density; mirror axes: the denser of a pixel and its image),
-    window + structured absorbing ring."""
+    """TriangleMeshEstimate: triangle_counts of raster_density + narrow_density over the triangle_raster of the window
+    (mirror axes: the denser of a pixel and its image), window + structured absorbing ring."""
+    from .triangle_meshing import mesher_size_field
     sizing = triangle_sizing(spec, mesh_spec, parameters, registry, shapes)
     size_x, size_y = domain_size(spec, parameters)
     centres, pixel_sides = triangle_raster(size_x, size_y)
-    thin = _thin_sources(sizing, shapes, pixel_sides)
-    raster_sizing = replace(sizing, object_sizes={name: size for name, size in sizing.object_sizes.items()
-                                                  if name not in thin})
-    if len(sizing.size_points):
-        density, smallest = _size_point_density(raster_sizing, shapes, centres, pixel_sides)
-    else:
-        size = triangle_size_field(raster_sizing, shapes, *centres)
-        density, smallest = 4.0 / (math.sqrt(3.0) * size ** 2), float(size.min())
-    if thin:
-        density = np.maximum(density, _thin_source_density(sizing, thin, centres, pixel_sides))
-        smallest = min(smallest, min(size for _, size in thin.values()))
+    density, smallest = raster_density(sizing, shapes, centres, pixel_sides)
+    narrow, narrowest = narrow_density(sizing, shapes, mesher_size_field(sizing, shapes), centres, pixel_sides)
+    density, smallest = density + narrow, min(smallest, narrowest)
     for axis in sizing.mirror_axes:   # the mirrored mesh: the smaller size of a point and its image (centred raster)
         density = np.maximum(density, np.flip(density, axis='xy'.index(axis)))
     widths = sizing.pml_widths
@@ -2028,6 +2130,7 @@ def _triangle_estimate(spec, mesh_spec, parameters, registry, shapes):
         name=mesh_spec.name, sizing=sizing, n_elements=n_elements, n_nodes=n_elements // 2 + 1,
         n_edges=3 * n_elements // 2 + 1, dx_min=smallest, dx_max=sizing.h_max,
         extent=(-widths['x_lo'], size_x + widths['x_hi'], -widths['y_lo'], size_y + widths['y_hi']),
+        ring_elements=counted['ring'],
         material_elements=_material_elements_2d(spec, shapes, centres, counted['per_pixel']))
 
 
@@ -2035,13 +2138,15 @@ def _material_elements_2d(spec, shapes, centres, elements) -> dict:
     """{material name: window triangles of the raster pixels it paints}: geometry.paint_material_index (the builder's
     order) of rasterize_window masks on the pixel centres; elements per pixel (the absorbing ring left out)."""
     return _painted_elements(spec, shapes, elements,
-                             lambda name: rasterize_window(name, shapes, centres[0], centres[1], np))
+                             lambda name: rasterize_window(name, shapes, centres[0], centres[1], np), centres, (0, 1))
 
 
-def _painted_elements(spec, shapes, elements, window_mask) -> dict:
+def _painted_elements(spec, shapes, elements, window_mask, centres=None, sampled=()) -> dict:
     """{material name: sum of `elements` over the raster cells it wins}: geometry.paint_material_index (the builder's
     order) of window_mask(name) -> (window, cropped bool mask) or None; names missing from shapes (outer faces, failed
-    objects) and masks that fail paint nothing (validate reports them)."""
+    objects) and masks that fail paint nothing (validate reports them). sampled: the axes whose cells (1D centres) are a
+    raster, not the mesh's own: an object that holds at most one centre across such a side counts every cell its
+    bounding box touches, else a thin plate would count no element (an upper bound: its neighbours keep theirs)."""
     selections = material_selections(spec, failed=())
 
     def object_mask(name):
@@ -2053,8 +2158,38 @@ def _painted_elements(spec, shapes, elements, window_mask) -> dict:
             return None
 
     index = paint_material_index(selections, object_mask, elements.shape, np)
-    return {material.name: float(elements[index == number + 1].sum())
-            for number, material in enumerate(spec.materials)}
+    counts = {}
+    for number, (material, entities) in enumerate(zip(spec.materials, selections)):
+        won = index == number + 1
+        for name in entities if sampled else ():
+            block = _thin_block(name, shapes, centres, sampled)
+            if block is not None:
+                won[block] = True
+        counts[material.name] = float(elements[won].sum())
+    return counts
+
+
+def _thin_block(name, shapes, centres, sampled):
+    """Index slices of the raster cells (sorted 1D centres per axis) that the bounding box of a domain object touches
+    when it holds at most one cell centre across a side along a `sampled` axis (the other axes: the cells whose centre
+    it holds); None for thicker ones, those outside and other names."""
+    if name not in shapes or GEOMETRY_KINDS[shapes[name].kind].entity_kind != 'domain':
+        return None
+    x0, y0, x1, y1 = bounding_box(name, shapes)
+    sides = [(x0, x1), (y0, y1)] + ([z_extent(name, shapes)] if len(centres) == 3 else [])
+    block, thin = [], False
+    for axis, (axis_centres, (low, high)) in enumerate(zip(centres, sides)):
+        start = int(np.searchsorted(axis_centres, low, side='left'))
+        stop = int(np.searchsorted(axis_centres, high, side='right'))
+        if axis in sampled:
+            thin = thin or stop - start <= 1
+            half = 0.5 * float(axis_centres[1] - axis_centres[0])   # raster cells are equal
+            if high <= axis_centres[0] - half or low >= axis_centres[-1] + half:   # beside the raster
+                return None
+            start = int(np.searchsorted(axis_centres, low - half * (1.0 - 1e-6), side='left'))
+            stop = int(np.searchsorted(axis_centres, high + half * (1.0 - 1e-6), side='right'))
+        block.append(slice(start, stop))
+    return tuple(block) if thin else None
 
 
 def _thin_sources(sizing, shapes, pixel_sides) -> dict:
@@ -2141,7 +2276,7 @@ def _disk_mean(size, slope, h_max, radius) -> float:
     return 2.0 * (graded + flat) / radius ** 2
 
 
-def _size_point_density(sizing, shapes, centres, pixel_sides) -> tuple:
+def _size_point_density(sizing, shapes, centres, pixel_sides, max_subsamples=_MAX_TOTAL_SUBSAMPLES) -> tuple:
     """(4 / (sqrt(3) h^2) per raster pixel, smallest h) with size points: the pixel-centre value, averaged over s x s
     sub-samples in pixels where the size points set h and may vary it by more than _SUBPIXEL_VARIATION inside the
     pixel (the object part of the field taken at the pixel centre), so adapted sizes below the raster are counted."""
@@ -2158,8 +2293,8 @@ def _size_point_density(sizing, shapes, centres, pixel_sides) -> tuple:
     if flagged.size:
         samples = np.clip(np.ceil(max(pixel_sides) / (_SUBPIXEL_SPACING * finest[flagged])), 2, _MAX_SUBSAMPLES)
         total = float(np.sum(samples ** 2))
-        if total > _MAX_TOTAL_SUBSAMPLES:
-            samples = np.maximum(np.floor(samples * math.sqrt(_MAX_TOTAL_SUBSAMPLES / total)), 2)
+        if total > max_subsamples:
+            samples = np.maximum(np.floor(samples * math.sqrt(max_subsamples / total)), 2)
         samples = samples.astype(np.int64)
         for count in np.unique(samples):
             group = flagged[samples == count]
@@ -2271,13 +2406,13 @@ def graded_window_edges(spec, mesh_spec, parameters, shapes, sizing, axes='xyz',
 def tetrahedron_element_density(sizing, shapes, centres, size_z, solids=(), surfaces=()) -> tuple:
     """(mean 1 / h^3 per voxel (nx, ny, nz), smallest h [m]) of the target element size on the raster of three 1D
     uniform centre arrays: h = min(h_max, object sizes in / along / at their objects growing by (growth - 1) x distance,
-    curvature_factor x radius near sphere, cylinder, circle and ellipse surfaces, the edge_size of gmsh3d solids at
+    the sizes of curved surfaces (_curved_surface_sizes), the edge_size of gmsh3d solids at
     their edges, sizing.face_sizes within their band, sizing.size_points [x, y, z, h], the gmsh3d SizedRegion surfaces
     (SizedRegion.surface_distance, the analytic twin of the gmsh sized_surfaces): the twins of gmsh3d's fields),
     floored at h_min. Objects of one size share one distance transform of their union (min over them of
     s + g d_i = s + g d(union)); each voxel averages h^-3 of its winning source along that source's signed distance over
     +- half a voxel (the centre value overcounts objects thinner than a voxel)."""
-    from scipy.ndimage import binary_erosion, distance_transform_edt
+    from scipy.ndimage import distance_transform_edt
     centres = [np.asarray(axis_centres, dtype=np.float64) for axis_centres in centres]
     shape = tuple(len(axis_centres) for axis_centres in centres)
     sampling = tuple(float(axis_centres[1] - axis_centres[0]) if len(axis_centres) > 1 else 1.0
@@ -2344,13 +2479,20 @@ def tetrahedron_element_density(sizing, shapes, centres, size_z, solids=(), surf
                        object_size)
     curved_surfaces = SizedUnions(shape)
     for name, shape_of in shapes.items():
-        radius = _smallest_curvature_radius(shape_of)
-        if radius is None or sizing.curvature_factor * radius >= sizing.h_max:
+        if shape_of.kind not in _CURVED_KINDS:
             continue
         block = _object_block(name, shapes, centres)
         mask = None if block is None else _block_mask(name, shapes, centres, block)
-        if mask is not None and mask.any():   # its surface voxels, one distance transform per curvature size
-            curved_surfaces.add(sizing.curvature_factor * radius, block, mask & ~binary_erosion(mask))
+        if mask is None or not mask.any():
+            continue
+        surface, sizes = _curved_surface_sizes(shape_of, sizing.curvature_factor, centres, block, mask, max(sampling))
+        # one distance transform per size: varying ones rounded down to 2^(k / 2)
+        if shape_of.kind == 'ellipse':
+            sizes = 2.0 ** (np.floor(2.0 * np.log2(np.maximum(sizes, sizing.h_min))) / 2.0)
+        for size in np.unique(sizes[sizes < sizing.h_max]):
+            part = np.zeros(mask.shape, dtype=bool)
+            part[surface] = sizes == size
+            curved_surfaces.add(size, block, part)
     curved_surfaces.apply(add_source, sampling)
     for solid in solids:
         if 0.0 < solid.edge_size < sizing.h_max:
@@ -2404,15 +2546,16 @@ def _block_mask(name, shapes, centres, block):
     return contains_points_3d(name, shapes, *(grid.ravel() for grid in grids)).reshape(grids[0].shape)
 
 
-def _material_elements(spec, shapes, centres, elements, window_low, window_high) -> dict:
+def _material_elements(spec, shapes, centres, elements, window_low, window_high, sampled) -> dict:
     """{material name: elements of the raster voxels it paints}: geometry.paint_material_index (the builder's order)
-    on the voxel centres clamped into the window (the inset element centroids of the build); elements per voxel."""
+    on the voxel centres clamped into the window (the inset element centroids of the build); elements per voxel;
+    sampled: _painted_elements."""
     clamped = [np.clip(axis_centres, low, high) for axis_centres, low, high in zip(centres, window_low, window_high)]
 
     def window_mask(name):
         block = _object_block(name, shapes, clamped)
         return None if block is None else (block, _block_mask(name, shapes, clamped, block))
-    return _painted_elements(spec, shapes, elements, window_mask)
+    return _painted_elements(spec, shapes, elements, window_mask, centres, sampled)
 
 
 def _tetrahedron_estimate(spec, mesh_spec, parameters, registry, shapes):
@@ -2426,9 +2569,11 @@ def _tetrahedron_estimate(spec, mesh_spec, parameters, registry, shapes):
     size_z = domain_size_z(spec, parameters)
     window_low = np.zeros(3)
     window_high = np.array([*domain_size(spec, parameters), size_z], dtype=np.float64)
+    sampled = (0, 1, 2)   # axes whose raster cells are not the mesh's
     if sizing.sweep_axis:   # swept prism layers: footprint triangles x 3 x layers
         from .swept_meshing import swept_estimate
         n_elements, n_nodes, n_edges, smallest, centres, elements = swept_estimate(spec, parameters, shapes, sizing)
+        sampled = (0, 1)
     elif sizing.mesher == 'builtin':
         edges = sizing_axis_edges(sizing, window_high)
         cells = [len(axis_edges) - 1 for axis_edges in edges]
@@ -2441,6 +2586,7 @@ def _tetrahedron_estimate(spec, mesh_spec, parameters, registry, shapes):
         smallest = float(min(np.diff(coordinates).min() for coordinates in edges))
         centres = [0.5 * (axis_edges[1:] + axis_edges[:-1]) for axis_edges in edges]
         elements = np.full(tuple(cells), 6.0)
+        sampled = ()
     else:
         coarsest = float(sides.max()) / _TETRAHEDRON_RASTER
         finest = min([*sizing.object_sizes.values(), *sizing.edge_sizes.values(), *sizing.surface_sizes.values(),
@@ -2470,7 +2616,7 @@ def _tetrahedron_estimate(spec, mesh_spec, parameters, registry, shapes):
         name=mesh_spec.name, sizing=sizing, n_elements=n_elements, n_nodes=n_nodes, n_edges=n_edges,
         n_faces=1 - n_nodes + n_edges + n_elements, dx_min=smallest, dx_max=sizing.h_max,
         extent=(float(low[0]), float(high[0]), float(low[1]), float(high[1]), float(low[2]), float(high[2])),
-        material_elements=_material_elements(spec, shapes, centres, elements, window_low, window_high))
+        material_elements=_material_elements(spec, shapes, centres, elements, window_low, window_high, sampled))
 
 
 # ---- memory estimate (E8, CPU only) ----
@@ -2978,7 +3124,7 @@ def _model_arrays_estimate(spec, registry, mesh, present_types, names=None, park
 def _display_read_elements(spec, mesh):
     """Device elements of the largest display read of a run on a tensor mesh (a live frame or a sampled snapshot's
     display image, Session.display_field / stored_field at DISPLAY_MAX_PIXELS = the study's _LIVE_PIXELS and
-    _SNAPSHOT_PIXELS): the rendered window plane (a derived component's new array; a bound) +
+    SNAPSHOT_PIXELS): the rendered window plane (a derived component's new array; a bound) +
     viz.display_reduce.reduction_temporaries, over the planes read (2D: x-y; 3D: the mid-height z plane and the stored
     cut axes). 0 on element meshes and polar / spherical grids (their display images are reduced on the host)."""
     if mesh.kind != TENSOR_MESH or mesh.domain_map is not None:

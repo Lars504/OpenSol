@@ -60,12 +60,12 @@ GMSH_HOST_BYTES_PER_NODE = 1.3e5           # 1e6, / 7.5 as the mesher's
 TAGGING_HOST_BYTES_PER_ELEMENT = 200.0
 DOMAIN_SETUP_HOST_BYTES_PER_ELEMENT = 150.0
 # snapshots of stored fields on a triangle mesh (study._SnapshotRecorder -> field_access_triangles: a raster of 4 pixels
-# per element within TRIANGLE_FIELD_PIXELS when the elements fit _SNAPSHOT_PIXELS, else _SNAPSHOT_PIXELS), host bytes
+# per element within TRIANGLE_FIELD_PIXELS when the elements fit SNAPSHOT_PIXELS, else SNAPSHOT_PIXELS), host bytes
 # counted from fem.sampling: the PointLocator buckets per element and bucket entry (+ the quicksort of the unique
 # bucket * n_elements + owner keys), per pixel the bucket lookup and the P2 basis (TriangleDomain.located keeps both:
 # once per mesh and run), per locate candidate the affine map, depths, gathers and the segmented argmax (two reduceat,
 # the max repeat, the index mask; no sort); per read the raster points, their hash, evaluate and the float32 copy per
-# pixel, the display triangulation per element; above _SNAPSHOT_PIXELS elements (display_field) also the node
+# pixel, the display triangulation per element; above SNAPSHOT_PIXELS elements (display_field) also the node
 # reduction of display_reduce: per display node (P2 ~2 per element) the sorted value gather (8-byte index, 4-byte
 # value), fmax / fmin.reduceat reads and the pixel scatter, per mesh once the node binning (an argsort)
 LOCATE_CANDIDATES_PER_PIXEL = 4.0     # bucket entries per bucket: an element's box covers ~(1 + 1.4)^2 mean buckets
@@ -577,9 +577,7 @@ def snapshot_read_items(spec, meshes, study) -> tuple:
     """Study-time TimeItems of the stored-field snapshots on triangle meshes (constants above): per mesh the point
     location of its raster once, per snapshot and stored field one read; tensor / tetrahedron meshes not counted."""
     from ..fem.sampling import POINT_CHUNK
-    from .definition_helpers import SORT_PASS_BYTES
-    from .field_access_triangles import TRIANGLE_FIELD_PIXELS
-    from .study import _SNAPSHOT_PIXELS
+    from .definition_helpers import SNAPSHOT_PIXELS, SORT_PASS_BYTES, TRIANGLE_FIELD_PIXELS
     snapshots, kind = _snapshot_count(study)
     if not snapshots:
         return ()
@@ -593,8 +591,8 @@ def snapshot_read_items(spec, meshes, study) -> tuple:
     for name, count in fields.items():
         elements = float(meshes[name].n_elements)
         low, high = TRIANGLE_FIELD_PIXELS
-        reduced = elements > _SNAPSHOT_PIXELS   # display_field: the raster plus the node reduction
-        pixels = float(_SNAPSHOT_PIXELS) if reduced else min(high, max(low, 4.0 * elements))
+        reduced = elements > SNAPSHOT_PIXELS   # display_field: the raster plus the node reduction
+        pixels = float(SNAPSHOT_PIXELS) if reduced else min(high, max(low, 4.0 * elements))
         nodes = DISPLAY_NODES_PER_ELEMENT * elements if reduced else 0.0
         entries = LOCATE_CANDIDATES_PER_PIXEL * elements   # bucket entries (buckets ~ elements)
         locate = (LOCATOR_BYTES_PER_ELEMENT * elements

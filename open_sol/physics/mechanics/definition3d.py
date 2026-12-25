@@ -28,7 +28,7 @@ from ...model.definition_helpers import (CG_ELASTIC_3D_LINEAR_ROLE, DISCRETIZATI
                                          element_order, linear_solver_mixed, linear_solver_multigrid,
                                          linear_solver_precision, merged_materials, on_tetrahedra,
                                          own_mirror_face_conflicts, point_cells, reduced_sweep_memory_items,
-                                         spec_merged_materials, validate_points_inside, validated_linear_precision)
+                                         validate_points_inside, validated_linear_precision)
 from ...model.schema import (LINEAR_BUCKLING_STUDY, OPTIMIZATION_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
                              DomainRequirements, FeatureType, Issue, Param, PhysicsType, feature_path, refusal_issue)
 from ...solvers.arpack_shift_invert import (APPLICATIONS_PER_BASIS_GUESS, CUDSS_FACTORIZATIONS,
@@ -63,8 +63,8 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 nonlinear_state_infos, outer_faces, piezo_material_issues, plain_value,
                                 pyroelectric_solid_issues,
                                 pml_crossing_issues, pml_sweep_issues, prestress_issues, register_support,
-                                resonance_table_feature, solid_linear_solver, solid_study, stiffness_follows_state,
-                                support_holders,
+                                resonance_table_feature, solid_linear_solver, solid_scalar_dofs, solid_share,
+                                solid_study, stiffness_follows_state, support_holders,
                                 support_result, symmetry_issues, thermoelastic_damping_feature, union_masks)
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, LINEAR_STATIC_STATE_PHASE,
                                    eigen_basis_counts, eigen_device_items, eigen_host_direct, factor_fill,
@@ -123,7 +123,6 @@ from .stress_measures import STRESS_MEASURES_3D
 from .structural_dynamics import DYNAMIC_FIELD_INFOS_3D, DYNAMIC_FIELDS_3D
 from .selftests_3d import HEATED_CHIP_STRESS_DESCRIPTION, HEATED_CHIP_STRESS_LABEL, heated_chip_stress_3d_spec
 from .selftests_bloch3d import BAND_DIAGRAM_3D_DESCRIPTION, BAND_DIAGRAM_3D_LABEL, solid_bloch_band_diagram_3d_spec
-from .viscoelastic import MIXED
 
 SOLID_3D_TYPE_NAME = 'solid_mechanics_3d'               # = selftests_3d.SOLID_3D_TYPE_NAME (not imported)
 THERMAL_STRAIN_COUPLING = 'heat_solid_thermal_strain'   # = selftests_3d.THERMAL_STRAIN_COUPLING
@@ -1212,36 +1211,9 @@ def _tetrahedra_scalar_dofs(settings_values, mesh) -> int:
     return int(mesh.n_nodes) + (int(mesh.n_edges) if element_order(settings_values) == 2 else 0)
 
 
-def _solid_fraction(spec, mesh, settings_values=None) -> float:
-    """Share of the estimated elements painted by a material with stiffness (youngs_modulus, c11, shear_modulus or
-    bulk_modulus set; formulation mixed in a frequency response also a viscosity: a liquid joins the solid): where the
-    displacement dofs live (TetrahedronMeshEstimate.material_elements; 1 without them)."""
-    painted = getattr(mesh, 'material_elements', None)
-    if not painted or not int(mesh.n_elements):
-        return 1.0
-    names = ('youngs_modulus', 'c11', 'shear_modulus', 'bulk_modulus')
-    if _mixed_response(settings_values, spec):
-        names += ('viscosity',)
-    stiff = 0.0
-    for material, properties, _ in spec_merged_materials(spec):
-        if properties is None:   # reported by validate
-            continue
-        if any(properties.get(name) is not None and not (isinstance(properties.get(name), (int, float))
-                                                          and properties.get(name) == 0)
-               for name in names):
-            stiff += painted.get(material.name, 0.0)
-    return min(stiff / int(mesh.n_elements), 1.0)
-
-
-def _mixed_response(settings_values, spec) -> bool:
-    """formulation mixed in a frequency_response study (spec bound to the solid's study: background_context)."""
-    return bool(settings_values) and settings_values.get('formulation') == MIXED \
-        and spec.study.type == FREQUENCY_RESPONSE_STUDY
-
-
 def _tetrahedra_vector_dofs(settings_values, mesh, spec) -> int:
-    """Displacement unknowns: 3 x the scalar dofs of the solid share of the elements (_solid_fraction)."""
-    return 3 * int(round(_tetrahedra_scalar_dofs(settings_values, mesh) * _solid_fraction(spec, mesh, settings_values)))
+    """Displacement unknowns: 3 x the scalar dofs of the solid share of the elements (solid_scalar_dofs)."""
+    return 3 * solid_scalar_dofs(spec, mesh, settings_values)
 
 
 def _viscoelastic_counts(settings_values, mesh, spec, parameters=None):
@@ -1251,7 +1223,7 @@ def _viscoelastic_counts(settings_values, mesh, spec, parameters=None):
     vector_dofs = _tetrahedra_vector_dofs(settings_values, mesh, spec)
     entries = int(round(3 * lagrange_entries_per_dof(mesh, order) * vector_dofs))
     return viscoelastic_counts(spec, parameters, settings_values, mesh, 3, 10 if order == 2 else 4, 3, vector_dofs,
-                               entries)
+                               entries, displacement_share=solid_share(spec, mesh, settings_values))
 
 
 def _tetrahedra_unknowns(settings_values, mesh, spec) -> int:
@@ -1794,7 +1766,7 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
     coo_entries = elements * (3 * local) ** 2
     factor_bytes = int(_TET_FILL_FACTOR[order] * host_real_lu_bytes(displacement_factored, dimensions=3)
                        * viscoelastic.fill_scale)   # mixed: the saddle point fills as (dofs per node)^2
-    solid_elements = int(round(elements * _solid_fraction(spec, mesh, settings_values)))   # the output elements
+    solid_elements = int(round(elements * solid_share(spec, mesh, settings_values)))   # the output elements
     host_items = [('dof maps (P1 / P2, P0)', _INT64_BYTES * (local + 1) * elements),
                   ('element arrays, loads and holds',
                    12 * FLOAT64_BYTES * elements + 8 * FLOAT64_BYTES * 3 * scalar_dofs),

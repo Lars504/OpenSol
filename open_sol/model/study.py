@@ -30,7 +30,7 @@ from ..solvers.roles import resolved_precision
 from .analytic import derived_references, is_segment_3d, line_endpoints
 from .builder import build as build_model, external_memory_record, run_memory_record
 from .meshing import element_meshes_kept
-from .definition_helpers import wavelength_range_issues
+from .definition_helpers import SNAPSHOT_BYTE_LIMIT, SNAPSHOT_PIXELS, wavelength_range_issues
 from .expressions import evaluate_parameters, evaluate_scalar
 from .schema import (FREQUENCY_DOMAIN_STUDY, MODE_ANALYSIS_STUDY, RESULT_KINDS, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
                      Issue, Param, StudyType, get_registry, known_physics, node_label, resolve_values)
@@ -50,8 +50,6 @@ __all__ = [
 ]
 
 _LIVE_PIXELS = 250_000                 # default LiveFrame resolution
-_SNAPSHOT_PIXELS = 250_000             # per stored snapshot field
-_SNAPSHOT_BYTE_LIMIT = 1 << 30         # intermediate snapshots stop above 1 GB (the final state is always stored)
 _SOLUTION_HOST_FRACTION = 0.25         # kept snapshot solutions (GUI runs): within this share of the free host RAM
 _SOLUTION_FALLBACK_BYTES = 1 << 31     # ... or this when the free host memory cannot be queried
 _LIVE_RESULT_POINTS = 4000             # samples per LiveResults timeseries
@@ -779,7 +777,7 @@ def _snapshot_bytes(snapshots):
 
 
 class _KeptSweepFields:
-    """SweepSpec.keep_fields: the host Snapshots of every sweep value within _SNAPSHOT_BYTE_LIMIT in total; past it
+    """SweepSpec.keep_fields: the host Snapshots of every sweep value within SNAPSHOT_BYTE_LIMIT in total; past it
     only each value's final snapshot is kept (one warning)."""
 
     def __init__(self, emit):
@@ -791,9 +789,9 @@ class _KeptSweepFields:
         """List of the snapshots kept of one value (read before its session closes), without their solutions (they
         need that session's solvers)."""
         snapshots = [replace(snapshot, solutions={}) for snapshot in snapshots]
-        if not self._finals_only and self._stored_bytes + _snapshot_bytes(snapshots) > _SNAPSHOT_BYTE_LIMIT:
+        if not self._finals_only and self._stored_bytes + _snapshot_bytes(snapshots) > SNAPSHOT_BYTE_LIMIT:
             self._finals_only = True
-            self._emit(LogEvent('warning', f'kept sweep snapshots exceed {_SNAPSHOT_BYTE_LIMIT / 2**30:.0f} GB: from '
+            self._emit(LogEvent('warning', f'kept sweep snapshots exceed {SNAPSHOT_BYTE_LIMIT / 2**30:.0f} GB: from '
                                            'this value on only the final snapshot of each value is kept'))
         if self._finals_only:
             snapshots = snapshots[-1:]
@@ -2567,7 +2565,7 @@ def register(registry):
 # ---- helpers ----
 class _SnapshotRecorder:
     """Appends Snapshots of the stored fields to session.snapshots (Session.stored_field: native window cells up to
-    _SNAPSHOT_PIXELS cells, graded or not, else the cell under each pixel centre, plus the display image where it
+    SNAPSHOT_PIXELS cells, graded or not, else the cell under each pixel centre, plus the display image where it
     differs; 3D: the mid-height z cut plus each StudySpec.stored_cuts plane in
     Snapshot.cuts, and the profile of every 3D-segment line curve in Snapshot.segments); intermediate ones stop above
     1 GB. With a series_axis ('time' | 'wavelength') every record also
@@ -2606,13 +2604,13 @@ class _SnapshotRecorder:
             if (physics, component) not in available:
                 raise ValueError(f"stored field '{key}' is not an output field of this model; available: "
                                  f"{sorted(f'{name}.{field_name}' for name, field_name in available)}")
-            # native window cells of the physics' own mesh up to _SNAPSHOT_PIXELS per cut (3D: the mid-height z cut;
+            # native window cells of the physics' own mesh up to SNAPSHOT_PIXELS per cut (3D: the mid-height z cut;
             # a triangle mesh: its elements, always a raster)
             window_shape = session.window_shape(physics)
-            native = [math.prod(window_shape[:2]) <= _SNAPSHOT_PIXELS]
+            native = [math.prod(window_shape[:2]) <= SNAPSHOT_PIXELS]
             for axis, _ in self._cuts:
                 in_plane = [count for name, count in zip('xyz', window_shape) if name != axis]
-                native.append(in_plane[0] * in_plane[1] <= _SNAPSHOT_PIXELS)
+                native.append(in_plane[0] * in_plane[1] <= SNAPSHOT_PIXELS)
             self._fields.append((key, physics, component, native))
         self._segments = _segment_curves(session, available, emit)
         self._last_reads = {}   # (key, cut index) | ('segment', name) -> the last FieldData / LineProfile read
@@ -2650,9 +2648,9 @@ class _SnapshotRecorder:
                                           solutions=self._solutions(final, blank_physics, selections or {})))
         self._stored_bytes += sum(_field_bytes(field_data) for stored in [fields, *cuts]
                                   for field_data in stored.values())
-        if not (final or self.full) and self._stored_bytes > _SNAPSHOT_BYTE_LIMIT:
+        if not (final or self.full) and self._stored_bytes > SNAPSHOT_BYTE_LIMIT:
             self.full = True
-            self._emit(LogEvent('warning', f'stored snapshots exceed {_SNAPSHOT_BYTE_LIMIT / 2**30:.0f} GB; '
+            self._emit(LogEvent('warning', f'stored snapshots exceed {SNAPSHOT_BYTE_LIMIT / 2**30:.0f} GB; '
                                            f'only the final state will be stored'))
 
     def _solutions(self, final, blank_physics, selections):
@@ -2730,7 +2728,7 @@ class _SnapshotRecorder:
         last = self._last_reads.get((key, cut_index))
         if physics in blank_physics and last is not None:
             return blank_field(last)
-        field_data = self._session.stored_field(component, physics=physics, plane=plane, max_pixels=_SNAPSHOT_PIXELS,
+        field_data = self._session.stored_field(component, physics=physics, plane=plane, max_pixels=SNAPSHOT_PIXELS,
                                                 cells=native[cut_index])
         if physics in blank_physics:
             field_data = blank_field(field_data)
