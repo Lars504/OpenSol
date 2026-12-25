@@ -76,15 +76,19 @@ from ..mechanics.optomechanics_open import OPTICAL_NORMALISATIONS, finish_table
 from .optics import (FILM_WAVES, THIN_FILM_ERROR, counter_propagating_coupling, counter_propagating_vacuum_rate,
                      fields_at, filling_shift, forward_pull, optical_chemical_potential, pull_density,
                      sampled_thickness_error, stored_photon_energy, surface_optical_samples)
+from .sharp_edges import edge_errors
 
 FORWARD, COUNTER_PROPAGATING = 'forward', 'counter_propagating'
 SCATTERING = (FORWARD, COUNTER_PROPAGATING)
 RATE_COLUMN = 'counter_propagating_rate'
 FILM_COLUMNS = ((RATE_COLUMN, 'Hz'), ('single_photon_shift', 'Hz'), ('rate_over_linewidth', '1'),
-                ('mechanical_quality', '1'), ('single_photon_cooperativity', '1'), ('thickness_error', '1'))
+                ('mechanical_quality', '1'), ('single_photon_cooperativity', '1'), ('thickness_error', '1'),
+                ('edge_error', '1'))
 # only on a vibrating solid: the two parts whose sum g_om and g0 are, and the share of the energy in the solid
 JOINT_COLUMNS = (('g_om_film', 'rad/s/m'), ('g_om_solid', 'rad/s/m'), ('g0_film', 'Hz'), ('g0_solid', 'Hz'),
                  ('solid_share', '1'))
+# waves below give no edge warning, their coupling is zero or cancels: x the largest one, x an even film as high
+_HARDLY, _DARK = 0.05, 0.01
 _CANCEL = 0.05                                      # |film + solid| below this x (|film| + |solid|): a note follows
 DEFORMATION_COLUMNS = (('photon_number', '1'), ('stored_energy', 'J'), ('largest_pressure', 'Pa'),
                        ('largest_potential', 'm^2/s^2'), ('largest_thickening', 'm'), ('largest_thinning', 'm'),
@@ -391,7 +395,7 @@ class FilmOptomechanicalCoupling:
 
     def axial_wavenumber(self, optical):
         """None: a film has no wavenumber to set. The studies call it once the light is solved and before the film is, so
-        an optical resonance that is missing or whose order does not fit the film stops the run here."""
+        an optical resonance whose order does not fit the film stops the run here."""
         resonance = solved_resonance(optical, self.optical_mode, self.label)
         if self.scattering == COUNTER_PROPAGATING:
             order = getattr(resonance, 'azimuthal_order', None)
@@ -473,8 +477,12 @@ class FilmOptomechanicalCoupling:
         if solid is not None:
             closed = closed + solid.closed
             opened = None if opened is None else opened + solid.used
+        edges = edge_errors(solver, optical, samples)
+        motion = edges.on_edges(shapes) * float(self._shifts(samples))
+        pulls = closed[:, 0] * (1.0 if self.scattering == FORWARD else 2.0)
+        edge_error = edges.relative(motion, pulls)
         rows = [self._row(resonance, reference, closed[index], None if opened is None else opened[index], samples, solver,
-                          error)
+                          error) + [float(edge_error[index])]
                 for index, (resonance, reference) in enumerate(zip(solve.resonances, references))]
         extra = FILM_COLUMNS
         if solid is not None:
@@ -505,7 +513,11 @@ class FilmOptomechanicalCoupling:
             table.update(solid_physics=solver.solid_name, solid_coupling=solid.name)
         finish_table(table, self, SimpleNamespace(open=True if samples.is_open else None, q_factor=samples.q_factor,
                                                   open_reason=samples.open_reason))
-        self.messages = [*self.messages, *messages, *self._notes(solver, samples, error, references)]
+        counted = np.abs(pulls) >= np.maximum(_HARDLY * np.abs(pulls).max(initial=0.0),
+                                              _DARK * abs(uniform) * np.abs(shapes).max(axis=0, initial=0.0))
+        self.messages = [*self.messages, *messages, *self._notes(solver, samples, error, references),
+                         *self._edge_messages(solver, edges, motion, pulls, np.where(counted, edge_error, -1.0),
+                                              _TWO_PI * layer)]
         self.messages.append(('info', f"the helium at rest shifts the resonance by {shift:.4g} Hz "
                                       f"({table['helium_wavelength_shift']:+.4g} m) to first order: film {layer:.4g} "
                                       f'Hz, full holes {filling:.4g} Hz'
@@ -521,6 +533,17 @@ class FilmOptomechanicalCoupling:
         table['notes'] = [text for _, text in self.messages]
         self.table = table
         return table
+
+    def _edge_messages(self, solver, edges, motion, pulls, errors, layer) -> list:
+        """EdgeErrors.messages on the wave with the largest of `errors` (-1: a wave that hardly couples) and on the
+        shift `layer` [rad/s] by the film at rest."""
+        parts = []
+        if len(edges) and np.any(pulls) and errors.max() >= 0.0:
+            wave = int(errors.argmax())
+            rate = 'g0' if self.scattering == FORWARD else RATE_COLUMN
+            parts.append((f'{rate} of film wave {wave + 1}', motion[:, wave], pulls[wave]))
+        parts.append(('the shift by the film at rest', edges.on_edges(solver.profile.thickness), layer))
+        return edges.messages(parts, solver.profile.maximum)
 
     def _shifts(self, samples) -> bool:
         """Whether waves of the film's order act on the light at first order (optics.forward_pull,
@@ -732,15 +755,23 @@ class OpticalDeformation:
                 *_thickness_message(solver, self.samples, self.error)]
 
     def face_messages(self, solver, change) -> list:
-        """Warning where the push moves free surfaces the light does not know (module header); change (n_dofs,) [m]."""
+        """Warnings where the push peaks at sharp edges (sharp_edges.py) and where it moves free surfaces the light does
+        not know (module header); change (n_dofs,) [m]."""
         self._follow(solver)
+        edges = edge_errors(solver, self._optical, self.samples)
+        moved = _on_samples(solver, self.samples, change[:, None])[0]
+        pull = complex(forward_pull(self.samples, moved, closed=True)).real
+        messages = edges.messages([(f"the pull of the light '{self.name}' on the film", edges.on_edges(change), pull)],
+                                  solver.profile.maximum)
         if solver.holes is None or self._behind.any():                    # result() refuses the latter
-            return []
+            return messages
         faces = _hole_shift(solver, self._optical, self.optical_mode, self.samples)[1]
         if not faces.any():
-            return []
-        error = float(_face_error(self.samples, _on_samples(solver, self.samples, change[:, None])[0], faces))
-        return [_face_message(f"the push of the light '{self.name}' on the film", error)] if error > FACE_ERROR else []
+            return messages
+        error = float(_face_error(self.samples, moved, faces))
+        if error > FACE_ERROR:
+            messages.append(_face_message(f"the push of the light '{self.name}' on the film", error))
+        return messages
 
     def corner_potential(self, solver, held) -> np.ndarray:
         """(e, q) mu_opt [m^2/s^2] on the helium `held` (corners.CornerHelium) in the inner corners of the present film

@@ -381,14 +381,17 @@ _COUPLING_COLUMNS = ('mechanical_mode', 'effective_mass', 'zero_point_motion', '
 
 def _coupling_rows(solver, physics, wanted) -> dict:
     """{mechanical mode: (m_eff [kg], x_zpf [m], g0 [Hz])} of the solid's optomechanical_coupling named `wanted` (None:
-    the first with a table); {} without one. ValueError for a named coupling that is missing or has no table."""
+    the first whose light was found); {} without one. ValueError for a named coupling that is missing or not solved."""
     couplings = list(getattr(solver, 'optomechanical_couplings', ()))
     if wanted is not None:
         coupling = next((coupling for coupling in couplings if coupling.name == wanted), None)
         if coupling is None or coupling.table is None:
             raise ValueError(f"physics '{physics}' has no evaluated optomechanical_coupling '{wanted}'")
+        if coupling.table.get('absent'):
+            raise ValueError(f"physics '{physics}', optomechanical_coupling '{wanted}': {coupling.table['notes'][0]}")
     else:
-        coupling = next((coupling for coupling in couplings if coupling.table is not None), None)
+        coupling = next((coupling for coupling in couplings
+                         if coupling.table is not None and not coupling.table.get('absent')), None)
         if coupling is None:
             return {}
     columns = list(coupling.table['columns'])

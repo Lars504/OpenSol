@@ -642,7 +642,8 @@ templates, describe. Current state, no changelog.
   `required_studies` / `available_in`, never compare the raw value), filled by the shared mechanical stage.
 - Quantum noise (`study_quantum_noise`): the optomechanics stages through the public helpers of
   `study_optomechanics` (`optomechanical_roles`, `coupled_optical_modes`, `solve_optical_stage`,
-  `solve_mechanical_stage`, `MODE_COUNT_PARAMS`: a change there changes both studies; an `OpticalLoadSolver`
+  `solve_mechanical_stage`, `MODE_COUNT_PARAMS`: a change there changes both studies; a coupling whose resonance was not
+  found has a table with 'absent' True and nan rows, skip it when you choose a coupling; an `OpticalLoadSolver`
   gets the solved light before its own eigen solve; a cavity_drive refuses a coupling table with 'dispersive' False), then one handler per quantum
   feature kind (`_QUANTUM_STAGES`, `(kind, handler(QuantumRun, records))`, run order) or a solver-filled kind
   (`SOLVER_FILLED_KINDS`). Quantum features attach `definition_quantum.QuantumFeatureRecord`s to the solver's

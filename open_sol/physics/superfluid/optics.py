@@ -69,6 +69,7 @@ from ..mechanics.optomechanics_open import squared
 THIN_FILM_ERROR = 0.1        # film_thickness_error above which the thin-film overlap deserves a warning
 AMBIENT_TOLERANCE = 1e-2     # relative difference allowed between eps_ambient and the optical model's own ambient
 FILLING_TOLERANCE = 0.2      # x (eps_h - eps_a): how far the optical model may be from either in a filled volume
+PERFECT_CONDUCTOR = 1e8      # permittivity that stands for one at an edge
 FILM_WAVES = ('travelling', 'standing')   # film normalisations of counter_propagating_vacuum_rate
 _TWO_PI = 2.0 * math.pi
 
@@ -186,6 +187,17 @@ def fields_at(samples, optical, number, points) -> tuple:
     else:
         from .optics_bor import bor_point_fields as evaluate
     return evaluate(optical, int(number), points, samples.eps_ambient)
+
+
+def element_permittivity(samples, optical) -> np.ndarray:
+    """(n_elements,) real relative permittivity of the optical model the samples belong to, the mean of its components
+    across the axis (3D: of all); PERFECT_CONDUCTOR in one."""
+    if samples.azimuthal_order is None:
+        eps, _, pec = optical.fem.element_materials(optical.fem.omega)
+    else:
+        materials = optical.assembly.materials
+        eps, pec = np.stack([materials.component(name) for name in ('r', 'z')], axis=-1), materials.pec
+    return np.where(np.asarray(pec, dtype=bool), PERFECT_CONDUCTOR, np.asarray(eps).real.mean(axis=-1))
 
 
 def is_ambient(element_eps, eps_ambient) -> np.ndarray:
