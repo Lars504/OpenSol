@@ -195,9 +195,9 @@ def _validate_deformation(vctx, coupling_spec, values):
                    and _RATE_NAME.search(str(feature.params.get('weak', '')))]
         if readers:
             issues.append(Issue('warning', path, f"weak_boundary '{readers[0]}' of '{target.name}' reads a time "
-                                                 'derivative, which has no mesh-velocity (ALE) term on a boundary: a '
-                                                 'mesh that moves after the first step stops the run (move the rate '
-                                                 'term into a weak_contribution)'))
+                                                 'derivative, which has no mesh-velocity (ALE) term on a boundary: if '
+                                                 'that boundary moves after the first step, the run stops (move the '
+                                                 'rate term into a weak_contribution)'))
     return issues
 
 
@@ -266,7 +266,8 @@ MOVING_MESH_DEFORMATION = CouplingType(
                 '-d_a w . grad u with w the backward-difference mesh velocity of its last two steps (first order in '
                 'time, the geometry lags by one coupling step); e_a equations refuse a moving mesh. general_form_pde / '
                 'weak_form_pde: likewise, every ut read by a domain term is the rate at a fixed point ut - w . grad u '
-                '(utt terms and weak_boundary terms reading a rate refuse a moving mesh). electrostatics / '
+                '(utt terms refuse a moving mesh, weak_boundary terms reading a rate a boundary that moves). '
+                'electrostatics / '
                 'electric_currents / heat (FEM on triangles or tetrahedra): quasi-static re-assembly; transient heat '
                 'refuses mesh motion after its first step. electric_currents_ac: the small signal on the deformed '
                 'geometry, at rest over a period (no motional current V dC/dt at the mechanical frequency). '

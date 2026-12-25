@@ -2197,10 +2197,11 @@ class _Validator:
 
     def _check_background_study(self, path, study_type):
         """A study with background physics: >= 1 physics supporting the study itself (harmonic / mode physics); nothing
-        may read such a physics (enabled couplings, material properties), except with StudyType.solution_feedback a
-        coupling writing a background physics (info: the run alternates background and study solves) and with
-        StudyType.coupled_points any reader when every physics supports the background study or joins it on its mesh
-        kind (PhysicsType.coupled_wavelength_grids; info: coupled points).
+        may read such a physics (enabled couplings: their source and with CouplingType.reads_target their target;
+        material properties), except with StudyType.solution_feedback a coupling writing a background physics (info:
+        the run alternates background and study solves) and with StudyType.coupled_points any reader when every physics
+        supports the background study or joins it on its mesh kind (PhysicsType.coupled_wavelength_grids; info: coupled
+        points).
         With StudySpec.solved_physics only the listed physics count as solved by the study."""
         if not self.physics_entries or len(self.physics_entries) != len(self.spec.physics):
             return   # no physics, or an unknown type: reported at ('study',) / the physics
@@ -2222,11 +2223,14 @@ class _Validator:
                            if study_type.coupled_points and unsteady else '')
         feedback, readers = [], []
         for coupling in self.spec.couplings:
-            if not (coupling.enabled and coupling.source in harmonic) or self._joins_modes(coupling):
+            from_source = coupling.source in harmonic
+            reads_solved = from_source or (coupling.target in harmonic
+                                           and self._coupling_flag(coupling, 'reads_target'))
+            if not (coupling.enabled and reads_solved) or self._coupling_flag(coupling, 'joint_modes'):
                 continue
-            if study_type.solution_feedback and coupling.target not in harmonic:
+            if study_type.solution_feedback and from_source and coupling.target not in harmonic:
                 feedback.append(coupling.name)
-            elif study_type.solution_feedback:
+            elif study_type.solution_feedback and from_source:
                 self.error(('coupling', coupling.name),
                            f"source '{coupling.source}' and target '{coupling.target}' are both solved by the "
                            f'{study_type.label} study itself: its solutions are fed back only into background physics '
@@ -2234,8 +2238,10 @@ class _Validator:
             elif study_type.coupled_points and not unsteady:
                 readers.append(coupling.name)
             else:
+                read = (f"source '{coupling.source}'" if from_source
+                        else f"target '{coupling.target}', whose solution it also reads,")
                 self.error(('coupling', coupling.name),
-                           f"source '{coupling.source}' is solved by the {study_type.label} study itself (not as a "
+                           f'{read} is solved by the {study_type.label} study itself (not as a '
                            f'background physics), whose solutions are not fed back into other physics'
                            f'{coupled_problem}{alternative}')
         if feedback:
@@ -2262,10 +2268,11 @@ class _Validator:
                             'of every physics (max_iterations, tolerance, relaxation), warm-started from the previous '
                             'point in list order')
 
-    def _joins_modes(self, coupling) -> bool:
-        """Whether the coupling's type has joint_modes (its own validate says in which study and between which physics)."""
+    def _coupling_flag(self, coupling, name) -> bool:
+        """A bool of the coupling's CouplingType (joint_modes: its own validate says in which study and between which
+        physics; reads_target); False for an unknown type."""
         try:
-            return self.registry.coupling_type(coupling.type).joint_modes
+            return getattr(self.registry.coupling_type(coupling.type), name)
         except KeyError:
             return False
 

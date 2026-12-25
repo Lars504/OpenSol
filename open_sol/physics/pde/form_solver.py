@@ -13,6 +13,7 @@ import math
 import numpy as np
 
 from ...core.backend import to_host
+from ...core.model_check import model_check_of
 from ...fem.coefficient_pde import BoundaryTrace
 from .coefficients import COUPLED_SLOTS, evaluate, time_derivative_names
 from .forms import (BOUNDARY_NAMES_TEXT, DOMAIN_NAMES_TEXT, VALUE_NAMES_TEXT, boundary_names, check_names,
@@ -266,6 +267,23 @@ class FormPDEPhysics(CoefficientFormPDEPhysics):
 
     def _scales(self) -> dict:
         return {}   # exact derivatives: no finite-difference scales
+
+    def _update_mesh_velocity(self, t, second_mask) -> None:
+        """As the base class. Refuses a boundary form that reads a rate on nodes that move: ut there is the rate at
+        the moving node, and - w . grad u needs the normal gradient, which a trace does not hold."""
+        super()._update_mesh_velocity(t, second_mask)
+        if self._mesh_velocity is None:
+            return
+        facets = self.mesh.faces if self.tetrahedral else self.mesh.edges
+        for name, trace, terms in self.boundary_sets:
+            rates = sorted(terms.names & set(time_derivative_names(self.n_variables)))
+            if rates and self._mesh_velocity[facets[trace.entities]].any():
+                model_check_of(self.domain).refuse(
+                    f"{self.label} boundary form '{name}' reads {', '.join(rates)}, but its boundary moves with the "
+                    f'mesh at t = {t:.6g} s, and a rate has no mesh-velocity term on a boundary. Move the rate term '
+                    'into a weak_contribution on the domain beside it',
+                    'the rate is the one seen by the moving mesh node, not the one at a fixed point',
+                    key=(self.label, name, 'rate on a moving boundary'))
 
     # --- assembly hooks ------------------------------------------------------
     def _rate_namespace(self, namespace, u_t, u_tt, gradients=None, convection=None) -> None:

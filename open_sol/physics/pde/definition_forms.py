@@ -403,10 +403,10 @@ _COMMON_DESCRIPTION = (
     'Fields: u (nodal) and per element ux, uy (uz) and ut, likewise v and w, plus the coupled slots coupled_1..3 '
     "(readable in the expressions; written by a coupling such as field_transfer). A moving_mesh coupling "
     '(moving_mesh_deformation) re-assembles it on the deformed mesh (ALE: in a transient run every ut a domain term '
-    'reads is the rate at a fixed point ut - w . grad u, w the mesh velocity, first order in time; utt terms and '
-    'boundary terms reading a rate refuse a moving mesh). Not here: Picard iterations, gradients or normals in '
-    'boundary expressions, global (integral) constraints, mixed time derivatives (uxt), tensor (rectangular-cell) '
-    'meshes.')
+    'reads is the rate at a fixed point ut - w . grad u, w the mesh velocity, first order in time; utt terms refuse a '
+    'moving mesh, boundary terms reading a rate a boundary that moves). Not here: Picard iterations, gradients or '
+    'normals in boundary expressions, global (integral) constraints, mixed time derivatives (uxt), tensor '
+    '(rectangular-cell) meshes.')
 
 GENERAL_FORM_PDE = PhysicsType(
     name=GENERAL_TYPE_NAME,

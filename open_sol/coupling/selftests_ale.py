@@ -13,6 +13,7 @@ from ..model.spec import (CouplingSpec, DomainSpec, FeatureSpec, GeometrySpec, M
                           ParameterSpec, PhysicsSpec, StudySpec)
 
 PDE_TYPE = 'coefficient_form_pde'
+WEAK_PDE_TYPE = 'weak_form_pde'
 MESH_TYPE = 'moving_mesh'
 SOLID_TYPE = 'solid_mechanics'
 SOLID_3D_TYPE = 'solid_mechanics_3d'
@@ -324,6 +325,34 @@ def _transient_ale_runs():
     return {'ale': _transient_ale_spec()}
 
 
+def _boundary_rate_refusal() -> str:
+    """Message of the step in which the lid starts to move under a weak_form_pde with a rate on the lid and on the
+    resting bottom (a few triangles, no run); '' when nothing raises."""
+    from ..model.builder import build
+    rate = {'weak': '-ut*test(u)'}
+    spec = ModelSpec(
+        title='Self-test: a boundary rate on a moving mesh', domain=DomainSpec(size_x=1.0, size_y=1.0),
+        physics=[PhysicsSpec('pde', WEAK_PDE_TYPE, settings={'time_mode': 'transient', 'time_step': ALE_DT}, features=[
+            FeatureSpec('equation', 'weak_contribution', ['all'],
+                        {'weak': '-ut*test(u) - dot(grad(u), grad(test(u)))'}),
+            FeatureSpec('bottom', 'weak_boundary', ['y_lo'], rate),
+            FeatureSpec('lid', 'weak_boundary', ['y_hi'], rate)])],
+        meshes=[MeshSpec(name='mesh', kind=TRIANGLE_MESH, mode='uniform', dx=0.5)],
+        solver_defaults=cpu_defaults(), study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': ALE_DT}))
+    session = build(spec, log=lambda level, message: None)
+    try:
+        pde = session.sim.physics['pde']
+        pde.step(0.0, ALE_DT)
+        lift = pde.mesh.points * [0.0, 0.1]
+        pde.set_mesh_displacement(lift)
+        pde.step(ALE_DT, ALE_DT)
+    except ValueError as error:
+        return str(error)
+    finally:
+        session.close()
+    return ''
+
+
 def _check_transient_ale(results):
     """The last PDE step (t_last - dt -> t_last) assembled on the mesh solved at t_last - 2 dt: the quasi-static
     mesh solves at the start of its tick and the runner applies couplings after every solver of the tick has
@@ -339,9 +368,10 @@ def _check_transient_ale(results):
     lift = float(mesh['values'][index])
     minimum_lift = 0.25 * ALE_LID_SPEED * ALE_DURATION   # half the final centre lift: the mesh did move
     errors = {'u': abs(u - (0.5 + lift)), 'moved': 0.0 if lift >= minimum_lift else 1.0,
-              'geometry_time': abs(float(mesh['t'][index]) - geometry_time) / ALE_DT}
-    return scaled_worst_result(errors, {'u': ALE_TOLERANCE, 'moved': 0.5, 'geometry_time': 1e-6}, centre_lift=lift,
-                               centre_u=u, fixed_point_value=0.5 + lift, geometry_time=geometry_time)
+              'geometry_time': abs(float(mesh['t'][index]) - geometry_time) / ALE_DT,
+              'boundary_rate': 0.0 if "'lid' reads ut" in _boundary_rate_refusal() else 1.0}
+    return scaled_worst_result(errors, {'u': ALE_TOLERANCE, 'moved': 0.5, 'geometry_time': 1e-6, 'boundary_rate': 0.5},
+                               centre_lift=lift, centre_u=u, fixed_point_value=0.5 + lift, geometry_time=geometry_time)
 
 
 ALE_CASES = (
@@ -410,6 +440,7 @@ ALE_CASES = (
                      'mesh solves at the start of its tick, the coupling hands it on after the tick). At fixed nodes '
                      'u_t = w_y; the ALE term -d_a w . grad u (w the backward-difference mesh velocity) cancels it '
                      'exactly, without it the values stay near 0.5 and lag the lid. Absolute tolerance '
-                     f'{ALE_TOLERANCE:g} (float32 probes), plus a check that the mesh moved.'),
+                     f'{ALE_TOLERANCE:g} (float32 probes), plus a check that the mesh moved, and that a weak_form_pde '
+                     'refuses a boundary term with ut on the lid once it moves (not on the resting bottom).'),
         specs=_transient_ale_runs, check=_check_transient_ale),
 )
