@@ -14,6 +14,7 @@ from . import describe as reference_text
 EXAMPLES_DIR = Path(__file__).resolve().parents[2] / 'examples'   # repository checkout only (examples/README.md)
 MAX_HITS = 10            # entries a search or a list of owners shows (the record's n_hits counts all)
 MAX_SUGGESTIONS = 5
+_MAX_SAME_OWNER = 2      # of them features of the type asked for, when only another type has the feature
 _MAX_ALSO, _MAX_ALSO_NAMED = 3, 12   # further topics of the same name printed per hit of a search / of a name
 _MIN_SENTENCE_CHARS = 30
 _MATCH_CHARS = 170       # length of the matching text printed per hit
@@ -364,7 +365,7 @@ def look_up(query, registry, brief=False, index=None):
     stems, notes, is_guess = _query_stems(index, words)
     hits = _search(index, stems)
     if is_name or is_guess or not hits:
-        return _refuse(index, query, words, stems, hits, notes)
+        return _refuse(index, query, words, stems, hits, notes, registry)
     groups = _groups([entry for entry, _ in hits])
     n_whole = sum(any(all(any(stem in entry.words for stem in group) for group in stems) for entry in entries)
                   for entries in groups)
@@ -426,14 +427,17 @@ def _entry_lines(entry):
     return entry.lines
 
 
-def _refuse(index, query, words, stems, hits, notes):
+def _refuse(index, query, words, stems, hits, notes, registry):
     """UnknownTopicError with the closest names, then the best hits of the words."""
     entries, best = _closest_names(index, query)
+    same_owner = dict(_same_owner(index, query, registry))
+    entries = [*same_owner, *(entry for entry in entries if entry not in same_owner)]
     sentences = {}
     if best < 0.9:   # no name is just a letter or two away: what the words find too
         listed = {entry.topic for entry in entries}
         entries += [entry for entry, _ in hits if entry.topic not in listed and entry.name]
         sentences = dict(hits)
+    sentences.update(same_owner)
     groups = _groups(entries)
     shown = [_hit(group, sentences.get(group[0]), stems if sentences else ()) for group in groups[:MAX_SUGGESTIONS]]
     note = ' '.join([f'unknown describe topic {query!r}.', *(() if re.search(r'[._/-]', query) else notes)])
@@ -442,6 +446,20 @@ def _refuse(index, query, words, stems, hits, notes):
     text = _text([head], shown, 'Search the texts with words (python -m open_sol describe vortex trap light); '
                                 'every topic, one line each: python -m open_sol describe --brief.')
     raise reference_text.UnknownTopicError(text.rstrip('\n'), record)
+
+
+def _same_owner(index, query, registry) -> list:
+    """'<physics type>.<feature>' with a feature that only other types have: the features of this type of the same
+    category with the same words, as the best (entry, sentence) of a search."""
+    owner, _, last = normalized(query).rpartition('.')
+    known = {physics.name: physics for physics in registry.physics_types()}
+    wanted = {feature.category for physics in known.values() for feature in physics.features if feature.name == last}
+    if owner not in known or not wanted:
+        return []
+    words = dict.fromkeys(_stem(word) for word in _words(last))
+    own = {f'{owner}.{feature.name}' for feature in known[owner].features if feature.category in wanted}
+    return [(entry, sentence) for entry, sentence in _search(index, [[word] for word in words if word in index.by_stem])
+            if entry.topic in own and words.keys() <= entry.words.keys()][:_MAX_SAME_OWNER]
 
 
 def _closest_names(index, query):
@@ -599,6 +617,8 @@ def _best_sentence(index, entry, stems, weights, total):
 _CHECKED_LOOKUPS = (   # query, answer, topic among the first three hits
     ('heat.convection.h', 'entry', 'heat.convection.h'),
     ('retardation-length', 'names', 'superfluid_film.retardation_length'),
+    ('superfluid_film_axisymmetric.vortex', 'unknown', 'superfluid_film_axisymmetric.spread_vortices'),
+    ('superfluid_film_axisymmetric.vortex', 'unknown', 'superfluid_film_axisymmetric.persistent_current'),
     ('flux_montor', 'unknown', 'em_fdfd_ez.flux_monitor'), ('monitor_flux', 'unknown', 'em_fdfd_ez.flux_monitor'),
     ('vortex trap light', 'search', 'superfluid_film.trap_table'), ('blackbody', 'search', 'heat.radiation.emissivity'))
 

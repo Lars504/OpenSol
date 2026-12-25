@@ -209,7 +209,8 @@ def _table(columns, rows, **extra) -> dict:
 
 def _splitting_result(session, solver, record, feature_spec, options):
     if record.solve is None or record.solve is not solver.eigen_solve:
-        raise ResultNotSolved(f"{SPLITTING_FEATURE} '{feature_spec.name}': not solved yet (run an eigenfrequency study)")
+        raise ResultNotSolved(f"{SPLITTING_FEATURE} '{feature_spec.name}': not solved yet (run one of the studies "
+                              f"{', '.join(EIGEN_STUDIES)})")
     columns = _SPLITTING_COLUMNS + ((SOLID_COLUMNS[0],) if solver.solid_name is not None else ())
     return _table(columns, record.rows, warnings=list(record.notes))
 
@@ -716,8 +717,10 @@ FEATURES = (
         SPLITTING_FEATURE, 'Splitting of the waves', 'monitor', None, result_kind='table',
         summary='How far vortices and currents pull apart the frequencies of two waves that run around in opposite senses, '
                 'in total and by vortex.',
-        description="Eigenfrequency study. Rows per pair of waves with crests around the film: source 'total', then every "
-                    'vortex and current alone (first-order parts add up). frequency_at_rest without flow; '
+        description=f"In {', '.join(EIGEN_STUDIES)} studies. Rows per pair of waves with crests around the film: "
+                    "source 'total', then every vortex and current alone (first-order parts add up). "
+                    'frequency_at_rest: without flow, and without the shift by film_temperature, evaporation and '
+                    'linear_damping, which only the modes themselves and solved_splitting have; '
                     'first_order_splitting [Hz] from the waves at rest, > 0 where the counter-clockwise wave is faster; '
                     'solved_splitting [Hz] from the solve with flow (needs both waves in the study: ask for enough '
                     'resonances); splitting_at_rest [Hz] of an imperfectly round film or mesh, part of both totals. On '
@@ -743,8 +746,9 @@ FEATURES = (
         description='One row: kinetic_energy [J] outside cores of core_radius (hollow, no energy of their own; on an outline '
                     'only the mean flow around the axis), angular_momentum [kg m^2/s], circulation along the outer edges in '
                     'm^2/s and in quanta (outline: at the largest radius), largest speed at the mesh points and its ratio '
-                    'to the speed of third sound (a run warns above 0.5 and refuses 1). A half drawing: of the drawn '
-                    'part.',
+                    'to the speed of third sound (a run warns above 0.5 and refuses 1; on bent walls a ratio above 0.5 '
+                    'counts the surface tension, which carries the film over short stretches). A half drawing: of the '
+                    'drawn part.',
         apply=_apply_table, result=_flow_table_result, grids=_GRIDS),
 )
 NOT_ON_SURFACES = tuple(feature.name for feature in FEATURES)
