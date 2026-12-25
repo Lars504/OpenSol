@@ -33,7 +33,9 @@ _EPS = (2.0, 6.0)                  # eps_dc, materials a, b
 _VOLTAGE = 1.0                     # V on left, 0 V on right
 _CHARGE = {False: 5e-12, True: 5e-16}   # C/m (2D) / C (3D) on the charge-driven middle block
 _NAMES = ('left', 'middle', 'right')
-_RUNS = {'tensor': None, 'triangles': TRIANGLE_MESH, 'tetrahedra': TETRAHEDRON_MESH}   # run -> mesh kind
+_CG_RUN = 'tetrahedra_cg'          # the tetrahedra by CG: no matrix column may keep the rounding of the one before
+_RUNS = {'tensor': None, 'triangles': TRIANGLE_MESH, 'tetrahedra': TETRAHEDRON_MESH,   # run -> mesh kind
+         _CG_RUN: TETRAHEDRON_MESH}
 # exact discrete identities: the float64 CG to 1e-12 (x a condition number ~1e4) on cells, the direct solve on
 # elements, float32 eps0 eps_dc (~3e-8)
 _TOLERANCE = 1e-6
@@ -88,7 +90,9 @@ def chain_spec(mesh_kind=None) -> ModelSpec:
 
 
 def _chain_runs():
-    return {run: chain_spec(kind) for run, kind in _RUNS.items()}
+    runs = {run: chain_spec(kind) for run, kind in _RUNS.items()}
+    with_exact_cg(runs[_CG_RUN])
+    return runs
 
 
 def _expected(three_d):
@@ -354,9 +358,10 @@ TERMINAL_SELFTEST_CASES = (
             f'{_CHARGE[False]:g} C/m (3D {_CHARGE[True]:g} C) (V_m = (Q + a V) / (a + b), charges a (V - V_m), Q, '
             '-b V_m) and a capacitance_matrix (mutual). Maxwell matrix of the chain [[a, -a, 0], [-a, a + b, -b], '
             '[0, -b, b]], mutual: diagonal = row sums (0: no reference beyond the terminals), off-diagonal a, b, 0. '
-            f'Three runs: rectangular cells {_CELL * 1e6:g} um (float64 CG to 1e-12: unit solves of the drive '
+            f'Four runs: rectangular cells {_CELL * 1e6:g} um (float64 CG to 1e-12: unit solves of the drive '
             f'superposition, unit-solve matrix columns), triangles {_ELEMENT * 1e6:g} um P2 and builtin Kuhn '
-            'tetrahedra P1 (host direct: tied electrode, difference matrix columns, maxwell_from_hybrid). Every block '
+            'tetrahedra P1 (host direct: tied electrode, difference matrix columns, maxwell_from_hybrid), and the '
+            'tetrahedra by the CG (the unit charge gives 1e15 V, the next column 1 V). Every block '
             'and material edge lies on a cell edge / node plane: the linear profiles are exact, so each comparison '
             f'is a discrete identity. Sub-checks per run and kind (tolerance {_TOLERANCE:g}, relative; fluxes and '
             'matrices against |I_left| / a + b): middle potential from the held result and the voltage_middle '

@@ -184,10 +184,12 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   pattern; `row_sum_masses` = assemble_load of the masked density, order 1 only: P2 row sums are <= 0).
   `solve(extra_load=)` is full numbering too. Extra solves on the kept factor that must leave no trace (difference
   columns: potential terminal_matrix) bracket them with `solve_state` / `restore_solve_state` (a new attribute a
-  solve or a constants refresh reassigns or writes joins it). Nonlinear loops use `reduced_residual(values)` and
-  `set_free_values`
-  (also extends the ring / shell padding). On a moving mesh `row_sum_masses` integrates on the current view (2D: an
-  all-element map on the view, scattered to `full`; 3D: `full` already is on the view).
+  solve or a constants refresh reassigns or writes joins it). An iterative solve starts at the last solution
+  (`_solution`; cells: `unknown`) and keeps its rounding, converged by its own recurrence: after a probe of another
+  size (1 V beside 1 nV) put the start back, restoring `values` is not enough. Nonlinear loops use
+  `reduced_residual(values)` and `set_free_values` (also extends the ring / shell padding). On a moving mesh
+  `row_sum_masses` integrates on the current view (2D: an all-element map on the view, scattered to `full`; 3D:
+  `full` already is on the view).
 - `gradient_load(vector, density=None)` (2D and 3D): full-numbering int grad phi_i . g (+ int phi_i f) with P0 g / f
   over the elements of the LAST assembly (raises before one); 2D reads the cached element_gradient_integrals (no
   geometry per call). The weak divergence of a per-element flux (the thermoelectric loads); it takes no infinite-element
