@@ -18,15 +18,16 @@ canvas and plot APIs in the headers of `canvas.js` and `plot.js`; the form proto
   worker or document. Only the photonic circuit is a separate document (its section below).
 
 ### Threads and locks
-- Every document access and every pump call holds `app.doc_lock`. Document signal handlers and pump hooks run under it:
-  they only queue SSE messages, never do I/O, never wait, never edit the document.
+- Every document access and every pump call holds `app.doc_lock`. Document signal handlers and the pump's `_emit_*`
+  methods run under it: they only queue SSE messages, never do I/O, never wait, never edit the document.
+- `app.on_event` hooks run on the hook thread without the lock: take it yourself for document and pump state.
 - Never hold `app.doc_lock` across `app.worker_call` (it raises): copy the definitions under the lock, then call. Work
   on `spec.copy()`: edits change `document.spec` in place.
 - Lock order: `app.doc_lock` before `ResultsState.lock`, never the other way round. Read ResultsState's fields under its
   lock; write `closed_study` under doc_lock.
 - Read results through `app.results_bridge()`, never `app.pump.results_spec` or `app.bridge_state`: these still show the
-  old model's session after New / Open and lose the summary of a run whose session closed. Only the enable rule of Save
-  run uses the raw bridge.
+  old model's session after New / Open and lose the summary of a run whose session closed. Only Save run and the
+  event hooks of ResultsState, which act on their own job, use the raw bridge.
 - A long read can be overtaken by New / Open: compare `document_generation` under doc_lock before you publish or store.
 - An event's `current` is that of the broadcast, and a hook runs later: a hook that reads the session also skips while
   `pump.results_stale`, checked under doc_lock.
@@ -41,6 +42,9 @@ canvas and plot APIs in the headers of `canvas.js` and `plot.js`; the form proto
   logs a traceback.
 - Every POST is JSON. The Host / Origin checks stop other web pages, not programs that reach the port: remote use only
   through an SSH tunnel.
+- A GET route changes nothing: a link on another web page can open it (`_refusal` lets navigations through).
+- A new `generation` (New / Open) must clear per-model page state: new state joins `documentReplaced` (canvas.js) or
+  `forgetResults` (results.js).
 - `OS.command` shows a refusal itself and then rejects: `.catch` it, and do not show it again.
 - `OS.flushEdits()` first, before anything outside the form reads or replaces the model, or the edit races it.
 - Asset paths are absolute (`/static/...`).
@@ -98,7 +102,8 @@ Drawing and export:
 - The scale bar sits in a corner of the drawn images; overlays never count for it.
 
 Loads and caches:
-- Never cancel a scene load or a field image in flight: events that come faster than a load would then show nothing.
+- A server event never cancels a scene load or a field image in flight (`scheduleReload`): events that come faster than
+  a load would then show nothing. Only a user's choice supersedes one.
 - The evaluated-model key holds `estimate_inputs_version`, because built element counts change estimates without a
   revision. Something new that changes the evaluated model joins the key in `scene_api`.
 - There is ONE shown field per process (`app.scene_field`). A colour change goes through `/api/scene/field_style`, not a
@@ -139,6 +144,8 @@ Views, tools, edits:
   the series in the same order and under the same names.
 - Give series distinct names: legend toggles go by name.
 - Make a new OSPlot only when its axes change (labels, log); `setSeries` / `setOptions` keep the user's zoom.
+  With a settings box, set the series through `controls.apply(plot, context, series)`.
+- `destroy()` the old OSPlot when you make a new one: it observes the page root and the colour scheme.
 - `unlinkPlot` before every `destroy()`, or the destroyed plot stays in the link registry.
 - `on('xrange')` and `on('hover')` fire for the user only, never for `setXRange` / `setCursor`: keep it so, or linked
   plots loop.

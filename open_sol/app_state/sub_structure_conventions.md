@@ -39,8 +39,8 @@ the sections of the files you touch (`grep '^#'`). What a module offers is in it
 - A new cached estimate goes into `SpecEstimates` (shared with `SweepValueEstimates`) and must depend only on
   `results_inputs`: an edit that leaves those unchanged carries the cache over.
 - Results are out of date by `document.results_current(built_spec)` alone. It also accepts the `with_gui_run_features`
-  variant that Compute runs (model sub file "GUI run features"). A new GUI-only change of the run spec must join that
-  comparison, or every such result reads as out of date.
+  variant that Compute runs (model sub file "Studies: rules of all"). A new GUI-only change of the run spec must join
+  that comparison, or every such result reads as out of date.
 - Post-processing edits (title, description, derived values, analytic and derived curves; section 'results') neither
   outdate results nor drop estimates. Post-processing is evaluated from the document's current definitions, never the
   built spec's; references and analytic curves over the session's parameters (a swept model's Build is at the base
@@ -127,7 +127,7 @@ the sections of the files you touch (`grep '^#'`). What a module offers is in it
 - `EvaluatedModel` caches preview masks, and the server shares one cached model between its request threads.
 - Units of `pixel` (one screen pixel) differ: scene units in `canvas_edit` and `canvas_draw_shapes`, metres in
   `canvas_transform` and the hit tests of canvas_scene. Points of the shape tools and values of `canvas_transform` are
-  metres; `canvas_edit` takes scene units.
+  metres; `canvas_edit` takes scene units, except `select_at`: point and `pixel` in metres.
 - Polar / spherical domains: the canvas keeps the drawing plane, and everything that maps it to cells goes through
   `EvaluatedModel.domain_map` (None on Cartesian). `model.cells` is None there: no cell snapping, no mesh readout.
 - Front / Side views use scene coordinates (u, v) = (x, z) / (y, z) (`scene_axes`). Outlines, hits and preview belong to
@@ -157,10 +157,10 @@ the sections of the files you touch (`grep '^#'`). What a module offers is in it
 - `results_profile.line_curve_fetch` returns a plan and `read_line_curve(session, plan)` runs on the worker: profile
   rules never touch a session.
 - Every session snapshot read goes through `model.session.read_snapshot_field`, never `session.snapshots[i].fields`
-  (kept solutions: model sub file "Snapshot solutions"). Kept sweep values are host data: read them without the worker;
-  they hold no solutions.
+  (kept solutions: model sub file "Studies: rules of all"). Kept sweep values are host data: read them without the
+  worker; they hold no solutions.
 - Curves of a result dict come from `analytic.result_curves`, sweep plots from `analytic.sweep_quantities` /
-  `sweep_overlay_xy` (model sub file "Result curves"), never an own conversion. Plot names key the overlays.
+  `sweep_overlay_xy` (model sub file "Curves and derived values"), never an own conversion. Plot names key the overlays.
 - Series colour = position in the whole xy, not in its unit group.
 - A `viz.curve_figure.PlotStyle` is ONE object per settings key, shared by every plot of that kind in the process. So a
   style value must suit every plot; anything that depends on the data goes to the Axes / Curves tables.
