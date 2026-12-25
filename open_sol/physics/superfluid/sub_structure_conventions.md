@@ -101,6 +101,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - All sources make one flow, registered once as 'vortex flow'. Read v0 again whenever vortices may have moved.
 - Three core sizes, never mix them: a0 (`CORE_RADIUS`) for energy and drift, r_c (`_cores`) for what the waves see,
   the capture distance for the motion.
+- c3 (`_speeds`) is 0 where a sharply bent wall has f <= 0, at rounded edges for one: never take its minimum over the
+  film, nor divide by it. Whether a flow is too fast there: `FilmVortices._mach`.
 - Whether vortices move decides what a run solves: ask `definition_vortices.moves_vortices`; a vortex_motion feature
   alone does not mean it.
 - Over a `duration` vortices move on the film at rest, and the waves of that study still see the drawn places. In a
@@ -211,6 +213,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Light that holds vortices: light that changes in time, its own heat (only through a coupled heat physics), light
   solved again on the dented film, traps of several vortices together, traps on outlines and 3D faces, random paths by
   heat (the times are rates).
+- The line force of the liquid surface around convex edges sharper than the film is thick (vortices.py "Sharp edges"):
+  thickness, frequencies and splittings of small bodies are off there. Only `vortex_splitting` on outlines warns.
 - Vortices: on 3D faces and 1D films (`NOT_ON_SURFACES`; the stream function is written for the plane and for
   outlines), single ones off the axis of an outline (only their mean flow), pins on outlines and faces, pairs that
   appear inside the film, creep by heat, damping of waves by held vortices (`shaking_loss` reports it), sound of a

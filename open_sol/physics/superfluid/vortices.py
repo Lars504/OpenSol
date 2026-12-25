@@ -15,9 +15,18 @@ S. Forstner et al., New J. Phys. 21, 053029 (2019)). Host numpy, scipy inside fu
 # it the dent, stays that of the first arrangement; only v0 itself follows the vortices.
 #
 # Cores. |v0| = kappa |n| / (2 pi r) exceeds the sound speed c3 near a vortex, where small waves on a still film make no
-# sense (and the wave energy is no longer positive). Inside r_c = max(a0, CORE_ELEMENTS x element size, kappa |n| / (2 pi
-# CORE_SPEED c3)) the liquid turns as a solid body, in the wave equation and the static potential alike. A wave longer than
-# r_c does not see this: by symmetry the shift changes by ~(r_c / R)^2 of itself.
+# sense (and the wave energy is no longer positive). Inside r_c = max(a0, CORE_ELEMENTS x element size, kappa |n| / (2
+# pi CORE_SPEED c3)) the liquid turns as a solid body, in the wave equation and the static potential alike, c3 that of
+# the element of the vortex: far away it may vanish. A wave longer than r_c does not see this: by symmetry the shift
+# changes by ~(r_c / R)^2 of itself (order 1 on a coated disk: -6 % at r_c = 0.2 R, a warning; -59 % at 0.8 R; refused
+# from R on).
+#
+# How fast. Where v0 exceeds c3 the film is not stable, if long waves exist there. At a sharply rounded edge the bent
+# surface pulls against the wall (laws.py: f <= 0, c3 = 0), over a few nm that surface tension bridges. With tension the
+# energy of the waves, least over phi, is int (rho f - w^2 v0^2 / (rho_s d)) eta^2 + sigma |grad eta|^2 dA >= 0: the
+# flow may grow by the factor 1 / M, M^2 = the largest eigenvalue of mass(w^2 v0^2 / (rho_s d)) against A
+# (static_profile). M <= max |v0| / c3, equal for sigma = 0 and w = rho_s. On bent walls M replaces the |v0| / c3 above
+# FAST_FLOW.
 #
 # Splitting. Modes x = (phi^, eta) of the film at rest, K0 x = omega B x, energy-orthogonal; the flow adds K1 = [[0, -j N^H],
 # [j N, 0]], N = advection(w v0). In the basis scaled to x^H K0 x = 1 the frequencies of the film with flow are, to first
@@ -48,7 +57,15 @@ S. Forstner et al., New J. Phys. 21, 053029 (2019)). Host numpy, scipy inside fu
 # tiny addition, separates equal pairs (films of the same shape). First order: between ALL modes in hand, so pairs that
 # crowd are treated together; the 2 x 2 answer of one pair misses about |H_ab|^2 / (distance to the other pair), and
 # where the flow makes waves of two pairs into one (no two states hold MATCH_WEIGHT in the pair) the 2 x 2 answer is
-# given with a warning.
+# given with a warning. EXTRA_MODES at rest are there for that and for the partner of the last mode: a pair of extra
+# modes alone, which the solve with flow need not hold, has no row unless it was found there.
+#
+# Sharp edges (outlines). Around a convex edge the liquid surface is longer than the wall by (turn x thickness),
+# whatever the radius of the edge: a line force that thins a film of 10 nm to 2 or 3 nm there, a barrier between the
+# faces. The film law has the curvature of the wall in the measure of the wall (laws.py), right for radii above the
+# thickness; for smaller ones the force fades, at a sharp edge it is missing. The mesh cannot help: a disk of 0.5 um
+# radius, 0.1 um thick, gives 44.8 kHz with sharp edges on any mesh, 67.2 kHz with that force added, 67.3 and 68.8 kHz
+# at radii of 5 and 10 nm. The effect falls as (healing length / radius of the body): 7 % at 5 um, 2 % at 20 um.
 #
 # Pins (vortex_pinning.py) hold vortices in place; for the waves a held vortex is one like any other. A site may be given by
 # its critical velocity or by a change of the thickness: both become a depth [J] with the film at rest at the site. What a
@@ -60,7 +77,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.constants import K_B
-from .laws import CIRCULATION_QUANTUM, third_sound_speed
+from .laws import CIRCULATION_QUANTUM, healing_length, third_sound_speed
 from .modes import MULTIPLET_TOLERANCE, solve_film_modes
 from .static_profile import solve_static_profile
 from .vortex_flow import FilmEdges, FilmFlow, RingFlow, turned
@@ -72,6 +89,7 @@ CORE_RADIUS = 1e-10            # [m] "approximately 1 A": G. W. Rayfield, F. Rei
                                # in superfluid helium-4)
 CORE_ELEMENTS = 0.2            # solid-body radius x the size of the element that holds the vortex
 CORE_SPEED = 0.5               # x c3: fastest flow a single vortex gives the waves
+WIDE_CORE = 0.2                # r_c / radius of the film above which a warning follows (1: refused)
 FAST_FLOW = 0.5                # |v0| / c3 above which a warning follows (1: refused)
 MIN_EDGE_CORES = 10.0          # a vortex starts at least this x the core radius away from an edge or another vortex
 PAIR_TOLERANCE = 0.02          # relative distance up to which two modes at rest can be one +-m pair
@@ -81,6 +99,8 @@ MIXED_FREQUENCY = 1e-3         # relative coupling that untangled pairs may keep
 LEAST_TURN = 0.1               # x rho_s / rho: a rigid turn couples a pair of order m by m, waves of order 0 by 0
 EXTRA_MODES = 2                # modes at rest beyond the wanted ones (the partner of the last)
 MATCH_WEIGHT = 0.6             # share of the energy of a mode with flow in the pair at rest it is matched to
+SHARP_TURN = math.radians(30.0)     # turn of the outline between two elements that makes an edge (header "Sharp edges")
+EDGE_REACH = 0.01              # healing length / largest radius above which such edges are named (splitting ~5 %)
 CLUSTER_TRIES = 2000           # random places per vortex before a cluster counts as impossible
 _FRACTION_STEP = 1e-3          # relative thickness step of d(rho_s h)/dh
 _NAME = 'vortex flow'          # registration name (no feature can have one with a space)
@@ -449,7 +469,15 @@ class FilmVortices:
 
     def _cores(self, elements, quanta) -> np.ndarray:
         """(n,) solid-body radius [m] of vortices in film elements (module header)."""
-        sonic = CIRCULATION_QUANTUM * np.abs(quanta) / (2.0 * math.pi * CORE_SPEED * float(self._speeds.min()))
+        turning, slowest = CIRCULATION_QUANTUM * np.abs(quanta) / (2.0 * math.pi), self._speeds[elements].min(axis=1)
+        still = (slowest <= 0.0) & (turning > 0.0)
+        if still.any():
+            middle = self.solver.static_space.points[elements[still][0]].mean(axis=0)
+            raise ValueError(f"{self.label}: the film at ({', '.join(f'{value:.6g}' for value in middle)}) m, where a "
+                             'vortex sits, carries no long waves: on a wall bent this sharply surface tension '
+                             'outweighs the attraction of the wall. The size of the vortex core for the waves is not '
+                             'known there: take less helium, a wider body, or move the vortex')
+        sonic = np.divide(turning, CORE_SPEED * slowest, out=np.zeros(len(slowest)), where=turning > 0.0)
         return np.maximum(np.maximum(CORE_RADIUS, CORE_ELEMENTS * self.solver.element_sizes[elements]), sonic)
 
     def _axis_cores(self, quanta) -> np.ndarray:
@@ -509,9 +537,9 @@ class FilmVortices:
             return 0.0
         if self._rest_thickness is None or self.solver._profile is None:
             self._solve_rest(space)
+        self._check_cores(space)
         velocity = self._present_velocity()
-        square = (velocity ** 2).sum(axis=-1)
-        mach = float(np.sqrt((square / self._speeds ** 2).max()))
+        square, mach = (velocity ** 2).sum(axis=-1), self._mach(velocity)
         if mach >= 1.0:
             raise ValueError(f'{self.label}: the vortices and currents move the helium at {mach:.3g} times the speed of third '
                              'sound: such a film is not stable and has no waves about a rest state. Take fewer quanta, a '
@@ -521,6 +549,43 @@ class FilmVortices:
                                                'film is thinner there and first-order splittings are rough')
         local = space.values_at_quadrature(self._rest_thickness)
         return 0.5 * mobile_fractions(self.solver.helium, local)[0] * square
+
+    def _check_cores(self, space) -> None:
+        """The solid-body cores are small against the film."""
+        if self.outline:
+            cores, radius = self._axis_cores([quanta for _, quanta, _, _ in self._rings]), space.radius.max()
+        else:
+            cores, radius = self._cores(self.solution.elements, self.solution.quanta), math.sqrt(space.area / math.pi)
+        widest = float(cores.max(initial=0.0) / radius)
+        if widest <= WIDE_CORE:
+            return
+        text = (f'around a vortex the flow is faster than {CORE_SPEED:g} of the speed of third sound up to '
+                f'{widest * radius:.3g} m, {widest:.2g} of the radius of the film')
+        if widest >= 1.0:
+            raise ValueError(f'{self.label}: {text}: such a flow leaves no film with waves about a rest state. Take '
+                             'fewer quanta, a wider film, or a thinner one (its third sound is faster)')
+        self.solver.warn_once('wide core', f'{text}. The model lets the helium turn like a solid body there: '
+                                           'splittings come out too small, those of waves of order 1 by about 6 % at '
+                                           '0.2 of the radius and 20 % at 0.4. Take fewer quanta, a wider film or a '
+                                           'thinner one')
+
+    def _mach(self, velocity) -> float:
+        """Largest |v0| / c3 of a flow (m, q, 2), on bent walls with surface tension (header "How fast")."""
+        square = (velocity ** 2).sum(axis=-1)
+        ratios = np.divide(square, self._speeds ** 2, out=np.where(square > 0.0, np.inf, 0.0), where=self._speeds > 0.0)
+        solver, slow = self.solver, ratios <= (FAST_FLOW * (1.0 + 1e-6)) ** 2
+        if slow.all() or not solver.law.bends:
+            return math.sqrt(ratios.max())
+        from scipy.sparse.linalg import eigsh
+        space, helium = solver.static_space, solver.helium
+        local = space.values_at_quadrature(self._rest_thickness)
+        restoring = space.combine((helium.density, space.mass(solver.law.restoring(local))),
+                                  (helium.surface_tension, space.stiffness()))
+        mobile = helium.density * mobile_fractions(helium, local)[0]
+        softened = space.mass(mobile ** 2 * square / self.mass_at_quadrature)
+        largest = eigsh(softened.tocsc(), k=1, M=restoring.tocsc(), which='LA', v0=np.ones(space.n_dofs),
+                        return_eigenvectors=False)
+        return math.sqrt(max(largest[0], ratios[slow].max(initial=0.0)))
 
     def _couple(self, film) -> None:
         """The terms of the flow in a LinearFilm."""
@@ -553,10 +618,10 @@ class FilmVortices:
                 'circulation': CIRCULATION_QUANTUM * float(present.quanta.sum() + present.hole_quanta.sum())}
 
     def fastest(self) -> tuple:
-        """(largest |v0| [m/s], largest |v0| / c3) at the quadrature points."""
+        """(largest |v0| [m/s] at the quadrature points, `_mach`)."""
         self._require_flow()
-        speed = np.sqrt((self._present_velocity() ** 2).sum(axis=-1))
-        return float(speed.max()), float((speed / self._speeds).max())
+        velocity = self._present_velocity()
+        return float(np.sqrt((velocity ** 2).sum(axis=-1).max())), self._mach(velocity)
 
     def rows(self, core_radius) -> list:
         """(kind, number, x, y, quanta, speed x, speed y, distance to the nearest edge) of every vortex, hole current or
@@ -750,11 +815,18 @@ class FilmVortices:
         solved = [(mode.frequency, self._shares(mode, rest, energies, weights)) for mode in eigen_solve.modes]
         levels, states = np.linalg.eigh(np.diag(omega) + total)                                  # between all modes in hand
         pairs = self._pairs(omega, turning, total, least, notes)
+        away = np.abs(omega - 2.0 * math.pi * solver.target_frequency)
+        asked = np.argsort(away, kind='stable')[:int(eigen_solve.info['requested'])]
         for first, basis in pairs:
             def within(matrix):
                 return basis.T @ matrix @ basis
             own, turn = within(total)[0, 1].imag, within(turning)
             sense = math.copysign(1.0, turn[0, 1].imag)
+            matches = sorted(((level, basis.T @ state) for level, state in solved),
+                             key=lambda entry: -float((np.abs(entry[1]) ** 2).sum()))[:2]
+            found_both = len(matches) == 2 and all((np.abs(state) ** 2).sum() >= MATCH_WEIGHT for _, state in matches)
+            if not found_both and (basis[asked] ** 2).sum() < 0.5:           # of extra modes alone
+                continue
             lower, upper = np.linalg.eigvalsh(within(np.diag(omega)))
             frequency, still = (lower + upper) / (4.0 * math.pi), (upper - lower) / (2.0 * math.pi)
             shares = (np.abs(basis.T @ states) ** 2).sum(axis=0)
@@ -765,10 +837,8 @@ class FilmVortices:
                 notes.append(f'the flow mixes the waves at {frequency:.6g} Hz with others close by: the first-order '
                              'splitting is that of the pair alone, compare the frequencies with and without flow')
                 size = np.ptp(np.linalg.eigvalsh(within(np.diag(omega) + total)))
-            matches = sorted(((level, basis.T @ state) for level, state in solved),
-                             key=lambda entry: -float((np.abs(entry[1]) ** 2).sum()))[:2]
             full = None
-            if len(matches) == 2 and all((np.abs(state) ** 2).sum() >= MATCH_WEIGHT for _, state in matches):
+            if found_both:
                 (above, state), (below, _) = sorted(matches, key=lambda entry: -entry[0])
                 full = math.copysign(above - below, float((state.conj() @ turn @ state).real) or 1.0)
             else:
@@ -779,9 +849,9 @@ class FilmVortices:
             for source, part in zip(sources, parts):
                 rows.append((first + 1, frequency, *source, still, within(part)[0, 1].imag * sense / math.pi, None))
         if not rows:
-            notes.append(f'no row: none of the {len(omega)} resonances at rest form a pair of waves running in '
+            notes.append(f'no row: none of the {len(asked)} resonances asked for belongs to a pair of waves running in '
                          'opposite senses (waves without crests around the film have no partner)')
-        away, paired = np.abs(omega - 2.0 * math.pi * solver.target_frequency), np.zeros(len(omega))
+        paired = np.zeros(len(omega))
         for _, basis in pairs:
             paired += (basis ** 2).sum(axis=1)
         last = (away >= away.max() - MULTIPLET_TOLERANCE * omega) & (paired < 0.5)
@@ -886,10 +956,40 @@ class FilmVortices:
         finally:
             self._sense = 1.0
 
+    def _sharp_edges(self) -> str | None:
+        """A note on convex edges of an outline that are sharper than the film is thick (header "Sharp edges"), None
+        where there are none or where they matter little."""
+        solver, space = self.solver, self.solver.static_space
+        if not solver.wall_curvature:
+            return None
+        local, helium = space.values_at_quadrature(self._rest_thickness), solver.helium
+        reach = float(np.median(healing_length(local, solver.law, helium.surface_tension, helium.density)))
+        if reach <= EDGE_REACH * space.radius.max():
+            return None
+        places = [space.points[(-space.curvatures[..., 0] * local).max(axis=1) > 1.0].mean(axis=1)]
+        rows = np.arange(space.n_elements)
+        near, far = np.where(space.forward, 0, -1), np.where(space.forward, -1, 0)   # first, last point along the arc
+        for chain in space.chains:
+            before, after = ((chain.elements, np.roll(chain.elements, -1)) if chain.closed else
+                             (chain.elements[:-1], chain.elements[1:]))
+            left, right = space.normals[rows, far][before], space.normals[rows, near][after]
+            turns = np.arctan2(left[:, 0] * right[:, 1] - left[:, 1] * right[:, 0], (left * right).sum(axis=1))
+            places.append(space.points[rows, far][before[turns > SHARP_TURN]])       # solid on the left: > 0 is convex
+        places = np.concatenate(places)
+        if not len(places):
+            return None
+        r, z = places[0]
+        return (f'the film runs over an edge near (r, z) = ({r:.6g}, {z:.6g}) m that is sharp, or rounded with less '
+                'than the thickness of the film. Surface tension thins a real film there to a few nm, which this model '
+                'misses on any mesh: frequencies and splittings come out too low (10 nm of film on sharp-edged disks: '
+                'splitting 35 % too low at a radius of 0.5 um, 7 % at 5 um). Round the edges by the thickness of the '
+                'film or more (rounded_rectangle)')
+
     def _ring_rows(self, eigen_solve, rest, modes, weights, energies, sources, parts, total) -> tuple:
         """Splitting on an outline: +m against -m, which is +m in the opposite flow; modes: those at rest. On a
         vibrating wall every row ends with the solid_share of its mode at rest."""
         omega = np.array([mode.omega.real for mode in modes])
+        edges = self._sharp_edges()
         shares_of_solid = [() if rest.wall is None else (mode.solid_share,) for mode in modes]
 
         def nearest(shares):
@@ -900,7 +1000,7 @@ class FilmVortices:
                     for k, index in enumerate(best)]
         along, back = (nearest([(mode, np.abs(self._shares(mode, rest, energies, weights)) ** 2) for mode in modes])
                        for modes in (eigen_solve.modes, self._reversed_modes(len(omega))))
-        rows, notes = [], []
+        rows, notes = [], [] if edges is None else [edges]
         for number, (frequency, same, other) in enumerate(zip(omega / (2.0 * math.pi), along, back)):
             full = None if same is None or other is None else same.frequency - other.frequency
             if full is None:

@@ -54,6 +54,8 @@ scipy inside functions."""
 # peak amplitude 1 m (= (1/2) eta^H A eta at rest) = (1/2) m_eff omega^2 |eta_ref|^2, so
 #   m_eff = x^H K x / (2 omega^2 |eta_ref|^2) [kg]   (not int rho d eta^2: the helium moves sideways),
 #   x_zpf = sqrt(hbar / (2 m_eff omega)): <0| eta_ref^2 |0> = x_zpf^2.
+# With a background flow both hold its energy and the shifted omega, as they must: E / omega = (1/4) x^H B x is the
+# action of the wave, hbar per quantum, so x_zpf^2 = hbar |eta_ref|^2 / (x^H B x) with or without a flow.
 # Outline of order m >= 1: the travelling wave exp(-j m phi); a standing cos(m phi) has half its energy, so half its m_eff.
 # With a moving wall the larger of max |eta| and max |u| of the wall (its displacement at the film's dofs) is 1 m, and
 # the energies are those of helium and solid; a flow v0 adds its part Re(j eta^H N phi^ + j a^H G phi^) / 2 to the

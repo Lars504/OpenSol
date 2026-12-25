@@ -134,6 +134,43 @@ _WARM = (('film_temperature', [], {'entropy': 50.0, 'specific_heat': 100.0}),
                                               'specific_heat': 0.05}))
 
 
+# a coated disk whose upper edge is rounded far below the thickness of the film: no long waves run over it, c3 = 0
+_EDGE, _SMALL, _HIGH = 2e-9, 0.5e-6, 0.1e-6
+
+
+def _edge_spec():
+    across, low, middle, top = _SMALL, _HIGH, 1.5 * _HIGH, 2.0 * _HIGH
+    shapes = [GeometrySpec('core', 'rectangle', {'x0': 0.0, 'y0': low, 'x1': 0.6 * across, 'y1': top}),
+              GeometrySpec('foot', 'rectangle', {'x0': 0.0, 'y0': low, 'x1': across, 'y1': middle}),
+              GeometrySpec('rim', 'rounded_rectangle', {'x0': 0.4 * across, 'y0': low, 'x1': across, 'y1': top,
+                                                        'r': _EDGE}),
+              GeometrySpec('disk', 'union', {'inputs': ['core', 'foot', 'rim']})]
+    return _spec('a vortex on a disk with a thin edge', [FeatureSpec('middle', 'persistent_current'), *_tables()],
+                 _still(), shapes, across / 20.0, 'disk', _OUTLINE, (1.3 * across, 3.0 * _HIGH))
+
+
+def _check_edge(checks, results) -> None:
+    """The flow is kappa / (2 pi r) outside a small core, whatever the edge does."""
+    from .vortices import CORE_SPEED
+    solver = results.session.physics[_PHYSICS]
+    vortices, radius, speeds = solver.vortices, solver.static_space.radius, solver.sound_speed()
+    checks.add('no_long_waves_at_the_edge', speeds.min() == 0.0, float(speeds.min()))
+    flow = vortices.velocity(solver.static_space)[..., 1] * 2.0 * math.pi * radius / CIRCULATION_QUANTUM
+    checks.add_error('edge_flow', float(np.abs(flow - 1.0)[radius > 0.1 * _SMALL].max()), 1e-9)
+    share = _cell(results, 'flow', 'largest_speed_over_third_sound')
+    checks.add('edge_mach', 0.0 < share <= CORE_SPEED * (1.0 + 1e-6), share)
+    note = vortices._sharp_edges()
+    checks.add('edge_named', note is not None and 'sharp' in note, note)
+    (name, _, radii, part), = vortices._rings
+    vortices._rings = [(name, 100, radii, part)]                              # a core wider than the disk
+    try:
+        vortices._check_cores(solver.static_space)
+        text = ''
+    except ValueError as error:
+        text = str(error)
+    checks.add('too_many_quanta', 'Take fewer quanta' in text, text)
+
+
 def _splitting_features(sources) -> list:
     return [*sources, FeatureSpec('splitting', 'vortex_splitting')]
 
@@ -163,7 +200,7 @@ def _splitting_specs():
     k = _CROWD[0][1] / _RADIUS
     stiffness = 3.0 * _ALPHA / _THICKNESS ** 4 + 3.5e-4 / _RHO * k ** 2
     crowd = math.sqrt(_FRACTION * _THICKNESS * stiffness) * k / (2.0 * math.pi)
-    return {'none': disk([]), 'two': disk(two), 'crowd': disk(two, 6, crowd, 10.0),
+    return {'none': disk([], 3), 'edge': _edge_spec(), 'two': disk(two), 'crowd': disk(two, 6, crowd, 10.0),
             'outline': outline(_splitting_features([
                 FeatureSpec('middle', 'persistent_current', [], {'quantum_number': _STRENGTH}),
                 FeatureSpec('halfway', 'spread_vortices', [], {'net_quanta': _STRENGTH, 'inner_radius': _PLACE})])),
@@ -232,6 +269,11 @@ def _check_splitting(results_by_name):
         checks.add(f'{name}_both_waves_found', solved is not None, solved)
         if solved is not None:
             checks.add_relative(f'{name}_solved', solved, total['first_order_splitting'], 1e-2)
+    # two modes asked for: one pair, no word about the extra modes behind it
+    table = results_by_name['two'].result(_PHYSICS, 'splitting')
+    checks.add('only_the_pair_asked_for', len(_all_pairs(results_by_name['two'])) == 1 and not table['warnings'],
+               table['warnings'])
+    _check_edge(checks, results_by_name['edge'])
     _check_crowd(checks, results_by_name['crowd'])
     _check_mixed_pairs(checks)
     # the partner wave is solved like the first one: which of the two the study asked for makes no difference
@@ -245,7 +287,7 @@ def _check_splitting(results_by_name):
         value = total[name]
         checks.add_error(f'none_{name}', math.nan if value is None else abs(abs(value) - abs(total['splitting_at_rest']))
                          / total['frequency_at_rest'], 1e-6)
-    summary = results_by_name['none'].summary()                 # what a result warns of reaches the run once
+    summary = results_by_name['none'].summary()  # half a pair asked for: what a result warns of reaches the run once
     (key, texts), = ((key, digest['warnings']) for key, digest in summary['results'].items() if 'warnings' in digest)
     checks.add('warned_once', summary['warnings'].count(f'{key}: {texts[0]}') == len(texts) == 1, summary['warnings'])
     return checks.result()
@@ -358,7 +400,7 @@ VORTEX_CASES = (
         'second on a pinning site) and as an outline (counter-clockwise): first-order parts against Bessel integrals, '
         'their sum against the solve with flow; three pairs of order 5 to 12 within 2 %, each against its own '
         'integral; a film that warms its solid: the same splitting whichever wave the study solves; no splitting '
-        'beyond that of the mesh without vortices.',
+        'beyond that of the mesh without vortices; the flow on a disk whose thin edge carries no long waves.',
         _splitting_specs, _check_splitting),
     SelfTestCase(
         'superfluid_film_vortex_pair', 'Superfluid film: a pair of opposite vortices in motion',
