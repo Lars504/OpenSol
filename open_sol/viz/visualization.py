@@ -794,18 +794,23 @@ class Visualizer:
                                                 HarmonicProbe)
         from ..physics.em.fdfd_ports import HarmonicModeMonitor
         from ..physics.em.fdtd_bor_ports import BORFDTDModeMonitor
+        from ..physics.em.fibre_coupling import FibreCouplingMonitor
+        from ..physics.em.mode_dispersion import RingDispersionMonitor
         from ..physics.em.mode_ports import ModeMonitor
         from ..physics.em.monitors import DFTMonitor, FluxMonitor, NearToFarField
         from ..physics.em.nonlinear_overlap import ShgOverlapMonitor
+        from ..physics.em.resonance_budget import StoredEnergyMonitor
+        from ..physics.em.roughness_loss import RoughnessLossMonitor
         from ..physics.em.solvers.fdfd_bor import BORFluxMonitor, BORForceMonitor, BORNearToFar
         from ..physics.em.solvers.fdtd_bor import BORFarFieldSpectrum, BORFluxSpectrum
         from ..physics.em.solvers.modes_2d import BendOverlapMonitor, ModeDispersionMonitor, ModeTableMonitor
         no_geometry = (FieldProbe, HarmonicProbe, CentrePhasorProbe, ModeTableMonitor, ModeDispersionMonitor,
-                       BendOverlapMonitor, ShgOverlapMonitor)
+                       RingDispersionMonitor, BendOverlapMonitor, ShgOverlapMonitor, RoughnessLossMonitor,
+                       FibreCouplingMonitor, StoredEnergyMonitor)
         kinds = set()
         for monitor in (monitor for em in em_solvers for monitor in em.monitors):
             if isinstance(monitor, no_geometry):
-                continue   # probes: _annotate_probes; em_modes monitors have no geometry
+                continue   # probes: _annotate_probes; the others have no line or box (at most a cell mask)
             if isinstance(monitor, (FluxMonitor, HarmonicFluxMonitor)):
                 # Flux normal 'x' = line at fixed x spanning y; it measures the hi face of its line cell.
                 along = 'y' if monitor.normal == 'x' else 'x'
