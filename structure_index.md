@@ -16,37 +16,37 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/laser/: lines 456-463
 - open_sol/materials/: lines 465-533
 - open_sol/mesh_study/: lines 535-545
-- open_sol/model/: lines 547-683
-- open_sol/photonic_circuit/: lines 685-704
-- open_sol/photonic_link/: lines 706-720
-- open_sol/physics/: lines 722-726
-- open_sol/physics/acoustics/: lines 728-781
-- open_sol/physics/ale/: lines 783-789
-- open_sol/physics/em/: lines 791-933
-- open_sol/physics/em/solvers/: lines 935-959
-- open_sol/physics/em3d/: lines 961-1055
-- open_sol/physics/eme/: lines 1057-1078
-- open_sol/physics/fluid/: lines 1080-1111
-- open_sol/physics/heat/: lines 1113-1156
-- open_sol/physics/magnetic/: lines 1158-1323
-- open_sol/physics/mechanics/: lines 1325-1597
-- open_sol/physics/membrane/: lines 1599-1625
-- open_sol/physics/migration/: lines 1627-1635
-- open_sol/physics/moisture/: lines 1637-1645
-- open_sol/physics/nlfd/: lines 1647-1680
-- open_sol/physics/particles/: lines 1682-1690
-- open_sol/physics/pde/: lines 1692-1704
-- open_sol/physics/potential/: lines 1706-1798
-- open_sol/physics/semiconductor/: lines 1800-1872
-- open_sol/physics/species/: lines 1874-1883
-- open_sol/physics/superfluid/: lines 1885-1961
-- open_sol/quantum/: lines 1963-1975
-- open_sol/quantum_well/: lines 1977-1984
-- open_sol/rcwa/: lines 1986-1995
-- open_sol/solvers/: lines 1997-2019
-- open_sol/thin_film/: lines 2021-2027
-- open_sol/viz/: lines 2029-2047
-- open_sol/web/: lines 2049-2086
+- open_sol/model/: lines 547-684
+- open_sol/photonic_circuit/: lines 686-705
+- open_sol/photonic_link/: lines 707-721
+- open_sol/physics/: lines 723-727
+- open_sol/physics/acoustics/: lines 729-782
+- open_sol/physics/ale/: lines 784-790
+- open_sol/physics/em/: lines 792-934
+- open_sol/physics/em/solvers/: lines 936-960
+- open_sol/physics/em3d/: lines 962-1056
+- open_sol/physics/eme/: lines 1058-1079
+- open_sol/physics/fluid/: lines 1081-1112
+- open_sol/physics/heat/: lines 1114-1157
+- open_sol/physics/magnetic/: lines 1159-1324
+- open_sol/physics/mechanics/: lines 1326-1598
+- open_sol/physics/membrane/: lines 1600-1626
+- open_sol/physics/migration/: lines 1628-1636
+- open_sol/physics/moisture/: lines 1638-1646
+- open_sol/physics/nlfd/: lines 1648-1681
+- open_sol/physics/particles/: lines 1683-1691
+- open_sol/physics/pde/: lines 1693-1705
+- open_sol/physics/potential/: lines 1707-1799
+- open_sol/physics/semiconductor/: lines 1801-1873
+- open_sol/physics/species/: lines 1875-1884
+- open_sol/physics/superfluid/: lines 1886-1962
+- open_sol/quantum/: lines 1964-1976
+- open_sol/quantum_well/: lines 1978-1985
+- open_sol/rcwa/: lines 1987-1996
+- open_sol/solvers/: lines 1998-2020
+- open_sol/thin_film/: lines 2022-2028
+- open_sol/viz/: lines 2030-2048
+- open_sol/web/: lines 2050-2087
 
 ## open_sol/
 
@@ -591,6 +591,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `mesh_refinement.py`: Refined MeshSpecs of the S7.7 refinement levels (CPU, no GPU work): a mesh frozen to explicit numeric sizes, the 'uniform' sequence (every size x factor), the 'adaptive' axis bands from marked indicator cells (tensor meshes in 1D / 2D / 3D ...
 - `mesh_transfer.py`: S7.2 grid transfers between the meshes of one build: the transfer factory (tensor <-> tensor: core.grid_transfer; a triangle mesh: fem.transfer through TriangleTransfer; a tetrahedron mesh: fem.transfer3d through TetrahedronTransfer) and ...
 - `meshing.py`: Mesh planning from a ModelSpec, per mesh (S7.2: ModelSpec.meshes, PhysicsSpec.mesh): merged domain requirements of the physics on a mesh, CPU mesh estimates (no GPU work) and the Domain
+- `narrow_features.py`: Triangles that the builtin 2D mesher adds at narrow places, for the element-count estimate: gaps between outlines (thin plates and films, slots) and outline pieces shorter than the element size, which no size rule asks for.
 - `parameter_study.py`: Parameter study parts that need no model run (StudySpec.parameter_study): the resolved run list of random samples, corners, grids and lists with its checks (shared by validate and model.study_sampling), and the report of the finished runs: ...
 - `polygon_booleans.py`: Exact polygon booleans by a scanline trapezoid decomposition (host numpy, no package imports): union, intersection and difference of even-odd ring sets as Trapezoids, their boundary loops (outer counter-clockwise, holes clockwise), ...
 - `polygon_offset.py`: Exact lateral offsets of plane regions given as loops (host numpy): every edge moved by one distance with mitred corners, as model.geometry offsets the section of a tapered prism, but for whole regions: shapes that meet merge, details that ...
