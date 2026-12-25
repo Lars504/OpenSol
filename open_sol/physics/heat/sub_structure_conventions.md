@@ -29,8 +29,8 @@ structure_conventions.md.
 - Unbounded heat is outer grading (`MeshSpec.outer_dx`, `outer_ratio`): a held far face ~1e3 times the structure away on
   a few dozen cells. The arithmetic metric needs bounded neighbour ratios, so there is no rational infinite-element
   layer.
-- Automatic on the gpu takes cuDSS on element meshes and in transients. It pays above ~1e5 dofs; a small steady solve
-  pays its plan and start, and back_end 'scipy_splu' keeps it on the host.
+- Automatic on the gpu takes cuDSS on element meshes and in transients on 2D tensor meshes, else pcg (1D: banded). It
+  pays above ~1e5 dofs; a small steady solve pays its plan and start, and back_end 'scipy_splu' keeps it on the host.
 - Open: azimuthal_order != 0 and thermal_noise on triangles; multigrid pcg on P2 (its aggregation counts negative
   off-diagonals only); 'cudss_mixed' is not measured (kappa ~ (L / h)^2 x the k contrast), nor cuDSS on meshes with
   sliver tetrahedra.
@@ -130,6 +130,7 @@ to `solution_state`.
   (planar only) x 2 per mirror plane. 1 W covers a source and its images.
 - A term of the heat operator that is lagged or nonsymmetric (surface-to-surface radiation, convection) must be refused
   in `validate_network` and, for scripts, in `_refuse_nonlinear`. Else the network is silently that of another model.
+  The Peltier load is not refused yet: R and Z(t) are then those of the passive body.
 - The error of the reduced Z(t) is judged by the change of Z(t) itself, never by the residual or the response at real
   frequencies: those read 1e-8 where Z(t) near the shortest time is off by 1e-4.
 - A new storage term of the heat equation joins `ThermalSystem.capacity` and `_validate_impedance` (latent heat is left

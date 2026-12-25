@@ -10,16 +10,18 @@ discretisations are in the module headers and are not repeated here.
   time".
 - Many refusals have a twin: one in the validation, one in the solver at build, for models that come past it. The memory
   and time estimates are twins of the allocations and solves. Look for the other one when you change one.
-- Allow-lists make a new feature, load or support fail loudly or be warned: `_COMPATIBLE` (design, iterative solve,
-  process steps, unit cell), `KnownTractions` (error indicators), `_SCALED_LOADS` (load_path), `OBJECT_SURFACE_FEATURES`
-  (outlines). Join them, or decide to be refused.
+- A new feature, load or support decides about each list. `_COMPATIBLE` (design, iterative solve, process steps, unit
+  cell, rigid connectors) refuses what is not in it. The others are silent when it is forgotten: `KnownTractions` (its
+  traction reads as an error of the mesh), `_SCALED_LOADS` (the validation of load_path and of a driven shell or frame
+  does not count it), `OBJECT_SURFACE_FEATURES` (no warning at a Roller face).
 - A term that breaks symmetry or positive definiteness drops the vouch for it (`symmetric_known`, `curved`,
   `_maybe_indefinite`): the solver does not check.
 - Reactions are residuals at the held dofs. Whoever adds a force, an initial stress or inertia adds it there too.
 - Results computed at read time belong to one solve (`eigen_solve` identity) or to the shown solution: after another
   solve they raise or are computed again, never return the old value.
-- Material values: the relaxed moduli are youngs_modulus / poisson_ratio everywhere; c_ij entries replace them; an E of
-  0 is void. An array that few features read is allocated only with them.
+- Material values: the relaxed moduli are youngs_modulus / poisson_ratio or, on the linear FEM solids, shear_modulus /
+  bulk_modulus; c_ij entries replace them. Void is an element with none of these: ask the solver's solid mask, never
+  `youngs_modulus > 0` alone. An array that few features read is allocated only with them.
 
 ## Layout (2D and 3D)
 - Solvers: `solver_common.SolidMechanicsBase` under `solver.py` / `solver3d.py` (tensor meshes);
@@ -187,8 +189,9 @@ discretisations are in the module headers and are not repeated here.
 - There are at most MAX_GROUPS groups: a modulus that varies in space is an error, not N groups.
 - Group terms are FrequencyTerms at fixed slots, never pencil terms and never re-assembled per frequency. Reduced sweeps
   refuse a term without a power of omega.
-- Every study but frequency_response reads the relaxed G0, K0 alone. Shown harmonic stresses are Re(C*(omega) eps), loss
-  part included (`_harmonic_moduli`); energies stay the storage part.
+- Every study but frequency_response reads the relaxed G0, K0 alone; only newmark / generalized_alpha steps also take
+  viscosity and bulk_viscosity (Kelvin-Voigt). Shown harmonic stresses are Re(C*(omega) eps), loss part included
+  (`_harmonic_moduli`); energies stay the storage part.
 - viscosity is also laminar_flow's property, so a cell with only a viscosity is void in the displacement formulation (a
   warning, since library water carries it) and joins the solid in the mixed one.
 - The viscoelastic arrays are no STIFFNESS_ARRAYS, so that a T-dependent viscosity does not re-assemble the solid. Their
@@ -388,7 +391,9 @@ discretisations are in the module headers and are not repeated here.
 - Static outputs add sigma0 (`_output_prestress`), modes and responses show none. 2D columns map to fem rows by
   `_stress_rows()`.
 - The studies call `solve_static_state(with_loads)` after their background stage. The kept `_prestress` enters every
-  pencil through `_pencil_stiffness`; a new pencil path reads it there.
+  pencil through `_pencil_stiffness`; a new pencil path reads it there. Whoever writes a load, a held value or a slot
+  sets `_loads_dirty` and `_prestress = None` (tetrahedra `_drop_prestress()`), else the pencils keep K_sigma of the old
+  state.
 - That hook ends by releasing the static factor or handing it to the modal pencil (`_pencil_handover`): one factor at a
   time, which the memory phases assume.
 - u_*_im fields are `requires_study` frequency_response and are not in state().
@@ -416,7 +421,8 @@ discretisations are in the module headers and are not repeated here.
 - A `loads` input excludes a prestressed solid and one with process steps: the loads are then the static state.
 - Circuit files hold only what `core.circuit_netlist` and `photonic_link.selftests_verilog_a.VerilogModule` read, the
   only check of the text. Element names start with the kind letter and are unique without case; pin names are fixed.
-- An interface may not touch a held node: at a mirror plane its free rotation would be wrong.
+- An interface may not touch a held node: at a mirror plane its free rotation would be wrong. Its rotations are about
+  `centre` (the middle of its bounding box): a frame joint that takes the matrices must sit there.
 
 ## Process steps (`process_steps.py`, `definition_process_steps.py`; linear FEM solids)
 - Presence is decided only in `FEMSolidCommon._keep_present_elements`, in every `_assemble`; outside a solve `_solid` is
@@ -660,11 +666,12 @@ discretisations are in the module headers and are not repeated here.
 
 ## Time and constant loads of beam, frame, plate, shell (structural types; shared rules)
 - Constructors end with `self.prepare(domain)`, because features apply right after create and supports write `held`.
-- Every load keeps a `constant` flag. For frequency_response and load_path the loads at t = 0 without it are the drive;
-  film stress, temperature, settlements and bias voltages are constant and act only through the tangent stiffness. A new
-  load decides its side everywhere: `_external(part)` of the line types, `_constant_terms` beside `_load_terms` of the
-  shell, `LayerStack.conditions` / `drive_conditions` and `LaminateSection.initial_resultants` / `stress` of layers, and
-  the name in `_SCALED_LOADS` for load_path. Else the drive carries a constant part.
+- Every load of beam, frame and shell keeps a `constant` flag; the plate has none (each load is a drive). For
+  frequency_response and load_path the loads at t = 0 without it are the drive; film stress, temperature, settlements
+  and bias voltages are constant and act only through the tangent stiffness. A new load decides its side everywhere:
+  `_external(part)` of the line types, `_constant_terms` beside `_load_terms` of the shell, `LayerStack.conditions` /
+  `drive_conditions` and `LaminateSection.initial_resultants` / `stress` of layers, and the name in `_SCALED_LOADS` for
+  load_path. Else the drive carries a constant part.
 - An undamped resonance is refused by the relative residual (`frequency_response.check_response_residual`). About 2000
   beam elements per wave reach the limit without a resonance.
 - A new stiffness term needs its loss twin (`loss_section`, `_facet_loss_stiffness`, `_rib_sums`). Prestress stores
@@ -674,9 +681,10 @@ discretisations are in the module headers and are not repeated here.
 
 ## Temperature in time (`final_temperature.py`, `coupling.StrainTerm`)
 - One term, `StrainTerm`, carries heat -> beam, frame, plate, shell and all solids, and moisture -> solids. Targets that
-  step in time see the temperature of the START of the step; linear solids without inertia are solved at every tick.
-- Their `dt_limit` is finite, so the flush of the runner does not step them: the term's own `flush` lets a quasi_static
-  target solve its last step again (mixin `FinalTemperature`); steps with inertia never repeat. A new target type takes
+  step in time (finite `dt_limit`) see the temperature of the START of the step; linear solids without inertia
+  (`dt_limit` inf) are solved at every tick.
+- The flush of the runner does not step a target with a finite `dt_limit`: the term's own `flush` lets a quasi_static
+  one solve its last step again (mixin `FinalTemperature`); steps with inertia never repeat. A new target type takes
   the mixin and says in `_temperature_changed` when a solve is due.
 
 ## Beam (`beam.py`, `definition_beam.py`; 1D models)
@@ -725,7 +733,8 @@ discretisations are in the module headers and are not repeated here.
 
 ## Plate (`plate.py`, `plate_shell_dynamics.py`, `definition_plate.py`, `definition_structural_dynamics.py`)
 - `mitc3_blocks` is shared with the shell, `LinearDynamics` and `definition_structural_dynamics.py` too: a change moves
-  both types. The FEM solids have a `LinearDynamics` of their own in `structural_dynamics.py`.
+  both types. The FEM solids have a `LinearDynamics` of their own in `structural_dynamics.py`; beam and frame each keep
+  a `_dynamic_step` with the same formulas. A change of the scheme goes into each of them.
 - Host scipy, no solver roles. `_dirty` drops every kept factor.
 - SuperLU factors a singular K without complaint and returns an arbitrary null-space part (plate and shell alike):
   - Every factor goes through `host_superlu`, which equilibrates and refuses a pivot ratio below PIVOT_FLOOR.

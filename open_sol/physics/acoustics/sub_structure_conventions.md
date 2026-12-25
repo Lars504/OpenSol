@@ -8,8 +8,10 @@ only what spans files. Time convention exp(+j omega t) everywhere.
 - pressure_acoustics, pressure_acoustics_transient, thermoviscous_acoustics, the two boundary-element types and the two
   ray types are separate physics types. The transient solver must not offer the frequency-response hooks, so it shares
   module functions and the material Params with pressure_acoustics, never `AcousticHarmonicBase`.
-- A 3D class subclasses the 2D one and replaces only its mesh hooks. Base-class code that touches edges,
-  `lagrange_values` or `mesh.pml_faces` directly breaks 3D without an error: put it behind a hook.
+- 2D and 3D of pressure_acoustics share `AcousticHarmonicBase`; the 3D transient class subclasses the 2D one. A 3D class
+  replaces only the mesh hooks: shared code that touches edges, `lagrange_values` or `mesh.pml_faces` directly breaks 3D
+  without an error.
+- The boundary-element and the ray solvers of 2D and 3D are separate classes: a fix in one goes into the other by hand.
 - Acoustics imports mechanics, never the reverse. The solid has only the class attributes `harmonic_coupling` and
   `transient_coupling` and the public `harmonic_parts()` and `show_dynamic_state()`.
 - What is built on an assembled system or holds a factor is dropped before the rebuild: `_release_system`

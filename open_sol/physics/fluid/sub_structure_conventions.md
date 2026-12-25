@@ -40,9 +40,9 @@ not built in the type descriptions. Root file: structure_conventions.md.
 - A change of the lattice time step (`_rescale_populations`) restarts the viscous non-equilibrium populations from 0.
   Open: rescale their symmetric part by (dt_new tau_new) / (dt_old tau_old).
 - Transient: the published velocity lags the probe time by about half a lattice step.
-- Quick test of a steady 3D run: the force on the interior solids equals the body force on the fluid cells. The force
-  (`wall_force_3d`) is taken from the shifted populations, so a solid that touches a non-periodic outer face carries
-  another constant than with the full pressure.
+- Quick test of a steady 3D run: without outer walls the force on the interior solids equals the body force on the fluid
+  cells. The force (`wall_force_3d`) is taken from the shifted populations, so a solid that touches a non-periodic outer
+  face carries another constant than with the full pressure.
 
 ## Device arrays (solver.py, solver_models.py, solver_phase.py)
 - On the gpu per-cell rates, forces and saved velocities exist only while something needs them (stride 0 reads 1-element

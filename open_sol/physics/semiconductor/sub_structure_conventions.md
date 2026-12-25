@@ -23,6 +23,8 @@ A term left out of one of these places gives a wrong result or a broken balance,
   divides by the bulk value and multiplies `surface_factor_n` / `_p` in.
 - `contact_currents` and `gate_charge` are exact sums over faces because field-driven generation, surfaces and traps put
   nothing into held sites. A source that does must be added there, as the non-local tunnelling is.
+- `core` holds the drawn part of a mirrored device. A new result that sums over a contact or gate multiplies by
+  `mirror_factor` of its held sites, as `contact_currents` and `gate_charge` of the physics do.
 - Every flux and carrier source joins `heat_power`, else the balance warning of `heat_density` fires. The energy a
   carrier drops at a barrier is in there already (the quasi-Fermi step of the face): a barrier heat counts it twice.
 - Every recombination, tunnelling or transport term gives its gross forward and backward rates to the noise
