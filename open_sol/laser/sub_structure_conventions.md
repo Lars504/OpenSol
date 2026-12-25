@@ -1,50 +1,37 @@
 # open_sol/laser — conventions & gotchas
 
-Sub file of the root `structure_conventions.md` (read that first). Gotchas of the laser package only; the equations,
-the scheme and what the models leave out live in the module headers.
+Read all of it. Root rules: `structure_conventions.md`. Equations, schemes and what the models leave out are in the
+module headers, allowed imports in `model/import_contracts.py` (laser_*).
 
-## Layout and imports
-- `diode` (LaserDiode, gain laws, Recombination, RateTable, `diode_from_gain_map`) and `waveform` (OpticalWaveform,
-  LightCurrent) <- `lumped` (rate equations) and `travelling_wave`; neither model imports the other. Plain-number
-  package like quantum_well: no PhysicsType, study or GUI node; the root `__init__` does not import it.
-- `open_sol.quantum_well` is not imported: `diode_from_gain_map` reads the attributes of the GainMap it is handed (a
-  renamed GainMap field breaks it; self-test laser_from_gain_map runs the real one).
-- The time loops are `core.kernels.host_twin` kernels, imported inside functions. `lumped._integrate` is one source for
-  both forms (keep it free of what numba cannot type); `travelling_wave` has two forms that must stay equal (self-test
-  laser_waves_lasing compares them when numba is installed). Without numba they run as Python / numpy: 10 to 1000 times
-  slower.
+## Code layout
+- `diode` and `waveform` <- `lumped` and `travelling_wave`; neither model imports the other.
+- `open_sol.quantum_well` is not imported: `diode_from_gain_map` reads the attributes of the GainMap it is handed, so a
+  renamed GainMap field breaks it.
+- Time loops are `core.kernels.host_twin` kernels, 10 to 1000 times slower without numba. `lumped._integrate` is one
+  source for both forms: keep out what numba cannot type. `travelling_wave` has two forms that must stay equal: change
+  both (self-test laser_waves_lasing compares them, only when numba is installed).
 
-## Interface to other time-domain models
-- `OpticalWaveform` (LumpedTransient / WaveTransient `.left`, `.right`): `envelope` [sqrt(W)] at uniform `time_step`
-  [s] around `reference_frequency` [Hz], exp(+j omega t) as in open_sol.circuit and core.sparameters. The travelling
-  wave's step is L / (cells v_g), about 0.1 ps, and samples are `every` steps: another grid means resampling there.
-- Injected light (`TravellingWaveLaser.run(injection=)`) is the same kind of envelope on the laser's own steps; one from
-  another laser is first turned to this diode's reference frequency.
-- `open_sol.photonic_link` is the model of modulators, fibre and receiver behind it: one current per sample of its time
-  step gives an envelope it takes as it is, a travelling-wave run goes through its `resample`. A photonic circuit takes
-  the same envelope (`api.run_circuit(light={instance: envelope})`); light it sends back does not reach the laser model.
-  A laser that reacts to the light a circuit returns is `photonic_circuit.laser_dynamics` (the same rate equations with
-  a linear gain, in the numbers `small_signal` gives; a self-test compares them).
-- The reference frequency is where the cold cavity lies at `reference_gain` (lumped: at threshold), not a prediction of
-  the emission wavelength: only shifts from it mean something.
+## Light handed to other models
+- The hand-over is an envelope [sqrt(W)] at uniform `time_step` around `reference_frequency`, exp(+j omega t). The
+  travelling wave has its own step L / (cells v_g), about 0.1 ps times `every`: another grid needs a resampling there
+  (`photonic_link.resample`). Injected light is an envelope on the laser's own steps, first turned to the reference
+  frequency of this diode.
+- `api.run_circuit(light={instance: envelope})` takes such light too, but light the circuit sends back does not reach
+  the laser model. The laser that reacts is `photonic_circuit.laser_dynamics`: the same rate equations with a linear
+  gain, fed with the numbers of `small_signal` (a self-test compares them, so change both).
+- The reference frequency is no prediction of the emission wavelength: only shifts from it mean something.
 
 ## Quantities
-- Densities, gain and `active_thickness` count the wells only, Gamma is the sum over all wells (quantum_well's
-  definitions). S is the photon density in the active layers, Gamma x photons / V: a literature compression factor
-  defined on photons per mode volume is this one.
-- `spontaneous_factor` is per longitudinal mode, of the spacing v_g / 2 L, for the grating laser and amplifier too. It
-  scales with 1 / V: replacing length or width of a diode needs a new one.
-- `dataclasses.replace` keeps `resonator_loss`: recompute it with the length or coupling.
-- An unpumped LogGain absorbs its `slope`, a TabulatedGain its tangent at the lowest density: both rough far below
-  transparency, which matters for long unpumped parts only.
-
-## What raises
-- ValueError: no cavity where one is needed, a threshold gain or density beyond the tables, a gain that falls with the
-  density, phase shifts off the cell edges, a run without any light. RuntimeError: a density that leaves the tables
-  during a run (turn-on overshoots the threshold density: tables reach well beyond it).
-- Overridable (`model_check`): coupling x cell > 0.2, a small-signal analysis below threshold. Warnings: a Fabry-Perot
-  run with noise and flat gain, light-current points that still drift.
+- Densities, gain and `active_thickness` count the wells only, Gamma is the sum over all wells (as in quantum_well). S
+  is the density seen by the active layers, Gamma x photons / V: a literature compression factor for photons per mode
+  volume is this one.
+- `spontaneous_factor` is per longitudinal mode of spacing v_g / 2 L, for grating lasers and amplifiers too. It goes as
+  1 / V: another length or width of a diode needs a new one.
+- `dataclasses.replace` keeps `resonator_loss`: recompute it with the length or the coupling.
+- An unpumped LogGain absorbs its `slope`, a TabulatedGain its tangent at the lowest density: rough far below
+  transparency, which matters for long unpumped parts.
+- Gain and recombination tables must reach well beyond the threshold density: the turn-on overshoots it, and a density
+  that leaves the tables during a run raises.
 
 ## Self-tests
-- `laser.selftests` holds `check_laser_*(checks)`, which take the SubChecks object itself; the SelfTestCases (laser_*)
-  live in `model.selftests_analytic`. Tolerances and their reasons: constants at the top of `selftests.py`.
+- `check_laser_*(checks)` take the SubChecks object itself, not its `add` as in rcwa, thin_film and quantum.

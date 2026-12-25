@@ -1,165 +1,124 @@
 # open_sol/materials — conventions & gotchas
 
-Sub file of the root `structure_conventions.md` (read that first). Library material data.
+Read the first two sections always, then the section of your kind of data (`grep '^#'`). Root rules:
+`structure_conventions.md`. The library is data: one file per entry, `REGISTRY` in `__init__`, the record types and the
+rules they enforce in `_base`.
 
-- `description` holds provenance, validity range and caveats, never values held in the property dicts / poles
-  (describe prints those), so a data fix needs no prose edit. Complex permittivities in descriptions use the
-  exp(+j omega t) sign (lossy: Im < 0). Values marked unverified there (or in `crystal_tensors.CRYSTALS`) are checked
-  against the cited source before anyone relies on their digits.
-- Library `optical` dicts hold 1.55 um values: a model at another wavelength overrides eps_r / sigma_e (or uses an
-  `nk_fit` entry where the material has an `nk_table`). Library Drude poles are optical (near-IR) fits, never far-IR /
-  DC ones (those underestimate the near-IR loss 2-3x; sigma_dc stays separate).
-- The one exception: an entry named for its wavelength (`water_532nm`, `germanium_4um`, `kdp_z_cut_1064nm`,
-  `zinc_germanium_phosphide_z_cut_4um`; the plain `germanium` holds the
-  absorbing 1.55 um data) holds its optical data at that wavelength (`ingaasp_gap_1100nm` / `_1300nm` name the GAP
-  wavelength of the alloy, not this: optical data at 1.55 um). Data for another wavelength or regime (GHz moduli of
-  water) goes into such a new entry, never into the plain one (`water`): existing models and examples read the plain
-  entry's values.
-- Low-frequency dielectric dispersion (electric_currents_ac only) is electrical-dict data: eps_dc / sigma_dc stay the
-  static values and the relaxation_* / drude_tau / eps_dc_loss / pole-table properties sit beside them (never the
-  em `poles`, which are optical fits). It goes into a regime entry (`water_microwave`), never the plain one: every
-  other potential type reads eps_dc as the static value and the transient type refuses the dispersion properties.
-- Ferroelectric hysteresis data (ferro_* in the electrical dict, `pzt_ferroelectric`) goes into its own entry, never
-  a plain dielectric one: every electric type but electric_currents_transient refuses a selected material with
-  ferro_ps, and eps_dc there is the background permittivity beside the hysteresis.
-- Formula-backed entries (`index_formulas.IndexFormula`: Sellmeier / custom n^2 with source and validity range,
-  refused outside it unless `index(wavelength, model_check)` overrides it): the optical value is `formula.permittivity(wavelength)` evaluated at import, never a typed
-  copy, and the entry joins `INDEX_FORMULAS` (materials `__init__`), which the self-test em_library_index_formulas
-  (physics/em/selftests_material_fit) checks against the entry and its table; a new coefficient set also gets an
-  independent reference index in `_INDEX_REFERENCES` there (catches transcription typos). Its `nk_table()` spans
-  exactly the validity range, so nk_fit refuses a fit range outside it. Coefficients not checked against the primary
-  source say so in the description (AlN, PMMA).
-- An undamped pole must have gamma exactly 0 (not a small one): only then do the frequency-domain solvers count it as
-  permittivity in subpixel smoothing and index couplings (`physics/em/undamped_poles.py`).
-- Dispersive entries (`dispersive.py`: `silicon_dispersive`, `silica_dispersive`, `silicon_nitride_dispersive`) stand
-  beside the plain ones, which keep their single 1.55 um index (existing models read it). Their poles are undamped
-  (Im eps exactly 0) and follow from the formula coefficients in closed form at import, never from a fit or typed
-  copies; the formula joins `DISPERSIVE_FORMULAS` (not `INDEX_FORMULAS`: eps_r is only the part under the poles) and
-  its `nk_table()` is the entry's table. `materials.selftests.check_dispersive_materials` (case
-  library_dispersive_materials) needs bounds and independent reference numbers for a new entry; its keys are the names
-  in `DISPERSIVE_FORMULAS`. Rules for the poles: eps_inf >= 1, every strength >= 0, no resonance in or next to the
-  transparent range (an undamped one rings in a broadband FDTD pulse), as few and as slow ultraviolet resonances as the
-  accuracy allows (they set the FDTD step limit), a term resonant far above the wavelengths as a Drude pole (as a
-  Lorentz pole its delta_eps enters the static index of the mesh checks).
-- Poles are isotropic, so a uniaxial material (lithium niobate, AlN, sapphire, ...) cannot get a dispersive entry:
-  n_o and n_e disperse differently. Its models set the index of their wavelength.
-- Absorbing table entries (`germanium`, `in53_ga47_as`): the optical dict is `NkTable.optical(REFERENCE_WAVELENGTH)`
-  evaluated at import (eps_r = n^2 - k^2, sigma_e = 2 n k omega eps0, linear between rows), never a typed copy; a table
-  holds the source's rows unchanged (rows known to be unphysical are left out, with the reason at the table).
-- Semiconductors on InP (`indium_phosphide`, `in53_ga47_as`, `ingaasp_*`): every electron_affinity comes from
-  `ingaasp.lattice_matched_affinity` (InP's plus 0.39 of the gap difference, Forrest 1984), so band_edges gets the
-  measured offsets; never a tabulated affinity of the alloy. The affinities of other families (Ge, GaAs, Si) are
-  vacuum-level values: a junction across families has Anderson-rule offsets, a rough estimate only.
-- drift_diffusion reads Auger coefficients, saturation velocities and doping-mobility parameters from features, not
-  from materials: an entry states them in its description. Lifetimes stay unset (device-specific).
-- Temperature-law coefficients (`varshni_a` / `_b`, `mobility_n_exponent` / `_p_exponent`; drift_diffusion
-  temperature_laws) sit in the electrical dict of Si, Ge, GaAs and InP. The InGaAs(P) entries have none (no source
-  found): the run refuses them until the user sets all four; never fill them with another alloy's.
-- Uniaxial entries (optic axis along z: `*_z_cut`, eps_r = n_o^2, eps_zz = n_e^2) carry no nk_table: nk_fit drops the
-  whole library optical dict, eps_zz included, so a table would silently make them isotropic.
-- A thermal dict always holds k, rho and cp_ together (or there is none): a material without k does not conduct in
-  heat, which a partial dict would hide. Mechanical: youngs_modulus with poisson_ratio. Leave a property out rather
-  than guess it (the description says what is missing). Where k or cp has no source, alpha and rho stand in the
-  mechanical dict (`underfill_capillary`, `polysilicon`, `fr4_board_*`): all dicts merge into one.
-- `film` dict: `alpha_vdw` [m^5/s^2] of a solid (helium-4 film on it: mu = -alpha_vdw / h^3 per mass) and
-  `surface_tension` [N/m] of a liquid. Conventions differ between papers (K layers^3, K Angstrom^3, Hamaker constant):
-  the conversions stand in `silica.py`; convert before entering a number. An entry derived from another passes the
-  dict on (dispersive, doped). Solids without a sourced value (gold, sapphire, MgF2, nitride) have none.
-- `helium_4` holds the bulk liquid at 1 K and no thermal dict (no conductivity exists): its temperature-dependent data
-  are the functions of `physics/superfluid/helium_data.py` (0-2.17 K); a change there must keep the entry in step (case
-  library_film_data, `materials.selftests.check_film_data`, which imports that module inside the function).
-- Thermal data of the solids are room-temperature values: near 1 K k and cp are wrong by orders of magnitude. Laws for
-  low temperature go into `cryogenic_solids.py` as functions with a range (used through a `heat_T` expression or a
-  number of the user), never into the plain entries.
-- Package polymers and solders scatter by product and process: an entry is one named product or data set at one stated
-  condition, never a mean of a class, and its description says so. E(T) is a `heat_T` expression in the description
-  for the user to write, not a property. An assumed value (a typical Poisson ratio) or one quoted from memory is
-  marked as such in the description.
-- Strengths (`Material.strength`: `StrengthData` = yield / tensile / compressive [Pa] of one source with condition,
-  uncertainty and reference, all required) are never a model property: only a safety_factor feature with strength
-  'material' reads them, so an entry can gain them without changing a model. Tensile of a brittle film = its mean
-  fracture stress in one test. Laws beyond the strengths (creep, viscoplasticity) do not belong in this record.
+## Every entry
+- `description` holds provenance, validity range and caveats, never values that stand in the dicts or poles, so that a
+  corrected value needs no edit of the text. Permittivities in it use exp(+j omega t) (lossy: Im < 0).
+- Values marked as unverified (in a description or in `crystal_tensors.CRYSTALS`) are checked against the cited source
+  before anyone relies on their digits. An assumed value or one quoted from memory is marked as such.
+- Leave a property out rather than guess it, and say in the description what is missing. No mean over a class: package
+  polymers and solders are one named product or data set at one stated condition.
+- Existing models read the plain entry. Data for another wavelength, frequency range or temperature goes into an entry
+  of its own (`water_532nm`, `water_microwave`, `germanium_4um`), never into the plain one.
+- A thermal dict holds k, rho and cp_ together or does not exist: without k a material does not conduct in heat, and a
+  partial dict would hide that. Where k or cp has no source, rho and alpha stand in the mechanical dict.
+- youngs_modulus stands with poisson_ratio. The self-test library_elastic_data checks both rules for every entry.
+- A law of temperature is a `heat_T` expression in the description for the user to write (conductivity, E(T)), not a
+  property. Exceptions with properties of their own: the laws of drift_diffusion and the Curie data of magnets.
+- Room-temperature k and cp are wrong by orders of magnitude near 1 K. Low-temperature laws are functions with a range
+  in `cryogenic_solids.py`, never in the plain entries.
+
+## How the data reach a model (`effective_material_data`)
+- One merged dict holds the data for every physics, precedence library < crystal < properties of the user. The builder
+  ignores names that no physics of the model reads, and validation warns only for those set by the user.
+- Definition code never loops over `effective_material_data` itself. It takes `definition_helpers.merged_materials`
+  (validate callbacks), `spec_merged_materials` (estimators), `selected_material_data` or `selected_material_sets`: they
+  list a material that does not resolve as None, and each caller decides what it may be.
+- Merged properties hold tables (lists of rows) beside floats: a new reader handles both.
+- Properties that only a coupling reads (`seebeck`, `curie_temperature`, `pi_11` / `pi_12` / `pi_44`, `gauge_factor`)
+  allocate their arrays there, so adding one to an entry changes no other model.
+- `nonlinear` and `strength` are never model properties: only a feature that asks for 'material' reads them.
+
+## Optical data (index_formulas.py, nk_data.py, dispersive.py)
+- An `optical` dict holds the values at 1.55 um, or at the wavelength in the name of the entry. `ingaasp_gap_1100nm` and
+  `_1300nm` name the wavelength of the gap, their data hold at 1.55 um. A model at another wavelength sets eps_r /
+  sigma_e itself or uses an `nk_fit`.
+- Library Drude poles are near-infrared fits, never far-infrared or DC ones, which underestimate the near-infrared loss
+  2 to 3 times. sigma_dc stays separate.
+- An optical value is computed at import from its formula (`formula.permittivity`) or table (`NkTable.optical`), never
+  typed. The entry joins `INDEX_FORMULAS`, and a new set of coefficients gets an independent reference index in
+  `_INDEX_REFERENCES` of physics/em/selftests_material_fit, which catches a wrong digit.
+- A table holds the rows of its source unchanged. Rows known to be unphysical are left out, with the reason at the
+  table.
+- Uniaxial entries (`*_z_cut`, eps_zz = n_e^2) carry no nk_table: nk_fit drops the whole optical dict, so a table would
+  make them isotropic without a word. Poles are isotropic too, so they get no dispersive entry either.
+- An undamped pole has gamma exactly 0: only then do the frequency-domain solvers count it as permittivity in subpixel
+  smoothing and index couplings (`physics/em/undamped_poles.py`).
+- A dispersive entry stands beside the plain one, joins `DISPERSIVE_FORMULAS` (not `INDEX_FORMULAS`: its eps_r is only
+  the part under the poles), and gets bounds and reference numbers in `materials.selftests`. The rules for its poles are
+  in the header of `dispersive.py`.
+
+## Nonlinear data and strengths
+- Each record holds one source at one wavelength or condition, with uncertainty and reference, never a mean of sources.
+- `optic_axis` is set exactly when the optical dict is uniaxial, `half_gap_wavelength` when it is a direct-gap
+  semiconductor: data from one side of the two-photon edge are then refused on the other.
+- Signs of d follow the class form of `physics.nlfd.tensors.CRYSTAL_CLASSES`. A sign the source did not measure is said
+  in `uncertainty`. nlfd_library_data checks every entry.
+- The tensile strength of a brittle film is its mean fracture stress in one test. Creep and viscoplasticity do not
+  belong in `StrengthData`.
+
+## Crystals (crystal_tensors.py: conventions in its header)
+- A 3D model needs `'plane': 'full'` written out, the default is 'sagittal' (2D).
+- 'full' sets the Pockels rows by field group and the optical off-diagonals only when they are non-zero, because a set
+  property allocates the arrays of its group.
+- `materials/__init__` detects crystal entries itself and imports crystal_tensors only to expand one, so that an edit
+  there reruns only the self-tests of crystal models. Keep it so.
+- A new class needs its names in the four `_*_NAMES` dicts, its branches in the `*_voigt` functions and its generators
+  in `coupling.selftests_piezo._CLASS_OPERATIONS`. A new crystal needs a label in
+  `app_state.material_form.CRYSTAL_LABELS`.
+- Crystals without piezoelectricity use class 'm-3m'. Cubic wafers with x along <110>: euler_deg (45, 0, 0) for (100),
+  (45, 54.7356, 0) for (111).
+- An entry whose isotropic constants are the Hill average of a crystal joins `_AVERAGED` in `materials.selftests`.
 - Orthotropic laminates hold the c_ij of one orientation, derived in code from the engineering constants (`fr4._board`),
-  one entry per thickness axis (`fr4_board_z` / `_y`).
-- `library_elastic_data` (`materials.selftests.check_elastic_and_strength_data`) checks every crystal and entry; a new
-  entry with the Hill average of a crystal joins `_AVERAGED`.
-- A library material carries data for every physics in one merged dict (`model_properties`; crystal and nk_fit
-  entries expanded by `effective_material_data`, precedence library < crystal < user properties): the builder ignores
-  names no physics of the model reads, and validation warns only for user-set ones, never library-merged or
-  crystal-expanded ones. Definition code reading the merged data goes through `definition_helpers.merged_materials`
-  (validate callbacks, kept on the context) / `spec_merged_materials` (estimators) / `selected_material_data` /
-  `selected_material_sets` (the builder's merge; one except policy, `MATERIAL_MERGE_ERRORS`: an unresolved material
-  is listed with None, reported at the material, and each caller decides what it may be), never its own
-  `effective_material_data` loop.
-- Nonlinear optical data (`Material.nonlinear`: `NonlinearData` of `SecondOrderData` = class and d_il, `ThirdOrderData`
-  = n2, tpa_beta, `RamanData` = a glass's fraction and times or a crystal's gain and line) are never a
-  model property: only a medium that asks for 'material' reads them
-  (`physics/em/library_nonlinear`), so an entry can gain them without changing a model. Each holds one source at one
-  wavelength with its uncertainty and reference (required), never a mean of sources; no data rather than a guess. An
-  entry gets `optic_axis` exactly when its optical dict is uniaxial, `half_gap_wavelength` when it is a direct-gap
-  semiconductor (data on one side of the two-photon edge are refused on the other). d signs follow the class form of
-  `physics.nlfd.tensors.CRYSTAL_CLASSES`; a sign the source did not measure is said in `uncertainty`. nlfd_library_data
-  checks every entry (class, sizes, index, optic axis): no registration.
-- Crystal entries: conventions (Voigt, Nye optics, SAW Euler angles, model axes per plane) in the `crystal_tensors`
-  header comment; a 3D model needs `'plane': 'full'` written out, 2D defaults to 'sagittal' (validation
-  `_check_crystal_entries`). 'full' sets the Pockels rows 1-3 by field column group (`FULL_POCKELS_PROPERTIES`: x / y,
-  z), each only when non-zero, since a set property allocates its group's arrays; likewise the optical off-diagonals
-  of the optional key `refractive_index` (user-given principal indices at the model wavelength; without it an entry
-  sets no optical index). `materials/__init__` detects crystal
-  entries itself and imports crystal_tensors only to expand one, so a crystal_tensors edit reruns only crystal-model
-  selftests (root "Selftest reuse and shared code").
-- Crystal entries serve non-piezoelectric crystals too (class 'm-3m': silicon, germanium; piezo entries written as 0).
-  A new class needs its names in the four `_*_NAMES` dicts, its branches in the `*_voigt` functions and its generators
-  in `coupling.selftests_piezo._CLASS_OPERATIONS`; a new crystal a label in `app_state.material_form.CRYSTAL_LABELS`.
-  Cubic wafers with x along <110>: euler_deg (45, 0, 0) for (100), (45, 54.7356, 0) for (111).
-- Tabulated curves (`Material.tables`, {`TABLE_KINDS` key: `MaterialTable`}, built with `MaterialTable.of_kind`):
-  a kind fixes the axes, units, interpolation / extrapolation (what its consumer implements: a table cannot declare
-  another) and the model property its rows feed; `model_properties()` puts the rows there ('B-H' -> `bh_curve`
-  [[H, B], ...]), so the library merge carries them to every physics like a user-set table (a set property replaces
-  the library rows; None keeps them). Consumers of `model_properties()` / merged properties meet lists beside
-  floats (placeholders, describe, finite checks). The kind's property name is a literal in `_base` (materials imports
-  no physics.magnetic): a rename of `BH_CURVE_PROPERTY` edits both. A new kind adds its TABLE_KINDS entry, its rules to
-  `TABLE_INTERPOLATIONS` / `TABLE_EXTRAPOLATIONS` only when its consumer implements them, and the consumer's warning
-  or refusal for types that read the material but ignore the curve.
-- Table opt-outs: each kind names a bool `opt_out_property` (B-H: `use_library_curve`, a literal both here and in
-  `physics.magnetic.materials.USE_LIBRARY_CURVE_PROPERTY`); False drops the library rows in the merge
-  (`TABLE_OPT_OUTS`, `dropped_library_tables`, `library_properties`), and the directive itself never reaches merged
-  properties, so consumers only see the table missing (no consumer tests the flag). It is a 'bool' material Param
-  without expands_to (the schema allows exactly 'table' and 'bool' without one) declared by every type that reads or
-  warns about the curve; the model layer may not import materials in schema, so a new bool material property must be
-  such an opt-out. Merge sites that bypass `effective_material_data` (`Simulation.add_material` with a Material
-  object, GUI placeholders) go through `library_properties`. Validation warns for an opt-out without that library
-  table; the magnetic messages point at it through `definition_magnets.library_curve_note`.
-- A library entry with a B-H table keeps its mu_dc (initial permeability, in the `magnetic` dict: within 2 % of the
-  secant of the first table row; the linear types and AC 'none' use it) and no saturation_polarization (validation
-  refuses both curves in one material); magnetostatics warns about mu_dc beside a bh_curve only when the user set it.
-  B-H tables of library entries start at (0, 0), stay 10-25 rows, rise with every segment slope >= mu0 (magnetisation
-  never decreasing) and end where the slope is <= 1.5 mu0 (the solver extrapolates with mu0 beyond the last row);
-  their reference says 'typical datasheet values, representative' (no measured product curves) and states the
-  saturation polarisation as 'saturation polarisation ~<J> T', within 2 % of B_n - mu0 H_n of the last row. The
-  self-test magnetic_library_bh_curves (`physics/magnetic/selftests_library_curves.py`, no run) checks every entry
-  with a 'B-H' table against these rules, the model's bh_curve rules and the solvers' curve / energy functions: a new
-  entry needs no registration. The GUI property forms (both) show a library table as
-  'N-row table  (library)' before the columns (`app_state.material_form.table_placeholder`) and a bool directive as a
-  check box showing its default when unset (`bool_property_value`).
-- `seebeck` (electrical dict, V/K) is read only with heat_currents_seebeck (its array is allocated by the coupling),
-  so adding it to an entry changes no other model.
-- The library has no temperature coefficient of conductivity: conductor entries state theirs in the description as a
-  sigma_dc(heat_T) expression for the user to write (the magnets' remanence / coercivity coefficients are Curie-law
-  properties, below).
-- `curie_temperature` (magnetic dict, K) of the soft steels / ferrites is read only with heat_magnetic_curie (its
-  arrays are allocated by the coupling); the values are typical, unverified (the description says so). The
-  H-formulation types and magnetostrictive_vibration warn for it (no Curie law there); curie_temperature 0 on the
-  material is the opt-out.
-- Permanent magnets (`ndfeb_n42`, `smco_2_17`) hold no remanence: remanence_x / _y carry the model's direction, so a
-  library value would add silently to a user's other component; B_r stands in the description and the model sets
-  both components. They do hold magnet_coercivity (the nonlinear magnet law), so a model selecting one without a
-  remanence fails the magnet-law check (loudly, by design), and tensor-mesh magnetostatics / the periodic steady state
-  refuse it: their messages name the library value and its opt-out, magnet_coercivity 0 on the material
-  (`definition_magnets.library_magnet_note`). The magnetic types without the law warn instead (the magnet runs
-  linear there; `PhysicsType.ignored_material_properties`, model validate `check_materials`). Their sigma_dc makes the magnet an eddy-current region in the AC /
-  transient types. The Curie data (curie_temperature, remanence_ / coercivity_temperature_coefficient) sit in the
-  magnetic dict like the soft magnets'.
-- `pi_11` / `pi_12` / `pi_44` (cube axes, 1/Pa) and `gauge_factor` (electrical dict) are read only with
-  solid_currents_piezoresistive (arrays allocated by the coupling): `silicon_p_doped` / `silicon_n_doped` carry them;
-  the plain `silicon` entry (intrinsic, no sigma_dc) does not, since the coefficients depend on the doping type.
+  one entry per thickness axis.
+
+## Electrical data
+- eps_dc and sigma_dc are the static values: every potential type but electric_currents_ac reads them so. Dispersion at
+  low frequency (relaxation_*, drude_tau ...) stands beside them in a regime entry, never in the optical `poles`; the
+  transient type refuses it.
+- Ferroelectric data (ferro_*) go into an entry of their own: every electric type but electric_currents_transient
+  refuses a material with ferro_ps. Its eps_dc is the background beside the hysteresis.
+- Semiconductors on InP take electron_affinity from `ingaasp.lattice_matched_affinity`, so that band_edges gets the
+  measured offsets, never a tabulated affinity. Ge, GaAs and Si hold vacuum-level values: a junction across families has
+  Anderson-rule offsets, a rough estimate only.
+- drift_diffusion reads Auger coefficients, saturation velocities and doping mobilities from features: an entry states
+  them in its description. Lifetimes stay unset (specific to a device).
+- The InGaAs(P) entries have no coefficients of the temperature laws (`varshni_*`, `mobility_*_exponent`), because no
+  source was found, and the run refuses them: never fill in those of another alloy.
+- The plain `silicon` has no piezoresistive coefficients, because they depend on the doping: `silicon_p_doped` /
+  `silicon_n_doped` hold them.
+
+## Films and helium
+- `alpha_vdw` [m^5/s^2]: mu = -alpha_vdw / h^3 per mass. Papers use other conventions (K layers^3, K Angstrom^3, Hamaker
+  constant): convert first, as in `silica.py`. An entry derived from another passes its film dict on.
+- `helium_4` is the liquid at 1 K, without a thermal dict because no conductivity exists. Its temperature laws are in
+  `physics/superfluid/helium_data.py`: a change there keeps the entry in step (case library_film_data).
+
+## Tables and their opt-outs (`_base.TABLE_KINDS`)
+- A kind fixes axes, units, the rule of its consumer and the model property its rows feed. A new interpolation or
+  extrapolation joins `TABLE_INTERPOLATIONS` / `TABLE_EXTRAPOLATIONS` only when the consumer implements it.
+- A type that reads the material but ignores the curve warns or refuses.
+- Two names are literals here and in `physics.magnetic.materials`, because this package does not import that one:
+  `bh_curve` (`BH_CURVE_PROPERTY`) and `use_library_curve` (`USE_LIBRARY_CURVE_PROPERTY`). A rename edits both.
+- An opt-out set to False drops the rows in the merge and never reaches merged properties: no consumer tests the flag,
+  it only sees the table missing. Code that takes a Material past `effective_material_data` uses `library_properties`.
+- The opt-out is a 'bool' Param without expands_to, declared by every type that reads or warns about the curve. The
+  schema allows that for such opt-outs only.
+
+## Magnetic entries
+- An entry with a B-H table keeps its mu_dc, about the secant of the first table row (within 2 %): the linear types and
+  AC without a curve use it. It has no saturation_polarization, because validation refuses both in one material.
+- B-H tables start at (0, 0), have 10 to 25 rows, rise with a slope of at least mu0 and end at 1.5 mu0 or less, because
+  the solver goes on with mu0 beyond the last row. The reference says 'typical datasheet values, representative' and
+  'saturation polarisation ~<J> T' in these words: magnetic_library_bh_curves parses the number and checks every entry
+  with a table, without registration.
+- Permanent magnets hold no remanence. remanence_x / _y carry the direction of the model, so a library value would add
+  silently to the other component of the user: B_r stands in the description.
+- They do hold magnet_coercivity, so a model without a remanence fails the check of the magnet law on purpose. Types
+  without that law refuse or warn (`definition_magnets.library_magnet_note`); magnet_coercivity 0 is the opt-out.
+- The sigma_dc of a magnet makes it an eddy-current region in the AC and transient types.
+- `curie_temperature` 0 on the material is the opt-out of the Curie law; the values of steels and ferrites are typical
+  and unverified.
