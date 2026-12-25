@@ -26,6 +26,7 @@ _STYLE = {
     'flux_color': '#FF8800',
     'mode_color': '#00A0A0',
     'nf2ff_color': '#AA44FF',
+    'beam_color': '#D6007A',
     'pec_color': '#808080',
     'conductor_color': '#2266CC',
     'material_cmap': 'YlOrBr',
@@ -49,6 +50,8 @@ _EM_BC_STYLE = {
 }
 
 _AXIS_STYLE = ('#666666', 0.25, 'Axis')   # x_lo of a body of revolution, whatever its boundary setting
+_SPHERE_FACE_STYLE = {'centre': ('#666666', 0.25, 'Centre'), 'radiation': ('#333333', 0.25, 'Open (radiation)'),
+                      'pec': _EM_BC_STYLE['pec'], 'pmc': _EM_BC_STYLE['pmc']}
 
 # Annotation kind -> Line2D legend style (dict order = legend order).
 _LEGEND_STYLES = {
@@ -56,7 +59,9 @@ _LEGEND_STYLES = {
                    label='Point source'),
     'line_source': dict(color=_STYLE['source_color'], linestyle='--', linewidth=1.5, label='Line source'),
     'mode_source': dict(color=_STYLE['source_color'], linestyle='--', linewidth=3.0, label='Mode source'),
-    'focused_beam': dict(color=_STYLE['source_color'], linestyle='--', linewidth=3.0, label='Focused beam'),
+    'focused_beam': dict(color=_STYLE['beam_color'], linewidth=3.0, marker='x', markersize=7, markeredgewidth=1.5,
+                         label='Focused beam, focus (x)'),
+    'plane_wave': dict(color=_STYLE['source_color'], marker='<', markersize=6, linewidth=1.5, label='Plane wave'),
     'tfsf': dict(color=_STYLE['source_color'], linestyle='-.', linewidth=1.5, label='TFSF box'),
     'probe': dict(marker='o', color='w', markerfacecolor=_STYLE['probe_color'], markersize=6, label='Probe'),
     'flux': dict(color=_STYLE['flux_color'], linewidth=2.5, label='Flux monitor'),
@@ -64,6 +69,9 @@ _LEGEND_STYLES = {
     'dft': dict(color=_STYLE['dft_color'], linestyle=':', linewidth=1.5, label='DFT monitor'),
     'nf2ff': dict(color=_STYLE['nf2ff_color'], linestyle=':', linewidth=1.5, label='NF2FF box'),
     'force': dict(color=_STYLE['flux_color'], linestyle=':', linewidth=1.5, label='Force box'),
+    'periodic': dict(color=_STYLE['nf2ff_color'], linestyle=':', linewidth=1.5, label='Periodic block (drawn once)'),
+    'length_sweep': dict(color=_STYLE['dft_color'], linestyle=':', linewidth=1.5, label='Length sweep'),
+    'bend': dict(color=_STYLE['flux_color'], linestyle=':', linewidth=1.5, label='Bend (drawn straight)'),
     'pec': dict(marker='s', color='w', markerfacecolor=_STYLE['pec_color'], markersize=8, label='PEC'),
     'conductor': dict(color=_STYLE['conductor_color'], linestyle='--', linewidth=1.0, label='σ_e > 0'),
 }
@@ -261,11 +269,18 @@ def _blank(ax, message, fontsize=9):
 
 
 def _legend(ax, kinds):
-    """Legend for the annotation kinds drawn on `ax` (nothing when empty)."""
+    """Legend below `ax` for the annotation kinds drawn on it (nothing when empty)."""
     from matplotlib.lines import Line2D
     handles = [Line2D([0], [0], **style) for kind, style in _LEGEND_STYLES.items() if kind in kinds]
     if handles:
-        ax.legend(handles=handles, loc='upper right', fontsize=7, framealpha=0.8, edgecolor='gray')
+        ax.legend(handles=handles, loc='upper center', bbox_to_anchor=(0.5, 0.0), borderaxespad=5.5,
+                  ncol=min(len(handles), 4), fontsize=7, edgecolor='gray')
+
+
+def _halo():
+    """Path effects of small texts: a white rim keeps them readable on dark materials."""
+    from matplotlib.patheffects import withStroke
+    return [withStroke(linewidth=1.5, foreground='white')]
 
 
 def _draw_box(ax, box, color, linestyle):
@@ -273,6 +288,31 @@ def _draw_box(ax, box, color, linestyle):
     x0, y0, width, height = box
     ax.add_patch(patches.Rectangle((x0, y0), width, height, linewidth=1.5, edgecolor=color,
                                    facecolor='none', linestyle=linestyle, alpha=0.8, zorder=9))
+
+
+def _draw_focused_beam(ax, frame, source, xs, ys):
+    """Launch line (xs, ys), its direction (arrow), the focus (x) and thin lines from it to the ends of the line (no
+    beam outline: its width there is not known before a solve)."""
+    color = _LEGEND_STYLES['focused_beam']['color']
+    ax.plot(xs, ys, color=color, linewidth=3.0, alpha=0.8, zorder=9)
+    x_focus, y_focus = (value / frame.scale for value in source.focus)
+    for x, y in zip(xs, ys):
+        ax.plot((x, x_focus), (y, y_focus), color=color, linewidth=0.7, alpha=0.8, zorder=9)
+    x0, x1, y0, y1 = frame.scaled_extent()
+    if x0 <= x_focus <= x1 and y0 <= y_focus <= y1:   # whole also on the axis of a body of revolution
+        ax.plot(x_focus, y_focus, 'x', color=color, markersize=8, markeredgewidth=1.8, zorder=12, clip_on=False)
+    length = 0.07 * max(x1 - x0, y1 - y0) * {'positive': 1.0, 'negative': -1.0}[source.direction]
+    x, y = 0.5 * sum(xs), 0.5 * sum(ys)
+    tip = (x, y + length) if source.axis == 'x' else (x + length, y)
+    ax.annotate('', tip, (x, y), arrowprops=dict(arrowstyle='-|>', color=color, linewidth=1.8, shrinkA=0, shrinkB=0),
+                zorder=10)
+
+
+def _draw_tag(ax, x, y, text, color, offset=(4, 4)):
+    """Small text beside an annotation (nothing for '')."""
+    if text:
+        ax.annotate(text, (x, y), color=color, fontsize=6, xytext=offset, textcoords='offset points', zorder=11,
+                    path_effects=_halo())
 
 
 def _contour_levels(values, max_levels=12, min_gap_fraction=0.02):
@@ -555,10 +595,22 @@ def _field_map_figure(values, extent, info, title, x_edges, y_edges, vmax, trian
     return fig
 
 
+def drawn_em_classes() -> tuple:
+    """Every EM physics class on a 2D tensor mesh, which the Visualizer annotates (_em_solvers)."""
+    from ..physics.em import EMPhysics, FDFDPhysics, ModePhysics
+    from ..physics.em.solvers.fdfd_bor import BORPhysics
+    from ..physics.em.solvers.fdfd_conical import ConicalPhysics
+    from ..physics.em.solvers.fdfd_sphere import SpherePhysics
+    from ..physics.em.solvers.fdtd_bor import BORFDTDPhysics
+    from ..physics.eme.solver import EMEPhysics
+    from ..physics.nlfd.solver import NonlinearHarmonicPhysics
+    return (EMPhysics, FDFDPhysics, ModePhysics, BORPhysics, BORFDTDPhysics, ConicalPhysics, SpherePhysics,
+            EMEPhysics, NonlinearHarmonicPhysics)
+
+
 class Visualizer:
-    """Matplotlib plots of a Simulation from sim.domain, sim.physics and each solver's renderer(); EM physics are FDTD
-    EMPhysics and FDFDPhysics, or body-of-revolution ones. Holds sim weakly (no sim <-> sim.viz cycle
-    keeping a dropped Simulation's GPU arrays)."""
+    """Matplotlib plots of a Simulation from sim.domain, sim.physics and each solver's renderer(); EM physics:
+    drawn_em_classes. Holds sim weakly (no sim <-> sim.viz cycle keeping a dropped Simulation's GPU arrays)."""
 
     def __init__(self, sim):
         self._sim_ref = weakref.ref(sim)
@@ -691,10 +743,10 @@ class Visualizer:
         return probes
 
     def _harmonic_probes(self):
-        """Every FDFD HarmonicProbe / CentrePhasorProbe (one phasor per solved wavelength, no time series): drawn,
-        never plotted here."""
+        """[(FDFD HarmonicProbe / CentrePhasorProbe, harmonic channel or '')] (one phasor per solved wavelength, no time
+        series): drawn, never plotted here."""
         from ..physics.em.fdfd_monitors import CentrePhasorProbe, HarmonicProbe
-        return [monitor for solver in self.sim.physics.values() for monitor in getattr(solver, 'monitors', ())
+        return [(monitor, channel) for monitor, channel in self._em_items('monitors')
                 if isinstance(monitor, (HarmonicProbe, CentrePhasorProbe))]
 
     def _probe_result(self, probe):
@@ -718,13 +770,30 @@ class Visualizer:
         return next((s for s in self.sim.physics.values() if isinstance(s, PotentialPhysics)), None)
 
     def _em_solvers(self):
-        """Every attached EM physics, FDTD EMPhysics, FDFDPhysics (both polarisations), ModePhysics and the bodies of
-        revolution BORPhysics / BORFDTDPhysics, in attachment order."""
-        from ..physics.em import EMPhysics, FDFDPhysics, ModePhysics
-        from ..physics.em.solvers.fdfd_bor import BORPhysics
-        from ..physics.em.solvers.fdtd_bor import BORFDTDPhysics
-        return [solver for solver in self.sim.physics.values()
-                if isinstance(solver, (EMPhysics, FDFDPhysics, ModePhysics, BORPhysics, BORFDTDPhysics))]
+        """Every attached EM physics (drawn_em_classes) in attachment order; a nonlinear one gives the FDFDPhysics of
+        its harmonic channels, which hold its sources, monitors and PEC cells."""
+        from ..physics.nlfd.solver import NonlinearHarmonicPhysics
+        classes = drawn_em_classes()
+        solvers = []
+        for solver in self.sim.physics.values():
+            if isinstance(solver, NonlinearHarmonicPhysics):
+                solvers.extend(solver.channel_physics)
+            elif isinstance(solver, classes):
+                solvers.append(solver)
+        return solvers
+
+    def _em_items(self, attribute):
+        """[(item, name of its harmonic channel or '')] of the 'sources' or 'monitors' of every EM physics."""
+        from ..physics.nlfd.solver import NonlinearHarmonicPhysics
+        channels = {id(channel_physics): channel.name for solver in self.sim.physics.values()
+                    if isinstance(solver, NonlinearHarmonicPhysics)
+                    for channel, channel_physics in zip(solver.channels, solver.channel_physics)}
+        return [(item, channels.get(id(em), '')) for em in self._em_solvers() for item in getattr(em, attribute)]
+
+    def _sphere(self):
+        """The attached SpherePhysics, or None."""
+        from ..physics.em.solvers.fdfd_sphere import SpherePhysics
+        return next((s for s in self.sim.physics.values() if isinstance(s, SpherePhysics)), None)
 
     @staticmethod
     def _reads_eps_r(em_solvers):
@@ -734,10 +803,10 @@ class Visualizer:
     # ------------------------------------------------------------ annotations
 
     def _annotate_sources(self, ax, frame):
-        """Draw the sources of every EM physics (FDTD and FDFD phasor sources alike) at their physical positions;
-        return the legend kinds drawn."""
-        em_solvers = self._em_solvers()
-        if not em_solvers:
+        """Draw the sources of every EM physics (FDTD and FDFD phasor sources alike) at their physical positions, with
+        the name of their harmonic channel; return the legend kinds drawn."""
+        sources = self._em_items('sources')
+        if not sources:
             return set()
         from ..core.sources import PointSource, LineSource
         from ..physics.em.bor_focused_beam import BORFocusedBeam
@@ -748,45 +817,55 @@ class Visualizer:
         from ..physics.em.fdtd_bor_ports import BORFDTDModeSource
         from ..physics.em.mode_ports import ModeSource
         from ..physics.em.solvers.fdfd_bor import BORPointCurrent
+        from ..physics.em.solvers.fdfd_conical import ConicalLineCurrent, ConicalPointCurrent
         from ..physics.em.solvers.fdtd_bor import BORCurrentSource
         from ..physics.em.sources import TFSFSource, TFSFSourceHz
+        from ..physics.nlfd.sources import KerrOperatorTerm, NonlinearPolarizationPhasor
         color = _STYLE['source_color']
         kinds = set()
-        for source in (source for em in em_solvers for source in em.sources):
+        for source, channel in sources:
+            if isinstance(source, (NonlinearPolarizationPhasor, KerrOperatorTerm)):
+                continue   # the polarisation of the nonlinear media: no line or box
             if isinstance(source, (PointSource, PointCurrentPhasor, MagneticCurrentPhasor, ElectricDipolePhasor,
-                                   BORPointCurrent, BORCurrentSource)):
+                                   BORPointCurrent, BORCurrentSource, ConicalPointCurrent)):
                 x, y = frame.point(source.ix, source.iy)
                 ax.plot(x, y, '*', color=color, markersize=12, markeredgecolor='white', markeredgewidth=0.5,
                         zorder=10)
-                ax.annotate('src', (x, y), color=color, fontsize=7, fontweight='bold', xytext=(4, 4),
-                            textcoords='offset points')
+                ax.annotate(f'src {channel}'.rstrip(), (x, y), color=color, fontsize=7, fontweight='bold',
+                            xytext=(4, 4), textcoords='offset points')
                 kinds.add('source')
-            elif isinstance(source, (LineSource, SheetCurrentPhasor)):
+            elif isinstance(source, (LineSource, SheetCurrentPhasor, ConicalLineCurrent)):
                 # H_z tangential sheet currents (hi_face) sit on the hi face of the line cell.
                 xs, ys = frame.segment(source.axis, source.position, source.span,
                                        hi_face=getattr(source, 'hi_face', False))
                 ax.plot(xs, ys, color=color, linewidth=1.5, linestyle='--', alpha=0.8, zorder=9)
+                _draw_tag(ax, xs[1], ys[1], channel, color)
                 kinds.add('line_source')
             elif isinstance(source, (TFSFSource, TFSFSourceHz, PlaneWavePhasor)):
                 # Total-field E_z / H_z cells: [x0, x1) x [y0, y1) (half-open).
-                _draw_box(ax, frame.box(source.x0, source.x1, source.y0, source.y1), color, '-.')
+                box = frame.box(source.x0, source.x1, source.y0, source.y1)
+                _draw_box(ax, box, color, '-.')
+                _draw_tag(ax, *box[:2], channel, color)
                 kinds.add('tfsf')
-            elif isinstance(source, (ModeSource, ModeSourcePhasor, FocusedBeamPhasor, BORFocusedBeam, BORModeSource,
-                                     BORFDTDModeSource)):
-                # One-sided TFSF lines (mode sources, focused beams): through the line-cell centres over the span
+            elif isinstance(source, (FocusedBeamPhasor, BORFocusedBeam)):
+                _draw_focused_beam(ax, frame, source, *frame.segment(source.axis, source.position, source.span))
+                kinds.add('focused_beam')
+            elif isinstance(source, (ModeSource, ModeSourcePhasor, BORModeSource, BORFDTDModeSource)):
+                # One-sided TFSF lines (as the focused beams): through the line-cell centres over the span
                 # (axis / position / span; clipped to the window when PML-extended).
                 xs, ys = frame.segment(source.axis, source.position, source.span)
                 ax.plot(xs, ys, color=color, linewidth=3.0, linestyle='--', alpha=0.8, zorder=9)
-                kinds.add('focused_beam' if isinstance(source, (FocusedBeamPhasor, BORFocusedBeam)) else 'mode_source')
+                _draw_tag(ax, xs[1], ys[1], channel, color)
+                kinds.add('mode_source')
             else:
                 raise TypeError(f"cannot annotate EM source of type {type(source).__name__}")
         return kinds
 
     def _annotate_monitors(self, ax, frame):
-        """Draw the flux (FDTD and FDFD) / DFT / NF2FF / mode / force monitors of every EM physics (probes:
-        _annotate_probes); return the legend kinds drawn."""
-        em_solvers = self._em_solvers()
-        if not em_solvers:
+        """Draw the flux (FDTD and FDFD) / DFT / NF2FF / mode / force monitors of every EM physics, with the name of
+        their harmonic channel (probes: _annotate_probes); return the legend kinds drawn."""
+        monitors = self._em_items('monitors')
+        if not monitors:
             return set()
         from ..core.monitors import FieldProbe
         from ..physics.em.bor_ports import BORModeMonitor
@@ -802,23 +881,31 @@ class Visualizer:
         from ..physics.em.resonance_budget import StoredEnergyMonitor
         from ..physics.em.roughness_loss import RoughnessLossMonitor
         from ..physics.em.solvers.fdfd_bor import BORFluxMonitor, BORForceMonitor, BORNearToFar
+        from ..physics.em.solvers.fdfd_conical import ConicalFluxMonitor
         from ..physics.em.solvers.fdtd_bor import BORFarFieldSpectrum, BORFluxSpectrum
         from ..physics.em.solvers.modes_2d import BendOverlapMonitor, ModeDispersionMonitor, ModeTableMonitor
+        from ..physics.eme.adjoint import EMEObjective
+        from ..physics.eme.solver import (EMELengthSweepMonitor, EMEPeriodicMonitor, EMEPortsMonitor,
+                                          EMESectionTableMonitor)
         no_geometry = (FieldProbe, HarmonicProbe, CentrePhasorProbe, ModeTableMonitor, ModeDispersionMonitor,
                        RingDispersionMonitor, BendOverlapMonitor, ShgOverlapMonitor, RoughnessLossMonitor,
-                       FibreCouplingMonitor, StoredEnergyMonitor)
+                       FibreCouplingMonitor, StoredEnergyMonitor, EMEPortsMonitor, EMESectionTableMonitor,
+                       EMEObjective, EMELengthSweepMonitor, EMEPeriodicMonitor)
         kinds = set()
-        for monitor in (monitor for em in em_solvers for monitor in em.monitors):
+        for monitor, channel in monitors:
             if isinstance(monitor, no_geometry):
-                continue   # probes: _annotate_probes; the others have no line or box (at most a cell mask)
+                # probes: _annotate_probes; eigenmode expansion: port faces (_em_face_styles) and _annotate_eme_ranges;
+                # the others have no line or box (at most a cell mask)
+                continue
             if isinstance(monitor, (FluxMonitor, HarmonicFluxMonitor)):
                 # Flux normal 'x' = line at fixed x spanning y; it measures the hi face of its line cell.
                 along = 'y' if monitor.normal == 'x' else 'x'
                 xs, ys = frame.segment(along, monitor.position, monitor.span, hi_face=True)
                 ax.plot(xs, ys, color=_STYLE['flux_color'], linewidth=2.5, alpha=0.9, zorder=9)
+                _draw_tag(ax, xs[1], ys[1], channel, _STYLE['flux_color'])
                 kinds.add('flux')
-            elif isinstance(monitor, (BORFluxMonitor, BORFluxSpectrum)):
-                along = 'y' if monitor.normal == 'r' else 'x'
+            elif isinstance(monitor, (BORFluxMonitor, BORFluxSpectrum, ConicalFluxMonitor)):
+                along = 'y' if monitor.normal in ('r', 'x') else 'x'
                 xs, ys = frame.segment(along, monitor.line_cell, monitor.span, hi_face=True)
                 ax.plot(xs, ys, color=_STYLE['flux_color'], linewidth=2.5, alpha=0.9, zorder=9)
                 kinds.add('flux')
@@ -835,35 +922,82 @@ class Visualizer:
                 # The sampled contour runs through the centres of columns x0, x1 and rows y0, y1 (x1 = cell(hi)+1).
                 box = frame.center_box(monitor.x0, monitor.x1, monitor.y0, monitor.y1)
                 _draw_box(ax, box, _STYLE['nf2ff_color'], ':')
+                _draw_tag(ax, *box[:2], channel, _STYLE['nf2ff_color'])
                 kinds.add('nf2ff')
             elif isinstance(monitor, (ModeMonitor, HarmonicModeMonitor, BORModeMonitor, BORFDTDModeMonitor)):
                 # Mode monitor axis = direction along the line; its transverse field sits on the hi face (normal).
                 xs, ys = frame.segment(monitor.axis, monitor.position, monitor.span, hi_face=True)
                 ax.plot(xs, ys, color=_STYLE['mode_color'], linewidth=2.5, alpha=0.9, zorder=9)
+                _draw_tag(ax, xs[1], ys[1], channel, _STYLE['mode_color'])
                 kinds.add('mode_monitor')
             else:
                 raise TypeError(f"cannot annotate EM monitor of type {type(monitor).__name__}")
         return kinds
 
+    def _annotate_eme_ranges(self, ax, frame):
+        """Boxes across the window on the ranges [m along the propagation axis] of eigenmode-expansion bends, length
+        sweeps and periodic blocks; return the legend kinds drawn."""
+        from ..physics.eme.solver import EMELengthSweepMonitor, EMEPhysics
+        kinds = set()
+        x0, x1, y0, y1 = frame.scaled_extent()
+        for em in self._em_solvers():
+            if not isinstance(em, EMEPhysics):
+                continue
+            ranges = [('bend', start, stop, f'R = {radius / frame.scale:.4g} {frame.unit}')
+                      for start, stop, radius, _ in em.bends]
+            ranges += [('length_sweep', monitor.start, monitor.stop,
+                        f'length x {min(monitor.stretch_factors):.3g} to {max(monitor.stretch_factors):.3g}')
+                       for monitor in em.monitors if isinstance(monitor, EMELengthSweepMonitor)]
+            if em.periodic is not None:
+                ranges.append(('periodic', em.periodic.start, em.periodic.stop, f'{em.periodic.n_periods} periods'))
+            for kind, start, stop, text in ranges:
+                start, stop = start / frame.scale, stop / frame.scale
+                box = ((start, y0, stop - start, y1 - y0) if em.propagation_axis == 'x'
+                       else (x0, start, x1 - x0, stop - start))
+                color = _LEGEND_STYLES[kind]['color']
+                _draw_box(ax, box, color, ':')
+                _draw_tag(ax, *box[:2], text, color, offset=(12, 12))
+                kinds.add(kind)
+        return kinds
+
     def _annotate_probes(self, ax, frame):
         """Draw every time-series and FDFD probe at its cell centre; return the legend kinds drawn."""
-        probes = self._probes() + self._harmonic_probes()
+        probes = [(probe, '') for probe in self._probes()] + self._harmonic_probes()
         color = _STYLE['probe_color']
-        for probe in probes:
+        for probe, channel in probes:
             x, y = frame.point(probe.ix, probe.iy)
             ax.plot(x, y, 'o', color=color, markersize=6, markeredgecolor='white', markeredgewidth=0.5, zorder=10)
-            ax.annotate(probe.field_component, (x, y), color=color, fontsize=6, xytext=(4, 4),
-                        textcoords='offset points')
+            _draw_tag(ax, x, y, f'{probe.field_component} {channel}'.rstrip(), color)
         return {'probe'} if probes else set()
 
+    @staticmethod
+    def _em_face_styles(em):
+        """{face: (colour, alpha, label)} of one EM physics; the propagation faces of an eigenmode expansion are its
+        ports, whatever their boundary setting."""
+        from ..physics.eme.solver import EMEPhysics
+        styles = {face: _EM_BC_STYLE[getattr(em.boundary_config, face).value] for face in FACES}
+        if isinstance(em, EMEPhysics):
+            input_face, mode_number, _ = em.excitation
+            for side in ('lo', 'hi'):
+                styles[f'{em.propagation_axis}_{side}'] = (
+                    (_STYLE['source_color'], 0.5, f'Input port, mode {mode_number}') if side == input_face
+                    else (_STYLE['mode_color'], 0.5, 'Port'))
+        elif getattr(em, 'axisymmetric', False):
+            styles['x_lo'] = _AXIS_STYLE
+        return styles
+
     def _boundary_styles(self):
-        """{face: (colour, alpha, label)} from the first EM physics' BoundaryConfig, else the heat face BCs, else the
-        first potential physics' face BCs, else {}."""
+        """{face: (colour, alpha, label)} of the first EM physics (harmonic channels of a nonlinear one may differ:
+        every label of theirs), else the heat face BCs, else the first potential physics' face BCs, else {}."""
+        from ..physics.nlfd.solver import NonlinearHarmonicPhysics
         em_solvers = self._em_solvers()
         if em_solvers:
-            boundary_config = em_solvers[0].boundary_config
-            styles = {face: _EM_BC_STYLE[getattr(boundary_config, face).value] for face in FACES}
-            return {**styles, 'x_lo': _AXIS_STYLE} if getattr(em_solvers[0], 'axisymmetric', False) else styles
+            channels = next((s.channel_physics for s in self.sim.physics.values()
+                             if isinstance(s, NonlinearHarmonicPhysics) and s.channel_physics[0] is em_solvers[0]),
+                            em_solvers[:1])
+            styles = [self._em_face_styles(em) for em in channels]
+            return {face: (*styles[0][face][:2], ' / '.join(dict.fromkeys(style[face][2] for style in styles)))
+                    for face in FACES}
         heat = self._heat_physics()
         if heat is not None:
             return {face: _heat_bc_style(side) for face, side in heat.bcs.sides().items()}
@@ -899,7 +1033,7 @@ class Visualizer:
                                            zorder=8))
             (u, v), rotation, ha, va = labels[face]
             ax.text(u, v, text, transform=ax.transAxes, rotation=rotation, ha=ha, va=va, fontsize=6, color=color,
-                    fontweight='bold', zorder=11)
+                    fontweight='bold', zorder=11, path_effects=_halo())
 
     def _draw_material_contours(self, ax, frame, color, material_map=None, cell_box=None):
         """Overlay material-interface contours (material_map from _material_map); cell_box = full-grid (x_slice,
@@ -951,7 +1085,12 @@ class Visualizer:
     # ------------------------------------------------------------ panels
 
     def _draw_geometry(self, ax, frame, title, material_map=None, annotate=True):
-        """Material map, PEC / sigma_e overlay, plus boundary bars, sources, monitors, probes and legend."""
+        """Material map, PEC / sigma_e overlay, plus boundary bars, sources, monitors, probes and legend (a sphere: its
+        radial profile)."""
+        sphere = self._sphere()
+        if sphere is not None:
+            self._draw_sphere(ax, sphere, title, annotate)
+            return
         values, info, _ = material_map if material_map is not None else self._material_map()
         if np.ptp(values) > 0:
             vmin, vmax = color_limits(values, signed=False)
@@ -969,9 +1108,67 @@ class Visualizer:
         if annotate:
             self._annotate_boundaries(ax, frame)
             kinds = (conductor_kinds | self._annotate_sources(ax, frame) | self._annotate_monitors(ax, frame)
-                     | self._annotate_probes(ax, frame))
+                     | self._annotate_eme_ranges(ax, frame) | self._annotate_probes(ax, frame))
             _legend(ax, kinds)
         _set_frame_axes(ax, frame)
+        ax.set_title(title, fontsize=11)
+
+    def _draw_sphere(self, ax, sphere, title, annotate=True):
+        """Permittivity, PEC shells, inner and outer face, sources and probes of a SpherePhysics over the radius (one
+        cell along theta, or shells: nothing depends on the angle)."""
+        from ..core.backend import to_host
+        from ..physics.em.solvers.fdfd_sphere import (LevitatedBead, SphereDipoleSource, SphereFieldProbe,
+                                                      SphereOpticalTrap, SpherePlaneWave)
+        scale, unit = length_unit(float(sphere.grid.edges[-1]))
+        edges = np.asarray(sphere.grid.edges, dtype=np.float64) / scale
+        eps = np.asarray(to_host(self.domain.materials.eps_r), dtype=np.float64).mean(axis=1)
+        ax.stairs(eps, edges, baseline=0.0, fill=True, color='#E8B86B')
+        ax.stairs(eps, edges, baseline=None, color='#8A5A14', linewidth=1.0)
+        top = 1.25 * float(eps.max())
+        kinds = set()
+        if sphere.pec_cells is not None:
+            pec = np.asarray(to_host(sphere.pec_cells), dtype=bool).any(axis=1)
+            ax.fill_between(np.repeat(edges, 2)[1:-1], 0.0, top, where=np.repeat(pec, 2), color=_STYLE['pec_color'],
+                            linewidth=0.0, zorder=2)
+            kinds.add('pec')
+        if annotate:
+            source_color, probe_color = _STYLE['source_color'], _STYLE['probe_color']
+            bar = 0.015 * (edges[-1] - edges[0])
+            for left, inside, alignment, face in ((edges[0], 1.6 * bar, 'left', sphere.inner_face),
+                                                  (edges[-1] - bar, -0.6 * bar, 'right', sphere.outer_face)):
+                color, alpha, text = _SPHERE_FACE_STYLE[face]
+                ax.axvspan(left, left + bar, facecolor=color, alpha=alpha, edgecolor='none', zorder=8)
+                ax.text(left + inside, 0.5 * top, text, rotation=90, ha=alignment, va='center', fontsize=6, color=color,
+                        fontweight='bold', zorder=11, path_effects=_halo())
+            for source in sphere.sources:
+                if isinstance(source, SpherePlaneWave):
+                    ax.annotate('', (edges[-1] - 7 * bar, 0.93 * top), (edges[-1] - bar, 0.93 * top), zorder=10,
+                                arrowprops=dict(arrowstyle='-|>', color=source_color, linewidth=1.5))
+                    kinds.add('plane_wave')
+                elif isinstance(source, SphereDipoleSource):
+                    radius = source.dipole.radius / scale
+                    ax.axvline(radius, color=source_color, linewidth=0.7, zorder=9)
+                    ax.plot(radius, 0.85 * top, '*', color=source_color, markersize=12, markeredgecolor='white',
+                            markeredgewidth=0.5, zorder=10)
+                    _draw_tag(ax, radius, 0.85 * top, f'{source.dipole.orientation} dipole', source_color)
+                    kinds.add('source')
+                else:
+                    raise TypeError(f'cannot annotate source of type {type(source).__name__} of a sphere')
+            for monitor in sphere.monitors:
+                if isinstance(monitor, SphereFieldProbe):
+                    radius = 0.5 * (edges[monitor.ix] + edges[monitor.ix + 1])
+                    ax.axvline(radius, color=probe_color, linewidth=0.7, zorder=9)
+                    ax.plot(radius, 0.75 * top, 'o', color=probe_color, markersize=6, markeredgecolor='white',
+                            markeredgewidth=0.5, zorder=10)
+                    _draw_tag(ax, radius, 0.75 * top, monitor.field_component, probe_color)
+                    kinds.add('probe')
+                elif not isinstance(monitor, (SphereOpticalTrap, LevitatedBead)):   # no place in the radial window
+                    raise TypeError(f'cannot annotate monitor of type {type(monitor).__name__} of a sphere')
+            _legend(ax, kinds)
+        ax.set_xlim(edges[0], edges[-1])
+        ax.set_ylim(0.0, top)
+        ax.set_xlabel(f'r ({unit})')
+        ax.set_ylabel('Relative permittivity ε_r')
         ax.set_title(title, fontsize=11)
 
     def _draw_cell_area(self, ax, frame, title, material_map=None):
@@ -1087,10 +1284,10 @@ class Visualizer:
         return _finish(fig, filename)
 
     def plot_setup(self, filename=None):
-        """Geometry with annotations, plus the cell-area map on non-uniform grids."""
+        """Geometry with annotations, plus the cell-area map on non-uniform grids (not of a sphere)."""
         frame = self._frame()
         material_map = self._material_map()
-        if frame.non_uniform:
+        if frame.non_uniform and self._sphere() is None:
             fig = _new_figure(_STYLE['figsize_wide'])
             ax_geometry, ax_mesh = fig.subplots(1, 2)
             self._draw_cell_area(ax_mesh, frame, 'Mesh density', material_map)

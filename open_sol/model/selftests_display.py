@@ -3,8 +3,8 @@ graded cells (peak, signed peak, area mean, NaN, nearest = the old sampling, sha
 nodes with an area mean), its temporaries and device purity (tracemalloc, a fake array module), the analysis /
 display split of FieldData, 3D scene planes, the canvas display grid and title (app_state.canvas_scene /
 canvas_field), the results.npz round trip of a sampled snapshot with its display image (and without, as older
-files), Session.display_field / stored_field of a CPU run (the worker and snapshot paths) and a polar window's
-spike; registered by study.register."""
+files), Session.display_field / stored_field of a CPU run (the worker and snapshot paths), a polar window's
+spike, and the classes drawn in the picture of a model; registered by study.register."""
 import math
 
 import numpy as np
@@ -582,7 +582,64 @@ def _check_polar_display(_results_by_name):
     return checks.result()
 
 
+def _check_setup_picture_classes(_results_by_name):
+    """Read from the code, no model: EM physics on a 2D tensor mesh against drawn_em_classes, and the source / monitor
+    classes named in their add_* methods against those the Visualizer names in its drawing methods."""
+    import ast
+    import importlib
+    import inspect
+
+    from ..core.solver_base import PhysicsSolver
+    from ..physics.em.solvers.fdtd_2d_base import _YeeEngine2DBase
+    from ..physics.em.solvers.fem_em_base import TriangleEMPhysics
+    from ..physics.eme.solver import EMEBase
+    from ..viz.visualization import Visualizer, drawn_em_classes
+    checks = SubChecks()
+
+    def subclasses(cls):
+        return {cls}.union(*(subclasses(child) for child in cls.__subclasses__()))
+    packages = tuple(f'open_sol.physics.{name}.' for name in ('em', 'eme', 'nlfd'))
+    not_drawn = subclasses(TriangleEMPhysics) | subclasses(_YeeEngine2DBase) | {EMEBase}   # triangles, engines, a base
+    physics_classes = {cls for cls in subclasses(PhysicsSolver) if f'{cls.__module__}.'.startswith(packages)
+                       and not cls.__name__.endswith('3D')} - not_drawn
+    checks.add('the EM physics on 2D tensor meshes are drawn_em_classes', physics_classes == set(drawn_em_classes()),
+               sorted(cls.__name__ for cls in physics_classes ^ set(drawn_em_classes())))
+    words = ('Source', 'Phasor', 'Current', 'Beam', 'Wave', 'Monitor', 'Probe', 'Objective', 'Spectrum', 'Far', 'Trap',
+             'Bead')
+    held = []
+    for cls in {base for cls in physics_classes for base in cls.__mro__ if base.__module__.startswith('open_sol')}:
+        module = importlib.import_module(cls.__module__)
+        tree = next(node for node in ast.walk(ast.parse(inspect.getsource(module)))
+                    if isinstance(node, ast.ClassDef) and node.name == cls.__name__)
+        for method in tree.body:
+            if isinstance(method, ast.FunctionDef) and method.name.lstrip('_').startswith('add_'):
+                for node in ast.walk(method):
+                    if isinstance(node, ast.Name):
+                        held.append(getattr(module, node.id, None))
+                    elif isinstance(node, ast.ImportFrom):
+                        source = importlib.import_module('.' * node.level + node.module, module.__package__)
+                        held.extend(getattr(source, alias.name) for alias in node.names)
+    held = {cls for cls in held if inspect.isclass(cls) and cls.__name__.endswith(words)}
+    drawn = {name for method in (Visualizer._annotate_sources, Visualizer._annotate_monitors, Visualizer._draw_sphere)
+             for name in (*method.__code__.co_varnames, *method.__code__.co_cellvars)}
+    missing = [cls.__name__ for cls in held if drawn.isdisjoint(base.__name__ for base in cls.__mro__)]
+    checks.add('the add_* methods name at least 50 classes', len(held) >= 50, len(held))
+    checks.add('each source and monitor class, or a base of it, has a branch in the Visualizer', not missing, missing)
+    return checks.result()
+
+
 DISPLAY_SELFTEST_CASES = (
+    SelfTestCase(
+        name='setup_picture_classes',
+        label='Picture of the model: every light source and monitor has its drawing',
+        description='No model and no solve: the EM physics classes on 2D tensor meshes equal '
+                    'viz.visualization.drawn_em_classes, and every source and monitor class named in their add_* '
+                    'methods, or a base class of it, is named in the drawing methods of the Visualizer (with a '
+                    'drawing, or as one without a place on the grid). error = number of failed sub-checks, tolerance 0.',
+        specs=no_runs,
+        check=_check_setup_picture_classes,
+        backends=('cpu',),
+        max_wall_time=30.0),
     SelfTestCase(
         name='display_reduction',
         label='Display reduction: peak-preserving pixels of large and graded fields',

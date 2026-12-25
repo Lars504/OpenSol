@@ -11,11 +11,13 @@ canvas cell edges).
   hands them over.
 - The Visualizer holds its Simulation weakly. Never give it a strong back-reference: the cycle kept the GPU arrays of
   dropped Simulations until a full garbage collection.
-- A new EM physics class joins `Visualizer._em_solvers`, which annotations, material map, boundary bars and dashboard
-  read. A new EM source or monitor class needs its branch in `_annotate_sources` / `_annotate_monitors` (TypeError
-  without one).
-- Open: em_fdfd_conical, em_fdfd_sphere, em_eme and em_fdfd_nonlinear are not in `_em_solvers`: their sources, monitors,
-  PEC and boundaries are not drawn.
+- A new EM physics class on a 2D tensor mesh joins `visualization.drawn_em_classes`, which annotations, material map,
+  boundary bars and dashboard read. A new EM source or monitor class needs its branch (or an entry in `no_geometry`) in
+  `_annotate_sources` / `_annotate_monitors`, for a sphere in `_draw_sphere`: TypeError without one. Selftest
+  setup_picture_classes finds both, for classes named in `add_*` methods.
+- `_em_solvers` gives the channel FDFDPhysics of a nonlinear physics, never the physics itself.
+- Open: the Visualizer refuses triangle meshes (`_frame`). Models on polar, spherical or 1D domains get a map of r and
+  angle to one scale, so only the geometry panel of a sphere is readable. Nonlinear media and sheets are not drawn.
 - A panel that both modules draw lives once in visualization (`_draw_map`, `_draw_timeseries`, `_draw_flux_panel`,
   `_draw_far_field_panel`), and result_plots calls it: never a copy.
 - Analytic curves go over the abscissa scale that `_draw_timeseries` returns, never over a second test for iterations or
