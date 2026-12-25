@@ -71,6 +71,9 @@ class DiffusionDirectSolver(ExactSolveRecord):
         self._factor = None
         self._host_operator = None
         self._device_operator = None   # cuDSS with compute_residual: the assembled cupyx CSR
+        # (values, indptr, indices) of a defer_check factorisation until its first solve judged it: a miss of an 'auto'
+        # runtime factorises them on SuperLU (solve)
+        self._unchecked = None
         # window cell shape of a tensor-grid DiffusionSystem (its prepare; None elsewhere): a 3D window starts SuperLU
         # from grid_nested_dissection instead of minimum degree (fill ~ n^(4/3) on 7-point stencils)
         self.grid_shape = None
@@ -106,6 +109,7 @@ class DiffusionDirectSolver(ExactSolveRecord):
         """Real factor of the assembled SPD (unsymmetric: general) CSR (scipy on the cpu backend, cupyx on the gpu):
         host SuperLU, cuDSS on its back ends or MUMPS / PARDISO on theirs (the previous factor refactorised: plan /
         analysis reuse); preconditioner ignored."""
+        self._unchecked = None
         self.runtime.hint_unknowns(operator.shape[0])   # a cpu 'auto' decides SuperLU / PARDISO by this size
         back_end = self.runtime.back_end
         self._refuse_cusolver_qr(back_end)
@@ -128,11 +132,15 @@ class DiffusionDirectSolver(ExactSolveRecord):
         skipped; host direct: its values refresh the kept analysis, defer_check as refactorize_values), else SuperLU."""
         if symmetric_known:
             self._refuse_symmetric_only()
+        self._unchecked = None
         self.runtime.hint_unknowns(host_operator.shape[0])   # a cpu 'auto' decides SuperLU / PARDISO by this size
         back_end = self.runtime.back_end
         self._refuse_cusolver_qr(back_end)
         if back_end in HOST_DIRECT_BACK_ENDS:
             self._factorize_host_direct(host_operator, symmetric_known=symmetric_known, defer_check=defer_check)
+            if defer_check and is_host_direct_factor(self._factor):
+                csr = host_operator.tocsr()
+                self._unchecked = (csr.data, csr.indptr, csr.indices)
             return
         if back_end in CUDSS_BACK_ENDS:
             start = time.perf_counter()
@@ -161,6 +169,7 @@ class DiffusionDirectSolver(ExactSolveRecord):
             factor = self.runtime.factorize_values(values, indptr, indices, previous=self._factor,
                                                    defer_check=defer_check, **self._kind())
             self._factor, self._device_operator, self._host_operator = factor, None, None
+            self._unchecked = (values, indptr, indices) if defer_check and is_cudss_factor(factor) else None
             if not is_cudss_factor(factor):   # the runtime fell back to host SuperLU (B1b)
                 factor.host_arrays = True
                 if self.compute_residual:
@@ -231,19 +240,42 @@ class DiffusionDirectSolver(ExactSolveRecord):
         library memory, freed now); the next solve needs a factorize. Counters stay."""
         factor, self._factor = self._factor, None
         release_factor(factor)
-        self._host_operator = self._device_operator = None
+        self._host_operator = self._device_operator = self._unchecked = None
 
     def detach_factor(self):
         """The factor (None without one), forgotten here without a release: the caller owns it now (releases it, or
         hands it as previous= to a factorisation that refactorises it in place); the next solve needs a factorize."""
         factor, self._factor = self._factor, None
-        self._host_operator = self._device_operator = None
+        self._host_operator = self._device_operator = self._unchecked = None
         return factor
 
     def solve(self, rhs, solution, reference=None) -> None:
-        """solution[...] = A^-1 rhs (flat arrays of the backend); reference ignored (exact solve)."""
+        """solution[...] = A^-1 rhs (flat arrays of the backend); reference ignored (exact solve). The first solve after
+        a defer_check factorisation judges its factor: on a miss an 'auto' runtime falls back to SuperLU for good
+        (SparseDirectSolver.fall_back) and solves again there, a chosen back end raises."""
         if self._factor is None:
             raise RuntimeError(f'{self.label()}: factorize before solve')
+        if self._unchecked is None:
+            self._solve(rhs, solution)
+            return
+        try:
+            self._solve(rhs, solution)
+            if rhs.any():   # a zero rhs judges nothing
+                self._unchecked = None
+            return
+        except CUDSS_REFUSALS + HOST_DIRECT_REFUSALS as error:
+            values, indptr, indices = self._unchecked
+            if not self.runtime.fall_back(error, len(indptr) - 1):
+                raise
+        import scipy.sparse
+        from ..core.backend import to_host
+        self._factor = self._unchecked = None   # the factor was released by the failed check
+        self._factorize_superlu(scipy.sparse.csr_matrix((to_host(values), indices, indptr),
+                                                        shape=(len(indptr) - 1,) * 2))
+        self._solve(rhs, solution)
+
+    def _solve(self, rhs, solution) -> None:
+        """solve on the current factor."""
         if is_host_direct_factor(self._factor):   # MUMPS / PARDISO: host solve (one transfer each way on the gpu)
             host_rhs = self._host_rhs(rhs)
             self._finish_host_solve(host_rhs, self._factor.solve_host(host_rhs), solution, self._host_operator)

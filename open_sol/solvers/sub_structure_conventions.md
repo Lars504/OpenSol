@@ -178,7 +178,7 @@ Factorising:
   pencil terms. A lower-stored pencil takes lower entries only.
 - With `defer_check` (default True in factorize_pencil / factorize_values, False elsewhere) the first solve is the
   check. Catch CudssAccuracyError / HostDirectAccuracyError there, and factorise again when `fall_back(error, n)` is
-  True.
+  True (`DiffusionDirectSolver.solve` does it itself). `factorize` / `factorize_host` defer on cuDSS only.
 - A factor that is never solved (inertia) passes `defer_check=False`.
 - SuperLU ignores `row_scale` unless `scale_superlu=True`. Pass it only for operators whose rows have different units
   (saddle points, port borders, coupled structures): the pivot test compares |a_jj| with its column. bead_drag unscaled

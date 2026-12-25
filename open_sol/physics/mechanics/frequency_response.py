@@ -23,7 +23,8 @@ import numpy as np
 
 from ...core.backend import array_module_of, to_host
 from ...fem.assembly import congruence, pattern_sum
-from ...solvers.cudss_factor import is_cudss_factor
+from ...solvers.cudss_factor import CUDSS_REFUSALS, is_cudss_factor
+from ...solvers.host_direct import HOST_DIRECT_REFUSALS
 from .bvd import bvd_admittance, bvd_fit, external_coupling
 
 ADMITTANCE_SERIES = ('abs', 're', 'im', 'phase', 'bvd_abs')
@@ -329,6 +330,28 @@ class HarmonicSystem:
         self._factored_omega = omega   # solve_columns reuses this factor only at this omega
         return self.factor
 
+    def _checked(self, solve):
+        """solve(), a call that reads self.factor: a refactorised factor is judged by its first solve, and on a miss an
+        'auto' runtime falls back to SuperLU for good (SparseDirectSolver.fall_back), this frequency is factorised
+        again and solve() repeated; a chosen back end raises."""
+        try:
+            return solve()
+        except CUDSS_REFUSALS + HOST_DIRECT_REFUSALS as error:
+            if not self.runtime.fall_back(error, self.free_dofs.size):
+                raise
+        self.factor = None   # released by the failed check
+        self._factorize(self._factored_omega)
+        return solve()
+
+    def solve_host(self, rhs) -> np.ndarray:
+        """Host free-dof solution of rhs on the factor of the last factorisation (a factor of the reduced models)."""
+        return self._checked(lambda: self.factor.solve_host(rhs))
+
+    def _expansion_factor(self, omega):
+        """factorize(omega) of ReducedHarmonicModel: this system, whose solve_host checks the new factor."""
+        self._factorize(omega)
+        return self
+
     def _n_reduced(self) -> int:
         """Unknowns of x_r (every dof without a column map, else its columns)."""
         return int(self.operator.shape[0] if self.column_map is None else self.column_map.shape[1])
@@ -357,7 +380,7 @@ class HarmonicSystem:
         if not fields and self._direct_rows is not None:
             return self._rows_solve(omega, fixed, rhs[self.free_dofs])
         self._kept = None
-        solution = self._full(self.factor.solve_host(rhs[self.free_dofs]), fixed)
+        solution = self._full(self.solve_host(rhs[self.free_dofs]), fixed)
         if self._functionals is not None:
             self.last_functionals = _adjoint_products(self._functionals, solution)
         if product_at_rows and self._direct_rows is not None:
@@ -368,8 +391,9 @@ class HarmonicSystem:
         """(x, A x) exact at the direct output rows, 0 elsewhere: the free solution stays where the factor solved it (a
         cuDSS factor: the device) and is kept; only its values at the row blocks' columns reach the host."""
         rows, columns, _ = self._direct_rows
-        on_device = is_cudss_factor(self.factor)
-        free_solution = self.factor.solve(free_rhs) if on_device else self.factor.solve_host(free_rhs)
+        free_solution = self._checked(lambda: self.factor.solve(free_rhs) if is_cudss_factor(self.factor)
+                                      else self.factor.solve_host(free_rhs))
+        on_device = is_cudss_factor(self.factor)   # read after the solve, which may fall back to SuperLU
         self._kept = (free_solution, fixed)
         if self._functionals is not None:   # from the kept free solution (on the device after a cuDSS solve)
             self.last_functionals = self._kept_functionals(free_solution, fixed, on_device)
@@ -472,6 +496,11 @@ class HarmonicSystem:
             raise ValueError(f'solve_columns: loads {loads.shape} must be ({rows.size}, {n_dofs}): one per row index')
         if rows.size and (rows.min() < 0 or rows.max() >= len(self._functionals)):
             raise ValueError(f'solve_columns: row indices outside 0..{len(self._functionals) - 1}')
+        return self._checked(lambda: self._column_values(loads, rows))
+
+    def _column_values(self, loads, rows) -> np.ndarray:
+        """solve_columns of checked loads and rows."""
+        n_dofs = loads.shape[1]
         on_device = is_cudss_factor(self.factor) and self.column_map is None
         values = np.empty(rows.size, dtype=np.complex128)
         if not on_device:   # host factors: block solves (L and U read once per block)
@@ -522,7 +551,8 @@ class HarmonicSystem:
             if self.column_map is not None:
                 rhs = np.asarray(self.column_map.T @ rhs)
             reduced = np.zeros((self._n_reduced(), rhs.shape[1]), dtype=np.complex128)
-            reduced[self.free_dofs] = self.factor.solve_host_block(np.ascontiguousarray(rhs[self.free_dofs]))
+            free_rhs = np.ascontiguousarray(rhs[self.free_dofs])
+            reduced[self.free_dofs] = self._checked(lambda: self.factor.solve_host_block(free_rhs))
             solutions[:, start:start + rhs.shape[1]] = (reduced if self.column_map is None
                                                         else np.asarray(self.column_map @ reduced))
         return solutions
@@ -592,7 +622,7 @@ class HarmonicSystem:
         fixed = np.array(fixed, dtype=np.complex128)
         load = np.array(load, dtype=np.complex128)
         terms, loads = self.reduced_problem(fixed, load, extra_rhs)
-        model = ReducedHarmonicModel(terms, loads, self._factorize, label=label)
+        model = ReducedHarmonicModel(terms, loads, self._expansion_factor, label=label)
         if method == 'adaptive':
             info = model.train(omegas, tolerance=tolerance, moments=moments, max_points=max_points, verify=verify)
         else:

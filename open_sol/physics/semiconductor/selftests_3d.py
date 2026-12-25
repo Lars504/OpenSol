@@ -21,34 +21,6 @@ def _label():
     return 'drift_diffusion 3D selftest'
 
 
-def _refusing_solver():
-    """A cpu 'auto' runtime that the hinted size put on PARDISO, whose first factor misses its accuracy check at the
-    solve (a stand-in: runs without pydiso)."""
-    from ...solvers.host_direct import HostDirectAccuracyError
-    from ...solvers.sparse_direct import AUTO_PARDISO_BACK_END, SparseDirectSolver
-
-    class RefusedFactor:
-        host_bytes = 0
-
-        def solve_host(self, rhs):
-            raise HostDirectAccuracyError('self-test refusal')
-
-        def release(self):
-            pass
-
-    class RefusingSolver(SparseDirectSolver):
-        def hint_unknowns(self, n_unknowns):
-            if self.auto_decided_unknowns is None:
-                self.auto_decided_unknowns = int(n_unknowns)
-                self._back_end, self.fallback_back_end = AUTO_PARDISO_BACK_END, 'scipy_splu'
-
-        def factorize_values(self, *args, **options):
-            if self.back_end == AUTO_PARDISO_BACK_END:
-                return RefusedFactor()
-            return super().factorize_values(*args, **options)
-    return RefusingSolver(backend='cpu')
-
-
 def _diode(three_d, reverse_bias, linear_solver=None):
     """Solved abrupt pn diode (p on the left half, n on the right, ohmic contacts on the end layers, the anode at
     -reverse_bias): a DriftDiffusionSystem3D (_CELLS x _ACROSS x _ACROSS voxels) or the 2D system (_CELLS x
@@ -97,8 +69,10 @@ def _check_pn(results_by_name):
     """3D pn diode at 0 V and 1 V reverse: built-in step of the neutral regions against V_T (asinh(N_D / 2 n_i) +
     asinh(N_A / 2 n_i)) + V_R, depletion width against the depletion approximation with the 2 V_T majority-tail
     correction W = sqrt(2 eps (V_bi + V_R - 2 V_T) (N_A + N_D) / (q N_A N_D)), uniformity across y / z, and the
-    potential and width against the 2D system; at 0 V the 2D system again on _refusing_solver."""
+    potential and width against the 2D system; at 0 V the 2D system again on refusing_solver."""
     import warnings
+
+    from ...solvers.selftests import refusing_solver
     built_in = _VT * 2.0 * math.asinh(_DOPING / (2.0 * _N_I))
     errors, tolerances = {}, {}
     for reverse in (0.0, 1.0):
@@ -118,7 +92,7 @@ def _check_pn(results_by_name):
         tolerances.update({f'built_in_{key}': 1e-6, f'width_{key}': 0.03, f'uniform_{key}': 1e-9,
                            f'vs_2d_V_{key}': 1e-8, f'vs_2d_width_{key}': 1e-8})
         if not reverse:
-            solver = _refusing_solver()
+            solver = refusing_solver()
             with warnings.catch_warnings():
                 warnings.simplefilter('ignore', RuntimeWarning)   # the announced fallback
                 system = _diode(False, reverse, solver)
