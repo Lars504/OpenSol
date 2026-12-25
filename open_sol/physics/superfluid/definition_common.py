@@ -508,7 +508,8 @@ def _resonance_table_result(session, solver, point, feature_spec, options):
         rows.append([resonance.number, resonance.frequency, resonance.frequency_imag, resonance.q_factor,
                      mode.effective_mass(reference) * solver.mirror_factor,
                      mode.zero_point_thickness(reference) / math.sqrt(solver.mirror_factor), float(wavelengths.mean()),
-                     solver.elements_per_wavelength(resonance.frequency), mode.equipartition_error, mode.residual])
+                     solver.elements_per_wavelength(resonance.frequency, mode), mode.equipartition_error,
+                     mode.residual])
         if solver.wall_motion is not None:                 # joint modes with a vibrating solid (wall_motion.py)
             index, bare = solver.wall_motion.strongest(mode), solver.solid_modes
             moved = solver.wall_motion.largest_displacement(mode)
@@ -693,9 +694,10 @@ RESULT_FEATURES = (
                             'm omega)) [m] for the largest thickness change (with a point selected: the change there; a '
                             '1D model: mass per metre across [kg/m], zero-point thickness of a strip 1 m across), '
                             'wavelength [m] of a plane wave of that frequency (mean over the film), '
-                            'elements_per_wavelength (the coarsest place), equipartition_error |kinetic - surface| / '
-                            '(kinetic + surface energy) (a check: about 0 for an undamped film at rest) and residual of '
-                            'the eigen solve. At azimuthal order m >= 1 the mass is that of the travelling wave. With the '
+                            'elements_per_wavelength (the coarsest place that the wave moves), equipartition_error '
+                            '|kinetic - surface| / (kinetic + surface energy) (a check: about 0 for an undamped film '
+                            'at rest) and residual of the eigen solve. At azimuthal order m >= 1 the mass is that of '
+                            'the travelling wave. With the '
                             'coupling solid_superfluid_motion also solid_share (kinetic and elastic energy of the solid / '
                             'total), solid_mode (resonance_number of the strongest mode of the bare solid in its own '
                             'table), shift_from_solid [Hz] (frequency minus that of solid_mode) and solid_displacement '

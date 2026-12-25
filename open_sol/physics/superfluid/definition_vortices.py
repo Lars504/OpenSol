@@ -709,9 +709,13 @@ AXISYMMETRIC_FEATURES = (
                                           'inner_radius.',
                       tip='Outer limit when they are spread over a ring.\n\nEmpty: all at the inner radius.'), _PART),
         summary='Vortices on the top face of a round object, averaged around the axis.',
-        description='The mean flow around the axis of vortices on the top face: the circulation at radius r is that of the '
-                    'vortices inside r; it goes on over the rim and the underside to where the film ends (their flow must '
-                    'close around a pedestal). The rest of the flow of single vortices, which varies around the axis, is '
+        description='The mean flow around the axis of vortices on the top face. Film that ends at a post below: the '
+                    'circulation at radius r is that of the vortices inside r, it goes on over the rim and the '
+                    'underside to the post. Film that covers the axis below and ends at a post on top: none outside '
+                    'the vortices, between them and the post the opposite of theirs. Ends at posts on both sides: as '
+                    'with one below; a persistent_current adds the same flow around both. A body coated all round: the '
+                    'net_quanta of all features must add up to 0. The rest of the flow of single vortices, which '
+                    'varies around the axis, is '
                     'left out: it does not shift a wave of one azimuthal order in first order, but it mixes orders and '
                     f'moves the vortices. Use the planar film type for those (its solid is at rest). {_ON_A_SOLID}',
         apply=_apply_spread, validate=_validate_spread, grids=_GRIDS),
@@ -732,10 +736,12 @@ FEATURES = (
                     'solved_splitting [Hz] from the solve with flow (needs both waves in the study: ask for enough '
                     'resonances); splitting_at_rest [Hz] of an imperfectly round film or mesh, part of both totals. '
                     f'{SOLVED_TEXT}On an outline the partner wave comes from a second solve with the flow reversed and '
-                    'has no number; on a vibrating solid the rows are the joint modes, with solid_share '
-                    '(energy of the solid / total) of the mode without flow. On a plane the two waves of a pair are '
-                    'found by how a rigid turn couples them, also where many resonances crowd; the first order takes '
-                    'all of them together. One vortex in the middle of a uniform disk: '
+                    'has no number; on a vibrating solid the rows are the joint modes, with solid_share (energy of the '
+                    'solid / total) of the mode without flow. Where the flow mixes waves of nearly one frequency (top '
+                    'and underside of a disk) the rows are the mixed waves, and a warning names them. On a plane the '
+                    'two waves of a pair are found by how a rigid turn couples them, also where many resonances crowd; '
+                    'the first order takes all of them together; two waves that the shape of the film holds more than '
+                    '2 % apart have no row, a warning names them. One vortex in the middle of a uniform disk: '
                     '(m h / (2 pi^2 m_4)) (rho_s / rho) int J_m^2 dr / r / int J_m^2 r dr. Costs one more resonance '
                     'solve (an outline: two).',
         apply=_apply_splitting, result=_splitting_result, validate=_validate_splitting, grids=_GRIDS),

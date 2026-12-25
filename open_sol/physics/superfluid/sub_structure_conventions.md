@@ -114,6 +114,10 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Pairs of the splitting table on a plane come from the coupling of a rigid turn, never from frequencies alone: high
   orders crowd. Its rows count the modes at rest; the numbers of the waves with flow, which every other table uses,
   are `solved_pairs`.
+- Outlines: vortices alone carry nothing around the axis at a pole (an end of the film on the axis). What a pole carries
+  is a vortex there, a `persistent_current` (`RingFlow`).
+- Waves at rest that nearly coincide are any mixture of what the flow tells apart: never read the diagonal of their
+  coupling (`FilmVortices._ring_waves`).
 - 3D films have their own features of the same names (`definition_vortices_3d`), flow (`vortex_flow_surface`) and
   lines (`surface_loops`); the splitting is shared. v0 is tangent to the mesh faces, not to the ideal surface.
 - The current around a handle is counted along one line. Vortices between two lines around the same handle make them

@@ -352,6 +352,10 @@ class SurfaceVortices(FilmVortices):
         return self._pairs(omega, total, uneven, least, notes)
 
     @staticmethod
+    def _partner_coupling(turns, total, least) -> tuple:
+        return total, LEAST_FLOW * float(np.abs(total).max())
+
+    @staticmethod
     def _sense_of(within, turns, least, sources, parts) -> tuple:
         turns = [within(turn) for turn in turns]
         about = np.array([turn[0, 1].imag for turn in turns])
