@@ -16,11 +16,12 @@ import numpy as np
 
 from ...core.backend import to_host
 from ...fem.renderer import FEMFieldRenderer
+from .filling import FACET_BEND, FACET_TURN, cole_saam_limit, place_text
 from .renderer import film_field_infos
 from .solver import SuperfluidFilmBase, film_numbers
 from .solver_flat import held_edge_dofs
 from .space import exposed_facets, facet_sides
-from .space_curve import outline_film_space
+from .space_curve import drawn_bends, outline_film_space
 
 TOP, SIDE, UNDERSIDE = 0, 1, 2
 _FACING_COSINE = math.sqrt(0.5) - 1e-9     # a face within 45 degrees of horizontal is a top or an underside
@@ -36,7 +37,7 @@ class AxisymmetricFilmPhysics(SuperfluidFilmBase):
     name = 'superfluid_film_axisymmetric'
     axisymmetric = True
     holds_volumes = True
-    space_parts = (*SuperfluidFilmBase.space_parts, '_edges')
+    space_parts = (*SuperfluidFilmBase.space_parts, '_edges', '_bends')
 
     def __init__(self, domain, *, azimuthal_order=0, solids=None, empty=None, others=(), **settings):
         if int(azimuthal_order) != azimuthal_order or azimuthal_order < 0:
@@ -46,7 +47,7 @@ class AxisymmetricFilmPhysics(SuperfluidFilmBase):
         self._uncoated = [] if solids is None else [np.asarray(to_host(solids), dtype=bool)]
         self._empty = None if empty is None else np.asarray(to_host(empty), dtype=bool)
         self._others = tuple(others)
-        self._edges = self._shown_elements = None
+        self._edges = self._bends = self._shown_elements = None
         super().__init__(domain, **settings)
 
     def prepare(self, domain) -> None:
@@ -150,11 +151,44 @@ class AxisymmetricFilmPhysics(SuperfluidFilmBase):
     def _height(self, points):
         return points[..., 1]
 
-    # ---- gaps ----
+    # ---- gaps and round walls ----
     def _static_checks(self, profile) -> None:
         super()._static_checks(profile)
         for _, error in self._closed_walls(profile, self._rest_potential):
             raise error
+        self._check_polygons(profile)
+
+    def _check_polygons(self, profile) -> None:
+        """A warning where arcs drawn as polygons or splines miss a bend that counts, first where it would fill them."""
+        sigma, density, space = self.helium.surface_tension, self.helium.density, self.static_space
+        if not (self.wall_curvature and sigma > 0.0):
+            return
+        if self._bends is None:
+            self._bends = drawn_bends(space, FACET_TURN if self.corner_turn is None else self.corner_turn)
+        round_walls = np.flatnonzero(self._bends)
+        if not round_walls.size:
+            return
+        bends = self._bends[round_walls]
+        pull = (profile.chemical_potential[space.component_of_element] - space.element_average(self._rest_potential))[
+            round_walls]
+        share = np.abs(bends) * sigma / density / np.maximum(np.abs(pull), 1e-300)
+        if not share.max() > FACET_BEND:
+            return
+        fills = np.zeros(len(bends), dtype=bool)
+        hollow = np.flatnonzero(bends > 0.0)
+        if hollow.size:
+            fills[hollow] = pull[hollow] > cole_saam_limit(1.0 / bends[hollow], self.law.alpha[round_walls[hollow], 0],
+                                                           sigma, density)[1]
+        worst = int(np.argmax(np.where(fills, share + share.max(), share)))
+        place = place_text(space.points[round_walls[worst]].mean(axis=0))
+        self.warn_once('polygon', (
+            f'the round wall near {place} is drawn with straight lines (polygon or spline), so the film does not feel '
+            f'its curvature (radius {1.0 / abs(bends[worst]):.3g} m: {share[worst]:.2g} x the attraction of the wall '
+            'at this film). '
+            + ('Over a long hollow of this radius the helium closes at this amount, which this run does not see. '
+               if fills[worst] else '')
+            + 'Draw it with circles, ellipses or rounded rectangles, also as a difference of such shapes. Where flat '
+              'sides are meant nothing is wrong'))
 
     def _closed_walls(self, profile, potential):
         """Where the films of two faces that look at each other would meet and fill the gap."""

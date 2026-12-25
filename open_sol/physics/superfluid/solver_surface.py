@@ -23,7 +23,7 @@ import numpy as np
 
 from ...core.backend import to_host
 from ...fem.renderer3d import LagrangeSampleRenderer
-from .filling import cole_saam_limit, faceted_bends, place_text
+from .filling import FACET_BEND, cole_saam_limit, faceted_bends, place_text
 from .laws import WallFills
 from .renderer import film_field_infos
 from .solver import SuperfluidFilmBase, film_numbers
@@ -34,7 +34,6 @@ UP_DIRECTIONS = ('z', 'y', 'x')            # what gravity points against
 _OPPOSITE = -0.5                           # n_i . n_j below which two faces look at each other
 _POINT_TOLERANCE = 0.25                    # x the longest edge of a face: a point this far off it still lies on the film
 _UNEVEN_GRAVITY = 1e-3                     # height term against alpha / h^3 across a mirror plane
-_FACET_BEND = 0.02                         # capillary pressure of a round wall drawn flat against alpha / h^3: a warning
 
 
 class SurfaceFilmPhysics(SuperfluidFilmBase):
@@ -295,7 +294,7 @@ class SurfaceFilmPhysics(SuperfluidFilmBase):
         sigma, density = self.helium.surface_tension, self.helium.density
         share = np.abs(bends) * sigma / density / np.maximum(np.abs(pull), 1e-300)
         worst = int(np.argmax(share))
-        if share[worst] > _FACET_BEND:
+        if share[worst] > FACET_BEND:
             self.warn_once('facets', f'round walls are drawn with flat mesh faces, so the film does not feel their curvature '
                                      f'(radius {1.0 / abs(bends[worst]):.3g} m: {share[worst]:.2g} x the attraction of the wall '
                                      f'at this film). {_ROUND_WALLS} to silence this')

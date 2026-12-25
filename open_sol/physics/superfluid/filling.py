@@ -18,6 +18,9 @@ which no film stays."""
 #   h_e^3 = alpha a^2 / (s R), a = R - h_e, mu_e = -2 s / a - alpha / (R h_e^2)
 # (grand potentials per length of the filled and of the coated state are equal). Between mu_e and mu_c both states are
 # stable: the drawing says which one is meant, or the way there (hole_states.py).
+# That needs a wall that goes on around the centre of its bend. Over a rounded junction or a groove of radius R that is
+# open at the top a full surface is bent in one direction only and would need |mu| < s / R, where no thin film is left
+# (|mu| > s / (R - h) + alpha / h^3): one state (wall_goes_around).
 #
 # Meniscus over the mouth of a hole of radius R, rim held: volume taken up per chemical potential rho pi R^4 / (8 sigma).
 from dataclasses import dataclass
@@ -29,7 +32,9 @@ SMALL_SLOPE = 0.3               # S below which a mouth as a graph over its plan
 LARGEST_SLOPE = 0.9             # S from which on the menisci retreat into the hole
 FLUSH_ANGLE = 20.0              # [deg] largest turn between a mouth and the coated face beside it
 FACET_TURN = 50.0               # [deg] flat film faces that meet at less belong to one round wall
+FACET_BEND = 0.02               # capillary pressure of a round wall drawn flat against alpha / h^3: a warning
 _LIMIT_STEPS = 60
+_OFF_CENTRE = 0.02              # wall_goes_around: x the diameter, of round walls on a mesh
 _WALL_STEPS, _WALL_TOLERANCE = 40, 1e-8         # failing_walls: Newton steps, |delta h / h| of the last one
 
 
@@ -73,6 +78,37 @@ def meniscus_compliance(radius, surface_tension, density):
 def mouth_slope(chemical_potential, area, perimeter, surface_tension, density):
     """S = rho |mu| A / (sigma P), the slope of the free surface at the rim (module header)."""
     return np.abs(chemical_potential) * density * area / (surface_tension * perimeter)
+
+
+def wall_goes_around(space, elements, bends) -> np.ndarray:
+    """(k,) bool: beyond the centre of its bend, at twice the radius 1 / bends (m,) [1/m], a hollow film element (k,)
+    meets a wall that is bent like it, and so does most of the hollow it belongs to (a hole; not a rounded junction, a
+    dish, an open groove, where only the two rims face each other). Sides of the drawing where the film ends are
+    mirrors, the axis of an outline too."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+    points = np.asarray(space.points)
+    weights = space.weights[elements] / space.element_areas[elements][:, None]
+    middles = np.einsum('mq,mqc->mc', weights, points[elements])
+    reach = 2.0 / bends[elements]
+    across = middles + reach[:, None] * _element_normals(space)[elements]
+    low, high = np.reshape(space.mesh.window, (2, -1))
+    reached, near = space.dof_points, 1e-6 * float((high - low).max())
+    below = np.abs(reached - low).min(axis=0) < near
+    if hasattr(space, 'radius'):
+        below[0] = True
+    across = np.where(below, low + np.abs(across - low), across)
+    across = np.where(np.abs(reached - high).min(axis=0) < near, high - np.abs(high - across), across)
+    distance, nearest = cKDTree(points.reshape(-1, points.shape[-1])).query(across)
+    nearest //= space.n_points
+    size = np.ptp(points[nearest], axis=1).max(axis=1)
+    around = (distance <= 0.5 * size + _OFF_CENTRE * reach) & (bends[nearest] >= 0.5 * bends[elements])
+    dofs = space.element_dofs[elements]
+    rows = np.repeat(np.arange(len(elements)), dofs.shape[1])
+    on = coo_matrix((np.ones(dofs.size), (rows, dofs.reshape(-1))), shape=(len(elements), space.n_dofs)).tocsr()
+    hollow, areas = connected_components(on @ on.T, directed=False)[1], space.element_areas[elements]
+    return around & (np.bincount(hollow, areas * around) > 0.5 * np.bincount(hollow, areas))[hollow]
 
 
 # ---- filled volumes of a model ----

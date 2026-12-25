@@ -35,6 +35,7 @@ from ...solvers.cudss_factor import is_cudss_factor
 from ...solvers.host_direct import is_host_direct_factor, library_solve_text
 
 PML_RESONANCE_FRACTION = 0.5    # resonances with a larger share of the |u|^2 energy weights in PML cells are dropped
+PML_WARN_FRACTION = 1e-2        # a mode that is used (port, coupling) with a larger energy share in the PML warns
 RESONANCE_TABLE_COLUMNS = ('resonance_number', 'wavelength', 'frequency', 'frequency_imag', 'q_factor', 'pml_fraction')
 RESONANCE_TABLE_UNITS = ('1', 'm', 'Hz', 'Hz', '1', '1')
 REGION_COLUMN = ('region_energy_fraction', '1')   # (name, unit) appended to the table when the solve had a region

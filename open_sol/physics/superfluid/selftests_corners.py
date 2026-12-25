@@ -275,8 +275,11 @@ def _check_post(results_by_name):
         expected = _post_waves(order, 3, False)
         _add_waves(checks, f'm{order}_without', bare, expected)
         checks.add_bound(f'm{order}_slower', float((_post_waves(order, 3, True) / expected).min()), 0.8)
-        checks.add('warned_without', any('corner_helium' in text for text in bare.runtime_warnings),
-                   list(bare.runtime_warnings))
+        coated = math.pi * (_FLOOR ** 2 - _POST ** 2) + 2.0 * math.pi * _POST * _WALL
+        percent = 100.0 * (2.0 * math.pi * _POST * _corner(_FILM, -math.sqrt(0.5) / _POST)[2]
+                           / (coated * _FILM ** 4 / (3.0 * _ALPHA)))
+        checks.add('warned_without', any(f'{float(f"{percent:.2g}"):g} % of what' in text
+                                         for text in bare.runtime_warnings), list(bare.runtime_warnings))
         shares = [film.corner_share(mode) for mode in film.eigen_solve.modes]
         checks.add(f'm{order}_share', all(0.0 < share < 1.0 for share in shares), shares)
     row, = film.corner_helium().table()
@@ -379,6 +382,8 @@ def _check_terms(results_by_name):
     checks.add('foot_well', '0.56 x its radius' in told_well and not any('blind' in text for text in told), told_well)
     checks.add('foot_warns', any('0.32 x' in text for text in told), list(told))
     _refused(checks, 'foot_too_long', 'would meet', lambda: _post(thickness=25.0 * _NM))
+    told = [text for text in _post(thickness=25.0 * _NM, corners=False).runtime_warnings if 'corners' in text]
+    checks.add('no_number_too_long', len(told) == 1 and 'does not fit' in told[0] and '%' not in told[0], told)
     lines, held, radius = film.corners, film.corner_helium(), _corner(_FILM)[0]
 
     def speed(value, share=0.1):

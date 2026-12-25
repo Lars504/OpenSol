@@ -72,7 +72,7 @@ import numpy as np
 
 from ...core.backend import to_host
 from ..mechanics.optomechanics import OPTOMECHANICS_TABLE_COLUMNS, OPTOMECHANICS_TABLE_UNITS
-from ..mechanics.optomechanics_open import OPTICAL_NORMALISATIONS, finish_table
+from ..mechanics.optomechanics_open import OPTICAL_NORMALISATIONS, absorbed_messages, finish_table
 from .optics import (FILM_WAVES, THIN_FILM_ERROR, counter_propagating_coupling, counter_propagating_vacuum_rate,
                      fields_at, filling_shift, forward_pull, optical_chemical_potential, pull_density,
                      sampled_thickness_error, stored_photon_energy, surface_optical_samples)
@@ -366,8 +366,9 @@ def relative_splitting(film, mode) -> float:
 
 class FilmOptomechanicalCoupling:
     """Runtime of an optomechanical_coupling feature on a film: its settings and the table of the last evaluate. The
-    studies read name, optical_physics, optical_mode, axial_wavenumber, evaluate, messages, table, quality_factor (Q of
-    waves the film model leaves undamped; None) and quality_from (always None: a film has no thermoelastic feature)."""
+    studies read name, optical_physics, optical_mode, axial_wavenumber, evaluate, messages, mode_messages, table,
+    quality_factor (Q of waves the film model leaves undamped; None) and quality_from (always None: a film has no
+    thermoelastic feature)."""
     quality_from = None
 
     def __init__(self, name, optical_physics, optical_mode, *, eps_helium, eps_ambient=None, scattering=FORWARD,
@@ -387,7 +388,7 @@ class FilmOptomechanicalCoupling:
         self.effective_index, self.quality_factor = effective_index, quality_factor
         self.optical_normalisation = optical_normalisation
         self.table = None
-        self.messages = []                     # (log level, text) of the last evaluate
+        self.messages, self.mode_messages = [], []   # (log level, text) of the last evaluate, of its optical mode
 
     @property
     def label(self) -> str:
@@ -430,7 +431,7 @@ class FilmOptomechanicalCoupling:
 
     def evaluate(self, optical, solver) -> dict:
         """Coupling table of every resonance of the film's last eigen solve against the optical resonance."""
-        self.table, self.messages = None, []
+        self.table, self.messages, self.mode_messages = None, [], []
         solve = solver.eigen_solve
         if solve is None:
             raise ValueError(f'{self.label}: the film has no solved resonances')
@@ -512,7 +513,7 @@ class FilmOptomechanicalCoupling:
         if solid is not None:
             table.update(solid_physics=solver.solid_name, solid_coupling=solid.name)
         finish_table(table, self, SimpleNamespace(open=True if samples.is_open else None, q_factor=samples.q_factor,
-                                                  open_reason=samples.open_reason))
+                                                  open_reason=samples.open_reason), optical)
         counted = np.abs(pulls) >= np.maximum(_HARDLY * np.abs(pulls).max(initial=0.0),
                                               _DARK * abs(uniform) * np.abs(shapes).max(axis=0, initial=0.0))
         self.messages = [*self.messages, *messages, *self._notes(solver, samples, error, references),
@@ -530,7 +531,7 @@ class FilmOptomechanicalCoupling:
                 worst = int(errors.argmax())
                 self.messages.append(_face_message(f'the pull of film wave {worst + 1} on the light (g_om, g0)',
                                                    float(errors[worst])))
-        table['notes'] = [text for _, text in self.messages]
+        table['notes'] = [text for _, text in (*self.mode_messages, *self.messages)]
         self.table = table
         return table
 
@@ -752,6 +753,7 @@ class OpticalDeformation:
         energy = stored_photon_energy(self.samples, **self.drive)
         return [('info', f"'{self.name}': the light of '{self.optical_physics}' ({energy:.4g} J) pulls on the film with up to "
                          f'{solver.helium.density * float(np.abs(self.values).max()):.4g} Pa'),
+                *absorbed_messages(optical, self.optical_mode),
                 *_thickness_message(solver, self.samples, self.error)]
 
     def face_messages(self, solver, change) -> list:

@@ -133,6 +133,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
   the image.
 - 3D round walls need geometry order 2: flat facets have no `wall_curvature`, and the solver then only compares with
   the limit of a long hole.
+- (r, z) polygons and splines have no kappa_s: a warning, not a curvature from the turns, because a mesh cannot tell a
+  coarse arc from a chamfered solid (`space_curve.drawn_bends`). Tests on round walls draw circles.
 - The flow gathers at the rim: frequencies converge from above, elements of a fifth of the radius give 0.5 %.
 
 ## Helium in inner corners (`corners`)

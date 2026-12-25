@@ -615,4 +615,4 @@ def coupling_table_3d(coupling, optical, solid, data) -> dict:
             'scattering': 'forward', 'axial_wavenumber': None, 'normalisation': 'max', 'reference_node': None,
             'solid_mesh': kind, 'prescribed_normal_displacement': prescribed, 'prescribed_g_om': prescribed_rate,
             'prescribed_dkappa_dx': prescribed_linewidth_rate}
-    return finish_table(table, coupling, overlap)
+    return finish_table(table, coupling, overlap, optical)

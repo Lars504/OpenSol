@@ -211,14 +211,14 @@ class CornerLines:
         nodal = space.nodal_average(potential, ~space.free_surface)[self.dofs]
         return self.values(nodal) - chemical_potential[self.parts][:, None]
 
-    def at_rest(self, space, law, chemical_potential, potential, tension, bent=True, pushed=None):
+    def at_rest(self, space, law, chemical_potential, potential, tension, pushed=None):
         """CornerHelium, None where the film is not below saturation at a corner; law: that of space, tension: s, pushed
         (e, q) [m^2/s^2]: potential of light at the arcs, which `potential` then lacks (module header "Light")."""
         deficit = self.deficit(space, chemical_potential, potential) + (0.0 if pushed is None else pushed)
         if not (deficit > 0.0).all():
             return None
         return CornerHelium(self, fillet(deficit, self.opening[:, None], law.alpha[self.faces, 0][:, None, :], tension,
-                                         law.retardation_length, self.bend[:, None] if bent else 0.0), pushed)
+                                         law.retardation_length, self.bend[:, None]), pushed)
 
     def nearest_points(self, space) -> np.ndarray:
         """(e,) index into the flat (m, q) quadrature points of the space: the coated one nearest to a line element."""
@@ -557,26 +557,39 @@ def _face_extents(space, pairs, ends, normals, smallest_turn) -> np.ndarray:
 # ---- checks and the held volume, for a film solver ----
 def missed_text(space, law, lines, helium, profile, potential) -> str:
     """A warning for a film without its corners where they would take up more than MISSED_COMPLIANCE of what the film
-    does, '' else."""
+    does, '' else. How much: only of fillets that fit on their faces. A wider one ends at the edges of its faces and
+    takes up far less than the formula says (radius 0.9 um against a step of 0.22 um around r = 1 um: 270 % told,
+    44 % integrated)."""
     held = None if not helium.surface_tension > 0.0 else lines.at_rest(
-        space, law, profile.chemical_potential, potential, helium.surface_tension / helium.density, bent=False)
+        space, law, profile.chemical_potential, potential, helium.surface_tension / helium.density)
     if held is None:
         return ''
     films = np.where(space.free_surface[:, None], 0.0, 1.0 / law.vdw.restoring(
         np.where(space.free_surface[:, None], 1.0, space.values_at_quadrature(profile.thickness))))
-    shares = held.compliances / space.component_sums(space.load(films))
-    part = int(np.argmax(shares))
-    if not shares[part] > MISSED_COMPLIANCE:
+    count = len(lines.parts)
+    films = space.component_sums(space.load(films))
+    compliance = lines.integral(held.fillet.compliance, np.arange(count), count)
+    fits = held.foot_shares() <= LARGEST_FOOT
+    for own in (fits, ~fits):
+        counted = np.where(own, compliance, 0.0)
+        shares = np.bincount(lines.parts, weights=counted, minlength=lines.n_parts) / films
+        part = int(np.argmax(shares))
+        if shares[part] > MISSED_COMPLIANCE:
+            break
+    else:
         return ''
-    weight = np.where(lines.parts == part, lines.integral(held.fillet.compliance, np.arange(len(lines.parts)),
-                                                          len(lines.parts)), -1.0)
-    worst = int(np.argmax(weight))
-    size = (f'a rounded filling of radius {held.fillet.radius[worst].mean():.3g} m'
-            if not held.foot_shares()[worst] > LARGEST_FOOT else 'so much that it does not fit between the faces')
-    return (f'helium gathers in the inner corners of the solid, near {lines.place(worst)} {size}, and is left out '
-            f'here: under a wave the corners would take up {100.0 * shares[part]:.2g} % of what the film does, which '
-            'lowers resonance frequencies. The feature corner_helium includes it (not yet with vortices, '
-            'currents or runs in time)')
+    worst = int(np.argmax(np.where(lines.parts == part, counted, -1.0)))
+    start = f'helium gathers in the inner corners of the solid, near {lines.place(worst)} '
+    if not fits[worst]:
+        return (f'{start}so much that it does not fit between the faces, and is left out here: it changes thickness '
+                'and waves by an unknown amount, and corner_helium does not hold it either. Take less helium, or fill '
+                'the space with a filled_volume')
+    percent = float(f'{100.0 * shares[part]:.2g}')
+    return (f'{start}a rounded filling of radius {held.fillet.radius[worst].mean():.3g} m, and is left out here: under '
+            f'a wave the corners would take up {percent:g} % of what the film does'
+            f"{'' if fits.all() else ' (without those whose filling does not fit between the faces)'}, which lowers "
+            'resonance frequencies. The feature corner_helium includes it (not yet with vortices, currents or runs in '
+            'time)')
 
 
 def check_feet(lines, held, helium, label) -> str:

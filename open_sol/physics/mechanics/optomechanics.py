@@ -648,7 +648,8 @@ class OptomechanicalCoupling:
             raise ValueError(f"optical_normalisation must be one of {', '.join(OPTICAL_NORMALISATIONS)}, got "
                              f'{optical_normalisation!r}')
         self.optical_normalisation = optical_normalisation   # optomechanics_open: closed |E|^2 or open E . E form
-        self.messages = []   # (log level, text) of the last evaluate (optomechanics_open.coupling_notes)
+        # (log level, text) of the last evaluate (optomechanics_open.finish_table), mode_messages: of its optical mode
+        self.messages, self.mode_messages = [], []
         self.name = name
         # em_fdfd_bor optics (optomechanics_fem): q . n [m] of the solid's outward motion for the table's prescribed_g_om
         # (None: none), and the 3D point of the body-of-revolution axis for a tetrahedra solid
@@ -694,7 +695,7 @@ class OptomechanicalCoupling:
         optomechanics_3d.coupling_table_3d, em_fdfd_bor optics or another finite-element solid:
         optomechanics_fem.axisymmetric_coupling_table (neither has an om_integrand)."""
         self.table = self.integrands = None
-        self.messages = []
+        self.messages, self.mode_messages = [], []
         data = solid.modal_overlap_data()
         if getattr(optical, 'type_label', None) == FDFD_3D_TYPE:
             from .optomechanics_3d import coupling_table_3d
@@ -738,7 +739,7 @@ class OptomechanicalCoupling:
             'scattering': 'backward' if self.backward else 'forward', 'axial_wavenumber': wavenumber,
             'normalisation': 'max' if reference is None else 'point',
             'reference_node': None if reference is None else [int(index) for index in reference]}
-        return finish_table(self.table, self, overlap)
+        return finish_table(self.table, self, overlap, optical)
 
 
 def optomechanical_table_result(coupling) -> dict:

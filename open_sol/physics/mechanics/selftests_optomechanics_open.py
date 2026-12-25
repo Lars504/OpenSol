@@ -280,7 +280,8 @@ def _check_model(results_by_name):
               'g_kappa = dkappa_dx x_zpf': (abs(row['g_kappa'] / (row['dkappa_dx'] * motion) - 1.0),
                                             _IDENTITY_TOLERANCE),
               'open form used': (0.0 if table['optical_normalisation'] == 'open' else math.inf, 1.0),
-              'notes tell of both': (0.0 if len(table['notes']) == 2 else math.inf, 1.0)}
+              'notes tell of both': (0.0 if len([note for note in table['notes'] if 'absorbing layer' not in note]) == 2
+                                     else math.inf, 1.0)}   # that one is about the light alone: Q = 3 radiates strongly
     errors.update(_rate_errors('slab', complex(row['g_om'], 0.5 * row['dkappa_dx']), exact, half, _SLAB_TOLERANCES))
     return _report(errors, {'row': row, 'optical_q_factor': table['optical_q_factor'], 'notes': table['notes']})
 
