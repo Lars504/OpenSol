@@ -10,8 +10,8 @@ import numpy as np
 from ..core.constants import TRIANGLE_MESH
 from .schema import MODE_ANALYSIS_STUDY, STATIONARY_STUDY, SelfTestCase
 from .selftest_helpers import SubChecks, normalized_result, with_exact_cg
-from .spec import (AdaptationSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec,
-                   ModelSpec, ParameterSpec, PhysicsSpec, SolverDefaultsSpec, StudySpec)
+from .spec import (AdaptationSpec, CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
+                   MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, SolverDefaultsSpec, StudySpec)
 
 _STRIP_DX = 150e-9            # m: every strip-heater edge lies on this lattice (S7.8 mesh study model)
 _STRIP_ORDER = 0.68           # S7.8 record: dT_heater error ~ N^-0.68 on uniform meshes (order in cells)
@@ -40,6 +40,10 @@ _INDICATOR_CG_TOLERANCE = 1e-13   # float64 CG of the cpu heat indicator checks
 _FEM_SIDE, _FEM_H = 1e-6, 0.1e-6
 _FEM_EXACT = 1e-18           # eta^2 total / its energy scale of exactly representable solutions
 _FEM_P1_RATIO = (2.5, 6.5)   # P1 eta^2 total at h over h / 2 (energy error ~ h^2: 4)
+# drives beside c grad u (Peltier, Seebeck, polarisation, convection, tied electrodes): eta^2 / its value without them
+_FEM_DRIVEN_EXACT = 1e-8     # exactly representable solutions (float32 slots and materials)
+_FEM_FLOW_SHARE = 0.1        # heated flow with a linear T: exponential fitting is not exact with a source (0.04)
+_FEM_BEND_TOLERANCE = 1e-3   # relative: the Peltier heat of a bent conductor of one material adds no indicator
 _FEM_EM_RATIO = 6.0          # quadratic edge elements: eta^2 total at h over h / 2 at least this (h^4: 16)
 # element sizes of that pair [m] (2 / 4 elements across the 90 nm slab height); 30 / 15 nm recorded ratio 25.1
 _FEM_EM_SIZES = (45e-9, 22.5e-9)
@@ -472,8 +476,121 @@ def _fem_heat_spec():
     return spec
 
 
+def _thermoelectric_etas(spec, passes, joule):
+    """((eta^2 of heat, the same without the Peltier flux), (of the currents, without the Seebeck current)) of a couple
+    after `passes` hand-made loops on the cpu; heat takes S J . grad T and joule x J^2 / sigma."""
+    from ..core.backend import to_host
+    from ..fem.indicators import diffusion_indicator
+    from .builder import build
+    session = build(spec, log=lambda level, message: None)
+    try:
+        heat, currents = (session.sim.physics[name] for name in ('heat', 'currents'))
+        for _ in range(passes):
+            heat.step(0.0, math.inf)
+            gradient = heat.temperature_gradient()
+            currents.inject_source('temperature_gradient', gradient)
+            currents.step(0.0, math.inf)
+            carried = currents.seebeck_heat_flux()
+            state, sigma = currents.state(), currents.domain.materials.sigma_dc_xx
+            square = sum(np.asarray(to_host(state[name]), dtype=np.float64) ** 2 for name in ('J_x', 'J_y'))
+            safe = np.where(sigma > 0.0, sigma, 1.0)
+            heat.inject_source('thermoelectric_flux', carried)
+            heat.inject_source('volumetric_power', (carried * gradient).sum(axis=0) + joule * square / safe)
+        heat.step(0.0, math.inf)
+        return tuple((float(solver.error_indicator().sum()),
+                      float(diffusion_indicator(solver.system, solver._tensor, solver._source()).sum()))
+                     for solver in (heat, currents))
+    finally:
+        session.close()
+
+
+def _couple_spec():
+    """Peltier couple on _fem_layers_spec: S +-2e-4 V/K (k 1.5 | 3), 1.5 GA/m^2 along x from a current-driven face (S J
+    = 0.2 k / L), T 300 / 310 K on the faces."""
+    spec = _fem_layers_spec()
+    spec.materials = [MaterialSpec('p', properties={'sigma_dc': 1e5, 'seebeck': 2e-4, 'k': 1.5}, selection=['all']),
+                      MaterialSpec('n', properties={'sigma_dc': 1e5, 'seebeck': -2e-4, 'k': 3.0}, selection=['right'])]
+    spec.physics = [
+        PhysicsSpec('currents', 'electric_currents', settings={'discretization': 'linear'}, features=[
+            FeatureSpec('drive', 'voltage', ['x_lo'], {'drive': 'current', 'current': 1.5e9 * _FEM_SIDE}),
+            FeatureSpec('ground', 'voltage', ['x_hi'], {'voltage': 0.0})]),
+        PhysicsSpec('heat', 'heat', settings={'T0': 300.0, 'discretization': 'linear'}, features=[
+            FeatureSpec('cold', 'temperature', ['x_lo'], {'temperature': 300.0}),
+            FeatureSpec('hot', 'temperature', ['x_hi'], {'temperature': 310.0})])]
+    spec.couplings = [CouplingSpec('seebeck', 'heat_currents_seebeck', 'heat', 'currents')]   # allocates S
+    spec.meshes = [MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=2 * _FEM_H,
+                            mesher='builtin')]
+    spec.solver_defaults = SolverDefaultsSpec(backend='cpu')
+    spec.study = StudySpec(type=STATIONARY_STUDY)
+    return spec
+
+
+def _bend_spec(seebeck):
+    """The L-shaped conductor (_lshape_spec) on linear elements with 10 mV and heat held on both electrodes."""
+    spec = _lshape_spec(None)
+    spec.materials = [MaterialSpec('metal', properties={'sigma_dc': 1e6, 'seebeck': seebeck, 'k': 1.5},
+                                   selection=['all']),
+                      MaterialSpec('gap', properties={'sigma_dc': 0.0, 'seebeck': 0.0, 'k': 0.0}, selection=['notch'])]
+    currents = spec.physics[0]
+    currents.settings = {'discretization': 'linear'}
+    currents.features[0].params = {'voltage': 0.01}
+    spec.physics.append(PhysicsSpec('heat', 'heat', settings={'T0': 300.0, 'discretization': 'linear'}, features=[
+        FeatureSpec('cold', 'temperature', ['y_hi', 'x_hi'], {'temperature': 300.0})]))
+    spec.couplings = [CouplingSpec('seebeck', 'heat_currents_seebeck', 'heat', 'currents')]
+    return spec
+
+
+def _single_eta(type_name, material, features, right=None, **settings):
+    """(eta^2, the same from the coefficient and the volume source alone) of one physics on _fem_layers_spec, cpu."""
+    from ..fem.indicators import diffusion_indicator
+    from .builder import build
+    spec = _fem_layers_spec()
+    spec.materials = [MaterialSpec('body', properties=material, selection=['all'])]
+    if right is not None:
+        spec.materials.append(MaterialSpec('right_layer', properties=right, selection=['right']))
+    spec.physics = [PhysicsSpec('single', type_name, settings=settings, features=features)]
+    spec.meshes = [MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=2 * _FEM_H,
+                            mesher='builtin')]
+    spec.solver_defaults = SolverDefaultsSpec(backend='cpu')
+    spec.study = StudySpec(type=STATIONARY_STUDY)
+    session = build(spec, log=lambda level, message: None)
+    try:
+        solver = session.sim.physics['single']
+        solver.step(0.0, math.inf)
+        return (float(solver.error_indicator().sum()),
+                float(diffusion_indicator(solver.system, solver._tensor, solver._source()).sum()))
+    finally:
+        session.close()
+
+
+def _check_driven_fluxes(checks):
+    """Fluxes and sources beside c grad u in the indicators of heat, heat_fluid, electric_currents, electrostatics."""
+    # J and grad T uniform per layer: T and V are piecewise linear, exact on P1
+    for name, (own, without) in zip(('peltier', 'seebeck'), _thermoelectric_etas(_couple_spec(), 12, joule=0.0)):
+        checks.add_bound(f'{name}_junction', own / without, _FEM_DRIVEN_EXACT)
+    # one material: S T J changes neither T nor, though the discrete J jumps between elements, its indicator
+    (plain, _), _ = _thermoelectric_etas(_bend_spec(0.0), 1, joule=1.0)
+    (bent, without), _ = _thermoelectric_etas(_bend_spec(2e-4), 3, joule=1.0)
+    checks.add_error('peltier_bend', bent / plain - 1.0, _FEM_BEND_TOLERANCE, without=without / plain)
+    # a polarised layer between a held and a charged (tied) face: V piecewise linear
+    held = FeatureSpec('held', 'voltage', ['x_hi'], {'voltage': 0.0})
+    own, without = _single_eta('electrostatics', {'eps_dc': 1.0}, [
+        held, FeatureSpec('charged', 'voltage', ['x_lo'], {'drive': 'charge', 'charge': 1e-15}),
+        FeatureSpec('warm', 'temperature_change', ['right'], {'delta_T': 1.0})],
+        right={'eps_dc': 10.0, 'pyroelectric_x': 1e-4}, discretization='linear')
+    checks.add_bound('polarised_layer', own / without, _FEM_DRIVEN_EXACT)
+    # a heated flow whose T rises linearly: Q = rho cp u dT/dx, leaving with its conducted heat
+    source, slope = 1e14, 1e6   # W/m^3, K/m
+    own, without = _single_eta('heat_fluid', {'k': 0.5, 'rho': 1e3, 'cp': 4e3}, [
+        FeatureSpec('flow', 'velocity', ['all'], {'u_x': source / (4e6 * slope), 'u_y': 0.0}),
+        FeatureSpec('heating', 'heat_source', ['all'], {'Q': source}),
+        FeatureSpec('inflow', 'temperature', ['x_lo'], {'temperature': 300.0}),
+        FeatureSpec('outflow', 'heat_flux', ['x_hi'], {'flux': 0.5 * slope})], T0=300.0)
+    checks.add_bound('heated_flow', own / without, _FEM_FLOW_SHARE)
+
+
 def _check_triangle_parts(_results):
-    """A3 sub-checks (no model run): exact solutions give no indicator, P1 / quadratic edge-element indicators shrink
+    """A3 sub-checks (no study run): exact solutions give no indicator, P1 / quadratic edge-element indicators shrink
     with h, adaptive triangle sizes, size_points rules; error = number of failed sub-checks."""
     from ..fem.indicators import diffusion_indicator, element_sizes
     from .geometry import resolve_geometry
@@ -505,6 +622,8 @@ def _check_triangle_parts(_results):
     ratio = totals[0] / totals[1] if totals[1] > 0.0 else math.inf
     add('p1_parabola_rate', _FEM_P1_RATIO[0] <= ratio <= _FEM_P1_RATIO[1] and totals[0] > 1e6 * quadratic_total,
         {'totals': totals, 'ratio': ratio})
+
+    _check_driven_fluxes(checks)
 
     # quadratic edge elements on the walled TE slab of the em_modes self-tests: jumps shrink like h^4
     from ..physics.em.fem_modes import FEMModeMaterials, mode_error_indicator
@@ -684,11 +803,15 @@ ADAPTATION_SELFTEST_CASES = (
     SelfTestCase(
         name='adaptation_triangle_parts',
         label='Mesh refinement levels on triangles: error indicators and adapted sizes',
-        description='CPU checks of the triangle error indicators and adapted sizes (no model run) on a 1 x 1 um '
+        description='CPU checks of the triangle error indicators and adapted sizes (no study run) on a 1 x 1 um '
                     'window with a k 1 | 4 layer '
                     'boundary as a mesh line: the residual / flux-jump indicator vanishes (<= 1e-18 of its energy '
                     'scale) for the piecewise-linear layered field (P1 and P2) and the source parabola (P2: Hessian '
-                    'residual and jumps cancel exactly); P1 with the source falls 2.5 to 6.5x when h halves (h^2); the '
+                    'residual and jumps cancel exactly); P1 with the source falls 2.5 to 6.5x when h halves (h^2); '
+                    'solutions a drive bends beside c grad u count as exact too (<= 1e-8 of the indicator without the '
+                    'drive): a Peltier junction of heat, its Seebeck junction and current-driven face, a pyroelectric '
+                    'layer beside a charged face; a heated flow with linear T (<= 0.1: exponential fitting); a bent '
+                    'conductor of one material keeps the indicator it has with S = 0 (1e-3); the '
                     'em_modes edge-element jumps (tangential H, normal D) of the walled TE slab fall >= 6x when h halves '
                     '(quadratic, h^4); a Gaussian indicator on a uniform heat triangles mesh gives size points whose '
                     'rebuilt mesh has 1.3 to 2.4x the elements (growth 1.7), elements near the peak < 0.8x the old '

@@ -183,17 +183,25 @@ class FEMConvectionMixin:
                            'the reference mesh and has no mesh-velocity term); moving_mesh_deformation targets heat, '
                            'not heat_fluid')
 
+    def _flow(self) -> tuple:
+        """Host (rho cp (m,), velocity (m, d), flowing (m,) bool) of all elements."""
+        materials = self.domain.materials
+        capacity = (np.asarray(to_host(materials.rho), dtype=np.float64)
+                    * np.asarray(to_host(materials.cp), dtype=np.float64))
+        velocity = np.stack([np.asarray(to_host(component), dtype=np.float64) for component in self.velocity], axis=1)
+        return capacity, velocity, np.asarray(to_host(self.velocity_given), dtype=bool) & (capacity > 0.0)
+
+    def _convection_vector(self):
+        capacity, velocity, flowing = self._flow()
+        return np.where(flowing[:, None], capacity[:, None] * velocity, 0.0)
+
     def _convection_operator(self, elements, element_dofs, n_dofs, tensor):
         """Host CSR (n_dofs, n_dofs) of the convection rows of the active elements (every one kept, zeros included,
         so the summed pattern repeats while the active set does)."""
         import scipy.sparse
-        mesh, materials = self.domain.mesh, self.domain.materials
+        mesh = self.domain.mesh
         corners = mesh.points[getattr(mesh, self._element_nodes)[elements]]
-        capacity = (np.asarray(to_host(materials.rho), dtype=np.float64)[elements]
-                    * np.asarray(to_host(materials.cp), dtype=np.float64)[elements])
-        velocity = np.stack([np.asarray(to_host(component), dtype=np.float64)[elements]
-                             for component in self.velocity], axis=1)
-        flowing = np.asarray(to_host(self.velocity_given), dtype=bool)[elements] & (capacity > 0.0)
+        capacity, velocity, flowing = (values[elements] for values in self._flow())
         scale = corners[:, :, 0].mean(axis=1) if getattr(self.system, 'axisymmetric', False) else np.ones(len(elements))
         blocks, self.largest_peclet = edge_convection_blocks(
             corners, np.asarray(tensor, dtype=np.float64)[elements], scale, capacity, velocity, flowing,
