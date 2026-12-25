@@ -10,6 +10,7 @@ import numpy as np
 from ...model.schema import EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import cpu_defaults, float32_value, scaled_worst_result
 from ...model.spec import DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
+from .selftests_beam import cantilever_shape, surface_volume, tube_axis
 
 _PHYSICS = 'frame'
 _TYPE = 'frame'   # = definition_frame.FRAME_TYPE_NAME (selftests import no definition)
@@ -229,6 +230,8 @@ _MODE_START, _MODE_END, _MODE_Z = (0.2, 0.2), (0.8, 1.0), 0.5
 _MODE_SECTION = {'area': 1e-3, 'second_moment_y': 3.333e-8, 'second_moment_z': 2.083e-7, 'torsion_constant': 1e-9}
 _MODE_ELEMENTS = 40
 _MODE_COUNT = 5
+_SHAPE_TOLERANCE = 1e-4      # mode_shapes: axis displacement / tip displacement
+_VOLUME_TOLERANCE = 1e-6     # mode_shapes: volume inside the drawn surface
 _BETA_L = (1.8751040687119611, 4.6940911329739303, 7.8547574382376126)
 _MODE_TOLERANCE = 1e-5
 
@@ -236,7 +239,8 @@ _MODE_TOLERANCE = 1e-5
 def _modes_specs():
     geometry = [_line('arm', *_MODE_START, *_MODE_END, z=_MODE_Z), _point('root', *_MODE_START, _MODE_Z)]
     features = [FeatureSpec('arm_member', 'member', ['arm'], {**_MODE_SECTION, 'n_elements': _MODE_ELEMENTS}),
-                FeatureSpec('clamp', 'fixed', ['root']), FeatureSpec('modes', 'resonance_table')]
+                FeatureSpec('clamp', 'fixed', ['root']), FeatureSpec('modes', 'resonance_table'),
+                FeatureSpec('shapes', 'mode_shapes')]
     return {'modes': _spec('frame inclined space cantilever natural frequencies', (1.2, 1.2, 1.0), 0.1, geometry,
                            features, StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _MODE_COUNT}),
                            settings={'rotary_inertia': False})}
@@ -263,8 +267,14 @@ def _check_modes(results_by_name):
     measured = sorted(float(row[1]) for row in rows)[:_MODE_COUNT]
     errors = {f'f_{n}': abs(value / reference - 1.0)
               for n, (value, reference) in enumerate(zip(measured, expected), start=1)}
-    return scaled_worst_result(errors, {name: _MODE_TOLERANCE for name in errors}, frequency_expected=expected,
-                               frequency_measured=measured)
+    tolerances = {name: _MODE_TOLERANCE for name in errors}
+    shapes = results_by_name['modes'].result(_PHYSICS, 'shapes')   # mode 1: bending in the weak plane
+    points, motion = tube_axis(shapes, int(np.argmin(shapes['frequency'])))
+    s = np.linalg.norm(points - points[0], axis=1) / length
+    errors['shape_1'] = float(np.abs(np.linalg.norm(motion, axis=1) - cantilever_shape(_BETA_L[0], s)).max())
+    errors['drawn volume'] = abs(surface_volume(shapes) / (area * length) - 1.0)
+    tolerances.update({'shape_1': _SHAPE_TOLERANCE, 'drawn volume': _VOLUME_TOLERANCE})
+    return scaled_worst_result(errors, tolerances, frequency_expected=expected, frequency_measured=measured)
 
 
 # ---- frame_euler_column: a vertical drawn member (4 m, 40 elements), pinned base, roller (held along x) at the top,
@@ -338,7 +348,9 @@ FRAME_CASES = (
         label='Frame: natural frequencies of an inclined space cantilever',
         description=('A steel cantilever along an inclined line of a 3D model (40 elements, rotary inertia off): the '
                      'five lowest frequencies against the bending frequencies of both planes and the discrete torsion '
-                     f'frequencies, within {_MODE_TOLERANCE:g}. measured = error in tolerance units, tolerance 1.'),
+                     f'frequencies, within {_MODE_TOLERANCE:g}; the mode_shapes surface: mode 1 against the exact '
+                     f'cantilever shape, within {_SHAPE_TOLERANCE:g} of the tip displacement, and its enclosed volume '
+                     'A L. measured = error in tolerance units, tolerance 1.'),
         specs=_modes_specs, check=_check_modes),
     SelfTestCase(
         name='frame_euler_column',

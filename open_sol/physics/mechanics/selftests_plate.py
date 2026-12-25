@@ -16,6 +16,7 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, STATIO
                              SelfTestCase)
 from ...model.selftest_helpers import SubChecks, cpu_defaults, float32_value, no_runs, scaled_worst_result
 from ...model.spec import DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
+from .selftests_beam import surface_volume
 
 _PHYSICS = 'plate'
 _TYPE = 'plate'   # = definition_plate.PLATE_TYPE_NAME (selftests import no definition)
@@ -32,6 +33,7 @@ _CLAMPED_TOLERANCE = 3e-2
 _BALANCE_TOLERANCE = 1e-9
 _NEGATIVE_DAMPING_STEPS = 50
 _NEGATIVE_DAMPING_TOLERANCE = 1e-11   # round-off of 50 steps, amplitude ~ 2
+_VOLUME_TOLERANCE = 1e-6   # mode_shapes: volume inside the drawn surface
 _MODE_TOLERANCE = 3e-2
 
 
@@ -107,7 +109,7 @@ def _check_static(results_by_name):
 def _modes_specs():
     return {'modes': _spec('Mindlin plate, simply supported square, modes', _THIN, 'simply_supported',
                            StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 3}),
-                           [FeatureSpec('modes', 'resonance_table')])}
+                           [FeatureSpec('modes', 'resonance_table'), FeatureSpec('shapes', 'mode_shapes')])}
 
 
 def _check_modes(results_by_name):
@@ -119,8 +121,14 @@ def _check_modes(results_by_name):
     measured = sorted(float(row[1]) for row in rows)[:3]
     errors = {f'f_{index}': abs(value / reference - 1.0)
               for index, (value, reference) in enumerate(zip(measured, expected), start=1)}
-    return scaled_worst_result(errors, {name: _MODE_TOLERANCE for name in errors}, frequency_expected=expected,
-                               frequency_measured=measured)
+    tolerances = {name: _MODE_TOLERANCE for name in errors}
+    shapes = results_by_name['modes'].result(_PHYSICS, 'shapes')
+    w = shapes['displacement_re'][int(np.argmin(shapes['frequency'])), :, 2]
+    x, y = shapes['nodes'][:, 0], shapes['nodes'][:, 1]
+    errors['shape_1'] = float(np.abs(w - np.sin(math.pi * x / _SIDE) * np.sin(math.pi * y / _SIDE)).max())
+    errors['drawn volume'] = abs(surface_volume(shapes) / (_SIDE ** 2 * _THIN) - 1.0)
+    tolerances.update({'shape_1': _MODE_TOLERANCE, 'drawn volume': _VOLUME_TOLERANCE})
+    return scaled_worst_result(errors, tolerances, frequency_expected=expected, frequency_measured=measured)
 
 
 # ---- time_dependent and buckling: the thin (a / h = 100) hard simply supported square plate on the same 16 x 16 mesh;
@@ -361,8 +369,9 @@ PLATE_CASES = (
         name='plate_square_modes',
         label='Plate: simply supported square plate frequencies',
         description=('A thin hard simply supported square plate (a / h = 100, MITC3 on 16 x 16 cells): f_11, f_12 and '
-                     f'f_21 against the Kirchhoff plate formula, within {_MODE_TOLERANCE:g}. measured = error in '
-                     'tolerance units, tolerance 1.'),
+                     f'f_21 against the Kirchhoff plate formula, and the mode_shapes surface of mode 1 against '
+                     f'sin(pi x / a) sin(pi y / a), within {_MODE_TOLERANCE:g}; its enclosed volume a^2 h. measured = '
+                     'error in tolerance units, tolerance 1.'),
         specs=_modes_specs, check=_check_modes),
     SelfTestCase(
         name='plate_newmark_free_vibration',

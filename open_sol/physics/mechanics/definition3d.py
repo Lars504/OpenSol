@@ -2416,8 +2416,8 @@ MODE_SHAPES_FEATURE = FeatureType(
         'piezoelectric, potential_re / _im (r, n) V; stress_strain also strain_re / _im (r, n, 6): components xx, yy, '
         'zz, xy, xz, yz (tensor shear), the node averages the selected mode shows (no thermal part, no initial '
         'stress), in the displacement normalisation and phase. Size ~ r x n x 24 bytes for the displacement, 48 more '
-        'per tensor. A GUI Compute adds one (default fields) for View in browser; headless runs (api.run, CLI) keep '
-        "only the model's features."),
+        'per tensor. A GUI Compute and a run for a web page (run --html, api.run(html=True)) add one (default fields) '
+        "when the model has none; other headless runs keep only the model's features."),
     apply=_apply_mode_shapes, result=_mode_shapes_result, validate=_validate_mode_shapes, grids=(TETRAHEDRON_MESH,),
     gui_run_studies=MODAL_STUDIES)
 

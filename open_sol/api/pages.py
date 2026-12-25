@@ -1,7 +1,9 @@
 """Web page data of Results (export_html): the field, flow, deformed-shape, body-of-revolution, volume, mirror and
 DFT page builders (ResultsPages), their raster helpers and the per-physics field tables they read."""
 import re
+import shlex
 import warnings
+from pathlib import Path
 
 import numpy as np
 
@@ -14,7 +16,7 @@ from ..model.geometry import domain_map
 from ..model.meshing import physics_settings
 from ..model.scene_3d import build_scene, plane_outlines
 from ..model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY, OPTOMECHANICAL_STUDIES,
-                            get_registry)
+                            get_registry, with_gui_run_features)
 from ..viz.field_viewer import (MAX_VOLUME_FRAMES, ViewerFlow, ViewerFrame, ViewerGeometry, ViewerLayer, ViewerMirror,
                                 ViewerMotion, ViewerQuantity, ViewerRevolution, ViewerVectors, ViewerVolume,
                                 layer_from_field, mirror_plane, plan_frames, reduced_volume, snap_to_mirrors,
@@ -31,6 +33,9 @@ _MOTION_FIELDS = {'solid_mechanics': (('u', 'v'), ('u_x', 'u_y'), ('u_x_im', 'u_
 _OSCILLATING_STUDIES = (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, *OPTOMECHANICAL_STUDIES)
 # their displacements have an arbitrary amplitude
 _MODE_STUDIES = (EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES, LINEAR_BUCKLING_STUDY)
+_PAGE_NAMES = {FILM_VIEW_KIND: 'film', 'mode_shapes': 'modes'}   # result kind -> ending of its page's file name
+_MODES_ADVICE = ('add a mode_shapes feature to the model, or run it again with python -m open_sol run MODEL.json '
+                 '--html (api.run(..., html=True)), which adds it')
 _NEGLIGIBLE_IMAGINARY = 1e-6   # imaginary displacement parts below this x the real maximum: a real (standing) mode
 # web page flow particles (2D Cartesian field pages of these physics types; their vectors are steady flows, not waves or
 # displacements): the vector a field's page animates, by base name: a field '<base>_abs' / '<base>_x' / '<base>_y' its
@@ -285,7 +290,8 @@ class ResultsPages:
         pass it (its sizes per group let a caller choose fields). A film_view result ('physics.film_view', every helium
         film has one): viz.film_viewer, the film as a lit liquid on its solid with its waves, vortices, flow and
         thickness (figure: film_viewer.FILM_FIGURE_KEYS and 'view', what the page opens on; its Copy view writes them).
-        None = the only film_view result, without one the only mode_shapes result. geometry (field pages):
+        None = default_page(): the only film_view result, else the only mode_shapes result, else the first stored
+        field. geometry (field pages):
         the model objects (built parameters) go on the page, the outlines on every map / cut plane and in 3D the
         object edges and surfaces, shown or hidden there. A model with mirror planes (field pages:
         core.mirror.unfold_faces, also the rotation axis of an axisymmetric field; 2D DFT maps; mode_shapes pages):
@@ -308,10 +314,7 @@ class ResultsPages:
                                              planes=planes, figure=figure)
         kinds = self._result_kinds()
         if what is None:
-            keys = self._results_of(kinds, FILM_VIEW_KIND) or self._results_of(kinds, 'mode_shapes')
-            if len(keys) != 1:
-                raise ValueError('choose what to export: ' + self._html_choices() + self._outcome_text())
-            what = keys[0]
+            what = self.default_page()
         field_keys = self._field_matches(what, physics)
         if not field_keys and what not in kinds:
             raise KeyError(f'no field or result {what!r}{self._left_out_text(what)}{self._outcome_text()}; '
@@ -330,7 +333,8 @@ class ResultsPages:
             if kind == 'dft_fields':
                 return self._dft_viewer(path, what, title, geometry, figure)
             raise ValueError(f'{what!r} is a {kind} result (curves or a table): export it as a figure (figure()); '
-                             'web pages show ' + self._html_choices())
+                             + (f'its modes have no web page: {_MODES_ADVICE}; ' if self._lacks_mode_shapes() else '')
+                             + 'web pages show ' + self._html_choices())
         if len(field_keys) != 1:
             raise self._field_lookup_error(what, physics, field_keys)
         if fields is not None or max_bytes is not None:
@@ -343,6 +347,54 @@ class ResultsPages:
                 raise ValueError(f"planes= needs at least one (axis 'x' | 'y' | 'z', position [m]), got {planes}")
         return self._field_viewer(path, field_keys[0], title, geometry, planes, figure)
 
+    def default_page(self) -> str:
+        """What export_html shows when not told: the only film_view result, without one the only mode_shapes result, else
+        the first stored field, else the first dft_fields result. ValueError when there is a choice to make (several
+        film_view or mode_shapes results), nothing to show, or the modes of the run were not kept (_lacks_mode_shapes:
+        a field map of one mode is a poor stand-in)."""
+        kinds = self._result_kinds()
+        keys = self._results_of(kinds, FILM_VIEW_KIND) or self._results_of(kinds, 'mode_shapes')
+        if len(keys) == 1:
+            return keys[0]
+        if keys:
+            raise ValueError('choose what to export: ' + self._html_choices() + self._outcome_text())
+        if self._lacks_mode_shapes():
+            raise ValueError(f'the mode shapes of this run were not kept: {_MODES_ADVICE}. Or choose what to export: '
+                             + self._html_choices() + self._outcome_text())
+        held = self.field_names()
+        fields = [key for key in self._data.summary.get('stored_fields') or held if key in held]
+        candidates = fields + [key for key, kind in kinds.items() if kind == 'dft_fields']
+        if not candidates:
+            raise ValueError('this run stored no field and no mode shapes: nothing a web page shows'
+                             + self._outcome_text())
+        return candidates[0]
+
+    def page_file_name(self, what) -> str:
+        """File name of the page of what: '<model file stem>_film.html' (a film_view result), '<stem>_modes.html' (a
+        mode_shapes result) or '<stem>_<physics>_<name>.html'."""
+        model_file = (self._data.summary.get('model') or {}).get('file')
+        name = _PAGE_NAMES.get(self._result_kinds().get(what)) or re.sub(r'[^\w-]+', '_', what)
+        return f"{Path(model_file or 'model').stem}_{name}.html"
+
+    def page_hint(self, model_file) -> str:
+        """The command that gives this run a web page, '' when it has nothing to show: show --html on its run directory
+        or, when the modes were not kept or no arrays were saved, run --html on the model file."""
+        again = f'python -m open_sol run {shlex.quote(str(model_file))} --html'
+        kinds = list(self._result_kinds().values())
+        if FILM_VIEW_KIND not in kinds and self._lacks_mode_shapes():
+            return f'{again}  (animated mode shapes; runs the model again)'
+        if not self._data.summary.get('stored_fields') and not {*_PAGE_NAMES, 'dft_fields'} & set(kinds):
+            return ''
+        if self.out_dir is None or not (self._data.summary.get('files') or {}).get('arrays'):
+            return again
+        first = FILM_VIEW_KIND if FILM_VIEW_KIND in kinds else 'mode_shapes'       # as default_page
+        what = ' --what NAME' if kinds.count(first) > 1 else ''
+        return f'python -m open_sol show {shlex.quote(str(self.out_dir))} --html{what}'
+
+    def _lacks_mode_shapes(self) -> bool:
+        """True when the model's study solves modes a mode_shapes feature could have kept, and it has none."""
+        return self.spec is not None and with_gui_run_features(self.spec, get_registry()) is not self.spec
+
     def _result_kinds(self):
         """{'physics.feature': result kind} without fetching any result (live: the build summary without what the run
         summary left out; else the saved dicts' 'kind')."""
@@ -354,10 +406,6 @@ class ResultsPages:
     @staticmethod
     def _results_of(kinds, wanted):
         return [key for key, kind in kinds.items() if kind == wanted]
-
-    def default_page_suffix(self):
-        """File-name ending of the page that export_html writes without `what`."""
-        return 'film' if self._results_of(self._result_kinds(), FILM_VIEW_KIND) else 'modes'
 
     def _html_choices(self):
         """'fields ...; results ...' that export_html takes."""
@@ -592,10 +640,11 @@ class ResultsPages:
         field above the volume size limit: RuntimeWarning)."""
         if self.spec is None or self.spec.domain.size_z is None or self.spec.domain.coordinates != 'cartesian':
             return None
-        if not self.is_live:   # a 3D page without its volume views: say so (export inside the `with api.run` block)
-            warnings.warn(f'web page volume of {key}: not offered (Results closed or loaded: run directories hold cut '
-                          'planes only; call export_html while the Results is live); the cut planes are shown',
-                          RuntimeWarning, stacklevel=4)
+        if not self.is_live:   # a 3D page without its volume views: say so
+            advice = ('run it with run --html / api.run(..., html=True)' if snapshots is None
+                      else 'its several snapshots have one only in the GUI')
+            warnings.warn(f'web page volume of {key}: not offered (a saved run holds cut planes only; {advice}); the '
+                          'cut planes are shown', RuntimeWarning, stacklevel=4)
             return None
         physics, _, component = key.partition('.')
         count = 1 if snapshots is None else len(snapshots)
@@ -609,7 +658,9 @@ class ResultsPages:
                 return None
             roots = {id(snapshot): index for index, snapshot in enumerate(self.session.snapshots)}
             if any(id(snapshot) not in roots or physics not in snapshot.solutions for snapshot in snapshots):
-                return None   # headless runs keep no snapshot solutions: the page shows the cut planes only
+                warnings.warn(f'web page volume of {key}: not offered (the {count} snapshots keep no whole field: only '
+                              'GUI runs keep it); the cut planes are shown', RuntimeWarning, stacklevel=4)
+                return None
             volumes = []
             for snapshot in snapshots:
                 with self.session.restored_snapshot(roots[id(snapshot)], [physics]):

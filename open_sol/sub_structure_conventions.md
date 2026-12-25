@@ -21,6 +21,9 @@ Read the first section always, then those of the files you touch (`grep '^#'`). 
   raises RunError. 'timeout' returns partial results: max_wall_time is checked at study checkpoints only.
 - A digest that fails is an {'error'} entry plus a warning, the status stays. A result the study does not solve for has
   no entry in the summary's 'results': readers must take a missing key. A GPU OOM there re-raises, never an entry.
+- Web pages: `run(html=)` writes while the session is live (only then a 3D page has its volume); its failure is a
+  warning, but the CLI `run --html` exits 1. `run`, `show --html` and the closing hint share `Results.default_page`,
+  `page_file_name` and `page_hint`: change the choice there.
 - `curve_error` is computed while the session is live, since line curves read the field. A failing curve is a NaN record
   with a 'note', never a run failure.
 

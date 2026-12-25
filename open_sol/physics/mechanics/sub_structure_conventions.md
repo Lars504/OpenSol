@@ -823,6 +823,14 @@ discretisations are in the module headers and are not repeated here.
 - Not built: temperature-dependent constants, viscoelastic or plastic layers, delamination, partial electrodes (use two
   layers).
 
+## Structural mode shapes (`structural_modes.py`: beam, frame, plate, shell)
+- `mode_shapes_feature` (definition_beam) needs a solver with `mode_surface()` and an `eigen_solve` whose resonances
+  hold full solution vectors. The surface is a drawing (tubes, slabs), closed and outward: the mode self-tests check its
+  enclosed volume, and its displacement against the exact shapes.
+- `DISPLAY_HALF_WIDTHS` clips the drawn member width only; never read a section constant back from the surface.
+- Truss bars turn with their chord, not with the node rotations (`line_fem.member_curves(truss=)`, shared with
+  frame_figure).
+
 ## Thermoelastic damping (`thermoelastic.py`, feature thermoelastic_damping in `definition_common.py`)
 - It reads `modal_mass` of the same solve (stored energy from M, never from K, because of complex pencils) and the beta
   of the last assembly. A new solid variant that lists the modal studies keeps both, or the validation refuses the

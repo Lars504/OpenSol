@@ -1472,6 +1472,24 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, LoadPath
         full[:, list(self.components)] = values.reshape(-1, self.per_node)
         return full
 
+    def mode_surface(self):
+        """structural_modes.ModeSurface of the frame: every element an equal-area square tube (clipped to a visible
+        width) moving with its end displacements, released end rotations included."""
+        from .structural_modes import display_half_widths, tube_surface
+        if self._dirty:
+            self._assemble()
+        half = display_half_widths(0.5 * np.sqrt(self.sections['area']), self.tolerance / NODE_TOLERANCE)
+        low, high = np.zeros(3), np.zeros(3)
+        for axis, edges in enumerate(self._window_edges):
+            low[axis], high[axis] = edges[0], edges[-1]
+
+        def local_ends(vector):
+            ends = self.nodal_displacements(vector)[self.element_nodes]
+            local = np.einsum('mai,mpi->mpa', self.axes, ends.reshape(-1, 4, 3)).reshape(-1, 12)
+            return np.einsum('mij,mj->mi', self.condensation, local).reshape(-1, 2, 6)
+        return tube_surface(self.node_xyz[self.element_nodes[:, 0]], self.node_xyz[self.element_nodes[:, 1]], self.axes,
+                            np.stack([half, half], axis=1), self.rho, self.element_truss, (low, high), local_ends)
+
     def _end_state(self, displacement, element_loads, imaginary=None) -> tuple:
         """(start-end local forces (m, 12) s = K u - f with the released rotations recovered, local loads (m, 3),
         element end displacements (m, 2, 6) global) of a state; imaginary: Im u of a frequency response (forces at

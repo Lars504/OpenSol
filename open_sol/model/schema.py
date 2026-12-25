@@ -259,8 +259,9 @@ class FeatureType:
     precisions: tuple = tuple(PRECISIONS)
     # MESH_KINDS of the meshes the feature works on (validate refuses an enabled one on another kind)
     grids: tuple = (TENSOR_MESH,)
-    # study types in which a GUI Compute adds the feature (default params) to a solved physics without one of its
-    # type (with_gui_run_features); headless runs never add it. Must mirror the feature's own validate rule.
+    # study types in which a GUI Compute or a run for a web page (api.run(html=), run --html) adds the feature (default
+    # params) to a solved physics without one of its type (with_gui_run_features); other headless runs never add it.
+    # Must mirror the feature's own validate rule.
     gui_run_studies: tuple = ()
     # ((param name, physics types), ...): a ref_kind 'physics' param whose physics of those types the feature reads by
     # point location in its own mesh, so that physics may run on another mesh (validate: the feature-ref and one-mesh
@@ -1316,8 +1317,9 @@ def scalar_output_names(spec, registry, parameters=None):
 
 
 def with_gui_run_features(spec, registry):
-    """Copy of spec a GUI Compute runs: each physics the study solves gets the FeatureTypes whose gui_run_studies hold
-    the study type (on their grids) unless it has one of that type, enabled or not; spec itself when none is added."""
+    """Copy of spec a GUI Compute and api.run(html=) run: each physics the study solves gets the FeatureTypes whose
+    gui_run_studies hold the study type (on their grids) unless it has one of that type, enabled or not; spec itself
+    when none is added."""
     from .spec import FeatureSpec   # spec imports schema at module level
     added = {}
     for physics_spec, physics_type in known_physics(spec, registry):
@@ -1770,7 +1772,8 @@ RESULT_KIND_DOCS = {
     'mode_shapes': (
         ('kind', "'mode_shapes', str"),
         ('nodes', 'surface node positions, float64 (n, 3), m: the vertices (and, quadratic elements, edge midpoints) '
-                  'of the boundary faces of the solid, numbered compactly'),
+                  'of the boundary faces of the solid, numbered compactly; beam / frame / plate / shell: of the drawn '
+                  'body (tubes along the members, a slab of the thickness)'),
         ('triangles', 'surface triangles, int32 (m, 3), indices into nodes, counter-clockwise seen from outside the '
                       'solid (quadratic elements: each face split into 4 at its edge midpoints)'),
         ('resonance_number', '1-based resonance of each mode, int32 (r,), in the resonance_table row order'),
@@ -1783,7 +1786,7 @@ RESULT_KIND_DOCS = {
         ('periodic', '1 per Bloch-periodic axis, else 0, int8 (3,)'),
         ('period', 'cell length L per axis (the mesh extent), float64 (3,), m'),
         ('window', 'domain window (x0, y0, z0, x1, y1, z1) without any PML shell, float64 (6,), m: the mirror planes of '
-                   'a half / quarter model lie on its faces'),
+                   'a half / quarter model lie on its faces (shell: the box around the mapped mid-surface)'),
         ('phase_convention', "Bloch phase and time convention of the displacement, str, e.g. 'u(x + L) = u(x) "
                              "exp(-j k L), time exp(+j omega t)'"),
         ('unit', "unit of nodes and the displacement, str ('m')"),

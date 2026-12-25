@@ -21,7 +21,7 @@ from ...model.expressions import Expression, compile_expression
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY, LOAD_PATH_STUDY,
                              STATIONARY_STUDY, TIME_DEPENDENT_STUDY, DomainRequirements, FeatureType, Issue, Param,
                              PhysicsType, feature_path)
-from .definition_beam import resonance_table_feature
+from .definition_beam import mode_shapes_feature, resonance_table_feature
 from .definition_buckling import buckling_table_feature
 from .definition_common import DENSITY_PARAM, background_context, plain_value, solid_study
 from .definition_constant_loads import (CONSTANT_COUPLED, SHELL_CONSTANT_COUPLED_PARAM, SHELL_CONSTANT_LOAD_PARAM,
@@ -400,6 +400,8 @@ _FEATURES = tuple(
     *layer_features('shell'),
     energy_monitor_feature('shell'),
     resonance_table_feature((TRIANGLE_MESH,)),
+    mode_shapes_feature((TRIANGLE_MESH,), 'a closed slab of the shell thickness around the mapped surface'
+                                          ' (nodal normals)'),
     buckling_table_feature((TRIANGLE_MESH,)),
     equilibrium_path_feature('shell_probe', (TRIANGLE_MESH,), 'F_x, F_y, F_z [N]'),
     *response_features('shell', ('u_x', 'u_y', 'u_z'), ('x', 'y', 'z'),

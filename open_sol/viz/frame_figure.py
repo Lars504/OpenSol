@@ -6,6 +6,8 @@ plane frames in their plane, space frames in mplot3d. A released (pinned) member
 node, not its own released rotation."""
 import numpy as np
 
+from ..fem.line_fem import member_curves
+
 SAMPLES = 9                  # points per element along a deformed curve
 DEFORMED_FRACTION = 0.1      # drawn peak displacement / frame size
 UNDEFORMED_COLOR = '#B0B0B0'
@@ -19,23 +21,19 @@ def frame_curves(result, samples=SAMPLES) -> tuple:
     displacement = np.asarray(result['displacement'], dtype=np.float64).reshape(-1, 6)
     axes = np.asarray(result['local_axes'], dtype=np.float64).reshape(-1, 3, 3)
     start, end = nodes[segments[:, 0]], nodes[segments[:, 1]]
-    length = np.linalg.norm(end - start, axis=1)[:, None]
+    length = np.linalg.norm(end - start, axis=1)
     ends = displacement[segments]                                          # (m, 2, 6) global
     moves = np.einsum('mai,mpi->mpa', axes, ends[:, :, :3])                # local (u, v, w) at both ends
     turns = np.einsum('mai,mpi->mpa', axes, ends[:, :, 3:])                # local (theta_x, theta_y, theta_z)
     truss = np.asarray(result.get('truss', np.zeros(len(segments), dtype=bool)), dtype=bool).reshape(-1)
-    turns[truss] = 0.0
+    local, _ = member_curves(moves, turns, length, samples, truss)
+    offsets = np.einsum('mai,msa->msi', axes, local)
     xi = np.linspace(0.0, 1.0, samples)[None, :]
-    h1, h3 = 1.0 - 3.0 * xi ** 2 + 2.0 * xi ** 3, 3.0 * xi ** 2 - 2.0 * xi ** 3
-    h2, h4 = length * (xi - 2.0 * xi ** 2 + xi ** 3), length * (xi ** 3 - xi ** 2)
-    u = (1.0 - xi) * moves[:, :1, 0] + xi * moves[:, 1:, 0]
-    v = h1 * moves[:, :1, 1] + h2 * turns[:, :1, 2] + h3 * moves[:, 1:, 1] + h4 * turns[:, 1:, 2]
-    w = h1 * moves[:, :1, 2] - h2 * turns[:, :1, 1] + h3 * moves[:, 1:, 2] - h4 * turns[:, 1:, 1]
-    offsets = np.einsum('mai,msa->msi', axes, np.stack([u, v, w], axis=2))
     bases = start[:, None, :] + xi[:, :, None] * (end - start)[:, None, :]
     if 'deformed_axes' in result:
         turned = np.asarray(result['deformed_axes'], dtype=np.float64).reshape(-1, 3, 3)
         turns = np.asarray(result['end_rotations'], dtype=np.float64).reshape(-1, 2, 3)
+        h2, h4 = (length[:, None] * shape for shape in (xi - 2.0 * xi ** 2 + xi ** 3, xi ** 3 - xi ** 2))
         v = h2 * turns[:, :1, 2] + h4 * turns[:, 1:, 2]
         w = -h2 * turns[:, :1, 1] - h4 * turns[:, 1:, 1]
         chord = (1.0 - xi)[:, :, None] * ends[:, :1, :3] + xi[:, :, None] * ends[:, 1:, :3]

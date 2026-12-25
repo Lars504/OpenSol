@@ -654,7 +654,7 @@ class Results(ResultsPages):
         data = self._data
         if self.out_dir is not None and directory.resolve() != Path(self.out_dir).resolve():
             # a summary copy: save_results sets its 'files', which must keep describing out_dir
-            data = replace(data, figure_files=self._copy_figures(directory), summary=dict(data.summary))
+            data = replace(data, figure_files=self._copy_figures(directory), page_files=[], summary=dict(data.summary))
         save_results(directory, data, save_arrays=save_arrays, written_files=written_files)
         return directory
 

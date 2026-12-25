@@ -97,7 +97,7 @@ def _build_parser():
     profile_parser.set_defaults(handler=_profile)
 
     run_parser = commands.add_parser('run', help='build and run a model -> summary.json, log.txt, results.npz, '
-                                                 'model.json, figures/')
+                                                 'model.json, figures/, a web page (--html)')
     run_parser.add_argument('model', help='model JSON file')
     run_parser.add_argument('--out', metavar='DIR', help='report directory (default <model dir>/<model stem>_out)')
     run_parser.add_argument('--figures', action='store_true',
@@ -105,6 +105,11 @@ def _build_parser():
                                  'derived_<plot>.png, <result>_vs_<column>.png (table curves), curve_<name>.png '
                                  '(line curves), scene_3d.png (3D models: objects and the first saved field on '
                                  'x, y, z cut planes)')
+    run_parser.add_argument('--html', metavar='FILE', nargs='?', const='',
+                            help='write a self-contained web page to turn, colour and animate in a browser: the '
+                                 'vibration modes of an eigenfrequency study (solid on tetrahedra, beam, frame, plate, '
+                                 'shell), else the first stored field; default <out>/<model stem>_modes.html or '
+                                 '<model stem>_<field>.html (another field: show DIR --html --what NAME)')
     run_parser.add_argument('--max-wall-time', type=float, metavar='S',
                             help='stop after S seconds of wall time (status timeout, partial results)')
     run_parser.add_argument('--no-arrays', action='store_true', help='do not write results.npz')
@@ -148,14 +153,15 @@ def _build_parser():
     show_parser.add_argument('--html', metavar='FILE', nargs='?', const='',
                              help='results directory: load results.npz and write a self-contained web page to turn '
                                   'and colour in a browser (Results.export_html) of --what; default '
-                                  '<out>/<model stem>_<what>.html (without --what: <model stem>_film.html of a helium film, else '
-                                  '<model stem>_modes.html)')
+                                  '<out>/<model stem>_<what>.html (<model stem>_film.html of a helium film, '
+                                  '<model stem>_modes.html for mode shapes)')
     show_parser.add_argument('--what', metavar='NAME',
                              help='with --html: a field (physics.component or a unique component: its snapshots as '
                                   'frames, 3D on its saved cut planes), a dft_fields result (intensity per '
                                   'frequency) or a mode_shapes result (animated mode shapes beside the band '
                                   'diagram) or a film_view result (a helium film with its waves, vortices and '
-                                  'thickness); default the only film_view result, else the only mode_shapes result')
+                                  'thickness); default the only film_view result, else the only mode_shapes result, '
+                                  'else the first stored field')
     show_parser.add_argument('--fields', metavar='LIST',
                              help="with --html of a mode_shapes result: the kept fields the page colours by besides "
                                   "the displacement, comma-separated stress / strain, or 'none' (default every "
@@ -520,7 +526,8 @@ def _run(args):
     try:
         results = api.run(model_path, out_dir=out_dir, max_wall_time=args.max_wall_time,
                           progress=api.ProgressPrinter(stream), figures=args.figures, save_arrays=not args.no_arrays,
-                          parameters=overrides, backend=args.backend)
+                          parameters=overrides, backend=args.backend,
+                          html=args.html is not None and (args.html or True))
     except KeyboardInterrupt:   # api.run has closed the session and written its minimal report
         print(f'interrupted; the partial report is in {out_dir}', file=sys.stderr)
         return 1
@@ -532,6 +539,16 @@ def _run(args):
         for line in _summary_lines(summary):
             print(f'  {line}', file=stream)
         print(f'report: {out_dir}', file=stream)
+        pages = (summary.get('files') or {}).get('pages') or []
+        for page in pages:
+            print(f'web page: {out_dir / page}', file=stream)   # a page outside out_dir is listed absolute
+        hint = '' if args.html is not None or results.status == 'failed' else results.page_hint(model_path)
+        if hint:
+            print(f'web page: {hint}', file=stream)
+        if args.html is not None and not pages:
+            reasons = [text for text in summary.get('warnings') or [] if text.startswith('web page not written')]
+            print('open_sol: ' + ('; '.join(reasons) or 'web page not written'), file=sys.stderr)
+            return 1
     finally:
         n_log_lines = len(results.log)
         results.close(copy_to_host=False)   # the process exits; nothing reads a host copy
@@ -660,13 +677,12 @@ def _show_results(path, args):
             _write_figure(name, draw, out_dir / 'figures' / f'{name}.png', stream)
     status = 0
     if args.html is not None:
-        stem = Path(((summary.get('model') or {}).get('file')) or 'model').stem
-        suffix = results.default_page_suffix() if args.what is None else re.sub(r'[^\w.-]+', '_', args.what).replace('.', '_')
-        html_path = Path(args.html) if args.html else out_dir / f'{stem}_{suffix}.html'
         try:
+            what = results.default_page() if args.what is None else args.what
+            html_path = Path(args.html) if args.html else out_dir / results.page_file_name(what)
             fields = None if args.fields is None else [name.strip() for name in args.fields.split(',')
                                                         if name.strip() and name.strip() != 'none']
-            web_page = results.export_html(html_path, args.what, geometry=not args.no_geometry, fields=fields)
+            web_page = results.export_html(html_path, what, geometry=not args.no_geometry, fields=fields)
             print(f'  web page {web_page}', file=stream)
         except (OSError, ValueError, KeyError) as exc:
             print(f'open_sol: no web page: {error_message(exc)}', file=sys.stderr)

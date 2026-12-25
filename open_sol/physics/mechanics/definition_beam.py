@@ -192,7 +192,7 @@ def _apply_frequency_probe(ctx, solver, feature_spec, values, selection):
 
 
 class _ResonanceTable:
-    """Marker of a resonance_table feature: its result reads the solver's eigen_solve."""
+    """Marker of a resonance_table / mode_shapes feature: its result reads the solver's eigen_solve."""
 
 
 def _apply_resonance_table(ctx, solver, feature_spec, values, selection):
@@ -227,6 +227,35 @@ def resonance_table_feature(grids):
                                    "'table': resonance_number, frequency [Hz], angular_frequency [rad/s].",
                        apply=_apply_resonance_table, result=_resonance_table_result,
                        validate=_validate_resonance_table, grids=tuple(grids))
+
+
+def _mode_shapes_result(session, solver, marker, feature_spec, options):
+    from .structural_modes import structural_mode_shapes_result
+    return structural_mode_shapes_result(solver, feature_spec.name)
+
+
+def _validate_mode_shapes(vctx, physics_spec, feature_spec, values):
+    """Error outside the study that solves the modes (gui_run_studies of the feature: the same rule)."""
+    study = background_context(vctx, physics_spec).study_type
+    if study == EIGENFREQUENCY_STUDY:
+        return []
+    return [Issue('error', feature_path(physics_spec, feature_spec),
+                  f'mode_shapes keeps the vibration modes of an {EIGENFREQUENCY_STUDY} study (this model runs '
+                  f'{study}): change the study, or remove the feature')]
+
+
+def mode_shapes_feature(grids, body_text):
+    """The mode_shapes FeatureType of a structural physics whose solver has mode_surface() (structural_modes: beam,
+    frame, plate, shell); body_text: what the drawn body is."""
+    return FeatureType('mode_shapes', 'Mode shapes', 'monitor', None, result_kind='mode_shapes',
+                       summary='Keeps the shape of every vibration mode, so the modes can be animated in a web page.',
+                       description=(
+                           "Displacement of every mode of the last eigenfrequency solve on the surface of the drawn "
+                           f"body: {body_text}. Result 'mode_shapes' in resonance_table order (real modes, no stress), "
+                           'one per sweep value; Results.export_html, run --html and show --html animate it. A GUI '
+                           'Compute and run --html add one when the model has none.'),
+                       apply=_apply_resonance_table, result=_mode_shapes_result, validate=_validate_mode_shapes,
+                       grids=tuple(grids), gui_run_studies=(EIGENFREQUENCY_STUDY,))
 
 
 def _validate_end_feature(vctx, physics_spec, feature_spec, values):
@@ -326,6 +355,8 @@ _FEATURES = (
                 apply=_apply_probe, result=_probe_result, validate=validate_points_inside, grids=(TENSOR_MESH,)),
     frequency_probe_feature(_apply_frequency_probe, ('u_x', 'u_y'), (TENSOR_MESH,)),
     resonance_table_feature((TENSOR_MESH,)),
+    mode_shapes_feature((TENSOR_MESH,), 'one box per cell with the rectangle of the section constants (depth '
+                                        'sqrt(12 I / A)), its half widths clipped to 0.2 % - 5 % of the beam length'),
     buckling_table_feature((TENSOR_MESH,)),
 )
 _DRIVES = ('end_load', 'point_load', 'distributed_load')   # of a frequency response, unless constant

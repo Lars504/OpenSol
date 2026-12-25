@@ -698,6 +698,23 @@ class BeamPhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, PhysicsSo
         self.selected_resonance = int(number)
         self._show(self.eigen_solve.resonances[number - 1].displacement, self.time, None)
 
+    def mode_surface(self):
+        """structural_modes.ModeSurface of the beam: every cell a tube of the rectangle with the section's A and I
+        (depth sqrt(12 I / A) along y), clipped to a visible width."""
+        from .structural_modes import display_half_widths, tube_surface
+        depth = math.sqrt(12.0 * self.second_moment / self.area)
+        half = display_half_widths(np.array([0.5 * depth, 0.5 * self.area / depth]), self.edges[-1] - self.edges[0])
+        starts, ends = np.zeros((self.n_cells, 3)), np.zeros((self.n_cells, 3))
+        starts[:, 0], ends[:, 0] = self.edges[:-1], self.edges[1:]
+
+        def local_ends(vector):
+            local = np.zeros((self.n_cells, 2, 6))
+            local[:, :, [0, 1, 5]] = vector[self.element_dofs].reshape(-1, 2, COMPONENTS)   # u_x, u_y, theta_z
+            return local
+        return tube_surface(starts, ends, np.broadcast_to(np.eye(3), (self.n_cells, 3, 3)),
+                            np.broadcast_to(half, (self.n_cells, 2)), self._materials()[2],
+                            np.zeros(self.n_cells, dtype=bool), (starts[0], ends[-1]), local_ends)
+
     def solve_buckling(self, n_modes):
         """BucklingSolve: the static state of every load (axial force N per cell, its mean over the cell), K_G =
         sum N K_G1, then the smallest positive lambda of (K + lambda K_G) phi = 0 (-K_G phi = mu K phi, lambda = 1 /

@@ -26,6 +26,7 @@ _KAPPA = 5.0 / 6.0
 _SIDE, _CELLS, _THIN = 1.0, 16, 0.01
 _YOUNGS, _POISSON, _RHO = (float32_value(value) for value in (70e9, 0.3, 2700.0))   # = selftests_plate
 _PRESSURE = 1e3
+_SHAPE_TOLERANCE = 1e-4      # mode_shapes: displacement / peak displacement
 _MATCH_TOLERANCE = 1e-6      # shell / plate - 1 (probes are float32 samples)
 _NAVIER_TOLERANCE = 2e-2
 _BALANCE_TOLERANCE = 1e-9
@@ -103,10 +104,10 @@ def _check_flat_static(results_by_name):
 # membrane and drilling modes lie far above).
 def _flat_modes_specs():
     study = StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 3})
-    table = FeatureSpec('modes', 'resonance_table')
-    return {'plate': _flat_spec('plate modes', _PLATE, [FeatureSpec('edges', 'simply_supported', list(_FACES)), table],
-                                study),
-            'shell': _flat_spec('flat shell modes', _SHELL, [*_shell_simply_supported(), table], study)}
+    outputs = [FeatureSpec('modes', 'resonance_table'), FeatureSpec('shapes', 'mode_shapes')]
+    return {'plate': _flat_spec('plate modes', _PLATE,
+                                [FeatureSpec('edges', 'simply_supported', list(_FACES)), *outputs], study),
+            'shell': _flat_spec('flat shell modes', _SHELL, [*_shell_simply_supported(), *outputs], study)}
 
 
 def _frequencies(results):
@@ -120,7 +121,13 @@ def _check_flat_modes(results_by_name):
     shell, plate = (_frequencies(results_by_name[name]) for name in ('shell', 'plate'))
     errors = {f'f_{index}': abs(value / reference - 1.0)
               for index, (value, reference) in enumerate(zip(shell, plate), start=1)}
-    return scaled_worst_result(errors, {name: _MATCH_TOLERANCE for name in errors}, shell=shell, plate=plate)
+    tolerances = {name: _MATCH_TOLERANCE for name in errors}
+    drawn = [results_by_name[name].result(_PHYSICS, 'shapes') for name in ('shell', 'plate')]   # the same slab
+    motion = [np.abs(shapes['displacement_re'][int(np.argmin(shapes['frequency']))]) for shapes in drawn]
+    errors['drawn nodes'] = float(np.abs(drawn[0]['nodes'] - drawn[1]['nodes']).max())
+    errors['shape_1'] = float(np.abs(motion[0] - motion[1]).max())
+    tolerances.update({'drawn nodes': _MATCH_TOLERANCE, 'shape_1': _SHAPE_TOLERANCE})
+    return scaled_worst_result(errors, tolerances, shell=shell, plate=plate)
 
 
 # ---- shell_plate_buckling: the flat square under N_xx = -N0 (edge load on x_hi, rollers u_X on x_lo and u_Y on

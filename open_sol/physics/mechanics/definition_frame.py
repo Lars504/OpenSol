@@ -16,7 +16,8 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, LIN
                              STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              feature_path)
 from .definition_beam import (_RHO_PARAM, _SETTINGS as _BEAM_SETTINGS, LINE_OPTIONAL_SCHEMA, LOSS_FACTOR_PARAM,
-                              _time_function, frequency_time_items, line_constant_issues, resonance_table_feature)
+                              _time_function, frequency_time_items, line_constant_issues, mode_shapes_feature,
+                              resonance_table_feature)
 from .definition_buckling import buckling_table_feature
 from .definition_common import (background_context, frequency_probe_feature, harmonic_support_result, plain_value,
                                 solid_study)
@@ -434,6 +435,9 @@ _FEATURES = (
                 apply=_apply_marker, result=_frame_shape_result, grids=(TENSOR_MESH,)),
     frequency_probe_feature(_apply_frequency_probe, DISPLACEMENT_NAMES[:3], (TENSOR_MESH,)),
     resonance_table_feature((TENSOR_MESH,)),
+    mode_shapes_feature((TENSOR_MESH,), 'every element a square tube of the section area, its half width clipped to '
+                                        '0.2 % - 5 % of the frame size so that slender members stay visible; released '
+                                        'ends turn by their own rotation'),
     buckling_table_feature((TENSOR_MESH,)),
     equilibrium_path_feature('frame_probe', (TENSOR_MESH,), 'forces [N] and moments [N m], as its own table'),
 )

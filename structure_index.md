@@ -29,24 +29,24 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/fluid/: lines 1082-1113
 - open_sol/physics/heat/: lines 1115-1158
 - open_sol/physics/magnetic/: lines 1160-1325
-- open_sol/physics/mechanics/: lines 1327-1599
-- open_sol/physics/membrane/: lines 1601-1627
-- open_sol/physics/migration/: lines 1629-1637
-- open_sol/physics/moisture/: lines 1639-1647
-- open_sol/physics/nlfd/: lines 1649-1682
-- open_sol/physics/particles/: lines 1684-1692
-- open_sol/physics/pde/: lines 1694-1706
-- open_sol/physics/potential/: lines 1708-1800
-- open_sol/physics/semiconductor/: lines 1802-1874
-- open_sol/physics/species/: lines 1876-1885
-- open_sol/physics/superfluid/: lines 1887-1967
-- open_sol/quantum/: lines 1969-1983
-- open_sol/quantum_well/: lines 1985-1992
-- open_sol/rcwa/: lines 1994-2003
-- open_sol/solvers/: lines 2005-2027
-- open_sol/thin_film/: lines 2029-2035
-- open_sol/viz/: lines 2037-2055
-- open_sol/web/: lines 2057-2094
+- open_sol/physics/mechanics/: lines 1327-1600
+- open_sol/physics/membrane/: lines 1602-1628
+- open_sol/physics/migration/: lines 1630-1638
+- open_sol/physics/moisture/: lines 1640-1648
+- open_sol/physics/nlfd/: lines 1650-1683
+- open_sol/physics/particles/: lines 1685-1693
+- open_sol/physics/pde/: lines 1695-1707
+- open_sol/physics/potential/: lines 1709-1801
+- open_sol/physics/semiconductor/: lines 1803-1875
+- open_sol/physics/species/: lines 1877-1886
+- open_sol/physics/superfluid/: lines 1888-1968
+- open_sol/quantum/: lines 1970-1984
+- open_sol/quantum_well/: lines 1986-1993
+- open_sol/rcwa/: lines 1995-2004
+- open_sol/solvers/: lines 2006-2028
+- open_sol/thin_film/: lines 2030-2036
+- open_sol/viz/: lines 2038-2056
+- open_sol/web/: lines 2058-2095
 
 ## open_sol/
 
@@ -1588,6 +1588,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `strain_optic3d.py`: Strain-optic permittivity change of the 3D solid (the solid_em_strain_optic_3d coupling): the elastic strain of every photoelastic cell of the optical mesh, its impermeability change in model axes (cubic, isotropic or crystal tensor at any ...
 - `stress_measures.py`: Stress measures derived from the stress components of a solid: the three principal stresses, the in-plane / space direction of the largest one, the maximum shear and the hydrostatic pressure (display fields, probes, derived values), and ...
 - `structural_dynamics.py`: Linear structural dynamics of the FEM solids (solid_mechanics on triangles, solid_mechanics_3d on tetrahedra) in a time_dependent study: M a + C v + K u = f(t) with the consistent mass of rho (system.mass: the eigenfrequency / ...
+- `structural_modes.py`: Surface mode shapes of the structural types beam, frame, plate and shell (result kind 'mode_shapes'): the display body of their members / mid-surface (tubes, slabs of the plate thickness) and the displacement of every resonance of the last ...
 - `system.py`: 2D linear elasticity on the physical window: bilinear (Q1) elements on the window cells, nodal displacements (u_x, u_y) on the cell corners, constrained dofs eliminated, block-Jacobi PCG
 - `system3d.py`: 3D small-strain linear elasticity on the physical window of a Domain3D: trilinear bricks on the window cells, nodal (u_x, u_y, u_z) on the cell corners, matrix-free stiffness product, constrained dofs eliminated, 3 x 3 block-Jacobi PCG
 - `system_fem.py`: ElasticFEMSystem: the host float64 vector P1 / P2 elasticity of a solid on a triangle mesh: dofs on the solid window elements, holds kept on the full-mesh dof ids (nodes, P2 edge nodes), assembly by fem.elasticity, rigid-mode check per ...

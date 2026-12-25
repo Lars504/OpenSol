@@ -21,7 +21,8 @@ __all__ = ('LINE_FAMILIES', 'LineDofMap', 'line_dofs', 'assemble_line_matrix', '
            'assemble_line_mass', 'assemble_line_bending', 'assemble_line_load', 'assemble_point_load',
            'assemble_point_matrix', 'locate_on_line', 'evaluate_line', 'element_means', 'interpolate_line',
            'dof_points', 'node_dofs', 'end_dofs', 'nodes_at', 'active_dofs', 'band_storage', 'band_solve',
-           'solve_line_system', 'line_eigenpairs', 'DirichletSystem', 'eliminate_dirichlet', 'pattern_sum', 'restrict')
+           'solve_line_system', 'line_eigenpairs', 'member_curves', 'DirichletSystem',
+           'eliminate_dirichlet', 'pattern_sum', 'restrict')
 
 LINE_FAMILIES = {'lagrange': (1, 2), 'hermite': (3,)}   # family -> allowed orders (= polynomial degree)
 POSITION_TOLERANCE = 1e-9    # x line length: points this far outside the line are clamped onto it, farther ones miss
@@ -458,6 +459,33 @@ def _check_pairs(stiffness, mass, eigenvalues, vectors):
     if not worst <= EIGEN_RESIDUAL_LIMIT:
         raise ValueError(f'line_eigenpairs: an eigenpair misses K x = lambda M x by {worst:.1e} (relative): the pencil '
                          'is too badly conditioned for the shift-invert solve; choose a target nearer the wanted modes')
+
+
+def member_curves(moves, turns, length, samples, truss=None) -> tuple:
+    """(displacement, rotation), each (m, samples, 3) in the local axes of straight 3D members at `samples` even
+    stations, from the end displacements and rotations (m, 2, 3) (local x along the member): Hermite cubics across it,
+    linear along it and in the twist; the rotations across are the slopes (-dw/dx, dv/dx). truss (m,) bool: straight
+    bars, whose end rotations are ignored. length (m,) [m]."""
+    moves = np.asarray(moves, dtype=np.float64)
+    turns = np.array(turns, dtype=np.float64)
+    length = np.asarray(length, dtype=np.float64)[:, None]
+    if truss is not None and np.any(truss):   # the chord's slopes at both ends: the cubics become straight lines
+        chord = (moves[truss, 1] - moves[truss, 0]) / length[truss]
+        turns[truss] = np.stack([np.zeros(len(chord)), -chord[:, 2], chord[:, 1]], axis=1)[:, None]
+    xi = np.linspace(0.0, 1.0, samples)[None, :]
+    h1, h3 = 1.0 - 3.0 * xi ** 2 + 2.0 * xi ** 3, 3.0 * xi ** 2 - 2.0 * xi ** 3
+    h2, h4 = length * (xi - 2.0 * xi ** 2 + xi ** 3), length * (xi ** 3 - xi ** 2)
+    slope = 6.0 * (xi ** 2 - xi) / length                                    # dh1/dx = -dh3/dx
+    slope2, slope4 = 1.0 - 4.0 * xi + 3.0 * xi ** 2, 3.0 * xi ** 2 - 2.0 * xi
+    first, last = moves[:, 0, :, None], moves[:, 1, :, None]                 # (m, 3, 1)
+    turn_first, turn_last = turns[:, 0, :, None], turns[:, 1, :, None]
+    u = (1.0 - xi) * first[:, 0] + xi * last[:, 0]
+    v = h1 * first[:, 1] + h2 * turn_first[:, 2] + h3 * last[:, 1] + h4 * turn_last[:, 2]
+    w = h1 * first[:, 2] - h2 * turn_first[:, 1] + h3 * last[:, 2] - h4 * turn_last[:, 1]
+    twist = (1.0 - xi) * turn_first[:, 0] + xi * turn_last[:, 0]
+    turn_y = -slope * (first[:, 2] - last[:, 2]) + slope2 * turn_first[:, 1] + slope4 * turn_last[:, 1]
+    turn_z = slope * (first[:, 1] - last[:, 1]) + slope2 * turn_first[:, 2] + slope4 * turn_last[:, 2]
+    return np.stack([u, v, w], axis=2), np.stack([twist, turn_y, turn_z], axis=2)
 
 
 def line_eigenpairs(stiffness, mass, keep, count, target=0.0):

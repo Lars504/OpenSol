@@ -129,6 +129,8 @@ canvas cell edges).
 - The shader images the linear quantities itself (displacement, stress, strain, potential); energies and invariants keep
   their value. A new quantity that is no invariant needs its rule there.
 - A Bloch-periodic axis never mirrors; the cells tile the mirrored body.
+- Mesh lines fade out in the shader where triangles are only a few pixels high: slender members would show nothing but
+  lines. The band panel is titled by its data: plain mode list, band diagram or a swept parameter.
 - Vertices are drawn in true coordinates minus `center`, then stretched (`vPlace`). Axis limits cut the moving shape,
   but box and axes stand on the rest shape.
 

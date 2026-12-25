@@ -821,6 +821,22 @@ class MindlinPlatePhysics(FrequencyResponse, FinalTemperature, PhysicsSolver):
         self.selected_buckling_mode = None
         self._show(self.eigen_solve.resonances[number - 1].displacement, None)
 
+    def mode_surface(self):
+        """structural_modes.ModeSurface of the plate: a closed slab of the plate thickness around z = 0."""
+        from .structural_modes import slab_surface
+        mesh = self.domain.mesh
+        plane = np.asarray(mesh.points, dtype=np.float64)
+        points = np.column_stack([plane, np.zeros(len(plane))])
+        rho = np.asarray(to_host(self.domain.materials.rho), dtype=np.float64).reshape(-1)[self.elements]
+
+        def mid_motion(vector):
+            w, beta_x, beta_y = vector.reshape(-1, COMPONENTS).T
+            zero = np.zeros_like(w)
+            return np.stack([zero, zero, w], axis=1), np.stack([-beta_y, beta_x, zero], axis=1)   # u = z beta
+        return slab_surface(points, np.broadcast_to([0.0, 0.0, 1.0], points.shape),
+                            mesh.triangles[self.elements][:, :3].astype(np.int64), self.thickness, rho,
+                            (points.min(axis=0), points.max(axis=0)), mid_motion)
+
     def solve_buckling(self, n_modes):
         """BucklingSolve of the prestress (module header): the smallest positive lambda of (K + lambda K_sigma) phi =
         0 (-K_sigma phi = mu K phi, lambda = 1 / mu: ARPACK regular mode, 'LA', K^-1 by one LU of the symmetrically

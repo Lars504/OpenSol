@@ -1410,6 +1410,19 @@ class ShellPhysics(FrequencyResponse, LoadPathFollowing, FinalTemperature, Physi
         self.n_static_solves += 1
         return self._geometric_stiffness(solution, initial)
 
+    def mode_surface(self):
+        """structural_modes.ModeSurface of the shell: a closed slab of the shell thickness around the mapped surface
+        (a closed seam welded)."""
+        from .structural_modes import slab_surface
+        corners = self.domain.mesh.triangles[self.elements][:, :3].astype(np.int64)
+        rho = np.asarray(to_host(self.domain.materials.rho), dtype=np.float64).reshape(-1)[self.elements]
+
+        def mid_motion(vector):
+            values = vector.reshape(-1, COMPONENTS)
+            return values[:, :3], values[:, 3:]
+        return slab_surface(self._xyz, self._node_normals, self._node_map[corners], self.thickness, rho,
+                            (self._xyz.min(axis=0), self._xyz.max(axis=0)), mid_motion)
+
     def solve_buckling(self, n_modes):
         """BucklingSolve: the static state of every load, K_sigma of its membrane forces, then the smallest positive
         lambda of (K + lambda K_sigma) phi = 0 (-K_sigma phi = mu K phi, lambda = 1 / mu: ARPACK regular mode, 'LA',

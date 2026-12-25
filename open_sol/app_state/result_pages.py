@@ -8,10 +8,10 @@ from ..core.local_data import local_data_folder
 
 PAGE_ONLY_KINDS = ('mode_shapes', 'film_view')   # result kinds only a page shows: the result panels never fetch them
 MODE_PAGE_ASK_BYTES = 50e6   # the page of a mode animation: above this much mode data the user picks groups
-VIEW_IN_BROWSER_TIP = ('Open the shown field in the web browser, to turn, zoom and colour it: a 2D map or the 3D cut planes '
-                       'in place; stored snapshots become frames (time snapshots play). A DFT map shown from the DFT tab '
+VIEW_IN_BROWSER_TIP = ('Open the shown field in the web browser, to turn, zoom and colour it: a 2D map or the 3D cut '
+                       'planes in place; stored snapshots become frames (time snapshots play). A DFT map shown from the DFT tab '
                        'opens its intensity at every monitored frequency; a field of a physics that computes mode '
-                       'shapes opens the mode animation beside the band diagram, one of a helium film the film with '
+                       'shapes opens the mode animation beside the mode frequencies, one of a helium film the film with '
                        'its waves, vortices and thickness. The page is self-contained; opening '
                        'the same field again overwrites it, so save a copy from the browser to keep it. Needs a '
                        'finished run.')   # the Qt canvas button and the Qt Results Field tab's
@@ -19,7 +19,7 @@ VIEW_IN_BROWSER_TIP = ('Open the shown field in the web browser, to turn, zoom a
 RESULTS_VIEWER_TIP = ('Show the shown field in the Viewer tab (left of the Model tab), to turn, zoom, colour and animate '
                       'it: a 2D map or the 3D cut planes in place; stored snapshots become frames (time snapshots '
                       'play). A DFT map shown from the DFT tab shows its intensity at every monitored frequency; a field '
-                      'of a physics that computes mode shapes shows the mode animation beside the band diagram. A '
+                      'of a physics that computes mode shapes shows the mode animation beside the mode frequencies. A '
                       'helium film is first in the Field list: the film with its waves, vortices and thickness. Needs '
                       'a finished run.')
 RESULTS_VIEWER_EMPTY = ('A finished run shows its field here, to turn, zoom, colour and animate: choose another in '

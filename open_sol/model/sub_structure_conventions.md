@@ -444,8 +444,8 @@ Masks and paint order:
   the studies its `requires_study` allows, else each default run of the type fails at its first snapshot. A costly one
   is `on_request`.
 - Derived series are in summary.json, not in results.npz.
-- GUI run features (`FeatureType.gui_run_studies`): only a GUI Compute adds them (`schema.with_gui_run_features`), a
-  headless run has no such result. The tuple mirrors the validate rule of the feature, else a GUI Compute fails at a
+- GUI run features (`FeatureType.gui_run_studies`): a GUI Compute and `api.run(html=)` / `run --html` add them
+  (`schema.with_gui_run_features`), any other headless run has no such result. The tuple mirrors the validate rule of the feature, else a GUI Compute fails at a
   feature that the tree does not show.
 
 ### Conservation checks (`conservation`)
