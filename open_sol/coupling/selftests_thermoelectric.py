@@ -73,22 +73,39 @@ def _couple_spec(drive):
 
 def _check_network_refusal(checks):
     """Validation of a thermal network on the driven couple: refused, as the matrix lacks the Peltier heat; accepted
-    without that coupling. No run."""
+    without that coupling. In its place a field_transfer of T into the heat source: refused, directly or over a second
+    heat physics; accepted where the expression drops T or the second physics never sees the first. No run."""
     from ..model.schema import get_registry
     from ..model.validate import validate
-    from ..physics.heat.definition_thermal_network import LAGGED_TRANSPORT
+    from ..physics.heat.definition_thermal_network import FIELD_TRANSFER, LAGGED_TRANSPORT
     registry = get_registry()
     for coupling_type in LAGGED_TRANSPORT:
         registry.coupling_type(coupling_type)   # raises for a name that is no coupling type
-    for coupled in (True, False):
+    registry.coupling_type(FIELD_TRANSFER)
+
+    def check(name, refused, couplings, second=False):
         spec = _couple_spec(_RUNS['driven'])
         spec.physics[1].features += [FeatureSpec('chip', 'heat_source', ['leg_p'], {'Q': 1.0}),
                                      FeatureSpec('network', 'thermal_resistance_matrix')]
-        spec.couplings[1].enabled = coupled
+        if second:
+            spec.physics.append(PhysicsSpec('second', 'heat', features=list(spec.physics[1].features[:2])))
+        spec.couplings = couplings(spec)
         messages = [issue.message for issue in validate(spec, registry)
                     if issue.level == 'error' and tuple(issue.path) == ('feature', _HEAT, 'network')]
-        checks.add(f'network_{"refused" if coupled else "accepted"}',
-                   any("coupling 'peltier'" in message for message in messages) if coupled else not messages, messages)
+        checks.add(f'network_{name}', bool(refused) == bool(messages)
+                   and (not refused or any(f"coupling '{refused}'" in message for message in messages)), messages)
+
+    def transfer(source, target, expression=f'-1e6*(value - {_T_COLD})'):
+        return CouplingSpec(f'{source}_to_{target}', FIELD_TRANSFER, source, target, params={
+            'source_field': 'T', 'target_slot': 'volumetric_power', 'expression': expression})
+
+    check('refused', 'peltier', lambda spec: spec.couplings)
+    check('accepted', None, lambda spec: [spec.couplings[0], spec.couplings[2]])
+    check('transfer_refused', 'heat_to_heat', lambda spec: [transfer(_HEAT, _HEAT)])
+    check('constant_transfer_accepted', None, lambda spec: [transfer(_HEAT, _HEAT, '1e6*x')])
+    check('exchange_refused', 'second_to_heat',
+          lambda spec: [transfer(_HEAT, 'second'), transfer('second', _HEAT)], second=True)
+    check('second_source_accepted', None, lambda spec: [transfer('second', _HEAT)], second=True)
 
 
 def _check(results_by_name):
@@ -138,7 +155,7 @@ THERMOELECTRIC_CASES = (
                      'T_c I at the cold ends, the cooling powers |S| T_c I - I^2 R_leg / 2 - K_leg dT, the heat the '
                      f'block takes and the drive voltage I R + EMF ({_TOLERANCE:g}), V - I R against the EMF '
                      f'({_EMF_TOLERANCE:g}). A thermal_resistance_matrix on it is refused while the Peltier coupling '
-                     'is on. Exact on linear elements with held junctions on mesh planes up to the '
-                     'float32 slots and the loop tolerance.'),
+                     'or a field_transfer of T back into the heat source is on. Exact on linear elements '
+                     'with held junctions on mesh planes up to the float32 slots and the loop tolerance.'),
         specs=lambda: {run: _couple_spec(drive) for run, drive in _RUNS.items()}, check=_check),
 )

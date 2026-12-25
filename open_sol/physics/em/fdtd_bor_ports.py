@@ -93,6 +93,7 @@ class BORFDTDModeSource:
         self.label = label
         self.row = int(row)
         self.geometry = port_geometry(physics, self.row, span_cells, label)
+        self.axis, self.position, self.span = 'x', self.row, self.geometry[:2]   # line glyph (Visualizer)
         _check_rows(physics, (self.row - 1, self.row, self.row + 1), label)
         self.physics = physics
         self.temporal = temporal
@@ -174,6 +175,7 @@ class BORFDTDModeMonitor:
         self.label = label
         self.row = int(row)
         self.geometry = port_geometry(physics, self.row, span_cells, label)
+        self.axis, self.position, self.span = 'x', self.row, self.geometry[:2]   # line glyph (Visualizer)
         _check_rows(physics, (self.row, self.row + 1), label)
         self.physics = physics
         self.frequencies = np.atleast_1d(np.asarray(frequencies, dtype=np.float64))
