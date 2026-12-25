@@ -207,8 +207,8 @@ def _check_wave(results_by_name):
 _UNIT, _GAP = 1e-6, 40e-9
 
 
-def _plate_film(thickness=_THICKNESS, coated='both', empty_column=False, uncoated_gap=False, **region):
-    """(finalized SurfaceFilmPhysics, mesh) of the lower plate or both."""
+def _plate_film(thickness=_THICKNESS, coated='both', empty_column=False, uncoated_gap=False, drawn=(), **region):
+    """(finalized SurfaceFilmPhysics, mesh) of the lower plate or both; drawn: as SurfaceFilmPhysics."""
     from ...fem.domain3d import TetrahedronDomain
     from ...fem.mesh3d import structured_box_mesh
     from .solver import ALPHA_ARRAY, MEAN_THICKNESS, Filling, HeliumState
@@ -222,7 +222,8 @@ def _plate_film(thickness=_THICKNESS, coated='both', empty_column=False, uncoate
     domain = TetrahedronDomain(mesh, backend='cpu')
     domain.materials.add_property(ALPHA_ARRAY)
     film = SurfaceFilmPhysics(
-        domain, empty=column if empty_column else None, mirror_axes=(0,), filling=Filling(MEAN_THICKNESS, thickness),
+        domain, empty=column if empty_column else None, mirror_axes=(0,), drawn=drawn,
+        filling=Filling(MEAN_THICKNESS, thickness),
         helium=HeliumState(0.5, _RHO, _SIGMA, lambda local: np.full(np.shape(local), _FRACTION)))
     film.add_region('coating', lower | upper if coated == 'both' else lower, _ALPHA, **region)
     if uncoated_gap:
@@ -252,6 +253,11 @@ def _check_faces(results_by_name):
     dofs, weights = top.film_point(place, 'the test point')
     checks.add_error('film_point', float(np.abs(weights @ top.static_space.dof_points[dofs] - place).max()) / _UNIT, 1e-9)
     checks.add_raises('point_off_film', lambda: top.film_point((0.1e-6, 0.1e-6, 0.95e-6), 'the test point'))
+
+    def plate(top):
+        return [lambda points: (points[:, 2] > 0.3e-6) & (points[:, 2] < top)]
+    checks.add('on_the_drawing', _plate_film(coated='lower', drawn=plate(0.5e-6))[0].static_space is not None)
+    checks.add_raises('off_the_drawing', lambda: _plate_film(coated='lower', drawn=plate(0.4e-6)))
     geometry = hole.surface_geometry()
     checks.add_relative('triangle_area', float(geometry['areas'].sum()), hole.static_space.area, 1e-9)
     return checks.result()
@@ -286,7 +292,7 @@ SURFACE_FILM_CASES = (
         'superfluid_film_3d_faces', 'Superfluid film 3D: which faces carry film, closed gaps',
         'Two plates across the model: free faces, none on the sides of the model; the walls of a hole made of vacuum; '
         'faces covered by an uncoated solid; only faces that point up; points read on the film and refused beside it; a gap '
-        'of 40 nm filled by two films of 24 nm is refused.',
+        'of 40 nm filled by two films of 24 nm is refused, and so is a plate that the mesh makes thicker than drawn.',
         no_runs, _check_faces),
 )
 

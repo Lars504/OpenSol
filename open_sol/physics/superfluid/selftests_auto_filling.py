@@ -227,6 +227,7 @@ def _found_specs():
         specs['solid'] = _crystal('gmsh')
         specs['solid_drawn'] = _crystal('gmsh', drawn=True)
     specs['stairs'] = _crystal('builtin')
+    specs['stairs'].solver_defaults.model_check = 'warning'     # a film on steps is refused
     return specs
 
 
@@ -320,6 +321,7 @@ def _check_found(results_by_name):
                              if len(values) == 2 else np.inf, 3e-3)
     stairs = _warnings(results_by_name['stairs'])
     checks.add('stairs_warn', 'walls are steps' in stairs, stairs)
+    checks.add('stairs_area_warned', 'lies off the drawn one' in stairs, stairs)
 
     plate = [_rectangle('lower', _RIM, _GAP, _GAP + _THICK), _rectangle('narrow', _SMALL, _GAP, _GAP + _THICK)]
     for name, text, settings, extra in (

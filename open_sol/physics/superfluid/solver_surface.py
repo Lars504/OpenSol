@@ -22,6 +22,8 @@ from itertools import chain
 import numpy as np
 
 from ...core.backend import to_host
+from ...core.model_check import model_check_of
+from ...fem.object_surfaces import OFF_DRAWING, STAIRCASE_REMEDY, share_off_drawing
 from ...fem.renderer3d import LagrangeSampleRenderer
 from .filling import FACET_BEND, cole_saam_limit, faceted_bends, place_text
 from .laws import WallFills
@@ -39,15 +41,17 @@ _UNEVEN_GRAVITY = 1e-3                     # height term against alpha / h^3 acr
 class SurfaceFilmPhysics(SuperfluidFilmBase):
     """Module header. solids: bool per element, objects that are solid (they carry no film unless a film feature selects
     them); empty: bool per element, places a material makes empty; others: (name, bool per element) of materials that say
-    nothing about being solid; mirror_axes: axes (0, 1, 2) across a mirror plane of the model, one entry per plane. Held
-    data: mesh faces whose film points are held."""
+    nothing about being solid; mirror_axes: axes (0, 1, 2) across a mirror plane of the model, one entry per plane;
+    drawn: points (n, 3) -> bool inside, per drawn object (() leaves the surface unchecked). Held data: mesh faces whose
+    film points are held."""
 
     name = 'superfluid_film_3d'
     type_text = '3D superfluid film'
     holds_volumes = True
     space_parts = (*SuperfluidFilmBase.space_parts, '_faces', '_geometry', '_bends')
 
-    def __init__(self, domain, *, up_direction='z', solids=None, empty=None, others=(), mirror_axes=(), **settings):
+    def __init__(self, domain, *, up_direction='z', solids=None, empty=None, others=(), mirror_axes=(), drawn=(),
+                 **settings):
         if up_direction not in UP_DIRECTIONS:
             raise ValueError(f"3D superfluid film: up_direction must be {', '.join(UP_DIRECTIONS)}, got {up_direction!r}")
         self.up_axis = 'xyz'.index(up_direction)
@@ -57,6 +61,7 @@ class SurfaceFilmPhysics(SuperfluidFilmBase):
         self._uncoated = [] if solids is None else [np.asarray(to_host(solids), dtype=bool)]
         self._empty = None if empty is None else np.asarray(to_host(empty), dtype=bool)
         self._others = tuple(others)
+        self._drawn = tuple(drawn)
         self._faces = self._geometry = self._bends = self._element_map = None
         super().__init__(domain, **settings)
 
@@ -154,7 +159,19 @@ class SurfaceFilmPhysics(SuperfluidFilmBase):
         self.display = (np.concatenate([space.parent_elements, space.outer_elements]),
                         np.tile(np.arange(space.n_elements), 2))
 
+    def _check_drawing(self) -> None:
+        """Refuses a film on a mesh that cuts the drawn surface into steps."""
+        if not self._drawn:
+            return
+        share, area = share_off_drawing(self.mesh, self.film_faces(), self._drawn)
+        if share > OFF_DRAWING:
+            model_check_of(self.domain).refuse(
+                f'{self.label}: {100.0 * share:.0f} % of the coated surface on the mesh lies off the drawn one: '
+                f'its area ({area:.4g} m^2) and the frequencies of the waves on it are wrong. {STAIRCASE_REMEDY}',
+                'area, mass and frequencies can be wrong by tens of per cent')
+
     def _film_notes(self) -> None:
+        self._check_drawing()
         space = self.static_space
         for name, mask in self._others:
             touching = int(np.asarray(to_host(mask), dtype=bool)[space.outer_elements].sum())

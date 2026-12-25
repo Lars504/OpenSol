@@ -235,6 +235,54 @@ def _check_lagrange(_):
     return checks.result(elements=mesh.n_elements)
 
 
+def _check_drawing(_):
+    """Per-element tags against the mesher's volumes, the shell shares and the staircase share, on hand-made volumes."""
+    from dataclasses import replace
+
+    from .mesh3d import interface_faces, shell_columns, shell_shares, structured_box_mesh
+    from .object_surfaces import OFF_DRAWING, share_off_drawing
+
+    checks = SubChecks()
+    edges = np.linspace(0.0, 1.0, 11)
+    mesh = structured_box_mesh(np.linspace(0.0, 1.4, 15), edges, edges, window=(0.0, 0.0, 0.0, 1.0, 1.0, 1.0))
+    centroids, shell = mesh.inset_centroids(), ~mesh.window_elements()
+
+    def box(low, high):
+        return ((centroids > low) & (centroids < high)).all(axis=1)
+
+    beam = box((0.0, 0.4, 0.4), (1.0, 0.6, 0.6))   # ends at the window: no volume of its own in the shell
+    rod = box((0.0, 0.7, 0.0), (1.0, 1.0, 0.3))                     # its volume goes on through the shell
+    mesh = replace(mesh, entities=np.select([shell & rod, shell, rod, beam], [3, 1, 4, 2], 0))
+    checks.add('beam_kept_in_shell', np.array_equal(mesh.by_entity_majority(beam), beam),
+               [int((beam & shell).sum()), int((mesh.by_entity_majority(beam) & shell).sum())])
+    misread = rod.copy()   # one element beside the rod, in the window and in the shell
+    pairs = mesh.face_elements[(mesh.face_elements >= 0).all(axis=1)]
+    outside = pairs[rod[pairs].sum(axis=1) == 1]
+    outside = np.where(rod[outside[:, 0]], outside[:, 1], outside[:, 0])
+    misread[[outside[~shell[outside]][0], outside[shell[outside]][0]]] = True
+    checks.add('misread_beside_a_volume_corrected', np.array_equal(mesh.by_entity_majority(misread), rod),
+               int((mesh.by_entity_majority(misread) != rod).sum()))
+    bar = box((0.0, 0.1, 0.1), (0.5, 0.3, 0.2))                     # drawn, but no volume of the mesher
+    checks.add('object_without_volume_kept', np.array_equal(mesh.by_entity_majority(bar), bar), int(bar.sum()))
+    columns = shell_columns(mesh)
+    share = shell_shares(columns, beam).get('x_hi', 0.0)
+    lost = shell_shares(columns, beam & ~(shell & (centroids[:, 1] < 0.5))).get('x_hi', 0.0)
+    checks.add('shell_shares', abs(share - 1.0) <= _INTEGRAL_RTOL and abs(lost - 0.5) <= _INTEGRAL_RTOL, [share, lost])
+
+    def off(low, high):   # a box tagged by centroids: on the grid planes or between them
+        inside = box(low, high)
+
+        def holder(points):
+            return ((points > low) & (points < high)).all(axis=1)
+        return share_off_drawing(mesh, interface_faces(mesh, inside), [holder])
+
+    share, area = off((0.2, 0.2, 0.2), (0.8, 0.8, 0.8))
+    checks.add('faces_on_the_drawing', share == 0.0 and abs(area / 2.16 - 1.0) <= _INTEGRAL_RTOL, [share, area])
+    share, area = off((0.23, 0.23, 0.23), (0.77, 0.77, 0.77))
+    checks.add('staircase_found', share > 10.0 * OFF_DRAWING and area > 1.2 * 6.0 * 0.54 ** 2, [share, area])
+    return checks.result(elements=mesh.n_elements)
+
+
 TETRAHEDRA_SELFTEST_CASES = (
     SelfTestCase(
         name='fem_tetrahedra_core',
@@ -267,5 +315,19 @@ TETRAHEDRA_SELFTEST_CASES = (
                     '(1e-12). error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_lagrange,
+        max_wall_time=120.0),
+    SelfTestCase(
+        name='fem_tetrahedra_drawing',
+        label='FEM tetrahedra: objects in the absorbing layer, steps on flat faces',
+        description='CPU checks of how tetrahedra follow the drawn objects (fem.mesh3d by_entity_majority, '
+                    'shell_shares; fem.object_surfaces share_off_drawing) on a uniform Kuhn box with an x_hi shell '
+                    'and hand-made mesher volumes (no gmsh). A beam that ends at the window keeps its elements in the '
+                    'shell, although they are few in its one volume, and so does an object without a volume of its '
+                    'own; single misread elements beside the volume of a rod are corrected in the window and in the '
+                    'shell. The shell holds 1 of the beam, 1/2 with one half taken away (1e-12). The faces of a box '
+                    'on grid planes lie on the drawing and have its area (1e-12), those of a box between grid planes '
+                    'are found to be a staircase with too much area. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_check_drawing,
         max_wall_time=120.0),
 )

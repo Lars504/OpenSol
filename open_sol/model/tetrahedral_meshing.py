@@ -37,7 +37,7 @@ import numpy as np
 from ..core.model_check import ERROR, STRICT, reported_elsewhere
 from ..fem.curved3d import curved_mesh, solid_surfaces
 from ..fem.gmsh3d import CadImport, Solid, SizedRegion, mesh_solids_with_gmsh
-from ..fem.mesh3d import interface_faces, structured_box_mesh
+from ..fem.mesh3d import interface_faces, shell_columns, shell_shares, structured_box_mesh
 from ..fem.sheets3d import Sheet, sheet_faces
 from .geometry import (CAD_KIND, GEOMETRY_KINDS, POLYGON_KINDS, PRISM_KINDS, SHEET_KIND, _plane_shape,
                        _polygon_crosses_itself, _taper_tan, composite_inputs, contains_points_3d, domain_entities,
@@ -120,13 +120,17 @@ def tetrahedralize(spec, parameters, registry=None, mesh=None, *, shapes=None, s
                             STRICT if model_check_level(spec) == ERROR else reported_elsewhere())
         timings['curved_geometry'] = time.perf_counter() - curving
     faces_started = time.perf_counter()
-    object_faces = {name: interface_faces(built, element_membership(built, name, shapes)).astype(np.int32)
-                    for name in names}
+    columns, object_faces, shares = shell_columns(built), {}, {}
+    for name in names:
+        member = element_membership(built, name, shapes)
+        object_faces[name] = interface_faces(built, member).astype(np.int32)
+        shares.update({(name, face): share for face, share in shell_shares(columns, member).items()})
+    built = replace(built, object_faces=object_faces, shell_shares=shares)
     timings['object_faces'] = time.perf_counter() - faces_started
     if log is not None:
         label = default_mesh_name(spec) if mesh is None else mesh
         log('info', _timing_text(label, built.n_elements, time.perf_counter() - started, timings))
-    return replace(built, object_faces=object_faces)
+    return built
 
 
 def _timing_text(mesh_name, n_elements, total, timings) -> str:
@@ -153,6 +157,13 @@ def element_membership(mesh, name, shapes) -> np.ndarray:
                              'with the cad_solid objects of this model)')
         return np.asarray(mesh.cad_volumes[:, columns].any(axis=1), dtype=bool)
     return np.asarray(mesh.by_entity_majority(contains_points_3d(name, shapes, *mesh.inset_centroids().T)), dtype=bool)
+
+
+def drawn_holders(names, shapes) -> list:
+    """fem.object_surfaces.share_off_drawing holders of domain objects: points (n, 3) -> bool inside. CAD solids are
+    left out (gmsh conforms to them, no point test)."""
+    return [lambda points, name=name: contains_points_3d(name, shapes, *points.T) for name in names
+            if shapes[name].kind != CAD_KIND]
 
 
 def cad_imports(shapes) -> tuple:

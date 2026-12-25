@@ -213,7 +213,7 @@ def _create(ctx, physics_spec, values):
     solver = SurfaceFilmPhysics(
         ctx.domain, up_direction=values['up_direction'], solids=solids, empty=empty, others=others,
         mirror_axes=tuple('xyz'.index(face[0]) for face in mirror_faces(ctx.spec)),
-        **solver_settings(ctx, physics_spec, values))
+        drawn=ctx.drawn_holders(), **solver_settings(ctx, physics_spec, values))
     return set_up_topics(ctx, solver, physics_spec, values)
 
 

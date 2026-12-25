@@ -478,6 +478,14 @@ class BuildContext:
         side (fem.mesh3d.window_faces), domain objects = their interface faces (mesh.object_faces)."""
         return self.masks.boundary_faces(self.selection(entities))
 
+    def drawn_holders(self) -> list:
+        """Tetrahedron mesh: points (n, 3) -> bool inside, per domain object with a point test ([] with CAD solids,
+        which have none): fem.object_surfaces.share_off_drawing of faces of several objects."""
+        from .tetrahedral_meshing import drawn_holders
+        names, shapes = self.domain.mesh.region_names, self.resolved_geometry
+        holders = drawn_holders(names, shapes)
+        return holders if len(holders) == len(names) else []
+
     def point_position(self, name) -> tuple:
         """(x, y, z) [m] of a point object in a 3D Cartesian model (z: its z param, else mid-height)."""
         return self.point(name) + (self.height(name),)

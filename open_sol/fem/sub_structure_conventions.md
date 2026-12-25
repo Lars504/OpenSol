@@ -29,7 +29,11 @@ header; its conventions often stand in the comment block right below the imports
   Never `replace` the points of a curved mesh: its midpoints would stay behind.
 - Periodic sides of tetrahedra: the Kuhn split pairs under any grading; gmsh only with `periodic_axes`, and Lagrange
   only. Swept prisms pair Lagrange dofs on x / y / z but Nedelec dofs only on z (em_fdfd_3d refuses the rest).
-- `entity_majority` runs per object of every selection: keep it one bincount, no loop over entities.
+- `entity_majority` runs per object of every selection: keep it one bincount, no loop over entities. Never use it bare:
+  `mesh.by_entity_majority` keeps what is no misread sliver. The PML shell is one gmsh volume, so a solid that ends at
+  the window goes on in it by element tags alone, however few they are.
+- Only gmsh conforms to every surface. Builtin meshes snap flat faces only with sizes finer than `dx`; else an object is
+  a staircase, whose area no element size corrects. What reads areas judges `object_surfaces.share_off_drawing`.
 
 ## Mesher (`mesher.py`, `boundary_layers.py`)
 - The mesher is deterministic: same input, same `digest`. No self-test stores a digest, so a speed change must compare
@@ -265,7 +269,7 @@ Building:
 - A new surface kind gives `tolerance`, `distance`, `on_surface`, `inside` and `project(points, fixed)`.
 - An element with all four nodes on one surface cannot stay valid. A plain Kuhn split of a ball has them; use the octant
   split of `ball_mesh` (selftests_curved3d).
-- Nearly folded elements are counted (`mesh.thin_elements`) and judged in each build (`refuse_thin_elements`), not in
+- Nearly folded elements are kept (`mesh.thin_elements`) and judged in each build (`refuse_thin_elements`), not in
   the mesher: a reused mesh would lose the refusal.
 
 Using:

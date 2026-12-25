@@ -173,6 +173,18 @@ class TriangleMesh:
         return np.flatnonzero(self.edge_elements[:, 1] < 0)
 
 
+def element_places(mesh, elements, limit=3) -> str:
+    """'near (x, y) m in 'object', ...' of the first `limit` elements of a TriangleMesh / TetrahedronMesh (centroids;
+    the last domain object holding each), for refusals that name elements."""
+    elements = np.asarray(elements, dtype=np.int64)
+    centroids, places = mesh.centroids()[elements[:limit]], []
+    for centroid, region in zip(centroids, mesh.region[elements[:limit]]):
+        held = f" in '{mesh.region_names[region]}'" if region >= 0 else ''
+        places.append(f"({', '.join(f'{float(value):.4g}' for value in centroid)}) m{held}")
+    more = f' and {len(elements) - limit} more' if len(elements) > limit else ''
+    return f"near {', '.join(places)}{more}"
+
+
 def signed_areas(points, triangles) -> np.ndarray:
     """Float64 signed areas (> 0 counter-clockwise) of the triangles."""
     corner_a, corner_b, corner_c = (points[triangles[:, k]] for k in range(3))

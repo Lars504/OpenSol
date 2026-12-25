@@ -11,7 +11,8 @@ from ..core.wavelengths import resolved_wavelengths
 from ..io.results_io import write_json
 from ..model.estimates import estimate_model
 from ..model.expressions import error_message
-from ..model.meshing import built_mesh_estimates, line_block_hint, mesh_transfers, mesh_values, physics_settings
+from ..model.meshing import (built_mesh_estimates, has_estimated_counts, line_block_hint, mesh_transfers, mesh_values,
+                             physics_settings)
 from ..model.parameter_study import planned_runs
 from ..model.schema import (FREQUENCY_DOMAIN_STUDY, ISSUE_LEVELS, Issue, get_registry, resolve_values,
                             resolved_solvers, solver_backend)
@@ -82,6 +83,12 @@ def check(spec, out_dir=None, parameters=None, memory_budget=None, host_budget=N
                                                          "a CUDA device): a run here fails at its start; use backend "
                                                          "'cpu' or 'auto'"))
         parameter_values, meshes = estimates.parameters, estimates.estimated_meshes()
+        unbuilt = [name for name, estimate in meshes.items() if has_estimated_counts(estimate)]
+        if unbuilt and not any(issue.level == 'error' for issue in issues):
+            issues.append(Issue('info', ('mesh', unbuilt[0]),
+                                f"not built for this check: {', '.join(repr(name) for name in unbuilt)}. The number of "
+                                'elements is an estimate, and problems of the mesher (outlines it cannot follow, '
+                                'curved elements that fold) show only in the build, at the start of the run'))
         mesh_errors = {name: str(error) for name, error in estimates.mesh_errors.items() if error is not None}
         memory = estimates.memory
         by_mesh = estimates.memory_parts if memory is not None else {}

@@ -24,7 +24,7 @@ per-point Jacobians, its Newton inverse, and the P2 face map (points, area eleme
 # splines (sampled polygons) stay faceted.
 # Validity: det J (cubic) at the CHECK_LATTICE lattice points (corners, edges, faces, inside) and the rule points of
 # tetrahedron_rule(CHECK_DEGREE) of every curved element keeps the affine sign and at least MIN_JACOBIAN_RATIO of the
-# affine |det J|: a folded element (det J <= 0) raises, those below the ratio are counted (mesh.thin_elements) and
+# affine |det J|: a folded element (det J <= 0) raises, those below the ratio are kept (mesh.thin_elements) and
 # go to model_check.refuse (core.model_check: refuse_thin_elements, for every build, also on a kept mesh); refine near
 # the surface. A sampled bound, not a Bernstein-coefficient proof.
 import hashlib
@@ -34,6 +34,7 @@ import numpy as np
 
 from ..core.model_check import STRICT
 from .elements3d import lagrange_basis_3d, tetrahedron_geometry
+from .mesh import element_places
 from .mesh3d import plane_slack
 from .quadrature3d import tetrahedron_rule
 
@@ -390,29 +391,31 @@ _REFINE_ADVICE = 'refine the mesh near the curved surfaces (curvature_factor, a 
 def refuse_thin_elements(mesh, model_check, label='') -> None:
     """model_check.refuse for a mesh with nearly folded curved elements (mesh.thin_elements)."""
     if mesh.thin_elements:
-        model_check.refuse(f'{label}curved geometry: {mesh.thin_elements} curved tetrahedra nearly fold (det J below '
-                           f'{MIN_JACOBIAN_RATIO:g} of the straight element); {_REFINE_ADVICE}',
+        model_check.refuse(f'{label}curved geometry: {len(mesh.thin_elements)} curved tetrahedra nearly fold (det J '
+                           f'below {MIN_JACOBIAN_RATIO:g} of the straight element) '
+                           f'{element_places(mesh, mesh.thin_elements)}; {_REFINE_ADVICE}',
                            'the elements are used as they are: fields in them are inaccurate and the solver may need '
                            'more iterations')
 
 
-def check_curved_elements(mesh) -> int:
-    """Number of curved elements whose det J drops below MIN_JACOBIAN_RATIO of the affine one at the
+def check_curved_elements(mesh) -> tuple:
+    """Indices of the curved elements whose det J drops below MIN_JACOBIAN_RATIO of the affine one at the
     degree-CHECK_LATTICE lattice points (corners, edges, faces, inside) or the CHECK_DEGREE rule points; ValueError
     when it vanishes or changes sign there."""
     elements = np.flatnonzero(mesh.curved_elements())
     points = np.concatenate([_check_points(), tetrahedron_rule(CHECK_DEGREE).points])
-    folded = thin = 0
+    folded, thin = [], []
     for start in range(0, elements.size, CHUNK_ELEMENTS):
         chunk = elements[start:start + CHUNK_ELEMENTS]
         determinant = p2_determinants(mesh, chunk, points)
         affine = tetrahedron_geometry(mesh, chunk).determinant
         ratio = (determinant / affine[:, None]).min(axis=1)
-        folded += int((~(ratio > 0.0)).sum())
-        thin += int(((ratio > 0.0) & (ratio < MIN_JACOBIAN_RATIO)).sum())
+        folded += chunk[~(ratio > 0.0)].tolist()
+        thin += chunk[(ratio > 0.0) & (ratio < MIN_JACOBIAN_RATIO)].tolist()
     if folded:
-        raise ValueError(f'curved geometry: {folded} curved tetrahedra fold (det J <= 0); {_REFINE_ADVICE}')
-    return thin
+        raise ValueError(f'curved geometry: {len(folded)} curved tetrahedra fold (det J <= 0) '
+                         f'{element_places(mesh, folded)}; {_REFINE_ADVICE}')
+    return tuple(thin)
 
 
 def p2_nodes(mesh, elements) -> np.ndarray:

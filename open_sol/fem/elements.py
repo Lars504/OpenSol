@@ -6,6 +6,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .mesh import element_places
+
 # d L_k / d(xi, eta) of the barycentric coordinates L0 = 1 - xi - eta, L1 = xi, L2 = eta
 REFERENCE_GRADIENTS = np.array([[-1.0, -1.0], [1.0, 0.0], [0.0, 1.0]])
 REFERENCE_VERTICES = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
@@ -148,6 +150,14 @@ def curved_elements(mesh, elements=None) -> np.ndarray:
     return (mesh.edge_curve[element_edges] >= 0).any(axis=1)
 
 
+def folded_text(mesh, elements, determinant) -> str:
+    """Refusal text of the mesh elements (m,) whose det J (m, q) is not positive everywhere: number, places, remedy."""
+    folded = np.unique(elements[~(determinant > 0.0).all(axis=1)])
+    return (f'{len(folded)} curved element(s) fold (non-positive Jacobian) {element_places(mesh, folded)}. Where two '
+            'curved outlines touch in one point, smaller elements do not help: move them slightly apart or let them '
+            'overlap. Elsewhere use smaller elements at the curve (curvature_factor or a refinement)')
+
+
 def element_geometry(mesh, elements, reference_points, order=2, check=True) -> ElementGeometry:
     """Geometry of mesh elements (int indices) at reference points (q, 2) shared, or (m, q, 2) per element: affine,
     except order 2 maps elements with a curved edge isoparametrically (P2 on corners + mesh.midside_points).
@@ -190,8 +200,7 @@ def element_geometry(mesh, elements, reference_points, order=2, check=True) -> E
             determinant[curved] = curved_determinant
             inverse[curved] = _inverse_2x2(curved_jacobian, curved_determinant[..., None, None])
     if check and not (determinant > 0.0).all():
-        raise ValueError(f'element geometry: {int((determinant <= 0.0).any(axis=1).sum())} elements have a '
-                         'non-positive Jacobian (folded curved element: refine near the curve)')
+        raise ValueError(f'element geometry: {folded_text(mesh, elements, determinant)}')
     return ElementGeometry(points, determinant, inverse)
 
 

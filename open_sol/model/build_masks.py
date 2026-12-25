@@ -5,7 +5,7 @@ import numpy as np
 
 from ..core.backend import to_host
 from ..core.constants import DTYPE, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
-from .geometry import (GEOMETRY_KINDS, bounding_box, box_window, perimeter_mask as geometry_perimeter_mask,
+from .geometry import (CAD_KIND, GEOMETRY_KINDS, bounding_box, box_window, perimeter_mask as geometry_perimeter_mask,
                        perimeter_weights as geometry_perimeter_weights, rasterize, rasterize_box, rasterize_mapped,
                        rasterize_mapped_box, rasterize_window)
 
@@ -423,6 +423,10 @@ class TetrahedraMasks(MeshMasks):
     curved interfaces), x / y / z of the clamped centroids, boundary faces from the window faces and object
     interfaces."""
 
+    def __init__(self, ctx):
+        super().__init__(ctx)
+        self._judged = set()   # objects whose faces _warn_staircase has compared with the drawing
+
     def _window_mask(self, name):
         from .tetrahedral_meshing import element_membership
         inside = element_membership(self.domain.mesh, name, self.ctx.resolved_geometry)
@@ -445,8 +449,25 @@ class TetrahedraMasks(MeshMasks):
             faces = (mesh.object_faces or {}).get(name)
             if faces is None:
                 raise ValueError(f'{name!r} has no interface faces on this tetrahedron mesh (not a domain object)')
+            self._warn_staircase(name, faces)
             tagged.append(faces)
         return np.unique(np.concatenate(tagged).astype(np.int64)) if tagged else np.zeros(0, dtype=np.int64)
+
+    def _warn_staircase(self, name, faces):
+        """ModelCheck.warn (once per object) when a noticeable part of an object's faces lies off its drawn surface."""
+        from ..core.model_check import model_check_of
+        from ..fem.object_surfaces import OFF_DRAWING, STAIRCASE_REMEDY, share_off_drawing
+        from .tetrahedral_meshing import drawn_holders
+        shapes = self.ctx.resolved_geometry
+        if name in self._judged or shapes[name].kind == CAD_KIND:
+            return
+        self._judged.add(name)
+        share, area = share_off_drawing(self.domain.mesh, faces, drawn_holders([name], shapes))
+        if share > OFF_DRAWING:
+            model_check_of(self.domain).warn(
+                f"'{name}': {100.0 * share:.0f} % of its surface on the mesh lies off the drawn one. Its area there, "
+                f'{area:.4g} m^2, is wrong, and with it every load or heat flow per area on it. {STAIRCASE_REMEDY}',
+                key=('staircase', name))
 
 
 ELEMENT_MASKS = {TRIANGLE_MESH: TriangleMasks, TETRAHEDRON_MESH: TetrahedraMasks}   # grid kind -> MeshMasks class
