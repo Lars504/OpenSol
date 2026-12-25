@@ -125,6 +125,13 @@ def _check_flow(results_by_name):
 # ---- superfluid_film_vortex_splitting: m = 1 waves; four quanta make the splitting large against that of the mesh
 _ZERO, _J1 = 1.8411837813, 0.5818652242
 _STRENGTH = 4
+_CROWD = ((12, 13.878843), (5, 13.987189), (8, 14.115519))        # orders of three pairs within 2 %, zeros of J_m'
+# a film that warms the solid under it: its operator follows the frequency, 38.8 kHz for the wave
+_OFF_TARGET = 20e3
+_WARM = (('film_temperature', [], {'entropy': 50.0, 'specific_heat': 100.0}),
+         ('evaporation', [], {'latent_heat': 1.5e4, 'vapour_pressure': 1.6}),
+         ('substrate_conductance', ['disk'], {'conductance': 1e3, 'conductivity': 1e-3, 'density': 2400.0,
+                                              'specific_heat': 0.05}))
 
 
 def _splitting_features(sources) -> list:
@@ -132,32 +139,77 @@ def _splitting_features(sources) -> list:
 
 
 def _splitting_specs():
-    waves = StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 2})
+    def disk(sources, count=2, target=0.0, size=12.0):
+        return _spec('splitting of the waves on a disk', _splitting_features(sources),
+                     StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': count}), [_circle('disk', _RADIUS)],
+                     _RADIUS / size, 'disk', settings={'target_frequency': target})
 
-    def disk(sources):
-        return _spec('splitting of the waves on a disk', _splitting_features(sources), waves, [_circle('disk', _RADIUS)],
-                     _RADIUS / 12.0, 'disk')
-    outline = [FeatureSpec('middle', 'persistent_current', [], {'quantum_number': _STRENGTH}),
-               FeatureSpec('halfway', 'spread_vortices', [], {'net_quanta': _STRENGTH, 'inner_radius': _PLACE})]
-    return {
-        'none': disk([]),
-        # a vortex on a pinning site is one like any other for the waves
-        'two': disk([_vortex('middle', 0.0, quanta=-_STRENGTH), FeatureSpec('halfway', 'pin_site', [], {
-            'positions': [[_MIDDLE + _PLACE, _MIDDLE]], 'radius': 1e-7, 'depth': 1e-21, 'occupied_quanta': -_STRENGTH})]),
-        'outline': _spec('splitting of ring waves', _splitting_features(outline),
-                         StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 1}),
-                         [GeometrySpec('disk', 'rectangle', {'x0': 0.0, 'y0': 0.2 * _RADIUS, 'x1': _RADIUS,
-                                                             'y1': 0.3 * _RADIUS})],
-                         _RADIUS / 20.0, 'disk', _OUTLINE, (1.4 * _RADIUS, 0.6 * _RADIUS), {'azimuthal_order': 1},
-                         coat_top=True, coat_side=False, coat_underside=False)}
+    def outline(features, **settings):
+        return _spec('splitting of ring waves', features,
+                     StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 1}),
+                     [GeometrySpec('disk', 'rectangle', {'x0': 0.0, 'y0': 0.2 * _RADIUS, 'x1': _RADIUS,
+                                                         'y1': 0.3 * _RADIUS})],
+                     _RADIUS / 20.0, 'disk', _OUTLINE, (1.4 * _RADIUS, 0.6 * _RADIUS),
+                     {'azimuthal_order': 1, **settings}, coat_top=True, coat_side=False, coat_underside=False)
+
+    def warm(quanta):
+        current = FeatureSpec('middle', 'persistent_current', [], {'quantum_number': quanta})
+        return outline([*_splitting_features([current]),
+                        *(FeatureSpec(name, name, selection, params) for name, selection, params in _WARM),
+                        FeatureSpec('losses', 'loss_table')], temperature=1.2, target_frequency=_OFF_TARGET)
+    # a vortex on a pinning site is one like any other for the waves
+    two = [_vortex('middle', 0.0, quanta=-_STRENGTH), FeatureSpec('halfway', 'pin_site', [], {
+        'positions': [[_MIDDLE + _PLACE, _MIDDLE]], 'radius': 1e-7, 'depth': 1e-21, 'occupied_quanta': -_STRENGTH})]
+    k = _CROWD[0][1] / _RADIUS
+    stiffness = 3.0 * _ALPHA / _THICKNESS ** 4 + 3.5e-4 / _RHO * k ** 2
+    crowd = math.sqrt(_FRACTION * _THICKNESS * stiffness) * k / (2.0 * math.pi)
+    return {'none': disk([]), 'two': disk(two), 'crowd': disk(two, 6, crowd, 10.0),
+            'outline': outline(_splitting_features([
+                FeatureSpec('middle', 'persistent_current', [], {'quantum_number': _STRENGTH}),
+                FeatureSpec('halfway', 'spread_vortices', [], {'net_quanta': _STRENGTH, 'inner_radius': _PLACE})])),
+            'warm': warm(_STRENGTH), 'warm_back': warm(-_STRENGTH)}
+
+
+def _all_pairs(results) -> list:
+    """Per pair, lowest first: source kind and number -> row (dict)."""
+    table, pairs = results.result(_PHYSICS, 'splitting'), {}
+    for row in (dict(zip(table['columns'], row)) for row in table['rows']):
+        pairs.setdefault(row['frequency_at_rest'], {})[row['source'], row['number']] = row
+    return [pairs[frequency] for frequency in sorted(pairs)]
 
 
 def _lowest_pair(results) -> dict:
-    """source kind and number -> row (dict) of the lowest pair."""
-    table = results.result(_PHYSICS, 'splitting')
-    rows = [dict(zip(table['columns'], row)) for row in table['rows']]
-    lowest = min(row['frequency_at_rest'] for row in rows)
-    return {(row['source'], row['number']): row for row in rows if row['frequency_at_rest'] == lowest}
+    return _all_pairs(results)[0]
+
+
+def _check_crowd(checks, results) -> None:
+    """Three pairs of order 5 to 12 within 2 %, each against its own Bessel integral."""
+    from .vortices import disk_splitting
+    pairs = _all_pairs(results)
+    checks.add('crowd_pairs', len(pairs) == len(_CROWD), len(pairs))
+    for (order, zero), rows in zip(_CROWD, pairs):
+        expected = -sum(disk_splitting(order, zero / _RADIUS, _RADIUS, place, _STRENGTH, _FRACTION)
+                        for place in (0.0, _PLACE))
+        for name in ('first_order_splitting', 'solved_splitting'):
+            value = rows['total', 0][name]
+            checks.add_relative(f'crowd_{order}_{name}', math.nan if value is None else value, expected, 5e-3)
+
+
+def _check_mixed_pairs(checks) -> None:
+    """Pairs of order 3 and 7 and a wave of order 0 at one frequency, handed over in any mixture."""
+    from .vortices import FilmVortices
+    turning = np.zeros((5, 5), dtype=np.complex128)
+    turning[0, 1], turning[2, 3] = 3j, 7j
+    turning += turning.conj().T
+    flow = turning * np.array([50.0, 50.0, 80.0, 80.0, 0.0])
+    mixture = np.linalg.qr(np.random.default_rng(1).standard_normal((5, 5)))[0]
+    turning, flow = (mixture.T @ matrix @ mixture for matrix in (turning, flow))
+    notes = []
+    pairs = FilmVortices._pairs(1e6 * (1.0 + 1e-9 * np.arange(5)), turning, flow, 0.1, notes)
+    found = sorted(abs((basis.T @ flow @ basis)[0, 1]) for _, basis in pairs)
+    complete = len(found) == 2 and not notes
+    checks.add_error('mixed_pairs', float(np.abs(np.array(found) / (150.0, 560.0) - 1.0).max())
+                     if complete else math.nan, 1e-3, found=found)
 
 
 def _check_splitting(results_by_name):
@@ -180,6 +232,14 @@ def _check_splitting(results_by_name):
         checks.add(f'{name}_both_waves_found', solved is not None, solved)
         if solved is not None:
             checks.add_relative(f'{name}_solved', solved, total['first_order_splitting'], 1e-2)
+    _check_crowd(checks, results_by_name['crowd'])
+    _check_mixed_pairs(checks)
+    # the partner wave is solved like the first one: which of the two the study asked for makes no difference
+    there, back = (_lowest_pair(results_by_name[name])['total', 0]['solved_splitting']
+                   for name in ('warm', 'warm_back'))
+    checks.add_relative('warm_solid_both_ways', there, -back, 1e-6)
+    other = _cell(results_by_name['warm'], 'losses', 'q_other')              # the table reads the film of the study
+    checks.add('losses_beside_splitting', math.isinf(other), other)
     total = _lowest_pair(results_by_name['none'])['total', 0]
     for name in ('first_order_splitting', 'solved_splitting'):
         value = total[name]
@@ -295,8 +355,10 @@ VORTEX_CASES = (
     SelfTestCase(
         'superfluid_film_vortex_splitting', 'Superfluid film: splitting of waves by vortices',
         'Lowest waves (m = 1) of a disk with four quanta in the middle and four halfway out, on the plane (clockwise; the '
-        'second on a pinning site) and as an outline (counter-clockwise): first-order parts against Bessel integrals, their sum against the solve with flow; no '
-        'splitting beyond that of the mesh without vortices.',
+        'second on a pinning site) and as an outline (counter-clockwise): first-order parts against Bessel integrals, '
+        'their sum against the solve with flow; three pairs of order 5 to 12 within 2 %, each against its own '
+        'integral; a film that warms its solid: the same splitting whichever wave the study solves; no splitting '
+        'beyond that of the mesh without vortices.',
         _splitting_specs, _check_splitting),
     SelfTestCase(
         'superfluid_film_vortex_pair', 'Superfluid film: a pair of opposite vortices in motion',
