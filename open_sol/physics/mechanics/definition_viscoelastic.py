@@ -21,7 +21,7 @@ from ...fem.diffusion import painted_fraction
 from ...model.definition_helpers import (azimuthal_order_of, evaluates_to, is_axisymmetric, plain_number,
                                          reports_model_checks, selected_material_data)
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY, Issue, refusal_issue
-from .definition_common import LOCKING_POISSON_RATIO
+from .definition_common import LOCKING_POISSON_RATIO, pml_ring_share
 from .materials import (BULK_BRANCH_ARRAYS, LOSS_ARRAYS, MODULUS_ARRAYS, SHEAR_BRANCH_ARRAYS, STIFFNESS_TENSOR_ARRAYS,
                         STIFFNESS_TENSOR_ARRAYS_3D, VISCOELASTIC_ARRAYS, VISCOELASTIC_BRANCHES,
                         VISCOELASTIC_PROPERTY_NAMES)
@@ -351,11 +351,12 @@ class ViscoelasticCounts:
 
 
 def viscoelastic_counts(spec, parameters, settings_values, mesh, components, local, dimensions, displacement_unknowns,
-                        displacement_entries) -> ViscoelasticCounts:
+                        displacement_entries, displacement_share=1.0) -> ViscoelasticCounts:
     """ViscoelasticCounts of a FEM solid (spec bound to the study the solid takes: definition_common.background_context)
     on an element-mesh estimate (n_nodes, n_edges, n_elements; tetrahedra n_faces or Euler; material_elements for the
     painted shares, else every element), `components` per node (2, 3 at azimuthal order m >= 1 or in 3D) and `local`
-    displacement dofs per element; the u block (displacement_unknowns, displacement_entries) as the caller counts K.
+    displacement dofs per element; the u block (displacement_unknowns, displacement_entries) as the caller counts K,
+    over the displacement_share of the elements (definition_common.solid_share).
     Groups: one per distinct plain parameter tuple of the grouped materials (an expression-valued one counts once),
     at most MAX_GROUPS; mixed: the members, else the frequency-dependent members of a frequency response."""
     tensor_names = STIFFNESS_TENSOR_ARRAYS_3D if dimensions == 3 else STIFFNESS_TENSOR_ARRAYS
@@ -372,10 +373,11 @@ def viscoelastic_counts(spec, parameters, settings_values, mesh, components, loc
         return ViscoelasticCounts(**base)
     members = _members(materials, mixed)
     grouped = members if mixed else [material for material in members if material.frequency_dependent]
+    ring_share = pml_ring_share(mesh, settings_values)   # an elastic PML ring continues any of the materials
     shares = {}   # parameter tuple -> (painted share, representative material)
     for material in grouped:
         key = material.group_tuple() or ('expression', material.name)
-        share = painted_fraction(mesh, [material.name])
+        share = min(painted_fraction(mesh, [material.name]) + ring_share, 1.0)
         old = shares.get(key)
         shares[key] = (share + (old[0] if old else 0.0), material)
     groups = list(shares.values())[:MAX_GROUPS]
@@ -387,6 +389,7 @@ def viscoelastic_counts(spec, parameters, settings_values, mesh, components, loc
     column_map = dimensions == 2 and is_axisymmetric(settings_values or {}) and \
         azimuthal_order_of(settings_values) == 1
     grouped_share = min(total, 1.0)
+    block_share = max(displacement_share, grouped_share, 1e-300)   # shares of the u block, not of the mesh
     pressure = {}
     if mixed:
         nodes, edges = int(mesh.n_nodes), int(mesh.n_edges)
@@ -401,7 +404,7 @@ def viscoelastic_counts(spec, parameters, settings_values, mesh, components, loc
                                                * (pressure_local * components * local + pressure_local ** 2))))
         parts = 1   # the unit-shear D_g of every group
         terms = sum(1 for _, material in groups if material.viscous or material.shear_branch)
-        term_entries = sum(share * displacement_entries for share, material in groups
+        term_entries = sum(share / block_share * displacement_entries for share, material in groups
                            if material.viscous or material.shear_branch)
         pressure_terms = [(share, material) for share, material in groups
                           if material.bulk_parts or (material.incompressible and column_map)]
@@ -414,10 +417,10 @@ def viscoelastic_counts(spec, parameters, settings_values, mesh, components, loc
         per_group = [(share, int(material.viscous or material.shear_branch) + int(material.bulk_parts))
                      for share, material in groups]
         terms = sum(count for _, count in per_group)
-        term_entries = sum(share * count for share, count in per_group) * displacement_entries
+        term_entries = sum(share * count for share, count in per_group) / block_share * displacement_entries
     return ViscoelasticCounts(
         mixed=mixed, groups=len(groups), group_matrices=len(groups) * parts,
-        group_entries=int(round(grouped_share * parts * displacement_entries)),
+        group_entries=int(round(grouped_share / block_share * parts * displacement_entries)),
         group_coo=int(round(grouped_share * parts * elements * element_coo)),
         grouped_elements=int(round(grouped_share * elements)), terms=terms, term_entries=int(round(term_entries)),
         column_map=column_map, **pressure, **base)

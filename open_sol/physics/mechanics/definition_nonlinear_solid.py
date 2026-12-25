@@ -24,7 +24,8 @@ from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .constitutive import HYPERELASTIC, REDUCED
 from .contact import CONTACT_TOLERANCE
 from .definition_common import (CIJ_ONLY, DENSITY_PARAM, STIFFNESS_TENSOR_PROPERTIES, SYMMETRY_FEATURE,
-                                background_context, material_issues, model_mirror_issues, plain_value, solid_study,
+                                background_context, material_issues, model_mirror_issues, plain_value,
+                                solid_scalar_dofs, solid_share, solid_study,
                                 support_result, symmetry_issues, union_masks)
 from .definition_contact import CONTACT_FEATURES, PAIR_FEATURES
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, factor_fill, host_factor_items,
@@ -406,12 +407,10 @@ def _create(ctx, physics_spec, values):
 # ---- estimates ----
 def _counts(settings_values, mesh, spec) -> tuple:
     """(vector unknowns, vector entries, solid elements, quadrature points) of the stiff materials' share of the mesh
-    estimate (definition3d._solid_fraction; the void around a body carries no dofs)."""
-    from .definition3d import _solid_fraction
+    estimate (definition_common.solid_share; the void around a body carries no dofs)."""
     order = element_order(settings_values)
-    share = _solid_fraction(spec, mesh, settings_values)
-    scalar_dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
-    unknowns = 2 * active_dofs(scalar_dofs, share)
+    share = solid_share(spec, mesh, settings_values)
+    unknowns = 2 * solid_scalar_dofs(spec, mesh, settings_values)
     entries = int(round(2 * lagrange_entries_per_dof(mesh, order) * unknowns))
     elements = active_dofs(mesh.n_elements, share)
     return unknowns, entries, elements, _POINTS_PER_ELEMENT[(order, is_axisymmetric(settings_values))] * elements

@@ -8,11 +8,11 @@ import numpy as np
 from ..core.backend import to_host
 from ..core.constants import DTYPE, FACES_3D, TRIANGLE_MESH
 from ..viz.display_reduce import default_reduction, pixel_reduction, point_bins, reduce_points_into
+from .definition_helpers import TRIANGLE_FIELD_PIXELS
 from .field_access import ElementAccess, evaluated_points as _evaluated, mode_volume_ratio
 from .field_data import FieldData
 from .interface_sampling import interface_selection
 
-TRIANGLE_FIELD_PIXELS = (65_536, 4_000_000)   # triangle-mesh field(): raster pixels, 4 per element within these bounds
 KEPT_RASTERS = 4   # raster / window point sets kept per access (oldest dropped)
 
 

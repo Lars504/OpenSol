@@ -116,6 +116,11 @@ class SizeField:
         for size in np.unique(steps):
             self.add_points(points[steps == size], float(size))
 
+    def source_points(self) -> np.ndarray:
+        """Float64 (n, 3) [x, y, h] of every distance source."""
+        return np.concatenate([np.zeros((0, 3)), *(np.column_stack([points, np.full(len(points), size)])
+                                                   for size, arrays in self._sources.items() for points in arrays)])
+
     def __call__(self, points) -> np.ndarray:
         from scipy.spatial import cKDTree
 

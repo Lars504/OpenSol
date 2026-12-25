@@ -428,21 +428,20 @@ def swept_estimate(spec, parameters, shapes, sizing) -> tuple:
     counts; elements spread over (pixel, layer). A polar sizing: polar_estimate (exact)."""
     if sizing.polar_segments:
         return polar_estimate(spec, parameters, sizing)
-    from .meshing import (_thin_source_density, _thin_sources, boundary_layer_triangles, triangle_counts,
-                          triangle_raster, triangle_size_field)
+    from .meshing import boundary_layer_triangles, narrow_density, raster_density, triangle_counts, triangle_raster
     size_x, size_y = (float(length) for length in domain_size(spec, parameters))
     footprint = footprint_shapes(shapes)
     triangle_sizing = footprint_sizing(sizing)
     centres, pixel_sides = triangle_raster(size_x, size_y)
-    # objects thinner than a pixel (and points / axis lines) by their pixel means, as meshing._triangle_estimate
-    thin = _thin_sources(triangle_sizing, footprint.sized, pixel_sides)
-    raster_sizing = replace(triangle_sizing, object_sizes={name: size for name, size in
-                                                           triangle_sizing.object_sizes.items() if name not in thin})
-    size = _with_edge_sizes(triangle_size_field(raster_sizing, footprint.sized, *centres), sizing, footprint,
-                            centres, pixel_sides)
-    density = 4.0 / (math.sqrt(3.0) * size ** 2)
-    if thin:
-        density = np.maximum(density, _thin_source_density(triangle_sizing, thin, centres, pixel_sides))
+    density, smallest_size = raster_density(triangle_sizing, footprint.sized, centres, pixel_sides)
+    if sizing.edge_sizes:
+        uniform = np.full(density.shape, sizing.h_max)
+        edge_size = _with_edge_sizes(uniform, sizing, footprint, centres, pixel_sides)
+        density = np.maximum(density, 4.0 / (math.sqrt(3.0) * edge_size ** 2))
+        smallest_size = min(smallest_size, float(edge_size.min()))
+    size_field = footprint_size_field(triangle_sizing, footprint, sizing.edge_sizes)
+    narrow, narrowest = narrow_density(triangle_sizing, footprint.outlined, size_field, centres, pixel_sides)
+    density = density + narrow
     counted_2d = triangle_counts(density, pixel_sides, triangle_sizing.pml_widths, triangle_sizing.pml_layers)
     per_pixel, along, corner_columns = counted_2d['per_pixel'], counted_2d['along'], counted_2d['corner_columns']
     layer_triangles, thinnest = boundary_layer_triangles(triangle_sizing, footprint.outlined, (size_x, size_y))
@@ -453,8 +452,7 @@ def swept_estimate(spec, parameters, shapes, sizing) -> tuple:
     z_edges = np.asarray(sizing.layer_edges, dtype=np.float64)
     n_layers = len(z_edges) - 1
     counted = swept_counts(n_triangles, n_points, n_edges, n_layers)
-    smallest = float(min(size.min(), np.diff(z_edges).min(), thinnest,
-                         *(thin_size for _, thin_size in thin.values())))
+    smallest = float(min(smallest_size, narrowest, np.diff(z_edges).min(), thinnest))
     window_triangles = max(float(per_pixel.sum()), 1e-300)
     elements = per_pixel[:, :, None] * np.full(n_layers, counted['elements'] / (window_triangles * n_layers))
     raster = [centres[0], centres[1], 0.5 * (z_edges[1:] + z_edges[:-1])]

@@ -19,14 +19,14 @@ from ...fem.object_surfaces import object_facets
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_ORDER_PARAM, DIFFUSION_DIRECT_BACK_ENDS,
                                          axisymmetric_issues, azimuthal_order_issues, azimuthal_order_of,
                                          cg_solver_issues, coupling_target, cudss_external, eigen_factorization,
-                                         eigen_role,
+                                         eigen_role, element_order,
                                          eigen_search_counts,
                                          evaluates_to, frequency_sweep_counts, geometry_param, host_direct_back_end,
                                          is_axisymmetric,
                                          linear_solver_direct, linear_solver_mixed, linear_solver_precision,
                                          merged_materials, on_triangles, own_mirror_face_conflicts, point_cells,
                                          reduced_sweep_memory_items,
-                                         reduced_sweep_time_items, validate_points_inside)
+                                         reduced_sweep_time_items, shown_field_items, validate_points_inside)
 from ...model.expressions import Expression, ExpressionError
 from ...model.geometry import bounding_box, expand_entities, line_orientation, rasterize
 from ...model.schema import (LINEAR_BUCKLING_STUDY, OPTIMIZATION_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
@@ -65,7 +65,8 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY,
                                 model_mirror_issues, nonlinear_state_infos, outer_faces, piezo_material_issues,
                                 pyroelectric_solid_issues,
                                 pml_crossing_issues, pml_sweep_issues, prestress_issues, register_support,
-                                resonance_table_feature, solid_linear_solver, solid_study, stiffness_follows_state,
+                                resonance_table_feature, shown_state_count, solid_linear_solver, solid_outline_edges,
+                                solid_scalar_dofs, solid_share, solid_study, stiffness_follows_state,
                                 support_holders, support_result, symmetry_issues, thermoelastic_damping_feature,
                                 union_masks)
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, LINEAR_STATIC_STATE_PHASE,
@@ -948,8 +949,8 @@ def _triangle_issues(vctx, physics_spec, settings_values, path):
     if mesh is not None and mesh.kind == TRIANGLE_MESH and not cudss_factor:
         library = factor_label(host_direct_back_end(solvers, role='eigen' if vctx.study_type in MODAL_STUDIES
                                                     else 'linear'))
-        per_component = mesh.n_nodes + (mesh.n_edges if settings_values.get('discretization') == 'quadratic' else 0)
-        unknowns = _fem_components(settings_values, vctx.study_type) * per_component
+        _, unknowns, _, _ = _fem_solid_counts(settings_values, mesh, vctx.spec,
+                                              _fem_components(settings_values, vctx.study_type))
         if unknowns > SPLU_LIMIT_UNKNOWNS:
             remedy = ("eigen factorization 'cudss' on a GPU, " if vctx.study_type in MODAL_STUDIES
                       else "linear solver back_end 'cudss' on a GPU, ")
@@ -1334,17 +1335,34 @@ def _prestress_solved(settings_values, context, with_loads) -> bool:
     return _static_state_solved(dict(settings_values, stress_stiffening=prestressed), context, with_loads)
 
 
-def _fem_memory_estimate(settings_values, mesh, context):
+def _fem_solid_counts(settings_values, mesh, spec, components) -> tuple:
+    """(elements, vector unknowns, COO entries, CSR entries) of the solid on a triangle mesh estimate: the elements that
+    carry displacements (definition_common.solid_share). Piezoelectric: the whole mesh, the potential lives in the void
+    too."""
+    quadratic = settings_values.get('discretization', 'quadratic') == 'quadratic'
+    elements, outline = int(mesh.n_elements), 0
+    scalar_dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if quadratic else 0)
+    if not settings_values.get('piezoelectric'):
+        outline = solid_outline_edges(spec, mesh, settings_values)
+        scalar_dofs = solid_scalar_dofs(spec, mesh, settings_values)
+        elements = max(int(round(elements * solid_share(spec, mesh, settings_values))), 1)
+    coo_entries = elements * (components * _FEM_LOCAL_DOFS['quadratic' if quadratic else 'linear']) ** 2
+    # an outline edge is summed with no neighbour's: half its node pairs more
+    entries = int(coo_entries / _FEM_COO_PER_CSR_ENTRY + 0.5 * outline * (components * (3 if quadratic else 2)) ** 2)
+    return elements, components * scalar_dofs, coo_entries, min(entries, coo_entries)
+
+
+def _fem_memory_estimate(settings_values, mesh, context, shown=()):
     """Triangle mesh: per-element float32 fields, host assembly / factor / eigen items per study, the cuDSS 'linear' and
-    'eigen' pool items (kept, or transient per solve) and their factors outside the pool (notes in the body)."""
+    'eigen' pool items (kept, or transient per solve) and their factors outside the pool (notes in the body); shown: the
+    host items of the fields kept for the report and snapshots."""
     discretization = settings_values.get('discretization', 'quadratic')
     local = _FEM_LOCAL_DOFS[discretization]
     elements = int(mesh.n_elements)
     scalar_dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if discretization == 'quadratic' else 0)
     components = _fem_components(settings_values, context.spec.study.type)   # guided: the 3-component pencil
-    vector_dofs = components * scalar_dofs
-    coo_entries = elements * (components * local) ** 2
-    entries = int(coo_entries / _FEM_COO_PER_CSR_ENTRY)
+    solid = _fem_solid_counts(settings_values, mesh, context.spec, components)   # the matrices; fields: the whole mesh
+    solid_elements, vector_dofs, coo_entries, entries = solid
     n_fields = len(OUTPUT_ARRAYS) + len(INPUT_ARRAYS)
     csr_entry_bytes = FLOAT64_BYTES + INT32_BYTES
     study = context.spec.study.type
@@ -1381,7 +1399,7 @@ def _fem_memory_estimate(settings_values, mesh, context):
             parts['static'] += held + passing + [factor[:1] + (0,) for factor in factors]
     # viscoelastic group terms and the mixed u-p blocks (definition_viscoelastic; inactive outside frequency_response)
     viscoelastic = viscoelastic_counts(context.spec, context.parameters, settings_values, mesh, components, local, 2,
-                                       vector_dofs, entries)
+                                       vector_dofs, entries, solid_elements / max(elements, 1))
     # a shown complex solution (the Im u display fields): every frequency response, a mode of a complex pencil
     complex_shown = study == FREQUENCY_RESPONSE_STUDY or (study == EIGENFREQUENCY_STUDY and bool(
         context.material_sets(LOSS_ARRAYS[0]) or _pml_faces(settings_values)
@@ -1391,7 +1409,7 @@ def _fem_memory_estimate(settings_values, mesh, context):
                    + 3 * FLOAT64_BYTES * vector_dofs),
                   ('COO assembly (rows, columns, values)', (2 * _INT64_BYTES + FLOAT64_BYTES) * coo_entries),
                   ('stiffness CSR and its free-dof copy', 2 * csr_entry_bytes * entries),
-                  _fem_output_items(components, complex_shown, scalar_dofs, local, elements)]
+                  _fem_output_items(components, complex_shown, scalar_dofs, local, elements), *shown]
     parts['assembled'] += host_items[:4]
     parts['outputs'] += host_items[4:]
     if settings_values.get('piezoelectric'):
@@ -1518,7 +1536,7 @@ def _fem_memory_estimate(settings_values, mesh, context):
         # scatter map of every element-block entry, element vector dofs, the pattern and its free restriction (int32
         # indices and take)
         rule_points = 12 if is_axisymmetric(settings_values) else (6 if discretization == 'quadratic' else 3)
-        assembler_bytes = (elements * (rule_points * (2 * local + 4) * FLOAT64_BYTES + 16 * FLOAT64_BYTES
+        assembler_bytes = (solid_elements * (rule_points * (2 * local + 4) * FLOAT64_BYTES + 16 * FLOAT64_BYTES
                                        + components * local * _INT64_BYTES) + INT32_BYTES * coo_entries
                            + 3 * INT32_BYTES * entries)
         newton_items = [('Newton tangent K_T CSR and its free-dof copy', 2 * csr_entry_bytes * entries),
@@ -1527,9 +1545,10 @@ def _fem_memory_estimate(settings_values, mesh, context):
                         ('Newton tangent assembler: rule gradients, scatter map, pattern and free take',
                          assembler_bytes)]
         if settings_values.get('tangent_update') == 'when_slow':   # modified Newton keeps the held-dof rows only
-            # outer-edge dofs: boundary edges 2 n_edges - 3 n_elements (a closed loop: as many nodes as edges; P2: +
-            # one dof per edge)
-            boundary = max(2 * int(mesh.n_edges) - 3 * elements, 0)
+            # outer-edge dofs: boundary edges 2 n_edges - 3 n_elements, or the solid's outlines (a closed loop: as many
+            # nodes as edges; P2: + one dof per edge)
+            boundary = max(2 * int(mesh.n_edges) - 3 * elements,
+                           solid_outline_edges(context.spec, mesh, settings_values))
             held_host, _ = definition3d.held_tangent_rows((2 if discretization == 'quadratic' else 1) * boundary,
                                                           components, entries / max(vector_dofs, 1), device=False)
             newton_items.append(('modified Newton: held-dof rows of the held tangent (outer-edge dofs)', held_host))
@@ -1557,7 +1576,7 @@ def _fem_memory_estimate(settings_values, mesh, context):
                                          **cudss_external(factors, one_at_a_time=one_at_a_time, phases=factor_phases))
     method = _fem_method(settings_values, context, parts, split_viscoelastic_items(extra_host + extra_run),
                          eigen=eigen, viscoelastic=viscoelastic, vector_dofs=vector_dofs, entries=entries,
-                         scalar_dofs=scalar_dofs, static=static)
+                         scalar_dofs=vector_dofs // components, static=static)
     return with_method(estimate, method,
                        given=(*host_items, *run_items, *transient_items, *(factor[:1] for factor in factors)))
 
@@ -1667,9 +1686,10 @@ def _window_elements(mesh):
 def _memory_estimate(settings_values, mesh, context):
     """MechanicsFields2D plus the window ElasticSystem counted from its allocations, per-solve temporaries by phase (a
     triangle mesh: _fem_memory_estimate; a background solid of StudySpec.solved_physics: as stationary)."""
+    if mesh.kind == TRIANGLE_MESH:   # the fields kept follow the study that runs, a background solid's too
+        shown = shown_field_items(context, mesh, element_order(settings_values), shown_state_count(context))
+        return _fem_memory_estimate(settings_values, mesh, background_context(context, context.physics_spec), shown)
     context = background_context(context, context.physics_spec)
-    if mesh.kind == TRIANGLE_MESH:
-        return _fem_memory_estimate(settings_values, mesh, context)
     precision = linear_solver_precision(context)
     mixed = linear_solver_mixed(context)   # float64 system, float32 inner CG (system.ElasticSystem._bind_if_stale)
     value_bytes = FLOAT64_BYTES if precision == 'float64' else FLOAT32_BYTES
@@ -2205,9 +2225,8 @@ def _fem_time_estimate(settings_values, mesh, context):
     local = _FEM_LOCAL_DOFS[discretization]
     elements = int(mesh.n_elements)
     components = _fem_components(settings_values, context.study.type)   # guided: the 3-component pencil
-    unknowns = float(components * (int(mesh.n_nodes) + (int(mesh.n_edges) if discretization == 'quadratic' else 0)))
-    coo_entries = float(elements * (components * local) ** 2)
-    entries = coo_entries / _FEM_COO_PER_CSR_ENTRY
+    solid_elements, unknowns, coo_entries, entries = (
+        float(count) for count in _fem_solid_counts(settings_values, mesh, context.spec, components))
     assembly_ops = (te.HostStream(FEM_ASSEMBLY_BYTES_PER_COO * coo_entries), te.PythonCalls(FEM_ASSEMBLY_CALLS))
     io_ops = (te.HostStream(_FEM_SOLVE_BYTES_PER_LOCAL * local * elements), te.PythonCalls(_FEM_SOLVE_CALLS))
     scales = dict(factor_scale=_FEM_FILL_FACTOR, solve_scale=_FEM_FILL_FACTOR)
@@ -2264,7 +2283,7 @@ def _fem_time_estimate(settings_values, mesh, context):
         # viscoelastic group terms and the mixed u-p blocks: the pencil over [u; p] (+ n_p unknowns, + 2 nnz(B) + the
         # pressure blocks), their assemblies, positions and per-frequency values (definition_viscoelastic)
         viscoelastic = viscoelastic_counts(context.spec, context.parameters, settings_values, mesh, components, local,
-                                           2, int(unknowns), int(entries))
+                                           2, int(unknowns), int(entries), solid_elements / max(elements, 1))
         pencil_unknowns, pencil_entries = float(viscoelastic.unknowns), float(viscoelastic.entries)
         host_rhs = (te.HostStream(3 * (FLOAT64_BYTES + INT32_BYTES) * pencil_entries
                                   + 4 * 2 * FLOAT64_BYTES * pencil_unknowns), te.PythonCalls(20))

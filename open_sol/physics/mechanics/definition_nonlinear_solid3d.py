@@ -17,9 +17,9 @@ from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType
                              SolverRole, feature_path)
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .constitutive import FULL, INELASTIC
-from .definition3d import _TET_FILL_FACTOR, _TET_LU_TIME_SCALE, _solid_fraction
+from .definition3d import _TET_FILL_FACTOR, _TET_LU_TIME_SCALE
 from .definition_common import (CIJ_ONLY, STIFFNESS_TENSOR_PROPERTIES_3D, SYMMETRY_FEATURE, background_context,
-                                material_issues, plain_value, solid_study, support_result, union_masks)
+                                material_issues, plain_value, solid_share, solid_study, support_result, union_masks)
 from .definition_contact3d import CONTACT_FEATURES_3D
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, factor_fill, host_factor_items,
                                    linear_factor_items)
@@ -308,9 +308,9 @@ def _create(ctx, physics_spec, values):
 # ---- estimates ----
 def _counts(settings_values, mesh, spec) -> tuple:
     """(vector unknowns, vector entries, solid elements, quadrature points) of the solid share of the tetrahedron mesh
-    estimate (definition3d._solid_fraction)."""
+    estimate (definition_common.solid_share)."""
     order = element_order(settings_values)
-    share = _solid_fraction(spec, mesh, settings_values)
+    share = solid_share(spec, mesh, settings_values)
     scalar_dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
     unknowns = 3 * int(round(scalar_dofs * share))
     entries = int(round(3 * lagrange_entries_per_dof(mesh, order) * unknowns))

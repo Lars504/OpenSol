@@ -40,7 +40,7 @@ class FieldData:
     reduction: DisplayReduction | None = None   # values that stand for several native cells / nodes per pixel: how
                                                 # (viz.display_reduce; 'nearest' = cell samples); None = native or
                                                 # finer pixels
-    display: 'FieldData | None' = None    # values that are cell samples (stored snapshots above _SNAPSHOT_PIXELS,
+    display: 'FieldData | None' = None    # values that are cell samples (stored snapshots above SNAPSHOT_PIXELS,
                                           # polar / spherical images, triangle rasters): the display image of the
                                           # same state (default reduction) display paths show (display_data); None:
                                           # shown as they are
