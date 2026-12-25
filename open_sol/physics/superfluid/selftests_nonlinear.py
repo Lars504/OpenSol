@@ -109,7 +109,8 @@ def _strip(length, cells, tension, fraction, thickness=_THICKNESS):
         helium=HeliumState(0.5, _RHO, tension, lambda h: np.full(np.shape(h), fraction)), counters={}, damping_rates={},
         profile=solve_static_profile(space, law, _RHO, tension, volume=length * thickness), linear_solver=None,
         time_participants={}, linear_term_names=(), background_name=None, background_velocity=lambda space: None, _held=[],
-        mirror_factor=1.0, show_later=lambda wave: None, warn_once=lambda key, text: None)
+        edge_force=None, edges_at_rest=lambda: None, mirror_factor=1.0, show_later=lambda wave: None,
+        warn_once=lambda key, text: None)
 
 
 def _stepper(strip, step, eta, phi):

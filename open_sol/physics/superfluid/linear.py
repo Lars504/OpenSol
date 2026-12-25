@@ -384,6 +384,12 @@ class LinearFilm:
         self.restoring_matrix = self.space.combine((1.0, self.restoring_matrix), (1.0, self.space.mass(coef)))
         self._forget()
 
+    def add_restoring_matrix(self, matrix) -> None:
+        """Add a real symmetric matrix on the pattern of the space to A: the second derivative of an energy that lies on
+        lines (convex_edges.EdgesAtRest)."""
+        self.restoring_matrix = self.space.combine((1.0, self.restoring_matrix), (1.0, matrix))
+        self._forget()
+
     def _forget(self) -> None:
         self.__dict__.pop('system', None)
 

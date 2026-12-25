@@ -66,7 +66,9 @@ SURFACE_SETTINGS = AXISYMMETRIC_SETTINGS = (
                '12.6 nm on the wall, 4.5 nm on flat faces) no film stays open in a long hole: the run then says that the wall '
                'fills. Needs surface_tension; 3D: round walls need a mesh of geometry order 2, on flat facets the run checks a '
                'long hole of the same curvature instead. In (r, z) circles, ellipses and rounded rectangles are bent; '
-               'a polygon or spline is flat between its corners, and a warning says where that counts. Errors: volume '
+               'a polygon or spline is flat between its corners, and a warning says where that counts. Along convex '
+               'edges that are sharp or rounded with a few nm the film thins to about 1.8 nm (glass), within the '
+               'distance sqrt(sigma / (rho dmu/dh)), 55 nm at 10 nm: resolve that with the mesh. Errors: volume '
                'and inertia of the film by thickness / radius, the attraction is that of a flat wall.',
           tip='Surface tension pulls helium into hollows and off bumps.\n\nIt matters in holes and on objects smaller than a '
               'few micrometres.'),

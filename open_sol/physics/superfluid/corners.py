@@ -382,27 +382,16 @@ def corner_lines(space, mirror_axes=(), smallest_turn=FACET_TURN):
 
 
 def _rings(space, _, smallest_turn):
+    from .space_curve import chain_pairs, end_tangents, signed_turn
     mesh, forward = space.mesh, space.forward
-    nodes = mesh.points[mesh.edges[space.element_entities]]
-    middle = (mesh.midside_points[space.element_entities] if space.order == 2 else nodes.mean(axis=1))
-    tail, head = np.where(forward[:, None], nodes[:, 0], nodes[:, 1]), np.where(forward[:, None], nodes[:, 1],
-                                                                                nodes[:, 0])
-    leaving, arriving = 4.0 * middle - 3.0 * tail - head, tail + 3.0 * head - 4.0 * middle      # tangents at both ends
-    walls, axis_x = ~space.free_surface, float(mesh.window[0])
-    first, second, sharp = [], [], np.zeros(space.n_elements, dtype=bool)            # sharp: the face ends at the head
-    for chain in space.chains:
-        elements = chain.elements
-        following = np.roll(elements, -1) if chain.closed else elements[1:]
-        elements = elements if chain.closed else elements[:-1]
-        a, b = arriving[elements], leaving[following]
-        turn = np.degrees(np.arctan2(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0], (a * b).sum(axis=1)))   # > 0: convex solid
-        limit = smallest_turn * (1.0 - 1e-9)
-        both = walls[elements] & walls[following]
-        sharp[elements] = (np.abs(turn) >= limit) | ~both
-        inner = both & (turn <= -limit) & (head[elements, 0] - axis_x > 1e-9 * np.ptp(mesh.points[:, 0]))
-        first.append(elements[inner])
-        second.append(following[inner])
-    first, second = np.concatenate(first), np.concatenate(second)
+    tail, head, leaving, arriving = end_tangents(space, space.order == 2)
+    walls, axis_x, limit = ~space.free_surface, float(mesh.window[0]), smallest_turn * (1.0 - 1e-9)
+    first, second = chain_pairs(space)
+    turn, both = signed_turn(arriving[first], leaving[second]), walls[first] & walls[second]
+    sharp = np.zeros(space.n_elements, dtype=bool)                                    # the face ends at the head
+    sharp[first] = (np.abs(turn) >= limit) | ~both
+    inner = both & (turn <= -limit) & (head[first, 0] - axis_x > 1e-9 * np.ptp(mesh.points[:, 0]))
+    first, second = first[inner], second[inner]
     if not first.size:
         return None
     a, b = (values / np.linalg.norm(values, axis=1, keepdims=True) for values in (arriving[first], leaving[second]))

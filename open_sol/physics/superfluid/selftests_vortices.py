@@ -134,7 +134,7 @@ _WARM = (('film_temperature', [], {'entropy': 50.0, 'specific_heat': 100.0}),
                                               'specific_heat': 0.05}))
 
 
-# a coated disk whose upper edge is rounded far below the thickness of the film: no long waves run over it, c3 = 0
+# a coated disk whose upper edge is rounded far below the thickness of the film, the lower one sharp
 _EDGE, _SMALL, _HIGH = 2e-9, 0.5e-6, 0.1e-6
 
 
@@ -153,14 +153,17 @@ def _check_edge(checks, results) -> None:
     """The flow is kappa / (2 pi r) outside a small core, whatever the edge does."""
     from .vortices import CORE_SPEED
     solver = results.session.physics[_PHYSICS]
-    vortices, radius, speeds = solver.vortices, solver.static_space.radius, solver.sound_speed()
-    checks.add('no_long_waves_at_the_edge', speeds.min() == 0.0, float(speeds.min()))
+    vortices, radius = solver.vortices, solver.static_space.radius
     flow = vortices.velocity(solver.static_space)[..., 1] * 2.0 * math.pi * radius / CIRCULATION_QUANTUM
     checks.add_error('edge_flow', float(np.abs(flow - 1.0)[radius > 0.1 * _SMALL].max()), 1e-9)
     share = _cell(results, 'flow', 'largest_speed_over_third_sound')
     checks.add('edge_mach', 0.0 < share <= CORE_SPEED * (1.0 + 1e-6), share)
-    note = vortices._sharp_edges()
-    checks.add('edge_named', note is not None and 'sharp' in note, note)
+    # one edge rounded with 2 nm, one sharp: the surface tension thins both alike (1.8 nm at a sharp one, convex_edges)
+    space = solver.static_space
+    local = space.values_at_quadrature(solver.profile.thickness)
+    upper = space.points[..., 1] > 1.5 * _HIGH
+    checks.add('edges_thin', bool(1.7e-9 < local[~upper].min() < local[upper].min() < 2.2e-9),
+               [float(local[~upper].min()), float(local[upper].min())])
     (name, _, radii, part), = vortices._rings
     vortices._rings = [(name, 100, radii, part)]                              # a core wider than the disk
     try:

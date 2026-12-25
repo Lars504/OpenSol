@@ -45,16 +45,17 @@ def _swept_values(results) -> dict:
 
 # ---- superfluid_film_dose_light
 _THIN = (3e-9, 6e-9)                       # [m] on the slab
-# fills, 5.70 and 6.60 nm: s h'' + s / (R - h) + alpha / h^3 = alpha / d^3 along wall and face (s = sigma / rho) has a
-# stable film up to d = 6.14 nm, 40.9 fills
-_AROUND = (38.0, 44.0)
+# hole of 110 nm, fills, 5.70 and 6.60 nm: s h'' + s / (R - h) + alpha / h^3 = alpha / d^3 along wall and face (s =
+# sigma / rho) with the force of convex_edges at the edge between them has a stable film up to d = 5.86 nm, 39.0 fills.
+# A hole of 150 nm would stay open at any d: the surface hangs between its two edges (catenoid)
+_NARROW, _AROUND = 110e-9, (38.0, 44.0)
 _WARMTH = 0.5                              # [K] of selftests._TYPED
 
 
 def _light_specs():
     slab = _slab_model(True)
     slab.physics[-1].features[-1].params.pop('helium_permittivity')
-    hole, painted = _light_model('vacuum'), _light_model('helium_4')
+    hole, painted = _light_model('vacuum', _NARROW), _light_model('helium_4', _NARROW)
     for spec in (hole, painted):
         film = spec.physics[-1]
         film.features = [feature for feature in film.features

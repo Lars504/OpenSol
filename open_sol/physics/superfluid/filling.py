@@ -356,11 +356,13 @@ def connected_pieces(element_nodes, mask) -> list:
 
 
 # ---- walls on which no film stays ----
-def failing_walls(space, law, density, surface_tension, thickness, walls, potential=None, chemical_potential=None):
+def failing_walls(space, law, density, surface_tension, thickness, walls, potential=None, chemical_potential=None,
+                  edges=None):
     """(n,) bool: no film stays on these walls (film elements each, no dof in common) while the film around them is held at
     `thickness` (n_dofs,), an iterate below the solution. With mu_0 and the potential (m, q) given, each wall is solved alone
     from there: mu(h) of a concave wall is concave, so a film on the whole space would lie above the one found and exist only
-    if this one does. Without them (held volume) the wall as it stands is judged: thinner than half its bend, stable."""
+    if this one does (so is the force at convex edges on it, edges: convex_edges.EdgeForce). Without them (held volume)
+    the wall as it stands is judged: thinner than half its bend, stable."""
     from ...solvers.host_direct import limited_blas_threads
     from ...solvers.sparse_direct import SUPERLU_BLAS_THREADS, superlu_inertia, superlu_solve
     from .static_profile import BOUNDARY_FRACTION, MAX_BEND_FRACTION
@@ -381,6 +383,15 @@ def failing_walls(space, law, density, surface_tension, thickness, walls, potent
         tangent = space.combine((1.0, space.mass(density * restoring)), (1.0, tension))
         force = None if chemical_potential is None else tension @ h + space.load(
             density * (law.chemical_potential(local) + potential - chemical_potential))
+        thick_edge = False
+        if edges is not None:
+            there = edges.values(h)
+            pull = 0.0 if force is None else np.broadcast_to(
+                chemical_potential - potential, local.shape).ravel()[edges.sample]
+            slopes = edges.slope(there, pull)
+            thick_edge = slopes.min() < 0.0
+            tangent = space.combine((1.0, tangent), (1.0, edges.matrix(density * slopes)))
+            force = None if force is None else force + edges.load(density * edges.force(there, pull))
         step, going = np.zeros(space.n_dofs), []
         for number in active:
             wall, own = walls[number], dofs[number]
@@ -394,7 +405,7 @@ def failing_walls(space, law, density, surface_tension, thickness, walls, potent
             except RuntimeError:                         # singular: at the limit
                 result[number] = True
                 continue
-            if not (restoring[wall] > 0.0).all():
+            if thick_edge or not (restoring[wall] > 0.0).all():
                 inertia = superlu_inertia(factor)
                 if inertia is None or inertia[0] < len(own):
                     result[number] = True
@@ -415,9 +426,9 @@ def failing_walls(space, law, density, surface_tension, thickness, walls, potent
 # ---- corners and round walls made of flat faces ----
 @dataclass(frozen=True, eq=False)
 class CornerRidges:
-    """Edges at which two film faces on a solid meet inwards: film elements first and second (first again: its image
-    behind a mirror plane, mirrored), their outward normals (k, 3), mesh edge, crowded: more than two film faces share
-    it."""
+    """Edges at which two film faces on a solid meet inwards (convex: outwards): film elements first and second (first
+    again: its image behind a mirror plane, mirrored), their outward normals (k, 3), mesh edge, crowded: more than two
+    film faces share it."""
     first: np.ndarray
     second: np.ndarray
     first_normal: np.ndarray
@@ -427,8 +438,9 @@ class CornerRidges:
     crowded: np.ndarray
 
 
-def corner_ridges(space, mirror_axes=(), smallest_turn=FACET_TURN) -> CornerRidges:
-    """CornerRidges of a film on faces, where the faces turn by smallest_turn [deg] or more."""
+def corner_ridges(space, mirror_axes=(), smallest_turn=FACET_TURN, convex=False) -> CornerRidges:
+    """CornerRidges of a film on faces, where the faces turn by smallest_turn [deg] or more: inner corners, or the
+    convex edges."""
     from ...fem.dofs3d import face_entities
     mesh, normals = space.mesh, _element_normals(space)
     corners = mesh.points[mesh.faces[space.element_entities]]
@@ -450,7 +462,8 @@ def corner_ridges(space, mirror_axes=(), smallest_turn=FACET_TURN) -> CornerRidg
                           edges[own, side], np.zeros(len(own), dtype=bool)))
     found = []
     for number, (own, partner, other, place, valid, edge, many) in enumerate(pairs):
-        inner = ((place - middles[own]) * normals[own]).sum(axis=1) > 0.0
+        height = ((place - middles[own]) * normals[own]).sum(axis=1)
+        inner = height < 0.0 if convex else height > 0.0
         keep = np.flatnonzero(valid & inner & (_turn(normals[own], other) >= smallest_turn))
         found.append((own[keep], partner[keep], normals[own[keep]], other[keep], edge[keep],
                       np.full(len(keep), number > 0), many[keep]))

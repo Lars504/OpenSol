@@ -247,7 +247,8 @@ def _check_quantum(results_by_name):
 
 
 # ---- superfluid_film_light_edges: silicon disk, radius 1 um, 0.22 um thick, film order 0; the light converges slowly
-# at its sharp edges (sharp_edges.py). Wave 1 is odd about the middle of the disk and dark, wave 2 even
+# at its sharp edges (sharp_edges.py). Wave 1 is odd about the middle of the disk and dark, wave 2 even. wall_curvature
+# off: the film goes evenly over the edges, else the wave hardly moves where the light peaks
 _DISK, _THICK, _SILICON, _DISK_ORDER = 1.0e-6, 0.22e-6, 12.08, 5
 _TIPS = {'coarse': 25e-9, 'fine': 1e-9}                 # element size at the edges
 
@@ -258,7 +259,8 @@ def _disk_model(tip):
     mesh.mode, mesh.h_min = 'nonuniform', tip
     mesh.size_points = [[_DISK, middle + side * _THICK, tip] for side in (-0.5, 0.5)]
     spec = _spec('coated silicon disk with sharp edges', DomainSpec(size_x=window, size_y=2.0 * middle), mesh, _OUTLINE,
-                 {}, [_film('disk'), _light(_COUPLING)], StudySpec(type=OPTOMECHANICS_STUDY, settings=_counts(2)),
+                 {'wall_curvature': False}, [_film('disk'), _light(_COUPLING)],
+                 StudySpec(type=OPTOMECHANICS_STUDY, settings=_counts(2)),
                  [GeometrySpec('disk', 'rectangle', {'x0': 0.0, 'y0': middle - 0.5 * _THICK, 'x1': _DISK,
                                                      'y1': middle + 0.5 * _THICK})],
                  [MaterialSpec('silicon_like', properties={'eps_r': _SILICON}, selection=['disk'])])

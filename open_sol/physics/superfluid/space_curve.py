@@ -12,7 +12,7 @@ scipy inside functions."""
 # held at 0. For the P2 functions that vanish at r = 0 the integrand m^2 N_i N_j / r is a polynomial on a flat edge, which
 # the Gauss points (never at r = 0) integrate exactly.
 # Corners keep one shared dof: thickness and potential are continuous and the flux of one side enters the other. The
-# film's own curvature at a corner (radius ~ thickness) is not resolved; the helium that gathers there: corners.py.
+# helium that gathers in inner ones: corners.py; the force of the surface at convex ones: convex_edges.py.
 # Curvature of the wall (> 0: concave towards the helium): along the arc kappa_s = n . x'' / |x'|^2 of the quadratic
 # edge (n out of the solid; relative error (angle of the edge)^2 / 16; 0 on straight edges), around the axis kappa_phi =
 # -n_r / r (wall of a hole of radius R: n_r = -1, 1 / R; outside of a sphere: -1 / R).
@@ -115,6 +115,28 @@ def drawn_bends(space, largest_turn) -> np.ndarray:
             result[elements[corner[k] + 1:corner[k + 1] + 1]] = (
                 np.radians(0.5 * (turns[k] + turns[k + 1])) / (starts[k + 1] - starts[k]))
     return result
+
+
+def end_tangents(space, bent=True) -> tuple:
+    """(tail, head, leaving, arriving), (m, 2) each: ends of the elements of an OutlineFilmSpace along the arc and the
+    tangents there (length [m] of the element); bent: of the quadratic edges, else of their chords."""
+    mesh, forward = space.mesh, space.forward[:, None]
+    nodes = mesh.points[mesh.edges[space.element_entities]]
+    middle = mesh.midside_points[space.element_entities] if bent else nodes.mean(axis=1)
+    tail, head = np.where(forward, nodes[:, 0], nodes[:, 1]), np.where(forward, nodes[:, 1], nodes[:, 0])
+    return tail, head, 4.0 * middle - 3.0 * tail - head, tail + 3.0 * head - 4.0 * middle
+
+
+def chain_pairs(space) -> tuple:
+    """(first (k,), second (k,)): every two neighbouring film elements of a curve, along the arc."""
+    first = [chain.elements if chain.closed else chain.elements[:-1] for chain in space.chains]
+    second = [np.roll(chain.elements, -1) if chain.closed else chain.elements[1:] for chain in space.chains]
+    return np.concatenate(first), np.concatenate(second)
+
+
+def signed_turn(before, after) -> np.ndarray:
+    """[deg] from tangents (k, 2) of an outline to the next ones, > 0: convex solid (it lies on the left)."""
+    return np.degrees(np.arctan2(before[:, 0] * after[:, 1] - before[:, 1] * after[:, 0], (before * after).sum(axis=1)))
 
 
 def _chains(element_dofs, lengths, forward, n_dofs) -> tuple:

@@ -30,10 +30,17 @@ connected with a reservoir) or a held helium volume. Host numpy, scipy inside fu
 # Free surfaces of filled volumes (FilmSpace.free_surface; the law must know them): there U = 0 and h is a height of
 # either sign, -(sigma / rho) lap h + V = mu_0. Thickness limits, start values and healing length are those of the film
 # elements; A stays positive because every free surface hangs on film elements at its rim.
+# Convex edges (edges = convex_edges.EdgeForce): the points p on them add rho sum w g(h, mu_0 - V) v to F and rho
+# sum w g' u v to A. g is linear in mu_0 with the slope -h: where c multiplies mu_0 stands c + sum w h v, in A the mu_0
+# of the last step, and the energy of a step is taken at its own mu_0. The held volume stays c^T h: the helium in the
+# wedge of an edge is not counted. An edge with g' < 0 (thick film on a tiny body) goes into A
+# as 0; in the solution A with the true g' must be positive definite. A thin strip along an edge would set
+# healing_length: the film counts there as thick as on half of its area.
 from dataclasses import dataclass
 
 import numpy as np
 
+from .convex_edges import typical_thickness
 from .laws import WallFills, healing_length
 
 RELATIVE_TOLERANCE = 1e-9       # largest |delta / h| of the last full step (the next one would be ~ its square)
@@ -61,14 +68,15 @@ class StaticProfile:
 
 def solve_static_profile(space, law, density, surface_tension, potential=0.0, *, chemical_potential=None, volume=None,
                          start=None, solver=None, name='superfluid film', tolerance=RELATIVE_TOLERANCE,
-                         wall_name=None) -> StaticProfile:
+                         wall_name=None, edges=None) -> StaticProfile:
     """StaticProfile on a FilmSpace of azimuthal order 0. law: laws.VanDerWaals (arrays per element: (m, 1)) or
     laws.SurfaceLaw (needed with free surfaces); density rho [kg/m^3] and surface_tension sigma [N/m] >= 0: numbers;
     potential: V [m^2/s^2], a coefficient; exactly one of chemical_potential (mu_0 [m^2/s^2], a number or
     (n_components,)) and volume ([m^3], see the header; a line: cross-section x depth; the volume inside filled volumes
     is not part of it); start: (n_dofs,) thickness to begin with (e.g. the last step of a sweep); solver: a
     SparseDirectSolver (None: a host one); name: for messages and the iteration log; wall_name: f(film element) -> text
-    that names the wall under it in the message of WallFills (a ValueError). A WallFills or RuntimeError of the iteration
+    that names the wall under it in the message of WallFills (a ValueError); edges: convex_edges.EdgeForce of the space
+    and the law, None without convex edges. A WallFills or RuntimeError of the iteration
     carries the iterate it stopped at, thickness and chemical_potential; WallFills also film_element, its place."""
     from ...solvers.sparse_direct import SparseDirectSolver
     if space.azimuthal_order or space.held.any():
@@ -96,14 +104,14 @@ def solve_static_profile(space, law, density, surface_tension, potential=0.0, *,
         mu_0 = np.zeros(space.n_components)
     else:
         mu_0 = np.broadcast_to(np.asarray(chemical_potential, dtype=np.float64), (space.n_components,)).copy()
-        _require_film(space, law, potential, mu_0, name)
+        _require_film(space, law, potential, mu_0, name, edges)
     tension = space.stiffness(surface_tension)
     log = _iteration_stream(name, tolerance)
 
     def descend(guess):
         h = _start(space, law, potential, mu_0, measure, target if held else None, guess, name)
         return _newton(space, law, density, potential, measure, tension, mu_0, h, held, shared, solver, tolerance, name,
-                       log, wall_name)
+                       log, wall_name, edges)
     try:
         h, mu_0, iteration, change = descend(start)
     except WallFills:
@@ -111,7 +119,8 @@ def solve_static_profile(space, law, density, surface_tension, potential=0.0, *,
             raise
         h, mu_0, iteration, change = descend(None)
     local = space.values_at_quadrature(h)
-    lengths = healing_length(local, law, surface_tension, density)
+    lengths = healing_length(local if edges is None else np.maximum(local, typical_thickness(space, local)), law,
+                             surface_tension, density)
     coated, coated_dofs = _film_part(space)
     return StaticProfile(thickness=h, chemical_potential=mu_0, volume=space.component_sums(measure * h),
                          minimum=float(min(h[coated_dofs].min(), local[coated].min())),
@@ -120,13 +129,19 @@ def solve_static_profile(space, law, density, surface_tension, potential=0.0, *,
 
 
 def _newton(space, law, density, potential, measure, tension, mu_0, h, held, shared, solver, tolerance, name, log,
-            wall_name) -> tuple:
+            wall_name, edges) -> tuple:
     """(h, mu_0, iterations, last change) of the damped Newton iteration from h (module header); WallFills."""
     from ...solvers.cudss_factor import release_factor
     labels = space.component_of_dof
     stream, record = log
     coated, coated_dofs = _film_part(space)
     inside = None if coated is Ellipsis else ~coated_dofs                  # dofs inside free surfaces
+    raised, bent_edges = measure, 0.0                                      # what mu_0 lifts, energy at convex edges
+    if edges is not None and held:                                         # a first mu_0 for A
+        local = space.values_at_quadrature(h)
+        mean, areas = (space.component_sums(space.load(values))
+                       for values in (law.chemical_potential(local) + potential, 1.0))
+        mu_0 = np.broadcast_to(mean.sum() / areas.sum() if shared else mean / areas, mean.shape)
     factor, change = None, np.inf
     try:
         for iteration in range(1, MAX_ITERATIONS + 1):
@@ -137,14 +152,22 @@ def _newton(space, law, density, potential, measure, tension, mu_0, h, held, sha
             tangent = space.combine((1.0, space.mass(density * restoring)), (1.0, tension))
             if law.bends:
                 _check_stable(space, law, local, restoring, tangent, name, wall_name)
+            if edges is not None:
+                there = edges.values(h)
+                slopes = edges.slope(there, edges.pull(mu_0, potential))
+                smooth, tangent = tangent, space.combine(
+                    (1.0, tangent), (1.0, edges.matrix(density * np.maximum(slopes, 0.0))))
             try:
                 factor = solver.factorize_host(tangent, real=True, symmetric=True, positive_definite=True,
                                                previous=factor)
             except RuntimeError as error:
                 raise RuntimeError(f'{name}: the static film equation could not be factorised ({error})') from error
             force = space.load(density * (law.chemical_potential(local) + potential)) + tension @ h        # F_0
+            if edges is not None:
+                force = force + edges.load(density * edges.force(there, edges.pull(np.zeros_like(mu_0), potential)))
+                raised = measure + edges.load(there)
             if held:
-                free, lifted = factor.solve_host(-force), factor.solve_host(measure)
+                free, lifted = factor.solve_host(-force), factor.solve_host(raised)
                 # c^T (free + rho mu_0 lifted) = 0 per part, or over all parts
                 falling = space.component_sums(measure * free)
                 rising = space.component_sums(measure * lifted)
@@ -153,7 +176,7 @@ def _newton(space, law, density, potential, measure, tension, mu_0, h, held, sha
                 mu_0 = np.broadcast_to(-falling / (density * rising), (space.n_components,)).copy()
                 step = free + density * mu_0[labels] * lifted
             else:
-                step = factor.solve_host(density * mu_0[labels] * measure - force)
+                step = factor.solve_host(density * mu_0[labels] * raised - force)
             local_step = space.values_at_quadrature(step)
             relative, local_relative = step[coated_dofs] / h[coated_dofs], local_step[coated] / local[coated]
             change = float(max(np.abs(relative).max(), np.abs(local_relative).max()))
@@ -169,7 +192,10 @@ def _newton(space, law, density, potential, measure, tension, mu_0, h, held, sha
             length = 1.0 if deepest <= BOUNDARY_FRACTION else BOUNDARY_FRACTION / deepest
             curvature, bending = float(step @ (tangent @ step)), float(step @ (tension @ step))
             for _ in range(MAX_HALVINGS):
-                gain = (-length * curvature + 0.5 * length ** 2 * bending
+                if edges is not None:
+                    bent_edges = density * edges.integral(edges.energy_remainder(
+                        there, edges.pull(mu_0, potential), length * edges.values(step)))
+                gain = (bent_edges - length * curvature + 0.5 * length ** 2 * bending
                         + density * float(space.integral(law.energy_remainder(local, length * local_step))))
                 if gain <= -ARMIJO_FRACTION * length * curvature:
                     break
@@ -179,6 +205,8 @@ def _newton(space, law, density, potential, measure, tension, mu_0, h, held, sha
                                    f'relative change {change:.3g})')
             h = h + length * step
             if change <= tolerance and length == 1.0:
+                if edges is not None and slopes.min() < 0.0:
+                    _check_edges(space, edges, smooth, density * slopes, there, name)
                 break
         else:
             raise RuntimeError(f'{name}: the static thickness did not converge in {MAX_ITERATIONS} Newton iterations '
@@ -239,6 +267,22 @@ def _check_stable(space, law, local, restoring, tangent, name, wall_name) -> Non
                           'and surface tension pulls it together faster than the wall holds it')
 
 
+def _check_edges(space, edges, smooth, stiffness, thickness, name) -> None:
+    """ValueError where the liquid at a convex edge is no minimum of the energy; smooth: A without the edges."""
+    from ...solvers.sparse_direct import superlu_counting_inertia
+    try:
+        inertia = superlu_counting_inertia(space.combine((1.0, smooth), (1.0, edges.matrix(stiffness))))
+    except RuntimeError:                                 # singular: at the limit
+        inertia = None
+    if inertia is None or inertia[0] < space.n_dofs:
+        worst = int(np.argmin(stiffness))
+        at = ', '.join(f'{float(value):.6g}' for value in space.points.reshape(-1, space.points.shape[-1])[
+            edges.sample[worst]])
+        raise ValueError(f'{name}: the film is not stable at the convex edge near {_POINT_NAMES[space.kind]} = '
+                         f'({at}) m, where it is {float(thickness[worst]):.3g} m thick: the body is so small that '
+                         'the helium gathers to a drop. Take less helium')
+
+
 def _wall_fills(space, law, local, place, name, wall_name, reason) -> WallFills:
     at = ', '.join(f'{float(value):.6g}' for value in space.points[place])
     wall = '' if wall_name is None else f' of {wall_name(int(place[0]))}'
@@ -251,11 +295,13 @@ def _wall_fills(space, law, local, place, name, wall_name, reason) -> WallFills:
     return error
 
 
-def _require_film(space, law, potential, mu_0, name) -> None:
+def _require_film(space, law, potential, mu_0, name, edges=None) -> None:
     """ValueError for a part without a finite equilibrium film (module header: V - mu_0 + support > 0 on average)."""
     pull = space.component_sums(space.load(potential)) - mu_0 * space.component_sums(space.load(1.0))
     if law.bends:
         pull = pull + space.component_sums(space.load(law.support))
+    if edges is not None:                                # g <= line + h (support - m)
+        pull = pull + space.component_sums(edges.load(edges.line))
     if not (pull > 0.0).all():
         part = int(np.argmin(pull))
         raise ValueError(f'{name}: film part {part + 1} of {space.n_components} has no finite equilibrium thickness: its '

@@ -260,7 +260,7 @@ _CAVITY, _DISK, _WAIST, _THICK, _LIGHT_CELL = 0.8e-6, 0.55e-6, 0.15e-6, 0.2e-6, 
 _EPS, _PHOTONS, _WAVES = 4.0, 100.0, 8
 
 
-def _light_model(material):
+def _light_model(material, waist=_WAIST):
     low = 0.5 * (_CAVITY - _THICK)
     spec = _spec(
         'light on a disk with a filled hole', DomainSpec(size_x=_CAVITY, size_y=_CAVITY), _triangles(_LIGHT_CELL), _OUTLINE, {},
@@ -270,7 +270,7 @@ def _light_model(material):
                                                            'drive': 'photon_number', 'photon_number': _PHOTONS})],
         StudySpec(type=OPTOMECHANICS_STUDY, settings={'n_mechanical_modes': _WAVES, 'n_optical_resonances': 1}),
         [GeometrySpec('disk', 'rectangle', {'x0': 0.0, 'y0': low, 'x1': _DISK, 'y1': low + _THICK}),
-         GeometrySpec('column', 'rectangle', {'x0': 0.0, 'y0': low, 'x1': _WAIST, 'y1': low + _THICK})],
+         GeometrySpec('column', 'rectangle', {'x0': 0.0, 'y0': low, 'x1': waist, 'y1': low + _THICK})],
         [MaterialSpec('glass', properties={'eps_r': _EPS}, selection=['disk']),
          MaterialSpec(material, library=None if material == 'vacuum' else material, selection=['column'])])
     spec.physics.insert(0, PhysicsSpec(_LIGHT, 'em_fdfd_bor', settings={

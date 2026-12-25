@@ -101,7 +101,7 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - All sources make one flow, registered once as 'vortex flow'. Read v0 again whenever vortices may have moved.
 - Three core sizes, never mix them: a0 (`CORE_RADIUS`) for energy and drift, r_c (`_cores`) for what the waves see,
   the capture distance for the motion.
-- c3 (`_speeds`) is 0 where a sharply bent wall has f <= 0, at rounded edges for one: never take its minimum over the
+- c3 (`_speeds`) is 0 where a sharply bent wall has f <= 0: never take its minimum over the
   film, nor divide by it. Whether a flow is too fast there: `FilmVortices._mach`.
 - Whether vortices move decides what a run solves: ask `definition_vortices.moves_vortices`; a vortex_motion feature
   alone does not mean it.
@@ -136,6 +136,14 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - (r, z) polygons and splines have no kappa_s: a warning, not a curvature from the turns, because a mesh cannot tell a
   coarse arc from a chamfered solid (`space_curve.drawn_bends`). Tests on round walls draw circles.
 - The flow gathers at the rim: frequencies converge from above, elements of a fifth of the radius give 0.5 %.
+
+## Convex edges (`convex_edges`)
+- The film has energy on lines too: what builds an energy, a force or a stiffness of the film from `solver.law` at the
+  quadrature points adds that of `solver.edges_at_rest()` (None without edges). `film_about` does not have it,
+  `solver.new_film` does.
+- A sharp edge thins the film to 2 nm over one healing length: `profile.minimum` and local c3 are those of the edge.
+  Scales of the film (step size, resolution) take `convex_edges.typical_thickness`.
+- Self-tests against formulas for even films on bodies with sharp edges set `wall_curvature` off.
 
 ## Helium in inner corners (`corners`)
 - The film space holds the film right to the corner; everything about corners is the EXCESS over it. `film_volume`,
@@ -224,8 +232,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Light that holds vortices: light that changes in time, its own heat (only through a coupled heat physics), light
   solved again on the dented film, traps of several vortices together, traps on outlines and 3D faces, random paths by
   heat (the times are rates).
-- The line force of the liquid surface around convex edges sharper than the film is thick (vortices.py "Sharp edges"):
-  thickness, frequencies and splittings of small bodies are off there. Only `vortex_splitting` on outlines warns.
+- Convex edges: corners where three creases meet, walls that change the angle of an edge as they vibrate, 45 degree
+  chamfers on 3D meshes of flat facets (`convex_edges`).
 - Vortices: 1D films, single ones off the axis of an outline (only their mean flow), motion, pins and clusters on 3D
   faces, there also a flow with mirror planes, film temperature or a vibrating solid; pins on outlines, pairs that
   appear inside the film, creep by heat, damping of waves by held vortices (`shaking_loss` reports it), sound of a

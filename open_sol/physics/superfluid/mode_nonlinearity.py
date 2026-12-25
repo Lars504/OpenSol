@@ -5,6 +5,7 @@ scipy inside functions."""
 # g = grad phi:
 #   H2 = the linear film,   H3 = int [m1 eta |g|^2 / 2 + rho U''' eta^3 / 6] dA,
 #   H4 = int [m2 eta^2 |g|^2 / 4 + rho U'''' eta^4 / 24] dA
+# (both with rho g'' and rho g''' of convex_edges at the points of convex edges)
 # x = eps x1 + eps^2 x2, x1 = Re(x^ e^{j omega t}) a mode with largest |eta^| = 1, so eps [m] = peak thickness change of the
 # fundamental. x2 answers to the products of x1 with itself, sources of the linear film (F_phi, F_eta of linear.py)
 #   F_phi = -load(m1 [|g|^2] / 2 + rho U''' [eta^2] / 2),   F_eta = gradient_load(m1 [eta g]),
@@ -76,6 +77,7 @@ class _Products:
     speed: np.ndarray
     flux: np.ndarray | None
     share: float = 1.0
+    at_edges: object = 0.0        # eta^2 at the points of convex edges
 
 
 class ModeNonlinearity:
@@ -99,6 +101,7 @@ class ModeNonlinearity:
         self.mobile_bend = density * bend / local                    # m2
         self.third = density * np.broadcast_to(solver.law.third_derivative(local), local.shape)
         self.fourth = density * np.broadcast_to(solver.law.fourth_derivative(local), local.shape)
+        self.edges = solver.edges_at_rest()
         self._films, self._driven = {}, {}
 
     def release(self) -> None:
@@ -151,10 +154,12 @@ class ModeNonlinearity:
         a = self.space.values_at_quadrature(eta)
         g = self.space.gradients_at_quadrature(1j * np.asarray(phi_amplitude))
         still = a.real[..., None] * g.real + a.imag[..., None] * g.imag
+        b = self._at_edges(eta)
         products = [_Products(0, False, 0.5 * np.abs(a) ** 2, 0.5 * (np.abs(g) ** 2).sum(axis=-1),
-                              0.5 * still if wave == TRAVELLING else None),
-                    _Products(0, True, 0.5 * a ** 2, 0.5 * (g ** 2).sum(axis=-1), 0.5 * a[..., None] * g)]
-        fourth = 0.375 * np.abs(a) ** 4
+                              0.5 * still if wave == TRAVELLING else None, at_edges=0.5 * np.abs(b) ** 2),
+                    _Products(0, True, 0.5 * a ** 2, 0.5 * (g ** 2).sum(axis=-1), 0.5 * a[..., None] * g,
+                              at_edges=0.5 * b ** 2)]
+        fourth = 0.375 * np.abs(a) ** 4, 0.375 * np.abs(b) ** 4
         mixed = (0.25 * np.abs(a[..., None] * g) ** 2 + 0.125 * (a[..., None] ** 2 * g.conj() ** 2).real).sum(axis=-1)
         return self._shift(wave, omega, energy, fourth, mixed, products)
 
@@ -165,19 +170,26 @@ class ModeNonlinearity:
         g = self.space.gradients_at_quadrature(1j * np.asarray(mode.phi_amplitude))             # (j p_s, p_a)
         along, around = g[..., 0].imag, g[..., 1].real
         squared, sum_speed, difference = e ** 2, along ** 2 + around ** 2, along ** 2 - around ** 2
+        edged = np.real(self._at_edges(mode.eta)) ** 2
         flux = e[..., None] * g
         if wave == TRAVELLING:
-            products = [_Products(0, False, 0.5 * squared, 0.5 * sum_speed, None),
-                        _Products(2 * order, True, 0.5 * squared, -0.5 * difference, 0.5 * flux)]
+            products = [_Products(0, False, 0.5 * squared, 0.5 * sum_speed, None, at_edges=0.5 * edged),
+                        _Products(2 * order, True, 0.5 * squared, -0.5 * difference, 0.5 * flux, at_edges=0.5 * edged)]
             mixed = 0.125 * squared * (along ** 2 + 3.0 * around ** 2)
-            return self._shift(wave, omega, mode.total_energy, 0.375 * squared ** 2, mixed, products)
+            return self._shift(wave, omega, mode.total_energy, (0.375 * squared ** 2, 0.375 * edged ** 2), mixed,
+                               products)
         axial = flux * np.array([1.0, 0.0])
-        products = [_Products(0, False, 0.25 * squared, 0.25 * sum_speed, None),
-                    _Products(2 * order, False, 0.25 * squared, 0.25 * difference, None, 0.5),
-                    _Products(0, True, 0.25 * squared, -0.25 * sum_speed, 0.25 * axial),
-                    _Products(2 * order, True, 0.25 * squared, -0.25 * difference, 0.25 * flux, 0.5)]
+        products = [_Products(0, False, 0.25 * squared, 0.25 * sum_speed, None, 1.0, 0.25 * edged),
+                    _Products(2 * order, False, 0.25 * squared, 0.25 * difference, None, 0.5, 0.25 * edged),
+                    _Products(0, True, 0.25 * squared, -0.25 * sum_speed, 0.25 * axial, 1.0, 0.25 * edged),
+                    _Products(2 * order, True, 0.25 * squared, -0.25 * difference, 0.25 * flux, 0.5, 0.25 * edged)]
         mixed = squared * (3.0 * along ** 2 + around ** 2) / 64.0
-        return self._shift(wave, omega, 0.5 * mode.total_energy, 9.0 / 64.0 * squared ** 2, mixed, products)
+        fourth = 9.0 / 64.0 * squared ** 2, 9.0 / 64.0 * edged ** 2
+        return self._shift(wave, omega, 0.5 * mode.total_energy, fourth, mixed, products)
+
+    def _at_edges(self, field) -> np.ndarray:
+        """Values at the points of convex edges (none: an empty array)."""
+        return np.zeros(0) if self.edges is None else self.edges.points.values(field)
 
     # ---- second order ----
     def _film(self, order):
@@ -189,6 +201,8 @@ class ModeNonlinearity:
             self._films[order] = film_about(
                 space, self.thickness, solver.law, density=helium.density, surface_tension=helium.surface_tension,
                 superfluid_density=helium.density * np.asarray(helium.superfluid_fraction(local)), name=solver.label)
+            if self.edges is not None:
+                self._films[order].add_restoring_matrix(self.edges.matrix(space))
         return self._films[order]
 
     def _still_flow(self, film, source) -> np.ndarray:
@@ -206,13 +220,19 @@ class ModeNonlinearity:
             release_factor(factor)
 
     def _shift(self, wave, omega, energy, fourth, mixed, products) -> FrequencyShift:
-        """fourth, mixed: averages of eta^4 and eta^2 |g|^2 at the quadrature points."""
+        """fourth: averages of eta^4 at the quadrature points and at convex edges, mixed: of eta^2 |g|^2."""
         space, thickness = self.space, self.mean_thickness
-        total = space.integral(self.fourth * fourth) / 24.0 + space.integral(self.mobile_bend * mixed) / 4.0
+        total = space.integral(self.fourth * fourth[0]) / 24.0 + space.integral(self.mobile_bend * mixed) / 4.0
+        edges, bent = self.edges, None
+        if edges is not None:
+            bent = edges.density * edges.points.second_slope(edges.thickness)
+            total += edges.density * edges.points.integral(edges.points.third_slope(edges.thickness) * fourth[1]) / 24.0
         response, harmonic = 0.0, 0.0                             # largest second-order thickness changes per amplitude^2
         for product in products:
             film = self._film(product.order)
             pull = -film.space.load(0.5 * (self.mobile_slope * product.speed + self.third * product.squared))
+            if bent is not None:
+                pull = pull - edges.points.load(0.5 * bent * product.at_edges)
             push = None if product.flux is None else film.space.gradient_load(self.mobile_slope[..., None] * product.flux)
             if not product.harmonic:
                 eta, _ = film.static_response(pull, solver=self.solver.linear_solver)
