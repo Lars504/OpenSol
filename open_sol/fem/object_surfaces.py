@@ -1,12 +1,14 @@
 """Which mesh facets of drawn objects (2D edges, 3D faces) a condition on their surface acts on: loads, supports,
 springs, contacts and gas films of the solids, temperatures and heat exchange, moisture records. The tags of an object's
 outline include every place where the drawn part of the model cuts through it; the body goes on there, so a cut is no
-surface. Host numpy."""
+surface. share_off_drawing: does the mesh follow the drawn surface at all. Host numpy."""
 import numpy as np
 
 from ..core.backend import to_host
 from ..core.constants import TETRAHEDRON_MESH
 from ..core.mirror import mirror_faces
+from .curved3d import p2_face_geometry
+from .dofs3d import _face_edges
 from .mesh import side_members
 
 _SIDE_TOLERANCE = 1e-9   # of the mesh extent: a node on a periodic side; of the window width: x_lo on the axis r = 0
@@ -63,3 +65,36 @@ def selected_facets(ctx, solver, selection) -> np.ndarray:
     if selection.objects:
         parts.append(object_facets(ctx, solver, selection.objects))
     return np.unique(np.concatenate(parts)) if parts else np.zeros(0, dtype=np.int64)
+
+
+# ---- does the mesh follow the drawing? ----
+OFF_DRAWING = 0.02          # share of an area on faces off the drawn surfaces above which its size is wrong
+_PROBE_REACH = 0.15         # x sqrt(2 face area): a face this close to a drawn surface lies on it (round ones: chords)
+STAIRCASE_REMEDY = ("The mesher 'builtin' cuts such objects into steps, whose area is too large at any element size. "
+                    "Flat faces: set the mesh mode to 'nonuniform' and refine the object to an element size slightly "
+                    'below that of the mesh, then they become element faces; or take a size of which every face '
+                    "position is a multiple. Round or slanted faces: mesher 'gmsh', with 8 elements or more around a "
+                    'circle')
+
+
+def share_off_drawing(mesh, faces, holders) -> tuple:
+    """(share of the area of tetrahedron mesh faces that lies off the drawn surfaces, that area [m^2]): a face is on one
+    where a holder (points (n, 3) -> bool: inside a drawn object) changes across its middle. Elements tagged one by one
+    make steps there, whose area does not converge. Faces on the window sides and in the PML shell are left out."""
+    faces = np.asarray(faces, dtype=np.int64)
+    pairs = mesh.face_elements[faces]
+    faces = faces[(pairs >= 0).all(axis=1) & mesh.window_elements()[pairs].all(axis=1)]
+    corners = mesh.points[mesh.faces[faces]]                                                     # (k, 3, 3)
+    normals = 0.5 * np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    areas = np.linalg.norm(normals, axis=1)
+    if not areas.size:
+        return 0.0, 0.0
+    middles = (corners.mean(axis=1) if mesh.edge_midpoints is None else
+               p2_face_geometry(mesh, mesh.faces[faces], _face_edges(mesh, faces), np.full((1, 3), 1.0 / 3.0))[0][:, 0])
+    steps = (_PROBE_REACH * np.sqrt(2.0 / areas))[:, None] * normals
+    off = np.arange(len(faces))
+    for holder in holders:
+        if not off.size:
+            break
+        off = off[holder(middles[off] + steps[off]) == holder(middles[off] - steps[off])]
+    return float(areas[off].sum() / areas.sum()), float(areas.sum())

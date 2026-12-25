@@ -284,6 +284,8 @@ Masks and paint order:
 
 ## Tetrahedron meshes (MeshSpec kind 'tetrahedra'; `tetrahedral_meshing`)
 - `element_membership` is the one inclusion rule of the builder's object masks and of the mesh's `object_faces`.
+- `mesh.shell_shares` say how much of an object the absorbing layer holds behind the window: elements there are not
+  fitted to an object that ends at the window, so a thin one is lost or doubled (`make_domain` warns).
 - `_solids` alone decides which primitives gmsh conforms to (the validate warnings read it): a new 3D kind or prism
   option adds its solid there and its twins in fem.gmsh3d.
 - gmsh counts are estimates (TETRAHEDRON_FILL, uncalibrated); builtin and polar swept counts are exact, since mesher and

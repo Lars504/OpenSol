@@ -857,6 +857,7 @@ def make_domain(spec, parameters, registry=None, *, resolved_geometry=None, mesh
         from ..fem.curved3d import refuse_thin_elements
         from ..fem.domain3d import TetrahedronDomain
         refuse_thin_elements(element_grid, model_check, f"mesh '{mesh_spec.name}': ")
+        _warn_unresolved_shell(spec, element_grid, model_check, mesh_spec.name)
         return TetrahedronDomain(element_grid)
     plan = _plan(spec, parameters, registry, shapes, mesh_spec)
     if plan.mapped_widths is not None and plan.size_z is not None:   # a cylindrical (r, phi, z) sector, no padding
@@ -872,6 +873,28 @@ def make_domain(spec, parameters, registry=None, *, resolved_geometry=None, mesh
                               courant=plan.courant_factor, boundary_config=plan.boundary_config, verbose=False)
     return Domain.from_mesh(plan.mesh_config, npml=0, boundary_config=plan.boundary_config,
                             courant=plan.courant_factor, verbose=False)
+
+
+_SHELL_SHARES = (0.5, 2.0)   # TetrahedronMesh.shell_shares outside: the absorbing layer misses or swells the object
+
+
+def _warn_unresolved_shell(spec, mesh, model_check, label) -> None:
+    """model_check.warn for painted objects that end at an absorbing face and are lost (or swollen) in the layer
+    behind it, whose elements do not follow them."""
+    painted = {name for material in spec.materials for name in expand_entities(spec, material.selection)}
+    poor = {place: share for place, share in (mesh.shell_shares or {}).items()
+            if place[0] in painted and not _SHELL_SHARES[0] <= share <= _SHELL_SHARES[1]}
+    if not poor:
+        return
+    listed = [f"'{name}' at {face} {100.0 * share:.0f} %" for (name, face), share in sorted(
+        poor.items(), key=lambda item: item[1])]
+    more = f' and {len(listed) - 4} more' if len(listed) > 4 else ''
+    model_check.warn(
+        f"mesh '{label}': the elements of the absorbing layer are too large for an object that ends at it. Share of "
+        f"its volume in the layer: {', '.join(listed[:4])}{more} (100 % is right). The rest has the material around "
+        'it, so a wave that runs along the object into the layer is partly sent back. Draw the object on to beyond '
+        'the outer side of the layer, then the elements follow it there; or take smaller elements in the layer (dx)',
+        key=('shell_shares', label))
 
 
 def _make_domain_3d(plan):

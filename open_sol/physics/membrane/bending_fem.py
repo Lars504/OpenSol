@@ -29,7 +29,8 @@ functions."""
 import numpy as np
 
 from ...fem.assembly import _to_csr
-from ...fem.elements import REFERENCE_GRADIENTS, curved_elements, lagrange_basis, lagrange_values, physical_gradients
+from ...fem.elements import (REFERENCE_GRADIENTS, curved_elements, folded_text, lagrange_basis, lagrange_values,
+                             physical_gradients)
 from ...fem.harmonic import PML_EXTRA_DEGREE
 from ...fem.indicators import edge_sides
 from ...fem.mesh import PERIODIC_TOLERANCE, edge_keys, periodic_node_partners
@@ -100,8 +101,7 @@ def p2_derivatives(mesh, elements, reference_points) -> tuple:
     jacobian = np.matmul(nodes.swapaxes(1, 2)[:, None], reference_gradients)             # (m, q, 2, 2)
     determinant = jacobian[..., 0, 0] * jacobian[..., 1, 1] - jacobian[..., 0, 1] * jacobian[..., 1, 0]
     if not (determinant > 0.0).all():
-        raise ValueError(f'plate bending: {int((determinant <= 0.0).any(axis=-1).sum())} elements have a non-positive '
-                         'Jacobian (folded curved element: refine near the curve)')
+        raise ValueError(f'plate bending: {folded_text(mesh, elements, determinant)}')
     inverse = np.empty_like(jacobian)
     inverse[..., 0, 0] = jacobian[..., 1, 1] / determinant
     inverse[..., 1, 1] = jacobian[..., 0, 0] / determinant

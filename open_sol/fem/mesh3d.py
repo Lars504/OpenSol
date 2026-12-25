@@ -62,7 +62,10 @@ class TetrahedronMesh:
     # float64 (n_edges, 3) [m] mid-edge geometry nodes of second-order (P2 isoparametric) elements (fem.curved3d:
     # chord midpoints except on curved surfaces); None: straight (affine) elements, the fast paths
     edge_midpoints: np.ndarray | None = None
-    thin_elements: int = 0   # nearly folded curved elements (fem.curved3d.refuse_thin_elements judges them)
+    thin_elements: tuple = ()   # indices of nearly folded curved elements (fem.curved3d.refuse_thin_elements)
+    # (domain object, outer face) -> how well the PML shell behind that face resolves the object (shell_shares;
+    # model.meshing.make_domain warns); None: not computed
+    shell_shares: dict | None = None
 
     @property
     def n_points(self) -> int:
@@ -172,9 +175,38 @@ class TetrahedronMesh:
 
     def by_entity_majority(self, values) -> np.ndarray:
         """Per-element tags / bool memberships with every mesher volume whose values agree on >= ENTITY_MAJORITY of
-        its elements set to that value throughout (centroid tests misread elements next to faceted curved
-        interfaces); unchanged without entities."""
-        return values if self.entities is None else entity_majority(values, self.entities, self._entity_groups)
+        its elements set to that value throughout: centroid tests misread elements next to faceted curved interfaces.
+        Only those: other values stay where some of their elements in the volume touch no neighbour volume that holds
+        the value (_misread: a beam ending at an absorbing face, an object without a volume of its own). Unchanged
+        without entities."""
+        if self.entities is None:
+            return values
+        values = np.asarray(values)
+        result = entity_majority(values, self.entities, self._entity_groups)
+        changed = np.flatnonzero(result != values)
+        if changed.size:
+            kept = changed[~self._misread(values, result, changed)]
+            result[kept] = values[kept]
+        return result
+
+    def _misread(self, values, result, changed) -> np.ndarray:
+        """Bool per element of `changed` (values != result, the entity majority): every changed element of its volume
+        and value touches (shares a node with) an element holding that value in result on the same side of the window.
+        The PML shell is one volume, and what ends at the window plane has no volume of its own in it: contact across
+        that plane does not count."""
+        touches = np.zeros(changed.size, dtype=bool)
+        inside = self.window_elements()
+        for value in np.unique(values[changed]):
+            for side in (inside, ~inside):
+                rows = np.flatnonzero((values[changed] == value) & side[changed])
+                if rows.size:
+                    near = np.zeros(self.n_points, dtype=bool)
+                    near[self.tets[(result == value) & side]] = True
+                    touches[rows] = near[self.tets[changed[rows]]].any(axis=1)
+        entity = self._entity_groups[0][changed]
+        _, group = np.unique(np.column_stack([entity, values[changed]]), axis=0, return_inverse=True)
+        group = np.asarray(group).reshape(-1)
+        return np.bincount(group, weights=~touches)[group] == 0
 
 
 def clamp_into_window_3d(points, window) -> np.ndarray:
@@ -242,6 +274,42 @@ def window_faces(mesh, face) -> np.ndarray:
     candidates = interface_faces(mesh, mesh.window_elements())
     on_plane = (np.abs(mesh.points[mesh.faces[candidates]][:, :, axis] - plane) <= slack).all(axis=1)
     return candidates[on_plane]
+
+
+def shell_columns(mesh) -> list:
+    """[(outer face, (k,) window elements at it, their face areas [m^2], (n,) elements of the PML shell straight
+    behind it, their volumes [m^3] / the shell width)] per window side with a shell (shell_shares)."""
+    low, high = mesh.points.min(axis=0), mesh.points.max(axis=0)
+    window_low, window_high = np.array(mesh.window[:3]), np.array(mesh.window[3:])
+    widths = np.concatenate([window_low - low, high - window_high])
+    shelled = np.flatnonzero(widths > plane_slack(np.r_[low, high]))
+    if not shelled.size:
+        return []
+    inside, centroids = mesh.window_elements(), mesh.centroids()
+    beyond = np.concatenate([centroids < window_low, centroids > window_high], axis=1)   # (n_elements, 6)
+    straight = beyond.sum(axis=1) == 1
+    columns = []
+    for index in shelled:
+        axis, face = index % 3, f"{'xyz'[index % 3]}_{'lo' if index < 3 else 'hi'}"
+        faces = window_faces(mesh, face)
+        pairs, corners = mesh.face_elements[faces], mesh.points[mesh.faces[faces]]
+        areas = 0.5 * np.abs(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])[:, axis])
+        behind = np.flatnonzero(straight & beyond[:, index])
+        columns.append((face, np.where(inside[pairs[:, 0]], pairs[:, 0], pairs[:, 1]), areas, behind,
+                        mesh.volumes(behind) / widths[index]))
+    return columns
+
+
+def shell_shares(columns, member) -> dict:
+    """{outer face: volume of an object (member: bool per element) in the PML shell straight behind the face / its area
+    on the window plane x the shell width} for the shell_columns it touches: 1 when the elements there resolve the
+    object, near 0 when they are too large for it."""
+    shares = {}
+    for face, owners, areas, behind, depths in columns:
+        area = float(areas[member[owners]].sum())
+        if area > 0.0:
+            shares[face] = float(depths[member[behind]].sum()) / area
+    return shares
 
 
 def periodic_node_partners(mesh, axis) -> np.ndarray:

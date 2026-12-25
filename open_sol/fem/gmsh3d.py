@@ -20,12 +20,14 @@ as fem.gmsh_io), the .msh 4.1 ASCII tetrahedra read back into a TetrahedronMesh.
 # Optimize pass removes slivers (Netgen optimisation off: it doubled the gmsh time for a 1 % quantile 0.17 -> 0.20
 # gain). Regions: centroid tags (centroids clamped into the window) of `region_of` (default
 # fem.mesh3d.region_tags of the solids); a gmsh volume entity whose tags agree on at least mesh3d.ENTITY_MAJORITY of
-# its elements takes that tag throughout (no misread faceting slivers at curved interfaces), others keep the
-# per-element tags (objects the caller tags but did not pass as solids); the mesh keeps the entities. The window box is its own fragment when a PML shell
-# exists, so the window faces are mesh faces. Periodic axes (Bloch cells): after the fragmenting every surface on the hi
-# side of the box is made the translated image of the lo-side surface with the same bounding box (`Periodic Surface ...
-# Translate`, gmsh tutorial t18), so gmsh copies the lo-side surface mesh and fem.mesh3d.periodic_node_partners pairs
-# every node; a lo surface without a hi image (geometry not periodic) leaves the sides unmatched and the pairing raises.
+# its elements takes that tag throughout (no misread faceting slivers at curved interfaces), except where the others are
+# an object of their own (TetrahedronMesh.by_entity_majority); the mesh keeps the entities. The window box is its own
+# fragment when a PML shell exists, so the window faces are mesh faces. The shell is one volume: a solid that ends at
+# the window has no faces in it and is continued by the tags of its elements. Periodic axes (Bloch cells): after the
+# fragmenting every surface on the hi side of the box is made the translated image of the lo-side surface with the same
+# bounding box (`Periodic Surface ... Translate`, gmsh tutorial t18), so gmsh copies the lo-side surface mesh and
+# fem.mesh3d.periodic_node_partners pairs every node; a lo surface without a hi image (geometry not periodic)
+# leaves the sides unmatched and the pairing raises.
 # Composite sizes (D1): a SizedRegion is a field tree over its solids' fields (union Min, intersection Max, difference
 # Max(base, inverted subtracted)); an inverted solid is size outside it, size + slope x depth inside (Min of one
 # MathEval per face), and faces of a subtracted solid at / beyond the base's bounding box are left out of the depth (a
@@ -77,8 +79,7 @@ import numpy as np
 
 from .gmsh_io import (GMSH_ENVIRONMENT, GMSH_TIMEOUT, PINNED_OUTPUT_OPTIONS, find_gmsh, geo_number, gmsh_errors,
                       node_index, read_msh_blocks)
-from .mesh3d import (OUTER_FACES_3D, PLANE_TOLERANCE, build_tetrahedron_mesh, clamp_into_window_3d, entity_majority,
-                     region_tags, span_adjugate)
+from .mesh3d import OUTER_FACES_3D, PLANE_TOLERANCE, build_tetrahedron_mesh, region_tags, span_adjugate
 from .sheets3d import SHEET_PLANE_AXES, sheet_faces
 
 SOLID_KINDS = ('box', 'sphere', 'cylinder', 'prism')
@@ -510,12 +511,12 @@ def mesh_solids_with_gmsh(window, solids, h_max, pml_widths=None, h_min=None, tr
 
         def region_of(centroids):
             return region_tags(centroids, solids)
-    region = None
+    built = build_tetrahedron_mesh(points, tets, window=window, entities=entities)
+    tabled = time.perf_counter()
     if region_names:
-        region = entity_majority(region_of(clamp_into_window_3d(points[tets].mean(axis=1), window)), entities)
+        region = np.asarray(built.by_entity_majority(region_of(built.inset_centroids())), dtype=np.int32)
+        built = replace(built, region=region, region_names=tuple(region_names))
     tagged = time.perf_counter()
-    built = build_tetrahedron_mesh(points, tets, window=window, region=region, region_names=tuple(region_names or ()),
-                                   entities=entities)
     found = None
     if sheets:
         try:
@@ -524,7 +525,7 @@ def mesh_solids_with_gmsh(window, solids, h_max, pml_widths=None, h_min=None, tr
             raise RuntimeError(f'mesher gmsh -3: {exc}') from None
     built = replace(built, sheets=found, cad_volumes=cad_volumes)
     if timings is not None:
-        timings.update(gmsh=meshed - started, region_tags=tagged - meshed, mesh_tables=time.perf_counter() - tagged)
+        timings.update(gmsh=meshed - started, region_tags=tagged - tabled, mesh_tables=tabled - meshed)
     return built
 
 

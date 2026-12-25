@@ -79,6 +79,7 @@ def _patch_solve(mesh, order, geometry_order, quadratic, neumann=False):
 def _check_patch(results_by_name):
     from ..fem.assembly import assemble_mass, element_areas, integrate
     from ..fem.dofs import lagrange_dofs
+    from ..fem.elements import folded_text
     from ..fem.sampling import evaluate
 
     checks = SubChecks()
@@ -94,6 +95,12 @@ def _check_patch(results_by_name):
             p2_solves[(geometry_order, quadratic)] = (dofs, solution)
     error, _, _ = _patch_solve(mesh, 2, 2, False, neumann=True)
     add('p2_linear_flux_faces', error <= _EXACT_RTOL, error)
+    row = int(np.argmin(np.hypot(*(mesh.points[mesh.triangles].mean(axis=1) - np.array(_DISC[:2])).T)))
+    x, y = mesh.points[mesh.triangles[row]].mean(axis=0)
+    determinant = np.ones((mesh.n_elements, 1))
+    determinant[row] = -1.0
+    text = folded_text(mesh, np.arange(mesh.n_elements), determinant)
+    add('folded_element_named', text.startswith('1 ') and f"({x:.4g}, {y:.4g}) m in 'disc'" in text, text)
 
     rng = np.random.default_rng(2)
     side = 2.0 * _UM
@@ -284,7 +291,8 @@ ELEMENT_SELFTEST_CASES = (
                     'isoparametric P2 (nodal error 1e-11), also with flux (edge load) faces; point evaluation of '
                     'values and gradients at 400 random points (1e-10); element areas sum to the window (1e-12), the '
                     'isoparametric disc area beats the polygon 50x, the P2 mass matrix integrates 1, the '
-                    'axisymmetric weight integrates r. error = number of failed sub-checks, tolerance 0.',
+                    'axisymmetric weight integrates r; the message on a folded element names its place. '
+                    'error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_patch,
         max_wall_time=300.0),
