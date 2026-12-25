@@ -13,6 +13,7 @@ disk with sharp edges, and a coated slab in 3D with and without a mirror plane; 
 # Slab in 3D: selftests_optomechanics_3d (E_y = sin(pi x / a) f(z), both faces moving out: 2 d omega / dT). Film on the top
 #   face alone: half of it; the wave cos(2 pi x / a) has int sin^2 cos / int sin^2 = -1/2 of that.
 import math
+from dataclasses import replace
 
 import numpy as np
 
@@ -121,9 +122,23 @@ def _check_sphere(results_by_name):
                and not scatter['dispersive'])
     checks.add('ring_waves_only', bool((_column(results, 'g0', _SHIFT) == 0.0).all()))
     checks.add_error('no_sharp_edge', float(np.abs(_column(results, 'edge_error', _COUPLING)).max()), 0.0)
+    _check_absorbed(checks, results)
     _check_absent(checks, results)
     _check_standing(checks, results, rate)
     return checks.result()
+
+
+def _check_absorbed(checks, results):
+    """A resonance with much of its energy in the absorbing layer warns and names the first one with little."""
+    from types import SimpleNamespace
+    from .optomechanics import _absorbed_message
+    own, checked = results.session.physics[_LIGHT].eigen_solve.resonances[0], []
+    for shares in ((0.25, 0.4, 6e-3, 1e-4), (0.25, 0.2), (6e-3, 1e-4)):
+        light = SimpleNamespace(name=_LIGHT, eigen_solve=SimpleNamespace(
+            resonances=[replace(own, pml_fraction=share) for share in shares]))
+        checked.append(' '.join(text for _, text in _absorbed_message(light, 1)))
+    checks.add('absorbed_warns', 'optical_mode 3' in checked[0] and 'No other' in checked[1] and not checked[2]
+               and 'absorbing layer' not in ' '.join(results.summary().get('warnings') or []), checked)
 
 
 def _check_absent(checks, results):

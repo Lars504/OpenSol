@@ -71,6 +71,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from ...core.backend import to_host
+from ..em.eigenfrequency import PML_WARN_FRACTION
 from ..mechanics.optomechanics import OPTOMECHANICS_TABLE_COLUMNS, OPTOMECHANICS_TABLE_UNITS
 from ..mechanics.optomechanics_open import OPTICAL_NORMALISATIONS, finish_table
 from .optics import (FILM_WAVES, THIN_FILM_ERROR, counter_propagating_coupling, counter_propagating_vacuum_rate,
@@ -113,6 +114,29 @@ def solved_resonance(optical, number, asker):
         raise ValueError(f"{asker}: optical resonance {number} of '{name}' was not found ({len(solve.resonances)} are "
                          'there): raise n_optical_resonances or choose another optical_mode')
     return solve.resonances[number - 1]
+
+
+def _absorbed_message(optical, number) -> list:
+    """A warning where an optical resonance has much of its energy in the absorbing layer, with a better one of the same
+    azimuthal order: the first (nearest the target) that has little, else the one with least."""
+    resonances = optical.eigen_solve.resonances
+    chosen = resonances[number - 1]
+    if not chosen.pml_fraction > PML_WARN_FRACTION:
+        return []
+    order = getattr(chosen, 'azimuthal_order', None)
+    best = min((index for index, other in enumerate(resonances) if getattr(other, 'azimuthal_order', None) == order),
+               key=lambda index: max(resonances[index].pml_fraction, PML_WARN_FRACTION))
+    other = resonances[best]
+    if other.pml_fraction > 0.5 * chosen.pml_fraction:
+        remedy = ('No other one found has much less: move wavelength to the resonance you mean, raise '
+                  'n_optical_resonances, or move the absorbing layer further away')
+    else:
+        remedy = (f'Resonance {best + 1} ({other.text()}) has {other.pml_fraction:.2g}: if you mean it, set '
+                  f'optical_mode {best + 1}')
+    return [('warning', f"optical resonance {number} of '{optical.name}' ({chosen.text()}) has a share of "
+                        f'{chosen.pml_fraction:.2g} of its energy in the absorbing layer (pml_fraction, above '
+                        f'{PML_WARN_FRACTION:g}): a mode of that layer, whose coupling to the film means nothing, or '
+                        f'one that radiates strongly. {remedy}')]
 
 
 def _behind_helium(solver) -> np.ndarray:
@@ -450,6 +474,7 @@ class FilmOptomechanicalCoupling:
                                self.optical_normalisation)
         error = thickness_error(solver, optical, samples, self.effective_index)
         filling, faces, messages = _filling(solver, optical, self.optical_mode, samples)
+        messages = [*_absorbed_message(optical, self.optical_mode), *messages]
         rest = _on_samples(solver, samples, solver.profile.thickness[:, None])[0]      # mouths: their height
         layer = complex(forward_pull(samples, rest)).real / _TWO_PI
         held, corners, gathered = solver.corner_helium(), None, 0.0
@@ -750,8 +775,11 @@ class OpticalDeformation:
         _refuse_painted(solver, self._behind)
         self.error = thickness_error(solver, optical, self.samples, self.effective_index)
         energy = stored_photon_energy(self.samples, **self.drive)
+        told = any((coupling.optical_physics, coupling.optical_mode) == (self.optical_physics, self.optical_mode)
+                   for coupling in solver.optomechanical_couplings)      # by the coupling itself
         return [('info', f"'{self.name}': the light of '{self.optical_physics}' ({energy:.4g} J) pulls on the film with up to "
                          f'{solver.helium.density * float(np.abs(self.values).max()):.4g} Pa'),
+                *([] if told else _absorbed_message(optical, self.optical_mode)),
                 *_thickness_message(solver, self.samples, self.error)]
 
     def face_messages(self, solver, change) -> list:

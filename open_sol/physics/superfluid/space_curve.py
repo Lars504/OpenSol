@@ -16,6 +16,9 @@ scipy inside functions."""
 # Curvature of the wall (> 0: concave towards the helium): along the arc kappa_s = n . x'' / |x'|^2 of the quadratic
 # edge (n out of the solid; relative error (angle of the edge)^2 / 16; 0 on straight edges), around the axis kappa_phi =
 # -n_r / r (wall of a hole of radius R: n_r = -1, 1 / R; outside of a sphere: -1 / R).
+# A polygon (every spline is one) keeps kappa_s = 0: its turns may be real corners, and turn / length of a mesh edge
+# would grow without limit there as the mesh is refined, until a sound drawing "fills". drawn_bends tells what an arc
+# misses.
 from dataclasses import dataclass
 
 import numpy as np
@@ -52,6 +55,10 @@ def curve_basis_slopes(order, t) -> np.ndarray:
     return np.stack([4.0 * t - 3.0, 4.0 * t - 1.0, 4.0 - 8.0 * t], axis=-1)
 
 
+_STRAIGHT = 1e-3                      # [deg] a smaller turn between two mesh edges is round-off of one straight side
+_ARC_TURNS = 3                        # turns the same way that make an arc of straight sides (a chamfer has 2)
+
+
 class CurveFilmSpace(FilmSpace):
     """Film on a curve. chains: its parts as FilmChain; edge_lengths (m,) [m]; forward (m,) bool: arc length rises
     from the first to the second local node of the element; otherwise the FilmSpace interface."""
@@ -83,6 +90,31 @@ class OutlineFilmSpace(CurveFilmSpace):
         super().__init__(**data)
         self.mesh = mesh
         self.radius = radius
+
+
+def drawn_bends(space, largest_turn) -> np.ndarray:
+    """(m,) kappa_s [1/m] (> 0: hollow) that an OutlineFilmSpace misses on arcs drawn as straight sides, 0 elsewhere:
+    sides between two of at least _ARC_TURNS turns in a row the same way, each below largest_turn [deg], have the mean
+    of both turns / their length, whatever the mesh on them (an arc in steps of theta: 1 + theta^2 / 24 times its
+    curvature)."""
+    mesh, result = space.mesh, np.zeros(space.n_elements)
+    ends = mesh.points[mesh.edges[space.element_entities]]
+    along = (ends[:, 1] - ends[:, 0]) * np.where(space.forward, 1.0, -1.0)[:, None]
+    plain = (mesh.edge_curve[space.element_entities] < 0) & ~space.free_surface
+    for chain in space.chains:
+        elements = np.tile(chain.elements, 2 if chain.closed else 1)                 # twice around: no arc is cut
+        a, b = along[elements[:-1]], along[elements[1:]]
+        turns = -np.degrees(np.arctan2(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0], (a * b).sum(axis=1)))
+        inside = plain[elements[:-1]] & plain[elements[1:]]
+        corner = np.flatnonzero((np.abs(turns) > _STRAIGHT) | ~inside)               # behind this element
+        turns = np.where(inside & (np.abs(turns) < largest_turn), turns, 0.0)[corner]
+        run = np.cumsum(np.diff(np.sign(turns), prepend=0.0) != 0.0)
+        long_enough = (np.bincount(run, minlength=1)[run] >= _ARC_TURNS) & (turns != 0.0)
+        starts = np.concatenate([[0.0], np.cumsum(space.edge_lengths[elements])])[corner + 1]
+        for k in np.flatnonzero(long_enough[:-1] & (run[1:] == run[:-1])):
+            result[elements[corner[k] + 1:corner[k + 1] + 1]] = (
+                np.radians(0.5 * (turns[k] + turns[k + 1])) / (starts[k + 1] - starts[k]))
+    return result
 
 
 def _chains(element_dofs, lengths, forward, n_dofs) -> tuple:

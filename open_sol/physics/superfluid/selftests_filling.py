@@ -162,12 +162,16 @@ def _check_hole(results_by_name):
 _SPHERE, _ARC_EDGES = 200e-9, 48
 
 
-def _half_disc():
-    """(mesh, arc edges, inner elements): a half disc of radius _SPHERE about the axis inside one twice as large."""
+def _half_disc(polygon=False):
+    """(mesh, arc edges, inner elements): a half disc of radius _SPHERE about the axis inside one twice as large;
+    polygon: the arc as straight sides of two mesh edges each."""
     from ...fem.mesh import Curve, build_triangle_mesh
+    from .space import exposed_facets
     angle = np.linspace(-0.5 * math.pi, 0.5 * math.pi, _ARC_EDGES + 1)
     arc = np.stack([np.cos(angle), np.sin(angle)], axis=1)
     arc[[0, -1], 0] = 0.0
+    if polygon:
+        arc[1::2] = 0.5 * (arc[:-1:2] + arc[2::2])
     points = _SPHERE * np.concatenate([[[0.0, 0.0]], arc, 2.0 * arc])
     inner = np.arange(1, _ARC_EDGES + 1)
     outer = inner + _ARC_EDGES + 1
@@ -175,10 +179,11 @@ def _half_disc():
     triangles = np.concatenate([fan, np.stack([inner, outer, outer + 1], axis=1),
                                 np.stack([inner, outer + 1, inner + 1], axis=1)])
     pairs = np.stack([inner, inner + 1], axis=1)
-    mesh = build_triangle_mesh(points, triangles, curves=(Curve(0.0, 0.0, _SPHERE, _SPHERE),), curved_pairs=pairs,
-                               curved_ids=np.zeros(len(pairs), dtype=np.int64),
-                               window=(0.0, -2.0 * _SPHERE, 2.0 * _SPHERE, 2.0 * _SPHERE))
-    return mesh, np.flatnonzero(mesh.edge_curve >= 0), np.arange(mesh.n_elements) < _ARC_EDGES
+    curves = {} if polygon else {'curves': (Curve(0.0, 0.0, _SPHERE, _SPHERE),), 'curved_pairs': pairs,
+                                 'curved_ids': np.zeros(len(pairs), dtype=np.int64)}
+    mesh = build_triangle_mesh(points, triangles, window=(0.0, -2.0 * _SPHERE, 2.0 * _SPHERE, 2.0 * _SPHERE), **curves)
+    inner = np.arange(mesh.n_elements) < _ARC_EDGES
+    return mesh, exposed_facets(mesh.edge_elements, inner), inner
 
 
 def _pipe_segment():
@@ -197,7 +202,8 @@ def _pipe_segment():
 def _check_curvature(results_by_name):
     from ...fem.curved3d import curved_mesh
     from ...fem.selftests_curved3d import ball_mesh, sphere_surface
-    from .space_curve import outline_film_space
+    from .filling import FACET_TURN, wall_goes_around
+    from .space_curve import drawn_bends, outline_film_space
     from .space_surface import surface_film_space
     checks = SubChecks()
     ring = _rectangles([_HOLE, 1.5 * _HOLE], [0.0, _HOLE])
@@ -213,6 +219,23 @@ def _check_curvature(results_by_name):
     checks.add_error('outline_sphere', np.abs(sphere.curvatures * _SPHERE + 1.0).max(), 5e-3)
     cavity = outline_film_space(mesh, arc, ~inner)
     checks.add_error('outline_cavity', np.abs(cavity.curvatures * _SPHERE - 1.0).max(), 5e-3)
+    # the same arc in straight sides of 7.5 degrees; corners of a rectangle are none, nor are two turns of a chamfer
+    coarse, sides, body = _half_disc(polygon=True)
+    drawn = outline_film_space(coarse, sides, ~body)
+    missed = drawn_bends(drawn, FACET_TURN)
+    step = 2.0 * math.pi / _ARC_EDGES
+    checks.add('polygon_flat', not drawn.curvatures[..., 0].any() and np.count_nonzero(missed) == _ARC_EDGES - 4)
+    checks.add_error('polygon_missed', np.abs(missed[missed != 0.0] * _SPHERE
+                                              - 0.5 * step / math.sin(0.5 * step)).max(), 1e-9)
+    outline = np.flatnonzero(ring.edge_elements[:, 1] < 0)
+    checks.add('corners_no_arc', not drawn_bends(outline_film_space(ring, outline, solid), FACET_TURN).any()
+               and not drawn_bends(outline_film_space(coarse, sides[:6], ~body), FACET_TURN).any())
+    # a cavity goes on beyond the centre of its bend, a half-round dish does so at its rim only
+    dish = outline_film_space(mesh, arc[(mesh.points[mesh.edges[arc]][:, :, 1] < 1e-3 * _SPHERE).all(axis=1)], ~inner)
+    for name, space in (('cavity', cavity), ('dish', dish)):
+        bends = space.element_average(space.curvatures.max(axis=-1))
+        around = wall_goes_around(space, np.arange(space.n_elements), bends)
+        checks.add(f'{name}_goes_around', bool((around == (name == 'cavity')).all()), int(around.sum()))
     law, h = _law(sphere), _THICKNESS
     mu_0 = -_ALPHA / h ** 3 + 2.0 * _S / (_SPHERE + h)            # > 0: a flat film would grow without limit
     rest = _solve(sphere, law, chemical_potential=mu_0)
@@ -330,7 +353,8 @@ FILLING_CASES = (
         'superfluid_film_wall_curvature', 'Superfluid film: curvature of holes and spheres',
         'Principal curvatures of hole walls (> 0), outsides and spheres (< 0) and flat faces (0) on (r, z) outlines '
         'and curved tetrahedra; the film on a sphere of 200 nm radius at mu = -alpha / h^3 + 2 sigma / (rho (R + h)) '
-        'and its waves with the surface tension term of (l - 1) (l + 2), l = 1, 2, 3 (outline) and 1, 2 (tetrahedra).',
+        'and its waves with the surface tension term of (l - 1) (l + 2), l = 1, 2, 3 (outline) and 1, 2 (tetrahedra); '
+        'the curvature that an arc of straight sides misses; which hollows close around their centre.',
         no_runs, _check_curvature),
     SelfTestCase(
         'superfluid_film_meniscus', 'Superfluid film: the free surface of a filled hole at rest',

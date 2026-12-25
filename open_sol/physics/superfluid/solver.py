@@ -50,7 +50,8 @@ from ...core.constants import DTYPE
 from ...core.solver_base import ONE_LONG_STEP, SUB_STEPS, PhysicsSolver, ResultNotSolved, quasi_static_step
 from .corners import check_feet, check_speed, corner_lines, missed_text, volume_with_corners
 from .filling import (FACET_TURN, LARGEST_SLOPE, SMALL_SLOPE, FilledVolumes, VolumeEmpties, check_mouths,
-                      cole_saam_limit, cylinder_meniscus_limit, meniscus_limit, mouth_slope, place_text)
+                      cole_saam_limit, cylinder_meniscus_limit, meniscus_limit, mouth_slope, place_text,
+                      wall_goes_around)
 from .helium_cell import MEASURED_POINT, dose_state, gas_deficit
 from .laws import (SurfaceLaw, VanDerWaals, WallFills, atomic_layers, crossover_wavelength, dispersion_wavenumber,
                    healing_length, pressure_deficit, third_sound_speed)
@@ -990,6 +991,7 @@ class SuperfluidFilmBase(PhysicsSolver):
             return
         empties = cylinder_meniscus_limit(1.0 / bend[hollow], self.law.alpha[hollow, 0], *given)[1]
         full = hollow[pull[hollow] > empties]
+        full = full[wall_goes_around(space, full, bend)] if full.size else full
         if full.size:
             element = int(full[np.argmax(bend[full])])
             self.warn_once('two states', f'the hollow wall of radius {1.0 / bend[element]:.3g} m near '

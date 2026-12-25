@@ -34,6 +34,7 @@ from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
 from ...core.constants import C0, DTYPE, EPS0, MU0
 from ..em.boundaries import BCType
 from ..em.cross_section_modes import CrossSectionMaterials, mode_overlap, solve_cross_section_modes
+from ..em.eigenfrequency import PML_WARN_FRACTION
 from ..em.mode_ports import _quadrature_warnings
 from ..em.results import _normalizing_spectrum, _per_cw, shared_waveform_spectrum
 from .boundaries3d import AXES
@@ -44,7 +45,6 @@ MODE_TABLE_COLUMNS = ('mode_number', 'n_eff', 'n_eff_imag', 'loss_db_per_cm', 't
                       'pml_fraction', 'selected')
 MODE_TABLE_UNITS = ('1', '1', '1', 'dB/cm', '1', 'm^2', '1', '')
 _TRACKING_WARN_OVERLAP = 0.9   # monitor: a followed mode overlapping its neighbour frequency's below this warns
-_PML_WARN_FRACTION = 1e-2      # a selected mode with more of its energy in the transverse PML warns
 _CUT_WARN_FRACTION = 1e-2      # a mode whose transverse E at a cut side exceeds this part of its peak warns
 _PARTNER_BETA_RTOL = 1e-4      # monitor under Bloch k_t: |beta(-k_t) - beta(k_t)| / |beta| above this warns
 _NOT_SOLVED = 'mode not solved yet: finalize or step first'
@@ -336,7 +336,7 @@ def _mode_warnings(label, mode, mode_number, span=None):
         warnings.append(f'{label}: mode {mode_number} still has {cut_fraction:.1%} of its peak transverse E at a cut '
                         f'side of the transverse range (above {_CUT_WARN_FRACTION:.0%}): widen the range (a '
                         'neighbouring guide must stay outside), else the launch and the amplitudes are approximate')
-    if mode.pml_fraction > _PML_WARN_FRACTION:
+    if mode.pml_fraction > PML_WARN_FRACTION:
         warnings.append(f'{label}: mode {mode_number} has {mode.pml_fraction:.1%} of its energy in the transverse PML '
                         f'(a cladding / radiation mode, or a plane too small for the guide)')
     if mode.power <= 0.0:

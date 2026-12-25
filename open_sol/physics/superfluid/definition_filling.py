@@ -65,8 +65,9 @@ SURFACE_SETTINGS = AXISYMMETRIC_SETTINGS = (
                'a hole is thicker than on a flat face, on a small sphere thinner, and beyond a limit (radius 100 nm on glass: '
                '12.6 nm on the wall, 4.5 nm on flat faces) no film stays open in a long hole: the run then says that the wall '
                'fills. Needs surface_tension; 3D: round walls need a mesh of geometry order 2, on flat facets the run checks a '
-               'long hole of the same curvature instead. Errors: volume and inertia of the film by thickness / radius, the '
-               'attraction is that of a flat wall.',
+               'long hole of the same curvature instead. In (r, z) circles, ellipses and rounded rectangles are bent; '
+               'a polygon or spline is flat between its corners, and a warning says where that counts. Errors: volume '
+               'and inertia of the film by thickness / radius, the attraction is that of a flat wall.',
           tip='Surface tension pulls helium into hollows and off bumps.\n\nIt matters in holes and on objects smaller than a '
               'few micrometres.'),
 )
