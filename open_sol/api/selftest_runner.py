@@ -126,7 +126,8 @@ def selftest(out_dir=None, names=None, progress=None, heavy=False, reset=False) 
             reusable[case.name] = record
     builtins = tuple((name, run_builtin) for name, run_builtin in zip(
         BUILTIN_SELFTESTS, (_templates_validate_case, _examples_validate_case, _api_reference_case,
-                            _import_contracts_case, _structure_index_case)) if name in builtin_names)
+                            _describe_topics_case, _import_contracts_case, _structure_index_case), strict=True)
+                      if name in builtin_names)
     plan = _SelftestPlan(progress, cache)
     phase = plan.add_phase(f'{subset} cases', [('cases', name, name) for name, _ in builtins]
                            + [('cases', case.name, case.name) for case in cases if case.name not in reusable],
