@@ -41,6 +41,8 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
   `WallMotion` (`solver.wall_motion`), `moving_wall` -> `linear.MovingWall`; derivation in its header;
   `selftests_wall_motion.py`; coupling type in `coupling/definitions_superfluid_motion.py`.
 - `optics.py`, `optics_bor.py`, `optics_3d.py`: surface samples of an optical resonance, pull, coupling, optical potential.
+- `sharp_edges.py` what the mesh misses of the pull at sharp edges of the solid (`edge_errors` -> `EdgeErrors`),
+  derivation in its header; `optics.element_permittivity` gives it the light's materials.
 - `optomechanics.py` where light meets the waves (`FilmOptomechanicalCoupling`, `OpticalDeformation`, `film_mode_weights`);
   `definition_optomechanics.py`, `selftests_optomechanics.py`.
 - Pictures: `film_view.py` makes a `core.film_scene.FilmScene` of any solved film (its lists of arrays: places, lift
@@ -123,6 +125,11 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
 - Light: the study order is background, optical solve, `apply_optical_loads`, film waves. The optical model never contains the
   film (thin film; `thickness_error` estimates, nothing is corrected) and shares its mesh. A film without an enabled
   `optomechanical_coupling` is a background physics: solved before the light, so `optical_deformation` refuses it.
+- The pull converges slowly at sharp edges, the frequencies do not show it: whoever adds a result made of the pull at
+  the walls takes `EdgeErrors.messages` too. It only warns: within one film thickness of an edge the thin film itself is
+  wrong.
+  Not covered: the solid's own moving-boundary coupling (`mechanics`, so `g0_solid` of joint modes), the arcs of
+  `_CornerLight`, metals, corners where edges meet in 3D.
 - `helium_optical_shift` (pull x `profile.thickness`, the height of the dip on mouths, plus `filling_shift`) is against the
   solid without helium, however the holes are painted: never add its hole part to a resonance solved with helium_4 there.
 - A sweep of the helium solves the light again at every value: `SweepSpec.reuse_build` needs `RerunSolver`, which neither film

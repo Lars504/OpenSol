@@ -2,6 +2,8 @@
 optomechanical_coupling features of a solid or a superfluid film (em_modes modes or em_fdfd_ez / _hz / _bor / _3d
 resonances), the vibration modes (film waves), the g0 tables, then one labelled snapshot per mechanical mode."""
 
+import math
+
 from .schema import OPTOMECHANICS_STUDY, STATIONARY_STUDY, Issue, Param, StudyType
 from .solver_hooks import EigenfrequencySolver, ModeSolver, OpticalLoadSolver, OptomechanicalSolver
 from .study import (LogEvent, _background_fixed_point_params, _background_stage, _count_progress,
@@ -117,23 +119,54 @@ def solve_optical_stage(session, optical, modes, values, emit, control, service)
             if number <= len(eigen_solve.resonances):
                 solver.select_resonance(number)
             else:
-                emit(LogEvent('warning', f"physics '{name}': the eigen-solve found {len(eigen_solve.resonances)} "
-                                         f'resonance(s), the optical mode {number} of its coupling is missing (raise '
-                                         'n_optical_resonances)'))
+                emit(LogEvent('info', f"physics '{name}': the eigen-solve found {len(eigen_solve.resonances)} "
+                                      f'resonance(s), so optical mode {number} cannot be shown'))   # its coupling warns
     emit(_count_progress(runner, 1.0, len(optical), wall_start, f'{len(optical)} optical solve(s) done',
                          'eigen solve'))
     return 'completed'
 
 
+def _absent_couplings(physics, name, solver) -> dict:
+    """{coupling name: what is missing} of the optomechanical_couplings of physics `name` whose optical resonance the
+    eigen solve did not find; ValueError when that leaves no coupling with light."""
+    absent = {}
+    for coupling in solver.optomechanical_couplings:
+        solve = getattr(physics[coupling.optical_physics], 'eigen_solve', None)
+        if solve is not None and int(coupling.optical_mode) > len(solve.resonances):
+            absent[coupling.name] = (
+                f"optical resonance {coupling.optical_mode} of '{coupling.optical_physics}' was not found, only "
+                f'{len(solve.resonances)}: raise n_optical_resonances, move the wavelength, or choose another '
+                'optical_mode')
+    if absent and len(absent) == len(solver.optomechanical_couplings):
+        raise ValueError(f'{name}: ' + '; '.join(f"{_FEATURE} '{key}': {text}" for key, text in absent.items()))
+    return absent
+
+
+def _empty_table(coupling, sibling, text) -> dict:
+    """The table of a coupling without light, in the form of a filled one of the same solver (sibling): number and
+    frequency of every mode, all else nan or None, 'absent' True."""
+    kept = [sibling['columns'].index(column) for column in ('mechanical_mode', 'frequency')]
+    table = {key: math.nan if isinstance(value, float) else value for key, value in sibling.items()}
+    return {**table, 'rows': [[value if index in kept else math.nan for index, value in enumerate(row)]
+                              for row in sibling['rows']],
+            'optical_physics': coupling.optical_physics, 'optical_mode': coupling.optical_mode,
+            **{key: None for key in ('optical_azimuthal_order', 'optical_normalisation') if key in table},
+            'absent': True, 'notes': [text]}
+
+
 def solve_mechanical_stage(session, mechanical, values, recorder, live, emit, control, service):
     """study._numbered_snapshots of the vibration modes: solve_eigenfrequencies, every coupling's g0 table, labels
     'mechanical mode k: f = ... Hz, g0 / 2 pi = ... Hz' (the first coupling; its table may name another rate in
-    'rate_column': '<name> / 2 pi') -> (status, largest count). An OpticalLoadSolver gets the solved light first, a
-    JointModeSolver the modes of its solid, whose table is filled by then (mechanical: in joint_order)."""
+    'rate_column': '<name> / 2 pi') -> (status, largest count). A coupling whose optical resonance was not found
+    warns and gets an empty table while another one has its light (_absent_couplings). An OpticalLoadSolver gets the
+    solved light first, a JointModeSolver the modes of its solid, whose table is filled by then (mechanical: in
+    joint_order)."""
     runner = session.runner
 
     def solve(name, solver):
-        for coupling in solver.optomechanical_couplings:   # backward: k_z = 2 Re beta (validation: one per solid)
+        absent = _absent_couplings(runner.physics, name, solver)
+        lit = [coupling for coupling in solver.optomechanical_couplings if coupling.name not in absent]
+        for coupling in lit:                               # backward: k_z = 2 Re beta (validation: one per solid)
             wavenumber = coupling.axial_wavenumber(runner.physics[coupling.optical_physics])
             if wavenumber is not None:
                 solver.set_axial_wavenumber(wavenumber)
@@ -146,8 +179,11 @@ def solve_mechanical_stage(session, mechanical, values, recorder, live, emit, co
         join_modes(name, solver, runner.physics, emit)
         eigen_solve = solver.solve_eigenfrequencies(values['n_mechanical_modes'])
         _log_eigen_solve(name, eigen_solve, emit)
-        tables = [coupling.evaluate(runner.physics[coupling.optical_physics], solver)
-                  for coupling in solver.optomechanical_couplings]
+        tables = [coupling.evaluate(runner.physics[coupling.optical_physics], solver) for coupling in lit]
+        for coupling in solver.optomechanical_couplings:
+            if coupling.name in absent:
+                text = f'{absent[coupling.name]}. Its rows are empty (nan)'
+                coupling.messages, coupling.table = [('warning', text)], _empty_table(coupling, tables[0], text)
         for coupling in solver.optomechanical_couplings:   # open / lossy resonances: normalisation, linewidth coupling
             for level, text in coupling.messages:
                 emit(LogEvent(level, f"{name}: '{coupling.name}': {text}"))
@@ -207,7 +243,9 @@ _DESCRIPTION = (
     'mechanical mode labelled "mechanical mode k: f = <Hz> Hz, g0 / 2 pi = <Hz> Hz" (the first coupling\'s g0); '
     'default stored fields are the primary fields (mode shape, optical intensity); the solid field om_integrand '
     '(this study and quantum_noise) maps the moving-boundary g_om density of the shown mode; mode 1 stays shown, the '
-    'optical physics keeps its selected mode. A resonance with a finite Q is normalised as an open or lossy cavity '
+    'optical physics keeps its selected mode. An optical resonance that was not found leaves the rows of its '
+    'coupling empty (nan) with a warning, and fails the run when the solid or film has no other coupling. A resonance '
+    'with a finite Q is normalised as an open or lossy cavity '
     "(the coupling's optical_normalisation): its table also holds the change of the optical linewidth (dkappa_dx, "
     'g_kappa). ticks = the mechanical snapshots, summary n_resonances.')
 
