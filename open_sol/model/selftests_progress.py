@@ -2,7 +2,8 @@
 RunControl.checkpoint (also when cancelled while paused), a paused transient run's Progress wall times and rates
 count running time only while summary wall_time stays the wall clock, and app_state.run_status takes the paused
 time off a sweep's time remaining; registered by study.register. Warnings of
-computed results reach the run log once (study.tell_result_warnings)."""
+computed results reach the run log once (study.tell_result_warnings), and a build's memory warning knows the host items
+of the cpu backend."""
 import threading
 import time
 
@@ -134,6 +135,25 @@ def _check_progress_pause(_results_by_name):
     return checks.result()
 
 
+def _build_memory_checks(add):
+    """The memory warning of made-up build ledgers: estimate 1 MiB of device arrays and 100 MiB of host items."""
+    from types import SimpleNamespace
+
+    from .builder import _estimate_check_message, _memory_record
+    mib = 1 << 20
+
+    def warning(kind, held, device=1):
+        record = {'kind': kind, 'total_bytes': held * mib, 'peak_bytes': held * mib, 'start_free_bytes': 0}
+        estimate = {'gpu_steady': device * mib, 'gpu_build_peak': device * mib, 'host': 100 * mib}
+        return _estimate_check_message(_memory_record(SimpleNamespace(as_record=lambda: record), estimate, True))
+    add('cpu_host_items', warning('cpu', 190) == '', warning('cpu', 190))
+    text = 'kept 101.0 MiB estimated, 400.0 MiB held (+296%)'
+    add('cpu_unlisted_array', text in warning('cpu', 400), warning('cpu', 400))
+    add('cpu_overbooked', 'kept 300.0 MiB estimated, 50.0 MiB held (-83%)' in warning('cpu', 50, device=300),
+        warning('cpu', 50, device=300))
+    add('gpu_pool', 'kept 1.0 MiB estimated, 190.0 MiB held' in warning('gpu', 190), warning('gpu', 190))
+
+
 def _check_result_warnings(_results_by_name):
     """Two runs' results of made-up solvers through the log of one study, and their digests."""
     from types import SimpleNamespace
@@ -172,6 +192,7 @@ def _check_result_warnings(_results_by_name):
     plain = {'kind': 'table', 'columns': ['a'], 'units': ['1'], 'n_rows': 1, 'rows': [[1.0]]}
     checks.add('digest', result_digest(results['film.b']) == {**plain, 'warnings': ['thin']})
     checks.add('plain_digest', result_digest(table) == result_digest({**table, 'warnings': []}) == plain)
+    _build_memory_checks(checks.add)
     return checks.result()
 
 
@@ -182,7 +203,8 @@ PROGRESS_SELFTEST_CASES = (
         description="CPU, inside the check, nothing is solved: 'warnings' and 'notes' of made-up results and the "
                     'runtime_warnings of their solvers reach the log of a study once each, also over a second sweep '
                     "value; texts the study has logged are not repeated; a result's digest keeps its warnings and is "
-                    'unchanged without any. error = number of failed sub-checks, tolerance 0.',
+                    'unchanged without any. A made-up build whose memory exceeds the device arrays warns on the cpu '
+                    'backend only beyond the host items too. error = number of failed sub-checks, tolerance 0.',
         specs=no_runs,
         check=_check_result_warnings,
         backends=('cpu',),

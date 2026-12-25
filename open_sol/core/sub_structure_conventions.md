@@ -39,8 +39,9 @@ coordinate rules stay in the root file.
   `Simulation.memory_report` counts a shared array for its first owner and lists CPU factorisations
   (`host_factor_bytes`) separately; the model path reports those only in the study log.
 - cpu backend: `MemoryLedger(backend='cpu')` traces numpy bytes with tracemalloc (the builder `stop()`s it in a
-  finally) against the same gpu_steady / gpu_build_peak estimate; there is no run-memory record on the cpu (tracing
-  would slow the run). `memory_estimate.diffusion_system_estimate` books the host factors of its `direct` options (all
+  finally) against the same gpu_steady / gpu_build_peak estimate, up to all host items on top; there
+  is no run-memory record on the cpu (tracing would slow the run).
+  `memory_estimate.diffusion_system_estimate` books the host factors of its `direct` options (all
   heuristics uncalibrated: refit from summary.json host_direct_lu_entries / host_direct_peak_bytes); a cuDSS 'linear'
   back end is the caller's `fem.diffusion.cudss_diffusion_estimate(input_copy=False)` (core may not import
   solvers.cudss_factor).

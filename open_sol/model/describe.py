@@ -1159,8 +1159,11 @@ _RESULTS_NOTES = (
         'room_sized items as large as the run sizes them in this build\'s budget), gpu_external, external_extra, '
         'external_peak, host, items / run_items / external_items [[label, bytes]], transient_items / '
         'external_transient_items [[phase, label, bytes]], '
-        'steady_deviation, peak_deviation (measured / estimated - 1), peak_unseen_bytes (free pool blocks stranded '
-        'before the build by arrays of open Results: build temporaries placed there do not raise the pool mark, so '
+        'host_range_bytes (cpu backend: the host items, else 0; the estimate is then the range from gpu_steady / '
+        'gpu_build_peak to that + host_range_bytes, since which host items the build holds is not estimated), '
+        'steady_deviation, peak_deviation (measured / estimated - 1, 0 inside that range), '
+        'peak_unseen_bytes (free pool blocks stranded before the build by arrays of open Results: build '
+        'temporaries placed there do not raise the pool mark, so '
         'an estimate up to this far above gpu_peak_bytes has deviation 0)}; a deviation above 25 % is also a warning.',
         'build_seconds_total (s: every build of the study summed: sweep values, refinement levels, parity sectors; '
         'one build: build.build_seconds) or null; study_seconds (s: the study runs on the built sessions, without '
