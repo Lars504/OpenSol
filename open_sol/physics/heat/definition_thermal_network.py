@@ -321,8 +321,9 @@ _PORTS_TEXT = (
     'waveguide core above which the heater sits). 1 W is spread over a source with the spatial shape of its Q (a '
     'number or a function of t: uniform), and the temperature is read with the same weight (uniform: the mean), so the '
     'matrix is symmetric (reciprocity). Rise = above the held and external temperatures, whatever their values: the '
-    'sources and levels of the solve do not enter, nor does the change of a coupled source with T (Joule heat with '
-    'sigma of T). A source and its images behind mirror planes are one port, 1 W in all of them together. '
+    'sources and levels of the solve do not enter. Not in the matrix, and not refused: how a coupled source follows T '
+    '(Joule heat with sigma of T, a field_transfer of T into volumetric_power). '
+    'A source and its images behind mirror planes are one port, 1 W in all of them together. '
     'Point sources and boundary fluxes are no ports. A photonic circuit file reads the exported subcircuit under its '
     'key thermal_network. ')
 
