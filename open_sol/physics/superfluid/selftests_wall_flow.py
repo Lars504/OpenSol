@@ -1,5 +1,6 @@
 """Self-tests of vortices and currents on a vibrating solid (wall_flow.py): a body that moves as a whole, one that tilts
-as a gyroscope, a wall that slides under its film, the joint modes of an elastic sphere and of a disk on a post."""
+as a gyroscope, a wall that slides under its film, the joint modes of an elastic sphere and of a disk on a post; the
+same laws on surfaces in 3D."""
 import math
 
 import numpy as np
@@ -9,10 +10,10 @@ from ...model.schema import EIGENFREQUENCY_STUDY, QUANTUM_NOISE_STUDY, SelfTestC
 from ...model.selftest_helpers import SubChecks, cpu_defaults, no_runs
 from ...model.spec import (CouplingSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, StudySpec)
-from .selftests import _FRACTION, _RHO
+from .selftests import _ALPHA, _FRACTION, _RHO, _SIGMA
 from .selftests_vortices import CIRCULATION_QUANTUM
-from .selftests_wall_motion import (_FILM, _R, _SOLID, _SPHERE_FILM, _WAVES, _coefficients_of, _film_on, _given_modes,
-                                    _joint, _sphere_model, _springs)
+from .selftests_wall_motion import (_FILM, _R, _SIDES, _SOLID, _SPHERE_FILM, _WAVES, _ball, _coefficients_of, _film_on,
+                                    _film_wave, _given_modes, _joint, _sphere_model, _springs, _translations, _turns)
 
 _SPLITTING = 'splitting'
 
@@ -143,30 +144,35 @@ def _totals(results) -> dict:
             for name, values in zip(table['columns'], zip(*rows))}
 
 
-def _sphere_splittings():
-    """(2,) f(+m) - f(-m) [Hz] of the joint modes in first order (header), slowest first; the core left out."""
+def _sphere_splittings(order=1):
+    """(2,) f(+m) - f(-m) [Hz] of the joint modes of order 1 or 2 in first order (header), slowest first; the core left
+    out."""
     from ...fem.quadrature import gauss_line
     nodes, weights = gauss_line(39)
     given, (omega, _, vectors) = _coefficients_of(2), _joint(2)
     theta = math.pi * nodes
     sin, cos, zero, one = np.sin(theta), np.cos(theta), np.zeros_like(theta), np.ones_like(theta)
-    size = math.sqrt(1.5)
-    wave, slope, bend = size * sin * cos, size * (cos ** 2 - sin ** 2), -4.0 * size * sin * cos      # Y, Y', Y''
+    if order == 1:
+        size = math.sqrt(1.5)
+        wave, slope, bend = size * sin * cos, size * (cos ** 2 - sin ** 2), -4.0 * size * sin * cos      # Y, Y', Y''
+    else:
+        size = math.sqrt(0.375)                                                                      # sin^2
+        wave, slope, bend = size * sin ** 2, 2.0 * size * sin * cos, 2.0 * size * (cos ** 2 - sin ** 2)
     area = 2.0 * math.pi * _R ** 2 * sin * math.pi * weights
     speed = _QUANTA * CIRCULATION_QUANTUM / (2.0 * math.pi * _R * sin)
     radial, across = given.w, given.flowing / (_FRACTION * _RHO * _SPHERE_FILM * 6.0 / _R)           # w, u
-    moved = np.array([across * slope, -1j * across * wave / sin, radial * wave])        # along theta, phi, n
+    moved = np.array([across * slope, -1j * order * across * wave / sin, radial * wave])        # along theta, phi, n
     e_tt = (across * bend + radial * wave) / _R
-    e_pp = (radial * wave + across * (cos / sin * slope - wave / sin ** 2)) / _R
-    e_tp = -1j * across * (slope / sin - cos * wave / sin ** 2) / _R
+    e_pp = (radial * wave + across * (cos / sin * slope - order ** 2 * wave / sin ** 2)) / _R
+    e_tp = -1j * order * across * (slope / sin - cos * wave / sin ** 2) / _R
     mass = _FRACTION * _RHO * _SPHERE_FILM
     stretched = mass * speed * np.array([(e_tt + e_pp) * zero - 2.0 * e_tp, (e_tt + e_pp) - 2.0 * e_pp, zero])     # F
     axis = np.array([-sin, zero, cos])                             # z in (theta, phi, n), right-handed
-    carried = mass * speed / (_R * sin) * (-1j * moved + np.cross(axis, moved, axis=0))              # R (v0 . grad) u
+    carried = mass * speed / (_R * sin) * (-1j * order * moved + np.cross(axis, moved, axis=0))      # R (v0 . grad) u
     found = []
     for rate, (eta, amplitude) in zip(omega, vectors.T):
         flow = rate * (_RHO * eta + (given.flowing + given.stretched) * amplitude) / given.flow      # phi^ / Y
-        gradient = flow / _R * np.array([slope, -1j * wave / sin, zero])
+        gradient = flow / _R * np.array([slope, -1j * order * wave / sin, zero])
         pushed = (_FRACTION * _RHO * speed * eta * wave * np.array([zero, one, zero])                # w eta v0 + F
                   + amplitude * stretched)
         stiffness = 2.0 * float((area * (1j * (pushed.conj() * gradient).sum(axis=0))).sum().real)
@@ -242,6 +248,180 @@ def _check_flow(results_by_name):
     return checks.result()
 
 
+# ---- superfluid_wall_flow_surface (no runs): the same laws in 3D, flows of no symmetry.
+# Box with sharp edges, film of uneven thickness d, flow R v0 = n x grad psi (free of sources whatever psi), d(rho_s
+# h)/dh other than rho_s, a film 1e4 times faster than the springs. Moved along x, y, z: N X = E, G = 0, no change.
+# Turned about them, with one moment of inertia I (the helium that goes along counted): one mode turns about L = int
+# R X x v0 dA as at rest, the other two are f_+ - f_- = |L| / (2 pi I) apart.
+#
+# Sphere, vortices of n_i quanta at a_i, sum n_i = 0: v0 = (kappa / (4 pi R)) sum n_i a_i x e / (1 - a_i . e), e = X
+# / R. A wall that slides in itself under a film with rho_s = rho: L (v0 . u) + G^T a = 0 and W = 0 for u = 0 at the
+# vortices, else W_kl = R kappa sum n_i a_i . (U_k x U_l)(a_i), the force on them. Errors at 4, 6, 8, 12 cells: flow
+# 6e-4, 1.1e-4, 3e-5, 6e-6, force 2.4e-2, 5e-3, 1.6e-3, 3e-4 (vortices at nodes of the mesh; inside an element the
+# error of W falls as its size).
+#
+# The crossing l = 2 of superfluid_vibrating_sphere with its closed solid modes, vortices at the ends of a diagonal:
+# the five waves l = 2 of each joint mode split as those of one and two crests on an outline: 2.8e-2, 5e-3 at 4 and 6
+# cells; from 8 on the 2e-3 of the higher orders in v0 are left.
+#
+# The same sphere, stiff, on springs tuned to its film wave l = 1, twice as heavy as its helium, _PUSHED quanta:
+# joint modes of motion along a line and film, where the force E of the moving wall on the film counts (without it
+# 1496 and 3619 Hz). Values [Hz] of the outline type at order 1.
+_PUSHED, _PUSHED_SPLITTINGS = 3, (807.98, 5586.65)
+_PLACES, _NET = np.array([[0.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, -1.0, 0.0]]), (2.0, -1.0, -1.0)
+
+
+def _tangent(space, velocity):
+    """Without the part along the normals of the mesh."""
+    return velocity - np.einsum('mqc,mqc->mq', velocity, space.normals)[..., None] * space.normals
+
+
+def _wandering(points, places, quanta):
+    """(..., 3) velocity of vortices at the directions `places` of a sphere (header); 0 at the vortices themselves."""
+    radius = np.linalg.norm(points, axis=-1, keepdims=True)
+    result = np.zeros(points.shape)
+    for place, number in zip(places, quanta):
+        axis = place / np.linalg.norm(place)
+        beside = 1.0 - (points @ axis)[..., None] / radius
+        around = number * CIRCULATION_QUANTUM / (4.0 * math.pi) * np.cross(axis, points)
+        result += np.divide(around, radius ** 2 * beside, out=np.zeros(points.shape), where=beside > 1e-12)
+    return result
+
+
+def _check_box(checks):
+    from ...fem.mesh3d import structured_box_mesh
+    from ...solvers.sparse_direct import factorize_host
+    from .laws import VanDerWaals
+    from .linear import LinearFilm
+    from .modes import solve_film_modes
+    from .space_surface import surface_film_space
+    from .wall_flow import wall_flow
+    from .wall_motion import moving_wall
+    mesh = structured_box_mesh(*(np.linspace(-0.5 * side, 0.5 * side, 3) for side in _SIDES))
+    space = surface_film_space(mesh, np.flatnonzero(mesh.face_elements[:, 1] < 0), np.ones(mesh.n_elements, dtype=bool))
+    size = _SIDES[0]
+    x, y, z = np.moveaxis(space.points / size, -1, 0)
+    shapes = np.concatenate([_translations(space.dof_points), _turns(space.dof_points)], axis=2)
+    thickness = _FILM * (1.0 + 0.4 * x + 0.3 * z)
+    film = LinearFilm(space, thickness=thickness, restoring=VanDerWaals(_ALPHA).restoring(thickness), density=_RHO,
+                      superfluid_density=_FRACTION * _RHO, surface_tension=_SIGMA)
+    mass = film.superfluid_density * film.thickness                                                  # R
+    lowest = solve_film_modes(film, 0.0, 1).modes[0].omega.real
+    first, second, third = space.dof_points.T / size
+    stream = first - 0.7 * second + 0.4 * third + first * second - 2.0 * second * third + third ** 2
+    velocity = np.cross(space.normals, space.gradients_at_quadrature(stream)) / mass[..., None]
+    velocity *= _SLOW * lowest * size / np.abs(velocity).max()
+    momentum = np.einsum('mq,mqc->c', space.weights * mass, np.cross(space.points, velocity))        # L
+    # the solid that makes one mass and one moment of inertia with the helium that a fast film carries along
+    light = moving_wall(film, shapes, np.eye(6), np.eye(6))
+    free = np.arange(space.n_dofs) > 0
+    factor = factorize_host(film.potential_stiffness[free][:, free], real=True)
+    followed = np.column_stack([factor.solve_host(column) for column in light.carried[free].T])
+    helium = light.added_mass + light.carried[free].T @ followed
+    heavy = 100.0 * helium[0, 0]
+    total = np.diag([heavy] * 3 + [0.4 * heavy * size ** 2] * 3)
+    rates = _SLOW * lowest * np.array([1.5] * 3 + [1.0] * 3)
+    film.add_wall_motion(moving_wall(film, shapes, total - 0.5 * (helium + helium.T), total * rates ** 2))
+    film.add_background_flow(velocity, film.superfluid_density * (1.0 + 0.2 * y))
+    flow, modes = film.wall_flow, solve_film_modes(film, 1.2 * rates[-1] / (2.0 * math.pi), 6).modes
+    found, gyroscope = np.array([mode.omega for mode in modes]), np.linalg.norm(momentum) / total[-1, -1]
+    checks.add_error('box_undamped', float(np.abs(found.imag).max()), 0.0)
+    checks.add_relative('box_splitting', float((found[2] - found[0]).real), gyroscope, 1e-6)
+    checks.add_bound('box_beyond_roundoff', gyroscope / rates[-1], 1e-4, at_least=True)
+    checks.add_error('box_others', float(np.abs(found.real[[1, 3, 4, 5]] / rates[[3, 0, 0, 0]] - 1.0).max()), 1e-8)
+    axis, turned = modes[1].extra['solid'][3:], float(np.linalg.norm(momentum))
+    checks.add_error('box_axis', 1.0 - float(abs(axis @ momentum) / np.linalg.norm(axis)) / turned, 1e-9)
+    pushed = film.flow @ space.dof_points                                                             # N X
+    checks.add_error('box_flow', float(np.abs(pushed - flow.carried[:, :3]).max() / np.abs(pushed).max()), 1e-9)
+    checks.add_error('box_stretching', float(np.abs(flow.stretched).max()) * size ** 2 / turned, 1e-9)
+    checks.add_error('box_moved_turning', float(np.abs(flow.turning[:3]).max()) * size / turned, 1e-9)
+    try:
+        wall_flow(film, velocity + 1e-3 * np.abs(velocity).max() * space.normals, velocity)
+        said = ''
+    except ValueError as error:
+        said = str(error)
+    checks.add('flow_off_the_surface', 'must be tangent' in said, said)
+
+
+def _check_vortices(checks):
+    from .linear import LinearFilm
+    from .wall_motion import moving_wall
+    _, space = _ball(6, _R)
+    points = space.dof_points
+
+    def slides(points):
+        """Three tangent fields, then the same times prod (1 - a_i . e)^2: 0 at the vortices."""
+        normal = points / np.linalg.norm(points, axis=1)[:, None]
+        x, y, z = normal.T
+        fields = np.stack([np.stack([1.0 + y, 0.5 * z, x * y], axis=1), np.stack([z, 1.0 - x, 0.3 + y], axis=1),
+                           np.stack([x * z, -0.6 + z, 1.0 + 0.5 * x], axis=1)], axis=2)
+        fields = fields - normal[:, :, None] * np.einsum('nck,nc->nk', fields, normal)[:, None]
+        still = np.prod([(1.0 - normal @ (place / np.linalg.norm(place))) ** 2 for place in _PLACES], axis=0)
+        return np.concatenate([fields, fields * still[:, None, None]], axis=2)
+    film = LinearFilm(space, thickness=_SPHERE_FILM, density=_RHO, surface_tension=0.0, restoring=1.0,
+                      superfluid_density=_RHO)
+    shapes = slides(points)
+    film.add_wall_motion(moving_wall(film, shapes, np.eye(6), np.eye(6)))
+    film.add_background_flow(_tangent(space, _wandering(space.points, _PLACES, _NET)))
+    potential = np.einsum('nc,nck->nk', _wandering(points, _PLACES, _NET), shapes[:, :, 3:])         # v0 . u
+    flux = potential.T @ (film.potential_stiffness @ potential)
+    left = potential.T @ film.wall_flow.stretched[3:].T
+    checks.add_error('slide_flow', float(np.abs(flux + left).max() / np.abs(flux).max()), 1e-3)
+    axes = _PLACES / np.linalg.norm(_PLACES, axis=1)[:, None]
+    there = slides(_R * axes)
+    forces = _RHO * _SPHERE_FILM * CIRCULATION_QUANTUM * np.einsum(
+        'v,vc,vcij->ij', _NET, axes, np.cross(there[:, :, :, None], there[:, :, None, :], axis=1))
+    checks.add_error('slide_force', float(np.abs(film.wall_flow.turning - forces).max() / np.abs(forces).max()), 1e-2)
+
+
+def _check_joint(checks):
+    """The crossing l = 2 with Y = e . Q e, u = grad_Omega Y = 2 (Q e - Y e)."""
+    from .linear import LinearFilm
+    from .modes import solve_film_modes
+    from .wall_motion import moving_wall
+    _, space = _ball(6, _R)
+    given, normal = _coefficients_of(2), space.dof_points / _R
+    across = given.flowing / (_FRACTION * _RHO * _SPHERE_FILM * 6.0 / _R)
+    half, forms = 0.5 * math.sqrt(3.0), np.zeros((5, 3, 3))
+    forms[[0, 0, 1, 1, 2, 2], [0, 1, 1, 2, 2, 0], [1, 0, 2, 1, 0, 2]] = half
+    forms[3], forms[4] = np.diag([half, -half, 0.0]), np.diag([-0.5, -0.5, 1.0])
+    slope = np.einsum('kab,nb->nak', forms, normal)
+    wave = np.einsum('na,nak->nk', normal, slope)[:, None]
+    shapes = given.w * wave * normal[:, :, None] + 2.0 * across * (slope - wave * normal[:, :, None])
+    ends = np.array([[1.0, 1.0, 1.0], [-1.0, -1.0, -1.0]])
+    restoring = 3.0 * _ALPHA / _SPHERE_FILM ** 4 - 2.0 * _SIGMA / (_RHO * _R ** 2)                   # bent wall
+
+    def joint(shapes, mass, square, quanta, target):
+        """[rad/s] (2, k) of the joint modes near target [rad/s] of k modes of one mass and one W^2."""
+        count = shapes.shape[2]
+        film = LinearFilm(space, thickness=_SPHERE_FILM, density=_RHO, surface_tension=_SIGMA, restoring=restoring,
+                          superfluid_density=_FRACTION * _RHO)
+        film.add_wall_motion(moving_wall(film, shapes, mass * np.eye(count), mass * square * np.eye(count)))
+        film.add_background_flow(_tangent(space, _wandering(space.points, ends, (quanta, -quanta))))
+        omega = np.array([mode.omega for mode in solve_film_modes(film, target / (2.0 * math.pi), 2 * count).modes])
+        checks.add_error(f'sphere_undamped_{count}', float(np.abs(omega.imag).max()), 0.0)
+        return omega.real.reshape(2, count)
+    omega = joint(shapes, 1.0, given.square, _QUANTA, 0.9999 * _film_wave())
+    found = np.stack([omega[:, 3] - omega[:, 1], omega[:, 4] - omega[:, 0]], axis=1) / (2.0 * math.pi)
+    expected = np.sort([_sphere_splittings(1), _sphere_splittings(2)], axis=0).T
+    checks.add_error('sphere_splittings', float(np.abs(found / expected - 1.0).max()), 1e-2, found=found.tolist(),
+                     expected=expected.tolist())
+    wave = 2.0 / _R ** 2                                                                             # l (l + 1) / R^2
+    square = _FRACTION * _SPHERE_FILM * wave * (restoring + _SIGMA / _RHO * wave)
+    heavy = 2.0 * _RHO * _SPHERE_FILM * 4.0 * math.pi * _R ** 2
+    omega = joint(_translations(space.dof_points), heavy, square, _PUSHED, 0.9 * math.sqrt(square))
+    found = (omega[:, 2] - omega[:, 0]) / (2.0 * math.pi)
+    checks.add_error('sphere_pushed', float(np.abs(found / _PUSHED_SPLITTINGS - 1.0).max()), 1e-3, found=found.tolist())
+
+
+def _check_surface(results_by_name):
+    checks = SubChecks()
+    _check_box(checks)
+    _check_vortices(checks)
+    _check_joint(checks)
+    return checks.result()
+
+
 SUPERFLUID_WALL_FLOW_CASES = (
     SelfTestCase(
         'superfluid_wall_flow_rigid', 'Vortex on a moving body: no splitting, gyroscope',
@@ -249,6 +429,15 @@ SUPERFLUID_WALL_FLOW_CASES = (
         'axis: moved across the axis as a whole its two senses keep one frequency (1e-10); tilted it is a gyroscope, '
         'f(+m) - f(-m) = L_z / (2 pi I) to 1e-6; no damping.',
         no_runs, _check_rigid),
+    SelfTestCase(
+        'superfluid_wall_flow_surface', 'Vortices on moving bodies in 3D: gyroscope, sliding wall, sphere',
+        'A coated box with an uneven film and a flow without symmetry on springs under a much faster film: moved as '
+        'a whole nothing changes, turned it is a gyroscope about L (splitting |L| / (2 pi I) to 1e-6). A sphere with '
+        'three vortices whose wall slides in itself: the film with rho_s = rho stays (1e-3), the force on the '
+        'vortices (1e-2). The joint modes of superfluid_vibrating_sphere_flow with one and two crests, all ten at '
+        'once, vortices on a diagonal (1e-2); a sphere on springs that meet its film wave l = 1 as on an outline '
+        '(1e-3).',
+        no_runs, _check_surface),
     SelfTestCase(
         'superfluid_vibrating_sphere_flow', 'Vortices on a vibrating sphere and disk (r, z)',
         'The crossing of superfluid_vibrating_sphere with vortices at the poles: splitting of each joint mode against '

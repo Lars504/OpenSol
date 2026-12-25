@@ -274,10 +274,15 @@ def _outline_terms(space, shape) -> tuple:
             bend, (tangential, u_phi), -m * u_phi / radius, around)
 
 
+def surface_motion(space, shape) -> tuple:
+    """(U (m, q, 3), its surface gradient dU_c / dx_d (m, q, 3, 3)) of one shape (n_dofs, 3) on faces in 3D."""
+    return (np.stack([space.values_at_quadrature(shape[:, c]) for c in range(3)], axis=-1),
+            np.stack([space.gradients_at_quadrature(shape[:, c]) for c in range(3)], axis=-2))
+
+
 def _surface_terms(space, shape) -> tuple:
     """_outline_terms on faces in 3D: Cartesian tangent vectors, no phi parts."""
-    values = np.stack([space.values_at_quadrature(shape[:, c]) for c in range(3)], axis=-1)
-    slopes = np.stack([space.gradients_at_quadrature(shape[:, c]) for c in range(3)], axis=-2)           # dU_c / dx_d
+    values, slopes = surface_motion(space, shape)
     normal = np.einsum('mqc,mqc->mq', values, space.normals)
     tangent = values - normal[..., None] * space.normals
     bend = (np.einsum('mqcd,mqcd->mq', space.normal_gradient(), slopes) if space.curvatures.any() else 0.0)

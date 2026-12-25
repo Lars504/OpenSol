@@ -669,8 +669,8 @@ class FilmSystem:
         # c^T rho M per dof (up to one scale): the weights of the means of phi^ and eta; c^T B (parts, k) those of a
         self.phi_weights = np.asarray(self.capacity[eta][:, phi].sum(axis=0)).ravel().real
         self.eta_weights = np.asarray(self.capacity[phi][:, eta].sum(axis=0)).ravel().real
-        self.solid_weights = ((constants.T @ self.capacity[:, self.solid_slices['solid']]).toarray() if self.solid_slices
-                              else None)
+        self.solid_weights = ((constants.T @ self.capacity[:, self.solid_slices['solid']]).toarray().real
+                              if self.solid_slices else None)
         # parts whose level nothing restores (A 1 = 0: only a free surface without gravity): K is singular at omega = 0
         force = self.film.restoring_matrix
         level = np.abs(force.sum(axis=1)) > NULL_TOLERANCE * abs(force).sum(axis=1)
