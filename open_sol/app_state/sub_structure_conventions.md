@@ -1,189 +1,210 @@
 # open_sol/app_state — conventions & gotchas
 
-Sub file of the root `structure_conventions.md`. The model document both GUIs share (Qt: gui, browser: web).
+The model document and every rule, text and edit both GUIs share (Qt: `gui`, browser: `web`). Read "Read always", then
+the sections of the files you touch (`grep '^#'`). What a module offers is in its header; here is only what spans files.
 
-- Headless: no PySide6, no gui / web / api import (contracts `qt_only_in_gui`, `app_state_headless`). A front-end
-  need (a timer, a dialog, QSettings) becomes a hook the front end sets or a call it makes, never a Qt import here.
-  gui/document is a re-export only: new code goes here.
-- Signals (`signals.Signal`) are synchronous: handlers run inside the document call that emits, in connection order,
-  on the caller's thread. A raising handler goes to sys.excepthook and the rest still run (as Qt did), so a front end
-  must install a hook that shows it. Handlers are strong references and are never dropped automatically: an owner that
-  can go away before the document disconnects (`disconnect` of an unknown handler raises). `emit` checks only the
-  argument count.
-- One thread: the document has no lock. The Qt GUI calls it on the GUI thread only (worker results arrive through
-  WorkerBridge's GUI-thread poll); a threaded server holds one lock around every document call, its handlers included
-  (they run under it, so they must not block on that lock or on the client).
-- Not re-entrant: an edit (`mutate`, undo / redo, `set_spec`, node operations) from a signal handler raises
-  RuntimeError; defer it to after the emitting call returns (Qt: `QTimer.singleShot(0)`; server: after the handler).
-- Never cache `spec` (replaced on undo / redo / set_spec and after a failed mutate) or change it outside `mutate`;
-  never modify `spec_dict()` (shared, serialised once per edit). A new cached estimate goes into `SpecEstimates`
-  (shared with `SweepValueEstimates`) and must depend only on `results_inputs` (an edit leaving them unchanged carries
-  the cache over); `set_element_counts` / `set_memory_budget` change estimates without an edit and emit
-  `issues_invalidated`.
-- Signal order: `replaced` only on new / open (`set_spec`), just before `changed('all')` (undo / redo emit only
-  `changed('all')`): run data of the old model is dropped there. After an edit: `changed`, then `node_selected` (node
-  moved), `geometry_group_changed`, `undo_state_changed`. `notice` reports same-edit side effects of `add_physics`,
-  `add_feature`, `duplicate_node`, `add_mesh`, `add_solver`, `keep_adapted_meshes` (their docstrings).
-- Node paths are tuples: `('model',)`, section roots, `(kind, name)` items, `('feature', physics, name)` features.
-  Group nodes (`RESULT_GROUP_NODES`, ('derived_plot', plot), `COMPUTED_RESULTS_NODE` = the tree's 'Results',
-  `MESHES_NODE`, `PHYSICS_NODE` = 'Physics (n)', always shown and the parent of every physics, `ESTIMATION_NODE`)
-  are not spec items: no rename / delete / move (renaming a derived_plot sets the
-  plot of its curves). Issues are placed on nodes only through `issue_node_path`; mutate fns look nodes up by name.
-- Chip layers (`ModelDocument.add_chip_layers`, buttons on the web material form): one etched film seen from above =
-  two `effective_index` features; the 'all' one comes first (later features win). It adds no model parameters (the
-  features' own fields hold plain numbers). Indices are copied once from the materials (`chip_layer_indices`: layer and
-  'all' material; substrate CHIP_SUBSTRATE), so a later library change does not reach the features.
-- Canvas view rule (both GUIs): the view follows the tree selection only, `canvas_model.selection_view` (NODE_VIEWS:
-  Geometry, Meshes / mesh, Results); a canvas pick selects with `on_canvas=True` (`selected_on_canvas`, cleared by
-  any other selection change) so it never switches the view; `view_node` is the node a "show this view" request
-  selects. Tools work in their own view only (`canvas_edit.tool_view` / `tool_refusal`).
-- Node tables: a new node kind is an entry in every table at the top of document.py (SECTIONS, _ROOT_NODES,
-  _NAMED_NODES, _TREE_NODE_KINDS, _PARENT_NODES, _SECTION_OF_KIND, _REFERENCED_KINDS) and in `spec_renames` /
-  `delete_node`, then in `tree.tree_nodes` / `node_actions` (both front ends draw them).
-- Shared front-end logic (port_plan.md section 0): Qt-free code both GUIs need moves here and the gui module
-  re-exports it (gui is imported by nothing outside gui); web imports it from here, never a copy. So far:
-  `examples` (Examples menu catalog, raw JSON only; `examples_menu_tree` = the menu as JSON, the same tree
-  `MainWindow._populate_examples_menu` builds: change both with examples/README.md "Naming"; `ExampleModel.summary`
-  uses the regex `markdown_plain_text`, the Qt tooltip passes gui.forms' Qt-rendered one), `defaults`
-  (`DEFAULT_TEMPLATE`), `canvas_scene` (model canvas: colours, `CellFrame`, the field's `field_cells` (`NativeCells`) and the
-  Results `display_grid` / `display_reduction`, reductions only through viz.display_reduce, 3D layer slabs, face texts, glyph geometry, `highlight_request`, hit tests), `canvas_model` (the evaluated model
-  `EvaluatedModel` / `evaluate` per view, view rules, mesh-view drawing data and the per-view `mesh_view`, fit
-  keys, scale bar lengths, the text box share INFO_BOX_MAX_FRACTION, composite `label_point`),
-  `canvas_texts` (legend, banner, mesh badge, titles, readouts, the canvas / 3D preview control tooltips: plain
-  text, the Qt canvas escapes it; badge /
-  materials lines are rich text), `canvas_field` (colour scale, view window / image, field title / readout, colour bar
-  ticks; field moments: "Field moments" below), `canvas_sweep` (sweep slider rows, shown sweep value, status line), `canvas_edit` (canvas tools, Add object
-  kinds, ROI target / handles / read-back, draw tool shapes, select click, default profile line, Edit > Delete node
-  target `delete_target`: scene units, `pixel` = one screen pixel in scene units), `canvas_draw_shapes` (CAD-style
-  shape tools of the web draw palette: SHAPE_TOOLS with groups / stages / typed fields, `drawing` = preview + objects,
-  `typed_point`, snap candidates `snap_points` / `snap_pick` / `grid_step` (mirrored in web draw_tools.js: change
-  both), `add_drawing` -> `Document.add_geometry_objects`, one undoable edit; Qt does not use it yet),
-  `canvas_transform` (edits of existing geometry: EDIT_OPS move / rotate / scale / mirror / duplicate / clipboard /
-  linear + polar arrays / booleans / align / distribute / convert to polygon, `run_edit` = one undoable edit in the x-y
-  plane (heights never change), `edit_menu` = ops, palette, menu, readout; values in metres; expressions survive
-  offsets / factors / quarter turns by folding (`fold_offset`, `fold_factor`), anything else is refused
-  (`TransformRefused`) with a reason; copies join their original's materials, booleans / arrays take over their
-  inputs' entity lists (`_hand_over`: consumed objects cannot be selected); Qt does not use it yet), `mesh_store` (`ElementMeshStore`: built
-  meshes and previews) and `result_pages` (the field page of Qt's View in browser and the web Viewer panel:
-  target, page folder / path, `MODE_PAGE_ASK_BYTES`, `file_stem`, button texts). The data side of the result views (snapshot reads,
-  sweep plots, derived-value texts and checks) is not front-end state: it lives in model (`session.read_snapshot_field`,
-  `model.result_views`). canvas_scene functions take a duck-typed `model` (the attributes each
-  docstring names: `canvas_model.EvaluatedModel`) and hit tolerances as metres per screen pixel
-  (`pixel`; Qt: `_tolerance(1)`); results are plain floats / tuples / numpy arrays, never Qt symbols or pens (the
-  front end maps style names: gui.canvas `_PG_SYMBOLS` / `_GLYPH_PEN_STYLES`). A rule change there changes both
-  canvases: keep the Qt behaviour the reference.
-- `mesh_quality` (mesh view "Colour by" quality; web only so far, the Qt canvas has no such view): every measure maps
-  to one score, 0 = worst .. 1 = best (`QualityMeasure.score`), so colours, histogram bins and "poor" thresholds read
-  the same for angles, ratios and log aspect ratios; formulas stay in `fem.quality` (`triangle_smallest_angles`,
-  `triangle_radius_ratios`, `neighbour_width_ratios`; tetrahedra: the mesh's own `quality.radius_ratio`, over the
-  elements the shown cut crosses). Tensor grids never build per-cell arrays: per-axis widths and block reductions.
-- Results panel rules (`results_*`: tabs, field, text, study = Convergence / Estimation, profile = Line profile):
-  `results_profile.line_curve_fetch` returns a plan dict and `read_line_curve(session, plan)` is the worker-side read
-  (both front ends run it through their worker call), so profile rules never touch a session directly;
-  `ProfileRefused.error` says whether a refusal is an error (plot error line) or an info text.
-  `results_plots.axis_tick_strings` is the one curve-axis tick text rule (pyqtgraph's, with the decimals the step
-  needs: `tick_places`; web plot.js mirrors it and plot_export refuses a differing label; the Qt axes still draw
-  pyqtgraph's own tickStrings, which differ only for user steps like 2.5).
-- Field moments: ONE time text (`canvas_field.time_text`, zero '0 fs' as main's Qt GUI; `moment_text` rewrites a
-  solver's own 't = ...' label with it) for titles, snapshot labels, replay rates and the probes' iteration axis. A
-  session state / snapshot / replay frame the Field tab shows goes through `results_field.labelled_field` (its
-  time_label = the snapshot slider's moment; the state: the snapshot holding the live state), so the canvas and
-  Results titles say what the slider says, except a field whose own label is not a time label ('λ = 1000 nm',
-  'f = 5e+06 Hz, solve 7', a mode's λ, a stationary 'solve 1'): it keeps it, as before the rule; and a field with
-  no label on an unlabelled snapshot keeps none (stationary / frequency runs: their one snapshot is 't = 0 fs', a
-  title saying so names a time the study does not have; main's titles showed only the field's own label). The
-  title's mesh refinement level is `results_study.results_level_text`.
+## Read always
+- Headless: no PySide6 and no gui / web / api import (contracts `qt_only_in_gui`, `app_state_headless`). A front-end
+  need (a timer, a dialog, QSettings) becomes a hook the front end sets or a call it makes.
+- Code both GUIs need lives here, never as a copy in a front end. `gui` modules re-export it under their old names, so
+  new code never goes into a re-exporting module (gui/document, gui/examples).
+- Reading session data for the result views (snapshot reads, sweep plots, derived-value texts) is not front-end state:
+  it lives in `model.session` / `model.result_views`.
+- The Qt behaviour is the reference for a shared rule. A change here changes both GUIs.
+- Return plain floats, tuples and numpy arrays, never Qt symbols or pens. The front end maps style names (gui.canvas
+  `_PG_SYMBOLS` / `_GLYPH_PEN_STYLES`, canvas.js).
+- Mirrored in JavaScript, change both: `canvas_draw_shapes.snap_pick` / `grid_step` (draw_tools.js),
+  `results_plots.axis_tick_strings` / `tick_places` (plot.js).
+- The front-end thread (Qt GUI thread, server request threads) calls only spec / schema / expressions, numpy geometry,
+  validate, `model.estimates`, templates, io, the registry and `gpu_memory.format_bytes`. Everything that touches cupy
+  or a Session goes through the worker (`call(fn)`; a cupy array in the returned value fails the task).
+
+## Document and signals (document.py, signals.py)
+- Signals are synchronous: handlers run inside the document call that emits, on the caller's thread.
+- A raising handler goes to `sys.excepthook` and the rest still run, so a front end must install a hook that shows it.
+- Handlers are strong references. A view or window that can go away before the document must `disconnect` them.
+- The document has no lock: one thread (Qt), or one lock around every call (server). Handlers run under that lock, so
+  they must not block on it or on the client.
+- Not re-entrant: an edit from a signal handler raises RuntimeError. Defer it until the emitting call has returned (Qt:
+  `QTimer.singleShot(0)`).
+- Never cache `spec`: undo, redo, `set_spec` and a failed mutate replace it. Change it only inside `mutate`; never
+  modify `spec_dict()` (shared, serialised once per edit).
+- mutate functions look their nodes up by name, never through a kept object.
+- `replaced` comes only on new / open, just before `changed('all')`; undo and redo emit only `changed('all')`. Run data
+  of the old model is dropped on `replaced`.
+- After an edit the order is `changed`, `node_selected`, `geometry_group_changed`, `undo_state_changed`.
+- `set_element_counts` and a budget change alter estimates and issues without an edit or a new revision. They emit
+  `issues_invalidated` and bump `estimate_inputs_version`: every cache of estimates outside the document needs that
+  version in its key, and every view of estimates refreshes on the signal.
+- A new cached estimate goes into `SpecEstimates` (shared with `SweepValueEstimates`) and must depend only on
+  `results_inputs`: an edit that leaves those unchanged carries the cache over.
+- Results are out of date by `document.results_current(built_spec)` alone. It also accepts the `with_gui_run_features`
+  variant that Compute runs (model sub file "GUI run features"). A new GUI-only change of the run spec must join that
+  comparison, or every such result reads as out of date.
+- Post-processing edits (title, description, derived values, analytic and derived curves; section 'results') neither
+  outdate results nor drop estimates. Post-processing is evaluated from the document's current definitions, never the
+  built spec's; references and analytic curves over the session's parameters (a swept model's Build is at the base
+  value).
+- `geometry_group` is the one record of a multi-selection of objects; every `select` clears it. Form and ROI stay the
+  current node's.
+
+## Nodes and model tree (document.py tables, tree.py)
+- Node paths are tuples: `('model',)`, `(kind, name)`, `('feature', physics, name)`. Use the node constants and helpers
+  of document.py, never a local copy.
+- Node tables: a new node kind needs an entry in every table at the top of document.py, in `spec_renames` and
+  `delete_node`, in `tree.tree_nodes` / `node_actions`, a form builder in both GUIs (web: `_BUILDERS` / `BUILDERS`) and
+  an icon in app.js `TREE_ICONS`.
+- Group nodes (`RESULT_GROUP_NODES`, `COMPUTED_RESULTS_NODE`, `MESHES_NODE`, `PHYSICS_NODE`, `ESTIMATION_NODE`,
+  ('derived_plot', plot)) are no spec items: no rename, move or delete. Exceptions: renaming a derived_plot sets the
+  plot of its curves; Delete on `ESTIMATION_NODE` switches the estimation off (it exists only while the study has one).
+- Match issues to nodes only through `document.issue_node_path`: validation reports estimation issues on ('study',)
+  with messages starting 'estimation'.
+- Menu contents, reasons for greyed entries, labels and tooltips are tree.py's; both front ends only draw them. Only the
+  physics present restrict Add physics: `add_physics` switches 2D <-> 3D in the same edit when the type needs it.
+
+## Forms (form_text, node_forms, study_form, mesh_form, material_form, result_settings, estimation, parameter_study)
+### Settings forms
+- Form texts, parse rules, Param rewrites (`axis_params`, `feature_params`, ...) and edits are here. An edit with a rule
+  beyond setting one value is a function here, never a front-end mutate function (`set_mesh_mode` fills in automatic
+  sizes, `domain_edit` picks section 'all' when faces change).
+- Edits return `apply` or `(section, apply, label)`: see each docstring.
+- Qt rebuilds a form only for the keys in the `*_REBUILDING` flags; a Param that changes a form's structure joins them.
+  The web forms rebuild on every change, so a missing flag shows only in Qt.
+- The switch-on blockers (`study_form.adaptation_blocker`, `estimation.estimation_blocker`,
+  `parameter_study.parameter_study_blocker`) repeat rules of `model.validate`: a new refusal there goes into the blocker
+  too.
+- Solver fits: a solver type over the whole model goes through `document.solver_fits`; one (physics, role) through
+  `schema.solver_misfit` on values with `with_node_precision`. No third local rule. Machine availability comes from
+  `schema.unavailable_reason` and `expected_auto_choice`, never a local find_spec.
+- `parameter_units` are display only: nothing may compute or validate with the inferred unit, and unknown stays unknown,
+  never a guess. A new constant of `model.expressions` needs an entry there (checked at import).
+- `display_label` changes text for display only ('lambda = ' -> 'λ = '): match and store the raw label.
+- Chip layers (`add_chip_layers`) copy the refractive indices once; a later library change does not reach the features.
+
+## Meshes and memory (mesh_store, mesh_form, mesh_texts)
+- It must always be clear which mesh a physics uses: every view names and colours meshes through `mesh_texts`
+  (`mesh_color` goes by the index in `spec.meshes`), never its own text.
+- `meshes[0]` is the default mesh. A physics on it stores ''; so moving a mesh first writes the default's name into the
+  physics that used it.
+- Views draw element meshes from `store.drawing(mesh)`, which is None once the model would give another mesh: never show
+  stale elements. 'Show mesh' over a field takes `store.built_drawing`, the mesh the field lives on.
+- `ElementMeshStore` runs on the document's thread only. Its bridge is WorkerBridge or WorkerPump: a failure callback
+  gets a message or a TaskFailed, so read `getattr(error, 'message', error)`.
+- `canvas_texts.element_mesh_status` may start an automatic preview: call it only from a view that is shown.
+- Mesh refinement: `results_spec` stays the submitted spec (level 0 meshes). The last level's meshes exist only in
+  summary 'convergence' adapted_meshes, so code that shows the results' meshes takes them from
+  `results_study.adapted_mesh_estimates`.
+- Over the memory budget is an error, except on an element mesh not built yet: there a warning (`Issue.awaits_mesh`),
+  and the build decides on the built counts. The override (`solver_defaults.memory_check`) is offered only on the mesh
+  that `document.memory_verdict()` names.
+- `mesh_quality`: every measure maps to one score, 0 = worst to 1 = best (`QualityMeasure.score`), so colours, bins and
+  "poor" thresholds read alike. Formulas stay in `fem.quality`. Never build per-cell arrays on tensor grids: use
+  per-axis widths.
+
+## Worker jobs (worker_jobs.py)
+- `WorkerJobs` holds every job rule of both GUIs (generations, pause / stop, bridge state, callbacks). A rule change
+  goes there, never into one front end; a front end only implements the `_on_*` / `_emit_*` hooks.
+- It is a mixin without `__init__`, because WorkerBridge is also a QObject: call `_setup_jobs`.
+- Callbacks of `call` are dropped once the document is replaced, unless `keep_if_replaced` (Save run and the field page:
+  they act on the run they captured).
+- Bridge state (`results_spec`, `last_build_summary`, `last_study_summary`) says whether a session or finished run
+  exists. A sweep whose last value failed leaves a summary but no session.
+- With `SweepSpec.reuse_build` a sweep emits one Built only; mesh refinement emits one per level. Views must not assume
+  one Built per value.
+- `_emit_iterations` is only a change notice: read `iteration_snapshot` only while its view is shown. Titles, readings
+  and colours of it are `results_iterations`' (web sub file "Iterations tab").
+
+## Model canvas (canvas_scene, canvas_model, canvas_texts, canvas_field, canvas_sweep, canvas_edit)
+- The view follows the tree only (`canvas_model.selection_view` over NODE_VIEWS). A canvas pick, another node, a new
+  field or a tool pick never switches it: canvas picks select with `on_canvas=True`. "Show this view" requests select
+  `view_node`.
+- A tool works in its own view only (`canvas_edit.tool_view` / `tool_refusal`); the front ends list only the shown
+  view's tools.
+- When the view refits is `canvas_model.fit_state` alone: a mode switch, a new field or another sweep value never
+  refits.
 - `canvas_model.evaluate` leaves the canvas' own state to the caller: keep `model.layer` as the edited layer unless
-  `model.field_cut` (a field's z cut picks its layer), and the view 'xy' when `model.size_z is None`.
-  `EvaluatedModel` caches preview masks: the server shares one cached model between request threads.
-- `worker_jobs.WorkerJobs` holds the worker job rules of both GUIs (a mixin without `__init__`: WorkerBridge is also a
-  QObject); a front end only implements its `_emit_*` hooks and calls `_deliver_events` from its poll. A rule change
-  goes there, never into one front end.
-  `_emit_iterations(run, version)` is a change notice of the worker's core.iteration_log (rate-limited there, the
-  last one once the worker idles): a front end reads `iteration_snapshot` only while its view is shown.
-- `results_iterations` turns that snapshot into the Iterations tab's plot groups (plain-words title with the method as
-  a side note, status and reading texts, legend names, series colours); the browser draws it (web sub file
-  "Iterations tab"), the Qt GUI has no view yet (WorkerBridge `iterations_changed` is there for one).
-- `mesh_store.ElementMeshStore` runs on one thread at a time (the document's: Qt GUI thread, the server under
-  doc_lock); its `bridge` is WorkerBridge or WorkerPump (failure callbacks get a message or a TaskFailed: read
-  `getattr(error, 'message', error)`). `canvas_texts.element_mesh_status` may start an automatic preview
-  (`request_auto_preview`): call it only from a view that is shown.
-- Model tree (`tree`): node order, labels (mesh sizes from `tree_mesh_estimates`), plain-text tooltips
-  (`tooltip_paragraphs`: Qt passes them to `rich_tooltip`, web joins them), mesh colours, disabled state, issue
-  placement (`issues_by_node`) and the context menus (`node_actions` -> entries with op / args / enabled / reason, run
-  by `run_node_action`: ModelDocument methods plus `set_estimation`). gui.model_tree only draws them (QTreeWidget,
-  QMenu, in-place rename for `RENAME_OP`); web.model_view sends them as JSON. A menu rule (what fits, why not, which
-  node offers what) is changed there only; the Qt menu is the reference. Helpers it needs: `mesh_texts` (mesh colours
-  by index, kind / size / summary texts, `physics_mesh_name`, `coupling_mesh_text`; gui.helpers re-exports them) and
-  `estimation` (blocker, on / off edit, tree label, overview; gui.estimation_form re-exports them);
-  `parameter_study` (blocker, on / off edit, the settings as text tables with their parsers, the result tab's rows and
-  plots; browser only: the Qt form shows no parameter study).
-- Settings forms: `form_text` (editor texts and parse rules, number / quantity texts, Param label / tooltip / readback,
-  `FormContext` with `problem` / `readback`, `selection_entries`; gui.forms re-exports them) and `node_forms` (node
-  titles, tips, `DOMAIN_PARAMS`, Param rewrites `axis_params` / `feature_params` / `coupling_params` /
-  `shown_physics_settings`, and the edits `domain_edit` / `set_mesh_mode`; settings_panel / mesh_form alias them to
-  their old private names). The Qt editors are the reference: web.forms_schema turns the same Params, texts and
-  rewrites into JSON fields. An edit with a rule beyond setting one value (`set_mesh_mode` fills in automatic sizes,
-  `domain_edit` picks section 'all' for faces-changing fields) is a function here, never a front-end mutate fn.
-  Per form family: `study_form` (sweep, mesh refinement, stored fields / cuts), `mesh_form`, `material_form`,
-  `result_settings`, `estimation`; edits return `apply` or `(section, apply, label)` as each docstring says, and the
-  form texts (intros, tips, hints, status lines such as `element_build_status`) live next to them. Qt keeps only its
-  rebuild flags (`*_REBUILDING`) and widget code; the web forms rebuild on every change anyway.
-- Parameter units (`parameter_units`, shown by `node_forms.parameter_value_text` in both GUIs) are display only:
-  parameters stay plain floats in base units, nothing may compute or validate with the inferred unit. Unknown stays
-  unknown (a plain-number parameter, a sum of different units), never a guess. A new builtin constant of
-  `model.expressions` needs its entry there (checked at import).
-- Main window (`run_status`, `file_rules`, `defaults.about_html`): `run_status.RunStatus` is the run state behind the
-  toolbar progress, Progress tab (`PROGRESS_FIELDS`), memory gauge and the build / study log lines and status texts
-  (`eta_text`, `stages_text`, `memory_gauge`, ...): MainWindow and web.run_api both feed it the worker events and only
-  show its `snapshot()` and returned lines, so a run text changes there only. `file_rules`: Save run folder rules
-  (`check_run_folder`: never enters an existing folder, `next_free_name`, `folder_name_problem`), the window-copy
-  files of Duplicate (`write_window_copy`, `copy_arguments`, `copy_path_problem`) and their texts. Times come from
-  the injected clock (`RunStatus(clock=...)`), so tests can drive ETAs.
-- `layout_export` (browser File > Export layout…, web.layout_api): `dialog_fields` is both the dialog the page draws
-  and the answer check (`export_arguments` reads only the fields that apply to the file's ending and layer choice),
-  so a new option is one field entry plus its argument there; format and layer labels are checked against
-  `io.fab_export.FAB_FORMATS` / `model.fab_layout.LAYER_MODES` at import.
-- `layout_import` (browser File > Import layout…): `file_fields` / `target_fields` are both the dialog and the answer
-  check (`read_arguments` / `import_arguments` read only what applies to the chosen files and target), as the export.
-  Heights apply in a 3D model ('add') or always for a new model ('replace': any height or a solid layer makes it 3D,
-  then every flat layer needs both); expressions use the model's parameters only for 'add' (a new model has none).
-  `import_edit` copies every ModelSpec dataclass field, so a new spec field needs nothing here.
-  An answer `stack_file` (a process stack file) replaces every per-layer answer: `import_arguments` then ignores the
-  rows and `layers` is None (no `check_imported`); `stack_table` is the dialog's read-only view of it. `save_stack`
-  writes the per-layer answers as such a file through the same `import_arguments`, so both refuse alike.
-- Geometry outside the simulated region (a layout larger than the window) is one canvas problem line
-  (`canvas_model.OUTSIDE_DOMAIN_TEXT`), never per-object Messages: validate skips the outside warning for material
-  selections (features still warn), the import report drops `model.layout_import.OUTSIDE_NOTE`. Select domain (draw
-  tool `canvas_draw_shapes.DOMAIN_TOOL`) is no shape: `add_drawing` hands its box to `canvas_transform.select_domain`
-  (geometry moved so the box corner is (0, 0), domain resized; physics positions are not moved, the note says so).
-- `markdown_html` is the browser's Markdown renderer (the Qt one is QTextDocument's): escape first, links only for
-  http(s) / mailto, a lone '~' stays a tilde.
-- Solve flow teaching (`math_markup`, `flow_diagrams*`, `flow_story`; content rules: model sub file "Solve flow
-  teaching"). `math_markup` renders only the TeX subset of the `core.solve_method` docstring and raises ValueError
-  naming the token and the equation; extend the subset there and in both renderers, never pass raw TeX through.
-  Chromium gotchas it works around (keep them when changing the output): `<mtd>` ignores text-align, so aligned
-  rows are a CSS grid of one `<math>` per cell; a single equation is not wrapped in `<mrow>` (an mrow of text and one
-  operator is an 'embellished operator' in MathML Core and loses the operator's spaces); `<mtext>` trims edge spaces,
-  so they become no-break spaces. Qt has no MathML: it shows `tex_to_plain` and no pictures (`flow_view`).
-- Diagrams (`flow_diagrams` docstring is the contract): colours only through the page's CSS variables, no ids or
-  `url(#...)` (many SVGs share one page), deterministic (the chart's cache), numbers from the context or the spec's
-  params, never guessed. The family modules (`flow_diagrams_general` / `_waves` / `_continuum`) are separate files so
-  agents do not collide; a name is registered once across them.
-- `flow_story` (the browser's reading path) and `flow_view` (chart, details, Qt) read the same `SolveFlow`; wording
-  of a step lives in the estimator / solve_steps / solve_flow, never in flow_story or flow.js. `running_boxes` maps
-  `RunStatus.flow_stage` to boxes through `PROGRESS_STAGES` and raises for an unknown progress stage: a new study
-  stage name needs its entry (the `solve_flow_teaching` selftest reads every `*_STAGE = '...'` constant, public or
-  `_`-prefixed, of model/study*.py). A stage several studies share (optomechanics' 'Optical solve' reused by quantum
-  noise) maps to a tuple of FlowStage titles; the first the flow makes with boxes wins.
-  `RunStatus.phase` is 'build' from a job's start and on a 'Building' progress stage (each sweep value's build),
-  'study' from study_started and on any other named stage; the browser keeps marks client side from
-  `story['running']` (`running_view`).
-- Measured pictures: after a run a solve-method card's diagram context carries the step's measured counts
-  (`flow_story.measured_context`, from its time entries: needs a machine profile) and a solver job's box context the
-  role counters of the summary (`model.solve_flow.solver_counts_context`: iterations, solves); diagrams draw them as
-  measured (`iteration`: the measured rounds per solve, `time_steps`: the steps run).
-- `run_compare` (browser Compare runs) works on load_summary dicts and ModelSpecs only, so saved runs and 'This run'
-  read alike; every per-run list is in run order with a slot for each run (NO_VALUE, an all-NaN curve, None), so
-  columns and curve colours stay aligned. The model diff walks the spec itself (`_flatten`: a new spec section or
-  item kind needs its entry there, else its changes go unlisted); runs without model.json never make a difference.
+  `model.field_cut`, and the view 'xy' when `model.size_z is None`.
+- `EvaluatedModel` caches preview masks, and the server shares one cached model between its request threads.
+- Units of `pixel` (one screen pixel) differ: scene units in `canvas_edit` and `canvas_draw_shapes`, metres in
+  `canvas_transform` and the hit tests of canvas_scene. Points of the shape tools and values of `canvas_transform` are
+  metres; `canvas_edit` takes scene units.
+- Polar / spherical domains: the canvas keeps the drawing plane, and everything that maps it to cells goes through
+  `EvaluatedModel.domain_map` (None on Cartesian). `model.cells` is None there: no cell snapping, no mesh readout.
+- Front / Side views use scene coordinates (u, v) = (x, z) / (y, z) (`scene_axes`). Outlines, hits and preview belong to
+  one view: evaluate again on a view or cut change.
+- Field images: `canvas_scene.field_cells` keeps the shown field's cells, and every zoom makes one image of the visible
+  window (`canvas_field.view_window`, `view_image`). Hover, colour limits and drawn profiles read the cells, never the
+  image.
+- Cell edges come from `viz.common.edges_from_centers`, never from midpoints of centres (wrong on graded cells).
+- Mesh lines are chosen per view (`canvas_model.mesh_view`), not thinned; only polar / spherical meshes are thinned.
+- Sweep sliders are view only: geometry, estimates and meshes shown come from `document.at_sweep_values(pairs)`, while
+  validation, Compute and forms stay the document's.
+- Geometry outside the simulated region is one canvas line (`OUTSIDE_DOMAIN_TEXT`), never per-object Messages. So
+  validate skips the outside warning for material selections (features still warn) and the layout import drops
+  `OUTSIDE_NOTE`.
+- Colours, colour maps and drawing helpers are imported where they live (`canvas_scene`, viz `DARK_CMAPS`,
+  `viz.common`), never copied.
+
+### Drawing and editing geometry (canvas_draw_shapes, canvas_transform; browser only)
+- `canvas_transform` keeps parameter expressions by folding offsets, factors and quarter turns into them; anything it
+  cannot fold is refused with a reason (`TransformRefused`), never replaced by a number.
+- Booleans and arrays take over the entity lists of their inputs (`_hand_over`): a consumed object cannot be selected.
+- Edits are in the x-y plane; heights never change.
+- Select domain moves the geometry so that the box corner is (0, 0), but not the positions held by physics: its note
+  says so.
+
+## Results (results_*.py, result_pages)
+- `results_profile.line_curve_fetch` returns a plan and `read_line_curve(session, plan)` runs on the worker: profile
+  rules never touch a session.
+- Every session snapshot read goes through `model.session.read_snapshot_field`, never `session.snapshots[i].fields`
+  (kept solutions: model sub file "Snapshot solutions"). Kept sweep values are host data: read them without the worker;
+  they hold no solutions.
+- Curves of a result dict come from `analytic.result_curves`, sweep plots from `analytic.sweep_quantities` /
+  `sweep_overlay_xy` (model sub file "Result curves"), never an own conversion. Plot names key the overlays.
+- Series colour = position in the whole xy, not in its unit group.
+- A `viz.curve_figure.PlotStyle` is ONE object per settings key, shared by every plot of that kind in the process. So a
+  style value must suit every plot; anything that depends on the data goes to the Axes / Curves tables.
+- `display_field` is reduced to pixels, so 'Export field data' reads `Session.field(native=True)` again while it can.
+  Snapshots and live frames export resampled, and say so.
+- Field moments: every time text goes through `canvas_field.time_text` / `moment_text`, and a field the Field tab shows
+  through `results_field.labelled_field`, so title and slider name the same moment. A field whose own label is no time
+  ('λ = 1000 nm', 'solve 1') keeps it.
+
+## Run texts, files, examples (run_status, file_rules, examples, markdown_html)
+- `run_status.RunStatus` makes every run text of both GUIs; the front ends feed it events and show `snapshot()`. Times
+  come from its injected clock, never time.time().
+- One window = one process with its own document, worker, GPU budget, element-mesh and ordering caches: two windows
+  computing at once can run the later one out of memory.
+- Save run never enters an existing folder (`file_rules.check_run_folder`).
+- An example always opens as an untitled copy, also from Open recent (`examples.is_example_file`), so Save never
+  overwrites it.
+- Kept between starts: only what the user asked for (Qt: recent models; browser: also theme and windows). A new setting
+  stays in memory unless the user asks.
+- The examples menu exists twice, `examples_menu_tree` and gui `MainWindow._populate_examples_menu`: change both
+  together with examples/README.md "Naming". The catalog reads raw JSON only, never load_model / validate.
+- `markdown_html` escapes first, and a lone '~' stays a tilde (descriptions write '~0.3 %'); Qt needs its own fix
+  (gui sub file).
+
+## Layout export and import (layout_export, layout_import; browser only)
+- The field list is both the dialog and the check of the answers: a new option is one field entry plus its argument.
+- `import_arguments` ignores the per-layer rows when a process stack file is given, and `layers` is None then (no
+  `check_imported`). `save_stack` goes through the same function so that both refuse alike.
+- `import_edit` copies every ModelSpec field, so a new spec field needs nothing here.
+
+## Solve flow (flow_view, flow_story, flow_diagrams*, math_markup)
+- The wording of a step lives in the estimator / solve_steps / solve_flow (model sub file "Solve flow teaching"), never
+  in flow_story, flow_view or flow.js.
+- A new progress stage of `model/study*.py` needs its entry in `flow_story.PROGRESS_STAGES`: an unknown one raises. The
+  selftest `solve_flow_teaching` reads every `*_STAGE = '...'` constant.
+- `math_markup` renders only the TeX subset of the `core.solve_method` docstring and raises on anything else. Extend the
+  subset there and in both renderers, never pass raw TeX through. Keep its Chromium workarounds (comments at the code)
+  when you change the output.
+- Qt has no MathML: it shows `tex_to_plain` and no pictures. In `flow_view`'s details HTML never put a table right after
+  a list (Qt draws it over the list's text): put text or a heading between.
+- Diagrams: no ids and no `url(#...)`, because many SVGs share one page; colours only through the page's CSS variables;
+  numbers from the context or the params, never guessed; a name is registered once across the family modules.
+
+## Compare runs (run_compare; browser only)
+- Every per-run list has a slot for each run, in run order (NO_VALUE, an all-NaN curve, None), or columns and curve
+  colours shift.
+- A new spec section or item kind needs its entry in `_flatten`, else its changes go unlisted without a word.
