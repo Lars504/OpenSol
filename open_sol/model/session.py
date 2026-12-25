@@ -174,6 +174,11 @@ class BuildSummary:
                                                             # nx / ny / dx fields above describe the first mesh
 
 
+class ScalarNotReported(ValueError):
+    """A declared scalar output that its solver does not report in this state: before the first step, or never in this
+    study (a name that no physics declares is an ExpressionError)."""
+
+
 class Session:
     """Solvers, runner and renderers of a built ModelSpec plus stored snapshots; use from the worker thread only.
     close() releases the GPU data; snapshots, spec, registry and parameters stay readable. Several meshes (S7.2):
@@ -828,8 +833,8 @@ class Session:
                 solver_scalars[physics] = self._physics_scalars(physics)
             if scalar not in solver_scalars[physics]:
                 reported = ', '.join(sorted(solver_scalars[physics])) or 'none'
-                raise ValueError(f"scalar output '{name}' has no value after this run (physics '{physics}' reports: "
-                                 f"{reported})")
+                raise ScalarNotReported(f"scalar output '{name}' has no value after this run (physics '{physics}' "
+                                        f"reports: {reported})")
             namespace[name] = float(solver_scalars[physics][scalar])
         if 't' in names and 't' not in namespace:
             namespace['t'] = self.time

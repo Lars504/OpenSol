@@ -35,8 +35,8 @@ from .expressions import evaluate_parameters, evaluate_scalar
 from .schema import (FREQUENCY_DOMAIN_STUDY, MODE_ANALYSIS_STUDY, RESULT_KINDS, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
                      Issue, Param, StudyType, get_registry, known_physics, node_label, resolve_values)
 from ..core import host_memory
-from .session import (LIVE_SOLUTION, SelectedSolution, Snapshot, StoredSolution, blank_field, earlier_derived_names,
-                      live_snapshot_index, snapshot_solution_names, solution_bytes)
+from .session import (LIVE_SOLUTION, ScalarNotReported, SelectedSolution, Snapshot, StoredSolution, blank_field,
+                      earlier_derived_names, live_snapshot_index, snapshot_solution_names, solution_bytes)
 from .result_views import count_text
 from .solver_hooks import (BiasedSolver, HarmonicFrequencyPlanner, HarmonicSolver, JointModeSolver, ModeSolver,
                            PrestressSolver, PulsedHarmonicSolver, ReducedWavelengthSolver, SolutionStateSolver, SourceReadingSolver,
@@ -2596,6 +2596,7 @@ class _SnapshotRecorder:
             if derived.source is None and earlier_derived_names(session.spec, derived) <= set(self._series):
                 self._series[derived.name] = []
         self._series_failed = set()   # derived value names whose evaluation failed (warned once)
+        self._start_tick = session.runner.tick
         self._cuts = [(axis, position) for axis, position in stored_cut_planes(session.spec, session.parameters)]
         available = {(physics, info.name) for physics, info in session.available_fields()}
         self._fields = []   # (key, physics, component, native per cut: [default cut, *stored cuts])
@@ -2625,7 +2626,10 @@ class _SnapshotRecorder:
         themselves (modes, resonances, harmonic frequencies, channels)."""
         session = self._session
         if self.series_axis is not None:
-            self._record_series(session.time if self.series_axis == 'time' else wavelength)
+            # a final record is never the start: a value missing in every point is told there
+            self._record_series(session.time if self.series_axis == 'time' else wavelength,
+                                at_start=(self.series_axis == 'time' and not final
+                                          and session.runner.tick == self._start_tick))
         if self.full and not final:
             return
         planes = [None] + list(self._cuts)
@@ -2697,28 +2701,34 @@ class _SnapshotRecorder:
                 'series': {name: list(values) for name, values in self._series.items()},
                 'series_units': {name: '' for name in self._series}}
 
-    def _record_series(self, x):
+    def _record_series(self, x, at_start=False):
         """One derived-series point at x: each source-free derived value of the live state (NaN + one warning per
-        name when it fails; a GPU OOM raises)."""
+        name when it fails; a GPU OOM raises). at_start (time axis, before the first step): NaN without a warning for a
+        value that needs a scalar output no solver reports yet, itself or through an earlier derived value."""
         if x is None or not self._series:
             return
         session = self._session
         self._series_x.append(float(x))
         point_values = {}   # this point's values, for derived values referencing earlier ones
+        unreported = set()   # at_start: names without a value yet
         with session.shared_field_reads():   # each window field read once per point
             for derived in session.spec.derived_values:
                 if derived.name not in self._series:
                     continue
+                waits = bool(unreported and earlier_derived_names(session.spec, derived) & unreported)
                 try:
                     value = float(session.derived_value(derived, earlier=point_values))
                 except Exception as exc:   # text only: user input, as Session.derived_values
                     if gpu_memory.is_out_of_memory(exc):
                         raise
                     value = math.nan
-                    if derived.name not in self._series_failed:
+                    waits = waits or (at_start and isinstance(exc, ScalarNotReported))
+                    if not waits and derived.name not in self._series_failed:
                         self._series_failed.add(derived.name)
                         self._emit(LogEvent('warning', f"derived value '{derived.name}' along the study: "
                                                        f'{_failure_message(exc)} (NaN; further points not reported)'))
+                if waits:
+                    unreported.add(derived.name)
                 point_values[derived.name] = value
                 self._series[derived.name].append(value)
 
