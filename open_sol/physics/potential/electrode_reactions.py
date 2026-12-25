@@ -811,17 +811,18 @@ class ElectrodeNewton:
                 (weights * self._density[rows]).sum(axis=1) / weights.sum(axis=1))
 
     def indicator_conditions(self) -> dict:
-        """{marker condition id: (h, external)} per mesh edge of the reactions linearised at the edge means of the last
-        solve, for the error indicator (triangles): h (external - V) is the mean current density of the edge."""
+        """{marker condition id: (h, external)} per mesh facet of the reactions linearised at the facet means of the
+        last solve, for the error indicator: h (external - V) is the mean current density of the facet."""
         weights = self._weights / self._weights.sum(axis=1, keepdims=True)
         current = (weights * self._density).sum(axis=1)
         potential = (weights * self._at_points(self.system.values)).sum(axis=1)
         conductance = (weights * self._conductance).sum(axis=1)
         conductance = np.maximum(conductance, 1e-9 * np.abs(current) + 1e-30)
-        n_edges = self.system.mesh.n_edges
+        mesh = self.system.mesh
+        n_facets = mesh.n_edges if len(self.solver._axes) == 2 else mesh.n_faces
         result = {}
         for reaction in self.reactions:
-            h, external = np.zeros(n_edges), np.zeros(n_edges)
+            h, external = np.zeros(n_facets), np.zeros(n_facets)
             h[reaction.kept] = conductance[reaction.rows]
             external[reaction.kept] = (potential + current / conductance)[reaction.rows]
             result.update({id(condition): (h, external) for condition in self._markers(reaction)})
@@ -948,15 +949,16 @@ class ElectrodeReactionMixin:
 
     @contextmanager
     def _linearised_reactions(self):
-        """Within it the marker conditions of the electrodes (triangles) carry the linearised current density of the
-        last solve as Robin conditions, for readers of the system's conditions (the error indicator)."""
+        """Within it the marker conditions of the electrodes carry the linearised current density of the last
+        solve as Robin conditions, for readers of the system's conditions (the error indicator)."""
         if self.electrode_newton is None or self.electrode_newton._density is None:
             yield
             return
         system = self.system
         linearised = self.electrode_newton.indicator_conditions()
         faces = dict(system.face_conditions)
-        outlines = [entry[1] for entry in system.edge_conditions]
+        outline_entries = self._outline_conditions()
+        outlines = [entry[1] for entry in outline_entries]
 
         def carried(condition):
             if id(condition) not in linearised:
@@ -967,12 +969,12 @@ class ElectrodeReactionMixin:
         try:
             for face, (condition, sequence) in faces.items():
                 system.face_conditions[face] = (carried(condition), sequence)
-            for entry in system.edge_conditions:
+            for entry in outline_entries:
                 entry[1] = carried(entry[1])
             yield
         finally:
             system.face_conditions.update(faces)
-            for entry, condition in zip(system.edge_conditions, outlines):
+            for entry, condition in zip(outline_entries, outlines):
                 entry[1] = condition
 
     def electrode_results(self, reaction) -> dict:

@@ -18,7 +18,8 @@ HEAT_METHODS = ('prepare', 'finalize', 'step', 'rebuild_operator', '_assemble', 
 PARTS = (COMMON_PARTS + FEM_DIFFUSION_PARTS + FEM_ASSEMBLY_PARTS
          + methods('open_sol.physics.heat.solver_fem:FEMHeatPhysics', HEAT_METHODS + ('fem_field', 'error_indicator'),
                    'heat triangles')
-         + methods('open_sol.physics.heat.solver_fem3d:FEMHeatPhysics3D', HEAT_METHODS + ('lagrange_field',),
+         + methods('open_sol.physics.heat.solver_fem3d:FEMHeatPhysics3D', HEAT_METHODS + ('lagrange_field',
+                                                                                            'error_indicator'),
                    'heat tetrahedra'))
 KINDS = {
     'triangles': {'case': 'heat_fem_transient_slab', 'runs': ['slab'], 'refine': 4.0, 'steps': 10.0},

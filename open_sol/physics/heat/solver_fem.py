@@ -886,6 +886,25 @@ class FEMHeatMixin:
     def _time_label(self):
         return f't = {self.time:.6g} s' if self.time_mode == 'transient' else f'solve {self.n_solves}'
 
+    def error_indicator(self):
+        """eta^2 per element (float64 (n_elements,)) of the last solve for mesh refinement (S7.7):
+        fem.indicators.diffusion_indicator with the heat sources Q_ext + Q and the Peltier flux (steady residual)."""
+        return diffusion_indicator(self.system, self._tensor, self._source(), carried=self._carried_heat(),
+                                   convection=self._convection_vector())
+
+    def _carried_heat(self):
+        """The Peltier flux S T J of the last solve as a fem.indicators.CarriedFlux; None without one."""
+        flux = self._thermoelectric_host()
+        if flux is None:
+            return None
+        seebeck, conductivity = (np.asarray(to_host(getattr(self.domain.materials, name)), dtype=np.float64)
+                                 for name in ('seebeck', 'sigma_dc_xx'))   # arrays of the currents that fill the slot
+        return CarriedFlux(flux, seebeck, conductivity > 0.0, self.T0)
+
+    def _convection_vector(self):
+        """Host (n_elements, d) rho cp u of a flowing medium; None without one (heat_fluid gives it)."""
+        return None
+
 
 class FEMHeatPhysics(FEMHeatMixin, FEMDiffusionPhysicsBase):
     """Heat on a fem.domain.TriangleDomain: the rise T - T0 by Lagrange elements of `order` (2 quadratic, 1 linear),
@@ -978,25 +997,6 @@ class FEMHeatPhysics(FEMHeatMixin, FEMDiffusionPhysicsBase):
     def add_point_heat_source_node(self, node: int, line_power: float) -> None:
         """Point heat source at a mesh node: P [W/m] planar, the ring's total power [W] axisymmetric."""
         self.add_point_source_node(node, line_power)
-
-    def error_indicator(self):
-        """eta^2 per element (float64 (n_elements,)) of the last solve for mesh refinement (S7.7):
-        fem.indicators.diffusion_indicator with the heat sources Q_ext + Q and the Peltier flux (steady residual)."""
-        return diffusion_indicator(self.system, self._tensor, self._source(), carried=self._carried_heat(),
-                                   convection=self._convection_vector())
-
-    def _carried_heat(self):
-        """The Peltier flux S T J of the last solve as a fem.indicators.CarriedFlux; None without one."""
-        flux = self._thermoelectric_host()
-        if flux is None:
-            return None
-        seebeck, conductivity = (np.asarray(to_host(getattr(self.domain.materials, name)), dtype=np.float64)
-                                 for name in ('seebeck', 'sigma_dc_xx'))   # arrays of the currents that fill the slot
-        return CarriedFlux(flux, seebeck, conductivity > 0.0, self.T0)
-
-    def _convection_vector(self):
-        """Host (n_elements, 2) rho cp u of a flowing medium; None without one (heat_fluid gives it)."""
-        return None
 
     def _coefficient_tensor(self, materials):
         return coefficient_tensor(materials.k_xx, materials.k_yy, materials.k_xy)
