@@ -137,10 +137,10 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
     source_slots = SOURCE_SLOTS_3D + (SWELLING_SLOT,)
     warm_start_extrapolate = True   # a sweep extrapolates warm_start_fields over the last two values (model.study)
     # external two-way couplings that solve this solid inside their monolithic systems (acoustics
-    # structure_coupling3d, bound by the acoustics; as solver_fem): harmonic_coupling.solid_solution(omega, load,
-    # operators) -> (x, A x + the coupling rows' load) replaces _harmonic_solve in solve_frequency_response;
-    # transient_coupling.solid_step(t, dt) replaces the quasi-static step and publishes through show_dynamic_state;
-    # None = solved alone
+    # structure_coupling3d, superfluid driven_wall, bound by them; as solver_fem):
+    # harmonic_coupling.solid_solution(omega, load, operators) -> (x, A x + the coupling rows' load) replaces
+    # _harmonic_solve in solve_frequency_response; transient_coupling.solid_step(t, dt) replaces the quasi-static step
+    # and publishes through show_dynamic_state; None = solved alone
     harmonic_coupling = None
     transient_coupling = None
 
@@ -1325,8 +1325,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         _harmonic_inputs. ValueError with piezoelectric on (its potential rows are no displacement unknowns)."""
         if self.piezoelectric:
             raise ValueError(f'{self._label()}: a piezoelectric solid has no displacement-only harmonic parts')
-        self._refuse_gas_films('an acoustic coupling (its monolithic system has no film pressure)')
-        self._refuse_connectors('an acoustic coupling')
+        self._refuse_gas_films('a coupling to sound or to a helium film (their joint system has no film pressure)')
+        self._refuse_connectors('a coupling to sound or to a helium film')
         load, operators = self._harmonic_inputs()
         operator = self._pencil_stiffness(with_loads=False) if operators.operator is None else operators.operator
         return load, operators, self._harmonic_fixed(operators), operator

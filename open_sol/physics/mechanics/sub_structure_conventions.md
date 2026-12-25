@@ -174,8 +174,9 @@ discretisations are in the module headers and are not repeated here.
 - `terms=()` and `scale_terms=()` stay bit-identical to the plain pencil (a self-test compares the bits): guard every
   new branch of HarmonicSystem by `self._terms`, `self._scale_terms` or `self._functionals`.
 - `harmonic_coupling`, `harmonic_parts()`, `transient_coupling` and `show_dynamic_state()` are the only hooks of the
-  acoustics' structure couplings, on triangles and tetrahedra alike. Keep them additive; the monolithic solve lives in
-  physics/acoustics. What `_check_transient_coupling` refuses, the validation of the coupling refuses too, so that a
+  acoustics' structure couplings, on triangles and tetrahedra alike (the first two also of a driven film,
+  `superfluid/driven_wall.py`). Keep them additive; the joint solves live in physics/acoustics and
+  physics/superfluid. What `_check_transient_coupling` refuses, the validation of the coupling refuses too, so that a
   model fails at check time.
 - azimuthal_order m >= 1 is driven by prescribed displacements or a physics drive only; cos(m phi) loads are refused.
 - Row numbers: on triangles record rows and the residual are solid-map rows and `held` / `held_values` full-mesh ids

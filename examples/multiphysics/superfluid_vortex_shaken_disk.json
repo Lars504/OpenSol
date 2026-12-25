@@ -1,0 +1,219 @@
+{
+ "title": "A vortex seen by shaking a disk: motion across the force (solid_mechanics, superfluid_film_axisymmetric, frequency response)",
+ "description": "A glass disk on a thin post swings from side to side under a superfluid film. A force along x shakes it. If a vortex sits in the film, the disk also moves along y, and the side tells the sense of the vortex.\n\n### Model\n- Drawing: half of a cut through a round object, axis on the left. A silica disk of radius `R_disk` = 1.5 um, 0.15 um thick, on a post 4 um long and 0.16 um thick, held at its foot, in vacuum.\n- `solid`: vibrations with one crest around the axis (azimuthal order 1): the disk swings. The loss of the glass is 1 / `Q_glass`.\n- `film`: 6.4 nm of helium at 0.3 K on the disk. At this thickness a wave of the film is about as slow as the swinging, so that both move together.\n- `vortex`: one vortex, `r_vortex` = 0.75 um from the axis, spread over a ring: its flow without what depends on the angle.\n- `ride`: the coupling of solid and film. In this study it lets the force act on both together.\n- `shake` (response tensor): a force of 1 N along x and one along y, spread over the disk; it reads the mean motion of the disk along x and y, for 61 frequencies.\n\n### What to look at: `film` > `shake`\n\n| Series | Meaning |\n|---|---|\n| `chi_xx` | motion along x per force along x [m/N] |\n| `chi_xy` | motion along x per force along y |\n| `chi_odd` | (chi_xy - chi_yx) / 2: the part that the vortex makes |\n\n### Results (cpu, 6 s, 2 s of it the 61 frequencies)\n- `chi_xx` has two peaks, 987.8 and 989.4 kHz: the disk swings around in the sense of the vortex and against it, 1.53 kHz apart. This is the splitting that `vortex_splitting` finds in an eigenfrequency study.\n- `chi_odd_re` is negative at the lower peak and positive at the upper one. With `n_vortex` = -1 both signs change and `chi_xx` stays.\n- Disable the vortex: one peak, `chi_odd` = 0.\n- `ratio` = `across` / `along`, the largest `chi_odd` over the largest `chi_xx`: 0.95.\n\nHow large the sideways motion is on the peak of `chi_xx`:\n\n| `Q_glass` | `chi_xx` [m/N] | `chi_odd` / `chi_xx` |\n|---|---|---|\n| 100 | 905 | 0.24 |\n| 300 | 2.0e3 | 0.57 |\n| 1000 | 5.1e3 | 0.89 |\n| 1e4 | 4.8e4 | 0.998 |\n| 1e5 | 4.8e5 | 1.000 |\n\n- By hand: splitting / line width while that is small. The line is `solid_share` x f / `Q_glass` wide, as only the glass loses energy: 0.61 x 988 kHz / 100 = 6.1 kHz, ratio 0.25. Beyond 1 the two lines are apart, and each peak is a motion in a circle: as much along y as along x.\n\n### Notes\n- An uneven disk also moves along y, but then `chi_xy` = `chi_yx` and `chi_odd` stays 0. Uneven bodies need the 3D types (`solid_mechanics_3d`, `superfluid_film_3d`); they have the same feature.\n- `drive` = `shaking` moves the foot instead (entries in m/m). `read_at` reads the motion of a point.\n- For `Q_glass` above 1000 take a narrower range around one peak: a step must be well below f / Q.\n- The other pair of the two waves lies near 1060 kHz.\n- Real helium loses energy too: `linear_damping` of the film works in this study.\n",
+ "version": 2,
+ "parameters": [
+  {
+   "name": "R_disk",
+   "expression": "1.5*um",
+   "description": "radius of the silica disk [m]"
+  },
+  {
+   "name": "h_disk",
+   "expression": "0.15*um",
+   "description": "thickness of the disk [m]"
+  },
+  {
+   "name": "r_post",
+   "expression": "0.08*um",
+   "description": "radius of the silica post [m]"
+  },
+  {
+   "name": "h_post",
+   "expression": "4*um",
+   "description": "length of the post [m]"
+  },
+  {
+   "name": "d_film",
+   "expression": "6.4*nm",
+   "description": "mean thickness of the helium film [m]"
+  },
+  {
+   "name": "n_vortex",
+   "expression": 1,
+   "description": "quanta of the vortex: 1, or -1 for the other sense, 0 for none"
+  },
+  {
+   "name": "r_vortex",
+   "expression": "0.75*um",
+   "description": "distance of the vortex from the axis [m]"
+  },
+  {
+   "name": "Q_glass",
+   "expression": 1000.0,
+   "description": "quality factor of the glass by itself"
+  },
+  {
+   "name": "f_lo",
+   "expression": "983*kHz",
+   "description": "lowest frequency [Hz]"
+  },
+  {
+   "name": "f_hi",
+   "expression": "995*kHz",
+   "description": "highest frequency [Hz]"
+  }
+ ],
+ "domain": {
+  "size_x": "1.2*R_disk",
+  "size_y": "h_post + 2*h_disk"
+ },
+ "geometry": [
+  {
+   "name": "disk",
+   "kind": "rectangle",
+   "params": {
+    "x0": 0.0,
+    "y0": "h_post",
+    "x1": "R_disk",
+    "y1": "h_post + h_disk"
+   }
+  },
+  {
+   "name": "post",
+   "kind": "rectangle",
+   "params": {
+    "x0": 0.0,
+    "y0": 0.0,
+    "x1": "r_post",
+    "y1": "h_post"
+   }
+  }
+ ],
+ "selections": [],
+ "materials": [
+  {
+   "name": "silica",
+   "library": "silica",
+   "properties": {
+    "mechanical_loss_factor": "1/Q_glass"
+   },
+   "dispersion": null,
+   "selection": [
+    "disk",
+    "post"
+   ]
+  }
+ ],
+ "physics": [
+  {
+   "name": "solid",
+   "type": "solid_mechanics",
+   "settings": {
+    "geometry": "axisymmetric",
+    "azimuthal_order": 1,
+    "discretization": "quadratic"
+   },
+   "features": [
+    {
+     "name": "foot",
+     "type": "fixed",
+     "selection": [
+      "y_lo"
+     ],
+     "params": {},
+     "enabled": true
+    }
+   ],
+   "every": 1
+  },
+  {
+   "name": "film",
+   "type": "superfluid_film_axisymmetric",
+   "settings": {
+    "azimuthal_order": 1,
+    "temperature": 0.3,
+    "mean_thickness": "d_film"
+   },
+   "features": [
+    {
+     "name": "coating",
+     "type": "film",
+     "selection": [
+      "disk"
+     ],
+     "params": {},
+     "enabled": true
+    },
+    {
+     "name": "vortex",
+     "type": "spread_vortices",
+     "selection": [],
+     "params": {
+      "net_quanta": "n_vortex",
+      "inner_radius": "r_vortex"
+     },
+     "enabled": true
+    },
+    {
+     "name": "shake",
+     "type": "response_tensor",
+     "selection": [
+      "disk"
+     ],
+     "params": {},
+     "enabled": true
+    }
+   ],
+   "every": 1
+  }
+ ],
+ "couplings": [
+  {
+   "name": "ride",
+   "type": "solid_superfluid_motion",
+   "source": "solid",
+   "target": "film",
+   "params": {},
+   "enabled": true
+  }
+ ],
+ "meshes": [
+  {
+   "name": "triangles",
+   "kind": "triangles",
+   "mode": "uniform",
+   "dx": "r_post/2"
+  }
+ ],
+ "solver_defaults": {
+  "backend": "cpu"
+ },
+ "study": {
+  "type": "frequency_response",
+  "settings": {
+   "frequency_start": "f_lo",
+   "frequency_stop": "f_hi",
+   "n_frequencies": 61,
+   "log_spacing": false,
+   "snapshots": "last"
+  },
+  "stored_fields": [
+   "film.film_eta_re"
+  ],
+  "sweep": null
+ },
+ "derived_values": [
+  {
+   "name": "along",
+   "expression": "chi_xx_abs",
+   "selection": [],
+   "operation": "max",
+   "source": "film.shake"
+  },
+  {
+   "name": "across",
+   "expression": "chi_odd_abs",
+   "selection": [],
+   "operation": "max",
+   "source": "film.shake"
+  },
+  {
+   "name": "ratio",
+   "expression": "across/along",
+   "selection": [],
+   "operation": "expression"
+  }
+ ],
+ "analytic_curves": []
+}

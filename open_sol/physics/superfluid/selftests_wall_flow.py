@@ -6,7 +6,7 @@ import math
 import numpy as np
 
 from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
-from ...model.schema import EIGENFREQUENCY_STUDY, QUANTUM_NOISE_STUDY, SelfTestCase
+from ...model.schema import EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, QUANTUM_NOISE_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks, cpu_defaults, no_runs
 from ...model.spec import (CouplingSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, RefinementSpec, StudySpec)
@@ -247,6 +247,17 @@ def _check_slide(checks, results):
                      / (_RHO * _SPHERE_FILM * CIRCULATION_QUANTUM), 1e-3)
 
 
+def _drive(film, spec, *kinds, order=1):
+    """The model in a frequency response study with a response tensor and further features."""
+    film.features[:] = [feature for feature in film.features if feature.type != 'vortex_splitting']
+    film.features += [FeatureSpec('chi', 'response_tensor', list(film.features[0].selection)),
+                      *(FeatureSpec(f'new_{kind}', kind) for kind in kinds)]
+    for physics in spec.physics:
+        if 'azimuthal_order' in physics.settings:
+            physics.settings['azimuthal_order'] = order
+    spec.study = StudySpec(type=FREQUENCY_RESPONSE_STUDY, settings={'frequencies': [1e6]})
+
+
 def _check_flow(results_by_name):
     from ...model.validate import validate
     checks = SubChecks()
@@ -273,11 +284,19 @@ def _check_flow(results_by_name):
     changes = {'accepted': ('', lambda film, spec: film.features.append(FeatureSpec('loss', 'linear_damping'))),
                'warm': ('heat that a flow carries', lambda film, spec: film.features.append(
                    FeatureSpec('warm', 'film_temperature'))),
-               'light': ('eigenfrequency study only', lambda film, spec: setattr(
+               'light': ('frequency_response studies only', lambda film, spec: setattr(
                    spec.study, 'type', QUANTUM_NOISE_STUDY)),
                'filled': ('inside filled volumes is not modelled', lambda film, spec: film.features.append(
                    FeatureSpec('full', 'filled_volume', ['sphere']))),
-               'corners': ('corners', lambda film, spec: film.features.append(FeatureSpec('feet', 'corner_helium')))}
+               'corners': ('corners', lambda film, spec: film.features.append(FeatureSpec('feet', 'corner_helium'))),
+               'driven': ('', lambda film, spec: _drive(film, spec)),
+               'driven_order': ('azimuthal_order 1 only', lambda film, spec: _drive(film, spec, order=2)),
+               'driven_warm': ('heat and evaporation', lambda film, spec: _drive(film, spec, 'evaporation')),
+               'driven_corners': ('push of the helium in corners', lambda film, spec: _drive(
+                   film, spec, 'corner_helium')),
+               'driven_potential': ('give a pressure', lambda film, spec: film.features.append(_drive(
+                   film, spec) or FeatureSpec('pull', 'pressure_drive', ['sphere'], {'potential': 1.0}))),
+               'driven_alone': ('add the coupling', lambda film, spec: spec.couplings.clear() or _drive(film, spec))}
     for name, (text, change) in changes.items():
         spec = _turning_sphere(1)
         change(spec.physics[0], spec)
@@ -286,8 +305,10 @@ def _check_flow(results_by_name):
     for name, (text, change) in {
             'mirror': ('mirror plane', lambda spec: spec.physics[1].features.append(FeatureSpec(
                 'half', 'symmetry', ['x_lo']))),
-            'light': ('eigenfrequency study only', lambda spec: setattr(
-                spec.study, 'type', QUANTUM_NOISE_STUDY))}.items():
+            'light': ('frequency_response studies only', lambda spec: setattr(
+                spec.study, 'type', QUANTUM_NOISE_STUDY)),
+            'driven_mirror': ('needs the whole body', lambda spec: _drive(spec.physics[0], spec) or spec.physics[
+                1].features.append(FeatureSpec('half', 'symmetry', ['x_lo'])))}.items():
         spec = _solid_disk_model(_TUNED_3D, 1.016e6, 4)
         change(spec)
         errors = ' | '.join(issue.message for issue in validate(spec) if issue.level == 'error')

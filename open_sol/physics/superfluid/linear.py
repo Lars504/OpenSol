@@ -55,6 +55,8 @@ response. Host numpy, scipy inside functions."""
 #     rho M phi_t = .. - Gamma rho M chi,   Ma v_t + B^T phi_t = .. - Gamma B_s^T chi:   dE/dt = -Gamma chi^T L chi <= 0
 #   (the second term is the pressure of the first on the stretching wall; a constant in chi changes nothing). A solid that
 #   carries its film along, P v = phi, is not damped by it.
+# Driven (DrivenFilm): a force on mode k is the source 'solid_rate'; a mode whose amplitude is given (`shaken`, a
+# support that is moved) loses its two rows and goes to the right-hand side.
 # A film temperature: thermal.py. A background flow (wall_flow.py: G, E, W) adds +G^H a to the equation 'eta' and -G
 # phi to 'solid_rate', and rates: -E a_t on the left of 'phi', E^H eta_t + W a_t on that of 'solid_rate'
 # (_wall_rates). They enter the capacity as jE, -jE^H, -jW: Hermitian, no damping; not with a film temperature or
@@ -151,6 +153,7 @@ class LinearFilm:
         self.corners = None           # corners.CornerTerms of add_corners
         self.flow = None              # N of add_background_flow (header), None at rest: further fields read it
         self.wall_flow = None         # wall_flow.WallFlow of that flow over a moving wall
+        self.friction = None          # (Gamma, P) of add_flow_damping over a moving wall
         self._terms = []                                                                           # (equation, field, G)
         self._wall_terms = []         # the same with 'solid_rate' or 'solid' in them, dense (add_wall_term)
         self._wall_rates = []         # (equation, field, C): C d(field)/dt on the left-hand side, dense (header)
@@ -334,6 +337,7 @@ class LinearFilm:
         if self.wall is None:
             return
         carried, stretched = self._carried_potential(), self.wall.stretched
+        self.friction = float(rate) + (0.0 if self.friction is None else self.friction[0]), carried
         self.add_wall_term('phi', 'solid_rate', rate * (self.grown_inertia @ carried))
         self.add_wall_term('solid_rate', 'phi', -rate * stretched.T)
         self.add_wall_term('solid_rate', 'solid_rate', rate * (stretched.T @ carried))
@@ -699,10 +703,14 @@ class FilmSystem:
         return values
 
     def right_hand_side(self, sources) -> np.ndarray:
-        """Scaled complex (n,) right-hand side of (K - omega B) z of time-domain sources {equation: (dofs,)}."""
+        """Scaled complex (n,) right-hand side of (K - omega B) z of time-domain sources {equation: (dofs,)};
+        'solid_rate': (k,) forces on the modes of a moving wall."""
         equations = dict(zip(('eta', 'phi') + self.film.fields[2:], self.film.fields))    # equation -> its row's field
         result = np.zeros(self.size, dtype=np.complex128)
         for equation, values in sources.items():
+            if equation == 'solid_rate' and self.solid_slices:             # its row stands where the field 'solid' does
+                result[self.solid_slices['solid']] = values
+                continue
             if equation not in equations:
                 raise ValueError(f"{self.film.name}: no equation {equation!r} to drive (there are "
                                  f"{', '.join(equations)})")
@@ -736,17 +744,23 @@ class FilmResponse:
 
 class DrivenFilm:
     """Driven solves of a LinearFilm, one factorisation per frequency (kept for further sources at that frequency, its
-    analysis reused for the next); solver: a SparseDirectSolver (None: a host one). release() frees the factor."""
+    analysis reused for the next); solver: a SparseDirectSolver (None: a host one). shaken: numbers of the modes of a
+    moving wall whose amplitude is given, not solved for. release() frees the factor."""
 
-    def __init__(self, film, solver=None):
+    def __init__(self, film, solver=None, shaken=()):
         from ...solvers.sparse_direct import SparseDirectSolver
         self.film, self.system = film, film.system
         self.solver = SparseDirectSolver(backend='cpu') if solver is None else solver
         self._factor, self._omega = None, None
+        self._given = np.asarray(shaken, dtype=np.int64)
+        self._shaken = np.concatenate([self.system.solid_slices[name].start + self._given
+                                       for name in ('solid_rate', 'solid')]) if len(self._given) else None
+        self._columns = None                   # of the unknowns that are given
 
-    def solve(self, omega, sources) -> FilmResponse:
+    def solve(self, omega, sources, amplitudes=None) -> FilmResponse:
         """FilmResponse at omega [rad/s] > 0 to sources {equation: complex (dofs,)} (LinearFilm.potential_source for
-        'phi', mass_source for 'eta')."""
+        'phi', mass_source for 'eta', forces on the modes of a moving wall for 'solid_rate'); amplitudes: those of the
+        shaken modes [their unit]."""
         omega = float(omega)
         if not (math.isfinite(omega) and omega > 0.0):
             raise ValueError(f'{self.film.name}: the drive frequency must be > 0, got {omega / (2.0 * math.pi)!r} Hz (a '
@@ -756,7 +770,15 @@ class DrivenFilm:
         if omega != self._omega:
             self._factorize(omega)
         rhs = self.system.right_hand_side(sources)
-        values = self.system.to_fields(self._factor.solve_host(rhs))
+        if self._shaken is None:
+            solution = self._factor.solve_host(rhs)
+        else:
+            given = np.asarray(amplitudes, dtype=np.complex128)
+            solution = np.zeros(self.system.size, dtype=np.complex128)
+            solution[self._shaken] = np.concatenate([omega * given, given]) / self.system.scale[self._shaken]
+            free = self._free_unknowns()
+            solution[free] = self._factor.solve_host(rhs[free] - self._columns @ solution[self._shaken])
+        values = self.system.to_fields(solution)
         if not np.isfinite(values['eta']).all():
             raise ValueError(self._singular(omega))
         return FilmResponse(omega=omega, eta=values.pop('eta'), phi_amplitude=values.pop('phi'), extra=values)
@@ -765,6 +787,9 @@ class DrivenFilm:
         from ...solvers.arpack_shift_invert import pattern_combination
         self._omega = None
         matrix = pattern_combination((self.system.stiffness, self.system.capacity), (1.0, -omega))
+        if self._shaken is not None:
+            matrix = matrix[self._free_unknowns()]
+            self._columns, matrix = matrix[:, self._shaken], matrix[:, self._free_unknowns()].tocsr()
         try:
             self._factor = self.solver.factorize_host(matrix, real=self.system.real, symmetric=self.system.symmetric,
                                                       previous=self._factor)
@@ -772,6 +797,9 @@ class DrivenFilm:
             self._factor = None
             raise ValueError(f'{self._singular(omega)} ({error})') from error
         self._omega = omega
+
+    def _free_unknowns(self) -> np.ndarray:
+        return np.setdiff1d(np.arange(self.system.size), self._shaken)
 
     def _singular(self, omega) -> str:
         return (f'{self.film.name}: the film cannot be driven at {omega / (2.0 * math.pi):.6g} Hz, a resonance without '

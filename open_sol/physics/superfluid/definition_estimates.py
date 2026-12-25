@@ -20,8 +20,8 @@ from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, arnoldi_basis_s
 from ...solvers.solve_steps import PencilNotation, direct_solve_steps, frequency_sweep_steps, shift_invert_steps
 from ...solvers.direct_estimates import time_item_labels
 from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, DAMPING_FEATURES, EIGEN_STUDIES,
-                                SURFACE_TYPE_NAME, _expected_film, coated_area, enabled, film_fields, helium_state, study_values,
-                                wanted_resonances)
+                                MOTION_COUPLING, SURFACE_TYPE_NAME, TENSOR_FEATURE, _expected_film, coated_area,
+                                enabled, film_fields, helium_state, study_values, wanted_resonances)
 from .laws import dispersion_omega
 from .definition_filling import AUTOMATIC, filled_size
 from .definition_vortices import (FEATURES as VORTEX_RESULTS, FLOW_FEATURES, MOTION_FEATURE, PIN_TABLE_FEATURE,
@@ -45,6 +45,8 @@ STATIC_ITEM, WAVE_ASSEMBLY_ITEM = 'static film thickness (assembly)', 'film wave
 STATIC_FACTOR_ITEM = 'static film thickness (factorisations)'
 _GEOMETRY, _MATRICES = 'film quadrature data (float64)', 'film matrices (CSR, float64)'
 _VECTORS, _STATIC_FACTOR = 'film vectors and shown wave', 'factor of the static film thickness'
+_SHAPES, WALL_ITEM = 'shapes of the vibrating solid (float64)', 'helium on the vibrating solid (shapes, forces)'
+_DRIVEN_SHAPES, _DRIVEN_VALUES = 15, 400   # driven_wall: vectors of the solid; values per point and drive for the force
 _LIGHT, LIGHT_ITEM = 'light on the film (samples and coupling)', 'coupling of the film waves to the light'
 _LIGHT_VALUES = 60               # float64 per quadrature point: complex fields, points, weights, sampling rows
 _OPTICAL_DEFORMATION = 'optical_deformation'     # = definition_optomechanics.DEFORMATION_FEATURE
@@ -163,6 +165,27 @@ def _flow_points(size, context) -> int:
     return 2 * (size.elements + _NEAR_ELEMENTS * flow_sources(context.physics_spec)) + 3
 
 
+def _driven_solid(context, mesh) -> int:
+    """Unknowns of the solid that a frequency response drives together with this film (every node counted), else 0."""
+    if context.spec.study.type != FREQUENCY_RESPONSE_STUDY:
+        return 0
+    for coupling in context.spec.couplings:
+        if coupling.enabled and coupling.type == MOTION_COUPLING and coupling.target == context.physics_spec.name:
+            solid = context.spec.physics_by_name(coupling.source)
+            return 3 * (int(mesh.n_nodes) + (int(mesh.n_edges) if element_order(solid.settings) == 2 else 0))
+    return 0
+
+
+def _driven_cases(context) -> tuple:
+    """(films, with the flow as it is and turned around; drives) of a film on a driven solid."""
+    tensors = enabled(context.physics_spec, TENSOR_FEATURE)
+    turned = _flowing(context) and any(
+        _ring_flow(context) or (feature.params or {}).get('read_at') or (feature.params or {}).get('drive') == 'shaking'
+        for feature in tensors)
+    films = 2 if turned else 1
+    return films, 1 + films * (1 if _ring_flow(context) else 2) * len(tensors)
+
+
 def _coupled(context) -> bool:
     """The film waves are solved against light (a study that solves both, and a coupling feature on this film)."""
     return context.spec.study.type in OPTOMECHANICAL_STUDIES and bool(enabled(context.physics_spec, COUPLING_FEATURE))
@@ -230,7 +253,11 @@ def memory_estimate(settings_values, mesh, context) -> MemoryEstimate:
         method = _eigen_method(settings_values, context, size, names)
     elif study == FREQUENCY_RESPONSE_STUDY:
         names['factor'] = solver_item('linear', 'factor of the driven film')
-        host.append((names['factor'], _factor_bytes(size, size.unknowns, damped)))
+        solid = _driven_solid(context, mesh)
+        films = _driven_cases(context)[0] if solid else 1
+        host.append((names['factor'], films * _factor_bytes(size, size.unknowns, damped)))
+        if solid:
+            host.append((_SHAPES, 2 * _DRIVEN_SHAPES * solid * FLOAT64_BYTES))
         method = _response_method(settings_values, context, size, names)
     elif study == TIME_DEPENDENT_STUDY:
         names['factor'] = 'band factor of a time step' if size.on_curve else solver_item('linear', 'factor of a time step')
@@ -290,12 +317,18 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
                                  (te.HostStream(4.0 * _factor_bytes(size, size.points, False)), numpy_calls(60))))
     if study == FREQUENCY_RESPONSE_STUDY:
         sweep = frequency_sweep_counts(context)
-        damped = _damped(context)
+        damped, solid = _damped(context), _driven_solid(context, mesh)
+        films, drives = _driven_cases(context) if solid else (1, 1)
+        if solid:
+            items.append(te.TimeItem(
+                WALL_ITEM, 'frequency', sweep['points'], 'exact',
+                (te.HostStream(drives * (_DRIVEN_VALUES * quadrature + 2.0 * _DRIVEN_SHAPES * FLOAT64_BYTES * solid)),
+                 numpy_calls(600 + 300 * drives))))
         parts.append(context.solver_work(
             'linear', unknowns=float(size.unknowns), nnz=float(size.fields ** 2 * size.entries),
             value_bytes=16 if damped else 8,
-            solves=sweep['solves'], solves_kind=sweep['solves_kind'], rhs=1.0 if damped else 2.0,
-            factorizations=sweep['factorizations'], factorizations_kind=sweep['factorizations_kind'],
+            solves=drives * sweep['solves'], solves_kind=sweep['solves_kind'], rhs=1.0 if damped else 2.0,
+            factorizations=films * sweep['factorizations'], factorizations_kind=sweep['factorizations_kind'],
             plan_reused=True, **common, **host))
     elif study == TIME_DEPENDENT_STUDY and not size.on_curve:
         parts.append(context.solver_work(
@@ -478,6 +511,27 @@ def _eigen_method(settings_values, context, size, names) -> SolveMethod:
                        set_up=_set_up(size), **_teaching())
 
 
+def _joint_steps(context) -> tuple:
+    """A film driven together with the solid under it (driven_wall)."""
+    if not any(coupling.enabled and coupling.type == MOTION_COUPLING and coupling.target == context.physics_spec.name
+               for coupling in context.spec.couplings):
+        return ()
+    return (MethodStep(
+        'solid', 'Add the solid that vibrates under the film',
+        'The motion of the solid is a sum of its vibration modes in the band and of its answers to each drive in the '
+        'middle of it. Their amplitudes are further unknowns of the film. What this sum leaves out is computed at '
+        'every frequency from the forces on all nodes, and added to it where it counts.',
+        creates=(_SHAPES,), work=(WALL_ITEM,),
+        equation=r'\mathbf{u} = \sum_{j} a_{j} \mathbf{U}_{j}, \quad '
+                 r'\left( \mathbf{K}_{s} - \omega^{2} \mathbf{M}_{s} \right) \mathbf{u} = \mathbf{f} '
+                 r'+ \mathbf{F}(\phi, \eta, \mathbf{u})',
+        symbols=((r'\mathbf{u}', 'displacement of the solid'),
+                 (r'\mathbf{U}_{j}, a_{j}', 'shapes and their amplitudes'),
+                 (r'\mathbf{K}_{s}, \mathbf{M}_{s}', 'stiffness and mass of the solid'),
+                 (r'\mathbf{f}', 'forces of the drives'), (r'\mathbf{F}', 'force of the helium on the solid'),
+                 (r'\phi, \eta', 'as in the set-up'))),)
+
+
 def _response_method(settings_values, context, size, names) -> SolveMethod:
     study = study_values(context.spec, context.registry, context.parameters)
     steps = frequency_sweep_steps(
@@ -488,7 +542,7 @@ def _response_method(settings_values, context, size, names) -> SolveMethod:
                         'The thickness change of a shown frequency is the result you plot; probes record every frequency.',
                         creates=(_VECTORS,))
     return SolveMethod((*_static_steps(size, names, context), *_flow_steps(context), _assemble_step(size),
-                        *_temperature_steps(size), *steps,
+                        *_temperature_steps(size), *_joint_steps(context), *steps,
                         fields),
                        set_up=_set_up(size), **_teaching())
 

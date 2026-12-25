@@ -243,6 +243,9 @@ class SuperfluidFilmBase(PhysicsSolver):
         self.vortex_traps = None               # vortex_traps.VortexTraps of a trap_table feature
         self.optomechanical_couplings = []     # filled by a feature of that name; studies and tables read it
         self.solid_name = self.solid_physics = None      # solid whose vibrations move the wall (follow_solid), its solver
+        self._physics = {}                     # the live physics by name (follow_solid)
+        self.driven_wall = self._driven_solid = None     # driven_wall.DrivenWall of a frequency response with it
+        self.response_tensors = []             # driven_wall.ResponseTensor of the features of that name
         self.solid_modes = self.wall_motion = None       # wall_motion.SolidModes of this study, WallMotion of the present film
         self.film_heat = None                  # thermal.FilmHeatModel, set by definition_thermal before the features
         self.evaporation = None                # evaporation.FilmEvaporation of a coupled heat physics
@@ -1087,18 +1090,16 @@ class SuperfluidFilmBase(PhysicsSolver):
             contributor(self, film)
         return film
 
-    def follow_solid(self, physics_name) -> None:
-        """The film lies on the vibrating solid of that mechanics physics (coupling solid_superfluid_motion)."""
+    def follow_solid(self, physics_name, physics=None) -> None:
+        """The film lies on the vibrating solid of that mechanics physics (coupling solid_superfluid_motion); physics:
+        the live {name: solver} of the simulation, read by a frequency response."""
         if self.solid_name is not None:
             raise ValueError(f"{self.label}: the film moves with '{self.solid_name}' already; one solid physics must hold all "
                              'bodies that vibrate under one film')
-        self.solid_name = physics_name
+        self.solid_name, self._physics = physics_name, {} if physics is None else physics
 
-    def join_modes(self, physics_by_name) -> list:
-        """model.solver_hooks.JointModeSolver: take the solved modes of the solid as unknowns of the next eigen solve."""
-        if self.solid_name is None:
-            return []
-        from .wall_motion import solid_modes
+    def _checked_solid(self, physics_by_name):
+        """The solver of the solid the film follows, on the same mesh and of the same symmetry."""
         solid = physics_by_name[self.solid_name]
         if solid.system.mesh is not self.static_space.mesh:
             raise ValueError(f"{self.label}: the film and the solid '{self.solid_name}' must share one mesh")
@@ -1106,6 +1107,15 @@ class SuperfluidFilmBase(PhysicsSolver):
         if order != self.azimuthal_order or getattr(solid, 'axisymmetric', False) != getattr(self, 'axisymmetric', False):
             raise ValueError(f"{self.label}: the solid '{self.solid_name}' vibrates with another symmetry or azimuthal order "
                              f'({order}) than the waves of the film ({self.azimuthal_order})')
+        return solid
+
+    def join_modes(self, physics_by_name) -> list:
+        """model.solver_hooks.JointModeSolver: take the solved modes of the solid as unknowns of the next eigen
+        solve."""
+        if self.solid_name is None:
+            return []
+        from .wall_motion import solid_modes
+        solid = self._checked_solid(physics_by_name)
         self.solid_physics, self.solid_modes = solid, solid_modes(solid, self.solid_name)
         self._film = self.wall_motion = None
         self.eigen_solve = self.selected_resonance = None
@@ -1132,7 +1142,7 @@ class SuperfluidFilmBase(PhysicsSolver):
         from .wall_motion import WallMotion
         if self.solid_modes is None:
             raise ValueError(f"{self.label}: the modes of the solid '{self.solid_name}' are not solved: only the eigenfrequency, "
-                             'optomechanics and quantum_noise studies join them to the film')
+                             'frequency_response, optomechanics and quantum_noise studies join them to the film')
         bulk = None if self.filled is None else self.filled.bulk
         if bulk is not None and self.bulk_fraction < SUPERFLUID_BULK:
             raise ValueError(f'{self.label}: {100.0 * (1.0 - self.bulk_fraction):.2g} % of the helium in filled volumes is normal: '
@@ -1140,8 +1150,11 @@ class SuperfluidFilmBase(PhysicsSolver):
         known = self.wall_motion                       # own_frequencies builds many films on one space
         if known is None or known.space is not self.space or known.modes is not self.solid_modes or known.bulk is not bulk:
             self.wall_motion = WallMotion(self.space, self.solid_modes, bulk, self.mirror_axes)
-        up = self._height(np.eye(self.space.dof_points.shape[1]))              # derivative of the height along each axis
-        film.add_wall_motion(self.wall_motion.wall(film, self.gravity * np.asarray(up)))
+        film.add_wall_motion(self.wall_motion.wall(film, self.gravity_vector()))
+
+    def gravity_vector(self) -> np.ndarray:
+        """(components,) g [m/s^2] against the weight along each axis of the drawing."""
+        return self.gravity * np.asarray(self._height(np.eye(self.space.dof_points.shape[1])))
 
     @property
     def bulk_fraction(self) -> float:
@@ -1264,36 +1277,67 @@ class SuperfluidFilmBase(PhysicsSolver):
                             resonance.mode.extra.get('temperature'), resonance.mode.extra.get('bulk')))
 
     def reset_frequency_response(self) -> None:
-        """Forget the records of an earlier sweep."""
-        for record in self.records:
+        """Forget the records of an earlier sweep; a film on a vibrating solid is driven together with it from now
+        on."""
+        for record in (*self.records, *self.response_tensors):
             record.reset()
         self.eigen_solve = self.selected_resonance = self.response = None
+        if self.driven_wall is not None:
+            self.driven_wall.release()
+        self.driven_wall = self._driven_solid = None
+        if self.solid_name is not None:
+            self._driven_solid = self._checked_solid(self._physics)
+            self._driven_solid.harmonic_coupling = None
+
+    def plan_frequency_response(self, frequencies, options) -> None:
+        """model.solver_hooks.ReducedSweepSolver: the frequencies [Hz] to come (every one is solved and shown)."""
+        if options['method'] != 'direct':
+            raise ValueError(f"{self.label}: only sweep_method 'direct' solves a film")
+        if self._driven_solid is not None:
+            from .driven_wall import DrivenWall
+            self.driven_wall = DrivenWall(self, self._driven_solid, frequencies)
+            self._driven_solid.harmonic_coupling = self.driven_wall
+
+    def publish_frequency_response(self) -> None:
+        """Every solve shows its fields already."""
+
+    def drive_sources(self, film, omega) -> tuple:
+        """({equation: load}, force on the wall (n_dofs, 3) or None) of all registered drives (LinearFilm.wall: they
+        push it too, key 'wall')."""
+        sources = {}
+        for contributor in self._drives.values():
+            for equation, load in contributor(self, film, omega).items():
+                sources[equation] = sources[equation] + load if equation in sources else np.asarray(load)
+        return sources, sources.pop('wall', None)
 
     def solve_frequency_response(self, frequency) -> None:
-        """Driven response at a frequency [Hz] > 0 to every registered drive."""
-        if not self._drives:
+        """Driven response at a frequency [Hz] > 0 to every registered drive, on a vibrating solid
+        (plan_frequency_response) also to those of the solid and jointly with it."""
+        joint = self.driven_wall
+        if joint is None and self.solid_name is not None:
+            raise ValueError(f'{self.label}: plan_frequency_response comes before a driven solve on a vibrating solid')
+        if joint is None and not self._drives:
             raise ValueError(f'{self.label}: nothing drives the film (add a pressure_drive or another drive feature)')
         omega = 2.0 * math.pi * float(frequency)
         if self.film_heat is not None and self.film_heat.at_frequency(omega):      # a term that depends on omega
             if self._driven is not None:
                 self._driven.release()
             self._film = self._driven = None
+        self.response = None                   # a refused one is never shown
+        if joint is not None:
+            response = joint.film_response(omega)
         film = self.film
-        text = self._compression_text(float(frequency))
+        text = self._compression_text(float(frequency)) or ('' if joint is None else self._driven_sound_text(omega))
         if text:
             self.warn_once('compressible', text)
-        if self._driven is None:
-            self._driven = DrivenFilm(film, self.linear_solver)
-        sources = {}
-        for contributor in self._drives.values():
-            for equation, load in contributor(self, film, omega).items():
-                sources[equation] = sources[equation] + load if equation in sources else np.asarray(load)
-        self.response = None                   # a refused one is never shown
-        response = self._driven.solve(omega, sources)
+        if joint is None:
+            if self._driven is None:
+                self._driven = DrivenFilm(film, self.linear_solver)
+            response = self._driven.solve(omega, self.drive_sources(film, omega)[0])
         self.counters['driven_solves'] += 1
         if self._resolution_text(frequency):
             text = self._resolution_text(frequency, response)
-            if self.elements_per_wavelength(frequency, response) < LOST_ELEMENTS:
+            if joint is None and self.elements_per_wavelength(frequency, response) < LOST_ELEMENTS:
                 raise ValueError(f'{self.label}: {text}')
             if text:
                 self.warn_once('resolution', text)
@@ -1341,6 +1385,19 @@ class SuperfluidFilmBase(PhysicsSolver):
         return quality
 
     # ---- shown fields ----
+    def _driven_sound_text(self, omega) -> str:
+        """'' while sound crosses the film fast enough to go with a driven solid (wall_motion.compression_texts)."""
+        from .wall_motion import WARN_COMPRESSION
+        ratio = omega * self.profile.maximum / FIRST_SOUND_SPEED
+        if ratio <= WARN_COMPRESSION:
+            return ''
+        text = (f'at {omega / (2.0 * math.pi):.6g} Hz the film ({self.profile.maximum:.3g} m) on the solid is not '
+                f'incompressible: omega h / c1 = {ratio:.2g} (c1 = {FIRST_SOUND_SPEED:g} m/s)')
+        if ratio > 1.0:
+            raise ValueError(f'{self.label}: {text}. The model does not hold above 1: use a thinner film or a lower '
+                             'frequency')
+        return f'{text}, relative error of its mass about {ratio ** 2:.1g}'
+
     def show(self, wave) -> None:
         """Make a ShownWave (None: no wave) the one the fields show."""
         self.shown = wave

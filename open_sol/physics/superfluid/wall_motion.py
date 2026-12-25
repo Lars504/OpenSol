@@ -66,6 +66,7 @@ class SolidModes:
     shapes: np.ndarray         # (n, components, k), real; outline: (U_r, U_z, U_phi)
     order: int                 # element order of the solid
     elements: np.ndarray = None   # (n_elements,) bool, mesh elements of the solid (None: unknown, not checked)
+    stiffness: np.ndarray = None  # (k, k) of motions that are no modes (driven_wall.py); None: overlap x squares
 
     @property
     def frequencies(self) -> np.ndarray:
@@ -118,13 +119,18 @@ def solid_modes(solver, label) -> SolidModes:
         largest[k] = float(np.linalg.norm(shape, axis=1).max())
         squares[k] = (resonance.omega + 2j * math.pi * resonance.frequency_imag) ** 2
     overlap = _overlap(products.T @ (mass @ products) * (2.0 if order else 1.0), squares, label)
-    elements = solid = np.asarray(data['solid'], dtype=bool)
-    if hasattr(dofs, 'elements'):                          # a map of triangles may cover a part of the mesh
-        elements = elements[dofs.elements]
-    used = np.unique(dofs.element_dofs[elements])
-    entities = np.asarray(dofs.entity_ids())[used]         # ascending with the dofs (no copies)
+    solid = np.asarray(data['solid'], dtype=bool)
+    used, entities = solid_dofs(dofs, solid)
     return SolidModes(label, np.arange(1, len(resonances) + 1), squares if squares.imag.any() else squares.real, largest,
                       overlap, entities, shapes[used], dofs.order, solid)
+
+
+def solid_dofs(dofs, solid) -> tuple:
+    """(dofs of the elements `solid` (n_elements,) bool, their mesh entities), both ascending (a map without copies)."""
+    if hasattr(dofs, 'elements'):                          # a map of triangles may cover a part of the mesh
+        solid = solid[dofs.elements]
+    used = np.unique(dofs.element_dofs[solid])
+    return used, np.asarray(dofs.entity_ids())[used]
 
 
 def _real_shape(shape, what) -> np.ndarray:
@@ -187,7 +193,9 @@ class WallMotion:
 
     def wall(self, film, gravity=None) -> MovingWall:
         """MovingWall of a LinearFilm on the space; gravity [m/s^2]: (components,) vector against the weight, None: 0."""
-        stiffness = 0.5 * (self.modes.overlap * self.modes.squares + (self.modes.overlap * self.modes.squares).T)
+        stiffness = self.modes.stiffness
+        if stiffness is None:
+            stiffness = 0.5 * (self.modes.overlap * self.modes.squares + (self.modes.overlap * self.modes.squares).T)
         return moving_wall(film, self.shapes, self.modes.overlap, stiffness, gravity=gravity,
                            bulk=None if self.bulk is None else (self.bulk, *self.bulk_shapes))
 
