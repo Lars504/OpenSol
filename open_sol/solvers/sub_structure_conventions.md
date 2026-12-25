@@ -295,8 +295,7 @@ Time recipe:
   physics/em sub file "Stepper precision".
 
 ## Tried and dropped
-Do not rebuild one without an answer to its finding. Code of the first three: tag
-`archive/batched-direct-time-filter-mumps-blr` (first version: `archive/four-new-solvers`).
+Do not rebuild one without an answer to its finding. The code of the first three is not kept.
 - batched_direct (frequency sweeps in cuDSS batches): 1.1-2.2x slower than cudss_mixed per system.
 - time_filter (FDFD resonances from an FDTD run): found 0-3 of 6 resonances on open disks at the cost of the factor. A
   rebuild must refuse gyration_z, which em_fdtd_hz never reads.
