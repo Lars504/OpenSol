@@ -1,0 +1,323 @@
+"""Stages of the quantum_noise study for light that film waves turn around (optomechanical_coupling with scattering
+counter_propagating): the cavity drive with the wave that runs with the laser and the one against it, the spectra
+of the light that leaves in both directions, and the relations between the features."""
+# Physics: open_sol.quantum.counter_propagating (header). The waves come in pairs. Without a flow in the film both
+# have one frequency; with vortices or a persistent current the solved wave (order +2 M, around the axis like light of
+# order M, the way of the laser) is the one with the light, and its coupling gives the partner from the reversed flow
+# (`opposite_waves`). Dispersive waves of the same resonance and the detectors of one driven resonance are refused,
+# not mixed in.
+import math
+
+import numpy as np
+
+from ..core.constants import HBAR
+from ..core.model_check import model_check_of
+from .definition_quantum import (BACKWARD_POWER_PARAM, CAVITY_DRIVE_FEATURE, FEEDBACK_COOLING_FEATURE,
+                                 MECHANICAL_BATH_FEATURE, MODE_SPLITTING_PARAM, OPTICAL_MODE_PARAM,
+                                 QUANTUM_READOUT_FEATURE, SCATTERING_COLUMNS, SCATTERING_SERIES, SCATTERING_WAVE_SERIES,
+                                 SIDEBAND_SERIES, SIDEBAND_SPECTRUM_FEATURE, TRANSDUCER_FEATURE, WAVE_SENSES,
+                                 bath_modes, hz_to_rad, mode_series_name, rad_to_hz)
+from .schema import Issue, feature_path
+from .study import LogEvent
+
+COUNTER_PROPAGATING = 'counter_propagating'       # = physics.superfluid.optomechanics (this layer stays below physics)
+SCATTERING_DRIVE_ONLY = (BACKWARD_POWER_PARAM, MODE_SPLITTING_PARAM)
+_ONE_RESONANCE_FEATURES = (QUANTUM_READOUT_FEATURE, FEEDBACK_COOLING_FEATURE, TRANSDUCER_FEATURE)
+_TURNED_SHARE = 0.05         # photons in the sidebands / of the laser above which the pump is no longer constant
+_SEVERAL_STATES = 0.1        # = quantum.counter_propagating.SEVERAL_STATES
+_LOW_SHARE = 0.6             # share of a wave's shape in its partner below which their pairing is a guess
+_LOW_QUALITY = 100.0         # Q of a wave below which a note says that the bath is a rotating-wave one
+
+
+# ---- relations (validation and run) ----
+def mixed_text(film, coupling, other) -> str:
+    return (f"'{film}.{coupling}' turns the driven light around, '{other}' shifts its resonance: the two in one run "
+            'are not modelled. Disable one of the couplings')
+
+
+def scattering_drive_problems(values) -> list:
+    """What a cavity_drive (resolved values) cannot be when its light is turned around."""
+    problems = []
+    if values['input_state'] != 'coherent':
+        problems.append(f"input_state {values['input_state']}: with counter-propagating light only an ideal laser "
+                        '(coherent) is modelled')
+    if values['detuning_reference'] != 'effective':
+        problems.append("detuning_reference bare: the stored light also shifts the resonance through the even change "
+                        'of the film, which waves with crests around the axis do not contain. Use effective: the '
+                        'detuning from the resonance as it is under this light')
+    if values.get(BACKWARD_POWER_PARAM) and values.get(MODE_SPLITTING_PARAM):
+        problems.append(f'{BACKWARD_POWER_PARAM} and {MODE_SPLITTING_PARAM} together: the result depends on the phase '
+                        'between the two light waves and the roughness, which is not known. Set one of them to 0')
+    return problems
+
+
+def unscattered_drive_problems(values) -> list:
+    """Settings of light from both sides on a drive that no wave turns around."""
+    return [f'{name} has an effect only where an optomechanical_coupling of scattering {COUNTER_PROPAGATING} names '
+            'this resonance: set it to 0' for name in SCATTERING_DRIVE_ONLY if values.get(name)]
+
+
+def scattering_relation_issues(enabled, scattering, dispersive, drive, drive_values) -> list:
+    """Errors of a quantum_noise model; enabled, scattering, dispersive: [(physics, feature)] of the enabled features
+    and of the couplings to the driven resonance of either kind; drive: (physics, feature)."""
+    drive_path, issues = feature_path(*drive), []
+    if not scattering:
+        issues += [Issue('error', drive_path, text) for text in unscattered_drive_problems(drive_values)]
+        issues += [Issue('error', feature_path(physics, feature),
+                         f'{SIDEBAND_SPECTRUM_FEATURE} shows the light that waves turn around: it needs an '
+                         f"optomechanical_coupling of scattering {COUNTER_PROPAGATING} to the resonance of the "
+                         f"{CAVITY_DRIVE_FEATURE} '{drive[1].name}'")
+                   for physics, feature in enabled if feature.type == SIDEBAND_SPECTRUM_FEATURE]
+        return issues
+    issues += [Issue('error', feature_path(physics, feature),
+                     mixed_text(scattering[0][0].name, scattering[0][1].name, f'{physics.name}.{feature.name}'))
+               for physics, feature in dispersive]
+    if drive_values:
+        issues += [Issue('error', drive_path, text) for text in scattering_drive_problems(drive_values)]
+    for physics, feature in enabled:
+        if feature.type in _ONE_RESONANCE_FEATURES:
+            issues.append(Issue('error', feature_path(physics, feature), _detector_text(feature.type, scattering[0])))
+        elif feature.type == SIDEBAND_SPECTRUM_FEATURE and physics.name != drive[0].name:
+            issues.append(Issue('error', feature_path(physics, feature), f"the {CAVITY_DRIVE_FEATURE} is on "
+                                                                          f"'{drive[0].name}': put it on that physics"))
+    return issues
+
+
+def standing_text(film, coupling) -> str:
+    return (f"'{film}.{coupling}': film_wave standing: the noise of the light needs the two waves that run around the "
+            'axis one by one (without a flow they are the same motion as the two standing patterns). Set film_wave to '
+            'travelling')
+
+
+def _detector_text(kind, scattering) -> str:
+    physics, feature = scattering
+    return (f"{kind} works on one resonance whose frequency the motion shifts, but '{physics.name}.{feature.name}' "
+            f'turns the light around: use {SIDEBAND_SPECTRUM_FEATURE} for the light that leaves, or disable one of the '
+            'two')
+
+
+# ---- run ----
+def scattering_couplings(run, record) -> dict:
+    """{film: evaluated coupling} of counter-propagating light with the resonance driven by `record`, {} without one;
+    ValueError when a dispersive coupling names the same resonance."""
+    found, dispersive = {}, []
+    for name in run.mechanical:
+        for coupling in getattr(run.solver(name), 'optomechanical_couplings', ()):
+            if (coupling.optical_physics != record.physics or coupling.table is None
+                    or int(coupling.optical_mode) != int(record.values[OPTICAL_MODE_PARAM])):
+                continue
+            if coupling.table.get('dispersive', True):
+                dispersive.append(f'{name}.{coupling.name}')
+            else:
+                found.setdefault(name, coupling)
+    if found and dispersive:
+        name, coupling = next(iter(found.items()))
+        raise ValueError(mixed_text(name, coupling.name, dispersive[0]))
+    return found
+
+
+def _running_waves(run, record, couplings) -> tuple:
+    """([quantum_seam.RunningWaveData]: the bathed waves of every film, each with the light, then against it, notes)."""
+    from .quantum_seam import RunningWaveData
+    label = f"{CAVITY_DRIVE_FEATURE} '{record.feature}'"
+    baths = [bath for bath in run.records_of(MECHANICAL_BATH_FEATURE) if bath.physics in couplings]
+    missing = [name for name in couplings if name not in {bath.physics for bath in baths}]
+    if missing:
+        raise ValueError(f"{label}: {', '.join(missing)} scatter(s) the driven resonance of '{record.physics}' but "
+                         f'have no {MECHANICAL_BATH_FEATURE} (quality factor and bath temperature of the waves): add '
+                         'one')
+    waves, notes = [], []
+    partners = {name: coupling.opposite_waves(run.solver(record.physics), run.solver(name))
+                for name, coupling in couplings.items()}
+    for bathed in bath_modes(run.session, baths, {name: coupling.name for name, coupling in couplings.items()}):
+        name, number = bathed['physics'], bathed['mode']
+        table = couplings[name].table
+        rate = float(table['rows'][number - 1][table['columns'].index('counter_propagating_rate')])
+        partner = partners[name][number - 1]
+        # a wave's own damping differs with its sense, a typed quality factor holds for both
+        damped = dict(bathed['sources'])['quality_factor'] == 'damped'
+        quality = partner['quality'] if damped else bathed['quality_factor']
+        if not (math.isfinite(quality) and quality > 0.0):
+            raise ValueError(f"{label}: the wave of '{name}' that runs against wave {number} has no quality factor > 0 "
+                             f'({quality!r})')
+        if partner['share'] < _LOW_SHARE:
+            notes.append(f"the flow gives wave {number} of '{name}' and the one that runs the other way different "
+                         f"shapes ({partner['share']:.0%} in common): which waves are listed side by side is a guess, "
+                         'the light sees all of them')
+        if min(quality, bathed['quality_factor']) < _LOW_QUALITY:
+            notes.append(f"wave {number} of '{name}' is so strongly damped (Q = "
+                         f"{min(quality, bathed['quality_factor']):.3g}) "
+                         'that the bath of a slowly decaying wave used here is good only to about 1 / Q')
+        for with_light, omega, own, scatter in (
+                (True, bathed['omega'], bathed['quality_factor'], rate),
+                (False, hz_to_rad(partner['frequency']), quality, partner['rate'])):
+            waves.append(RunningWaveData(name, number, with_light, omega, own, hz_to_rad(scatter),
+                                         bathed['bath_temperature']))
+    return waves, notes
+
+
+def _sense(wave) -> str:
+    return WAVE_SENSES[0] if wave.with_light else WAVE_SENSES[1]
+
+
+def _wave_text(wave) -> str:
+    return f"wave {wave.mode} of '{wave.physics}' running {_sense(wave)} the light"
+
+
+def solve_scattering_drive(run, record, optical, couplings, detunings_of) -> None:
+    """The cavity drive stage for light that `couplings` (scattering_couplings) turn around: fills the 'xy' result, the
+    SCATTERING_COLUMNS of the baths, run.drive and the summary 'drive'. detunings_of(waves) -> detunings [rad/s], the
+    main one first."""
+    from .quantum_seam import ScatteringDriveData, scattering
+    label, values = f"{CAVITY_DRIVE_FEATURE} '{record.feature}'", record.values
+    problems = scattering_drive_problems(values)
+    others = [other for kind in _ONE_RESONANCE_FEATURES for other in run.records_of(kind)]
+    if others:
+        problems.append(f"{others[0].kind} '{others[0].feature}' works on one resonance whose frequency the "
+                        'motion shifts')
+    if problems:
+        raise ValueError(f"{label}: {'; '.join(problems)}")
+    waves, notes = _running_waves(run, record, couplings)
+    detunings = detunings_of(waves)
+    drive = ScatteringDriveData(float(values['power']), detunings, float(values.get(BACKWARD_POWER_PARAM) or 0.0),
+                                hz_to_rad(values.get(MODE_SPLITTING_PARAM) or 0.0))
+    numbers = scattering(optical, waves, drive, model_check_of(run.session.domain))
+    threshold = float(numbers['threshold_power'][0])
+    if np.isnan(numbers['occupation'][0]).any():
+        first = waves[int(np.argmin(numbers['optical_damping'][0] + np.array([wave.omega / wave.quality_factor
+                                                                              for wave in waves])))]
+        raise ValueError(f"{label}: {values['power']:.4g} W is above the threshold of {threshold:.4g} W at a detuning "
+                         f'of {rad_to_hz(detunings[0]):.4g} Hz: the light makes {_wave_text(first)} grow by itself '
+                         '(Brillouin lasing), where the linear theory of this study ends. Lower the power below the '
+                         'threshold')
+    run.drive = {'record': record, 'optical': optical, 'waves': waves, 'scattering': drive}
+    order = np.argsort(detunings, kind='stable')
+    series = {'photon_number': numbers['photon_number'][order], 'detuning_effective': rad_to_hz(detunings[order])}
+    units = {'photon_number': '1', 'detuning_effective': 'Hz', **dict(SCATTERING_SERIES)}
+    series.update({name: numbers[name][order] for name, _ in SCATTERING_SERIES})
+    for column, wave in enumerate(waves):
+        for name, unit in SCATTERING_WAVE_SERIES:
+            key = mode_series_name(f'{name}_{_sense(wave)}', wave.physics, wave.mode)
+            data = numbers[name][order, column]
+            series[key], units[key] = (rad_to_hz(data) if unit == 'Hz' else data), unit
+    above = np.isnan(numbers['occupation']).any(axis=1)
+    if above.any():
+        notes.append(f'above the threshold at {int(above.sum())} of {len(detunings)} detunings (threshold_power): a '
+                     'wave grows by itself there, no occupations and sidebands are given')
+    turned, grating = float(numbers['turned_share'][0]), float(numbers['grating_shift'][0])
+    if turned > _TURNED_SHARE:
+        notes.append(f'the sidebands hold {turned:.1%} of the light in the resonator: the laser light is taken as '
+                     'constant, so rates and occupations are good to about that share')
+    if grating > _SEVERAL_STATES:
+        notes.append(f'light from both sides presses a resting grating into the film that shifts the resonance by '
+                     f'{grating:.2g} linewidths: other steady states may exist, this is the one that grows from low '
+                     'power')
+    if math.isnan(threshold):
+        notes.append('threshold_power not found: no steady state leads up to it')
+    record.result = {
+        'kind': 'xy', 'x': rad_to_hz(detunings[order]), 'x_label': 'Detuning', 'x_unit': 'Hz', 'y_label': 'Drive',
+        'series': series, 'series_units': units, 'main_detuning': rad_to_hz(detunings[0]),
+        'frequency': rad_to_hz(optical.omega), 'linewidth': rad_to_hz(optical.kappa),
+        'external_linewidth': rad_to_hz(optical.kappa_external),
+        'escape_efficiency': optical.kappa_external / optical.kappa,
+        'power': drive.power, BACKWARD_POWER_PARAM: drive.backward_power,
+        MODE_SPLITTING_PARAM: rad_to_hz(drive.mode_splitting), 'port': optical.port,
+        'detuning_reference': values['detuning_reference'], 'detuning_unit': values['detuning_unit'],
+        'input_state': values['input_state'], 'sources': [list(item) for item in optical.sources],
+        'scattering': COUNTER_PROPAGATING, 'main_threshold_power': threshold,
+        'mechanical_modes': [{'physics': wave.physics, 'mode': wave.mode, 'wave': _sense(wave),
+                              'frequency': rad_to_hz(wave.omega), 'scattering_rate': rad_to_hz(wave.rate),
+                              'quality_factor': wave.quality_factor} for wave in waves],
+        'uncertainty_margin': float(numbers['uncertainty_margin']),
+        'commutator_residual': float(numbers['commutator_residual']), 'notes': notes}
+    _bath_columns(run, waves, numbers, notes)
+    run.summary['drive'] = {
+        'feature': record.feature, 'physics': record.physics, 'optical_mode': optical.mode,
+        'frequency': rad_to_hz(optical.omega), 'linewidth': rad_to_hz(optical.kappa),
+        'external_linewidth': rad_to_hz(optical.kappa_external), 'power': drive.power,
+        'main_detuning': rad_to_hz(detunings[0]), 'photon_number': float(numbers['photon_number'][0]),
+        'scattering': COUNTER_PROPAGATING, 'threshold_power': threshold,
+        'modes': [{'physics': wave.physics, 'mode': wave.mode, 'wave': _sense(wave),
+                   'optical_damping': rad_to_hz(numbers['optical_damping'][0, column]),
+                   'occupation': float(numbers['occupation'][0, column])} for column, wave in enumerate(waves)]}
+    run.emit(LogEvent('info', f"{record.physics}: {label}: resonance {optical.mode}, kappa / 2 pi = "
+                              f'{rad_to_hz(optical.kappa):.4g} Hz, P = {drive.power:.4g} W (threshold {threshold:.4g} '
+                              f"W) at Delta / 2 pi = {rad_to_hz(detunings[0]):.4g} Hz: n_cav = "
+                              f"{numbers['photon_number'][0]:.4g}"
+                              + ''.join(f'; {_wave_text(wave)}: optical damping '
+                                        f"{rad_to_hz(numbers['optical_damping'][0, column]):.4g} Hz, n = "
+                                        f"{numbers['occupation'][0, column]:.4g}"
+                                        for column, wave in enumerate(waves))))
+    for note in notes:
+        run.emit(LogEvent('warning', f'{record.physics}: {label}: {note}'))
+
+
+def _bath_columns(run, waves, numbers, notes) -> None:
+    """Append SCATTERING_COLUMNS at the main detuning to the bath tables (nan: scatters no driven light)."""
+    place = {(wave.physics, wave.mode, _sense(wave)): column for column, wave in enumerate(waves)}
+    for bath in run.records_of(MECHANICAL_BATH_FEATURE):
+        table = bath.result
+        table['columns'] = [*table['columns'], *(name for name, _ in SCATTERING_COLUMNS)]
+        table['units'] = [*table['units'], *(unit for _, unit in SCATTERING_COLUMNS)]
+        table['notes'] = [*table.get('notes', ()), *notes]
+        for row in table['rows']:
+            for sense in WAVE_SENSES:
+                column = place.get((bath.physics, int(row[0]), sense))
+                if column is None:
+                    row.extend([math.nan] * (len(SCATTERING_COLUMNS) // 2))
+                    continue
+                wave = waves[column]
+                row.extend([rad_to_hz(wave.omega), wave.quality_factor, rad_to_hz(wave.rate)])
+                row.extend(rad_to_hz(numbers[name][0, column]) if unit == 'Hz' else float(numbers[name][0, column])
+                           for name, unit in SCATTERING_WAVE_SERIES)
+
+
+def solve_sideband_spectrum(run, records) -> None:
+    """Quantum stage of SIDEBAND_SPECTRUM_FEATURE: the light leaving the port both ways at the main detuning."""
+    from .quantum_seam import scattered_spectra
+    entries = []
+    for record in records:
+        run.checkpoint()
+        label = f"{SIDEBAND_SPECTRUM_FEATURE} '{record.feature}'"
+        if run.drive is None or 'scattering' not in run.drive or run.drive['record'].physics != record.physics:
+            raise ValueError(f"{label}: no {CAVITY_DRIVE_FEATURE} on '{record.physics}' whose light waves turn around "
+                             f'(optomechanical_coupling with scattering {COUNTER_PROPAGATING})')
+        optical, drive = run.drive['optical'], run.drive['scattering']
+        listed = bool(run.values.get('frequencies'))
+        numbers = scattered_spectra(optical, run.drive['waves'], drive, run.frequencies, not listed,
+                                    model_check_of(run.session.domain))
+        x, lines = numbers['frequencies'], numbers['lines']
+        photon = HBAR * (optical.omega + float(drive.detunings[0]))
+        shown = ['backward'] + ['forward'] * any(line['direction'] == 'forward' for line in lines)
+        series, units, efficiency = {}, {}, float(record.values['detection_efficiency'])
+        for direction in shown:
+            for side in ('red', 'blue'):
+                flux = numbers['flux'][direction, side]
+                for (ending, unit), data in zip(SIDEBAND_SERIES, (flux, photon * flux, 1.0 + efficiency * flux)):
+                    series[f'{direction}_{side}{ending}'], units[f'{direction}_{side}{ending}'] = data, unit
+        for line in lines:
+            line['height_power'] = photon * line['height']
+        notes, outside = [], sorted({line['distance'] for line in lines if not x[0] <= line['distance'] <= x[-1]})
+        if outside:
+            notes.append(f"sidebands at {', '.join(f'{value:.6g}' for value in outside)} Hz lie outside the analysis "
+                         f'frequencies ({x[0]:.4g} to {x[-1]:.4g} Hz) and are not in the curves')
+        if len(shown) == 1:
+            notes.append('the light that goes on carries only the shot noise of the laser: with light from one side '
+                         'and no splitting the waves add no sideband to it')
+        record.result = {
+            'kind': 'xy', 'x': x, 'x_label': 'Distance from the laser', 'x_unit': 'Hz',
+            'y_label': 'Light in the sidebands',
+            'series': series, 'series_units': units, 'log_x': False, 'log_y': True, 'sidebands': lines,
+            'detection_efficiency': efficiency, 'port': optical.port, 'detuning': rad_to_hz(drive.detunings[0]),
+            'photon_number': numbers['photon_number'], 'uncertainty_margin': float(numbers['uncertainty_margin']),
+            'commutator_residual': float(numbers['commutator_residual']),
+            'output_commutator_error': float(numbers['output_commutator_error']), 'notes': notes}
+        back = [line for line in lines if line['direction'] == 'backward']
+        entries.append({'feature': record.feature, 'sidebands': lines})
+        run.emit(LogEvent('info', f"{record.physics}: {label}: backwards " + '; '.join(
+            f"{line['side']} sideband at {line['distance']:.6g} Hz, {line['rate']:.4g} photons / s, "
+            f"{line['height']:.4g} photons / s / Hz" for line in back)))
+        for note in notes:
+            level = 'warning' if outside and note is notes[0] else 'info'
+            run.emit(LogEvent(level, f'{record.physics}: {label}: {note}'))
+    run.summary['sidebands'] = entries

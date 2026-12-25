@@ -1024,7 +1024,7 @@ class FilmVortices:
                              f'opposite senses ({tangled} left out)')
         return sorted(pairs, key=lambda pair: pair[0])
 
-    def _reversed_modes(self, count) -> tuple:
+    def reversed_modes(self, count) -> tuple:
         """Modes of the film with every flow turned around: those of order -m in the present flow, each solved like its
         partner (solver.solve_eigenfrequencies): with the terms of the film at its own frequency."""
         solver, heat = self.solver, self.solver.film_heat
@@ -1036,6 +1036,29 @@ class FilmVortices:
                 return modes if heat is None else heat.own_frequencies(solver, modes)
         finally:
             self._sense = 1.0
+
+    def opposite_waves(self, eigen_solve) -> list:
+        """Outline: (FilmMode, share) per resonance of the film with this flow: the wave of order -m, which runs around
+        the other way, and how much of its energy has the shape of the resonance (1: the flow leaves the shapes
+        alone)."""
+        from scipy.optimize import linear_sum_assignment
+        found, solved = self.reversed_modes(len(eigen_solve.modes) + EXTRA_MODES), eigen_solve.modes
+        if len(found) < len(solved):
+            raise ValueError(f'{self.label}: {len(solved)} waves run with the flow, '
+                             f'but only {len(found)} against it were found')
+        rest = self.solver.new_film(terms=False)
+        (phi, eta), (phi_back, eta_back) = (
+            [np.stack(parts, axis=1) for parts in zip(*(self._halves(mode) for mode in modes))]
+            for modes in (solved, found))
+        images = self._stiffness_images(rest, phi_back, eta_back)
+        overlap = phi.conj().T @ images[0] + eta.conj().T @ images[1]
+
+        def norms(phi, eta, images):
+            return np.sqrt([(np.vdot(phi[:, k], images[0][:, k]) + np.vdot(eta[:, k], images[1][:, k])).real
+                            for k in range(eta.shape[1])])
+        shares = np.abs(overlap / norms(phi, eta, self._stiffness_images(rest, phi, eta))[:, None]
+                        / norms(phi_back, eta_back, images)) ** 2
+        return [(found[there], float(shares[here, there])) for here, there in zip(*linear_sum_assignment(-shares))]
 
     def _ring_rows(self, eigen_solve, rest, modes, weights, energies, sources, parts, total) -> tuple:
         """Splitting on an outline: +m against -m, which is +m in the opposite flow; modes: those at rest. On a
@@ -1052,7 +1075,7 @@ class FilmVortices:
             table, held = np.abs(shares @ states.conj()) ** 2, (np.abs(shares) ** 2).sum(axis=1)
             best = table.argmax(axis=0)
             return [int(index) if table[index, k] >= MATCH_WEIGHT else None for k, index in enumerate(best)], held[best]
-        solved, reverse = eigen_solve.modes, self._reversed_modes(len(omega))
+        solved, reverse = eigen_solve.modes, self.reversed_modes(len(omega))
         (same, held), (other, held_back) = matched(solved, along), matched(reverse, against)
         rows, alone = [], (np.abs(np.diag(along)) == 1.0)
         for number, (mode, frequency) in enumerate(zip(modes, omega / (2.0 * math.pi))):

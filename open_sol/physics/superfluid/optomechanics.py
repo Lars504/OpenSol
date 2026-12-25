@@ -367,8 +367,8 @@ def relative_splitting(film, mode) -> float:
 class FilmOptomechanicalCoupling:
     """Runtime of an optomechanical_coupling feature on a film: its settings and the table of the last evaluate. The
     studies read name, optical_physics, optical_mode, axial_wavenumber, evaluate, messages, mode_messages, table,
-    quality_factor (Q of waves the film model leaves undamped; None) and quality_from (always None: a film has no
-    thermoelastic feature)."""
+    opposite_waves (quantum_noise with counter-propagating light), quality_factor (Q of waves the film model leaves
+    undamped; None) and quality_from (always None: a film has no thermoelastic feature)."""
     quality_from = None
 
     def __init__(self, name, optical_physics, optical_mode, *, eps_helium, eps_ambient=None, scattering=FORWARD,
@@ -534,6 +534,38 @@ class FilmOptomechanicalCoupling:
         table['notes'] = [text for _, text in (*self.mode_messages, *self.messages)]
         self.table = table
         return table
+
+    def opposite_waves(self, optical, solver) -> list:
+        """Counter-propagating table, one dict per row for the partner of that wave that runs around the axis the other
+        way (order -m: the wave of the reversed flow): 'frequency' [Hz], 'rate' [Hz] as RATE_COLUMN, 'quality', and
+        'share' of its energy in the shape of the wave. Without a flow the numbers of the row itself. One more eigen
+        solve with a flow."""
+        if self.scattering != COUNTER_PROPAGATING or self.film_wave != 'travelling':
+            raise ValueError(f'{self.label}: single running waves need scattering {COUNTER_PROPAGATING} and film_wave '
+                             f'travelling (now {self.scattering}, {self.film_wave})')
+        if self.table is None or solver.eigen_solve is None:
+            raise ValueError(f'{self.label}: not evaluated yet')
+        place = {name: self.table['columns'].index(name) for name in ('frequency', RATE_COLUMN, 'mechanical_quality')}
+        if solver.film.flow is None:
+            return [{'frequency': row[place['frequency']], 'rate': row[place[RATE_COLUMN]],
+                     'quality': row[place['mechanical_quality']], 'share': 1.0} for row in self.table['rows']]
+        found = solver.vortices.opposite_waves(solver.eigen_solve)
+        samples = film_samples(solver, optical, self.optical_mode, self.eps_helium, self.eps_ambient,
+                               self.optical_normalisation)
+        shapes = np.stack([mode.eta for mode, _ in found], axis=1)
+        amplitudes = self._amplitudes(samples, _on_samples(solver, samples, shapes), not samples.is_open)
+        held = solver.corner_helium()
+        if held is not None:
+            corners = _CornerLight(held, optical, self.optical_mode, samples)
+            amplitudes = amplitudes + self._corner_amplitudes(corners, corners.changes([mode for mode, _ in found]),
+                                                              not samples.is_open)
+        result = []
+        for (mode, share), (coupling, _) in zip(found, amplitudes):
+            mass = mode.effective_mass(1.0) * solver.mirror_factor
+            rate = float(counter_propagating_vacuum_rate(abs(coupling), mass, mode.omega.real, self.film_wave))
+            result.append({'frequency': mode.frequency, 'rate': rate / _TWO_PI,
+                           'quality': self._quality(SimpleNamespace(q_factor=mode.q_factor)), 'share': share})
+        return result
 
     def _edge_messages(self, solver, edges, motion, pulls, errors, layer) -> list:
         """EdgeErrors.messages on the wave with the largest of `errors` (-1: a wave that hardly couples) and on the

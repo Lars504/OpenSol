@@ -313,6 +313,14 @@ def _check_quantum_transducer(results_by_name):
     return checks.result()
 
 
+def _check_quantum_counter_propagating(results_by_name):
+    """quantum.selftests_counter_propagating (its own module; quantum imports no model)."""
+    from ..quantum.selftests_counter_propagating import check_quantum_counter_propagating
+    checks = SubChecks()
+    check_quantum_counter_propagating(checks.add)
+    return checks.result()
+
+
 def _check_soft_limits(results_by_name):
     """Param soft range (validation text, builder range check at both levels) and the runner's long steps."""
     from ..core.model_check import ERROR, WARNING, ModelCheck
@@ -874,6 +882,19 @@ ANALYTIC_SELFTEST_CASES = (
                     'number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_quantum_transducer,
+        max_wall_time=10.0),
+    SelfTestCase(
+        name='quantum_counter_propagating',
+        label='Quantum noise: light scattered backwards by running sound waves',
+        description='CPU checks of quantum.counter_propagating (no model run): a wave with and one against the light, '
+                    'of two frequencies, with light from one side, from both sides and on a split resonance, against '
+                    'the operator equations written out in the test (quanta, light out, 1e-6), commutators (1e-9), '
+                    'the threshold bracketed; closed forms for kappa / Omega = 100 and 0.1 (damping, quanta, height '
+                    'of the lines, threshold, 2e-3); one quantum per photon below the laser frequency, area of a '
+                    'line, no light from vacuum, thermal quanta without light, equal and opposite effects without a '
+                    'flow; refusals. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_check_quantum_counter_propagating,
         max_wall_time=10.0),
     SelfTestCase(
         name='quantum_squeezing',

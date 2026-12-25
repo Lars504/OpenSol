@@ -43,7 +43,8 @@ from .definition_feature_validation import (_box_issues, _focused_beam_row_messa
                                             _line_issues, _line_material_indices, _line_medium_index,
                                             REFUSED, _selected_shapes, _shape_issues, focused_beam_end_wavelengths,
                                             short_line_messages, upstream_focus_messages, validate_line_feature)
-from .definition_quantum_em import bor_loss_budget_feature, cavity_drive_feature, quantum_readout_feature
+from .definition_quantum_em import (bor_loss_budget_feature, cavity_drive_feature, quantum_readout_feature,
+                                    sideband_spectrum_feature)
 from .definition_sparameters import sparameters_feature
 from .eigenfrequency import resonance_filter_time_item
 from .focused_beam import NORMAL_RANGE
@@ -773,6 +774,7 @@ _FEATURES = (
     bor_loss_budget_feature(),
     cavity_drive_feature('bor'),
     quantum_readout_feature('bor'),
+    sideband_spectrum_feature(),
 )
 
 # ---- type ----

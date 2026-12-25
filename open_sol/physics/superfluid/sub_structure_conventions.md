@@ -74,7 +74,7 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Read the heat terms of a mode through `heat_of(mode)`, not `film.heat`: with a `SolidImpedance` each mode has its
   own film at its own complex omega.
 - A second film with contributors overwrites what `film_heat` keeps for the loss table: build it inside
-  `film_heat.aside()` and pass its modes through `own_frequencies` (as `FilmVortices._reversed_modes`).
+  `film_heat.aside()` and pass its modes through `own_frequencies` (as `FilmVortices.reversed_modes`).
   `solver.new_film(terms=False)` is the film without contributors.
 - Steady evaporation and the waves share one law: `evaporation.py` must keep the small-signal limit of
   `thermal.vapour_exchange` (same K and L*). Change both.
@@ -88,6 +88,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
   to a resonance that was solved with helium_4 there.
 - Counter-propagating light fills its own rate column and the table says 'dispersive' False. Never fill g0 with that
   rate: it is no frequency shift, and `cavity_drive` relies on the mark.
+- Light of order M and the film wave of order 2 M that is solved run around the axis the same way (both
+  exp(-j m phi)). Its partner of order -2 M has no number: `opposite_waves` finds it in the reversed flow, by its shape.
 - The film order is a setting, because mesh, held axis and matrices exist before the light. It is checked against 2
   |M| in validation and again by `axial_wavenumber` between the two solves.
 - The pull converges slowly at sharp edges and the frequencies do not show it: a new result made of the pull at the
@@ -234,7 +236,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Steady evaporation: flow resistance and conduction of the gas, a dry spot above the critical velocity, use in a
   study of waves (stationary only).
 - Light: one solve kept for a sweep of the helium, the film as a layer, light solved again on the deformed film, a
-  drive that sets the photon number of `optical_deformation`, cooling and readout with two counter-propagating waves,
+  drive that sets the photon number of `optical_deformation`, with counter-propagating light in the noise study a
+  standing film wave, waves that shift the same resonance, a noisy laser, quadratures, anything above the threshold,
   `feedback_cooling` of film waves, `quantum_noise` in 3D (em_fdfd_3d has no cavity_drive), an optical solve for
   planar films, the pull per photon against the radius as a table from the axisymmetric type.
 - Light that holds vortices: light that changes in time, its own heat (only through a coupled heat physics), light

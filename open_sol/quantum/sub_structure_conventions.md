@@ -6,9 +6,9 @@ Formulas, noise models and numerical limits are in the module headers.
 ## Units: they differ by module
 - `gaussian`, `feedback`, `measures`: hbar = 1, H and every rate in rad/s. Rates are FWHM energy decay rates, amplitudes
   decay at half. Spectra take analysis frequencies f in Hz.
-- Factories of `optomechanics`, `parametric` and `transducer` take Hz (linewidth = kappa / 2 pi, g0 / 2 pi) and their
-  result dicts report Hz, but the attributes of their objects (`kappa`, `couplings`, `detuning_*`, `gain_rate`) stay in
-  rad/s.
+- Factories of `optomechanics`, `parametric`, `transducer` and `counter_propagating` take Hz (linewidth = kappa / 2 pi,
+  g0 / 2 pi) and their result dicts report Hz, but the attributes of their objects (`kappa`, `couplings`, `detuning_*`,
+  `gain_rate`) stay in rad/s.
 - `levitated`: plain 1/s, as the literature quotes them, but filter bandwidths in rad/s.
 
 ## Signs and angles
@@ -47,6 +47,11 @@ Formulas, noise models and numerical limits are in the module headers.
 - The filter state is scaled to a variance of O(1) (b_f = sqrt(omega_f)): keep that for a new filter, the accuracy of
   the Lyapunov solve depends on it.
 - The detector loss enters as the input '<channel>_detector'.
+
+## Light turned around by running waves (counter_propagating)
+- b and b' are complex amplitudes of waves that run around a ring, not displacements: 'lindblad' baths only, and no
+  formula of `optomechanics` holds (one pump gives each wave one sideband; no sign of the detuning cools both).
+- `LinearModel.output_flux` counts photons (0 for vacuum); `output_spectrum` is symmetrised, 1/2 for vacuum.
 
 ## Transducer (transducer)
 - The vibration baths are 'lindblad' here, so that the output commutators hold; a Brownian bath would break them.

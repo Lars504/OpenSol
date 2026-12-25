@@ -473,6 +473,26 @@ class LinearModel:
         I / 2."""
         return self._spectrum(frequencies, self.output_transfer(frequencies, channels, method), symmetrized, inputs)
 
+    def output_flux(self, frequencies, channel, method='auto'):
+        """Photon flux per Hz (n_f,) [photons / s / Hz] leaving by `channel` at laser + f (f < 0: below it), normally
+        ordered: a_out = sum_k c1 a_k + c2 a_k^dag -> sum_k |c1|^2 <a^dag a> + |c2|^2 (<a^dag a> + 1)
+        + 2 Re(c1^* c2 <a^dag a^dag>), so vacuum gives 0 without a difference of large numbers. Lindblad inputs only."""
+        if any(item.size != 2 or not np.any(item.commutator) for item in self.inputs):
+            raise ValueError('output_flux needs Lindblad channels alone: a Brownian bath has no white commutator (use '
+                             'a rotating-wave bath)')
+        self.check_stable()
+        transfer = self.output_transfer(frequencies, [channel], method)
+        row = (transfer[:, 0, :] + 1j * transfer[:, 1, :]) / math.sqrt(2.0)
+        flux = np.zeros(len(row))
+        for item, block in zip(self.inputs, self._slices):
+            x, p = row[:, block].T
+            kept, turned = (x - 1j * p) / math.sqrt(2.0), (x + 1j * p) / math.sqrt(2.0)
+            v = item.covariance
+            quanta, pairs = 0.5 * (v[0, 0] + v[1, 1] - 1.0), complex(0.5 * (v[0, 0] - v[1, 1]), v[0, 1])
+            flux += (np.abs(kept) ** 2 * quanta + np.abs(turned) ** 2 * (quanta + 1.0)
+                     + 2.0 * (np.conj(kept) * turned * np.conj(pairs)).real)
+        return flux
+
     def homodyne_spectrum(self, frequencies, channel, angle, efficiency=1.0, method='auto'):
         """Detected homodyne noise of output `channel` at quadrature angle [rad] in shot-noise units (vacuum 1),
         efficiency eta: eta 2 u^T S_sym u + 1 - eta; (n_f,) real."""

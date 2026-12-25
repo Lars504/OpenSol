@@ -348,7 +348,8 @@ MECHANICAL_BATH = dataclasses.replace(
                 "Omega / (k_B T)). Result 'table' as for a solid, with extras quality_sources "
                 f"({' / '.join(QUALITY_SOURCES)}) and temperature_sources. {EIGENFREQUENCY_STUDY} and "
                 f'{OPTOMECHANICS_STUDY}: evaluated when the result is read; quantum_noise: by its bath stage (the film needs '
-                'an optomechanical_coupling with scattering forward there), and a cavity_drive appends its cooling columns. '
+                'an optomechanical_coupling there), and a cavity_drive appends its cooling columns, or with scattering '
+                'counter_propagating those of the waves with and against the light. '
                 f'{FEEDBACK_COOLING_FEATURE} of film waves is not offered. On a vibrating solid the resonances are the joint '
                 'modes (without temperature_physics): the solid itself takes no bath.',
     apply=_apply_film_bath)
@@ -383,7 +384,8 @@ _COUPLING = FeatureType(
         f"{', '.join(name for name, _ in FILM_COLUMNS)}. Scattering forward fills g_om and g0 (signed: a thicker film "
         f'lowers the frequency) and single_photon_shift = g0^2 / Omega; counter_propagating fills {RATE_COLUMN} = the rate '
         'g / 2 pi of H = hbar g a+^dagger a- (b + b\'^dagger) + h.c. between the two light waves around the axis (it is no '
-        'frequency shift, so g_om and g0 are NaN and a cavity_drive refuses it). rate_over_linewidth = rate / kappa, '
+        'frequency shift, so g_om and g0 are NaN; a cavity_drive then gives the light both ways around the axis and '
+        'its sidebands). rate_over_linewidth = rate / kappa, '
         'single_photon_cooperativity = 4 rate^2 / (kappa Gamma) (inf without optical or mechanical loss). Masses are of the '
         'whole body (x 2 per mirror plane); at azimuthal order m >= 1 those of the travelling wave. Extras uniform_g_om '
         '[rad/s/m] (the shift per metre of a uniform thickness change, free surfaces of full holes included), '
