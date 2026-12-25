@@ -30,8 +30,8 @@ are in the types' texts, numerics in the headers of `solver.py`, `form_solver.py
   sample.
 - w = 0 in the first step: a jump before it re-maps the initial values.
 - Second-order equations (e_a, utt) raise once the mesh moves.
-- Never read a rate in a weak_boundary term on a moving mesh: it has no mesh-velocity term there. Nothing raises: only a
-  validation warning in coupling/definitions_ale.py tells, and it wrongly says that the run stops.
+- A weak_boundary term that reads a rate is refused once its own boundary moves: the mesh-velocity term needs the
+  normal gradient, which `BoundaryTrace` does not hold.
 
 ## Form types (`forms.py`, `form_solver.py`, `definition_forms.py`)
 - FormPDEPhysics overrides only hooks of the coefficient solver (`_covered_elements`, `_compile_domain`,

@@ -18,6 +18,7 @@ from ...model.expressions import FIELD_COORDINATE_NAMES, TIME_NAMES, compile_exp
 from ...model.schema import (OPTIMIZATION_STUDY, THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param,
                              feature_path, refusal_issue)
 from .definition_contact_layers import follows_temperature
+from .solver_fem import PELTIER_COUPLING
 from .surface_law import surface_law_coupled
 from .thermal_impedance import impedance_network
 from .thermal_network import SourceRegion, ThermalSystem, steady_network
@@ -38,6 +39,12 @@ NONLINEAR_CONSEQUENCE = (
 
 PHASE_REFUSAL = "'{}': a phase change stores latent heat, which no linear network holds"
 PHASE_CONSEQUENCE = 'the latent heat is left out: the curves are those of the material without a phase change'
+
+# Couplings whose heat is proportional to T but enters as a load of the last T (lagged), not in the matrix: the solve
+# loops over them, the network of the matrix would silently be that of the device without them
+LAGGED_TRANSPORT = {
+    PELTIER_COUPLING: ('the Peltier and Thomson heat of the electric current', 'current'),
+    'fluid_heat_convection': ('the heat carried by the flow', 'flow')}   # = coupling.definitions_fluid (not imported)
 
 
 class NetworkMarker:
@@ -84,8 +91,23 @@ def _is_planar(spec, settings) -> bool:
     return not spec.is_3d and not is_axisymmetric(settings if isinstance(settings, dict) else {})
 
 
+def _transport_refusals(spec, physics_name) -> list:
+    """(message, consequence) per enabled coupling of LAGGED_TRANSPORT into this heat physics."""
+    refusals = []
+    for coupling in spec.couplings:
+        if coupling.enabled and coupling.target == physics_name and coupling.type in LAGGED_TRANSPORT:
+            heat, carrier = LAGGED_TRANSPORT[coupling.type]
+            refusals.append((
+                f"a thermal network leaves out {heat} (coupling '{coupling.name}'), which depends on the temperature. "
+                f'Disable the coupling for the network without {carrier}; with it, compare two runs of different '
+                'source power', f'the values are those of the device without {carrier}'))
+    return refusals
+
+
 def apply_network(ctx, solver, feature_spec, values, selection):
     """NetworkMarker with the masks of the physics' heat sources (evaluated at build; the solve is the result's)."""
+    for message, consequence in _transport_refusals(ctx.spec, solver.name):   # a build without validation
+        model_check_of(ctx.domain).refuse(f"'{feature_spec.name}': {message}", consequence)
     physics_spec = ctx.spec.physics_by_name(solver.name)
     regions = []
     for feature in heat_sources(physics_spec):
@@ -186,7 +208,8 @@ def _impedance_result(session, solver, marker, feature_spec, options):
 
 # ---- validation ----
 def validate_network(vctx, physics_spec, feature_spec, values):
-    """One feature of its type per physics, heat sources, a depth in planar models, a linear steady heat equation."""
+    """One feature of its type per physics, heat sources, a depth in planar models, a linear steady heat equation
+    that is all in the matrix."""
     path = feature_path(physics_spec, feature_spec)
     settings = physics_spec.settings if isinstance(physics_spec.settings, dict) else {}
     issues = []
@@ -226,6 +249,8 @@ def validate_network(vctx, physics_spec, feature_spec, values):
     if nonlinear:
         issues.append(refusal_issue(vctx.spec, path, 'a thermal network needs a linear heat model, but '
                                     f"{', '.join(nonlinear)} depend on the temperature", NONLINEAR_CONSEQUENCE))
+    issues += [refusal_issue(vctx.spec, path, message, consequence)
+               for message, consequence in _transport_refusals(vctx.spec, physics_spec.name)]
     return issues
 
 
@@ -296,9 +321,10 @@ _PORTS_TEXT = (
     'waveguide core above which the heater sits). 1 W is spread over a source with the spatial shape of its Q (a '
     'number or a function of t: uniform), and the temperature is read with the same weight (uniform: the mean), so the '
     'matrix is symmetric (reciprocity). Rise = above the held and external temperatures, whatever their values: the '
-    'sources and levels of the solve do not enter. A source and its images behind mirror planes are one port, 1 W in '
-    'all of them together. Point sources and boundary fluxes are no ports. A photonic circuit file reads the '
-    'exported subcircuit under its key thermal_network. ')
+    'sources and levels of the solve do not enter, nor does the change of a coupled source with T (Joule heat with '
+    'sigma of T). A source and its images behind mirror planes are one port, 1 W in all of them together. '
+    'Point sources and boundary fluxes are no ports. A photonic circuit file reads the exported subcircuit under its '
+    'key thermal_network. ')
 
 RESISTANCE_FEATURE_TYPE = FeatureType(
     RESISTANCE_FEATURE, 'Thermal resistance matrix', 'monitor', None, params=(_DEPTH,), result_kind='table',
@@ -312,7 +338,8 @@ RESISTANCE_FEATURE_TYPE = FeatureType(
                 'reciprocity_error (max |R_ij - R_ji| / max R before the symmetrisation; above 1e-3 the result is '
                 'refused). SPICE subcircuit (export_file <feature>.sub, written into the run directory, '
                 f'{EXPORT_CLASH_NOTE}; export_text): pins = the sources, then ref (the surroundings), 1 A = 1 W, 1 V = '
-                '1 K; R_ii in series with one current-controlled source per R_ij. Linear steady heat only.',
+                '1 K; R_ii in series with one current-controlled source per R_ij. Linear steady heat only; a Peltier '
+                'or flow coupling (currents_heat_peltier, fluid_heat_convection) is refused.',
     apply=apply_network, result=_resistance_result, validate=validate_network, grids=_GRIDS)
 
 IMPEDANCE_FEATURE_TYPE = FeatureType(
@@ -346,7 +373,7 @@ IMPEDANCE_FEATURE_TYPE = FeatureType(
                 f'<feature>.sub, written into the run directory, {EXPORT_CLASH_NOTE}; export_text): pins = the '
                 'sources, then ref; 1 A = 1 W, 1 V = 1 K; one source: a chain of parallel R and C, several: one RC '
                 'node per time constant with controlled sources. Constant rho and cp on every conducting '
-                'material; latent heat, k(T), radiation and flow are refused.',
+                'material; latent heat, k(T), radiation, flow and a Peltier coupling are refused.',
     apply=apply_network, result=_impedance_result, validate=_validate_impedance, grids=_GRIDS)
 
 NETWORK_FEATURE_TYPES = (RESISTANCE_FEATURE_TYPE, IMPEDANCE_FEATURE_TYPE)

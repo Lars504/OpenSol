@@ -71,6 +71,26 @@ def _couple_spec(drive):
                         for name, expression in _SCALARS.items()])
 
 
+def _check_network_refusal(checks):
+    """Validation of a thermal network on the driven couple: refused, as the matrix lacks the Peltier heat; accepted
+    without that coupling. No run."""
+    from ..model.schema import get_registry
+    from ..model.validate import validate
+    from ..physics.heat.definition_thermal_network import LAGGED_TRANSPORT
+    registry = get_registry()
+    for coupling_type in LAGGED_TRANSPORT:
+        registry.coupling_type(coupling_type)   # raises for a name that is no coupling type
+    for coupled in (True, False):
+        spec = _couple_spec(_RUNS['driven'])
+        spec.physics[1].features += [FeatureSpec('chip', 'heat_source', ['leg_p'], {'Q': 1.0}),
+                                     FeatureSpec('network', 'thermal_resistance_matrix')]
+        spec.couplings[1].enabled = coupled
+        messages = [issue.message for issue in validate(spec, registry)
+                    if issue.level == 'error' and tuple(issue.path) == ('feature', _HEAT, 'network')]
+        checks.add(f'network_{"refused" if coupled else "accepted"}',
+                   any("coupling 'peltier'" in message for message in messages) if coupled else not messages, messages)
+
+
 def _check(results_by_name):
     """Open: V(x_lo) - V(x_hi) = (S_p - S_n)(T_h - T_c). Driven (R_leg = L / (sigma A), K_leg = k A / L, dT = T_h -
     T_c): Peltier heat (S_p - S_n) T_h I at the hot block, -S_p T_c I at x_lo, S_n T_c I at x_hi; cooling powers Q_c =
@@ -99,6 +119,7 @@ def _check(results_by_name):
     for name, value in expected.items():
         checks.add_relative(f'driven_{name}', driven[name], value, _TOLERANCE)
     checks.add_relative('driven_emf', driven['V'] - current * resistance, emf, _EMF_TOLERANCE)
+    _check_network_refusal(checks)
     return checks.result()
 
 
@@ -116,7 +137,8 @@ THERMOELECTRIC_CASES = (
                      f'{_CURRENT:g} A into x_lo: the Peltier heat (S_p - S_n) T_h I at the block, -S_p T_c I / S_n '
                      'T_c I at the cold ends, the cooling powers |S| T_c I - I^2 R_leg / 2 - K_leg dT, the heat the '
                      f'block takes and the drive voltage I R + EMF ({_TOLERANCE:g}), V - I R against the EMF '
-                     f'({_EMF_TOLERANCE:g}). Exact on linear elements with held junctions on mesh planes up to the '
+                     f'({_EMF_TOLERANCE:g}). A thermal_resistance_matrix on it is refused while the Peltier coupling '
+                     'is on. Exact on linear elements with held junctions on mesh planes up to the '
                      'float32 slots and the loop tolerance.'),
         specs=lambda: {run: _couple_spec(drive) for run, drive in _RUNS.items()}, check=_check),
 )

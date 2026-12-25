@@ -129,8 +129,8 @@ to `solution_state`.
 - K/W needs the device measure: `ring_measure` (elements assemble per radian, tensor cells hold the whole ring) x depth
   (planar only) x 2 per mirror plane. 1 W covers a source and its images.
 - A term of the heat operator that is lagged or nonsymmetric (surface-to-surface radiation, convection) must be refused
-  in `validate_network` and, for scripts, in `_refuse_nonlinear`. Else the network is silently that of another model.
-  The Peltier load is not refused yet: R and Z(t) are then those of the passive body.
+  in `validate_network` and, for scripts, in `_refuse_nonlinear`; a coupling whose heat is proportional to T joins
+  `LAGGED_TRANSPORT` (Peltier, flow). Else the network is silently that of another model.
 - The error of the reduced Z(t) is judged by the change of Z(t) itself, never by the residual or the response at real
   frequencies: those read 1e-8 where Z(t) near the shortest time is off by 1e-4.
 - A new storage term of the heat equation joins `ThermalSystem.capacity` and `_validate_impedance` (latent heat is left
