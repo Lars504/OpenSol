@@ -282,6 +282,7 @@ class Session:
         root.snapshots.clear()   # in place: mesh views share the list
         root.live_selections.clear()
         root.runner.t, root.runner.tick = 0.0, 0
+        root.runner.solved.clear()
         for solver in root.runner.physics.values():
             solver.reset_records()
 

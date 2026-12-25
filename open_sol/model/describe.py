@@ -1783,7 +1783,11 @@ _RESULTS_NOTES = (
         'StudyFinished(summary dict), StudyFailed(message, traceback, out_of_memory, session_live, build_memory). '
         'build_memory: the build ledger record (summary.json failed_build_memory layout) or null.',
         'Results: status, spec, out_dir, session (live only), build_summary, log, is_live; summary() -> dict; '
-        'field_names(), result_names(); convergence() -> copy of the mesh refinement report of a '
+        'field_names(), result_names() (the results result() gives: those this study does not solve for are left out); '
+        'after a run that failed or was stopped, field(), result() and the other readers raise with its first error, '
+        'also (ResultNotSolved) for a physics it had not solved, whose state is only the starting value; what an '
+        'unfinished solve left is returned with one RuntimeWarning; '
+        'convergence() -> copy of the mesh refinement report of a '
         'StudySpec.adaptation run (KeyError without one); parameter_study() -> copy of the report of a '
         'StudySpec.parameter_study run (KeyError without one); surrogate(results=None, **options) -> '
         'Surrogate fitted to its runs (see fit_surrogate); sparameters(physics, feature) -> '

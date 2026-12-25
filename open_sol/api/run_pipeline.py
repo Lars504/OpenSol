@@ -575,10 +575,15 @@ def _run_summary(results, outcome, collector, stack_dft):
         stored_keys = _primary_field_keys(session)
     else:
         stored_keys = []
+    unsolved = {} if session is None else {physics: text for physics in session.physics   # a run that ended early
+                                           if (text := results._unsolved_text(physics))}
+    for text in unsolved.values():   # its zeros are no result
+        collector.add_line('info', f'summary: {text}; its fields and results are left out, derived values are NaN')
+    stored_keys = [key for key in stored_keys if key.partition('.')[0] not in unsolved]
     field_digests = {} if session is None else _field_digests(session, stored_keys, data.fields, collector)
     result_digests = ({} if session is None or build_summary is None
                       else _result_digests(session, build_summary.feature_results, data.results, stack_dft,
-                                           collector))
+                                           collector, unsolved, results._left_out))
     sweep = study.get('sweep')
     if sweep is not None:
         data.sweep_results = list(sweep['results'])
@@ -637,9 +642,9 @@ def _run_summary(results, outcome, collector, stack_dft):
         'traceback': outcome.traceback,
         'memory': _memory_record(build_summary),
         'failed_build_memory': None if collector.build_failure is None else collector.build_failure.build_memory,
-        'derived': dict(study.get('derived', {})),
+        'derived': dict.fromkeys(study.get('derived', {}), math.nan) if unsolved else dict(study.get('derived', {})),
         'derived_reference': dict(study.get('derived_reference', {})),
-        'derived_error': dict(study.get('derived_error', {})),
+        'derived_error': {} if unsolved else dict(study.get('derived_error', {})),
         'curve_error': curve_errors,
         'derived_curves': {} if no_curves else _derived_curve_records(results),
         'conservation': conservation,
@@ -720,14 +725,18 @@ def _digest_failure(collector, what, exc):
     return text
 
 
-def _result_digests(session, feature_results, results, stack_dft, collector):
+def _result_digests(session, feature_results, results, stack_dft, collector, unsolved, left_out):
     """'physics.feature' -> result_digest (or {'kind', 'error'}, logged as a warning; a GPU OOM raises); the host
     result dicts go into results. A result this study does not solve for (ResultNotSolved) is left out with an info
-    line, unless the sweep has told it. dft_fields: stack_dft stacks 'intensity_all' now and takes the maxima from it,
+    line, unless the sweep has told it; so are the results of the `unsolved` physics {name: why}. left_out receives
+    why each key is not in results. dft_fields: stack_dft stacks 'intensity_all' now and takes the maxima from it,
     else fetches them one frequency at a time."""
     digests = {}
     for physics, feature, kind in feature_results:
         key = f'{physics}.{feature}'
+        if physics in unsolved:
+            left_out[key] = unsolved[physics]
+            continue
         try:
             result = results[key] = session.feature_result(physics, feature)
             max_intensity = None
@@ -737,11 +746,14 @@ def _result_digests(session, feature_results, results, stack_dft, collector):
                 max_intensity = _dft_max_intensity(session, physics, feature, len(result['frequency']))
             digests[key] = json_safe(result_digest(result, max_intensity=max_intensity))
         except ResultNotSolved as exc:
+            left_out[key] = str(exc)
             text = not_solved_text(key, exc)
             if not any(text in line for line in collector.lines):
                 collector.add_line('info', f'summary: {text}; it is left out')
         except Exception as exc:   # one failing result must not cost the rest of the report; text only
             digests[key] = {'kind': kind, 'error': _digest_failure(collector, f'result {key}', exc)}
+            if key not in results:
+                left_out[key] = digests[key]['error']
     return digests
 
 

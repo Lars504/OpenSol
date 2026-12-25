@@ -6,6 +6,7 @@ import itertools
 import math
 import shutil
 import time
+import warnings
 import weakref
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -13,6 +14,7 @@ from pathlib import Path
 import numpy as np
 
 from ..core.mirror import mirror_faces, unfold_faces, unfold_field
+from ..core.renderer import primary_field_info
 from ..core.solver_base import ResultNotSolved
 from ..core.wavelengths import wavelength_label
 from ..io.model_io import export_volume
@@ -26,7 +28,7 @@ from ..model.parameter_study import histogram_xy
 from ..model.scene_3d import build_scene, object_cut_targets
 from ..model.schema import get_registry
 from ..model.session import VOLUME_MAX_BYTES, analysis_data, display_data
-from ..model.study import LogEvent, release_session, sweep_value_spec
+from ..model.study import LogEvent, not_solved_text, release_session, sweep_value_spec
 from ..model.study_sectors import ordered_sector_specs
 from ..model.surrogate_study import surrogate_from_report
 from ..viz.common import line_profile
@@ -42,6 +44,7 @@ _BUILD_SEQUENCE = itertools.count(1)   # build order of live Results (leak check
 _LIVE_RESULTS = weakref.WeakSet()      # Results whose GPU session is still open
 _FLUX_FIGURE_SERIES = ('', 'power')    # flux_spectrum curve series drawn on its figure's power panel (as the GUI)
 _DERIVED_SERIES_QUANTITY = 'derived_series:'   # Results.sweep_figure quantity prefix of a derived-series overlay
+_OUTCOME_TEXT_LENGTH = 400              # characters of a run's message that an error of a reader repeats
 
 
 def _scene_figure_jobs(results):
@@ -110,6 +113,8 @@ class Results(ResultsPages):
             summary={}, fields={}, results={}, sweep_results=[], snapshots=[], log_lines=[], spec=spec,
             figure_files=[])                # host cache: what save() writes and a closed Results serves
         self._log_start = time.perf_counter() if log_start is None else log_start
+        self._left_out = {}                 # result key -> why the run summary has no such result (reason text)
+        self._told_unfinished = False       # _check_solved has warned
         self.build_sequence = None
         if session is not None:
             self.build_sequence = next(_BUILD_SEQUENCE)
@@ -146,10 +151,9 @@ class Results(ResultsPages):
         return list(self._data.fields)
 
     def result_names(self) -> list:
-        """'physics.feature' keys: every built result feature while live, else the saved ones."""
-        if self.is_live and self.build_summary is not None:
-            return [f'{physics}.{feature}' for physics, feature, _kind in self.build_summary.feature_results]
-        return list(self._data.results)
+        """'physics.feature' keys that result() gives: while live every built result feature but those the run summary
+        left out (not solved for by this study, or failed: a log line each), else the saved ones."""
+        return list(self._result_kinds())
 
     def field(self, name, physics=None, plane=None, unfold=False, native=False):
         """FieldData on the native window cells (values float32 (nx, ny), x_centers / y_centers float64); name is
@@ -166,6 +170,7 @@ class Results(ResultsPages):
             raise self._field_lookup_error(name, physics, matches)
         key = matches[0]
         field_physics, _, component = key.partition('.')
+        self._check_solved(field_physics)
         if self.is_live:
             field_data = self.session.field(component, physics=field_physics, plane=plane, native=native)
         elif plane is not None:
@@ -193,14 +198,24 @@ class Results(ResultsPages):
     def result(self, physics, feature=None, **options) -> dict:
         """Feature result dict of (physics, feature) or one 'physics.feature' key. Live: Session.feature_result(
         **options); otherwise the saved dict, where only freq_index (dft_fields) is accepted (adds freq_index +
-        intensity like the live call)."""
+        intensity like the live call). ResultNotSolved (live) / KeyError for a result the run does not have; of a run
+        that did not complete they name its first error."""
         physics, feature = _result_key_parts(physics, feature)
+        self._check_solved(physics)
         if self.is_live:
-            return self.session.feature_result(physics, feature, **options)
+            try:
+                return self.session.feature_result(physics, feature, **options)
+            except (RuntimeError, ValueError) as exc:   # 'needs a solve first' alone hides why there was none
+                if not self._outcome_text() or type(exc) not in (ResultNotSolved, RuntimeError, ValueError):
+                    raise
+                raise type(exc)(f'{exc}{self._outcome_text()}') from exc
         key = f'{physics}.{feature}'
         stored = self._data.results.get(key)
         if stored is None:
-            raise KeyError(f"no saved result {key!r}; saved: {', '.join(self._data.results) or 'none'}")
+            swept = any(key in value_results for value_results in self._data.sweep_results)
+            raise KeyError(f"no saved result {key!r}{self._left_out_text(key)}{self._outcome_text()}; saved: "
+                           f"{', '.join(self._data.results) or 'none'}"
+                           + (f'; per sweep value: sweep_result({key!r})' if swept else ''))
         freq_index = options.pop('freq_index', None)
         if options:
             raise ValueError(f'result options {sorted(options)} need a live session; a closed or loaded Results '
@@ -265,7 +280,7 @@ class Results(ResultsPages):
         position (FieldData.plane says where), an int = that stored cut."""
         stored = self._stored_snapshots()
         if not -len(stored) <= index < len(stored):
-            raise IndexError(f'snapshot index {index} out of range for {len(stored)} snapshots')
+            raise IndexError(f'snapshot index {index} out of range for {len(stored)} snapshots{self._outcome_text()}')
         return self._snapshot_entry_field(stored[index], name, physics, plane)
 
     def _snapshot_entry_field(self, snapshot, name, physics, plane):
@@ -280,11 +295,13 @@ class Results(ResultsPages):
         """session.VolumeData (values float32 (wx, wy, wz), x / y / z cell centres) of a 3D field on the window cells,
         name as in field(); live Results only, ValueError above max_bytes of host values (default 1 GiB)."""
         if not self.is_live:
-            raise ValueError('volume() needs live Results (run directories hold cut planes only)')
+            raise ValueError('volume() needs live Results (run directories hold cut planes only)'
+                             + self._outcome_text())
         matches = self._field_matches(name, physics)
         if len(matches) != 1:
             raise self._field_lookup_error(name, physics, matches)
         field_physics, _, component = matches[0].partition('.')
+        self._check_solved(field_physics)
         return self.session.volume(component, physics=field_physics, max_bytes=max_bytes)
 
     def export_volume(self, name, path, physics=None, max_bytes=VOLUME_MAX_BYTES) -> Path:
@@ -302,7 +319,8 @@ class Results(ResultsPages):
         sweep_results = self._data.sweep_results
         if not any(key in value_results for value_results in sweep_results):
             saved = sorted({name for value_results in sweep_results for name in value_results})
-            raise KeyError(f"no sweep result {key!r}; sweep results: {', '.join(saved) or 'none (no sweep)'}")
+            raise KeyError(f"no sweep result {key!r}; sweep results: {', '.join(saved) or 'none (no sweep)'}"
+                           + self._outcome_text())
         return [copy.deepcopy(value_results[key]) if key in value_results else None
                 for value_results in sweep_results]
 
@@ -330,7 +348,7 @@ class Results(ResultsPages):
         estimate, converged, stop_reason, adapted meshes); KeyError without one."""
         report = self._data.summary.get('convergence')
         if not report:
-            raise KeyError('the run has no mesh refinement levels (StudySpec.adaptation)')
+            raise KeyError(f'the run has no mesh refinement levels (StudySpec.adaptation){self._outcome_text()}')
         return copy.deepcopy(report)
 
     def parameter_study(self) -> dict:
@@ -338,7 +356,7 @@ class Results(ResultsPages):
         yield, sensitivity); KeyError without one."""
         report = self._data.summary.get('parameter_study')
         if not report:
-            raise KeyError('the run has no parameter study (StudySpec.parameter_study)')
+            raise KeyError(f'the run has no parameter study (StudySpec.parameter_study){self._outcome_text()}')
         return copy.deepcopy(report)
 
     def surrogate(self, results=None, **options):
@@ -360,7 +378,7 @@ class Results(ResultsPages):
         snapshots = kept[index]
         if not -len(snapshots) <= snapshot < len(snapshots):
             raise IndexError(f'snapshot {snapshot} out of range for the {len(snapshots)} kept snapshots of sweep value '
-                             f'{index}')
+                             f'{index}{self._outcome_text()}')
         return self._snapshot_entry_field(snapshots[snapshot], name, physics, plane)
 
     def sweep_value_results(self, index) -> 'Results':
@@ -373,7 +391,8 @@ class Results(ResultsPages):
             raise IndexError(f'sweep value index {index} out of range for {len(kept)} sweep values')
         snapshots = kept[index]
         if not snapshots:
-            raise ValueError(f'sweep value index {index} kept no snapshots (it failed, or none were stored)')
+            raise ValueError(f'sweep value index {index} kept no snapshots (it failed, or none were stored)'
+                             + self._outcome_text())
         if self.spec is None:
             raise ValueError('a sweep value needs the model spec of the run (missing from this run directory)')
         sweep = self._sweep_summary()
@@ -402,13 +421,14 @@ class Results(ResultsPages):
             xy, _value_indices = sweep_overlay_xy(parameter, values, self.sweep_result(quantity), series or '')
             heading = f"{quantity}{f' {series}' if series else ''} per {parameter}"
         if xy is None:
-            raise ValueError(f"no sweep value has a curve of {quantity!r}{f' series {series!r}' if series else ''}")
+            raise ValueError(f"no sweep value has a curve of {quantity!r}{f' series {series!r}' if series else ''}"
+                             + self._outcome_text())
         return save_result_figure(xy, path, title=title or heading)
 
     def _sweep_summary(self):
         sweep = self._data.summary.get('sweep')
         if not sweep:
-            raise KeyError('the run has no parameter sweep')
+            raise KeyError(f'the run has no parameter sweep{self._outcome_text()}')
         return sweep
 
     def _figure_jobs(self, series=None, vectors=None):
@@ -514,13 +534,13 @@ class Results(ResultsPages):
                 raise KeyError(f"no combined sector result {key!r}; combined: "
                                f"{', '.join(sorted(combined_results)) or 'none'} (far_field, flux_spectrum on "
                                'a line / plane / box reaching every mirror plane, membrane field_probe / port / '
-                               'mode_projection, of a run where every sector ran)')
+                               f'mode_projection, of a run where every sector ran){self._outcome_text()}')
             return copy.deepcopy(combined_results[key])
         sector_results = self._data.sector_results
         if not any(key in results for results in sector_results):
             saved = sorted({name for results in sector_results for name in results})
             raise KeyError(f"no sector result {key!r}; sector results: "
-                           f"{', '.join(saved) or 'none (no parity sectors)'}")
+                           f"{', '.join(saved) or 'none (no parity sectors)'}{self._outcome_text()}")
         return [copy.deepcopy(results[key]) if key in results else None for results in sector_results]
 
     def derived_curves(self) -> list:
@@ -555,7 +575,8 @@ class Results(ResultsPages):
             if freq_index is not None or series is not None:
                 raise ValueError(f'freq_index and series do not apply to the film picture {what!r}')
             return self._film_figure(f'{film}.film_view', picture, path, title)
-        raise KeyError(f"no field or feature result {what!r}; fields: {', '.join(self.field_names()) or 'none'}; "
+        raise KeyError(f"no field or feature result {what!r}{self._left_out_text(what)}{self._outcome_text()}; "
+                       f"fields: {', '.join(self.field_names()) or 'none'}; "
                        f"results: {', '.join(self.result_names()) or 'none'}")
 
     def scene_figure(self, path, field=None, physics=None, planes=None, z_stretch=1.0, view=None) -> str:
@@ -672,8 +693,8 @@ class Results(ResultsPages):
             physics, _, feature = key.partition('.')
             try:
                 data.results[key] = session.feature_result(physics, feature)
-            except ResultNotSolved:   # nothing is lost: this study gives no such result (run summary: an info line)
-                continue
+            except ResultNotSolved as exc:   # nothing is lost: this study gives no such result
+                self._left_out[key] = str(exc)
             except Exception as exc:
                 problems.append(f'result {key}: {_error_text(exc)}')
         for key in self._unstacked_dft_keys():
@@ -738,7 +759,68 @@ class Results(ResultsPages):
         owner = '' if physics is None else f' of physics {physics!r}'
         problem = f'is ambiguous ({", ".join(matches)})' if matches else 'is not available'
         reason = '' if matches else self._unlisted_reason(name, physics)
-        return KeyError(f"field {name!r}{owner} {problem}{reason}; fields: {', '.join(names) or 'none'}")
+        outcome = '' if matches else self._outcome_text()
+        return KeyError(f"field {name!r}{owner} {problem}{reason}{outcome}; fields: {', '.join(names) or 'none'}")
+
+    def _outcome_text(self) -> str:
+        """'; the run failed: <its first error> (<where the rest is>)' for the errors of every reader, '; the run ended
+        <status>: ..' after a time-out, a stop or failed sweep values; '' of a completed run."""
+        message = ' '.join(str(self._data.summary.get('message') or '').split())
+        if self.status not in ('failed', 'partial', 'timeout', 'cancelled') or not message:
+            return ''
+        if len(message) > _OUTCOME_TEXT_LENGTH:
+            message = message[:_OUTCOME_TEXT_LENGTH].rstrip() + ' ...'
+        log = '.log' if self.out_dir is None else str(Path(self.out_dir) / 'log.txt')
+        if self.status == 'failed':
+            return f"; the run failed: {message} (more in summary()['errors'] and {log})"
+        return f'; the run ended {self.status}: {message} (more in {log})'
+
+    def _left_out_text(self, key) -> str:
+        """' (<why>)' of a result the run built but could not give, '' of any other key; a loaded run: from its summary
+        and log."""
+        reason = self._left_out.get(key) or (self._data.summary.get('results') or {}).get(key, {}).get('error')
+        if reason is None:
+            told = not_solved_text(key, '').rstrip(')')
+            reason = next((line[line.index(told):] for line in self.log if told in line), None)
+        return '' if reason is None else f' ({reason})'
+
+    def _study_failed(self) -> bool:
+        """True when the study itself raised; False for a run that failed after it (balances, the report)."""
+        return self.status == 'failed' and (not self.session.run_finished if self.is_live
+                                            else self._data.summary.get('parameters', '') is None)
+
+    def _unsolved_text(self, physics) -> str:
+        """Why the live state of a physics is no solution: the study did not get to its end, no solve or time step of
+        it has returned, and its primary field is one number (what a solver starts from) or NaN; else ''."""
+        session = self.session
+        if (not self.is_live or physics not in session.physics
+                or not (self.status in ('timeout', 'cancelled') or self._study_failed())
+                or session.runner.tick > 0 or physics in session.runner.solved):
+            return ''
+        primary = primary_field_info(session.renderer(physics).field_infos.values())
+        if primary is None:
+            return ''
+        try:
+            values = session.field(primary.name, physics=physics).values
+        except Exception:   # nothing known: the caller's own read tells what is wrong
+            return ''
+        values = values[np.isfinite(values)]
+        if values.size and values.min() != values.max():   # the last iterate of a failed solve is worth a look
+            return ''
+        held = f'{values[0]:.6g}' if values.size else 'NaN'
+        return f'physics {physics!r} was not solved ({primary.name} is {held} everywhere)'
+
+    def _check_solved(self, physics):
+        """Before a field or result of a physics is read: ResultNotSolved when the run ended before it was solved
+        (_unsolved_text); one RuntimeWarning per Results that a failed study left no finished solution."""
+        reason = self._unsolved_text(physics)
+        if reason:
+            raise ResultNotSolved(reason + self._outcome_text())
+        if self._study_failed() and not self._told_unfinished and (self.is_live or self._data.fields
+                                                                   or self._data.results):
+            self._told_unfinished = True
+            warnings.warn('fields and results are the state a failed study left, no finished solution'
+                          f'{self._outcome_text()}', RuntimeWarning, stacklevel=3)
 
     def _unlisted_reason(self, name, physics) -> str:
         """' (<why>)' when the live session's renderer refuses that unlisted field with a reason (its field_info raises
@@ -767,6 +849,7 @@ class Results(ResultsPages):
             record = self._data.fields.get(field_key)
             if record is None:
                 physics, _, component = field_key.partition('.')
+                self._check_solved(physics)
                 record = _host_field_record(self.session, physics, component)
             return record.field_data()
 
@@ -802,7 +885,7 @@ class Results(ResultsPages):
         physics, _, feature = key.partition('.')
         result = self._data.results.get(key)
         if result is None:
-            result = self.session.feature_result(physics, feature)
+            result = self.result(key)
         kind = result.get('kind')
         if kind == 'film_view' and freq_index is None and series is None:
             return self._film_figure(key, 'thickness', path, title)
@@ -879,6 +962,7 @@ class Results(ResultsPages):
                                  'holds cut planes and the snapshot profiles only: give the curve a snapshot)')
             else:
                 physics, component = split_key(curve.field, 'physics.component')
+                self._check_solved(physics)
                 profile = self.session.segment_profile(component, start, end, physics=physics,
                                                        sampling=curve.sampling)
             return _CurveProfile(start, end, profile.distance, profile.values, profile.centres, profile.info, None,
