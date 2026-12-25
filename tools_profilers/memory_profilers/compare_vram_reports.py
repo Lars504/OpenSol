@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]   # memory_profilers -> tools_profilers -> repository
 OUT_DIR = Path(__file__).resolve().parent / 'out'
-PART_NAMES = ('kept', 'build_peak', 'run', 'external')   # api._VRAM_PART_NAMES
+PART_NAMES = ('kept', 'build_peak', 'run', 'external')   # api.selftest_runner._VRAM_PART_NAMES
 # no open_sol import at module level: gpu_selftests imports this module after loading another checkout's open_sol
 
 
