@@ -4,12 +4,14 @@ forms, a current around a hole, the splitting of waves on a disk (plane and outl
 #   disk of radius R, at r0:       v_phi = kappa / (2 pi (R^2 / r0 - r0)), turns with Omega = kappa / (2 pi (R^2 - r0^2)),
 #                                  E = kappa^2 D / (4 pi) ln((R^2 - r0^2) / (R a0)),   L_z = kappa D (R^2 - r0^2) / 2
 #   centre of a square of side a:  E = kappa^2 D / (4 pi) ln(c / a0), c = 4 sqrt(pi) a / Gamma(1/4)^2 (conformal radius)
+#   rings around the axis, N quanta on a < r < b of the top face:   L_z = N kappa D (b^2 - a^2) / 2
 #   ring a < r < b, N quanta around the hole:  E = (N kappa)^2 D ln(b / a) / (4 pi),   L_z = N kappa D (b^2 - a^2) / 2
 # A pair of opposite vortices at the distance s far from edges moves at kappa / (2 pi s) across its line; with the friction
 # a both approach the other at a times that speed: s^2 = s0^2 - 2 a kappa t / pi.
 # Waves J_1(k r) of a disk, x = k R, J_1'(x) = 0: int_0^x J_1^2 dt / t = (1 - J_0^2 - J_1^2) / 2, int_0^x J_1^2 t dt =
 # (x^2 - 1) J_1^2 / 2, J_0 = J_1 / x.
 import math
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -71,6 +73,20 @@ _TURNS = CIRCULATION_QUANTUM / (2.0 * math.pi * (_RADIUS ** 2 - _PLACE ** 2))   
 _HOLE, _QUANTA = 0.25 * _RADIUS, -3
 
 
+def _round_spec(sources, post=()):
+    """Even film all round a disk of radius R, 0.1 R thick, bare under a post on top."""
+    low, high = 0.2 * _RADIUS, 0.3 * _RADIUS
+    shapes = [GeometrySpec('disk', 'rectangle', {'x0': 0.0, 'y0': low, 'x1': _RADIUS, 'y1': high})]
+    shapes += [GeometrySpec(name, 'rectangle', {'x0': 0.0, 'y0': high, 'x1': _HOLE, 'y1': 0.5 * _RADIUS})
+               for name in post]
+    rings = [FeatureSpec(f'ring_{number}', 'spread_vortices', [], {'net_quanta': quanta, 'inner_radius': radius})
+             for number, (quanta, radius) in enumerate(sources)]
+    return _spec('vortices on a film that covers the axis below',
+                 [*rings, *(FeatureSpec(f'bare_{name}', 'uncoated_solid', [name]) for name in post), *_tables()],
+                 _still(), shapes, 0.1 * _RADIUS, 'disk', _OUTLINE, (1.2 * _RADIUS, 0.5 * _RADIUS),
+                 {'wall_curvature': False})
+
+
 def _flow_specs():
     motion = FeatureSpec('path', 'vortex_motion', [], {'duration': 0.5 * math.pi / _TURNS, 'samples': 4})
     return {
@@ -83,7 +99,9 @@ def _flow_specs():
                       # the subtracted shape is used up by the difference: a copy of it marks the hole
                       _still(), [_circle('disk', _RADIUS), _circle('cut', _HOLE), _circle('post', _HOLE),
                                  GeometrySpec('ring', 'difference', {'base': 'disk', 'subtract': ['cut']})],
-                      _RADIUS / 10.0, 'ring')}
+                      _RADIUS / 10.0, 'ring'),
+        'under_post': _round_spec([(_QUANTA, _PLACE)], ['post']),
+        'all_round': _round_spec([(_QUANTA, 0.75 * _RADIUS), (-_QUANTA, _PLACE)])}
 
 
 def _check_disk(checks, disk):
@@ -119,6 +137,17 @@ def _check_flow(results_by_name):
     inner = abs(_QUANTA) * CIRCULATION_QUANTUM / (2.0 * math.pi * _HOLE)
     fastest = _cell(ring, 'flow', 'largest_speed')                           # at the point nearest the hole
     checks.add('ring_speed', 0.8 * inner < fastest < 1.02 * inner, fastest, at_the_hole=inner)
+
+    # no flow around the film where it covers the axis: only between the vortices and the post, or the two rings
+    for name, low, high in (('under_post', _HOLE, _PLACE), ('all_round', _PLACE, 0.75 * _RADIUS)):
+        results = results_by_name[name]
+        checks.add_error(f'{name}_rim', abs(_cell(results, 'flow', 'circulation_quanta')), 0.0)
+        checks.add_relative(f'{name}_angular_momentum', _cell(results, 'flow', 'angular_momentum'),
+                            -0.5 * _QUANTA * CIRCULATION_QUANTUM * _MASS * (high ** 2 - low ** 2), 5e-3)
+    rings = results_by_name['all_round'].session.physics[_PHYSICS].vortices.rings
+    checks.add_raises('one_ring_all_round', lambda: rings.require_balance([1, 0]))
+    alone = rings.circulation([1, 0])[rings.axis_elements()]                 # a row of the table: none on the axis
+    checks.add_error('return_flow', float(np.abs(alone).max()) / CIRCULATION_QUANTUM, 1e-2)
     return checks.result()
 
 
@@ -178,6 +207,22 @@ def _splitting_features(sources) -> list:
     return [*sources, FeatureSpec('splitting', 'vortex_splitting')]
 
 
+def _twin_disks():
+    """Two equal disks on one pillar, a ring of flow on top of the upper one. Waves with four crests around decay along
+    the pillar: at rest every wave is on both disks, 12 Hz from its partner; the flow splits one of them by 909 Hz."""
+    radius, across = 0.5 * _RADIUS, 0.15 * _RADIUS
+    bodies = [GeometrySpec(name, 'rectangle', {'x0': 0.0, 'y0': low * radius, 'x1': size, 'y1': high * radius})
+              for name, size, low, high in (('disk', radius, 0.3, 0.4), ('pillar', across, 0.4, 0.6),
+                                            ('upper', radius, 0.6, 0.7))]
+    rings = [FeatureSpec(name, 'spread_vortices', [], {'net_quanta': quanta, 'inner_radius': place * radius})
+             for name, quanta, place in (('outer', 10, 0.95), ('inner', -10, 0.5))]
+    spec = _spec('splitting on one of two equal disks', _splitting_features(rings),
+                 StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 2}), bodies, radius / 20.0, 'disk',
+                 _OUTLINE, (1.4 * radius, radius), {'azimuthal_order': 4})
+    spec.physics[0].features[0].selection = [body.name for body in bodies]
+    return spec
+
+
 def _splitting_specs():
     def disk(sources, count=2, target=0.0, size=12.0):
         return _spec('splitting of the waves on a disk', _splitting_features(sources),
@@ -208,7 +253,7 @@ def _splitting_specs():
             'outline': outline(_splitting_features([
                 FeatureSpec('middle', 'persistent_current', [], {'quantum_number': _STRENGTH}),
                 FeatureSpec('halfway', 'spread_vortices', [], {'net_quanta': _STRENGTH, 'inner_radius': _PLACE})])),
-            'warm': warm(_STRENGTH), 'warm_back': warm(-_STRENGTH)}
+            'twins': _twin_disks(), 'warm': warm(_STRENGTH), 'warm_back': warm(-_STRENGTH)}
 
 
 def _all_pairs(results) -> list:
@@ -262,6 +307,55 @@ def _check_mixed_pairs(checks) -> None:
                      if complete else math.nan, 1e-3, found=found)
 
 
+def _check_mixed_rings(checks) -> None:
+    """Two waves g apart from their mean, coupled, a flow t on one of them: 2 levels t / 2 +- sqrt(t^2 / 4 + g^2) in one
+    sense, with -t in the other; a third wave far away. In any mixture at rest that keeps omega diagonal."""
+    from .vortices import FilmVortices
+    push, gap = 50.0, 5.0
+    turn = np.array([[1.0, 1.0, 0.0], [-1.0, 1.0, 0.0], [0.0, 0.0, math.sqrt(2.0)]]) / math.sqrt(2.0)
+    flow = turn @ np.array([[0.0, 0.0, 0.0], [0.0, push, 3.0], [0.0, 3.0, 7.0]]) @ turn.T
+    notes, omega = [], 1e6 + np.array([-gap, gap, 1e4])
+    splittings, along, _ = FilmVortices._ring_waves(omega, flow, notes)
+    spread = math.sqrt(push ** 2 + 4.0 * gap ** 2)
+    expected = np.array([push - spread, 14.0, push + spread])
+    checks.add_error('mixed_rings', float(np.abs(np.sort(splittings) - expected).max()), 1e-6,
+                     found=splittings.tolist())
+    checks.add('mixed_rings_named', len(notes) == 1 and np.array_equal(along[:, 2], [0, 0, 1]),
+               notes)
+    # an uneven film: orders 1 and 2, the first pair 5 % apart; the last wave has no crests
+    coupling = np.zeros((5, 5), dtype=np.complex128)
+    coupling[0, 1], coupling[2, 3], coupling[1, 4] = 1j, 2j, 0.2j
+    coupling += coupling.conj().T
+    found = FilmVortices._far_partners(np.array([1.0, 1.05, 2.0, 2.01, 3.0]), coupling, 0.1,
+                                       np.array([False, False, True, True, False]), np.arange(5))
+    checks.add('far_partners', found == [(0, 1)], found)
+
+
+def _check_twins(checks, results) -> None:
+    """The flow holds one wave on each disk: one split by all of it, one hardly at all, as the two solves find them."""
+    rows = [rows['total', 0] for rows in _all_pairs(results)]
+    first, solved = (np.array(sorted((math.nan if row[name] is None else row[name] for row in rows), key=abs))
+                     for name in ('first_order_splitting', 'solved_splitting'))
+    checks.add('twins_rows', len(rows) == 2, len(rows))
+    checks.add_error('twins_still', abs(solved[0] / solved[1]), 1e-3)
+    checks.add_error('twins_first_order', float(np.abs(first - solved).max() / abs(solved[1])), 1e-3,
+                     found=first.tolist(), solved=solved.tolist())
+    # the number names the wave of that row: half the splitting away from its frequency at rest (12 Hz: of the partner)
+    waves = results.session.physics[_PHYSICS].eigen_solve.resonances
+    shifts = [math.nan if row['counter_clockwise_resonance'] is None else
+              waves[row['counter_clockwise_resonance'] - 1].frequency - row['frequency_at_rest'] for row in rows]
+    checks.add_error('twins_numbers', float(np.max([abs(shift - 0.5 * (row['solved_splitting'] or math.nan))
+                                                    for shift, row in zip(shifts, rows)])), 20.0, found=shifts)
+
+
+def _check_quiet(checks, solver) -> None:
+    """A wave (r / R)^8 moves the film where r^16 is above a thousandth of its largest value."""
+    space = solver.space
+    level = (space.dof_points[:, 0] / space.dof_points[:, 0].max()) ** 8
+    moved = space.radius[solver._moved_elements(SimpleNamespace(eta=level, phi_amplitude=0.0 * level))]
+    checks.add_error('quiet_middle', abs(moved.min() / _RADIUS - 1e-3 ** (1.0 / 16.0)), 0.06)
+
+
 def _check_splitting(results_by_name):
     from .vortices import disk_splitting
     checks = SubChecks()
@@ -294,6 +388,9 @@ def _check_splitting(results_by_name):
     _check_edge(checks, results_by_name['edge'])
     _check_crowd(checks, results_by_name['crowd'])
     _check_mixed_pairs(checks)
+    _check_mixed_rings(checks)
+    _check_twins(checks, results_by_name['twins'])
+    _check_quiet(checks, results_by_name['outline'].session.physics[_PHYSICS])
     # the partner wave is solved like the first one: which of the two the study asked for makes no difference
     there, back = (_lowest_pair(results_by_name[name])['total', 0]['solved_splitting']
                    for name in ('warm', 'warm_back'))
@@ -410,15 +507,17 @@ VORTEX_CASES = (
         'superfluid_film_vortex_flow', 'Superfluid film: one vortex, current around a hole',
         'A vortex halfway out on a disk drifts and turns around the middle as its mirror image demands, with the known energy '
         'and angular momentum; energy of a vortex in the middle of a square (conformal radius); a current of three quanta '
-        'around a hole: energy, angular momentum and speed.',
+        'around a hole: energy, angular momentum and speed. Rings of vortices on outline films that cover the axis '
+        'below: angular momentum, no flow around the rim, one ring alone on a closed film is refused.',
         _flow_specs, _check_flow),
     SelfTestCase(
         'superfluid_film_vortex_splitting', 'Superfluid film: splitting of waves by vortices',
         'Lowest waves (m = 1) of a disk with four quanta in the middle and four halfway out, on the plane (clockwise; the '
         'second on a pinning site) and as an outline (counter-clockwise): first-order parts against Bessel integrals, '
         'their sum against the solve with flow; three pairs of order 5 to 12 within 2 %, each against its own '
-        'integral; a film that warms its solid: the same splitting whichever wave the study solves; no splitting '
-        'beyond that of the mesh without vortices; the flow on a disk whose thin edge carries no long waves.',
+        'integral; two equal disks, a flow on one, whose waves at rest are on both; a film that warms its solid: the '
+        'same splitting whichever wave the study solves; no splitting beyond that of the mesh without vortices; the '
+        'flow on a disk whose thin edge carries no long waves; partners that an uneven film holds apart.',
         _splitting_specs, _check_splitting),
     SelfTestCase(
         'superfluid_film_vortex_pair', 'Superfluid film: a pair of opposite vortices in motion',

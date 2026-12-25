@@ -149,7 +149,8 @@ SURFACE_FEATURES = (
                     'A vortex of a closed film counts alone with its return flow spread over the surface. On a '
                     'vibrating solid the rows are pairs of joint modes, with solid_share (energy of the solid / total) '
                     'of the pair without flow. Pairs that the flow splits by less than 0.001 of the largest have no '
-                    'row. Costs one more resonance solve.',
+                    'row, nor do waves that the shape of the film holds more than 2 % apart (a warning names them). '
+                    'Costs one more resonance solve.',
         apply=_apply_splitting, result=_splitting_result, validate=_validate_splitting, grids=_GRIDS),
     FeatureType(
         VORTEX_TABLE_FEATURE, 'Vortex table', 'monitor', None, params=(_CORE_RADIUS,), result_kind='table',

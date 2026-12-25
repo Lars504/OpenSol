@@ -17,9 +17,11 @@ S. Forstner et al., New J. Phys. 21, 053029 (2019)). Host numpy, scipy inside fu
 # Cores. |v0| = kappa |n| / (2 pi r) exceeds the sound speed c3 near a vortex, where small waves on a still film make no
 # sense (and the wave energy is no longer positive). Inside r_c = max(a0, CORE_ELEMENTS x element size, kappa |n| / (2
 # pi CORE_SPEED c3)) the liquid turns as a solid body, in the wave equation and the static potential alike, c3 that of
-# the element of the vortex: far away it may vanish. A wave longer than r_c does not see this: by symmetry the shift
-# changes by ~(r_c / R)^2 of itself (order 1 on a coated disk: -6 % at r_c = 0.2 R, a warning; -59 % at 0.8 R; refused
-# from R on).
+# the element of the vortex: far away it may vanish. A wave longer than r_c hardly sees this. A vortex in the middle
+# of a disk with an open edge loses of the splitting of J_m(k r) the share int_0^(r_c) J_m^2 (1 / r - r / r_c^2) dr /
+# int_0^R J_m^2 dr / r, for m = 1 about (k r_c)^2 / 16 / that integral: slowest wave (k R = 1.84) 3.0 % at r_c = 0.2 R
+# (a warning), 11.5 % at 0.4 R (coated disks 2 to 3 % and 11 to 13 %), but the next ones 15 and 31 % at 0.2 R; the
+# slowest of m = 2 0.1 % and 2 %. Refused from R on.
 #
 # How fast. Where v0 exceeds c3 the film is not stable, if long waves exist there. On a sharply bent
 # wall the surface pulls against it (laws.py: f <= 0, c3 = 0), over a few nm that surface tension bridges. With tension
@@ -42,6 +44,14 @@ S. Forstner et al., New J. Phys. 21, 053029 (2019)). Host numpy, scipy inside fu
 # (derived here; for rho_s / rho = 1 the same as eq. (11) of S. Forstner et al., New J. Phys. 21, 053029 (2019), checked: it
 # depends on the profile of the mode and on r_v, vanishes for a vortex at the edge, falls as 1 / area, and adds up over the
 # vortices).
+#
+# Splitting on an outline. All modes have one order m, the waves of order -m see the opposite flow: frequencies of
+# diag(omega) + W and diag(omega) - W, W_ab = H_ab - omega_a delta_ab. A wave far from the others is split by 2 W_aa:
+# the second order |W_ab|^2 / (omega_a - omega_b) is the same in both senses. Waves closer than |W_ab| / MIXING (top
+# and underside of a disk, whose modes at rest are any mixture of the two) are found together, as eigenvectors u and v
+# of the two; u belongs to the v it looks like, not to the one of the same place in frequency: a wave on the underside
+# alone, where the flow is, lies above the one on top in one sense and below it in the other. Each source: u^H P u +
+# v^H P v.
 #
 # On a vibrating wall the modes are the joint ones, x = ((phi^, v^), (eta, a)), K0 and the scaling those of
 # film and solid, and the flow changes K and the capacity B (wall_flow.py): x_a^H (K1 - omega B1) x_b with P = eta^H N
@@ -90,8 +100,11 @@ PAIR_SHARE = 0.9               # share of the (squared) coupling of a mode that 
 SAME_FREQUENCY = 1e-4          # relative distance below which the mesh decides how modes at rest are mixed
 MIXED_FREQUENCY = 1e-3         # relative coupling that untangled pairs may keep to the other modes
 LEAST_TURN = 0.1               # x rho_s / rho: a rigid turn couples a pair of order m by m, waves of order 0 by 0
+MOST_NAMED = 4                 # pairs that a note names
 EXTRA_MODES = 2                # modes at rest beyond the wanted ones (the partner of the last)
 MATCH_WEIGHT = 0.6             # share of the energy of a mode with flow in the pair at rest it is matched to
+MIXING = 0.03                  # outlines: |H_ab| / distance in frequency above which two waves are treated together
+HELD_SHARE = 0.97              # share of a solved wave that the modes at rest in hand hold: below, a note
 CLUSTER_TRIES = 2000           # random places per vortex before a cluster counts as impossible
 _FRACTION_STEP = 1e-3          # relative thickness step of d(rho_s h)/dh
 _NAME = 'vortex flow'          # registration name (no feature can have one with a space)
@@ -241,6 +254,7 @@ class FilmVortices:
                         rings.add_vortices(*radii, part)
                 except ValueError as error:
                     raise ValueError(f"{error} (feature '{name}')") from error
+            rings.require_balance([quanta for _, quanta, _, _ in self._rings])
             self.rings = rings
             return
         edges = FilmEdges(space, self.label)
@@ -568,9 +582,10 @@ class FilmVortices:
             raise ValueError(f'{self.label}: {text}: such a flow leaves no film with waves about a rest state. Take '
                              'fewer quanta, a wider film, or a thinner one (its third sound is faster)')
         self.solver.warn_once('wide core', f'{text}. The model lets the helium turn like a solid body there: '
-                                           'splittings come out too small, those of waves of order 1 by about 6 % at '
-                                           '0.2 of the radius and 20 % at 0.4. Take fewer quanta, a wider film or a '
-                                           'thinner one')
+                                           'splittings by a vortex in the middle come out too small. The slowest wave '
+                                           'with one crest around a disk loses about 3 % at 0.2 of the radius and '
+                                           '12 % at 0.4, shorter ones with one crest several times as much, those with '
+                                           'more crests less. Take fewer quanta, a wider film or a thinner one')
 
     def _mach(self, velocity) -> float:
         """Largest |v0| / c3 of a flow (m, q, 2), on bent walls with surface tension (header "How fast")."""
@@ -862,12 +877,21 @@ class FilmVortices:
             for source, part in zip(sources, parts):
                 rows.append((first + 1, frequency, *source, still, within(part)[0, 1].imag * sense / math.pi, None,
                              *axis))
-        if not rows:
-            notes.append(f'no row: none of the {len(asked)} resonances asked for belongs to a pair of waves running in '
-                         'opposite senses (waves without crests around the film have no partner)')
         paired = np.zeros(len(omega))
         for _, basis in pairs:
             paired += (basis ** 2).sum(axis=1)
+        apart = self._far_partners(omega, *self._partner_coupling(turns, total, least), paired >= 0.5, asked)
+        if apart:
+            named = '; '.join(f'{omega[a] / (2.0 * math.pi):.6g} and {omega[b] / (2.0 * math.pi):.6g} Hz '
+                              f'({100.0 * abs(omega[b] / omega[a] - 1.0):.2g} %)' for a, b in apart[:MOST_NAMED])
+            more = f' and {len(apart) - MOST_NAMED} more' if len(apart) > MOST_NAMED else ''
+            notes.append(f'no row for the pairs of waves at {named}{more}: the shape of the film holds them more than '
+                         f'{100.0 * PAIR_TOLERANCE:g} % apart, so they stand instead of running around, and a flow '
+                         'shifts them in second order only: compare the frequencies with and without flow')
+            paired[np.array(apart)] = 1.0
+        elif not rows:
+            notes.append(f'no row: none of the {len(asked)} resonances asked for belongs to a pair of waves running in '
+                         'opposite senses (waves without crests around the film have no partner)')
         if rows and rest.wall is not None and (paired[asked] < 0.5).any():
             alone = np.sort(omega[asked][paired[asked] < 0.5]) / (2.0 * math.pi)
             notes.append(f"no row for the joint waves at {', '.join(f'{value:.6g}' for value in alone)} Hz: they have "
@@ -878,6 +902,21 @@ class FilmVortices:
             notes.append('a resonance at the end of the list may have its partner beyond it, such a pair has no row: '
                          'ask the study for one more resonance')
         return rows, notes
+
+    @staticmethod
+    def _partner_coupling(turns, total, least) -> tuple:
+        """(H_ab by which `_far_partners` knows two waves that would be a pair, the least that counts)."""
+        return turns[0], least
+
+    @staticmethod
+    def _far_partners(omega, coupling, least, paired, asked) -> list:
+        """[(a, b)] modes at rest, one of them asked for, that are no pair (bool paired) because they lie more than
+        PAIR_TOLERANCE apart: each couples to the other more than to all the rest."""
+        square = np.where(np.abs(coupling) >= least, np.abs(coupling) ** 2, 0.0)
+        partner, share = square.argmax(axis=1), square.max(axis=1) > 0.5 * square.sum(axis=1)
+        found = [(a, int(b)) for a, b in enumerate(partner) if a < b and partner[b] == a and share[a] and share[b]]
+        return [(a, b) for a, b in found if not paired[a] and not paired[b] and np.isin([a, b], asked).any()
+                and abs(omega[b] - omega[a]) >= PAIR_TOLERANCE * max(omega[a], omega[b])]
 
     @staticmethod
     def _halves(mode) -> tuple:
@@ -1001,28 +1040,71 @@ class FilmVortices:
     def _ring_rows(self, eigen_solve, rest, modes, weights, energies, sources, parts, total) -> tuple:
         """Splitting on an outline: +m against -m, which is +m in the opposite flow; modes: those at rest. On a
         vibrating wall every row ends with the solid_share of its mode at rest."""
-        omega = np.array([mode.omega.real for mode in modes])
-        shares_of_solid = [() if rest.wall is None else (mode.solid_share,) for mode in modes]
+        omega, notes = np.array([mode.omega.real for mode in modes]), []
+        splittings, along, against = self._ring_waves(omega, total, notes)
 
-        def nearest(shares):
-            """The solved modes with the largest share of each mode at rest; None below MATCH_WEIGHT."""
-            table = np.array([share for _, share in shares]).reshape(len(shares), len(omega))
-            best = table.argmax(axis=0) if len(shares) else np.zeros(len(omega), dtype=np.int64)
-            return [shares[index][0] if len(shares) and table[index, k] >= MATCH_WEIGHT else None
-                    for k, index in enumerate(best)]
-        along, back = (nearest([(mode, np.abs(self._shares(mode, rest, energies, weights)) ** 2) for mode in modes])
-                       for modes in (eigen_solve.modes, self._reversed_modes(len(omega))))
-        rows, notes, numbers = [], [], {id(mode): number for number, mode in enumerate(eigen_solve.modes, 1)}
-        for number, (frequency, same, other) in enumerate(zip(omega / (2.0 * math.pi), along, back)):
-            full = None if same is None or other is None else same.frequency - other.frequency
+        def matched(solved, states):
+            """Per state (columns) the place of the solved mode with the largest share in it, None below MATCH_WEIGHT;
+            and the share of its energy that the modes at rest hold."""
+            if not solved:
+                return [None] * len(omega), np.ones(len(omega))
+            shares = np.array([self._shares(mode, rest, energies, weights) for mode in solved])
+            table, held = np.abs(shares @ states.conj()) ** 2, (np.abs(shares) ** 2).sum(axis=1)
+            best = table.argmax(axis=0)
+            return [int(index) if table[index, k] >= MATCH_WEIGHT else None for k, index in enumerate(best)], held[best]
+        solved, reverse = eigen_solve.modes, self._reversed_modes(len(omega))
+        (same, held), (other, held_back) = matched(solved, along), matched(reverse, against)
+        rows, alone = [], (np.abs(np.diag(along)) == 1.0)
+        for number, (mode, frequency) in enumerate(zip(modes, omega / (2.0 * math.pi))):
+            here, there = same[number], other[number]
+            self.solved_pairs[number + 1] = (None if here is None else here + 1, None)
+            full = None if here is None or there is None else solved[here].frequency - reverse[there].frequency
             if full is None:
                 notes.append(f'the wave at {frequency:.6g} Hz was not found in both senses: ask the study for more '
                              'resonances')
-            self.solved_pairs[number + 1] = (numbers.get(id(same)), None)
-            behind = shares_of_solid[number]
+            elif min(held[number], held_back[number]) < HELD_SHARE:
+                notes.append(f'the flow mixes the wave at {frequency:.6g} Hz with waves that are not among the '
+                             'resonances here, first_order_splitting leaves them out: ask the study for more '
+                             'resonances')
+            behind = () if rest.wall is None else (mode.solid_share,)
             rows.append((number + 1, float(frequency), 'total', 0, None, None, None, 0.0,
-                         float(total[number, number].real / math.pi), full, *behind))
+                         float(splittings[number] / (2.0 * math.pi)), full, *behind))
             for source, part in zip(sources, parts):
-                rows.append((number + 1, float(frequency), *source, 0.0, float(part[number, number].real / math.pi),
-                             None, *behind))
+                own = (part[number, number].real / math.pi if alone[number] else
+                       sum(np.vdot(state[:, number], part @ state[:, number]).real for state in (along, against))
+                       / (2.0 * math.pi))
+                rows.append((number + 1, float(frequency), *source, 0.0, float(own), None, *behind))
         return rows, notes
+
+    @staticmethod
+    def _ring_waves(omega, flow, notes) -> tuple:
+        """(splitting (k,) [rad/s], states with the flow and against it (k, k)): column a is the wave with most of mode
+        a at rest, on the modes at rest (header "Splitting on an outline"); flow: H_ab of the flow."""
+        from scipy.optimize import linear_sum_assignment
+        from scipy.sparse.csgraph import connected_components
+        splittings = 2.0 * np.diag(flow).real
+        along, against = np.eye(len(omega), dtype=flow.dtype), np.eye(len(omega), dtype=flow.dtype)
+        groups = connected_components(np.abs(flow) > MIXING * np.abs(omega[:, None] - omega), directed=False)[1]
+        for group in np.flatnonzero(np.bincount(groups) > 1):
+            own = np.flatnonzero(groups == group)
+            block, middle = np.ix_(own, own), omega[own].mean()
+            (above, there), (below, back) = (np.linalg.eigh(np.diag(omega[own] - middle) + sense * flow[block])
+                                             for sense in (1.0, -1.0))
+            alike = np.abs(there.conj().T @ back) ** 2
+            partner = linear_sum_assignment(-alike)[1]
+            share = np.abs(there) ** 2 + np.abs(back[:, partner]) ** 2
+            place = linear_sum_assignment(-share)[1]
+            splittings[own] = (above - below[partner])[place]
+            along[block], against[block] = there[:, place], back[:, partner[place]]
+            mixed = share[np.arange(len(own)), place] < 2.0 * MATCH_WEIGHT
+            if not mixed.any():
+                continue
+            named = ', '.join(f'{value / (2.0 * math.pi):.6g}' for value in omega[own])
+            text = (f'the flow mixes the waves at {named} Hz: '
+                    'their rows are those of the mixed waves, in the order of the resonances they resemble most; the '
+                    'parts of single sources need not add up there')
+            if alike[place, partner[place]].min() < MATCH_WEIGHT:
+                text += ('. A wave with the flow has no clear partner against it here: compare the frequencies with '
+                         'and without flow')
+            notes.append(text)
+        return splittings, along, against

@@ -549,25 +549,32 @@ class FilmFlow:
 class RingFlow:
     """Azimuthal flow v_phi = Gamma(s) / (2 pi r) on an OutlineFilmSpace, Gamma(s) the circulation around the axis (seen
     from above, counter-clockwise > 0) at the place s of the film. Whatever the thickness, the average of the azimuthal
-    velocity around a ring is Gamma / (2 pi r) with Gamma = kappa x (vortices the ring encloses + the current through the
-    inner end of the film). add_current and add_vortices list the sources; `patterns` (sources, m, q): Gamma / kappa of
-    each at quantum number 1."""
+    velocity around a ring is Gamma / (2 pi r). add_current and add_vortices list the sources; `patterns` (sources, m,
+    q): Gamma / kappa of each at quantum number 1, without the return flow of a film with two poles."""
     # The arc direction s has the solid on its left, so on every face that looks up r falls with s: the far (larger s)
-    # side of a vortex on top is the inner one, and the vortex adds its quanta to every ring before it in s: the outer top,
-    # the rim and the underside down to the end of the film. A closed film (a torus) has no end: vortices on it must add
-    # up to 0. A film that ends on the axis with a circulation holds a vortex there (core as a solid body).
+    # side of a vortex on top is the inner one. Stokes: Gamma falls by kappa x its quanta where s passes a vortex, which
+    # leaves one constant per film part. A film that ends on the axis (a pole) with Gamma != 0 has a vortex there (core
+    # as a solid body), so vortices alone give Gamma = 0 at a pole, and an open end takes the rest:
+    #   last end on the axis (disk on a post), or no end there: 1 on the rings before the vortex, 0 behind it: the outer
+    #     top, the rim and the underside down to the open end carry its flow;
+    #   first end on the axis (post on top): 0 before it, -1 behind: around the post, against the vortex;
+    #   both (a free body coated all round): the quanta must add up to 0. One source alone gets its return flow spread
+    #     evenly over the part, + (area before s) / area, as on 3D films; the shares cancel in the sum.
+    # A current is the constant itself: on a pole it is a vortex there. A closed film (a torus) has no end: vortices on
+    # it would have to add up to 0 (refused).
 
     def __init__(self, space, name='superfluid film'):
         if space.kind != 'outline':
             raise ValueError(f"{name}: a ring flow needs the film on an outline, this one is of the kind '{space.kind}'")
         self.space, self.name = space, name
         self.patterns, self.radii = [], []
+        self._returning = []                    # per source its part (0-based) where the film has two poles, else -1
         self.order = np.empty(space.n_elements, dtype=np.int64)       # place of each film element along its chain
         self.part = np.empty(space.n_elements, dtype=np.int64)
         for chain in space.chains:
             self.order[chain.elements] = np.arange(len(chain.elements))
             self.part[chain.elements] = space.component_of_element[chain.elements[0]]
-        self._closed = {int(self.part[chain.elements[0]]): chain.closed for chain in space.chains}
+        self._chains = {int(self.part[chain.elements[0]]): chain for chain in space.chains}
 
     def _checked_part(self, part) -> int:
         if not 1 <= int(part) <= self.space.n_components:
@@ -579,6 +586,7 @@ class RingFlow:
         own = self.part == self._checked_part(part)
         self.patterns.append(np.where(own[:, None], np.ones(self.space.weights.shape), 0.0))
         self.radii.append(np.nan)
+        self._returning.append(-1)
 
     def _ends(self) -> tuple:
         """(r at the first, r at the last end in arc direction) of every element."""
@@ -589,6 +597,23 @@ class RingFlow:
     def axis_elements(self) -> np.ndarray:
         """Int film elements that touch the axis: up to two per film part."""
         return np.flatnonzero(np.min(self._ends(), axis=0) <= AXIS_REACH * self.space.radius.max())
+
+    def _poles(self, part) -> tuple:
+        """Whether the film part (0-based) starts, and whether it ends on the axis in arc direction."""
+        elements, (start, end) = self._chains[part].elements, self._ends()
+        reach = AXIS_REACH * self.space.radius.max()
+        return bool(start[elements[0]] <= reach), bool(end[elements[-1]] <= reach)
+
+    def _area_before(self, part) -> np.ndarray:
+        """(m, q) share of the area of a film part (0-based) that lies before each point in arc direction, 0 off it."""
+        space, elements, (start, end) = self.space, self._chains[part].elements, self._ends()
+        areas = space.weights[elements].sum(axis=1)
+        t = np.where(space.forward[elements, None], space.reference_points, 1.0 - space.reference_points)
+        first, last = start[elements, None], end[elements, None]
+        within = t * (2.0 * first + (last - first) * t) / (first + last)                         # of a straight edge
+        result = np.zeros(space.weights.shape)
+        result[elements] = ((np.cumsum(areas) - areas)[:, None] + areas[:, None] * within) / areas.sum()
+        return result
 
     def _on_top(self, radius, part) -> int:
         """Film element of the highest upward face at this radius."""
@@ -606,7 +631,7 @@ class RingFlow:
         part = self._checked_part(part)
         first, last = self._on_top(float(outer_radius), part), self._on_top(float(inner_radius), part)
         place, own, space = self.order, self.part == part, self.space
-        if self._closed[part]:
+        if self._chains[part].closed:
             raise ValueError(f'{self.name}: film part {part + 1} closes on itself around the ring: a vortex on it would '
                              'need a partner of the opposite sign on the same part; use persistent_current for its flow')
         pattern = np.where(own & (place < place[first]), 1.0, 0.0)[:, None] * np.ones(space.weights.shape)
@@ -621,14 +646,36 @@ class RingFlow:
                                  'does not lie on one upward face')
             low, high = float(inner_radius) ** 2, float(outer_radius) ** 2
             pattern[between] = np.clip((space.radius[between] ** 2 - low) / (high - low), 0.0, 1.0)
+        starts, ends = self._poles(part)
+        if starts:                                           # no vortex there
+            pattern[own] -= 1.0
         self.patterns.append(pattern)
         self.radii.append(0.5 * (float(inner_radius) + float(outer_radius)))
+        self._returning.append(part if starts and ends else -1)
+
+    def _left_over(self, quanta) -> list:
+        """(part, sum of the quanta of its vortices) of every part with two poles where they do not add up to 0."""
+        returning, quanta = np.array(self._returning, dtype=np.int64), np.asarray(quanta)
+        sums = [(int(part), quanta[returning == part].sum()) for part in np.unique(returning[returning >= 0])]
+        return [(part, rest) for part, rest in sums if rest]
+
+    def require_balance(self, quanta) -> None:
+        """ValueError where vortices with these quantum numbers have no flow (header)."""
+        for part, rest in self._left_over(quanta):
+            where = f'film part {part + 1}' if self.space.n_components > 1 else 'the film'
+            raise ValueError(f'{self.name}: {where} covers the axis on top and below and has no edge, so the quanta of '
+                             f'its vortices must add up to 0, not {rest:+d}: a ring around them all shrinks to a point '
+                             f'on the other side. Add spread_vortices with {-rest:+d}, or let the film end at a post '
+                             '(uncoated_solid) or at a face that is not coated')
 
     def circulation(self, quanta) -> np.ndarray:
         """(m, q) Gamma [m^2/s] of all sources with these quantum numbers."""
         if not self.patterns:
             return np.zeros(self.space.weights.shape)
-        return CIRCULATION_QUANTUM * np.tensordot(np.asarray(quanta, dtype=np.float64), np.array(self.patterns), axes=1)
+        rings = np.tensordot(np.asarray(quanta, dtype=np.float64), np.array(self.patterns), axes=1)
+        for part, rest in self._left_over(quanta):           # a source by itself
+            rings += rest * self._area_before(part)
+        return CIRCULATION_QUANTUM * rings
 
     def velocity(self, circulation, core) -> np.ndarray:
         """(m, q, 2) v0 [m/s] (components s, phi) of Gamma (m, q); solid-body rotation within core [m]

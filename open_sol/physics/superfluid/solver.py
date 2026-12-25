@@ -76,6 +76,7 @@ TYPICAL_RETARDATION = 23e-9                # [m] of silicon (materials/silica.py
 FEW_ELEMENTS = {1: 10.0, 2: 4.0}           # elements per wavelength below which a warning follows, by element order
 _NEAR_TARGET = 0.1                         # targets of film and solid this close (relative) are the same place
 LOST_ELEMENTS = 2.0                        # below: no wave of that length on the mesh
+QUIET_ENERGY = 1e-3                        # energy per area / its largest, below which a wave needs no fine mesh there
 RESOLVED_HEALING = 1.0                     # elements longer than this x the healing length blur a thickness step
 SUPERFLUID_BULK = 0.99                     # smallest rho_s / rho of helium in filled volumes with vibrating walls
 FIRST_SOUND_SPEED = 238.0                  # [m/s] of bulk helium at low temperature
@@ -1171,13 +1172,25 @@ class SuperfluidFilmBase(PhysicsSolver):
         local, fraction = self._local()
         return dispersion_wavenumber(omega, local, self.law, fraction, self.helium.surface_tension, self.helium.density)
 
-    def elements_per_wavelength(self, frequency) -> float:
-        """Fewest elements (longest edge) per wavelength over the film."""
-        return float((self.wavelength(frequency).min(axis=1) / self.element_sizes[self.film_elements]).min())
+    def elements_per_wavelength(self, frequency, wave=None) -> float:
+        """Fewest elements (longest edge) per wavelength over the film; wave (FilmMode or FilmResponse): where it moves
+        the film (QUIET_ENERGY; one with many crests around leaves the middle still)."""
+        counts = self.wavelength(frequency).min(axis=1) / self.element_sizes[self.film_elements]
+        return float((counts if wave is None else counts[self._moved_elements(wave)]).min())
 
-    def _resolution_text(self, frequency) -> str:
-        """'' when the mesh carries waves of that frequency, else what is wrong."""
-        count = self.elements_per_wavelength(frequency)
+    def _moved_elements(self, wave) -> np.ndarray:
+        """Bool (film elements,): where the energy per area of a wave is not below QUIET_ENERGY of its largest."""
+        space, (local, fraction) = self.space, self._local()
+        slope, flow = ((np.abs(space.gradients_at_quadrature(part)) ** 2).sum(axis=-1)
+                       for part in (wave.eta, wave.phi_amplitude))
+        density = (self.helium.density * (np.maximum(self.law.restoring(local), 0.0)
+                                          * np.abs(space.values_at_quadrature(wave.eta)) ** 2 + fraction * local * flow)
+                   + self.helium.surface_tension * slope)[self.film_elements].max(axis=1)
+        return density >= QUIET_ENERGY * density.max()
+
+    def _resolution_text(self, frequency, wave=None) -> str:
+        """'' when the mesh carries waves of that frequency (this one), else what is wrong."""
+        count = self.elements_per_wavelength(frequency, wave)
         if count >= FEW_ELEMENTS[self.order]:
             return ''
         return (f'the mesh has only {count:.2g} elements per wavelength at {frequency:.6g} Hz '
@@ -1220,6 +1233,10 @@ class SuperfluidFilmBase(PhysicsSolver):
                 for mode in modes))))
         highest = max((mode.frequency for mode in modes), default=0.0)
         text = self._resolution_text(highest) if highest > 0.0 else ''
+        if text:
+            worst = min((mode for mode in modes if mode.frequency > 0.0),
+                        key=lambda mode: self.elements_per_wavelength(mode.frequency, mode))
+            text = self._resolution_text(worst.frequency, worst)
         notes += [entry for entry in (text, self._compression_text(highest)) if entry]
         self.response = None
         self.eigen_solve = FilmResonanceSolve(
@@ -1262,11 +1279,6 @@ class SuperfluidFilmBase(PhysicsSolver):
                 self._driven.release()
             self._film = self._driven = None
         film = self.film
-        if self.elements_per_wavelength(frequency) < LOST_ELEMENTS:
-            raise ValueError(f'{self.label}: {self._resolution_text(frequency)}')
-        text = self._resolution_text(frequency)
-        if text:
-            self.warn_once('resolution', text)
         text = self._compression_text(float(frequency))
         if text:
             self.warn_once('compressible', text)
@@ -1279,6 +1291,12 @@ class SuperfluidFilmBase(PhysicsSolver):
         self.response = None                   # a refused one is never shown
         response = self._driven.solve(omega, sources)
         self.counters['driven_solves'] += 1
+        if self._resolution_text(frequency):
+            text = self._resolution_text(frequency, response)
+            if self.elements_per_wavelength(frequency, response) < LOST_ELEMENTS:
+                raise ValueError(f'{self.label}: {text}')
+            if text:
+                self.warn_once('resolution', text)
         if film.corners is not None:
             change, eta, phi = response.extra['corner'], response.eta, response.phi_amplitude
             flow = np.concatenate([phi, response.extra['bulk']]) if film.extended else phi
