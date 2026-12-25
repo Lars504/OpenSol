@@ -11,7 +11,7 @@ from ...core.constants import DTYPE, STEFAN_BOLTZMANN
 from ...core.fv_diffusion import BCSide, host_copies, write_host_copies
 from ...core.iteration_log import active_log
 from ...fem.diffusion import EdgeCondition, FEMDiffusionPhysicsBase, coefficient_tensor, element_means
-from ...fem.indicators import diffusion_indicator
+from ...fem.indicators import CarriedFlux, diffusion_indicator
 from ...fem.renderer import FEMFieldRenderer
 from ..em.index_reference import record_reference_index
 from .contact_layers import (CONTACT_TOLERANCE, ContactLaw, InterfaceTemperatures, constant_conductance,
@@ -963,8 +963,22 @@ class FEMHeatPhysics(FEMHeatMixin, FEMDiffusionPhysicsBase):
 
     def error_indicator(self):
         """eta^2 per element (float64 (n_elements,)) of the last solve for mesh refinement (S7.7):
-        fem.indicators.diffusion_indicator with the heat sources Q_ext + Q (steady residual)."""
-        return diffusion_indicator(self.system, self._tensor, self._source())
+        fem.indicators.diffusion_indicator with the heat sources Q_ext + Q and the Peltier flux (steady residual)."""
+        return diffusion_indicator(self.system, self._tensor, self._source(), carried=self._carried_heat(),
+                                   convection=self._convection_vector())
+
+    def _carried_heat(self):
+        """The Peltier flux S T J of the last solve as a fem.indicators.CarriedFlux; None without one."""
+        flux = self._thermoelectric_host()
+        if flux is None:
+            return None
+        seebeck, conductivity = (np.asarray(to_host(getattr(self.domain.materials, name)), dtype=np.float64)
+                                 for name in ('seebeck', 'sigma_dc_xx'))   # arrays of the currents that fill the slot
+        return CarriedFlux(flux, seebeck, conductivity > 0.0, self.T0)
+
+    def _convection_vector(self):
+        """Host (n_elements, 2) rho cp u of a flowing medium; None without one (heat_fluid gives it)."""
+        return None
 
     def _coefficient_tensor(self, materials):
         return coefficient_tensor(materials.k_xx, materials.k_yy, materials.k_xy)

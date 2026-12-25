@@ -218,7 +218,6 @@ sigma_dc(|E|) of the three currents types, eps_dc(|E|) of electrostatics and ele
 - In time a new scheme or history slot carries the PolarisationPoint of each past step.
 - BDF2 overshoots the first step after a temperature transfer (its history straddles the kink); the total charge stays
   exact.
-- The error indicator does not know P: a jump of p dT at an interface reads as an error, as with the Seebeck drive.
 - The electric physics solve no strain and take the constant-stress coefficient, piezoelectric solids the
   constant-strain one. One Param text says both (`definition_helpers.pyroelectric_params`).
 - Any new field-induced stress of a dielectric solid balances the TOTAL stress (header of electrostriction.py).

@@ -221,6 +221,8 @@ Estimates and solve method:
 ## Error indicators (`indicators.py`, `indicators3d.py`)
 - `edge_sides`, `add_edge_terms`, `lagrange_at` and `nedelec_at` are shared by em, magnetic, membrane and the solids: a
   change of side, normal or edge sign touches all of them.
+- `diffusion_indicator` knows c grad u, the volume source and the conditions of the system. A new load, flux, tie or
+  boundary block of heat / potential joins its arguments or `_untested_edges`, else its flux jump reads as an error.
 - Where dofs are doubled (interface layers, cracks) use `split_sides(sides, cut)`, else the jump between the two bodies
   counts as an error.
 
