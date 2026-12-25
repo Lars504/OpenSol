@@ -1,341 +1,180 @@
-# open_sol/physics/acoustics — conventions & gotchas
+# open_sol/physics/acoustics: conventions & gotchas
 
-Sub file of the root `structure_conventions.md` (read that first). Cross-file rules only: staggering, slip walls, CPML,
-coefficients, time step, axisymmetric and half_storage rules, sources and probes are in the solver.py / kernels.py /
-sources.py docstrings and kernel comments and the elastic_waves help texts (definition.py); pressure_acoustics in the
-solver_harmonic_fem.py header and the fem sub file "Complex scalar harmonic systems" / "Reduced sweeps";
-pressure_acoustics_transient in the solver_transient_fem.py header.
+Read the first section always, then those of the files you touch (`grep '^#'`). Equations, sign conventions and discrete
+forms are in the comment block at the top of each module (elastic_waves: also the comments in `kernels.py`); here is
+only what spans files. Time convention exp(+j omega t) everywhere.
 
-## elastic_waves (`AcousticPhysics`)
-- Step graphs (gpu): cached launches (`_launch_arguments`, the ProbeRecorder's, a source's `table_launches`) replay as
-  CUDA graphs keyed by the tuples' ids, so every array they hold is rewritten in place, never reassigned (material
-  rebuilds, `restore_solution` likewise); a per-step scalar (the heating triple) stays outside the cache and splits
-  the run. `advance` and `_advance_block` (the multi-step `advance_ticks` runner hand-off, coupling sub file "Runner
-  hand-off") build the same launch list in the same order: a new launch goes into both, a new eager one also stops
-  `_quiet_steps`. A source's table values are its eager `inject_*` values: change both together.
-- Mirrors that change in the same edit: each CUDA kernel and its `_*_host` numpy twin (the numba twins read their args
-  through `_velocity_arguments` / `_stress_arguments`; velocity, stress and the c16 / c26 `monoclinic_stress` have one,
-  and the time recipe prices numba launches: a per-step kernel without one is several times slower than its price); the kernel's coefficient precedence and
+## Read always
+- pressure_acoustics, pressure_acoustics_transient, thermoviscous_acoustics, the two boundary-element types and the two
+  ray types are separate physics types. The transient solver must not offer the frequency-response hooks, so it shares
+  module functions and the material Params with pressure_acoustics, never `AcousticHarmonicBase`.
+- A 3D class subclasses the 2D one and replaces only its mesh hooks. Base-class code that touches edges,
+  `lagrange_values` or `mesh.pml_faces` directly breaks 3D without an error: put it behind a hook.
+- Acoustics imports mechanics, never the reverse. The solid has only the class attributes `harmonic_coupling` and
+  `transient_coupling` and the public `harmonic_parts()` and `show_dynamic_state()`.
+- What is built on an assembled system or holds a factor is dropped before the rebuild: `_release_system`
+  (pressure_acoustics), `_release_factor` (thermoviscous), `_release_factors` (transient). A new cache joins there; left
+  to the garbage collector it kept a whole old system alive.
+- The CUDA, numba and numpy forms of a kernel change together: `kernels.py`, `bem3d.pair_sums_kernel`,
+  `ray_trace3d.traverse_kernel` (there also the order of the candidates).
+- Diffuse ray reflections draw other random numbers on cpu and gpu: compare the two backends with specular walls only.
+
+## elastic_waves: stepping (`solver.py`, `kernels.py`, `sources.py`)
+- `advance` and `_advance_block` build the same launch list in the same order. A new launch goes into both; one with a
+  scalar that changes per step (eager, as the heating) stays out of the cache and also ends the run in `_quiet_steps`.
+- The step graphs hold the pointers of cached launches (`_launch_arguments`, probe recorder, `table_launches`). Every
+  array in them is rewritten in place, never reassigned, also by material rebuilds and `restore_solution`.
+- The value table of a source holds the values of its eager `inject_*`: change both together.
+- Three pairs are adjoint and keep the energy: the corner and cell means of c16 / c26, the axisymmetric velocity and
+  stress updates, the piezoelectric stress and bound charge. Change one side only with the other.
+- These are written twice and change in the same edit: coefficient precedence in the kernel and
   `definition._material_moduli`; `kernels.stability_stiffness` and `definition.stability_stiffness` /
-  `piezo_stiffening`; the axisymmetric dt factor and `definition._cell_weights`.
-- Coefficient storage (`AcousticPhysics._set_storage`, mirrored by the memory estimate through `material_sets`): va_x /
-  va_y exist only while a cell has acoustic_damping (None: the '_lossless' velocity kernels imply va from vb != 0), and
-  c22 IS the c11 array while no cell sets c11 / c22. `_choose_storage` decides from the values at every
-  `_update_time_step` (build time), `materials_changed` only upgrades (no sync). A new reader of va / c22 checks the
-  layout (`va_x is None`, `c22 is c11`; the coefficients kernel writes neither then), and a new cached launch holding
-  c22 is dropped with `_launch_cache` / `_pulse_tables` when the layout changes. The rigid keep mask is bool.
-- Parked material arrays (model path, gpu: `definition._parked_material_arrays` under the shared rule, core sub file
-  `MaterialGrid.park`): the ten coefficient inputs, gruneisen unless a heat_pulse_source reads it every step, the
-  photoelastic / piezo arrays unless a coupling reads the physics; never c16 / c26 (monoclinic stress kernel). A
-  coupling into the physics stops the parking unless its type is in `definition._SLOT_COUPLINGS_IN` (slot-only
-  writers: photoacoustic keeps gruneisen, piezo the piezo arrays); a new coupling type into elastic_waves that writes
-  source slots only joins it with the arrays its slot readers take on the device. Arrays a coupling reads every
-  transfer (photoelastic, piezo) stay resident: a re-upload per transfer would save a few % of a peak set by the
-  FDFD factor / the coupled buffers. The
-  first `_update_time_step` (in create) parks them right after its device coefficient build, before its temporaries,
-  and the fields are allocated only after it, so the build peak never holds parked arrays, fields and step
-  temporaries together. Every later rebuild (finalize, add_rigid, a new runner dt, materials_changed) runs the numpy
-  twin on host copies and writes the device coefficients in place (`_rebuild_on_host`: host seconds on large grids,
-  so never per step); `_choose_storage` reads host copies, `_update_time_step` uploads rho. A device reader of a parked
-  array raises through `require_device_materials` (heating slot, heat pulse, piezo slots / bound charge, acousto-optic
-  transforms): a new reader of an acoustics MaterialGrid array calls it (or reads `device_array`) and the rule keeps
-  the array for its case. The estimate books the parked arrays (host items, build peak before the fields: meshing
-  leaves them out). Parked coefficients are the numpy twin's (the cpu backend's), so elastic_waves_cpu_gpu also grades
-  the parked gpu path against the unparked cpu one.
-- Adjoint pairs (energy conservation; their checks fail otherwise): the monoclinic corner / cell means
-  (elastic_monoclinic_plane_waves Q = inf), the axisymmetric velocity / stress updates (ring-volume energy), the piezo
-  stress / bound charge (coupling/selftests_piezo piezo_stiffened_bar_resonance Q = inf).
-- `poisson_ratio` with youngs_modulus stiffness stops at `solver.MAX_POISSON_RATIO` (lambda diverges at 0.5): an error
-  in `_material_issues`, a ValueError in `_choose_storage` for expressions, never overridden (no stable time step).
-- No `domain_requirements`: absorbing layers lie inside the window, so elastic_waves never conflicts with an EM boundary
-  config. Its dt exists only after the build: check.json dt_estimate / MeshEstimate.dt leave it out; validation logs
-  `definition.estimated_time_step` (also read by fluid's validation).
-- Mirror planes: s = +1 on every plane (no odd face: v_t = 0, s_nn = 0 would need samples on the lo face). A 'rigid'
-  face on a model mirror face is the even mirror; bc 'symmetric' is the same slip wall that also makes the face a
-  model mirror plane (`own_mirror_faces` reads the value; `_solver_faces` hands the solver 'rigid', so `_pins` and
-  couplings never see 'symmetric'); `mirror_feature_issues` does not treat it as an EM partner. Renderer parities: v
-  polar staggered, sxy axial_z staggered, normal / hoop stresses, pressure, strains 'scalar' (not 'even', so other
-  physics' parity sectors can combine them). The (r, z) axis unfold is exact: v_r / s_rz are 0 on the axis.
-  elastic_wave_speeds run p_wave_mirror is the only check of bc 'symmetric'.
-- CPML profiles (`cpml.py`): a row takes the lo or hi layer's d0 by its index (< n_lo), never by its position: an
-  axisymmetric axis side (n_lo = 0) lets the hi layer reach past the midpoint.
+  `piezo_stiffening`; the axisymmetric time-step factor and `definition._cell_weights`.
+- The run-time estimate prices the velocity, stress and c16 / c26 kernels as numba. A per-step kernel without a numba
+  twin is several times slower than its price on the cpu.
+- Coefficient storage: `va_x` / `va_y` exist only while a cell has damping, and c22 is the c11 array while no cell sets
+  c11 or c22. New code that reads va or c22 checks both cases (`va_x is None`, `c22 is c11`). A new cached launch that
+  holds c22 is dropped with `_launch_cache` and `_pulse_tables` when the layout changes. The memory estimate mirrors
+  this (`material_sets`).
+- A CPML row takes the damping of the low or high layer by its index, never by its position: an axisymmetric layer may
+  reach past the middle.
 
-## pressure_acoustics boundaries
-- sound_soft / antisymmetry (p = 0) hold the whole face, PML sides included (`face_entities`): a window-only hold left
-  the PML strips beside it open. Pressure / impedance stay on the window part (`_window_face_entities`): their values
-  are not stretched in the PML.
-- An impedance < 0 (active wall) and a plane / standing background wave that is not even about a mirror plane are
-  refused unless model_check overrides; 1 / Z enters linearly, so nothing else depends on its sign.
+## elastic_waves: Parked material arrays (`definition._parked_material_arrays`, `solver.PARKABLE_ARRAYS`)
+- In a model run on the gpu the coefficient inputs move to the host after the first coefficient build (core sub file,
+  `MaterialGrid.park`). c16 / c26 never do: the stress kernel reads them every step.
+- A new device reader of a material array calls `require_device_materials` (or reads `device_array`), and
+  `_parked_material_arrays` keeps the array resident in its case.
+- A coupling into the physics stops the parking, unless its type is in `definition._SLOT_COUPLINGS_IN`. Add a type there
+  only when it writes source slots alone, with the arrays its slot readers take on the device.
+- The fields are allocated only after the first `_update_time_step`, so that the build peak never holds the parked
+  arrays, the fields and the temporaries together. The memory estimate counts on it.
+- With parked arrays a coefficient rebuild runs on the host (seconds on large grids): never per step.
+- Arrays that a coupling reads at every transfer stay on the device: uploading them each time would save only a few per
+  cent of a peak that the optical factor sets.
 
-## Solve methods (model sub file "Solve methods")
-- elastic_waves `_time_loop_method` (time loop, worded as em's `fdtd_solve_methods`) and pressure_acoustics
-  `_sweep_method` (assemble, combine, `solve_steps.frequency_sweep_steps`, fields) are built inside the memory
-  estimators from the item tuples. A new item, source kind or coupling slot joins a step; a run-time label the steps
-  name is a module constant used by the recipe too (`TIME_STEP_ITEM`, `_LOADS_ITEM`, ...). The shared harmonic build /
-  per-frequency labels are read from the definition_helpers recipe functions themselves (`_host_item_labels`), so a
-  change there that adds or reorders items (bookkeeping first) changes that function.
-- The pressure_acoustics assembly runs at finalize, yet its time items sit in the study box: the 'assemble' step names
-  them (text: done once, when the model is built). The 'linear' job's factor, solver copies and pencil terms carry
-  `solver_item('linear', ...)`.
+## elastic_waves: mirror planes and couplings (`definition.py`, `renderer.py`, `couplings.py`)
+- Every mirror plane is even. An odd one (v_t = 0, s_nn = 0) would need samples on the low face.
+- bc 'symmetric' is the 'rigid' wall plus the mark as a model mirror plane. `_solver_faces` gives the solver 'rigid', so
+  solver code and couplings never see 'symmetric'. Only run p_wave_mirror of elastic_wave_speeds tests it.
+- Normal stresses, pressure and strains have parity 'scalar', not 'even', so that parity sectors can combine them.
+- elastic_waves has no `domain_requirements`: its absorbing layers lie inside the window and never conflict with the
+  boundaries of an EM physics.
+- Its time step exists only after the build. Validation reads `definition.estimated_time_step`, and `check.json` leaves
+  the value out.
+- acoustics_em_acousto_optic takes the `every` k of the optical physics: it transfers on ticks k-1, 2k-1, ..., so the
+  optics is solved on the strain of its own tick.
+- em_acoustics_photoacoustic transfers only after an optical solve. The acoustic step of tick 0 runs before the first
+  one, so there is no heating in the first step.
+- The piezoelectric field slots act at the transfer. A stress probe of that tick was read before it and lacks this
+  change; velocities do not.
 
-## pressure_acoustics mirror planes (`symmetry` sound hard, `antisymmetry` sound soft)
-- `_create` passes `mirror_faces(spec, name)` to `set_mirror_faces` before the features apply. The solver drops object
-  entities lying on a plane from boundaries and surface monitors (a cut object's window-edge outline is inside the
-  unfolded object: `TriangleMesh` edge tags count window-boundary edges as outline; line entities on a plane too, so a
-  sheet source there is not modelled) and `_mirror_factors` makes surface results those of the unfolded surface: x 2
-  measure per reached plane, x (1 + s) on the p integrand (riding on the loads and the p_b quadrature rows,
-  `integrand_factors`); entities on the plane count once. Point sources are not rescaled (the parity-sector
-  convention: a source plus its images). Probe and surface results carry sector_rule 'linear'. Only check of
-  `_mirror_factors`: pressure_acoustics_duct_mirror.
+## pressure_acoustics (`solver_harmonic_fem.py`, `solver_harmonic_fem3d.py`, `definition_harmonic.py`)
+- sound_soft / antisymmetry hold p = 0 on the whole face with its PML sides (`face_entities`). Pressure and impedance
+  act on the window part only (`_window_face_entities`), since their values are not stretched in the PML.
+- `_create` calls `set_mirror_faces` before the features apply. Object entities on a mirror plane are dropped, so a
+  sheet source drawn on one is not modelled. The mesh counts window-edge pieces of a cut object as its outline.
+- Surface results are those of the unfolded surface (`_mirror_factors`), point sources are not rescaled: the unfolded
+  model holds the source and its images. Only pressure_acoustics_duct_mirror tests the factors.
+- The device publish (`_centroid_state_kernel`) and the host route (`_centroid_values`) must give the same state.
+- Every array kept on the device between two frequencies stands beside the next factor: `_device_publish` uploads p_b
+  per publish and frees it. The largest transient is the 26 complex vectors of a cudss_mixed solve.
+- K and M are complex only with a PML, C exists only with an impedance. A pencil without both gives a real factor on
+  cuDSS, MUMPS and PARDISO, on host SuperLU it is complex always (`_pencil_terms`).
 
-## pressure_acoustics device memory (cuDSS, gpu)
-- A rebuild (`_build_system`: materials_changed, a new feature after a solve) or a prepare goes through
-  `_release_system` first: the old factor released (outside the pool), its reduced model cleared, the publish maps
-  dropped. A new cache keyed to the system is dropped there too, never left to the gc.
-- Device publish: one fused kernel (`_centroid_state_kernel`, gpu only: device values exist only after a cuDSS solve;
-  the host route `_centroid_values` must give the same state) writes the float32 fields; p_b is uploaded per publish,
-  not kept. Between frequencies the pool holds only the DevicePencil terms, the plan's rhs buffer and row scale, the
-  int32 ids / publish maps and the element state (fem.harmonic drops the kept device values before each
-  factorisation); a solve adds its vectors (cudss_mixed: the GMRES-IR basis, 26 complex vectors: the largest transient).
-- Estimates by term dtype (`definition_harmonic._pencil_terms`): K, M complex only with a PML, C only with an
-  impedance; a cuDSS / MUMPS / PARDISO factor of neither is real (two real rhs per solve), host SuperLU always complex.
+## Thermoviscous losses of pressure_acoustics (`thermoviscous.py`)
+- A loss is a fixed matrix X_k times a complex c_k(omega), added per frequency by `frequency_terms`, never assembled
+  into K / M: so the pencil stays real and its plan is reused.
+- The members of a loss are active fluid entities only. Others would leave the pattern of K and take the slower host
+  factorisation without a word: refuse them.
+- `LossOperators` is rebuilt after `assemble`, because it reads `global_ids`.
+- Coefficients depend on rho nonlinearly, so members are grouped per distinct (rho, c): n fluids in a region cost n
+  terms.
+- A new loss feature joins `_loss_term_count` (memory, run time and solve method read it) and the refusal of reduced
+  sweeps, because its coefficients are not polynomial in omega.
+- To get the gas damping of a vibrating plate: vibrating_boundary and thermoviscous_boundary_layer on the same outline;
+  the resistance is the real part of the surface_pressure weighted by the mode shape, top minus bottom.
 
-## pressure_acoustics thermoviscous losses (`thermoviscous.py`)
-- Every loss feature (narrow_region, thermoviscous_boundary_layer, fluid_attenuation) is a fixed matrix X_k (unit
-  stiffness / mass of its member elements, edge tangential stiffness / mass of its walls) times a complex c_k(omega),
-  added per frequency through `HarmonicSystemBase.frequency_terms` (`AcousticHarmonicSystem(3D)`), never assembled into
-  K / M: the pencil stays real without PML / impedance, the factor turns complex (`_pencil_terms` books it). The X_k
-  sit inside K's pattern only because their members are active fluid entities: a new loss on entities outside the
-  active elements would leave the pattern (the host route, a slower factorisation) and must be refused instead.
-- `LossOperators` keeps each X_k twice: full numbering (background products `full_product`, the -X p_b load of the
-  scattered-field form) and restricted to the system numbering on one aligned pattern (values combined per frequency).
-  It is rebuilt with the system (`_build_system` after `assemble`: it reads `global_ids`).
-- Members are grouped per distinct (rho, c) of their fluid elements (the coefficients depend on rho nonlinearly): a
-  region spanning n materials costs n terms. Boundary-layer wall pieces with no active element on either side (an
-  obstacle standing on the floor) are dropped in `loss_terms`; pieces inside a PML raise.
-- Every loss feature counts in `definition_harmonic._loss_term_count`: the memory items, the run-time recipe and the
-  solve method (the sum g_k(omega) L_k in the system, the effective rho_e / K_e and the boundary-layer row in the
-  governing equations) all read it.
-- Mode damping of a plate in gas: vibrating_boundary (normal velocity psi) + thermoviscous_boundary_layer on the same
-  outline, resistance = Re of the psi-weighted surface_pressure, top - bottom (experiments/basiri2019 e9). Thin rims
-  (thickness < delta_v) are outside the boundary-layer assumption.
-- Reduced sweeps refuse losses (validation and `plan_frequency_response`): the coefficients are not polynomial in
-  omega. The displayed v_* of a narrow region is the cross-section mean j grad p / (omega rho_eff).
-- The boundary layer's tangential Laplacian is the physics hook `_wall_stiffness` / `_wall_mass` (the base raises):
-  triangles `fem.assembly.assemble_edge_stiffness` (exact central difference along the edge), tetrahedra
-  `fem.assembly3d.assemble_face_stiffness_3d` (surface gradient by the inverse face metric, one per affine face).
+## pressure_acoustics_transient (`solver_transient_fem.py`, `solver_transient_fem3d.py`)
+- The energy balance is exact only because held dofs follow the Newmark kinematics from the exact derivatives of the
+  signal, and their reaction work is counted. Exact signal values for v and a would break it.
+- v is the time integral of the pressure gradient: the fluid is at rest at t = 0.
+- A material change during a run keeps the state but ends the energy balance; `reset_records` returns to t = 0.
+- The explicit scheme takes linear elements only: row sums of the P2 mass are not positive at the vertices.
+- The explicit time step in the estimate is a guess from the element shape (`_EXPLICIT_CFL_SHAPE`, uncalibrated).
 
-## pressure_acoustics_transient (`solver_transient_fem.py`, `definition_transient.py`, `signals.py`)
-- A separate type, not a time_dependent mode of pressure_acoustics: its solver must not satisfy the frequency-response
-  Protocols, so it shares only the material schema / Params and module-level helpers (`point_function`), never the
-  AcousticHarmonicBase class. Equations, schemes and the energy identity: solver_transient_fem header.
-- Everything runs on the active dofs (dofs of window, non-obstacle elements), held dofs included: they follow the
-  Newmark kinematics from the signal's exact first / second derivatives (`Signal.evaluate`), which is what keeps the
-  `acoustic_energy_balance` identity exact (their reaction work is tallied). Replacing that by exact signal values for
-  v / a breaks the identity.
-- The state field 'p' (element centroids) is published on read (`state()`), not per step; probes and the energy
-  tallies read the host vectors directly. v_* integrate p in time (`_integral`), so they assume the fluid at rest at
-  t = 0.
-- reset_records restarts from the initial condition at t = 0 (a reused sweep build must not continue the previous
-  wave). A material change mid-run rebuilds and carries the state on the full numbering; the balance is then skipped.
-- Explicit: P1 only (row-sum lumping of P2 gives non-positive vertex masses); the Gershgorin dt is conservative (an
-  equilateral mesh reaches ~0.7 h / c x courant). The time estimate guesses dt as 0.7 (triangles) / 0.35 (Kuhn
-  tetrahedra) x h_min / c_max (`_EXPLICIT_CFL_SHAPE`, uncalibrated).
-- Tetrahedra (`solver_transient_fem3d.py`): `PressureAcousticsTransientPhysics3D` subclasses the 2D class and only
-  overrides the mesh hooks listed in the solver_transient_fem header (dof maps, window, K / M assembly, face entities
-  and their mass / load, centroid basis and gradients, point location). Anything added to the 2D class that touches
-  edges, `lagrange_values` or `mesh.pml_faces` directly must go through a hook, or 3D breaks silently. No time-domain
-  PML or sponge on either mesh (refused: a PML in time needs auxiliary fields); axisymmetric is 2D only. v_z is the
-  only 3D-only field (`THREE_D_ONLY_FIELDS`).
+## structure_coupling (`structure_coupling*.py`, `definition_coupling.py`)
+- It is a feature of the acoustics, not a coupling type: both physics share one monolithic matrix, no arrays per tick.
+- frequency_response: the acoustics binds the solid in its `reset_frequency_response`, which runs before any solve.
+  Whichever physics is called first solves, and each side takes its part once (`_take`). So a repeated frequency solves
+  again, and a solid outside the solved physics does not stop the fluid.
+- The binding outlives the study: a later frequency_response of the solid alone is still coupled, its eigenfrequency
+  study is not.
+- In a coupled frequency the solid keeps its result in `_unpublished_solution`: its own `HarmonicSystem` never saw it.
+- time_dependent: bound at `finalize`. The physics that steps first advances both (`advance_to`), the other one only
+  publishes.
+- What the coupled step cannot carry of a dynamic solid is listed twice: `DynamicSolid._check_transient_coupling` raises
+  and `definition_dynamics.transient_coupling_refusals` reports. Keep them in step.
+- `TransientStructureCoupling` and the tetrahedron mixin build on `StructureCoupling`: do not reuse an attribute name of
+  the base for a method (`_newmark_factor` has its name because `_factor` is taken). `TetrahedronInterface` comes first
+  in the bases, or the 2D interface is used.
+- `n_interface_edges` counts faces on tetrahedra.
+- The run-time estimate still books the solid's own factors, which a coupled run does not make.
+- `restore_solution` of the transient fluid leaves the coupled state as it is: enough for showing a snapshot (its only
+  use), not for continuing a run from one.
 
-## pressure_acoustics structure_coupling (`structure_coupling.py`, `definition_coupling.py`)
-- Two-way acoustic-structure interaction is a pressure_acoustics feature, not a coupling type: the two physics share no
-  arrays per tick, they share one monolithic factor per frequency. Equations, weights (solid whole rings 2 pi r, fluid
-  per radian r) and the symmetrisation: structure_coupling header.
-- Acoustics imports mechanics, never the reverse: the solid only has the class attribute `harmonic_coupling` (checked
-  in its solve_frequency_response) and the public `harmonic_parts()`. Binding happens in the acoustics'
-  reset_frequency_response (every reset precedes the first solve of any physics) from the simulation's live physics
-  mapping captured at apply (`ctx.sim.physics`), not through the PhysicsDriveSolver stage ('Optical drives').
-- Whichever physics the study calls first solves; each side takes its part once (`_take`), so a repeated frequency
-  re-solves and a solid outside the solved physics still lets the fluid solve. The binding outlives the study (a later
-  frequency_response of the solid alone is still coupled; the solid's eigenfrequency study is not affected).
-- The selected domains become rigid obstacles of the fluid (and count as such in the material warning); an element
-  both fluid (rho, sound_speed) and stiff outside the selection raises. The factor runs on the acoustics' 'linear'
-  runtime (factorize_host symmetric with |diag|^-1/2 equilibration) and is dropped in publish_frequency_response.
-- Estimates are bounded: the time estimate books the monolithic factor (3 x (2D) / 4 x (3D) the full-mesh scalar
-  dofs) in place of the fluid's, the feature books its host factor and copies; the solid still books its own
-  factorisations (not made when coupled).
-- Tetrahedra (`structure_coupling3d.py`): the mixin `TetrahedronInterface` replaces `_checked_solid` (a
-  solid_mechanics_3d on the same mesh; piezoelectric, elastic PML and Bloch axes refused) and `_interface_matrix`
-  (interface = mesh faces between a member and an active fluid element, the face-local P1 / P2 trace of both sides
-  from the one full-mesh numbering, rows 3 d + c); it comes first in the MRO of `StructureCoupling3D` /
-  `TransientStructureCoupling3D`, everything else is the 2D code with w = 1. `n_interface_edges` counts faces there.
-  The 3D solid's hooks mirror solver_fem: `harmonic_coupling` / `transient_coupling` class attributes,
-  `harmonic_parts()`, `show_dynamic_state()`; a coupled frequency keeps its solution in `_unpublished_solution` (the
-  solid's HarmonicSystem never saw it).
+## Boundary elements (`bem2d.py`, `bem3d.py`, `solver_bem*.py`, `definition_bem*.py`)
+- 3D reuses `bem2d.KINDS`, `boundary_coefficients` and the field infos of `solver_bem`: a new body kind or field goes
+  into the 2D files first. `surface3d.py` only re-exports `fem/surface_triangles.py`, which electrostatics shares.
+- The mesh gives the outlines and the display only. Its window is no boundary, and points outside the mesh are fluid.
+- 3D assembles one matrix in chunks and factorises it in place as its transpose, so the peak is about one matrix (16 n^2
+  bytes) instead of two or three. Whether cupyx keeps to `overwrite_a` was not measured.
+- Arrays handed to `pair_sums_kernel` are C-contiguous: numpy `nonzero` returns strided views.
+- The phase of the far field refers to the result's `reference_point`; magnitudes do not depend on it.
+- The self term takes the panel as small against the wavelength: watch `min_panels_per_wavelength` (6 or more).
+- In 3D the volume mesh is curved and checked although only its surface counts. gmsh can leave a flat tetrahedron with
+  all nodes on a sphere, which folds and raises: change the element sizes, a finer mesh is not always better.
+- The run-time estimate of 2D counts unfused array operations (`_KERNEL_ARRAYS`): a change of `_kernels` changes it.
 
-## pressure_acoustics_transient structure_coupling (`structure_coupling_transient.py`, `definition_transient.py`)
-- The time-domain twin of the feature above: same name, same params (`definition_coupling.SOLID_PHYSICS_PARAMS`) and
-  checks (`validate_coupling` with the study type), plus solid_drive / signal. One monolithic Newmark system of [u; p]
-  (unsymmetric: M has the -S^T block); equations and the stability argument: structure_coupling_transient header.
-  `TransientStructureCoupling` subclasses `StructureCoupling` for the interface matrix and the obstacle bookkeeping;
-  the hook attribute name is the class attribute `hook` (`harmonic_coupling` / `transient_coupling`). A subclass
-  method never reuses a base attribute name (the base's instance `_factor` shadowed a `_factor()` method: hence
-  `_newmark_factor`).
-- Binding happens in the acoustics' finalize (before any step). Stepping is time-based (`advance_to(t)`): whichever
-  physics the study steps first advances the coupled state to t in sub-steps of the acoustics' dt_limit, the other's
-  step only publishes (the solid at its step: `show_dynamic_state`, residual M_s a + K_s u + w S p - f for the
-  reactions; the flush step(t, inf) publishes without advancing).
-- The solid's loads and prescribed displacements are amplitudes x the feature's signal; without solid_drive they must be
-  zero (raise). Refused (raise at build): mechanical loss factor, viscoelastic terms, complex operators (PML), the mixed
-  u-p formulation, column maps. The acoustic_energy_balance is skipped (`_balance_broken`), the scheme must be newmark.
-- A solid with structural dynamics settings: its step() hands over to the coupling first and
-  `DynamicSolid._check_transient_coupling` raises on what the coupled Newmark step does not carry (generalized_alpha,
-  Rayleigh damping, static_equilibrium start, initial_values, values of t); `_validate_structure_coupling` reports
-  the same through mechanics `definition_dynamics.transient_coupling_refusals` (keep the two lists in step). A
-  newmark / quasi_static solid is stepped by the coupling alone.
-- reset_records resets the coupling (rebuilt at the next step from the acoustics' initial condition; the solid starts
-  at rest). A GUI snapshot restore does not restore the coupled solid state.
+## Rays (`ray_trace.py`, `ray_trace3d.py`, `solver_rays*.py`, `definition_rays*.py`)
+- A repeated step traces the same rays again; results do not add up over calls.
+- `leaked_rays` counts gaps between walls. A ray stuck in the 3D grid raises: a bug of the traversal, not physics.
+- 2D cost is rays x segments, without a grid. Straight touching edges merge, so a fine mesh costs nothing, but curved
+  outlines and many obstacles do.
+- Run-time items are priced per bounce of all rays, in two counts (`bounce_counts`): rounds of the loop (its last ray)
+  and work (the mean ray). Priced per ray, each one would pay a launch.
+- Estimates read the window size by `model.geometry.domain_size` / `domain_size_z`: the numbers in the spec may be
+  parameter names.
+- Accuracy of a 3D receiver: about 100 rays through it give 1 %, 800 give 0.1 %, better than hit counting. In a room of
+  6 x 4 x 3 m the arrivals merge beyond about 4 m, so compare early arrivals with image sources.
+- Thin walls count twice in the surface area of the 3D decay record.
 
-## pressure_acoustics_bem (`bem2d.py`, `solver_bem.py`, `definition_bem.py`)
-- A separate physics type (2D planar exterior Helmholtz only), not a pressure_acoustics feature: kernels, jump terms,
-  Burton-Miller alpha = -j / k (exp(+j omega t) conjugate of i / k) and the self-term subtraction are in the bem2d
-  header. Normals point out of the bodies (flipped toward the fluid by the body element centroid), q = dp/dn along them.
-- The mesh only carries the outlines (every edge between a body element and a non-body element, chords of the P2
-  curved edge, panels_per_edge each) and the display (P0 at the fluid centroids). The window is no boundary: a body
-  touching the mesh's outer edge raises (open outline); probes and points outside the mesh are fluid.
-- Dense per frequency on the Domain's xp: assembly chunked by CHUNK_VALUES, near pairs (within NEAR_FACTOR panel
-  lengths) re-integrated with a composite rule, the self panel analytic. Memory and time grow as n_panels^2 /
-  n_panels^3: the estimates count the bodies' outline edges on the built mesh (TriangleMeshEstimate.outline_edges; edges
-  between touching bodies twice), before it their bounding-box perimeters / dx_min (no bound: the mesher's outline edges
-  are shorter than dx).
-- The kernels are unfused array operations (no CUDA / numba twin): the estimates count the complex arrays each
-  operation reads and writes and the arrays a chunk holds at once (`_KERNEL_ARRAYS`), with CHUNK_VALUES capped by the
-  matrix itself.
-- Only the direct sweep (the operator is not a polynomial pencil in omega). field_output False keeps probes only (the
-  element field costs n_elements x n_panels kernel sums per shown frequency).
+## thermoviscous_acoustics (`solver_thermoviscous.py`, `fem/thermoviscous.py`)
+- Factorise only through `HarmonicSystem` with its `SchurScaleTerm`, never by a bare `splu`, and add blocks by
+  `pattern_sum` / `embedded`, never by `+`.
+- A pressure port is the traction -p0 n, never a held p: the P1 pressure is the multiplier of the continuity equation.
+- With gamma = 1 or kappa = 0 the temperature is dropped: never divide by gamma - 1.
 
-## pressure_acoustics_bem_3d (`surface3d.py`, `bem3d.py`, `solver_bem3d.py`, `definition_bem3d.py`)
-- `surface3d.py` is only a re-export of `fem/surface_triangles.py` (shared with electrostatics_bem and the FEM-BEM
-  exterior): change the panel splitting there.
-- A separate type from the 2D one (tetrahedra only; vocabulary: panel_refinement, far_field plane); it reuses
-  bem2d.KINDS / boundary_coefficients and solver_bem's FIELD_INFOS / STATE_NAMES, so a new body kind or field goes into
-  the 2D files first. Formulation, sign conventions and the singular / near-singular treatment: bem3d header.
-- Panels: every face between a body element and a non-body element, split 4^panel_refinement times on the P2 face map
-  (surface3d; geometry_order 1 keeps flat faces), normals away from the body element. A body face on the window's
-  outer boundary raises (open surface). Probes / points outside the mesh are fluid; the window is no boundary.
-- The volume mesh only carries the surface, but every tetrahedron is curved and checked (fem curved3d): gmsh can
-  leave a sliver inside a sphere with all four nodes on it, whose bent surface edges fold it (det J ratio -6 at air
-  6 cm / sphere 2.5 cm on the 0.1 m sphere; 8 cm gives >= 0.75). A sphere case picks its sizes by that ratio.
-- pair_sums_kernel (CUDA, numba, numpy: change together) returns the combined blocks (s D - alpha H, S + alpha K') of
-  (target, panel) pairs, not the four kernels, with no point-sized temporaries; influence_rows adds the near pairs. Its
-  arrays must be C-contiguous (numpy `nonzero` returns strided views). `_kernel_sums` is only the numpy twin's body.
-- The dense matrix is assembled row-chunked straight into one n x n array (CHUNK_VALUES pairs per block) and factored in
-  place as its transpose (lu_factor(matrix.T, overwrite_a) + lu_solve(trans=1)): the peak is ~1 matrix (16 n^2 bytes),
-  not 2-3. On gpu cupyx.scipy.linalg; whether it honours overwrite_a there was not measured.
-- The far field is about the area-weighted panel centroid (result extra reference_point): its phase changes with the
-  reference, magnitudes do not. FarFieldRecord.result takes option frequency_index (default the last).
-- The hypersingular self term is the Hadamard finite part of the flat panel (bem3d._laplace_parts); the panel diameter
-  must stay << wavelength (work counter min_panels_per_wavelength; ~6 or more).
+## Solve methods and estimates (`definition*.py`)
+- Methods are built inside the memory estimators from the item labels. A new item, source kind or coupling slot joins a
+  step. A run-time label that a step names is a module constant or is read from the shared recipe (`_host_item_labels`).
+- pressure_acoustics assembles at `finalize`, but its time items stand in the study: the 'assemble' step names them.
+- Structure coupling, boundary-element, ray and thermoviscous estimates are bounds or guesses, all uncalibrated.
 
-## ray_acoustics_3d (`ray_trace3d.py`, `solver_rays3d.py`, `definition_rays3d.py`)
-- Energies in J and J/m^3 (2D: per metre of depth). Ledger, receivers (spheres, chord E l / (c V)) and the
-  energy_decay record follow the 2D rules; the trace formulas are in the ray_trace3d header.
-- Walls are triangles (fluid/non-fluid faces, the window, wall / open_boundary faces inside the fluid as thin
-  two-sided walls), optionally split on the P2 face (surface_refinement). Thin walls count twice in the decay record's
-  surface area (both sides absorb).
-- Acceleration: a uniform grid (about GRID_TARGET_PER_WALL cells per wall, cell >= the median wall edge, at most
-  GRID_MAX_CELLS) listing each wall in every cell its bounding box touches, as compressed int32 lists (start, walls);
-  traverse_kernel (CUDA, numba, numpy: change together, same tests and candidate order) walks each ray cell by cell
-  (Amanatides-Woo) and accepts a hit only up to the current cell's exit. A crowded cell costs only the rays that visit
-  it. A ray still in the grid after sum(shape) + 3 steps comes back as wall -2 and raises (a traversal bug, not
-  physics); LAUNCH_TESTS bounds one launch's worst-case tests (display timeout).
-- Time estimate items (2D and 3D) are per bounce of ALL rays: an op priced for one ray pays a launch latency per ray.
-  Two counts (`definition_rays.bounce_counts`): the loop rounds follow the direction with the most wall hits (the
-  loop ends with its last ray), the work summed over the rounds the mean free path.
-  Window sizes in the estimates come from model.geometry.domain_size(_z): the spec's own may be parameter names.
-- Receiver accuracy: the chord-weighted Fibonacci directions integrate a ball far better than hit counting: ~100 rays
-  through a receiver (N R^2 / (4 d^2)) give ~1 % (measured over random directions), 800 give ~0.1 %; size image-source
-  checks by that, not by Monte Carlo statistics. A receiver's arrival windows (d +- R) merge into one cluster beyond
-  ~4 m in a 6 x 4 x 3 m room, so image checks use early arrivals and short durations.
-- Directions: a Fibonacci sphere (deterministic specular parts); diffuse reflections draw from
-  xp.random.RandomState(seed) (cpu and gpu differ). air attenuation x c x duration > 600 raises (exp overflow of the
-  room-energy difference array).
-
-## ray_acoustics (`ray_trace.py`, `solver_rays.py`, `definition_rays.py`)
-- Energy rays, no phase; per metre of depth (J/m, J/m^3). The trace and its receiver / ledger formulas: ray_trace
-  header. One trace per step() (stationary study: a sink, traced once); a repeated step re-traces the same rays
-  (seeded draws), so results do not accumulate across calls.
-- Walls are edges between a fluid and a non-fluid element (obstacles, a PML ring) or the mesh's outer edge, plus
-  wall / open_boundary edges inside the fluid (thin two-sided walls: reflection uses n either way). Properties: the
-  obstacle's on its outline, the settings' on the window edge, then wall / open_boundary features in order. Collinear
-  touching straight edges of one property merge (a rectangle room is 4 segments): the per-bounce cost is rays x
-  segments, so a fine mesh does not slow the trace, but curved outlines and many obstacles do (no acceleration grid).
-- A ray skips the wall it just left; a corner hit picks one of the two walls (parameter slack), the other follows at
-  a tiny distance. A ray finding no wall ahead is booked as leaked (counter leaked_rays): a gap, not physics.
-- Receivers count chords at their midpoint time: arrivals spread over 2 R / c; the evenly spaced fan makes the direct
-  and specular parts deterministic (no noise), diffuse reflections use xp.random.RandomState(seed) (cpu and gpu
-  differ). The exposure map samples a ray subset (field_rays) on a square grid read at the element centroids.
-
-## thermoviscous_acoustics (`solver_thermoviscous.py`, `definition_thermoviscous.py`; pencil in fem/thermoviscous.py)
-- One HarmonicSystem(S0, None, empty mass, free, terms=(FrequencyTerm(S1, j omega),), scale_terms=(SchurScaleTerm(B at
-  the pressure rows),)) on the 'linear' runtime: hint_unknowns before the first factor, the factor released
-  (cudss_factor.release_factor) before every rebuild, at prepare and at publish_frequency_response. Direct sweeps only
-  (the reduced sweeps refuse frequency terms). Never a bare splu / .solve, never chained CSR `+` (pattern_sum /
-  embedded).
-- Held values: the union of every feature's holds, the later value wins a component held twice, ports first (walls
-  win the port corners). Port = traction -p0 n + tangential v held 0, never a held p (the P1 p is the continuity
-  multiplier). Slip / symmetry / port edges must be straight and axis-aligned (held components): oblique or curved
-  ones raise. Axisymmetric: v_r = 0 held on the x_lo axis edges, features on x_lo refused.
-- gamma = 1 or kappa = 0 drops T (two-field v-p, compressibility 1 / (rho c^2)) and refuses isothermal walls; never
-  divide by gamma - 1. mu > 0 required (inviscid: use pressure_acoustics).
-- Every window element must be fluid (rho, sound_speed > 0): solid walls are the fluid's outline, not domains.
-- Display: kept full-mesh P2 (v, T) and P1 (p) maps (geometry order 2), values scattered by global_ids; state p_* per
-  element (P1 centroid mean); probe record components p, v_x, v_y, T (units fixed per component in the definition's
-  result). Probes and the memory / time estimates are bounded (whole mesh fluid, T on), uncalibrated.
-
-## Couplings (types in coupling/definitions_acoustics.py / definitions_piezo.py, transforms in couplings.py)
-- Cadence: acoustics_em_acousto_optic inherits the FDFD's every k (after_source_step False), so it transfers on ticks
-  k-1, 2k-1, ... and the FDFD re-solves on the strain of its own tick (stroboscopic). em_acoustics_photoacoustic
-  transfers only after an FDFD re-solve (n_solves); tick 0's acoustic step runs before the first transfer (no heating
-  in [0, dt]). The piezo electric_field slots apply at the transfer (they are the electrostatics' live E arrays), so
-  stresses recorded by probes inside that tick's `advance` lack its dE; velocities do not.
-
-## Not built / open
-- elastic_waves: torsional (v_phi) waves, stretched-r CPML for the hoop terms, transversely isotropic hoop stiffness;
-  half_storage with coupled slots (needs a scale from the coupling or a runtime rescale), piezo, c16 / c26 (the
-  accumulator adds stored-unit rates), measured speed-up; outer traction-free faces (use vacuum cells); CPML alpha /
-  kappa (CPML stability in strongly anisotropic media unchecked, Becache 2003); pyroelectric / thermal-strain charge,
-  axisymmetric piezo; acousto-optic moving-boundary term, anti-plane (yz / xz) index change, xy on EM types without
-  eps_xy, out-of-plane strain of thermoelastic stress; library fluid sound speeds (water / air: set sound_speed). Piezo
-  kernels and the volume scatter have cpu twins but no cpu-vs-gpu parity case.
-- pressure_acoustics: eigenfrequency study, m > 0, Bloch / periodic faces, interior zero-thickness rigid sheets
-  (need doubled dofs). The full linearised Navier-Stokes (p, v, T unknowns) is the separate thermoviscous_acoustics
-  type (its own open items below), not a pressure_acoustics feature.
-- pressure_acoustics_transient: a time-domain PML or sponge (only rho c impedance absorbs; refused on both meshes),
-  explicit P2 on tetrahedra (needs mass-lumped P2 + bubble), symmetry /
-  antisymmetry features (core.mirror MIRROR_FEATURES), thermoviscous losses (frequency-dependent: need auxiliary
-  fields), spatially varying signal amplitudes, an initial pressure rate, couplings (no slots), device stepping.
-- structure_coupling: a piezoelectric solid_mechanics_3d, several solids or couplings per physics, m >= 1, the mixed u-p
-  solid, reduced sweeps of the monolithic pencil, a coupled power- / energy-balance conservation record, a calibrated
-  estimate (the solid's own factor items are still booked); in time also the explicit scheme, solid damping (Rayleigh
-  or loss), a solid initial state, a staggered (partitioned) variant, restoring the coupled state from a snapshot.
-- pressure_acoustics_bem (2D) / pressure_acoustics_bem_3d: higher-order panels, a fast multipole or H-matrix (dense
-  only: 3D memory 16 n^2 bytes), interior or half-space problems (a ground plane by image kernels), coupling to
-  pressure_acoustics FEM or to a solid, reduced sweeps; a 2D far-field output. Axisymmetric (r, z) BEM: refused (ring
-  kernels need elliptic integrals per azimuthal order and their own singular treatment, not cheap next to the full 3D
-  body); open surfaces (zero-thickness screens) in 3D.
-- ray_acoustics / ray_acoustics_3d: frequency bands (absorption per octave), source directivity and time signals,
-  beam / cone tracing or image-source hybrids, edge diffraction, transmission through thin walls, room-acoustic
-  parameters (T30, C80, D50) from the Schroeder curve, a time-dependent study; 2D: an acceleration grid for many walls;
-  3D: an adaptive (BVH / octree) structure for very uneven wall sizes.
-- thermoviscous_acoustics: PML, background field, tetrahedra, m > 0, reduced sweeps, eigenfrequency, impedance walls,
-  prescribed T != 0, oblique / curved slip and ports, surface / dissipation monitors, a device publish kernel, an
-  anisotropic wall-layer mesher, solve-flow methods, a coupling to pressure_acoustics.
-- elastic_waves on triangles (decision: not built). The stepper has no linear solve, so cuDSS has no role; triangles
-  would pay only for curved traction-free surfaces / interfaces (staircase Rayleigh / whispering-gallery modes), whose
-  eigenfrequencies / harmonic response already run conforming in solid_mechanics. Cheapest route if a gate case
-  appears: explicit P1 FEM on `fem/elasticity.py` (row-sum lumped mass, one SpMV per step, dt by power iteration); P2
-  needs mass-lumped P2 + bubble (row-sum P2 lumping gives zero / negative vertex masses); also missing then: absorbing
-  layer on unstructured meshes, point-located sources / probes, per-element slots, axisymmetric / monoclinic variants.
-  DG only for strong-contrast fluid-solid interfaces.
+## Not built
+- elastic_waves: torsion (v_phi), stretched r in the CPML of the hoop terms; half_storage with slots, piezo or c16 / c26
+  (needs a scale from the coupling; the strain accumulator adds stored units); traction-free outer faces (use vacuum
+  cells); CPML alpha / kappa (stability in strongly anisotropic media unchecked); axisymmetric piezo, pyroelectric and
+  thermal-strain charge; moving-boundary and yz / xz terms of the acousto-optic effect.
+- elastic_waves on triangles: decided against. They would pay only for curved free surfaces, whose modes and response
+  solid_mechanics has. If needed: explicit P1 on `fem/elasticity.py` with lumped mass; P2 needs a lumped P2 + bubble.
+- pressure_acoustics: eigenfrequency study, m > 0, periodic faces, thin rigid sheets inside (need doubled dofs).
+- pressure_acoustics_transient: PML or sponge (needs auxiliary fields; rho c impedance is the only absorber), explicit
+  P2, symmetry features, thermoviscous losses, amplitudes that vary in space, coupling slots, stepping on the device.
+- structure_coupling: piezoelectric or mixed u-p solids, several solids, m > 0, reduced sweeps, an energy balance; in
+  time also the explicit scheme, damping, an initial state of the solid.
+- Boundary elements: fast multipole or H-matrix, half space, interior problems, coupling to FEM, axisymmetric (needs
+  ring kernels, little gain over 3D), open screens, a far field in 2D.
+- Rays: frequency bands, source directivity, edge diffraction, transmission, room parameters (T30, C80), a grid in 2D.
+- thermoviscous_acoustics: PML, background wave, tetrahedra, m > 0, reduced sweeps, impedance walls, oblique or curved
+  slip walls and ports, a coupling to pressure_acoustics.
+- No cpu against gpu test of the piezoelectric kernels and the volume scatter of elastic_waves.
