@@ -174,7 +174,7 @@ class NarrowRegion:
 
 @dataclass(frozen=True, eq=False)
 class BoundaryLayer:
-    """Mesh entities (2D edges) of a thermoviscous_boundary_layer wall and its fluid."""
+    """Mesh entities (2D edges, 3D faces) of a thermoviscous_boundary_layer wall and its fluid."""
     entities: np.ndarray
     fluid: FluidProperties
 

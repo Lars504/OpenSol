@@ -235,6 +235,8 @@ class SolverWork:
                                    # fills it): the eigen role's device Krylov-Schur around a host SuperLU
     plans: float = 1.0             # sparse_direct on cuDSS: sparsity patterns the factorisations run on, one plan each
     plans_per_step: bool = False   # `plans` is per physics time step (a pattern rebuilt as the solution moves)
+    auto_unknowns: float = 0.0     # sparse_direct on the cpu: the size hinted to the runtime (hint_unknowns), by which
+                                   # its 'auto' chose SuperLU or PARDISO for every system of the run (0: unknowns)
 
     @property
     def factor_per_step(self) -> bool:

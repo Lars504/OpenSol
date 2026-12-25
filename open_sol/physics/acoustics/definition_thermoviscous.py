@@ -358,7 +358,8 @@ THERMOVISCOUS_ACOUSTICS = PhysicsType(
                 'sqrt((gamma - 1) c_p / T0) / c; rho and c the material rho and sound_speed (every window element is '
                 'fluid), the other constants settings. Taylor-Hood elements (P2 v and T, P1 p) on triangles, planar or '
                 'axisymmetric; each frequency is one complex symmetric factorisation of S0 + j omega S1 by the linear '
-                "role (back_end 'auto': cudss on the gpu backend, else host SuperLU), sweep_method 'direct' only. "
+                "role (back_end 'auto': cudss on the gpu backend with nvmath-python, pardiso on the cpu backend with "
+                "pydiso from 1e5 unknowns, else host SuperLU), sweep_method 'direct' only. "
                 'Without thermal coupling (heat_capacity_ratio 1 or thermal_conductivity 0) T is dropped. Walls (no '
                 'slip / slip, isothermal / adiabatic), moving walls, pressure ports and symmetry planes; complex '
                 'probes of p, v_x, v_y and T. The boundary layers (delta_v = sqrt(2 mu / (omega rho))) must be '

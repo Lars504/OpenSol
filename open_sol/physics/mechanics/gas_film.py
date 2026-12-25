@@ -64,12 +64,12 @@ class FilmBlock:
 
     def modal_force(self, mode, omega) -> complex:
         """F = int p conj(w) dA of the film alone per unit modal velocity of a mode over the displacement dofs."""
-        from scipy.sparse.linalg import splu
+        from ...solvers.sparse_direct import factorize_host
         operator = self.conductance.astype(np.complex128)
         if self.compressibility is not None:
             operator = operator + 1j * omega * self.compressibility
         opening = self.coupling @ mode
-        return complex(splu(operator.tocsc()).solve(-opening.astype(np.complex128)) @ np.conj(opening))
+        return complex(factorize_host(operator).solve_host(-opening) @ np.conj(opening))
 
 
 class ImpedanceTerm:

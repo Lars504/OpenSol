@@ -216,6 +216,8 @@ Time recipe:
   `solve_scale` whatever the back end; the recipe decides what applies. Also `device_values`, `ordering_kept`, `plans`.
 - SuperLU multiplies its curve by the scale, cuDSS ignores it, PARDISO only adds the extra flops: it is bound by its
   rows, and multiplying read 5-7x long.
+- A runtime that factors systems of several sizes hints the largest and passes it as `SolverWork.auto_unknowns`: 'auto'
+  decides once, by the hint.
 
 ## banded (`BandedSolver`; role 'linear' of 1D models)
 - PCGSolver protocol, double precision, host only; its O(n) memory is not estimated.

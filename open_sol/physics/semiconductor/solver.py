@@ -337,6 +337,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
 
     def finalize(self) -> None:
         """Resolve the linear back end (ValueError for 'scipy_splu' without scipy, or a window over its size limit)."""
+        self.linear_solver.hint_unknowns(self._unknowns_per_site * self.system.n_cells)
         issue = linear_size_issue(self.linear_solver.back_end, *self.system.shape,   # 3D: (wx, wy, wz)
                                   components=self._unknowns_per_site)
         if issue is not None and issue[0] == 'error':

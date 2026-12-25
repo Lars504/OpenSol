@@ -275,15 +275,12 @@ SPARSE_DIRECT_PARAMS = (
                'always scipy_splu on the cpu backend, except: with pydiso installed, pardiso for an operator of at '
                'least 1e5 unknowns, decided by the first one the solver factorises, a PARDISO refusal then switching '
                'it to scipy_splu with a warning; eigen solvers stay SuperLU); on the gpu backend with nvmath-python '
-               'cudss_mixed for the '
-               'frequency-response solves of pressure_acoustics (triangles, tetrahedra) and membrane (triangles) and '
-               'for solid_mechanics_3d on tetrahedra, cudss for em_fdfd_ez / _hz (tensor, triangles), em_fdfd_bor, '
-               'em_fdfd_conical and drift_diffusion (tensor; drift_diffusion also triangles), solid_mechanics on '
-               'triangles and heat / electric_currents / electrostatics / magnetostatics on triangles and tetrahedra '
-               '(the run summary records the resolved back end); a cuDSS refusal (zero pivot, missed accuracy, too '
+               'the cuDSS back end that line names per mesh kind (e.g. drift_diffusion: cudss, solid_mechanics_3d on '
+               'tetrahedra: cudss_mixed; none named: scipy_splu; the run summary records the resolved back end); a '
+               'cuDSS refusal (zero pivot, missed accuracy, too '
                'little GPU memory) then switches that solver to scipy_splu for the rest of the run with a warning (up '
-               'to 2e6 unknowns). The shifted role (thermal noise) and magnetic_fields_ac always factorise on the '
-               'host. cudss (GPU backend, nvmath-python with cuDSS): a double-precision factor (Cholesky for SPD '
+               'to 2e6 unknowns). The shifted role (thermal noise) always factorises on the host. cudss (GPU backend, '
+               'nvmath-python with cuDSS): a double-precision factor (Cholesky for SPD '
                'systems, LDL^T if that fails) kept in GPU memory outside the cupy pool (refused when cuDSS\'s own '
                'estimate exceeds 80 % of the free device memory; no host size rules); a re-assembly with the same '
                'sparsity refactorises without replanning; a probe solve checks each factor (cuDSS refinement when '
@@ -445,11 +442,11 @@ ARPACK_PARAMS = (
           choices=arpack_shift_invert.FACTORIZATIONS,
           choice_labels=tuple((name, _FACTORIZATION_LABELS[name]) for name in arpack_shift_invert.FACTORIZATIONS),
           help="LU of the shifted operator (the choices a role offers: its line under Roles by physics type). auto: "
-               "superlu, except on the gpu backend with nvmath-python for the vibration modes of solid_mechanics on "
-               "triangles (cudss) and solid_mechanics_3d on tetrahedra (cudss_mixed), where a cuDSS refusal (zero "
-               "pivot, missed accuracy, too little GPU memory) switches that solver to superlu for the rest of the "
-               "run with a warning (up to 2e6 unknowns; the run summary records the resolved value and "
-               "eigen_auto_fallbacks). superlu: scipy SuperLU on the host (both backends). cudss (GPU backend, "
+               "superlu, except on the gpu backend with nvmath-python the cuDSS factor that line names per mesh kind "
+               "(e.g. solid_mechanics_3d on tetrahedra: cudss), where a cuDSS refusal (zero pivot, missed accuracy, "
+               "too little GPU memory) switches that solver to superlu for the rest of the run with a warning (up to "
+               "2e6 unknowns; the run summary records the resolved value and eigen_auto_fallbacks). superlu: scipy "
+               "SuperLU on the host (both backends). cudss (GPU backend, "
                "nvmath-python with cuDSS): a double-precision device factor (LDL^T where the scaled operator is "
                "complex symmetric: em_fdfd_3d, 2D em_fdfd without Bloch phase, solid_mechanics) outside the cupy pool "
                "(refused when cuDSS's own estimate exceeds 80 % of the free device memory; no host SuperLU size "
@@ -465,9 +462,9 @@ ARPACK_PARAMS = (
                "counting SuperLU when pivots were perturbed or the pencil is Hermitian)."
                f"{_HOST_FACTORIZATION_MIXED_HELP} Ignored by solid_mechanics_3d on brick meshes (no factor).",
           tip='Which direct solver the eigenvalue search uses for its repeated solves near the target.\n\n'
-              '- Automatic: the direct solver on the processor, except vibration modes on finite element meshes, '
-              'which use the GPU cuDSS solver when nvmath-python is installed (switching back to the processor if the '
-              'graphics card solver refuses the model).\n'
+              '- Automatic: the direct solver on the processor. On the graphics card with nvmath-python installed, '
+              'GPU cuDSS takes vibration and membrane modes on finite element meshes, 3D light resonances and '
+              'waveguide modes on rectangular meshes; a model it refuses goes back to the processor.\n'
               '- Direct solver on the processor (SuperLU): works everywhere, limited by computer memory.\n'
               '- GPU cuDSS: often much faster on large 3D models, limited by graphics card memory; needs '
               'nvmath-python.\n'

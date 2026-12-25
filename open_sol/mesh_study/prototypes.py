@@ -12,6 +12,7 @@ import time
 import numpy as np
 
 from ..core.constants import EPS0
+from ..solvers.sparse_direct import factorize_host
 from .common import MM, append_record, labels_to_skip, record_file, selected_cases
 
 A_CORE, B_SHIELD, L_BOX = 0.5 * MM, 2.0 * MM, 5.0 * MM
@@ -107,7 +108,6 @@ def faces(leaves):
 def quadtree_capacitance(leaves):
     """C' per m (core charge / V0) and the free-cell count."""
     import scipy.sparse as sparse
-    import scipy.sparse.linalg as sparse_linalg
     states = {cell: cell_state(cell) for cell in leaves}
     free = {cell: index for index, cell in enumerate(cell for cell in leaves if states[cell] is None)}
     rows, cols, values = [], [], []
@@ -133,7 +133,7 @@ def quadtree_capacitance(leaves):
             if held_value == V0:
                 core_faces.append((p, conductance))
     matrix = sparse.csr_matrix((values, (rows, cols)), shape=(len(free), len(free)))
-    potential = sparse_linalg.spsolve(matrix.tocsc(), rhs)
+    potential = factorize_host(matrix, real=True).solve_host(rhs)
     charge = sum(conductance * (V0 - potential[p]) for p, conductance in core_faces)
     return charge / V0, len(free)
 
@@ -180,7 +180,6 @@ def delaunay_mesh(h, seed=0):
 def fem_capacitance(points, triangles):
     """C' per m and the free-node count of the P1 solve with V0 on r = a and 0 on r = b."""
     import scipy.sparse as sparse
-    import scipy.sparse.linalg as sparse_linalg
     corners = points[triangles]                                          # (n_t, 3, 2)
     edges = np.roll(corners, -1, axis=1) - np.roll(corners, 1, axis=1)   # edge opposite each vertex
     area = 0.5 * np.abs(edges[:, 0, 0] * edges[:, 1, 1] - edges[:, 0, 1] * edges[:, 1, 0])
@@ -196,7 +195,7 @@ def fem_capacitance(points, triangles):
     used[triangles.ravel()] = True
     free = ~(on_core | on_shield) & used
     rhs = -stiffness[free][:, ~free] @ potential[~free]
-    potential[free] = sparse_linalg.spsolve(stiffness[free][:, free].tocsc(), rhs)
+    potential[free] = factorize_host(stiffness[free][:, free], real=True).solve_host(rhs)
     energy = 0.5 * potential @ (stiffness @ potential)
     return 2 * energy / V0 ** 2, int(free.sum())
 
