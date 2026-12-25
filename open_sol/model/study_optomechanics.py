@@ -160,8 +160,9 @@ def solve_mechanical_stage(session, mechanical, values, recorder, live, emit, co
     'rate_column': '<name> / 2 pi') -> (status, largest count). A coupling whose optical resonance was not found
     warns and gets an empty table while another one has its light (_absent_couplings). An OpticalLoadSolver gets the
     solved light first, a JointModeSolver the modes of its solid, whose table is filled by then (mechanical: in
-    joint_order)."""
-    runner = session.runner
+    joint_order). What is wrong with an optical mode itself (coupling.mode_messages, the same text among the messages of
+    the optical loads) is logged once, not for every coupling to it."""
+    runner, told = session.runner, set()
 
     def solve(name, solver):
         absent = _absent_couplings(runner.physics, name, solver)
@@ -175,7 +176,9 @@ def solve_mechanical_stage(session, mechanical, values, recorder, live, emit, co
                 break
         if isinstance(solver, OpticalLoadSolver):   # the static state under the solved light, before its vibrations
             for level, text in solver.apply_optical_loads(runner.physics):
-                emit(LogEvent(level, f'{name}: {text}'))
+                if text not in told:
+                    emit(LogEvent(level, f'{name}: {text}'))
+                    told.add(text)
         join_modes(name, solver, runner.physics, emit)
         eigen_solve = solver.solve_eigenfrequencies(values['n_mechanical_modes'])
         _log_eigen_solve(name, eigen_solve, emit)
@@ -184,8 +187,11 @@ def solve_mechanical_stage(session, mechanical, values, recorder, live, emit, co
             if coupling.name in absent:
                 text = f'{absent[coupling.name]}. Its rows are empty (nan)'
                 coupling.messages, coupling.table = [('warning', text)], _empty_table(coupling, tables[0], text)
+                coupling.mode_messages = []
         for coupling in solver.optomechanical_couplings:   # open / lossy resonances: normalisation, linewidth coupling
-            for level, text in coupling.messages:
+            fresh = [message for message in coupling.mode_messages if message[1] not in told]
+            told.update(text for _, text in fresh)
+            for level, text in (*fresh, *coupling.messages):
                 emit(LogEvent(level, f"{name}: '{coupling.name}': {text}"))
         rate = tables[0].get('rate_column', 'g0')
         rate_column = tables[0]['columns'].index(rate)

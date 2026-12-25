@@ -131,12 +131,12 @@ def _check_sphere(results_by_name):
 def _check_absorbed(checks, results):
     """A resonance with much of its energy in the absorbing layer warns and names the first one with little."""
     from types import SimpleNamespace
-    from .optomechanics import _absorbed_message
+    from ..mechanics.optomechanics_open import absorbed_messages
     own, checked = results.session.physics[_LIGHT].eigen_solve.resonances[0], []
     for shares in ((0.25, 0.4, 6e-3, 1e-4), (0.25, 0.2), (6e-3, 1e-4)):
         light = SimpleNamespace(name=_LIGHT, eigen_solve=SimpleNamespace(
             resonances=[replace(own, pml_fraction=share) for share in shares]))
-        checked.append(' '.join(text for _, text in _absorbed_message(light, 1)))
+        checked.append(' '.join(text for _, text in absorbed_messages(light, 1)))
     checks.add('absorbed_warns', 'optical_mode 3' in checked[0] and 'No other' in checked[1] and not checked[2]
                and 'absorbing layer' not in ' '.join(results.summary().get('warnings') or []), checked)
 

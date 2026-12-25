@@ -38,6 +38,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0, EPS0
+from ..em.eigenfrequency import PML_WARN_FRACTION
 
 OPTICAL_NORMALISATIONS = ('automatic', 'open', 'closed')
 DISSIPATIVE_COLUMNS = ('dkappa_dx', 'g_kappa', 'g0_closed')   # the last OPTOMECHANICS_TABLE_COLUMNS
@@ -246,11 +247,40 @@ def coupling_notes(table, choice, reason, q_factor) -> list:
     return notes
 
 
-def finish_table(table, coupling, overlap) -> dict:
+def absorbed_messages(optical, number) -> list:
+    """[(level, text)]: a warning where optical resonance `number` has much of its energy in the absorbing layer, with a
+    better one of the same azimuthal order: the first (nearest the target) that has little, else the one with least. The
+    text is the same for every coupling to that resonance. [] for cross-section modes (em_modes: no eigen_solve)."""
+    solve = getattr(optical, 'eigen_solve', None)
+    if solve is None:
+        return []
+    resonances = solve.resonances
+    chosen = resonances[number - 1]
+    if not chosen.pml_fraction > PML_WARN_FRACTION:
+        return []
+    order = getattr(chosen, 'azimuthal_order', None)
+    best = min((index for index, other in enumerate(resonances) if getattr(other, 'azimuthal_order', None) == order),
+               key=lambda index: max(resonances[index].pml_fraction, PML_WARN_FRACTION))
+    other = resonances[best]
+    if other.pml_fraction > 0.5 * chosen.pml_fraction:
+        remedy = ('No other one found has much less: move wavelength to the resonance you mean, raise '
+                  'n_optical_resonances, or move the absorbing layer further away')
+    else:
+        remedy = (f'Resonance {best + 1} ({other.text()}) has {other.pml_fraction:.2g}: if you mean it, set '
+                  f'optical_mode {best + 1}')
+    return [('warning', f"optical resonance {number} of '{optical.name}' ({chosen.text()}) has a share of "
+                        f'{chosen.pml_fraction:.2g} of its energy in the absorbing layer (pml_fraction, above '
+                        f'{PML_WARN_FRACTION:g}): a mode of that layer, whose coupling means nothing, or one that '
+                        f'radiates strongly. {remedy}')]
+
+
+def finish_table(table, coupling, overlap, optical) -> dict:
     """Add the normalisation extras to a filled coupling table (optical_normalisation 'open' / 'closed',
-    optical_q_factor, notes) and keep the (level, text) messages on the coupling for the study log."""
+    optical_q_factor, notes) and keep the (level, text) messages on the coupling for the study log: mode_messages, about
+    the resonance of `optical` itself (the study logs them once for all couplings to it), and messages."""
     table['optical_normalisation'] = 'closed' if overlap.open is None else 'open'
     table['optical_q_factor'] = overlap.q_factor
     coupling.messages = coupling_notes(table, coupling.optical_normalisation, overlap.open_reason, overlap.q_factor)
-    table['notes'] = [text for _, text in coupling.messages]
+    coupling.mode_messages = absorbed_messages(optical, coupling.optical_mode)
+    table['notes'] = [text for _, text in (*coupling.mode_messages, *coupling.messages)]
     return table

@@ -652,4 +652,4 @@ def axisymmetric_coupling_table(coupling, optical, solid, data) -> dict:
             'mechanical_azimuthal_order': int(data.get('azimuthal_order') or 0),
             'prescribed_normal_displacement': prescribed, 'prescribed_g_om': prescribed_rate,
             'prescribed_dkappa_dx': prescribed_linewidth_rate}
-    return finish_table(table, coupling, overlap)
+    return finish_table(table, coupling, overlap, optical)
