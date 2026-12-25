@@ -112,8 +112,8 @@ Capture rules: root file, core sub file "Step graphs". What each graph holds: he
 - `_walls_need_repin` skips that only for the point-source types in `_point_source_cells`: a new source type or a new
   writer after the walls re-pins until it is listed there.
 - The ez symmetric face next to the copied row is frozen, not zeroed: an injection there accumulates.
-- Without CPML the grid edge is PMC (ez) or PEC (hz) half a cell beyond the outermost centres. ez and hz walls lie half
-  a cell apart.
+- Behind a CPML the grid ends in a PMC (ez) or PEC (hz) edge half a cell beyond the outermost centres. ez and hz walls
+  lie half a cell apart.
 - CPML rows come only from `cpml_side_rows` / `cpml_axis_profiles` (em3d `cpml_slabs` too), never derived again. A new
   2D Yee kernel takes them through `CPML_AXIS_PARAMS` / `cpml_psi_step`, its host twin through `host_cpml_step`.
 - Bloch k != 0: EME refuses it (`operators.check_zero_bloch`), any other caller of the shared operators checks k itself.
@@ -152,8 +152,9 @@ Capture rules: root file, core sub file "Step graphs". What each graph holds: he
   +y.
 - hz `state()` omits the staggered ex / ey. FDTD probes and the ez renderer's hx / hy stay raw face samples, not
   centred; the H of a probe is dt/2 older than its E.
-- Units differ: FDTD flux 'a.u.' (dt-weighted), FDFD 'W/m'. far_field 'power' is |pattern|^2 / eta0 in FDTD but
-  / (2 eta0) in FDFD: compare the two only with that factor. `monitors.near_to_far_pattern` is the one formula.
+- Units differ: FDTD flux is Re(E x H*) without 1/2, dt-weighted ('a.u.'), FDFD flux 1/2 Re(E x H*) in 'W/m'.
+  far_field 'power' is |pattern|^2 / eta0 in FDTD but / (2 eta0) in FDFD: compare the two only with that factor.
+  `monitors.near_to_far_pattern` is the one formula.
 - DFT spectra are dt-weighted (flux about 1e-40): form products in float64 on the host, float32 flushes them to 0. Only
   relative thresholds.
 - Line DFT monitors read basic-index views: a fancy-indexed sample raises.
@@ -223,7 +224,7 @@ Capture rules: root file, core sub file "Step graphs". What each graph holds: he
 - TPA and FCA work counts as heat of the medium's own cells (`_nonlinear_cell`, beside the poles' `_pole_cell`). Gain
   work is not counted. Both media are outside the Courant check, sheet calibrations and port mode solves.
 - A tight gain-threshold reference uses the leap-frog line: the continuous one is 7 % off at omega dt 0.22
-  (analytic_gain_threshold_cavity).
+  (analytic_gain_threshold_cavity). Lasing above threshold is not covered: the resonance fit drops growing poles.
 
 ## Phase-change medium (`phase_change`, `coupling/definitions_phase_change`)
 - `phase_change_medium` OWNS eps and sigma_e of its cells on all four in-plane types: each update rewrites every
@@ -332,7 +333,8 @@ Capture rules: root file, core sub file "Step graphs". What each graph holds: he
 - `size_issue` is the one size rule of validation and solver. A cusolver_qr workspace overrun bypasses the pool budget
   and can freeze Windows, so sizes are refused before the solve; a solve cannot be cancelled.
 - `solve_summary` keys its texts on `linear.back_end`, never on host bytes being None.
-- Tensor meshes factorise D A (`_symmetrizer`); a failed symmetry check, e.g. eps_xy, gives a general LU.
+- On tensor meshes cuDSS, MUMPS and PARDISO factorise D A (`_symmetrizer`; a failed symmetry check, e.g. eps_xy, gives a
+  general LU), SuperLU factorises A itself.
 - A cuDSS factor is not recyclable, but its plan is: kept factors live in `solvers.kept_factor.KeptFactor`, never in a
   bare attribute, and are tested by `cudss_factor.is_cudss_factor`.
 - The driven LU and its transpose share one device factor where the patterns agree. The four slots `_factorization`,
@@ -342,7 +344,7 @@ Capture rules: root file, core sub file "Step graphs". What each graph holds: he
   and asks `host_fdfd.fell_back_to_superlu` may pass it (fdfd_2d `_solve_linear`, host_fdfd `_checked_solve_host`).
   fdfd_2d_fem and other `factorize_host(previous=)` callers have no catch: their refreshes stay probed.
 - `symmetric_by_construction` only for BOR's C^T W C - k0^2 M, not for conical.
-- An adjoint solve on a general LU factorises the transpose (`_transposed_solve`).
+- An adjoint solve on a general cuDSS LU factorises the transpose (`_transposed_solve`).
 - A self-test that compares with SuperLU gives its reference an explicit scipy_splu node, never Automatic.
 
 ### MUMPS / PARDISO (solvers sub file "host_direct")
@@ -551,6 +553,10 @@ Tensor meshes only. The 2D and BOR beams share `FocusedBeamSource`, their physic
   at 5 % moved q_z by 23 %.
 - Backend comparisons scale each component by a common peak: a component that is zero by symmetry is round-off and
   differs between numpy and cupy. SuperLU-only analytic runs use the cpu backend, line_block the default.
+- Driven SuperLU factors keep the pivots on the diagonal (`host_fdfd.diagonal_pivot_factorization`): with the threshold
+  0.1 of sparse_direct a curl-curl operator swaps rows from about 20 cells per wavelength on, 70x the time and 9x the
+  memory. Row swaps come back only when a probe solve misses the accuracy. The eigen search still factorises through
+  sparse_direct (microdisk template: 2x the entries).
 - Not yet: a measured crossover of line_block and SuperLU, line-block port mode solves.
 - On triangles (`fem_bor`, `solvers/fdfd_bor_fem`): eigenfrequency only. Compare with Yee far from the PML only, whose
   outer edges differ (pmc and pec). Keep quadratic elements: linear ones lock in the axis layer at m = 0 and |m| = 1.

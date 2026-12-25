@@ -71,7 +71,8 @@ Has it a voltage reference:
   the feature type.
 - `_has_anchor` (definition.py) and `definition_ac._has_reference` mirror the solvers' own checks
   (`has_voltage_reference`, `_check_voltage_reference`). Change them together.
-- An electrolyte, an infinite-element layer, an antiperiodic cut and a 3D or axisymmetric BEM exterior also count.
+- An electrolyte, an electrode reaction with drive 'voltage', an infinite-element layer, an antiperiodic cut and a 3D or
+  axisymmetric BEM exterior also count.
 
 ## Drives and tied electrodes (solver.py, electrodes.py)
 - Every region that is not at a set voltage goes in by `add_drive_region`, never `add_held_region`, and follows a sweep
@@ -108,6 +109,8 @@ Element meshes:
   moves the references of the examples.
 - A terminal matrix must leave no trace. Whatever a solve newly writes joins `DiffusionSystem.value_state` (rectangular
   cells) or `solve_state` (elements); otherwise it stays at the values of the last column.
+- An iterative solve that starts at a 1 V unit solution leaves its rounding in one of 1 nV: after unit solves put the
+  start back (`seed_unknown`, `_solution`).
 - Rectangular cells: a refused value-only refresh raises. Do not fall back to an assembly, it would leave a trace.
 - Elements: with an iterative 'linear' solver the difference columns are only as good as its tolerance against the full
   right-hand side. Prefer a direct one.
@@ -184,7 +187,7 @@ sigma_dc(|E|) of the three currents types, eps_dc(|E|) of electrostatics and ele
 - Transient: it sees the end of each step(), not the sub-steps or the initial state. It has no inception voltage by
   design, because the field also depends on the charge history. Its records are part of `solution_state`.
 
-## Moving mesh (moving_geometry.py, electrode_field.py; fem sub file "Diffusion systems on a moving mesh")
+## Moving mesh (moving_geometry.py, electrode_field.py; fem sub file "Scalar diffusion", its moving-mesh part)
 - electrostatics / electric_currents re-assemble on the deformed view; held fluxes and charges belong to it.
   `operator_tensor()` (sigma or eps0 eps_dc of the last assembly) feeds electrostatic_solid_force.
 - `ElectrodeField` (read by the solids' electrostatic_transducer) needs a potential linear in the voltages. A new
@@ -332,6 +335,8 @@ Fields:
   it: the value changes once per study step.
 
 Factors:
+- Whatever changes the operator calls `circuit.operator_changed`: with a new key per Newton tangent, without a key after
+  a change of material or geometry. Otherwise the circuit steps on cached port responses of the old operator.
 - Every landing on a corner is a new factorisation. Adaptive steps stay on the ladder time_step / 2^k so that their
   factors recur.
 - Changes of allocations, factor cache or restart rules change `kept_factor_count`, `transient_memory_items`,
@@ -353,7 +358,7 @@ Ferroelectrics (ferroelectric.py, ferroelectric_vector.py):
   positive, which the real LDL^T needs.
 - `evaluate(state, E)` returns a trial. Never write the state in place.
 - The first tangent of a step is the upper slope: too stiff a tangent never overshoots a reversal.
-- The tangent's factor is reused across iterations: magnetic sub file "Real kept-factor reuse".
+- The tangent's factor is reused across iterations: magnetic sub file, bullet "Real kept-factor reuse".
 - `hysteresis_energy` is not in q_joule but in the heat window.
 
 ## electrostatics_bem (definition_bem.py, solver_bem.py, forces_bem.py; fem sub file "Laplace boundary elements")

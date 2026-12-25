@@ -176,7 +176,7 @@ Spectra (`monitors3d.SpectrumStore`, stepper setting spectrum_precision):
 - Flux boxes and far fields on the same faces share one FluxBox3D (`_shared_flux_box`). Its estimate twin is
   `definition_sources3d.flux_box_features`: change both; a new feature on that path joins `FLUX_BOX_FEATURES`.
 - Read DFTPlane3D and HarmonicAccumulator3D only by `spectra` / `spectrum()`, which flush the sample ring (em sub file
-  "Box DFTs").
+  "Faces, monitors, results", bullet "Box DFTs").
 - `em.monitors._dft_accum_pair`, used by DFTPlane3D when it runs per sample, averages in the dtype of the field: under
   half_storage that is float16 arithmetic (core sub file "Half storage"). The batched and block kernels convert first.
 - Untested: mixed spectra with half_storage, Bloch k, the cpu backend or a mode monitor.

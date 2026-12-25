@@ -24,7 +24,10 @@ modules.
   the solver and by validation alike.
 - Every evaluation in sheets.py takes `wrap_factors` (of the source channels) or `wrap` (of the target). The default
   None means k = 0, so a caller that drops it is silently wrong at k != 0. A new site that samples a cell across a
-  periodic wrap fills `tap_periods`. Test: selftests_sheets_bloch.
+  periodic wrap fills `tap_periods`.
+  Test: selftests_sheets_bloch.
+- The bulk pair C / C* alike: `face_mean_at_centres`, `centres_to_faces` and their transposes in adjoint.py take
+  `wrap_factor` (C the source channel's, C* the target's), default 1 = k 0.
 - Weigh by cell areas through `solver.cell_area` (separable widths), never a full-grid area array.
 
 ## Adding a nonlinear term (bulk, sheet or carrier-like)
