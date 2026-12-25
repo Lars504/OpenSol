@@ -20,7 +20,7 @@ from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, arnoldi_basis_s
 from ...solvers.solve_steps import PencilNotation, direct_solve_steps, frequency_sweep_steps, shift_invert_steps
 from ...solvers.direct_estimates import time_item_labels
 from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, DAMPING_FEATURES, EIGEN_STUDIES,
-                                _expected_film, coated_area, enabled, film_fields, helium_state, study_values,
+                                SURFACE_TYPE_NAME, _expected_film, coated_area, enabled, film_fields, helium_state, study_values,
                                 wanted_resonances)
 from .laws import dispersion_omega
 from .definition_filling import AUTOMATIC, filled_size
@@ -53,6 +53,7 @@ _STEP_BLOCKS = 'matrix blocks of a time step'
 _STEP_ITERATIONS, _STEP_FACTORS = 3.0, 0.5          # guesses per time step: Newton corrections, factorisations
 _BAND_ROWS = 22                  # LAPACK band array of both fields of quadratic line elements, float64 per unknown
 _FLOW_FACTOR, FLOW_ITEM = 'factor of the vortex flow', 'flow of the vortices and currents'
+_NEAR_ELEMENTS, _NEAR_BYTES = 1500, 1e9     # per vortex of a 3D film: halved elements of the flow, bytes of its logarithm
 _MOTION_SOLVES_GUESS = 3000.0    # 6 per step of the vortex motion, some 500 steps
 
 
@@ -126,7 +127,7 @@ def _pairs(settings_values, context) -> int:
 
 def _damped(context) -> bool:
     """The film matrix is no longer real symmetric (a film temperature without any loss: real, but booked alike; the flow
-    of vortices on a plane: complex Hermitian)."""
+    of vortices on a plane or a 3D solid: complex Hermitian)."""
     return bool(enabled(context.physics_spec, *DAMPING_FEATURES)) or _flowing(context) and not _ring_flow(context)
 
 
@@ -142,13 +143,24 @@ def _ring_flow(context) -> bool:
 
 
 def _flow_solves(context) -> float:
-    """Expected solves of the stream function (planar films)."""
+    """Expected solves of the stream function (planar and 3D films)."""
     count = 1.0
     if enabled(context.physics_spec, SPLITTING_FEATURE):
         count += flow_sources(context.physics_spec)
     if moves_vortices(context.physics_spec):
         count += _MOTION_SOLVES_GUESS
     return count
+
+
+def _on_solid(context) -> bool:
+    return context.physics_spec.type == SURFACE_TYPE_NAME
+
+
+def _flow_points(size, context) -> int:
+    """Unknowns of the stream function: the points of the film; on a 3D solid of quadratic elements, more at vortices."""
+    if not _on_solid(context):
+        return size.points
+    return 2 * (size.elements + _NEAR_ELEMENTS * flow_sources(context.physics_spec)) + 3
 
 
 def _coupled(context) -> bool:
@@ -203,7 +215,7 @@ def memory_estimate(settings_values, mesh, context) -> MemoryEstimate:
         host.append((_BULK_ITEM, 4 * _BULK_ENTRIES[size.order] * size.bulk * FLOAT64_CSR_ENTRY_BYTES))
     names = {'static': static_factor}
     if _flowing(context) and not _ring_flow(context):
-        host.append((solver_item('linear', _FLOW_FACTOR), _factor_bytes(size, size.points, False)))
+        host.append((solver_item('linear', _FLOW_FACTOR), _factor_bytes(size, _flow_points(size, context), False)))
     if _solves_modes(context):
         pairs = _pairs(settings_values, context)
         basis = arnoldi_basis_size(pairs, size.unknowns)
@@ -266,9 +278,12 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
         planar = not _ring_flow(context)
         # a solve: both triangles once, and the logarithm of every vortex and its image at every film point
         logs = 16.0 * quadrature * max(1, flow_sources(context.physics_spec))
-        items.append(te.TimeItem(FLOW_ITEM, 'solve', _flow_solves(context) if planar else 1.0, 'guess',
-                                 (te.HostStream(2.0 * _factor_bytes(size, size.points, False) * planar + logs),
-                                  numpy_calls(150))))
+        solves = _flow_solves(context) if planar else 1.0
+        if _on_solid(context):                  # found once, then only read
+            logs += _NEAR_BYTES * flow_sources(context.physics_spec) / solves
+        factor = _factor_bytes(size, _flow_points(size, context), False) if planar else 0
+        items.append(te.TimeItem(FLOW_ITEM, 'solve', solves, 'guess',
+                                 (te.HostStream(2.0 * factor + logs), numpy_calls(150))))
     parts = []
     if _on_factor(context, size):   # the 'linear' role's items are those of the wave solves
         items.append(te.TimeItem(STATIC_FACTOR_ITEM, 'iteration', iterations, 'guess',
@@ -374,16 +389,21 @@ def _flow_steps(context) -> tuple:
             'film, and it carries the waves along.', work=(FLOW_ITEM,),
             equation=r'v_{0} = \frac{\kappa n(r)}{2 \pi r}',
             symbols=((r'\kappa', 'circulation quantum h / m_4'), ('n(r)', 'circulation quanta inside the radius r'))),)
+    solid = _on_solid(context)
     return (MethodStep(
         'flow', 'Find the steady flow of the vortices (stream function)',
         'On the film at rest, solved once without the flow, one sparse system gives the flow that goes along every film edge '
         'and has the wanted circulation around holes. The whirl next to each vortex is added in closed form. The pressure '
-        'of the flow then thins the film, and the flow carries the waves along.',
+        'of the flow then thins the film, and the flow carries the waves along.'
+        + (' Elements near a vortex are halved for this system until edges, corners and the far side of the solid are '
+           'resolved.' if solid else ''),
         terms=('galerkin_elements',), creates=(solver_item('linear', _FLOW_FACTOR),), work=(FLOW_ITEM,),
         equation=(r'\nabla \cdot \left( \frac{1}{\rho_{s} h} \nabla \psi \right) = \kappa \sum_{i} n_{i} \delta_{i}, \quad '
-                  r'\rho_{s} h \mathbf{v}_{0} = \hat{\mathbf{z}} \times \nabla \psi'),
+                  r'\rho_{s} h \mathbf{v}_{0} = ' + (r'\mathbf{n}' if solid else r'\hat{\mathbf{z}}')
+                  + r' \times \nabla \psi'),
         symbols=((r'\psi', 'stream function: the flow follows its contour lines'),
                  (r'\kappa', 'circulation quantum h / m_4'), ('n_{i}', 'quantum number of vortex i'),
+                 *(((r'\mathbf{n}', 'direction out of the solid'),) if solid else ()),
                  (r'\rho_{s}, h', 'as in the set-up'))),)
 
 

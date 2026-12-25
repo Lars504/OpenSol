@@ -863,6 +863,7 @@ def _draw_flow(scene):
         return _draw_vortices(scene)
     speed = np.linalg.norm(scene.flow, axis=1)
     sheet = _Sheet('Steady flow of the film', [current.text for current in scene.currents]
+                   + ([f"{len(scene.vortices)} vort{'ex' if len(scene.vortices) == 1 else 'ices'}"] if scene.vortices else [])
                    + [f'fastest {_number(speed[scene.film_nodes()].max(), "m/s")}'], _room(scene))
     lift, cmap = _lift(scene, scene.thickness_range()[1]), _colormap(SPEED_COLORS)
     limits = (0.0, float(speed[scene.film_nodes()].max()) or 1.0)
@@ -870,12 +871,19 @@ def _draw_flow(scene):
     axes, camera, scale = _show(sheet, scene, heights, lift, values, cmap, limits, 'speed')
     for current in scene.currents:
         around = np.sign(current.quanta) * np.radians(np.linspace(0.0, 300.0, 121))
-        reach = max(1.35 * current.radius, 0.45 * scene.positions[:, 0].max())
+        if scene.kind == 'outline':
+            middle, reach = (0.0, 0.0), max(1.35 * current.radius, 0.45 * scene.positions[:, 0].max())
+        else:
+            middle, reach = current.center[:2], 1.35 * current.radius
         height = current.center[2] + 1.6 * lift * scene.thickness_range()[1]
-        ring = np.column_stack([reach * np.cos(around), reach * np.sin(around), np.full(len(around), height)])
+        ring = np.column_stack([middle[0] + reach * np.cos(around), middle[1] + reach * np.sin(around),
+                                np.full(len(around), height)])
         _arrow(axes, camera.project(ring)[:, :2] / scale)
+    if scene.kind != 'outline':
+        _vortices_on_wave(axes, camera, scale, scene, scene.thickness, lift)
     _bar(sheet, scene, 'speed', cmap, limits, 'speed of\nthe flow\n(m/s)')
-    sheet.captions.append(f'Film thickness drawn x {_times(lift)}. Arrows: sense of the flow around the axis.')
+    sheet.captions.append(f'Film thickness drawn x {_times(lift)}. Arrows: sense of the flow'
+                          + (' around the axis.' if scene.kind == 'outline' else '. Vortices on the far side are not marked.'))
     _notes(sheet, scene, ('vibrates', 'masses', 'velocity', 'moments'))
     return sheet
 
@@ -926,7 +934,13 @@ def _vortices_on_wave(axes, camera, scale, scene, height, lift):
         sign, node = 1 if vortex.quanta > 0 else -1, cKDTree(scene.positions).query(vortex.position)[1]
         place = vortex.position + lift * height[node] * scene.normals[node]
         around = sign * np.radians(np.linspace(20.0, 290.0, 61))
-        turn = place + ring * np.column_stack([np.cos(around), np.sin(around), np.zeros(len(around))])
+        up = vortex.normal
+        if scene.kind != 'planar' and up @ camera.axes[2] <= 0.0:
+            continue
+        first = np.eye(3)[np.argmin(np.abs(up))]                                # of the film's plane: x where it is flat
+        first = first - (first @ up) * up
+        first /= np.linalg.norm(first)
+        turn = place + ring * (np.cos(around)[:, None] * first + np.sin(around)[:, None] * np.cross(up, first))
         _arrow(axes, camera.project(turn)[:, :2] / scale, width=1.2, head=8)
         _vortex_mark(axes, camera.project(place)[:2] / scale, vortex.quanta)
 

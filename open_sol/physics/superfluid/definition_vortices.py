@@ -2,8 +2,8 @@
 vortices, their tables, the splitting of waves that run with and against the flow, and the motion of vortices."""
 # Runtime: vortices.FilmVortices (one per film solver, made by the first of these features), vortex_flow, vortex_motion,
 # vortex_pinning.
-# A stream function needs a surface that unrolls onto the drawing plane or a flow uniform around an axis: no feature of
-# this module exists for the 3D type (NOT_ON_SURFACES), and none for 1D models (grids: triangles only).
+# The 3D type has its own features of the same names (definition_vortices_3d): none of this module (NOT_ON_SURFACES). None
+# for 1D models (grids: triangles only).
 import math
 
 import numpy as np
@@ -441,7 +441,7 @@ def _validate_pinning(vctx, physics_spec, moving) -> list:
 
 def validate(vctx, physics_spec, values) -> list:
     """What the vortex features need from each other and from the settings."""
-    if physics_spec.type == SURFACE_TYPE_NAME:
+    if physics_spec.type == SURFACE_TYPE_NAME:             # definition_vortices_3d
         return []
     issues, moving = [], enabled(physics_spec, MOTION_FEATURE)
     for feature in moving[1:]:

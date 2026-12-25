@@ -289,7 +289,8 @@ SURFACE_FILM = PhysicsType(
                 "or found by the run (hole_filling 'automatic': they fill and empty with the amount of helium); otherwise "
                 'one that closes by itself is refused with that hint. The curvature energy of the liquid on a bent '
                 'solid is included (wall_curvature). Helium that gathers in inner corners: corner_helium. '
-                'Not modelled: periodic (Bloch) cells, vortices and persistent currents.',
+                'Vortices and persistent currents (vortex, persistent_current) split waves in the eigenfrequency study; they '
+                'do not move. Not modelled: periodic (Bloch) cells.',
     summary='A superfluid helium film a few nanometres thick on the surface of 3D objects: its thickness, and its waves '
             '(third sound) with their frequencies, effective masses and response to a pressure. Draw the objects on a '
             'tetrahedron mesh.',

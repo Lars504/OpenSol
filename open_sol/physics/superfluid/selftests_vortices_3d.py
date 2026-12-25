@@ -1,0 +1,289 @@
+"""Self-tests of vortices and persistent currents on films over 3D solids: flow on a sphere, on a bowl with an edge and on a
+ring against closed forms, the splitting of waves on a sphere, a disk on a post against the outline type, refusals."""
+# Even film, D = rho_s d, kappa = h / m4, a0 = core radius.
+#   sphere of radius R, vortices n_i at x_i with sum n_i = 0 (x: place from the middle, n: normal, chord s_ij = |x_i - x_j|):
+#       v = kappa / (2 pi) sum_i n_i n x (x - x_i) / |x - x_i|^2,   E of a pair +-1 = kappa^2 D / (2 pi) ln(s / a0),
+#       L = kappa D R sum_i n_i x_i;   a pair moves at kappa / (4 pi R tan(g / 2)), g the angle between the two
+#   half a sphere with an edge, vortex at the angle t from the pole: flat disk |w| < 1 by w = tan(t / 2) e^(i phi),
+#       E = kappa^2 D / (4 pi) ln(2 R (1 - a^2) / ((1 + a^2) a0)), a = tan(t / 2)
+#   ring with the section r = a .. b, height c, S = closed line integral of ds / r around the section = 2 ln(b / a) + c / a
+#       + c / b: a quantum through the hole v = kappa / (2 pi r), E = kappa^2 D S / (4 pi), L = kappa D area / (2 pi);
+#       a quantum around the arm v = kappa / (S r), E = pi kappa^2 D / S; no energy between the two
+#   waves of degree l on a sphere, +1 and -1 at its poles: the waves +-m differ by (2 l + 1) kappa (rho_s / rho) / (4 pi^2 R^2)
+#       in frequency, the same for every m
+import math
+
+import numpy as np
+
+from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
+from ...model.schema import EIGENFREQUENCY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
+from ...model.selftest_helpers import SubChecks, cpu_defaults, no_runs
+from ...model.spec import DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
+from .selftests_vortices import _ALPHA, _CORE, _FRACTION, _MASS, _OUTLINE, _PHYSICS, _RHO, _TYPED, _cell, _tables
+from .selftests_vortices import CIRCULATION_QUANTUM
+
+_SOLID_FILM = 'superfluid_film_3d'         # = definition_common.SURFACE_TYPE_NAME (selftests never import definitions)
+_R = 1e-6
+_AXIS = np.array([2.0, -3.0, 6.0]) / 7.0                                    # no direction of the mesh
+
+
+# ---- superfluid_film_3d_vortex_flow (no runs) ----
+_BALL_CELLS, _SECTION = 8, (0.6e-6, 1.4e-6, 0.6e-6)                         # section of the ring: a, b, height
+_RING_CELLS = 32, 6, 4                                                      # around, across, up
+
+
+def _ring_mesh():
+    """Ring around z, its underside at z = 0: a bent box of tetrahedra with curved mantles."""
+    from ...fem.curved3d import AnalyticSurface, curved_mesh
+    from ...fem.mesh3d import _KUHN_PATHS, build_tetrahedron_mesh
+    inner, outer, height = _SECTION
+    counts = _RING_CELLS
+    turn, out, up = np.meshgrid(*(np.arange(count + extra) for count, extra in zip(counts, (0, 1, 1))), indexing='ij')
+    angle, radius = 2.0 * math.pi * turn / counts[0], inner + (outer - inner) * out / counts[1]
+    points = np.stack([radius * np.cos(angle), radius * np.sin(angle), height * up / counts[2]], axis=-1).reshape(-1, 3)
+    cells = np.stack(np.meshgrid(*(np.arange(count) for count in counts), indexing='ij'), axis=-1).reshape(-1, 3)
+    tets = []
+    for path in _KUHN_PATHS:
+        corner = cells.copy()
+        nodes = [corner.copy()]
+        for step in path:
+            corner[:, step] += 1
+            nodes.append(corner.copy())
+        tets.append(np.stack([(node[:, 0] % counts[0] * (counts[1] + 1) + node[:, 1]) * (counts[2] + 1) + node[:, 2]
+                              for node in nodes], axis=1))
+    return curved_mesh(build_tetrahedron_mesh(points, np.concatenate(tets)),
+                       [AnalyticSurface('cylinder', np.zeros(3), size, 2, height) for size in (inner, outer)])
+
+
+def _loops(mesh, kept=None):
+    """The film on the outside of a mesh, or on its faces with kept(centres (n, 3))."""
+    from .space_surface import surface_film_space
+    from .surface_loops import SurfaceLoops
+    faces = np.flatnonzero(mesh.face_elements[:, 1] < 0)
+    if kept is not None:
+        faces = faces[kept(mesh.points[mesh.faces[faces]].mean(axis=1))]
+    return SurfaceLoops(surface_film_space(mesh, faces, np.ones(mesh.n_elements, dtype=bool)), 'the film')
+
+
+def _flow(loops, places, handles=(), free_lines=(-1,)):
+    from .vortex_flow_surface import SurfaceFlow
+    spots = [loops.locate(place)[1:3] for place in places]
+    return SurfaceFlow(loops, np.full(loops.space.n_dofs, _MASS), spots, handles, free_lines)
+
+
+def _add_velocity(checks, name, space, solution, exact, tolerance, places=()):
+    """Root mean square error of v0 at the points of the film farther than R / 10 from the places."""
+    found = solution.velocity(np.full(len(places), 1e-6 * _CORE))
+    far = np.ones(space.weights.shape, dtype=bool)
+    for place in places:
+        far &= np.linalg.norm(space.points - place, axis=-1) > 0.1 * _R
+    weights = np.where(far, space.weights, 0.0)
+    checks.add_error(f'{name}_velocity', math.sqrt((weights * ((found - exact) ** 2).sum(axis=-1)).sum()
+                                                   / (weights * (exact ** 2).sum(axis=-1)).sum()), tolerance)
+    checks.add_error(f'{name}_tangent', float(np.abs((found * space.normals).sum(axis=-1)).max()
+                                              / np.linalg.norm(found, axis=-1).max()), 1e-12)
+
+
+def _check_flow(results_by_name):
+    from ...fem.curved3d import curved_mesh
+    from ...fem.selftests_curved3d import ball_mesh, sphere_surface
+    checks, kappa = SubChecks(), CIRCULATION_QUANTUM
+    unit = kappa ** 2 * _MASS / (4.0 * math.pi)                             # [J]
+    ball = curved_mesh(ball_mesh(_BALL_CELLS, _R), [sphere_surface(_R)])
+
+    # a pair 100 degrees apart on the whole sphere
+    loops, angle = _loops(ball), math.radians(100.0)
+    aside = np.cross(_AXIS, [0.0, 0.0, 1.0])
+    places = _R * np.stack([_AXIS, math.cos(angle) * _AXIS + math.sin(angle) * aside / np.linalg.norm(aside)])
+    flow = _flow(loops, places)
+    pair, space = flow.solve([1, -1], [], []), loops.space
+    away = space.points[None] - places[:, None, None]
+    slope = away / (away ** 2).sum(axis=-1, keepdims=True)
+    exact = kappa / (2.0 * math.pi) * np.cross(space.points / np.linalg.norm(space.points, axis=-1, keepdims=True),
+                                               slope[0] - slope[1])
+    _add_velocity(checks, 'pair', space, pair, exact, 5e-3, places)
+    checks.add_relative('pair_energy', pair.energy(_CORE), 2.0 * unit * math.log(2.0 * _R * math.sin(0.5 * angle) / _CORE), 1e-4)
+    spin = kappa * _MASS * _R * (places[0] - places[1])
+    checks.add_error('pair_angular_momentum', np.linalg.norm(pair.angular_momentum() - spin) / np.linalg.norm(spin), 1e-3)
+    drift = np.linalg.norm(pair.vortex_velocities(_CORE), axis=1)
+    checks.add_error('pair_drift', np.abs(drift / (kappa / (4.0 * math.pi * _R * math.tan(0.5 * angle))) - 1.0).max(), 1e-2)
+    checks.add_raises('closed_sum', lambda: flow.solve([1, 1], [], []))
+
+    # half the sphere, a vortex halfway to the edge: its quantum goes around the edge
+    loops, inner = _loops(ball, lambda centres: centres[:, 2] > 0.0), 0.5
+    tilt = 2.0 * math.atan(inner)
+    bowl = _flow(loops, [_R * np.array([0.6 * math.sin(tilt), 0.8 * math.sin(tilt), math.cos(tilt)])],
+                 free_lines=[0]).solve([1], [0.0], [])
+    checks.add('bowl_lines', len(loops.lines) == 1 and not loops.genus.any(), len(loops.lines))
+    checks.add_relative('bowl_circulation', abs(bowl.circulations[0]), kappa, 1e-12)
+    checks.add_relative('bowl_energy', bowl.energy(_CORE), unit * math.log(
+        2.0 * _R * (1.0 - inner ** 2) / ((1.0 + inner ** 2) * _CORE)), 1e-4)
+
+    # the ring: currents through its hole and around its arm
+    loops, (a, b, height) = _loops(_ring_mesh()), _SECTION
+    around = 2.0 * math.log(b / a) + height / a + height / b
+    area = 2.0 * math.pi * ((b ** 2 - a ** 2) + (a + b) * height)
+    middle = next(cut for cut in loops.sections([0.0, 0.0, 0.4 * height]) if cut['axis'] == 2)
+    arm = next(cut for cut in loops.sections([0.5 * (a + b), 0.02 * a, 0.4 * height]) if cut['axis'] == 1)
+    checks.add('ring_handles', loops.genus.tolist() == [1] and not loops.lines, loops.genus.tolist())
+    handles, dependent = loops.handle_loops(0, [middle['loop'], arm['loop']])
+    checks.add('ring_loops', dependent is None and len(handles) == 2, len(handles))
+    flow, space = _flow(loops, [], handles), loops.space
+    hole, tube, both = (flow.solve([], [], quanta) for quanta in ([1, 0], [0, 1], [1, 1]))
+    r = np.hypot(space.points[..., 0], space.points[..., 1])
+    along = np.stack([-space.points[..., 1], space.points[..., 0], np.zeros_like(r)], axis=-1) / r[..., None]
+    _add_velocity(checks, 'hole', space, hole, kappa / (2.0 * math.pi * r)[..., None] * along, 5e-3)
+    # counter-clockwise seen from +y through the arm on the +x side, where the way along the ring is +y
+    _add_velocity(checks, 'arm', space, tube, kappa / (around * r)[..., None] * np.cross(along, space.normals), 5e-3)
+    checks.add_relative('hole_energy', hole.energy(_CORE), unit * around, 1e-3)
+    checks.add_relative('arm_energy', tube.energy(_CORE), 4.0 * math.pi ** 2 * unit / around, 1e-3)
+    checks.add_relative('both_energy', both.energy(_CORE), hole.energy(_CORE) + tube.energy(_CORE), 1e-6)
+    checks.add_relative('hole_angular_momentum', hole.angular_momentum()[2], kappa * _MASS * area / (2.0 * math.pi), 1e-3)
+    return checks.result()
+
+
+# ---- superfluid_film_3d_vortex_sphere (no runs) ----
+def _check_sphere(results_by_name):
+    from ...fem.curved3d import curved_mesh
+    from ...fem.domain3d import TetrahedronDomain
+    from ...fem.mesh3d import build_tetrahedron_mesh
+    from ...fem.selftests_curved3d import ball_mesh, sphere_surface
+    from .solver import ALPHA_ARRAY, MEAN_THICKNESS, Filling, HeliumState
+    from .solver_surface import SurfaceFilmPhysics
+    from .vortices import film_vortices
+    checks, cells = SubChecks(), 8
+    mesh = ball_mesh(2 * cells, 2.0 * _R)                                   # the solid and empty space around it
+    solid = np.linalg.norm(mesh.points, axis=1)[mesh.tets].max(axis=1) < _R * (1.0 + 1e-9)
+    mesh = curved_mesh(build_tetrahedron_mesh(mesh.points, mesh.tets, region=(~solid).astype(int),
+                                              region_names=('ball', 'empty')), [sphere_surface(_R)])
+    unit = CIRCULATION_QUANTUM * _FRACTION / (4.0 * math.pi ** 2 * _R ** 2)            # [Hz]
+    found = {}
+    for sign in (1, -1):
+        domain = TetrahedronDomain(mesh, backend='cpu')
+        domain.materials.add_property(ALPHA_ARRAY)
+        film = SurfaceFilmPhysics(domain, filling=Filling(MEAN_THICKNESS, 3e-9), order=2, helium=HeliumState(
+            0.2, _RHO, 3.5e-4, lambda temperature: np.full(np.shape(temperature), _FRACTION)))
+        film.add_region('coating', solid, _ALPHA)
+        vortices = film_vortices(film)
+        vortices.add_vortices('poles', [_R * _AXIS, -_R * _AXIS], [sign, -sign])
+        film.add_mode_observer('split', lambda _, eigen, vortices=vortices: found.update(rows=vortices.splitting(eigen)[0]))
+        film.finalize()
+        film.step()
+        film.solve_eigenfrequencies(8)                                          # l = 1 and 2: 3 + 5 waves
+        found[sign] = [row for row in found['rows'] if row[2] == 'total']
+    totals = found[1]
+    checks.add('pairs', len(totals) == len(found[-1]) == 3, len(totals))      # l = 1: one, l = 2: m = 1 and 2
+    if len(totals) != 3 or len(found[-1]) != 3:
+        return checks.result()
+    for name, row, factor in zip(('l1', 'l2_first', 'l2_second'), totals, (3.0, 5.0, 5.0)):
+        checks.add_relative(f'{name}_splitting', row[9], factor * unit, 1e-2)
+    checks.add_relative('l1_solved', totals[0][10], totals[0][9], 1e-3)
+    checks.add_error('l1_axis', float(np.linalg.norm(np.abs(np.array(totals[0][11:14], dtype=float)) - np.abs(_AXIS))), 1e-2)
+    checks.add_error('turned', max(abs(turned[9] / row[9] + 1.0) for turned, row in zip(found[-1], totals)), 1e-9)
+    return checks.result()
+
+
+# ---- superfluid_film_3d_vortices ----
+_DISK, _POST, _HEIGHT, _GROUND = 2e-6, 0.6e-6, 0.5e-6, 1e-6
+_MIDDLE, _TOP = 2.3e-6, 1.5e-6
+
+
+def _model(title, physics_type, geometry, features, mesh, size, settings, count):
+    return ModelSpec(
+        title=f'Self-test: {title}', domain=DomainSpec(**dict(zip(('size_x', 'size_y', 'size_z'), size))), geometry=geometry,
+        physics=[PhysicsSpec(_PHYSICS, physics_type, settings={**_TYPED, 'target_frequency': 0.0, **settings}, features=[
+            FeatureSpec('coating', 'film', ['disk'], {'alpha_vdw': _ALPHA}), FeatureSpec('bare', 'uncoated_solid', ['post']),
+            *features, *_tables(), FeatureSpec('split', 'vortex_splitting')])],
+        meshes=[mesh], solver_defaults=cpu_defaults(), study=StudySpec(EIGENFREQUENCY_STUDY, {'n_resonances': count}))
+
+
+def _solid_model(features, title='one vortex on top of a disk on a post', **settings):
+    return _model(
+        title, _SOLID_FILM, [GeometrySpec(name, 'cylinder_z', {'cx': _MIDDLE, 'cy': _MIDDLE, 'r': radius, 'z0': low, 'z1': high})
+                             for name, radius, low, high in (('disk', _DISK, _GROUND, _TOP), ('post', _POST, 0.0, _GROUND))],
+        features, MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='nonuniform', dx=0.3e-6, mesher='builtin',
+                           sweep_axis='z', curvature_factor=0.4, geometry_order=2),
+        (2.0 * _MIDDLE, 2.0 * _MIDDLE, 2e-6), settings, 3)
+
+
+def _vortex(x, y=0.0, z=_TOP, quanta=1) -> FeatureSpec:
+    """At (x, y) from the axis of the disk."""
+    return FeatureSpec('one', 'vortex', [], {'positions': [[_MIDDLE + x, _MIDDLE + y, z]], 'quantum_number': quanta})
+
+
+def _disk_specs():
+    boxes = [GeometrySpec(name, 'rectangle', {'x0': 0.0, 'y0': low, 'x1': radius, 'y1': high})
+             for name, radius, low, high in (('disk', _DISK, _GROUND, _TOP), ('post', _POST, 0.0, _GROUND))]
+    ring = FeatureSpec('one', 'spread_vortices', [], {'net_quanta': 1, 'inner_radius': 0.5 * _DISK})
+    return {'solid': _solid_model([_vortex(0.3 * _DISK, 0.4 * _DISK)]),
+            'outline': _model('the same vortex spread over a ring', _OUTLINE, boxes, [ring],
+                              MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=0.1e-6),
+                              (2.6e-6, 2e-6), {'azimuthal_order': 1}, 2)}
+
+
+def _check_disk(results_by_name):
+    checks, solid, outline = SubChecks(), results_by_name['solid'], results_by_name['outline']
+    checks.add_relative('splitting', _cell(solid, 'split', 'first_order_splitting'),
+                        _cell(outline, 'split', 'first_order_splitting'), 2e-3)
+    checks.add_relative('solved', _cell(solid, 'split', 'solved_splitting'), _cell(solid, 'split', 'first_order_splitting'), 1e-3)
+    checks.add_error('axis', abs(_cell(solid, 'split', 'axis_z') - 1.0), 1e-3)
+    checks.add_relative('angular_momentum', _cell(solid, 'flow', 'angular_momentum_z'),
+                        _cell(outline, 'flow', 'angular_momentum'), 1e-3)
+    checks.add_relative('edge_distance', _cell(solid, 'list', 'edge_distance'), math.hypot(0.5 * _DISK - _POST, _HEIGHT), 1e-2)
+    # over the side and the underside the way around the vortex on top becomes the way around the post
+    rows = solid.result(_PHYSICS, 'list')['rows']
+    checks.add('edge_line', len(rows) == 2 and rows[1][0] == 'edge' and rows[1][5] == 1, [row[0] for row in rows])
+    from ...core.film_scene import FilmScene
+    scene = FilmScene.from_arrays(solid.result(_PHYSICS, 'film_view')['scene'])
+    checks.add('picture', len(scene.vortices) == 1 and scene.vortices[0].normal[2] > 0.999 and scene.flow is not None,
+               len(scene.vortices))
+    return checks.result()
+
+
+# ---- superfluid_film_3d_vortex_refusals (no runs) ----
+def _check_refusals(results_by_name):
+    from ...model.validate import validate
+    checks = SubChecks()
+
+    def errors(*features, study=None):
+        model = _solid_model(features, 'refusals')
+        if study is not None:
+            model.study = study
+        return ' | '.join(issue.message for issue in validate(model) if issue.level == 'error')
+    for name, text, features in (
+            ('no_place', 'has no place', [FeatureSpec('one', 'vortex')]),
+            ('no_hole', 'marks no hole', [FeatureSpec('current', 'persistent_current')]),
+            ('film_temperature', 'heat that a flow carries', [_vortex(0.0), FeatureSpec('warm', 'film_temperature')]),
+            ('corner_helium', 'along corners', [_vortex(0.0), FeatureSpec('corner', 'corner_helium')])):
+        found = errors(*features)
+        checks.add(name, text in found, found)
+    found = errors(_vortex(0.0), study=StudySpec(TIME_DEPENDENT_STUDY, {'duration': 1e-6}))
+    checks.add('in_time', 'a flow on a 3D film works in' in found, found)
+    found = errors(_vortex(0.0), FeatureSpec('current', 'persistent_current', ['post']))
+    checks.add('accepted', not found, found)
+    return checks.result()
+
+
+SURFACE_VORTEX_CASES = (
+    SelfTestCase(
+        'superfluid_film_3d_vortex_flow', 'Superfluid film (3D): flow of vortices and currents on curved solids',
+        'A pair of opposite vortices on a sphere, one vortex on half a sphere with an edge, and one quantum through the hole and '
+        'around the arm of a ring: speed, energy, angular momentum and drift against closed forms; two equal vortices on a '
+        'closed film are refused.',
+        no_runs, _check_flow),
+    SelfTestCase(
+        'superfluid_film_3d_vortex_sphere', 'Superfluid film (3D): splitting of waves on a sphere by vortices',
+        'Opposite vortices at the ends of a tilted axis split the waves of degree 1 and 2 by the known frequency, the same for '
+        'every order; axis of the waves, the solve with flow, and the opposite sign.',
+        no_runs, _check_sphere),
+    SelfTestCase(
+        'superfluid_film_3d_vortices', 'Superfluid film (3D): a vortex on a disk on a post',
+        'A vortex halfway out on top splits the lowest waves as the same vortex spread over a ring in the axisymmetric type; '
+        'angular momentum, tables and picture.',
+        _disk_specs, _check_disk),
+    SelfTestCase(
+        'superfluid_film_3d_vortex_refusals', 'Superfluid film (3D): refused flows',
+        'A vortex without a place, a current without a hole, a film temperature, helium in corners and a run in time are '
+        'refused; a complete set is accepted.',
+        no_runs, _check_refusals),
+)

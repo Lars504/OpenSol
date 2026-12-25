@@ -111,6 +111,12 @@ objects and every registration point are in the header of `solver.py`. Here is o
   vortices and sites four elements away, or refine there.
 - Pairs of the splitting table on a plane come from the coupling of a rigid turn, never from frequencies alone: high
   orders crowd.
+- 3D films have their own features of the same names (`definition_vortices_3d`), flow (`vortex_flow_surface`) and
+  lines (`surface_loops`); the splitting is shared. v0 is tangent to the mesh faces, not to the ideal surface.
+- The current around a handle is counted along one line. Vortices between two lines around the same handle make them
+  differ, so never compare quanta of lines from two meshes; the flow does not depend on the choice.
+- On symmetric solids a list of modes that ends inside a group of equal waves gives a wrong first-order splitting
+  without a sign of it: take whole groups (`SurfaceVortices._modes_at_rest`).
 - The stream function uses the thickness without the dent of its own flow (one extra static solve).
 - The field `vortex_energy` is an estimate, corrected at some places by a SMOOTH surface: a membrane through them has
   a dent at every place, deeper than a trap. The numbers of `trap_table` come from exact solves.
@@ -211,8 +217,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Light that holds vortices: light that changes in time, its own heat (only through a coupled heat physics), light
   solved again on the dented film, traps of several vortices together, traps on outlines and 3D faces, random paths by
   heat (the times are rates).
-- Vortices: on 3D faces and 1D films (`NOT_ON_SURFACES`; the stream function is written for the plane and for
-  outlines), single ones off the axis of an outline (only their mean flow), pins on outlines and faces, pairs that
+- Vortices: 1D films, single ones off the axis of an outline (only their mean flow), motion, pins and clusters on 3D
+  faces, there also a flow with mirror planes, film temperature or a vibrating solid; pins on outlines, pairs that
   appear inside the film, creep by heat, damping of waves by held vortices (`shaking_loss` reports it), sound of a
   moving vortex (`capture_loss` stands for it at a site), a generator of random sites, the 1 / r^2 tail of a thick
   disk smaller than the mesh.
