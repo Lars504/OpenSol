@@ -1,0 +1,151 @@
+"""Short views of the API reference (describe(topic, brief=True)): one line per part of a topic, params by name with
+unit and default, and without a topic every topic in one line."""
+from . import describe as reference_text
+from .describe_search import first_sentence, scalar_outputs
+
+_MAX_LINE_CHARS, _MAX_OVERVIEW_CHARS = 200, 130   # of a line in a topic's short view / in the list of all topics
+_READ_MORE = ('Whole text: python -m open_sol describe {topic}. One part: add its name after a dot. Search: describe '
+              'WORDS.')
+
+
+def brief_text(topic, registry) -> str:
+    """The short view of one topic (describe_topics()), or of the whole reference (None)."""
+    if topic is None:
+        return reference_text._markdown(_overview_blocks(registry))
+    reference = reference_text._checked_reference(registry, reference_text._topic_sections(registry, topic))
+    view = reference_text._topic_view(reference, topic)
+    (section, content), = view.items()
+    blocks = _CHAPTERS[section](content) if section in _CHAPTERS else _type_blocks(section, content)
+    return reference_text._markdown(blocks + [[_READ_MORE.format(topic=topic)]])
+
+
+def _overview_blocks(registry):
+    reference = reference_text._checked_reference(registry, {'shared_features', 'physics_types', 'coupling_types',
+                                                             'study_types'})
+    chapters = {'spec': 'every field of the model file', 'expressions': 'functions, constants and names of expressions',
+                'geometry': 'object kinds', 'materials': 'library materials and property names',
+                'mesh': 'mesh settings', 'solvers': 'solver types and roles', 'templates': 'model files to start from',
+                'results': 'command line, reports, Python API, result columns', 'selftests': 'every self-test case'}
+    blocks = [['# open_sol topics'],
+              ['One line per topic; describe <topic> gives its text, describe <topic> --brief its parts, describe '
+               '<physics>.<feature>[.<parameter>] one part, describe WORDS searches all of it.'],
+              ['## Chapters'], [f'- `{topic}` - {text}' for topic, text in chapters.items()]]
+    for section, title in (('physics_types', 'Physics types'), ('coupling_types', 'Coupling types'),
+                           ('study_types', 'Study types'), ('shared_features', 'Features of every physics type')):
+        blocks += [[f'## {title}'], [_clipped(_item_line(item), _MAX_OVERVIEW_CHARS)
+                                      for item in reference[section].values()]]
+    return blocks
+
+
+def _type_blocks(section, content):
+    """A physics, coupling or study type or a feature: its full heading and facts, then one line per part."""
+    (name, item), = content.items()
+    if 'name' not in item:   # feature topic: {'features': {feature name: entry}}
+        (feature_name, feature), = item['features'].items()
+        return _feature_blocks(name, feature)
+    if section == 'shared_features':
+        return _feature_blocks('<any physics>', item)
+    if section == 'coupling_types':
+        heading, _, facts, _ = reference_text._coupling_blocks({**item, 'params': []}, {})
+        return [heading, [first_sentence(item['description'])], facts, _params('Params', item['params'])]
+    if section == 'study_types':
+        heading, _, facts, _ = reference_text._study_blocks({**item, 'params': []}, {})
+        return [heading, [first_sentence(item['description'])], facts, _params('Params', item['params'])]
+    heading, _, facts = reference_text._physics_blocks({**item, 'features': {}}, {})[:3]
+    outputs = scalar_outputs(item['scalar_outputs'])
+    fields = {entry['name']: entry for entry in item['output_fields'] + item['state_fields']}
+    return [heading, [first_sentence(item['description'])], facts[:-1], _params('Settings', item['settings']),
+            [f"Material properties: {_names_with_units(item['material_properties'])}"],
+            [f'Fields: {_names_with_units(fields.values())}'],
+            [_clipped('Scalar outputs: ' + (item['scalar_outputs'] or 'none')) if not outputs
+             else f"Scalar outputs: {', '.join(outputs)}"],
+            [f"Source slots: {reference_text._names_text([slot['name'] for slot in item['source_slots']])}"],
+            ['Features (parameters):', *(_item_line(feature, names=True) for feature in item['features'].values())]]
+
+
+def _feature_blocks(owner, item):
+    heading, _, facts, _ = reference_text._feature_blocks(owner, {**item, 'params': []}, {})
+    keys = [f"- Result keys: {', '.join(key['key'] for key in item['result_keys'])}"] if 'result_keys' in item else []
+    return [heading, [first_sentence(item['description'])], facts[:1] + keys, _params('Params', item['params'])]
+
+
+def _item_line(item, names=False):
+    """'- `name` - label: first sentence (parameter names)' in at most _MAX_LINE_CHARS before the names."""
+    params = f" ({', '.join(param['name'] for param in item['params'])})" if names and item['params'] else ''
+    return _clipped(f"- `{item['name']}` - {item['label']}: {first_sentence(item['description'])}") + params
+
+
+def _clipped(line, max_chars=_MAX_LINE_CHARS):
+    return line if len(line) <= max_chars else line[:max_chars].rsplit(' ', 1)[0] + ' ...'
+
+
+def _params(title, params):
+    """'- `name` [unit] = default - label' per param; required ones say so."""
+    lines = []
+    for param in params:
+        default = param['default']
+        value = (f' = {reference_text._choice_text(default)}' if default is not None
+                 else '' if param['optional'] else ' (required)')
+        lines.append(_clipped(f"- `{param['name']}`{_unit(param)}{value}{' - ' if param['label'] else ''}"
+                              f"{param['label']}"))
+    return [f'{title}:', *lines] if lines else [f'{title}: none']
+
+
+def _unit(item):
+    return f" [{item['unit']}]" if item['unit'] else ''
+
+
+def _names_with_units(items):
+    return ', '.join(f"{item['name']}{_unit(item)}" for item in items) or 'none'
+
+
+def _spec_blocks(section):
+    return [['## Model spec'], [section['about']],
+            [f"- `{item['name']}` ({item['where']}): {', '.join(entry['name'] for entry in item['fields'])}"
+             for item in section['dataclasses']],
+            [f"Notes: {', '.join(section['notes'])}"]]
+
+
+def _expressions_blocks(section):
+    return [['## Expressions'], [section['about']],
+            ['Functions: ' + ', '.join(item['name'] for item in section['functions'])],
+            ['Constants: ' + ', '.join(item['name'] for item in section['constants'])]]
+
+
+def _geometry_blocks(section):
+    return [['## Geometry'], [section['about']], [_item_line(item, names=True) for item in section['kinds'].values()]]
+
+
+def _materials_blocks(section):
+    return [['## Materials'], [section['about']],
+            [_clipped(f"- `{item['name']}`: {first_sentence(item['description'])}")
+             for item in section['library'].values()]]
+
+
+def _mesh_blocks(section):
+    return [['## Mesh'], [section['about']], _params('Mesh settings', section['params'])]
+
+
+def _solvers_blocks(section):
+    return [['## Solvers'], [section['about']], [_item_line(item, names=True) for item in section['types'].values()]]
+
+
+def _templates_blocks(section):
+    return [['## Templates'], [section['about']],
+            [_clipped(f"- `{item['key']}` - {item['label']}: {first_sentence(item['description'])}")
+             for item in section['entries'].values()]]
+
+
+def _results_blocks(section):
+    return [['## Results, reports and files'], [section['about']], [f"Notes: {', '.join(section['notes'])}"],
+            ['Result kinds (keys):', *(f"- `{kind}`: {', '.join(key['key'] for key in item['keys'])}"
+                                       for kind, item in section['result_kinds'].items())]]
+
+
+def _selftests_blocks(cases):
+    return [['## Registered selftest cases'], [f"- `{case['name']}` - {case['label']}" for case in cases]]
+
+
+_CHAPTERS = {'spec': _spec_blocks, 'expressions': _expressions_blocks, 'geometry': _geometry_blocks,
+             'materials': _materials_blocks, 'mesh': _mesh_blocks, 'solvers': _solvers_blocks,
+             'templates': _templates_blocks, 'results': _results_blocks, 'selftests': _selftests_blocks}

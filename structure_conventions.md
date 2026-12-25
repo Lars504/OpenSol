@@ -26,7 +26,8 @@ open_sol/
 │                    # run_pipeline, results, pages (export_html), selftest_runner, layout_cells, layout_check and common)
 ├── __main__.py      # CLI over api: describe | template | check | run | app | show | selftest | mesh-study | profile;
 │                    # exit 0 ok / 1 model, run, selftest or doc-check failure / 2 usage
-├── api_reference.md # describe() text for agents ('## Contents' of line ranges: read it in offset / limit slices);
+├── api_reference.md # describe() text for agents ('## Contents' of line ranges: read it in offset / limit slices;
+│                    # `describe WORDS` searches it, `describe TOPIC --brief` shortens it);
 │                    # api_templates.md the template JSON; both written only by `describe --update-reference`
 ├── simulation.py    # Simulation: Domain + named physics + one MultiphysicsRunner (scripting API)
 ├── core/            # constants (import, never redefine), grids and graded meshes, Domain / Domain3D, MaterialGrid,

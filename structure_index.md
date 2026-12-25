@@ -16,37 +16,37 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/laser/: lines 455-462
 - open_sol/materials/: lines 464-532
 - open_sol/mesh_study/: lines 534-544
-- open_sol/model/: lines 546-680
-- open_sol/photonic_circuit/: lines 682-701
-- open_sol/photonic_link/: lines 703-717
-- open_sol/physics/: lines 719-723
-- open_sol/physics/acoustics/: lines 725-778
-- open_sol/physics/ale/: lines 780-786
-- open_sol/physics/em/: lines 788-930
-- open_sol/physics/em/solvers/: lines 932-956
-- open_sol/physics/em3d/: lines 958-1052
-- open_sol/physics/eme/: lines 1054-1075
-- open_sol/physics/fluid/: lines 1077-1108
-- open_sol/physics/heat/: lines 1110-1153
-- open_sol/physics/magnetic/: lines 1155-1320
-- open_sol/physics/mechanics/: lines 1322-1594
-- open_sol/physics/membrane/: lines 1596-1622
-- open_sol/physics/migration/: lines 1624-1632
-- open_sol/physics/moisture/: lines 1634-1642
-- open_sol/physics/nlfd/: lines 1644-1677
-- open_sol/physics/particles/: lines 1679-1687
-- open_sol/physics/pde/: lines 1689-1701
-- open_sol/physics/potential/: lines 1703-1795
-- open_sol/physics/semiconductor/: lines 1797-1869
-- open_sol/physics/species/: lines 1871-1880
-- open_sol/physics/superfluid/: lines 1882-1950
-- open_sol/quantum/: lines 1952-1964
-- open_sol/quantum_well/: lines 1966-1973
-- open_sol/rcwa/: lines 1975-1984
-- open_sol/solvers/: lines 1986-2008
-- open_sol/thin_film/: lines 2010-2016
-- open_sol/viz/: lines 2018-2036
-- open_sol/web/: lines 2038-2075
+- open_sol/model/: lines 546-682
+- open_sol/photonic_circuit/: lines 684-703
+- open_sol/photonic_link/: lines 705-719
+- open_sol/physics/: lines 721-725
+- open_sol/physics/acoustics/: lines 727-780
+- open_sol/physics/ale/: lines 782-788
+- open_sol/physics/em/: lines 790-932
+- open_sol/physics/em/solvers/: lines 934-958
+- open_sol/physics/em3d/: lines 960-1054
+- open_sol/physics/eme/: lines 1056-1077
+- open_sol/physics/fluid/: lines 1079-1110
+- open_sol/physics/heat/: lines 1112-1155
+- open_sol/physics/magnetic/: lines 1157-1322
+- open_sol/physics/mechanics/: lines 1324-1596
+- open_sol/physics/membrane/: lines 1598-1624
+- open_sol/physics/migration/: lines 1626-1634
+- open_sol/physics/moisture/: lines 1636-1644
+- open_sol/physics/nlfd/: lines 1646-1679
+- open_sol/physics/particles/: lines 1681-1689
+- open_sol/physics/pde/: lines 1691-1703
+- open_sol/physics/potential/: lines 1705-1797
+- open_sol/physics/semiconductor/: lines 1799-1871
+- open_sol/physics/species/: lines 1873-1882
+- open_sol/physics/superfluid/: lines 1884-1952
+- open_sol/quantum/: lines 1954-1966
+- open_sol/quantum_well/: lines 1968-1975
+- open_sol/rcwa/: lines 1977-1986
+- open_sol/solvers/: lines 1988-2010
+- open_sol/thin_film/: lines 2012-2018
+- open_sol/viz/: lines 2020-2038
+- open_sol/web/: lines 2040-2077
 
 ## open_sol/
 
@@ -566,6 +566,8 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_sensor.py`: Sensor figures of merit offered by every physics type (registry shared features): 'noise_equivalent_input' (a responsivity and named noise spectra -> noise-equivalent input versus frequency, detection limit) and 'allan_deviation' of its ...
 - `definition_shape.py`: The 'shape_region' feature shared by the EM physics that have it (em_fdfd_ez / em_fdfd_hz, em_fdtd_3d; em_eme_3d with the outline in the zx plane): its params, the core.shape_map.ShapeOutline they describe (tables whose entries are ...
 - `describe.py`: API reference generated from the registry, the spec dataclasses, the expression vocabulary, the material library and the templates: describe() gives markdown text or a JSON-able dict (CPU only, deterministic, ASCII).
+- `describe_brief.py`: Short views of the API reference (describe(topic, brief=True)): one line per part of a topic, params by name with unit and default, and without a topic every topic in one line.
+- `describe_search.py`: Looking things up in the API reference without its exact topic name: a bare or partial name ('flux_monitor', 'heat.convection.h'), a name spelled otherwise, or words ('vortex trap light'), ranked over names, labels, help texts, result ...
 - `estimates.py`: One model's CPU estimate sequence (ModelEstimates): parameters and geometry resolved once, the used meshes, the memory estimate fitted to the budgets (plain roles), and the run-time estimates; a stage that raised keeps its message ...
 - `estimation.py`: Parameter estimation parts that need no model run (StudySpec.estimation): the resolved setup and its checks (shared by validate and model.study_estimation), the weighted residuals of targets and measured curves, and fit statistics.
 - `expression_derivatives.py`: Exact source-to-source derivatives of checked expression trees (model.expressions.parse_expression, before its power rewrite): differentiate(tree, name) -> the derivative tree (compile it with expressions.expression_from_tree), the folding ...
