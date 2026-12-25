@@ -21,6 +21,7 @@ from ..core.memory_estimate import (CAPACITY_REFRESH_PHASE, FLOAT32_BYTES, FLOAT
 from ..core.model_check import model_check_of
 from ..core.monitors import FieldProbe
 from ..core.solver_base import ONE_LONG_STEP, PhysicsSolver
+from . import corner_fields
 from .assembly import (SplitCoefficient, _element_groups, _lagrange_at, _weights, assemble_edge_load,
                        assemble_edge_mass, assemble_load, assemble_mass, assemble_stiffness, element_basis_integrals,
                        element_gradient_integrals, pattern_sum, scatter_local, stiffness_degree)
@@ -436,6 +437,67 @@ class FEMDiffusionSystemCommon:
         return consistent, diagonal
 
     # ---- infinite elements ----
+    # ---- drives linear in an element (corner_fields; vector (n_elements, d + 1, d) at its corners) ----
+    def _solved_map(self) -> tuple:
+        """(dof map of the last assembly, u in its numbering, its mesh elements, the map's full-numbering ids)."""
+        raise NotImplementedError
+
+    def _ring_weighted(self) -> bool:
+        return bool(getattr(self, 'axisymmetric', False))
+
+    def _drive_degree(self) -> int:
+        """Rule degree of g . grad phi_i, g linear (straight elements: exact)."""
+        return self.order + int(self._ring_weighted())
+
+    def _driven(self, vector) -> tuple:
+        """(corner values (n_elements, d + 1, d) float64 of a drive given per corner or per element (n_elements, d), dof
+        map, u, the solved elements it is not 0 in, full-numbering ids)."""
+        count, d = self.mesh.n_elements, self.mesh.points.shape[1]
+        vector = np.asarray(vector, dtype=np.float64)
+        if vector.shape not in ((count, d), (count, d + 1, d)):
+            raise ValueError(f'{self.label()}: gradient load of shape {vector.shape}, expected ({count}, {d}) or '
+                             f'({count}, {d + 1}, {d})')
+        if vector.ndim == 2:
+            vector = np.broadcast_to(vector[:, None], (count, d + 1, d))
+        dofs, u, elements, ids = self._solved_map()
+        return vector, dofs, u, elements[vector[elements].any(axis=(1, 2))], ids
+
+    def _full_load(self, load, ids) -> np.ndarray:
+        result = np.zeros(self.values.size)
+        result[ids] = load
+        return result
+
+    def corner_gradients(self) -> np.ndarray:
+        """Float64 (n_elements, d + 1, d) grad u of the last solution at the element corners (0 off the solved
+        elements)."""
+        dofs, u, elements, _ = self._solved_map()
+        return corner_fields.corner_gradients(dofs, u, elements)
+
+    def linear_gradients(self) -> np.ndarray:
+        """Float64 (n_elements, d) gradient of the linear interpolant of the last solution (corner_fields)."""
+        dofs, u, elements, _ = self._solved_map()
+        return corner_fields.linear_gradients(dofs, u, elements)
+
+    def _corner_load(self, vector) -> np.ndarray:
+        """gradient_load of a drive per corner."""
+        vector, dofs, _, elements, ids = self._driven(vector)
+        return self._full_load(corner_fields.flux_load(dofs, vector, elements, self._drive_degree(),
+                                                       self._ring_weighted()), ids)
+
+    def flux_integrals(self, vector) -> tuple:
+        """(int g (n_elements, d), int g . grad u (n_elements,)) of a drive g per corner: the latter is what the load
+        gradient_load(g) does on the last solution, per element."""
+        vector, dofs, u, elements, _ = self._driven(vector)
+        return corner_fields.flux_integrals(dofs, u, vector, elements, self._drive_degree(), self._ring_weighted())
+
+    def carried_load(self, vector, offset, released=False) -> np.ndarray:
+        """Full-numbering load of the flux (u + offset) g of the last solution (corner_fields.carried_load): g per
+        corner, or per element, then as solved on linear elements."""
+        hats = np.ndim(vector) == 2
+        vector, dofs, u, elements, ids = self._driven(vector)
+        return self._full_load(corner_fields.carried_load(dofs, u, offset, vector, elements, self._drive_degree(),
+                                                          self._ring_weighted(), hats, released), ids)
+
     def set_infinite_elements(self, mapping) -> np.ndarray:
         """Make `mapping` (fem.infinite_elements.InfiniteElementMap of this mesh) the infinite-element layer: its
         stiffness integrates over the mapped exterior (`stretch`), its outer surface and the elements beyond it
@@ -1207,9 +1269,12 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
         """Full-numbering load (values.size) of int grad phi_i . g (+ int phi_i f) over the elements of the last
         assembly: g (n_elements, 2) and f (n_elements,) constant per element (x r axisymmetric, per radian); the
         weak divergence of a P0 flux, as solve(extra_load=) takes it. Exact for P0 g on straight elements (the
-        cached element_gradient_integrals rule)."""
+        cached element_gradient_integrals rule). g (n_elements, 3, 2) (density None): linear in each element, its values
+        at the corners (corner_fields.flux_load)."""
         if self.dofs is None:
             raise RuntimeError(f'{self.label()}: assemble before gradient_load')
+        if np.ndim(vector) == 3 and density is None:
+            return self._corner_load(vector)
         dofs = self.dofs
         source = self.full if self.geometry is self.mesh else dofs
         elements = dofs.elements
@@ -1227,6 +1292,13 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
         result = np.zeros(self.values.size)
         result[dofs.global_ids] = scatter_local(dofs.n_dofs, dofs.element_dofs, local)
         return result
+
+    def _solved_map(self) -> tuple:
+        dofs = self.dofs
+        elements = dofs.elements
+        if self.carriers is not None:   # as _clear_carriers
+            elements = elements[~self.carriers[elements]]
+        return dofs, self.values[dofs.global_ids], elements, dofs.global_ids
 
     def _clear_carriers(self, result) -> dict:
         """Shell carriers (no conduction of their own, held dofs off the shell) read value and gradient 0, as unsolved
@@ -2015,11 +2087,15 @@ def fem_solve_host_ops(mesh, order, transient) -> tuple:
     return (HostStream(stream), Transfer(12.0 * elements + 16.0 * unknowns), PythonCalls(_SOLVE_NUMPY_CALLS))
 
 
-def gradient_load_estimates(mesh, order, label) -> tuple:
+_DRIVE_POINTS = {TRIANGLE_MESH: 3, TETRAHEDRON_MESH: 4}   # rule points of corner_fields on quadratic elements
+
+
+def gradient_load_estimates(mesh, order, label, corner_passes=0) -> tuple:
     """(host bytes, ops) of one FEMDiffusionSystem[3D].gradient_load with a density (the thermoelectric loads of
     electric_currents / heat: per solve, coupled): the P0 vector and density, the cached int grad phi (n_local x d) and
     int phi (n_local) rows, the per-element local load and its scatter, the full-numbering result; `label` names the
-    host temporaries item."""
+    host temporaries item. corner_passes: a drive given at the element corners (corner_fields) instead, integrated by
+    quadrature that often per solve."""
     from ..core.time_estimate import HostStream, PythonCalls   # lazy: estimates are CPU work of the model
     unknowns, _ = fem_time_system(mesh, order)
     elements = float(mesh.n_elements)
@@ -2027,6 +2103,11 @@ def gradient_load_estimates(mesh, order, label) -> tuple:
     local = _LOCAL_DOFS[(mesh.kind, int(order))]
     temporaries = FLOAT64_BYTES * (elements * (2 * axes + 2 + local) + unknowns)
     stream = FLOAT64_BYTES * (elements * (local * axes + 2 * local + axes + 1) + 2.0 * unknowns)
+    if corner_passes:   # host copies of the drive; per rule point: its value, J^-1 on it and on u, the test functions
+        drive = (axes + 1) * axes
+        temporaries = FLOAT64_BYTES * (elements * 3 * drive + unknowns)
+        stream = FLOAT64_BYTES * corner_passes * (
+            elements * (3 * drive + _DRIVE_POINTS[mesh.kind] * axes * (3 * axes + 1 + 2 * local)) + 2.0 * unknowns)
     return ((label, int(temporaries)),), (HostStream(stream), PythonCalls(12))
 
 

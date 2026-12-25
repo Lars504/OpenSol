@@ -117,9 +117,12 @@ radiation loop, a transient step reads it once, before the capacity refresh. The
 to `solution_state`.
 
 ## Thermoelectric slot (`thermoelectric_flux` of FEMHeatMixin)
-- The Peltier load int S T_e J . grad w takes the T from BEFORE the solve: a stationary loop converges it, a transient
+- The Peltier load int S T J . grad w takes the T from BEFORE the solve: a stationary loop converges it, a transient
   step is explicit in it. It goes into `solve(extra_load=)`, so held-face reactions include the Peltier flux.
-- S J and T_e are element means, so quadratic elements converge no faster than linear ones here and are less accurate.
+- S T is large against V: any part of J that is not source-free against the test functions of its own solve heats. On
+  quadratic elements grad T and J therefore go over at the element corners, never as means (`fem/corner_fields.py`;
+  forms: header of `coupling/definitions_thermoelectric.py`).
+- S(T), sigma(T) and the heat sources stay per element: with them quadratic elements converge like h^2.
 - The heat_flow of a thermoelectric_junction is a reaction: meaningful on held dofs only.
 
 ## Thermal networks (`thermal_network.py`, `thermal_impedance.py`, `definition_thermal_network.py`)

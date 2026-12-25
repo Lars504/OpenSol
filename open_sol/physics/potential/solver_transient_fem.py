@@ -108,18 +108,19 @@ losses; 0 in the infinite-element layer) plus the losses of contact-layer films 
 beside them; take_loss_power(out) writes the mean since the previous call and restarts the window.
 
 Thermoelectric ports (coupling.definitions_thermoelectric; weak forms there): the 'temperature_gradient' slot
-(heat_currents_seebeck: heat's element-mean grad T, kept on the host) times the seebeck array gives the Seebeck load
--int sigma S grad T . grad v, added to every sub-step's right-hand side until the next transfer (computed once per
-transfer, S change or host rebuild: _seebeck_drive); J_cond = sigma (E - S grad T) in the reactions (conduction = G
-phi - the load), joule_loss (phi . (G phi - load) = int J_cond . E), J_cond / q_joule and the loss window. Refused in
-Drude elements (their conduction is the carriers' pole term) and in the infinite-element layer. currents_heat_peltier:
-enable_seebeck_flux_window() makes every accepted sub-step add dt x the element mean S J_cond (conduction only: the
-displacement current carries no heat) to a window that take_seebeck_heat_flux(out) hands out as its mean and restarts,
-like the loss window. Cadence (the Joule coupling's): each physics' step reads the other's of the previous transfer,
-explicit staggering (the currents' steps keep the grad T of heat's last step, heat's step the S J mean of the
-currents' last window). heat_currents_seebeck also transfers once before the run's first step (runner initial
-transfer: heat's initial condition or its steady solve at t0), so _start (a 'stationary' initial state too) and the
-first sub-step already carry the Seebeck load.
+(heat_currents_seebeck: heat's grad T, element means or, from quadratic heat, the values at the element corners; kept on
+the host) times the seebeck array gives the Seebeck load -int sigma S grad T . grad v, added to every sub-step's
+right-hand side until the next transfer (computed once per transfer, S change or host rebuild: _seebeck_drive); J_cond =
+sigma (E - S grad T) in the reactions (conduction = G phi - the load), joule_loss (phi . (G phi - load) = int J_cond .
+E), J_cond / q_joule and the loss window. Refused in Drude elements (their conduction is the carriers' pole term) and in
+the infinite-element layer. currents_heat_peltier: enable_seebeck_flux_window() makes every accepted sub-step add dt x S
+J_cond (element means, on quadratic elements the values at the element corners; conduction only: the displacement
+current carries no heat) to a window that take_seebeck_heat_flux(out) hands out as its mean and restarts, like the loss
+window. Cadence (the Joule coupling's): each physics' step reads the other's of the previous transfer, explicit
+staggering (the currents' steps keep the grad T of heat's last step, heat's step the S J mean of the currents' last
+window). heat_currents_seebeck also transfers once before the run's first step (runner initial transfer: heat's initial
+condition or its steady solve at t0), so _start (a 'stationary' initial state too) and the first sub-step already carry
+the Seebeck load.
 
 Pyroelectricity (pyroelectric.py): P = p dT, dT from the 'temperature_rise' slot (heat_electric_pyroelectric) and the
 temperature_change features (add_temperature_change, with waveforms), joins D: the charge vector is C phi - b, b = int P
@@ -164,6 +165,7 @@ from ...core.time_stepping import (BDF_SCHEMES, StepController, bdf_coefficients
                                    error_norm)
 from ...fem.assembly import element_gradient_integrals, pattern_sum, scatter_local
 from ...fem.assembly3d import assemble_lagrange_gradient_load_3d
+from ...fem.corner_fields import flux_load
 from ...fem.diffusion import ReducedSplit
 from ...fem.indicators import lagrange_at
 from ...fem.renderer import FEMFieldRenderer
@@ -224,7 +226,8 @@ _NAN = math.nan
 # None while 0) and the solved field laws (field_law_transient.LawStep, None without)
 _Step = namedtuple('_Step', 'time dt scale history values load currents poles ferro seebeck drift pyro law')
 # The thermoelectric terms of one transfer (_seebeck_drive): S (n_elements,) host float64 (0 off the window), the
-# Seebeck current density sigma S grad T (n_elements, d) and its full-numbering load -int sigma S grad T . grad v
+# Seebeck current density sigma S grad T (n_elements, d) or per corner (n_elements, d + 1, d) and its full-numbering
+# load -int sigma S grad T . grad v
 # (both None without a temperature gradient or where S grad T is 0 everywhere)
 _Seebeck = namedtuple('_Seebeck', 'seebeck flux load')
 
@@ -347,10 +350,12 @@ class _TransientHost:
     dofs: object = None
 
     def conduction_current(self, elements, field) -> np.ndarray:
-        """sigma E (m, d) of G's conductivity on `elements` for element-mean fields `field` (m, d)."""
+        """sigma E of G's conductivity on `elements` for fields `field` (m, d) per element or (m, d + 1, d) per
+        corner."""
         if self.tensor is None:
-            return self.sigma[elements] * field
-        return np.einsum('mcd,md->mc', self.tensor[elements], field)
+            sigma = self.sigma[elements]
+            return (sigma if field.ndim == 2 else sigma[:, None]) * field
+        return np.einsum('mcd,m...d->m...c', self.tensor[elements], field)
 
     def conduction_density(self, elements, gradient, weights) -> np.ndarray:
         """int grad phi . sigma grad phi (m,) at the rule points (gradient (m, q, d), weights (m, q)) of `elements`."""
@@ -487,15 +492,16 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         self._loss_elements = None
         self._loss_rows = None       # their positions in self.elements (rows of the rule cache)
         self._rule_cache = None      # ElementRuleCache of the window elements (_rules: rebuilt for another dof map)
-        # thermoelectric ports: the transferred grad T (host float64 (n_elements, d), None before a
-        # heat_currents_seebeck transfer), the _Seebeck terms derived from it (_seebeck_drive; recomputed when stale)
-        # and those of the last accepted sub-step (published J_cond / q_joule); the Peltier window: time integral of S
-        # J_cond [W s/(m^2 K)] per element (n_elements, d) since the last take_seebeck_heat_flux (None: not enabled)
+        # thermoelectric ports: the transferred grad T (host float64, (n_elements, d) or per corner (n_elements, d + 1,
+        # d), None before a heat_currents_seebeck transfer), the _Seebeck terms derived from it (_seebeck_drive;
+        # recomputed when stale) and those of the last accepted sub-step (published J_cond / q_joule); the Peltier
+        # window: time integral of S J_cond [W s/(m^2 K)] (_peltier_shape) since the last take_seebeck_heat_flux (None:
+        # not enabled)
         self._temperature_gradient = None
         self._seebeck = None
         self._seebeck_stale = True
         self._seebeck_state = None
-        self._peltier_flux = np.zeros((n_elements, self.dimensions)) if self._peltier_enabled else None
+        self._peltier_flux = np.zeros(self._peltier_shape()) if self._peltier_enabled else None
         # piezoresistivity: Delta rho / rho0 of the resistivity_change slot (float32 (6, n_elements) on the run
         # backend), None before a solid_currents_piezoresistive transfer; folded into G at each host build
         self._resistivity_change = None
@@ -671,19 +677,21 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         return state
 
     def inject_source(self, name: str, array) -> None:
-        """SEEBECK_SLOT: element-mean grad T [K/m], (d, n_elements) on this mesh (heat_currents_seebeck), kept as a host
-        float64 copy, the Seebeck load from the next sub-step on; RESISTIVITY_CHANGE_SLOT: Delta rho / rho0 per
+        """SEEBECK_SLOT: grad T [K/m] on this mesh (heat_currents_seebeck), element means (d, n_elements) or its values
+        at the element corners (d + 1, d, n_elements), kept as a host float64 copy, the Seebeck load from the next
+        sub-step on; RESISTIVITY_CHANGE_SLOT: Delta rho / rho0 per
         element, (6, n_elements) Voigt xx, yy, zz, yz, xz, xy (solid_currents_piezoresistive), copied into a float32
         buffer, the operators rebuilt and refactorised at the next sub-step; TEMPERATURE_RISE_SLOT: dT = T - T_ref [K]
         per element (heat_electric_pyroelectric), the first one the initial state, a later one the target the
         pyroelectric polarisation runs to from the next step on (PyroelectricDrive)."""
         if name == SEEBECK_SLOT:
             shape = (self.dimensions, self.domain.mesh.n_elements)
-            if tuple(array.shape) != shape:
+            if tuple(array.shape) not in (shape, (shape[0] + 1, *shape)):
                 raise ValueError(f"{self._label()}: source '{SEEBECK_SLOT}' of shape {tuple(array.shape)}, expected "
-                                 f'{shape} (grad T per axis and element, same mesh)')
-            gradient = np.asarray(to_host(array), dtype=np.float64).T
-            if self._temperature_gradient is None:
+                                 f'{shape} (grad T per axis and element, same mesh) or {(shape[0] + 1, *shape)} (per '
+                                 'element corner)')
+            gradient = np.moveaxis(np.asarray(to_host(array), dtype=np.float64), -1, 0)
+            if self._temperature_gradient is None or self._temperature_gradient.shape != gradient.shape:
                 self._temperature_gradient = np.empty(gradient.shape)
             self._temperature_gradient[...] = gradient
             self._seebeck_stale = True
@@ -796,27 +804,33 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         self._loss_time = 0.0
         return True
 
+    def _peltier_shape(self) -> tuple:
+        """S J_cond per element, of a quadratic potential (J linear in an element) per element corner."""
+        d = self.dimensions
+        return (self.domain.mesh.n_elements, *((d + 1, d) if self.order > 1 else (d,)))
+
     def enable_seebeck_flux_window(self) -> None:
-        """Peltier port (currents_heat_peltier, at its create): from now on every accepted sub-step adds dt x the
-        element mean S J_cond to the window that take_seebeck_heat_flux reads (one grad phi pass per sub-step over the
+        """Peltier port (currents_heat_peltier, at its create): from now on every accepted sub-step adds dt x S J_cond
+        (_peltier_shape) to the window that take_seebeck_heat_flux reads (one grad phi pass per sub-step over the
         conducting modelled elements, shared with the loss window)."""
         if not self._peltier_enabled:
             self._peltier_enabled = True
-            self._peltier_flux = np.zeros((self.domain.mesh.n_elements, self.dimensions))
+            self._peltier_flux = np.zeros(self._peltier_shape())
             self._peltier_time = 0.0
 
     def take_seebeck_heat_flux(self, out) -> bool:
-        """Peltier port: write the mean S J_cond [W/(m^2 K)] per element since the last call (J_cond = sigma (E - S
-        grad T), the conduction current: the displacement and polarisation currents carry no heat; element means,
-        dt-weighted over the accepted sub-steps; 0 where S = 0, off the window and in the infinite-element layer) into
-        out ((d, n_elements) on the backend), then restart the window; False (out untouched) when no sub-step was
-        accepted since. One reader per physics. RuntimeError before enable_seebeck_flux_window."""
+        """Peltier port: write the mean S J_cond [W/(m^2 K)] since the last call (J_cond = sigma (E - S grad T), the
+        conduction current: the displacement and polarisation currents carry no heat; dt-weighted over the accepted
+        sub-steps; 0 where S = 0, off the window and in the infinite-element layer) into out (on the backend: element
+        means (d, n_elements), quadratic: element corners (d + 1, d, n_elements)), then restart the window; False (out
+        untouched) when no sub-step was accepted since. One reader per physics. RuntimeError before
+        enable_seebeck_flux_window."""
         if self._peltier_flux is None:
             raise RuntimeError(f'{self._label()}: take_seebeck_heat_flux before enable_seebeck_flux_window (the '
                                'Peltier coupling enables the window at its create)')
         if not self._peltier_time > 0.0:
             return False
-        out[...] = self.xp.asarray((self._peltier_flux / self._peltier_time).T, dtype=DTYPE)
+        out[...] = self.xp.asarray(np.moveaxis(self._peltier_flux / self._peltier_time, 0, -1), dtype=DTYPE)
         self._peltier_flux[...] = 0.0
         self._peltier_time = 0.0
         return True
@@ -2300,9 +2314,9 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
             current = host.conduction_current(chunk, field)
             joule = host.conduction_density(chunk, gradient, weights) / volume
             if seebeck_flux is not None:   # J_cond = sigma (E - S grad T); J_cond . E (0 in the layer: refused there)
-                flux = seebeck_flux[chunk]
+                flux, power = self._seebeck_means(seebeck_flux[chunk], rules, gradient, -field, weights, volume)
                 current = current - flux
-                joule = joule - np.einsum('mc,mc->m', flux, field)
+                joule = joule + power
             means['J_cond'][chunk] = current
             means['J_disp'][chunk] = -permittivity * np.einsum('mqc,mq->mc', rate_gradient, weights) / volume[:, None]
             values['V'][chunk] = np.einsum('mq,mq->m', potential, weights) / volume
@@ -2345,6 +2359,16 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
             laws.store()
         self._fields_dirty = False
 
+    @staticmethod
+    def _seebeck_means(flux, rules, gradient, mean_gradient, weights, volume) -> tuple:
+        """Element means (sigma S grad T (m, d), sigma S grad T . grad phi (m,)) of a chunk's Seebeck current density:
+        per element, or per corner on the rule points of grad phi (m, q, d)."""
+        if flux.ndim == 2:
+            return flux, np.einsum('mc,mc->m', flux, mean_gradient)
+        points = np.einsum('qk,mkc->mqc', rules.corners, flux)
+        return (np.einsum('mqc,mq->mc', points, weights) / volume[:, None],
+                np.einsum('mqc,mqc,mq->m', points, gradient, weights) / volume)
+
     def _accumulate_windows(self, values, dt, poles=None, seebeck=None) -> None:
         """The heat ports' windows at an accepted potential over dt, one grad phi pass (the post-processing rule: exact
         for affine elements) over the window elements with sigma > 0 outside the infinite-element layer (kept per host
@@ -2352,8 +2376,9 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         (+ sigma S grad T . grad phi with a Seebeck current), the poles' dielectric and Drude loss densities of the
         accepted state `poles`, the current shells' loss beside them (shells.ShellHost._shell_heat) and the contact
         layers' film loss (half to each element beside a film facet: ContactLayerHost._film_heat); the Peltier
-        window (when enabled) adds dt x S J_cond of the element-mean gradient, J_cond = -sigma grad phi - sigma S grad
-        T (seebeck: the step's _Seebeck; S 0 without one)."""
+        window (when enabled) adds dt x S J_cond of the element-mean gradient, or on quadratic elements of grad phi at
+        the element corners, J_cond = -sigma grad phi - sigma S grad T (seebeck: the step's _Seebeck; S 0 without
+        one)."""
         host = self._host
         if self._loss_elements is None:
             keep = self.window & (host.sigma > 0.0).any(axis=1)
@@ -2369,6 +2394,8 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         energy = self._loss_energy
         peltier = self._peltier_flux if seebeck is not None else None   # S 0 everywhere: nothing to add
         flux = None if seebeck is None else seebeck.flux
+        # grad phi of a quadratic phi at the corners from its values at the rule points: linear in an element
+        to_corners = (np.linalg.pinv(rules.corners) if peltier is not None and peltier.ndim == 3 else None)
         for start in range(0, elements.size, POST_CHUNK):
             chunk = elements[start:start + POST_CHUNK]
             ((_, gradient),), weights = rules.values((values,), self._loss_rows[start:start + POST_CHUNK])
@@ -2379,13 +2406,20 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
             if energy is not None:
                 density = host.conduction_density(chunk, gradient, weights) / volume
                 if flux is not None:
-                    density += np.einsum('mc,mc->m', flux[chunk], mean_gradient)
+                    density += self._seebeck_means(flux[chunk], rules, gradient, mean_gradient, weights, volume)[1]
                 energy[chunk] += dt * density
             if peltier is not None:
-                current = -host.conduction_current(chunk, mean_gradient)
+                corners = to_corners is not None
+                current = -host.conduction_current(
+                    chunk, np.einsum('kq,mqc->mkc', to_corners, gradient) if corners else mean_gradient)
                 if flux is not None:
-                    current -= flux[chunk]
-                peltier[chunk] += dt * seebeck.seebeck[chunk, None] * current
+                    drive = flux[chunk]
+                    if corners:   # a drive per element: the same at every corner
+                        current -= drive if drive.ndim == 3 else drive[:, None]
+                    else:
+                        current -= self._seebeck_means(drive, rules, gradient, mean_gradient, weights, volume)[0]
+                coefficient = seebeck.seebeck[chunk].reshape(-1, *(1,) * (current.ndim - 1))
+                peltier[chunk] += dt * coefficient * current
         if energy is not None:
             if poles is not None:
                 for _, chunk, _, loss, _ in host.poles.element_terms(poles, self._post_degree, fields=False):
@@ -2401,8 +2435,11 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
             self._peltier_time += dt
 
     def _gradient_load(self, vector, elements=None) -> np.ndarray:
-        """int grad phi_i . g (n_dofs,) of g (n_elements, d) constant per element (x r axisymmetric, per radian), over
-        `elements` (indices; None: those where g is not 0)."""
+        """int grad phi_i . g (n_dofs,) of g (n_elements, d) constant per element, or (n_elements, d + 1, d) linear in
+        each, its values at the corners (x r axisymmetric, per radian), over `elements` (indices; None: those where g
+        is not 0; needed for the latter)."""
+        if vector.ndim == 3:
+            return flux_load(self.dofs, vector, elements, self._post_degree, self.axisymmetric)
         if elements is None:
             elements = np.flatnonzero(vector.any(axis=1))
         if self.dimensions == 3:
@@ -2436,12 +2473,12 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         flux = load = None
         gradient = self._temperature_gradient
         if gradient is not None:
-            drive = seebeck[:, None] * gradient
+            drive = seebeck.reshape(-1, *(1,) * (gradient.ndim - 1)) * gradient
             if not np.isfinite(drive).all():
                 raise ValueError(f'{self._label()}: the Seebeck drive S grad T is not finite (a non-finite '
                                  'temperature gradient or seebeck)')
             flux = host.conduction_current(slice(None), drive)
-            elements = np.flatnonzero(flux.any(axis=1))
+            elements = np.flatnonzero(flux.any(axis=tuple(range(1, flux.ndim))))
             if elements.size:
                 off = self._layer_elements()
                 laws = self._field_laws
@@ -2545,13 +2582,14 @@ def transient_memory_items(n_dofs, n_elements, entries, local, dimensions, *, ti
     rows = float(ferro_elements) * (QUADRATIC_ROWS[dimensions] if local in (6, 10) else 1)
     if ferro_elements:
         host.extend(ferro_memory_items(rows, ferro_elements, local, dimensions, entries, past, vector=ferro_vector))
+    corners = dimensions + 1 if local in (6, 10) else 1   # quadratic: grad T and S J at the element corners
     if seebeck:
         host.append(('Seebeck terms (grad T, S, sigma S grad T; host float64 per element, the load per dof)',
-                     FLOAT64_BYTES * ((2 * dimensions + 2 + (2 * local if dimensions == 2 else 0)) * float(n_elements)
-                                      + float(n_dofs))))
+                     FLOAT64_BYTES * ((2 * corners * dimensions + 2 + (2 * local if dimensions == 2 else 0))
+                                      * float(n_elements) + float(n_dofs))))
     if peltier_window:
         host.append(('Peltier S J window of the heat coupling (float64 per axis and element)',
-                     dimensions * FLOAT64_BYTES * float(n_elements)))
+                     corners * dimensions * FLOAT64_BYTES * float(n_elements)))
     if strained:
         host.append(('piezoresistive conductivity tensor of the operator (host float64, d x d per element)',
                      dimensions * dimensions * FLOAT64_BYTES * float(n_elements)))

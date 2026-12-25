@@ -1,11 +1,12 @@
 """Self-tests of the thermoelectric couplings (coupling/definitions_thermoelectric.py: heat_currents_seebeck,
 currents_heat_peltier, with currents_heat_joule) on tetrahedra; the triangle paths are the examples
 analytic_thermocouple_emf / analytic_peltier_cooler. One p / n couple unfolded into a bar of Kuhn cubes along x (p leg,
-copper hot block, n leg), linear elements, both cold ends and the hot block held: read open-circuit (Seebeck EMF
+copper hot block, n leg), both cold ends and the hot block held: read open-circuit (Seebeck EMF
 (S_p - S_n)(T_h - T_c)) and driven by a current I (Peltier heat (S_p - S_n) T_h I at the hot block, -S_p T_c I and
 S_n T_c I at the cold ends, cooling powers, drive voltage). The junctions lie on mesh planes and are held, so on any
 such mesh J is uniform and the junction totals are exact (per element of P1 T: T_e grad w + w grad T_e = grad(T w)):
-only the float32 slots and the stationary loop's change tolerance remain. Specs built fresh; registered by
+only the float32 slots and the stationary loop's change tolerance remain. Driven on quadratic elements too, where T, J
+and grad T vary in an element (the T of the legs is a parabola): the same values. Specs built fresh; registered by
 definitions_thermoelectric."""
 from ..core.constants import TETRAHEDRON_MESH
 from ..model.schema import GLOBAL_DERIVED_OPERATION, STATIONARY_STUDY, SelfTestCase
@@ -25,6 +26,7 @@ _K = {'leg': 1.5, 'block': 391.0}      # W/(m K) (float32-exact)
 _T_COLD, _T_HOT = 290.0, 300.0     # K
 _CURRENT = 0.25                    # A, below the maximum-cooling current S_p T_c / R_leg = 0.36 A
 _RUNS = {'open': {'drive': 'floating'}, 'driven': {'drive': 'current', 'current': _CURRENT}}
+_QUADRATIC = 'driven_quadratic'    # the driven run on quadratic elements
 _STUDY_SETTINGS = {'max_iterations': 100, 'tolerance': 1e-6, 'relaxation': 1.0, 'anderson_depth': 3}
 _OPEN_TOLERANCE = 1e-5             # open-circuit EMF: J = 0, two sweeps; float32 grad T slot and S
 _TOLERANCE = 1e-4                  # driven totals: float32 slots, the loop's 1e-6 change tolerance
@@ -39,8 +41,9 @@ def _box(name, x0, x1):
     return GeometrySpec(name, 'box', {'x0': x0, 'y0': 0.0, 'z0': 0.0, 'x1': x1, 'y1': _SIDE, 'z1': _SIDE})
 
 
-def _couple_spec(drive):
-    """The bar with the currents' x_lo terminal `drive` (voltage feature params), x_hi grounded."""
+def _couple_spec(drive, order='linear'):
+    """The bar with the currents' x_lo terminal `drive` (voltage feature params), x_hi grounded; order: discretization
+    of both physics."""
     hot_end = _LEG + _BLOCK
     return ModelSpec(
         title=f"Self-test: thermoelectric couple on tetrahedra ({drive['drive']})",
@@ -52,10 +55,10 @@ def _couple_spec(drive):
                                                             'k': _K['block']}, selection=['hot_block']),
                    MaterialSpec('n_type', properties={'sigma_dc': _SIGMA['leg'], 'seebeck': _SEEBECK_N,
                                                       'k': _K['leg']}, selection=['leg_n'])],
-        physics=[PhysicsSpec(_CURRENTS, 'electric_currents', settings={'discretization': 'linear'}, features=[
+        physics=[PhysicsSpec(_CURRENTS, 'electric_currents', settings={'discretization': order}, features=[
                      FeatureSpec('drive', 'voltage', ['x_lo'], dict(drive)),
                      FeatureSpec('ground', 'voltage', ['x_hi'], {'voltage': 0.0})]),
-                 PhysicsSpec(_HEAT, 'heat', settings={'T0': _T_COLD, 'discretization': 'linear'}, features=[
+                 PhysicsSpec(_HEAT, 'heat', settings={'T0': _T_COLD, 'discretization': order}, features=[
                      FeatureSpec('cold_ends', 'temperature', ['x_lo', 'x_hi'], {'temperature': _T_COLD}),
                      FeatureSpec('hot_side', 'temperature', ['hot_block'], {'temperature': _T_HOT}),
                      FeatureSpec('cold_p', 'thermoelectric_junction', ['x_lo']),
@@ -123,7 +126,6 @@ def _check(results_by_name):
     emf = (seebeck_p - seebeck_n) * rise
     open_values = results_by_name['open'].summary()['derived']
     checks.add_relative('open_circuit_emf', open_values['V'], emf, _OPEN_TOLERANCE)
-    driven = {name: float(value) for name, value in results_by_name['driven'].summary()['derived'].items()}
     current = _CURRENT
     resistance = 2.0 * leg_resistance + block_resistance
     joule = 0.5 * current ** 2 * leg_resistance
@@ -133,9 +135,11 @@ def _check(results_by_name):
     expected = {'Pi_hot': (seebeck_p - seebeck_n) * _T_HOT * current, 'Pi_cold_p': -seebeck_p * _T_COLD * current,
                 'Pi_cold_n': seebeck_n * _T_COLD * current, 'Qc_p': cooling_p, 'Qc_n': cooling_n,
                 'Q_hot': -(cooling_p + cooling_n + voltage * current), 'V': voltage}
-    for name, value in expected.items():
-        checks.add_relative(f'driven_{name}', driven[name], value, _TOLERANCE)
-    checks.add_relative('driven_emf', driven['V'] - current * resistance, emf, _EMF_TOLERANCE)
+    for run in ('driven', _QUADRATIC):
+        driven = {name: float(value) for name, value in results_by_name[run].summary()['derived'].items()}
+        for name, value in expected.items():
+            checks.add_relative(f'{run}_{name}', driven[name], value, _TOLERANCE)
+        checks.add_relative(f'{run}_emf', driven['V'] - current * resistance, emf, _EMF_TOLERANCE)
     _check_network_refusal(checks)
     return checks.result()
 
@@ -146,7 +150,8 @@ THERMOELECTRIC_CASES = (
         label='Heat + electric currents: Seebeck EMF and Peltier heat of a couple on tetrahedra',
         description=(f'A p / n couple as a bar of {_CELL * 1e3:g} mm Kuhn cubes along x ({_LEG * 1e3:g} mm legs, '
                      f'S_p {_SEEBECK_P:g} / S_n {_SEEBECK_N:g} V/K, sigma_dc {_SIGMA["leg"]:g} S/m, k {_K["leg"]:g} '
-                     f'W/(m K); a {_BLOCK * 1e3:g} mm copper hot block between them, S = 0), linear elements, '
+                     f'W/(m K); a {_BLOCK * 1e3:g} mm copper hot block between them, S = 0), linear elements '
+                     '(\'driven\' again on quadratic ones, as \'driven_quadratic\'), '
                      f'heat_currents_seebeck, currents_heat_peltier and currents_heat_joule; heat holds both ends at '
                      f'{_T_COLD:g} K and the block at {_T_HOT:g} K, thermoelectric_junction features on x_lo, x_hi '
                      "and the block; stationary loop (Anderson 3, change tolerance 1e-6). 'open': floating x_lo "
@@ -155,7 +160,9 @@ THERMOELECTRIC_CASES = (
                      'T_c I at the cold ends, the cooling powers |S| T_c I - I^2 R_leg / 2 - K_leg dT, the heat the '
                      f'block takes and the drive voltage I R + EMF ({_TOLERANCE:g}), V - I R against the EMF '
                      f'({_EMF_TOLERANCE:g}). A thermal_resistance_matrix on it is refused while the Peltier coupling '
-                     'or a field_transfer of T back into the heat source is on. Exact on linear elements '
-                     'with held junctions on mesh planes up to the float32 slots and the loop tolerance.'),
-        specs=lambda: {run: _couple_spec(drive) for run, drive in _RUNS.items()}, check=_check),
+                     'or a field_transfer of T back into the heat source is on. Exact on linear and '
+                     'quadratic elements with held junctions on mesh planes up to the float32 slots and the loop '
+                     'tolerance.'),
+        specs=lambda: {**{run: _couple_spec(drive) for run, drive in _RUNS.items()},
+                       _QUADRATIC: _couple_spec(_RUNS['driven'], 'quadratic')}, check=_check),
 )

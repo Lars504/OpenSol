@@ -87,7 +87,8 @@ PELTIER_COUPLING = 'currents_heat_peltier'   # = physics.heat.solver_fem.PELTIER
 # electric_currents' Seebeck coefficient Param (the same object: one property of both types)
 _SEEBECK_PARAMS = tuple(param for param in DC_MATERIAL_PROPERTIES['currents'] if param.name == SEEBECK_ARRAY)
 _SOURCE_SLOTS = {
-    SEEBECK_SLOT: ('K/m', 'Element-mean grad T, one (d, n_elements) array (kept on the host); with the material '
+    SEEBECK_SLOT: ('K/m', 'grad T per element, one (d, n_elements) array, or at the element corners (d + 1, d, '
+                          'n_elements) (kept on the host); with the material '
                           'seebeck it adds the Seebeck current -sigma_dc S grad T (the load -int sigma S grad T . grad '
                           'v on every sub-step until the next transfer). Written by heat_currents_seebeck; each transfer '
                           'replaces it.'),
@@ -740,7 +741,8 @@ def _memory_estimate(settings_values, mesh, context):
     if ferro_elements and newton_reuse_tolerance(settings_values['nonlinear_tolerance']) is not None:
         host_items += (kept_factor_krylov_item(dofs),)   # the Newton tangents re-solved on the kept factor
     if seebeck:   # the load's assembly temporaries, once per transfer
-        host_items += gradient_load_estimates(mesh, order, 'Seebeck load temporaries (host float64, per transfer)')[0]
+        host_items += gradient_load_estimates(mesh, order, 'Seebeck load temporaries (host float64, per transfer)',
+                                              corner_passes=order - 1)[0]
     if pyroelectric_points:
         host_items += gradient_load_estimates(mesh, order,
                                               'pyroelectric load temporaries (host float64, per transfer)')[0]
@@ -860,7 +862,7 @@ def _time_estimate(settings_values, mesh, context):
                               (te.HostStream(passes * (2 + 3 * n_films) * FLOAT64_BYTES * elements),
                                numpy_calls(passes * 8 * n_films)), per_step=True),)
     if _seebeck_coupled(context.spec, physics_spec):   # _seebeck_drive per transfer, its load in every rhs
-        _, load_ops = gradient_load_estimates(mesh, order, '')
+        _, load_ops = gradient_load_estimates(mesh, order, '', corner_passes=order - 1)
         items += (te.TimeItem('Seebeck load (per heat transfer)', 'step', 1.0, 'bounded', load_ops, per_step=True),
                   te.TimeItem('Seebeck load in the right-hand side and the fields', 'step', 1.0, 'exact',
                               (te.HostStream(2 * FLOAT64_BYTES * unknowns + 6 * dimensions * FLOAT64_BYTES * elements),

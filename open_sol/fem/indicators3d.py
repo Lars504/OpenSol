@@ -1,6 +1,7 @@
 """Both sides of tetrahedron faces for the face-jump error indicators (the 3D twin of indicators.EdgeSides): face_sides
 pairs the elements beside mesh faces and samples points, weights and unit normals, lagrange_on_faces evaluates a vector
-Lagrange field and its gradients on one side; straight and isoparametric P2 maps. Host numpy."""
+Lagrange field and its gradients on one side; straight and isoparametric P2 maps. TetrahedronView: what
+indicators.diffusion_indicator reads of a scalar diffusion system on (straight) tetrahedra. Host numpy."""
 # A face keeps its nodes ascending in both elements (elements3d.LOCAL_FACES), so one barycentric rule on the face gives
 # the same physical points on both sides and only four reference point sets exist: the basis is tabulated per local
 # face, never per element. h_F (`lengths`, the name indicators.add_edge_terms reads) is the side of the equilateral
@@ -10,10 +11,14 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .assembly3d import _face_basis, curved_face_geometry, curved_faces
+from .assembly3d import _face_basis, _rule_degree, curved_face_geometry, curved_faces, rule_values_3d
 from .curved3d import p2_geometry
-from .elements3d import LOCAL_FACES, REFERENCE_VERTICES_3D, lagrange_basis_3d, tetrahedron_geometry
-from .quadrature3d import triangle_face_rule
+from .elements3d import (LOCAL_EDGES, LOCAL_FACES, REFERENCE_GRADIENTS_3D, REFERENCE_VERTICES_3D, barycentric_3d,
+                         lagrange_basis_3d, tetrahedron_geometry)
+from .indicators import RuleBlock
+from .quadrature3d import tetrahedron_rule, triangle_face_rule
+
+CHUNK_ELEMENTS = 8192   # elements per block of the residual integrals
 
 
 @dataclass(frozen=True, eq=False)
@@ -115,3 +120,68 @@ def lagrange_on_faces(dofs, coefficients, sides, side, rows) -> tuple:
             curved_inverse = p2_geometry(dofs.mesh, elements[bent], tables[local[bent]])[3]
             result[bent] = np.einsum('kqcj,kqjd->kqcd', slopes[bent], curved_inverse, optimize=True)
     return values, result
+
+
+# ---- scalar diffusion (diffusion3d.FEMDiffusionSystem3D) ----
+class TetrahedronView:
+    """indicators.TriangleView of a solved FEMDiffusionSystem3D. The mesh is that of the solve (on a moving mesh the
+    deformed one), the elements straight."""
+
+    axisymmetric = False
+
+    def __init__(self, system):
+        self.system, self.dofs = system, system.full
+        mesh = self.mesh = self.dofs.mesh
+        self.values = system.values
+        self.active = system.active
+        self.nodes = mesh.tets
+        self.facets, self.facet_elements, self.element_facets = mesh.faces, mesh.face_elements, mesh.element_faces
+        self.conditions = list(system._all_face_conditions())   # (faces, condition, sequence)
+
+    def diameters(self) -> np.ndarray:
+        """Float64 (n_elements,) longest edge [m]."""
+        mesh = self.mesh
+        ends = mesh.points[mesh.edges]
+        return np.linalg.norm(ends[:, 1] - ends[:, 0], axis=1)[mesh.element_edges].max(axis=1)
+
+    def rule_blocks(self, elements, tensor):
+        dofs = self.dofs
+        # the residual has the degree of u with a loss, else that of grad u; its square is integrated exactly
+        degree = 2 * dofs.order if self.system.loss_coefficient.any() else max(2 * (dofs.order - 1), 1)
+        corners = barycentric_3d(tetrahedron_rule(_rule_degree(degree, None)).points)   # those of rule_values_3d
+        for start in range(0, elements.size, CHUNK_ELEMENTS):
+            chunk = elements[start:start + CHUNK_ELEMENTS]
+            values, gradients, weights = rule_values_3d(dofs, self.values, chunk, degree)
+            inverse, divergence = tetrahedron_geometry(self.mesh, chunk).inverse, None
+            if dofs.order == 2:   # C : H, H the constant Hessian of the P2 field
+                mapped = np.einsum('kpi,kij,krj->kpr', inverse, tensor[chunk], inverse, optimize=True)
+                divergence = np.einsum('kn,npr,kpr->k', self.values[dofs.element_dofs[chunk]], _P2_HESSIANS, mapped,
+                                       optimize=True)[:, None]
+            yield RuleBlock(chunk, values, gradients, weights, divergence, None, corners, inverse[:, None])
+
+    def sides(self, facets, inside) -> FaceSides:
+        return face_sides(self.dofs, facets, inside, 2 * self.dofs.order)
+
+    def beside(self, sides, side, rows) -> tuple:
+        values, gradients = lagrange_on_faces(self.dofs, self.values[:, None], sides, side, rows)
+        return values[..., 0], gradients[..., 0, :]
+
+    def hat_loads(self, elements, vector) -> np.ndarray:
+        """(k, 4) int_K vector . grad(phi) of the hat functions of the elements' corners; vector (k, 3) per element or
+        (k, 4, 3) at the corners."""
+        if vector.ndim == 3:
+            vector = vector.mean(axis=1)
+        geometry = tetrahedron_geometry(self.mesh, elements)
+        return np.einsum('kpc,kc,np,k->kn', geometry.inverse, vector, REFERENCE_GRADIENTS_3D,
+                         np.abs(geometry.determinant) / 6.0, optimize=True)
+
+
+def _p2_hessians() -> np.ndarray:
+    """(10, 3, 3) constant reference Hessians of the P2 basis (corner k: 4 g_k g_k^T, edge ab: 4 (g_a g_b^T +
+    g_b g_a^T), g = REFERENCE_GRADIENTS_3D)."""
+    g = REFERENCE_GRADIENTS_3D
+    return 4.0 * np.stack([np.outer(row, row) for row in g]
+                          + [np.outer(g[a], g[b]) + np.outer(g[b], g[a]) for a, b in LOCAL_EDGES])
+
+
+_P2_HESSIANS = _p2_hessians()
