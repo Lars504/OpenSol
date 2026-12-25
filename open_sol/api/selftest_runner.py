@@ -12,9 +12,10 @@ from pathlib import Path
 from .. import __version__
 from ..core import gpu_memory
 from ..io.model_io import load_model
-from ..io.results_io import json_safe, read_json, write_json
+from ..io.results_io import NONFINITE_STRINGS, json_safe, read_json, write_json
 from ..model.builder import ESTIMATE_FLOOR_BYTES, estimate_gap, estimate_verdict
 from ..model.describe import REFERENCE_FILE, REGENERATE_COMMAND, TEMPLATES_FILE, reference_files
+from ..model.describe_search import lookup_problems
 from ..model.estimates import estimate_model
 from ..model.import_contracts import check as check_import_contracts, rule_text
 from ..model.schema import TIME_DEPENDENT_STUDY, Issue, get_registry, solver_backend, solver_grid
@@ -37,7 +38,8 @@ SELFTEST_REPORT_FILES = {'light': 'selftest_report_light.json', 'heavy': 'selfte
 EXAMPLES_DIR = Path(__file__).resolve().parents[2] / 'examples'   # repository checkout only (examples/README.md)
 _REGENERATE_REFERENCE = f'regenerate it with: {REGENERATE_COMMAND}'
 CHECK_KEYS = ('measured', 'expected', 'error', 'tolerance', 'details')     # SelfTestCase.check() result
-_MAX_LINE_CHARS = 200                  # api_reference_current: quoted line length
+_MAX_LINE_CHARS = 200                  # api_reference_current: quoted line length; text of one failed check
+_MAX_NAMED_CHECKS = 5                  # failed checks a case message names (all: the record's details)
 
 
 # ---- selftest ----
@@ -333,11 +335,53 @@ def case_record(name, label, description):
 
 def set_outcome(record, measured, expected, error, tolerance, details):
     """Fill a case record from a comparison (values made JSON-able: a TypeError here makes the case an 'error');
-    passed when the error is finite and <= tolerance."""
+    passed when the error is finite and <= tolerance; the message of a failed one names the failed checks."""
     passed = math.isfinite(error) and error <= tolerance
+    details = json_safe(details)
     record.update(status='passed' if passed else 'failed', measured=json_safe(measured),
-                  expected=json_safe(expected), error=error, tolerance=tolerance, details=json_safe(details),
-                  message='' if passed else f'error {error:.4g} is not <= tolerance {tolerance:.2g}')
+                  expected=json_safe(expected), error=error, tolerance=tolerance, details=details,
+                  message='' if passed else (f'error {error:.4g} is not <= tolerance {tolerance:.2g}'
+                                             + _failed_checks_text(details, error, tolerance)))
+
+
+def _failed_checks_text(details, error, tolerance):
+    """': <check> (<value against limit>); ...' of a failed comparison, from the details the selftest helpers record:
+    the 'failed' / 'failed_checks' list with its 'checks' entries, else the 'errors' above the tolerance (only where
+    the case error is the largest of them), else the 'worst_item' / 'worst' name; '' when they name nothing."""
+    if not isinstance(details, dict):
+        return ''
+    failed = details.get('failed') or details.get('failed_checks')
+    errors = details.get('errors')
+    if isinstance(failed, (list, dict)):
+        checks = details.get('checks')
+        texts = [f"{name}{_check_numbers_text(checks.get(name) if isinstance(checks, dict) else None)}"
+                 for name in map(str, failed)]
+    elif (isinstance(errors, dict) and errors
+          and all(isinstance(value, float) or value in NONFINITE_STRINGS.values() for value in errors.values())
+          and (not math.isfinite(error) or max(map(float, errors.values())) == error)):
+        above = [(name, float(value)) for name, value in errors.items() if not float(value) <= tolerance]
+        above.sort(key=lambda item: -item[1] if math.isfinite(item[1]) else -math.inf)
+        texts = [f'{name} (error {value:.3g})' for name, value in above]
+    else:
+        worst = details.get('worst_item', details.get('worst'))
+        texts = [f'worst: {worst}'] if isinstance(worst, str) else []
+    if not texts:
+        return ''
+    n_more = len(texts) - _MAX_NAMED_CHECKS
+    more = f'; and {n_more} more (details in the report)' if n_more > 0 else ''
+    return ': ' + '; '.join(text[:_MAX_LINE_CHARS] for text in texts[:_MAX_NAMED_CHECKS]) + more
+
+
+def _check_numbers_text(entry):
+    """' (error 3.15e-07, limit 1e-07)' of one failed sub-check ({'passed': False, ...}: the keys SubChecks writes), its
+    value or message where it has no limit, '' for a bare flag."""
+    if not isinstance(entry, dict):
+        return ''
+    parts = [f'{label} {value:.3g}' if isinstance(value, float) else f'{label} {value}'
+             for key, label in (('error', 'error'), ('value', 'value'), ('expected', 'expected'),
+                                ('tolerance', 'limit'), ('upper_bound', 'at most'), ('lower_bound', 'at least'))
+             if (value := entry.get(key)) is not None]
+    return f" ({', '.join(parts or [str(entry['message'])])})" if parts or entry.get('message') else ''
 
 
 def set_error(record, exc):
@@ -427,11 +471,13 @@ def _examples_validate_case(registry, record):
 
 @_builtin_case('api_reference_current', 'API reference current',
                f'{REFERENCE_FILE} and {TEMPLATES_FILE} (what agents read) equal the text describe '
-               'generates from the registry. error = number of differing lines (both files), tolerance 0.')
+               'generates from the registry, and describe finds a few names, misspelt names and words. error = number '
+               'of differing lines (both files) + look-ups that miss, tolerance 0.')
 def _api_reference_case(registry, record):
     """Built-in case: api_reference.md and api_templates.md equal describe's reference_files() texts (line endings,
-    trailing newlines aside)."""
-    details, messages, n_differing = {}, [], 0
+    trailing newlines aside), and model.describe_search finds what it should."""
+    lookups = lookup_problems(registry)
+    details, messages, n_differing = {'lookups': lookups}, list(lookups), len(lookups)
     for name, text in reference_files(registry).items():
         path = API_REFERENCE_PATH.parent / name
         file_details = details[name] = {'path': str(path)}
@@ -448,7 +494,7 @@ def _api_reference_case(registry, record):
                             f"{first['file_line']!r}, generated {first['generated_line']!r}")
     set_outcome(record, n_differing, 0, float(n_differing), 0.0, details)
     if messages:
-        record['message'] = '; '.join(messages + [_REGENERATE_REFERENCE])
+        record['message'] = '; '.join(messages + ([_REGENERATE_REFERENCE] if n_differing > len(lookups) else []))
 
 
 @_builtin_case('import_contracts', 'Import contracts',
@@ -547,7 +593,8 @@ def _registered_case(case, out_dir, available_backends=('cpu', 'gpu'), registry=
         worst = 'error' if 'error' in statuses.values() else 'failed' if 'failed' in statuses.values() else None
         if worst is not None and record['status'] == 'passed':
             record.update(status=worst, message='variants not passed: ' + ', '.join(
-                f'{name} ({status})' for name, status in statuses.items() if status in ('failed', 'error')))
+                f"{name} ({status}: {record['variants'][name]['message']})" for name, status in statuses.items()
+                if status in ('failed', 'error')))
     record['wall_time'] = time.perf_counter() - start
     return record
 

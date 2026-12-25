@@ -1034,6 +1034,9 @@ templates, describe. Current state, no changelog.
   carry a one-line pointer; lead-ins shared by every physics / feature / coupling / study entry live once in the spec
   notes 'Physics, couplings and study'; keep repeated help texts identical word for word, so consecutive params share
   one entry and the full reference prints a long text once under '## Shared help texts'.
+- An exact topic prints what api_reference.md holds; everything else (names, typing errors, words) goes through
+  `describe_search.look_up`, which indexes the reference dict of `describe._reference`, so a new kind of entry there
+  is found only after an `_add_*` line in `describe_search._entries`. `SYNONYMS` holds only words no text has.
 
 ## Import contracts
 - `import_contracts.CONTRACTS`: pattern and scope rules in its comments. A stale exception or importer pattern fails

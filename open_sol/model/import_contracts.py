@@ -21,7 +21,7 @@ PHYSICS_RUNTIME_LAYERS = ('gui.*', 'app_state.*', 'web.*', 'api', 'api.*', 'io.*
                           'mesh_study.*', 'model.meshing',
                           'model.builder', 'model.build_masks', 'model.study', 'model.study_*', 'model.session',
                           'model.field_access*',
-                          'model.validate', 'model.estimates', 'model.worker', 'model.templates', 'model.describe')
+                          'model.validate', 'model.estimates', 'model.worker', 'model.templates', 'model.describe*')
 SELFTEST_MODULES = ('*.selftests*',)   # selftests, selftests_x, selftests3d (not selftest_helpers / _cache)
 # (definition, selftests module) pairs imported in get_registry because the module holds templates (labels,
 # descriptions, factories); every other selftests module loads only on registry.selftests()
