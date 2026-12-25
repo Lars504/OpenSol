@@ -172,6 +172,65 @@ def _release(harmonic):
         factor.release()
 
 
+def _refused_factor_checks(checks) -> None:
+    """A factor that misses its accuracy check at the solve, on an 'auto' runtime (refusing_solver): every solve of
+    HarmonicSystem and the tangent solve of DiffusionDirectSolver warn once and give SuperLU's result."""
+    import warnings
+
+    from ...solvers.diffusion_direct import DiffusionDirectSolver
+    from ...solvers.selftests import refusing_solver
+    from ...solvers.sparse_direct import SparseDirectSolver
+    from .frequency_response import HarmonicSystem
+    operator, loss, mass, _, _, free, fixed, load = _terms_problem(False)
+    omega, rows = _TERMS_OMEGAS[0], np.array(_TERMS_ROWS, dtype=np.int64)
+    weights = np.eye(2, load.size, k=3, dtype=np.complex128)
+    loads = np.stack([load, -2.0 * load]).astype(np.complex128)
+
+    def harmonic(runtime):
+        return HarmonicSystem(operator, loss, mass, free, runtime=runtime)
+
+    def output_rows(runtime):
+        system = harmonic(runtime)
+        system.set_output_rows(rows)
+        return system.solve(omega, fixed, load, fields=False)[0]
+
+    def columns(runtime):
+        system = harmonic(runtime)
+        system.set_functionals(weights)
+        system._factorize(omega)
+        return system.solve_columns(omega, loads, np.array([0, 1]))
+
+    def block(runtime):
+        system = harmonic(runtime)
+        system._factorize(omega)
+        return system.solve_block(omega, loads.T)
+
+    def reduced(runtime):
+        system = harmonic(runtime)
+        system.plan_reduced(np.array(_TERMS_OMEGAS), 'adaptive', fixed, load)
+        return system.solve(omega, fixed, load)[0]
+
+    def tangent(runtime):
+        solver, solution = DiffusionDirectSolver(runtime), np.zeros(int(free.sum()))
+        if hasattr(runtime, 'refused_factor'):
+            solver._factorize_host_direct_once = lambda *_: setattr(solver, '_factor', runtime.refused_factor())
+        solver.factorize_host_operator(operator[free][:, free].tocsr(), symmetric_known=True, defer_check=True)
+        solver.solve(load[free], solution)
+        return solution
+
+    calls = {'solve': lambda runtime: harmonic(runtime).solve(omega, fixed, load)[0], 'output rows': output_rows,
+             'columns': columns, 'block': block, 'reduced': reduced, 'tangent': tangent}
+    for name, call in calls.items():
+        expected = call(SparseDirectSolver('scipy_splu', backend='cpu'))
+        runtime = refusing_solver()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            solution = call(runtime)
+        checks.add_error(f'refused factor: {name}', max_relative_error(solution, expected), _TERMS_TOLERANCE)
+        checks.add(f'refused factor: {name} falls back once',
+                   runtime.n_auto_fallbacks == 1 and runtime.back_end == 'scipy_splu' and len(caught) == 1)
+
+
 def _check_terms(_):
     from .frequency_response import HarmonicSystem
     checks, details = SubChecks(), {}
@@ -225,6 +284,7 @@ def _check_terms(_):
         checks.add(f'terms=() bit-identical ({name})', same)
         _release(plain)
         _release(empty)
+    _refused_factor_checks(checks)
     return checks.result(**details)
 
 
@@ -988,7 +1048,10 @@ VISCOELASTIC_CASES = (
                      'product_at_rows exact at the output rows and 0 elsewhere, the rows-only solve (fields False) '
                      'and its last_solution against the dense solve (the saddle variant equilibrates SuperLU too: the '
                      'scaled factor must hand out the unscaled solution), plan_reduced refusing the terms, '
-                     'terms=() bit-identical to no keyword. error = number of failed sub-checks.'),
+                     'terms=() bit-identical to no keyword; a PARDISO factor that Automatic chose and whose accuracy '
+                     'check fails at the solve (a stand-in, runs without pydiso): every solve of the harmonic system '
+                     'and the Newton tangent solve fall back to SuperLU with one warning and give its result. '
+                     'error = number of failed sub-checks.'),
         specs=dict, check=_check_terms, backends=('cpu', 'gpu')),
     SelfTestCase(
         name='solid_viscoelastic_validation',

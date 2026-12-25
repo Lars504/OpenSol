@@ -2626,7 +2626,7 @@ def _mesh_section(physics_types):
 
 
 def _solvers_section(registry, physics_types):
-    from ..solvers import host_direct   # numpy only at module level
+    from ..solvers import host_direct, sparse_direct   # numpy only at module level
     return {
         'about': 'A physics hands its numerical jobs (roles) to solvers: ModelSpec.solvers holds solver nodes '
                  '(SolverSpec: name, type, settings), PhysicsSpec.solvers {role: node name} assigns them; a role left '
@@ -2650,17 +2650,18 @@ def _solvers_section(registry, physics_types):
             'One node may serve several physics; the build creates one runtime per (physics, role).',
             'Opt-in: line_block fills the linear role of em_fdfd_ez / em_fdfd_hz only (shifted role: heat thermal '
             'noise, em_fdfd_bor, em_modes); as the linear solver of any other physics it is a misfit.',
-            "sparse_direct back_end auto: a role's auto_back_end_by_grid (pressure_acoustics on triangles / "
-            'tetrahedra, membrane and solid_mechanics on triangles: cudss_mixed) applies on the gpu backend when '
-            'nvmath-python is '
-            'installed, for Automatic and for nodes leaving back_end auto; else auto is host SuperLU (scipy_splu).',
+            "sparse_direct back_end / arpack_shift_invert factorization auto: a role's auto_back_end_by_grid (its "
+            'line under Roles by physics type) applies on the gpu backend when nvmath-python is installed, for '
+            'Automatic and for nodes leaving it auto; else auto is host SuperLU, or PARDISO for linear solves from '
+            f'{sparse_direct.AUTO_PARDISO_MIN_UNKNOWNS:,.0f} unknowns on the cpu backend with pydiso.',
             'sparse_direct back_end / arpack_shift_invert factorization '
             f"{', '.join(host_direct.HOST_DIRECT_BACK_ENDS)}: the optional multicore host solvers MUMPS "
             '(python-mumps) and Intel MKL PARDISO (pydiso, x86-64 only) on both backends, opt-in (only roles whose '
-            'line under Roles by physics type lists them, else a misfit; never chosen by auto; without the package '
+            'line under Roles by physics type lists them, else a misfit; auto takes only PARDISO, as above; without '
+            'the package '
             'a validation error). The host SuperLU size rules apply; each factor checks its own memory estimate '
-            f'against {round(100 * host_direct.HOST_FRACTION)} % of the available RAM, a refusal raises (no '
-            'fallback).',
+            f'against {round(100 * host_direct.HOST_FRACTION)} % of the available RAM, a refusal of a chosen '
+            'one raises (no fallback).',
         ],
         'types': {solver_type.name: {
             'name': solver_type.name, 'label': solver_type.label, 'description': solver_type.description,
@@ -3095,8 +3096,11 @@ def _solvers_blocks(section):
                                  for name, values in entry['setting_choices'].items())
             by_study = ''.join(f"; Automatic `{choice['type']}` in a {key}"
                                for key, choice in entry['automatic_by_study'].items())
+            by_grid = ', '.join(f'{grid} {_names_text([name])}'
+                                for grid, name in entry['auto_back_end_by_grid'].items())
+            by_grid = f'; auto on the gpu with nvmath-python: {by_grid}' if by_grid else ''
             lines.append(f"- `{physics_name}` {role}: operator {entry['operator']}, Automatic `{entry['automatic']}`"
-                         f"{studies}, precisions {_names_text(entry['precisions'])}{restricted}{by_study}")
+                         f"{studies}, precisions {_names_text(entry['precisions'])}{restricted}{by_study}{by_grid}")
     blocks.append(lines or ['none'])
     return blocks
 

@@ -2050,9 +2050,10 @@ class DriftDiffusionCore:
     def _linear_solve(self, values, layout, pinned_rows, rhs, components):
         """(solution, chord) of the sparse system of COO values in `layout` order (pinned rows as identity rows) on the
         kept _PinnedPattern, rows L1-equilibrated, through the linear solver's back end (counted there): real cuDSS /
-        MUMPS / PARDISO LU on KEPT_FACTOR_BACK_ENDS, else a real SuperLU (or cusolver_qr) solve; a cuDSS refusal of an
-        'auto' runtime switches it to SuperLU (B1b) and the system is solved again there (a MUMPS / PARDISO refusal
-        raises: no fallback). chord = (factor, row norms) for _chord_solve, None on cusolver_qr (QR keeps no factor)."""
+        MUMPS / PARDISO LU on KEPT_FACTOR_BACK_ENDS, else a real SuperLU (or cusolver_qr) solve; a refusal of the cuDSS
+        or PARDISO back end an 'auto' runtime chose switches it to SuperLU (B1b) and the system is solved again there (a
+        chosen back end raises). chord = (factor, row norms) for _chord_solve, None on cusolver_qr (QR keeps no
+        factor)."""
         size = rhs.size
         pattern = self._pattern(layout, components, pinned_rows)
         data = pattern.csr_values(values)
@@ -2063,7 +2064,7 @@ class DriftDiffusionCore:
         try:
             try:
                 solution, factor = self._factor_solve(pattern, data, rhs, components)
-            except CUDSS_REFUSALS as exc:   # a deferred cuDSS check at solve_host (cudss_mixed on a reused plan)
+            except CUDSS_REFUSALS + HOST_DIRECT_REFUSALS as exc:   # a deferred check at solve_host (a reused plan)
                 if not self.linear_solver.fall_back(exc, size):   # B1b: an 'auto' runtime -> SuperLU for good
                     raise
                 self.release_kept_factors()
@@ -2094,6 +2095,7 @@ class DriftDiffusionCore:
         real cuDSS / MUMPS / PARDISO LU (the kept factor of this size refactorised in place), a real host SuperLU or
         cusolver_qr on the grid."""
         size = rhs.size
+        self.linear_solver.hint_unknowns(self.components * self.n_cells)   # the coupled size, also for the Poisson LU
         back_end = self.linear_solver.back_end
         if back_end in KEPT_FACTOR_BACK_ENDS:
             previous = self._kept_factors.pop(size, None)

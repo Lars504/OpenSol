@@ -1296,6 +1296,7 @@ def _newton_part(context, label, system, components, iterations, chord_steps, li
                                  # cuDSS: factorize_values refreshes device values (the device curve) and defers each
                                  # refreshed factor's check to its Newton solve (R3 check items, no probe solve)
                                  device_values=True,
+                                 auto_unknowns=float((COMPONENTS + quantum_count(context.physics_spec)) * system.sites),
                                  backend='cpu')   # factorize_host on either backend
     plan_share = 1.0 / _planned_systems(context) if plans else 0.0
     return te.combine((te.TimeEstimate((assembly,)),
@@ -1554,13 +1555,14 @@ _DESCRIPTION = (
     'mobility); a node with dual volume <= 0, or with a semiconductor share <= 0 at a semiconductor element, is '
     'refused, negative summed edge coefficients warn once; exact on the builtin Kuhn split (the tensor finite-volume '
     'scheme), gmsh meshes may be obtuse; no trap-assisted tunnelling, thermionic emission, light_emission, '
-    'schottky_contact, non-local tunnelling, transient_probe, EM couplings or run-time estimate (transient time '
+    'schottky_contact, non-local tunnelling, transient_probe or EM couplings (transient time '
     'stepping and transient_current run, on the same Newton core); unequal eps_dc components only where every weighted '
     'edge is axis-aligned. Linear solver: host '
     'SuperLU or cuDSS (cusolver_qr: '
-    'tensor only); Automatic = cuDSS on the GPU backend with nvmath-python (a Jacobian cuDSS refuses switches the run '
-    'to host SuperLU, with a warning), else host SuperLU; cudss_mixed falls back to double when float64 refinement '
-    'misses 1e-12; MUMPS / PARDISO (opt-in) keep the host SuperLU size limits and raise on a refusal.')
+    'tensor only), MUMPS or PARDISO; Automatic = cuDSS on the GPU backend with nvmath-python, PARDISO on the CPU '
+    'backend with pydiso from 1e5 unknowns of the coupled system (a Jacobian either refuses switches the run to host '
+    'SuperLU, with a warning), else host SuperLU; cudss_mixed falls back to double when float64 refinement misses '
+    '1e-12; MUMPS / PARDISO keep the host SuperLU size limits, and as a chosen back end raise on a refusal.')
 _SLOT_DOCS = {GENERATION_SLOT: ('1/(m^3 s)', 'Pair generation G (field generation) written by '
                                              'em_semiconductor_generation (absorbed power / photon energy) or '
                                              'em_semiconductor_two_photon_generation (two photons per pair), added to '

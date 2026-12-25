@@ -66,10 +66,10 @@ DEFAULT_PML_CELLS = 8
 _PML_FACE_SETTINGS = tuple(f'pml_{face}' for face in FACES)
 # 'linear' role (the driven solve of a frequency_response study): sparse_direct, the cuDSS back ends (gpu backend,
 # triangle meshes: LDL^T of the complex symmetric operator, refactorised per frequency on the kept plan); back_end
-# 'auto' = cudss_mixed there on the gpu backend with nvmath-python, else host SuperLU; cusolver_qr refused (the membrane
-# factorises host matrices only); the opt-in MUMPS / PARDISO back ends factorise the host A(omega) on triangles (LDL^T,
-# analysis reused per frequency); a 1D model keeps the host SuperLU factor (validation refuses cuDSS / MUMPS / PARDISO
-# nodes there; 'auto' stays SuperLU on a line)
+# 'auto' = cudss_mixed there on the gpu backend with nvmath-python, PARDISO on large cpu models, else host SuperLU;
+# cusolver_qr refused (the membrane factorises host matrices only); MUMPS / PARDISO factorise the host A(omega) on
+# triangles (LDL^T, analysis reused per frequency); a 1D model keeps the host SuperLU factor (validation refuses cuDSS /
+# MUMPS / PARDISO nodes there; 'auto' stays SuperLU on a line)
 MEMBRANE_LINEAR_ROLE = SolverRole('general', 'sparse_direct', studies=(FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY),
                                   precisions=('double',), setting_choices={'back_end': DIFFUSION_DIRECT_BACK_ENDS},
                                   auto_back_ends={TRIANGLE_MESH: 'cudss_mixed'})
@@ -2631,7 +2631,8 @@ _DESCRIPTION = (
     'PML; one snapshot per resonance labelled "resonance k: f = <Hz> Hz[, Q = ...]", scaled to 1 m real at its peak '
     'dof. frequency_response: one complex sparse factorisation per frequency by the linear role (cuDSS on the gpu '
     "backend, triangles only, its plan kept over the sweep; back_end 'auto': cudss_mixed there with nvmath-python, "
-    'else host SuperLU; ~1e6 unknowns practical, 2e6 refused, also for the opt-in MUMPS / PARDISO); one snapshot per '
+    'pardiso on the cpu backend with pydiso from 1e5 unknowns, else host SuperLU; ~1e6 unknowns practical, 2e6 '
+    'refused, also for MUMPS / PARDISO); one snapshot per '
     'frequency (study setting snapshots). Fields nodal on triangles, at cell centres in 1D; state() holds w_re / w_im '
     '/ w_abs per element (1D: per cell).')
 

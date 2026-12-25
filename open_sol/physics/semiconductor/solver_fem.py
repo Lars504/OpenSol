@@ -91,6 +91,7 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
 
     def finalize(self) -> None:
         """Size rule of the nodal system on the resolved back end (ValueError for cusolver_qr or over the limit)."""
+        self.linear_solver.hint_unknowns(self._unknowns_per_site * self.system.n_cells)
         issue = self._linear_size_issue(self.linear_solver.back_end, self.system.n_cells)
         if issue is not None and issue[0] == 'error':
             raise ValueError(issue[1])

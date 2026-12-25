@@ -200,6 +200,44 @@ def _check_kept_factor_cg(rng, nx, ny, errors, failed) -> None:
         errors['kept_factor_cg'] = norm_relative_error(solution, scipy.sparse.linalg.spsolve(perturbed.tocsc(), rhs))
 
 
+def refusing_solver():
+    """A cpu 'auto' SparseDirectSolver that its first operator size puts on PARDISO, whose factors miss their accuracy
+    check at the solve, as a refactorised one can (a stand-in: runs without pydiso); refused_factor() makes one."""
+    from .host_direct import HostDirectAccuracyError
+    from .sparse_direct import AUTO_PARDISO_BACK_END, SparseDirectSolver
+
+    class RefusedFactor:
+        back_end = AUTO_PARDISO_BACK_END
+        host_bytes = 0
+
+        def solve_host(self, rhs, **options):
+            raise HostDirectAccuracyError('self-test refusal')
+
+        solve_host_block = solve_host
+
+        def release(self):
+            pass
+
+    class RefusingSolver(SparseDirectSolver):
+        refused_factor = RefusedFactor
+
+        def hint_unknowns(self, n_unknowns):
+            if self.auto_decided_unknowns is None:
+                self.auto_decided_unknowns = int(n_unknowns)
+                self._back_end, self.fallback_back_end = AUTO_PARDISO_BACK_END, 'scipy_splu'
+
+        def factorize_values(self, *args, **options):
+            if self.back_end == AUTO_PARDISO_BACK_END:
+                return RefusedFactor()
+            return super().factorize_values(*args, **options)
+
+        def factorize_pencil(self, *args, **options):
+            if self.back_end == AUTO_PARDISO_BACK_END:
+                return RefusedFactor()
+            return super().factorize_pencil(*args, **options)
+    return RefusingSolver(backend='cpu')
+
+
 def _check_auto_pardiso_rule(failed, back_ends) -> None:
     """cpu 'auto' with pydiso: a 1e5-unknown hint decides PARDISO (with the SuperLU fallback, which a refusal takes), a
     smaller one SuperLU; without pydiso both stay SuperLU (no factorisation run)."""

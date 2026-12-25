@@ -66,8 +66,9 @@ _DIRECTIONS = ('+x', '-x', '+y', '-y', '+z', '-z', 'custom')
 _MOTION_POWERS = {'acceleration': 0, 'velocity': 1, 'displacement': 2}   # (j omega)^power x amplitude = acceleration
 # 'linear' role: sparse_direct, the cuDSS back ends (gpu backend: fem.harmonic keeps the reduced K, C, M on the device
 # and refactorises the LDL^T per frequency on one plan, factorize_pencil); back_end 'auto' = cudss_mixed on the gpu
-# backend with nvmath-python (basiri2019 E2, 76,740 unknowns: 15 ms per frequency vs 3.2 s SuperLU), else host
-# SuperLU; the opt-in MUMPS / PARDISO back ends of DIFFUSION_DIRECT_BACK_ENDS factorise the host terms of a HostPencil
+# backend with nvmath-python (basiri2019 E2, 76,740 unknowns: 15 ms per frequency vs 3.2 s SuperLU), PARDISO on
+# large cpu models with pydiso, else host SuperLU; the MUMPS / PARDISO back ends of DIFFUSION_DIRECT_BACK_ENDS
+# factorise the host terms of a HostPencil
 # (LDL^T, analysis reused per frequency through previous=, factorize_pencil); cusolver_qr refused (factorize_host would
 # silently run SuperLU)
 PRESSURE_LINEAR_ROLE = SolverRole('general', 'sparse_direct', precisions=('double',),
@@ -1456,12 +1457,14 @@ PRESSURE_ACOUSTICS = PhysicsType(
                 'join each factorisation). Complex Lagrange P2 / P1 on '
                 'triangles (planar or axisymmetric) or tetrahedra (3D). K and M are assembled once; each frequency is '
                 "one complex symmetric factorisation by the linear role (back_end 'auto': cudss_mixed on the gpu "
-                'backend when nvmath-python is installed, else host SuperLU; MUMPS / PARDISO opt-in). Outer faces '
-                'default to sound hard; the symmetry / antisymmetry features make outer faces even / odd model mirror '
+                'backend with nvmath-python, pardiso on the cpu backend with pydiso from 1e5 unknowns, else host '
+                'SuperLU; MUMPS opt-in). Outer faces default to sound hard; the symmetry / antisymmetry features make '
+                'outer faces even / odd model mirror '
                 'planes (sound hard / soft); boundary features act on the window edge of outer faces and on object '
                 'outlines (2D) / interfaces (3D). Probe and surface series per frequency are complex: <c>_re / _im / '
-                '_abs / _phase. v_* = j grad p / (omega rho) per element. The structure_coupling feature (triangles) '
-                'solves a solid_mechanics solid with the fluid in one monolithic system per frequency (two-way). '
+                '_abs / _phase. v_* = j grad p / (omega rho) per element. The structure_coupling feature solves '
+                'a solid_mechanics (triangles) or solid_mechanics_3d (tetrahedra) solid with the fluid in one '
+                'monolithic system per frequency (two-way). '
                 'Snapshots per frequency are labelled "f = '
                 '<Hz> Hz".',
     settings=_SETTINGS,

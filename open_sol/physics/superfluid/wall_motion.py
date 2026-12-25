@@ -220,7 +220,7 @@ def continued(space, shapes, moving, mirror_axes=()) -> np.ndarray:
     inside = ~space.film_dofs & ~moving
     if not inside.any():
         return shapes
-    import scipy.sparse.linalg
+    from ...solvers.sparse_direct import factorize_host
     shapes, mask = shapes.copy(), space.free_surface.astype(np.float64)
     mouth = np.zeros(space.n_dofs, dtype=bool)
     mouth[space.element_dofs[space.free_surface]] = True
@@ -245,7 +245,8 @@ def continued(space, shapes, moving, mirror_axes=()) -> np.ndarray:
             free &= ~_on_sides(space, component)
         if free.any():
             fixed = matrix[free][:, mouth & ~free]
-            values[free] = scipy.sparse.linalg.splu(matrix[free][:, free].tocsc()).solve(-(fixed @ values[mouth & ~free]))
+            factor = factorize_host(matrix[free][:, free], real=True)
+            values[free] = factor.solve_host_block(-(fixed @ values[mouth & ~free]))
         solved.append(values)
     if space.kind == 'surface':
         shapes[inside] = np.stack(solved, axis=1)[inside]

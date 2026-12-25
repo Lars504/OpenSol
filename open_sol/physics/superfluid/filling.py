@@ -325,7 +325,8 @@ def failing_walls(space, law, density, surface_tension, thickness, walls, potent
     `thickness` (n_dofs,), an iterate below the solution. With mu_0 and the potential (m, q) given, each wall is solved alone
     from there: mu(h) of a concave wall is concave, so a film on the whole space would lie above the one found and exist only
     if this one does. Without them (held volume) the wall as it stands is judged: thinner than half its bend, stable."""
-    from ...solvers.sparse_direct import superlu_inertia
+    from ...solvers.host_direct import limited_blas_threads
+    from ...solvers.sparse_direct import SUPERLU_BLAS_THREADS, superlu_inertia, superlu_solve
     from .static_profile import BOUNDARY_FRACTION, MAX_BEND_FRACTION
     import scipy.sparse.linalg
     result = np.zeros(len(walls), dtype=bool)
@@ -351,8 +352,9 @@ def failing_walls(space, law, density, surface_tension, thickness, walls, potent
                 result[number] = True
                 continue
             try:
-                factor = scipy.sparse.linalg.splu(tangent[own][:, own].tocsc(), permc_spec='MMD_AT_PLUS_A',
-                                                  diag_pivot_thresh=0.0, options={'SymmetricMode': True})
+                with limited_blas_threads(SUPERLU_BLAS_THREADS):
+                    factor = scipy.sparse.linalg.splu(tangent[own][:, own].tocsc(), permc_spec='MMD_AT_PLUS_A',
+                                                      diag_pivot_thresh=0.0, options={'SymmetricMode': True})
             except RuntimeError:                         # singular: at the limit
                 result[number] = True
                 continue
@@ -363,7 +365,7 @@ def failing_walls(space, law, density, surface_tension, thickness, walls, potent
                     continue
             if force is None:
                 continue
-            step[own] = factor.solve(-force[own])
+            step[own] = superlu_solve(factor, -force[own])
             if np.abs(step[own] / h[own]).max() > _WALL_TOLERANCE:
                 going.append(number)
         if not going:

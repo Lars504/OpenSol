@@ -536,13 +536,14 @@ def time_estimate(values, work):
     """Run-time recipe of a sparse_direct role (core.time_estimate.SolverWork): host SuperLU factorisations (+ the
     CSR transfer on the gpu) and triangular solves (+ rhs / solution transfers), the grid curves times
     work.factor_scale (flops) / solve_scale (fill); cuDSS by _cudss_time_items from work.nnz, without those two; 'auto'
-    as the runtime decides it (expected_back_end with work.unknowns: PARDISO from AUTO_PARDISO_MIN_UNKNOWNS on the cpu);
+    as the runtime decides it (expected_back_end: PARDISO on the cpu from AUTO_PARDISO_MIN_UNKNOWNS work.auto_unknowns);
     PARDISO (double) on the profile's pardiso curves (one analysis per sweep of factorizations, the rest refactors;
     factor_scale by pardiso_factor_ops); the other host direct back ends by the SuperLU items x
     HOST_DIRECT_FACTOR_TIME / HOST_DIRECT_SOLVE_TIME (mixed solves x HOST_DIRECT_MIXED_FULL_SOLVES; uncalibrated);
     cusolver_qr is not estimated."""
     from ..core import time_estimate as te
-    back_end = expected_back_end(values.get('back_end', 'auto'), work.backend, n_unknowns=work.unknowns)
+    back_end = expected_back_end(values.get('back_end', 'auto'), work.backend,
+                                 n_unknowns=work.auto_unknowns or work.unknowns)
     if back_end in CUDSS_BACK_ENDS and work.dimensions in (2, 3):
         return te.TimeEstimate(_cudss_time_items(back_end, work))
     if back_end not in HOST_FACTOR_BACK_ENDS:

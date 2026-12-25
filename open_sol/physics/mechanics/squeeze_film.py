@@ -345,12 +345,12 @@ class LineSqueezeFilm(GasFilm):
         gas, ring = self.gas, geometry.axisymmetric
         size = edge_measure(dofs, edges, ring)
         if gas.film_model == 'free_face':
-            from scipy.sparse.linalg import splu
+            from ...solvers.sparse_direct import factorize_host
             impedance = gas.impedance(0.0)
             matrix = edge_component_mass(dofs, edges, normal=True, axisymmetric=ring)
             _, mass, coupling = line_film_blocks(dofs, edges, 1.0, 1.0, axisymmetric=ring)
             rows = dofs.edge_dofs(edges)
-            self._opening = (splu(mass[rows][:, rows].tocsc()), coupling[rows].tocsr(),
+            self._opening = (factorize_host(mass[rows][:, rows], real=True), coupling[rows].tocsr(),
                              self._edge_load(dofs, edges, ring)[rows])
             self._parts = (dofs, None, ImpedanceTerm(self.label(), matrix, lambda omega: impedance, True))
             self._sizes = (size, int(edges.size), 0)
@@ -378,8 +378,7 @@ class LineSqueezeFilm(GasFilm):
     def opening(self, displacement) -> np.ndarray:
         """w [m] on the edge dofs (free_face): the edge projection of -u . n."""
         factor, coupling, _ = self._opening
-        load = coupling @ np.asarray(displacement)[:coupling.shape[1]]
-        return factor.solve(np.ascontiguousarray(load.real)) + 1j * factor.solve(np.ascontiguousarray(load.imag))
+        return factor.solve_host(coupling @ np.asarray(displacement)[:coupling.shape[1]])
 
     def opening_measure(self) -> np.ndarray:
         """int psi_i ds of the edge dofs."""

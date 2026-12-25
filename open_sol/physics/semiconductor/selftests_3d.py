@@ -21,15 +21,15 @@ def _label():
     return 'drift_diffusion 3D selftest'
 
 
-def _diode(three_d, reverse_bias):
+def _diode(three_d, reverse_bias, linear_solver=None):
     """Solved abrupt pn diode (p on the left half, n on the right, ohmic contacts on the end layers, the anode at
     -reverse_bias): a DriftDiffusionSystem3D (_CELLS x _ACROSS x _ACROSS voxels) or the 2D system (_CELLS x
-    _ACROSS cells)."""
+    _ACROSS cells); linear_solver: None = host SuperLU."""
     from ...solvers.sparse_direct import SparseDirectSolver
     from .drift_diffusion import DriftDiffusionSystem
     from .drift_diffusion_3d import DriftDiffusionSystem3D
     options = dict(label=_label, tolerance=1e-10, max_newton_iterations=60, max_bias_step=0.1,
-                   linear_solver=SparseDirectSolver(back_end='scipy_splu', backend='cpu'))
+                   linear_solver=linear_solver or SparseDirectSolver(back_end='scipy_splu', backend='cpu'))
     across = np.full(_ACROSS, _WIDTH)
     if three_d:
         system = DriftDiffusionSystem3D(np.full(_CELLS, _DX), across, across, **options)
@@ -69,7 +69,10 @@ def _check_pn(results_by_name):
     """3D pn diode at 0 V and 1 V reverse: built-in step of the neutral regions against V_T (asinh(N_D / 2 n_i) +
     asinh(N_A / 2 n_i)) + V_R, depletion width against the depletion approximation with the 2 V_T majority-tail
     correction W = sqrt(2 eps (V_bi + V_R - 2 V_T) (N_A + N_D) / (q N_A N_D)), uniformity across y / z, and the
-    potential and width against the 2D system."""
+    potential and width against the 2D system; at 0 V the 2D system again on refusing_solver."""
+    import warnings
+
+    from ...solvers.selftests import refusing_solver
     built_in = _VT * 2.0 * math.asinh(_DOPING / (2.0 * _N_I))
     errors, tolerances = {}, {}
     for reverse in (0.0, 1.0):
@@ -88,6 +91,16 @@ def _check_pn(results_by_name):
         errors[f'vs_2d_width_{key}'] = abs(width - width_2d) / width_2d
         tolerances.update({f'built_in_{key}': 1e-6, f'width_{key}': 0.03, f'uniform_{key}': 1e-9,
                            f'vs_2d_V_{key}': 1e-8, f'vs_2d_width_{key}': 1e-8})
+        if not reverse:
+            solver = refusing_solver()
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore', RuntimeWarning)   # the announced fallback
+                system = _diode(False, reverse, solver)
+            switched = (solver.n_auto_fallbacks == 1 and solver.back_end == 'scipy_splu'
+                        and solver.auto_decided_unknowns == 3 * system.n_cells)
+            errors['refused_factor'] = (float(np.max(np.abs(_profile(system)[0] - reference))) / built_in if switched
+                                        else math.inf)
+            tolerances['refused_factor'] = 1e-12
     return _scaled(errors, tolerances)
 
 
@@ -101,7 +114,9 @@ THREE_D_SELFTEST_CASES = (
                      '(asinh(N_D / 2 n_i) + asinh(N_A / 2 n_i)) + V_R (1e-6), the depletion width (ionised charge of '
                      'each side over q N) against the depletion approximation with the 2 V_T correction (3 %), the '
                      'spread of V across y and z (1e-9 of the step) and the potential profile and width against the '
-                     'same diode on the 2D DriftDiffusionSystem (1e-8); the largest error over its own tolerance, '
-                     'mapped onto 1e-9.'),
+                     'same diode on the 2D DriftDiffusionSystem (1e-8); at 0 V the 2D diode again on an automatic '
+                     'solver that chose PARDISO by the size of the coupled system and whose first factor fails its '
+                     'accuracy check at the solve (a stand-in): it must go on with SuperLU to the same potential '
+                     '(1e-12); the largest error over its own tolerance, mapped onto 1e-9.'),
         specs=lambda: {}, check=_check_pn),
 )
