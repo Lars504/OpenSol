@@ -19,6 +19,7 @@ class MultiphysicsRunner:
         self.couplings = []
         self.t = 0.0
         self.tick = 0
+        self.solved = set()   # physics a stationary solve has returned for in this run (with tick 0: the solved ones)
         self._prepared = False
         self._dt_sync = math.inf
         self._schedule = ()

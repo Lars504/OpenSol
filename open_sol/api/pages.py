@@ -310,11 +310,12 @@ class ResultsPages:
         if what is None:
             keys = self._results_of(kinds, FILM_VIEW_KIND) or self._results_of(kinds, 'mode_shapes')
             if len(keys) != 1:
-                raise ValueError('choose what to export: ' + self._html_choices())
+                raise ValueError('choose what to export: ' + self._html_choices() + self._outcome_text())
             what = keys[0]
         field_keys = self._field_matches(what, physics)
         if not field_keys and what not in kinds:
-            raise KeyError(f'no field or result {what!r}; ' + self._html_choices())
+            raise KeyError(f'no field or result {what!r}{self._left_out_text(what)}{self._outcome_text()}; '
+                           + self._html_choices())
         if not field_keys:
             kind = kinds[what]
             if kind == 'mode_shapes':
@@ -343,10 +344,11 @@ class ResultsPages:
         return self._field_viewer(path, field_keys[0], title, geometry, planes, figure)
 
     def _result_kinds(self):
-        """{'physics.feature': result kind} without fetching any result (live: the build summary; else the saved
-        dicts' 'kind')."""
+        """{'physics.feature': result kind} without fetching any result (live: the build summary without what the run
+        summary left out; else the saved dicts' 'kind')."""
         if self.is_live and self.build_summary is not None:
-            return {f'{physics}.{feature}': kind for physics, feature, kind in self.build_summary.feature_results}
+            return {key: kind for physics, feature, kind in self.build_summary.feature_results
+                    if (key := f'{physics}.{feature}') not in self._left_out}
         return {key: stored.get('kind') for key, stored in self._data.results.items()}
 
     @staticmethod

@@ -959,9 +959,13 @@ def _figure_range(key) -> str:
 _RESULTS_NOTES = (
     ('Command line', (
         'Run the commands from the folder that contains the open_sol package (python -m open_sol ...).',
-        'describe [topic] [--out FILE | --update-reference] [--json]: this reference, or one topic, on stdout or '
-        f'into FILE; --update-reference rewrites {REFERENCE_FILE} and {TEMPLATES_FILE} next to the package (full '
-        'text only: no topic, no --json).',
+        'describe [topic] [--brief] [--out FILE | --update-reference] [--json]: this reference, or one topic, on '
+        'stdout or into FILE. Without the exact topic: a name inside the topics (describe flux_monitor, describe '
+        'heat.convection.h) shows that entry, or lists the topics that have it; words (describe vortex trap light, no '
+        'quotes needed) search every name, label, help text, result column, template and example model, best hits '
+        'first; what is not found exits with 2 and names the closest. --brief: one line per part of the topic, '
+        f'without a topic one line per topic; --update-reference rewrites {REFERENCE_FILE} and {TEMPLATES_FILE} '
+        'next to the package (full text only: no topic, no --json).',
         'template KEY [FILE] [--force]: write the template KEY (see Templates) as a model JSON file, default '
         './KEY.json; an existing file is overwritten only with --force.',
         'check MODEL.json [--out DIR] [--set NAME=EXPR ...] [--backend auto|gpu|cpu] [--max-wall-time S] [--json]: '
@@ -1159,8 +1163,11 @@ _RESULTS_NOTES = (
         'room_sized items as large as the run sizes them in this build\'s budget), gpu_external, external_extra, '
         'external_peak, host, items / run_items / external_items [[label, bytes]], transient_items / '
         'external_transient_items [[phase, label, bytes]], '
-        'steady_deviation, peak_deviation (measured / estimated - 1), peak_unseen_bytes (free pool blocks stranded '
-        'before the build by arrays of open Results: build temporaries placed there do not raise the pool mark, so '
+        'host_range_bytes (cpu backend: the host items, else 0; the estimate is then the range from gpu_steady / '
+        'gpu_build_peak to that + host_range_bytes, since which host items the build holds is not estimated), '
+        'steady_deviation, peak_deviation (measured / estimated - 1, 0 inside that range), '
+        'peak_unseen_bytes (free pool blocks stranded before the build by arrays of open Results: build '
+        'temporaries placed there do not raise the pool mark, so '
         'an estimate up to this far above gpu_peak_bytes has deviation 0)}; a deviation above 25 % is also a warning.',
         'build_seconds_total (s: every build of the study summed: sweep values, refinement levels, parity sectors; '
         'one build: build.build_seconds) or null; study_seconds (s: the study runs on the built sessions, without '
@@ -1430,12 +1437,14 @@ _RESULTS_NOTES = (
         'estimators / time recipes to update (CLI: "vram -40% max 1200 MB  counts +200% (item)" '
         'after the time split; - = the estimate books too much, + = more held than estimated).',
         'A case passes when its error is finite and error <= tolerance; a run that does not complete fails its '
-        'case, and an exception in the comparison makes it an error.',
+        'case, and an exception in the comparison makes it an error. The message of a failed case names its failed '
+        'checks with value and limit (at most five; all of them in its details).',
         'An interrupted selftest writes the cases already run (passed false, a warning says so); a failing progress '
         'callback is dropped with a warning.',
         'Built-in cases, run first: templates_validate (every template validates without errors), '
         'examples_validate (every examples/**/*.json of a repository checkout loads and validates without errors), '
-        f'api_reference_current ({REFERENCE_FILE} and {TEMPLATES_FILE} equal the text describe generates), '
+        f'api_reference_current ({REFERENCE_FILE} and {TEMPLATES_FILE} equal the text describe generates, and '
+        'describe finds a few names, misspelt names and words), '
         'import_contracts (every package import keeps the layering rules of model/import_contracts.py) and '
         'structure_index_current (the repository module index equals the text generated from the module '
         'docstrings); they run in the light, heavy and all subsets and appear in each of their report files; a '
@@ -1540,9 +1549,14 @@ _RESULTS_NOTES = (
         'memory leak warnings; warnings at Results.close() are appended.',
     )),
     ('Python API (open_sol.api, re-exported by open_sol)', (
-        "describe(topic=None, as_dict=False) -> this reference as text (templates as an index; describe('templates') "
-        'has their JSON), or as a dict; template(key) -> ModelSpec; '
+        "describe(topic=None, as_dict=False, brief=False) -> this reference as text (templates as an index; "
+        "describe('templates') has their JSON), or as a dict; brief: a short text; template(key) -> ModelSpec; "
         'load(path) -> ModelSpec; save(spec, path).',
+        "describe of what is no topic looks it up, as the command does: a name ('flux_monitor') or words ('vortex trap "
+        "light'); as_dict gives {query, answer ('entry' one thing has the name, 'names' several have it, 'search' "
+        "words), note, n_hits, hits [{topic, also (topics of the same name and label), kind, label, text (the "
+        "sentence that matches)}], entry (answer 'entry': its dict)}. Nothing found: UnknownTopicError, its record "
+        "the same dict with answer 'unknown' and the closest as hits (CLI --json prints it, exit 2).",
         'spec arguments may be a ModelSpec (copied), a dict (ModelSpec.from_dict) or a model file path; invalid '
         'content is a model error, an unreadable file raises OSError.',
         'parameters={name: expression string or number} (check and run) overrides parameter expressions of the spec '
@@ -1783,7 +1797,11 @@ _RESULTS_NOTES = (
         'StudyFinished(summary dict), StudyFailed(message, traceback, out_of_memory, session_live, build_memory). '
         'build_memory: the build ledger record (summary.json failed_build_memory layout) or null.',
         'Results: status, spec, out_dir, session (live only), build_summary, log, is_live; summary() -> dict; '
-        'field_names(), result_names(); convergence() -> copy of the mesh refinement report of a '
+        'field_names(), result_names() (the results result() gives: those this study does not solve for are left out); '
+        'after a run that failed or was stopped, field(), result() and the other readers raise with its first error, '
+        'also (ResultNotSolved) for a physics it had not solved, whose state is only the starting value; what an '
+        'unfinished solve left is returned with one RuntimeWarning; '
+        'convergence() -> copy of the mesh refinement report of a '
         'StudySpec.adaptation run (KeyError without one); parameter_study() -> copy of the report of a '
         'StudySpec.parameter_study run (KeyError without one); surrogate(results=None, **options) -> '
         'Surrogate fitted to its runs (see fit_surrogate); sparameters(physics, feature) -> '
@@ -2015,16 +2033,32 @@ _RESULTS_NOTES = (
 
 # ---- public API ----
 class UnknownTopicError(LookupError):
-    """describe() of a topic not in describe_topics(); the message names the valid topics."""
+    """describe() of what is neither a topic nor a name nor words of the texts; the message lists the closest, record
+    (describe_search.look_up) holds them."""
+
+    def __init__(self, message, record=None):
+        super().__init__(message)
+        self.record = record
 
 
-def describe(topic=None, as_dict=False, registry=None):
+def describe(topic=None, as_dict=False, registry=None, brief=False):
     """Reference markdown text (ASCII, one final newline; the full text = REFERENCE_FILE) or JSON-able dict of every
-    topic or one (describe_topics()); UnknownTopicError for an unknown topic, then the documentation checks."""
+    topic or one (describe_topics()). Any other text is looked up (describe_search.look_up): a name inside the topics
+    ('flux_monitor', 'heat.convection.h') or words ('vortex trap light'); as_dict then gives the record {'query',
+    'answer', 'note', 'n_hits', 'hits', 'entry'}. UnknownTopicError when nothing fits, then the documentation checks.
+    brief: a short view as text, of a topic one line per part, without one every topic in one line."""
+    if brief and as_dict:
+        raise ValueError('describe: brief is a text view; as_dict gives the whole structure (choose one)')
     registry = get_registry() if registry is None else registry
-    topics = describe_topics(registry)
-    if topic is not None and not (isinstance(topic, str) and topic in topics):
-        raise UnknownTopicError(f"unknown describe topic {topic!r}; valid: {', '.join(topics)}")
+    if topic is not None and not (isinstance(topic, str) and topic.strip()):
+        raise UnknownTopicError(f'describe: a topic, a name or words are needed, not {topic!r}')
+    if topic is not None and topic not in describe_topics(registry):
+        from .describe_search import look_up   # it renders with this module
+        record, text = look_up(topic, registry, brief)
+        return record if as_dict else text
+    if brief:
+        from .describe_brief import brief_text   # it renders with this module
+        return brief_text(topic, registry)
     reference = _checked_reference(registry, None if topic is None else _topic_sections(registry, topic))
     view = reference if topic is None else _topic_view(reference, topic)
     if as_dict:
@@ -2878,7 +2912,9 @@ def _header_blocks(topic_groups):
          'run. Units are SI unless a unit says otherwise; every wavelength is a vacuum wavelength.'],
         ['More worked model files, many with an analytic reference, are in examples/<physics area>/*.json beside the '
          'package (examples/README.md; not part of this reference).'],
-        [f'Topics (describe(topic) or python -m open_sol describe <topic>): {rules}.'],
+        [f'Topics (describe(topic) or python -m open_sol describe <topic>): {rules}. Any other '
+         'name or words are looked up: describe flux_monitor, describe heat.convection.h, describe vortex trap light; '
+         '--brief gives a short view.'],
     ]
 
 

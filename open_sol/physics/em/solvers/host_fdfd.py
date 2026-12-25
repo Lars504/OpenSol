@@ -3,18 +3,22 @@ HostFDFDBase holds omega, the float32 display fields and state, the permittivity
 stationary / frequency_domain hooks, labels, counters, poles / PEC masks and the kept driven factor (GMRES recycling
 after a material change, cuDSS factors kept for their plan)."""
 import math
+import time
 
 import numpy as np
 
 from ....core.backend import check_backend_array, host_copy, write_host_into
 from ....core.constants import C0, DTYPE
 from ....core.gpu_memory import format_bytes
+from ....core.memory_estimate import COMPLEX128_CSR_ENTRY_BYTES
 from ....core.wavelengths import wavelength_label
 from ....solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, ArpackShiftInvertSolver
-from ....solvers.cudss_factor import CudssAccuracyError, is_cudss_factor
-from ....solvers.host_direct import is_host_direct_factor
-from ....solvers.sparse_direct import (CUDSS_BACK_ENDS, SYMMETRIC_OPTION_BACK_ENDS, SparseDirectSolver,
-                                       scipy_available)
+from ....solvers.cudss_factor import (ACCEPT_RESIDUAL, BACKWARD_ERROR_TOLERANCE, CudssAccuracyError,
+                                      is_cudss_factor)
+from ....solvers.host_direct import is_host_direct_factor, limited_blas_threads
+from ....solvers.sparse_direct import (CUDSS_BACK_ENDS, SUPERLU_BLAS_THREADS, SYMMETRIC_OPTION_BACK_ENDS,
+                                       Factorization, SparseDirectSolver, scipy_available, superlu_elimination_order,
+                                       symmetric_permutation)
 from ..fdfd_monitors import CentrePhasorProbe
 from ..harmonic import write_float32
 from ..materials import DrudePole, LorentzPole, material_solution_state, restore_material_solution
@@ -40,6 +44,44 @@ def direct_text(factorization):
     if is_cudss_factor(factorization) or is_host_direct_factor(factorization):
         return factorization.description
     return SUPERLU_TEXT
+
+
+# Curl-curl operators K - k0^2 M: eliminating the edges around a grid node leaves the last one the pivot k0^2 M alone (K
+# is blind to gradients), ~(k h)^2 of its column. Below sparse_direct's pivot threshold 0.1 (20 or more cells per
+# wavelength) SuperLU then swaps rows, which breaks the elimination order: 1.24e5 BOR unknowns at (k h)^2 = 0.025 took
+# 184 s and 2.8 GiB, 2.7 s and 0.3 GiB with every pivot on the diagonal (residual 4e-13). cuDSS and PARDISO keep the
+# diagonal alike. Here and not in sparse_direct, whose edits outdate the stored machine profiles.
+def diagonal_pivot_factorization(operator, orderings=None):
+    """'scipy_splu' Factorization (complex128) of a complex symmetric host CSR (canonical format) with SuperLU's pivots
+    on the diagonal, in the minimum-degree order (kept and reused by `orderings`, a sparse_direct.SuperLUOrdering);
+    None when a probe solve misses the accuracy cuDSS and PARDISO factors are held to (relative residual or backward
+    error)."""
+    import scipy.sparse.linalg
+    operator = operator.astype(np.complex128, copy=False)
+    n_unknowns = int(operator.shape[0])
+    ordering = None if orderings is None else orderings.lookup(operator)
+    if ordering is None:
+        matrix = operator.tocsc()
+    else:
+        matrix = orderings.permuted(operator, np.complex128)
+        if matrix is None:
+            matrix = symmetric_permutation(operator, ordering)
+    with limited_blas_threads(SUPERLU_BLAS_THREADS):
+        host_lu = scipy.sparse.linalg.splu(matrix, permc_spec='MMD_AT_PLUS_A' if ordering is None else 'NATURAL',
+                                           diag_pivot_thresh=0.0, options={'SymmetricMode': True})
+    factor = Factorization('scipy_splu', n_unknowns, int(host_lu.nnz) * COMPLEX128_CSR_ENTRY_BYTES, host_lu=host_lu,
+                           ordering=ordering)
+    random = np.random.default_rng(0)
+    probe = random.standard_normal(n_unknowns) + 1j * random.standard_normal(n_unknowns)
+    solution = factor.solve_host(probe)
+    residual, probe_norm = np.linalg.norm(probe - operator @ solution), np.linalg.norm(probe)
+    operator_norm = float(abs(operator).sum(axis=1).max())
+    if not (residual <= ACCEPT_RESIDUAL * probe_norm or residual <= BACKWARD_ERROR_TOLERANCE * (
+            operator_norm * np.linalg.norm(solution) + probe_norm)):   # also NaN
+        return None
+    if ordering is None and orderings is not None:
+        orderings.remember(operator, superlu_elimination_order(host_lu))
+    return factor
 
 
 class HostFDFDBase:
@@ -280,23 +322,29 @@ class HostFDFDBase:
         """Factorization of a host operator by the 'linear' solver: cuDSS (LDL^T with cudss_options() refactorising
         _cudss_previous; deferred check: _checked_solve_host), MUMPS / PARDISO (LDL^T with the same options; the kept
         cuDSS factor freed) or host SuperLU (the kept cuDSS factor freed; also after an 'auto' runtime fell back);
-        symmetric_by_construction (BOR C^T W C - k0^2 M): canonicalised in place, no asymmetry check;
+        symmetric_by_construction (BOR C^T W C - k0^2 M): canonicalised in place, no asymmetry check, SuperLU with
+        diagonal pivots (diagonal_pivot_factorization; its row swaps only when that misses the accuracy);
         host_factor_bytes (None on cuDSS) and last_factor_seconds."""
         linear = self.linear_solver
         linear.hint_unknowns(operator.shape[0])   # a cpu 'auto' decides SuperLU / PARDISO before the branch below
+        if symmetric_by_construction and not operator.has_canonical_format:
+            operator.sum_duplicates()   # sorted, no duplicates: what symmetric_known vouches for (same matrix)
         if self._linear_symmetric_options:
             previous = self._cudss_previous.take_previous()
             if not self._linear_on_cudss and previous is not None:   # host back end: no cuDSS plan to refactorise
                 previous.release()
                 previous = None
-            if symmetric_by_construction and not operator.has_canonical_format:
-                operator.sum_duplicates()   # sorted, no duplicates: what symmetric_known vouches for (same matrix)
             # K1: every solve of this factor is inside _checked_solve_host, so a refresh skips its probe
             factorization = linear.factorize_host(operator, symmetric=True, previous=previous, defer_check=True,
                                                   symmetric_known=symmetric_by_construction, **cudss_options())
         else:
             self._release_kept_cudss()
-            factorization = linear.factorize_host(operator)
+            start = time.perf_counter()
+            factorization = None
+            if symmetric_by_construction:
+                factorization = diagonal_pivot_factorization(operator, linear.orderings)
+            factorization = (linear.factorize_host(operator) if factorization is None
+                             else linear.counted(factorization, start))
         self.host_factor_bytes = None if is_cudss_factor(factorization) else factorization.host_bytes
         self.last_factor_seconds = linear.last_factor_seconds
         return factorization

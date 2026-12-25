@@ -850,6 +850,7 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         if not self.coils:
             raise ValueError(f"{self.type_label} '{self.name}': the inductance matrix needs at least one coil")
         kept = (system.values.copy(), system._load, system.n_solves)
+        start = None if system._solution is None else system._solution.copy()   # None: no free dof
         free = np.flatnonzero(system.active & ~self._held)
         active = np.flatnonzero(system.active)
         count = len(self.coils)
@@ -888,6 +889,8 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         finally:
             system.values[...] = kept[0]
             system._load, system.n_solves = kept[1], kept[2]
+            if start is not None:   # an iterative solve of a small current must not start at 1 A
+                system._solution[...] = start
         factors = np.array([coil.mirror_factor for coil in self.coils])
         return tuple(coil.name for coil in self.coils), factors[:, None] * matrix
 

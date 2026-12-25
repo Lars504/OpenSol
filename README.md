@@ -105,8 +105,9 @@ retired; the browser GUI imports its recent files, last folder and plot styles o
    python -m open_sol show cylinder_out            # summary of a results directory
    ```
 
-   `python -m open_sol describe templates` lists every template key; `describe <type>` documents one physics,
-   feature or study type. Exit codes: 0 ok, 1 model / run failure, 2 usage.
+   `python -m open_sol describe --brief` lists every topic in one line; `describe <type>` documents one physics,
+   feature or study type, `describe vortex trap light` searches for words. Exit codes: 0 ok,
+   1 model / run failure, 2 usage.
 
 2. A multiphysics template: `thermo_optic_heater` (FDFD + heat + electric currents, stationary). A gold strip heater
    with sigma_dc(T) heats a silicon slab waveguide; Joule, thermo-optic and resistive feedback iterate:

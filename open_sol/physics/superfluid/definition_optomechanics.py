@@ -20,6 +20,7 @@ from .definition_vortices import ring_flow_features
 from .optomechanics import (COUNTER_PROPAGATING, DEFORMATION_COLUMNS, FILM_COLUMNS, FORWARD, JOINT_COLUMNS, RATE_COLUMN,
                             SCATTERING, FilmOptomechanicalCoupling, OpticalDeformation)
 from .optics import FILM_WAVES, THIN_FILM_ERROR
+from .sharp_edges import EDGE_ERROR
 
 DEFORMATION_FEATURE = 'optical_deformation'
 OPTICAL_PARTNER = {AXISYMMETRIC_TYPE_NAME: 'em_fdfd_bor', SURFACE_TYPE_NAME: 'em_fdfd_3d'}
@@ -38,7 +39,8 @@ _LIGHT_PARAMS = (
           tip='The light physics whose resonance touches the film.'),
     Param('optical_mode', 'int', 1, label='Optical resonance', min=1,
           help='Resonance number of its eigen-solve, nearest its wavelength first (em_fdfd_bor with azimuthal_orders: '
-               'order by order).',
+               'order by order). A resonance the study does not find leaves nan rows and a warning if another '
+               'coupling of the film has its light; else, and in optical_deformation, it is an error.',
           tip='Which light resonance is used (1 = the first one found).'),
 )
 _MATERIAL_PARAMS = (
@@ -362,6 +364,15 @@ _COUPLING = FeatureType(
         '(1 / eps_a - 1 / eps_h) |D_n / eps0|^2] dA / int eps0 eps |E|^2 dV, with the light of the bare solid just outside '
         'its surface (the film is no layer of the optical model: thin film, thickness_error estimates what that costs, a '
         f'warning follows above {THIN_FILM_ERROR:.0%}, nothing is corrected). '
+        'Light peaks at sharp edges of the solid, and the mesh misses part of that: edge_error is the estimated '
+        'relative error of g0 or of the scattering rate of each wave (0 without sharp edges). It holds for quadratic '
+        'light elements (with linear ones the true error is up to twice as large). '
+        f'From {EDGE_ERROR:.0%} on a warning names the edges and the element size they need, except for waves that '
+        'hardly couple. '
+        'Ever finer elements give the number of an ideally sharp edge under a thin film. Within one film thickness '
+        'of an edge no film is thin, and it thins out over a rounded one: the real radius counts. Example: 10 nm on '
+        'a silicon disk of 0.22 um thickness scatter light of order 13 at 15 kHz with sharp edges, at 5.4 kHz with '
+        'edges rounded by 5 nm. '
         "Result 'table', one row per wave: the columns of the coupling of a solid (mechanical_mode, frequency, "
         'effective_mass, zero_point_motion, g_om = d omega / d eta at the reference, g0 = g_om x_zpf / 2 pi [Hz], '
         'dkappa_dx, g_kappa, g0_closed; g_om_moving_boundary = g_om; photoelastic, dn_eff_dx and brillouin_gain NaN) and '
@@ -395,7 +406,9 @@ _DEFORMATION = FeatureType(
         'the light is not solved again on the deformed film, the photon number is what you type (cavity_drive does not set '
         'it), and at a held mean thickness or volume the helium comes from the rest of the film. Light that travels around '
         f"the axis pulls evenly around it. Result 'table', one row: {', '.join(name for name, _ in DEFORMATION_COLUMNS)} "
-        '(optical_shift = the frequency shift of the resonance by the change of thickness).'),
+        '(optical_shift = the frequency shift of the resonance by the change of thickness). A warning follows where '
+        'the pull peaks at sharp edges the mesh does not resolve (edge_error of optomechanical_coupling); '
+        'optical_shift is off by about twice the error it names.'),
     apply=_apply_deformation, result=_deformation_result, validate=_validate_deformation, grids=(TRIANGLE_MESH,))
 
 _SHIFT_TEXT = ('optomechanics studies, first optomechanical_coupling: change of the {what} by all the helium at rest '

@@ -1317,11 +1317,14 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
             self._check_voltage_reference(regions, saved_bcs)
             self._unit_sources = self._unit_source_density()
             response = np.empty((len(regions), len(regions)))
+            # an iterative solve that starts at a 1 V unit solution leaves its rounding in one of 1 nV: start put back
+            start = system.unknown2d.copy()
             for column, region in enumerate(regions):
                 self._hold_state({region: 1.0}, saved_bcs)
                 system.build_rhs(self._unit_sources, self._zero_sources)
                 system.solve()
                 response[:, column] = [self._region_flux(kept, saved_bcs) for kept in regions]
+                system.seed_unknown(start)
             self._drive_response = response
             self._unit_solve = self._drive_unit_solve(regions, response)
             stale = True
@@ -1381,9 +1384,11 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
         # the stale bases go before the new ones are solved (one set alive; the base-only re-solve reuses its buffer)
         self._bases, self._basis_fluxes, self._amplitudes, self._unit_solve = {}, {}, {}, None
         self._basis_exterior = {}
+        start = system.unknown2d.copy()
         for unit in (*self._units, None):
             # the bases differ only in held / face values: an assembled operator is re-eliminated, not rebuilt
             self._hold_state({unit: 1.0}, saved_bcs)
+            system.seed_unknown(start)   # not the last basis: _solve_drives
             self._solve_basis(unit, saved_bcs)
         if regions:
             indices = [self._held_index(region) for region in regions]

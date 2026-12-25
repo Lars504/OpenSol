@@ -8,7 +8,7 @@ import math
 import numbers
 import time
 
-from ..core.gpu_memory import format_bytes
+from ..core.gpu_memory import estimate_range_text, format_bytes
 from .form_text import NO_VALUE, format_quantity
 from .results_text import format_duration, study_summary_text
 
@@ -82,7 +82,7 @@ def build_memory_rows(record) -> list:
                                           ('Estimate: build peak', 'gpu_build_peak', 'peak_deviation')):
             deviation = estimate.get(deviation_key)
             deviation_text = '' if deviation is None else f' (measured {deviation:+.0%})'
-            rows.append((label, format_bytes(estimate.get(key)) + deviation_text))
+            rows.append((label, estimate_range_text(estimate, key) + deviation_text))
         if estimate.get('host'):
             rows.append(('Estimate: processor memory', format_bytes(estimate.get('host'))))
     return rows

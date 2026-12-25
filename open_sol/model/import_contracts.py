@@ -21,7 +21,7 @@ PHYSICS_RUNTIME_LAYERS = ('gui.*', 'app_state.*', 'web.*', 'api', 'api.*', 'io.*
                           'mesh_study.*', 'model.meshing',
                           'model.builder', 'model.build_masks', 'model.study', 'model.study_*', 'model.session',
                           'model.field_access*',
-                          'model.validate', 'model.estimates', 'model.worker', 'model.templates', 'model.describe')
+                          'model.validate', 'model.estimates', 'model.worker', 'model.templates', 'model.describe*')
 SELFTEST_MODULES = ('*.selftests*',)   # selftests, selftests_x, selftests3d (not selftest_helpers / _cache)
 # (definition, selftests module) pairs imported in get_registry because the module holds templates (labels,
 # descriptions, factories); every other selftests module loads only on registry.selftests()
@@ -350,10 +350,12 @@ CONTRACTS = (
     Contract('gui_on_top', 'gui is imported by nothing outside gui', importers=('*',), never=tree('gui'),
              skip=tree('gui')),
     Contract('api_importers', 'the api package is imported only by the package root, __main__ and mesh_study (gui, '
-             'model.selftests_mesh, _surrogate and _time inside functions)', importers=('*',), never=tree('api'),
+             'model.selftests_mesh, _progress, _surrogate and _time inside functions)',
+             importers=('*',), never=tree('api'),
              skip=('__init__', '__main__') + tree('api', 'mesh_study'),
              allowed=(('gui.*', 'api.*', 'function'), ('web.*', 'api.*', 'function'),
                       ('model.selftests_mesh', 'api.*', 'function'),
+                      ('model.selftests_progress', 'api.*', 'function'),
                       ('model.selftests_surrogate', 'api.*', 'function'),
                       ('model.selftests_time', 'api.*', 'function'))),
     Contract('mesh_study_on_demand', "mesh_study is imported only inside __main__'s mesh-study handler",

@@ -27,6 +27,7 @@ from .model.structure_index import CONVENTIONS_PATH, STRUCTURE_INDEX_PATH, struc
 
 _MAX_ISSUE_LINES = 30
 _MAX_ERROR_LINES = 10
+_LONG_DESCRIBE_CHARS = 20000   # describe: a longer topic text gets a line on stderr saying how to narrow it
 _MAX_VIOLATION_LINES = 10   # per layout rule; the report file has all
 _OUTLINE_KEYS = ('title', 'description', 'parameters', 'domain', 'geometry', 'selections', 'materials', 'physics',
                  'couplings', 'meshes', 'solvers', 'solver_defaults', 'study', 'derived_values', 'analytic_curves',
@@ -54,14 +55,19 @@ def _build_parser():
         description='open_sol headless interface: every command writes its report next to the model (or to --out).')
     commands = parser.add_subparsers(dest='command', required=True, metavar='command')
 
-    describe_parser = commands.add_parser('describe', help='API reference generated from the registry')
-    describe_parser.add_argument('topic', nargs='?',
-                                 help="one topic, e.g. 'spec', 'em_fdtd_ez', 'em_fdtd_ez.flux_monitor', 'templates'")
+    describe_parser = commands.add_parser('describe', help='API reference generated from the registry: a topic, a '
+                                                           'name inside one, or a search for words')
+    describe_parser.add_argument('topic', nargs='*',
+                                 help="one topic, e.g. 'spec', 'em_fdtd_ez', 'em_fdtd_ez.flux_monitor', 'templates'; a "
+                                      "name inside the topics, e.g. 'flux_monitor' or 'heat.convection.h'; or words to "
+                                      "search every text for, e.g. vortex trap light (no quotes needed)")
     target = describe_parser.add_mutually_exclusive_group()
     target.add_argument('--out', metavar='FILE', help='write the text to FILE (UTF-8, LF line ends)')
     target.add_argument('--update-reference', action='store_true',
                         help=f'rewrite {api.API_REFERENCE_PATH.name} and {api.API_TEMPLATES_PATH.name} next to the '
                              f'package (full text only) and, in a repository checkout, {STRUCTURE_INDEX_PATH.name}')
+    describe_parser.add_argument('--brief', action='store_true',
+                                 help='a short view: one line per part of the topic (no topic: one line per topic)')
     describe_parser.add_argument('--json', action='store_true', help='structured JSON instead of markdown text')
     describe_parser.set_defaults(handler=_describe)
 
@@ -418,24 +424,34 @@ def _offset_values(text):
 # ---- commands ----
 def _describe(args):
     """describe: markdown (or --json) to stdout, to --out FILE, or into api_reference.md + api_templates.md (+
-    structure_index.md in a checkout) (--update-reference)."""
-    if args.update_reference and (args.topic is not None or args.json):
-        return _usage_error('--update-reference writes the full text reference; it takes no topic and no --json')
+    structure_index.md in a checkout) (--update-reference). Nothing found: exit 2, the closest on stderr (--json: their
+    record on stdout too)."""
+    topic = ' '.join(args.topic) if args.topic else None
+    if args.update_reference and (topic is not None or args.json or args.brief):
+        return _usage_error('--update-reference writes the full text reference; it takes no topic, --brief or --json')
+    if args.brief and args.json:
+        return _usage_error('--brief is a text view, --json gives the whole structure: choose one')
     try:
         if args.update_reference:
             texts = {api.API_REFERENCE_PATH.parent / name: text for name, text in reference_files().items()}
             if CONVENTIONS_PATH.is_file():   # the module index lives beside structure_conventions.md
                 texts[STRUCTURE_INDEX_PATH] = structure_index_text()
         elif args.json:
-            text = json.dumps(json_safe(api.describe(args.topic, as_dict=True)), indent=2) + '\n'
+            text = json.dumps(json_safe(api.describe(topic, as_dict=True)), indent=2) + '\n'
         else:
-            text = api.describe(args.topic)
+            text = api.describe(topic, brief=args.brief)
     except UnknownTopicError as exc:   # other errors propagate with a traceback (exit 1)
+        if args.json and exc.record is not None:
+            print(json.dumps(exc.record, indent=2))
         return _usage_error(str(exc))
     except RuntimeError as exc:   # describe's documentation check: help text missing or extra in the registry tables
         print(f'open_sol describe: {exc}', file=sys.stderr)
         return 1
     if not (args.update_reference or args.out is not None):
+        if len(text) > _LONG_DESCRIBE_CHARS and not (args.json or args.brief):   # stdout stays the text itself
+            print(f"{len(text) // 1000} kB of text. Shorter: describe {f'{topic} ' if topic else ''}--brief (one line "
+                  "per part), describe <topic>.<name> (one part), or a search: describe WORDS", file=sys.stderr,
+                  flush=True)
         sys.stdout.write(text)
         return 0
     if not args.update_reference:

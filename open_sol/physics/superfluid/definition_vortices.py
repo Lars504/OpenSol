@@ -717,8 +717,9 @@ FEATURES = (
                     'first_order_splitting [Hz] from the waves at rest, > 0 where the counter-clockwise wave is faster; '
                     'solved_splitting [Hz] from the solve with flow (needs both waves in the study: ask for enough '
                     'resonances); splitting_at_rest [Hz] of an imperfectly round film or mesh, part of both totals. On '
-                    'an outline the partner '
-                    'wave comes from a second solve with the flow reversed. One vortex in the middle of a uniform disk: '
+                    'an outline the partner wave comes from a second solve with the flow reversed. On a plane the two '
+                    'waves of a pair are found by how a rigid turn couples them, also where many resonances crowd; the '
+                    'first order takes all of them together. One vortex in the middle of a uniform disk: '
                     '(m h / (2 pi^2 m_4)) (rho_s / rho) int J_m^2 dr / r / int J_m^2 r dr. Costs one more resonance '
                     'solve (an outline: two).',
         apply=_apply_splitting, result=_splitting_result, validate=_validate_splitting, grids=_GRIDS),

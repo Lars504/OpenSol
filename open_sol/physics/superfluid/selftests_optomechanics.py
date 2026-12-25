@@ -1,6 +1,6 @@
 """Self-tests of superfluid films with light: a coated sphere (shift by a uniform film, by the lowest wave, scattering into
-the counter-propagating partner, deformation by stored light), a laser-driven film wave in the quantum_noise study, and a
-coated slab in 3D with and without a mirror plane; cpu-backend model runs."""
+the counter-propagating partner, deformation by stored light), a laser-driven film wave in the quantum_noise study, a
+disk with sharp edges, and a coated slab in 3D with and without a mirror plane; cpu-backend model runs."""
 # Sphere: radius R, eps_s, resonance TE with l = M = 12 (pec equator). Closed forms of the open sphere:
 #   uniform film of permittivity eps_h: a film of eps_s is a larger sphere, d omega / dR = -omega / R for every resonance
 #   (one length scale); a TE field is all tangential, so eps_h only scales it by (eps_h - 1) / (eps_s - 1).
@@ -120,8 +120,32 @@ def _check_sphere(results_by_name):
     checks.add('scattering_is_no_shift', bool(np.isnan(_column(results, 'g0', _COUPLING)).all())
                and not scatter['dispersive'])
     checks.add('ring_waves_only', bool((_column(results, 'g0', _SHIFT) == 0.0).all()))
+    checks.add_error('no_sharp_edge', float(np.abs(_column(results, 'edge_error', _COUPLING)).max()), 0.0)
+    _check_absent(checks, results)
     _check_standing(checks, results, rate)
     return checks.result()
+
+
+def _check_absent(checks, results):
+    """A resonance that was not found: the coupling that uses it gets empty rows in the form of the other one, and
+    without another one the run fails."""
+    from types import SimpleNamespace
+    from ...model.study_optomechanics import _absent_couplings, _empty_table
+    physics, table = results.session.physics, results.result(_PHYSICS, _COUPLING)
+    found = SimpleNamespace(name='found', optical_physics=_LIGHT, optical_mode=1)
+    gone = SimpleNamespace(name='gone', optical_physics=_LIGHT, optical_mode=99)
+    absent = _absent_couplings(physics, _PHYSICS, SimpleNamespace(optomechanical_couplings=[gone, found]))
+    checks.add('absent_named', list(absent) == ['gone'] and 'resonance 99' in absent['gone'], absent)
+    empty = _empty_table(gone, table, absent['gone'])
+    values = [value for row in empty['rows'] for value in row[2:]] + [empty['uniform_g_om'], empty['optical_frequency']]
+    checks.add('absent_rows_empty', empty['absent'] and empty['optical_mode'] == 99 and np.isnan(values).all()
+               and [row[:2] for row in empty['rows']] == [row[:2] for row in table['rows']])
+    try:
+        _absent_couplings(physics, _PHYSICS, SimpleNamespace(optomechanical_couplings=[gone]))
+        refused = ''
+    except ValueError as error:
+        refused = str(error)
+    checks.add('absent_alone_refused', 'resonance 99' in refused, refused)
 
 
 def _check_standing(checks, results, rate):
@@ -207,6 +231,55 @@ def _check_quantum(results_by_name):
     return checks.result()
 
 
+# ---- superfluid_film_light_edges: silicon disk, radius 1 um, 0.22 um thick, film order 0; the light converges slowly
+# at its sharp edges (sharp_edges.py). Wave 1 is odd about the middle of the disk and dark, wave 2 even
+_DISK, _THICK, _SILICON, _DISK_ORDER = 1.0e-6, 0.22e-6, 12.08, 5
+_TIPS = {'coarse': 25e-9, 'fine': 1e-9}                 # element size at the edges
+
+
+def _disk_model(tip):
+    window, middle = 1.8e-6, 0.8e-6
+    mesh = _triangles(100e-9)
+    mesh.mode, mesh.h_min = 'nonuniform', tip
+    mesh.size_points = [[_DISK, middle + side * _THICK, tip] for side in (-0.5, 0.5)]
+    spec = _spec('coated silicon disk with sharp edges', DomainSpec(size_x=window, size_y=2.0 * middle), mesh, _OUTLINE,
+                 {}, [_film('disk'), _light(_COUPLING)], StudySpec(type=OPTOMECHANICS_STUDY, settings=_counts(2)),
+                 [GeometrySpec('disk', 'rectangle', {'x0': 0.0, 'y0': middle - 0.5 * _THICK, 'x1': _DISK,
+                                                     'y1': middle + 0.5 * _THICK})],
+                 [MaterialSpec('silicon_like', properties={'eps_r': _SILICON}, selection=['disk'])])
+    spec.physics.insert(0, PhysicsSpec(_LIGHT, 'em_fdfd_bor', settings={
+        'azimuthal_order': _DISK_ORDER, 'wavelength': 1.5e-6, 'discretization': 'quadratic', 'bc_x_hi': 'cpml',
+        'bc_y_lo': 'cpml', 'bc_y_hi': 'cpml', 'pml_cells': 5, 'pml_kappa_max': 1.0}))
+    return spec
+
+
+def _check_edges(results_by_name):
+    from .optomechanics import film_samples
+    from .sharp_edges import EDGE_ERROR, edge_errors, edge_field
+    checks = SubChecks()
+    for name, eps in (('silica', 2.085), ('silicon', _SILICON), ('conductor', 1e8)):       # 90 deg in vacuum
+        exponent = edge_field((0.5 * math.pi, 1.5 * math.pi), (eps, 1.0), ())[0]
+        checks.add_relative(f'exponent_{name}', math.sin(math.pi * exponent),
+                            abs((eps - 1.0) / (eps + 1.0) * math.sin(0.5 * math.pi * exponent)), 1e-6,
+                            exponent=exponent)
+    pulls = {}
+    for name in ('coarse', 'fine'):
+        solver, optical = (results_by_name[name].session.physics[key] for key in (_PHYSICS, _LIGHT))
+        table = results_by_name[name].result(_PHYSICS, _COUPLING)
+        edges = edge_errors(solver, optical, film_samples(solver, optical, 1, table['helium_permittivity']))
+        checks.add(f'{name}_edges', len(edges) == 2, len(edges))
+        pulls[name] = table['uniform_g_om'], table['uniform_g_om'] + float(edges.missing.sum())
+        warned = [text for text in results_by_name[name].summary()['warnings'] if 'sharp edges' in text]
+        error = _column(results_by_name[name], 'edge_error', _COUPLING)[1]
+        checks.add(f'{name}_warning', len(warned) == (name == 'coarse') == (error >= EDGE_ERROR),
+                   {'edge_error': error, 'warnings': warned})
+    truth = pulls['fine'][1]
+    checks.add_bound('coarse_misses', abs(pulls['coarse'][0] / truth - 1.0), 0.02, at_least=True)
+    checks.add_relative('estimated_missing_part', pulls['coarse'][1] - pulls['coarse'][0], truth - pulls['coarse'][0],
+                        0.3)
+    return checks.result()
+
+
 # ---- superfluid_film_light_3d: the slab of selftests_optomechanics_3d (1.0 x 0.4 x 0.6 um box, 0.2 um thick) on quadratic
 # tetrahedra, film on its top face; 'half' is drawn up to the mirror plane x = a / 2; 'moving': its
 # glass is so soft that the wave of the slab along x runs _SOFT x as fast as that of the film (coupling
@@ -260,6 +333,7 @@ def _check_slab(results_by_name):
     for name in ('full', 'half'):
         results = results_by_name[name]
         table = results.result(_PHYSICS, _COUPLING)
+        checks.add_error(f'{name}_no_sharp_edge', float(np.abs(_column(results, 'edge_error', _COUPLING)).max()), 0.0)
         checks.add_relative(f'{name}_uniform_film', table['uniform_g_om'], 0.5 * both_faces, _TOLERANCE_3D)
         last = [_column(results, column, _COUPLING)[-1] for column in ('frequency', 'effective_mass', 'g0')]
         for column, value, expected in zip(('frequency', 'mass', 'rate'), last,
@@ -308,6 +382,12 @@ SUPERFLUID_LIGHT_CASES = (
         'number, thermal quanta at the temperature of the film, occupation without cooling at zero detuning; a drive on '
         'counter-propagating light is refused, and so is a standing film wave on a film with a net flow.',
         lambda: {'driven': _quantum_model()}, _check_quantum, backends=('cpu',)),
+    SelfTestCase(
+        'superfluid_film_light_edges', 'Superfluid film: light at the sharp edges of a disk',
+        'What the mesh misses of the pull at the sharp edges of a silicon disk: exponents of the field at 90 deg edges '
+        'against the closed relation; the estimated missing part of the pull on coarse elements against '
+        'fine elements at the edges; the warning is there on the coarse elements only.',
+        lambda: {name: _disk_model(tip) for name, tip in _TIPS.items()}, _check_edges, backends=('cpu',)),
     SelfTestCase(
         'superfluid_film_light_3d', 'Superfluid film 3D: coated slab in a closed box',
         'A slab across a closed box (tetrahedra) with a film on its top: shift per uniform thickness from the layered '

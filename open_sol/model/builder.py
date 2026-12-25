@@ -1451,19 +1451,34 @@ def _memory_estimate(estimates, log, budget=None):
 
 
 def _memory_record(ledger, estimate, compare):
-    """MemoryLedger.as_record() + 'estimate' (the _memory_estimate dict + steady_deviation, peak_deviation; None
-    without an estimate); compare=False (failed build) leaves the deviations None."""
+    """MemoryLedger.as_record() + 'estimate' (the _memory_estimate dict + host_range_bytes, steady_deviation,
+    peak_deviation; None without an estimate); compare=False (failed build) leaves the deviations None. A cpu ledger
+    traces the host items too, but no estimator says which of them the build holds, which the study adds and which a
+    library allocates untraced (SuperLU): host_range_bytes = their sum there, the estimate being the range from the
+    gpu_* bytes to gpu_* + host_range_bytes (estimate_in_range); 0 on the gpu, whose pool holds no host item."""
     record = ledger.as_record()
     if estimate is None:
         record['estimate'] = None
         return record
     unseen_bytes = int(record.get('start_free_bytes') or 0)   # the pool peak cannot see temporaries placed there
+    host_range = int(estimate['host'] or 0) if record['kind'] == 'cpu' else 0
+
+    def deviation(measured_bytes, estimated_bytes, unseen_bytes=0):
+        return _deviation(measured_bytes, estimate_in_range(measured_bytes, estimated_bytes, host_range), unseen_bytes)
     record['estimate'] = dict(
-        estimate, peak_unseen_bytes=unseen_bytes,
-        steady_deviation=_deviation(record['total_bytes'], estimate['gpu_steady']) if compare else None,
-        peak_deviation=(_deviation(record['peak_bytes'], estimate['gpu_build_peak'], unseen_bytes) if compare
+        estimate, peak_unseen_bytes=unseen_bytes, host_range_bytes=host_range,
+        steady_deviation=deviation(record['total_bytes'], estimate['gpu_steady']) if compare else None,
+        peak_deviation=(deviation(record['peak_bytes'], estimate['gpu_build_peak'], unseen_bytes) if compare
                         else None))
     return record
+
+
+def estimate_in_range(measured_bytes, estimated_bytes, host_range_bytes):
+    """The estimate within [estimated, estimated + host_range_bytes] nearest the held bytes (_memory_record: a cpu
+    build's range; a range of 0 is the estimate itself); None without an estimate."""
+    if estimated_bytes is None:
+        return None
+    return min(max(int(measured_bytes), int(estimated_bytes)), int(estimated_bytes) + int(host_range_bytes))
 
 
 def estimate_gap(measured_bytes, estimated_bytes, unseen_bytes=0) -> int:
@@ -1505,6 +1520,7 @@ def _estimate_check_message(record):
             ('build peak', record['peak_bytes'], estimate['gpu_build_peak'], estimate['peak_deviation'],
              estimate.get('peak_unseen_bytes') or 0)):
         if deviation is not None:
+            estimated_bytes = estimate_in_range(measured_bytes, estimated_bytes, estimate['host_range_bytes'])
             text = _verdict_text(label, measured_bytes, estimated_bytes, deviation,
                                  estimate_verdict(measured_bytes, estimated_bytes, unseen_bytes))
             if text:

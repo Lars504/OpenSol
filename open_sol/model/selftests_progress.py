@@ -2,7 +2,9 @@
 RunControl.checkpoint (also when cancelled while paused), a paused transient run's Progress wall times and rates
 count running time only while summary wall_time stays the wall clock, and app_state.run_status takes the paused
 time off a sweep's time remaining; registered by study.register. Warnings of
-computed results reach the run log once (study.tell_result_warnings)."""
+computed results reach the run log once (study.tell_result_warnings), what a run that ended early or a study without
+some result gives to the readers of api.Results, and a build's memory warning knows the host items of the cpu
+backend."""
 import threading
 import time
 
@@ -134,6 +136,25 @@ def _check_progress_pause(_results_by_name):
     return checks.result()
 
 
+def _build_memory_checks(add):
+    """The memory warning of made-up build ledgers: estimate 1 MiB of device arrays and 100 MiB of host items."""
+    from types import SimpleNamespace
+
+    from .builder import _estimate_check_message, _memory_record
+    mib = 1 << 20
+
+    def warning(kind, held, device=1):
+        record = {'kind': kind, 'total_bytes': held * mib, 'peak_bytes': held * mib, 'start_free_bytes': 0}
+        estimate = {'gpu_steady': device * mib, 'gpu_build_peak': device * mib, 'host': 100 * mib}
+        return _estimate_check_message(_memory_record(SimpleNamespace(as_record=lambda: record), estimate, True))
+    add('cpu_host_items', warning('cpu', 190) == '', warning('cpu', 190))
+    text = 'kept 101.0 MiB estimated, 400.0 MiB held (+296%)'
+    add('cpu_unlisted_array', text in warning('cpu', 400), warning('cpu', 400))
+    add('cpu_overbooked', 'kept 300.0 MiB estimated, 50.0 MiB held (-83%)' in warning('cpu', 50, device=300),
+        warning('cpu', 50, device=300))
+    add('gpu_pool', 'kept 1.0 MiB estimated, 190.0 MiB held' in warning('gpu', 190), warning('gpu', 190))
+
+
 def _check_result_warnings(_results_by_name):
     """Two runs' results of made-up solvers through the log of one study, and their digests."""
     from types import SimpleNamespace
@@ -172,17 +193,81 @@ def _check_result_warnings(_results_by_name):
     plain = {'kind': 'table', 'columns': ['a'], 'units': ['1'], 'n_rows': 1, 'rows': [[1.0]]}
     checks.add('digest', result_digest(results['film.b']) == {**plain, 'warnings': ['thin']})
     checks.add('plain_digest', result_digest(table) == result_digest({**table, 'warnings': []}) == plain)
+    _build_memory_checks(checks.add)
+    return checks.result()
+
+
+def _raised(read, *arguments):
+    """(exception class name, text) of read(*arguments), ('', '') when it returns."""
+    try:
+        read(*arguments)
+    except Exception as exc:   # noqa: BLE001 - whatever it raises is compared
+        return type(exc).__name__, str(exc)
+    return '', ''
+
+
+def _check_ended_runs(_results_by_name):
+    """A film that no wave can cross fails in its study; the same film without vortices is stopped before its solve,
+    then completes with a result that an eigenfrequency study does not give."""
+    import tempfile
+    from pathlib import Path
+
+    from .. import api
+    from .spec import FeatureSpec
+    checks = SubChecks()
+
+    def film(name, type_name, **params):
+        spec = api.template('superfluid_silica_disk')
+        spec.meshes[0].dx, spec.study.settings['n_resonances'] = 5e-6, 1   # no value is compared
+        spec.physics[0].features.append(FeatureSpec(name, type_name, params=params))
+        return spec
+
+    def compare(label, results, expected, wanted):
+        texts = [_raised(results.field, 'film_eta_re'), _raised(results.result, 'film.modes'),
+                 _raised(results.figure, 'film.film_eta_re', Path(folder) / 'figure.png')]
+        checks.add(label, results.result_names() == [] and all(name in expected and wanted in text
+                                                               for name, text in texts), texts)
+    with tempfile.TemporaryDirectory() as folder:
+        for label, spec, limit, wanted in (
+                ('failed', film('swirl', 'vortex', positions=[[22e-6, 22e-6]], quantum_number=10000), None,
+                 "the run failed: ValueError: superfluid film 'film': the vortices"),
+                ('stopped', film('history', 'energy_history'), 1e-9, 'the run ended timeout: stopped after')):
+            with api.run(spec, out_dir=folder, backend='cpu', max_wall_time=limit) as results:
+                compare(f'{label}_live', results, ('ResultNotSolved',), wanted)
+            compare(f'{label}_closed', results, ('KeyError',), wanted)
+            compare(f'{label}_loaded', api.Results.load(folder), ('KeyError',), wanted)
+        with api.run(spec, out_dir=folder, backend='cpu', snapshots=False) as results:
+            names = results.result_names()
+            kinds = [results.result(name)['kind'] for name in names]
+        loaded = api.Results.load(folder)
+        checks.add('names_agree', kinds and names == results.result_names() == loaded.result_names()
+                   and 'film.history' not in names, {'live': names, 'loaded': loaded.result_names()})
+        checks.add('reason_kept', 'time_dependent' in _raised(loaded.result, 'film.history')[1])
     return checks.result()
 
 
 PROGRESS_SELFTEST_CASES = (
+    SelfTestCase(
+        name='ended_runs',
+        label='Results of runs that failed or were stopped',
+        description='CPU, inside the check: the superfluid_silica_disk template with a vortex of 10000 quanta (its '
+                    'eigenfrequency study refuses such a flow), and stopped by max_wall_time before its solve: '
+                    'field(), result() and figure() of the live, closed and loaded Results raise with the cause (no '
+                    'field of zeros), and no result is listed. Completed with an energy_history, which only a '
+                    'time_dependent study gives: result_names() is the same list live, closed and loaded, each entry '
+                    'readable. error = number of failed sub-checks, tolerance 0.',
+        specs=no_runs,
+        check=_check_ended_runs,
+        backends=('cpu',),
+        max_wall_time=60.0),
     SelfTestCase(
         name='result_warnings',
         label='Run log: warnings of computed results',
         description="CPU, inside the check, nothing is solved: 'warnings' and 'notes' of made-up results and the "
                     'runtime_warnings of their solvers reach the log of a study once each, also over a second sweep '
                     "value; texts the study has logged are not repeated; a result's digest keeps its warnings and is "
-                    'unchanged without any. error = number of failed sub-checks, tolerance 0.',
+                    'unchanged without any. A made-up build whose memory exceeds the device arrays warns on the cpu '
+                    'backend only beyond the host items too. error = number of failed sub-checks, tolerance 0.',
         specs=no_runs,
         check=_check_result_warnings,
         backends=('cpu',),

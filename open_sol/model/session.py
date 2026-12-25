@@ -164,7 +164,8 @@ class BuildSummary:
     gpu_peak_bytes: int | None = None      # build high-water mark of the pool (MemoryLedger.peak_bytes)
     gpu_budget: int | None = None          # pool limit during the build, None when none was set
     gpu_estimate: dict | None = None       # builder memory-estimate record (gpu_steady, gpu_build_peak, host, items,
-                                           # steady_deviation, peak_deviation), None when no estimate was made
+                                           # host_range_bytes, steady_deviation, peak_deviation); None:
+                                           # no estimate was made
     nz: int = 1                            # 3D models: z cells (PML included); n_cells = nx * ny * nz
     z_centers: tuple = ()                  # 3D models: window cell-centre heights [m] (results cut-plane selector)
     x_centers: tuple = ()                  # 3D models: window cell centres along x / y [m] (side cut planes)
@@ -282,6 +283,7 @@ class Session:
         root.snapshots.clear()   # in place: mesh views share the list
         root.live_selections.clear()
         root.runner.t, root.runner.tick = 0.0, 0
+        root.runner.solved.clear()
         for solver in root.runner.physics.values():
             solver.reset_records()
 
