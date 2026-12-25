@@ -12,7 +12,7 @@ from ...core.constants import TRIANGLE_MESH
 from ...core.solver_base import ResultNotSolved
 from ...model.definition_helpers import validate_points_inside
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path, resolve_values
-from .definition_common import AXISYMMETRIC_TYPE_NAME, EIGEN_STUDIES, SURFACE_TYPE_NAME, enabled
+from .definition_common import AXISYMMETRIC_TYPE_NAME, EIGEN_STUDIES, SOLID_COLUMNS, SURFACE_TYPE_NAME, enabled
 from .laws import CIRCULATION_QUANTUM
 
 VORTEX_FEATURE, CLUSTER_FEATURE, CURRENT_FEATURE = 'vortex', 'vortex_cluster', 'persistent_current'
@@ -210,7 +210,8 @@ def _table(columns, rows, **extra) -> dict:
 def _splitting_result(session, solver, record, feature_spec, options):
     if record.solve is None or record.solve is not solver.eigen_solve:
         raise ResultNotSolved(f"{SPLITTING_FEATURE} '{feature_spec.name}': not solved yet (run an eigenfrequency study)")
-    return _table(_SPLITTING_COLUMNS, record.rows, warnings=list(record.notes))
+    columns = _SPLITTING_COLUMNS + ((SOLID_COLUMNS[0],) if solver.solid_name is not None else ())
+    return _table(columns, record.rows, warnings=list(record.notes))
 
 
 def _require_solved(solver, feature_spec) -> None:
@@ -481,6 +482,9 @@ _PART = Param('part', 'int', 1, label='Film part', min=1,
 _POSITIONS = Param('positions', 'table', None, label='Positions', optional=True, columns=(('x', 'm'), ('y', 'm')),
                    help='One site per row, besides the selected point objects.',
                    tip='Places of the sites, if you do not draw them as points.')
+_ON_A_SOLID = ('On a vibrating solid (coupling solid_superfluid_motion): in the eigenfrequency study, the flow is '
+               'tied to the moving wall; not with film_temperature, evaporation, filled holes, corner_helium, nor in '
+               'optomechanics and quantum_noise studies.')
 _CURRENT_TEXT = 'A flow that never stops around a hole of the film: '
 FLAT_FEATURES = (
     FeatureType(
@@ -684,7 +688,7 @@ AXISYMMETRIC_FEATURES = (
         summary='A flow around the axis that never stops, along the whole film.',
         description='Azimuthal velocity n h / (2 pi m_4 r) on one connected film part. It needs a reason to stay: a '
                     'pedestal or hole that the film surrounds; on a film that reaches the axis it is the flow of a vortex '
-                    'on the axis (both poles of a closed body).',
+                    f'on the axis (both poles of a closed body). {_ON_A_SOLID}',
         apply=_apply_ring_current, validate=_validate_quantum_number, grids=_GRIDS),
     FeatureType(
         SPREAD_FEATURE, 'Vortices spread over a ring', 'domain_condition', None,
@@ -704,7 +708,7 @@ AXISYMMETRIC_FEATURES = (
                     'vortices inside r; it goes on over the rim and the underside to where the film ends (their flow must '
                     'close around a pedestal). The rest of the flow of single vortices, which varies around the axis, is '
                     'left out: it does not shift a wave of one azimuthal order in first order, but it mixes orders and '
-                    'moves the vortices. Use the planar film type for those.',
+                    f'moves the vortices. Use the planar film type for those (its solid is at rest). {_ON_A_SOLID}',
         apply=_apply_spread, validate=_validate_spread, grids=_GRIDS),
 )
 FEATURES = (
@@ -717,7 +721,9 @@ FEATURES = (
                     'first_order_splitting [Hz] from the waves at rest, > 0 where the counter-clockwise wave is faster; '
                     'solved_splitting [Hz] from the solve with flow (needs both waves in the study: ask for enough '
                     'resonances); splitting_at_rest [Hz] of an imperfectly round film or mesh, part of both totals. On '
-                    'an outline the partner wave comes from a second solve with the flow reversed. On a plane the two '
+                    'an outline the partner wave comes from a second solve with the flow reversed; on a vibrating '
+                    'solid the rows are the joint modes, with solid_share (energy of the solid / total) of the mode '
+                    'without flow. On a plane the two '
                     'waves of a pair are found by how a rigid turn couples them, also where many resonances crowd; the '
                     'first order takes all of them together. One vortex in the middle of a uniform disk: '
                     '(m h / (2 pi^2 m_4)) (rho_s / rho) int J_m^2 dr / r / int J_m^2 r dr. Costs one more resonance '

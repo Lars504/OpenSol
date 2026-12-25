@@ -55,7 +55,10 @@ response. Host numpy, scipy inside functions."""
 #     rho M phi_t = .. - Gamma rho M chi,   Ma v_t + B^T phi_t = .. - Gamma B_s^T chi:   dE/dt = -Gamma chi^T L chi <= 0
 #   (the second term is the pressure of the first on the stretching wall; a constant in chi changes nothing). A solid that
 #   carries its film along, P v = phi, is not damped by it.
-# A film temperature: thermal.py. A background flow over a vibrating wall is refused.
+# A film temperature: thermal.py. A background flow (wall_flow.py: G, E, W) adds +G^H a to the equation 'eta' and -G
+# phi to 'solid_rate', and rates: -E a_t on the left of 'phi', E^H eta_t + W a_t on that of 'solid_rate'
+# (_wall_rates). They enter the capacity as jE, -jE^H, -jW: Hermitian, no damping; not with a film temperature or
+# filled volumes.
 #
 # Inner corners (add_corners, corners.py). The helium in them flows and takes up helium along the edge: 'eta' grows by
 # a, the change of its cross-section at the k dofs of the corner lines, phi is the film's own there:
@@ -147,8 +150,10 @@ class LinearFilm:
         self.wall = None              # MovingWall of add_wall_motion
         self.corners = None           # corners.CornerTerms of add_corners
         self.flow = None              # N of add_background_flow (header), None at rest: further fields read it
+        self.wall_flow = None         # wall_flow.WallFlow of that flow over a moving wall
         self._terms = []                                                                           # (equation, field, G)
         self._wall_terms = []         # the same with 'solid_rate' or 'solid' in them, dense (add_wall_term)
+        self._wall_rates = []         # (equation, field, C): C d(field)/dt on the left-hand side, dense (header)
 
     # ---- extensions ----
     @property
@@ -264,6 +269,9 @@ class LinearFilm:
         """A further field with the rate equation capacity dy/dt = 0 (terms by add_rate_term); capacity: invertible
         square sparse matrix (n, n), n free to differ from the film's n_dofs; held (n,) bool: dofs fixed at 0 (None:
         the space's held dofs when the size is n_dofs, else none)."""
+        if self.wall_flow is not None:
+            raise ValueError(f'{self.name}: over a vibrating solid a flow is not known together with a film '
+                             'temperature')
         if name in self.capacities or name in ('bulk', 'solid', 'solid_rate', 'corner'):       # values to_fields adds
             raise ValueError(f'{self.name}: the linear film already has a field {name!r}')
         if capacity.shape[0] != capacity.shape[1]:
@@ -348,18 +356,27 @@ class LinearFilm:
         d(rho_s h)/dh [kg/m^3] (None: rho_s, a superfluid fraction that does not depend on the thickness; if it does, the
         energy (rho_s h)'' v0^2 / 2 belongs into add_restoring as well)."""
         velocity = np.asarray(velocity)
-        if self.wall is not None:
-            raise ValueError(f'{self.name}: a background flow over a vibrating solid is not known')
+        if self.wall is not None and (self.extended or len(self.fields) > 2 or self.flow is not None):
+            raise ValueError(f'{self.name}: over a vibrating solid the flow is given once and as a whole, without '
+                             'filled volumes and a film temperature')
         if self.corners is not None:
             raise ValueError(f'{self.name}: a background flow is not known with helium in inner corners')
         if np.iscomplexobj(velocity):
             raise ValueError(f'{self.name}: the background flow must be a real velocity')
         mobile = self.superfluid_density if mobile_density is None else self.space.at_quadrature(mobile_density)
-        flux = mobile[..., None] * np.broadcast_to(velocity, mobile.shape + velocity.shape[-1:])
+        velocity = np.broadcast_to(velocity, mobile.shape + velocity.shape[-1:])
+        flux = mobile[..., None] * velocity
         carried = self.space.advection(flux)
         self.flow = carried if self.flow is None else self.space.combine((1.0, self.flow), (1.0, carried))
         self.add_rate_term('eta', 'eta', carried.conj().T.tocsr())
         self.add_rate_term('phi', 'phi', -carried)
+        if self.wall is not None:
+            from .wall_flow import wall_flow
+            self.wall_flow = own = wall_flow(self, velocity, flux)
+            self.add_wall_term('eta', 'solid', own.stretched.conj().T)
+            self.add_wall_term('solid_rate', 'phi', -own.stretched)
+            self._wall_rates += [('phi', 'solid', -own.carried), ('solid_rate', 'eta', own.carried.conj().T),
+                                 ('solid_rate', 'solid', own.turning)]
 
     def add_restoring(self, coef) -> None:
         """Add rho dmu/dh [kg/(m^2 s^2)], a coefficient, to the restoring force A (e.g. the gradient of an optical
@@ -454,6 +471,14 @@ def _padded(matrix, shape):
     empty = np.full(shape[0] - matrix.shape[0], matrix.indptr[-1], dtype=matrix.indptr.dtype)
     indptr = np.concatenate([matrix.indptr, empty])
     return scipy.sparse.csr_matrix((matrix.data, matrix.indices, indptr), shape=shape)
+
+
+def _real_if_it_can(matrix):
+    """The CSR matrix, real when no entry has an imaginary part (e.g. a flow at order m)."""
+    if not np.iscomplexobj(matrix.data) or matrix.data.imag.any():
+        return matrix
+    import scipy.sparse
+    return scipy.sparse.csr_matrix((matrix.data.real.copy(), matrix.indices, matrix.indptr), shape=matrix.shape)
 
 
 def _largest(matrix) -> float:
@@ -572,9 +597,7 @@ class FilmSystem:
         self.scale = np.concatenate(scale)
         self.stiffness = scipy.sparse.bmat(stiffness, format='csr')
         self.capacity = scipy.sparse.bmat(capacity, format='csr')
-        if np.iscomplexobj(self.stiffness.data) and not self.stiffness.data.imag.any():     # e.g. a flow at order m
-            self.stiffness = scipy.sparse.csr_matrix((self.stiffness.data.real.copy(), self.stiffness.indices,
-                                                      self.stiffness.indptr), shape=self.stiffness.shape)
+        self.stiffness, self.capacity = (_real_if_it_can(matrix) for matrix in (self.stiffness, self.capacity))
         self.stiffness.sort_indices()
         self.capacity.sort_indices()
         self.real = not (np.iscomplexobj(self.stiffness.data) or np.iscomplexobj(self.capacity.data))
@@ -607,6 +630,8 @@ class FilmSystem:
             factor = factor.real if complex(factor).imag == 0.0 else factor
             dense[place] = dense.get(place, 0.0) + factor * matrix
         carried = {(0, 3): wall.carried, (3, 0): wall.carried.T, (1, 3): wall.mass, (3, 1): wall.mass}
+        for equation, name, matrix in film._wall_rates:                          # r_e j c_f = -j
+            carried[rows[equation], columns[name]] = -1j * matrix
         for grown, entries in zip(tables, (dense, carried)):
             for (row, column), matrix in entries.items():
                 if row in own:

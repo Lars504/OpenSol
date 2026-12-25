@@ -1103,8 +1103,6 @@ class SuperfluidFilmBase(PhysicsSolver):
         if bulk is not None and self.bulk_fraction < SUPERFLUID_BULK:
             raise ValueError(f'{self.label}: {100.0 * (1.0 - self.bulk_fraction):.2g} % of the helium in filled volumes is normal: '
                              'its motion between vibrating walls is not described. Lower the temperature (below about 1 K)')
-        if self._background is not None:
-            raise ValueError(f'{self.label}: vortices and persistent currents are not known on a vibrating solid')
         known = self.wall_motion                       # own_frequencies builds many films on one space
         if known is None or known.space is not self.space or known.modes is not self.solid_modes or known.bulk is not bulk:
             self.wall_motion = WallMotion(self.space, self.solid_modes, bulk, self.mirror_axes)

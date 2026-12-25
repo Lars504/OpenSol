@@ -17,14 +17,17 @@ _FILM_OF = {SOLID: AXISYMMETRIC_FILM, SOLID_3D: SURFACE_FILM}
 JOINT_STUDIES = (EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES)
 LIGHT_FEATURE, BATH_FEATURE, DAMPING_FEATURE = 'optomechanical_coupling', 'mechanical_bath', 'linear_damping'
 FILM_TEMPERATURE_FEATURE = 'film_temperature'
+FLOW_FEATURES = ('persistent_current', 'spread_vortices')     # steady flows around the axis (superfluid/wall_flow.py)
 # damping a solid computes from its solved modes, beside its eigen solve: joint modes do not contain it
 OUTSIDE_DAMPING = ('thermoelastic_damping', 'squeeze_film_damping', 'slide_film_damping')
 # features of a film that describe it at rest, its helium or its results, and those whose terms know a moving wall (linear.py,
-# thermal.py, optomechanics.py); every other one takes the wall as at rest or gives a wave that does not know the solid
+# thermal.py, optomechanics.py, wall_flow.py); every other one takes the wall as at rest or gives a wave that does not
+# know the solid
 STILL_FEATURES = ('film', 'uncoated_solid', 'filled_volume', 'hole_table', 'static_load', 'resonance_table', 'film_table',
                   'film_probe', 'film_profile', 'film_surface', 'mode_shapes', DAMPING_FEATURE,
                   FILM_TEMPERATURE_FEATURE, 'evaporation', 'substrate_conductance', 'loss_table', LIGHT_FEATURE,
-                  'optical_deformation', BATH_FEATURE, 'corner_helium', 'corner_table')
+                  'optical_deformation', BATH_FEATURE, 'corner_helium', 'corner_table', *FLOW_FEATURES,
+                  'vortex_splitting', 'vortex_table', 'flow_table')
 
 
 class JointModes:
@@ -109,6 +112,25 @@ def _light_issues(vctx, path, solid_spec, film_spec) -> list:
     return issues
 
 
+def _flow_issues(vctx, path, film_spec) -> list:
+    """What a flow over a vibrating wall does not go with (helium in holes and corners: refused with any flow)."""
+    flows = [feature for kind in FLOW_FEATURES for feature in _enabled(film_spec, kind)]
+    if not flows:
+        return []
+    named = f"'{flows[0].name}' ({flows[0].type}) of '{film_spec.name}'"
+    issues = []
+    if vctx.study_type in OPTOMECHANICAL_STUDIES:
+        issues.append(Issue('error', path, f'{named}: on a vibrating solid a flow is known in the '
+                                           f'{EIGENFREQUENCY_STUDY} study only (this study: {vctx.study_type}). Change '
+                                           'the study, or disable the flow or the coupling'))
+    warm = [feature for kind in (FILM_TEMPERATURE_FEATURE, 'evaporation') for feature in _enabled(film_spec, kind)]
+    if warm:
+        issues.append(Issue('error', path, f"{named} and '{warm[0].name}' ({warm[0].type}): the heat that a flow "
+                                           'carries over a vibrating solid is not known. Disable one of the two, or '
+                                           'the coupling (linear_damping works with a flow)'))
+    return issues
+
+
 def _validate_motion(vctx, coupling_spec, values):
     """Matching types on one element mesh, the same azimuthal order, both solved by a study of JOINT_STUDIES, a target above
     0, partners for the light, no feature of the film that takes its wall as at rest."""
@@ -162,6 +184,7 @@ def _validate_motion(vctx, coupling_spec, values):
         issues.append(Issue('error', path, f"set target_frequency of '{film_spec.name}' above 0, near the joint mode wanted "
                                            f"(for one of the solid: its frequency in '{solid_spec.name}')"))
     issues += _light_issues(vctx, path, solid_spec, film_spec)
+    issues += _flow_issues(vctx, path, film_spec)
     damped = _enabled(film_spec, DAMPING_FEATURE) + _enabled(film_spec, FILM_TEMPERATURE_FEATURE)
     if damped and (_enabled(film_spec, 'filled_volume') or film.get('hole_filling') == 'automatic'):
         issues.append(Issue('error', path, f"'{damped[0].name}' ({damped[0].type}) of '{film_spec.name}' acts on the flow against "
@@ -204,10 +227,15 @@ MOTION_TYPE = CouplingType(
                 "film's table then holds the joint modes: g_om and g0 = both parts, added with their phases, in the columns "
                 'g_om_film, g_om_solid, g0_film, g0_solid; that of the solid stays the one without helium. quantum_noise counts '
                 'the joint modes only: baths go on the film. The film and its deformation by light at rest do not change the '
-                'light solve nor press on the solid. Refused: flow, vortices and drives of the film, light scattered around the '
+                'light solve nor press on the solid. Flow around the axis (persistent_current, spread_vortices) in the '
+                'eigenfrequency study of superfluid_film_axisymmetric: vortices stay where they are on the moving '
+                'wall, the flow is felt by the film, by the wall that pushes and stretches it and by the solid as a '
+                'gyroscope; vortex_splitting lists the joint modes. Refused: flow with film_temperature, evaporation, '
+                'full holes, corner_helium or in optomechanics and quantum_noise studies; single vortices, drives of '
+                'the film, light scattered around the '
                 'ring, piezoelectric, guided, periodic or absorbing solids. Left out: pressure of the helium at rest on the '
                 'solid, terms of film thickness / radius of the wall, change of the attraction by bending, strain that '
-                'opens an inner corner, sound in helium '
+                'opens an inner corner, pressure of a flow on the solid (second order in its speed), sound in helium '
                 '(warning above omega l / c1 = 0.3, error above 1) and gas.',
     create=_create_motion,
     validate=_validate_motion,
@@ -216,8 +244,9 @@ MOTION_TYPE = CouplingType(
 
 def _selftest_cases():
     """The moving wall SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
+    from ..physics.superfluid.selftests_wall_flow import SUPERFLUID_WALL_FLOW_CASES
     from ..physics.superfluid.selftests_wall_motion import SUPERFLUID_WALL_MOTION_CASES
-    return SUPERFLUID_WALL_MOTION_CASES
+    return SUPERFLUID_WALL_MOTION_CASES + SUPERFLUID_WALL_FLOW_CASES
 
 
 def register(registry, physics):

@@ -166,6 +166,11 @@ objects and every registration point are in the header of `solver.py`. Here is o
   turns as a whole leave eta = 0 on curved walls.
 - The light sees eta alone, not eta + w, because the jumps at the two faces of the film telescope. Only at the mouth
   of a full hole eta + w counts (`_mouth_motion`).
+- A flow (`wall_flow.py`) is known at fixed points of the wall. Four terms, and the sum over the two joint modes hides
+  a missing one: test each mode by itself. Its rates (`LinearFilm._wall_rates`) go into the capacity matrix, never as a
+  term with v or a force, else false damping appears. An energy of a mode with a flow needs the parts of N and G
+  (`modes._mode`).
+- Joint splittings near a crossing follow the detuning: 0.5 pm of a 6.4 nm film change them by 0.2 %.
 - A dark joint mode is a difference of two numbers (film, solid) and has the errors of both.
 
 ## Pictures (`film_view`; print and page: viz sub file)
@@ -176,7 +181,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
   drawn.
 
 ## Not built (seams)
-- Vibrating solid: drives and driven responses, flow and vortices, counter-propagating light, damping or temperature
+- Vibrating solid: drives and driven responses (with a flow chi_xy - chi_yx), a flow with film temperature, full holes,
+  corners or light, vortices off the axis and flow on 3D bodies, counter-propagating light, damping or temperature
   of the film with full holes, normal or compressible helium in holes, change of the attraction by bending, joint
   modes at 0 Hz, bath temperature from a heat physics, a solid deformed by the light under the film, planar and 1D
   films.

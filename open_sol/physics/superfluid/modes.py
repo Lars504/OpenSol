@@ -55,8 +55,9 @@ scipy inside functions."""
 #   m_eff = x^H K x / (2 omega^2 |eta_ref|^2) [kg]   (not int rho d eta^2: the helium moves sideways),
 #   x_zpf = sqrt(hbar / (2 m_eff omega)): <0| eta_ref^2 |0> = x_zpf^2.
 # Outline of order m >= 1: the travelling wave exp(-j m phi); a standing cos(m phi) has half its energy, so half its m_eff.
-# With a moving wall the larger of max |eta| and max |u| of the wall (its displacement at the film's dofs) is 1 m, and the
-# energies are those of helium and solid.
+# With a moving wall the larger of max |eta| and max |u| of the wall (its displacement at the film's dofs) is 1 m, and
+# the energies are those of helium and solid; a flow v0 adds its part Re(j eta^H N phi^ + j a^H G phi^) / 2 to the
+# total (its other terms, E and W of wall_flow.py, do no work).
 import math
 import warnings
 from dataclasses import dataclass, field
@@ -488,7 +489,7 @@ def _mode(system, omega, vector) -> FilmMode:
     eta, phi = values.pop('eta'), values.pop('phi')
     surface = 0.5 * float(np.vdot(eta, film.restoring_matrix @ eta).real)
     flow = np.concatenate([phi, values['bulk']]) if film.extended else phi
-    kinetic, share = 0.5 * float(np.vdot(flow, film.potential_stiffness @ flow).real), 0.0
+    kinetic, share, flowing = 0.5 * float(np.vdot(flow, film.potential_stiffness @ flow).real), 0.0, 0.0
     if film.corners is not None:
         surface += 0.5 * float(np.vdot(values['corner'], film.corners.restoring @ values['corner']).real)
     if wall is not None:
@@ -499,11 +500,13 @@ def _mode(system, omega, vector) -> FilmMode:
         if film.corners is not None:
             surface += float(np.vdot(values['corner'], wall.lifted_corners @ amplitude).real)
         kinetic += 0.5 * float(np.vdot(rate, wall.mass @ rate).real)
-        share = (elastic + moving) / (surface + kinetic)
+        if film.flow is not None:
+            flowing = -float((np.vdot(eta, film.flow @ phi) + np.vdot(amplitude, film.wall_flow.stretched @ phi)).imag)
+        share = (elastic + moving) / (surface + kinetic + flowing)
     own = np.asarray(vector) * factor
     own[system.own_size:] = 0.0                         # without the added fields: the film's (and the solid's) own energy
     total = (0.25 * float(np.vdot(own, system.stiffness @ own).real) if wall is None else
-             0.5 * (surface + kinetic))                 # the same without damping, whose terms are no energy
+             0.5 * (surface + kinetic + flowing))       # the same without damping, whose terms are no energy
     return FilmMode(omega=complex(omega), eta=eta, phi_amplitude=phi, surface_energy=surface, kinetic_energy=kinetic,
                     total_energy=total, residual=float(np.linalg.norm(left - right) / size), extra=values,
                     solid_share=share)

@@ -34,6 +34,10 @@ S. Forstner et al., New J. Phys. 21, 053029 (2019)). Host numpy, scipy inside fu
 # depends on the profile of the mode and on r_v, vanishes for a vortex at the edge, falls as 1 / area, and adds up over the
 # vortices).
 #
+# On a vibrating wall (outlines) the modes are the joint ones, x = ((phi^, v^), (eta, a)), K0 and the scaling those of
+# film and solid, and the flow changes K and the capacity B (wall_flow.py): x_a^H (K1 - omega B1) x_b with P = eta^H N
+# phi^ + a^H G phi^ and x_a^H B1 x_b = j (T - T^H), T_ab = eta_a^H E a_b - a_a^H W a_b / 2.
+#
 # Pairs (planar films). Resonances of high order crowd: near order 24 of a disk the pairs lie 0.2 to 0.7 % apart, a
 # strong flow splits them by more. Frequencies alone do not tell them apart, a rigid turn does: its H_ab (1 rad/s) is
 # +-j m rho_s / rho within a pair of a round film and 0 between pairs, whatever the mesh (1 % at three P2 elements per
@@ -62,6 +66,7 @@ from .static_profile import solve_static_profile
 from .vortex_flow import FilmEdges, FilmFlow, RingFlow, turned
 from .vortex_motion import VortexArray, VortexHistory
 from .vortex_pinning import FREE, PIN_FORCE, Pinning, PinSites, SurfacePinning, step_depth, wall_barrier
+from .wall_flow import wall_flow
 
 CORE_RADIUS = 1e-10            # [m] "approximately 1 A": G. W. Rayfield, F. Reif, Phys. Rev. 136 (1964) A1194 (vortex rings
                                # in superfluid helium-4)
@@ -712,7 +717,8 @@ class FilmVortices:
     def splitting(self, eigen_solve) -> tuple:
         """(rows, notes) for the resonances of a film with this flow: one row per +-m pair and source ('total' first):
         (resonance at rest, frequency at rest [Hz], source kind, number, x, y, quanta, splitting at rest [Hz], first-order
-        splitting [Hz], solved splitting [Hz] (total only)). Signs: > 0 when the counter-clockwise wave is the faster one."""
+        splitting [Hz], solved splitting [Hz] (total only)[, solid_share on a vibrating wall]). Signs: > 0 when the
+        counter-clockwise wave is the faster one."""
         solver = self.solver
         if self.outline and not solver.azimuthal_order:
             return [], ['waves of azimuthal order 0 have no partner running the other way: set azimuthal_order >= 1']
@@ -720,24 +726,24 @@ class FilmVortices:
         wanted = int(eigen_solve.info['requested']) + (0 if self.outline else EXTRA_MODES)
         found = solve_film_modes(rest, solver.target_frequency, wanted, eigen_solver=solver.eigen_solver)
         modes = found.modes
-        phi = np.stack([mode.phi_amplitude for mode in modes], axis=1)
-        eta = np.stack([mode.eta for mode in modes], axis=1)
+        phi, eta = (np.stack(parts, axis=1) for parts in zip(*(self._halves(mode) for mode in modes)))
         omega = np.array([mode.omega.real for mode in modes])
         weights = 1.0 / np.array([4.0 * mode.total_energy for mode in modes])                   # 1 / x^H K0 x
         scale = np.sqrt(omega * weights)
 
         def coupling(velocity):
             """sqrt(omega_a omega_b) x_a^H K1 x_b in the scaled basis [rad/s]."""
-            product = eta.conj().T @ (self._coupling_matrix(rest, velocity) @ phi)
+            product = (eta.conj().T @ (self._coupling_matrix(rest, velocity) @ phi) if rest.wall is None else
+                       self._wall_coupling(rest, velocity, phi, eta, omega))
             return 1j * (product - product.conj().T) * scale[:, None] * scale
         total = coupling(self.velocity(rest.space))
         sources, parts = [], []
         for source, velocity in self.single_flows():
             sources.append(source)
             parts.append(coupling(velocity))
-        energies = (rest.flux_stiffness @ phi, rest.restoring_matrix @ eta)
+        energies = self._stiffness_images(rest, phi, eta)
         if self.outline:
-            return self._ring_rows(eigen_solve, rest, omega, weights, energies, sources, parts, total)
+            return self._ring_rows(eigen_solve, rest, modes, weights, energies, sources, parts, total)
         rows, notes = [], []
         turning = coupling(self._rigid_rotation(rest.space))
         least = LEAST_TURN * float(mobile_fractions(solver.helium, rest.thickness)[0].mean())
@@ -785,12 +791,41 @@ class FilmVortices:
         return rows, notes
 
     @staticmethod
-    def _shares(mode, rest, energies, weights) -> np.ndarray:
+    def _halves(mode) -> tuple:
+        """(phi^, eta) of a FilmMode; on a vibrating wall with v^ behind phi^ and a behind eta."""
+        if 'solid' not in mode.extra:
+            return mode.phi_amplitude, mode.eta
+        return (np.concatenate([mode.phi_amplitude, mode.extra['solid_rate']]),
+                np.concatenate([mode.eta, mode.extra['solid']]))
+
+    @staticmethod
+    def _stiffness_images(rest, phi, eta) -> tuple:
+        """K0 x of the film at rest, as (phi half, eta half); the wall without its loss factor."""
+        if rest.wall is None:
+            return rest.flux_stiffness @ phi, rest.restoring_matrix @ eta
+        wall, count = rest.wall, rest.space.n_dofs
+        level, moved = eta[:count], eta[count:]
+        return (np.concatenate([rest.film_flux() @ phi[:count], wall.mass @ phi[count:]]),
+                np.concatenate([rest.restoring_matrix @ level + wall.lifted @ moved,
+                                wall.lifted.T @ level + wall.stiffness.real @ moved]))
+
+    def _wall_coupling(self, rest, velocity, phi, eta, omega) -> np.ndarray:
+        """P - T omega (header "Splitting") on a vibrating wall."""
+        mobile = rest.density * mobile_fractions(self.solver.helium, rest.thickness)[0]
+        own, count = wall_flow(rest, velocity, mobile[..., None] * velocity), rest.space.n_dofs
+        level, moved, potential = eta[:count], eta[count:], phi[:count]
+        product = (level.conj().T @ (self._coupling_matrix(rest, velocity) @ potential)
+                   + moved.conj().T @ (own.stretched @ potential))
+        rates = level.conj().T @ (own.carried @ moved) - 0.5 * moved.conj().T @ (own.turning @ moved)
+        return product - rates * omega
+
+    def _shares(self, mode, rest, energies, weights) -> np.ndarray:
         """(k,) coefficient of a solved mode of energy 1 on the scaled modes at rest, |.|^2 its share of the energy;
         energies: K0 x of those as (phi part, eta part)."""
-        overlap = (energies[0].conj().T @ mode.phi_amplitude + energies[1].conj().T @ mode.eta) * np.sqrt(weights)
-        own = (np.vdot(mode.phi_amplitude, rest.flux_stiffness @ mode.phi_amplitude)
-               + np.vdot(mode.eta, rest.restoring_matrix @ mode.eta)).real
+        halves = self._halves(mode)
+        overlap = (energies[0].conj().T @ halves[0] + energies[1].conj().T @ halves[1]) * np.sqrt(weights)
+        images = self._stiffness_images(rest, *halves)
+        own = (np.vdot(halves[0], images[0]) + np.vdot(halves[1], images[1])).real
         return overlap / math.sqrt(own)
 
     def _rigid_rotation(self, space) -> np.ndarray:
@@ -851,8 +886,12 @@ class FilmVortices:
         finally:
             self._sense = 1.0
 
-    def _ring_rows(self, eigen_solve, rest, omega, weights, energies, sources, parts, total) -> tuple:
-        """Splitting on an outline: +m against -m, which is +m in the opposite flow."""
+    def _ring_rows(self, eigen_solve, rest, modes, weights, energies, sources, parts, total) -> tuple:
+        """Splitting on an outline: +m against -m, which is +m in the opposite flow; modes: those at rest. On a
+        vibrating wall every row ends with the solid_share of its mode at rest."""
+        omega = np.array([mode.omega.real for mode in modes])
+        shares_of_solid = [() if rest.wall is None else (mode.solid_share,) for mode in modes]
+
         def nearest(shares):
             """The solved modes with the largest share of each mode at rest; None below MATCH_WEIGHT."""
             table = np.array([share for _, share in shares]).reshape(len(shares), len(omega))
@@ -867,8 +906,10 @@ class FilmVortices:
             if full is None:
                 notes.append(f'the wave at {frequency:.6g} Hz was not found in both senses: ask the study for more '
                              'resonances')
+            behind = shares_of_solid[number]
             rows.append((number + 1, float(frequency), 'total', 0, None, None, None, 0.0,
-                         float(total[number, number].real / math.pi), full))
+                         float(total[number, number].real / math.pi), full, *behind))
             for source, part in zip(sources, parts):
-                rows.append((number + 1, float(frequency), *source, 0.0, float(part[number, number].real / math.pi), None))
+                rows.append((number + 1, float(frequency), *source, 0.0, float(part[number, number].real / math.pi),
+                             None, *behind))
         return rows, notes
