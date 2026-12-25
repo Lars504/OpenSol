@@ -113,8 +113,6 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
   Its series names ('power', 'power_per_cw', the component) are keys of AnalyticCurveSpec.series: never rename them.
 - `sweep_quantities` and `sweep_overlay_xy` are the one rule of what a sweep plots (GUI Sweep tab and api figures; api
   draws no 'final' / 'table' entries).
-- Open: power_per_cw is labelled W/m, although em_fdtd_3d and the BOR fluxes are in W (`FLUX_PER_CW_UNIT`): the results
-  carry no such unit yet.
 - Derived curves are computed from final results only, never per sweep value. Consumers pass `fetch(key)`.
 - A derived value whose source has no '.' reads a derived curve (`is_curve_source`), so sweeps get it per value.
 - A new fit adds its names to FIT_QUANTITIES / PEAK_FIT_QUANTITIES only (`fit_quantities` serves validate, run and GUI).
@@ -217,8 +215,7 @@ Masks and paint order:
 ### 1D models (`DomainMap(line=True)`)
 - They run on the polar path. An object selects the cells whose centres lie on the x axis of the drawing: a circle about
   the origin is a shell, a rectangle across y = 0 a layer.
-- Not yet: the GUI (`schema.type_spaces` ignores 1D), EM types other than em_fdfd_sphere, a unit for point sources (a 1D
-  slab's P reads W/m, it is W/m^2; the help says so).
+- Not yet: the GUI (`schema.type_spaces` ignores 1D), EM types other than em_fdfd_sphere.
 
 ## Fab layouts (`fab_layout`, `polygon_*`, `layout_*`, `process_stack`, `lithography`)
 - `fab_layout` works on exact regions (`polygon_booleans`), never rasters. A new solid kind also extends

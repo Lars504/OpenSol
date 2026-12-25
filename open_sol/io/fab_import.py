@@ -6,8 +6,8 @@ Region rules: a GDS layer (layer / datatype) is the union of its boundaries, box
 flattened; a DXF layer is the even-odd region of its closed outlines (a polyline inside another is a hole: the
 export's convention), blocks inserted; an SVG layer (a top-level group) is the union of its filled shapes, each by its
 fill-rule; a Gerber file is its regions, flashes and draws with the polarity applied in order. What a reader cannot
-represent (text, open lines, aperture macros, ...) is listed in the notes, never dropped silently; what it cannot read
-correctly raises ValueError. Curves are sampled within the chord tolerance."""
+represent (text, open lines, ...) is listed in the notes, never dropped silently; what it cannot read correctly (a flash
+of a Gerber aperture macro, ...) raises ValueError. Curves are sampled within the chord tolerance."""
 import math
 import re
 import struct

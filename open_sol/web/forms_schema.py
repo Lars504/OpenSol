@@ -373,7 +373,7 @@ def _build_feature(form):
     except KeyError as exc:
         form.readonly(fields, 'type', 'Type', str(feature.type), issue=error_message(exc))
         return
-    space = instance_space(physics_type, fill_defaults(physics_type.settings, physics.settings), spec.is_3d)
+    space = instance_space(physics_type, fill_defaults(physics_type.settings, physics.settings), spec)
     form.readonly(fields, 'type', 'Type', f"{feature_type.label}  ({feature_type.category.replace('_', ' ')})")
     form.add(fields, {'key': 'enabled', 'label': 'Enabled', 'kind': 'bool', 'value': feature.enabled is True,
                       'tip': ENABLED_TIP},

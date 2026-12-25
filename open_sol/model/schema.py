@@ -67,6 +67,9 @@ SPACES = {**SPACES_2D, '3d': 'a 3D model'}
 # DomainSpec.coordinates of a polar grid -> the SPACES its physics take (validate's _check_coordinate_grid: the
 # coordinates fix how the drawing extends into 3D); a Cartesian domain restricts nothing
 COORDINATE_SPACES = {'polar': ('planar', 'cross_section'), 'spherical': ('axisymmetric',)}
+SLAB_SPACE = 'slab'   # instance_space of a 1D model on Cartesian cells: planar, totals per m^2 (no SPACES entry)
+# planar unit of a total per metre of depth -> its unit in a slab; any other unit (V/m, T m) is the same in both
+SLAB_UNITS = {'W/m': 'W/m^2', 'A/m': 'A/m^2', 'C/m': 'C/m^2'}
 MESH_KINDS = (TENSOR_MESH,) + FREE_MESH_KINDS   # MeshSpec.kind; also the grid kinds PhysicsType.grids name
 # MeshSpec values whose null means a default of the mesh kind (free triangle / tetrahedron meshes: the industry-standard
 # growth 1.3; five quadratic elements per wavelength)
@@ -167,7 +170,7 @@ class Param:
     columns: tuple = ()              # kind 'table' (required): ((column name, unit), ...); min / max bound every entry
     increasing: bool = False         # kind 'table': >= 2 rows, every column strictly increasing down the rows
     # ((space, unit), ...): the unit in those SPACES of the physics (e.g. a point source W/m planar, W axisymmetric /
-    # 3d); unit holds in every other space. `param_in_space` resolves it (GUI forms).
+    # 3d); unit holds in every other space. `param_in_space` resolves it (GUI forms), the 1D slab from the planar unit.
     space_units: tuple = ()
     # soft range inside min / max (bounds included, the default in it): a value between the soft and the hard bound
     # runs only with solver_defaults.model_check 'warning' (core.model_check; judged by validation, the builder for
@@ -524,16 +527,24 @@ def instance_spaces(physics_type, settings_values) -> tuple:
     return matched or tuple(space for space in type_spaces(physics_type) if space not in physics_type.space_settings)
 
 
-def instance_space(physics_type, settings_values, is_3d) -> str:
-    """The one SPACE an instance runs in: '3d' in a 3D model, else its first 2D instance space ('' when none)."""
-    if is_3d:
+def instance_space(physics_type, settings_values, spec) -> str:
+    """The one SPACE an instance runs in: '3d' in a 3D model, SLAB_SPACE in a 1D Cartesian one, else its first 2D
+    instance space ('' when none)."""
+    if spec.is_3d:
         return '3d'
+    if spec.dimensions == 1 and spec.domain.coordinates == 'cartesian':
+        return SLAB_SPACE
     return next((space for space in instance_spaces(physics_type, settings_values) if space != '3d'), '')
 
 
 def param_in_space(param, space):
-    """param with the unit of its space_units entry for `space` (param itself without one)."""
-    unit = dict(param.space_units).get(space)
+    """param with the unit of its space_units entry for `space` (param itself without one); SLAB_SPACE: its
+    planar unit through SLAB_UNITS."""
+    units = dict(param.space_units)
+    unit = units.get(space)
+    if space == SLAB_SPACE and units:
+        unit = units.get('planar', param.unit)
+        unit = SLAB_UNITS.get(unit, unit)
     return param if unit is None or unit == param.unit else replace(param, unit=unit)
 
 
@@ -1697,13 +1708,16 @@ RESULT_KIND_DOCS = {
         ('kind', "'flux_spectrum', str"),
         *_SPECTRAL_AXIS_DOCS,
         ('power', "power through the line per unit z length, float64 (n_f,), in 'unit'; > 0 toward +x (vertical "
-                  'line) or +y (horizontal line); em_fdtd_3d: through the plane (> 0 toward +normal) or out of the '
-                  'box, and power_per_cw in W'),
-        ('unit', "unit of power, str: 'a.u.' (em_fdtd_*: dt-weighted spectra, compare runs by ratios) or 'W/m' "
-                 '(em_fdfd_*: time-averaged power per unit z length)'),
-        ('power_per_cw', 'em_fdtd_* only, when every source shares one waveform: power / (2 abs(S(omega))^2), the '
-                         'cw power comparable with em_fdfd_* power, float64 (n_f,), W/m; NaN where the source '
-                         'spectrum S is too weak (see the feature description)'),
+                  'line) or +y (horizontal line); em_*_bor: through the whole surface of revolution; em_fdtd_3d: '
+                  'through the plane (> 0 toward +normal) or out of the box'),
+        ('unit', "unit of power, str: 'a.u.' (em_fdtd_*: dt-weighted spectra, compare runs by ratios), 'W/m' "
+                 "(em_fdfd_*: time-averaged power per unit z length) or 'W' (em_fdfd_bor)"),
+        ('power_per_cw', 'em_fdtd_* only, when every source shares one waveform: the cw power comparable with '
+                         "em_fdfd_* power, float64 (n_f,), in 'power_per_cw_unit': power / (2 abs(S(omega))^2), "
+                         'em_fdtd_bor power / abs(S(omega))^2; NaN where the source spectrum S is too weak (see the '
+                         'feature description)'),
+        ('power_per_cw_unit', "unit of power_per_cw, str: 'W/m' (2D) or 'W' (em_fdtd_3d, em_fdtd_bor); missing in "
+                              'runs saved before it was recorded'),
     ),
     'dft_fields': (
         ('kind', "'dft_fields', str"),

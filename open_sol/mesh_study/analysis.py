@@ -391,8 +391,8 @@ def gates(gain_rows, thresholds, line_rows, totals, audit_data):
     records = []
     ratios = [total['ratio'] for total in totals if total['ratio'] is not None]
     median = statistics.median(ratios) if ratios else None
-    records.append({'gate': 'S7.2 per-physics meshes', 'measured': {'median_own_over_shared_gpu': median,
-                                                                    'n_models': len(ratios)},
+    records.append({'gate': 'per-physics meshes', 'measured': {'median_own_over_shared_gpu': median,
+                                                               'n_models': len(ratios)},
                     'rule': 'go when the median own / shared GPU estimate <= 0.5 (marginal <= 0.8)',
                     'verdict': _verdict(None if median is None else 1.0 / median if median > 0 else math.inf,
                                         2.0, 1.25)})
@@ -402,9 +402,9 @@ def gates(gain_rows, thresholds, line_rows, totals, audit_data):
     quadtree = _cells(gain_rows, 'coax', 'C_per_m', 'quadtree')
     local_gain = best_tensor / quadtree if best_tensor and quadtree else None
     share = None if audit_data is None else audit_data['physics_share']
-    order = ('S7.3 first (blocks keep every physics kernel)' if share is None or share >= 0.3
-             else 'S7.4 directly (most grid assumptions sit in shared code both options change)')
-    records.append({'gate': 'S7.3 / S7.4 local refinement',
+    order = ('patched blocks first (they keep every physics kernel)' if share is None or share >= 0.3
+             else 'quadtree directly (most grid assumptions sit in shared code both options change)')
+    records.append({'gate': 'local refinement (patched blocks or quadtree)',
                     'measured': {'coax_best_tensor_over_quadtree_cells': local_gain, 'audit_physics_share': share,
                                  'order_if_go': order},
                     'rule': f'go when best tensor (uniform, conformal) / quadtree cells at {GATE_TARGET:g} >= 3 '
@@ -419,7 +419,7 @@ def gates(gain_rows, thresholds, line_rows, totals, audit_data):
     else:
         n_true = int(fem_gain >= 3.0) + int(rib_order < 1.5)
         fem_verdict = ('no-go', 'marginal', 'go')[n_true]
-    records.append({'gate': 'S7.5 FEM triangles',
+    records.append({'gate': 'FEM triangles',
                     'measured': {'coax_best_tensor_over_fem_delaunay_cells': fem_gain,
                                  'rib_best_order_in_h': rib_order},
                     'rule': 'go when both: tensor / FEM cells >= 3 and the best rib order in h < 1.5 (one: marginal); '
@@ -431,13 +431,13 @@ def gates(gain_rows, thresholds, line_rows, totals, audit_data):
         if row['family'].startswith(REFINED_PREFIXES) and gain is not None:
             case_gains[row['case']] = max(case_gains.get(row['case'], 0.0), gain)
     n_cases = sum(gain >= 2.0 for gain in case_gains.values())
-    records.append({'gate': 'S7.7 adaptive refinement', 'measured': {'best_refined_gain_per_case': case_gains,
-                                                                     'cases_with_gain_ge_2': n_cases},
+    records.append({'gate': 'adaptive refinement', 'measured': {'best_refined_gain_per_case': case_gains,
+                                                                'cases_with_gain_ge_2': n_cases},
                     'rule': 'go when >= 2 cases gain >= 2x cells from refinement (1: marginal); the convergence '
-                            'report half of S7.7 is go regardless',
+                            'report is go regardless',
                     'verdict': 'not measured' if not case_gains else _verdict(n_cases, 2, 1)})
     stalls = {f"{row['model']} {row['family']}": row['jacobi_stall_from'] for row in thresholds}
-    records.append({'gate': 'S7.0 multigrid (informational)', 'measured': stalls,
+    records.append({'gate': 'multigrid (informational)', 'measured': stalls,
                     'rule': f'Jacobi > {JACOBI_STALL_FACTOR:g}x its baseline iterations or unconverged from this '
                             'sweep value on: multigrid mandatory there',
                     'verdict': 'not measured' if not thresholds else 'informational'})

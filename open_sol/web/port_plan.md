@@ -236,11 +236,10 @@ imports the same name. Never copy it into web/ or JS. Copies still open:
   `local_data/settings/open_sol.json` (`recent_files`, same rules, 10 entries; `theme`, web only: the Qt GUI is
   always light; `web_windows`),
   `OPEN_SOL_WEB_SETTINGS` overrides the path. Nothing is imported from QSettings.
-- Delete: `open_sol/gui/`, `gui/sub_structure_conventions.md` (move rules still true for the web GUI into
-  `web/sub_structure_conventions.md` / the app_state sub file first: thread rule, bridge state, post-processing,
-  snapshots, meshes, examples naming, solve flow), `app_state/document`'s gui re-export note.
+- Delete: `open_sol/gui/` with its `sub_structure_conventions.md` (it holds only what is Qt's own; the shared rules are
+  in the app_state sub file).
 - Update import_contracts (`qt_only_in_gui`, `gui_on_top`, `PHYSICS_RUNTIME_LAYERS` 'gui.*'), `structure_index.md`
-  (regenerate), root `structure_conventions.md` (folder tree, "gui by nothing", PySide6 rule), README / INSTALL
+  (regenerate), root `structure_conventions.md` (folder list, PySide6 rule), README / INSTALL
   (PySide6 / pyqtgraph no longer required; `python -m open_sol.web`), pyproject dependencies / entry points,
   examples/README.md ("Examples menu"), CLI help, docstrings saying "the GUI" meaning Qt, and the many
   "(gui.xxx)" provenance notes in app_state / web docstrings.

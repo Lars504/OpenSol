@@ -1,7 +1,7 @@
 """Sweep self-tests: the absorbing strip of coupling/selftests as a coupled frequency_domain run against its stationary
 twin, a two-power sweep of it (derived series, kept fields), the warm-started load sweep of a nonlinear tetrahedral
-string and CPU checks of the sweep overlays and the kept-snapshot round trip of results_io; registered by
-study.register."""
+string and CPU checks of the sweep overlays, the units of flux curves and the kept-snapshot round trip of results_io;
+registered by study.register."""
 import math
 import tempfile
 
@@ -9,9 +9,9 @@ import numpy as np
 
 from ..core.constants import TETRAHEDRON_MESH
 from .schema import FREQUENCY_DOMAIN_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
-from .selftest_helpers import relative_error
-from .spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec,
-                   ParameterSpec, PhysicsSpec, SolverDefaultsSpec, StudySpec, SweepSpec)
+from .selftest_helpers import cpu_defaults, relative_error
+from .spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec,
+                   ModelSpec, ParameterSpec, PhysicsSpec, SolverDefaultsSpec, StudySpec, SweepSpec)
 
 _SWEEP = 'sweep'
 _POWERS = (1.0, 2.0)                  # W/m of the mode source per sweep value (a linear problem: dndT = 0)
@@ -30,6 +30,8 @@ _WARM_DERIVED_TOLERANCE = 1e-6        # relative: float32 per-element outputs of
 _REUSE_RUNS = ('reuse', 'rebuild')
 _PULL_PER_LOAD = 1e-21                # m per (N/m^3): pull = 2 .. 4 nm (axial strain 1e-4 .. 2e-4)
 _REUSE_DERIVED_TOLERANCE = 1e-6       # relative: equal Newton solves from other starts, float32 element outputs
+_FLUX_UNITS = {'em_fdtd_ez': 'W/m', 'em_fdtd_3d': 'W', 'em_fdtd_bor': 'W'}   # type -> unit of power_per_cw
+_FLUX_CELL = 0.05e-6                  # m; 8 cells per axis, 2 fs: only the labels are judged
 
 
 # ---- specs (built from the strip of coupling/selftests, a sibling selftests module) ----
@@ -366,6 +368,64 @@ def _check_overlay_helpers(_results_by_name):
             'details': {'failed_checks': failed}}
 
 
+def _flux_unit_specs():
+    """{type: a source and a flux monitor on 8 cells per axis, a few steps}: the types of _FLUX_UNITS."""
+    specs = {}
+    for physics_type in _FLUX_UNITS:
+        three_d = physics_type == 'em_fdtd_3d'
+        axes = 'xyz' if three_d else 'xy'
+        point = {axis: 4.5 * _FLUX_CELL for axis in axes}
+        source, source_params, monitor = 'dipole_source' if three_d else 'point_source', {}, 'flux_monitor'
+        surface = GeometrySpec('surface', 'line', {'x0': 0.0, 'y0': 6.0 * _FLUX_CELL, 'x1': 6.0 * _FLUX_CELL,
+                                                   'y1': 6.0 * _FLUX_CELL})
+        if three_d:
+            monitor = 'flux_box'
+            surface = GeometrySpec('surface', 'box', {f'{axis}{end}': (2.0 + 4.0 * end) * _FLUX_CELL
+                                                      for axis in axes for end in (0, 1)})
+        elif physics_type == 'em_fdtd_bor':
+            point['x'], source_params = 0.5 * _FLUX_CELL, {'component': 'z'}
+        specs[physics_type] = ModelSpec(
+            title=f'Self-test: unit of the flux of {physics_type}',
+            domain=DomainSpec(**{f'size_{axis}': 8.0 * _FLUX_CELL for axis in axes}),
+            geometry=[GeometrySpec('point', 'point', point), surface],
+            physics=[PhysicsSpec('em', physics_type, features=[
+                FeatureSpec('source', source, ['point'], source_params), FeatureSpec('flux', monitor, ['surface'])])],
+            meshes=[MeshSpec(name='mesh', mode='uniform', dx=_FLUX_CELL)], solver_defaults=cpu_defaults(),
+            study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 2e-15}))
+    return specs
+
+
+def _check_flux_units(results_by_name):
+    """The unit result_curves shows for power_per_cw of every run, of a result without the key, and the unit of a
+    heat source point in 1D models."""
+    from .analytic import UNRECORDED_PER_CW_UNIT, result_curves
+    from .schema import SLAB_SPACE, SLAB_UNITS, fill_defaults, get_registry, instance_space, param_in_space
+    shown, expected = {}, {}
+    for name, unit in _FLUX_UNITS.items():
+        result = dict(results_by_name[name].result('em', 'flux'))
+        shown[name], expected[name] = result_curves(result)['']['series_units'].get('power_per_cw'), unit
+        result.pop('power_per_cw_unit', None)   # as a run saved before the unit was recorded
+        shown[f'{name}, older'] = result_curves(result)['']['series_units'].get('power_per_cw')
+        expected[f'{name}, older'] = UNRECORDED_PER_CW_UNIT
+    registry = get_registry()
+    for physics_type in registry.physics_types():   # per-depth totals of the types with 1D models
+        for feature, param in ((feature, param) for feature in physics_type.features for param in feature.params):
+            if param.space_units and 1 in physics_type.dimensions:
+                name = f'{physics_type.name} {feature.name}.{param.name} slab'
+                shown[name] = param_in_space(param, SLAB_SPACE).unit
+                expected[name] = SLAB_UNITS.get(dict(param.space_units).get('planar', param.unit), 'a SLAB_UNITS entry')
+    heat = registry.physics_type('heat')
+    power = next(param for param in heat.feature_type('point_heat_source').params if param.name == 'P')
+    for coordinates, geometry, unit in (('cartesian', 'planar', 'W/m^2'), ('polar', 'planar', 'W/m'),
+                                        ('spherical', 'axisymmetric', 'W')):
+        spec = ModelSpec(domain=DomainSpec(size_x=1e-6, size_y=None, coordinates=coordinates))
+        space = instance_space(heat, fill_defaults(heat.settings, {'geometry': geometry}), spec)
+        shown[f'1D {coordinates}'], expected[f'1D {coordinates}'] = param_in_space(power, space).unit, unit
+    failed = [f'{name}: {shown[name]!r}, expected {unit!r}' for name, unit in expected.items() if shown[name] != unit]
+    return {'measured': len(failed), 'expected': 0, 'error': float(len(failed)), 'tolerance': 0.0,
+            'details': {'failed_checks': failed, 'shown': shown}}
+
+
 def _check_range_spacing(_results_by_name):
     """CPU: SweepSpec linear / log / descending / one-point ranges through sweep_values_of (exact end points), and a
     range sweep's JSON round trip."""
@@ -472,6 +532,15 @@ SWEEP_SELFTEST_CASES = (
                     '(labels and values exact) and a NaN in a summary derived series (back as a float NaN). error = '
                     'the number of failed checks, tolerance 0.',
         specs=lambda: {}, check=_check_overlay_helpers),
+    SelfTestCase(
+        name='flux_per_cw_units',
+        label='Units of light power curves follow the dimension of the model (CPU)',
+        description='power_per_cw of a flux monitor as result_curves labels it (GUI, curve files, sweeps): W/m for '
+                    'em_fdtd_ez, W for em_fdtd_3d and em_fdtd_bor (8 cells per axis, 2 fs), "W or W/m" for a result '
+                    'without power_per_cw_unit (older runs); and the unit of P of a point_heat_source in a 1D model: '
+                    'W/m^2 cartesian, W/m polar, W spherical; every param with space_units of a type with 1D models '
+                    'has a slab unit (schema.SLAB_UNITS). error = the number of wrong units, tolerance 0.',
+        specs=_flux_unit_specs, check=_check_flux_units),
     SelfTestCase(
         name='sweep_range_spacing',
         label='Sweep ranges: linear, log, descending and one-point spacing (CPU)',

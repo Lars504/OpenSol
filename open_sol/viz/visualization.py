@@ -493,7 +493,7 @@ def _draw_flux_panel(ax, results, title, labels=None, direction='+x / +y'):
         ax.plot(wavelength[order] / wl_scale, np.asarray(result['power'], dtype=np.float64)[order], '-o',
                 markersize=3, linewidth=1.2, color=_STYLE['flux_color'] if single else None,
                 label=None if labels is None else labels[index])
-    units = {result.get('unit', 'a.u.') for result in results}   # FDTD 'a.u.', FDFD 'W/m'
+    units = {result.get('unit', 'a.u.') for result in results}   # FDTD 'a.u.', FDFD 'W/m', BOR 'W'
     unit = units.pop() if len(units) == 1 else 'mixed units'
     ax.axhline(0.0, color='gray', linewidth=0.5)
     ax.set_xlabel(f'Wavelength ({wl_unit})')

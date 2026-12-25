@@ -325,16 +325,18 @@ VISCOELASTIC_PROPERTIES = (
                        help_text='Shear viscosity mu_s: G* += j omega mu_s (Kelvin-Voigt dashpot, exp(+j omega t)); a '
                                  'Newtonian liquid has G0 = 0: G* = j omega mu, the linearised unsteady Stokes '
                                  'equations in displacement form. Read by the solid types on triangle / tetrahedron '
-                                 'meshes in the frequency_response study only (other studies: ignored, relaxed moduli). '
+                                 'meshes in the frequency_response study and in time_dependent with time_integration '
+                                 'newmark / generalized_alpha (other studies: ignored, relaxed moduli). '
                                  'A cell with viscosity and no modulus joins the solid only with formulation mixed '
                                  "(otherwise void). The same property as laminar_flow's, where viscosity > 0 makes a "
                                  'cell fluid. Typical: water 1.0e-3 (library), glycerol 1.4, silicone oil 1e-2 to 1e3.',
                        tip='Viscosity of a liquid, or the damping of a soft solid that grows with frequency. Solid '
-                           'mechanics uses it only in a frequency response study.'),
+                           'mechanics uses it only in a frequency response study and in a time-dependent study whose '
+                           'Time integration includes inertia.'),
     _material_property('bulk_viscosity', 'Bulk viscosity', 'Pa s', 0.0,
                        help_text='Bulk viscosity mu_b: K* += j omega mu_b; needs a finite bulk modulus (bulk_modulus or '
-                                 'youngs_modulus). Triangle / tetrahedron meshes, frequency_response only. Typical: '
-                                 'water 2.4e-3.',
+                                 'youngs_modulus). Triangle / tetrahedron meshes; read in the same studies as '
+                                 'viscosity. Typical: water 2.4e-3.',
                        tip='Damping of compression that grows with frequency. Usually empty.'),
     _material_property('shear_relaxation_modulus_1', 'Shear relaxation modulus 1', 'Pa', 0.0,
                        help_text='Generalized Maxwell (Prony) branch i of the shear modulus: G* += G_i j omega tau_i / '

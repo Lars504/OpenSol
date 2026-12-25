@@ -20,11 +20,12 @@ from ...fem.assembly import COO_BATCH_ENTRIES
 from ...fem.diffusion import painted_fraction
 from ...model.definition_helpers import (azimuthal_order_of, evaluates_to, is_axisymmetric, plain_number,
                                          reports_model_checks, selected_material_data)
-from ...model.schema import FREQUENCY_RESPONSE_STUDY, Issue, refusal_issue
+from ...model.schema import FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY, Issue, refusal_issue
 from .definition_common import LOCKING_POISSON_RATIO
 from .materials import (BULK_BRANCH_ARRAYS, LOSS_ARRAYS, MODULUS_ARRAYS, SHEAR_BRANCH_ARRAYS, STIFFNESS_TENSOR_ARRAYS,
                         STIFFNESS_TENSOR_ARRAYS_3D, VISCOELASTIC_ARRAYS, VISCOELASTIC_BRANCHES,
                         VISCOELASTIC_PROPERTY_NAMES)
+from .structural_dynamics import DYNAMIC_SCHEMES
 from .viscoelastic import DISPLACEMENT, LIQUID_CONSEQUENCE, MAX_GROUPS, MIXED
 
 _FREQUENCY_NAMES = tuple(name for name in VISCOELASTIC_PROPERTY_NAMES if name in VISCOELASTIC_ARRAYS)
@@ -89,6 +90,7 @@ def viscoelastic_issues(vctx, physics_spec, settings_values, path, fem, dimensio
     response = study == FREQUENCY_RESPONSE_STUDY
     formulation = settings_values.get('formulation', DISPLACEMENT)
     mixed = formulation == MIXED
+    dynamic = study == TIME_DEPENDENT_STUDY and settings_values.get('time_integration') in DYNAMIC_SCHEMES
     parameters = vctx.parameters
     tensor_names = STIFFNESS_TENSOR_ARRAYS_3D if dimensions == 3 else STIFFNESS_TENSOR_ARRAYS
     materials = [_Material(material, properties, parameters, tensor_names)
@@ -98,7 +100,8 @@ def viscoelastic_issues(vctx, physics_spec, settings_values, path, fem, dimensio
     if reports_model_checks(vctx, physics_spec, physics_spec.type):
         issues.extend(_material_route_issues(materials))
         issues.extend(_laminar_flow_issues(vctx, materials))
-    issues.extend(_formulation_material_issues(vctx.spec, materials, study, response, mixed, fem, physics_spec.name))
+    issues.extend(_formulation_material_issues(vctx.spec, materials, study, response, dynamic, mixed, fem,
+                                               physics_spec.name))
     return issues
 
 
@@ -222,8 +225,8 @@ def _laminar_flow_issues(vctx, materials) -> list:
             for material in materials if material.viscous and material.stiff]
 
 
-def _formulation_material_issues(spec, materials, study, response, mixed, fem, physics_name) -> list:
-    """V12 .. V18 and V21 at the materials."""
+def _formulation_material_issues(spec, materials, study, response, dynamic, mixed, fem, physics_name) -> list:
+    """V12 .. V18 and V21 at the materials (dynamic: a time_dependent study stepped by DYNAMIC_SCHEMES)."""
     issues = []
     for material in materials:
         name, material_path = material.name, material.path
@@ -253,11 +256,14 @@ def _formulation_material_issues(spec, materials, study, response, mixed, fem, p
             issues.append(Issue('warning', material_path, f"material '{name}' sets a viscosity but no modulus: void "
                                                           f'for {physics_name} (a liquid joins only with formulation '
                                                           'mixed)'))
-        if not response and material.user_frequency and material.stiff:   # V16
+        # V16: the dynamic schemes step the viscosities as a dashpot and refuse the branches (definition_dynamics)
+        if not (response or dynamic) and material.user_frequency and material.stiff:
             issues.append(Issue('warning', material_path, f"material '{name}' sets "
                                                           f"{', '.join(material.user_frequency)}: ignored by the "
                                                           f'{study} study, the relaxed moduli G0, K0 are used '
-                                                          f'(only {FREQUENCY_RESPONSE_STUDY} reads them)'))
+                                                          f'({FREQUENCY_RESPONSE_STUDY} reads them; viscosity and '
+                                                          f'bulk_viscosity also act in a {TIME_DEPENDENT_STUDY} study '
+                                                          'with time_integration newmark or generalized_alpha)'))
         if not response and material.shear_zero and (material.bulk_set or material.shear_set):   # V17
             issues.append(Issue('error', material_path, f"material '{name}' has no shear stiffness (shear_modulus 0 "
                                                         f'or bulk_modulus only): a liquid has no static stiffness, '

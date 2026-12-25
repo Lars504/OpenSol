@@ -2541,8 +2541,8 @@ _FEATURES = (
                               help='Planar 2D: a line source along z, Q_ext += P / cell area in the cell containing '
                                    'the point; its temperature grows as the cell shrinks (logarithmic singularity). '
                                    "Axisymmetric: the ring's total power (on the axis cell a point source); 3D: a "
-                                   'point source. 1D: per the 1D total (slab W/m^2 although the unit reads W/m; '
-                                   'cylinder W/m; sphere W). Follows reuse_build.',
+                                   'point source. 1D: per m^2 of a slab (W/m^2), per m of a cylinder (W/m), the whole '
+                                   'sphere (W). Follows reuse_build.',
                               tip='Power per metre of depth, deposited in the cell that contains the point. In an '
                                   'axisymmetric or 3D model it is the total power in watts instead; in a 1D slab '
                                   'model it is watts per square metre of the plane.\n\n'

@@ -205,7 +205,7 @@ _SPEC_FIELD_HELP = {
                          'radius_min + size_x (exact: dr = size_x / ceil(size_x / dx)).',
     'DomainSpec.size_y': 'Height of the physical domain in m (> 0), y from 0 to size_y (window rounding as size_x). '
                          'Polar / spherical: the angle span in rad (polar <= 2 pi; spherical angle_min + size_y <= '
-                         'pi). null = a 1D model (symmetry 2.20), invariant in both other directions: cartesian = a '
+                         'pi). null = a 1D model, invariant in both other directions: cartesian = a '
                          'slab along x (totals per m^2), polar = a cylinder, r from radius_min (per m of length; '
                          'geometry planar), spherical = a sphere (whole shells; geometry axisymmetric); size_z, '
                          'angle_min and angle_wrap stay unset; only types whose dimensions include 1 (heat, '
@@ -1488,7 +1488,7 @@ _RESULTS_NOTES = (
         'areas), abs_max, abs_max_at [x, y] (cell centre of the largest |value|, m), n_nonfinite, time, '
         'time_label}; statistics over the finite cells, null when none is finite.',
         'timeseries: {kind, component, unit, n_samples, t_start, t_stop, min, max, final}.',
-        'flux_spectrum: {kind, unit (of power: a.u. or W/m), n_wavelengths, wavelength_min, wavelength_max, '
+        'flux_spectrum: {kind, unit (of power: a.u., W/m or W), n_wavelengths, wavelength_min, wavelength_max, '
         'power_min, power_max, wavelength_at_max}; power statistics over the finite values.',
         'dft_fields: {kind, quantity, shape, n_wavelengths, wavelengths, intensity_max [max per wavelength of the '
         'intensity of the monitor quantity (|E_z|^2 or |E_x|^2 + |E_y|^2)] or null}.',

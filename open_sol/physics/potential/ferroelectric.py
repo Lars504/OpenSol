@@ -6,8 +6,8 @@ isotropic vector model of ferroelectric_vector.py instead), and the Ferroelectri
 potential's Lagrange dofs. Host numpy (the sub-increments as a numba twin).
 
 Model (the magnetic Jiles-Atherton of physics/magnetic/hysteresis.py with E for H and P for M, in the Smith-Hom
-ferroelectric form; the Langevin function and the sub-increment scheme are copied here, not imported: the potential
-package imports only magnetic.circuit), per component:
+ferroelectric form; the Langevin function and the sub-increment scheme are copies: a fix there belongs here too), per
+component:
     Ee = E + alpha P,  Pan = Ps L(Ee / a),  L(x) = coth x - 1 / x,
     dPirr / dEe = (Pan - Pirr) / (k delta)   (0 when (Pan - Pirr) delta < 0),  delta = sign(dE),
     X = (1 - c) dPirr / dEe + c Ps / a L'(Ee / a)   (= dP / dEe),

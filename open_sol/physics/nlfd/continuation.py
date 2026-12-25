@@ -160,8 +160,9 @@ def scaled_arguments(source, values, factor):
 class SourceScale:
     """The amplitude factor s on the linear sources of one channel, set in place (set_amplitude), so that every reader
     of a source (mode fractions, face currents, tables) sees the amplitude of the shown solution. A run leaves the
-    sources at its last power; the amplitudes as drawn are kept here for the next run. A source given a new amplitude in
-    between (a reused sweep build: forget(source), or any set_amplitude) counts as drawn anew."""
+    sources at its last power; the amplitudes as drawn are kept here for the next run. Whoever sets a new amplitude in
+    between calls forget(source) (NonlinearHarmonicPhysics.source_amplitude_setter), so that it counts as drawn: a bare
+    set_amplitude to the very values the last power left is taken for the scaled source."""
 
     def __init__(self):
         self._drawn = {}      # id(source) -> (source, drawn values, applied values)
