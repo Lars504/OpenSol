@@ -34,6 +34,8 @@ FILM_TEMPERATURE_FEATURE, HEAT_DRIVE_FEATURE = 'film_temperature', 'heat_drive'
 # features with which the waves decay or relax: modes need target_frequency > 0, their matrices are complex or unsymmetric
 DAMPING_FEATURES = (DAMPING_FEATURE, FILM_TEMPERATURE_FEATURE)
 DRIVE_FEATURES = ('pressure_drive', HEAT_DRIVE_FEATURE)      # features that drive the film in a frequency response study
+TENSOR_FEATURE = 'response_tensor'
+MOTION_COUPLING = 'solid_superfluid_motion'           # = coupling.definitions_superfluid_motion's (not imported)
 BY_TEMPERATURE, TYPED = 'by_temperature', 'typed'
 EIGEN_STUDIES = (EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES)   # studies that solve film modes with the 'eigen' solver
 DEFAULT_THICKNESS = 10e-9
@@ -412,8 +414,14 @@ def _apply_pressure_drive(ctx, solver, feature_spec, values, selection):
 
     def drive(solver, film, omega):
         if kept.get('film') is not film:
-            kept.update(film=film, load=phasor * film.potential_source(potential(solver, film.space)))
-        return {'phi': kept['load']}
+            depth = potential(solver, film.space)
+            loads = {'phi': phasor * film.potential_source(depth)}
+            if film.wall is not None:
+                from .driven_wall import wall_pressure
+                pressure = film.density * film.space.at_quadrature(depth)
+                loads['wall'] = phasor * wall_pressure(film.space, pressure)
+            kept.update(film=film, loads=loads)
+        return kept['loads']
     solver.add_drive(feature_spec.name, drive)
     return None
 
@@ -660,7 +668,8 @@ LOAD_FEATURES = (
                 summary='A push on the film surface that oscillates at the frequencies of a frequency response study.',
                 description='Peak amplitude of a pressure [Pa] and / or potential per mass [m^2/s^2] on the film of the '
                             'selected objects, F_phi = -rho V. A uniform one over a whole closed film moves nothing: the '
-                            'helium has nowhere to go.',
+                            'helium has nowhere to go. On a vibrating solid (coupling solid_superfluid_motion) the '
+                            'film hands the pressure on to the solid; a potential is refused there.',
                 apply=_apply_pressure_drive, validate=_validate_drive, grids=FILM_GRIDS),
     FeatureType(DAMPING_FEATURE, 'Linear damping', 'domain_condition', None,
                 params=(Param('rate', 'float', 1.0, label='Damping rate', unit='1/s', min=0.0, min_exclusive=True,
@@ -749,6 +758,12 @@ def enabled(physics_spec, *names) -> list:
     return [feature for feature in physics_spec.features if feature.enabled and feature.type in names]
 
 
+def on_vibrating_solid(vctx, physics_spec) -> bool:
+    """The film moves with a solid (an enabled coupling solid_superfluid_motion)."""
+    return any(coupling.enabled and coupling.type == MOTION_COUPLING and coupling.target == physics_spec.name
+               for coupling in vctx.spec.couplings)
+
+
 def film_fields(physics_spec) -> int:
     """Unknowns per film point in the wave studies: thickness, potential and, with film_temperature, the temperature."""
     return 3 if enabled(physics_spec, FILM_TEMPERATURE_FEATURE) else 2
@@ -784,7 +799,8 @@ def film_validation(vctx, physics_spec, values, order_m=0) -> list:
         if damped:
             issues.append(Issue('error', path, f"'{damped[0].name}' ({damped[0].type}) needs target_frequency > 0 in an "
                                                'eigen solve: at 0 Hz the damped film has relaxations, not waves'))
-    if waves and study == FREQUENCY_RESPONSE_STUDY and not enabled(physics_spec, *DRIVE_FEATURES):
+    if waves and study == FREQUENCY_RESPONSE_STUDY and not (
+            enabled(physics_spec, *DRIVE_FEATURES) or on_vibrating_solid(vctx, physics_spec)):
         issues.append(Issue('error', path, 'nothing drives the film: a frequency response study needs a '
                                            f"{' or '.join(DRIVE_FEATURES)} feature"))
     issues += resolution_issues(vctx, physics_spec, values, path, order_m)

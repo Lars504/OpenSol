@@ -1,20 +1,21 @@
 """Coupling type solid_superfluid_motion: the vibrations of a solid and the waves of its superfluid helium film (and of the
-helium in filled holes) as joint modes of an eigenfrequency, optomechanics or quantum_noise study; discovered
-and registered by definitions.register.
+helium in filled holes) as joint modes of an eigenfrequency, optomechanics or quantum_noise study, or driven together in
+a frequency_response study; discovered and registered by definitions.register.
 
 No slot carries it: the study solves the solid first and hands its modes to the film (schema.CouplingType.joint_modes,
-solver_hooks.JointModeSolver); the terms are in physics/superfluid/wall_motion.py."""
+solver_hooks.JointModeSolver); the terms are in physics/superfluid/wall_motion.py. A driven response is solved by the
+film for both, whichever comes first (physics/superfluid/driven_wall.py, hook harmonic_coupling of the solid)."""
 from ..core.constants import AZIMUTHAL_ORDER_SETTING, TENSOR_MESH
 from ..model.definition_helpers import is_axisymmetric, mesh_kind_of
 from ..model.definition_quantum import QUANTUM_FEATURES, TEMPERATURE_PHYSICS_PARAM
-from ..model.schema import EIGENFREQUENCY_STUDY, OPTOMECHANICAL_STUDIES, CouplingType, Issue
+from ..model.schema import EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES, CouplingType, Issue
 from .index_terms import physics_and_type
 
 MOTION_COUPLING = 'solid_superfluid_motion'
 SOLID, SOLID_3D = 'solid_mechanics', 'solid_mechanics_3d'     # = the names in physics.mechanics.definition* (not imported)
 AXISYMMETRIC_FILM, SURFACE_FILM = 'superfluid_film_axisymmetric', 'superfluid_film_3d'   # = superfluid.definition_common's
 _FILM_OF = {SOLID: AXISYMMETRIC_FILM, SOLID_3D: SURFACE_FILM}
-JOINT_STUDIES = (EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES)
+JOINT_STUDIES = (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, *OPTOMECHANICAL_STUDIES)
 LIGHT_FEATURE, BATH_FEATURE, DAMPING_FEATURE = 'optomechanical_coupling', 'mechanical_bath', 'linear_damping'
 FILM_TEMPERATURE_FEATURE = 'film_temperature'
 FLOW_FEATURES = ('vortex', 'persistent_current', 'spread_vortices')           # steady flows (superfluid/wall_flow.py)
@@ -27,7 +28,14 @@ STILL_FEATURES = ('film', 'uncoated_solid', 'filled_volume', 'hole_table', 'stat
                   'film_probe', 'film_profile', 'film_surface', 'mode_shapes', DAMPING_FEATURE,
                   FILM_TEMPERATURE_FEATURE, 'evaporation', 'substrate_conductance', 'loss_table', LIGHT_FEATURE,
                   'optical_deformation', BATH_FEATURE, 'corner_helium', 'corner_table', *FLOW_FEATURES,
-                  'vortex_splitting', 'vortex_table', 'flow_table')
+                  'vortex_splitting', 'vortex_table', 'flow_table', 'response_tensor')
+# of these, what a driven response (superfluid/driven_wall.py) does not know, and why; the drives that it knows
+_NOT_DRIVEN = {
+    **dict.fromkeys((FILM_TEMPERATURE_FEATURE, 'evaporation', 'substrate_conductance'),
+                    'heat and evaporation of the film'),
+    'filled_volume': 'the push of the helium in full holes', 'corner_helium': 'the push of the helium in corners',
+    **dict.fromkeys((LIGHT_FEATURE, 'optical_deformation', BATH_FEATURE), 'light and heat baths')}
+DRIVEN_FEATURES = ('pressure_drive',)
 
 
 class JointModes:
@@ -47,7 +55,7 @@ class JointModes:
 
 
 def _create_motion(ctx, coupling_spec, values, every):
-    ctx.sim.physics[coupling_spec.target].follow_solid(coupling_spec.source)
+    ctx.sim.physics[coupling_spec.target].follow_solid(coupling_spec.source, ctx.sim.physics)
     return JointModes(coupling_spec.name, coupling_spec.source, coupling_spec.target, every)
 
 
@@ -121,7 +129,8 @@ def _flow_issues(vctx, path, film_spec) -> list:
     issues = []
     if vctx.study_type in OPTOMECHANICAL_STUDIES:
         issues.append(Issue('error', path, f'{named}: on a vibrating solid a flow is known in the '
-                                           f'{EIGENFREQUENCY_STUDY} study only (this study: {vctx.study_type}). Change '
+                                           f'{EIGENFREQUENCY_STUDY} and {FREQUENCY_RESPONSE_STUDY} studies only (this '
+                                           f'study: {vctx.study_type}). Change '
                                            'the study, or disable the flow or the coupling'))
     warm = [feature for kind in (FILM_TEMPERATURE_FEATURE, 'evaporation') for feature in _enabled(film_spec, kind)]
     if warm:
@@ -129,6 +138,20 @@ def _flow_issues(vctx, path, film_spec) -> list:
                                            'carries over a vibrating solid is not known. Disable one of the two, or '
                                            'the coupling (linear_damping works with a flow)'))
     return issues
+
+
+def _driven_issues(path, film_spec, film) -> list:
+    """What the driven response of film and solid does not know."""
+    reasons = {feature.name: _NOT_DRIVEN[feature.type] for feature in film_spec.features
+               if feature.enabled and feature.type in _NOT_DRIVEN}
+    if film.get('hole_filling') == 'automatic':
+        reasons['hole_filling automatic'] = _NOT_DRIVEN['filled_volume']
+    if not reasons:
+        return []
+    return [Issue('error', path, f"in a {FREQUENCY_RESPONSE_STUDY} study "
+                                 + ', '.join(f"'{name}' ({text})" for name, text in reasons.items())
+                                 + f" of '{film_spec.name}' is not known on a vibrating solid: remove it, or use the "
+                                 f'{EIGENFREQUENCY_STUDY} study')]
 
 
 def _validate_motion(vctx, coupling_spec, values):
@@ -180,7 +203,10 @@ def _validate_motion(vctx, coupling_spec, values):
             issues.append(Issue('error', path, f"azimuthal_order is {solid[AZIMUTHAL_ORDER_SETTING]} in '{solid_spec.name}' and "
                                                f"{film[AZIMUTHAL_ORDER_SETTING]} in '{film_spec.name}': only waves of the same "
                                                'order move each other'))
-    if not film['target_frequency'] > 0.0:
+    driven = vctx.study_type == FREQUENCY_RESPONSE_STUDY
+    if driven:
+        issues += _driven_issues(path, film_spec, film)
+    if not driven and not film['target_frequency'] > 0.0:
         issues.append(Issue('error', path, f"set target_frequency of '{film_spec.name}' above 0, near the joint mode wanted "
                                            f"(for one of the solid: its frequency in '{solid_spec.name}')"))
     issues += _light_issues(vctx, path, solid_spec, film_spec)
@@ -195,7 +221,8 @@ def _validate_motion(vctx, coupling_spec, values):
         issues.append(Issue('warning', path, ', '.join(f"'{feature.name}' ({feature.type})" for feature in outside)
                             + f" of '{solid_spec.name}' is found for its own modes afterwards: Q of the joint modes "
                             'leaves it out and is too high by it (losses of the material: mechanical_loss_factor)'))
-    unknown = [feature for feature in film_spec.features if feature.enabled and feature.type not in STILL_FEATURES]
+    unknown = [feature for feature in film_spec.features if feature.enabled and feature.type not in STILL_FEATURES
+               and not (driven and feature.type in DRIVEN_FEATURES)]
     if unknown:
         issues.append(Issue('error', path, 'not known on a vibrating solid yet: '
                             + ', '.join(f"'{feature.name}' ({feature.type})" for feature in unknown)
@@ -206,7 +233,7 @@ def _validate_motion(vctx, coupling_spec, values):
 MOTION_TYPE = CouplingType(
     MOTION_COUPLING, 'Vibration under the film (solid <-> superfluid film)', (SOLID, SOLID_3D), (AXISYMMETRIC_FILM, SURFACE_FILM),
     summary='Solves the vibrations of a solid together with the waves of the superfluid helium on it: how much the helium '
-            'lowers a mechanical frequency, and modes that are part film, part solid.',
+            'lowers a mechanical frequency, modes that are part film, part solid, and how the two answer a drive.',
     description='The study (eigenfrequency, optomechanics, quantum_noise) solves the solid first; its modes (n_resonances or '
                 'n_mechanical_modes around its own target_frequency) are then unknowns of the film, which returns the joint modes '
                 'around the target_frequency of the film (> 0). The film is carried and stretched by the wall (surface divergence '
@@ -229,15 +256,20 @@ MOTION_TYPE = CouplingType(
                 'g_om_film, g_om_solid, g0_film, g0_solid; that of the solid stays the one without helium. quantum_noise counts '
                 'the joint modes only: baths go on the film. The film and its deformation by light at rest do not change the '
                 'light solve nor press on the solid. Flow (persistent_current, spread_vortices around an axis; vortex, '
-                'persistent_current in 3D) in the eigenfrequency study: vortices stay where they are on the moving '
-                'wall, the flow is felt by the film, by the wall that pushes and stretches it and by the solid as a '
-                'gyroscope; vortex_splitting lists the joint modes. Refused: flow with film_temperature, evaporation, '
-                'full holes, corner_helium, mirror planes or in optomechanics and quantum_noise studies; drives of '
-                'the film, light scattered around the ring, piezoelectric, guided, periodic or absorbing solids. '
-                'Left out: pressure of the helium at rest on the solid, terms of film thickness / radius of the wall, '
-                'change of the attraction by bending, strain that opens an inner corner, pressure of a flow on the '
-                'solid (second order in its speed), sound in helium (warning above omega l / c1 = 0.3, error above 1) '
-                'and gas.',
+                'persistent_current in 3D) in the eigenfrequency and frequency_response studies: vortices stay where '
+                'they are on the moving wall, the flow is felt by the film, by the wall that pushes and stretches it '
+                'and by the solid as a gyroscope; vortex_splitting lists the joint modes. frequency_response: the '
+                'drives of the solid (its loads, displacements, base) and a pressure_drive of the film act on both '
+                'together, probes and support results of the solid read the joint motion; the feature response_tensor '
+                'of the film gives the motion along one direction per force along another. The solid then needs a '
+                'support and constant moduli (losses: mechanical_loss_factor), sweep_method direct; not with '
+                'film_temperature, evaporation, full holes, corner_helium or light. Refused in all studies: flow with '
+                'film_temperature, evaporation, full holes, corner_helium, mirror planes or in optomechanics and '
+                'quantum_noise studies; light scattered around the ring, piezoelectric, guided, periodic or absorbing '
+                'solids. Left out: pressure of the helium at rest on the solid, terms of film thickness / radius of '
+                'the wall, change of the attraction by bending, strain that opens an inner corner, pressure of a flow '
+                'on the solid (second order in its speed), sound in helium (warning above omega l / c1 = 0.3, error '
+                'above 1) and gas.',
     create=_create_motion,
     validate=_validate_motion,
     joint_modes=True)
@@ -245,9 +277,10 @@ MOTION_TYPE = CouplingType(
 
 def _selftest_cases():
     """The moving wall SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
+    from ..physics.superfluid.selftests_driven_wall import SUPERFLUID_DRIVEN_WALL_CASES
     from ..physics.superfluid.selftests_wall_flow import SUPERFLUID_WALL_FLOW_CASES
     from ..physics.superfluid.selftests_wall_motion import SUPERFLUID_WALL_MOTION_CASES
-    return SUPERFLUID_WALL_MOTION_CASES + SUPERFLUID_WALL_FLOW_CASES
+    return SUPERFLUID_WALL_MOTION_CASES + SUPERFLUID_WALL_FLOW_CASES + SUPERFLUID_DRIVEN_WALL_CASES
 
 
 def register(registry, physics):

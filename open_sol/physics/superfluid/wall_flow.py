@@ -99,10 +99,16 @@ def _outline_terms(space, shape, mass, velocity, mobile_flux) -> tuple:
 
 def _surface_terms(space, shape, mass, velocity, mobile_flux) -> tuple:
     """_outline_terms on faces in 3D, Cartesian and without the factor j; U at the dofs, Y as its loads (3, n_dofs)."""
+    along, crossed, _, push = surface_densities(space, shape, mass, velocity, mobile_flux)
+    return along, 0.0, crossed, shape.T, np.stack([space.load(push[..., c]) for c in range(3)])
+
+
+def surface_densities(space, shape, mass, velocity, mobile_flux) -> tuple:
+    """(F without what G drops, w v0 . U, U and Y (m, q, 3)) of one shape at the quadrature points of faces in 3D."""
     values, slopes = surface_motion(space, shape)
     forward = np.einsum('mqcd,mqd->mqc', slopes, velocity)                                   # J . v0
     common = (np.trace(slopes, axis1=-2, axis2=-1)[..., None] * velocity
               - np.einsum('mqcd,mqc->mqd', slopes, velocity))                                # (tr J) v0 - J^T . v0
     tilted = np.einsum('mqc,mqc->mq', forward, space.normals)[..., None] * space.normals
-    push = np.stack([space.load(mass * (common + tilted)[..., c]) for c in range(3)])
-    return (mass[..., None] * (common - forward), 0.0, np.einsum('mqc,mqc->mq', mobile_flux, values), shape.T, push)
+    return (mass[..., None] * (common - forward), np.einsum('mqc,mqc->mq', mobile_flux, values), values,
+            mass[..., None] * (common + tilted))

@@ -309,7 +309,7 @@ def refused_by_solid(solver) -> list:
         ('an electrostatic_transducer', solver.electrostatic_bias is not None),
         ('process steps', solver.process_steps is not None), ('squeeze films', bool(solver.squeeze_films)),
         ('waveguide ports', bool(getattr(solver, 'boundary_terms', ()))),
-        ('an acoustic coupling', getattr(solver, 'harmonic_coupling', None) is not None
+        ('a coupling to sound or to a helium film', getattr(solver, 'harmonic_coupling', None) is not None
          or getattr(solver, 'transient_coupling', None) is not None))
     refused = [text for text, flag in named if flag]
     frame = solver.inertial_loads

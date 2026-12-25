@@ -790,10 +790,21 @@ def frequency_sweep_counts(context) -> dict:
         basis, solves, kind = eigenpairs + 3.0, 4.0, 'bounded'
     else:
         basis, solves, kind, eigenpairs = 0.0, points, 'exact', 0
+        if _joined_to_a_film(context):
+            factorizations, solves, kind = 2.0, 4.0 * points, 'guess'
     fields_all = values.get('snapshots', 'all') == 'all'
     return {'method': method, 'points': points, 'factorizations': factorizations,
-            'factorizations_kind': 'bounded' if method == 'adaptive' else 'exact', 'solves': solves, 'solves_kind': kind,
+            'factorizations_kind': 'bounded' if method == 'adaptive' else 'guess' if kind == 'guess' else 'exact',
+            'solves': solves, 'solves_kind': kind,
             'field_points': points if fields_all else 1.0, 'eigenpairs': eigenpairs, 'basis': basis}
+
+
+def _joined_to_a_film(context) -> bool:
+    """The physics is the solid of an enabled CouplingType.joint_modes coupling: driven in modes and corrections
+    (superfluid.driven_wall), with one factor for each and some back substitutions per frequency."""
+    joint = {kind.name for kind in context.registry.coupling_types() if kind.joint_modes}
+    return any(coupling.enabled and coupling.type in joint and coupling.source == context.physics_spec.name
+               for coupling in context.spec.couplings)
 
 
 def reduced_sweep_memory_items(context, unknowns, csr_entries) -> list:

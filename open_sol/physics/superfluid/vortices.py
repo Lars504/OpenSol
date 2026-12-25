@@ -74,7 +74,7 @@ S. Forstner et al., New J. Phys. 21, 053029 (2019)). Host numpy, scipy inside fu
 # its critical velocity or by a change of the thickness: both become a depth [J] with the film at rest at the site. What a
 # wave loses by shaking a held vortex is reported, not taken from it.
 import math
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 
 import numpy as np
@@ -1028,12 +1028,17 @@ class FilmVortices:
         """Modes of the film with every flow turned around: those of order -m in the present flow, each solved like its
         partner (solver.solve_eigenfrequencies): with the terms of the film at its own frequency."""
         solver, heat = self.solver, self.solver.film_heat
+        with self.reversed(), nullcontext() if heat is None else heat.aside():
+            modes = solve_film_modes(solver.new_film(), solver.target_frequency, count,
+                                     eigen_solver=solver.eigen_solver).modes
+            return modes if heat is None else heat.own_frequencies(solver, modes)
+
+    @contextmanager
+    def reversed(self):
+        """Films made inside have every flow turned around."""
         self._sense = -1.0
         try:
-            with nullcontext() if heat is None else heat.aside():
-                modes = solve_film_modes(solver.new_film(), solver.target_frequency, count,
-                                         eigen_solver=solver.eigen_solver).modes
-                return modes if heat is None else heat.own_frequencies(solver, modes)
+            yield
         finally:
             self._sense = 1.0
 
@@ -1059,6 +1064,11 @@ class FilmVortices:
         shares = np.abs(overlap / norms(phi, eta, self._stiffness_images(rest, phi, eta))[:, None]
                         / norms(phi_back, eta_back, images)) ** 2
         return [(found[there], float(shares[here, there])) for here, there in zip(*linear_sum_assignment(-shares))]
+
+    def carrying(self, film, sense) -> tuple:
+        """(v0 [m/s], w v0 [kg/(m^2 s)]) that _couple gave a LinearFilm made with that sense."""
+        velocity = sense * self._present_velocity()
+        return velocity, (film.density * mobile_fractions(self.solver.helium, film.thickness)[0])[..., None] * velocity
 
     def _ring_rows(self, eigen_solve, rest, modes, weights, energies, sources, parts, total) -> tuple:
         """Splitting on an outline: +m against -m, which is +m in the opposite flow; modes: those at rest. On a

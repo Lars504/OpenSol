@@ -135,8 +135,9 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
     piezoelectric = False   # electrode features are tensor only (validation)
     warm_start_extrapolate = True   # a sweep extrapolates warm_start_fields over the last two values (model.study)
     # an external two-way harmonic coupling that solves this solid inside its own monolithic system (acoustics
-    # structure_coupling.StructureCoupling, bound by the acoustics): solid_solution(omega, load, operators) -> (x, A x
-    # + the coupling rows' load) replaces _harmonic_solve in solve_frequency_response; None = solved alone
+    # structure_coupling.StructureCoupling; superfluid driven_wall.DrivenWall; each bound by its physics):
+    # solid_solution(omega, load, operators) -> (x, A x + the coupling rows' load) replaces _harmonic_solve in
+    # solve_frequency_response; None = solved alone
     harmonic_coupling = None
     # its time-domain twin (acoustics structure_coupling_transient): step(t, dt) calls solid_step(t, dt), which steps
     # this solid with its fluid and publishes through show_dynamic_state; None = the quasi-static step
@@ -1394,8 +1395,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         monolithic system (harmonic_coupling): A(omega) = operator + j operators.loss - omega^2 operators.mass + sum_k
         c_k(omega) X_k of operators.terms (host CSR, the unknown numbering of system.dofs x components), the relaxed
         prestress solved first as _harmonic_system does."""
-        self._refuse_gas_films('an acoustic coupling (its monolithic system has no film pressure)')
-        self._refuse_connectors('an acoustic coupling')
+        self._refuse_gas_films('a coupling to sound or to a helium film (their joint system has no film pressure)')
+        self._refuse_connectors('a coupling to sound or to a helium film')
         load, operators = self._harmonic_inputs()
         if self.prestressed and (self._prestress is None or self._prestress[0]):
             self.solve_static_state(with_loads=False)

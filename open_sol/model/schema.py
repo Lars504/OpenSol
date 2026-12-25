@@ -679,7 +679,8 @@ class CouplingType:
     target_scalar_outputs: tuple = ()
     # an eigenfrequency, optomechanics or quantum_noise study solves both physics, the source first, and its target takes the
     # source's modes as unknowns (solver_hooks.JointModeSolver, solid_superfluid_motion): no transfer, allowed between two
-    # eigen-solved physics. The runner coupling has a true attribute of the same name
+    # eigen-solved physics. In a frequency_response study the target solves both (its own solver hooks, no transfer).
+    # The runner coupling has a true attribute of the same name
     joint_modes: bool = False
 
     def __post_init__(self):

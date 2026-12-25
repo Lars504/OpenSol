@@ -38,7 +38,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - A topic with a term on the film must say whether it works with each of these, and lift or extend the refusal:
   - helium in corners: `definition_corners.validate` and `solver.refuse_corners`, both
   - filled volumes: `solver.refuse_volumes`
-  - a vibrating solid: `STILL_FEATURES` in `coupling/definitions_superfluid_motion.py` lists what is allowed
+  - a vibrating solid: `STILL_FEATURES` in `coupling/definitions_superfluid_motion.py` lists what is allowed,
+    `_NOT_DRIVEN` what a driven response does not know
   - runs in time: `time_stepper.include(name)` for a linear term that has a counterpart there, else the run refuses it
 - A solver attribute built from a film space goes into the class attribute `space_parts` of its family, or is made
   again when `solver.static_space` is another object.
@@ -203,6 +204,13 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Joint splittings near a crossing follow the detuning: 0.5 pm of a 6.4 nm film change them by 0.2 %. Between two meshes
   or types compare them at one solid_share, tuned with the film thickness.
 - A dark joint mode is a difference of two numbers (film, solid) and has the errors of both.
+- Driven response (`driven_wall`): a new term that joins the wall and the film also needs its density in
+  `WallForce._density`; without it every driven solve stops with "disagree". `turns` = 2 for m >= 1: the film counts a
+  travelling wave, the solid's solver one standing wave.
+- An uneven body has chi_xy = chi_yx without a flow only where the motion is read with the weights of the force. Else
+  the flow must be turned around (`FilmVortices.reversed`) to find its part.
+- Modes near the band belong in the basis of the solid, given motions are kept orthogonal to it. What is left out is
+  judged after its projection on the basis, else roundoff near a mode looks like a missing part.
 
 ## Pictures (`film_view`; print and page: viz sub file)
 - The scene is made when the result is asked for; during a run only `FilmStates` records.
@@ -212,11 +220,13 @@ objects and every registration point are in the header of `solver.py`. Here is o
   drawn.
 
 ## Not built (seams)
-- Vibrating solid: drives and driven responses (with a flow chi_xy - chi_yx), a flow with film temperature, full holes,
-  corners, light or mirror planes, vortices that move against the wall, counter-propagating light, damping or
-  temperature of the film with full holes, normal or compressible helium in holes, change of the attraction by
-  bending, joint modes at 0 Hz, bath temperature from a heat physics, a solid deformed by the light under the film,
-  planar and 1D films.
+- Vibrating solid, driven: heat, evaporation, full holes, corners, light, potentials per mass, reduced sweeps, a free
+  body, viscoelastic or mixed solids and PML, a force on a face or along another axis than two of the drawing, runs in
+  time.
+- Vibrating solid: a flow with film temperature, full holes, corners, light or mirror planes, vortices that move against
+  the wall, counter-propagating light, damping or temperature of the film with full holes, normal or compressible helium
+  in holes, change of the attraction by bending, joint modes at 0 Hz, bath temperature from a heat physics, a solid
+  deformed by the light under the film, planar and 1D films.
 - Inner corners: vortices, runs in time, `mode_nonlinearity`; own evaporation and heat to the wall; a strain that
   opens the corner; light solved again with this helium; corners between a coated and a bare face; planar and 1D
   films; the way of the flow through the fillet, r^3 pieces where lines meet.
