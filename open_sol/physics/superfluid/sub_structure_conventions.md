@@ -170,6 +170,9 @@ objects and every registration point are in the header of `solver.py`. Here is o
   a missing one: test each mode by itself. Its rates (`LinearFilm._wall_rates`) go into the capacity matrix, never as a
   term with v or a force, else false damping appears. An energy of a mode with a flow needs the parts of N and G
   (`modes._mode`).
+- On faces in 3D the same matrices are real and the pencil complex. `velocity` must be tangent to the mesh elements, not
+  to the ideal surface (else refused), as n x grad_s psi is. W on a vortex converges with the element size only, where
+  the vortex lies inside an element and the wall moves there: put a mesh node on it.
 - Joint splittings near a crossing follow the detuning: 0.5 pm of a 6.4 nm film change them by 0.2 %.
 - A dark joint mode is a difference of two numbers (film, solid) and has the errors of both.
 
@@ -182,10 +185,10 @@ objects and every registration point are in the header of `solver.py`. Here is o
 
 ## Not built (seams)
 - Vibrating solid: drives and driven responses (with a flow chi_xy - chi_yx), a flow with film temperature, full holes,
-  corners or light, vortices off the axis and flow on 3D bodies, counter-propagating light, damping or temperature
-  of the film with full holes, normal or compressible helium in holes, change of the attraction by bending, joint
-  modes at 0 Hz, bath temperature from a heat physics, a solid deformed by the light under the film, planar and 1D
-  films.
+  corners or light, vortices off the axis, flow on 3D bodies (`wall_flow` knows them, the coupling refuses them),
+  counter-propagating light, damping or temperature of the film with full holes, normal or compressible helium in
+  holes, change of the attraction by bending, joint modes at 0 Hz, bath temperature from a heat physics, a solid
+  deformed by the light under the film, planar and 1D films.
 - Inner corners: vortices, runs in time, `mode_nonlinearity`; own evaporation and heat to the wall; a strain that
   opens the corner; light solved again with this helium; corners between a coated and a bare face; planar and 1D
   films; the way of the flow through the fillet, r^3 pieces where lines meet.

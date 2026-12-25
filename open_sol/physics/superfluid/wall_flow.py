@@ -1,5 +1,5 @@
 """wall_flow: what a steady flow of the film (vortices, persistent currents) adds to the joint waves of film and
-vibrating wall: matrices for linear.LinearFilm.add_background_flow, on outlines. Host numpy."""
+vibrating wall: matrices for linear.LinearFilm.add_background_flow, on outlines and surfaces. Host numpy."""
 # Notation of wall_motion.py; v0 = grad phi0 the flow at rest, R = rho_s d, w = d(rho_s h)/dh, e = surface strain of u
 # (with the motion along the normal). On material points of the wall the Lagrangian of the two fluids (the normal one
 # moves with the wall) is, element area sqrt(g) dA, metric g_ab = delta_ab + 2 e_ab, R(h) = rho_s h,
@@ -17,8 +17,14 @@ vibrating wall: matrices for linear.LinearFilm.add_background_flow, on outlines.
 # Checks: a body that moves as a whole along a line has G = 0, W = 0 and N (V . x) = E: a fast film (eta = 0) feels
 # nothing. One that tilts has G = 0 and is a gyroscope, omega_+ - omega_- = L_z / I. A wall that slides in itself
 # under a uniform film with rho_s = rho leaves the film in space alone: L (v0 . u) + G^H a = 0 and W = 0 (with u != 0
-# at a vortex W is the force on it).
+# at a vortex W is the force on it, W_ij = R kappa n (n . U_i x U_j) there, n quanta counted about the normal n).
 # Left out: d / (radius of the wall) in these terms, (v0 / c3)^2.
+#
+# Surface, u real and Cartesian, J = grad_s u (J_cd = d_d u_c, tangent in d but not in c), v0 tangent (a normal part
+# would count in E and W, not in G), at the quadrature points only (nothing of grad v0 enters):
+#   F = R [(tr J) v0 - J . v0 - J^T . v0]   (G: grad psi leaves the tangent part of J . v0),
+#   U_i . (F[U_j] + R (v0 . grad) U_j) = R U_i . [(tr J) v0 - J^T . v0 + n (n . J . v0)]:
+# the wall that tilts along the flow stays. G, E and W are real, the pencil is complex.
 #
 # Outline of order m, u = (U_r, U_z, j U_phi) exp(-j m phi) (wall_motion.py), v0 = v e_phi, t the tangent,
 # a = t . dU/ds, b = (U_r + m U_phi) / r, U_s = t . U:
@@ -28,6 +34,10 @@ vibrating wall: matrices for linear.LinearFilm.add_background_flow, on outlines.
 from dataclasses import dataclass
 
 import numpy as np
+
+from .wall_motion import surface_motion
+
+TANGENT_TOLERANCE = 1e-6       # normal part of v0 against the largest speed in the element
 
 
 @dataclass(frozen=True, eq=False)
@@ -39,27 +49,55 @@ class WallFlow:
 
 
 def wall_flow(film, velocity, mobile_flux) -> WallFlow:
-    """WallFlow of a LinearFilm with a MovingWall; velocity v0 [m/s], mobile_flux w v0 [kg/(m^2 s)]: (m, q, 2)."""
+    """WallFlow of a LinearFilm with a MovingWall; velocity v0 [m/s], mobile_flux w v0 [kg/(m^2 s)]: (m, q, c)."""
     space, shapes, count = film.space, film.wall.shapes, film.wall.count
-    if space.kind != 'outline' or np.any(velocity[..., 0]):
-        raise ValueError(f'{film.name}: on a vibrating solid only a flow around the axis of a round body is known')
-    m, radius = space.azimuthal_order, space.radius
-    tangent_r, tangent_z = -space.normals[..., 1], space.normals[..., 0]                    # n = (t_z, -t_r)
-    flow = film.superfluid_density * film.thickness * velocity[..., 1]                      # R v
+    if space.kind == 'outline':
+        terms, phase = _outline_terms, 1j
+        if np.any(velocity[..., 0]):
+            raise ValueError(f'{film.name}: on a vibrating solid only a flow around the axis of a round body is known')
+    elif space.kind == 'surface':
+        terms, phase = _surface_terms, 1.0
+        across = np.abs(np.einsum('mqc,mqc->mq', velocity, space.normals)).max(axis=1)
+        if (across > TANGENT_TOLERANCE * np.linalg.norm(velocity, axis=-1).max(axis=1)).any():
+            raise ValueError(f'{film.name}: the background flow leaves the surface: its velocity must be tangent to '
+                             'the film elements')
+    else:
+        raise ValueError(f'{film.name}: a flow over a vibrating solid is known on outlines and on surfaces in 3D only')
+    mass = film.superfluid_density * film.thickness                                         # R
     stretched, carried = np.empty((count, space.n_dofs)), np.empty((space.n_dofs, count))
-    moved, pushed = [], []               # U and Y_j with j H_ij = int U_i . Y_j dA, components (r, z, phi)
+    moved, pushed = [], []               # U_i and weighted Y_j: their product is int U_i . Y_j dA = phase H_ij
     for k in range(count):
-        u_r, u_z, u_phi = (space.values_at_quadrature(shapes[:, c, k]) for c in range(3))
-        slope_r, slope_z, slope_phi = (space.gradients_at_quadrature(shapes[:, c, k])[..., 0].real for c in range(3))
-        shear = slope_phi - (m * (tangent_r * u_r + tangent_z * u_z) + tangent_r * u_phi) / radius                  # q
-        stretch = tangent_r * slope_r + tangent_z * slope_z - (u_r + m * u_phi) / radius     # a - b
-        stretched[k] = (space.gradient_load(np.stack([flow * shear, np.zeros_like(flow)], axis=-1))
-                        - space.load(flow * m / radius * stretch))
-        carried[:, k] = space.load(mobile_flux[..., 1] * u_phi)
-        moved.append(np.stack([u_r, u_z, u_phi]))
-        pushed.append(space.weights * flow * np.stack([
-            tangent_r * shear + (m * u_r + u_phi) / radius, tangent_z * shear + m * u_z / radius,
-            stretch + (m * u_phi + u_r) / radius]))
+        along, around, crossed, motion, push = terms(space, shapes[:, :, k], mass, velocity, mobile_flux)
+        stretched[k] = space.gradient_load(along) - space.load(around)
+        carried[:, k] = space.load(crossed)
+        moved.append(motion)
+        pushed.append(push)
     moved, pushed = (np.reshape(entries, (count, -1)) for entries in (moved, pushed))
-    work = moved @ pushed.T
-    return WallFlow(1j * stretched, 1j * carried, -1j * (work + work.T))
+    work = np.conj(phase) * (moved @ pushed.T)
+    return WallFlow(phase * stretched, phase * carried, work - work.conj().T)
+
+
+def _outline_terms(space, shape, mass, velocity, mobile_flux) -> tuple:
+    """(vector and number whose gradient_load - load is G / j, w v0 . U / j, U and weights x Y (components, m, q)) of
+    one shape (n_dofs, 3)."""
+    m, radius, flow = space.azimuthal_order, space.radius, mass * velocity[..., 1]          # R v
+    tangent_r, tangent_z = -space.normals[..., 1], space.normals[..., 0]                    # n = (t_z, -t_r)
+    u_r, u_z, u_phi = (space.values_at_quadrature(shape[:, c]) for c in range(3))
+    slope_r, slope_z, slope_phi = (space.gradients_at_quadrature(shape[:, c])[..., 0].real for c in range(3))
+    shear = slope_phi - (m * (tangent_r * u_r + tangent_z * u_z) + tangent_r * u_phi) / radius                      # q
+    stretch = tangent_r * slope_r + tangent_z * slope_z - (u_r + m * u_phi) / radius         # a - b
+    return (np.stack([flow * shear, np.zeros_like(flow)], axis=-1), flow * m / radius * stretch,
+            mobile_flux[..., 1] * u_phi, np.stack([u_r, u_z, u_phi]), space.weights * flow * np.stack([
+                tangent_r * shear + (m * u_r + u_phi) / radius, tangent_z * shear + m * u_z / radius,
+                stretch + (m * u_phi + u_r) / radius]))
+
+
+def _surface_terms(space, shape, mass, velocity, mobile_flux) -> tuple:
+    """_outline_terms on faces in 3D, Cartesian and without the factor j; U at the dofs, Y as its loads (3, n_dofs)."""
+    values, slopes = surface_motion(space, shape)
+    forward = np.einsum('mqcd,mqd->mqc', slopes, velocity)                                   # J . v0
+    common = (np.trace(slopes, axis1=-2, axis2=-1)[..., None] * velocity
+              - np.einsum('mqcd,mqc->mqd', slopes, velocity))                                # (tr J) v0 - J^T . v0
+    tilted = np.einsum('mqc,mqc->mq', forward, space.normals)[..., None] * space.normals
+    push = np.stack([space.load(mass * (common + tilted)[..., c]) for c in range(3)])
+    return (mass[..., None] * (common - forward), 0.0, np.einsum('mqc,mqc->mq', mobile_flux, values), shape.T, push)
