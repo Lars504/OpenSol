@@ -39,14 +39,14 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/potential/: lines 1705-1797
 - open_sol/physics/semiconductor/: lines 1799-1871
 - open_sol/physics/species/: lines 1873-1882
-- open_sol/physics/superfluid/: lines 1884-1952
-- open_sol/quantum/: lines 1954-1966
-- open_sol/quantum_well/: lines 1968-1975
-- open_sol/rcwa/: lines 1977-1986
-- open_sol/solvers/: lines 1988-2010
-- open_sol/thin_film/: lines 2012-2018
-- open_sol/viz/: lines 2020-2038
-- open_sol/web/: lines 2040-2077
+- open_sol/physics/superfluid/: lines 1884-1953
+- open_sol/quantum/: lines 1955-1967
+- open_sol/quantum_well/: lines 1969-1976
+- open_sol/rcwa/: lines 1978-1987
+- open_sol/solvers/: lines 1989-2011
+- open_sol/thin_film/: lines 2013-2019
+- open_sol/viz/: lines 2021-2039
+- open_sol/web/: lines 2041-2078
 
 ## open_sol/
 
@@ -1925,7 +1925,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_filled.py`: Self-tests of filled_volume through the models: a plate with one hole full of helium as an outline and in 3D, the open and the filled state of one hole against their limits, refusals, and light that feels the helium in a hole.
 - `selftests_filling.py`: Self-tests of the film on bent walls and on the free surface of filled holes, on the film spaces (no model runs): the wall of a hole up to the thickness at which it fills, waves on it and around a sphere, curvature signs in both spaces, ...
 - `selftests_nonlinear.py`: Self-tests of superfluid films at finite wave heights: small waves in time, energy and volume, a simple wave, a solitary wave, the frequency shift of a strip against its closed form and against runs in time, and of a disk in two film types.
-- `selftests_optomechanics.py`: Self-tests of superfluid films with light: a coated sphere (shift by a uniform film, by the lowest wave, scattering into the counter-propagating partner, deformation by stored light), a laser-driven film wave in the quantum_noise study, ...
+- `selftests_optomechanics.py`: Self-tests of superfluid films with light: a coated sphere (shift by a uniform film, by the lowest wave, scattering into the counter-propagating partner, deformation by stored light), a laser-driven film wave in the quantum_noise study, a ...
 - `selftests_pinning.py`: Self-tests of vortex pinning on superfluid films: places of rest, critical flow, capture and the energy balance of pinning sites, release from holes and edges, vortices torn off by waves, rough surfaces, snapshots, marks of holes.
 - `selftests_surface.py`: Self-tests of the superfluid film on faces of 3D solids: waves around a sphere (curved ball mesh without gmsh, and the model path with it), a flat square against the closed form and the planar type, a held side, and which faces carry film; ...
 - `selftests_thermal.py`: Self-tests of the film temperature (thermal): standing waves of a strip against the 3 x 3 dispersion matrix with each loss alone and all together, their limits, the loss budget, the balances of a film driven by heat, and the features.
@@ -1934,6 +1934,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_volume.py`: Self-tests of superfluid helium that fills holes (volume.BulkPotential, LinearFilm.extend_potential): ripples of a well in (r, z) and of a box, a plug between two free surfaces with its driven, damped and turning forms, and a meniscus that ...
 - `selftests_vortices.py`: Self-tests of vortices and persistent currents on superfluid films: drift, energy and angular momentum against closed forms, a current around a hole, the splitting of waves on a disk (plane and outline), pairs in motion, refusals.
 - `selftests_wall_motion.py`: Self-tests of a superfluid film on a vibrating solid (wall_motion.py, coupling solid_superfluid_motion): bodies on springs that carry all their helium along, elastic spheres in (r, z) with a crossing of film and solid, their losses and ...
+- `sharp_edges.py`: What the mesh at sharp edges of the solid misses of the light's pull on a superfluid film: exponent of the field at an edge, its strength from the solved field, the missing part of the pull
 - `solver.py`: SuperfluidFilmBase: the solver every superfluid film type shares (static thickness, third-sound resonances, driven response, shown fields) over a FilmSpace, with the registration points through which features and topic modules extend it
 - `solver_flat.py`: Superfluid film solvers on flat surfaces: PlanarFilmPhysics (the drawing plane of a 2D model, triangles) and LineFilmPhysics (the line of a 1D model, uniform across; everything per metre across).
 - `solver_outline.py`: AxisymmetricFilmPhysics: the superfluid film on the outline of solids of revolution, drawn in the (r, z) plane on a triangle mesh, at one azimuthal order m.
