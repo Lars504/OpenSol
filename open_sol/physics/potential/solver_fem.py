@@ -70,9 +70,10 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, Ele
         self.material_schema = dict(self.spec.schema)
         self.slot_names = ((self.spec.slot, SEEBECK_SLOT, RESISTIVITY_CHANGE_SLOT, FLUX_DENSITY_SLOT)
                            if kind == 'currents' else (self.spec.slot, TEMPERATURE_RISE_SLOT))
-        # Seebeck (currents): the element-mean grad T of the SEEBECK_SLOT (float32 (d, n_elements) run backend, None
-        # until a heat_currents_seebeck transfer) and the host float64 (n_elements, d) sigma S grad T of the last solve
-        # (None: no Seebeck current), subtracted from sigma E in J and q_joule
+        # Seebeck (currents): grad T of the SEEBECK_SLOT (float32, run backend: element means (d, n_elements), or
+        # corner values (d + 1, d, n_elements); None until a heat_currents_seebeck transfer) and the host float64 sigma
+        # S grad T of the last solve, (n_elements, d) or (n_elements, d + 1, d) (None: no Seebeck current), subtracted
+        # from sigma E in J and q_joule
         self._temperature_gradient = None
         self._seebeck_flux = None
         # piezoresistivity (currents, coupling solid_currents_piezoresistive): Delta rho / rho0 of the
@@ -361,56 +362,75 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, Ele
 
     # --- Seebeck current (heat_currents_seebeck) ------------------------------
     def _inject_temperature_gradient(self, array) -> None:
-        """SEEBECK_SLOT: element-mean grad T [K/m], one (d, n_elements) array (d = len(_axes)) on this mesh; kept in
-        a float32 buffer, re-solved at the next step."""
+        """SEEBECK_SLOT: grad T [K/m] on this mesh, element means (d, n_elements) (d = len(_axes)) or its values at the
+        element corners (d + 1, d, n_elements); kept in a float32 buffer, re-solved at the next step."""
         xp = self.xp
         shape = (len(self._axes), self.domain.mesh.n_elements)
-        if tuple(array.shape) != shape:
+        if tuple(array.shape) not in (shape, (shape[0] + 1, *shape)):
             raise ValueError(f"{self.spec.label} '{self.name}': source '{SEEBECK_SLOT}' of shape {tuple(array.shape)}, "
-                             f'expected {shape} (grad T per axis and element, same mesh)')
-        if self._temperature_gradient is None:
-            self._temperature_gradient = xp.zeros(shape, dtype=DTYPE)
+                             f'expected {shape} (grad T per axis and element, same mesh) or {(shape[0] + 1, *shape)} '
+                             '(per element corner)')
+        if self._temperature_gradient is None or self._temperature_gradient.shape != array.shape:
+            self._temperature_gradient = xp.zeros(tuple(array.shape), dtype=DTYPE)
         xp.copyto(self._temperature_gradient, xp.asarray(array, dtype=DTYPE), casting='same_kind')
         self._source_dirty = True
 
     def _seebeck_load(self):
         """Full-numbering load -int sigma S grad T . grad v of the Seebeck current (sets _seebeck_flux = sigma S grad
-        T, host float64 (n_elements, d)); None without a temperature gradient or a seebeck array, or when S grad T is 0
-        everywhere. ValueError on non-finite values; NotImplementedError when it reaches an infinite-element layer."""
+        T, host float64, per element or per corner as the slot); None without a temperature gradient or a seebeck
+        array, or when S grad T is 0 everywhere. ValueError on non-finite values; NotImplementedError when it reaches
+        an infinite-element layer."""
         self._seebeck_flux = None
         materials = self.domain.materials
         if self._temperature_gradient is None or SEEBECK_ARRAY not in materials.property_names():
             return None
         seebeck = np.asarray(to_host(getattr(materials, SEEBECK_ARRAY)), dtype=np.float64).reshape(-1)
-        gradient = np.asarray(to_host(self._temperature_gradient), dtype=np.float64).T   # (n, d)
-        drive = seebeck[:, None] * gradient
+        gradient = np.moveaxis(np.asarray(to_host(self._temperature_gradient), dtype=np.float64), -1, 0)
+        drive = seebeck.reshape(-1, *(1,) * (gradient.ndim - 1)) * gradient   # (n, d) or (n, d + 1, d)
         if not np.isfinite(drive).all():
             raise ValueError(f"{self.spec.label} '{self.name}': the Seebeck drive S grad T is not finite (a diverging "
                              'thermoelectric loop or a non-finite seebeck / temperature)')
         if not drive.any():
             return None
-        flux = np.einsum('mcd,md->mc', self._tensor, drive)
+        flux = np.einsum('mcd,m...d->m...c', self._tensor, drive)
         if self.infinite is not None and flux[self.infinite.layer | self.infinite.outside].any():
             raise NotImplementedError(f"{self.spec.label} '{self.name}': a Seebeck current inside the infinite-element "
                                       'layer is not mapped (keep thermoelectric materials in the modelled region)')
         self._seebeck_flux = flux
         return -self.system.gradient_load(flux)
 
-    def seebeck_heat_flux(self, out=None):
-        """S J per element [W/(m^2 K)] of the last solve (J = sigma (E - S grad T), the Peltier heat flux over T),
-        float32 (d, n_elements) on the run backend, written into `out` when given; 0 without a seebeck array."""
+    def seebeck_heat_flux(self, out=None, corners=False):
+        """S J [W/(m^2 K)] of the last solve (J = sigma (E - S grad T), the Peltier heat flux over T), float32 on the
+        run backend: element means (d, n_elements), or with corners the values at the element corners (d + 1, d,
+        n_elements); written into `out` when given; 0 without a seebeck array."""
         xp = self.xp
         shape = (len(self._axes), self.domain.mesh.n_elements)
+        shape = (shape[0] + 1, *shape) if corners else shape
         if out is None:
             out = xp.zeros(shape, dtype=DTYPE)
         materials = self.domain.materials
         if SEEBECK_ARRAY not in materials.property_names():
             out[...] = 0.0
             return out
+        if corners:
+            seebeck = np.asarray(to_host(getattr(materials, SEEBECK_ARRAY)), dtype=np.float64).reshape(-1)
+            out[...] = xp.asarray(np.moveaxis(seebeck[:, None, None] * self._corner_flux(), 0, -1), dtype=DTYPE)
+            return out
         seebeck = xp.asarray(getattr(materials, SEEBECK_ARRAY))
         for axis_index, axis in enumerate(self._axes):
             xp.multiply(seebeck, self.fields[f'flux_{axis}'], out=out[axis_index])
         return out
+
+    def _corner_flux(self) -> np.ndarray:
+        """Host (n_elements, d + 1, d) J of the last solve at the element corners, 0 as the published flux where an
+        infinite-element layer has no physical field."""
+        flux = -np.einsum('mcd,mkd->mkc', self._tensor, self.system.corner_gradients())
+        for part, sign in ((self._seebeck_flux, -1.0), (None if self.motional is None else self.motional.flux, 1.0)):
+            if part is not None:
+                flux += sign * (part if part.ndim == 3 else part[:, None])
+        if self.infinite is not None:
+            flux[self.infinite.layer | self.infinite.outside] = 0.0
+        return flux
 
     # --- pyroelectricity (pyroelectric.py) -------------------------------------
     def add_temperature_change(self, mask, delta_T) -> None:
@@ -1122,6 +1142,13 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, Ele
         electric = -gradient
         flux = np.einsum('mcd,md->mc', self._tensor, electric)
         seebeck = self._seebeck_flux   # J = sigma E - sigma S grad T; J . E = the dissipation - sigma S grad T . E
+        seebeck_power = None           # sigma S grad T . E
+        if seebeck is not None and seebeck.ndim == 3:   # per corner: means of the drive as the load integrates it
+            seebeck, power = self.system.flux_integrals(seebeck)
+            safe = np.where(integrals['measure'] > 0.0, integrals['measure'], 1.0)
+            seebeck, seebeck_power = seebeck / safe[:, None], -power / safe
+        elif seebeck is not None:
+            seebeck_power = np.einsum('mc,mc->m', seebeck, electric)
         if seebeck is not None:
             flux = flux - seebeck
         motional = None if self.motional is None else self.motional.flux   # J = sigma (E + u x B)
@@ -1137,7 +1164,7 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, Ele
             measure = integrals['measure']
             density = np.where(measure > 0.0, integrals['dissipation'] / np.where(measure > 0.0, measure, 1.0), 0.0)
             if seebeck is not None:
-                density = density - np.where(measure > 0.0, np.einsum('mc,mc->m', seebeck, electric), 0.0)
+                density = density - np.where(measure > 0.0, seebeck_power, 0.0)
             terms = None if self.motional is None else self.motional.joule_terms(electric)
             if terms is not None:   # |J|^2 / sigma (J_z on triangles even without an in-plane motional current)
                 density = density + np.where(measure > 0.0, terms, 0.0)
@@ -1432,8 +1459,9 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
 
     def _driven_flux(self):
         """The part of J / D of the last solve that is not c E and entered it as int flux . grad v: -sigma S grad T,
-        sigma u x B, p dT; host (n_elements, 2), None without any."""
-        parts = [-self._seebeck_flux] if self._seebeck_flux is not None else []
+        sigma u x B, p dT; host (n_elements, 2), or (n_elements, 3, 2) at the element corners (a grad T given there);
+        None without any."""
+        parts = [-self._seebeck_flux] if self._seebeck_flux is not None else []   # never beside the other two
         if self.motional is not None and self.motional.flux is not None:
             parts.append(self.motional.flux)
         if self._pyroelectric_polarisation is not None:

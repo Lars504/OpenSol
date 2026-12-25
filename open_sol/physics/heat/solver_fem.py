@@ -26,8 +26,9 @@ from .solver import (ANCHOR_TEXT, CAPACITY_MATERIALS, PHASE_MAX_ITERATIONS, PHAS
                      radiation_unconverged)
 from .surface_law import SURFACE_LAW_SLOT, SurfaceLawTerm, surface_law_stream, surface_law_unconverged
 
-# Thermoelectric heat flux slot (currents_heat_peltier): S J per element [W/(m^2 K)], one float32 (d, n_elements) array
-# on the heat mesh; the Peltier heat flux is S T J with T the element-mean temperature of the last solve (lagged).
+# Thermoelectric heat flux slot (currents_heat_peltier): S J [W/(m^2 K)] on the heat mesh, one float32 array: element
+# means (d, n_elements), or from quadratic currents, whose J is linear in an element, its values at the element corners
+# (d + 1, d, n_elements); the Peltier heat flux is S T J with T of the last solve (lagged).
 THERMOELECTRIC_SLOT = 'thermoelectric_flux'
 PELTIER_COUPLING = 'currents_heat_peltier'   # the coupling type that fills it (coupling.definitions_thermoelectric)
 
@@ -80,8 +81,8 @@ class FEMHeatMixin:
         self._contact_layers = []
         self._interface = InterfaceTemperatures()   # where the laws were last evaluated
         self.contact_iterations = 0     # steady R(T) rounds of the contact layers solved (work counter)
-        # S J of the THERMOELECTRIC_SLOT (float32 (d, n_elements) run backend), None until a currents_heat_peltier
-        # transfer: the Peltier load int S T J . grad w, T of the values before the solve (lagged one solve)
+        # S J of the THERMOELECTRIC_SLOT (float32, run backend), None until a currents_heat_peltier transfer: the
+        # Peltier load int S T J . grad w, T of the values before the solve (lagged one solve)
         self._thermoelectric_flux = None
         self._surface_law = None            # surface_law.SurfaceLawTerm of a coupling (attach_surface_law)
         self.awaits_surface_law = False     # a coupling will attach one: the first step assembles, not finalize
@@ -253,22 +254,25 @@ class FEMHeatMixin:
         return int(self.domain.mesh.points.shape[1])
 
     def _inject_thermoelectric_flux(self, array) -> None:
-        """THERMOELECTRIC_SLOT: S J [W/(m^2 K)] per axis and element, one (d, n_elements) array on this mesh."""
+        """THERMOELECTRIC_SLOT: S J [W/(m^2 K)] per axis and element (d, n_elements), or per element corner (d + 1, d,
+        n_elements), on this mesh."""
         xp = self.xp
         shape = (self._axis_count(), self.domain.mesh.n_elements)
-        if tuple(array.shape) != shape:
+        if tuple(array.shape) not in (shape, (shape[0] + 1, *shape)):
             raise ValueError(f"heat '{self.name}': source '{THERMOELECTRIC_SLOT}' of shape {tuple(array.shape)}, "
-                             f'expected {shape} (S J per axis and element, same mesh)')
-        if self._thermoelectric_flux is None:
-            self._thermoelectric_flux = xp.zeros(shape, dtype=DTYPE)
+                             f'expected {shape} (S J per axis and element, same mesh) or {(shape[0] + 1, *shape)} '
+                             '(per element corner)')
+        if self._thermoelectric_flux is None or self._thermoelectric_flux.shape != array.shape:
+            self._thermoelectric_flux = xp.zeros(tuple(array.shape), dtype=DTYPE)
         xp.copyto(self._thermoelectric_flux, xp.asarray(array, dtype=DTYPE), casting='same_kind')
 
     def _thermoelectric_host(self):
-        """Host float64 (n_elements, d) S J of the slot; None without one or when it is 0 everywhere. ValueError on
-        non-finite values; NotImplementedError when it reaches an infinite-element layer."""
+        """Host float64 S J of the slot, (n_elements, d) or per corner (n_elements, d + 1, d); None without one or when
+        it is 0 everywhere. ValueError on non-finite values; NotImplementedError when it reaches an infinite-element
+        layer."""
         if self._thermoelectric_flux is None:
             return None
-        flux = np.asarray(to_host(self._thermoelectric_flux), dtype=np.float64).T
+        flux = np.moveaxis(np.asarray(to_host(self._thermoelectric_flux), dtype=np.float64), -1, 0)
         if not np.isfinite(flux).all():
             raise ValueError(f"heat '{self.name}': the thermoelectric flux S J is not finite (a diverging "
                              'thermoelectric loop)')
@@ -280,21 +284,31 @@ class FEMHeatMixin:
                                       'not mapped (keep thermoelectric materials in the modelled region)')
         return flux
 
-    def _thermoelectric_load(self, flux=None):
-        """Full-numbering Peltier load int S T_e J . grad w (T_e the element-mean absolute T of the current values,
-        exact on linear elements) on the last assembly; None without a thermoelectric flux."""
-        flux = self._thermoelectric_host() if flux is None else flux
+    def _thermoelectric_load(self):
+        """Full-numbering Peltier load int S T J . grad w (T the absolute T of the current values) on the last assembly;
+        None without a thermoelectric flux. Linear elements and S J per element: with the element mean of T, exact.
+        Else system.carried_load, which needs J only as its own solve balances it: S T J with one S then leaves T
+        alone, as in the equations."""
+        flux = self._thermoelectric_host()
         if flux is None:
             return None
+        if self.system.order > 1 or flux.ndim == 3:
+            return self.system.carried_load(flux, self.T0)
         mean_rise, _ = element_means(self.system.element_integrals())
         return self.system.gradient_load(flux * (self.T0 + mean_rise)[:, None])
 
-    def temperature_gradient(self, out=None):
-        """Element-mean grad T [K/m] of the last solution, float32 (d, n_elements) on the run backend (0 off the
-        solved elements), written into `out` when given (heat_currents_seebeck)."""
-        _, gradient = element_means(self.system.element_integrals())
+    def temperature_gradient(self, out=None, reader_order=None):
+        """grad T [K/m] of the last solution, float32 on the run backend (0 off the solved elements): element means (d,
+        n_elements); for a potential of `reader_order` that follows S grad T (heat_currents_seebeck) and quadratic T
+        its values at the element corners (d + 1, d, n_elements), or, for a linear one, of the linear interpolant of T.
+        Written into `out` when given."""
+        if reader_order is not None and self.system.order > 1:
+            gradient = (self.system.linear_gradients().T if reader_order == 1
+                        else np.moveaxis(self.system.corner_gradients(), 0, -1))
+        else:
+            gradient = element_means(self.system.element_integrals())[1].T
         xp = self.xp
-        value = xp.asarray(gradient.T, dtype=DTYPE)
+        value = xp.asarray(gradient, dtype=DTYPE)
         if out is None:
             return value.copy()
         xp.copyto(out, value)
@@ -304,8 +318,8 @@ class FEMHeatMixin:
         """(heat flow, Peltier heat) at the dofs of mesh facets `entities` (triangles: edges, tetrahedra: faces) of
         the last solve [W; planar triangles W/m; (r, z) the whole ring]: the heat flow is the reaction of their held
         (temperature) dofs, the heat entering the domain there (Peltier flux included; free dofs add ~0); the Peltier
-        heat is the sum over their dofs of int S T_e J . grad w + int S J . grad T_e w, the heat the thermoelectric
-        terms release there (> 0 released, < 0 absorbed: (S_1 - S_2) T J . n at a junction, exact on linear elements).
+        heat is the sum over their dofs of int S T J . grad w + int S J . grad T w, the heat the thermoelectric
+        terms release there (> 0 released, < 0 absorbed: (S_1 - S_2) T J . n at a junction, exact for a uniform J).
         Mirror images are the caller's."""
         system = self.system
         reaction_ids, full_ids = self._junction_dofs(np.asarray(entities, dtype=np.int64))
@@ -313,8 +327,12 @@ class FEMHeatMixin:
         peltier = 0.0
         flux = self._thermoelectric_host()
         if flux is not None and full_ids.size:
-            mean_rise, gradient = element_means(system.element_integrals())
-            load = system.gradient_load(flux * (self.T0 + mean_rise)[:, None], np.einsum('mc,mc->m', flux, gradient))
+            if system.order > 1 or flux.ndim == 3:
+                load = system.carried_load(flux, self.T0, released=True)
+            else:
+                mean_rise, gradient = element_means(system.element_integrals())
+                load = system.gradient_load(flux * (self.T0 + mean_rise)[:, None],
+                                            np.einsum('mc,mc->m', flux, gradient))
             peltier = float(load[full_ids].sum())
         scale = self.ring_angle if getattr(self, 'axisymmetric', False) else 1.0
         return float(flow) * scale, peltier * scale

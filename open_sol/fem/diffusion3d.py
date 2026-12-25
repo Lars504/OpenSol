@@ -468,12 +468,18 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         elements = np.zeros(self.mesh.n_elements, dtype=bool) if self.active is None else self.active
         return element_integrals_3d(self.full, self.values, elements=elements, tensor=tensor)
 
+    def _solved_map(self) -> tuple:
+        return self.full, self.values, np.flatnonzero(self.active), slice(None)
+
     def gradient_load(self, vector, density=None) -> np.ndarray:
         """(n_dofs,) load of int grad phi_i . g (+ int phi_i f) over the elements of the last assembly: g
         (n_elements, 3) and f (n_elements,) constant per element; the weak divergence of a P0 flux, as
-        solve(extra_load=) takes it (exact on the affine tetrahedra)."""
+        solve(extra_load=) takes it (exact on the affine tetrahedra). g (n_elements, 4, 3) (density None): linear
+        in each element, its values at the corners (corner_fields.flux_load)."""
         if self.active is None:
             raise RuntimeError(f'{self.label()}: assemble before gradient_load')
+        if np.ndim(vector) == 3 and density is None:
+            return self._corner_load(vector)
         vector = np.asarray(vector, dtype=np.float64)
         if vector.shape != (self.mesh.n_elements, 3):
             raise ValueError(f'{self.label()}: gradient load of shape {vector.shape}, expected '

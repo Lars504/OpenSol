@@ -64,8 +64,8 @@ rules".
 - Couplings that hand over values element by element on one mesh share `definitions.one_mesh_issues`. The superfluid
   ones keep checks of their own (`definitions_superfluid._pair_issues`, `definitions_superfluid_motion`): a new shared
   rule goes there too.
-- A (d, n_elements) slot (thermoelectric, piezoresistive, Hall) is same-mesh only: `mesh_transfer` stays None, because
-  `field_dofs` would take it for a P0 scalar.
+- A (d, n_elements) slot (thermoelectric: (d + 1, d, n_elements) between quadratic solutions; piezoresistive, Hall) is
+  same-mesh only: `mesh_transfer` stays None, because `field_dofs` would take it for a P0 scalar.
 - Hook couplings (`definitions_ale.py`, contact conduction, free carriers of two-photon absorption): the transform calls
   a method of the target and returns None. `writes()` still names one pseudo slot per hook, so that the one-writer rule
   holds. Nothing of theirs is relaxed or mixed.

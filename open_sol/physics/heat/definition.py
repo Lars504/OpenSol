@@ -1481,12 +1481,14 @@ _PELTIER_LOAD_ITEM = 'Peltier load per solve (thermoelectric slot)'
 
 
 def _peltier_memory(mesh, order):
-    """The thermoelectric slot (float32 S J per axis and element, run backend) and the host temporaries of the
-    Peltier load per solve (fem.diffusion.gradient_load_estimates)."""
+    """The thermoelectric slot (float32 S J per axis and element, on quadratic elements per corner; run backend) and the
+    host temporaries of the Peltier load per solve (fem.diffusion.gradient_load_estimates)."""
     axes = 3 if mesh.kind == TETRAHEDRON_MESH else 2
-    host, _ = gradient_load_estimates(mesh, order, 'Peltier load temporaries (host float64, per solve)')
+    host, _ = gradient_load_estimates(mesh, order, 'Peltier load temporaries (host float64, per solve)',
+                                      corner_passes=order - 1)
+    values = axes * (axes + 1 if order > 1 else 1)
     return MemoryEstimate.from_items(
-        ((f'thermoelectric slot S J ({axes} x float32)', axes * FLOAT32_BYTES * int(mesh.n_elements)),),
+        ((f'thermoelectric slot S J ({values} x float32)', values * FLOAT32_BYTES * int(mesh.n_elements)),),
         host_items=host)
 
 
@@ -1929,7 +1931,7 @@ def _time_estimate(settings_values, mesh, context):
                                dimensions=3 if mesh.kind == TETRAHEDRON_MESH else 2, held=held)
         items = [host]
         if _peltier_coupled(context):   # the Peltier load beside every solve (and the element means it reads)
-            _, ops = gradient_load_estimates(mesh, order, '')
+            _, ops = gradient_load_estimates(mesh, order, '', corner_passes=order - 1)
             items.append(TimeItem(_PELTIER_LOAD_ITEM, 'solve', rhs.count, rhs.count_kind, ops, limit=rhs.limit,
                                   per_step=rhs.per_step, counter=rhs.counter))
         return combine_time((estimate, TimeEstimate(tuple(items)), network or TimeEstimate()))
@@ -2513,8 +2515,8 @@ _FEATURES = (
                             'meshes only: <feature>_peltier_heat, the heat the thermoelectric terms of '
                             'currents_heat_peltier release at their dofs (> 0 released, < 0 absorbed; (S_1 - S_2) T '
                             'I at a junction crossed by the current I from material 1 to 2, -S T I where the current '
-                            'enters material S through an outer face; the sum over those dofs of int S T_e J . grad w '
-                            '+ int S J . grad T_e w, exact on linear elements for a uniform current), and '
+                            'enters material S through an outer face; the sum over those dofs of int S T J . grad w + '
+                            'int S J . grad T w, exact for a uniform current), and '
                             '<feature>_heat_flow, the heat entering the domain at the held (temperature) dofs among '
                             'them (the reaction, Peltier flux included; ~0 on free dofs): the cooling power at a held '
                             'cold face. W; planar 2D W/m of depth; axisymmetric the whole ring; x 2 per mirror plane '
@@ -2704,8 +2706,9 @@ HEAT_PHYSICS = PhysicsType(
                                                 'of the heating couplings (em_heat_joule, currents_heat_joule, '
                                                 'fluid_heat_convection, the magnetic and AC loss couplings, '
                                                 'solid_heat_inelastic_work, ...).'),
-                  THERMOELECTRIC_SLOT: ('W/(m^2 K)', 'S J per element, one (d, n_elements) array (triangles / '
-                                                     'tetrahedra only): the Peltier heat flux S T J enters as the '
+                  THERMOELECTRIC_SLOT: ('W/(m^2 K)', 'S J per element, one (d, n_elements) array, or at the '
+                                                     'element corners (d + 1, d, n_elements) (triangles / tetrahedra '
+                                                     'only): the Peltier heat flux S T J enters as the '
                                                      'load int S T J . grad w, T of the solve before (lagged). '
                                                      'Written by currents_heat_peltier; each transfer replaces '
                                                      'it.'),

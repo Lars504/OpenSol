@@ -7,8 +7,9 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from .elements import (REFERENCE_GRADIENTS, _inverse_2x2, curved_elements, edge_geometry, edge_reference_points,
-                       element_geometry, lagrange_basis, nedelec_basis, physical_gradients, piola_vectors)
+from .elements import (REFERENCE_GRADIENTS, _inverse_2x2, barycentric, curved_elements, edge_geometry,
+                       edge_reference_points, element_geometry, lagrange_basis, nedelec_basis, physical_gradients,
+                       piola_vectors)
 from .fixed_pattern import scatter_add
 from .quadrature import CURVED_DEGREE, gauss_line, triangle_rule
 
@@ -180,8 +181,9 @@ def add_edge_terms(eta_squared, sides, terms, compliance=None) -> None:
 @dataclass(frozen=True, eq=False)
 class CarriedFlux:
     """A flux s (u + offset) j that a source-free vector j carries besides -C grad u (Peltier heat S T J), as the solve
-    has it: the load int s (u + offset) j . grad v."""
-    vector: np.ndarray        # (n_elements, 2) s j
+    has it: the load int s (u + offset) j . grad v, on linear elements with j per element; else corner_fields.
+    carried_load, whose residual is the element mean of s j . grad u (it is in the source density too)."""
+    vector: np.ndarray        # s j: (n_elements, d) per element or (n_elements, d + 1, d) at the element corners
     coefficient: np.ndarray   # (n_elements,) s
     carriers: np.ndarray      # bool (n_elements,) j can flow here
     offset: float
@@ -194,9 +196,10 @@ def diffusion_indicator(system, tensor, source_density=None, load_flux=None, car
     div(C grad u), plus h_E / c_K int_E J^2 over its edges (1/2 per side of an interior edge), J = (C grad u . n) jump
     minus outline line sources; Neumann / Robin / insulated edges one-sided, Dirichlet and held edges none; c_K = the
     mean diagonal of C; r-weighted when axisymmetric. Point sources are not counted.
-    Every other term of the solve is passed in, else its flux jumps read as errors: load_flux g (n_elements, 2), the
-    load int g . grad v (C grad u - g instead of C grad u); carried, a CarriedFlux; convection b (n_elements, 2) of
-    b . grad u. No residual in an infinite-element layer and no jump on edges of _untested_edges."""
+    Every other term of the solve is passed in, else its flux jumps read as errors: load_flux g (n_elements, 2), or
+    at the element corners (n_elements, 3, 2), the load int g . grad v (C grad u - g instead of C grad u); carried, a
+    CarriedFlux; convection b (n_elements, 2) of b . grad u. No residual in an infinite-element layer and no jump on
+    edges of _untested_edges."""
     dofs = system.dofs
     if dofs is None or system.n_solves == 0:
         raise RuntimeError(f'{system.label()}: the error indicator needs a solve first')
@@ -217,15 +220,31 @@ def diffusion_indicator(system, tensor, source_density=None, load_flux=None, car
     density = (np.zeros(count) if source_density is None
                else np.broadcast_to(np.asarray(source_density, dtype=np.float64), (count,)))
     eta_squared = np.zeros(count)
-    if carried is not None:   # div(s (u + offset) j) = s j . grad u: div j = 0, a step of s is a jump
+    # div(s (u + offset) j) = s j . grad u: div j = 0, a step of s is a jump; uniform in an element: a convection
+    varying = None
+    if carried is not None and (dofs.order > 1 or carried.vector.ndim == 3):
+        varying = carried.vector
+    elif carried is not None:
         convection = carried.vector if convection is None else convection + carried.vector
-    _add_residuals(eta_squared, system, tensor, u, density, np.flatnonzero(free), compliance, load_flux, convection)
+    _add_residuals(eta_squared, system, tensor, u, density, np.flatnonzero(free), compliance, load_flux, convection,
+                   varying)
     _add_flux_jumps(eta_squared, system, tensor, u, free, held, compliance, load_flux, carried)
     return eta_squared
 
 
-def _add_residuals(eta_squared, system, tensor, u, density, elements, compliance, load_flux, convection) -> None:
-    """eta_squared += h_K^2 / c_K int_K R^2 (r dA axisymmetric) on the free elements."""
+def _linear_at(vector, chunk, corners) -> np.ndarray:
+    """(k, q, 2) values of a vector per element (n_elements, 2) or at its corners (n_elements, 3, 2) in the elements
+    `chunk` (k,) at points of corner weights (q, 3) or (k, q, 3)."""
+    values = vector[chunk]
+    if values.ndim == 2:
+        return np.broadcast_to(values[:, None], (len(chunk), corners.shape[-2], 2))
+    return np.einsum('...qn,...nc->...qc', corners, values)
+
+
+def _add_residuals(eta_squared, system, tensor, u, density, elements, compliance, load_flux, convection,
+                   carried=None) -> None:
+    """eta_squared += h_K^2 / c_K int_K R^2 (r dA axisymmetric) on the free elements; carried: the vector of a
+    CarriedFlux whose s j . grad u the solve takes as its element mean."""
     mesh, dofs = system.mesh, system.dofs
     curved = (curved_elements(mesh, elements) if system.geometry_order == 2
               else np.zeros(len(elements), dtype=bool))
@@ -235,6 +254,7 @@ def _add_residuals(eta_squared, system, tensor, u, density, elements, compliance
         chosen = elements[group]
         rule = triangle_rule(degree)
         basis, reference_gradients = lagrange_basis(dofs.order, rule.points)   # the shared rule: one basis
+        corners = barycentric(rule.points)
         for start in range(0, chosen.size, CHUNK_ITEMS):
             chunk = chosen[start:start + CHUNK_ITEMS]
             geometry = element_geometry(mesh, chunk, rule.points, dofs.geometry_order)   # values and weights alike
@@ -248,13 +268,20 @@ def _add_residuals(eta_squared, system, tensor, u, density, elements, compliance
                 residual = residual + _divergence_p2_curved(mesh, local, chunk, tensor, gradients, geometry.inverse)
             elif dofs.order == 2:
                 residual = residual + _divergence_p2(mesh, dofs, u, chunk, tensor)[:, None]
+            if load_flux is not None and load_flux.ndim == 3:   # div g, 0 for g per element
+                residual = residual - np.einsum('kqnc,knc->kq', physical_gradients(np.broadcast_to(
+                    REFERENCE_GRADIENTS, (len(rule.weights), 3, 2)), geometry.inverse), load_flux[chunk])
             if convection is not None:
                 residual = residual - np.einsum('kc,kqc->kq', convection[chunk], gradients)
+            if carried is not None:
+                measure = weights * geometry.points[..., 0] if system.axisymmetric else weights
+                heat = np.einsum('kqc,kqc,kq->k', _linear_at(carried, chunk, corners), gradients, measure)
+                residual = residual - (heat / measure.sum(axis=1))[:, None]
             if system.axisymmetric:
                 radius = geometry.points[..., 0]
                 flux_r = np.einsum('kc,kqc->kq', tensor[chunk, 0, :], gradients)
                 if load_flux is not None:
-                    flux_r = flux_r - load_flux[chunk, 0, None]
+                    flux_r = flux_r - _linear_at(load_flux, chunk, corners)[..., 0]
                 residual = residual + flux_r / np.where(radius > 0.0, radius, np.inf)
                 weights = weights * radius
             integral = np.sum(residual ** 2 * weights, axis=1)
@@ -367,15 +394,31 @@ def _source_free_edges(mesh, carried, axisymmetric) -> np.ndarray:
     nodes = mesh.triangles[known]
     corners = mesh.points[nodes]
     opposite = np.roll(corners, 1, axis=1) - np.roll(corners, -1, axis=1)   # 2 A grad(phi) = its quarter turn
-    vector = carried.vector[known] / carried.coefficient[known, None]
+    vector, radii = carried.vector[known], corners[..., 0]
+    weighted = axisymmetric
+    if vector.ndim == 3:   # linear in the element: the mean of j, or of r j
+        weighted = False
+        vector = (vector.mean(axis=1) if not axisymmetric else
+                  (radii.sum(axis=1)[:, None] * vector.sum(axis=1) + np.einsum('kn,knc->kc', radii, vector)) / 12.0)
+    vector = vector / carried.coefficient[known, None]
     load = 0.5 * (opposite[..., 1] * vector[:, None, 0] - opposite[..., 0] * vector[:, None, 1])
-    if axisymmetric:
-        load *= corners[..., 0].mean(axis=1)[:, None]
+    if weighted:
+        load *= radii.mean(axis=1)[:, None]
     balance, size = (np.bincount(nodes.ravel(), values.ravel(), minlength=mesh.n_points)
                      for values in (load, np.abs(load)))
     free = np.abs(balance) <= SOURCE_TOLERANCE * size
     free[mesh.triangles[carried.carriers & ~known]] = False
     return free[mesh.edges].any(axis=1)
+
+
+def _normal_part(sides, side, vector, rows=slice(None)) -> np.ndarray:
+    """(k, q) component along the normals (out of side 0) of a vector per element or at its corners, in the elements of
+    `side` of the rows (a missing side: invalid)."""
+    values = vector[np.maximum(sides.elements[rows, side], 0)]
+    if values.ndim == 2:
+        return np.einsum('kqc,kc->kq', sides.normals[rows], values)
+    corners = barycentric(sides.reference_points(side, None if isinstance(rows, slice) else rows))
+    return np.einsum('kqc,kqc->kq', sides.normals[rows], np.einsum('kqn,knc->kqc', corners, values))
 
 
 def _carried_jump(sides, carried, first, second, source_free) -> np.ndarray:
@@ -385,7 +428,7 @@ def _carried_jump(sides, carried, first, second, source_free) -> np.ndarray:
     elements = np.maximum(sides.elements, 0)
     present = sides.elements >= 0
     s = np.where(present, carried.coefficient[elements], 0.0)
-    flux = np.einsum('kqc,ksc->ksq', sides.normals, carried.vector[elements]) * present[..., None]
+    flux = np.stack([_normal_part(sides, side, carried.vector) for side in (0, 1)], axis=1) * present[..., None]
     known = s != 0.0
     normal = np.where(known[..., None], flux / np.where(known, s, 1.0)[..., None], 0.0)
     mean = normal.sum(axis=1) / np.maximum(known.sum(axis=1), 1)[:, None]
@@ -426,9 +469,9 @@ def _add_flux_jumps(eta_squared, system, tensor, u, free, held, compliance, load
             jump[rows] -= np.einsum('kqc,kcd,kqd->kq', sides.normals[rows], tensor[sides.elements[rows, 1]],
                                     other_gradients)
             if load_flux is not None:
-                jump[rows] += np.einsum('kqc,kc->kq', sides.normals[rows], load_flux[sides.elements[rows, 1]])
+                jump[rows] += _normal_part(sides, 1, load_flux, rows)
         if load_flux is not None:
-            jump -= np.einsum('kqc,kc->kq', sides.normals, load_flux[sides.elements[:, 0]])
+            jump -= _normal_part(sides, 0, load_flux)
         if carried is not None:
             second = np.zeros_like(values)
             if two_sided.any():

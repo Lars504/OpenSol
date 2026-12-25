@@ -64,7 +64,7 @@ OPTIONAL_POCKELS_SCHEMA = {**{name: (0.0, POCKELS_TENSOR_ARRAYS) for name in POC
 
 # Seebeck coefficient S [V/K] per element: an optional electric_currents MaterialGrid array allocated only by the
 # heat_currents_seebeck coupling (no trigger property: a material's S alone allocates nothing), read on element meshes
-# with the element-mean grad T of the 'temperature_gradient' slot: J = sigma (E - S grad T).
+# with the grad T of the 'temperature_gradient' slot: J = sigma (E - S grad T).
 SEEBECK_ARRAY = 'seebeck'
 SEEBECK_SLOT = 'temperature_gradient'
 SEEBECK_COUPLING = 'heat_currents_seebeck'   # the coupling filling the slot (coupling.definitions_thermoelectric)

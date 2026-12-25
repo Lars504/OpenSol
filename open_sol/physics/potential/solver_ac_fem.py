@@ -43,8 +43,8 @@ from ...fem.assembly3d import assemble_lagrange_stiffness_3d, rule_values_3d
 from ...fem.diffusion import ReducedSplit, layer_outer_surface, window_face_edges
 from ...fem.dofs import lagrange_dofs
 from ...fem.dofs3d import lagrange_dofs_3d
-from ...fem.elements import element_geometry, lagrange_basis
-from ...fem.elements3d import lagrange_basis_3d, tetrahedron_geometry
+from ...fem.elements import barycentric, element_geometry, lagrange_basis
+from ...fem.elements3d import barycentric_3d, lagrange_basis_3d, tetrahedron_geometry
 from ...fem.indicators import lagrange_at
 from ...fem.mesh3d import PLANE_TOLERANCE, sliver_warnings, window_faces
 from ...fem.mesher import MERGE_TOLERANCE
@@ -335,6 +335,7 @@ class ElementRuleCache:
                 weights = weights * geometry.points[..., 0]
             self.weights[start:start + chunk.size] = weights
             self.inverse[start:start + chunk.size] = geometry.inverse
+        self.corners = (barycentric_3d if dimensions == 3 else barycentric)(rule.points)   # (q, d + 1), linear fields
         self._basis = np.ascontiguousarray(np.asarray(basis).T)   # (n, q)
         n_local, q, d = basis.shape[-1], rule.weights.size, dimensions
         self._gradient_basis = np.ascontiguousarray(np.asarray(reference_gradients).transpose(1, 0, 2)).reshape(
