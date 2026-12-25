@@ -15,11 +15,11 @@ from profiler_diffusion_parts import (COMMON_PARTS, FEM_ASSEMBLY_PARTS, FEM_DIFF
 TENSOR_3D_PARTS = methods('open_sol.physics.magnetic.solver3d:MagneticPhysics3D', (
     'prepare', 'finalize', 'step', '_assemble', '_read_permeability', '_refresh_saturation', '_solve_saturated',
     '_saturated_log_permeability', '_update_corner_anchor', '_external_ring', '_solve_once', '_add_drive_rhs',
-    '_drive_terms', '_total_face_flows', '_write_current_density', '_write_potential_field', '_update_fields',
+    '_drive_terms', '_flow_totals', '_write_current_density', '_write_potential_field', '_update_fields',
     '_saturating_flux_magnitude', 'scalars', 'coil_results', 'field_energy',
 ), 'magnetostatics_3d tensor') + functions('open_sol.core.fv_diffusion_3d', (
     'face_drive_integrals_3d', 'face_drive_terms_3d', 'centre_gradient_3d', 'face_drive_divergence_3d',
-    'face_terms_at_centres_3d', 'face_flow_energy_3d',
+    'axis_centre_flux_3d', 'axis_face_flow_energy_3d',
 ), 'fv_diffusion_3d') + functions('open_sol.physics.magnetic.coils3d', (
     'coil_drive_per_ampere', 'coil_edge_drive_per_ampere',
 ), 'coils3d') + (

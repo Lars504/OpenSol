@@ -16,8 +16,6 @@ structure_conventions.md.
 - Tried and dropped: a background poller of memGetInfo made runs 6-30x slower and showed nothing more.
 
 ## gpu_selftests.py
-- Not ported to the api package: `import_api` still expects one file open_sol/api.py, and the script reads and patches
-  private names on the facade that now live in `api.selftest_runner` and others. It raises at the start.
 - One script runs both sides of a comparison: it imports open_sol from the checkout it is given. The base checkout is a
   second worktree run from its own folder, since the editable install points at the main clone.
 - It leaves out the cpu runs of mixed cases, so their checks may fail: only the vram records matter.

@@ -1,6 +1,7 @@
 """Run the GPU runs of the selftest cases and examples of a checkout (cpu runs skipped) for compare_vram_reports.py:
 light (default) the heaviest-measured few per selftests module / example folder, --heavy every GPU case and example.
-Run: python gpu_selftests.py <checkout folder> [--heavy] [--pick-from <heavy run's report folder>] [--out DIR]"""
+Run: python gpu_selftests.py <checkout folder> [--heavy] [--pick-from <heavy run's report folder>] [--out DIR]
+Both checkouts need open_sol/api/selftest_runner.py: older ones, with open_sol/api.py as one file, are not supported."""
 import argparse
 import functools
 import importlib
@@ -14,28 +15,29 @@ SELECTION_FILE = Path(__file__).resolve().parent / 'out' / 'gpu_light_selection.
 EXAMPLE_PREFIX = 'example '
 
 
-def import_api(checkout):
-    """open_sol.api imported from `checkout` (raises when another open_sol, e.g. the editable install, wins)."""
+def import_runner(checkout):
+    """open_sol.api.selftest_runner imported from `checkout` (raises when another open_sol, e.g. the editable install,
+    wins): the module that looks up the names used and patched here, the api facade only re-exports some."""
     sys.path.insert(0, str(checkout))
-    api = importlib.import_module('open_sol.api')
-    imported_checkout = Path(api.__file__).resolve().parent.parent   # open_sol/api.py -> repository folder
+    runner = importlib.import_module('open_sol.api.selftest_runner')
+    imported_checkout = Path(runner.__file__).resolve().parents[2]   # open_sol/api/selftest_runner.py -> repository
     if imported_checkout != checkout:
         raise ImportError(f'open_sol imported from {imported_checkout}, not from {checkout}')
-    return api
+    return runner
 
 
-def gpu_case_names(api, registry):
+def gpu_case_names(runner, registry):
     """Registered cases with at least one model run (own or variant) on the gpu; direct-check cases have no vram."""
-    return [case.name for case in registry.selftests() if api._case_estimate_specs(case, ('gpu',), registry)]
+    return [case.name for case in registry.selftests() if runner._case_estimate_specs(case, ('gpu',), registry)]
 
 
-def gpu_example_names(api):
+def gpu_example_names(runner):
     """Selftest examples (with an analytic comparison) whose run resolves to the gpu backend."""
     names = []
-    for path in api._selected_example_paths(None):
-        spec = api.load_model(path)   # an unloadable example raises here: fix it before comparing
-        if api.has_analytic_comparison(spec) and api.solver_backend(spec) == 'gpu':
-            names.append(path.relative_to(api.EXAMPLES_DIR).as_posix())
+    for path in runner._selected_example_paths(None):
+        spec = runner.load_model(path)   # an unloadable example raises here: fix it before comparing
+        if runner.has_analytic_comparison(spec) and runner.solver_backend(spec) == 'gpu':
+            names.append(path.relative_to(runner.EXAMPLES_DIR).as_posix())
     return names
 
 
@@ -49,7 +51,7 @@ def case_module(case):
 
 def measured_peaks(report_dir):
     """({case name: peak bytes}, {example path: peak bytes}) over the runs of a report folder (largest measured part)."""
-    from compare_vram_reports import measured_runs, peak_part   # after import_api: it imports no open_sol
+    from compare_vram_reports import measured_runs, peak_part   # after import_runner: it imports no open_sol
     case_peaks, example_peaks = defaultdict(int), defaultdict(int)
     for key, entry in measured_runs(report_dir).items():
         peak = peak_part(entry)[1] or 0
@@ -72,7 +74,7 @@ def heaviest_per_group(peaks, group_of, per_group):
     return [name for group in sorted(groups) for _, name in sorted(groups[group], reverse=True)[:per_group]]
 
 
-def build_selection(api, registry, report_dir, per_group):
+def build_selection(runner, registry, report_dir, per_group):
     """Light selection from a heavy run's reports -> SELECTION_FILE: per selftests module / example folder the
     heaviest `per_group` cases / examples by measured peak."""
     case_peaks, example_peaks = measured_peaks(report_dir)
@@ -87,16 +89,16 @@ def build_selection(api, registry, report_dir, per_group):
     return selection
 
 
-def light_names(api, registry, args):
+def light_names(runner, registry, args):
     """(case names, example paths) of the light selection that exist in this checkout (dropped ones printed)."""
     if args.pick_from:
-        selection = build_selection(api, registry, Path(args.pick_from).resolve(), args.per_group)
+        selection = build_selection(runner, registry, Path(args.pick_from).resolve(), args.per_group)
     elif SELECTION_FILE.exists():
         selection = json.loads(SELECTION_FILE.read_text(encoding='utf-8'))
     else:
         raise FileNotFoundError(f'no {SELECTION_FILE}: pass --pick-from <report folder of a --heavy run> once')
-    gpu_cases = set(gpu_case_names(api, registry))
-    gpu_examples = set([] if args.no_examples else gpu_example_names(api))
+    gpu_cases = set(gpu_case_names(runner, registry))
+    gpu_examples = set([] if args.no_examples else gpu_example_names(runner))
     case_names = [name for name in selection['cases'] if name in gpu_cases]
     example_names = [path for path in selection['examples'] if path in gpu_examples]
     dropped = sorted(set(selection['cases']) - gpu_cases) + (
@@ -129,24 +131,24 @@ def main():
     checkout = Path(args.checkout).resolve()
     default_out = 'selftest_gpu_out' if args.heavy else 'selftest_gpu_light_out'   # *_out/ is gitignored
     out_dir = Path(args.out).resolve() if args.out else checkout / default_out
-    api = import_api(checkout)
-    if 'gpu' not in api._available_backends():
+    runner = import_runner(checkout)
+    if 'gpu' not in runner._available_backends():
         raise RuntimeError('no usable GPU (cupy and a CUDA device)')
-    api._available_backends = lambda: ('gpu',)   # cpu runs of mixed cases are skipped (their checks may then fail)
-    registry = api.get_registry()
+    runner._available_backends = lambda: ('gpu',)   # cpu runs of mixed cases are skipped (their checks may then fail)
+    registry = runner.get_registry()
     if args.heavy:
-        case_names = gpu_case_names(api, registry)
-        example_names = [] if args.no_examples else gpu_example_names(api)
+        case_names = gpu_case_names(runner, registry)
+        example_names = [] if args.no_examples else gpu_example_names(runner)
     else:
-        case_names, example_names = light_names(api, registry, args)
+        case_names, example_names = light_names(runner, registry, args)
     print(f"{checkout} ({'heavy' if args.heavy else 'light'}): {len(case_names)} gpu cases, {len(example_names)} gpu "
           f"examples -> {out_dir}", flush=True)
     start = time.perf_counter()
     # named runs never reuse cached records, so both checkouts measure fresh runs
     if case_names:
-        api.selftest(out_dir=out_dir, names=case_names, progress=print_progress)
+        runner.selftest(out_dir=out_dir, names=case_names, progress=print_progress)
     if example_names:
-        api.selftest_examples(out_dir=out_dir, names=example_names, progress=print_progress)
+        runner.selftest_examples(out_dir=out_dir, names=example_names, progress=print_progress)
     print(f'done in {time.perf_counter() - start:.0f} s; reports in {out_dir}')
 
 
