@@ -59,8 +59,8 @@ ADAPTATION_METHOD_LABELS = {'adaptive': 'Adaptive: refine where the estimated er
                             'uniform': 'Uniform: refine everywhere (a mesh-convergence check)'}
 ADAPTATION_ROWS = {
     'method': ('Method', 'How each refinement level makes the meshes finer.\n\n'
-                         '- Adaptive: an error estimate of the solution marks where cells or triangles are made '
-                         'smaller; elsewhere they stay as they are.\n'
+                         '- Adaptive: an error estimate of the solution marks where cells, triangles or '
+                         'tetrahedra are made smaller; elsewhere they stay as they are.\n'
                          '- Uniform: every cell size shrinks by the same factor, which shows how the result converges '
                          'as the whole mesh gets finer.'),
     'target': ('Stop on derived value', 'Derived value watched from level to level: the refinement stops when it '

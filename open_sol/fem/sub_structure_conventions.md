@@ -166,7 +166,7 @@ Conditions and assembly:
 - `face_flux(face)` counts only the dofs its condition won, `inward_flux(edges, condition)` every dof of the edges.
 - `add_fixed_dofs` / `set_fixed_dofs` take FULL-mesh ids. A set takes a new sequence and wins shared dofs.
 - `gradient_load` works on the elements of the LAST assembly and knows no infinite-element stretch: callers refuse
-  fluxes in the layer.
+  fluxes in the layer. A flux per element or, on quadratic elements, at the element corners (`corner_fields.py`).
 - `extra_operator` must have zero row sums, since it anchors nothing. When it is nonsymmetric, the owner clears
   symmetric_known / positive_definite and uses a general LU.
 - `set_unsymmetric(flag)` comes before the assembly (Hall conductivity). The estimators and the solve method take
@@ -193,7 +193,8 @@ Diffusion systems on a moving mesh (`set_mesh_displacement` -> `set_geometry(vie
   `reference_full` keeps the shell locations.
 - What is cached per dof map or as a KeptTerms entry follows the geometry. What is cached on the system must be dropped
   in `set_geometry`.
-- Error indicators and probes stay on the reference geometry.
+- Probes and the 2D error indicators stay on the reference geometry; on tetrahedra the scalar one follows the mesh of
+  the solve.
 
 Estimates and solve method:
 - Entries per row come from `lagrange_entries_per_dof`, never a constant. Times take `fem_time_system` (real unknowns),
@@ -221,8 +222,11 @@ Estimates and solve method:
 ## Error indicators (`indicators.py`, `indicators3d.py`)
 - `edge_sides`, `add_edge_terms`, `lagrange_at` and `nedelec_at` are shared by em, magnetic, membrane and the solids: a
   change of side, normal or edge sign touches all of them.
-- `diffusion_indicator` knows c grad u, the volume source and the conditions of the system. A new load, flux, tie or
-  boundary block of heat / potential joins its arguments or `_untested_edges`, else its flux jump reads as an error.
+- `diffusion_indicator` serves triangles and tetrahedra: the physics in it is written once on facets, what differs
+  (rules, maps, hat functions) sits in `TriangleView` and `indicators3d.TetrahedronView`.
+- It knows c grad u, the volume source and the conditions of the system. A new load, flux, tie or boundary block of heat
+  / potential joins its arguments or `_untested_facets`, else its flux jump reads as an error.
+- Magnetostatics, moisture and migration on tetrahedra have no `error_indicator`.
 - Where dofs are doubled (interface layers, cracks) use `split_sides(sides, cut)`, else the jump between the two bodies
   counts as an error.
 

@@ -414,8 +414,9 @@ _SLOT_DOCS = {   # coupled source slot: (unit, meaning)
                           'replaces it.'),
     'electrostatics': ('C/m^3', 'Field rho_free, added to rho_free_ext of the features; each transfer replaces it.'),
 }
-_SEEBECK_SLOT_DOC = {SEEBECK_SLOT: ('K/m', 'Element-mean grad T, one (d, n_elements) array (triangles / tetrahedra '
-                                           'only); with the material seebeck it adds the Seebeck current -sigma_dc S '
+_SEEBECK_SLOT_DOC = {SEEBECK_SLOT: ('K/m', 'grad T per element, one (d, n_elements) array, or at the element '
+                                           'corners (d + 1, d, n_elements) (triangles / tetrahedra only); with the '
+                                           'material seebeck it adds the Seebeck current -sigma_dc S '
                                            'grad T. Written by heat_currents_seebeck; each transfer replaces it.')}
 _PIEZORESISTIVE_SLOT_DOC = {RESISTIVITY_CHANGE_SLOT: (
     '1', 'Relative resistivity change Delta rho_ij / rho0 per element, one (6, n_elements) array in Voigt order xx, '
@@ -1334,12 +1335,15 @@ def piezoresistive_memory(mesh):
 
 
 def _seebeck_memory(mesh, order):
-    """The temperature_gradient slot and the seebeck array (float32 per axis / per element, run backend) and the host
-    temporaries of the Seebeck load per solve (fem.diffusion.gradient_load_estimates)."""
+    """The temperature_gradient slot and the seebeck array (float32 per axis / per element, quadratic elements: per
+    corner; run backend) and the host temporaries of the Seebeck load per solve
+    (fem.diffusion.gradient_load_estimates)."""
     axes = 3 if mesh.kind == TETRAHEDRON_MESH else 2
-    host, _ = gradient_load_estimates(mesh, order, 'Seebeck load temporaries (host float64, per solve)')
+    host, _ = gradient_load_estimates(mesh, order, 'Seebeck load temporaries (host float64, per solve)',
+                                      corner_passes=order - 1)
+    values = axes * (axes + 1 if order > 1 else 1)
     return MemoryEstimate.from_items(
-        ((f'temperature_gradient slot ({axes} x float32) and seebeck array', (axes + 1) * FLOAT32_BYTES
+        ((f'temperature_gradient slot ({values} x float32) and seebeck array', (values + 1) * FLOAT32_BYTES
           * int(mesh.n_elements)),),
         host_items=host)
 
@@ -1750,7 +1754,8 @@ def _make_time_estimate(kind):
             stencil = 7 if dimensions == 3 else 5
             if _seebeck_coupled(context):   # the Seebeck load beside every solve
                 rhs = next(item for item in linear.items if item.label == te.DIFFUSION_RHS_ITEM)
-                _, ops = gradient_load_estimates(mesh, element_order(settings_values), '')
+                order = element_order(settings_values)   # quadratic: once for the load, once for J and q_joule
+                _, ops = gradient_load_estimates(mesh, order, '', corner_passes=2 * (order - 1))
                 linear = te.combine((linear, te.TimeEstimate((te.TimeItem(
                     _SEEBECK_LOAD_ITEM, 'solve', rhs.count, rhs.count_kind, ops, limit=rhs.limit,
                     per_step=rhs.per_step, counter=rhs.counter),))))

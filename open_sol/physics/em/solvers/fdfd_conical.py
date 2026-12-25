@@ -235,9 +235,8 @@ class ConicalPhysics(HostFDFDBase, PhysicsSolver):
         carrying `current` [A] (integral of J over the cell), phasor e^{j phase} (phase in degrees, FDTD sign)."""
         ix, iy = window_cell(self.domain, x, y, 'Point source')
         phasor = float(current) * cmath.exp(1j * math.radians(float(phase)))
-        source = ConicalCurrent(point_current_terms(self._cell_widths, self.boundary_config, ix, iy,
-                                                    _component(component), phasor))
-        return self._add_source(source)
+        return self._add_source(ConicalPointCurrent(ix, iy, point_current_terms(
+            self._cell_widths, self.boundary_config, ix, iy, _component(component), phasor)))
 
     def add_line_source(self, axis, position, span, component='z', amplitude=1.0, phase=0.0):
         """Sheet of surface current K = amplitude [A/m] along `component` on an axis-aligned line (axis 'x': along x at
@@ -265,7 +264,7 @@ class ConicalPhysics(HostFDFDBase, PhysicsSolver):
                 face = i if axis == 'x' else j
                 position = edges[face + 1] - (edges[-1] if face > cell else 0.0)
                 terms.append((name, i, j, density * cmath.exp(-1j * float(wavenumber) * position)))
-        return self._add_source(ConicalCurrent(terms))
+        return self._add_source(ConicalLineCurrent(axis, line_cell, along_cells, terms))
 
     def _line_cells(self, axis, position, span, label):
         """(line cell across the line, [start, stop) cells along it) of a line source (placement.port_cells, a span end
@@ -319,6 +318,22 @@ class ConicalCurrent:
 
     def __init__(self, terms):
         self.terms = list(terms)
+
+
+class ConicalPointCurrent(ConicalCurrent):
+    """The ConicalCurrent of a point source in cell (ix, iy)."""
+
+    def __init__(self, ix, iy, terms):
+        super().__init__(terms)
+        self.ix, self.iy = int(ix), int(iy)
+
+
+class ConicalLineCurrent(ConicalCurrent):
+    """The ConicalCurrent of a line source along `axis` in line cell `position` over the half-open cell range `span`."""
+
+    def __init__(self, axis, position, span, terms):
+        super().__init__(terms)
+        self.axis, self.position, self.span = axis, int(position), (int(span[0]), int(span[1]))
 
 
 class ConicalFluxMonitor:
