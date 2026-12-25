@@ -26,6 +26,12 @@ state, no changelog.
   result, sweep / sector result) that fails is an {'error'} entry plus one warning line, the status unchanged; a
   result the study does not solve for (`ResultNotSolved`) has no entry (one info line), so readers of summary
   'results' take a missing key; a GPU OOM there re-raises (a post-run failure), never an error entry.
+- Every error a `Results` reader raises because something is not there ends with `Results._outcome_text()` (why the run
+  did not complete; '' when it did), never a text of its own. `_left_out` holds why a built result is missing:
+  `result_names()` is the built results without it, so live, closed and loaded lists agree. Solvers start from zeros
+  (or T0), not NaN: a live read calls `_check_solved(physics)` first, which refuses a physics the ended run never
+  solved (`runner.tick` 0, not in `runner.solved`, primary field one single number); a starting state that varies in
+  space (contact potentials) passes with the RuntimeWarning of a failed study.
 - A live Results holds its session (GPU memory) until `close()` / `with`. `r = run(...)` in a loop builds next to the
   old session: `run` warns (log + RuntimeWarning) while earlier Results are live, and a close skips its leak check
   while a later-built Results is live.

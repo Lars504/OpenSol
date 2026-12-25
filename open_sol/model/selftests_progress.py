@@ -2,7 +2,8 @@
 RunControl.checkpoint (also when cancelled while paused), a paused transient run's Progress wall times and rates
 count running time only while summary wall_time stays the wall clock, and app_state.run_status takes the paused
 time off a sweep's time remaining; registered by study.register. Warnings of
-computed results reach the run log once (study.tell_result_warnings)."""
+computed results reach the run log once (study.tell_result_warnings), and what a run that ended early or a study
+without some result gives to the readers of api.Results."""
 import threading
 import time
 
@@ -175,7 +176,69 @@ def _check_result_warnings(_results_by_name):
     return checks.result()
 
 
+def _raised(read, *arguments):
+    """(exception class name, text) of read(*arguments), ('', '') when it returns."""
+    try:
+        read(*arguments)
+    except Exception as exc:   # noqa: BLE001 - whatever it raises is compared
+        return type(exc).__name__, str(exc)
+    return '', ''
+
+
+def _check_ended_runs(_results_by_name):
+    """A film that no wave can cross fails in its study; the same film without vortices is stopped before its solve,
+    then completes with a result that an eigenfrequency study does not give."""
+    import tempfile
+    from pathlib import Path
+
+    from .. import api
+    from .spec import FeatureSpec
+    checks = SubChecks()
+
+    def film(name, type_name, **params):
+        spec = api.template('superfluid_silica_disk')
+        spec.meshes[0].dx, spec.study.settings['n_resonances'] = 5e-6, 1   # no value is compared
+        spec.physics[0].features.append(FeatureSpec(name, type_name, params=params))
+        return spec
+
+    def compare(label, results, expected, wanted):
+        texts = [_raised(results.field, 'film_eta_re'), _raised(results.result, 'film.modes'),
+                 _raised(results.figure, 'film.film_eta_re', Path(folder) / 'figure.png')]
+        checks.add(label, results.result_names() == [] and all(name in expected and wanted in text
+                                                               for name, text in texts), texts)
+    with tempfile.TemporaryDirectory() as folder:
+        for label, spec, limit, wanted in (
+                ('failed', film('swirl', 'vortex', positions=[[22e-6, 22e-6]], quantum_number=10000), None,
+                 "the run failed: ValueError: superfluid film 'film': the vortices"),
+                ('stopped', film('history', 'energy_history'), 1e-9, 'the run ended timeout: stopped after')):
+            with api.run(spec, out_dir=folder, backend='cpu', max_wall_time=limit) as results:
+                compare(f'{label}_live', results, ('ResultNotSolved',), wanted)
+            compare(f'{label}_closed', results, ('KeyError',), wanted)
+            compare(f'{label}_loaded', api.Results.load(folder), ('KeyError',), wanted)
+        with api.run(spec, out_dir=folder, backend='cpu', snapshots=False) as results:
+            names = results.result_names()
+            kinds = [results.result(name)['kind'] for name in names]
+        loaded = api.Results.load(folder)
+        checks.add('names_agree', kinds and names == results.result_names() == loaded.result_names()
+                   and 'film.history' not in names, {'live': names, 'loaded': loaded.result_names()})
+        checks.add('reason_kept', 'time_dependent' in _raised(loaded.result, 'film.history')[1])
+    return checks.result()
+
+
 PROGRESS_SELFTEST_CASES = (
+    SelfTestCase(
+        name='ended_runs',
+        label='Results of runs that failed or were stopped',
+        description='CPU, inside the check: the superfluid_silica_disk template with a vortex of 10000 quanta (its '
+                    'eigenfrequency study refuses such a flow), and stopped by max_wall_time before its solve: '
+                    'field(), result() and figure() of the live, closed and loaded Results raise with the cause (no '
+                    'field of zeros), and no result is listed. Completed with an energy_history, which only a '
+                    'time_dependent study gives: result_names() is the same list live, closed and loaded, each entry '
+                    'readable. error = number of failed sub-checks, tolerance 0.',
+        specs=no_runs,
+        check=_check_ended_runs,
+        backends=('cpu',),
+        max_wall_time=60.0),
     SelfTestCase(
         name='result_warnings',
         label='Run log: warnings of computed results',

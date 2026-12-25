@@ -3082,6 +3082,7 @@ def _gauss_seidel_sweep(runner, order, schedule, before_step=None):
         if before_step is not None:
             before_step(name)
         runner.physics[name].step(0.0, math.inf)
+        runner.solved.add(name)
         for coupling in schedule[index]:
             coupling.apply_now(runner.physics)
 
