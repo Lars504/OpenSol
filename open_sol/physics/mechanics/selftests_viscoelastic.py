@@ -9,8 +9,8 @@ import math
 import numpy as np
 
 from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
-from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, SelfTestCase,
-                             SelfTestVariant)
+from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY,
+                             TIME_DEPENDENT_STUDY, SelfTestCase, SelfTestVariant)
 from ...model.selftest_helpers import (SubChecks, available_host_direct, cpu_defaults, float32_value,
                                        max_relative_error, scaled_worst_result)
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
@@ -270,7 +270,7 @@ def _rule_spec(properties, settings=None, study=FREQUENCY_RESPONSE_STUDY, kind=T
 
 
 def _rule_cases():
-    """{name: (spec, level or None (no error), phrase)} of the rules."""
+    """{name: (spec, level, None (no error) or 'no warning' (no error, no warning with it), phrase)} of the rules."""
     strips = [_rectangle(f'strip_{index}', index * _RULE_SIZE / 33.0, 0.0, (index + 1) * _RULE_SIZE / 33.0,
                          _RULE_SIZE) for index in range(33)]
     many = [MaterialSpec(f'gel_{index}', properties={**_GEL, 'viscosity': 1e-3 * (index + 1)},
@@ -317,6 +317,14 @@ def _rule_cases():
             'void for'),
         'V16 viscosity outside frequency_response': (_rule_spec(_GEL_VISCOUS, study=STATIONARY_STUDY), 'warning',
                                                      'ignored by the'),
+        'V16 viscosity, quasi-static in time': (_rule_spec(_GEL_VISCOUS, study=TIME_DEPENDENT_STUDY), 'warning',
+                                                'ignored by the'),
+        'V16 viscosity is a dashpot with newmark': (_rule_spec(_GEL_VISCOUS, {'time_integration': 'newmark'},
+                                                               study=TIME_DEPENDENT_STUDY), 'no warning',
+                                                    'ignored by the'),
+        'V16 branches with newmark': (_rule_spec({**_GEL, 'shear_relaxation_modulus_1': 1e5,
+                                                  'shear_relaxation_time_1': 1e-3}, {'time_integration': 'newmark'},
+                                                 study=TIME_DEPENDENT_STUDY), 'error', 'sets relaxation branches'),
         'V17 liquid in a static study': (_rule_spec({'rho': 1000.0, 'shear_modulus': 0.0, 'bulk_modulus': 1e9},
                                                     study=STATIONARY_STUDY), 'error',
                                       'a liquid has no static stiffness'),
@@ -415,6 +423,10 @@ def _check_rules(_):
         issues = validate(spec)
         if level is None:
             found = [issue.message for issue in issues if issue.level == 'error']
+            checks.add(name, not found, found=found[:2])
+        elif level == 'no warning':   # neither an error nor a warning with the phrase
+            found = [issue.message for issue in issues
+                     if issue.level == 'error' or issue.level == 'warning' and phrase in issue.message]
             checks.add(name, not found, found=found[:2])
         else:
             found = [issue.message for issue in issues if issue.level == level and phrase in issue.message]
@@ -986,7 +998,8 @@ VISCOELASTIC_CASES = (
                      'stress_stiffening, a PML; reduced sweeps with frequency-dependent moduli and with an '
                      'incompressible material at azimuthal_order 1; one route per material, c_ij with a viscosity, '
                      'branches without times, bulk parts without a bulk modulus, a liquid in the displacement '
-                     'formulation and in a static study, library water void, ignored viscosities, tensor meshes, '
+                     'formulation and in a static study, library water void, viscosities ignored by a stationary '
+                     'and a quasi-static study but not by newmark, which refuses the branches, tensor meshes, '
                      'laminar_flow sharing the viscosity, more than 32 parameter groups, the nearly incompressible '
                      'info) must report its severity and key phrase, two valid models none; and the enclosed-volume '
                      'check on the solid_fem_patch mesh (P2, every boundary dof held, one liquid group): one gauge, a '

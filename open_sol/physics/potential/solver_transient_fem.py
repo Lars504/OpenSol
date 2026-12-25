@@ -104,8 +104,8 @@ material change of the ferro arrays (or of the hysteretic element set) during th
 
 Heat port (currents_transient_heat_joule): enable_loss_window() makes every accepted sub-step add dt x the element means
 of the loss density (J_cond . E = sigma |grad phi|^2 (minus the Seebeck part, below) plus the poles' dielectric and Drude
-losses; 0 in the infinite-element layer; contact-layer film losses are surface terms and not included);
-take_loss_power(out) writes the mean since the previous call and restarts the window.
+losses; 0 in the infinite-element layer) plus the losses of contact-layer films and current shells in the elements
+beside them; take_loss_power(out) writes the mean since the previous call and restarts the window.
 
 Thermoelectric ports (coupling.definitions_thermoelectric; weak forms there): the 'temperature_gradient' slot
 (heat_currents_seebeck: heat's element-mean grad T, kept on the host) times the seebeck array gives the Seebeck load

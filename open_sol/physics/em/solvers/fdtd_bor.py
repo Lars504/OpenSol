@@ -497,9 +497,9 @@ class BORFarFieldSpectrum:
 
 def fdtd_bor_flux_result(monitor) -> dict:
     """'flux_spectrum' of a BORFluxSpectrum in monitor order: power pi sum Re(E H*) of the dt-weighted DFT spectra
-    ('a.u.'); with one shared source waveform also power_per_cw [W] (normalised by |S(omega)|^2, NaN outside it). An
-    order sum: the 3D totals, extras azimuthal_orders, power_orders (and power_orders_per_cw): (n_f, n_orders) per m with
-    its -m."""
+    ('a.u.'); with one shared source waveform also power_per_cw (normalised by |S(omega)|^2, NaN outside it) in
+    'power_per_cw_unit' = 'W'. An order sum: the 3D totals, extras azimuthal_orders, power_orders (and
+    power_orders_per_cw): (n_f, n_orders) per m with its -m."""
     frequency = monitor.frequencies.copy()
     order_sum = monitor.physics.engine.order_sum
     order_powers = monitor.order_powers()
@@ -512,7 +512,7 @@ def fdtd_bor_flux_result(monitor) -> dict:
         spectrum, valid = shared
         # quadratic in the field: the per-cw power is the raw one times |1 / S|^2 (no second phasor recovery)
         cw_powers = np.where(valid[:, None], order_powers * (np.abs(_inverse(spectrum, valid)) ** 2)[:, None], np.nan)
-        result['power_per_cw'] = cw_powers.sum(axis=1)
+        result['power_per_cw'], result['power_per_cw_unit'] = cw_powers.sum(axis=1), 'W'
         if order_sum:
             result['power_orders_per_cw'] = cw_powers
     return result

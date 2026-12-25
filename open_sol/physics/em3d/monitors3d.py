@@ -498,8 +498,9 @@ def mirror_factor(monitor, physics):
 
 
 def flux_result(monitor, physics) -> dict:
-    """'flux_spectrum' of a PlaneFlux3D / FluxBox3D: 'power' a.u. (dt-weighted), 'power_per_cw' [W] = power / (2 |S|^2)
-    when every source shares one waveform; x 'mirror_factor' (mirror_factor) for the unfolded structure."""
+    """'flux_spectrum' of a PlaneFlux3D / FluxBox3D: 'power' a.u. (dt-weighted), 'power_per_cw' = power / (2 |S|^2) in
+    'power_per_cw_unit' = 'W' when every source shares one waveform; x 'mirror_factor' (mirror_factor) for the unfolded
+    structure."""
     frequency = np.array(monitor.frequencies, dtype=np.float64)
     factor = mirror_factor(monitor, physics)
     result = {'kind': 'flux_spectrum', 'frequency': frequency, 'wavelength': C0 / frequency,
@@ -507,6 +508,7 @@ def flux_result(monitor, physics) -> dict:
     shared = shared_waveform_spectrum(physics, frequency, monitor.sample_interval)
     if shared is not None:
         result['power_per_cw'] = _per_cw(result['power'], *shared, factor=2.0)
+        result['power_per_cw_unit'] = 'W'
     return result
 
 

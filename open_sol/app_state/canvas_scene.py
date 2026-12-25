@@ -1,9 +1,8 @@
 """Model-canvas rules both GUIs share (Qt `gui.canvas` / `canvas_interaction`, browser `web.scene_api` /
 `results_api`): canvas colours, the tensor cell frame of a mesh estimate, the cells of a shown field (`field_cells`,
 the source of the canvases' view images) and the uniform display grid of the Results field image (native cells reduced
-per pixel by viz.display_reduce) with its reduction, 3D layer slabs, outer-face texts, feature
-glyph geometry, the highlight request of a node and the click hit tests. numpy only; a `model` argument is any evaluated view with the
-attributes each function names (gui.canvas._EvaluatedModel, web.scene_api._Scene)."""
+per pixel by viz.display_reduce) with its reduction, 3D layer slabs, outer-face texts, feature glyph geometry, the
+highlight request of a node and the click hit tests. numpy only; a `model` argument is a canvas_model.EvaluatedModel."""
 import math
 from dataclasses import dataclass
 

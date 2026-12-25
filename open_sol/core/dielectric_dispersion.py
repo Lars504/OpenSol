@@ -21,10 +21,10 @@ Every response is 1 at omega = 0, so eps_s is the static permittivity (the mater
 and eps_inf = eps_s - delta - sum delta_k - sum delta_l (callers check it > 0: `ElementDispersion.strength`). A static
 conductivity is -j sigma_dc / (omega eps0) of the total permittivity (`total_permittivity`).
 
-Time domain (a later auxiliary-polarisation scheme around eps_inf): each Debye pole is tau_k dP_k/dt + P_k = eps0
-delta_k E, each Lorentz pole d2P/dt2 + gamma dP/dt + omega_0^2 P = eps0 delta omega_0^2 E. `PoleTerms` keeps them as
-lists and `ElementDispersion.debye_relaxation` returns the per-element relaxation as one Debye pole (alpha 0, beta 1
-only); fractional Cole-Cole / Havriliak-Negami terms have no finite pole form."""
+Time domain (physics/potential/dispersion_transient.py, auxiliary polarisations around eps_inf): each Debye pole is
+tau_k dP_k/dt + P_k = eps0 delta_k E, each Lorentz pole d2P/dt2 + gamma dP/dt + omega_0^2 P = eps0 delta omega_0^2 E.
+`PoleTerms` keeps them as lists and `ElementDispersion.debye_relaxation` returns the per-element relaxation as one Debye
+pole (alpha 0, beta 1 only); fractional Cole-Cole / Havriliak-Negami terms have no finite pole form."""
 import math
 
 import numpy as np

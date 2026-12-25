@@ -244,8 +244,8 @@ FLAT_FEATURES = (
                   help='The deepest ones are kept; the result says when more were found. Each costs some 40 flow '
                        'solves.',
                   tip='How many traps to list, deepest first.')),
-        summary='Finds the places where the film holds a vortex, for example dark spots of light: how deep each trap '
-                'is, and how long heat leaves a vortex in it.',
+        summary='Finds the places where the film holds a vortex, for example just inside a bright ring of light: how '
+                'deep each trap is, and how long heat leaves a vortex in it.',
         description='Energy W(x) of one quantum on the film at rest (its whole thickness profile: light, substrate, '
                     'fountain pressure of a coupled heat physics, currents around holes; without the other vortices, '
                     'which push far harder than most light at distances of a few um, and without pin_site). One row '

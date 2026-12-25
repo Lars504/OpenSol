@@ -5,8 +5,8 @@ its target and returns None (nothing injected into a slot), so the partners are 
   (fem_field / lagrange_field, 0 off the solid) -> target.set_coupled_displacement (coupled_x / _y / _z of the mesh
   constraints);
 - MeshDeformationTransfer (moving_mesh -> coefficient / general / weak form PDE, electrostatics, electric_currents,
-  heat):
-  nodal_displacement() -> target.set_mesh_displacement (the target re-assembles on the deformed elements);
+  electric_currents_ac, electric_currents_transient, heat): nodal_displacement() -> target.set_mesh_displacement (the
+  target re-assembles on the deformed elements);
 - MaxwellStressTraction (coefficient_form_pde -> solid_mechanics, triangles): the electrostatic traction of the
   potential u on the interface between the PDE's solved elements and the rest -> target.set_coupled_traction;
 - ElectrostaticForceTraction (electrostatics -> solid_mechanics / solid_mechanics_3d): the Maxwell stress of the
@@ -77,7 +77,7 @@ class SolidDisplacementTransfer:
 
 class MeshDeformationTransfer:
     """Transform of moving_mesh_deformation: the mesh displacement into a physics with set_mesh_displacement
-    (coefficient_form_pde, the FEM potential and heat solvers; None while zero)."""
+    (the targets of the header; None while zero)."""
 
     def __init__(self, coupling_name):
         self.coupling_name = coupling_name

@@ -108,8 +108,9 @@ def _per_cw(values, spectrum, valid, factor=1.0):
 
 def flux_result(monitor, physics=None) -> dict:
     """Flux spectrum of a FluxMonitor; power > 0 flows toward +x (normal 'x') or +y (normal 'y'), per unit z length in
-    'unit' = 'a.u.' (dt-weighted spectra); with `physics` whose sources share one waveform also 'power_per_cw' [W/m].
-    With `physics`, a line reaching a mirror face counts its image too: x 'mirror_factor' (2 per such face)."""
+    'unit' = 'a.u.' (dt-weighted spectra); with `physics` whose sources share one waveform also 'power_per_cw' in
+    'power_per_cw_unit' = 'W/m'. With `physics`, a line reaching a mirror face counts its image too: x 'mirror_factor'
+    (2 per such face)."""
     frequency, wavelength = _spectral_axes(monitor)
     mirror_factor = 1.0 if physics is None else line_mirror_factor(physics.domain, physics.boundary_config,
                                                                    monitor.normal, monitor.span)
@@ -119,6 +120,7 @@ def flux_result(monitor, physics=None) -> dict:
     if shared is not None:
         # flux = Re(E H*) of DFT spectra = 2 |S|^2 x the cw-phasor flux 1/2 Re(E H*).
         result['power_per_cw'] = _per_cw(result['power'], *shared, factor=2.0)
+        result['power_per_cw_unit'] = 'W/m'
     return result
 
 

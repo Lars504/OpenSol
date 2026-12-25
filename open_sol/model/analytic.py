@@ -51,9 +51,8 @@ SWEEP_CURVE_SAMPLES = 201
 FAR_FIELD_DB_FLOOR = -60.0          # dB floor of a far field drawn below its peak (result_curves: GUI, curve files,
                                     # sweeps)
 FAR_FIELD_SERIES = 'normalised power'   # result_curves series of a far field (dB below its peak)
-# unit of a flux_spectrum's power_per_cw: the result carries none (2D EM: per unit z length; em_fdtd_3d and the BOR
-# fluxes report W, labelled W/m here too: open)
-FLUX_PER_CW_UNIT = 'W/m'
+# shown unit of the power_per_cw of a flux_spectrum saved without 'power_per_cw_unit' (its model may be 2D, 3D or BOR)
+UNRECORDED_PER_CW_UNIT = 'W or W/m'
 _SWEEP_CURVE_KINDS = ('flux_spectrum', 'timeseries', 'far_field', 'xy')   # result kinds with a sweep_value_curve
 _PER_POINT_FLOOR = 1e-12            # curve_error per_point: |analytic| floored at this fraction of its largest value
 _ABSCISSA_KEYS = {'timeseries': 't', 'flux_spectrum': 'wavelength', 'far_field': 'angles', 'xy': 'x'}
@@ -938,7 +937,7 @@ def sweep_richardson(parameter, sweep_values, derived, name):
 def result_curves(result):
     """{plot name: xy} of a 1D feature result as the result views draw it (GUI tabs, read curve files, Sweep tab and
     sweep figures): timeseries vs t (stationary iterations vs the 1-based 'Iteration'), one series named by its
-    component; flux_spectrum 'power' (+ 'power_per_cw', FLUX_PER_CW_UNIT) vs wavelength; far_field one plot per
+    component; flux_spectrum 'power' (+ 'power_per_cw') vs wavelength; far_field one plot per
     wavelength named core.wavelengths.wavelength_label (a repeated label ' (k)'), series FAR_FIELD_SERIES in dB below
     its peak (floor FAR_FIELD_DB_FLOOR) vs degrees, its 'wavelength' [m] kept; line_profile vs distance along the line;
     xy (its series_x kept); table: number columns vs its first with two or more, else vs the row (table_xy). One-plot
@@ -954,7 +953,8 @@ def result_curves(result):
     if kind == 'flux_spectrum':
         series, units = {'power': result['power']}, {'power': str(result.get('unit', 'a.u.'))}
         if 'power_per_cw' in result:
-            series['power_per_cw'], units['power_per_cw'] = result['power_per_cw'], FLUX_PER_CW_UNIT
+            series['power_per_cw'] = result['power_per_cw']
+            units['power_per_cw'] = str(result.get('power_per_cw_unit', UNRECORDED_PER_CW_UNIT))
         return {'': _curve_plot(result['wavelength'], 'Wavelength', 'm', 'Power', series, units)}
     if kind == 'far_field':
         return _far_field_curves(result)

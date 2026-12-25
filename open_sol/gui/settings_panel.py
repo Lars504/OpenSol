@@ -636,7 +636,7 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
             form.addRow('Type', QtWidgets.QLabel(str(feature.type)))
             layout.addWidget(error_label(error_message(exc)))
             return
-        space = instance_space(physics_type, fill_defaults(physics_type.settings, physics.settings), spec.is_3d)
+        space = instance_space(physics_type, fill_defaults(physics_type.settings, physics.settings), spec)
         form.addRow('Type', QtWidgets.QLabel(f"{feature_type.label}  ({feature_type.category.replace('_', ' ')})"))
         form.addRow('', self._enabled_checkbox(
             path, lambda: self._document.spec.physics_by_name(physics_name).feature(feature_name).enabled))

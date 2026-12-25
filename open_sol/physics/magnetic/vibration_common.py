@@ -45,7 +45,7 @@ COIL_DRIVES = ('current', 'voltage')     # small-signal drive of a coil (its DC 
 SINGULAR_COILS = 1e-12          # the equilibrated coil equations are singular below this smallest singular value
 LINE_SEARCH_HALVINGS = 10       # Newton step halvings before the bias solve gives up
 EIGEN_CHECK_TOLERANCE = 1e-4    # a mode whose Rayleigh quotient is off its omega^2 by more (relative) is warned about
-# magnetostriction material values: any non-zero entry makes an element group magnetostrictive (law of Phase 2)
+# magnetostriction material values: any non-zero entry makes an element group magnetostrictive (magnetostrictive_law)
 MAGNETOSTRICTION_ARRAYS = ('magnetostriction', 'lambda_100', 'lambda_111')
 OPTIONAL_ARRAYS = ('saturation_polarization',) + MAGNETOSTRICTION_ARRAYS
 

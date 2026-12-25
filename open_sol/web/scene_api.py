@@ -57,9 +57,9 @@ registered from here). SSE added: scene_field {key}, scene_field_style {key}, sc
 | null} (a running sweep's value: on_event sweep_step, cleared by study_finished / study_failed and a document
 replace).
 
-Thread rule (gui sub file): request threads run only spec / schema / expressions / numpy geometry / estimates. The
-document is read under `app.doc_lock`; the evaluation runs on a private spec copy outside it and is cached per
-(document generation, revision, estimate inputs, mesh, sweep value, view, shown field plane and extent)."""
+Thread rule (app_state sub file "Read always"): request threads run only spec / schema / expressions / numpy geometry /
+estimates. The document is read under `app.doc_lock`; the evaluation runs on a private spec copy outside it and is
+cached per (document generation, revision, estimate inputs, mesh, sweep value, view, shown field plane and extent)."""
 import copy
 import html
 import json

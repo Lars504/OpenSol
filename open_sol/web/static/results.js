@@ -2,8 +2,8 @@
    /api/results routes (open_sol/web/results_api.py, results_views.py: app_state rules); big arrays arrive as binary
    through /array/<id>. This file only lays out the controls, draws (OSPlot curves, the far-field polar plot) and
    keeps the choices. The Field tab has no map of its own: the chosen field is drawn by the model canvas (the
-   'os:field-shown' / 'os:field-style' events below). This file also registers the Viewer panel (View column, left of
-   the Model tab): its 'Result page' is the chosen field's self-contained page (POST export_html, viz field_viewer /
+   'os:field-shown' / 'os:field-style' events below). This file also registers the Viewer panel (View column, right
+   of the Model tab): its 'Result page' is the chosen field's self-contained page (POST export_html, viz field_viewer /
    mode_player) in an iframe of /page/<id>, its '3D model' the 3D preview (canvas.js OS.preview3d). Show in viewer
    (Field tab, and the canvas button through the OS event 'viewer_requested') writes the page, a finished study too
    (and brings the panel to the front); the app theme reaches it by postMessage; OS.showViewer(mode) raises it.
@@ -1205,7 +1205,7 @@
   }
 
   /* ================================================================================================ Viewer */
-  /* The Viewer panel (View column, left of the Model tab; the 3D preview's tab before). 'Result page': the chosen
+  /* The Viewer panel (View column, right of the Model tab; the 3D preview's tab before). 'Result page': the chosen
      field's self-contained page (the Qt GUI's View in browser page: viz field_viewer / mode_player) in an iframe of
      /page/<id>; '3D model': canvas.js's 3D preview (3D models only: else the page alone, no switch). The Viewer has
      its own Field list (the film views of helium films, then every physics' fields; a choice there writes that page); Show in viewer (Field tab, canvas)
