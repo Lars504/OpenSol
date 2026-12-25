@@ -12,6 +12,7 @@ from .study import (_MODE_STAGE, Cancelled, LogEvent, _background_fixed_point_pa
 
 STUDY_NAME = THERMAL_NOISE_STUDY
 _NOISE_STAGE = 'Noise spectra'
+_NO_FEEDBACK = 'a thermal noise study assumes a uniform temperature T0 and feeds no mode or noise solution back'
 
 
 def _run_thermal_noise(session, values, emit, control, service):
@@ -28,8 +29,7 @@ def _run_thermal_noise(session, values, emit, control, service):
     _refuse_stepping_background(runner.physics, background, 'a thermal noise study')
     stage = _background_stage(
         session, background, noise + modes, values, emit, control, service,
-        ('thermal noise', 'a thermal noise study assumes a uniform temperature T0 and feeds no mode or noise solution '
-                          'back'),
+        ('thermal noise', _NO_FEEDBACK),
         f'Thermal noise study: {len(frequencies)} frequencies, {min(frequencies):.4g}-{max(frequencies):.4g} Hz; '
         f"noise physics {', '.join(noise)}; mode physics {', '.join(modes) or 'none'}; background physics "
         f"{', '.join(background) or 'none'}",
@@ -142,5 +142,5 @@ def register(registry):
                 'solved first.',
         description=_DESCRIPTION, params=_THERMAL_NOISE_PARAMS, background_study=STATIONARY_STUDY,
         run=_run_thermal_noise, validate=_validate_thermal_noise,
-        feedback_alternative='the thermal noise study feeds no solution back into other physics',
+        feedback_alternative=_NO_FEEDBACK,
         solver_protocols=(ThermalNoiseSolver, ModeSolver)))

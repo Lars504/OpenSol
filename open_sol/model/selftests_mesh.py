@@ -8,7 +8,7 @@ from dataclasses import replace
 import numpy as np
 
 from ..core.constants import TENSOR_MESH, TRIANGLE_MESH
-from .schema import STATIONARY_STUDY, SelfTestCase
+from .schema import STATIONARY_STUDY, THERMAL_NOISE_STUDY, SelfTestCase
 from .selftest_helpers import SubChecks
 from .spec import (AdaptationSpec, AnalyticCurveSpec, CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec,
                    GeometrySpec, MaterialSpec, MeshAxisSpec, MeshBandSpec, MeshSegmentSpec, MeshSpec, ModelSpec,
@@ -186,6 +186,12 @@ def _check_per_physics_spec(results_by_name):
                                 couplings=[CouplingSpec('charge', 'heat_electric_pyroelectric', 'heat', 'es')])
     add('one_mesh_coupling_rejected', bool(_messages(validate(pyroelectric, registry), 'error', ('coupling', 'charge'),
                                                      'within one mesh only')))
+    carried = _meshes_spec([PhysicsSpec('flow', 'laminar_flow'), PhysicsSpec('heat', 'heat')],
+                           [MeshSpec(mode='uniform', dx=_MESH_FINE_DX)],
+                           couplings=[CouplingSpec('carried', 'fluid_heat_convection', 'flow', 'heat')])
+    carried.study.type = THERMAL_NOISE_STUDY   # solves heat itself, whose T the coupling also reads
+    add('coupling_reading_its_solved_target_rejected', bool(_messages(
+        validate(carried, registry), 'error', ('coupling', 'carried'), 'whose solution it also reads')))
     unknown = _meshes_spec([PhysicsSpec('heat', 'heat', mesh='nope')], [MeshSpec(mode='uniform', dx=_MESH_FINE_DX)])
     add('unknown_mesh_rejected', bool(_messages(validate(unknown, registry), 'error', ('physics', 'heat'),
                                                 'does not exist')))
@@ -432,7 +438,8 @@ MESH_SELFTEST_CASES = (
                     'mesh and electric_currents on a 200 nm one give per-mesh estimates of 4000 and 1000 cells, a '
                     'memory estimate equal to the sum of its per-mesh parts, the heat part equal to heat alone on '
                     'that mesh, and no error at ("meshes",) for several meshes; validation errors for two '
-                    'em_fdfd_ez physics on different meshes, a heat_electric_pyroelectric coupling across meshes, an '
+                    'em_fdfd_ez physics on different meshes, a heat_electric_pyroelectric coupling across meshes, a '
+                    'fluid_heat_convection into the heat a thermal_noise study solves, an '
                     'unknown mesh name, axes on a triangle mesh and laminar_flow (tensor only) on a triangle mesh '
                     '(solver_grid triangles); '
                     'an unused mesh warning; the triangle element estimate of a physics-free model (TRIANGLE_FILL 2.3 '
