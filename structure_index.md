@@ -39,14 +39,14 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/potential/: lines 1707-1799
 - open_sol/physics/semiconductor/: lines 1801-1873
 - open_sol/physics/species/: lines 1875-1884
-- open_sol/physics/superfluid/: lines 1886-1962
-- open_sol/quantum/: lines 1964-1976
-- open_sol/quantum_well/: lines 1978-1985
-- open_sol/rcwa/: lines 1987-1996
-- open_sol/solvers/: lines 1998-2020
-- open_sol/thin_film/: lines 2022-2028
-- open_sol/viz/: lines 2030-2048
-- open_sol/web/: lines 2050-2087
+- open_sol/physics/superfluid/: lines 1886-1963
+- open_sol/quantum/: lines 1965-1977
+- open_sol/quantum_well/: lines 1979-1986
+- open_sol/rcwa/: lines 1988-1997
+- open_sol/solvers/: lines 1999-2021
+- open_sol/thin_film/: lines 2023-2029
+- open_sol/viz/: lines 2031-2049
+- open_sol/web/: lines 2051-2088
 
 ## open_sol/
 
@@ -1886,6 +1886,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 ## open_sol/physics/superfluid/
 
 - `__init__.py`: Superfluid helium-4 films (third sound) on solid surfaces: film laws (laws), the finite element film spaces on planes, curves and 3D surfaces (space, space_curve, space_surface), the static thickness (static_profile), the linear wave ...
+- `convex_edges.py`: EdgeForce: the force of the liquid surface at convex edges of a coated solid that are sharp or rounded with a few nm, in the film at rest and in its waves; the edges of an outline or of faces in 3D
 - `corners.py`: Helium that gathers in the inner corners of a coated solid: the fillet at rest (radius, cross-section and its change with the chemical potential), the corner lines of a film space, and their terms in the film waves
 - `definition.py`: The physics type 'superfluid_film' (a superfluid film on the plane of a 2D model or the line of a 1D model) and the registration of every superfluid film type, their templates and self-tests.
 - `definition_3d.py`: The physics type 'superfluid_film_3d': a superfluid film on the free faces of solid objects in a 3D model on a tetrahedron mesh (solver_surface), with its surface results (export, moving surface).

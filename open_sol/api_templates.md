@@ -10217,7 +10217,7 @@ A silica disk (20 um radius, 2 um thick) on a silicon post, drawn as its (r, z) 
     {
       "name": "triangles",
       "kind": "triangles",
-      "mode": "uniform",
+      "mode": "nonuniform",
       "dx": 8e-07,
       "max_ratio": null,
       "wavelength_min": null,
@@ -10226,7 +10226,7 @@ A silica disk (20 um radius, 2 um thick) on a silicon post, drawn as its (r, z) 
       "outer_dx": null,
       "outer_ratio": null,
       "axes": [],
-      "h_min": null,
+      "h_min": 4e-08,
       "curvature_factor": 0.3,
       "mesher": "builtin",
       "sweep_axis": "none",
@@ -10235,7 +10235,7 @@ A silica disk (20 um radius, 2 um thick) on a silicon post, drawn as its (r, z) 
       "pml_layers": 8,
       "mirror_x": false,
       "mirror_y": false,
-      "size_points": [],
+      "size_points": [[2e-05, 8e-06, 4e-08], [2e-05, 1e-05, 4e-08]],
       "face_sizes": [],
       "boundary_layers": []
     }
@@ -10269,12 +10269,12 @@ A silica disk (20 um radius, 2 um thick) on a silicon post, drawn as its (r, z) 
 
 ### `superfluid_disk_3d` - Third sound on a coated silica disk (3D)
 
-A silica disk (20 um radius, 2 um thick) on a silicon post in 3D, coated all around with 10 nm of superfluid helium at 0.5 K: the eight waves nearest 0 Hz, which run over the top, the rim and the underside, with their effective masses. Swept tetrahedra with curved elements; the surface feature writes a VTK file. The axisymmetric film gives the same waves one azimuthal order at a time and much faster: use 3D for shapes without that symmetry.
+A silica disk (20 um radius, 2 um thick) on a silicon post in 3D, coated all around with 10 nm of superfluid helium at 0.5 K: the eight waves nearest 0 Hz, which run over the top, the rim and the underside, with their effective masses. Swept tetrahedra with curved elements; the surface feature writes a VTK file. The axisymmetric film gives the same waves one azimuthal order at a time and much faster: use 3D for shapes without that symmetry. wall_curvature is off: the film would thin within 55 nm of the sharp edges, far less than these elements.
 
 ```json
 {
   "title": "Superfluid film: coated silica disk (3D)",
-  "description": "A silica disk (20 um radius, 2 um thick) on a silicon post in 3D, coated all around with 10 nm of superfluid helium at 0.5 K: the eight waves nearest 0 Hz, which run over the top, the rim and the underside, with their effective masses. Swept tetrahedra with curved elements; the surface feature writes a VTK file. The axisymmetric film gives the same waves one azimuthal order at a time and much faster: use 3D for shapes without that symmetry.",
+  "description": "A silica disk (20 um radius, 2 um thick) on a silicon post in 3D, coated all around with 10 nm of superfluid helium at 0.5 K: the eight waves nearest 0 Hz, which run over the top, the rim and the underside, with their effective masses. Swept tetrahedra with curved elements; the surface feature writes a VTK file. The axisymmetric film gives the same waves one azimuthal order at a time and much faster: use 3D for shapes without that symmetry. wall_curvature is off: the film would thin within 55 nm of the sharp edges, far less than these elements.",
   "version": 2,
   "parameters": [],
   "domain": {
@@ -10303,7 +10303,7 @@ A silica disk (20 um radius, 2 um thick) on a silicon post in 3D, coated all aro
     {
       "name": "film",
       "type": "superfluid_film_3d",
-      "settings": {},
+      "settings": {"wall_curvature": false},
       "features": [
         {"name": "coating", "type": "film", "selection": ["disk"], "params": {}, "enabled": true},
         {"name": "modes", "type": "resonance_table", "selection": [], "params": {}, "enabled": true},
