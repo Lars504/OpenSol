@@ -14,8 +14,8 @@ canvas cell edges).
 - A new EM physics class joins `Visualizer._em_solvers`, which annotations, material map, boundary bars and dashboard
   read. A new EM source or monitor class needs its branch in `_annotate_sources` / `_annotate_monitors` (TypeError
   without one).
-- Open: BORPhysics is not in `_em_solvers`. Its point current, mode port and monitor classes need branches first, so the
-  BORFocusedBeam branch draws nothing today.
+- Open: em_fdfd_conical, em_fdfd_sphere, em_eme and em_fdfd_nonlinear are not in `_em_solvers`: their sources, monitors,
+  PEC and boundaries are not drawn.
 - A panel that both modules draw lives once in visualization (`_draw_map`, `_draw_timeseries`, `_draw_flux_panel`,
   `_draw_far_field_panel`), and result_plots calls it: never a copy.
 - Analytic curves go over the abscissa scale that `_draw_timeseries` returns, never over a second test for iterations or

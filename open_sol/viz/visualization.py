@@ -48,6 +48,8 @@ _EM_BC_STYLE = {
     'antisymmetric': ('#FF4400', 0.5, 'ASym'),
 }
 
+_AXIS_STYLE = ('#666666', 0.25, 'Axis')   # x_lo of a body of revolution, whatever its boundary setting
+
 # Annotation kind -> Line2D legend style (dict order = legend order).
 _LEGEND_STYLES = {
     'source': dict(marker='*', color='w', markerfacecolor=_STYLE['source_color'], markersize=10,
@@ -61,6 +63,7 @@ _LEGEND_STYLES = {
     'mode_monitor': dict(color=_STYLE['mode_color'], linewidth=2.5, label='Mode monitor'),
     'dft': dict(color=_STYLE['dft_color'], linestyle=':', linewidth=1.5, label='DFT monitor'),
     'nf2ff': dict(color=_STYLE['nf2ff_color'], linestyle=':', linewidth=1.5, label='NF2FF box'),
+    'force': dict(color=_STYLE['flux_color'], linestyle=':', linewidth=1.5, label='Force box'),
     'pec': dict(marker='s', color='w', markerfacecolor=_STYLE['pec_color'], markersize=8, label='PEC'),
     'conductor': dict(color=_STYLE['conductor_color'], linestyle='--', linewidth=1.0, label='σ_e > 0'),
 }
@@ -554,7 +557,8 @@ def _field_map_figure(values, extent, info, title, x_edges, y_edges, vmax, trian
 
 class Visualizer:
     """Matplotlib plots of a Simulation from sim.domain, sim.physics and each solver's renderer(); EM physics are FDTD
-    EMPhysics and FDFDPhysics. Holds sim weakly (no sim <-> sim.viz cycle keeping a dropped Simulation's GPU arrays)."""
+    EMPhysics and FDFDPhysics, or body-of-revolution ones. Holds sim weakly (no sim <-> sim.viz cycle
+    keeping a dropped Simulation's GPU arrays)."""
 
     def __init__(self, sim):
         self._sim_ref = weakref.ref(sim)
@@ -687,17 +691,18 @@ class Visualizer:
         return probes
 
     def _harmonic_probes(self):
-        """Every FDFD HarmonicProbe (one phasor per solved wavelength, no time series): drawn, never plotted here."""
-        from ..physics.em.fdfd_monitors import HarmonicProbe
+        """Every FDFD HarmonicProbe / CentrePhasorProbe (one phasor per solved wavelength, no time series): drawn,
+        never plotted here."""
+        from ..physics.em.fdfd_monitors import CentrePhasorProbe, HarmonicProbe
         return [monitor for solver in self.sim.physics.values() for monitor in getattr(solver, 'monitors', ())
-                if isinstance(monitor, HarmonicProbe)]
+                if isinstance(monitor, (HarmonicProbe, CentrePhasorProbe))]
 
     def _probe_result(self, probe):
         from ..core.monitors import probe_result
-        from ..physics.em.fdfd_monitors import HarmonicProbe
-        if isinstance(probe, HarmonicProbe):
-            raise TypeError('an FDFD HarmonicProbe holds one phasor per solved wavelength, not a time series: use '
-                            'fdfd_monitors.harmonic_probe_result (Results.result in a model)')
+        from ..physics.em.fdfd_monitors import CentrePhasorProbe, HarmonicProbe
+        if isinstance(probe, (HarmonicProbe, CentrePhasorProbe)):
+            raise TypeError(f'an FDFD {type(probe).__name__} holds one phasor per solved wavelength, not a time '
+                            'series: use fdfd_monitors.harmonic_probe_result (Results.result in a model)')
         return probe_result(probe, unit=self._component_unit(probe.field_component))
 
     def _probe_label(self, probe, frame):
@@ -713,11 +718,13 @@ class Visualizer:
         return next((s for s in self.sim.physics.values() if isinstance(s, PotentialPhysics)), None)
 
     def _em_solvers(self):
-        """Every attached EM physics, FDTD EMPhysics, FDFDPhysics (both polarisations) and ModePhysics, in attachment
-        order."""
+        """Every attached EM physics, FDTD EMPhysics, FDFDPhysics (both polarisations), ModePhysics and the bodies of
+        revolution BORPhysics / BORFDTDPhysics, in attachment order."""
         from ..physics.em import EMPhysics, FDFDPhysics, ModePhysics
+        from ..physics.em.solvers.fdfd_bor import BORPhysics
+        from ..physics.em.solvers.fdtd_bor import BORFDTDPhysics
         return [solver for solver in self.sim.physics.values()
-                if isinstance(solver, (EMPhysics, FDFDPhysics, ModePhysics))]
+                if isinstance(solver, (EMPhysics, FDFDPhysics, ModePhysics, BORPhysics, BORFDTDPhysics))]
 
     @staticmethod
     def _reads_eps_r(em_solvers):
@@ -734,15 +741,20 @@ class Visualizer:
             return set()
         from ..core.sources import PointSource, LineSource
         from ..physics.em.bor_focused_beam import BORFocusedBeam
+        from ..physics.em.bor_ports import BORModeSource
         from ..physics.em.fdfd_ports import ModeSourcePhasor
         from ..physics.em.fdfd_sources import (ElectricDipolePhasor, FocusedBeamPhasor, MagneticCurrentPhasor,
                                                PlaneWavePhasor, PointCurrentPhasor, SheetCurrentPhasor)
+        from ..physics.em.fdtd_bor_ports import BORFDTDModeSource
         from ..physics.em.mode_ports import ModeSource
+        from ..physics.em.solvers.fdfd_bor import BORPointCurrent
+        from ..physics.em.solvers.fdtd_bor import BORCurrentSource
         from ..physics.em.sources import TFSFSource, TFSFSourceHz
         color = _STYLE['source_color']
         kinds = set()
         for source in (source for em in em_solvers for source in em.sources):
-            if isinstance(source, (PointSource, PointCurrentPhasor, MagneticCurrentPhasor, ElectricDipolePhasor)):
+            if isinstance(source, (PointSource, PointCurrentPhasor, MagneticCurrentPhasor, ElectricDipolePhasor,
+                                   BORPointCurrent, BORCurrentSource)):
                 x, y = frame.point(source.ix, source.iy)
                 ax.plot(x, y, '*', color=color, markersize=12, markeredgecolor='white', markeredgewidth=0.5,
                         zorder=10)
@@ -759,7 +771,8 @@ class Visualizer:
                 # Total-field E_z / H_z cells: [x0, x1) x [y0, y1) (half-open).
                 _draw_box(ax, frame.box(source.x0, source.x1, source.y0, source.y1), color, '-.')
                 kinds.add('tfsf')
-            elif isinstance(source, (ModeSource, ModeSourcePhasor, FocusedBeamPhasor, BORFocusedBeam)):
+            elif isinstance(source, (ModeSource, ModeSourcePhasor, FocusedBeamPhasor, BORFocusedBeam, BORModeSource,
+                                     BORFDTDModeSource)):
                 # One-sided TFSF lines (mode sources, focused beams): through the line-cell centres over the span
                 # (axis / position / span; clipped to the window when PML-extended).
                 xs, ys = frame.segment(source.axis, source.position, source.span)
@@ -770,20 +783,25 @@ class Visualizer:
         return kinds
 
     def _annotate_monitors(self, ax, frame):
-        """Draw the flux (FDTD and FDFD) / DFT / NF2FF / mode monitors of every EM physics (probes: _annotate_probes);
-        return the legend kinds drawn."""
+        """Draw the flux (FDTD and FDFD) / DFT / NF2FF / mode / force monitors of every EM physics (probes:
+        _annotate_probes); return the legend kinds drawn."""
         em_solvers = self._em_solvers()
         if not em_solvers:
             return set()
         from ..core.monitors import FieldProbe
-        from ..physics.em.fdfd_monitors import HarmonicFluxMonitor, HarmonicNearToFar, HarmonicProbe
+        from ..physics.em.bor_ports import BORModeMonitor
+        from ..physics.em.fdfd_monitors import (CentrePhasorProbe, HarmonicFluxMonitor, HarmonicNearToFar,
+                                                HarmonicProbe)
         from ..physics.em.fdfd_ports import HarmonicModeMonitor
+        from ..physics.em.fdtd_bor_ports import BORFDTDModeMonitor
         from ..physics.em.mode_ports import ModeMonitor
         from ..physics.em.monitors import DFTMonitor, FluxMonitor, NearToFarField
         from ..physics.em.nonlinear_overlap import ShgOverlapMonitor
+        from ..physics.em.solvers.fdfd_bor import BORFluxMonitor, BORForceMonitor, BORNearToFar
+        from ..physics.em.solvers.fdtd_bor import BORFarFieldSpectrum, BORFluxSpectrum
         from ..physics.em.solvers.modes_2d import BendOverlapMonitor, ModeDispersionMonitor, ModeTableMonitor
-        no_geometry = (FieldProbe, HarmonicProbe, ModeTableMonitor, ModeDispersionMonitor, BendOverlapMonitor,
-                       ShgOverlapMonitor)
+        no_geometry = (FieldProbe, HarmonicProbe, CentrePhasorProbe, ModeTableMonitor, ModeDispersionMonitor,
+                       BendOverlapMonitor, ShgOverlapMonitor)
         kinds = set()
         for monitor in (monitor for em in em_solvers for monitor in em.monitors):
             if isinstance(monitor, no_geometry):
@@ -794,6 +812,15 @@ class Visualizer:
                 xs, ys = frame.segment(along, monitor.position, monitor.span, hi_face=True)
                 ax.plot(xs, ys, color=_STYLE['flux_color'], linewidth=2.5, alpha=0.9, zorder=9)
                 kinds.add('flux')
+            elif isinstance(monitor, (BORFluxMonitor, BORFluxSpectrum)):
+                along = 'y' if monitor.normal == 'r' else 'x'
+                xs, ys = frame.segment(along, monitor.line_cell, monitor.span, hi_face=True)
+                ax.plot(xs, ys, color=_STYLE['flux_color'], linewidth=2.5, alpha=0.9, zorder=9)
+                kinds.add('flux')
+            elif isinstance(monitor, (BORNearToFar, BORFarFieldSpectrum, BORForceMonitor)):
+                kind = 'force' if isinstance(monitor, BORForceMonitor) else 'nf2ff'   # faces on cell edges
+                _draw_box(ax, frame.box(*monitor.r_cells, *monitor.z_cells), _LEGEND_STYLES[kind]['color'], ':')
+                kinds.add(kind)
             elif isinstance(monitor, DFTMonitor):
                 box = frame.box(monitor.x_slice.start or 0, monitor.x_slice.stop,
                                 monitor.y_slice.start or 0, monitor.y_slice.stop)
@@ -804,7 +831,7 @@ class Visualizer:
                 box = frame.center_box(monitor.x0, monitor.x1, monitor.y0, monitor.y1)
                 _draw_box(ax, box, _STYLE['nf2ff_color'], ':')
                 kinds.add('nf2ff')
-            elif isinstance(monitor, (ModeMonitor, HarmonicModeMonitor)):
+            elif isinstance(monitor, (ModeMonitor, HarmonicModeMonitor, BORModeMonitor, BORFDTDModeMonitor)):
                 # Mode monitor axis = direction along the line; its transverse field sits on the hi face (normal).
                 xs, ys = frame.segment(monitor.axis, monitor.position, monitor.span, hi_face=True)
                 ax.plot(xs, ys, color=_STYLE['mode_color'], linewidth=2.5, alpha=0.9, zorder=9)
@@ -830,7 +857,8 @@ class Visualizer:
         em_solvers = self._em_solvers()
         if em_solvers:
             boundary_config = em_solvers[0].boundary_config
-            return {face: _EM_BC_STYLE[getattr(boundary_config, face).value] for face in FACES}
+            styles = {face: _EM_BC_STYLE[getattr(boundary_config, face).value] for face in FACES}
+            return {**styles, 'x_lo': _AXIS_STYLE} if getattr(em_solvers[0], 'axisymmetric', False) else styles
         heat = self._heat_physics()
         if heat is not None:
             return {face: _heat_bc_style(side) for face, side in heat.bcs.sides().items()}

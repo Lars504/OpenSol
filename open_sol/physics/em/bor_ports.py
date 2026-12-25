@@ -433,6 +433,7 @@ class _BORPort:
         self.mode_number = int(mode_number)
         self.start, self.n_line, self.end_kind, self.n_window, self.truncated = port_geometry(
             physics, self.row, span_cells, label)
+        self.axis, self.position, self.span = 'x', self.row, (self.start, self.n_line)   # line glyph (Visualizer)
         self._rows = rows
         self.port_modes = None
         self.mode = None

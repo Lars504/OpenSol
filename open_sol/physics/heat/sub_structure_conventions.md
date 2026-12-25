@@ -130,7 +130,8 @@ to `solution_state`.
   (planar only) x 2 per mirror plane. 1 W covers a source and its images.
 - A term of the heat operator that is lagged or nonsymmetric (surface-to-surface radiation, convection) must be refused
   in `validate_network` and, for scripts, in `_refuse_nonlinear`; a coupling whose heat is proportional to T joins
-  `LAGGED_TRANSPORT` (Peltier, flow). Else the network is silently that of another model.
+  `LAGGED_TRANSPORT` (Peltier, flow; a field_transfer of T back into the source: `_temperature_returns`). Else the
+  network is silently that of another model.
 - The error of the reduced Z(t) is judged by the change of Z(t) itself, never by the residual or the response at real
   frequencies: those read 1e-8 where Z(t) near the shortest time is off by 1e-4.
 - A new storage term of the heat equation joins `ThermalSystem.capacity` and `_validate_impedance` (latent heat is left

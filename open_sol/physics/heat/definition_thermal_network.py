@@ -14,7 +14,8 @@ from ...core.model_check import model_check_of
 from ...core.time_estimate import kept_factor_solves
 from ...model.definition_helpers import (EXPORT_CLASH_NOTE, conducts, dynamic_material_values, evaluates_to,
                                          is_axisymmetric, selected_material_data, subckt_export, subckt_name_issues)
-from ...model.expressions import FIELD_COORDINATE_NAMES, TIME_NAMES, compile_expression
+from ...model.expressions import (FIELD_COORDINATE_NAMES, TIME_NAMES, ExpressionError, compile_expression,
+                                  referenced_names)
 from ...model.schema import (OPTIMIZATION_STUDY, THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param,
                              feature_path, refusal_issue)
 from .definition_contact_layers import follows_temperature
@@ -45,6 +46,7 @@ PHASE_CONSEQUENCE = 'the latent heat is left out: the curves are those of the ma
 LAGGED_TRANSPORT = {
     PELTIER_COUPLING: ('the Peltier and Thomson heat of the electric current', 'current'),
     'fluid_heat_convection': ('the heat carried by the flow', 'flow')}   # = coupling.definitions_fluid (not imported)
+FIELD_TRANSFER = 'field_transfer'   # = coupling.definitions (not imported); lagged as well: _temperature_returns
 
 
 class NetworkMarker:
@@ -91,9 +93,36 @@ def _is_planar(spec, settings) -> bool:
     return not spec.is_3d and not is_axisymmetric(settings if isinstance(settings, dict) else {})
 
 
+def _transfers_temperature(coupling) -> bool:
+    """Whether a coupling is an enabled field_transfer that makes a heat source of the T of its source physics."""
+    if not coupling.enabled or coupling.type != FIELD_TRANSFER or not isinstance(coupling.params, dict):
+        return False
+    if coupling.params.get('source_field') != 'T' or coupling.params.get('target_slot') != 'volumetric_power':
+        return False
+    try:
+        return 'value' in referenced_names(coupling.params.get('expression', 'value'))   # 'value' = the default
+    except ExpressionError:   # reported by validate
+        return False
+
+
+def _temperature_returns(spec, physics_name) -> list:
+    """The field_transfers that write the heat source of this physics from its own T, directly or over the T of other
+    heat physics (two temperatures that exchange heat)."""
+    transfers = [coupling for coupling in spec.couplings if _transfers_temperature(coupling)]
+    follows, size = {physics_name}, 0   # physics whose T depends on that of this one
+    while len(follows) > size:
+        size = len(follows)
+        follows |= {coupling.target for coupling in transfers if coupling.source in follows}
+    return [coupling for coupling in transfers if coupling.target == physics_name and coupling.source in follows]
+
+
 def _transport_refusals(spec, physics_name) -> list:
-    """(message, consequence) per enabled coupling of LAGGED_TRANSPORT into this heat physics."""
-    refusals = []
+    """(message, consequence) per enabled coupling whose heat follows the T of this heat physics as a lagged load:
+    LAGGED_TRANSPORT and _temperature_returns."""
+    refusals = [(f"a thermal network leaves out the heat source that coupling '{coupling.name}' computes from the "
+                 'temperature. Disable the coupling for the network without it; with it, compare two runs of different '
+                 'source power', 'the values are those of the device without this coupling')
+                for coupling in _temperature_returns(spec, physics_name)]
     for coupling in spec.couplings:
         if coupling.enabled and coupling.target == physics_name and coupling.type in LAGGED_TRANSPORT:
             heat, carrier = LAGGED_TRANSPORT[coupling.type]
@@ -321,8 +350,10 @@ _PORTS_TEXT = (
     'waveguide core above which the heater sits). 1 W is spread over a source with the spatial shape of its Q (a '
     'number or a function of t: uniform), and the temperature is read with the same weight (uniform: the mean), so the '
     'matrix is symmetric (reciprocity). Rise = above the held and external temperatures, whatever their values: the '
-    'sources and levels of the solve do not enter. Not in the matrix, and not refused: how a coupled source follows T '
-    '(Joule heat with sigma of T, a field_transfer of T into volumetric_power). '
+    'sources and levels of the solve do not enter. Refused: a field_transfer that brings T back into volumetric_power, '
+    'also over the T of another heat physics (a loss a (T - T_ext) belongs in out_of_plane_convection, h sides / '
+    'thickness = a, not in 3D). Not in the matrix, and not refused: how the heat of another kind of physics follows T '
+    '(Joule heat with sigma of T). '
     'A source and its images behind mirror planes are one port, 1 W in all of them together. '
     'Point sources and boundary fluxes are no ports. A photonic circuit file reads the exported subcircuit under its '
     'key thermal_network. ')
