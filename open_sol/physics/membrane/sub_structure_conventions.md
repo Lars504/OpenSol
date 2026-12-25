@@ -12,7 +12,8 @@ coupling/definitions_magnetic_structures.py (coupled_pressure).
 
 ## Systems (`solver_common.py`, `solver_fem.py`, `solver_line.py`)
 - Plate switch = the PRESENCE of the bending_stiffness array: any material sets it, 0 included. Three places test it
-  and must agree: `MembraneBase.prepare`, validation (`_materials_setting`) and the estimates (`_plate`).
+  and must agree: `MembraneBase.prepare`, validation (`_materials_setting`) and the estimates (`_plate`). Accepted
+  exception: the estimates take a literal 0 as unset.
 - Real stays real by dtype, never by a flag: lossless coefficients are float64, and the solvers downstream branch on
   that. A new complex term also enters both estimates, `_complex_pencil` and `_response_term_bytes`.
 - A new method that adds a condition, load or port calls `_discard_system`: the next solve rebuilds. A changed

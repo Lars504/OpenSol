@@ -13,7 +13,8 @@ What a format holds is in the module headers and docstrings; for users: `describ
   - `_results_arrays` with `_read_arrays`, and `ResultsArchive`, which reads single entries through the same helpers;
   - `_snapshot_field_entries` with `_snapshot_fields`;
   - `stack_io.write_stack` with `read_stack`; a new key there is a field of ProcessStack / StackLayer.
-- CSV metadata that must stay text ('1', 'true') needs a key in `_CSV_TEXT_KEYS`.
+- CSV metadata is read back as JSON where it parses; the writer quotes a text like '1' or 'true' for that. Only the keys
+  in `_CSV_TEXT_KEYS` are never decoded, so a key whose text people write by hand belongs there.
 
 ## Run directories (`results_io.py`)
 - Exports: a feature result with 'export_file' and 'export_text' is written into the run directory by `save_results`. A
@@ -25,7 +26,8 @@ What a format holds is in the module headers and docstrings; for users: `describ
     of a new export feature reuses `EXPORT_CLASH_NOTE`.
 - Non-finite floats are saved as 'nan' / 'inf' / '-inf'. Loading turns them back only in the numeric slots that
   `loaded_summary` names: add a new non-finite slot there (whole trees: `_NUMERIC_SUMMARY_TREES`), else a loaded run
-  holds strings where a live one holds floats. Digests keep the strings on purpose.
+  holds strings where a live one holds floats. Result scalars and table cells: `_restore_nonfinite`. Digests keep the
+  strings on purpose.
 - Display images (`FieldData.display`): an older save without the entry loads with none and shows its values as they
   are.
 

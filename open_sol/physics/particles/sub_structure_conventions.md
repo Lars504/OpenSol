@@ -47,8 +47,9 @@ the sources: header of `solver.py`; emission law: header of `emission.py`.
 - Currents and start momenta of an emitter are a function of V alone, set as new arrays per trace and part of
   `solution_state`: the digest of the source fields must stay the only test for a new trace.
 - The charge between the surface and the virtual surface is added analytically; `end_time` starts at the virtual one.
-- The emission law reads V with a mesh error. Refining at a FIXED virtual distance removes it; the automatic distance
-  follows the mesh (3 elements), so there the error does not shrink relative to the gap voltage.
+- The emission law corrects the gap voltage for the mesh, since the load spreads an element's charge evenly. Refining at
+  a FIXED virtual distance removes the correction; the automatic distance follows the mesh (3 elements), so there its
+  share of the gap voltage stays.
 
 ## Estimates
 - Counted per particle and integrator round. The rounds of an automatic step are a guess (`rounds_guess`); the tracer's

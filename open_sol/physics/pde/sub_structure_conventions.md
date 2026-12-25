@@ -29,12 +29,14 @@ are in the types' texts, numerics in the headers of `solver.py`, `form_solver.py
   start of its tick and couplings apply after every solver has stepped. A check against the mesh probe reads that
   sample.
 - w = 0 in the first step: a jump before it re-maps the initial values.
-- Second-order equations (e_a, utt) raise once the mesh moves, and so does a weak_boundary term that reads a rate.
+- Second-order equations (e_a, utt) raise once the mesh moves.
+- Never read a rate in a weak_boundary term on a moving mesh: it has no mesh-velocity term there. Nothing raises: only a
+  validation warning in coupling/definitions_ale.py tells, and it wrongly says that the run stops.
 
 ## Form types (`forms.py`, `form_solver.py`, `definition_forms.py`)
 - FormPDEPhysics overrides only hooks of the coefficient solver (`_covered_elements`, `_compile_domain`,
-  `_compile_boundaries`, `_free_unknowns`, `_classify`, `_domain_terms`, `_assemble_fluxes`, `_assemble_mass`,
-  `_update_mesh_velocity`): a changed signature or call order of one of them breaks both form types.
+  `_compile_boundaries`, `_free_unknowns`, `_classify`, `_scales`, `_domain_terms`, `_assemble_fluxes`,
+  `_assemble_mass`): a changed signature or call order of one of them breaks both form types.
 - Signs (R_k = int F . grad(phi) + S phi - boundary int G phi): a weak expression gives F and S with a minus, G with a
   plus.
 - A refusal of `check_test_linear` is a modelling error, not a gap of the parser.

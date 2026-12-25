@@ -40,6 +40,7 @@ method in the module headers. Slab modes, PortLine, FDFD and cross-section modes
   both types, whose cache outlives the next solve. A new device reader uploads per read, never a kept device copy.
 - On the run backend: q_abs, and the 2D field arrays, which are state() keys.
 - hz keeps no h_abs: the renderer takes |hz| from re / im.
+- Absorbed power leaves out sigma_m and the PML stretch, as FDFD does.
 - adjoint_objective has no estimate of its own: the physics estimators book one EpsSensitivity per physics.
 
 ## Solve methods (`eme_solve_methods.py`)
@@ -64,8 +65,8 @@ Mirrors of other code; a change there is repeated here, then rerun the named cas
   (`_h_from_e`, `_e_from_h`): eme_3d_design_gradient.
 - Interface matching, mode normalisation -> `adjoint.py`: eme_cascade_adjoint_gradient,
   eme_3d_cascade_adjoint_gradient.
-- The point-eps rule of em cross_section_modes (`_point_materials`: ghost fill, face_average, bend factors) and the
-  dual areas -> 3D `cross_section_gradient`.
+- The point-eps rule of em cross_section_modes (`_point_materials`: ghost fill, face_average, bend factors,
+  eps_point_deltas) and the dual areas -> 3D `cross_section_gradient`.
 - The hz face rule of PortLine and the end factors of `longitudinal_flux` -> `solver._HZ_LINE_ARRAYS`,
   `face_gradient_to_cells`.
 - The order of repeated_link / unit_cell -> `PeriodicAdjointFields`, `cascade.period_plane_amplitudes`,
