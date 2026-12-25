@@ -788,8 +788,9 @@ class FilmVortices:
         """(rows, notes) for the resonances of a film with this flow: one row per +-m pair and source ('total' first):
         (resonance at rest, frequency at rest [Hz], source kind, number, x, y, quanta, splitting at rest [Hz], first-order
         splitting [Hz], solved splitting [Hz] (total only)[, solid_share on a vibrating wall]). Signs: > 0 when the
-        counter-clockwise wave is the faster one."""
-        solver = self.solver
+        counter-clockwise wave is the faster one. solved_pairs: {number of the resonance at rest: numbers of the
+        counter-clockwise and the clockwise wave in eigen_solve, None: not in it}."""
+        solver, self.solved_pairs = self.solver, {}
         if self.outline and not solver.azimuthal_order:
             return [], ['waves of azimuthal order 0 have no partner running the other way: set azimuthal_order >= 1']
         rest = solver.new_film(terms=False)
@@ -820,7 +821,8 @@ class FilmVortices:
         if rest.wall is not None:
             turns = [turn + part for turn, part in zip(turns, self._solid_turns(rest, modes))]
         least = LEAST_TURN * float(mobile_fractions(solver.helium, rest.thickness)[0].mean())
-        solved = [(mode.frequency, self._shares(mode, rest, energies, weights)) for mode in eigen_solve.modes]
+        solved = [(mode.frequency, self._shares(mode, rest, energies, weights), number)
+                  for number, mode in enumerate(eigen_solve.modes, 1)]
         levels, states = np.linalg.eigh(np.diag(omega) + total)                                  # between all modes in hand
         pairs = self._find_pairs(omega, turns, total, least, notes)
         away = np.abs(omega - 2.0 * math.pi * solver.target_frequency)
@@ -832,9 +834,9 @@ class FilmVortices:
             if rest.wall is not None:
                 axis.append(float((basis ** 2).sum(axis=1) @ [mode.solid_share for mode in modes]) / 2.0)
             sense = math.copysign(1.0, turn[0, 1].imag)
-            matches = sorted(((level, basis.T @ state) for level, state in solved),
+            matches = sorted(((level, basis.T @ state, number) for level, state, number in solved),
                              key=lambda entry: -float((np.abs(entry[1]) ** 2).sum()))[:2]
-            found_both = len(matches) == 2 and all((np.abs(state) ** 2).sum() >= MATCH_WEIGHT for _, state in matches)
+            found_both = len(matches) == 2 and all((np.abs(entry[1]) ** 2).sum() >= MATCH_WEIGHT for entry in matches)
             if not found_both and (basis[asked] ** 2).sum() < 0.5:           # of extra modes alone
                 continue
             lower, upper = np.linalg.eigvalsh(within(np.diag(omega)))
@@ -849,8 +851,9 @@ class FilmVortices:
                 size = np.ptp(np.linalg.eigvalsh(within(np.diag(omega) + total)))
             full = None
             if found_both:
-                (above, state), (below, _) = sorted(matches, key=lambda entry: -entry[0])
+                (above, state, faster), (below, _, slower) = sorted(matches, key=lambda entry: -entry[0])
                 full = math.copysign(above - below, float((state.conj() @ turn @ state).real) or 1.0)
+                self.solved_pairs[first + 1] = (faster, slower) if full > 0.0 else (slower, faster)
             else:
                 notes.append(f'the pair at {frequency:.6g} Hz was not found complete in the solve with flow: ask the study '
                              'for more resonances')
@@ -1009,12 +1012,13 @@ class FilmVortices:
                     for k, index in enumerate(best)]
         along, back = (nearest([(mode, np.abs(self._shares(mode, rest, energies, weights)) ** 2) for mode in modes])
                        for modes in (eigen_solve.modes, self._reversed_modes(len(omega))))
-        rows, notes = [], []
+        rows, notes, numbers = [], [], {id(mode): number for number, mode in enumerate(eigen_solve.modes, 1)}
         for number, (frequency, same, other) in enumerate(zip(omega / (2.0 * math.pi), along, back)):
             full = None if same is None or other is None else same.frequency - other.frequency
             if full is None:
                 notes.append(f'the wave at {frequency:.6g} Hz was not found in both senses: ask the study for more '
                              'resonances')
+            self.solved_pairs[number + 1] = (numbers.get(id(same)), None)
             behind = shares_of_solid[number]
             rows.append((number + 1, float(frequency), 'total', 0, None, None, None, 0.0,
                          float(total[number, number].real / math.pi), full, *behind))

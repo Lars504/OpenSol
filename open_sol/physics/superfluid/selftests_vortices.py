@@ -199,7 +199,8 @@ def _splitting_specs():
                         FeatureSpec('losses', 'loss_table')], temperature=1.2, target_frequency=_OFF_TARGET)
     # a vortex on a pinning site is one like any other for the waves
     two = [_vortex('middle', 0.0, quanta=-_STRENGTH), FeatureSpec('halfway', 'pin_site', [], {
-        'positions': [[_MIDDLE + _PLACE, _MIDDLE]], 'radius': 1e-7, 'depth': 1e-21, 'occupied_quanta': -_STRENGTH})]
+        'positions': [[_MIDDLE + _PLACE, _MIDDLE]], 'radius': 1e-7, 'depth': 1e-21, 'occupied_quanta': -_STRENGTH}),
+        FeatureSpec('resonances', 'resonance_table')]
     k = _CROWD[0][1] / _RADIUS
     stiffness = 3.0 * _ALPHA / _THICKNESS ** 4 + 3.5e-4 / _RHO * k ** 2
     crowd = math.sqrt(_FRACTION * _THICKNESS * stiffness) * k / (2.0 * math.pi)
@@ -233,6 +234,15 @@ def _check_crowd(checks, results) -> None:
         for name in ('first_order_splitting', 'solved_splitting'):
             value = rows['total', 0][name]
             checks.add_relative(f'crowd_{order}_{name}', math.nan if value is None else value, expected, 5e-3)
+        _check_numbers(checks, f'crowd_{order}_numbers', results, rows['total', 0])
+
+
+def _check_numbers(checks, name, results, row) -> None:
+    """The two resonances a row of the splitting table names lie solved_splitting apart in the resonance table."""
+    numbers = row['counter_clockwise_resonance'], row['clockwise_resonance']
+    first, second = (math.nan if number is None else _cell(results, 'resonances', 'frequency', number - 1)
+                     for number in numbers)
+    checks.add_relative(name, first - second, row['solved_splitting'] or math.nan, 1e-6, numbers=numbers)
 
 
 def _check_mixed_pairs(checks) -> None:
@@ -272,6 +282,11 @@ def _check_splitting(results_by_name):
         checks.add(f'{name}_both_waves_found', solved is not None, solved)
         if solved is not None:
             checks.add_relative(f'{name}_solved', solved, total['first_order_splitting'], 1e-2)
+        if name == 'outline':                  # its partner comes from another solve
+            checks.add('outline_number', total['counter_clockwise_resonance'] == 1
+                       and total['clockwise_resonance'] is None)
+        else:
+            _check_numbers(checks, f'{name}_numbers', results_by_name[name], total)
     # two modes asked for: one pair, no word about the extra modes behind it
     table = results_by_name['two'].result(_PHYSICS, 'splitting')
     checks.add('only_the_pair_asked_for', len(_all_pairs(results_by_name['two'])) == 1 and not table['warnings'],

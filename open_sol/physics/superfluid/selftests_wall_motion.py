@@ -413,6 +413,15 @@ def _add_sphere(checks, name, results, degree, copies, tolerance):
                          tolerance, found=rows['shift_from_solid'].tolist(), expected=float(expected[0]) - bare)
         checks.add_error(f'{name}_share', abs(float(rows['solid_share'][0]) - float(share[0])), 1e-5)
     checks.add_error(f'{name}_equipartition', float(rows['equipartition_error'].max()), 1e-7)
+    if copies > 1:                             # equal modes of the bare solid share the motion
+        return
+    # one mode of the bare solid (amplitude a for unit modal mass): solid_share m_eff f^2 = a^2 (f^2 + f_0^2) / 2
+    modes = results.session.physics[_WAVES].wall_motion.modes
+    own = rows['solid_mode'].astype(np.int64) - 1
+    moved = modes.largest[own] * np.sqrt(2.0 * rows['solid_share'] * rows['effective_mass']
+                                         / (1.0 + (modes.frequencies[own] / rows['frequency']) ** 2))
+    checks.add_error(f'{name}_displacement', float(np.abs(rows['solid_displacement'] / moved - 1.0).max()), 1e-3,
+                     found=rows['solid_displacement'].tolist(), expected=moved.tolist())
 
 
 # Run 'filled': a stiff plate with a hole full of helium on a soft light ring that stands on a fixed floor, slow against the

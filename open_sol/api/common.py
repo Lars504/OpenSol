@@ -21,7 +21,7 @@ from ..model.layout_import import layout_model
 from ..model.process_stack import ProcessStack, mask_layers, parse_mask, process_stack_model
 from ..model.scene_3d import build_scene
 from ..model.schema import get_registry, node_label
-from ..model.spec import ModelSpec
+from ..model.spec import ModelSpec, check_nested_specs
 from ..model.templates import make_template
 from ..viz.scene_figure import DEFAULT_VIEW, scene_figure as new_scene_figure
 
@@ -221,8 +221,9 @@ def _as_process_stack(stack) -> ProcessStack:
 
 def _as_spec(spec) -> ModelSpec:
     """Fresh ModelSpec of a ModelSpec (copy), dict or JSON model file path; ValueError for invalid content, OSError
-    for an unreadable file, TypeError for anything else."""
+    for an unreadable file, TypeError for anything else and for entries of a wrong type in a ModelSpec."""
     if isinstance(spec, ModelSpec):
+        check_nested_specs(spec)
         return spec.copy()
     if isinstance(spec, dict):
         return ModelSpec.from_dict(spec)

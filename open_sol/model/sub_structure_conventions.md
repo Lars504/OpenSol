@@ -28,7 +28,7 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
   `make_template(key)`, which check the factory's return; never call `entry.factory()`.
 - `describe()` must be deterministic: sorted sets, declared order, floats '%.6g', ASCII, no addresses or timestamps.
 - Its hand-written tables are checked (`_table_problems` names the one a new key misses). Not checked: a new nested spec
-  dataclass also goes in `spec._NESTED_FIELDS`, which load reads too.
+  dataclass also goes in `spec._NESTED_FIELDS`, by which load builds it and every assignment is checked.
 - Each rule lives in one help topic, others point to it. What every physics, feature, coupling and study entry shares
   lives once in the spec notes 'Physics, couplings and study'.
 - Repeated help texts stay identical word for word: consecutive params then share one entry, and the reference prints a

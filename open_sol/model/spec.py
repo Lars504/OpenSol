@@ -1325,6 +1325,48 @@ _NESTED_FIELDS = {
     EstimationSpec: {'parameters': (EstimatedParameterSpec, 'list'), 'targets': (EstimationTargetSpec, 'list'),
                      'curves': (EstimationCurveSpec, 'list')},
 }
+
+
+def _check_nested(cls, name, value):
+    """TypeError unless value is what field name of cls holds (_NESTED_FIELDS): a dict in its place would only fail
+    somewhere later, as "'dict' object has no attribute ..."."""
+    child_cls, arity = _NESTED_FIELDS[cls][name]
+    where, wanted = f'{cls.__name__}.{name}', child_cls.__name__
+    if arity == 'list':
+        if not isinstance(value, (list, tuple)):
+            raise TypeError(f'{where}: expected a list of {wanted}, got {_type_text(value)}')
+        items = [(f'{where}[{index}]', item) for index, item in enumerate(value)]
+    else:
+        items = [] if arity == 'optional' and value is None else [(where, value)]
+    for place, item in items:
+        if not isinstance(item, child_cls):
+            hint = f': write {wanted}(...), or give the whole model as a dict' if isinstance(item, dict) else ''
+            raise TypeError(f'{place}: expected {wanted}, got {_type_text(item)}{hint}')
+
+
+def _type_text(value) -> str:
+    return f'the class {value.__name__} itself' if isinstance(value, type) else type(value).__name__
+
+
+def _set_nested_checked(self, name, value):
+    if name in _NESTED_FIELDS.get(type(self), ()):
+        _check_nested(type(self), name, value)
+    object.__setattr__(self, name, value)
+
+
+for _cls in _NESTED_FIELDS:                    # constructors assign their fields: this covers them too
+    _cls.__setattr__ = _set_nested_checked
+
+
+def check_nested_specs(spec):
+    """TypeError for an entry of a wrong type anywhere in spec: what was appended to its lists passed no __setattr__."""
+    for name, (_, arity) in _NESTED_FIELDS.get(type(spec), {}).items():
+        value = getattr(spec, name)
+        _check_nested(type(spec), name, value)
+        for item in value if arity == 'list' else [] if value is None else [value]:
+            check_nested_specs(item)
+
+
 _LIST_OR_NONE_FIELDS = {(MaterialSpec, 'dispersion'), (AppSpec, 'layout')}
 # Fields annotated str take only text, str | None also null (while the GUI has not chosen one); bool fields (switches
 # read by truthiness downstream: "false" would leave a feature on) only JSON true / false. The annotations are real

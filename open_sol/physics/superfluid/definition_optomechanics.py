@@ -370,10 +370,14 @@ _COUPLING = FeatureType(
         f'From {EDGE_ERROR:.0%} on a warning names the edges and the element size they need, except for waves that '
         'hardly couple. '
         'Ever finer elements give the number of an ideally sharp edge under a thin film. Within one film thickness '
-        'of an edge no film is thin, and it thins out over a rounded one: the real radius counts. Example: 10 nm on '
-        'a silicon disk of 0.22 um thickness scatter light of order 13 at 15 kHz with sharp edges, at 5.4 kHz with '
-        'edges rounded by 5 nm. '
-        "Result 'table', one row per wave: the columns of the coupling of a solid (mechanical_mode, frequency, "
+        'of an edge no film is thin. With wall_curvature (the default) surface tension thins the film there and holds '
+        'it still, so the peak of the light and the radius of the edge matter little; without it an even film moves '
+        'in the peak and the rate comes out too large. Example: 10 nm on a silicon disk of radius 2 um and thickness '
+        '0.22 um scatter light of order 13 at 5.2 kHz with sharp edges and at 5.1 kHz with edges rounded by 5 nm; '
+        'without wall_curvature at 16 kHz. '
+        "Result 'table', one row per wave: the columns of the coupling of a solid (mechanical_mode = resonance_number "
+        'of the resonance_table; with vortices counter_clockwise_resonance or clockwise_resonance of vortex_splitting, '
+        'never its resonance_at_rest; frequency, '
         'effective_mass, zero_point_motion, g_om = d omega / d eta at the reference, g0 = g_om x_zpf / 2 pi [Hz], '
         'dkappa_dx, g_kappa, g0_closed; g_om_moving_boundary = g_om; photoelastic, dn_eff_dx and brillouin_gain NaN) and '
         f"{', '.join(name for name, _ in FILM_COLUMNS)}. Scattering forward fills g_om and g0 (signed: a thicker film "

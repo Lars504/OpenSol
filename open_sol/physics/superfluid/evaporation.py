@@ -257,6 +257,7 @@ class FilmEvaporation:
         """Run warnings of the film about the final state."""
         if self.evaporating is None:
             return
+        self.film.film_heat.check_fraction(self.film, self.film_temperatures)
         emitted = np.bincount(self.part, self.areas * np.abs(self.evaporating), minlength=self.count)
         starved = (~self._fed(self.film._held_dofs(self.film.static_space))
                    & (np.abs(self._net_loss()) > _UNFED * emitted))

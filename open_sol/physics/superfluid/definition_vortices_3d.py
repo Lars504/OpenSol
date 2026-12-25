@@ -6,11 +6,11 @@ from ...core.constants import TETRAHEDRON_MESH
 from ...core.mirror import mirror_faces
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, FeatureType, Issue, Param,
                              feature_path)
-from .definition_common import FILM_TEMPERATURE_FEATURE, SOLID_COLUMNS, SURFACE_TYPE_NAME, enabled
-from .definition_vortices import (_CORE_RADIUS, _ON_A_SOLID, CURRENT_FEATURE, FLOW_TABLE_FEATURE, SPLITTING_FEATURE,
-                                  VORTEX_FEATURE, VORTEX_TABLE_FEATURE, _apply_hole_current, _apply_splitting,
-                                  _apply_table, _hole_marks_text, _require_solved, _table, _validate_quantum_number,
-                                  _validate_splitting, _vortices)
+from .definition_common import FILM_TEMPERATURE_FEATURE, SURFACE_TYPE_NAME, enabled
+from .definition_vortices import (_CORE_RADIUS, _ON_A_SOLID, CURRENT_FEATURE, FLOW_TABLE_FEATURE, SOLVED_TEXT,
+                                  SPLITTING_FEATURE, VORTEX_FEATURE, VORTEX_TABLE_FEATURE, _apply_hole_current,
+                                  _apply_splitting, _apply_table, _hole_marks_text, _require_solved, _table,
+                                  _validate_quantum_number, _validate_splitting, _vortices)
 from .definition_vortices import _splitting_result as _planar_splitting_result
 
 STUDIES_WITH_FLOW = (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY)
@@ -36,9 +36,7 @@ def _apply_vortex(ctx, solver, feature_spec, values, selection):
 
 # ---- results ----
 def _splitting_result(session, solver, record, feature_spec, options):
-    columns = _SPLITTING_COLUMNS + ((SOLID_COLUMNS[0],) if solver.solid_name is not None else ())
-    return _planar_splitting_result(session, solver, record, feature_spec, options) | {
-        'columns': [name for name, _ in columns], 'units': [unit for _, unit in columns]}
+    return _planar_splitting_result(session, solver, record, feature_spec, options, _SPLITTING_COLUMNS)
 
 
 def _vortex_table_result(session, solver, core_radius, feature_spec, options):
@@ -147,7 +145,8 @@ SURFACE_FEATURES = (
                     'of a body or mesh that is not round, part of both totals. axis_x, _y, _z: axis about which the two '
                     'waves run; > 0: the wave that is counter-clockwise seen from the tip of the axis is faster. No axis (waves '
                     'around the arm of a ring): > 0 where the wave that runs with a positive quantum of the first source is '
-                    'faster. A vortex of a closed film counts alone with its return flow spread over the surface. On a '
+                    f'faster; these waves count as counter-clockwise. {SOLVED_TEXT}'
+                    'A vortex of a closed film counts alone with its return flow spread over the surface. On a '
                     'vibrating solid the rows are pairs of joint modes, with solid_share (energy of the solid / total) '
                     'of the pair without flow. Pairs that the flow splits by less than 0.001 of the largest have no '
                     'row. Costs one more resonance solve.',

@@ -362,14 +362,22 @@ class FilmHeatModel:
                              f'superfluid helium exists below {helium_data.T_MAX:g} K. Set T0 and the held temperatures of '
                              'the heat physics to those of the cold experiment, or lower the heat')
         self.surface_temperature = values
-        fractions = helium_data.superfluid_fraction(np.array([local.min(), local.max(), self.temperature]))
+        self.check_fraction(solver, local)
+        solver.invalidate()
+
+    def check_fraction(self, solver, film) -> None:
+        """A run warning where the superfluid fraction at the temperatures `film` [K] is another than at T0."""
+        lowest, highest = float(film.min()), float(film.max())
+        fractions = helium_data.superfluid_fraction(np.array([lowest, highest, self.temperature]))
         change = float(np.abs(fractions[:2] / fractions[2] - 1.0).max())
         if change > FRACTION_CHANGE:
-            solver.warn_once('film temperature', f'the film is between {local.min():.4g} and {local.max():.4g} K warm: its '
-                                                 f'superfluid fraction changes by up to {change:.2g} (relative), but the '
-                                                 f'waves use the value at {self.temperature:.4g} K everywhere; only the '
-                                                 'thickness at rest follows the temperature')
-        solver.invalidate()
+            warm = f'{highest:.4g} K' if highest - lowest < 1e-3 else f'between {lowest:.4g} and {highest:.4g} K'
+            follows = ('only the thickness at rest follows' if self.surface_temperature is not None else
+                       'the thickness at rest does not follow either, without the coupling heat_superfluid_temperature')
+            solver.warn_once('film temperature', f'the film is {warm} warm: its superfluid fraction changes by up to '
+                                                 f'{change:.2g} (relative), but waves and flow use the value at '
+                                                 f'{self.temperature:.4g} K everywhere; {follows}. For waves on the '
+                                                 "warm film set the setting 'temperature' of the film to that value")
 
     def add_terms(self, solver, film) -> None:
         """The third field on a new linear film: SuperfluidFilmBase.add_linear_term."""
