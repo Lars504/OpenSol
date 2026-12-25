@@ -43,6 +43,11 @@ _KIND_WEIGHTS = {'physics type': 1.25, 'feature': 1.2, 'feature of every physics
                  'result column': 0.7, 'mesh setting': 1.0}
 _DEFAULT_KIND_WEIGHT = 0.8
 _NAMED_KINDS = ('physics type', 'feature', 'coupling type', 'study type', 'library material')
+_MODEL_KINDS = ('template', 'example')
+_MODEL_WORDS = frozenset(('template', 'templates', 'example', 'examples'))   # each asks for models of both kinds
+# kind -> a word its entries answer to, so that 'studies eigenfrequency' or 'physics superfluid' finds them
+_KIND_WORDS = {'physics type': 'physics', 'feature': 'feature', 'feature of every physics type': 'feature',
+               'coupling type': 'coupling', 'study type': 'study'}
 _NAME_WEIGHT, _LABEL_WEIGHT, _FIRST_SENTENCE_WEIGHT, _OWNER_WEIGHT, _TEXT_WEIGHT = 5.0, 4.0, 2.5, 1.5, 1.2
 _SENTENCE_END = re.compile(r'(?<=[a-z0-9)\]]{2}[.;])\s+(?=\S)')
 _BLANKED = str.maketrans({code: ' ' for code in range(128) if not chr(code).isalnum()})   # texts are ASCII
@@ -298,7 +303,8 @@ class _Index:
             words = entry.words
             if whole:   # the shorter the text the more a word of it says
                 words.update(dict.fromkeys(whole, _TEXT_WEIGHT * min(1.0, (40.0 / len(whole)) ** 0.25)))
-            for text, weight in ((entry.owner, _OWNER_WEIGHT), (first_sentence(entry.text), _FIRST_SENTENCE_WEIGHT),
+            owner = f"{entry.owner} {_KIND_WORDS.get(entry.kind, '')}"
+            for text, weight in ((owner, _OWNER_WEIGHT), (first_sentence(entry.text), _FIRST_SENTENCE_WEIGHT),
                                  (entry.label, _LABEL_WEIGHT)):
                 for stem in self._stems(text):
                     if words.get(stem, 0.0) < weight:
@@ -352,7 +358,8 @@ def look_up(query, registry, brief=False, index=None):
     """Record of a query that is no topic: {'query', 'answer': 'entry' (hits[0] is what the name means, its dict in
     'entry'), 'names' (several things have the name) or 'search' (words), 'note', 'n_hits', 'hits': [{'topic', 'also'
     (topics of the same name and label), 'kind', 'label', 'text' (the sentence that matches)}], 'entry'}, and its
-    markdown text; index: a ready _Index of the registry's entries.
+    markdown text; index: a ready _Index of the registry's entries. A word of _MODEL_WORDS among the words is not looked
+    for: it asks for the templates and example files that have the others.
     UnknownTopicError (with the record, 'answer' 'unknown', hits = the closest) when a name or word is not found."""
     if index is None:
         index = _Index(_entries(reference_text._checked_reference(registry, _SECTIONS)))
@@ -361,21 +368,23 @@ def look_up(query, registry, brief=False, index=None):
         named = _named(index, words[0])
         if named:
             return _name_answer(index, query, named, registry, brief)
+    asked = [word for word in words if word.lower().translate(_BLANKED).strip() not in _MODEL_WORDS]
+    if len(asked) < len(words):
+        return _look_up_models(index, query, asked, registry, brief)
     is_name = len(words) == 1 and re.search(r'[._/-]', words[0])
-    stems, notes, is_guess = _query_stems(index, words)
+    stems, notes, is_guess, all_words = _query_stems(index, words)
     hits = _search(index, stems)
     if is_name or is_guess or not hits:
-        return _refuse(index, query, words, stems, hits, notes, registry)
+        return _refuse(index, query, query, stems, hits, notes, registry)
     groups = _groups([entry for entry, _ in hits])
-    n_whole = sum(any(all(any(stem in entry.words for stem in group) for group in stems) for entry in entries)
-                  for entries in groups)
+    n_whole = sum(any(_has_all(entry, stems) for entry in entries) for entries in groups)
     if not n_whole:
         notes.append('No entry has all the words.')
     sentences = dict(hits)
     shown = [_hit(group, sentences.get(group[0]), stems) for group in groups[:MAX_HITS]]
     record = _record(query, 'search', ' '.join(notes), n_whole or len(groups), shown)
     head = (f'Search for `{query}`: ' + (f"{n_whole} {'entry has' if n_whole == 1 else 'entries have'} "
-                                         f"{'all the words' if len(stems) > 1 else 'the word'}; " if n_whole else '')
+                                         f'{all_words}; ' if n_whole else '')
             + f'the best {len(shown)}:')
     return record, _text([' '.join([*notes, head])], shown, _READ_MORE)
 
@@ -384,6 +393,92 @@ _SECTIONS = {'spec', 'expressions', 'geometry', 'materials', 'mesh', 'solvers', 
              'coupling_types', 'study_types', 'templates', 'results'}
 _READ_MORE = ('Read one: python -m open_sol describe <topic> (--brief: a short view); fewer hits: add words, e.g. a '
               'physics type.')
+
+
+def _look_up_models(index, query, asked, registry, brief):
+    """look_up of a query that asks for models: the templates and example files with the words asked, both kinds in the
+    list; brief: all that have every word, a line each. Without words the number of models per folder."""
+    models = [entry for entry in index.entries if entry.kind in _MODEL_KINDS]
+    notes = [] if any(entry.kind == 'example' for entry in models) else [_NO_EXAMPLES]
+    if _STOP_WORDS.issuperset(' '.join(asked).lower().translate(_BLANKED).split()):
+        return _models_overview(query, models, notes)
+    words = ' '.join(asked)
+    stems, word_notes, is_guess, all_words = _query_stems(index, asked)
+    notes += word_notes
+    hits = _search(index, stems, _MODEL_KINDS)
+    whole = [entry for entry, _ in hits if _has_all(entry, stems)]
+    if whole:
+        notes.append(f"{_counted(whole)} {'has' if len(whole) == 1 else 'have'} {all_words}.")
+    elif stems and not is_guess:
+        notes.append(f'No template or example has {all_words}.')
+        others = len(_groups([entry for entry in index.entries if _has_all(entry, stems)]))
+        if others:
+            notes.append("The same without 'templates' or 'examples' searches everything: python -m open_sol describe "
+                         f"{words} ({others} {'hit' if others == 1 else 'hits'} with {all_words}).")
+    if is_guess or not hits:
+        return _refuse(index, query, words, stems, hits, notes, registry, _MODEL_KINDS)
+    found = whole or [entry for entry, _ in hits]
+    shown = found if brief and whole else _of_both_kinds(found, MAX_HITS)
+    sentences = dict(hits)
+    listed = [_hit([entry], sentences.get(entry), stems) for entry in shown]
+    record = _record(query, 'search', ' '.join(notes), len(found), listed)
+    if brief:
+        listed = [{**hit, 'text': ''} for hit in listed]
+    which = ('The nearest' if not whole else 'All' if len(shown) == len(whole)
+             else f'The best {len(shown)} of {len(whole)}')
+    rest = (f'All {len(whole)}, one line each: python -m open_sol describe templates {words} --brief; fewer: add '
+            'words. ' if whole and len(shown) < len(whole) else '')
+    return record, _text([' '.join([f'Search for `{words}` in the templates and example files.', *notes,
+                                    f'{which}, templates first:'])], listed, rest + _how_to_use(shown))
+
+
+def _models_overview(query, models, notes):
+    """(record, text) of a query for models without a word to search: how many there are, the examples per folder, each
+    hit's topic a query that lists them."""
+    folders = {}
+    for entry in models:
+        if entry.kind == 'example':
+            folder = entry.topic.split('/')[1]
+            folders[folder] = folders.get(folder, 0) + 1
+    hits = [{'topic': 'templates', 'also': [], 'kind': 'chapter', 'label': f'{len(models) - sum(folders.values())} '
+             'templates', 'text': ''}]
+    hits += [{'topic': f'examples {folder}', 'also': [], 'kind': 'example folder',
+              'label': f"{count} {'file' if count == 1 else 'files'}", 'text': ''}
+             for folder, count in folders.items()]
+    notes = [f'{_counted(models)} to start from.', *notes]
+    return (_record(query, 'search', ' '.join(notes), len(models), hits),
+            _text([' '.join([*notes, _SEARCH_MODELS])], hits, _how_to_use(models)))
+
+
+_NO_EXAMPLES = 'No example files here (a checkout of the repository has them in examples/): templates only.'
+_SEARCH_MODELS = ('Search both with words, a folder name is one too: python -m open_sol describe examples superfluid '
+                  'vortex. The templates, one line each: python -m open_sol describe templates --brief.')
+
+
+def _counted(models):
+    """'3 templates and 17 examples' of model entries."""
+    counts = [(sum(entry.kind == kind for entry in models), kind) for kind in _MODEL_KINDS]
+    return ' and '.join(f"{count} {kind}{'' if count == 1 else 's'}" for count, kind in counts)
+
+
+def _of_both_kinds(models, count):
+    """The first count of the models, templates first: half of them of each kind while there are as many."""
+    templates, examples = ([entry for entry in models if entry.kind == kind] for kind in _MODEL_KINDS)
+    templates = templates[:max(count // 2, count - len(examples))]
+    return templates + examples[:count - len(templates)]
+
+
+def _how_to_use(models):
+    template = next((entry.name for entry in models if entry.kind == 'template'), None)
+    ways = [f"Use a template: python -m open_sol template {template} [FILE] writes its model file (the key is the "
+            "topic without 'templates.')."] if template else []
+    if any(entry.kind == 'example' for entry in models):
+        ways.append('Use an example: it is a model file, copy it and change the copy.')
+    return ' '.join([*ways, 'Read one: python -m open_sol describe <topic>.'])
+
+
+def _has_all(entry, stems):
+    return all(any(stem in entry.words for stem in group) for group in stems)
 
 
 def _named(index, name):
@@ -427,9 +522,12 @@ def _entry_lines(entry):
     return entry.lines
 
 
-def _refuse(index, query, words, stems, hits, notes, registry):
-    """UnknownTopicError with the closest names, then the best hits of the words."""
-    entries, best = _closest_names(index, query)
+def _refuse(index, query, name, stems, hits, notes, registry, kinds=()):
+    """UnknownTopicError with the names closest to name (of these kinds only), then the best hits of the words."""
+    entries, best = _closest_names(index, name)
+    if kinds:
+        entries = [entry for entry in entries if entry.kind in kinds]
+        best = best if entries else 0.0
     same_owner = dict(_same_owner(index, query, registry))
     entries = [*same_owner, *(entry for entry in entries if entry not in same_owner)]
     sentences = {}
@@ -440,7 +538,8 @@ def _refuse(index, query, words, stems, hits, notes, registry):
     sentences.update(same_owner)
     groups = _groups(entries)
     shown = [_hit(group, sentences.get(group[0]), stems if sentences else ()) for group in groups[:MAX_SUGGESTIONS]]
-    note = ' '.join([f'unknown describe topic {query!r}.', *(() if re.search(r'[._/-]', query) else notes)])
+    is_name = re.search(r'[._/-]', query) and not kinds
+    note = ' '.join([f'unknown describe topic {query!r}.', *(() if is_name else notes)])
     record = _record(query, 'unknown', note, len(groups), shown)
     head = f'{note} Did you mean:' if shown else f'{note} Nothing is close to it.'
     text = _text([head], shown, 'Search the texts with words (python -m open_sol describe vortex trap light); '
@@ -513,7 +612,7 @@ def _similarity(matcher, name):
 # ---- word search ----
 def _query_stems(index, words):
     """[stems that satisfy a query word (its own, the one joined with its neighbour, SYNONYMS)] per word, notes on
-    words not found, and whether a word was taken for a mistyped one."""
+    words not found, whether a word was taken for a mistyped one, and what to call the ones searched ('the word')."""
     typed = ' '.join(words).lower().translate(_BLANKED).split()
     asked = list(dict.fromkeys(word for word in typed if word not in _STOP_WORDS)) or typed
     alternatives, notes, missing, is_guess = [], [], [], False
@@ -537,7 +636,8 @@ def _query_stems(index, words):
             alternatives.append(stems)
     if missing:
         notes.append(f"No text has: {', '.join(missing)}.")
-    return alternatives, notes, is_guess
+    return alternatives, notes, is_guess, ('all the' if len(alternatives) > 1 else 'the') + (
+        ' other' if missing else '') + (' words' if len(alternatives) > 1 else ' word')
 
 
 def _closest_word(index, word):
@@ -558,8 +658,8 @@ def _closest_word(index, word):
     return max(scored)[1] if scored else None
 
 
-def _search(index, stems):
-    """[(entry, matching sentence)] of the entries holding any of the query stems, best first."""
+def _search(index, stems, kinds=()):
+    """[(entry, matching sentence)] of the entries (of these kinds only) holding any of the query stems, best first."""
     if not stems:
         return []
     count = len(index.entries)
@@ -568,6 +668,8 @@ def _search(index, stems):
     total = sum(weights)
     scores = []
     for entry in dict.fromkeys(entry for group in stems for stem in group for entry in index.by_stem[stem]):
+        if kinds and entry.kind not in kinds:
+            continue
         found = score = 0.0
         for group, weight in zip(stems, weights):
             place = max((entry.words.get(stem, 0.0) for stem in group), default=0.0)
@@ -620,7 +722,11 @@ _CHECKED_LOOKUPS = (   # query, answer, topic among the first three hits
     ('superfluid_film_axisymmetric.vortex', 'unknown', 'superfluid_film_axisymmetric.spread_vortices'),
     ('superfluid_film_axisymmetric.vortex', 'unknown', 'superfluid_film_axisymmetric.persistent_current'),
     ('flux_montor', 'unknown', 'em_fdfd_ez.flux_monitor'), ('monitor_flux', 'unknown', 'em_fdfd_ez.flux_monitor'),
-    ('vortex trap light', 'search', 'superfluid_film.trap_table'), ('blackbody', 'search', 'heat.radiation.emissivity'))
+    ('vortex trap light', 'search', 'superfluid_film.trap_table'), ('blackbody', 'search', 'heat.radiation.emissivity'),
+    ('studies eigenfrequency', 'search', 'eigenfrequency'),
+    ('templates superfluid traceback', 'search', 'templates.superfluid_disk_3d'),   # none has both words: the nearest
+    ('templates.superfluid_disk_3d', 'entry', 'templates.superfluid_disk_3d'))
+_CHECKED_MODELS = ('superfluid_silica_disk', 'superfluid_disk_resonator', 'superfluid_disk_3d')
 
 
 def lookup_problems(registry) -> list:
@@ -641,6 +747,30 @@ def lookup_problems(registry) -> list:
         if record['answer'] != answer or topic not in found:
             problems.append(f"describe {query}: answer {record['answer']} with {', '.join(found[:3]) or 'nothing'}, "
                             f'expected {answer} with {topic}')
+    return problems + _model_lookup_problems(registry, [entry for entry in entries if entry.kind in _MODEL_KINDS])
+
+
+def _model_lookup_problems(registry, models) -> list:
+    """Each word for models finds the superfluid templates and, in a repository checkout, examples beside them; brief
+    lists all it counts; without words the list is of folders; the path of an example is still its name."""
+    index, problems = _Index(models), []
+    example = next((entry.topic for entry in models if entry.kind == 'example'), None)
+    for query in ('templates superfluid', 'Superfluid example'):
+        record, _ = look_up(query, registry, index=index)
+        _, brief_text = look_up(query, registry, brief=True, index=index)
+        kinds = {hit['kind'] for hit in record['hits']}
+        if kinds != set(_MODEL_KINDS[:2 if example else 1]):
+            problems.append(f"describe {query}: shows {' and '.join(sorted(kinds))} only")
+        missed = [key for key in _CHECKED_MODELS if f'- `templates.{key}`' not in brief_text]
+        if missed or brief_text.count('\n- `') != record['n_hits']:
+            problems.append(f"describe {query} --brief: not the {record['n_hits']} models it counts, or without "
+                            f"{', '.join(missed) or 'some'}")
+    record, _ = look_up('examples', registry, index=index)
+    if record['n_hits'] != len(models) or [hit['kind'] for hit in record['hits'][:2]] != [
+            'chapter', 'example folder'][:2 if example else 1]:
+        problems.append(f"describe examples: {record['n_hits']} models of {len(models)}, or no list of folders")
+    if example and look_up(example, registry, index=index)[0]['answer'] != 'entry':
+        problems.append(f'describe {example} does not show the example')
     return problems
 
 
