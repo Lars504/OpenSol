@@ -144,7 +144,9 @@ class _Splitting:
         self.solve, self.rows, self.notes = None, [], []
 
     def observe(self, solver, eigen_solve) -> None:
-        self.rows, self.notes = _vortices(solver).splitting(eigen_solve)
+        vortices = _vortices(solver)
+        rows, self.notes = vortices.splitting(eigen_solve)
+        self.rows = [(*row, *vortices.solved_pairs.get(row[0], (None, None))) for row in rows]
         self.solve = eigen_solve
 
 
@@ -190,6 +192,8 @@ def _apply_motion(ctx, solver, feature_spec, values, selection):
 _SPLITTING_COLUMNS = (('resonance_at_rest', '1'), ('frequency_at_rest', 'Hz'), ('source', '1'), ('number', '1'),
                       ('x', 'm'), ('y', 'm'), ('quantum_number', '1'), ('splitting_at_rest', 'Hz'),
                       ('first_order_splitting', 'Hz'), ('solved_splitting', 'Hz'))
+# behind all others: the numbers of the two waves in the solve with flow
+_SOLVED_COLUMNS = (('counter_clockwise_resonance', '1'), ('clockwise_resonance', '1'))
 _LEDGER_SERIES = (('friction_loss', 'friction_loss'), ('capture_loss', 'capture_loss'), ('removal_loss', 'removal_loss'),
                   ('release_work', 'release_work'), ('wave_work', 'work'), ('shaking_loss', 'shaking_loss'))
 _VORTEX_COLUMNS = (('source', '1'), ('number', '1'), ('x', 'm'), ('y', 'm'), ('quantum_number', '1'),
@@ -207,11 +211,11 @@ def _table(columns, rows, **extra) -> dict:
             'rows': [list(row) for row in rows], **extra}
 
 
-def _splitting_result(session, solver, record, feature_spec, options):
+def _splitting_result(session, solver, record, feature_spec, options, columns=_SPLITTING_COLUMNS):
     if record.solve is None or record.solve is not solver.eigen_solve:
         raise ResultNotSolved(f"{SPLITTING_FEATURE} '{feature_spec.name}': not solved yet (run one of the studies "
                               f"{', '.join(EIGEN_STUDIES)})")
-    columns = _SPLITTING_COLUMNS + ((SOLID_COLUMNS[0],) if solver.solid_name is not None else ())
+    columns = columns + ((SOLID_COLUMNS[0],) if solver.solid_name is not None else ()) + _SOLVED_COLUMNS
     return _table(columns, record.rows, warnings=list(record.notes))
 
 
@@ -712,6 +716,9 @@ AXISYMMETRIC_FEATURES = (
                     f'moves the vortices. Use the planar film type for those (its solid is at rest). {_ON_A_SOLID}',
         apply=_apply_spread, validate=_validate_spread, grids=_GRIDS),
 )
+SOLVED_TEXT = ('counter_clockwise_resonance and clockwise_resonance: the numbers of the two waves in the study, as '
+               'resonance_number of resonance_table and mechanical_mode of optomechanical_coupling; empty: not found. '
+               'resonance_at_rest counts the waves without flow, in another order. ')
 FEATURES = (
     FeatureType(
         SPLITTING_FEATURE, 'Splitting of the waves', 'monitor', None, result_kind='table',
@@ -723,12 +730,12 @@ FEATURES = (
                     'linear_damping, which only the modes themselves and solved_splitting have; '
                     'first_order_splitting [Hz] from the waves at rest, > 0 where the counter-clockwise wave is faster; '
                     'solved_splitting [Hz] from the solve with flow (needs both waves in the study: ask for enough '
-                    'resonances); splitting_at_rest [Hz] of an imperfectly round film or mesh, part of both totals. On '
-                    'an outline the partner wave comes from a second solve with the flow reversed; on a vibrating '
-                    'solid the rows are the joint modes, with solid_share (energy of the solid / total) of the mode '
-                    'without flow. On a plane the two '
-                    'waves of a pair are found by how a rigid turn couples them, also where many resonances crowd; the '
-                    'first order takes all of them together. One vortex in the middle of a uniform disk: '
+                    'resonances); splitting_at_rest [Hz] of an imperfectly round film or mesh, part of both totals. '
+                    f'{SOLVED_TEXT}On an outline the partner wave comes from a second solve with the flow reversed and '
+                    'has no number; on a vibrating solid the rows are the joint modes, with solid_share '
+                    '(energy of the solid / total) of the mode without flow. On a plane the two waves of a pair are '
+                    'found by how a rigid turn couples them, also where many resonances crowd; the first order takes '
+                    'all of them together. One vortex in the middle of a uniform disk: '
                     '(m h / (2 pi^2 m_4)) (rho_s / rho) int J_m^2 dr / r / int J_m^2 r dr. Costs one more resonance '
                     'solve (an outline: two).',
         apply=_apply_splitting, result=_splitting_result, validate=_validate_splitting, grids=_GRIDS),

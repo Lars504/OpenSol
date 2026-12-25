@@ -323,6 +323,7 @@ def _check_warnings(checks, results_by_name):
     checks.add('post: nothing feeds the film', 'held_edge' in warned('post'), warned('post'))
     checks.add('slab: a steady state', not warned('slab'), warned('slab'))
     law = results_by_name['slab'].session.physics[_FILM].evaporation
+    checks.add('sealed: much warmer than its setting', 'superfluid fraction' in warned('sealed'), warned('sealed'))
     checks.add_raises('refused: warmer than superfluid', lambda: law.settle(np.full(len(law.entities), 50.0)))
 
 

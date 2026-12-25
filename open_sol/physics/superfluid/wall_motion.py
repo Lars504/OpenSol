@@ -200,6 +200,10 @@ class WallMotion:
         """(k,) amplitudes [m] of the solid's own shapes (peak 1 m, their sign) in a FilmMode."""
         return mode.extra['solid'] * self.modes.largest
 
+    def largest_displacement(self, mode) -> float:
+        """Largest |u| [m] anywhere in the solid in a FilmMode, also away from the film."""
+        return float(np.linalg.norm(self.modes.shapes @ mode.extra['solid'], axis=1).max())
+
     def normal_displacement(self, mode) -> np.ndarray:
         """(m, q) displacement w [m] of the wall along its normal in a FilmMode."""
         moved = self.shapes @ mode.extra['solid']

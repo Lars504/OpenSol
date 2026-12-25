@@ -154,6 +154,10 @@ def _check_per_physics_spec(results_by_name):
         add('legacy_and_meshes_rejected', False)
     except ValueError as exc:
         add('legacy_and_meshes_rejected', True, str(exc))
+    checks.add_raises('dict_for_a_spec_rejected', lambda: ModelSpec(solver_defaults={'backend': 'cpu'}), TypeError)
+    extended = one.copy()
+    extended.physics.append({'name': 'other', 'type': 'heat'})
+    checks.add_raises('appended_dict_rejected', lambda: api.check(extended), TypeError)
 
     split = _meshes_spec([PhysicsSpec('heat', 'heat', mesh='fine'), PhysicsSpec('currents', 'electric_currents',
                                                                                  mesh='coarse')],
@@ -454,7 +458,8 @@ MESH_SELFTEST_CASES = (
         name='mesh_per_physics_spec',
         label='Per-physics meshes, triangle sizes and adaptation: spec and validation',
         description='CPU checks of the S7.2 / S7.5 / S7.7 spec (no physics built, no GPU) on a 10 x 4 um domain: a '
-                    'legacy "mesh" object loads as meshes[0] (and with "meshes" too is refused); heat on a uniform '
+                    'legacy "mesh" object loads as meshes[0] (and with "meshes" too is refused); a dict in place of a '
+                    'spec object is refused; heat on a uniform '
                     '100 nm mesh and electric_currents on a 200 nm one give per-mesh estimates of 4000 and 1000 cells, '
                     'a memory estimate equal to the sum of its per-mesh parts, the heat part equal to heat alone on '
                     'that mesh, and no error at ("meshes",) for several meshes; validation errors for two '

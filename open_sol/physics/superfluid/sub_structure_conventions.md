@@ -112,7 +112,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - A thickness step narrower than an element makes the drift within about two elements of it wrong (20 % seen): keep
   vortices and sites four elements away, or refine there.
 - Pairs of the splitting table on a plane come from the coupling of a rigid turn, never from frequencies alone: high
-  orders crowd.
+  orders crowd. Its rows count the modes at rest; the numbers of the waves with flow, which every other table uses,
+  are `solved_pairs`.
 - 3D films have their own features of the same names (`definition_vortices_3d`), flow (`vortex_flow_surface`) and
   lines (`surface_loops`); the splitting is shared. v0 is tangent to the mesh faces, not to the ideal surface.
 - The current around a handle is counted along one line. Vortices between two lines around the same handle make them

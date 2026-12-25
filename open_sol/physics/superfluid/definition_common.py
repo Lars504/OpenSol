@@ -490,8 +490,9 @@ RESONANCE_COLUMNS = (('resonance_number', '1'), ('frequency', 'Hz'), ('frequency
                      ('elements_per_wavelength', '1'), ('equipartition_error', '1'), ('residual', '1'))
 
 
-# only on a vibrating solid: energy of the solid / total, its strongest mode (resonance_number there) and the shift from it
-SOLID_COLUMNS = (('solid_share', '1'), ('solid_mode', '1'), ('shift_from_solid', 'Hz'))
+# only on a vibrating solid: energy of the solid / total, its strongest mode (resonance_number there), the shift from it
+# and its largest displacement / the motion the masses are for
+SOLID_COLUMNS = (('solid_share', '1'), ('solid_mode', '1'), ('shift_from_solid', 'Hz'), ('solid_displacement', '1'))
 CORNER_COLUMNS = (('corner_share', '1'),)   # only with corner_helium: energy of the helium in inner corners / total
 
 
@@ -510,7 +511,10 @@ def _resonance_table_result(session, solver, point, feature_spec, options):
                      solver.elements_per_wavelength(resonance.frequency), mode.equipartition_error, mode.residual])
         if solver.wall_motion is not None:                 # joint modes with a vibrating solid (wall_motion.py)
             index, bare = solver.wall_motion.strongest(mode), solver.solid_modes
-            rows[-1] += [mode.solid_share, int(bare.numbers[index]), resonance.frequency - float(bare.frequencies[index])]
+            moved = solver.wall_motion.largest_displacement(mode)
+            rows[-1] += [mode.solid_share, int(bare.numbers[index]),
+                         resonance.frequency - float(bare.frequencies[index]),
+                         moved / abs(reference) if reference else math.inf]
         if solver.corner_turn is not None:
             rows[-1].append(solver.corner_share(mode))
     normalisation = ('largest thickness change' if point is None
@@ -693,9 +697,12 @@ RESULT_FEATURES = (
                             '(kinetic + surface energy) (a check: about 0 for an undamped film at rest) and residual of '
                             'the eigen solve. At azimuthal order m >= 1 the mass is that of the travelling wave. With the '
                             'coupling solid_superfluid_motion also solid_share (kinetic and elastic energy of the solid / '
-                            'total), solid_mode (resonance_number of the strongest mode of the bare solid in its own table) '
-                            'and shift_from_solid [Hz] (frequency minus that of solid_mode); masses are then for the larger '
-                            'of thickness change and displacement of the solid under the film. With corner_helium also '
+                            'total), solid_mode (resonance_number of the strongest mode of the bare solid in its own '
+                            'table), shift_from_solid [Hz] (frequency minus that of solid_mode) and solid_displacement '
+                            '(largest displacement anywhere in the solid per metre of the motion the masses are for; x '
+                            'zero_point_thickness: its zero-point motion); masses are then for the larger of thickness '
+                            'change and displacement of the solid under the film (with a point: the thickness change '
+                            'there). With corner_helium also '
                             'corner_share (energy of the helium in inner corners / total).',
                 apply=_apply_resonance_table, result=_resonance_table_result, validate=_validate_eigen_result,
                 grids=FILM_GRIDS),
