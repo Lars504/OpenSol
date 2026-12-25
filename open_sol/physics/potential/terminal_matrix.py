@@ -133,6 +133,10 @@ def fem_terminal_matrix(solver) -> tuple:
     plane = solver.exterior_plane_region()   # a grounded BEM-exterior plane: its row and column by balance
 
     def solved(extra, region):
+        # every column starts at the live solution: the unit load of a tied region (1 C: ~1e15 V) would leave its
+        # rounding in the next column of an iterative solver
+        if state['solution'] is not None:
+            system._solution[...] = state['solution']
         system.solve(None, extra)
         _require_converged(system.linear_solver, label, region)
         return np.array([electrodes.potential(system, kept) if kept.drive != 'voltage'
