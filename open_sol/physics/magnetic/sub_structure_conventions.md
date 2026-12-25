@@ -223,8 +223,8 @@ Per type:
   adds the off-diagonal part too (`nu_xy` on triangles, `nu_cross` in 3D; None without a bias or a litz winding).
 - Losses use the real `sigma_eddy`; currents use `admittivity(omega)` / `conduction`, which also hold the displacement
   and the London term. A new eddy reader must pick the right one.
-- Circuit ports go through a mutable `CircuitDevice`; the coil region stays frozen. The tensor grid refuses drive
-  'circuit'.
+- Circuit ports on triangles go through a mutable `CircuitDevice`, since the coil region stays frozen; in 3D the coil
+  and conductor objects are the ports themselves. The tensor grid refuses drive 'circuit'.
 - Real kept-factor reuse (`circuit.RecycledFactor(real=True, reuse_tolerance=...)`; opt-in, used by the H solvers, the
   A transients' Newton, the 2D A transient's linear operator changes and potential's ferroelectric Newton): the rules
   are in the class docstring. Newton callers take `newton_reuse_tolerance(nonlinear_tolerance)`, never a fixed rtol:
@@ -316,13 +316,15 @@ Per type:
 - A step is `_attempt` (solves, touches no committed state), then `_accept` or `_discard`. Whatever a step commits goes
   into `_accept`, never into the solve path: beside a circuit an attempt may be thrown away. `_seed_rest` must stay
   repeatable.
-- Without an external circuit one step() is one attempt; a failure raises. With one, `_circuit_steps` drives sub-steps
-  (`core.sub_steps.SubStepLoop`): field and circuit share dt and dt_previous, and `_attempt` refuses a stage whose c
-  differs from the field's c0 / dt. History rows grow per sub-step, probes sample at the runner's step ends.
+- Without an external circuit one step() is one attempt; a failure raises. With one, `_circuit_steps` (3D: `_sub_steps`)
+  drives sub-steps (`core.sub_steps.SubStepLoop`): field and circuit share dt and dt_previous, and `_attempt` refuses a
+  stage whose c differs from the field's c0 / dt. History rows grow per sub-step, probes sample at the runner's step
+  ends.
 - `_controller` is None after reset_records / restore_solution: the next step restarts by backward Euler, bitwise.
 - The operator cache is keyed on the scale KEY of c0 / dt (`scale_key`), so a landing dt a few ulps off reuses its
-  operator. `_build_linear` drops the cache and calls `operator_changed()` without a key. A linear solve sets the
-  operator BEFORE its load, since a kept entry brings its own operator. Revisions come from `_revision_count` only.
+  operator. `_build_linear` (3D: `_build`) drops the cache and calls `operator_changed()` without a key. A linear solve
+  sets the operator BEFORE its load, since a kept entry brings its own operator. Revisions come from `_revision_count`
+  only.
 - Energy bookkeeping (energy_balance_error) is exact up to the solve residual because dA . R(A_n+1) = 0 on the free
   rows. A new term keeps it exact: the rest state seeds the `_last_*` values, held values enter through the held-row
   residual, and every term uses the accepted sub-step's own dt, scale and history. The mechanical side (kinetic +
@@ -500,7 +502,8 @@ with "Time stepping, both A transients".
 - The streamline term (`_upwind_data`) is an artificial reluctivity across v, not SUPG. A new operator path must add
   it to the operator, the lift product and the bookkeeping. No closed form checks its solved effect at Pe >~ 1.
 - Dynamic motion (`_spin_step`; "spin" names mean translations too): build checks take the unit-speed copy `sweep`,
-  never `region`, which may start from rest and would pass them all.
+  never `region`, which may start from rest and would pass them all. A rebuild puts `region.speed` back to the
+  committed speed, so `_attempt` builds before it sets the trial speed.
 - `region.copies` (1 for a prescribed region) counts the periodic copies that move as one body. Never use
   `window_mirror_factor` there: it counts planes and cuts the region does not reach. mechanical_power and _energy count
   every copy, `<region>_force_x` .. `_torque_z` only the drawn window.
@@ -527,8 +530,9 @@ with "Time stepping, both A transients".
 - Operators, reductions and port responses are keyed (c0 / dt, position): a new cached port quantity takes that key.
   Memory grows with the number of positions. The restart operators are evicted first (`_recurring_operator`): a plain
   LRU over a full cycle would miss at every position.
-- External circuit: exactly one sub-step per time_step. Never sub-step with the rotor held at the nearest position:
-  the flux change of the turn would fall into one sub-step, a voltage pulse ~ d(lambda) / dt_sub.
+- External circuit beside a turning rotor: exactly one sub-step per time_step (a prescribed rotor at 0 rpm, `turning`
+  False, sub-steps freely). Never sub-step with the rotor held at the nearest position: the flux change of the turn
+  would fall into one sub-step, a voltage pulse ~ d(lambda) / dt_sub.
 - Dynamic rotor: an integer search for the position nearest theta (`_turning_step`), each trial a full `_attempt` that
   is discarded unless it is the last. No adaptive dt: it cannot land on step ends and is unbounded at standstill.
 - With end stops the search stays on `reachable()`, which also sizes the operator cache and the estimates.
@@ -544,8 +548,9 @@ with "Time stepping, both A transients".
 ## Infinite elements (infinite_elements.py; map: fem/infinite_elements.py)
 Covered types: module header. Rules for every solver:
 - The layer is source-free linear air. Every solver refuses anything else at build, never silently. mu_dc within
-  `materials.NEAR_VACUUM` of 1 only warns; a sigma in the layer is computed in 2D AC, ignored (overridable) in the
-  2D A transient and the H types, refused in AC 3D and the 3D A transient, whose losses there are unmapped.
+  `materials.NEAR_VACUUM` of 1 only warns. A sigma in the layer is refused everywhere; overridden, 2D AC computes it
+  (final in a coil or beside an external field), the 2D A transient and the H types ignore it. In AC 3D and the 3D A
+  transient the refusal is final, since the eddy mass there is unmapped.
 - External field: the unknown is the total potential inside and the reduced one in the layer. Never apply the uniform
   field on the layer itself: the integral over the stretched exterior diverges. Its centre must lie on every mirror
   plane.
@@ -555,7 +560,8 @@ Covered types: module header. Rules for every solver:
   region are corrected by a load (`_background_load`, `_infinite_background`). magnetostatics_3d: it runs along every
   insulation (natural) face that the layer does not reach.
 - Element-mean fields read 0 in the layer (Nedelec types: the pulled-back B). A probe there reads the stretched field:
-  self-tests read points at least 3 elements inside. Totals include the layer.
+  self-tests read points at least 3 elements inside. Totals include the layer; beside an external field its energy is
+  that of the reduced field.
 - A spherical layer needs at least 3 P2 elements across it: with two the mapped dipole is ~10 % too stiff.
 - Whatever caches `blocks` / `element_measure` refreshes in `_infinite_changed`.
 - Tensor grid: planar magnetostatics only, a cartesian frame built into the FV geometry. Refused beside an external
@@ -578,9 +584,9 @@ Derivations: headers of system_fem.py (2D), solver_fem3d.py (phi_m), edge_exteri
   not: n x T = 0 on it (`_check_exterior_coils`, `EdgeExterior3D.check_coils`); a new source field needs the same check.
 - An insulation plane that no physics makes a mirror plane is imaged but not unfolded: totals are the drawn part's.
 - magnetostatics on triangles: every place that sums energy, force or stiffness includes the block (energy, residual,
-  tangent, `stored_energy`). The net current is known and loads the trace; A counts from 0 at 1 m distance. A
-  fixed_potential region keeps its own level, but the coil matrix still counts from 1 m, so `inductance_matrix`
-  and `<coil>_inductance` differ there with a net current.
+  tangent, `stored_energy`). The net current is known and loads the trace; without an odd plane A counts from 0 at 1 m
+  distance. A fixed_potential region keeps its own level, but the coil matrix still counts from 1 m, so
+  `inductance_matrix` and `<coil>_inductance` differ there with a net current.
 - Planar AC and transient: the net current is an OUTCOME (circuit, voltage, induced), so nothing may load, pin or level
   the trace. The block is closed at a return distance R instead (`closed_exterior`). In AC the level of A is
   physical: a passive conductor draws a net current from the return, a bar with open ends is a solid coil of current 0.

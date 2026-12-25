@@ -4,8 +4,8 @@ Read the first two sections always, then those of the files you touch (`grep '^#
 module header and docstrings; here is only what spans files. Root rules: structure_conventions.md "Solver roles".
 
 ## Layout and imports
-- `roles.py` and `__init__` import no package module; runtimes import only numpy and sibling solvers modules at module
-  level (core, cupy, scipy, nvmath inside functions). model.schema and GUI-thread checks import them.
+- `roles.py` imports no package module and `__init__` only `roles`; runtimes import only numpy and sibling solvers
+  modules at module level (core, cupy, scipy, nvmath inside functions). model.schema and GUI-thread checks import them.
 - `roles.py` therefore spells the mesh kinds out: they must equal the ones in `core.constants`, so change both.
 - An edit of `sparse_direct.py`, `cudss_factor.py` or `host_direct.py` outdates every stored machine profile, because
   core.time_profile hashes them. Only runtime code goes there: size, memory, fill and time rules go to
