@@ -43,7 +43,8 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
 - `open_sol/mesh_study/`: the CLI mesh-study.
 - `examples/`: model files and scripts, indexed by `examples/README.md`; no sub file.
 - `tools_profilers/time_profilers/`, `tools_profilers/memory_profilers/`: developer benchmarks. They call private
-  functions of open_sol that no self-test checks: grep there after you change a signature.
+  functions of open_sol that no self-test checks: grep there after you change a signature. open_sol never imports them
+  (they are not in the pip package).
 - `experiments/`: the user's private models, not in the repository; no self-test reads them.
 
 ## 2. Read always
@@ -97,8 +98,9 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
   bc type, never the count. A boundary_config must carry `npml_sides`.
 - Mirror planes come from bc settings and from features: code lists them by `mirror_faces(spec[, physics])`, displays
   unfold over `unfold_faces(spec, physics)`. Results count the unfolded structure, so a new signed field declares
-  `FieldInfo.parity`, a new total takes `touch_factor`, and a new result kind of parity sectors gets a rule in
-  `combine_sector_result` (core sub file "Mirror planes").
+  `FieldInfo.parity`, and a new total of a mirror-even quantity takes `touch_factor`. Derived values never take it:
+  they already sum the signed images. A new result kind of parity sectors gets a rule in `combine_sector_result`, and a
+  far-field result keeps its complex amplitude for it (core sub file "Mirror planes").
 - `geometry.resolve_geometry` returns array copies ('<array>[i,j]') besides the objects of the spec: code that lists
   objects skips them (`geometry.is_array_copy`).
 - dt only from `core.grid.courant_time_step` (3D: `grid3d.courant_time_step_3d`), where `courant` is a fraction of
@@ -220,7 +222,11 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
   and checks a digest of its sources. Such a read is no coupling.
 - Source slot writers: `CouplingType.writes` declares them. A slot has one overwriting writer, or several contributors
   of one kind at one cadence. A new coupling into a slot that is already written is a contributor (coupling sub file
-  "Additive source slots").
+  "Additive source slots"). Its create takes `after_source_step` from `index_terms.after_source_step(ctx, spec, every)`,
+  never a stride test of its own.
+- A coupling that writes material arrays instead of a slot writes on its own mesh under a mask, tells only its target's
+  `materials_changed`, and names the optional arrays it writes in `CouplingType.target_material_arrays`: they are then
+  allocated whether or not a material sets them.
 - Axisymmetric (r, z) is the setting `geometry`, only by the helpers of `definition_helpers` (`geometry_param`,
   `is_axisymmetric`, `axisymmetric_issues`). Weights take `core.metric.ring_angle`, never a literal 2 pi: rings of
   azimuthal order m != 0 carry pi. Two physics may differ in order only as an `ORDER_SPLIT_READERS` pair.
@@ -263,6 +269,8 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
   overlap, the largest counts. Memory sized to what is free is booked at its smallest size plus a `RoomSized`.
 - Outside the pools: a cuDSS factor is an external item (`definition_helpers.cudss_external`), a MUMPS or PARDISO factor
   a host item (`host_direct.factor_host_bytes`, `solver_host_bytes`).
+- Whoever reads the mesh, memory or time estimates of a spec takes one `estimates.estimate_model`, never a copy of its
+  steps. Card and processor bytes are never added up.
 - What a solver job holds is labelled `memory_estimate.solver_item(role, ...)`. The memory and time items of a job name
   their object in the same words, a phase by one shared constant: the solve flow matches them.
 - Time: operation counts, never seconds, from the code and not fitted to counters (core sub file "Run-time estimate";
@@ -297,8 +305,8 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
 - Only the GPU-owning thread (the worker, or the caller of `api.run`) calls GPU functions; the GUI thread only
   `gpu_memory.format_bytes`.
 - The pool has a budget and raises OutOfMemoryError above it. Release by `gpu_memory.release_all` between jobs and
-  `release_cached_blocks` in a run before sizing to the free memory, never by a bare `free_all_blocks` and never in a
-  step loop.
+  `release_cached_blocks` in a run before sizing to the free memory, or after a build whose freed chunks are smaller
+  than what follows (cupy never merges freed chunks). Never a bare `free_all_blocks`, never in a step loop.
 - Factors of cuDSS, MUMPS and PARDISO live outside every pool and ledger: the holder calls `release()` before dropping
   one, or passes it as `previous=` to the next factorisation.
 - cupyx casts a real matrix to complex128 on every product with a complex operand: real matrices go through

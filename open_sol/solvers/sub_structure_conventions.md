@@ -207,6 +207,7 @@ Memory items of a cuDSS factor (eigen role too), only through the direct_estimat
 - A caller that refreshes values adds `index_map_bytes` (run) + `refresh_peak_bytes` (transient). A symmetric_known host
   operator takes `fused_index_map_bytes` + `fused_refresh_peak_bytes` instead.
 - The factor is an external item, `factor_device_bytes`, with a counted `FactorFill` wherever the mesh gives one.
+- On MUMPS / PARDISO a pencil sweep books the copied terms of its HostPencil as a host item.
 - Refit the factor rule from cudss_permanent_bytes / eigen_permanent_bytes and *_lu_entries, never from
   *_factor_device_bytes: those include the copies booked above.
 
