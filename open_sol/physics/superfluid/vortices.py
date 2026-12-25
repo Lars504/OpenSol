@@ -152,12 +152,16 @@ def film_vortices(solver) -> 'FilmVortices':
     """The solver's FilmVortices, made and registered on first use."""
     found = solver.vortices
     if found is None:
-        found = solver.vortices = FilmVortices(solver)
+        from .solver_surface import SurfaceFilmPhysics
+        from .vortices_surface import SurfaceVortices
+        found = solver.vortices = (SurfaceVortices if isinstance(solver, SurfaceFilmPhysics) else FilmVortices)(solver)
     return found
 
 
 class FilmVortices:
     """Module header. Features add sources before the first solve; positions change through `motion` only."""
+
+    no_place = (None, None)        # coordinates of what has no place, in the rows of the splitting
 
     def __init__(self, solver):
         self.solver = solver
@@ -390,9 +394,13 @@ class FilmVortices:
                              f'third sound ({self._speeds.max():.3g} m/s), which no flow of a stable film reaches: lower it, or '
                              'leave it empty so that holes keep their quanta')
         self._density = density
-        self.flow = FilmFlow(self.edges, density, solver=solver.linear_solver, name=self.label)
+        self.flow = self._new_flow(density)
         if self.has_pins:
             self._set_pins()
+
+    def _new_flow(self, density):
+        """Flow solver of the present film; density: D at its dofs."""
+        return FilmFlow(self.edges, density, solver=self.solver.linear_solver, name=self.label)
 
     # ---- pins ----
     def _set_pins(self) -> None:
@@ -788,8 +796,7 @@ class FilmVortices:
         if self.outline and not solver.azimuthal_order:
             return [], ['waves of azimuthal order 0 have no partner running the other way: set azimuthal_order >= 1']
         rest = solver.new_film(terms=False)
-        wanted = int(eigen_solve.info['requested']) + (0 if self.outline else EXTRA_MODES)
-        found = solve_film_modes(rest, solver.target_frequency, wanted, eigen_solver=solver.eigen_solver)
+        found = self._modes_at_rest(rest, int(eigen_solve.info['requested']))
         modes = found.modes
         phi, eta = (np.stack(parts, axis=1) for parts in zip(*(self._halves(mode) for mode in modes)))
         omega = np.array([mode.omega.real for mode in modes])
@@ -810,17 +817,19 @@ class FilmVortices:
         if self.outline:
             return self._ring_rows(eigen_solve, rest, modes, weights, energies, sources, parts, total)
         rows, notes = [], []
-        turning = coupling(self._rigid_rotation(rest.space))
+        turns = [coupling(flow) for flow in self._rigid_rotations(rest.space)]
         least = LEAST_TURN * float(mobile_fractions(solver.helium, rest.thickness)[0].mean())
         solved = [(mode.frequency, self._shares(mode, rest, energies, weights)) for mode in eigen_solve.modes]
         levels, states = np.linalg.eigh(np.diag(omega) + total)                                  # between all modes in hand
-        pairs = self._pairs(omega, turning, total, least, notes)
+        pairs = self._find_pairs(omega, turns, total, least, notes)
         away = np.abs(omega - 2.0 * math.pi * solver.target_frequency)
         asked = np.argsort(away, kind='stable')[:int(eigen_solve.info['requested'])]
         for first, basis in pairs:
             def within(matrix):
                 return basis.T @ matrix @ basis
-            own, turn = within(total)[0, 1].imag, within(turning)
+            own, (turn, *axis) = within(total)[0, 1].imag, self._sense_of(within, turns, least, sources, parts)
+            if rest.wall is not None:
+                axis.append(float((basis ** 2).sum(axis=1) @ [mode.solid_share for mode in modes]) / 2.0)
             sense = math.copysign(1.0, turn[0, 1].imag)
             matches = sorted(((level, basis.T @ state) for level, state in solved),
                              key=lambda entry: -float((np.abs(entry[1]) ** 2).sum()))[:2]
@@ -844,10 +853,11 @@ class FilmVortices:
             else:
                 notes.append(f'the pair at {frequency:.6g} Hz was not found complete in the solve with flow: ask the study '
                              'for more resonances')
-            rows.append((first + 1, frequency, 'total', 0, None, None, None, still,
-                         math.copysign(size / (2.0 * math.pi), own * sense), full))
+            rows.append((first + 1, frequency, 'total', 0, *self.no_place, None, still,
+                         math.copysign(size / (2.0 * math.pi), own * sense), full, *axis))
             for source, part in zip(sources, parts):
-                rows.append((first + 1, frequency, *source, still, within(part)[0, 1].imag * sense / math.pi, None))
+                rows.append((first + 1, frequency, *source, still, within(part)[0, 1].imag * sense / math.pi, None,
+                             *axis))
         if not rows:
             notes.append(f'no row: none of the {len(asked)} resonances asked for belongs to a pair of waves running in '
                          'opposite senses (waves without crests around the film have no partner)')
@@ -903,6 +913,25 @@ class FilmVortices:
         points = space.points
         centre = np.array([space.integral(points[..., axis]) for axis in (0, 1)]) / space.area
         return turned(points - centre)
+
+    def _modes_at_rest(self, rest, asked):
+        solver = self.solver
+        return solve_film_modes(rest, solver.target_frequency, asked + (0 if self.outline else EXTRA_MODES),
+                                eigen_solver=solver.eigen_solver)
+
+    def _rigid_rotations(self, space) -> list:
+        """Flows of 1 rad/s that give the waves their sense."""
+        return [self._rigid_rotation(space)]
+
+    def _find_pairs(self, omega, turns, total, least, notes) -> list:
+        """`_pairs`; turns: H_ab of the rigid rotations, total: of the flow."""
+        return self._pairs(omega, turns[0], total, least, notes)
+
+    @staticmethod
+    def _sense_of(within, turns, least, sources, parts) -> tuple:
+        """(2 x 2 H of the rotation that counts as positive, further columns of the rows of the pair); within(H): on the
+        pair; turns, parts: H of the rigid rotations and of the sources."""
+        return (within(turns[0]),)
 
     @staticmethod
     def _pairs(omega, turning, flow, least, notes) -> list:

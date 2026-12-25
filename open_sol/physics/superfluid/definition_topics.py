@@ -16,11 +16,11 @@ definition_<topic>.py to every film type."""
 # Studies that solve modes also belong into definition_common.EIGEN_STUDIES, features that drive the film in a frequency
 # response into definition_common.DRIVE_FEATURES. A topic imports definition_common, never this module.
 from . import (definition_corners, definition_film_view, definition_filling, definition_light, definition_nonlinear,
-               definition_optomechanics, definition_thermal, definition_vortices)
+               definition_optomechanics, definition_thermal, definition_vortices, definition_vortices_3d)
 from .definition_common import AXISYMMETRIC_TYPE_NAME, FILM_TYPE_NAME, SURFACE_TYPE_NAME
 
 TOPICS = (definition_optomechanics, definition_thermal, definition_vortices, definition_nonlinear, definition_filling,
-          definition_corners, definition_film_view, definition_light)
+          definition_corners, definition_film_view, definition_light, definition_vortices_3d)
 
 _OWN_FEATURES = {FILM_TYPE_NAME: 'FLAT_FEATURES', AXISYMMETRIC_TYPE_NAME: 'AXISYMMETRIC_FEATURES',
                  SURFACE_TYPE_NAME: 'SURFACE_FEATURES'}

@@ -481,6 +481,24 @@ def _planar_vortices(solver, history, notes) -> tuple:
     return result, pins, currents, moving
 
 
+def _surface_vortices(solver, notes) -> tuple:
+    """(vortices, currents) of a film on a 3D solid; arrows show the currents around z only."""
+    vortices = solver.vortices
+    result = [FilmVortex(position=place.copy(), quanta=int(quanta), normal=normal.copy(), label=f'vortex {number}')
+              for number, (place, normal, quanta) in enumerate(
+                  zip(vortices.flow.positions, vortices.flow.normals, vortices.quanta), 1)]
+    currents, others = [], []
+    for number, centre, axis, quanta, radius in vortices.drawn_currents():
+        if axis != 2:
+            others.append(f"{_quanta(quanta)} around {'xyz'[axis]} (line {number})")
+            continue
+        currents.append(FilmCurrent(f'{_quanta(quanta)} around line {number} of the vortex_table', quanta,
+                                    quanta * CIRCULATION_QUANTUM, centre.copy(), radius))
+    if others:
+        notes.append(f"Currents without an arrow: {', '.join(others)}")
+    return result, currents
+
+
 def _quanta(count) -> str:
     return f"{abs(count)} {'quantum' if abs(count) == 1 else 'quanta'}"
 
@@ -659,6 +677,8 @@ def film_scene(solver, title='', vortex_history=None, light_patterns=()) -> Film
         currents = _ring_currents(solver, positions)
         if any(radii is not None for _, _, radii, _ in solver.vortices._rings):
             notes.append('An axisymmetric model spreads its vortices evenly around the axis')
+    elif solver.vortices is not None and kind == 'surface':
+        vortices, currents = _surface_vortices(solver, notes)
     elif solver.vortices is not None:
         history = vortex_history
         if history is None and stepper is not None:

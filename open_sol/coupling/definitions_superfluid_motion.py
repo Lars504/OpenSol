@@ -119,6 +119,9 @@ def _flow_issues(vctx, path, film_spec) -> list:
         return []
     named = f"'{flows[0].name}' ({flows[0].type}) of '{film_spec.name}'"
     issues = []
+    if film_spec.type == SURFACE_FILM:
+        issues.append(Issue('error', path, f'{named}: a flow on a 3D film is known on a solid at rest only. Disable the flow '
+                                           f'or the coupling, or use {AXISYMMETRIC_FILM} for a round body'))
     if vctx.study_type in OPTOMECHANICAL_STUDIES:
         issues.append(Issue('error', path, f'{named}: on a vibrating solid a flow is known in the '
                                            f'{EIGENFREQUENCY_STUDY} study only (this study: {vctx.study_type}). Change '
