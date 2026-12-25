@@ -35,6 +35,8 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
   long text once.
 - A new kind of entry in `describe._reference` is found by a search only after an `_add_*` line in
   `describe_search._entries`. `SYNONYMS` holds only words that no text has.
+- In a search 'template(s)' and 'example(s)' are no text to find: either asks for both kinds of models
+  (`_MODEL_WORDS`). Other kind words (`_KIND_WORDS`) only rank their kind higher, since they are also ordinary words.
 - `PhysicsType.automatic_results`: the result callback gets runtime and feature_spec None. A model feature of the same
   name wins.
 - `Registry.register_shared_feature` is for a result computed only from other results of the run: no apply, no

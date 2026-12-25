@@ -60,14 +60,16 @@ def _build_parser():
     describe_parser.add_argument('topic', nargs='*',
                                  help="one topic, e.g. 'spec', 'em_fdtd_ez', 'em_fdtd_ez.flux_monitor', 'templates'; a "
                                       "name inside the topics, e.g. 'flux_monitor' or 'heat.convection.h'; or words to "
-                                      "search every text for, e.g. vortex trap light (no quotes needed)")
+                                      "search every text for, e.g. vortex trap light (no quotes needed); 'templates' "
+                                      "or 'examples' among the words: only templates and example models, both kinds")
     target = describe_parser.add_mutually_exclusive_group()
     target.add_argument('--out', metavar='FILE', help='write the text to FILE (UTF-8, LF line ends)')
     target.add_argument('--update-reference', action='store_true',
                         help=f'rewrite {api.API_REFERENCE_PATH.name} and {api.API_TEMPLATES_PATH.name} next to the '
                              f'package (full text only) and, in a repository checkout, {STRUCTURE_INDEX_PATH.name}')
     describe_parser.add_argument('--brief', action='store_true',
-                                 help='a short view: one line per part of the topic (no topic: one line per topic)')
+                                 help='a short view: one line per part of the topic (no topic: one line per topic; '
+                                      'a search for templates or examples: every hit)')
     describe_parser.add_argument('--json', action='store_true', help='structured JSON instead of markdown text')
     describe_parser.set_defaults(handler=_describe)
 

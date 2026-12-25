@@ -963,9 +963,11 @@ _RESULTS_NOTES = (
         'stdout or into FILE. Without the exact topic: a name inside the topics (describe flux_monitor, describe '
         'heat.convection.h) shows that entry, or lists the topics that have it; words (describe vortex trap light, no '
         'quotes needed) search every name, label, help text, result column, template and example model, best hits '
-        'first; what is not found exits with 2 and names the closest. --brief: one line per part of the topic, '
-        f'without a topic one line per topic; --update-reference rewrites {REFERENCE_FILE} and {TEMPLATES_FILE} '
-        'next to the package (full text only: no topic, no --json).',
+        'first; what is not found exits with 2 and names the closest. template(s) or example(s) among the words '
+        '(describe examples superfluid) searches the templates and example models only, always both; --brief then '
+        'lists all that have the words; describe examples alone counts them per folder. --brief: one line per part of '
+        'the topic, without a topic one line per topic; --update-reference rewrites '
+        f'{REFERENCE_FILE} and {TEMPLATES_FILE} next to the package (full text only: no topic, no --json).',
         'template KEY [FILE] [--force]: write the template KEY (see Templates) as a model JSON file, default '
         './KEY.json; an existing file is overwritten only with --force.',
         'check MODEL.json [--out DIR] [--set NAME=EXPR ...] [--backend auto|gpu|cpu] [--max-wall-time S] [--json]: '
@@ -1553,10 +1555,11 @@ _RESULTS_NOTES = (
         "describe('templates') has their JSON), or as a dict; brief: a short text; template(key) -> ModelSpec; "
         'load(path) -> ModelSpec; save(spec, path).',
         "describe of what is no topic looks it up, as the command does: a name ('flux_monitor') or words ('vortex trap "
-        "light'); as_dict gives {query, answer ('entry' one thing has the name, 'names' several have it, 'search' "
-        "words), note, n_hits, hits [{topic, also (topics of the same name and label), kind, label, text (the "
-        "sentence that matches)}], entry (answer 'entry': its dict)}. Nothing found: UnknownTopicError, its record "
-        "the same dict with answer 'unknown' and the closest as hits (CLI --json prints it, exit 2).",
+        "light', 'examples superfluid' for models only); as_dict gives {query, answer ('entry' one thing has the name, "
+        "'names' several have it, 'search' words), note, n_hits, hits [{topic, also (topics of the same name and "
+        "label), kind, label, text (the sentence that matches)}], entry (answer 'entry': its dict)}. Nothing found: "
+        "UnknownTopicError, its record the same dict with answer 'unknown' and the closest as hits (CLI --json "
+        "prints it, exit 2).",
         'spec arguments may be a ModelSpec (copied), a dict (ModelSpec.from_dict) or a model file path; invalid '
         'content is a model error, an unreadable file raises OSError.',
         'parameters={name: expression string or number} (check and run) overrides parameter expressions of the spec '
@@ -2754,7 +2757,8 @@ def _templates_section(registry):
     return {
         'about': 'Worked examples that validate without errors (selftest templates_validate): modifying the closest '
                  'one is the most reliable way to write a valid model. api.template(key) returns one as a ModelSpec, '
-                 'python -m open_sol template KEY FILE writes its model file.',
+                 'python -m open_sol template KEY FILE writes its model file. python -m open_sol describe examples '
+                 'WORDS searches them together with the example models.',
         'entries': {entry.key: {'key': entry.key, 'label': entry.label, 'description': entry.description,
                                 'model': _plain(template_model(entry).to_dict())}
                     for entry in template_entries(registry)},
