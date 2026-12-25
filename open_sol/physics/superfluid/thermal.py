@@ -86,6 +86,7 @@ potential of a film at rest on a surface that is not equally warm. Host numpy, s
 # int_T0^T s dT' = mu_0, the potential fountain_potential: thicker where it is warm. Mass that evaporates there and
 # condenses at the cold places returns as superflow without friction; its small potential difference is left out.
 import math
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import cached_property
 
@@ -396,6 +397,16 @@ class FilmHeatModel:
             return False
         self.omega = omega
         return True
+
+    @contextmanager
+    def aside(self):
+        """Linear films built inside belong to somebody else: afterwards `heat` and `heat_of` are those of the
+        solver's own film and its waves again."""
+        kept = self.omega, self.heat, self._mode_heats
+        try:
+            yield
+        finally:
+            self.omega, self.heat, self._mode_heats = kept
 
     def heat_of(self, mode):
         """FilmHeat a FilmMode was solved with."""

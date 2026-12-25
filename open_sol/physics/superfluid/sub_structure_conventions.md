@@ -150,6 +150,10 @@ Sub file of the root `structure_conventions.md`. Helium-4 films (third sound) on
 - One factor of the stream function serves every arrangement: moving vortices changes right-hand sides only. A planar flow
   makes the pencil complex Hermitian (booked as `_damped` in the estimates), a ring flow leaves it real.
 - `solver.new_film(terms=False)` is the film without contributors (waves at rest of the splitting table).
+- A second film with contributors (`FilmVortices._reversed_modes`) overwrites what `film_heat` keeps for the loss table:
+  build it inside `film_heat.aside()`, and pass its modes through `own_frequencies` like those of the film itself.
+- Pairs of the splitting table on a plane come from the coupling of a rigid turn, never from frequencies alone: high
+  orders crowd.
 - Film edges, a `held_edge` too, and the cut line of a half drawing are walls for the steady flow.
 - Vortices move through `vortex_motion` only: as time participant of a film stepped in time (the film at rest keeps the dent
   of the first arrangement), or over a `duration` on the film at rest; the waves of the study then still see the drawn places.
