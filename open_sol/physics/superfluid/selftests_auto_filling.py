@@ -15,7 +15,7 @@ from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySp
 from .selftests import _ALPHA, _GRAVITY, _OUTLINE, _PHYSICS, _TABLE, _column, _film, _spec, _triangles
 from .selftests_filled import (_COUPLING, _HOLE, _NM, _PUSH, _SURFACE, _fill, _hole_film, _light_model, _mirrored_plate,
                                _mode_numbers, _pressure, _refused)
-from .selftests_filling import _S, _limit
+from .selftests_filling import _S, _beside_edge, _limit
 
 _HOLES = 'holes'
 _AUTOMATIC = {'hole_filling': 'automatic'}
@@ -212,10 +212,12 @@ def _found_specs():
     for name in ('cut', 'painted'):
         specs[name].parameters = [ParameterSpec('n_fills', _FILLS[0])]
     # wide disks that share one volume, enough for 4.2 nm on all faces, the wide wall (6.5 nm) and the narrow hole: with
-    # both open 4.4 nm, too thick for the narrow hole; with both full 3.4 nm, too thin for the wide one
+    # both open 4.4 nm, too thick for the narrow hole; with both full 3.4 nm, too thin for the wide one. The film is
+    # thinner at the four outer edges and the two of the open hole
     disks = [_rectangle(name, _DISK, z, z + _THICK) for name, z in (('lower', low), ('upper', high))]
     faces = 2.0 * math.pi * (2.0 * _DISK ** 2 - _SMALL ** 2 - _HOLE ** 2) + 4.0 * math.pi * _DISK * _THICK
     held = faces * 4.2 * _NM + 2.0 * math.pi * _HOLE * _THICK * 6.5 * _NM + math.pi * _SMALL ** 2 * _THICK
+    held -= 2.0 * _beside_edge(4.2 * _NM)[1] * 2.0 * math.pi * (4.0 * _DISK + 2.0 * _HOLE)
     for history in ('adding', 'removing'):
         name = f'shared_{history}'
         specs[name] = _stack('two holes that share one volume', [*disks, *bores], ('lower', 'upper'), empty,
@@ -332,9 +334,11 @@ def _check_found(results_by_name):
     return checks.result()
 
 
-# ---- superfluid_film_holes_light: the disk of superfluid_film_filled_light, whose hole is found full, against the drawn one
+# ---- superfluid_film_holes_light: the disk of superfluid_film_filled_light with a narrower hole, found full, against
+# the drawn one
 def _light_run(material, history=None):
-    spec = _light_model(material)
+    from .selftests_dose import _NARROW
+    spec = _light_model(material, _NARROW)
     if history:
         film = spec.physics[1]
         film.settings.update({**_AUTOMATIC, 'helium_history': history})
@@ -350,11 +354,11 @@ def _light_specs():
 
 
 def _pushed_model():
-    """A film of 5.7 nm by fills of gas, for which the hole stays open (up to 6.14 nm, selftests_dose), in strong light."""
+    """A film of 5.7 nm by fills of gas, the hole stays open (up to 5.86 nm, selftests_dose), in strong light."""
     from .selftests_dose import _AROUND, _CELL as cell
     spec = _light_run('vacuum', 'adding')
     spec.physics[1].settings.update({**cell, 'fills': _AROUND[0]})
-    next(feature for feature in spec.physics[1].features if feature.name == _PUSH).params['photon_number'] = 3e5
+    next(feature for feature in spec.physics[1].features if feature.name == _PUSH).params['photon_number'] = 4e5
     spec.study.settings['n_mechanical_modes'] = 1
     return spec
 
@@ -450,9 +454,10 @@ def _check_shapes(results_by_name):
 
 # ---- superfluid_film_holes_solid: a quarter of a slab of 200 nm across a closed box (selftests_optomechanics_3d) with two
 # round holes on its mirror planes, films by fills of gas, light of the box. Films on flat faces at which the holes fill:
-# s h'' + s / (R - h) + alpha / h^3 = |mu| along the wall, joined to the film on the face at h = 0 bend, solved apart from
-# this package (1D elements of 0.5 nm): 4.033 nm at R = 70 nm, 4.769 nm at 100 nm (4.04 and 4.79 nm on 1D elements of 35 nm)
-_BORES, _CLOSES = {'narrow': (0.25e-6, 70e-9), 'wide': (0.5e-6, 100e-9)}, (4.033, 4.769)
+# s h'' + s / (R - h) + alpha / h^3 = |mu| along the wall, joined to the film on the face with the force of convex_edges
+# at the edge between them, solved apart from this package (1D elements of 0.5 nm): 4.093 nm at R = 70 nm, 5.201 nm at
+# 100 nm (without that force 4.033 and 4.769 nm)
+_BORES, _CLOSES = {'narrow': (0.25e-6, 70e-9), 'wide': (0.5e-6, 100e-9)}, (4.093, 5.201)
 _NEAR = (0.98 * _CLOSES[0], 1.02 * _CLOSES[0], 0.98 * _CLOSES[1], 1.02 * _CLOSES[1])      # [nm]
 
 

@@ -8,6 +8,8 @@ the meniscus in a filled well, joined parts and held volumes."""
 #   omega^2 = r h k^2 [f + s (k^2 - 2 / (R + h)^2)], k^2 = l (l + 1) / R^2 (h << R: s (l - 1) (l + 2) / R^2).
 # Filled well of radius R in a plane under a thick film d (linear in the thinning), xi = sqrt(s / f):
 #   zeta(0) - zeta(R) = -|mu_0| R^2 / (4 s) (exact),   h(R) - d = -(|mu_0| R xi / (2 s)) K0(R / xi) / K1(R / xi).
+# Straight sharp edge of 90 degrees between wide faces with the film d: s h'^2 / 2 = P(h) on each, P(h) = alpha
+#   (1 / h^2 + 2 h / d^3 - 3 / d^2) / 2, and at the edge 2 s h' = (pi / 2) [s + h (alpha / d^3 - alpha / h^3)].
 import math
 from dataclasses import replace
 
@@ -31,6 +33,23 @@ def _limit(radius) -> tuple:
 
 def _hole_potential(h, radius):
     return -_ALPHA / h ** 3 - _S / (radius - h)
+
+
+def _beside_edge(film) -> tuple:
+    """(thickness [m] at a sharp edge of 90 degrees, cross-section [m^2] that its thinning takes from the film `film` on
+    each of its two faces) by the header."""
+    from ...fem.quadrature import gauss_line
+
+    def slope(h):
+        return np.sqrt(_ALPHA * (1.0 / h ** 2 + 2.0 * h / film ** 3 - 3.0 / film ** 2) / _S)
+    low, high = 0.1 * film, film
+    for _ in range(60):
+        middle = 0.5 * (low + high)
+        thick = 2.0 * _S * slope(middle) < 0.5 * math.pi * (_S + middle * _ALPHA * (film ** -3 - middle ** -3))
+        low, high = (low, middle) if thick else (middle, high)
+    nodes, weights = gauss_line(39)
+    h = low + (film - low) * nodes
+    return low, (film - low) * float(weights @ ((film - h) / slope(h)))
 
 
 def _rectangles(r, z):
@@ -199,6 +218,47 @@ def _pipe_segment():
     return replace(mesh, edge_midpoints=middles), box
 
 
+def _check_sharp_edge(checks):
+    """A block with one edge of 90 degrees between wide coated faces, as an outline far from the axis and in 3D."""
+    from ...fem.mesh3d import structured_box_mesh
+    from .convex_edges import edge_force, sharp_edges_of
+    from .linear import film_about
+    from .space import exposed_facets
+    from .space_curve import outline_film_space
+    from .space_surface import surface_film_space
+    from .static_profile import solve_static_profile
+    far, width = 50e-6, 5e-9
+    beyond = np.array([0.0, 2.5, 6.0, 11.0, 19.0, 32.0, 53.0, 86.0, 140.0, 300.0]) * _NM
+    grid = np.concatenate([-beyond[:0:-1], [0.0, width]])                                 # the block ends at 0
+    ring = _rectangles(np.concatenate([[0.0], far + grid]), grid)
+    box = structured_box_mesh(grid, [0.0, width], grid)
+    block = (ring.points[ring.triangles].mean(axis=1) < [far, 0.0]).all(axis=1)
+    solid = (box.centroids()[:, [0, 2]] < 0.0).all(axis=1)
+    for name, space, length in (
+            ('outline', outline_film_space(ring, exposed_facets(ring.edge_elements, block), block),
+             2.0 * math.pi * far),
+            ('solid', surface_film_space(box, exposed_facets(box.face_elements, solid), solid), width)):
+        sharp = sharp_edges_of(space)
+        checks.add_relative(f'edge_{name}_turn', float(sharp.weights.sum()), 0.5 * math.pi * length, 1e-9)
+        law, mu_0 = _law(space), -_ALPHA / _THICKNESS ** 3
+
+        def rest(potential):
+            return solve_static_profile(space, law, _RHO, _SIGMA, chemical_potential=potential,
+                                        edges=edge_force(space, sharp, law, _S))
+        film, edges = rest(mu_0), edge_force(space, sharp, law, _S).at_rest
+        edges = edges(film.thickness, film.chemical_potential, np.zeros(space.weights.shape), _RHO)
+        checks.add_error(f'edge_{name}_thickness', _spread(edges.thickness, _beside_edge(_THICKNESS)[0]), 3e-3)
+        # the waves' stiffness is the derivative of that film: A dh / dmu_0 = rho (int v + sum w h v)
+        waves = film_about(space, film.thickness, law, density=_RHO, superfluid_density=_FRACTION * _RHO,
+                           surface_tension=_SIGMA)
+        waves.add_restoring_matrix(edges.matrix())
+        step = 1e-4 * mu_0
+        change = (rest(mu_0 + step).thickness - rest(mu_0 - step).thickness) / (2.0 * step)
+        pushed = _RHO * (space.load(1.0) + edges.points.load(edges.thickness))
+        checks.add_error(f'edge_{name}_stiffness', float(np.abs(waves.restoring_matrix @ change - pushed).max()
+                                                         / pushed.max()), 1e-5)
+
+
 def _check_curvature(results_by_name):
     from ...fem.curved3d import curved_mesh
     from ...fem.selftests_curved3d import ball_mesh, sphere_surface
@@ -248,6 +308,8 @@ def _check_curvature(results_by_name):
         return np.sqrt(_FRACTION * h * k_squared * (3.0 * _ALPHA / h ** 4
                                                     + _S * (k_squared - 2.0 / (_SPHERE + h) ** 2)))
     checks.add_error('sphere_waves', _spread(_frequencies(sphere, h, law, 3), expected((1, 2, 3))), 5e-4)
+
+    _check_sharp_edge(checks)
 
     pipe, box = _pipe_segment()
     centres, everything = box.points[pipe.faces], np.ones(pipe.n_elements, dtype=bool)
@@ -354,7 +416,8 @@ FILLING_CASES = (
         'Principal curvatures of hole walls (> 0), outsides and spheres (< 0) and flat faces (0) on (r, z) outlines '
         'and curved tetrahedra; the film on a sphere of 200 nm radius at mu = -alpha / h^3 + 2 sigma / (rho (R + h)) '
         'and its waves with the surface tension term of (l - 1) (l + 2), l = 1, 2, 3 (outline) and 1, 2 (tetrahedra); '
-        'the curvature that an arc of straight sides misses; which hollows close around their centre.',
+        'the curvature that an arc of straight sides misses; which hollows close around their centre; the film at a '
+        'sharp edge of 90 degrees against the first integral (3e-3) and its stiffness there, on both.',
         no_runs, _check_curvature),
     SelfTestCase(
         'superfluid_film_meniscus', 'Superfluid film: the free surface of a filled hole at rest',

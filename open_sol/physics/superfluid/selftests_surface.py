@@ -297,7 +297,8 @@ _DESCRIPTION = (
     'A silica disk (20 um radius, 2 um thick) on a silicon post in 3D, coated all around with 10 nm of superfluid helium at '
     '0.5 K: the eight waves nearest 0 Hz, which run over the top, the rim and the underside, with their effective masses. '
     'Swept tetrahedra with curved elements; the surface feature writes a VTK file. The axisymmetric film gives the same '
-    'waves one azimuthal order at a time and much faster: use 3D for shapes without that symmetry.')
+    'waves one azimuthal order at a time and much faster: use 3D for shapes without that symmetry. wall_curvature is off: '
+    'the film would thin within 55 nm of the sharp edges, far less than these elements.')
 
 
 def coated_disk_3d_spec(backend='auto'):
@@ -311,7 +312,7 @@ def coated_disk_3d_spec(backend='auto'):
                   GeometrySpec('post', 'cylinder_z', {'cx': centre, 'cy': centre, 'r': 5e-6, 'z0': 0.0, 'z1': base})],
         materials=[MaterialSpec('silicon', library='silicon', selection=['post']),
                    MaterialSpec('silica', library='silica', selection=['disk'])],
-        physics=[PhysicsSpec(_PHYSICS, _SURFACE, features=[
+        physics=[PhysicsSpec(_PHYSICS, _SURFACE, settings={'wall_curvature': False}, features=[
             FeatureSpec('coating', 'film', ['disk']), FeatureSpec(_TABLE, 'resonance_table'),
             FeatureSpec('film_at_rest', 'film_table'), FeatureSpec('surface', 'film_surface')])],
         meshes=[MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='nonuniform', dx=2.5e-6, mesher='builtin',

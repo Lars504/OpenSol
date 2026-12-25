@@ -12,6 +12,9 @@ solver_surface (faces of solids in 3D)."""
 #   corners       corners.CornerLines of the film space, found with or without the feature corner_helium (then only for
 #                 a warning); corner_turn [deg]: with it their helium (corner_helium()) flows in the waves and counts in
 #                 `volume`
+#   convex        convex_edges.SharpEdges of the film space (None: flat films); edge_force: with the film law, None
+#                 without an edge that is sharp for the film or without wall_curvature; edges_at_rest(): about the
+#                 profile. Whatever builds the energy or stiffness of the film from the law adds it
 #   eigen_solve   FilmResonanceSolve of an eigenfrequency study, or `response` of a driven solve
 # Registration points (every callable gets this solver first; `name` = the feature, unique per point):
 #   add_static_potential(name, f)   f(solver, space) -> V [m^2/s^2], coefficient of the static film equation
@@ -48,6 +51,7 @@ import numpy as np
 from ...core.backend import to_host
 from ...core.constants import DTYPE
 from ...core.solver_base import ONE_LONG_STEP, SUB_STEPS, PhysicsSolver, ResultNotSolved, quasi_static_step
+from .convex_edges import edge_force, sharp_edges_of
 from .corners import check_feet, check_speed, corner_lines, missed_text, volume_with_corners
 from .filling import (FACET_TURN, LARGEST_SLOPE, SMALL_SLOPE, FilledVolumes, VolumeEmpties, check_mouths,
                       cole_saam_limit, cylinder_meniscus_limit, meniscus_limit, mouth_slope, place_text,
@@ -193,9 +197,10 @@ class SuperfluidFilmBase(PhysicsSolver):
     mirror_factor = 1.0        # whole film / drawn part (2 per mirror plane): effective masses of the whole film take it
     mirror_axes = ()           # axes of the drawing across those planes, one entry per plane
     mirror_sides = ()          # sides of the drawing on mirror planes ('x_lo', ..), for pictures (film_view)
-    wall_curvature = True      # the curvature energy of films on bent walls (laws.SurfaceLaw; flat films have none)
+    wall_curvature = True      # the surface energy of films on bent walls and at edges (laws.SurfaceLaw, convex_edges)
     holds_volumes = False      # families with a volume mesh take add_filled
-    space_parts = ('static_space', 'space', 'filled', 'element_sizes', 'display', 'corners')  # change with holes
+    # change with holes
+    space_parts = ('static_space', 'space', 'filled', 'element_sizes', 'display', 'corners', 'convex')
 
     def __init__(self, domain, *, helium, filling, gravity=0.0, order=2, retardation_length=None, target_frequency=0.0,
                  wave_study=True, linear_solver=None, eigen_solver=None):
@@ -224,6 +229,7 @@ class SuperfluidFilmBase(PhysicsSolver):
         self.helium_regions = []               # (material, bool per mesh element) painted as liquid helium
         self.filled = None                     # filling.FilledVolumes, made by finalize
         self.corners = None                    # corners.CornerLines of the present film space (None: no inner corner)
+        self.convex = None                     # convex_edges.SharpEdges of the present film space
         self.corner_turn = None                # [deg] smallest turn of an inner corner, set by add_corner_helium
         self._corner_state = None              # (profile, lines, CornerHelium) of corner_helium()
         self._static_potentials, self._linear_terms, self._drives = {}, {}, {}
@@ -249,7 +255,7 @@ class SuperfluidFilmBase(PhysicsSolver):
         self._rest_potential = None            # (m, q) V of the last static solve
         self.helium_amounts = {}               # scalars of the fillings gas_pressure and helium_dose (_held_amount)
         self._warned = set()
-        self._law = self._profile = self._film = self._driven = None
+        self._law = self._edge_force = self._profile = self._film = self._driven = None
         self.eigen_solve = self.response = self.shown = self.selected_resonance = None
         self.fields, self._fields_outdated = {}, False
         self.prepare(domain)
@@ -322,6 +328,8 @@ class SuperfluidFilmBase(PhysicsSolver):
         else:
             self.space = self.static_space
         self.corners = self._find_corners()
+        self.convex = (sharp_edges_of(self.static_space, self.mirror_axes)
+                       if self.static_space.kind in ('outline', 'surface') else None)
 
     def _find_corners(self):
         """corners.CornerLines of static_space; without the feature None too where they are not clear."""
@@ -582,7 +590,7 @@ class SuperfluidFilmBase(PhysicsSolver):
         """Forget everything solved: an input of the static thickness or of the waves changed."""
         if self._driven is not None:
             self._driven.release()
-        self._law = self._profile = self._film = self._driven = None
+        self._law = self._edge_force = self._profile = self._film = self._driven = None
         self.eigen_solve = self.response = self.selected_resonance = None
         if self.time_stepper is None:          # a run in time goes on from the state it shows
             self.shown = None
@@ -677,6 +685,19 @@ class SuperfluidFilmBase(PhysicsSolver):
                                             self.helium.surface_tension, self.helium.density,
                                             curvature=self.wall_curvature)
         return self._law
+
+    @property
+    def edge_force(self):
+        """convex_edges.EdgeForce of the film at convex edges, None without one."""
+        if self._edge_force is None and self.convex is not None and self.wall_curvature:
+            self._edge_force = edge_force(self.static_space, self.convex, self.law, self._corner_tension)
+        return self._edge_force
+
+    def edges_at_rest(self):
+        """convex_edges.EdgesAtRest of the film at rest, None without a convex edge."""
+        profile, edges = self.profile, self.edge_force         # in this order: a solve may exchange the film space
+        return None if edges is None else edges.at_rest(profile.thickness, profile.chemical_potential,
+                                                        self._rest_potential, self.helium.density)
 
     # ---- static thickness ----
     def static_potential(self, space) -> np.ndarray:
@@ -882,7 +903,7 @@ class SuperfluidFilmBase(PhysicsSolver):
         def solve(start, **amount):
             return solve_static_profile(space, self.law, self.helium.density, self.helium.surface_tension,
                                         start=start, solver=self.linear_solver, name=self.label,
-                                        wall_name=wall_name, **amount)
+                                        wall_name=wall_name, edges=self.edge_force, **amount)
         try:
             if self.filling.kind == VOLUME and self.corner_turn is not None and self.corners is not None:
                 profile = volume_with_corners(
@@ -1026,6 +1047,14 @@ class SuperfluidFilmBase(PhysicsSolver):
                                        f'{profile.healing_length:.3g} m, elements are up to {size:.3g} m long. The '
                                        'shape of the step is blurred (thickness and volume away from it are right); '
                                        'refine the mesh at the change to resolve it')
+        edges = self.edge_force
+        if edges is not None:
+            size = float(self.element_sizes[edges.element].max())
+            if size > 2.0 * RESOLVED_HEALING * profile.healing_length:              # one shared dof carries the edge
+                self.warn_once('edges', f'surface tension thins the film to {profile.minimum:.2g} m along the convex '
+                                        f'edges, within about {profile.healing_length:.2g} m; elements there are up to '
+                                        f'{size:.2g} m long, so frequencies and splittings can be off by some percent. '
+                                        'Refine the mesh at the edges')
 
     # ---- waves ----
     @property
@@ -1042,7 +1071,9 @@ class SuperfluidFilmBase(PhysicsSolver):
         film = film_about(space, profile.thickness, self.law, density=helium.density,
                           superfluid_density=helium.density * self._local()[1],
                           surface_tension=helium.surface_tension, name=self.label)
-        held = self.corner_helium()
+        edges, held = self.edges_at_rest(), self.corner_helium()
+        if edges is not None:
+            film.add_restoring_matrix(edges.matrix(space))
         if held is not None:
             self.refuse_corners()
             film.add_corners(held.terms(helium.density, helium.density * self.bulk_fraction, self.azimuthal_order))

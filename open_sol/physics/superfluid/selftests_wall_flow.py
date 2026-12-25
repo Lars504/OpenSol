@@ -89,11 +89,12 @@ def _check_rigid(results_by_name):
 # rho_s = rho: the film in space does not notice, phi = v0 . u, no force: L (v0 . u) + G^H a = 0, W = 0.
 #
 # Disk of silica on a post (the thin film meets the swinging of the disk): both joint modes are half film, half solid.
-# Values [Hz] of another computation; this model tends to 2231.9 / 2774.5 and 1891.7 / 2338.1 with finer elements, and
-# 0.5 pm of film thickness make 4 Hz. Without term E they would be 2376 / 2607 on the axis: the sum hardly changes.
+# Values [Hz] of this code for an even film (wall_curvature off). On a film of 6.416 nm with the curvature of the side,
+# but without the force at the sharp edges, it gave 2231.9 / 2774.5 and 1891.7 / 2338.1 with finer elements, another
+# computation 2230 / 2776 and 1890 / 2339. 0.5 pm of film thickness make 4 Hz; without term E: 2376 / 2607 on the axis.
 _QUANTA, _SLIDE_ORDER = 1, 4
-_DISK, _THICK, _POST, _HIGH, _TUNED = 1.5e-6, 0.15e-6, 0.08e-6, 4e-6, 6.416e-9
-_DISK_SPLITTINGS = {'axis': (2230.0, 2776.0), 'halfway': (1890.0, 2339.0)}
+_DISK, _THICK, _POST, _HIGH, _TUNED = 1.5e-6, 0.15e-6, 0.08e-6, 4e-6, 6.397e-9
+_DISK_SPLITTINGS = {'axis': (2196.0, 2721.6), 'halfway': (1867.2, 2301.3)}
 
 
 def _flow_features(quanta, radius=None):
@@ -119,7 +120,7 @@ def _disk_model(radius):
         materials=[MaterialSpec('silica', library='silica', selection=['disk', 'post'])],
         physics=[PhysicsSpec(_WAVES, 'superfluid_film_axisymmetric',
                              settings={'azimuthal_order': 1, 'temperature': 0.3, 'mean_thickness': _TUNED,
-                                       'target_frequency': target},
+                                       'target_frequency': target, 'wall_curvature': False},
                              features=[FeatureSpec('coating', 'film', ['disk']), *_flow_features(1, radius)]),
                  PhysicsSpec(_SOLID, 'solid_mechanics', settings={
                      'geometry': 'axisymmetric', 'azimuthal_order': 1, 'discretization': 'quadratic',

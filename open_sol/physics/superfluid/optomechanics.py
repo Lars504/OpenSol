@@ -928,6 +928,7 @@ def film_mode_weights(solver, number, weighting) -> tuple:
         gradient = (np.abs(space.gradients_at_quadrature(mode.eta)) ** 2).sum(axis=-1)
         density = 0.5 * (film.density * solver.law.restoring(film.thickness)
                          * np.abs(space.values_at_quadrature(mode.eta)) ** 2 + film.surface_tension * gradient)
+        edges = solver.edges_at_rest()
     else:
         gradient = (np.abs(space.gradients_at_quadrature(mode.phi_amplitude)) ** 2).sum(axis=-1)
         density = 0.5 * film.superfluid_density * film.thickness * gradient
@@ -935,6 +936,8 @@ def film_mode_weights(solver, number, weighting) -> tuple:
     if space.normals.shape == points.shape and points.shape[-1] > 1:      # a surface in the model, not its plane
         points -= _INSET * np.asarray(solver.element_sizes)[:, None, None] * space.normals
     weights = space.weights * density
+    if weighting == 'strain' and edges is not None:
+        weights = weights + edges.energy_at_points(mode.eta)
     held = solver.corner_helium()
     if held is not None:
         rho = solver.helium.density

@@ -11,6 +11,8 @@ and which of them are full of helium at the amount of helium of a solve."""
 #             helium gathers in the corners (seen by the waves with corner_helium only) until round gas alone is left,
 #             of the radius of the largest circle in the mouth. It is full from the limit of a long round hole of that
 #             radius on, as a wall on which no film stays.
+#             The sharp rims of a hole hold its film back (convex_edges): one that is short against its width stays open
+#             beyond the limit of a long one (limits), whatever the film if height / diameter < 0.66 (catenoid).
 #   removing  every solve starts with all holes full. A hole empties where the meniscus slope reaches LARGEST_SLOPE.
 # A state changes one way only, so a solve takes at most one pass per hole; at a known chemical potential removing needs one
 # solve in all, adding one more only after a wall failed. With a held amount mu follows from each pass; when the holes share
@@ -462,7 +464,8 @@ class HoleStates:
             given = {'potential': error.potential,
                      'chemical_potential': error.chemical_potential[space.component_of_element][:, None]}
         failed = failing_walls(space, solver.law, helium.density, helium.surface_tension, error.thickness,
-                               [np.flatnonzero(at == number) for number in numbers], **given)
+                               [np.flatnonzero(at == number) for number in numbers],
+                               edges=solver.edge_force, **given)
         return np.unique(np.append(numbers[failed], worst))
 
     def _closed(self, solver, profile, potential) -> np.ndarray:

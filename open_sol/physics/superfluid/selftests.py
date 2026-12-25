@@ -497,6 +497,9 @@ def silica_disk_spec(backend='auto'):
 def coated_resonator_spec(backend='auto'):
     """Template 'superfluid_disk_resonator'."""
     base, top = 8e-6, 10e-6
+    mesh = _triangles(0.8e-6)
+    mesh.mode, mesh.h_min = 'nonuniform', 40e-9                                # the film thins at the sharp edges
+    mesh.size_points = [[_RADIUS, z, mesh.h_min] for z in (base, top)]
     return ModelSpec(
         title='Superfluid film: coated disk resonator (r, z)', description=_OUTLINE_DESCRIPTION,
         domain=DomainSpec(size_x=26e-6, size_y=16e-6),
@@ -507,7 +510,7 @@ def coated_resonator_spec(backend='auto'):
         physics=[PhysicsSpec(_PHYSICS, _OUTLINE, features=[
             FeatureSpec('coating', 'film', ['disk']), FeatureSpec(_TABLE, 'resonance_table'),
             FeatureSpec('film_at_rest', 'film_table'), FeatureSpec('along_the_film', 'film_profile')])],
-        meshes=[_triangles(0.8e-6)], solver_defaults=SolverDefaultsSpec(backend=backend), study=_modes_study(4))
+        meshes=[mesh], solver_defaults=SolverDefaultsSpec(backend=backend), study=_modes_study(4))
 
 
 TEMPLATES = (

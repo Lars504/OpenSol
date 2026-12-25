@@ -35,6 +35,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...fem.fixed_pattern import FixedPatternCsr
+from .convex_edges import typical_thickness
 from .laws import dispersion_omega
 from .solver import ShownWave
 
@@ -179,8 +180,8 @@ class _Mobile:
 class _Rest:
     """The film at rest and the background flow v0 (None: none) at the quadrature points: what E is measured from."""
 
-    def __init__(self, space, mobile, profile, velocity):
-        self.profile, self.velocity = profile, velocity
+    def __init__(self, space, mobile, profile, velocity, edges):
+        self.profile, self.velocity, self.edges = profile, velocity, edges     # edges: convex_edges.EdgesAtRest or None
         self.thickness = profile.thickness                                                      # (n_dofs,)
         self.local = space.values_at_quadrature(profile.thickness)                              # (m, q)
         self.mobile, self.mobile_slope = mobile.values(self.local)
@@ -209,6 +210,7 @@ class _Point:
     end_flow: np.ndarray          # v0 + grad phi1
     quotient: object              # [m]
     stiffness: np.ndarray         # d(potential equation) / d(eta1) at the quadrature points
+    edges: object                 # its element blocks at convex edges, None without them
 
 
 # ---- the stepper ----
@@ -272,6 +274,8 @@ class FilmTimeStepper:
         space, helium = solver.static_space, solver.helium
         size = float((space.element_areas * solver.element_sizes).sum()) / space.area
         local = space.values_at_quadrature(solver.profile.thickness)
+        if solver.edge_force is not None:                             # no wave fits on the thin strip at an edge
+            local = np.maximum(local, typical_thickness(space, local))
         omega = dispersion_omega(2.0 * math.pi / (WAVE_ELEMENTS[solver.order] * size), local, solver.law,
                                  np.asarray(helium.superfluid_fraction(local)), helium.surface_tension, helium.density)
         return 2.0 * math.pi / (STEPS_PER_PERIOD * float(np.max(omega)))
@@ -336,7 +340,8 @@ class FilmTimeStepper:
         solver, space = self.solver, self.space
         if self._now is not None and (self.steps or self._rest.profile is solver.profile):
             return
-        self._rest = _Rest(space, self._mobile, solver.profile, solver.background_velocity(space))
+        self._rest = _Rest(space, self._mobile, solver.profile, solver.background_velocity(space),
+                           solver.edges_at_rest())
         eta, phi = np.zeros(space.n_dofs), np.zeros(space.n_dofs)
         for name, state in self._initial.items():
             parts = [np.asarray(part, dtype=np.float64) for part in state(solver, space)]
@@ -396,6 +401,8 @@ class FilmTimeStepper:
                     'attraction': self.density * float(space.integral(
                         self.solver.law.energy_remainder(rest.local, now.local))),
                     'tension': 0.5 * float(now.eta @ (self.tension @ now.eta))}
+        if rest.edges is not None:
+            energies['tension'] += rest.edges.energy(now.eta)
         energies['total'] = sum(energies.values())
         return energies
 
@@ -410,7 +417,7 @@ class FilmTimeStepper:
             return
         before = self._energies()['total']
         thickness, phi = rest.thickness + self._now.eta, self._now.phi
-        self._rest = _Rest(self.space, self._mobile, profile, velocity)
+        self._rest = _Rest(self.space, self._mobile, profile, velocity, self.solver.edges_at_rest())
         self._now = self._state(thickness - profile.thickness, phi)
         self.work += self._energies()['total'] - before
 
@@ -576,8 +583,12 @@ class FilmTimeStepper:
         first = self.inertia @ delta - span * space.gradient_load(flux)
         second = (self.inertia @ (2.0 * (mean - start.phi) + span * self.damping * mean)
                   + span * (space.load(pressure) + self.tension @ (start.eta + 0.5 * delta)))
+        edges = None
+        if rest.edges is not None:
+            pushed, edges = rest.edges.step_force(start.eta, start.eta + delta)
+            second += span * pushed
         first[space.held], second[space.held] = 0.0, 0.0
-        return _Point(first, second, middle, 0.5 * mobile_slope, flow, end_flow, quotient, stiffness)
+        return _Point(first, second, middle, 0.5 * mobile_slope, flow, end_flow, quotient, stiffness, edges)
 
     def _blocks(self, point, span) -> np.ndarray:
         """(m, 2n, 2n) scaled element blocks of the Newton matrix, local unknowns 2 i + (0: delta, 1: p / ratio)."""
@@ -594,6 +605,8 @@ class FilmTimeStepper:
         blocks[:, 0::2, 1::2] = (-self._row * self._ratio * span) * square(space.stiffness_blocks(point.middle))
         blocks[:, 1::2, 0::2] = (self._row / self._ratio * span) * (square(space.mass_blocks(point.stiffness))
                                                                     + 0.5 * square(self._tension_blocks))
+        if point.edges is not None:
+            blocks[:, 1::2, 0::2] += (self._row / self._ratio * span) * square(point.edges)
         blocks[:, 1::2, 1::2] = self._row * ((2.0 + span * self.damping) * mass + span * turned)
         return blocks
 

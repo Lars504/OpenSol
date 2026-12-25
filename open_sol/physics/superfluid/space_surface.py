@@ -8,7 +8,7 @@ separate parts, around edges and corners. Host numpy."""
 # law (laws.SurfaceLaw), fed by `curvatures`: with the outward normal n and b_ab = n . x_ab (second derivatives of the
 # quadratic face, constant on it) the eigenvalues of g^-1 b, > 0 where the wall is concave towards the helium (wall of
 # a hole of radius R: 1 / R, 0; outside of a sphere: -1 / R twice). Flat faces have none, so walls of a mesh without
-# curved elements have none; sharp edges carry none.
+# curved elements have none; sharp convex edges: convex_edges.py.
 # Edges of the solid share their dofs (two faces, or more where solids touch along an edge: the flux then balances over
 # all of them).
 import numpy as np

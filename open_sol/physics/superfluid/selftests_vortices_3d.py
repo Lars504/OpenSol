@@ -189,9 +189,11 @@ _MIDDLE, _TOP = 2.3e-6, 1.5e-6
 
 
 def _model(title, physics_type, geometry, features, mesh, size, settings, count):
+    """wall_curvature off: an even film; at the sharp edges it would be thin within less than one of these elements."""
     return ModelSpec(
         title=f'Self-test: {title}', domain=DomainSpec(**dict(zip(('size_x', 'size_y', 'size_z'), size))), geometry=geometry,
-        physics=[PhysicsSpec(_PHYSICS, physics_type, settings={**_TYPED, 'target_frequency': 0.0, **settings}, features=[
+        physics=[PhysicsSpec(_PHYSICS, physics_type, settings={
+            **_TYPED, 'target_frequency': 0.0, 'wall_curvature': False, **settings}, features=[
             FeatureSpec('coating', 'film', ['disk'], {'alpha_vdw': _ALPHA}), FeatureSpec('bare', 'uncoated_solid', ['post']),
             *features, *_tables(), FeatureSpec('split', 'vortex_splitting')])],
         meshes=[mesh], solver_defaults=cpu_defaults(), study=StudySpec(EIGENFREQUENCY_STUDY, {'n_resonances': count}))
