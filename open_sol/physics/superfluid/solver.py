@@ -60,7 +60,7 @@ from .helium_cell import MEASURED_POINT, dose_state, gas_deficit
 from .laws import (SurfaceLaw, VanDerWaals, WallFills, atomic_layers, crossover_wavelength, dispersion_wavenumber,
                    healing_length, pressure_deficit, third_sound_speed)
 from .linear import DrivenFilm, film_about
-from .modes import solve_film_modes
+from .modes import SearchReport, solve_film_modes
 from .renderer import STATE_FIELD_NAMES
 from .static_profile import solve_static_profile
 
@@ -235,6 +235,10 @@ class SuperfluidFilmBase(PhysicsSolver):
         self._corner_state = None              # (profile, lines, CornerHelium) of corner_helium()
         self._static_potentials, self._linear_terms, self._drives = {}, {}, {}
         self._mode_observers, self._response_observers, self._source_slots = {}, {}, {}
+        self.wave_searches = 1                 # mode searches of one eigen solve: a feature that adds some counts them
+        self.search_report, self._eigen_progress = None, None      # modes.SearchReport while somebody listens
+        self.solved_crests = None              # crests.resonance_crests: (eigen solve, Crests)
+        self.splitting_record = None           # of a vortex_splitting feature, for resonance_table
         self.time_stepper = None
         self.damping_rates = {}                # linear_damping feature -> rate [1/s], also a term of the linear film
         self.time_participants = {}            # name -> object that moves with the film (module header)
@@ -1024,6 +1028,15 @@ class SuperfluidFilmBase(PhysicsSolver):
                                          'amount of helium a hole of this size could as well be full: both states are stable, the '
                                          'drawing decides (filled_volume fills it)')
 
+    def _at_steps(self, alpha) -> np.ndarray:
+        """Bool per film element: it touches one with another alpha (per film element)."""
+        space = self.static_space
+        dofs, count = space.element_dofs, space.element_dofs.shape[1]
+        low, high = np.full(space.n_dofs, np.inf), np.full(space.n_dofs, -np.inf)
+        np.minimum.at(low, dofs.ravel(), np.repeat(alpha, count))
+        np.maximum.at(high, dofs.ravel(), np.repeat(alpha, count))
+        return ((high - low)[dofs] > 1e-6 * alpha.max()).any(axis=1)
+
     def _static_checks(self, profile) -> None:
         """Run warnings about the range of the model."""
         if self.holes is None:                 # else the hole_table tells it
@@ -1045,11 +1058,12 @@ class SuperfluidFilmBase(PhysicsSolver):
                                     'measured together with it')
         alpha = self.law.alpha[self.film_elements, 0]
         if profile.healing_length > 0.0 and np.ptp(alpha) > 1e-6 * alpha.max():
-            size = float(self.element_sizes.max())
+            size = float(self.element_sizes[self._at_steps(alpha)]
+                         .max(initial=0.0))                    # 0: on parts that do not touch
             if size > RESOLVED_HEALING * profile.healing_length:
                 self.warn_once('step', f'the substrate changes along the film: the thickness steps there over about '
-                                       f'{profile.healing_length:.3g} m, elements are up to {size:.3g} m long. The '
-                                       'shape of the step is blurred (thickness and volume away from it are right); '
+                                       f'{profile.healing_length:.3g} m, elements there are up to {size:.3g} m long. '
+                                       'The shape of the step is blurred (thickness and volume away from it are right); '
                                        'refine the mesh at the change to resolve it')
         edges = self.edge_force
         if edges is not None:
@@ -1221,13 +1235,22 @@ class SuperfluidFilmBase(PhysicsSolver):
                 f'{self.filled.extents.max():.3g} m long the error at {frequency:.6g} Hz is about {100.0 * error:.0f} % (first '
                 'sound: pressure_acoustics)')
 
+    def report_eigen_progress(self, progress) -> None:
+        """model.solver_hooks.EigenProgressSolver: progress(fraction, text) during solve_eigenfrequencies, None: nobody
+        listens."""
+        self._eigen_progress = progress
+        self.search_report = None
+
     def solve_eigenfrequencies(self, n_resonances) -> FilmResonanceSolve:
         """The n resonances nearest target_frequency (0: the lowest), nearest first; resonance 1 is shown."""
         requested = int(n_resonances)
         film, notes = self.film, []
+        self.search_report = None if self._eigen_progress is None else SearchReport(self._eigen_progress,
+                                                                                    self.wave_searches)
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter('always', RuntimeWarning)
-            found = solve_film_modes(film, self.target_frequency, requested, eigen_solver=self.eigen_solver)
+            found = solve_film_modes(film, self.target_frequency, requested, eigen_solver=self.eigen_solver,
+                                     report=self.search_report)
         notes += [str(entry.message) for entry in caught if issubclass(entry.category, RuntimeWarning)]
         if len(found.modes) < requested and not found.crowded:
             notes.append(f'only {len(found.modes)} of the {requested} wanted resonances exist on this mesh '

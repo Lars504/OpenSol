@@ -380,8 +380,9 @@ FEATURES = (
         SHIFT_FEATURE, 'Frequency shift with height', 'monitor', None, result_kind='table',
         summary='How much the frequency of each wave shifts when the wave gets higher, and by how much one phonon shifts it.',
         description='Eigenfrequency study; second order in the amplitude, from the static bend and the overtone each wave '
-                    'drives. Per resonance and wave (standing; travelling: running around, for a pair of waves of one '
-                    'frequency or an outline of order >= 1; nan without one): shift [Hz/m^2] x (largest thickness change)^2 '
+                    'drives. Per resonance (resonance_number, frequency [Hz]) and wave (standing; travelling: running '
+                    'around, for a pair of waves of one frequency or an outline of order >= 1; nan without one): shift '
+                    '[Hz/m^2] x (largest thickness change)^2 '
                     'is the change of the frequency, relative_shift = shift x (mean thickness)^2 / frequency, '
                     'shift_per_phonon [Hz] (Kerr rate / 2 pi, also the difference between the first two transitions; a 1D '
                     'model: of a strip 1 m wide, divide by the width in m), second_harmonic = overtone height x thickness '

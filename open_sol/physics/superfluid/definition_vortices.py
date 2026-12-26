@@ -12,7 +12,8 @@ from ...core.constants import TRIANGLE_MESH
 from ...core.solver_base import ResultNotSolved
 from ...model.definition_helpers import validate_points_inside
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path, resolve_values
-from .definition_common import AXISYMMETRIC_TYPE_NAME, EIGEN_STUDIES, SOLID_COLUMNS, SURFACE_TYPE_NAME, enabled
+from .definition_common import (AXISYMMETRIC_TYPE_NAME, CREST_COLUMNS, CREST_TEXT, EIGEN_STUDIES, SOLID_COLUMNS,
+                                SURFACE_TYPE_NAME, enabled)
 from .laws import CIRCULATION_QUANTUM
 
 VORTEX_FEATURE, CLUSTER_FEATURE, CURRENT_FEATURE = 'vortex', 'vortex_cluster', 'persistent_current'
@@ -142,18 +143,27 @@ class _Splitting:
 
     def __init__(self):
         self.solve, self.rows, self.notes = None, [], []
+        self.pairs = {}         # number of a resonance -> (resonance_at_rest, +-1: counter-clockwise or not, splitting)
 
     def observe(self, solver, eigen_solve) -> None:
         vortices = _vortices(solver)
         rows, self.notes = vortices.splitting(eigen_solve)
-        self.rows = [(*row, *vortices.solved_pairs.get(row[0], (None, None))) for row in rows]
-        self.solve = eigen_solve
+        self.rows = [(*row, *vortices.solved_pairs.get(row[0], (None, None)), *vortices.pair_crests[row[0]])
+                     for row in rows]
+        self.solve, self.pairs, place = eigen_solve, {}, 7 + len(vortices.no_place)      # of solved_splitting
+        for row in rows:
+            if row[2] == 'total':
+                for sense, number in zip((1, -1), vortices.solved_pairs.get(row[0], ())):
+                    if number is not None:
+                        self.pairs[number] = (row[0], sense, math.nan if row[place] is None else row[place])
 
 
 def _apply_splitting(ctx, solver, feature_spec, values, selection):
     record = _Splitting()
     _vortices(solver)
+    solver.wave_searches += 2 if solver.name == AXISYMMETRIC_TYPE_NAME else 1          # at rest, against the flow
     solver.add_mode_observer(feature_spec.name, record.observe)
+    solver.splitting_record = record
     return record
 
 
@@ -192,8 +202,8 @@ def _apply_motion(ctx, solver, feature_spec, values, selection):
 _SPLITTING_COLUMNS = (('resonance_at_rest', '1'), ('frequency_at_rest', 'Hz'), ('source', '1'), ('number', '1'),
                       ('x', 'm'), ('y', 'm'), ('quantum_number', '1'), ('splitting_at_rest', 'Hz'),
                       ('first_order_splitting', 'Hz'), ('solved_splitting', 'Hz'))
-# behind all others: the numbers of the two waves in the solve with flow
-_SOLVED_COLUMNS = (('counter_clockwise_resonance', '1'), ('clockwise_resonance', '1'))
+# behind all others: the numbers of the two waves in the solve with flow, their crests around
+_SOLVED_COLUMNS = (('counter_clockwise_resonance', '1'), ('clockwise_resonance', '1'), *CREST_COLUMNS[:2])
 _LEDGER_SERIES = (('friction_loss', 'friction_loss'), ('capture_loss', 'capture_loss'), ('removal_loss', 'removal_loss'),
                   ('release_work', 'release_work'), ('wave_work', 'work'), ('shaking_loss', 'shaking_loss'))
 _VORTEX_COLUMNS = (('source', '1'), ('number', '1'), ('x', 'm'), ('y', 'm'), ('quantum_number', '1'),
@@ -722,7 +732,9 @@ AXISYMMETRIC_FEATURES = (
 )
 SOLVED_TEXT = ('counter_clockwise_resonance and clockwise_resonance: the numbers of the two waves in the study, as '
                'resonance_number of resonance_table and mechanical_mode of optomechanical_coupling; empty: not found. '
-               'resonance_at_rest counts the waves without flow, in another order. ')
+               'resonance_at_rest counts the waves without flow, nearest target_frequency first like the study: a flow '
+               'can change the order, so join tables by those two columns (resonance_table names resonance_at_rest too). '
+               f'{CREST_TEXT}')
 FEATURES = (
     FeatureType(
         SPLITTING_FEATURE, 'Splitting of the waves', 'monitor', None, result_kind='table',
@@ -758,9 +770,9 @@ FEATURES = (
         summary='Energy, angular momentum and strength of the steady flow of all vortices and currents.',
         description='One row: kinetic_energy [J] outside cores of core_radius (hollow, no energy of their own; on an outline '
                     'only the mean flow around the axis), angular_momentum [kg m^2/s], circulation along the outer edges in '
-                    'm^2/s and in quanta (outline: at the largest radius), largest speed at the mesh points and its ratio '
-                    'to the speed of third sound (a run warns above 0.5 and refuses 1; on bent walls a ratio above 0.5 '
-                    'counts the surface tension, which carries the film over short stretches). A half drawing: of the '
+                    'm^2/s and in quanta (outline: at the largest radius), largest_speed [m/s] at the mesh points and '
+                    'largest_speed_over_third_sound (a run warns above 0.5 and refuses 1; on bent walls a ratio above '
+                    '0.5 counts the surface tension, which carries the film over short stretches). A half drawing: of the '
                     'drawn part.',
         apply=_apply_table, result=_flow_table_result, grids=_GRIDS),
 )

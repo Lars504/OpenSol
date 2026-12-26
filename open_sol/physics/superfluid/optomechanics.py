@@ -419,11 +419,11 @@ class FilmOptomechanicalCoupling:
             return np.ones(shapes.shape[1], dtype=np.complex128), (
                 'largest thickness change' if solver.wall_motion is None else
                 'larger of thickness change and displacement of the solid under the film')
-        points = solver.static_space.dof_points
+        space = solver.static_space
+        points = space.dof_points
         distance = np.linalg.norm(points - self.reference_point, axis=1)
         nearest = int(np.argmin(distance))
-        size = float(solver.element_sizes.max())
-        if distance[nearest] > size:
+        if (distance[space.element_dofs].min(axis=1) > solver.element_sizes).all():    # by more than an element there
             raise ValueError(f'{self.label}: the reference point {tuple(self.reference_point.tolist())} m does not lie on '
                              f'the film: its nearest point is {distance[nearest]:.3g} m away')
         return (np.asarray(shapes[nearest], dtype=np.complex128),

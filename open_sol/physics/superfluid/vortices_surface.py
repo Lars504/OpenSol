@@ -41,7 +41,7 @@ from .laws import CIRCULATION_QUANTUM
 from .modes import solve_film_modes
 from .surface_loops import SurfaceLoops, place_of
 from .vortex_flow_surface import SurfaceFlow
-from .vortices import CORE_RADIUS, EXTRA_MODES, MIN_EDGE_CORES, FilmVortices
+from .vortices import AT_REST, CORE_RADIUS, EXTRA_MODES, MIN_EDGE_CORES, FilmVortices
 from .wall_motion import surface_motion
 
 LEAST_FLOW = 1e-3              # x the largest coupling by the flow: below it two waves are no pair
@@ -318,7 +318,8 @@ class SurfaceVortices(FilmVortices):
         list, whose equals may lie beyond it."""
         solver, wanted = self.solver, asked + EXTRA_MODES
         for _ in range(MODE_TRIES):
-            found = solve_film_modes(rest, solver.target_frequency, wanted, eigen_solver=solver.eigen_solver)
+            found = solve_film_modes(rest, solver.target_frequency, wanted, eigen_solver=solver.eigen_solver,
+                                     report=solver.search_report, what=AT_REST)
             omega = np.array([mode.omega.real for mode in found.modes])
             away = np.abs(omega - 2.0 * math.pi * solver.target_frequency)
             whole = away < away.max() - EQUAL_MODES * omega
@@ -335,7 +336,7 @@ class SurfaceVortices(FilmVortices):
                              'the same frequency. Ask the study for more resonances')
         return replace(found, modes=tuple(mode for mode, kept in zip(found.modes, whole) if kept), cut_multiplet=False)
 
-    def _find_pairs(self, omega, turns, total, least, notes) -> list:
+    def _find_pairs(self, omega, turns, total, least, notes, asked) -> list:
         # equal pairs (m = 1 and 2 of l = 2 on a sphere) part by the turn that is most like the flow
         shares = np.array([np.vdot(turn, total).real for turn in turns])
         if not shares.any():
@@ -349,10 +350,10 @@ class SurfaceVortices(FilmVortices):
             beside = group[:, None] == group
             partner = (beside & (np.abs(total) >= least)).any(axis=1)
             total = np.where(beside | ~(partner[:, None] & partner), total, 0.0)
-        return self._pairs(omega, total, uneven, least, notes)
+        return self._pairs(omega, total, uneven, least, notes, asked)
 
     @staticmethod
-    def _partner_coupling(turns, total, least) -> tuple:
+    def _partner_coupling(turns, total, fraction) -> tuple:
         return total, LEAST_FLOW * float(np.abs(total).max())
 
     @staticmethod

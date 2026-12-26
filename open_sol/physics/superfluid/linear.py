@@ -27,6 +27,9 @@ response. Host numpy, scipy inside functions."""
 # reservoir or evaporation breaks this. Neither is a mode (modes.py takes them out).
 # Scaling: K entries of phi and eta differ by many orders; x = s z with s_phi = diag(L)^-1/2, s_eta = diag(A)^-1/2 (means),
 # added fields by their capacity at the same frequency scale. One number per field keeps every symmetry.
+# The equations of added fields also get a factor per row (_pivot_rows): the heat of the superflow is up to 1e4 x the
+# diagonal of phi, a factorisation would then take its pivots off the diagonal and lose its order (25 x the fill, 300 x
+# the time). Rows of K and B alike: the modes stay the same.
 # Fields of azimuthal order m >= 1 or on held dofs are 0 there; their rows and columns are left out (free masks).
 #
 # Filled volumes (extend_potential, volume.py). On the free surface of helium that fills a hole (space.free_surface) no
@@ -607,13 +610,32 @@ class FilmSystem:
         self.scale = np.concatenate(scale)
         self.stiffness = scipy.sparse.bmat(stiffness, format='csr')
         self.capacity = scipy.sparse.bmat(capacity, format='csr')
+        self.symmetric = _mirrored(stiffness, False) and _mirrored(capacity, False)
+        self.hermitian = _mirrored(stiffness, True) and _mirrored(capacity, True)
+        self._row_scale = self.scale
+        if len(names) > 2 and not (self.symmetric or self.hermitian):
+            rows = self._pivot_rows()
+            for matrix in (self.stiffness, self.capacity):
+                matrix.data *= np.repeat(rows, np.diff(matrix.indptr))
+            self._row_scale = rows * self.scale
         self.stiffness, self.capacity = (_real_if_it_can(matrix) for matrix in (self.stiffness, self.capacity))
         self.stiffness.sort_indices()
         self.capacity.sort_indices()
         self.real = not (np.iscomplexobj(self.stiffness.data) or np.iscomplexobj(self.capacity.data))
-        self.symmetric = _mirrored(stiffness, False) and _mirrored(capacity, False)
-        self.hermitian = _mirrored(stiffness, True) and _mirrored(capacity, True)
         self._constants(scipy.sparse)
+
+    def _pivot_rows(self) -> np.ndarray:
+        """(n,) factors <= 1 for the equations of the added fields (module header), 1 for the others."""
+        import scipy.sparse
+        rows, diagonal = np.ones(self.size), np.zeros(self.size)
+        for name in ('phi', 'eta'):
+            diagonal[self.slices[name]] = np.abs(self.stiffness.diagonal()[self.slices[name]])
+        inverse = np.where(diagonal > 0.0, 1.0 / np.where(diagonal > 0.0, diagonal, 1.0), 0.0)
+        ratios = abs(self.stiffness) @ scipy.sparse.diags(inverse)
+        largest = ratios.tocsr().max(axis=1).toarray().ravel()
+        for name in self.film.fields[2:]:
+            rows[self.slices[name]] = 1.0 / np.maximum(largest[self.slices[name]], 1.0)
+        return rows
 
     def _with_wall(self, stiffness, capacity, scale, free) -> tuple:
         """The scaled tables with the modes of the solid in them (module header "Moving wall"; order phi, v, eta, a, added
@@ -723,7 +745,7 @@ class FilmSystem:
             if row == 'phi' and self.film.extended:                     # nothing drives the interior of a volume
                 values = np.concatenate([values, np.zeros(len(self.film.bulk_held), dtype=values.dtype)])
             result[self.slices[row]] = -_ROW_FACTORS.get(equation, -1j) * values[self.free[row]]
-        return self.scale * result
+        return self._row_scale * result
 
 
 # ---- driven response ----
