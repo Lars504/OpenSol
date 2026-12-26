@@ -195,13 +195,14 @@ def save_line_profile_figure(distance, values, label, unit, path, title='', curv
 
 def xy_series_groups(result):
     """[(unit, series names, y label)] of an xy result, one per distinct series unit in series order; the first is
-    labelled y_label, the others by the leading '_'-separated words their names share (else 'Value')."""
-    series_units = result.get('series_units') or {}
+    labelled y_label, the others by the leading '_'-separated words their names share (else 'Value'). Result key
+    series_apart: names that get a group of their own beside others of their unit (far smaller values)."""
+    series_units, apart = result.get('series_units') or {}, result.get('series_apart') or ()
     names_by_unit = {}
     for name in result['series']:
-        names_by_unit.setdefault(series_units.get(name, ''), []).append(name)
+        names_by_unit.setdefault((series_units.get(name, ''), name if name in apart else ''), []).append(name)
     groups = []
-    for index, (unit, names) in enumerate(names_by_unit.items()):
+    for index, ((unit, _), names) in enumerate(names_by_unit.items()):
         label = (result.get('y_label') if index == 0 else '') or _shared_leading_words(names) or 'Value'
         groups.append((unit, names, label))
     return groups

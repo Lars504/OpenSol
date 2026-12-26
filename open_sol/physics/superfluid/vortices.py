@@ -779,10 +779,10 @@ class FilmVortices:
         orbits = OrbitLog(self.edges, self.solver.element_sizes)
         core, times = motion.core_radius, np.linspace(0.0, float(duration), int(samples) + 1)
         motion.reset()
-        history.record(0.0, vortices, self.flow, core, motion=motion)
+        history.record(0.0, vortices, self.flow, core, motion=motion, turned=orbits.turned)
         for start, end in zip(times[:-1], times[1:]):
             motion.advance(vortices, self.flow, start, end - start, orbits=orbits)
-            history.record(end, vortices, self.flow, core, motion=motion)
+            history.record(end, vortices, self.flow, core, motion=motion, turned=orbits.turned)
         history.holds, history.smooth = orbits.finish(vortices, float(duration)), orbits.still
         return history
 

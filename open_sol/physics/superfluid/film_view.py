@@ -14,8 +14,8 @@ import numpy as np
 
 from ...core.backend import to_host
 from ...core.constants import K_B
-from ...core.film_scene import (ABSENT, ROUGH, FilmBody, FilmCorner, FilmCurrent, FilmMirror, FilmMovingFlow, FilmPin,
-                                FilmScene, FilmSnapshots, FilmTrap, FilmVortex, FilmVortexEnergy, FilmWave,
+from ...core.film_scene import (ABSENT, NOT_DRAWN, NOT_JOINED, ROUGH, FilmBody, FilmCorner, FilmCurrent,
+                                FilmMirror, FilmMovingFlow, FilmPin, FilmScene, FilmSnapshots, FilmTrap, FilmVortex, FilmVortexEnergy, FilmWave,
                                 wave_direction)
 from ...core.solver_base import ResultNotSolved
 from .laws import CIRCULATION_QUANTUM
@@ -24,7 +24,10 @@ from .vortex_pinning import FREE, SURFACE
 KINDS = {'line': 'strip', 'planar': 'planar', 'outline': 'outline', 'surface': 'surface'}
 MAX_BYTES = 64e6               # of waves, and of the stored states of a run in time; what is left out: a note
 FEWEST_STATES, MOST_STATES = 24, 240
-PATH_POINTS = 400              # kept places along the path of one vortex
+PATH_POINTS = 400              # kept places along the path of one vortex ..
+TURN_POINTS, MOST_POINTS = 8, 4000       # .. more where it circles: per turn, and at most of all vortices together
+ARC_STEP = math.pi / 18.0      # [rad] around the axis between two drawn places on a round body
+WIDEST_TURN = 0.5 * math.pi    # [rad] of a vortex between two drawn places: beyond it no line joins them
 MOVING_BYTES = 24e6            # of the flow while vortices move, kept at
 FEWEST_FLOWS, MOST_FLOWS = 4, 32
 LONGEST_LIFT = 2.0             # length of a lift direction (a corner of three walls: 3^(1/2))
@@ -357,10 +360,30 @@ class FilmStates:
 
 
 # ---- vortices and currents ----
-def _kept_moments(history) -> np.ndarray:
-    """Indices of the records drawn: PATH_POINTS spread evenly and those around a change (_changes)."""
+def _turned(history) -> np.ndarray:
+    """(t, v) [rad] by which the way of every vortex has turned since the start: as the motion followed it, in a run in
+    time (every step recorded) from the places."""
+    turned = np.array(history.turned)
+    ways = np.diff(np.array(history.positions) @ [1.0, 1j], axis=0)                      # as complex numbers
+    ways[ways == 0.0] = np.nan
+    bends = np.nan_to_num(np.angle(ways[1:] * np.conj(ways[:-1])))
+    from_places = np.concatenate([np.zeros((min(len(turned), 2), history.count)), np.cumsum(bends, axis=0)])
+    return np.where(np.isnan(turned), from_places, turned)
+
+
+def _gaps(turned) -> np.ndarray:
+    """(k, ..) bool: more than WIDEST_TURN since the place before."""
+    return np.concatenate([np.zeros((1, *turned.shape[1:]), dtype=bool),
+                           np.abs(np.diff(turned, axis=0)) > WIDEST_TURN])
+
+
+def _kept_moments(history, turned) -> np.ndarray:
+    """Indices of the records drawn: PATH_POINTS spread evenly, more where vortices circle, and those around a change
+    (_changes)."""
     total = len(history.times)
-    even = np.linspace(0, total - 1, min(total, PATH_POINTS)).round().astype(int)
+    turns = float(np.abs(np.diff(turned, axis=0)).sum(axis=0).max(initial=0.0)) / (2.0 * math.pi)
+    wanted = int(np.clip(TURN_POINTS * turns, PATH_POINTS, max(PATH_POINTS, MOST_POINTS // max(history.count, 1))))
+    even = np.linspace(0, total - 1, min(total, wanted)).round().astype(int)
     changes = _changes(history, np.arange(total))
     return np.unique(np.concatenate([even, changes[:PATH_POINTS]]))
 
@@ -435,10 +458,12 @@ def _planar_vortices(solver, history, notes) -> tuple:
     quanta_of = {**present.quanta_of, **({} if history is None else history.quanta_of)}
     quanta_of.update(zip(present.numbers.tolist(), present.quanta.tolist()))
     if history is not None:
-        moments = _kept_moments(history)
+        turned = _turned(history)
+        moments = _kept_moments(history, turned)
         places, states = _states(history, moments)
+        gaps = _gaps(turned[moments])
         times = np.array(history.times)[moments]
-    result, kept, moves = [], [], False
+    result, kept, moves, open_ways = [], [], False, []
     for number, quanta in sorted(quanta_of.items()):
         index, path = now.get(number), {}
         if history is not None and number <= history.count:
@@ -446,7 +471,10 @@ def _planar_vortices(solver, history, notes) -> tuple:
             there = own[state != ABSENT]
             if len(there) and (np.ptp(there, axis=0).max() > 0.0 or len(there) < len(own)):
                 path = {'path': _placed('planar', own), 'path_times': times, 'path_held': state}
-                moves = True
+                moves, gap = True, gaps[:, number - 1] & (state != ABSENT)
+                if gap.any():
+                    path['path_gap'] = gap.astype(np.int32)
+                    open_ways.append((number, float(np.abs(np.diff(turned[:, number - 1])).sum()) / (2.0 * math.pi)))
         if index is None and not path:
             continue
         held = FREE if index is None else int(present.held[index])
@@ -455,6 +483,8 @@ def _planar_vortices(solver, history, notes) -> tuple:
             position=np.full(3, np.nan) if index is None else _placed('planar', present.positions[index]),
             quanta=int(quanta), pinned=held != FREE, hole=hole, label=f'vortex {number}', **path))
         kept.append(number - 1)
+    if open_ways:
+        notes.append(_open_note(open_ways))
     currents, edges, holes = [], vortices.edges, []
     ever = present.hole_quanta != 0
     if history is not None:
@@ -493,10 +523,56 @@ def _quanta(count) -> str:
     return f"{abs(count)} {'quantum' if abs(count) == 1 else 'quanta'}"
 
 
-def _outline_vortices(solver, history) -> list:
+def _turns_of(turns) -> tuple:
+    """('Vortex 1', 's', '58 times') or ('Vortices 1 and 3', '', '44 to 58 times') of [(number, turns)]."""
+    numbers = [str(number) for number, _ in turns]
+    low, high = (f'{float(f"{value:.2g}"):,.0f}' for value in (min(own for _, own in turns),
+                                                               max(own for _, own in turns)))
+    who = f'{len(numbers)} vortices' if len(numbers) > 4 else 'Vortex ' + numbers[0] if len(numbers) == 1 else (
+        f"Vortices {', '.join(numbers[:-1])} and {numbers[-1]}")
+    return who, 's' * (len(numbers) == 1), f"{low if low == high else f'{low} to {high}'} times"
+
+
+def _open_note(turns) -> str:
+    who, ending, often = _turns_of(turns)
+    return (f'{who} turn{ending} round {often}, in places more than a quarter turn between two recorded times: there '
+            f'the recorded places are dots, {NOT_JOINED}')
+
+
+def _drawn_way(places, turned, alone) -> tuple:
+    """The way of a vortex over a round body from its records (k, 4) (RoundVortices.places): (angles (k,) [rad] to draw
+    it at, _gaps, turns around the axis that are left out). Where the records are more than WIDEST_TURN around the axis
+    apart, a turn in all at least, lines between them show a way that never was: up to the last of these the way along
+    the outline is drawn at one angle, that at which it goes on; alone at the angle of the start, as then no angle
+    matters."""
+    angle, gaps = np.radians(places[:, 2]), _gaps(turned)
+    steps = np.abs(np.diff(angle, prepend=angle[0]))
+    wide = steps > WIDEST_TURN                                                             # NaN: not there
+    if steps[wide].sum() < 2.0 * math.pi:
+        return angle, gaps | wide, 0.0
+    last = int(np.flatnonzero(wide)[-1])
+    drawn = np.where(np.arange(len(angle)) < last, angle[last], angle)
+    return drawn + (angle[0] - angle[last] if alone else 0.0), gaps, float(steps[:last + 1].sum()) / (2.0 * math.pi)
+
+
+def _along_arcs(times, x, y, angle, held, gaps) -> tuple:
+    """The records (k,) of a way around the axis with places between them, ARC_STEP apart at most, so that its lines
+    run on the body and not through it."""
+    steps = np.abs(np.diff(angle))
+    parts = np.where(np.isfinite(steps) & ~gaps[1:], np.ceil(np.nan_to_num(steps) / ARC_STEP - 1e-9), 1.0)
+    at = np.concatenate([[0.0], np.concatenate([k + np.arange(1, n + 1) / n for k, n in
+                                                enumerate(np.maximum(parts, 1.0).astype(int))])])
+    before, after = np.floor(at).astype(int), np.ceil(at).astype(int)
+    share = at - before
+    between = [np.where(share > 0.0, (1.0 - share) * own[before] + share * own[after], own[after])
+               for own in (times, x, y, angle)]
+    return *between, np.where(held[before] == held[after], held[after], FREE), gaps[after] & (share == 0.0)
+
+
+def _outline_vortices(solver, history, notes) -> list:
     """FilmVortex of the single vortices on a round body, with their way over it (history: vortex_outline_motion
     .RoundHistory or None)."""
-    vortices, result = solver.vortices, []
+    vortices, result, left_out, open_ways = solver.vortices, [], [], []
     for index, single in vortices.singles.items():
         film = vortices.film(single.part)
 
@@ -505,12 +581,28 @@ def _outline_vortices(solver, history) -> list:
             return np.stack([r * np.cos(angle), r * np.sin(angle), np.asarray(y)], axis=-1)
         across, path = vortices._tangent(film, single.arc), {}
         if history is not None and np.ptp(history.places[np.isfinite(history.places[:, index, 0]), index, 2:], axis=0).any():
-            x, y, angle, _ = history.places[:, index].T
-            path = {'path': around(x, y, np.radians(angle)), 'path_times': np.array(history.times),
-                    'path_held': np.where(np.isnan(x), ABSENT, np.where(history.held[:, index], ROUGH, FREE))}
+            x, y, *_ = history.places[:, index].T
+            angle, gaps, turns = _drawn_way(history.places[:, index], history.turned[:, index],
+                                            len(vortices.singles) == 1)
+            held = np.where(np.isnan(x), ABSENT, np.where(history.held[:, index], ROUGH, FREE))
+            times, x, y, angle, held, gaps = _along_arcs(np.array(history.times), x, y, angle, held, gaps)
+            path = {'path': around(x, y, angle), 'path_times': times, 'path_held': held}
+            if turns:
+                left_out.append((index + 1, turns))
+            if gaps.any():
+                path['path_gap'] = gaps.astype(np.int32)
+                around_axis = float(np.abs(np.nan_to_num(np.diff(history.places[:, index, 2]))).sum()) / 360.0
+                beside_it = float(np.abs(np.diff(history.turned[:, index])).sum()) / (2.0 * math.pi)
+                open_ways.append((index + 1, max(around_axis, beside_it)))
         result.append(FilmVortex(
             position=around(*single.place, single.angle), quanta=single.quanta, label=f'vortex {index + 1}',
             normal=around(across[1] + film.axis, -across[0], single.angle), **path))
+    if left_out:
+        who, ending, often = _turns_of(left_out)
+        notes.append(f'{who} circle{ending} the axis {often} on this way: {NOT_DRAWN}, only the slow drift, at one '
+                     'angle')
+    if open_ways:
+        notes.append(_open_note(open_ways))
     return result
 
 
@@ -688,7 +780,7 @@ def film_scene(solver, title='', vortex_history=None, light_patterns=()) -> Film
     vortices, pins, currents = [], [], []
     if solver.vortices is not None and kind == 'outline':
         currents = _ring_currents(solver, positions)
-        vortices = _outline_vortices(solver, vortex_history)
+        vortices = _outline_vortices(solver, vortex_history, notes)
         if vortices:
             notes.append('The flow is drawn averaged around the axis, as the waves feel it')
         if any(radii is not None and index not in solver.vortices.singles

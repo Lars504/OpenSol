@@ -514,9 +514,11 @@ class VortexHistory:
     """Recorded motion: times [s]; positions (count, 2) and held (count,) of every vortex that ever was (NaN and FREE
     while it is not there; earlier records grow with new vortices), numbers: how many there are; energies [J] of the
     flow, pin_energies [J], momenta [kg m^2/s], hole_quanta (h,), ledgers (VortexMotion.ledger); lost, events and
-    quanta_of as in VortexArray, up to the last record. Over a film at rest: holds [vortex_orbits.Hold], smooth (the
+    quanta_of as in VortexArray, up to the last record; turned (count,) as OrbitLog.turned, NaN in a run in
+    time. Over a film at rest: holds [vortex_orbits.Hold], smooth (the
     StillFlow a single vortex was followed on at the end, None: every place was solved)."""
-    _OWN = ('times', 'positions', 'held', 'energies', 'pin_energies', 'momenta', 'numbers', 'hole_quanta', 'ledgers')
+    _OWN = ('times', 'positions', 'held', 'energies', 'pin_energies', 'momenta', 'numbers', 'hole_quanta', 'ledgers',
+            'turned')
 
     def __init__(self, count):
         self.count, self.stride, self._skipped = int(count), 1, 0
@@ -546,11 +548,13 @@ class VortexHistory:
         more = count - self.count
         self.positions = [np.concatenate([old, np.full((more, 2), np.nan)]) for old in self.positions]
         self.held = [np.concatenate([old, np.full(more, FREE, dtype=np.int64)]) for old in self.held]
+        self.turned = [np.concatenate([old, np.full(more, np.nan)]) for old in self.turned]
         self.count = count
 
-    def record(self, time, vortices, flow, core_radius, last=False, motion=None) -> None:
-        """One instant; every stride-th call counts (last: always). motion: the VortexMotion, for the energy of the pins
-        and the ledger; without it only vortices that no pin holds can be recorded."""
+    def record(self, time, vortices, flow, core_radius, last=False, motion=None, turned=None) -> None:
+        """One instant; every stride-th call counts (last: always). turned: that of the OrbitLog. motion: the
+        VortexMotion, for the energy of the pins and the ledger; without it only vortices that no pin holds can be
+        recorded."""
         if motion is None and (vortices.held != FREE).any():
             raise ValueError(f'{flow.name}: a history of pinned vortices needs the VortexMotion with their pins')
         self.lost, self.events, self.quanta_of = vortices.lost, vortices.events, vortices.quanta_of
@@ -576,6 +580,8 @@ class VortexHistory:
         self.momenta.append(solution.angular_momentum())
         self.numbers.append(len(vortices))
         self.hole_quanta.append(vortices.hole_quanta.copy())
+        self.turned.append(np.array([math.nan if turned is None else turned.get(number, 0.0)
+                                     for number in range(1, self.count + 1)]))
         self.ledgers.append(new_ledger() if motion is None else dict(motion.ledger))
         if len(self.times) >= RECORD_LIMIT:
             self.stride *= 2

@@ -8,7 +8,8 @@ import numpy as np
 
 from ...model.schema import SelfTestCase
 from ...model.selftest_helpers import SubChecks
-from . import selftests, selftests_corners, selftests_nonlinear, selftests_traps, selftests_vortices
+from . import (selftests, selftests_corners, selftests_nonlinear, selftests_traps, selftests_vortices,
+               selftests_vortices_outline)
 from .selftests import _PHYSICS, _SPHERE_RADIUS, _THICKNESS, _column
 from .selftests_vortices import _HOLE, _MIDDLE, _PLACE, _QUANTA, _RADIUS, CIRCULATION_QUANTUM
 
@@ -152,7 +153,8 @@ def _check_waves(results_by_name):
 def _vortex_specs():
     specs, traps = selftests_vortices._flow_specs(), selftests_traps._ring_specs()['ring']
     next(feature for feature in traps.physics[0].features if feature.name == 'traps').params['largest_number'] = 3
-    return {**{name: specs[name] for name in ('disk', 'ring')}, 'traps': traps}
+    return {**{name: specs[name] for name in ('disk', 'ring')}, 'traps': traps,
+            'round': selftests_vortices_outline._specs()['disk']}
 
 
 def _add_moving(checks, scene, vortex, middle):
@@ -220,6 +222,31 @@ def _check_traps(checks, results):
     _add_storage(checks, 'traps', scene)
 
 
+def _check_unresolved(checks, results):
+    """A vortex on a round body that turns some 3 times in 8 records: its way at the angle of the start, outwards to the
+    rim, without the turns. Records that are close enough are joined around the axis, others are not."""
+    from .film_view import _along_arcs, _drawn_way, _gaps
+    scene, motion = _scene(results), results.result(_PHYSICS, 'motion')['series']
+    vortex, turns = scene.vortices[0], np.ptp(motion['angle_1']) / 360.0
+    distance, angle = np.hypot(*vortex.path.T[:2]), np.arctan2(*vortex.path.T[1::-1])
+    start = math.radians(selftests_vortices_outline._START[1])
+    checks.add_error('drift_at_one_angle', float(np.abs(angle - start).max()), 1e-9)
+    checks.add('drift_outwards', turns > 2.0 and vortex.path_gap is None and bool((np.diff(distance) >= 0.0).all())
+               and np.allclose(distance, motion['x_1'], rtol=1e-12), turns)
+    checks.add('turns_told', any(f'circles the axis {turns:.0f} times' in note and 'not drawn' in note
+                                 for note in scene.notes), scene.notes)
+    places = np.zeros((4, 4))
+    places[:, 2] = 0.0, 80.0, 160.0, 200.0
+    angle, gaps, left_out = _drawn_way(places, np.zeros(4), True)
+    checks.add('resolved_as_it_is', not gaps.any() and left_out == 0.0 and np.allclose(np.degrees(angle), places[:, 2]))
+    times, *_, angle, held, gaps = _along_arcs(np.arange(4.0), *places.T[:2], angle, np.array([-1, -1, -2, -2]),
+                                               np.array([False, False, True, False]))
+    checks.add('along_arcs', len(times) == 14 and np.allclose(np.interp(np.arange(4.0), times, np.degrees(angle)),
+                                                              places[:, 2]) and np.flatnonzero(gaps).tolist() == [9]
+               and np.flatnonzero(held == -2).tolist() == [9, 10, 11, 12, 13], len(times))
+    checks.add('gaps', _gaps(np.array([0.0, 1.5, 4.0, 4.1])).tolist() == [False, False, True, False])
+
+
 def _check_vortices(results_by_name):
     checks = SubChecks()
     scene = _scene(results_by_name['disk'])
@@ -232,7 +259,9 @@ def _check_vortices(results_by_name):
     path = vortex.path - middle
     checks.add_error('path_circle', float(np.abs(np.linalg.norm(path, axis=1) / _PLACE - 1.0).max()), 2e-3)
     checks.add_relative('path_quarter_turn', math.atan2(path[-1, 1], path[-1, 0]), 0.5 * math.pi, 5e-3)
+    checks.add('path_resolved', vortex.path_gap is None)
     _add_moving(checks, scene, vortex, middle)
+    _check_unresolved(checks, results_by_name['round'])
 
     scene = _scene(results_by_name['ring'])
     current, away = scene.currents[0], scene.positions - middle
@@ -264,6 +293,6 @@ VIEW_CASES = (
         'superfluid_film_view_vortices', 'Superfluid film: picture data of vortices and currents',
         'Place, sign and path of a vortex on a disk and the flow along it against the image vortex; quanta, '
         'circulation, middle, radius and flow of a current around a hole; traps between bright spots of light, their '
-        'depths, the vortex energy and the light; storage.',
+        'depths, the vortex energy and the light; storage; the drift of a vortex on a round body without its turns.',
         _vortex_specs, _check_vortices),
 )

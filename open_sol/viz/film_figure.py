@@ -13,9 +13,9 @@ import numpy as np
 from ..core.constants import K_B
 from .common import length_unit, time_unit
 from .film_render import Camera, Surface, render
-from .film_scene import (ABSENT, BULK_COLOR, ENERGY_BELOW, ENERGY_COLORS, FREE, LIGHT_COLOR, MASS_NOTE, ROUGH,
-                         SPEED_COLORS, THICKNESS_COLORS, VORTEX_COLORS, WAVE_COLORS, surface_points, turned,
-                         turned_cells, wave_values)
+from .film_scene import (ABSENT, BULK_COLOR, ENERGY_BELOW, ENERGY_COLORS, FREE, LIGHT_COLOR, MASS_NOTE, NOT_DRAWN,
+                         NOT_JOINED, ROUGH, SPEED_COLORS, THICKNESS_COLORS, VORTEX_COLORS, WAVE_COLORS, surface_points,
+                         turned, turned_cells, wave_values)
 
 WIDTH, DPI = 4.6, 330          # inches; the pictures inside are drawn at that many points per inch
 TEXT = 9.0                     # [pt] smallest text: 6.2 pt where a figure is printed 8 cm wide
@@ -766,7 +766,9 @@ def _limits(low, high) -> tuple:
     return middle * (1.0 - 0.05), middle * (1.0 + 0.05)
 
 
-def _notes(sheet, scene, skip=()):
+def _notes(sheet, scene, skip=(), paths=False):
+    """Notes of the scene without those with a word of skip; paths: the figure draws the paths of vortices."""
+    skip = skip if paths else (*skip, NOT_DRAWN, NOT_JOINED)
     sheet.captions += [note.rstrip('.') + '.' for note in scene.notes if not any(word in note for word in skip)]
 
 
@@ -1117,9 +1119,8 @@ def _draw_traps(scene):
     whole.add_patch(_frame(middle, half))
     if path is not None:
         color = VORTEX_COLORS[1 if vortex.quanta > 0 else -1]
-        way = path / scale
-        axes.plot(*way.T, color='white', linewidth=3.4, zorder=9, solid_capstyle='round')
-        axes.plot(*way.T, color=color, linewidth=1.8, zorder=9.5, solid_capstyle='round')
+        way, gap = _way(vortex, scale)
+        _draw_way(axes, way, gap, color, 1.8)
         axes.plot(*way[0], marker='o', markersize=7, color='white', markeredgecolor=color, markeredgewidth=1.8,
                   zorder=10)
         axes.plot(*way[-1], marker='o', markersize=13, color=color, markeredgecolor='white', markeredgewidth=1.2,
@@ -1139,8 +1140,9 @@ def _draw_traps(scene):
     if light is not None:
         sheet.marks.append(Line2D([], [], color=LIGHT_COLOR, linewidth=2.0, label='bright spot of the light'))
     if path is not None:
-        sheet.marks.append(Line2D([], [], color=VORTEX_COLORS[1 if vortex.quanta > 0 else -1], linewidth=2.0,
-                                  marker='o', markevery=[1], markersize=7, label='path of a vortex, dot: its end'))
+        key = {'marker': 'o', 'markevery': [1], 'markersize': 7,
+               **_path_key([vortex], 'path of a vortex, dot: its end')}
+        sheet.marks.append(Line2D([], [], color=VORTEX_COLORS[1 if vortex.quanta > 0 else -1], linewidth=2.0, **key))
     sheet.captions.append('Energy / k_B of one vortex placed there, above that in the deepest trap. Grey: lower still, '
                           'where the edge pulls it off the film.' + ('' if known.all() else ' Hatched: not known.')
                           + ' Dashed: as high as the pass.')
@@ -1274,7 +1276,7 @@ def _draw_vortices(scene):
     if moving:
         moment = 'end' if any(_at_end(vortex) for vortex in moving) else 'start'
         sheet.captions.append(f'Vortex marks and flow: at the {moment} of the paths.')
-    _notes(sheet, scene, ('vibrates', 'masses', 'velocity of', 'moments'))
+    _notes(sheet, scene, ('vibrates', 'masses', 'velocity of', 'moments'), paths=True)
     return sheet
 
 
@@ -1305,10 +1307,11 @@ def _draw_moving(scene):
     second = second if second.isascii() else 'u' + second[1:]
     maps = [_triangles(scene, scale, states.velocity[index]) for index in chosen]
     points, cells, _ = maps[0]
+    known = not any(vortex.path_gap is not None for vortex in scene.vortices)            # the way between the places
     moved = max(np.nansum(np.linalg.norm(np.diff(vortex.path, axis=0), axis=1))
                 for vortex in scene.vortices if vortex.path is not None)
     sheet = _Sheet('Moving vortices', [f'{states.times[0] / seconds:.3g} to {states.times[-1] / seconds:.3g} {second}',
-                                       f'longest way {_number(moved, "m", 3)}'], 4.05)
+                                       *([f'longest way {_number(moved, "m", 3)}'] * known)], 4.05)
     ways = np.concatenate([np.asarray(vortex.path)[:, :2] for vortex in scene.vortices if vortex.path is not None])
     low, high = np.nanmin(ways, axis=0) / scale, np.nanmax(ways, axis=0) / scale
     window, shown, near = None, np.ones(len(points), dtype=bool), cells
@@ -1346,7 +1349,7 @@ def _draw_moving(scene):
         sheet.captions.append(f'A window {_number(2.0 * window[1] * scale, "m", 3)} wide round the paths: the frame in '
                               'the small map.')
         sheet.marks += [_trap_key()] * bool(scene.traps)
-    _notes(sheet, scene, ('vibrates', 'masses', 'velocity of', 'moments of the run'))
+    _notes(sheet, scene, ('vibrates', 'masses', 'velocity of', 'moments of the run'), paths=True)
     return sheet
 
 
@@ -1357,19 +1360,46 @@ def _at_end(vortex) -> bool:
     return bool(np.linalg.norm(vortex.position - path[-1]) < np.linalg.norm(vortex.position - path[0]))
 
 
+def _way(vortex, scale) -> tuple:
+    """(places (k, 2) of its path in the unit of the figure, (k,) bool: no line from the place before)."""
+    path = np.asarray(vortex.path)[:, :2] / scale
+    there = np.isfinite(path).all(axis=1)
+    gap = np.zeros(len(path), dtype=bool) if vortex.path_gap is None else np.asarray(vortex.path_gap) != 0
+    return path[there], gap[there]
+
+
+def _path_key(vortices, text) -> dict:
+    """Legend of the paths: with gaps in one of them also its dots."""
+    if all(vortex.path_gap is None for vortex in vortices):
+        return {'label': text}
+    return {'label': 'its path; dots: places', 'marker': 'o', 'markersize': 3.2, 'markevery': None}
+
+
+def _draw_way(axes, path, gap, color, width) -> None:
+    """The line of a path, cut at its gaps; a place with a gap on both sides is a dot."""
+    cut = np.flatnonzero(gap)
+    line = np.insert(path, cut, np.nan, axis=0)
+    dots = path[gap & np.append(gap[1:], True)]
+    for own, wide, order in (('white', 2.0 * width, 9), (color, width, 9.5)):
+        axes.plot(*line.T, color=own, linewidth=wide, zorder=order, solid_capstyle='round')
+        axes.plot(*dots.T, linestyle='none', marker='o', markersize=1.6 * wide, markeredgewidth=0.0, color=own,
+                  zorder=order)
+
+
 def _draw_vortex(axes, vortex, scale, size, place=None, time=None):
     """Mark of one vortex: colour and shape by its sense, its quanta, an arrow the way it turns, its path. place (3,)
     [m] and time [s]: there and with the path so far, instead of the place of the scene and the whole path."""
     sign = 1 if vortex.quanta > 0 else -1
     color, mark = VORTEX_COLORS[sign], vortex.position if place is None else place
     if vortex.path is not None:
-        path = np.asarray(vortex.path)[:, :2] / scale
+        path, gap = _way(vortex, scale)
         if time is not None:
-            path = path[np.asarray(vortex.path_times) <= time]
-        path = path[np.isfinite(path).all(axis=1)]
-        path = path[np.append(True, np.linalg.norm(np.diff(path, axis=0), axis=1) > 1e-6 * size)[:len(path)]]
-        axes.plot(*path.T, color='white', linewidth=4.0, zorder=9, solid_capstyle='round')
-        axes.plot(*path.T, color=color, linewidth=2.0, zorder=9.5, solid_capstyle='round')
+            there = np.asarray(vortex.path_times)[np.isfinite(vortex.path).all(axis=1)] <= time
+            path, gap = path[there], gap[there]
+        new = gap | np.append(True, np.linalg.norm(np.diff(path, axis=0), axis=1) > 1e-6 * size)[:len(path)]
+        path, gap = path[new], gap[new]
+        _draw_way(axes, path, gap, color, 2.0)
+        path = path[np.flatnonzero(np.append(True, gap[1:]))[-1]:] if len(path) else path        # joined with the end
         if time is None and len(path) > 1:
             if _at_end(vortex):                                                 # the mark hides the end of the line
                 path = path[:max(2 * len(path) // 3, 2)]
@@ -1392,7 +1422,8 @@ def _vortex_legend(sheet, scene, marks_only=False):
             marks.append(Line2D([], [], marker=shape, linestyle='none', markersize=9, color=VORTEX_COLORS[sign],
                                 markeredgecolor='white', label=f'vortex, {text}'))
     if not marks_only and any(vortex.path is not None for vortex in scene.vortices):
-        marks.append(Line2D([], [], color=VORTEX_COLORS[1 if 1 in signs else -1], linewidth=2.0, label='its path'))
+        marks.append(Line2D([], [], color=VORTEX_COLORS[1 if 1 in signs else -1], linewidth=2.0,
+                            **_path_key(scene.vortices, 'its path')))
     if scene.pins and not marks_only:
         marks.append(Line2D([], [], marker='o', linestyle='none', markersize=11, markerfacecolor='none',
                             markeredgecolor=INK, markeredgewidth=1.2, label='pinning site (not to scale)'))

@@ -139,6 +139,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
   energy but leave speeds 20 % wrong.
 - A sharp rim is a kink of W: the speed jumps there and a vortex is held by both sides. Never step over it or take a
   slope on it (`RoundMotion` ends a step on it). Alone it comes to rest there: it has no orbit frequency.
+- Recorded places of a vortex may lie many turns apart: never join them by lines, nor sum their distances, without the
+  `turned` of the history (and the summed angle on outlines). `film_view` draws gaps, on outlines the slow drift.
 - A ring of light with 2 M spots has 2 M waves along its trap: rays around a ring take their number from
   `vortex_traps._Waves`, a fixed one (24, 32) samples the bright spots only and reads far too deep a trap.
 - Waves at rest that nearly coincide are any mixture of what the flow tells apart: never read the diagonal of their

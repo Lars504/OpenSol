@@ -412,6 +412,7 @@ function vortexPlace(v, time) {
   if (k <= 0) { const p = k === 0 ? v.path[0] : v.path[v.path.length - 1]; return finitePoint(p) ? p : null; }
   const a = v.path[k - 1], b = v.path[k]; if (!finitePoint(a) || !finitePoint(b)) return null;
   const w = (time - v.times[k - 1]) / ((v.times[k] - v.times[k - 1]) || 1);
+  if (v.gap && v.gap[k]) return w < 0.5 ? a : b;                 // it turned too far in between: only the places are known
   return a.map((x, c) => x + w * (b[c] - x));
 }
 
@@ -1134,7 +1135,10 @@ function fillTrails() {
 
 // ---------- camera ----------
 const HOME = { planar: [-1.15, 0.72], strip: [-1.2, 0.42], outline: [-1.3, 0.46], surface: [-0.95, 0.46] }[DATA.kind];
-const CUT_AT = HOME[0] + 0.62;               // middle of the opening of a turned body: half towards the eye at the start
+const CUT_AT = HOME[0] + (() => {              // middle of the opening of a turned body: half towards the eye at the start, beside the vortices
+  const spots = VORTICES.flatMap((v) => { const ends = v.moves ? v.path.filter(finitePoint) : []; return [v.position, ends[0], ends[ends.length - 1]].filter((p) => p && finitePoint(p) && Math.hypot(p[0], p[1]) > 1e-3 * SIZE); }).map((p) => Math.atan2(p[1], p[0]));
+  const clear = (d) => spots.every((a) => Math.abs(Math.atan2(Math.sin(a - HOME[0] - d), Math.cos(a - HOME[0] - d))) > 0.5 * state.cut * Math.PI / 180 + 0.08), found = [0.62, -0.62, 0.9, -0.9, 0.3, -0.3].find(clear);
+  return found === undefined ? 0.62 : found; })();
 const cam = { az: 0, el: 0, dist: 1, target: [0, 0, 0], moved: false };   // moved: panned / zoomed by hand since the last fit
 function resetCamera() { look = null; flight = null; flowIn(null); cam.az = HOME[0]; cam.el = HOME[1]; fitDistance(); }
 const HULL = (() => {                         // points of the object the fit keeps in the picture, a few hundred
@@ -1433,11 +1437,14 @@ function drawWhirls(view, proj) {
   for (const I of images()) {
     const flip = I.a[0] * I.a[1] * I.a[2], colourOf = (sign) => DATA.colors.vortex[sign * flip > 0 ? 0 : 1];
     for (const v of VORTICES) if (v.moves) {                    // where it went: faint ahead, full behind
-      const past = [], rest = [];
+      const past = [[]], rest = [[]];                            // lines, a new one where it turned too far for a line
       v.path.forEach((p, k) => { if (!finitePoint(p) || facing(p, v.normal, I) < 0) return; const s = project(lifted(p, v.normal, I), view, proj); if (!s) return;
-        if (time === null || v.times[k] <= time) past.push(s); else rest.push(s); });
-      const here = vortexPlace(v, time); if (here && time !== null) { const s = project(lifted(here, v.normal, I), view, proj); if (s) { past.push(s); rest.unshift(s); } }
-      c.globalAlpha = 0.45; strokeLine(rest, colourOf(v.sign), 1.5 * px); wayArrows(rest, colourOf(v.sign), px); c.globalAlpha = 1; strokeLine(past, colourOf(v.sign), 2 * px); wayArrows(past, colourOf(v.sign), px);
+        const lines = time === null || v.times[k] <= time ? past : rest; if (v.gap && v.gap[k]) lines.push([]); lines[lines.length - 1].push(s); });
+      const next = v.times.findIndex((t) => t > time), here = v.gap && v.gap[next] ? null : vortexPlace(v, time); if (here && time !== null) { const s = project(lifted(here, v.normal, I), view, proj); if (s) { past[past.length - 1].push(s); rest[0].unshift(s); } }
+      for (const [lines, alpha, width] of [[rest, 0.45, 1.5], [past, 1, 2]]) { c.globalAlpha = alpha;
+        for (const line of lines) if (line.length === 1 && v.gap) { for (const [r, colour] of [[2.4 * width, themeColors.halo], [1.6 * width, colourOf(v.sign)]]) { c.beginPath(); c.arc(line[0][0], line[0][1], r * px / 1.4, 0, 2 * Math.PI); c.fillStyle = colour; c.fill(); } }
+          else { strokeLine(line, colourOf(v.sign), width * px); wayArrows(line, colourOf(v.sign), px); } }
+      c.globalAlpha = 1;
     }
     for (const pin of PINS) {                                   // places that can hold a vortex: open rings
       if (facing(pin.position, pin.normal, I) < 0.06) continue;

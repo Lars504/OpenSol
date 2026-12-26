@@ -28,6 +28,7 @@ from .constants import K_B
 
 # What holds a vortex: nothing, the rough surface, it is not there; >= 0: the pin of that index in FilmScene.pins.
 FREE, ROUGH, ABSENT = -1, -2, -3
+NOT_DRAWN, NOT_JOINED = 'the turns are not drawn', 'no line joins them'    # in the notes on drawn paths of vortices
 KINDS = ('strip', 'planar', 'outline', 'surface')
 PATTERNS = ('travelling', 'standing')
 MASS_NOTE = ("m_eff: for the largest height of the film; far above the helium's own mass because it flows sideways.")
@@ -77,6 +78,7 @@ class FilmVortex:
     path: np.ndarray | None = None
     path_times: np.ndarray | None = None
     path_held: np.ndarray | None = None          # (k,) what held it then: FREE, ROUGH, ABSENT or a pin
+    path_gap: np.ndarray | None = None           # (k,) 1: it turned too far since the place before for a line between
 
 
 @dataclass
@@ -433,7 +435,7 @@ _TYPES = {'bodies': FilmBody, 'waves': FilmWave, 'vortices': FilmVortex, 'pins':
 _LISTS = {'bodies': {'positions': np.float64, 'cells': np.int32, 'edges': np.int32},     # array fields: stored type
           'waves': {'eta': np.complex64, 'velocity': np.complex64},
           'vortices': {'position': np.float64, 'normal': np.float64, 'path': np.float64, 'path_times': np.float64,
-                       'path_held': np.int32},
+                       'path_held': np.int32, 'path_gap': np.int32},
           'pins': {'position': np.float64}, 'currents': {'center': np.float64},
           'corners': {'line': np.float64, 'radius': np.float64, 'foot': np.float64, 'sides': np.float32,
                       'rise': np.complex64}, 'mirrors': {},

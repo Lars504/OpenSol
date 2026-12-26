@@ -17,6 +17,10 @@ holds them. Host numpy."""
 # A rounded rim is a smooth valley, whose bottom a vortex nears for ever: from one film thickness on it counts as held
 # (the place means nothing below that); alone it stays there.
 #
+# Turns. The angle phi is summed up over all turns around the axis. Vortices that circle one another beside the axis do
+# not show there: how far their way in the plane u, phi has turned is summed up too (`turned`), for the pictures, which
+# join two places only where both say less than a quarter turn.
+#
 # Lost are only vortices that reach an edge line of the film (a post: event 'edge') or one of the opposite sense
 # ('pair'): the flow around the post changes then.
 #
@@ -93,6 +97,7 @@ class RoundMotion:
     def __init__(self, film, friction, transverse, core, capture, rings, name='superfluid film'):
         self.film, self.friction, self.transverse, self.core, self.capture = film, friction, transverse, core, capture
         self.name, self.rows = name, []
+        self._turned = np.zeros(0)                             # [rad] (n,) header, 'Turns'
         self.valleys = rings
         self.friction_loss = self.removal_loss = 0.0
         r = np.exp(film._table[3, :, 2])
@@ -155,6 +160,7 @@ class RoundMotion:
     def run(self, vortices, times) -> None:
         """Move the vortices (in place) through the times [s] (rising, the first one is their start) and keep a row of
         `rows` for each."""
+        self._turned = np.zeros(int(vortices.numbers.max(initial=0)))
         self._start(vortices, times[0])
         self.rows = [self._row(vortices)]
         now, steps = float(times[0]), 0
@@ -179,10 +185,10 @@ class RoundMotion:
 
     def _row(self, vortices) -> tuple:
         """One record: numbers, places (n, 4), held, quanta around the edge lines,
-        energy, angular momentum, energies taken by friction and with lost vortices."""
+        energy, angular momentum, energies taken by friction and with lost vortices, turned (header)."""
         return (vortices.numbers - 1, vortices.places(), vortices.kept.copy(), vortices.around_edges(),
                 self.energy(vortices), vortices.film.momentum(vortices.u, vortices.quanta, vortices.current),
-                self.friction_loss, self.removal_loss)
+                self.friction_loss, self.removal_loss, self._turned[vortices.numbers - 1])
 
     def _segment(self, vortices, now, times) -> tuple:
         """Follow the vortices until something changes; (time, steps)."""
@@ -227,8 +233,9 @@ class RoundMotion:
         start = np.concatenate([np.where(near, plane.real, vortices.u), np.where(near, plane.imag, vortices.angle),
                                 [0.0]])
         solver = LSODA(rates, now, start, float(times[-1]), rtol=1e-12, atol=np.concatenate([fine, fine, [TOLERANCE]]))
+        way = None
         for steps in range(1, MAX_STEPS + 1):
-            before = solver.t
+            before, here = solver.t, vortices.u + 1j * vortices.angle
             message = solver.step()
             if solver.status == 'failed' or not np.isfinite(solver.y).all():
                 raise RuntimeError(f'{self.name}: the motion of the vortices could not be followed beyond {before:.6g} '
@@ -245,6 +252,7 @@ class RoundMotion:
                 self.friction_loss = booked + scale * float(y[-1])
                 self.rows.append(self._row(shown))
             put(at_end, vortices)
+            way = self._turn(vortices, way, vortices.u + 1j * vortices.angle - here)
             self.friction_loss = booked + scale * float(at_end[-1])
             turns = vortices.angle.copy()
             if changed:
@@ -253,6 +261,13 @@ class RoundMotion:
             if solver.status == 'finished' or (self._zone(vortices, zone) != zone).any():
                 return end, steps
         return solver.t, steps
+
+    def _turn(self, vortices, before, way) -> np.ndarray:
+        """Add the angle between two steps (complex du + j dphi) to `_turned`; the second one."""
+        if before is not None and len(vortices) > 1:
+            free = (vortices.on < 0) & ~vortices.kept & (before != 0.0) & (way != 0.0)
+            self._turned[vortices.numbers[free] - 1] += np.angle(way[free] / before[free])
+        return way
 
     @staticmethod
     def _moment(function, low, high) -> float:
@@ -432,16 +447,16 @@ class RoundMotion:
 class RoundHistory:
     """Recorded motion of all film parts together: times (t,) [s]; places (t, count, 4) as in
     RoundVortices.places (NaN once a vortex is gone), held (t, count) bool, edge_quanta (t, 2 x parts), energies,
-    momenta, friction_loss, removal_loss (t,); lost, events in the order of time."""
+    momenta, friction_loss, removal_loss (t,), turned (t, count) [rad] (header); lost, events in the order of time."""
 
     def __init__(self, times, count, movers):
         self.times, self.count = np.asarray(times), int(count)
         self.places = np.full((len(times), self.count, 4), np.nan)
-        self.held = np.zeros((len(times), self.count), dtype=bool)
+        self.held, self.turned = np.zeros((len(times), self.count), dtype=bool), np.zeros((len(times), self.count))
         self.edge_quanta = np.array([sum((motion.rows[k][3] for motion, _ in movers), []) for k in range(len(times))])
         for motion, _ in movers:
-            for k, (own, places, held, *_) in enumerate(motion.rows):
-                self.places[k, own], self.held[k, own] = places, held
+            for k, (own, places, held, *_, turned) in enumerate(motion.rows):
+                self.places[k, own], self.held[k, own], self.turned[k, own] = places, held, turned
         self.energies, self.momenta, self.friction_loss, self.removal_loss = (
             np.array([sum(motion.rows[k][entry] for motion, _ in movers) for k in range(len(times))])
             for entry in range(4, 8))

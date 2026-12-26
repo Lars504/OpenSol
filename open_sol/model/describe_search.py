@@ -693,8 +693,10 @@ def _closest_names(index, query):
     for name, score in scores.items():
         for entry in index.by_name[name]:
             weight = score + 0.02 * _KIND_WEIGHTS.get(entry.kind, _DEFAULT_KIND_WEIGHT)
-            if owner and score == 0.85:
+            if owner and name == last:
                 weight += 0.1 * SequenceMatcher(None, normalized(entry.topic).rpartition('.')[0], owner).ratio()
+                if owners and entry.kind == 'feature':   # both are right, one by one: another type has this feature
+                    weight += 0.05
             found[entry] = max(weight, found.get(entry, 0.0))
     best = max(found.values(), default=0.0)
     near = [entry for entry in found if found[entry] > best - (0.1 if best > 0.9 else 0.15)]
@@ -823,8 +825,9 @@ _CHECKED_SENTENCE = 'Every cell incl. the walls (Appl. Phys. Lett. 87) by open_s
 _CHECKED_LOOKUPS = (   # query, answer, topic among the first three hits
     ('heat.convection.h', 'entry', 'heat.convection.h'),
     ('retardation-length', 'names', 'superfluid_film.retardation_length'),
-    ('superfluid_film_axisymmetric.vortex', 'unknown', 'superfluid_film_axisymmetric.spread_vortices'),
-    ('superfluid_film_axisymmetric.vortex', 'unknown', 'superfluid_film_axisymmetric.persistent_current'),
+    ('superfluid_film_axisymmetric.pin_table', 'unknown', 'superfluid_film_axisymmetric.vortex_table'),
+    ('superfluid_film_axisymmetric.vortex_cluster', 'unknown', 'superfluid_film_axisymmetric.vortex'),
+    ('superfluid_film_axisymmetric.pin_site', 'unknown', 'superfluid_film.pin_site'),
     ('flux_montor', 'unknown', 'em_fdfd_ez.flux_monitor'), ('monitor_flux', 'unknown', 'em_fdfd_ez.flux_monitor'),
     ('vortex trap light', 'search', 'superfluid_film.trap_table'), ('blackbody', 'search', 'heat.radiation.emissivity'),
     ('studies eigenfrequency', 'search', 'eigenfrequency'),

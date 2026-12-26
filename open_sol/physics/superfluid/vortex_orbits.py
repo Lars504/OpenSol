@@ -118,12 +118,13 @@ class _Turn:
 
 class OrbitLog:
     """Reads the accepted steps of vortices over a film at rest (`step`); `still`: the StillFlow of a single vortex, set
-    by the caller. holds: [Hold] in the order of their starts."""
+    by the caller. holds: [Hold] in the order of their starts; turned {number: [rad]} by which the velocity of a vortex
+    has turned in all, against its sense > 0 (without the steps of one at rest in a trap)."""
 
     def __init__(self, edges, sizes):
         self.edges, self._sizes = edges, sizes                 # FilmEdges, longest edge [m] of every film element
         self.holds, self.still, self.failed = [], None, math.inf
-        self._turns, self._open, self._resting = {}, {}, set()
+        self._turns, self._open, self._resting, self.turned = {}, {}, set(), {}
         self._holes = [edges.space.dof_points[edges.dofs[loop]] for loop in edges.holes]
         self._holes = [(points.min(axis=0), points.max(axis=0)) for points in self._holes]
 
@@ -136,6 +137,7 @@ class OrbitLog:
         angles = signs * np.arctan2(crossed, (first * last).sum(axis=1))
         for index, number in enumerate(vortices.numbers.tolist()):
             place, angle = vortices.positions[index], float(angles[index])
+            self.turned[number] = self.turned.get(number, 0.0) + (angle if abs(angle) <= UNRESOLVED else 0.0)
             if number in self._resting:
                 hold = self._open[number]
                 if np.linalg.norm(place - hold.centre) <= PAUSE * max(radius for _, _, radius in hold.turns):

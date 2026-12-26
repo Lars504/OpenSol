@@ -279,13 +279,15 @@ def _vortex(vortex, scene, scale):
 
     entry = {'position': _vector(vortex.position, scale), 'normal': _vector(vortex.normal),
              'quanta': int(vortex.quanta), 'pinned': bool(vortex.pinned), 'hole': vortex.hole, 'label': vortex.label,
-             'path': None, 'held': None, 'trap': trap_at(vortex.position)}
+             'path': None, 'held': None, 'gap': None, 'trap': trap_at(vortex.position)}
     if vortex.path is not None:
         entry['path'] = [_vector(point, scale) for point in vortex.path]
         entry['times'] = [float(time) for time in vortex.path_times]
         entry['traps'] = [trap_at(point) for point in vortex.path] if scene.traps else None
         if vortex.path_held is not None:
             entry['held'] = [int(state) for state in vortex.path_held]
+        if vortex.path_gap is not None:
+            entry['gap'] = [int(gap) for gap in vortex.path_gap]
     return entry
 
 

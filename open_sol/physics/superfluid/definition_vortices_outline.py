@@ -129,7 +129,7 @@ def _curve_result(session, solver, values, feature_spec, options):
     units = {'energy': 'J', 'velocity_around': 'm/s', 'circling_frequency': 'Hz', 'thickness': 'm', 'x': 'm', 'y': 'm'}
     return {'kind': 'xy', 'x': line['distance'], 'x_label': 'Distance along the film', 'x_unit': 'm',
             'y_label': 'energy of one vortex', 'series': {name: line[name] for name in units}, 'series_units': units,
-            'part': values['part'], 'notes': vortices.thin_notes(part), 'warnings': vortices.mesh_warnings(part)}
+            'series_apart': ['thickness'], 'part': values['part'], 'notes': vortices.thin_notes(part), 'warnings': vortices.mesh_warnings(part)}
 
 
 # ---- validation ----
@@ -237,7 +237,7 @@ AXISYMMETRIC_FEATURES = (
                       tip='How long to follow the vortices.'),
                 Param('samples', 'int', 200, label='Recorded times', min=1, max=4000,
                       help='Equal steps of the duration. A vortex near a rim circles the axis up to some 1e5 times a '
-                           'second: the recorded angles count whole turns, lines between the places do not show them.',
+                           'second: the recorded angles count whole turns, the film picture then draws the slow drift.',
                       tip='Number of recorded times.')),
         summary='Lets the vortices drift over the whole round body, over its rims too, and tells which rim catches '
                 'them.',
