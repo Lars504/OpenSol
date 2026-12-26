@@ -17,7 +17,7 @@ from .api.layout_check import read_rules
 from .api.photonic_circuits import RESULT_FILE, VARIATION_FILE, save_circuit_failure
 from .core import host_memory
 from .io.results_io import json_safe, load_summary, write_json
-from .model.describe import UnknownTopicError, reference_files
+from .model.describe import SHORT_VIEW_CHARS, UnknownTopicError, reference_files
 from .model.expressions import error_message, evaluate_parameters
 from .model.layout_rules import RULES, rule_of_text, violation_text
 from .model.parameter_study import yield_text
@@ -27,7 +27,6 @@ from .model.structure_index import CONVENTIONS_PATH, STRUCTURE_INDEX_PATH, struc
 
 _MAX_ISSUE_LINES = 30
 _MAX_ERROR_LINES = 10
-_LONG_DESCRIBE_CHARS = 20000   # describe: a longer topic text gets a line on stderr saying how to narrow it
 _MAX_VIOLATION_LINES = 10   # per layout rule; the report file has all
 _OUTLINE_KEYS = ('title', 'description', 'parameters', 'domain', 'geometry', 'selections', 'materials', 'physics',
                  'couplings', 'meshes', 'solvers', 'solver_defaults', 'study', 'derived_values', 'analytic_curves',
@@ -59,7 +58,8 @@ def _build_parser():
                                                            'name inside one, or a search for words')
     describe_parser.add_argument('topic', nargs='*',
                                  help="one topic, e.g. 'spec', 'em_fdtd_ez', 'em_fdtd_ez.flux_monitor', 'templates'; a "
-                                      "name inside the topics, e.g. 'flux_monitor' or 'heat.convection.h'; or words to "
+                                      "name inside the topics, e.g. 'flux_monitor' or 'heat.convection.h'; several "
+                                      "names, e.g. heat superfluid_film.trap_table, to see each; or words to "
                                       "search every text for, e.g. vortex trap light (no quotes needed); 'templates' "
                                       "or 'examples' among the words: only templates and example models, both kinds")
     target = describe_parser.add_mutually_exclusive_group()
@@ -67,9 +67,14 @@ def _build_parser():
     target.add_argument('--update-reference', action='store_true',
                         help=f'rewrite {api.API_REFERENCE_PATH.name} and {api.API_TEMPLATES_PATH.name} next to the '
                              f'package (full text only) and, in a repository checkout, {STRUCTURE_INDEX_PATH.name}')
-    describe_parser.add_argument('--brief', action='store_true',
-                                 help='a short view: one line per part of the topic (no topic: one line per topic; '
-                                      'a search for templates or examples: every hit)')
+    length = describe_parser.add_mutually_exclusive_group()
+    length.add_argument('--brief', action='store_true',
+                        help='a short view: one line per part of the topic (no topic: one line per topic; a search for '
+                             f'templates or examples: every hit). A text over {SHORT_VIEW_CHARS // 1000} kB comes so '
+                             'unless --full or --out is given')
+    length.add_argument('--full', action='store_true', help='the whole text, however long')
+    describe_parser.add_argument('--search', action='store_true',
+                                 help='search for the words even where they are topics or names')
     describe_parser.add_argument('--json', action='store_true', help='structured JSON instead of markdown text')
     describe_parser.set_defaults(handler=_describe)
 
@@ -433,11 +438,14 @@ def _offset_values(text):
 # ---- commands ----
 def _describe(args):
     """describe: markdown (or --json) to stdout, to --out FILE, or into api_reference.md + api_templates.md (+
-    structure_index.md in a checkout) (--update-reference). Nothing found: exit 2, the closest on stderr (--json: their
-    record on stdout too)."""
+    structure_index.md in a checkout) (--update-reference). Long texts come short on stdout, whole with --full and in
+    files. Nothing found: exit 2, the closest on stderr (--json: their record on stdout too)."""
     topic = ' '.join(args.topic) if args.topic else None
-    if args.update_reference and (topic is not None or args.json or args.brief):
-        return _usage_error('--update-reference writes the full text reference; it takes no topic, --brief or --json')
+    if args.update_reference and (topic is not None or args.json or args.brief or args.search):
+        return _usage_error('--update-reference writes the full text reference; it takes no topic, --brief, --search '
+                            'or --json')
+    if args.search and topic is None:
+        return _usage_error('--search needs the words to search for')
     if args.brief and args.json:
         return _usage_error('--brief is a text view, --json gives the whole structure: choose one')
     try:
@@ -446,9 +454,10 @@ def _describe(args):
             if CONVENTIONS_PATH.is_file():   # the module index lives beside structure_conventions.md
                 texts[STRUCTURE_INDEX_PATH] = structure_index_text()
         elif args.json:
-            text = json.dumps(json_safe(api.describe(topic, as_dict=True)), indent=2) + '\n'
+            text = json.dumps(json_safe(api.describe(topic, as_dict=True, search=args.search)), indent=2) + '\n'
         else:
-            text = api.describe(topic, brief=args.brief)
+            whole = args.full or args.out is not None
+            text = api.describe(topic, brief=args.brief or (False if whole else None), search=args.search)
     except UnknownTopicError as exc:   # other errors propagate with a traceback (exit 1)
         if args.json and exc.record is not None:
             print(json.dumps(exc.record, indent=2))
@@ -457,10 +466,6 @@ def _describe(args):
         print(f'open_sol describe: {exc}', file=sys.stderr)
         return 1
     if not (args.update_reference or args.out is not None):
-        if len(text) > _LONG_DESCRIBE_CHARS and not (args.json or args.brief):   # stdout stays the text itself
-            print(f"{len(text) // 1000} kB of text. Shorter: describe {f'{topic} ' if topic else ''}--brief (one line "
-                  "per part), describe <topic>.<name> (one part), or a search: describe WORDS", file=sys.stderr,
-                  flush=True)
         sys.stdout.write(text)
         return 0
     if not args.update_reference:
@@ -540,6 +545,9 @@ def _run(args):
         for line in _summary_lines(summary):
             print(f'  {line}', file=stream)
         print(f'report: {out_dir}', file=stream)
+        hint = results.arrays_hint()
+        if hint:
+            print(f'arrays: {hint}', file=stream)
         pages = (summary.get('files') or {}).get('pages') or []
         for page in pages:
             print(f'web page: {out_dir / page}', file=stream)   # a page outside out_dir is listed absolute

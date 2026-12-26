@@ -663,6 +663,7 @@ def _run_summary(results, outcome, collector, stack_dft):
         'meshes': mesh_records or [],
         'field_meshes': dict(stored_meshes or {}),
         'stored_cuts': list(study.get('stored_cuts') or []),
+        'arrays': None,   # how to read them: set by results_io.save_results
         'fields': field_digests,
         'results': result_digests,
         'snapshot_times': [float(snapshot.time) for snapshot in data.snapshots],

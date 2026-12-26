@@ -35,8 +35,9 @@ _LEADING_TOPICS = ('spec', 'expressions', 'geometry', 'materials', 'mesh', 'solv
 _TRAILING_TOPICS = ('templates', 'results')
 _SELFTESTS_TOPIC = 'selftests'   # topic only: the selftest cases (the 'results' section only points to it)
 _JSON_LINE_WIDTH = 120   # template JSON: a value stays on one line while it fits, else one key / item per line
+SHORT_VIEW_CHARS = 20000   # the command shows a topic, or a part of one, with a longer text in its short view
 _SHARED_TEXT_MIN_CHARS = 150   # full reference: a physics / coupling / study text this long seen twice is shared
-_PARAM_LEGEND = (   # spec notes 'Param lines'; also atop every topic view that prints param lines
+_PARAM_LEGEND = (   # spec notes 'Param lines'; every topic view with param lines starts with _LEGEND_LINE
     'Param lines read "- `name` [unit] (facts) - Label", the help indented below ([1] = dimensionless). '
     'Facts: the kind unless float (a choice lists its choices a | b); default <value>, or required; the '
     'range (> a, >= a, <= b, [a, b], (a, b]); nullable = null allowed; may use x, y / fields / t = names an '
@@ -44,6 +45,8 @@ _PARAM_LEGEND = (   # spec notes 'Param lines'; also atop every topic view that 
     'checked only then; writes = the material arrays set. Material properties may use x, y and physics fields and '
     'write the array of their own name unless marked "no x, y", "no fields" or "writes ...". Consecutive params '
     'differing only in name and label share one line.')
+_LEGEND_LINE = ('Param lines: `name` [unit] (kind unless float; default or required; range; marks) - Label. Marks: '
+                'describe spec.param_lines.')
 _PARAM_SECTIONS = ('geometry', 'materials', 'mesh', 'solvers', 'shared_features', 'physics_types', 'coupling_types',
                    'study_types')
 _SPEC_CLASS_PLACES = {'list': 'items of {owner}.{field}', 'one': '{owner}.{field}',
@@ -959,14 +962,18 @@ def _figure_range(key) -> str:
 _RESULTS_NOTES = (
     ('Command line', (
         'Run the commands from the folder that contains the open_sol package (python -m open_sol ...).',
-        'describe [topic] [--brief] [--out FILE | --update-reference] [--json]: this reference, or one topic, on '
-        'stdout or into FILE. Without the exact topic: a name inside the topics (describe flux_monitor, describe '
-        'heat.convection.h) shows that entry, or lists the topics that have it; words (describe vortex trap light, no '
-        'quotes needed) search every name, label, help text, result column, template and example model, best hits '
+        'describe [topic] [--brief | --full] [--search] [--out FILE | --update-reference] [--json]: this reference, or '
+        f'one topic, on stdout or into FILE. A text over {SHORT_VIEW_CHARS // 1000} kB is shown in its short view, one '
+        'line per part, whose first line names the ways to the rest: --full, or describe TOPIC.NAME for one part '
+        '(describe results.summary_json); FILE and --json always get the whole. Without the exact topic: a name inside '
+        'the topics (describe flux_monitor, describe heat.convection.h) shows that entry, or lists the topics that '
+        'have it; several names (describe heat superfluid_film.trap_table: every word a name, one of them with a _ or '
+        'a dot) show each, --search looks for their words instead; words (describe vortex trap light, no quotes '
+        'needed) search every name, label, help text, result column, template and example model, best hits '
         'first; what is not found exits with 2 and names the closest. template(s) or example(s) among the words '
         '(describe examples superfluid) searches the templates and example models only, always both; --brief then '
-        'lists all that have the words; describe examples alone counts them per folder. --brief: one line per part of '
-        'the topic, without a topic one line per topic; --update-reference rewrites '
+        'lists all that have the words; describe examples alone counts them per folder. --brief: the short view of any '
+        'topic, without a topic one line per topic (as describe alone); --update-reference rewrites '
         f'{REFERENCE_FILE} and {TEMPLATES_FILE} next to the package (full text only: no topic, no --json).',
         'template KEY [FILE] [--force]: write the template KEY (see Templates) as a model JSON file, default '
         './KEY.json; an existing file is overwritten only with --force.',
@@ -1361,9 +1368,11 @@ _RESULTS_NOTES = (
         'else null), cells, window_cells, dx_min, dx_max (m: physical cell lengths, element edges), physics [names], '
         'ledger [[build stage, bytes] of the build memory ledger lines of this mesh]} per built mesh], stored_cuts '
         '[[axis, cell-centre position m] of the 3D stored cut '
-        'planes every snapshot holds], fields {key: field digest}, results {"physics.feature": result digest, '
-        'or {kind, error}}, snapshot_times [s], snapshot_labels [text or null per snapshot: "lambda = <nm> nm" for '
-        'frequency_domain, "mode <k>: n_eff = <value>" for mode_analysis, "resonance <k>: lambda = <nm> nm, Q = '
+        'planes every snapshot holds], arrays (one line: how to read the curves and fields of this run as arrays; null '
+        'without any), fields {key: field digest}, results {"physics.feature": result digest: of a curve '
+        'only min / max, no arrays, or {kind, error}}, snapshot_times [s], snapshot_labels [text or null per '
+        'snapshot: "lambda = <nm> nm" for frequency_domain, "mode <k>: n_eff = <value>" for mode_analysis, '
+        '"resonance <k>: lambda = <nm> nm, Q = '
         '<value>" for eigenfrequency (solid mechanics: "resonance <k>: f = <value> Hz"; optomechanics and '
         'quantum_noise: "mechanical mode <k>: f = <value> Hz, g0 / 2 pi = <value> Hz", quantum_noise without a '
         'mechanical physics: one "quantum noise"; mirror faces add the parity: "mode <k> [x_lo symmetric]: '
@@ -1516,7 +1525,10 @@ _RESULTS_NOTES = (
         'np.savez archive, read with np.load(path, allow_pickle=False); written unless run --no-arrays '
         '(save_arrays=False).',
         'field/<physics>.<component>/values (float32 (nx, ny) window cells), .../x_edges and .../y_edges (float64 '
-        'cell edges, m).',
+        'cell edges, m). On a triangle mesh values is an image over the window; the values on the mesh are '
+        'field/<physics>.<component>/node_values (float32 (n,)) at triangulation/<table>/nodes (float64 (n, 2) m) with '
+        'triangulation/<table>/triangles (int32 (k, 3)), <table> = metadata fields[key].triangulation (null: a field '
+        'constant per element). Shorter: Results.field(key).triangulation.',
         'result/<physics>.<feature>/<key> for every numeric array value of >= 1 dimension, and '
         'result/<physics>.<feature>/<key>/<name> for every such array inside a dict value (one level, e.g. the xy '
         'series/<name>; loading rebuilds the dict, whose other entries stay in the metadata); a dft_fields result '
@@ -1533,8 +1545,8 @@ _RESULTS_NOTES = (
         'name>/distance, values, centre_x, centre_y, centre_z (float64) per 3D-segment line curve.',
         "metadata: 0-d unicode JSON string (json.loads(str(npz['metadata']))) {format (open_sol.results), version "
         '(1), fields {key: {physics, component, info {name, label, unit, signed, cmap, primary}, time, time_label, '
-        'plane, mesh}}, results {key: non-array entries (table rows included)}, sweep_results [...], sector_results '
-        '[...], sector_combined_results {key: ...} (arrays under sector_combined/<key>/), '
+        'plane, mesh, triangulation}}, results {key: non-array entries (table rows included)}, sweep_results [...], '
+        'sector_results [...], sector_combined_results {key: ...} (arrays under sector_combined/<key>/), '
         'snapshots [{time, label, fields {key: {extent, info, time_label, native_shape ([nx, ny] window cells when '
         'resampled, else null), plane, axes (names of the value axes), unfolded (already mirrored over the mirror '
         'faces: parity-sector '
@@ -1560,15 +1572,17 @@ _RESULTS_NOTES = (
         'memory leak warnings; warnings at Results.close() are appended.',
     )),
     ('Python API (open_sol.api, re-exported by open_sol)', (
-        "describe(topic=None, as_dict=False, brief=False) -> this reference as text (templates as an index; "
-        "describe('templates') has their JSON), or as a dict; brief: a short text; template(key) -> ModelSpec; "
+        "describe(topic=None, as_dict=False, brief=False, search=False) -> this reference as text (templates as an "
+        "index; describe('templates') has their JSON), or as a dict; brief: a short text, None: only where the whole "
+        'is a long one (as the command does); search: names are words to search for too; template(key) -> ModelSpec; '
         'load(path) -> ModelSpec; save(spec, path).',
         "describe of what is no topic looks it up, as the command does: a name ('flux_monitor') or words ('vortex trap "
         "light', 'examples superfluid' for models only); as_dict gives {query, answer ('entry' one thing has the name, "
-        "'names' several have it, 'search' words), note, n_hits, hits [{topic, also (topics of the same name and "
-        "label), kind, label, text (the sentence that matches)}], entry (answer 'entry': its dict)}. Nothing found: "
-        "UnknownTopicError, its record the same dict with answer 'unknown' and the closest as hits (CLI --json "
-        "prints it, exit 2).",
+        "'names' several have it, 'topics' each word names something, 'search' words), note, n_hits, hits [{topic, "
+        "also (topics of the same name and label), kind, label, text (the sentence that matches)}], entry (answer "
+        "'entry': its dict; 'topics': {word: dict})}. Nothing found: UnknownTopicError, its "
+        "record the same dict with answer 'unknown' and the closest as hits (CLI --json prints it, "
+        "exit 2).",
         'spec arguments may be a ModelSpec (copied), a dict (ModelSpec.from_dict) or a model file path; invalid '
         'content is a model error, an unreadable file raises OSError.',
         'parameters={name: expression string or number} (check and run) overrides parameter expressions of the spec '
@@ -1832,9 +1846,12 @@ _RESULTS_NOTES = (
         '(nx, ny) on the native window cells, x_centers / y_centers float64 in m, extent, info, time, plane, axes. '
         "unfold=True mirrors over the model's x / y mirror faces (ValueError for a field without a parity). 3D: "
         "plane=(axis, position [m]) picks the cut normal to axis 'x' | 'y' | 'z' (values along axes ('y', 'z') / "
-        "('x', 'z') / ('x', 'y')), live only; default and saved fields the mid-height z cut. Polar / spherical "
-        "domains: a containing-cell image over the sector's box, NaN outside, native_shape set; native=True (live "
-        "only) gives the window cells instead: axes ('r', 'phi' | 'theta'), x_centers = r in m, y_centers = the "
+        "('x', 'z') / ('x', 'y')), live only; default and saved fields the mid-height z cut. Triangle meshes, native "
+        'or not: values is an image over the window (NaN outside the mesh); the numbers on the mesh, live and saved: '
+        "nodes, triangles, node_values = Results.load(DIR).field('heat.T').triangulation ((n, 2) m, (k, 3), (n,); None "
+        "for a field constant per element). Polar / spherical domains: a containing-cell image over the "
+        "sector's box, NaN outside, native_shape set; native=True (live only) gives the window cells "
+        "instead: axes ('r', 'phi' | 'theta'), x_centers = r in m, y_centers = the "
         'angle in rad, extent (r_min, r_max, angle_min, angle_max), mapped_centres = the drawing-plane (x, y) '
         'centres in m, float64 (nx, ny) each.',
         'Results.volume(name, physics=None, max_bytes=2**30) -> VolumeData of a 3D field (values float32 (wx, wy, '
@@ -1853,13 +1870,13 @@ _RESULTS_NOTES = (
         "scale, the objects then as edges only (live: planes [(axis, position [m])], default an x, y and z cut "
         'through the structure as export_html; closed / loaded: the saved mid-height z cut plus the stored cuts of '
         'a last snapshot at the same time).',
+        'Results.sweep_value_results(index) -> CPU-only Results of one value of a keep_fields sweep: its stored '
+        'fields and snapshots, the model at that value (no feature results).',
         "Results.export_html(path, what=None, physics=None, title=None, geometry=True, planes=None, figure=None, "
         'fields=None, max_bytes=None, sweep_index=None) -> the written .html path: a self-contained web page (no '
         'network, WebGL2; PNG and video export), live, closed or loaded alike; other result kinds raise ValueError. '
         "sweep_index (stored fields of a keep_fields sweep): that value's kept snapshots and geometry instead of the "
         "last value's.",
-        'Results.sweep_value_results(index) -> CPU-only Results of one value of a keep_fields sweep: its stored '
-        'fields and snapshots, the model at that value (no feature results).',
         "  - what = a field ('physics.component' or a unique component; physics narrows it): every stored snapshot holding "
         "it is a frame (time snapshots play, labelled ones get a slider; a '<base>_re' / '_im' pair is animated "
         'over one period, Re / Im[A exp(j wt)]), else the current / saved state. 2D: a map (2D Cartesian flow / '
@@ -2060,36 +2077,42 @@ class UnknownTopicError(LookupError):
         self.record = record
 
 
-def describe(topic=None, as_dict=False, registry=None, brief=False):
+def describe(topic=None, as_dict=False, registry=None, brief=False, search=False):
     """Reference markdown text (ASCII, one final newline; the full text = REFERENCE_FILE) or JSON-able dict of every
     topic or one (describe_topics()). Any other text is looked up (describe_search.look_up): a name inside the topics
-    ('flux_monitor', 'heat.convection.h') or words ('vortex trap light'); as_dict then gives the record {'query',
-    'answer', 'note', 'n_hits', 'hits', 'entry'}. UnknownTopicError when nothing fits, then the documentation checks.
-    brief: a short view as text, of a topic one line per part, without one every topic in one line."""
+    ('flux_monitor', 'heat.convection.h'), several names ('heat superfluid_film.trap_table') or words ('vortex trap
+    light'); as_dict then gives the record {'query', 'answer', 'note', 'n_hits', 'hits', 'entry'}. UnknownTopicError
+    when nothing fits, then the documentation checks. brief: a short view as text, of a topic one line per part, without
+    one every topic in one line; None: that only where the whole text is longer than SHORT_VIEW_CHARS (the command).
+    search: names are looked for as words too."""
     if brief and as_dict:
         raise ValueError('describe: brief is a text view; as_dict gives the whole structure (choose one)')
     registry = get_registry() if registry is None else registry
     if topic is not None and not (isinstance(topic, str) and topic.strip()):
         raise UnknownTopicError(f'describe: a topic, a name or words are needed, not {topic!r}')
-    if topic is not None and topic not in describe_topics(registry):
+    if topic is not None and (search or topic not in describe_topics(registry)):
         from .describe_search import look_up   # it renders with this module
-        record, text = look_up(topic, registry, brief)
+        record, text = look_up(topic, registry, brief, search=search)
         return record if as_dict else text
-    if brief:
-        from .describe_brief import brief_text   # it renders with this module
-        return brief_text(topic, registry)
+    from .describe_brief import brief_text, overview_text   # they render with this module
+    if topic is None and not as_dict and brief is not False:
+        return overview_text(registry)
     reference = _checked_reference(registry, None if topic is None else _topic_sections(registry, topic))
     view = reference if topic is None else _topic_view(reference, topic)
     if as_dict:
         return view
-    if topic is not None:
-        return _markdown(_view_blocks(view, legend=True))
-    return _reference_file_text(reference, registry)
+    if topic is None:
+        return _reference_file_text(reference, registry)
+    text = _markdown(_view_blocks(view, legend=True))
+    if brief or (brief is None and len(text) > SHORT_VIEW_CHARS):
+        return brief_text(topic, view, len(text))
+    return text
 
 
 def topic_failures(registry=None) -> dict:
-    """{topic: error text} of the describe topics whose view cannot be made from the sections describe(topic) builds
-    (selftest describe_topics; the sections are built once, for all topics)."""
+    """{topic: error text} of the describe topics whose view cannot be made from the sections describe(topic) builds, or
+    whose short view is a long one too (selftest describe_topics; the sections are built once, for all topics)."""
+    from .describe_brief import brief_text   # it renders with this module
     registry = get_registry() if registry is None else registry
     reference = _checked_reference(registry)
     failures = {}
@@ -2097,8 +2120,11 @@ def topic_failures(registry=None) -> dict:
         sections = _topic_sections(registry, topic)
         try:
             view = _topic_view({key: reference[key] for key in reference if key in sections}, topic)
-            if not _markdown(_view_blocks(view, legend=True)).strip():
+            text = _markdown(_view_blocks(view, legend=True))
+            if not text.strip():
                 failures[topic] = 'empty text'
+            elif len(text) > SHORT_VIEW_CHARS and len(short := brief_text(topic, view, len(text))) > SHORT_VIEW_CHARS:
+                failures[topic] = f'the short view has {len(short)} characters, more than {SHORT_VIEW_CHARS}'
         except Exception as exc:   # every failing topic is listed, not the first one only
             failures[topic] = f'{type(exc).__name__}: {exc}'
     return failures
@@ -2811,8 +2837,11 @@ def _results_section(registry, physics_types, shared_features, with_selftests=Tr
             producers[feature.result_kind].append(f'{physics_type.name}.{feature.name} (always, no feature needed)')
     return {
         'about': 'The user runs the commands; every command writes report files, which agents read instead of '
-                 'terminal output: check.json, summary.json, log.txt and figures/*.png. Arrays stay in results.npz '
-                 'for further processing.',
+                 'terminal output: check.json, summary.json, log.txt and figures/*.png. summary.json has the rows of '
+                 "tables but only min / max of curves and fields; the arrays: open_sol.Results.load(DIR).result("
+                 "'<physics>.<feature>') (Results.field for fields), or results.npz (its names: "
+                 'describe results.results_npz).',
+
         'notes': {heading: list(lines) for heading, lines in _RESULTS_NOTES},
         'result_kinds': {kind: {'produced_by': producers[kind],
                                 'keys': [{'key': key, 'meaning': meaning} for key, meaning in RESULT_KIND_DOCS[kind]]}
@@ -2954,7 +2983,8 @@ def _header_blocks(topic_groups):
          'package (examples/README.md; not part of this reference).'],
         [f'Topics (describe(topic) or python -m open_sol describe <topic>): {rules}. Any other '
          'name or words are looked up: describe flux_monitor, describe heat.convection.h, describe vortex trap light; '
-         '--brief gives a short view.'],
+         f'--brief gives a short view, which the command also prints of a text over {SHORT_VIEW_CHARS // 1000} kB '
+         '(--full: the whole text).'],
     ]
 
 
@@ -2993,11 +3023,12 @@ def _view_blocks(view, shared=None, template_index=False, legend=False):
     """Markdown blocks of a reference view (the whole reference or one topic), sections in topic order; shared
     ({text: key}, full reference only) prints those texts once in '## Shared help texts' before the physics;
     template_index prints one line per template instead of its JSON (REFERENCE_FILE); legend (topic views) starts a
-    view with param lines with _PARAM_LEGEND (the full reference has it in the spec notes)."""
+    view with param lines with _LEGEND_LINE (the full reference has the legend in the spec notes)."""
     shared = shared or {}
     blocks = []
     if legend and any(key in view for key in _PARAM_SECTIONS):
-        blocks.append([_PARAM_LEGEND])
+        blocks.append([_LEGEND_LINE + (' Material properties may use x, y and fields unless marked.' if any(
+            'material_properties' in entry for entry in view.get('physics_types', {}).values()) else '')])
     for key, render in (('spec', _spec_blocks), ('expressions', _expressions_blocks),
                         ('geometry', _geometry_blocks), ('materials', _materials_blocks), ('mesh', _mesh_blocks),
                         ('solvers', _solvers_blocks)):
@@ -3179,7 +3210,10 @@ def _feature_blocks(physics_name, entry, shared):
     facts.append('result none' if entry['result_kind'] is None else f"result kind `{entry['result_kind']}`")
     lines = [f"- {'; '.join(facts)}"]
     if entry['result_kind'] is not None and 'result_keys' in entry:   # feature topic: the keys inline
-        lines.append('- Keys of the Results.result(physics name, feature name) dict:')
+        names = {kind: f'; the names of its {parts}: description above, or summary.json of a run'
+                 for kind, parts in (('xy', 'series'), ('table', 'columns'))}
+        lines.append("- Keys of the result, Results.load(DIR).result('<physics name>.<feature name>')"
+                     f"{names.get(entry['result_kind'], '')}:")
         lines += [f"  - `{item['key']}`: {item['meaning']}" for item in entry['result_keys']]
     return [[f"### Feature `{physics_name}.{entry['name']}` - {entry['label']}"],
             _text_lines(entry['description'], shared), lines, _params_block('Params:', entry['params'], shared)]

@@ -28,8 +28,8 @@ _MATRIX_DESCRIPTION = (
     'other source (held potentials, external field, faces, remanence) off. Entries follow the coil results\' mirror '
     'conventions: a coil reaching model mirror planes is the unfolded one (its images in series). The matrix is '
     'symmetric (reciprocity) up to the solver tolerance when the coils share one mirror factor. Saturating models: '
-    'the operator at the solved operating point (secant permeability, frozen). Result: a table of (row, column) '
-    'entries plus names and the full matrix.')
+    'the operator at the solved operating point (secant permeability, frozen). Result: a table, one row '
+    'per pair: coil_i, coil_j, inductance (AC: resistance, inductance), plus the key names and the full matrix.')
 
 
 def _inductance_table(solver, marker, feature_spec, per_length):

@@ -21,10 +21,11 @@ def _linear_field(x, y):
 
 def _check_display(results_by_name):
     import tempfile
+    from dataclasses import replace
     from pathlib import Path
 
     from ..core.renderer import FieldInfo
-    from ..io.results_io import FieldRecord, ResultsData, load_results, save_results
+    from ..io.results_io import FieldRecord, ResultsData, arrays_hint, load_results, save_results
     from ..model.session import FieldData, Snapshot
     from ..viz.common import triangle_mesh_lines
     from ..viz.result_plots import save_field_figure
@@ -68,11 +69,19 @@ def _check_display(results_by_name):
         record = FieldRecord('test', 'u', field_data.values, x_edges, y_edges, info, 0.0, None, mesh='triangles',
                              triangulation=triangulation)
         snapshots = [Snapshot(time=float(index), fields={'test.u': field_data}) for index in range(2)]
-        save_results(Path(folder) / 'run', ResultsData(summary={'status': 'completed'}, fields={'test.u': record},
-                                                       snapshots=snapshots))
+        curve = {'kind': 'xy', 'x': np.arange(3.0), 'series': {'a': np.ones(3)}}
+        data = ResultsData(summary={'status': 'completed'}, fields={'test.u': record}, results={'test.curve': curve},
+                           snapshots=snapshots)
+        save_results(Path(folder) / 'run', data)
         with np.load(Path(folder) / 'run' / 'results.npz', allow_pickle=False) as npz:
-            tables = [name for name in npz.files if name.startswith('triangulation/') and name.endswith('/nodes')]
+            names = npz.files
+        tables = [name for name in names if name.startswith('triangulation/') and name.endswith('/nodes')]
         add('one_shared_node_table', len(tables) == 1, len(tables))
+        hints = [data.summary['arrays'], arrays_hint(replace(data, results={}), 'run')]
+        told = [hint.rpartition('results.npz ')[2].split(', ') for hint in hints]
+        add('summary_names_the_arrays', told == [['result/test.curve/x', 'result/test.curve/series/a'],
+                                                 ['field/test.u/node_values']]
+            and all(name in names for hint in told for name in hint), hints)
         loaded = load_results(Path(folder) / 'run')
         round_trip = [loaded.fields['test.u'].triangulation, *(snapshot.fields['test.u'].triangulation
                                                                for snapshot in loaded.snapshots)]
@@ -104,7 +113,8 @@ DISPLAY_SELFTEST_CASES = (
                     '(isoparametric) gives a raster covering the window and node values of the 1 -> 4 display '
                     'triangulation equal to the field (1e-9 relative); save_field_figure draws it by tripcolor with '
                     'contours (PNG written); results.npz stores one shared node table for a saved field and two '
-                    'snapshots and reads every triangulation back unchanged; the mesh line sets hold every edge '
+                    'snapshots, reads every triangulation back unchanged and the summary names its arrays; the mesh '
+                    'line sets hold every edge '
                     '(curved ones as two chords through the midside node on the circle), thinning keeps the outlines. '
                     'error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},

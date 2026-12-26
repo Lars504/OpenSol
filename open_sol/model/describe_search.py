@@ -49,9 +49,15 @@ _MODEL_WORDS = frozenset(('template', 'templates', 'example', 'examples'))   # e
 _KIND_WORDS = {'physics type': 'physics', 'feature': 'feature', 'feature of every physics type': 'feature',
                'coupling type': 'coupling', 'study type': 'study'}
 _NAME_WEIGHT, _LABEL_WEIGHT, _FIRST_SENTENCE_WEIGHT, _OWNER_WEIGHT, _TEXT_WEIGHT = 5.0, 4.0, 2.5, 1.5, 1.2
-_SENTENCE_END = re.compile(r'(?<=[a-z0-9)\]]{2}[.;])\s+(?=\S)')
+_ABBREVIATIONS = ('al cf eq incl resp Ref Appl Chem Conf Electron Eng Int Lett Mater Nat Opt Phys Pol Proc Rep Rev Sci '
+                  'Ser Soc Struct Syst Technol Vac Vib').split()
+# white space after a full stop or semicolon, not after one of an abbreviation; the dot of 'Results.load' has none
+_SENTENCE_END = re.compile(r'(?<=[a-z0-9)\]]{2}[.;])' + ''.join(rf'(?<!\b{word}\.)' for word in _ABBREVIATIONS)
+                           + r'\s+(?=\S)')
 _BLANKED = str.maketrans({code: ' ' for code in range(128) if not chr(code).isalnum()})   # texts are ASCII
 _JOINED = {code: blank for code, blank in _BLANKED.items() if code != ord('-')} | {ord('-'): None}
+_NOTE_PART = re.compile(   # 'run(spec', 'Results.field(name', 'check MODEL.json [', 'build {nx', 'sweep null or'
+    r'(Results|(?:Results\.)?[a-z][\w-]*)(?=\(|: status| [\[{(]| [A-Z]{2}| null )')
 _CAMEL = re.compile(r'(?<=[a-z0-9])(?=[A-Z])')
 _SUFFIXES = ('izations', 'isations', 'ization', 'isation', 'ations', 'ation', 'ating', 'ators', 'ator', 'ated', 'ates',
              'ate', 'ities', 'ity', 'ically', 'ical', 'ics', 'ic', 'ings', 'ing', 'izes', 'ized', 'ize',
@@ -150,12 +156,8 @@ def _add_model_entries(found, reference):
         _add_part(found, reference_text._solvers_blocks, solvers, 'types', name, 'solvers', 'solver type',
                   item['label'], item['description'], item)
         _add_params(found, f'solvers.{name}', item['params'], f"solver {name} {item['label']}", 'solver setting')
-    for topic, notes in (('expressions', {'Syntax': expressions['syntax'], 'Names': expressions['availability']}),
-                         ('spec', spec['notes']), ('geometry', {'Geometry notes': reference['geometry']['notes']}),
-                         ('materials', {'Materials notes': materials['notes']}),
-                         ('mesh', {'Mesh notes': reference['mesh']['notes']}),
-                         ('solvers', {'Solvers notes': reference['solvers']['notes']})):
-        _add_notes(found, topic, notes)
+    for topic in ('expressions', 'spec', 'geometry', 'materials', 'mesh', 'solvers'):
+        _add_notes(found, topic, reference[topic])
 
 
 def _add_part(found, render, section, key, name, topic, kind, label, text, data, owner=''):
@@ -169,15 +171,46 @@ def _add_part(found, render, section, key, name, topic, kind, label, text, data,
     found.append(Entry(f'{topic}.{name}', kind, name, label, text, f'{topic} {owner}', lines, data))
 
 
-def _add_notes(found, topic, notes):
-    """The notes of a chapter: each heading a part of it ('results.command_line'), its bullets found by words only."""
-    for heading, lines in notes.items():
-        name = re.sub(r'[^a-z0-9]+', '_', heading.partition('(')[0].lower()).strip('_')
+def chapter_notes(topic, section):
+    """{heading: lines} of the notes of a chapter."""
+    if topic == 'expressions':
+        return {'Syntax': section['syntax'], 'Names': section['availability']}
+    notes = section['notes']
+    return notes if isinstance(notes, dict) else {f'{topic.capitalize()} notes': notes}
+
+
+def note_name(heading):
+    """The name of a heading of notes: 'Command line' -> command_line."""
+    return re.sub(r'[^a-z0-9]+', '_', heading.partition('(')[0].lower()).strip('_')
+
+
+def _add_notes(found, topic, section):
+    """The notes of a chapter: each heading a part of it ('results.command_line'); of 'results' also each line that
+    starts with the name of a command, key or function ('results.python_api.run', also Results.field); its other
+    bullets are found by words only."""
+    for heading, lines in chapter_notes(topic, section).items():
+        name = note_name(heading)
         found.append(Entry(f'{topic}.{name}', 'notes', name, heading, '', topic,
                            [f'### {heading}', '', *reference_text._bullets(lines)],
                            {'heading': heading, 'lines': lines}))
-        found += [Entry(f'{topic}.{name}', 'notes', '', heading, line, topic) for line in lines
-                  if not line.startswith('describe')]   # else the searches it gives as examples find themselves
+        part = None
+        for line in lines:
+            start = _NOTE_PART.match(line) if topic == 'results' else None
+            if start is not None:
+                own = start.group(1).rpartition('.')[2]
+                aliases = (start.group(1),) if own != start.group(1) else ()
+                text = '' if own == 'describe' else line   # else the searches it gives as examples find themselves
+                part = Entry(f'{topic}.{name}.{own}', 'part of the notes', own, heading, text, topic, [f'- {line}'],
+                             {'heading': heading, 'lines': [line]}, aliases)
+                found.append(part)
+                continue
+            if part is not None and line.startswith('  - '):   # a sub-bullet belongs to the line it stands under
+                part.lines.append(line)
+                part.data['lines'].append(line)
+            else:
+                part = None
+            if not line.startswith('describe'):
+                found.append(Entry(f'{topic}.{name}', 'notes', '', heading, line, topic))
 
 
 def _add_type(found, topic, kind, item, owner):
@@ -232,7 +265,7 @@ def _add_result_entries(found, results):
             found.append(Entry(f"results.{kind}.{column['key']}", 'result column', column['key'], '',
                                column['meaning'], f'result {kind}',
                                [f"- `{column['key']}`: {column['meaning']}", '', f'Produced by: {made_by}'], column))
-    _add_notes(found, 'results', results['notes'])
+    _add_notes(found, 'results', results)
 
 
 def _add_examples(found):
@@ -354,25 +387,32 @@ def first_sentence(text):
 
 
 # ---- looking up ----
-def look_up(query, registry, brief=False, index=None):
+def look_up(query, registry, brief=False, index=None, search=False):
     """Record of a query that is no topic: {'query', 'answer': 'entry' (hits[0] is what the name means, its dict in
-    'entry'), 'names' (several things have the name) or 'search' (words), 'note', 'n_hits', 'hits': [{'topic', 'also'
-    (topics of the same name and label), 'kind', 'label', 'text' (the sentence that matches)}], 'entry'}, and its
-    markdown text; index: a ready _Index of the registry's entries. A word of _MODEL_WORDS among the words is not looked
-    for: it asks for the templates and example files that have the others.
+    'entry'), 'names' (several things have the name), 'topics' (each word names something: 'entry' is {word: what it
+    names}) or 'search' (words), 'note', 'n_hits', 'hits': [{'topic', 'also' (topics of the same name and label),
+    'kind', 'label', 'text' (the sentence that matches)}], 'entry'}, and its markdown text; brief: as describe's;
+    index: a ready _Index of the registry's entries; search: names are words to search for too. A word of _MODEL_WORDS
+    among the words is not looked for: it asks for the templates and example files that have the others.
     UnknownTopicError (with the record, 'answer' 'unknown', hits = the closest) when a name or word is not found."""
+    words = [word for word in re.split(r'[\s,;]+', query.strip().strip('?')) if word]
+    if len(words) == 1 and words[0].startswith('selftests.') and not search:
+        return _selftest_cases(query, words[0].partition('.')[2], registry, brief)
     if index is None:
         index = _Index(_entries(reference_text._checked_reference(registry, _SECTIONS)))
-    words = [word for word in re.split(r'[\s,;]+', query.strip().strip('?')) if word]
-    if len(words) == 1:
+    if len(words) == 1 and not search:
         named = _named(index, words[0])
         if named:
             return _name_answer(index, query, named, registry, brief)
     asked = [word for word in words if word.lower().translate(_BLANKED).strip() not in _MODEL_WORDS]
     if len(asked) < len(words):
         return _look_up_models(index, query, asked, registry, brief)
-    is_name = len(words) == 1 and re.search(r'[._/-]', words[0])
+    are_topics, offer = (False, '') if search or len(words) == 1 else _named_words(index, words, registry)
+    if are_topics:
+        return _show_each(index, query, words, registry, brief)
+    is_name = len(words) == 1 and not search and re.search(r'[._/-]', words[0])
     stems, notes, is_guess, all_words = _query_stems(index, words)
+    notes += [offer] if offer else []
     hits = _search(index, stems)
     if is_name or is_guess or not hits:
         return _refuse(index, query, query, stems, hits, notes, registry)
@@ -391,8 +431,71 @@ def look_up(query, registry, brief=False, index=None):
 
 _SECTIONS = {'spec', 'expressions', 'geometry', 'materials', 'mesh', 'solvers', 'shared_features', 'physics_types',
              'coupling_types', 'study_types', 'templates', 'results'}
-_READ_MORE = ('Read one: python -m open_sol describe <topic> (--brief: a short view); fewer hits: add words, e.g. a '
-              'physics type.')
+_READ_MORE = 'Read one: python -m open_sol describe <topic>; fewer hits: add words, e.g. a physics type.'
+
+
+def _named_words(index, words, registry):
+    """(whether to show what each word names instead of searching for them, else what to say about it). Shown where
+    every word is a topic or a name and one of them can only be a name (it has a _ or a dot); a chapter (materials,
+    results) and words like heat are also ordinary words, so they do not decide it."""
+    topics = set(reference_text.describe_topics(registry))
+    words = list(dict.fromkeys(words))
+    if len(words) < 2 or not all(word in topics or _is_name(word) and _named(index, word) for word in words):
+        return False, ''
+    chapters = {*reference_text._LEADING_TOPICS, *reference_text._TRAILING_TOPICS, reference_text._SELFTESTS_TOPIC}
+    if any(map(_is_name, words)) and chapters.isdisjoint(words):
+        return True, ''
+    return False, f"Each word is a topic of its own too: {'; '.join(f'describe {word}' for word in words)}."
+
+
+def _is_name(word):
+    return re.search(r'[._]', word) is not None
+
+
+def _show_each(index, query, words, registry, brief):
+    """(record, text) of several names: what describe gives for each; brief None: all of them short where the whole
+    texts together are longer than SHORT_VIEW_CHARS."""
+    words, topics = list(dict.fromkeys(words)), set(reference_text.describe_topics(registry))
+
+    def answers(short):
+        for word in words:
+            named = [entry for entry in index.by_name.get(normalized(word), ()) if entry.topic == word][:1]
+            yield _name_answer(index, word, named if word in topics else _named(index, word), registry, short)
+
+    found = list(answers(bool(brief)))
+    if brief is None and sum(len(text) for _, text in found) > reference_text.SHORT_VIEW_CHARS:
+        found = list(answers(True))
+    note = f'{len(words)} names. Their words searched instead: python -m open_sol describe --search {query}'
+    record = _record(query, 'topics', note, len(words), [hit for answer, _ in found for hit in answer['hits']])
+    record['entry'] = {word: answer['entry'] for word, (answer, _) in zip(words, found)}
+    legend = f'{reference_text._LEGEND_LINE}\n\n'
+    texts = [text if position == 0 else text.replace(legend, '') for position, (_, text) in enumerate(found)]
+    return record, '\n'.join([f'{note}\n', *texts])
+
+
+def _selftest_cases(query, start, registry, brief):
+    """(record, text) of the self-test cases whose names start with start."""
+    cases = [case for case in reference_text._topic_view(reference_text._checked_reference(
+        registry, {'results', reference_text._SELFTESTS_TOPIC}), reference_text._SELFTESTS_TOPIC)['selftests']
+        if case['name'].startswith(start)]
+    if not cases:
+        raise reference_text.UnknownTopicError(f'unknown describe topic {query!r}: no self-test case starts with '
+                                               f'{start!r}; the names: python -m open_sol selftest --list')
+    record = _record(query, 'entry', '', len(cases), [
+        {'topic': f"selftests.{case['name']}", 'also': [], 'kind': 'self-test case', 'label': case['label'], 'text': ''}
+        for case in cases])
+    record['entry'] = cases
+    return record, _text_of_lines(query, reference_text._selftests_blocks(cases)[1], [], brief,
+                                  reference_text._SELFTESTS_TOPIC)
+
+
+def _text_of_lines(topic, lines, heading, brief, owner=None):
+    """Text of heading and bullets, or with brief (None: where it is a long one) of the bullets clipped to a line."""
+    text = reference_text._markdown([heading, lines])
+    if brief or (brief is None and len(text) > reference_text.SHORT_VIEW_CHARS):
+        from .describe_brief import clipped_text   # it renders with this module
+        return clipped_text(topic, heading, lines, len(text), owner)
+    return text
 
 
 def _look_up_models(index, query, asked, registry, brief):
@@ -508,6 +611,8 @@ def _name_answer(index, query, named, registry, brief):
         record['entry'] = reference_text.describe(first.topic, as_dict=True, registry=registry)
         return record, f'{query} = {head}:\n\n' + reference_text.describe(first.topic, registry=registry, brief=brief)
     record['entry'] = first.data if len(named) == 1 else [entry.data for entry in named]
+    if first.kind == 'notes':
+        return record, _text_of_lines(first.topic, first.lines[2:], first.lines[:1], brief)
     lines = [line for entry in named for line in _entry_lines(entry)]
     owner = first.topic.rpartition('.')[0]
     if first.kind == 'example' or not owner:
@@ -716,6 +821,7 @@ def _best_sentence(index, entry, stems, weights, total):
 
 
 # ---- self-test ----
+_CHECKED_SENTENCE = 'Every cell incl. the walls (Appl. Phys. Lett. 87) by open_sol.Results.load(DIR) from summary.json.'
 _CHECKED_LOOKUPS = (   # query, answer, topic among the first three hits
     ('heat.convection.h', 'entry', 'heat.convection.h'),
     ('retardation-length', 'names', 'superfluid_film.retardation_length'),
@@ -725,19 +831,25 @@ _CHECKED_LOOKUPS = (   # query, answer, topic among the first three hits
     ('vortex trap light', 'search', 'superfluid_film.trap_table'), ('blackbody', 'search', 'heat.radiation.emissivity'),
     ('studies eigenfrequency', 'search', 'eigenfrequency'),
     ('templates superfluid traceback', 'search', 'templates.superfluid_disk_3d'),   # none has both words: the nearest
-    ('templates.superfluid_disk_3d', 'entry', 'templates.superfluid_disk_3d'))
+    ('templates.superfluid_disk_3d', 'entry', 'templates.superfluid_disk_3d'),
+    ('vortex_motion trap_table', 'topics', 'superfluid_film.trap_table'),
+    ('heat superfluid_film.film', 'topics', 'heat'), ('heat fluid_flow', 'search', 'heat_fluid'),
+    ('Results.field', 'entry', 'results.python_api.field'))
 _CHECKED_MODELS = ('superfluid_silica_disk', 'superfluid_disk_resonator', 'superfluid_disk_3d')
 
 
 def lookup_problems(registry) -> list:
     """What selftest api_reference_current finds wrong here: a look-up of _CHECKED_LOOKUPS that misses its topic, a
-    SYNONYMS word the reference has by now, an equivalent it lacks (example models left out of both)."""
+    SYNONYMS word the reference has by now, an equivalent it lacks (example models left out of both), a sentence cut
+    at a dot inside it."""
     entries = _entries(reference_text._checked_reference(registry, _SECTIONS))
     index = _Index([entry for entry in entries if entry.kind != 'example'])
     problems = [f'SYNONYMS: the texts have {word!r} now, delete it' for word in SYNONYMS
                 if _stem(word) in index.by_stem]
     problems += [f'SYNONYMS: no text has {other!r} (for {word!r})' for word, others in SYNONYMS.items()
                  for other in others if _stem(other) not in index.by_stem]
+    if (shown := first_sentence(f'{_CHECKED_SENTENCE} More text.')) != _CHECKED_SENTENCE:
+        problems.append(f'first sentence cut: {shown!r}')
     for query, answer, topic in _CHECKED_LOOKUPS:
         try:
             record, _ = look_up(query, registry, index=index)
