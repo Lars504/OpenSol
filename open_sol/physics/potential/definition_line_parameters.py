@@ -56,10 +56,10 @@ def _line_names(physics_spec) -> list:
 
 def _apply(ctx, solver, feature_spec, values, selection):
     """LineMarker with the elements inside every ground and terminal (the solve is the result's)."""
-    regions = {}
+    regions, shapes = {}, ctx.resolved_geometry
     for feature in _conductor_features(ctx.spec.physics_by_name(solver.name)):
-        kinds = {item.name: GEOMETRY_KINDS[item.kind].entity_kind for item in ctx.spec.geometry}
-        objects = [name for name in ctx.selection(feature.selection).objects if kinds.get(name) == 'domain']
+        objects = [name for name in ctx.selection(feature.selection).objects
+                   if name in shapes and GEOMETRY_KINDS[shapes[name].kind].entity_kind == 'domain']
         regions[feature.name] = to_host(ctx.domain_mask(objects)) if objects else None
     return LineMarker(feature_spec.name, values, regions)
 

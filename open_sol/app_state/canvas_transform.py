@@ -7,7 +7,7 @@ where the edit allows: an offset folds into an expression ('w/2' moved by 1 µm 
 or a sign (scale, mirror, quarter turns); an edit that would need more (an expression corner turned by 30°) or a shape
 the model cannot hold afterwards (a rectangle turned by 30°: convert it to a polygon first) is refused with the
 reason. Copies made by an edit keep the original's materials; a boolean or array takes over every entity list entry of
-its inputs (consumed objects cannot be selected)."""
+its inputs (a consumed object's bare name cannot be selected)."""
 import ast
 import copy
 import math
@@ -19,7 +19,7 @@ from ..model.geometry import (CAD_KIND, GEOMETRY_KINDS, POLYGON_KINDS, PRINTED_K
                               Z_PARAM_NAMES, bounding_box, composite_inputs, consumed_objects, domain_extent,
                               plane_axes, resolve_geometry, z_param_set)
 from ..model.schema import fill_defaults, resolve_values
-from ..model.spec import GeometrySpec
+from ..model.spec import PART_SEPARATOR, GeometrySpec
 from .canvas_edit import delete_target, to_si
 from .canvas_texts import SIDE_VIEW_EDIT_HINT
 
@@ -530,24 +530,36 @@ def _renamed_params(obj, rename) -> dict:
     return params
 
 
-def _copy_materials(spec, original, copy_name):
-    """The copy joins every material the original is in."""
+def _copy_materials(spec, original, copy_name, rename):
+    """The copy joins every material the original is in, and its parts those of the original's parts (a part is
+    '<composite>.<part>'; the copied parts have the names `rename` gives them)."""
     for material in spec.materials:
-        if original in material.selection and copy_name not in material.selection:
-            material.selection.append(copy_name)
+        copies = []
+        for entity in material.selection:
+            top, separator, part = entity.partition(PART_SEPARATOR)
+            if top == original:
+                copies.append(copy_name + (separator + rename[part] if part else ''))
+        material.selection.extend(copy for copy in copies if copy not in material.selection)
 
 
-def _hand_over(spec, inputs, result):
-    """Every entity list naming one of `inputs` names `result` instead (once): consumed inputs cannot be selected."""
+def _hand_over(spec, inputs, result, renames=()):
+    """Every entity list naming one of `inputs` names `result` instead (once): the bare name of a consumed input cannot
+    be selected; a selected part of an input becomes a part of `result` (a printed shape has none), with that of its copies
+    (renames: [{object: copy}] of copies among the inputs)."""
     inputs = set(inputs)
+    printed = spec.geometry_object(result).kind == PRINTED_KIND
 
     def replace(entities):
         out, placed = [], False
         for entity in entities:
-            if entity in inputs or entity == result:
+            top, separator, part = entity.partition(PART_SEPARATOR)
+            if entity in inputs or entity == result or (printed and top in inputs):
                 if not placed:
                     out.append(result)
                     placed = True
+            elif separator and top in inputs:
+                parts = [part] + [rename[part] for rename in renames if part in rename]
+                out += [name for name in (result + separator + item for item in parts) if name not in out]
             else:
                 out.append(entity)
         return out
@@ -679,7 +691,7 @@ def _append_copies(spec, edit, order, rename, affine, touched):
     visited = set()
     for top in edit.tops:
         _transform_object(spec, rename[top], affine, edit.writer, touched, visited)
-        _copy_materials(spec, top, rename[top])
+        _copy_materials(spec, top, rename[top], rename)
 
 
 # ---- operations ----
@@ -785,8 +797,9 @@ def _copy(edit):
     return {'clipboard': {
         'objects': [{'name': obj.name, 'kind': obj.kind, 'params': copy.deepcopy(obj.params)} for obj in objects],
         'top': list(edit.tops), 'box': list(_box(edit, edit.tops)), 'dimensions': spec.dimensions,
-        'materials': {top: [material.name for material in spec.materials if top in material.selection]
-                      for top in edit.tops}},
+        'materials': {entity: [material.name for material in spec.materials if entity in material.selection]
+                      for material in spec.materials for entity in material.selection
+                      if entity.partition(PART_SEPARATOR)[0] in edit.tops}},
         'note': f'Copied {_names_text(edit.tops)}.'}
 
 
@@ -851,9 +864,11 @@ def _paste(edit):
         touched, visited = [], set()
         for top in tops:
             _transform_object(spec, rename[top], translation(dx, dy), edit.writer, touched, visited)
-            for material_name in materials.get(top) or ():
+        for entity, material_names in materials.items():   # of the tops and of their selected parts
+            names = [rename.get(name) for name in entity.split(PART_SEPARATOR)]
+            for material_name in material_names if None not in names else ():
                 if material_name in known_materials:
-                    spec.material(material_name).selection.append(rename[top])
+                    spec.material(material_name).selection.append(PART_SEPARATOR.join(names))
         _check_objects(spec, [rename[obj.name] for obj in objects], edit.parameters)
     edit.document.mutate('all', apply, label=f'Paste {_names_text([rename[top] for top in tops])}')
     _select(edit, [rename[top] for top in tops])
@@ -948,7 +963,7 @@ def _polar_array(edit):
     def combine(spec, renames):
         inputs = list(edit.tops) + [rename[top] for rename in renames for top in edit.tops]
         spec.geometry.append(GeometrySpec(union_name, 'union', _stripped('union', {'inputs': inputs})))
-        _hand_over(spec, inputs, union_name)
+        _hand_over(spec, inputs, union_name, renames)
     _add_copies(edit, affines, label, finish=combine, taken=(union_name,))
     _select(edit, [union_name])
     return {'note': f"Union '{union_name}' of {count} turned copies."}

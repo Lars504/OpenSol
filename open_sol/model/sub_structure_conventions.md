@@ -165,6 +165,11 @@ Resolved objects against spec objects:
   params only the base. Code that lists spec objects from the resolved dict skips the copies (`is_array_copy`).
 - Copy values are base + i pitch as exact float sums, so copies written out by hand mesh identically. Not yet:
   `smallest_side` takes the whole box of an array for automatic sizes.
+- An input of a composite is selected as '<composite>.<part>' (`object_parts`; the outermost composite, then any object in
+  it): its region as drawn, in every copy of an array, as an object drawn again there would be. The bare name stays an
+  error, because it is most often a slip for the composite. `resolve_geometry` adds a union (array) per part that the
+  spec names, meshers tag it (`tagged_objects`). Code that looks up spec objects by entity name goes through
+  `drawn_object` (or takes the resolved shapes, which have the dotted names too), code that renames or hands over entities must map both sides.
 - Printed shapes (kind 'printed', `lithography`): resolved as a 'union' of hidden shapes '<name>[k]', so meshers,
   painters and exporters do not know the kind. The mask shapes under it are left out of the resolved dict, because
   meshers read every shape in it: only drawing code asks `resolve_geometry(masks=True)`, and code that walks the spec

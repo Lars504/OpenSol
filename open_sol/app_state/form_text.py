@@ -11,7 +11,7 @@ from ..core.model_check import ERROR as MODEL_CHECK_ERROR, refusal_text
 from ..model.analytic import split_curve_input
 from ..model.expressions import ExpressionError, evaluate_scalar, is_identifier, referenced_names
 from ..model.geometry import (GEOMETRY_KINDS, boundary_entities, domain_entities, interface_entities, line_entities,
-                              point_entities)
+                              object_parts, point_entities, selected_parts)
 from ..model.schema import check_value, model_check_level, reference_names, soft_range_problem
 
 NO_VALUE = '–'                   # text of a missing / non-finite number
@@ -324,9 +324,29 @@ class FormContext:
 
 
 # ---- selections ----
+LISTED_PARTS = 200   # parts of composites offered at most (an imported layout has thousands); selected ones always are
+
+
+def _part_entries(spec, kind) -> list:
+    """[(entity, label, tooltip)] of the parts of composites (geometry.object_parts) a selection of `kind` may hold."""
+    parts, selected = object_parts(spec), selected_parts(spec)
+    kinds = {obj.name: GEOMETRY_KINDS[obj.kind] for obj in spec.geometry if obj.kind in GEOMETRY_KINDS}
+    where = {'boundary': 'perimeter of ', 'interface': 'outline of '}.get(kind, '')
+    entries = []
+    for name, chain in parts.items() if len(parts) <= LISTED_PARTS else selected.items():
+        if chain[-1] not in kinds or kinds[chain[-1]].entity_kind != 'domain':   # reported at the composite
+            continue
+        copies = any(kinds[item].name == 'array' for item in chain[:-1])
+        entries.append((name, f"{chain[-1]}  (part of {chain[0]}, {where}{kinds[chain[-1]].label.lower()})",
+                        f'The whole shape as drawn, also where {chain[0]} cuts it away.'
+                        + (' In every copy of the array.' if copies else '')))
+    return entries
+
+
 def selection_entries(spec, kind, allow_outer_faces=True, allow_interior=True, object_kinds=(), exclude=()):
     """[(entity, label, tooltip)] a selection of `kind` may hold: eligible outer faces / 'all' / unconsumed
-    objects (filtered by object_kinds and the boundary flags), then named selections of the same kind."""
+    objects (filtered by object_kinds and the boundary flags) and their parts, then named selections of the same
+    kind."""
     if kind not in ENTITY_LISTERS:
         raise ValueError(f"unknown selection kind {kind!r}; valid: {', '.join(ENTITY_LISTERS)}")
     geometry_kind_of = {obj.name: obj.kind for obj in spec.geometry}
@@ -348,6 +368,8 @@ def selection_entries(spec, kind, allow_outer_faces=True, allow_interior=True, o
             label = (f'{name}  (perimeter of {kind_label})' if kind == 'boundary' else
                      f'{name}  (outline of {kind_label})' if kind == 'interface' else f'{name}  ({kind_label})')
             entries.append((name, label, ''))
+    if kind in ('domain', 'boundary', 'interface') and not object_kinds and (kind != 'boundary' or allow_interior):
+        entries += _part_entries(spec, kind)
     excluded = set(exclude)
     for selection in spec.selections:
         if selection.kind == kind and selection.name not in excluded:

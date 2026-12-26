@@ -31,8 +31,8 @@ _PLANE = Param(
 
 def _place(ctx, name) -> dict:
     """One named object or point as driven_wall.ResponseTensor takes it."""
-    kind = next(entry.kind for entry in ctx.spec.geometry if entry.name == name)
-    if kind != 'point':
+    shape = ctx.resolved_geometry.get(name)
+    if shape is None or shape.kind != 'point':
         return {'name': name, 'elements': to_host(ctx.domain_mask([name])).astype(bool)}
     if ctx.domain.grid_kind == TRIANGLE_MESH:
         return {'name': name, 'elements': None, 'node': ctx.point_node(name)}

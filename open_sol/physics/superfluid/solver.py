@@ -224,7 +224,8 @@ class SuperfluidFilmBase(PhysicsSolver):
         self.counters = {'static_solves': 0, 'newton_iterations': 0, 'eigen_solves': 0, 'operator_applications': 0,
                          'driven_solves': 0}
         self.records = []                      # .reset(), .sample(solver, response) per driven frequency
-        self._regions = []                     # (feature, bool per mesh element / window cell, typed alpha or None)
+        # (feature, bool per mesh element / window cell, typed alpha: None, a number or one per element / cell)
+        self._regions = []
         self._held = []                        # (feature, family data of _held_dofs)
         self._filled = []                      # (feature, bool per mesh element) of add_filled
         self.holes = None                      # hole_states.HoleStates: holes that fill and empty by themselves
@@ -467,9 +468,14 @@ class SuperfluidFilmBase(PhysicsSolver):
 
     # ---- registration ----
     def add_region(self, name, mask, alpha=None) -> None:
-        """Coated part of the grid: bool per element (cell), full grid; alpha [m^5/s^2]: typed, else the material's."""
+        """Coated part of the grid: bool per element (cell), full grid; alpha [m^5/s^2]: typed (a number or one per
+        element, full grid), else the material's."""
         self._check_open(name)
-        self._regions.append((name, self._window_values(mask).astype(bool), alpha))
+        self._regions.append((name, self._window_values(mask).astype(bool), self._alpha_values(alpha)))
+
+    def _alpha_values(self, alpha):
+        """A typed coefficient on the elements of a region's mask: None and a number unchanged."""
+        return self._window_values(alpha).astype(np.float64) if np.ndim(alpha) else alpha
 
     def add_filled(self, name, mask) -> None:
         """Objects full of helium: bool per element, full grid."""
@@ -681,7 +687,8 @@ class SuperfluidFilmBase(PhysicsSolver):
             local = self._window_values(getattr(self.domain.materials, ALPHA_ARRAY)).astype(np.float64)[parents]
             for _, mask, alpha in self._regions:
                 if alpha is not None:
-                    local[mask[parents]] = alpha
+                    chosen = parents[mask[parents]]
+                    local[mask[parents]] = alpha[chosen] if np.ndim(alpha) else alpha
             free = self.static_space.free_surface
             local[free] = local[~free].min() if not free.all() else 1.0
             if not (np.isfinite(local).all() and (local > 0.0).all()):

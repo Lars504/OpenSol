@@ -9,9 +9,9 @@ import numpy as np
 from ..core.backend import array_module_of
 from ..core.mirror import field_parity, field_plane_signs, image_sign, mirror_faces
 from .field_data import COORDINATE_AXES, PLANE_AXES
-from .geometry import GEOMETRY_KINDS, expand_entities
+from .geometry import GEOMETRY_KINDS, expand_entities, resolve_parts
 from .schema import INTERFACE_VARIABLES
-from .spec import OUTER_FACES_3D, RESERVED_ENTITY_NAMES
+from .spec import OUTER_FACES_3D, PART_SEPARATOR, RESERVED_ENTITY_NAMES
 
 DISPLAY_MAX_PIXELS = 250_000   # Session.display_field default (also the canvas fallback)
 _PHASE_PARITY_PREFIX = 'phase_'   # = core.mirror's FieldInfo.parity prefix of phasor arguments
@@ -213,6 +213,8 @@ class FieldAccess:
         for name in expanded:
             if name in RESERVED_ENTITY_NAMES:
                 continue
+            if PART_SEPARATOR in name and name not in resolved:   # a derived value added after the build
+                resolved.update(resolve_parts(self.view.spec, resolved, [name]))
             shape = resolved.get(name)
             if shape is None or GEOMETRY_KINDS[shape.kind].entity_kind != 'domain':
                 raise ValueError(f'{name!r} is not a built domain object')

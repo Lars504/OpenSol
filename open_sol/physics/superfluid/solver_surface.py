@@ -79,8 +79,11 @@ class SurfaceFilmPhysics(SuperfluidFilmBase):
         if not mask.any():
             raise ValueError(f"{self.label}: '{name}' selects no solid element (its objects lie outside the drawing or "
                              'hold vacuum, air or helium)')
+        alpha = self._alpha_values(alpha)
         for other, region, other_alpha in self._regions:
-            if other_alpha != alpha and (region & mask).any():
+            shared = region & mask
+            if shared.any() and (np.broadcast_to(other_alpha, shared.shape)[shared]
+                                 != np.broadcast_to(alpha, shared.shape)[shared]).any():
                 raise ValueError(f"{self.label}: '{other}' and '{name}' coat the same object with different van der "
                                  'Waals coefficients; the coefficient belongs to the solid: give both the same')
         facing = None

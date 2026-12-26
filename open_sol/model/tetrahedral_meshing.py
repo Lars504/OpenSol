@@ -41,9 +41,9 @@ from ..fem.gmsh3d import CadImport, Solid, SizedRegion, mesh_solids_with_gmsh
 from ..fem.mesh3d import interface_faces, shell_columns, shell_shares, structured_box_mesh
 from ..fem.sheets3d import Sheet, sheet_faces
 from .geometry import (CAD_KIND, GEOMETRY_KINDS, POLYGON_KINDS, PRISM_KINDS, SHEET_KIND, _plane_shape,
-                       _polygon_crosses_itself, _taper_tan, composite_inputs, contains_points_3d, domain_entities,
-                       domain_size, domain_size_z, plane_axes, primitive_names, resolve_geometry, rounded_corners,
-                       sheet_plane)
+                       _polygon_crosses_itself, _taper_tan, composite_inputs, contains_points_3d, domain_size,
+                       domain_size_z, plane_axes, primitive_names, resolve_geometry, rounded_corners, sheet_plane,
+                       tagged_objects)
 from .schema import get_registry, model_check_level
 
 SOLID_OVERHANG = 0.1   # x the longest box side: how far an open prism end reaches beyond the box
@@ -53,7 +53,7 @@ _SLIVER = 1e-9         # x a rounded rectangle's longer side: narrower cross box
 def tetrahedralize(spec, parameters, registry=None, mesh=None, *, shapes=None, sizing=None, log=None):
     """fem.mesh3d.TetrahedronMesh of a 'tetrahedra' mesh (its name; None = meshing.default_mesh_name): sizes from
     meshing.tetrahedron_sizing unless given, shapes a strict resolve_geometry unless given; regions = the model's domain
-    objects (domain_entities order; the last holding an element wins), object_faces = each object's interface faces;
+    objects (tagged_objects order; the last holding an element wins), object_faces = each object's interface faces;
     gmsh meshes the sizing's periodic axes with periodic surfaces (the builtin Kuhn split is periodic already).
     log(level, text) gets one info line of the stage times. ValueError on model errors, RuntimeError when gmsh fails."""
     from .meshing import default_mesh_name, sizing_axis_edges, tetrahedron_box, tetrahedron_sizing
@@ -65,7 +65,7 @@ def tetrahedralize(spec, parameters, registry=None, mesh=None, *, shapes=None, s
         sizing = tetrahedron_sizing(spec, mesh_spec, parameters, registry, shapes)
     sizes = (*domain_size(spec, parameters), domain_size_z(spec, parameters))
     window = (0.0, 0.0, 0.0, *(float(size) for size in sizes))
-    names = [name for name in domain_entities(spec) if name != 'all' and name in shapes]
+    names = tagged_objects(spec, shapes)
     cad, cad_columns = cad_imports(shapes)
     sheets = model_sheets(shapes)
     swept = bool(getattr(sizing, 'sweep_axis', ''))

@@ -103,8 +103,9 @@ from ..app_state.mesh_quality import (WORST_COLOR, MeshQualityCache, measures_fo
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..model.analytic import built_parameters
 from ..model.expressions import error_message
-from ..model.geometry import GEOMETRY_KINDS, expand_entities, is_array_copy
+from ..model.geometry import GEOMETRY_KINDS, drawn_object, expand_entities, is_array_copy
 from ..model.schema import known_physics
+from ..model.spec import PART_SEPARATOR
 from ..viz.curve_figure import SCALE_BAR_GAP, SCALE_BAR_MARGIN, SCALE_BAR_PAD
 from . import results_api   # FieldRefused; results_api never imports this module
 
@@ -628,7 +629,7 @@ def _objects_json(model, mode, lines):
         entry = {'name': name, 'kind': shape.kind, 'entity_kind': kind.entity_kind, 'composite': kind.composite,
                  'consumed': name in model.consumed, 'hidden': hidden, 'array_copy': is_array_copy(name),
                  'lines': lines.add(model.outlines.get(name, []))}
-        if kind.composite and mode == 'geometry' and not hidden:
+        if kind.composite and mode == 'geometry' and not hidden and PART_SEPARATOR not in name:
             try:
                 entry['label'] = [float(value) for value in model.label_point(name)]   # (u, v) of its name
             except (ValueError, KeyError):
@@ -924,6 +925,8 @@ def _entities_json(app, shown, entities, fill, zoomed=None):
     faces = model.face_segments()
     mask = None
     for entity in expanded:
+        if entity not in model.shapes:   # a part of a composite that no list names yet: the object itself
+            entity = drawn_object(entity)
         if entity in faces:
             result['faces'].append(entity)
             continue

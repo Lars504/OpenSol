@@ -26,7 +26,8 @@ from .interface_sampling import interface_selection, partner_component
 from .geometry import (CAD_KIND, DOMAIN_COORDINATES, GEOMETRY_KINDS, PRINTED_KIND, SHEET_KIND, array_overlap,
                        boundary_entities, bounding_box, box_window, composite_inputs, is_array_copy,
                        consumed_objects, domain_entities, domain_map, domain_object_rasterizer, expand_entities,
-                       interface_entities, line_entities, material_paint_order, paint_material_index, point_entities,
+                       interface_entities, line_entities, mask_objects, material_paint_order, object_parts,
+                       paint_material_index, point_entities,
                        preview_pixel_centers, rasterize, rasterize_box, rasterize_window, resolve_geometry,
                        Z_PARAM_NAMES,
                        z_param_set)
@@ -51,7 +52,8 @@ from .schema import (ADAPTATION_METHODS, BACKENDS, DERIVED_OPERATIONS, FIELD_DER
                      restricted_feature_precisions, short_repr,
                      soft_range_problem, solver_backend, solver_grid, solver_misfit, state_field_names,
                      subpixel_smoothing_physics, valid_every)
-from .spec import OUTER_FACES, OUTER_FACES_3D, REFINEMENT_PLACES, RESERVED_ENTITY_NAMES, SWEEP_SPACINGS, outer_faces
+from .spec import (OUTER_FACES, OUTER_FACES_3D, PART_SEPARATOR, REFINEMENT_PLACES, RESERVED_ENTITY_NAMES, SWEEP_SPACINGS,
+                   outer_faces)
 from .symmetry_check import symmetry_issues
 from .triangle_meshing import mirror_mismatch
 
@@ -168,6 +170,7 @@ class _Validator:
         self.selections = _first_by_name(spec.selections)
         self.physics_by_name = _first_by_name(spec.physics)
         self.consumed = consumed_objects(spec)
+        self.parts = object_parts(spec)   # '<composite>.<part>' -> chain of objects
         self.physics_entries = []   # (PhysicsSpec, PhysicsType, settings values or None) of registered physics
         self.scalar_names = set()   # '<physics>_<scalar>' of scalar outputs (check_physics, target_scalar_outputs)
         self.mesh_inputs_ok = True  # False when physics settings / boundary providers (mesh estimate inputs) fail
@@ -549,6 +552,9 @@ class _Validator:
             if not allow_outer_faces:
                 return with_valid_names(f"outer face '{name}' is not allowed here; select a domain object perimeter")
             return None
+        if PART_SEPARATOR in name:
+            problem = self._part_problem(name, kind, object_kinds, allow_interior)
+            return None if problem is None else with_valid_names(problem)
         obj = self.objects.get(name)
         if obj is None:
             return with_valid_names(f"unknown entity '{name}'")
@@ -561,15 +567,46 @@ class _Validator:
         if kind == 'boundary' and not allow_interior:
             return with_valid_names(f"'{name}': object perimeters are not allowed here; select an outer face")
         if name in self.consumed:
-            return with_valid_names(f"'{name}' is an input of a composite object and cannot be selected on its own")
+            part = next((part for part, chain in self.parts.items() if chain[-1] == name), None)
+            return with_valid_names(
+                f"'{name}' is an input of a composite object, so its name alone cannot be selected" + (
+                    '; it is a drawing on a mask and no part of the device' if name in mask_objects(self.spec)
+                    else '' if part is None else
+                    f"; '{part}' selects its whole drawn shape, also where the composite cuts it away" + (
+                        ', in every copy of the array' if any(
+                            self.objects[item].kind == 'array' for item in self.parts[part][:-1]) else '')))
         if object_kinds and obj.kind not in object_kinds:
             return with_valid_names(f"'{name}' is a {obj.kind}; allowed here: {', '.join(object_kinds)}")
+        return None
+
+    def _part_problem(self, name, kind, object_kinds, allow_interior):
+        """Message when '<composite>.<part>' does not fit a `kind` selection, else None."""
+        top, _, part = name.partition(PART_SEPARATOR)
+        chain = self.parts.get(name)
+        if chain is None:
+            right = next((other for other, objects in self.parts.items() if objects[-1] == part), None)
+            if right is not None:
+                return (f"'{name}': '{part}' is a part of '{right.partition(PART_SEPARATOR)[0]}' "
+                        f"(the composite that is no input itself): write '{right}'")
+            if part in mask_objects(self.spec):
+                return f"'{name}': '{part}' is a drawing on a mask and no part of the device: select the printed shape"
+            return f"'{name}': no object '{part}' in a composite '{top}'"
+        if kind not in ('domain', 'boundary', 'interface'):
+            return f"'{name}' is a {self.objects[part].kind}, not {_ENTITY_KIND_TEXT[kind]}"
+        if kind == 'boundary' and not allow_interior:
+            return f"'{name}': object perimeters are not allowed here; select an outer face"
+        if object_kinds:
+            return (f"'{name}' is part of a composite; here the object itself is needed "
+                    f"({', '.join(object_kinds)}): draw one that is no input of a composite")
         return None
 
     def _valid_entities_text(self, kind, object_kinds, allow_outer_faces, allow_interior):
         """'valid <kind> entities: a, b' (or 'none') for the end of a selection message."""
         valid = self._valid_entity_names(kind, object_kinds, allow_outer_faces, allow_interior)
-        return f"valid {kind} entities: {', '.join(valid) or 'none'}"
+        parts = (list(self.parts) if kind in ('domain', 'boundary', 'interface') and not object_kinds
+                 and (kind != 'boundary' or allow_interior) else [])
+        shown = f"; parts of composites: {', '.join(parts[:5])}{', ...' if len(parts) > 5 else ''}" if parts else ''
+        return f"valid {kind} entities: {', '.join(valid) or 'none'}{shown}"
 
     def _valid_entity_names(self, kind, object_kinds, allow_outer_faces, allow_interior):
         """Sorted names a `kind` entity list accepts here: 'all', outer faces and objects that fit, plus the
@@ -1705,7 +1742,7 @@ class _Validator:
         """One mesh refinement; element_kind 'triangles' / 'tetrahedra': a maximum element size (no per-axis sizes,
         margin unused)."""
         where = f'refinement {index + 1}'
-        if refinement.object not in self.objects:
+        if refinement.object not in self.objects and refinement.object not in self.parts:
             self.error(path, f'{where}: unknown geometry object {refinement.object!r}; valid geometry objects: '
                              f'{_name_list(self.objects)}')
         if element_kind is not None:   # a maximum element size in / along / at the object
@@ -1763,7 +1800,7 @@ class _Validator:
             if face:
                 self.error(path, f"{where}: face applies to geometry objects only; leave it '' for the outer face "
                                  f'{entity}')
-        elif entity not in self.objects:
+        elif entity not in self.objects and entity not in self.parts:
             self.error(path, f'{where}: unknown entity {entity!r}; give an outer face ({", ".join(OUTER_FACES_3D)}) '
                              f'or a domain object ({_name_list(self.objects)})')
         elif shape is not None and GEOMETRY_KINDS[shape.kind].entity_kind != 'domain':
@@ -1788,7 +1825,7 @@ class _Validator:
                                  'objects')
             if face or layer.side != 'inside':
                 self.error(path, f"{where}: an outer face takes face '' and side 'inside' (into the window)")
-        elif entity not in self.objects:
+        elif entity not in self.objects and entity not in self.parts:
             self.error(path, f'{where}: unknown entity {entity!r}; give an outer face ({", ".join(OUTER_FACES)}) or a '
                              f'domain object ({_name_list(self.objects)})')
         elif shape is not None and GEOMETRY_KINDS[shape.kind].entity_kind != 'domain':

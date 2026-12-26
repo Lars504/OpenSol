@@ -566,8 +566,8 @@ FLAT_FEATURES = (
         summary=_CURRENT_TEXT + 'select an object that lies in the hole, or type a point in it.',
         description='The circulation around the hole that holds the selected object (an object without film, fully enclosed '
                     'by film) is quantum_number x h / m_4; holes without this feature have none. The object only marks the '
-                    'hole and need not fill it. A shape subtracted by a difference is used up and cannot be selected: draw '
-                    'a copy of it, or any smaller object, in the hole, or type positions, which mark many holes at once. A '
+                    'hole and need not fill it: the shape a difference takes away, selected as <object>.<shape>, or any '
+                    'object drawn in the hole. The holes of an array need positions, one point in each. A '
                     'vortex pinned in a hole or on a pedestal is such a current. A hole filled with helium is thick film, '
                     'not a hole of the film: no current can be held around it. A hole keeps its quanta unless '
                     'vortex_motion has a release_velocity or a vortex reaches it. One mark per hole.',

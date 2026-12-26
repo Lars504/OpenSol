@@ -12,7 +12,7 @@ from ...core.solver_base import ResultNotSolved
 from ...model.definition_helpers import (eigen_role, element_order, enabled_feature_entities, host_direct_back_end,
                                          optional_material_param, plain_number, selected_material_data,
                                          study_frequencies, validate_points_inside)
-from ...model.expressions import Expression, compile_expression, evaluate_scalar
+from ...model.expressions import Expression, ExpressionError, compile_expression, evaluate_scalar
 from ...model.geometry import expand_entities
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES,
                              TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path, resolve_values)
@@ -409,8 +409,19 @@ def at_points(ctx, value, points) -> np.ndarray:
     return np.broadcast_to(np.asarray(compile_expression(value).evaluate(names), dtype=np.float64), points.shape[:2])
 
 
+def typed_alpha(ctx, value, mask):
+    """alpha_vdw of a film feature: None, a number, or one value per mesh element as an expression in a material gives."""
+    if value is None:
+        return None
+    try:
+        return ctx.eval_field(value, mask=mask, bounds_param=_ALPHA_PARAM)
+    except ExpressionError as error:
+        raise ExpressionError(f'alpha_vdw: {error}') from None
+
+
 def _apply_film(ctx, solver, feature_spec, values, selection):
-    solver.add_region(feature_spec.name, ctx.domain_mask(selection.entities), values['alpha_vdw'])
+    mask = ctx.domain_mask(selection.entities)
+    solver.add_region(feature_spec.name, mask, typed_alpha(ctx, values['alpha_vdw'], mask))
     return None
 
 
@@ -673,9 +684,10 @@ def _validate_drive(vctx, physics_spec, feature_spec, values):
 # ---- features ----
 _ALPHA_PARAM = Param(
     'alpha_vdw', 'float', None, label='Van der Waals coefficient', unit='m^5/s^2', min=0.0, min_exclusive=True,
-    optional=True,
+    optional=True, field_dependent=True,
     help='Attraction of the solid under this film (chemical potential per mass -alpha_vdw / h^3), instead of the '
-         "coefficient of the objects' material. Empty: the material's.",
+         "coefficient of the objects' material. May depend on x, y (r, z; 3D: x, y, z), one value per mesh element, as "
+         "in a material. Empty: the material's.",
     tip='How strongly the solid pulls the film onto its surface.\n\nEmpty: taken from the material.')
 _LOAD_PARAMS = (
     Param('pressure', 'float', 0.0, label='Pressure', unit='Pa', field_dependent=True,
@@ -937,9 +949,12 @@ def _amount_issues(vctx, physics_spec, values, path) -> list:
 
 
 def _expected_alpha(vctx, physics_spec):
-    """The first van der Waals coefficient found: of a film feature, else of a selected material; None without one."""
-    alpha = next((number for feature in enabled(physics_spec, FILM_FEATURE)
-                  if (number := plain_number(feature.params.get('alpha_vdw'), vctx.parameters))), None)
+    """The first van der Waals coefficient found: of a film feature, else of a selected material; None without one, or
+    where the features give it as an expression of the place only (the run knows it)."""
+    typed = [feature.params.get('alpha_vdw') for feature in enabled(physics_spec, FILM_FEATURE)]
+    alpha = next((number for value in typed if (number := plain_number(value, vctx.parameters))), None)
+    if alpha is None and typed and None not in typed:
+        return None
     return alpha or next((number for _, properties, _ in selected_material_data(vctx.spec)
                            if (number := plain_number(properties.get(ALPHA_ARRAY), vctx.parameters))), None)
 
