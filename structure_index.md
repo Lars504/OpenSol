@@ -39,14 +39,14 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/potential/: lines 1710-1802
 - open_sol/physics/semiconductor/: lines 1804-1876
 - open_sol/physics/species/: lines 1878-1887
-- open_sol/physics/superfluid/: lines 1889-1971
-- open_sol/quantum/: lines 1973-1987
-- open_sol/quantum_well/: lines 1989-1996
-- open_sol/rcwa/: lines 1998-2007
-- open_sol/solvers/: lines 2009-2031
-- open_sol/thin_film/: lines 2033-2039
-- open_sol/viz/: lines 2041-2059
-- open_sol/web/: lines 2061-2098
+- open_sol/physics/superfluid/: lines 1889-1972
+- open_sol/quantum/: lines 1974-1988
+- open_sol/quantum_well/: lines 1990-1997
+- open_sol/rcwa/: lines 1999-2008
+- open_sol/solvers/: lines 2010-2032
+- open_sol/thin_film/: lines 2034-2040
+- open_sol/viz/: lines 2042-2060
+- open_sol/web/: lines 2062-2099
 
 ## open_sol/
 
@@ -1892,6 +1892,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `contacts.py`: Where the drawing alone tells that a film goes between two touching objects: the neighbour's material has no data of a solid and counts as empty space (film types on a drawn solid)
 - `convex_edges.py`: EdgeForce: the force of the liquid surface at convex edges of a coated solid that are sharp or rounded with a few nm, in the film at rest and in its waves; the edges of an outline or of faces in 3D
 - `corners.py`: Helium that gathers in the inner corners of a coated solid: the fillet at rest (radius, cross-section and its change with the chemical potential), the corner lines of a film space, and their terms in the film waves
+- `crests.py`: How many crests a film wave has around the middle of the film: the angular Fourier content of a solved shape on circles about the axis of each film part, for the tables of resonances and splittings
 - `definition.py`: The physics type 'superfluid_film' (a superfluid film on the plane of a 2D model or the line of a 1D model) and the registration of every superfluid film type, their templates and self-tests.
 - `definition_3d.py`: The physics type 'superfluid_film_3d': a superfluid film on the free faces of solid objects in a 3D model on a tetrahedron mesh (solver_surface), with its surface results (export, moving surface).
 - `definition_axisymmetric.py`: The physics type 'superfluid_film_axisymmetric': a superfluid film on the outline of solids of revolution drawn in the (r, z) plane, at one azimuthal order (solver_outline).
