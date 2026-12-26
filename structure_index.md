@@ -39,14 +39,14 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/potential/: lines 1713-1805
 - open_sol/physics/semiconductor/: lines 1807-1879
 - open_sol/physics/species/: lines 1881-1890
-- open_sol/physics/superfluid/: lines 1892-1977
-- open_sol/quantum/: lines 1979-1993
-- open_sol/quantum_well/: lines 1995-2002
-- open_sol/rcwa/: lines 2004-2013
-- open_sol/solvers/: lines 2015-2037
-- open_sol/thin_film/: lines 2039-2045
-- open_sol/viz/: lines 2047-2065
-- open_sol/web/: lines 2067-2104
+- open_sol/physics/superfluid/: lines 1892-1982
+- open_sol/quantum/: lines 1984-1998
+- open_sol/quantum_well/: lines 2000-2007
+- open_sol/rcwa/: lines 2009-2018
+- open_sol/solvers/: lines 2020-2042
+- open_sol/thin_film/: lines 2044-2050
+- open_sol/viz/: lines 2052-2070
+- open_sol/web/: lines 2072-2109
 
 ## open_sol/
 
@@ -1912,6 +1912,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_topics.py`: The topic modules of the superfluid film types (damping, heat, optics, vortices, ..): one entry in TOPICS adds a definition_<topic>.py to every film type.
 - `definition_vortices.py`: The vortex features of the superfluid film types: vortices, random clusters, persistent currents, pins that hold vortices, their tables, the splitting of waves that run with and against the flow, and the motion of vortices.
 - `definition_vortices_3d.py`: The vortex features of the 3D superfluid film type: vortices and persistent currents on the surface of a solid, their tables and the splitting of the waves that run with and against the flow.
+- `definition_vortices_outline.py`: The features for single vortices on the film of a round body (axisymmetric film type): vortex, vortex_motion, trap_table and vortex_energy_curve.
 - `driven_wall.py`: DrivenWall: a vibrating solid and the superfluid film on it, driven together at one frequency after another (a frequency_response study with the coupling solid_superfluid_motion), and ResponseTensor: how far the body moves along one ...
 - `evaporation.py`: Steady evaporation of a superfluid film that a warm solid heats: the heat the film takes from the solid at every place as a law q(T) for a heat physics (heat.surface_law), the mass that evaporates, and the superflow that brings it back
 - `filling.py`: Helium that fills holes, slots and gaps: when an open hole fills and a filled one empties (closed forms), the filled volumes of a model with their free surfaces ("mouths"), the check that these lie flush in the coated faces, and the walls ...
@@ -1949,6 +1950,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_volume.py`: Self-tests of superfluid helium that fills holes (volume.BulkPotential, LinearFilm.extend_potential): ripples of a well in (r, z) and of a box, a plug between two free surfaces with its driven, damped and turning forms, and a meniscus that ...
 - `selftests_vortices.py`: Self-tests of vortices and persistent currents on superfluid films: drift, energy and angular momentum against closed forms, a current around a hole, the splitting of waves on a disk (plane and outline), pairs in motion, refusals.
 - `selftests_vortices_3d.py`: Self-tests of vortices and persistent currents on films over 3D solids: flow on a sphere, on a bowl with an edge and on a ring against closed forms, the splitting of waves on a sphere, a disk on a post against the outline type, refusals.
+- `selftests_vortices_outline.py`: Self-test of single vortices on the film of a round body: energy, speed and motion against exact maps (even film on a disk on a post, sphere), a vortex that drifts to a rim and stays there, one lost to the post, and its rims as traps.
 - `selftests_wall_flow.py`: Self-tests of vortices and currents on a vibrating solid (wall_flow.py): a body that moves as a whole, one that tilts as a gyroscope, a wall that slides under its film, the joint modes of an elastic sphere and of a disk on a post; the same ...
 - `selftests_wall_motion.py`: Self-tests of a superfluid film on a vibrating solid (wall_motion.py, coupling solid_superfluid_motion): bodies on springs that carry all their helium along, elastic spheres in (r, z) with a crossing of film and solid, their losses and ...
 - `sharp_edges.py`: What the mesh at sharp edges of the solid misses of the light's pull on a superfluid film: exponent of the field at an edge, its strength from the solved field, the missing part of the pull
@@ -1968,10 +1970,13 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `vortex_flow_surface.py`: SurfaceFlow: the incompressible flow of point vortices, currents around edge lines and currents around handles on a film over faces of a 3D solid (its stream function by finite elements, the logarithm at each vortex kept analytic)
 - `vortex_motion.py`: Motion of point vortices on a planar superfluid film: carried by the local superfluid velocity, slowed by mutual friction with the resting normal fluid, held by pins, released by holes and edges, removed when opposite vortices meet or one ...
 - `vortex_orbits.py`: Vortices that circle in a trap on a film at rest: OrbitLog finds their turns, since when they are held, how fast they circle and how the orbit shrinks; StillFlow is the velocity of a single one as a smooth function of its place
+- `vortex_outline.py`: RoundFilm: energy and velocity of single vortices anywhere on the film of a round body (top, rim, side, underside), from one line equation per order around the axis, and the rings of the body that hold a vortex
+- `vortex_outline_motion.py`: RoundMotion: single vortices that drift over the whole film of a round body, over its rims, and stay where a rim holds them
 - `vortex_pinning.py`: Pinning of point vortices on a superfluid film: sites of a smooth potential that hold one vortex each (PinSites), a rough surface that holds slow vortices anywhere (SurfacePinning), the rules by which a vortex is caught and torn off ...
 - `vortex_signal.py`: SplittingResponse: the first-order splitting of the waves of a planar superfluid film as a function of the place of the vortices, from one solve per pair of waves instead of one flow per place
 - `vortex_traps.py`: VortexTraps: where the uneven thickness of a planar superfluid film at rest holds a vortex, how firmly and for how long: the energy of one vortex over the film, its minima, the passes out of them, escape by heat
 - `vortices.py`: FilmVortices: the vortices and persistent currents of one superfluid film solver
+- `vortices_outline.py`: OutlineVortices: single vortices, currents and spread vortices of a film on an outline (axisymmetric film type); their motion over the round body and the rings that hold them (OutlineTraps).
 - `vortices_surface.py`: SurfaceVortices: the vortices and persistent currents of a superfluid film on a 3D solid: where they sit, their flow (vortex_flow_surface) and what it does to the waves (vortices.FilmVortices)
 - `wall_flow.py`: wall_flow: what a steady flow of the film (vortices, persistent currents) adds to the joint waves of film and vibrating wall: matrices for linear.LinearFilm.add_background_flow, on outlines and surfaces
 - `wall_motion.py`: WallMotion: the vibrations of the solid that carries a superfluid film, as terms of the film's linear system (the moving wall of linear.LinearFilm.add_wall_motion), from the modes a mechanics solver found
