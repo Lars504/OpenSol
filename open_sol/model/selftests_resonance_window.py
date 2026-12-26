@@ -4,9 +4,6 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from .definition_helpers import study_frequencies
-from .resonance_window import (HERTZ, LINEWIDTHS, RESONANCE_SOURCE, ResponseCheck, judge_lines, open_window,
-                               range_param, window_params)
 from .schema import SelfTestCase
 from .selftest_helpers import SubChecks, no_runs
 
@@ -21,6 +18,9 @@ def _shape(number, count, other=0, mix=0.0):
 
 
 def _check(_):
+    from .definition_helpers import study_frequencies
+    from .resonance_window import (HERTZ, LINEWIDTHS, RESONANCE_SOURCE, ResponseCheck, judge_lines, open_window,
+                                   range_param, window_params)
     checks, session = SubChecks(), SimpleNamespace(followed_modes={})
     events, settings = [], {param.name: param.default for param in (range_param('x'), *window_params(6))}
     settings.update(n_frequencies=20, log_spacing=False, frequencies=[], window_mode=2)
@@ -82,12 +82,13 @@ RESONANCE_WINDOW_SELFTEST_CASES = (
     SelfTestCase(
         name='resonance_window_identity',
         label='Frequency window around a resonance: range, identity in a sweep, refusals',
-        description='No run: sine shapes of a string on two node sets as the resonances of two sweep values. The window '
-                    'is centred on f0 and n f0 / Q wide (1e-12); two modes that changed places are told apart by their '
-                    'shape, with a warning; a pair at one frequency counts together; a shape with 30 % of another mode '
-                    'warns; a lost mode, too few modes, linewidths without a loss and a window down to 0 Hz are '
-                    'refused; a driven peak or line outside the window, one wider than it and a mode that the drive does '
-                    'not move are told, a peak inside is not. error = number of failed sub-checks, tolerance 0.',
+        description='No run: sine shapes of a string on two node sets as the resonances of two sweep values. The '
+                    'window is centred on f0 and n f0 / Q wide (1e-12); two modes that changed places are told apart '
+                    'by their shape, with a warning; a pair at one frequency counts together; a shape with 30 % of '
+                    'another mode warns; a lost mode, too few modes, linewidths without a loss and a window down to 0'
+                    ' Hz are refused; a driven peak or line outside the window, one wider than it and a mode that the'
+                    ' drive does not move are told, a peak inside is not. error = number of failed sub-checks, '
+                    'tolerance 0.',
         specs=no_runs,
         check=_check),
 )
