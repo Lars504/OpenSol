@@ -22,8 +22,8 @@ from ..app_state.mesh_form import (
     mesh_axis_edit, mesh_axis_item_edit, mesh_badge_text, mesh_estimate_text, mesh_form_numbers, mesh_form_params,
     mesh_methods_lines, mesh_user_entries, mesh_users, mesh_users_edit, mesh_value_edit, mesh_values,
     meshes_overview_rows, refined_mode, refinement_axes, refinement_edit, refinement_rows, remove_mesh_axis_edit,
-    remove_mesh_axis_item_edit, remove_refinement_edit, reset_automatic_offered, size_points_text,
-    whole_model_estimate_text)
+    remove_mesh_axis_item_edit, remove_refinement_edit, reset_automatic_offered, size_points_edit,
+    size_points_param, size_points_text, whole_model_estimate_text)
 from ..app_state.node_forms import MESH_MODE_LABEL, set_mesh_mode
 from ..model.expressions import ExpressionError, error_message
 from ..model.schema import FREE_MESH_KINDS
@@ -102,14 +102,25 @@ class MeshFormMixin:
         self._refreshers.append(refresh_mesh_form)
         if mesh_spec.mode == 'auto':   # a mode edit rebuilds the form
             layout.addWidget(self._automatic_sizes_group())
-        size_points_label = wrapped_label()   # MeshSpec.size_points, read only (adaptive refinement writes them)
+        points_param = size_points_param(mesh_spec)   # None: no points, or only counted in the label
+        points_form = None
+        if points_param is not None:
+            points_form = ParamForm((points_param,), {'size_points': mesh_spec.size_points or None}, ctx,
+                                    lambda _name, rows: self._commit(*size_points_edit(self._node_path[1], rows)))
+            layout.addWidget(points_form)
+        size_points_label = wrapped_label()
         size_points_label.setToolTip(rich_tooltip(MESH_SIZE_POINTS_TIP))
         layout.addWidget(size_points_label)
 
         def refresh_size_points():
-            text = size_points_text(self._form_mesh(self._document.spec))
+            shown = self._form_mesh(self._document.spec)
+            text = size_points_text(shown)
             size_points_label.setText(text)
             size_points_label.setVisible(bool(text))
+            if points_form is not None:
+                points_form.setVisible(not text)
+                if not text:
+                    points_form.refresh({'size_points': shown.size_points or None})
         refresh_size_points()
         self._refreshers.append(refresh_size_points)
         graded_boxes = [self._refinements_group(spec, mesh_spec, ctx)]

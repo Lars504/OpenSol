@@ -10,20 +10,21 @@ import textwrap
 import time
 from pathlib import Path
 
-from . import __version__, api
+from . import IMPORT_STARTED, __version__, api
 from .api.app import APP_RESULT_FILE
-from .api.common import apply_parameters, cells_text
+from .api.common import apply_parameters
 from .api.layout_check import read_rules
 from .api.photonic_circuits import RESULT_FILE, VARIATION_FILE, save_circuit_failure
 from .core import host_memory
 from .io.results_io import json_safe, load_summary, write_json
-from .model.describe import SHORT_VIEW_CHARS, UnknownTopicError, reference_files
+from .model.describe import SELFTEST_ABOUT, SHORT_VIEW_CHARS, UnknownTopicError, reference_files
 from .model.expressions import error_message, evaluate_parameters
 from .model.layout_rules import RULES, rule_of_text, violation_text
 from .model.parameter_study import yield_text
 from .model.process_stack import UNLISTED_CHOICES
 from .model.schema import get_registry
 from .model.structure_index import CONVENTIONS_PATH, STRUCTURE_INDEX_PATH, structure_index_text
+from .model.study import cells_text
 
 _MAX_ISSUE_LINES = 30
 _MAX_ERROR_LINES = 10
@@ -37,10 +38,12 @@ def main(argv=None) -> int:
     """Parse argv (default sys.argv[1:]), run one command and return its exit code."""
     _configure_streams()
     parser = _build_parser()
+    started = IMPORT_STARTED if argv is None else time.perf_counter()   # argv: a call within a program
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:   # argparse: usage error (2) or --help (0)
         return 0 if exc.code is None else int(exc.code)
+    args.started = started
     try:
         return args.handler(args)
     except OSError as exc:   # missing / unreadable input file or unwritable output
@@ -198,8 +201,9 @@ def _build_parser():
     circuit_parser.add_argument('--seed', type=int, metavar='K', help="with --variation: instead of the file's")
     circuit_parser.set_defaults(handler=_circuit)
 
-    selftest_parser = commands.add_parser('selftest', help='built-in checks and analytic validation cases '
-                                                           '-> selftest_report_<subset>.json')
+    selftest_parser = commands.add_parser(
+        'selftest', help='checks of the program itself, not of a model: built-in checks and analytic validation cases '
+                         '-> selftest_report_<subset>.json', description=SELFTEST_ABOUT)
     selftest_parser.add_argument('names', nargs='*', metavar='NAME',
                                  help='cases to run, heavy or not, built-in checks only when named (default the built-in '
                                       'checks and the non-heavy cases)')
@@ -529,6 +533,7 @@ def _run(args):
     model_path = Path(args.model)
     out_dir = _default_out(model_path, args.out)
     stream = sys.stderr if args.json else sys.stdout
+    run_started = time.perf_counter()
     try:
         results = api.run(model_path, out_dir=out_dir, max_wall_time=args.max_wall_time,
                           progress=api.ProgressPrinter(stream), figures=args.figures, save_arrays=not args.no_arrays,
@@ -544,6 +549,7 @@ def _run(args):
         print(f'run {model_path}', file=stream)
         for line in _summary_lines(summary):
             print(f'  {line}', file=stream)
+        print(_total_time_text(args.started, run_started, summary.get('wall_time')), file=stream)
         print(f'report: {out_dir}', file=stream)
         hint = results.arrays_hint()
         if hint:
@@ -824,8 +830,9 @@ def _circuit(args):
 
 
 def _selftest(args):
-    """selftest: a cached-count line per phase, two lines per run case (start, result), then 'N/M passed'; exit 1
-    unless every case passed."""
+    """selftest: SELFTEST_ABOUT, a cached-count line per phase, two lines per run case (start, result), then 'N/M
+    passed'; exit 1 unless every case passed."""
+    print(f'{SELFTEST_ABOUT}\n', file=sys.stderr if args.json else sys.stdout, flush=True)
     if args.examples:
         return _selftest_examples(args)
     if args.list:
@@ -1103,9 +1110,10 @@ def _summary_lines(summary):
     message = summary.get('message')
     lines = [f"status {summary.get('status')}" + (f': {message}' if message else '')]
     if summary.get('wall_time') is not None:
-        study_text = (f" (study {_number(summary['study_seconds'])} s)"
+        study_text = (f"; study alone {_time_text(summary['study_seconds'])}"
                       if summary.get('study_seconds') is not None else '')
-        lines.append(f"wall time {_number(summary['wall_time'])} s{study_text}")
+        lines.append(f"time of the run {_time_text(summary['wall_time'])} (model, build and study, without start-up, "
+                     f'figures and files{study_text})')
     build = summary.get('build')
     if build:
         dt_text = '' if build.get('dt') is None else f"dt {_number(build['dt'])} s, "   # time-stepped physics only
@@ -1144,8 +1152,11 @@ def _summary_lines(summary):
             lines.append(f'{kind} {key}: {_digest_text(digest)}')
     warnings, errors = summary.get('warnings') or [], summary.get('errors') or []
     lines.append(f'{len(warnings)} warnings, {len(errors)} errors')
-    lines.extend(f'error: {text}' for text in errors[:_MAX_ERROR_LINES])
-    lines.extend(_issue_lines(summary.get('issues') or []))
+    untold = [text for text in errors if text not in (message or '')]   # the status line has the message
+    lines.extend(f'error: {text}' for text in untold[:_MAX_ERROR_LINES])
+    told = '\n'.join([message or '', *untold[:_MAX_ERROR_LINES]])
+    lines.extend(_issue_lines([issue for issue in summary.get('issues') or []
+                               if f"{issue['node']}: {issue['message']}" not in told]))
     files = summary.get('files') or {}
     written = [name for key, value in files.items() if key != 'figures' and value
                for name in (value if isinstance(value, list) else [value])]   # pages / exports are lists
@@ -1153,6 +1164,24 @@ def _summary_lines(summary):
     if written or figures:
         lines.append('files: ' + ', '.join(written + ([f'{len(figures)} figures'] if figures else [])))
     return lines
+
+
+def _time_text(seconds):
+    """'0.049 s', '8.0 s' or, from a minute on, as _duration."""
+    return f'{seconds:.2g} s' if seconds < 1.0 else _duration(seconds)
+
+
+def _total_time_text(started, run_started, run_seconds):
+    """'time in all 19.6 s: ...' of the run command until now: the start of the program (its imports), the run (summary
+    wall_time, which a failed report does not have) and what followed it."""
+    now = time.perf_counter()
+    start_up, after = run_started - started, now - run_started
+    parts = [f'start-up {_time_text(start_up)}']
+    if run_seconds is not None:
+        parts.append(f'run {_time_text(run_seconds)}')
+        after -= run_seconds
+    parts.append(f"{'figures' if run_seconds is not None else 'run, figures'} and files {_time_text(max(after, 0.0))}")
+    return f"time in all {_time_text(now - started)}: {', '.join(parts)}"
 
 
 def _curve_error_text(record):

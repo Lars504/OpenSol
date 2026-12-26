@@ -151,8 +151,9 @@ def _mesh_description(spec, mesh, estimate):
     summary = mesh_summary_text(mesh, estimate)
     text = (f'{summary[:1].upper()}{summary[1:]}.\n\nUsed by: {users or "no physics (not built)"}.{default}\n\n'
             'Cell sizes of the grid.')
-    if mesh.size_points:   # every mode (adaptive refinement of a triangle mesh writes them)
-        text += f' {len(mesh.size_points):,} size points from mesh refinement.'
+    if mesh.size_points:   # every mode
+        text += (f" {len(mesh.size_points):,} point{'s' if len(mesh.size_points) != 1 else ''} with their own element "
+                 'size.')
     if mesh.mode == 'uniform':
         return text
     parts = []

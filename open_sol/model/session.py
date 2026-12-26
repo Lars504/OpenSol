@@ -20,6 +20,7 @@ from .field_access_triangles import TriangleAccess
 from .field_data import (PLANE_AXES, FieldData, LineProfile, VolumeData,  # noqa: F401 (re-exported)
                          analysis_data, blank_field, display_data)  # noqa: F401 (re-exported)
 from .geometry import domain_map
+from .result_views import plain_scalars
 from .schema import FIELD_DERIVED_OPERATIONS, GLOBAL_DERIVED_OPERATION, output_field_names, scalar_output_names
 from .solver_hooks import ScalarFeature
 
@@ -625,13 +626,15 @@ class Session:
         of that name wins; options passed through as a dict); the callback gets the
         mesh view of the physics (session.domain = its mesh's). An 'export_file' is made unique across the run's
         physics here (definition_helpers.run_export: a SPICE .sub's subckt name follows the file), so live, saved and
-        loaded results name the written file."""
+        loaded results name the written file. Numbers beside the arrays (table rows, extras) are plain, never numpy
+        scalars (result_views.plain_scalars): every result passes here."""
         self._require_open()
         key = (physics, feature)
         automatic = (self._physics_type(physics).automatic_result(feature)
                      if key not in self.features and physics in self.physics else None)
         if automatic is not None:
-            return automatic.result(self._physics_view(physics), self.physics[physics], None, None, dict(options))
+            return plain_scalars(automatic.result(self._physics_view(physics), self.physics[physics], None, None,
+                                                  dict(options)))
         if key not in self.features:
             built = ', '.join(f'{p}.{f}' for p, f in self.features) or 'none'
             raise KeyError(f"no built feature '{feature}' in physics '{physics}'; built features: {built}")
@@ -643,7 +646,7 @@ class Session:
                                      feature_spec, dict(options))
         if isinstance(result, dict) and result.get('export_file'):
             result = run_export(physics, feature, result, self.features)
-        return result
+        return plain_scalars(result)
 
     # ---- derived values ----
     def evaluate(self, expression, selection=(), operation='mean', point='', earlier=None) -> float:

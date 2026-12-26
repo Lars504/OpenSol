@@ -76,7 +76,13 @@ def _peak(partials):
     return axis_first_reduce(_max_abs, partials, combine=_peak)
 
 
-# ---- events (plain dataclasses holding CPU data only) ----
+# ---- events (plain dataclasses holding CPU data only; str() is the short line that run() prints) ----
+def cells_text(nx, ny, nz, n_cells):
+    """'nx x ny = n cells', 3D (nz > 1) 'nx x ny x nz = n cells' (also the CLI's)."""
+    counts = f'{nx} x {ny}' if nz is None or nz <= 1 else f'{nx} x {ny} x {nz}'
+    return f'{counts} = {n_cells:,} cells'
+
+
 @dataclass
 class Progress:
     """Study progress: fraction of the whole run, simulated t / t_end [s], ticks done and their wall-clock rate;
@@ -98,6 +104,20 @@ class Progress:
     stage_fraction: float | None = None
     stage_elapsed: float | None = None
     building: bool = False
+
+    def __str__(self):
+        """'  42% t = ... / ... s, 1234 steps/s' (time-dependent) or '  42% <message>' (build, stationary); a run of
+        several stages adds '[stage 2/3 <name> 45%]' after the run percentage."""
+        percent = f'{100.0 * self.fraction:3.0f}%'
+        if len(self.stages) > 1 and 0 <= self.stage_index < len(self.stages):
+            stage_percent = 100.0 * (self.fraction if self.stage_fraction is None else self.stage_fraction)
+            percent += (f' [stage {self.stage_index + 1}/{len(self.stages)} {self.stages[self.stage_index]} '
+                        f'{stage_percent:.0f}%]')
+        if self.t_end > 0.0:
+            text = (f'{percent} t = {self.t:.4g} / {self.t_end:.4g} s, '
+                    f'{self.ticks_per_second:.0f} {self.tick_unit}s/s')
+            return f'  {text}' + (f'  {self.message}' if self.message else '')
+        return f'  {percent} {self.message}'
 
 
 def tick_count_text(summary) -> str:
@@ -123,6 +143,9 @@ class LogEvent:
     level: str      # 'info' | 'warning' | 'error'
     message: str
 
+    def __str__(self):
+        return f'[{self.level}] {self.message}'
+
 
 @dataclass
 class SweepStep:
@@ -131,6 +154,10 @@ class SweepStep:
     count: int
     parameter: str
     value: float
+
+    def __str__(self):
+        """'sweep 1/3: P = 2' (the GUI's wording)."""
+        return f'sweep {self.index + 1}/{self.count}: {self.parameter} = {self.value:g}'
 
 
 @dataclass
@@ -143,6 +170,11 @@ class SweepValueDone:
     value: float
     sweep: dict
 
+    def __str__(self):
+        failed = any(entry['index'] == self.index for entry in self.sweep['failed'])
+        return (f'sweep {self.index + 1}/{self.count}: {self.parameter} = {self.value:g} '
+                + ('failed' if failed else 'done'))
+
 
 @dataclass
 class Built:
@@ -150,6 +182,11 @@ class Built:
     session (0 outside the worker), which WorkerBridge passes with each call."""
     summary: object
     session_serial: int = 0
+
+    def __str__(self):
+        summary = self.summary
+        return (f'built {cells_text(summary.nx, summary.ny, summary.nz, summary.n_cells)} in '
+                f'{summary.build_seconds:.1f} s')
 
 
 @dataclass
@@ -162,10 +199,14 @@ class BuildFailed:
     out_of_memory: bool = False
     build_memory: dict | None = None
 
+    def __str__(self):
+        return f'[error] build failed: {self.message}'
+
 
 @dataclass
 class StudyStarted:
-    pass
+    def __str__(self):
+        return 'study started'
 
 
 @dataclass
@@ -186,6 +227,13 @@ class StudyFinished:
     mode_analysis n_modes (mode snapshots stored)."""
     summary: dict
 
+    def __str__(self):
+        summary = self.summary
+        t_end_text = (f"t_end {float(summary.get('t_end', math.nan)):.6g} s, "
+                      if summary.get('tick_unit', 'step') == 'step' else '')   # time-stepped studies only
+        return (f"study finished ({summary.get('status')}): {tick_count_text(summary)}, "
+                f"{t_end_text}wall {float(summary.get('wall_time', math.nan)):.2f} s")
+
 
 @dataclass
 class StudyFailed:
@@ -197,6 +245,59 @@ class StudyFailed:
     out_of_memory: bool = False
     session_live: bool = False
     build_memory: dict | None = None
+
+    def __str__(self):
+        return f'[error] study failed: {self.message}'
+
+
+_LOST_RUN = '; its results are NaN'   # end of lost_run_text
+_LISTED_LOST_RUNS = 30                # sweep values / runs distinct_errors names per error
+
+
+def lost_run_text(what, item, message) -> str:
+    """Error line of one failed run of a study loop: 'sweep P = 2: <message>; its results are NaN' (what 'sweep P =',
+    item '2'; neither holds ': ', the item no space: distinct_errors reads the line back)."""
+    return f'{what} {item}: {message}{_LOST_RUN}'
+
+
+def distinct_errors(messages) -> list:
+    """The error texts of a run, each different error once: a failed build is told by BuildFailed, by the sweep value
+    or run it cost (lost_run_text) and by StudyFailed, which quote it at their end. The values and runs that one error
+    cost are listed behind it: '<error> (sweep P = 1, 2: the results are NaN)'."""
+    entries = []   # [text, {what: [item, ...]}]
+    for message in messages:
+        text, what, item = str(message), None, None
+        if text.endswith(_LOST_RUN):
+            run, separator, cause = text.removesuffix(_LOST_RUN).partition(': ')
+            if separator:
+                text = cause
+                what, _, item = run.rpartition(' ')
+        entry = next((entry for entry in reversed(entries) if _same_error(text, what is not None, *entry)), None)
+        if entry is None:
+            entry = [text, {}]
+            entries.append(entry)
+        elif not entry[1] and len(text) > len(entry[0]):   # says more, as 'parity sector x: build failed: ...'
+            entry[0] = text.removeprefix('study failed: ')
+        if what is not None:
+            entry[1].setdefault(what, []).append(item)
+    return [text + ''.join(f' ({what} {_items_text(items)}: the results are NaN)' for what, items in lost.items())
+            for text, lost in entries]
+
+
+def _same_error(text, is_lost_run, entry_text, entry_lost) -> bool:
+    """Whether text only quotes the entry of distinct_errors (or the entry it): a lost run joins the runs of another
+    one only with the same words. Case aside: the log of a GUI has 'Build failed'."""
+    text, entry_text = text.casefold(), entry_text.casefold()
+    if not text or not entry_text or text == entry_text:
+        return text == entry_text
+    if is_lost_run:
+        return not entry_lost and text.endswith(entry_text)
+    return text.endswith(entry_text) or entry_text.endswith(text)
+
+
+def _items_text(items) -> str:
+    more = f' ... ({len(items)} in all)' if len(items) > _LISTED_LOST_RUNS else ''
+    return ', '.join(items[:_LISTED_LOST_RUNS]) + more
 
 
 class Cancelled(Exception):
@@ -640,7 +741,7 @@ class _SweepTable:
 
     def fail(self, index, value, failure, ran=True):
         """Record a failed value (_RunFailure; ran: it reached its run, else its build failed); its row follows."""
-        self.emit(LogEvent('error', f'sweep {self.parameter} = {value:g}: {failure.message}; its results are NaN'))
+        self.emit(LogEvent('error', lost_run_text(f'sweep {self.parameter} =', f'{value:g}', failure.message)))
         self.table['failed'].append({'index': index, 'value': value, 'message': failure.message})
         self.last_live = False
         self.out_of_memory = self.out_of_memory or failure.out_of_memory

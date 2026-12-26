@@ -83,7 +83,8 @@ Step-by-step conda setup (separate environment, optional cupy / GPU): `INSTALL.m
   use it.
 - Check the install: `python -m open_sol selftest templates_validate` (CPU), or `python -m open_sol selftest` for the
   quick analytic validation cases (GPU, minutes; `--heavy` the slow ones, `--examples` the analytic examples, `--all`
-  everything: every case, then the examples, each on its own backend).
+  everything: every case, then the examples, each on its own backend). This checks the program itself, not your model:
+  that is `python -m open_sol check MODEL`.
 
 ## Quickstarts
 

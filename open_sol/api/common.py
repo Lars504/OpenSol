@@ -306,12 +306,6 @@ def _issue_record(issue):
             'message': issue.message}
 
 
-def cells_text(nx, ny, nz, n_cells):
-    """'nx x ny = n cells', 3D (nz > 1) 'nx x ny x nz = n cells' (also the CLI's)."""
-    counts = f'{nx} x {ny}' if nz is None or nz <= 1 else f'{nx} x {ny} x {nz}'
-    return f'{counts} = {n_cells:,} cells'
-
-
 def _log_line(start, level, message):
     """log.txt line '[<elapsed s>] [<level>] <message>' (elapsed since start, a perf_counter value)."""
     return f'[{time.perf_counter() - start:.2f}] [{level}] {message}'

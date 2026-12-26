@@ -159,7 +159,8 @@ open_sol sees the GPU (prints True):
 python -c "from open_sol.core.backend import gpu_available; print(gpu_available())"
 ```
 
-The quick analytic self-tests on the GPU (a few minutes):
+The quick analytic self-tests on the GPU (a few minutes; they check the program, not a model of yours: that is
+`python -m open_sol check MODEL`):
 
 ```bash
 python -m open_sol selftest

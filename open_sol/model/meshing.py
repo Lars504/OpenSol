@@ -1739,10 +1739,11 @@ def _element_sizing(sizing_class, faces, kind_text, spec, mesh_spec, parameters,
     if h_min > h_max:
         raise ValueError(f'{label}: h_min {h_min:g} m exceeds the maximum element size {h_max:g} m')
     dimensions = 3 if three_d else 2
-    problem = size_points_problem(mesh_spec.size_points, dimensions)
-    if problem:
-        raise ValueError(f'{label}: {problem}')
-    size_points = quantised_size_points(mesh_spec.size_points, h_min, dimensions)
+    try:
+        size_points = quantised_size_points(size_point_values(mesh_spec.size_points, parameters, dimensions), h_min,
+                                            dimensions)
+    except ValueError as exc:
+        raise ValueError(f'{label}: {exc}') from exc
     pml_widths = {face: int(sides.get(face, 0)) * float(h_max) for face in faces}
     for axis in mirror_axes:
         if pml_widths[f'{axis}_lo'] != pml_widths[f'{axis}_hi']:
@@ -1874,22 +1875,30 @@ def _edge_sizes(spec, entity_sizes, shapes, h_max) -> dict:
     return sizes
 
 
-def size_points_problem(entries, dimensions=2) -> str:
-    """'' when MeshSpec.size_points is a list of [x, y, h] (dimensions 3: [x, y, z, h]) finite numbers with h > 0, else
-    the first problem."""
+def size_point_values(entries, parameters, dimensions=2) -> list:
+    """MeshSpec.size_points, each value a number or a parameter expression, as lists of floats [x, y, h] (dimensions 3:
+    [x, y, z, h]) with h > 0; ValueError naming the first bad entry."""
     text = '[x, y, h]' if dimensions == 2 else '[x, y, z, h]'
     if not isinstance(entries, list):
-        return f'size_points must be a list of {text} entries, got {type(entries).__name__}'
+        raise ValueError(f'size_points must be a list of {text} entries, got {type(entries).__name__}')
+    rows = []
     for index, entry in enumerate(entries):
-        numbers = (isinstance(entry, (list, tuple)) and len(entry) == dimensions + 1
-                   and all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in entry))
-        if not numbers or not all(math.isfinite(value) for value in entry) or not entry[-1] > 0:
-            return f'size_points[{index}] must be {text} numbers in m with h > 0, got {entry!r}'
-    return ''
+        if not isinstance(entry, (list, tuple)) or len(entry) != dimensions + 1:
+            raise ValueError(f'size_points[{index}] must be {text} in m (numbers or expressions of the parameters), '
+                             f'got {entry!r}')
+        try:   # adaptive refinement writes thousands of plain floats: these skip evaluate_scalar
+            row = [value if type(value) is float and math.isfinite(value) else evaluate_scalar(value, parameters)
+                   for value in entry]
+        except ValueError as exc:   # ExpressionError
+            raise ValueError(f'size_points[{index}] = {entry!r}: {exc}') from exc
+        if not row[-1] > 0.0:
+            raise ValueError(f'size_points[{index}] = {entry!r}: the size h must be > 0, got {row[-1]:g}')
+        rows.append(row)
+    return rows
 
 
 def quantised_size_points(entries, h_min, dimensions=2) -> np.ndarray:
-    """Float64 (n, dimensions + 1) [x, y(, z), h] of valid size_points entries, h rounded down to SIZE_POINT_STEPS per
+    """Float64 (n, dimensions + 1) [x, y(, z), h] of size_point_values rows, h rounded down to SIZE_POINT_STEPS per
     octave and floored at h_min."""
     points = np.asarray(entries, dtype=np.float64).reshape(-1, dimensions + 1).copy()
     if len(points):

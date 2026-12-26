@@ -49,11 +49,9 @@ _MODEL_WORDS = frozenset(('template', 'templates', 'example', 'examples'))   # e
 _KIND_WORDS = {'physics type': 'physics', 'feature': 'feature', 'feature of every physics type': 'feature',
                'coupling type': 'coupling', 'study type': 'study'}
 _NAME_WEIGHT, _LABEL_WEIGHT, _FIRST_SENTENCE_WEIGHT, _OWNER_WEIGHT, _TEXT_WEIGHT = 5.0, 4.0, 2.5, 1.5, 1.2
-_ABBREVIATIONS = ('al cf eq incl resp Ref Appl Chem Conf Electron Eng Int Lett Mater Nat Opt Phys Pol Proc Rep Rev Sci '
-                  'Ser Soc Struct Syst Technol Vac Vib').split()
 # white space after a full stop or semicolon, not after one of an abbreviation; the dot of 'Results.load' has none
-_SENTENCE_END = re.compile(r'(?<=[a-z0-9)\]]{2}[.;])' + ''.join(rf'(?<!\b{word}\.)' for word in _ABBREVIATIONS)
-                           + r'\s+(?=\S)')
+_SENTENCE_END = re.compile(r'(?<=[a-z0-9)\]]{2}[.;])' + ''.join(
+    rf'(?<!\b{word}\.)' for word in reference_text.ABBREVIATIONS) + r'\s+(?=\S)')
 _BLANKED = str.maketrans({code: ' ' for code in range(128) if not chr(code).isalnum()})   # texts are ASCII
 _JOINED = {code: blank for code, blank in _BLANKED.items() if code != ord('-')} | {ord('-'): None}
 _NOTE_PART = re.compile(   # 'run(spec', 'Results.field(name', 'check MODEL.json [', 'build {nx', 'sweep null or'
@@ -116,7 +114,7 @@ def _add_model_entries(found, reference):
     spec, mesh_params = reference['spec'], {param['name'] for param in reference['mesh']['params']}
     for item in spec['dataclasses']:
         lines = [f"#### `{item['name']}` - {item['where']}", '',
-                 *(reference_text._spec_field_line(entry) for entry in item['fields'])]
+                 *(line for entry in item['fields'] for line in reference_text._spec_field_lines(entry))]
         found.append(Entry(f"spec.{item['name']}", 'part of the model file', item['name'], item['where'],
                            'Fields: ' + ', '.join(entry['name'] for entry in item['fields']) + '.', lines=lines,
                            data=item))
@@ -124,7 +122,7 @@ def _add_model_entries(found, reference):
             if item['name'] == 'MeshSpec' and entry['name'] in mesh_params:   # documented as mesh.<name>
                 continue
             found.append(Entry(f"spec.{item['name']}.{entry['name']}", 'field of the model file', entry['name'], '',
-                               entry['help'], item['name'], [reference_text._spec_field_line(entry)], entry,
+                               entry['help'], item['name'], reference_text._spec_field_lines(entry), entry,
                                (f"{item['name'].removesuffix('Spec')}.{entry['name']}",)))   # study.sweep
     expressions = reference['expressions']
     for item in expressions['functions']:

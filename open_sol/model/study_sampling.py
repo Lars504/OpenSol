@@ -10,7 +10,7 @@ from .schema import refusal_issue, resolve_values
 from .study import (LogEvent, Progress, StudyFailed, _append_derived_row, _build_and_run, _build_takes_every_value,
                     _clamped_fraction, _collect_baseline, _drop_live_results, _emit_study_failed, _fail_sweep_setup,
                     _parity_sectors_requested, _record_failure, _reusable_parameters, _seed_warm_start,
-                    _warm_start_state, parameter_set_spec, run_clock, summed_runs)
+                    _warm_start_state, lost_run_text, parameter_set_spec, run_clock, summed_runs)
 
 _STAGE = 'Parameter study'
 _TIME_CHECKED_RUNS = 20   # runs whose time check enters the summary (one merged item per run and phase)
@@ -148,7 +148,7 @@ class _ParameterStudy:
         self._append(index, _COMPLETED if converged else _NOT_CONVERGED, message, summary['derived'])
 
     def _failed(self, index, failure):
-        self.emit(LogEvent('error', f'parameter study, run {index + 1}: {failure.message}; its results are NaN'))
+        self.emit(LogEvent('error', lost_run_text('parameter study, run', index + 1, failure.message)))
         self.last_live, self.reused_session = False, None   # a failed run's state is not rerun
         self.failure = self.failure or failure
         self.out_of_memory = self.out_of_memory or failure.out_of_memory
