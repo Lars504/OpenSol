@@ -16,7 +16,7 @@ from .definition_quantum import (BACKWARD_POWER_PARAM, CAVITY_DRIVE_FEATURE, FEE
                                  MECHANICAL_BATH_FEATURE, MODE_SPLITTING_PARAM, OPTICAL_MODE_PARAM,
                                  QUANTUM_READOUT_FEATURE, SCATTERING_COLUMNS, SCATTERING_SERIES, SCATTERING_WAVE_SERIES,
                                  SIDEBAND_SERIES, SIDEBAND_SPECTRUM_FEATURE, TRANSDUCER_FEATURE, WAVE_SENSES,
-                                 bath_modes, hz_to_rad, mode_series_name, rad_to_hz)
+                                 add_power_split, bath_modes, hz_to_rad, mode_series_name, rad_to_hz)
 from .schema import Issue, feature_path
 from .study import LogEvent
 
@@ -168,7 +168,7 @@ def solve_scattering_drive(run, record, optical, couplings, detunings_of) -> Non
     """The cavity drive stage for light that `couplings` (scattering_couplings) turn around: fills the 'xy' result, the
     SCATTERING_COLUMNS of the baths, run.drive and the summary 'drive'. detunings_of(waves) -> detunings [rad/s], the
     main one first."""
-    from .quantum_seam import ScatteringDriveData, scattering
+    from .quantum_seam import ScatteringDriveData, power_split, scattering
     label, values = f"{CAVITY_DRIVE_FEATURE} '{record.feature}'", record.values
     problems = scattering_drive_problems(values)
     others = [other for kind in _ONE_RESONANCE_FEATURES for other in run.records_of(kind)]
@@ -240,10 +240,13 @@ def solve_scattering_drive(run, record, optical, couplings, detunings_of) -> Non
         'modes': [{'physics': wave.physics, 'mode': wave.mode, 'wave': _sense(wave),
                    'optical_damping': rad_to_hz(numbers['optical_damping'][0, column]),
                    'occupation': float(numbers['occupation'][0, column])} for column, wave in enumerate(waves)]}
+    powers = add_power_split(record.result, run.summary['drive'], *power_split(
+        optical, numbers['photon_number'] + numbers['photon_number_backward'], optical.omega + detunings,
+        drive.power + drive.backward_power), order)
     run.emit(LogEvent('info', f"{record.physics}: {label}: resonance {optical.mode}, kappa / 2 pi = "
                               f'{rad_to_hz(optical.kappa):.4g} Hz, P = {drive.power:.4g} W (threshold {threshold:.4g} '
                               f"W) at Delta / 2 pi = {rad_to_hz(detunings[0]):.4g} Hz: n_cav = "
-                              f"{numbers['photon_number'][0]:.4g}"
+                              f"{numbers['photon_number'][0]:.4g}, {powers}"
                               + ''.join(f'; {_wave_text(wave)}: optical damping '
                                         f"{rad_to_hz(numbers['optical_damping'][0, column]):.4g} Hz, n = "
                                         f"{numbers['occupation'][0, column]:.4g}"

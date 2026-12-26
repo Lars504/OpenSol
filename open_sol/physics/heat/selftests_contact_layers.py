@@ -38,6 +38,8 @@ CAPACITIES = (1e6, 5e5)            # rho cp [J/(m^3 K)]
 DECAY_CELLS = (40, 60)             # of 50 um: (beta h)^2 / 12 ~ 2e-4 of the rate
 DECAY_STEP, DECAY_STEPS = 0.5, 12  # s
 DECAY_TOLERANCE = 1e-3
+PHONON_COEFFICIENT = 100.0         # W/(m^2 K^4)
+PHONON_ENDS = (2.0, 0.1)           # K, T0 = the cold one: T_in^4 >> T_out^4, far from 4 A_K T^3
 MULTIGRID_SHAPE = (72, 64)         # above pcg.MULTIGRID_MIN_UNKNOWNS: the hierarchy is built, not a Jacobi bind
 STAIRCASE_TOLERANCE = 0.03         # the smoothed outline length is good to ~2 %
 
@@ -51,12 +53,24 @@ def _series_flux(resistance, slope=0.0):
     return 2.0 * (HOT - COLD) / (b + math.sqrt(b * b + 4.0 * a * (HOT - COLD)))
 
 
+def _phonon_flux():
+    """q between PHONON_ENDS through L1 / k1, the flux A_K (T_in^4 - T_out^4) and L2 / k2, by bisection."""
+    r1, r2 = (length / conductivity for length, conductivity in zip(LENGTHS, CONDUCTIVITIES))
+    hot, cold = PHONON_ENDS
+    low, high = 0.0, (hot - cold) / (r1 + r2)
+    for _ in range(100):
+        flux = 0.5 * (low + high)
+        over = PHONON_COEFFICIENT * ((hot - flux * r1) ** 4 - (cold + flux * r2) ** 4) < flux
+        low, high = (low, flux) if over else (flux, high)
+    return 0.5 * (low + high)
+
+
 def _law_text(coefficient=RESISTANCE):
     return f'{coefficient!r}*(1 + {SLOPE!r}*(T - {COLD!r}))'
 
 
 # ---- heat_contact_layer_slabs: the feature on every mesh kind ----
-def _slab_spec(kind, params, geometry=None, defaults=None) -> ModelSpec:
+def _slab_spec(kind, params, geometry=None, defaults=None, ends=(HOT, COLD)) -> ModelSpec:
     """slab_a (0 < x < L1, k1) on slab_b (k2) with a contact_layer of `params` on slab_a's outline, ends held; kind
     'box_2d' / 'box_3d' (tensor meshes) or an element mesh kind; geometry replaces slab_a."""
     three_d = kind in ('box_3d', TETRAHEDRON_MESH)
@@ -74,7 +88,8 @@ def _slab_spec(kind, params, geometry=None, defaults=None) -> ModelSpec:
     meshes = (_tetrahedra_mesh(CELL) if kind == TETRAHEDRON_MESH
               else [MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=CELL)] if kind == TRIANGLE_MESH
               else [MeshSpec(name='boxes', mode='uniform', dx=CELL)])
-    settings = {'T0': COLD} if tensor else {'T0': COLD, 'discretization': 'linear'}
+    hot, cold = ends
+    settings = {'T0': cold} if tensor else {'T0': cold, 'discretization': 'linear'}
     spec = ModelSpec(
         title=f'Self-test: two slabs across a contact layer ({kind})',
         domain=DomainSpec(**size),
@@ -82,8 +97,8 @@ def _slab_spec(kind, params, geometry=None, defaults=None) -> ModelSpec:
         materials=[MaterialSpec(f'material_{name}', properties={'k': conductivity}, selection=[f'slab_{name}'])
                    for name, conductivity in zip('ab', CONDUCTIVITIES)],
         physics=[PhysicsSpec(PHYSICS_NAME, HEAT_TYPE_NAME, settings=settings, features=[
-            FeatureSpec('hot_end', 'temperature', ['x_lo'], {'temperature': HOT}),
-            FeatureSpec('cold_end', 'temperature', ['x_hi'], {'temperature': COLD}),
+            FeatureSpec('hot_end', 'temperature', ['x_lo'], {'temperature': hot}),
+            FeatureSpec('cold_end', 'temperature', ['x_hi'], {'temperature': cold}),
             FeatureSpec('contact', 'contact_layer', ['slab_a'], params)])],
         meshes=meshes,
         derived_values=[DerivedValueSpec('flow', 'heat_contact_heat_flow', operation='expression'),
@@ -95,18 +110,23 @@ def _slab_spec(kind, params, geometry=None, defaults=None) -> ModelSpec:
 
 _CONSTANT = {'specify': 'contact_resistance', 'R_c': RESISTANCE}
 _FOLLOWING = {'specify': 'contact_resistance', 'R_c': _law_text()}
+_PHONONS = {'specify': 'phonon_radiation', 'A_K': PHONON_COEFFICIENT}
 _FILM = {'specify': 'film', 'thickness': 1e-5, 'k_film': f'1e-5/({_law_text()})'}
 _SLAB_RUNS = {'box_2d': ('box_2d', _CONSTANT), 'box_2d_of_T': ('box_2d', _FOLLOWING), 'box_3d_film': ('box_3d', _FILM),
-              'triangles_of_T': (TRIANGLE_MESH, _FOLLOWING), 'tetrahedra_of_T': (TETRAHEDRON_MESH, _FOLLOWING)}
+              'triangles_of_T': (TRIANGLE_MESH, _FOLLOWING), 'tetrahedra_of_T': (TETRAHEDRON_MESH, _FOLLOWING),
+              'box_2d_phonons': ('box_2d', _PHONONS), 'triangles_phonons': (TRIANGLE_MESH, _PHONONS)}
 
 
 def _check_slabs(results_by_name):
-    """Heat flow and temperature jump of every run against the series resistance / the quadratic root."""
+    """Heat flow and temperature jump of every run against the series resistance, the quadratic root or the root of the
+    T^4 balance."""
     checks = SubChecks()
     for run, (kind, params) in _SLAB_RUNS.items():
-        flux = _series_flux(RESISTANCE, 0.0 if params is _CONSTANT else SLOPE)
+        hot, cold = PHONON_ENDS if params is _PHONONS else (HOT, COLD)
+        flux = (_phonon_flux() if params is _PHONONS
+                else _series_flux(RESISTANCE, 0.0 if params is _CONSTANT else SLOPE))
         area = HEIGHT * (DEPTH if kind in ('box_3d', TETRAHEDRON_MESH) else 1.0)
-        jump = HOT - COLD - flux * sum(length / k for length, k in zip(LENGTHS, CONDUCTIVITIES))
+        jump = hot - cold - flux * sum(length / k for length, k in zip(LENGTHS, CONDUCTIVITIES))
         derived = results_by_name[run].summary()['derived']
         checks.add_relative(f'{run}_flow', derived['flow'], flux * area, MODEL_TOLERANCE)
         checks.add_relative(f'{run}_jump', derived['jump'], jump, MODEL_TOLERANCE)
@@ -259,7 +279,10 @@ def _transient_slabs(time_step):
 
 def _check_decay(_results):
     """The implicit-Euler ratio of the slowest mode over the last step -> its rate (ratio = 1 / (1 + rate dt) exactly);
-    long steps with R(T) lagged at the step start reach the steady closed form."""
+    long steps with R(T) lagged at the step start reach the steady closed form; phonon radiation across the layer keeps
+    the heat content."""
+    from ...core.backend import to_host
+    from .contact_layers import PhononRadiationLaw
     checks = SubChecks()
     heat, mask, centres = _transient_slabs(DECAY_STEP)
     heat.add_contact_layer([mask], 1.0 / RESISTANCE)
@@ -285,6 +308,18 @@ def _check_decay(_results):
         heat.step(step * 1e4, 1e4)
     checks.add_relative('lagged_law_limit', heat.contact_layer_totals(handle)[0],
                         _series_flux(RESISTANCE, SLOPE) * HEIGHT, MODEL_TOLERANCE)
+
+    heat, mask, _ = _transient_slabs(1.0)   # insulated, phonon radiation: h lags, the heat content does not change
+    heat.add_contact_layer([mask], PhononRadiationLaw(1e-6, 'self-test law'))
+    heat.set_initial_temperature(np.ones_like(mask), np.where(mask, HOT, COLD))
+    content = np.where(mask, *CAPACITIES) * to_host(heat.system.cell_area)
+    stored, steps = (HOT - COLD) * np.sum(content[mask]), []
+    for step in range(4):
+        heat.step(step, 1.0)
+        steps.append(np.sum(content * heat.system.unknown2d))
+    warmed = np.sum(np.where(mask, 0.0, content * heat.system.unknown2d))
+    checks.add_bound('phonons_cross', warmed, 0.1 * stored, at_least=True)
+    checks.add_error('phonon_heat_content', max(abs(value / stored - 1.0) for value in steps), MODEL_TOLERANCE)
     return checks.result()
 
 
@@ -369,7 +404,7 @@ def _check_refusals(_results):
     from ...core.metric import Coordinates
     from ...model.schema import get_registry
     from ...model.validate import validate
-    from .contact_layers import ContactLaw
+    from .contact_layers import ContactLaw, PhononRadiationLaw
     from .definition_contact_layers import staircase_factor
     checks = SubChecks()
     shape = (6, 6)
@@ -397,6 +432,13 @@ def _check_refusals(_results):
         half[:, :4] = True
         heat.add_contact_layer([half], 1.0)
 
+    def drained():   # more heat drawn out of the block than radiates into it: no steady state with T > 0
+        heat = _heat(cells, (1.0, 1.0))
+        _hold(heat, {'x_lo': COLD})
+        heat.add_contact_layer([first], PhononRadiationLaw(1e-12, 'drained'))
+        heat.add_heat_source(first, -1.0)
+        heat.step(0.0, math.inf)
+
     def ring_order():
         _heat(cells, (1.0, 1.0), axisymmetric=True, azimuthal_order=1).add_contact_layer([first], _following_law())
 
@@ -409,6 +451,7 @@ def _check_refusals(_results):
     checks.add_raises('wrap_seam', seam, NotImplementedError)
     checks.add_raises('law_at_an_order', ring_order)
     vanishing = ContactLaw(lambda temperature: temperature - COLD, 'zero at T0')
+    checks.add_raises('phonons_without_steady_state', drained, RuntimeError)
     checks.add_raises('law_leaves_range', lambda: assembled(h=vanishing), RuntimeError)
 
     uneven = [_geometric_widths(1.0, 40, 1.05), _geometric_widths(1.0, 30, 0.95)]
@@ -445,9 +488,12 @@ CONTACT_LAYER_SELFTEST_CASES = (
                      f'{HOT:g} and {COLD:g} K) across a contact_layer: R = {RESISTANCE:g} m^2 K/W constant (boxes 2D: '
                      f'q = dT / (L1 / k1 + R + L2 / k2)) and R (1 + {SLOPE:g} (T - {COLD:g})) of the mean interface '
                      'temperature (boxes 2D, as a film k(T) in 3D, linear triangles and tetrahedra), where q is the '
-                     'root of a quadratic. Heat flow and jump are exact on every mesh; the fixed point stops at 1e-7 '
+                     f'root of a quadratic; phonon radiation A_K = {PHONON_COEFFICIENT:g} W/(m^2 K^4) between ends at '
+                     f'{PHONON_ENDS[0]:g} and {PHONON_ENDS[1]:g} K (boxes, triangles) against the root of its T^4 '
+                     'balance. Heat flow and jump are exact on every mesh; the fixed point stops at 1e-7 '
                      f'of T. Tolerance {MODEL_TOLERANCE:g} (relative).'),
-        specs=lambda: {run: _slab_spec(*settings) for run, settings in _SLAB_RUNS.items()}, check=_check_slabs),
+        specs=lambda: {run: _slab_spec(*settings, ends=PHONON_ENDS if settings[1] is _PHONONS else (HOT, COLD))
+                       for run, settings in _SLAB_RUNS.items()}, check=_check_slabs),
     SelfTestCase(
         name='heat_contact_layer_volumes', label='Heat: contact layers on uneven and curvilinear box cells',
         description=('Scripted steady HeatPhysics on the cpu: the two slabs along x (2D) and z (3D) on geometrically '
@@ -462,6 +508,7 @@ CONTACT_LAYER_SELFTEST_CASES = (
                      'two steps gives its rate exactly for any step, against the root of 1 / (k1 b1 tan b1 L1) + 1 / '
                      f'(k2 b2 tan b2 L2) = R (tolerance {DECAY_TOLERANCE:g}, second order in the cell). Long steps '
                      'with held ends and R(T) taken at the step start end at the steady closed form ('
+                     f'{MODEL_TOLERANCE:g}). Phonon radiation across the insulated pair keeps the heat content ('
                      f'{MODEL_TOLERANCE:g}).'),
         specs=no_runs, check=_check_decay),
     SelfTestCase(
@@ -476,8 +523,8 @@ CONTACT_LAYER_SELFTEST_CASES = (
         name='heat_contact_layer_refusals', label='Heat: refused contact layers',
         description=('No model run: errors of R <= 0 and R = 0, a selection without an interface or beside k = 0, two '
                      'layers on one face, k_xy, the seam of an angle wrap, R(T) at an azimuthal order or leaving '
-                     'R > 0; the staircase factor of a box (1) and a disc (4 / pi within '
-                     f'{STAIRCASE_TOLERANCE:g}); the validation errors of a circle, of R(t), of R(T0) = 0 and of '
-                     'conformal_boundaries on box grids, and none on clean models.'),
+                     'R > 0, a block that phonon radiation cannot keep above 0 K; the staircase factor of a box (1) '
+                     f'and a disc (4 / pi within {STAIRCASE_TOLERANCE:g}); the validation errors of a circle, of R(t), '
+                     'of R(T0) = 0 and of conformal_boundaries on box grids, and none on clean models.'),
         specs=no_runs, check=_check_refusals),
 )

@@ -9,7 +9,12 @@ the flux q = Q / A is continuous and T jumps by q R across the face: T_l* = T_l 
 
 R(T) is evaluated per face at the mean interface temperature T_m = (T_l* + T_u*) / 2. Steady solves iterate T_m to a
 fixed point (Anderson mixing; every round is a symmetric linear solve, which a Newton matrix with dR/dT would not be),
-transient steps take R at the temperatures of the step's start (first order in the step, as k(T))."""
+transient steps take R at the temperatures of the step's start (first order in the step, as k(T)).
+
+Phonon radiation q = A_K (T_l*^4 - T_u*^4) is a layer of h = A_K (T_l*^2 + T_u*^2)(T_l* + T_u*), exact at the solution
+and 4 A_K T^3 at one temperature. h needs both face temperatures. At a given flux and a cold far side a round maps ln h
+to const - 3 ln h: it diverges alone, but it is linear in ln h, where Anderson mixing extrapolates it exactly. So with
+such a layer the steady rounds mix ln h of every face, not the temperatures."""
 import copy
 import math
 
@@ -22,12 +27,16 @@ from .surface_radiation import AndersonMixer
 
 # largest relative change of an interface temperature between two rounds of a steady solve with R(T)
 CONTACT_TOLERANCE = 1e-7
+LOG_STEP_LIMIT = 7.0      # largest change of ln h of a face per round of a T^4 law (a factor of 1000)
+TEMPERATURE_FLOOR = 1e-3  # x the largest interface temperature: what such a round takes for a solved T <= 0
 
 
 class ContactLaw:
     """Conductance h(T) [W/(m^2 K)] of a contact layer whose resistance follows the interface temperature:
     conductance(T) takes and returns float64 numpy arrays; `label` names the layer in the error of a value that is not
-    finite and > 0."""
+    finite and > 0. The law is called with the entries `points` makes of the temperatures on both faces."""
+
+    logarithmic = False   # the steady fixed point mixes ln h (InterfaceTemperatures.evaluate)
 
     def __init__(self, conductance, label):
         self._conductance = conductance
@@ -49,22 +58,94 @@ class ContactLaw:
                                f'{temperature.max():.6g} K): check the expression in that range')
         return values
 
+    @staticmethod
+    def points(first, second) -> np.ndarray:
+        """The temperatures h depends on, from those on the two sides of each face: their mean."""
+        return 0.5 * (first + second)
+
+
+class PhononRadiationLaw(ContactLaw):
+    """h = A (T_1^2 + T_2^2)(T_1 + T_2) of the flux A (T_1^4 - T_2^4), A [W/(m^2 K^4)] > 0 (module header); called with
+    the temperatures of one side, then of the other."""
+
+    logarithmic = True
+
+    def __init__(self, coefficient, label):
+        self.coefficient = float(coefficient)
+        self.label = str(label)
+        if not (math.isfinite(self.coefficient) and self.coefficient > 0.0):
+            raise ValueError(f'{self.label}: the phonon radiation coefficient must be finite and > 0, got '
+                             f'{coefficient!r}')
+
+    def __call__(self, temperature) -> np.ndarray:
+        first, second = np.split(np.asarray(temperature, dtype=np.float64), 2)
+        coldest = min(first.min(), second.min())
+        if not coldest > 0.0:
+            raise RuntimeError(f'{self.label}: an interface temperature reached {coldest:.4g} K, but heat carried by '
+                               'phonons goes with T^4 and needs T > 0: start from a T0 near the final temperatures, '
+                               'shorten the time step, or draw less heat')
+        return self.coefficient * (first * first + second * second) * (first + second)
+
+    @staticmethod
+    def points(first, second) -> np.ndarray:
+        return np.concatenate([first, second])
+
 
 class InterfaceTemperatures:
-    """The interface temperatures the laws of one physics were last evaluated at, and the Anderson history of the
-    steady fixed point (one vector over every layer with a law: they interact through the solve)."""
+    """The interface temperatures the laws of one physics were last evaluated at (with a logarithmic law: the ln h
+    used), and the Anderson history of the steady fixed point (one vector over every layer with a law: they interact
+    through the solve)."""
 
     def __init__(self):
         self.point = None
+        self.coldest = math.inf   # lowest temperature a T^4 law saw last (<= 0: that solve is no solution)
         self._mixer = AndersonMixer()
 
-    def change(self, temperature) -> float:
-        """Largest change since the last evaluation over the largest temperature (inf before one)."""
+    def evaluate(self, laws, temperatures, keep_settled, accelerate) -> tuple:
+        """(largest change of an interface temperature since the last evaluation over the largest temperature, inf
+        before one; the new conductances per layer). temperatures: ContactLaw.points of each layer in the present
+        solution. accelerate: at the Anderson point (rounds after the first of a steady solve; keep_settled False starts
+        a new history). keep_settled: (change, None) where the change is <= CONTACT_TOLERANCE."""
+        if any(law.logarithmic for law in laws):
+            return self._evaluate_logarithmic(laws, temperatures, keep_settled, accelerate)
+        temperature = np.concatenate(temperatures)
+        change = self._change(temperature)
+        if keep_settled and change <= CONTACT_TOLERANCE:
+            return change, None
+        point = self._advance(temperature, accelerate and keep_settled)
+        return change, [law(part) for law, part in zip(laws, _split_like(point, temperatures))]
+
+    def _evaluate_logarithmic(self, laws, temperatures, keep_settled, accelerate) -> tuple:
+        """`evaluate` on ln h per face (module header). A relative change of h counts as a quarter of it in the warmer
+        temperature of the face; a round whose solve left T <= 0 goes on from a small T > 0."""
+        rounds = keep_settled and self.point is not None
+        self.coldest = min(float(own.min()) for own in temperatures)
+        if rounds and self.coldest <= 0.0:
+            floor = TEMPERATURE_FLOOR * max(float(np.abs(own).max()) for own in temperatures)
+            temperatures = [np.where(own > 0.0, own, floor) for own in temperatures]
+        found = [law(own) for law, own in zip(laws, temperatures)]
+        image, change = np.log(np.concatenate(found)), math.inf
+        if self.point is not None and self.coldest > 0.0:   # else never settled
+            warmer = np.concatenate([own.reshape(-1, conductance.size).max(axis=0)
+                                     for own, conductance in zip(temperatures, found)])
+            change = float(np.max(0.25 * np.abs(image - self.point) * warmer) / np.max(warmer))
+        if keep_settled and change <= CONTACT_TOLERANCE:
+            return change, None
+        if accelerate and rounds:
+            mixed = self._mixer.update(self.point, image, positive=False)
+            self.point = np.clip(mixed, self.point - LOG_STEP_LIMIT, self.point + LOG_STEP_LIMIT)
+            found = _split_like(np.exp(self.point), found)
+        else:
+            self._mixer.reset()
+            self.point = image
+        return change, found
+
+    def _change(self, temperature) -> float:
         if self.point is None:
             return math.inf
         return float(np.max(np.abs(temperature - self.point)) / max(float(np.max(np.abs(temperature))), 1e-300))
 
-    def advance(self, temperature, accelerate) -> np.ndarray:
+    def _advance(self, temperature, accelerate) -> np.ndarray:
         """The next evaluation point from the temperatures the solve at the last point gave: these themselves, or
         (accelerate) their Anderson extrapolation; accelerate False starts a new history."""
         if not accelerate:
@@ -75,6 +156,11 @@ class InterfaceTemperatures:
         return self.point
 
 
+def _split_like(vector, parts) -> list:
+    """`vector` cut into pieces of the sizes of `parts`."""
+    return np.split(vector, np.cumsum([part.size for part in parts])[:-1])
+
+
 def contact_stream(name) -> IterationStream:
     """core.iteration_log stream of the steady R(T) rounds of heat physics `name`."""
     return IterationStream(f'{name}/contact', name, 'settling the temperature-dependent contact resistance',
@@ -83,8 +169,14 @@ def contact_stream(name) -> IterationStream:
                            tolerance=CONTACT_TOLERANCE, solve_label='steady solve')
 
 
-def contact_unconverged(name, iterations) -> str:
-    """The runtime warning of a steady R(T) loop that did not settle in `iterations` solves."""
+def contact_unconverged(name, iterations, interface) -> str:
+    """The runtime warning of a steady R(T) loop that did not settle in `iterations` solves; RuntimeError where a T^4
+    law (InterfaceTemperatures `interface`) was left with a temperature <= 0."""
+    if interface.coldest <= 0.0:
+        raise RuntimeError(f"heat '{name}': no steady state found in {iterations} solves: a temperature at a contact "
+                           f'layer comes out as {interface.coldest:.4g} K. More heat is drawn out of the colder part '
+                           'than can reach it (a phonon radiation contact carries at most A_K T^4 of its warm side): '
+                           'draw less heat, or raise A_K')
     return (f"heat '{name}': the temperature-dependent contact resistance did not settle in {iterations} solves "
             f'(largest relative change of an interface temperature above {CONTACT_TOLERANCE:g}); the last solve is '
             'kept')
@@ -244,8 +336,18 @@ class ContactDiffusionSystem(DiffusionSystem):
         return bool(self._contact_layers)
 
     @property
+    def interface_temperatures(self) -> InterfaceTemperatures:
+        return self._interface
+
+    @property
     def contacts_follow_temperature(self) -> bool:
         return any(layer.follows_temperature for layer in self._contact_layers)
+
+    def contacts_radiate_at(self, reference) -> bool:
+        """Whether every phonon radiation layer has both faces at `reference` [K], where h = 4 A_K T^3 is the slope of
+        its flux (True without such a layer)."""
+        return all(np.allclose(self._interface_points(layer, reference), reference, rtol=1e-6)
+                   for layer in self._contact_layers if layer.follows_temperature and layer.h.logarithmic)
 
     # --- assembly ---------------------------------------------------------------
     def _fused_pattern(self) -> bool:
@@ -286,7 +388,7 @@ class ContactDiffusionSystem(DiffusionSystem):
                 self._measure(layer)
             series = self._set_half_cells(layer, coefficients)
             if layer.pending:
-                h = (layer.h(self._interface_mean(layer, reference)) if layer.follows_temperature
+                h = (layer.h(self._interface_points(layer, reference)) if layer.follows_temperature
                      else np.full(layer.count, float(layer.h)))
                 layer.resistance, layer.pending = 1.0 / h, False
             scale = np.where(layer.conducting, series / (layer.r_lower + layer.r_upper + layer.resistance), 1.0)
@@ -356,21 +458,28 @@ class ContactDiffusionSystem(DiffusionSystem):
             mean = mean + 0.5 * flux * (layer.r_upper - layer.r_lower)
         return reference + mean
 
+    def _interface_points(self, layer, reference) -> np.ndarray:
+        """The temperatures [K] the layer's law depends on (ContactLaw.points): T_m, or T_l* and T_u*."""
+        if not layer.h.logarithmic:
+            return self._interface_mean(layer, reference)
+        lower, upper, flux = self._face_flux(layer)
+        if flux is not None:
+            lower, upper = lower - flux * layer.r_lower, upper + flux * layer.r_upper
+        return layer.h.points(reference + lower, reference + upper)
+
     def update_contacts(self, reference, keep_settled=False, accelerate=False) -> float:
         """Re-evaluate every law at the interface temperatures of the current unknown (accelerate: at their Anderson
         point, rounds after the first of a steady solve); marks the operator dirty where R changed. Returns the largest
         relative change since the last evaluation; keep_settled: nothing written at a change <= CONTACT_TOLERANCE, so
         the operator stays the solved one."""
         layers = [layer for layer in self._contact_layers if layer.follows_temperature]
-        temperature = np.concatenate([self._interface_mean(layer, reference) for layer in layers])
-        change = self._interface.change(temperature)
-        if keep_settled and change <= CONTACT_TOLERANCE:
+        change, conductances = self._interface.evaluate(
+            [layer.h for layer in layers], [self._interface_points(layer, reference) for layer in layers],
+            keep_settled, accelerate)
+        if conductances is None:
             return change
-        point = self._interface.advance(temperature, accelerate and keep_settled)
-        start = 0
-        for layer in layers:
-            resistance = 1.0 / layer.h(point[start:start + layer.count])
-            start += layer.count
+        for layer, conductance in zip(layers, conductances):
+            resistance = 1.0 / conductance
             if layer.pending or not np.array_equal(resistance, layer.resistance):
                 layer.resistance, layer.pending = resistance, False
                 self.mark_coefficients_changed()

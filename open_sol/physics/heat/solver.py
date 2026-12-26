@@ -340,7 +340,7 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
             if iterations > 1 and radiating and not change <= RADIATION_TOLERANCE:
                 self.runtime_warnings.append(radiation_unconverged(self.name, iterations, 'cells'))
             if iterations > 1 and contact_loop and not contact_change <= CONTACT_TOLERANCE:
-                self.runtime_warnings.append(contact_unconverged(self.name, iterations))
+                self.runtime_warnings.append(contact_unconverged(self.name, iterations, system.interface_temperatures))
         _rise_to_temperature(system.unknown2d, self.T0, self._T_window)
         self._extend_into_pml()
 
@@ -634,7 +634,7 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
 
     def add_contact_layer(self, masks, h) -> int:
         """Contact layer of conductance h [W/(m^2 K)] (k_film / d or 1 / R_c: a number > 0, or a contact_layers.
-        ContactLaw h(T) at the mean interface temperature) on the cell faces of the outlines of `masks` (full-grid
+        ContactLaw h(T) at the interface temperatures) on the cell faces of the outlines of `masks` (full-grid
         bool arrays, one per object): heat (T_l - T_u) A / (r_l + 1 / h + r_u) per face, counted > 0 out of the first
         mask holding exactly one of its two cells. Returns the handle of the methods below. ValueError for no face, a
         face another layer has, and (at assembly) no face between two conducting cells."""

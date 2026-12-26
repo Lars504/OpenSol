@@ -540,7 +540,8 @@ def _sinkhorn(exchange, areas, label) -> np.ndarray:
 
 class AndersonMixer:
     """Anderson(depth) acceleration of a fixed point x = g(x) on the patch temperatures: update(x, g(x)) returns the
-    next point (plain g(x) at the first call, after a reset or when the extrapolation leaves T > 0)."""
+    next point (plain g(x) at the first call, after a reset or when the extrapolation leaves T > 0; positive False: x is
+    any real vector)."""
 
     def __init__(self, depth=ANDERSON_DEPTH):
         self.depth = int(depth)
@@ -550,7 +551,7 @@ class AndersonMixer:
         self._residuals = []
         self._images = []
 
-    def update(self, point, image) -> np.ndarray:
+    def update(self, point, image, positive=True) -> np.ndarray:
         residual = image - point
         self._residuals.append(residual)
         self._images.append(image)
@@ -563,7 +564,7 @@ class AndersonMixer:
         image_steps = np.diff(np.array(self._images), axis=0).T
         coefficients, *_ = np.linalg.lstsq(residual_steps, residual, rcond=None)
         mixed = image - image_steps @ coefficients
-        if not (np.all(np.isfinite(mixed)) and np.all(mixed > 0.0)):
+        if not (np.all(np.isfinite(mixed)) and (np.all(mixed > 0.0) or not positive)):
             self._residuals, self._images = [residual], [image]
             return image
         return mixed

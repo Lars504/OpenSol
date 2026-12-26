@@ -177,7 +177,7 @@ class FEMHeatMixin:
             if iterations > 1 and radiating and not change <= RADIATION_TOLERANCE:
                 self.runtime_warnings.append(radiation_unconverged(self.name, iterations, 'boundaries'))
             if iterations > 1 and contact_loop and not contact_change <= CONTACT_TOLERANCE:
-                self.runtime_warnings.append(contact_unconverged(self.name, iterations))
+                self.runtime_warnings.append(contact_unconverged(self.name, iterations, self._interface))
             if law is not None and not law_change <= RADIATION_TOLERANCE:
                 self.runtime_warnings.append(surface_law_unconverged(self.name, law_change))
                 law.law.settle(law.temperature())
@@ -587,7 +587,7 @@ class FEMHeatMixin:
     def add_contact_layer(self, facets, h, inside=None) -> int:
         """Thin layer of conductance h [W/(m^2 K)] (a film's k_film / d, or 1 / R_c of a contact resistance; > 0: a
         number, a callable f(points (k, q, d), facets (k,)) checked at every assembly, or a contact_layers.ContactLaw
-        h(T) evaluated per facet at the mean T of its two traces, _update_contacts) on interior mesh facets
+        h(T) evaluated per facet at the temperatures of its two traces, _update_contacts) on interior mesh facets
         (triangles: edges, tetrahedra: faces) across which T jumps: the flux h (T_in - T_out) crosses it, no heat is
         stored in it. inside: (k,) the mesh element on the 'in' side of each facet (heat flow > 0 leaves it; default
         the first of edge_elements / face_elements). Registered at finalize (system.add_interface_layer, sides grouped
@@ -614,7 +614,7 @@ class FEMHeatMixin:
         """The layer's 'h' for the assembly, 'law' and 'facet_h' of a conductance h of any accepted form."""
         law = h if isinstance(h, ContactLaw) else None
         # read on the traces of the coefficient still in place
-        temperature = self._facet_temperature(layer) if law is not None and layer['handle'] is not None else None
+        temperature = self._facet_temperature(layer, law) if law is not None and layer['handle'] is not None else None
         layer['law'], layer['facet_h'] = law, None
         if law is None:
             layer['h'] = _contact_coefficient(self.name, h)
@@ -633,34 +633,31 @@ class FEMHeatMixin:
         layer['version'] += 1
         self.system.set_interface_coefficient(layer['handle'], layer['h'])
 
-    def _facet_temperature(self, layer) -> np.ndarray:
-        """Mean interface temperature T_m = (T_in + T_out) / 2 [K] per facet, the facet averages of the two traces;
-        before the first assembly the mean of the two elements' T."""
+    def _facet_temperature(self, layer, law) -> np.ndarray:
+        """The temperatures [K] `law` depends on (ContactLaw.points: T_m = (T_in + T_out) / 2 per facet, or both), the
+        facet averages of the two traces; before the first assembly from the two elements' T."""
         if self._contact_trace_map() is None or self._assembled_time_step is None:
-            return self._facet_element_temperature(layer)
+            return self._facet_element_temperature(layer, law)
         inner, outer, unit, _ = self._layer_traces(layer)
         values = self.system.values
-        return self.T0 + 0.5 * np.sum(unit * (values[inner] + values[outer]), axis=1) / np.sum(unit, axis=1)
+        if not law.logarithmic:
+            return self.T0 + 0.5 * np.sum(unit * (values[inner] + values[outer]), axis=1) / np.sum(unit, axis=1)
+        return law.points(*(self.T0 + np.sum(unit * values[side], axis=1) / np.sum(unit, axis=1)
+                            for side in (inner, outer)))
 
-    def _facet_element_temperature(self, layer) -> np.ndarray:
-        """Mean T [K] of the two elements beside each facet of a layer."""
+    def _facet_element_temperature(self, layer, law) -> np.ndarray:
+        """ContactLaw.points of the T [K] of the two elements beside each facet of a layer."""
         element = np.asarray(to_host(self.T), dtype=np.float64)
-        return 0.5 * (element[layer['inside']] + element[layer['outside']])
+        return law.points(element[layer['inside']], element[layer['outside']])
 
     def _update_contacts(self, keep_settled=False, accelerate=False) -> float:
         """ContactDiffusionSystem.update_contacts on the mesh facets: every law at the interface temperatures of the
         current solution (or their Anderson point); returns their largest relative change."""
         layers = [layer for layer in self._contact_layers if layer['law'] is not None]
-        temperature = np.concatenate([self._facet_temperature(layer) for layer in layers])
-        change = self._interface.change(temperature)
-        if keep_settled and change <= CONTACT_TOLERANCE:
-            return change
-        point = self._interface.advance(temperature, accelerate and keep_settled)
-        start = 0
-        for layer in layers:
-            count = layer['facets'].size
-            values = layer['law'](point[start:start + count])
-            start += count
+        change, conductances = self._interface.evaluate(
+            [layer['law'] for layer in layers], [self._facet_temperature(layer, layer['law']) for layer in layers],
+            keep_settled, accelerate)
+        for layer, values in zip(layers, conductances or ()):
             if not np.array_equal(values, layer['facet_h']):
                 self._set_facet_conductance(layer, values)
         return change
@@ -730,7 +727,7 @@ class FEMHeatMixin:
             layer['facets'], layer['inside'] = facets, inside
             layer['outside'] = np.where(pairs[:, 0] == inside, pairs[:, 1], pairs[:, 0])
             if layer['law'] is not None:
-                layer['facet_h'] = layer['law'](self._facet_element_temperature(layer))   # no copies yet
+                layer['facet_h'] = layer['law'](self._facet_element_temperature(layer, layer['law']))   # no copies yet
             layer['handle'] = system.add_interface_layer(facets, layer['h'], elements=elements)
         split = system.interface_split
         if self._phase is not None and split is not None:   # a copy carries its original node's transition
@@ -1010,7 +1007,7 @@ def _contact_coefficient(name, h):
             values = np.asarray(h(points, facets))
             if np.iscomplexobj(values) or not (np.isfinite(values).all() and (values > 0.0).all()):
                 raise ValueError(f"heat '{name}': a contact layer conductance h evaluated to a value that is not real, "
-                                 'finite and > 0 (thickness, k_film and R_c must stay > 0)')
+                                 'finite and > 0 (thickness, k_film, R_c and A_K must stay > 0)')
             return values.astype(np.float64, copy=False)
         return checked
     return constant_conductance(name, h)

@@ -273,6 +273,11 @@ class HarmonicHeatOperator(_HarmonicDiffusionOperator):
             raise ValueError(f"heat '{heat.name}': thermal noise needs a planar 2D heat physics (z-invariant cross-section)")
         if system.operator_dirty or not system.assembled:
             heat.rebuild_operator()
+        if not system.contacts_radiate_at(heat.T0):
+            model_check_of(heat.domain).refuse(
+                f"heat '{heat.name}': the noise of a phonon radiation contact is computed at the uniform temperature "
+                f'T0 = {heat.T0:g} K, but a face of the contact is held at another temperature: hold it at T0',
+                'its conductance is that between the two temperatures, not 4 A_K T0^3')
         window = system.window
         materials = heat.domain.materials
         self.cell_area = to_host(system.cell_area).astype(np.float64).ravel()

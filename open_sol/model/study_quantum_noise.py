@@ -17,7 +17,7 @@ from .definition_quantum import (CAVITY_DRIVE_FEATURE, LOSS_BUDGET_FEATURE, MECH
 from .definition_quantum import (COOLING_COLUMNS, COOLING_UNITS, DISPLACEMENT_SERIES, DRIVE_EXTERNAL_PORT,
                                  DRIVE_MODE_SERIES, DRIVE_PORT_PARAM, DRIVE_SERIES, FEEDBACK_COOLING_FEATURE,
                                  FEEDBACK_SERIES, OUTPUT_NOISE_SERIES, QUANTUM_READOUT_FEATURE, READOUT_PARAM,
-                                 hz_to_rad, mode_series_name)
+                                 add_power_split, hz_to_rad, mode_series_name)
 from .definition_quantum import (ELECTROMECHANICAL_PARAM, TRANSDUCER_CIRCUIT_RESONATOR, TRANSDUCER_FEATURE,
                                  TRANSDUCER_SERIES)
 from .definition_quantum import (COUPLING_PARAM, PARAMETRIC_COUPLING_PROCESS, PARAMETRIC_KERR, PARAMETRIC_KERR_PAIR,
@@ -296,7 +296,7 @@ def _solve_cavity_drive(run, records):
     overrides, the coupled bathed vibration modes, the detunings, model.quantum_seam.cooling; fills the 'xy' result,
     the mechanical_bath quantum columns, run.drive and the summary 'drive'. Light that film waves turn around:
     study_quantum_scattering."""
-    from .quantum_seam import DriveData, cooling, drive_input_covariance
+    from .quantum_seam import DriveData, cooling, drive_input_covariance, power_split
     if len(records) != 1:
         raise ValueError(f"{len(records)} {CAVITY_DRIVE_FEATURE} features "
                          f"({', '.join(record.feature for record in records)}): the {STUDY_NAME} study drives one")
@@ -356,11 +356,13 @@ def _solve_cavity_drive(run, records):
                    'optical_damping': rad_to_hz(numbers['optical_damping'][0, column]),
                    'occupation': float(numbers['occupation'][0, column])}
                   for column, mode in enumerate(mechanical)]}
+    powers = add_power_split(record.result, run.summary['drive'], *power_split(
+        optical, numbers['photon_number'], numbers['laser_frequency'], drive.power), order)
     run.emit(LogEvent('info', f"{record.physics}: cavity drive '{record.feature}': resonance {optical.mode}, "
                               f'kappa / 2 pi = {rad_to_hz(optical.kappa):.4g} Hz ({optical.sources[0][1]}), kappa_ex / '
                               f'2 pi = {rad_to_hz(optical.kappa_external):.4g} Hz ({optical.sources[1][1]}), P = '
                               f"{values['power']:.4g} W, {detunings.size} detuning(s); at Delta / 2 pi = "
-                              f"{rad_to_hz(detunings[0]):.4g} Hz: n_cav = {numbers['photon_number'][0]:.4g}"
+                              f"{rad_to_hz(detunings[0]):.4g} Hz: n_cav = {numbers['photon_number'][0]:.4g}, {powers}"
                               + ''.join(f"; {_mode_label(mode)}: C = {numbers['cooperativity'][0, column]:.4g}, "
                                         f"n = {numbers['occupation'][0, column]:.4g}"
                                         for column, mode in enumerate(mechanical))))

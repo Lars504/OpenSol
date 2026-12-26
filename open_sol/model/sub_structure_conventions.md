@@ -633,6 +633,8 @@ Masks and paint order:
 - A drive whose light film waves turn around (coupling table 'dispersive' False) is `study_quantum_scattering`:
   `run.drive` then holds 'waves' and 'scattering' instead of 'mechanical', 'drive' and 'cooling', and what reads those
   is refused in `scattering_relation_issues`. The names of its wave series end in _with / _against.
+- Where the drive power goes (`power_split`, `add_power_split`) is shared by both drive stages. `power_absorbed` is left
+  out, never guessed, where the split of the loss is not known (`OpticalModeData.absorption_rate`).
 - Later stages read the bath only from `run.mechanical_modes`, never the tables of the solid again.
 - A source's numbers are computed once (`_parametric_numbers`). A readout that names a source is filled from them: it
   needs no drive and is not in `run.readouts`.
