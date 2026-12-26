@@ -876,6 +876,21 @@ class SuperfluidFilmBase(PhysicsSolver):
                                  self.azimuthal_order)
         return check_speed(self.corners, held, self.helium, omega, energies, total, self.label)
 
+    def _corner_heat_text(self, heat, omega, wave, loss_rate=None) -> tuple:
+        """thermal.corner_heat_text for a FilmMode, or (loss_rate None) a DrivenResponse, with a film temperature."""
+        from .thermal import TEMPERATURE, corner_heat_text
+        held = self.corner_helium()
+        if held is None or heat is None or TEMPERATURE not in wave.extra:
+            return 0.0, ''
+        fields = [wave.eta, wave.phi_amplitude, wave.extra[TEMPERATURE]]
+        if 'solid' in wave.extra:
+            fields.append((wave.extra['solid'], wave.extra['solid_rate']))
+        energy, driven = sum(heat.energy(*fields, corner=wave.extra['corner'])), loss_rate is None
+        if driven:
+            loss_rate = sum(heat.losses(*fields).values()) / (2.0 * energy) if energy > 0.0 else 0.0
+        return corner_heat_text(heat, held, self.law.restoring(heat.film.thickness), omega, wave.extra['corner'],
+                                energy, loss_rate, driven)
+
     def corner_share(self, mode) -> float:
         """Energy of the helium in corners / total of a modes.FilmMode."""
         held = self.corner_helium()
@@ -1284,6 +1299,10 @@ class SuperfluidFilmBase(PhysicsSolver):
             notes += list(dict.fromkeys(filter(None, (self._corner_speed_text(
                 mode.omega.real, mode.extra['corner'], mode.phi_amplitude, mode.surface_energy + mode.kinetic_energy)
                 for mode in modes))))
+            if self.film_heat is not None:
+                told = [self._corner_heat_text(self.film_heat.heat_of(mode), mode.omega.real, mode, mode.omega.imag)
+                        for mode in modes if mode.omega.real > 0.0]
+                notes += [text for _, text in sorted(entry for entry in told if entry[1])[-1:]]      # the worst wave
         highest = max((mode.frequency for mode in modes), default=0.0)
         text = self._resolution_text(highest) if highest > 0.0 else ''
         if text:
@@ -1390,6 +1409,9 @@ class SuperfluidFilmBase(PhysicsSolver):
             text = self._corner_speed_text(omega, change, phi, total)
             if text:
                 self.warn_once('corner speed', text)
+            text = '' if self.film_heat is None else self._corner_heat_text(self.film_heat.heat, omega, response)[1]
+            if text:
+                self.warn_once('corner heat', text)
         self.response = response
         for record in self.records:
             record.sample(self, self.response)

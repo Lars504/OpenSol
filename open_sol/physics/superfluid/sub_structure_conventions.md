@@ -181,7 +181,9 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - In a blind round hole a corner closes at r = R / 2, but the full hole needs r > 0.56 R: in between there is no
   state, and the error of `check_feet` is right.
 - With a background flow the rows of `eta` in N are `film.grown_flow` (corners below), `film.flow` those of the film.
-- No fine mesh is needed at a corner: 1e-5 from the closed forms with elements of 1 um at 100 kHz.
+- Heat of a corner enters the film on a line: `thermal.corner_mesh_shift` tells what the elements beside it make of that
+  and warns. A term that takes heat from the film near a corner must go into its X as well.
+- Without film_temperature a corner needs no fine mesh: 1e-5 from the closed forms with elements of 1 um at 100 kHz.
 
 ## Holes that fill by themselves (`hole_states`)
 - The state follows from `helium_history` and the helium of this solve alone, never from an earlier solve or sweep
