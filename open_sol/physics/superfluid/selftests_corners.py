@@ -12,6 +12,7 @@ heat, the held volume, and what is refused."""
 # l = 56 nm at the corner, which no closed form here holds: (k l)^2 = 3e-4.
 import math
 from copy import copy
+from dataclasses import replace
 
 import numpy as np
 
@@ -327,7 +328,8 @@ def _check_groove(results_by_name):
 
 # ---- superfluid_film_corner_terms (no runs): friction, heat, a uniform push, the checks, a hole that fills by itself
 def _check_terms(results_by_name):
-    from .corners import check_feet, check_speed
+    from .corners import check_feet, check_speed, missed_text
+    from .thin_film import thickness_texts
     from .filling import FACET_TURN
     from .linear import DrivenFilm
     from .modes import solve_film_modes
@@ -384,6 +386,22 @@ def _check_terms(results_by_name):
     _refused(checks, 'foot_too_long', 'would meet', lambda: _post(thickness=25.0 * _NM))
     told = [text for text in _post(thickness=25.0 * _NM, corners=False).runtime_warnings if 'corners' in text]
     checks.add('no_number_too_long', len(told) == 1 and 'does not fit' in told[0] and '%' not in told[0], told)
+    full = replace(thick.profile, chemical_potential=np.abs(thick.profile.chemical_potential))    # above saturation
+    told = missed_text(thick.static_space, thick.law, thick.corners, thick.helium, full, thick._rest_potential)
+    checks.add('no_end_above_saturation', 'without end' in told, told)
+    # against a post of radius 5 um on a film free plate edge: thickness / radius, (h / (h + d))^3 of a plate of d
+    space, areas = film.static_space, film.part_areas
+
+    def thick_texts(space, height, bends, mirrors=()):
+        found = thickness_texts(space, ~space.free_surface, np.full(space.n_elements, height), areas, bends, mirrors, str)
+        return {key: text for key, text in found}
+    bends = film._wall_bends()
+    checks.add_relative('bend_of_post', float(bends.max()), 1.0 / _POST, 1e-9)
+    told = [thick_texts(space, share * _POST, bends) for share in (0.09, 0.12)]
+    # half of a plate 4 um thick above a mirror plane, h = 3 um: 100 (3 / 7)^3 = 7.9 %; its image is the second face
+    told.append(thick_texts(space, 3.0 * _UM, 0.0 * bends, (1,)))
+    checks.add('too_thick_for_the_body', list(told[-1]) == ['body'] and ' 8 %' in told[-1]['body'], told[-1])
+    checks.add('too_thick_for_the_wall', 'bend' not in told[0] and '12 %' in told[1].get('bend', ''), told)
     lines, held, radius = film.corners, film.corner_helium(), _corner(_FILM)[0]
 
     def speed(value, share=0.1):

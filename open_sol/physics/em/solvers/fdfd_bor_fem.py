@@ -14,6 +14,7 @@ from ..fem_bor import (FEM_BOR_SIZE_REMEDY, FEMBORAssembly, element_means, fem_b
 from ..harmonic import shown_phasor_fields
 from ..renderer_bor import BORRenderer
 from ..resonance_budget import element_budget
+from ..resonance_shape import element_shape
 from .fdfd_bor import BOR_MATERIAL_SCHEMA_KEY, BOR_PERMITTIVITY_ARRAYS, BOR_PERMITTIVITY_SLOTS, BOR_POLARIZATION
 from .fem_em_base import TriangleEMPhysics
 
@@ -51,6 +52,7 @@ class FEMBORPhysics(TriangleEMPhysics):
         self._selected_order = None
         self.quantum_features = []        # model.definition_quantum.QuantumFeatureRecord (feature apply order)
         self.loss_budget_request = None   # request_loss_budget (loss_budget, cavity_drive, quantum_readout)
+        self._shapes = None           # (EigenSolve, its resonance_shape.ResonanceShapes)
         self._loss_budgets = {}       # {resonance number: resonance_budget.element_budget dict} of the last eigen solve
 
     @property
@@ -127,6 +129,13 @@ class FEMBORPhysics(TriangleEMPhysics):
             self.runtime_warnings.extend(budget['notes'])
             self._loss_budgets[number] = {**budget, 'azimuthal_order': order}
         return copy.deepcopy(self._loss_budgets[number])
+
+    def resonance_shapes(self):
+        """[resonance_shape.ResonanceShape] of every resonance of the last eigen solve, computed when first asked."""
+        solve = self.eigen_solve
+        if self._shapes is None or self._shapes[0] is not solve:
+            self._shapes = solve, [element_shape(self._assembly, resonance) for resonance in solve.resonances]
+        return self._shapes[1]
 
     def select_resonance(self, number):
         """Show resonance `number` (1-based) of the last eigenfrequency solve in the per-element state and fem_field (H

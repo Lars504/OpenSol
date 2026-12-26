@@ -18,7 +18,8 @@ Read the first section always, then those of the files you touch (`grep '^#'`). 
 - It runs a private copy. `parameters=` and `backend=` reach model.json; live output off and `snapshots=False` do not.
 - With out_dir only argument errors, an unreadable model file and KeyboardInterrupt escape; every other failure is
   status 'failed' with summary.json and log.txt. Without it a failed build re-raises its exception and a failed run
-  raises RunError. 'timeout' returns partial results: max_wall_time is checked at study checkpoints only.
+  raises RunError (its text ends with the warnings before the failure). 'timeout' returns partial results:
+  max_wall_time is checked at study checkpoints only.
 - A digest that fails is an {'error'} entry plus a warning, the status stays. A result the study does not solve for has
   no entry in the summary's 'results': readers must take a missing key. A GPU OOM there re-raises, never an entry.
 - Web pages: `run(html=)` writes while the session is live (only then a 3D page has its volume); its failure is a

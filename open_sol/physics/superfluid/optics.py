@@ -383,6 +383,13 @@ def optical_pressure(samples, **drive) -> np.ndarray:
     return -action * pull_density(samples, closed=True) / samples.mirror_factor
 
 
+def light_near_film(samples) -> float:
+    """Share of the energy of the resonance in a layer of wavelength / (2 pi) in front of the film, with the field at
+    the solid in all of it: 0.05 to 0.3 for light in the coated body, near 0 for light elsewhere."""
+    squares = samples.eps_ambient * samples.parallel_squared + samples.normal_squared / samples.eps_ambient
+    return float(EPS0 * (samples.weights * squares).sum() * samples.wavelength / _TWO_PI / abs(samples.energy))
+
+
 # ---- validity of the thin-film overlap ----
 def film_thickness_error(thickness, wavelength, effective_index, eps_ambient=1.0):
     """Relative overestimate 1 - exp(-2 gamma d) (-> 2 gamma d) of pull and force because the film surface lies d =

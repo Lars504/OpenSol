@@ -22,7 +22,10 @@ self-oscillation."""
 # Linearised, a wave b with the light: da_+ ~ -i g al_- b, da_- ~ -i g al_+ b^+; b' against it: da_+ ~ -i g' al_- b'^+,
 # da_- ~ -i g' al_+ b'. With R(W) the 2 x 2 optical resolvent and e(W) = g R(W) source, source = (0, al_+) at the
 # lower (red, W = -Om) and (al_-, 0) at the upper sideband (blue, W = +Om) of b, exchanged for b':
-#   photons leaving in direction c through a port:  kappa_port |e_c|^2 (n + 1) red, kappa_port |e_c|^2 n blue [1/s],
+#   photons leaving in direction c through a port:  kappa_port int |e_c(W)|^2 N(W) dW / 2 pi [1/s], exactly (the light
+#   enters in vacuum), N the spectrum of <b b^+> red, <b^+ b> blue with all it does with the light: an integral that
+#   `_line_photons` takes from the covariance (first order: kappa_port |e_c|^2 (n + 1) and kappa_port |e_c|^2 n; one
+#   pump, J = 0 and one wave: Gamma |n - n_th| kappa_port / kappa, whose difference loses the digits of a weak drive),
 #   optical damping Gamma_opt = kappa (|e_blue|^2 - |e_red|^2)   (first order in g^2 n / kappa).
 # One pump, J = 0, G = g sqrt(n_+): the light amplifies the wave that runs with it (Gamma - A, only a red sideband,
 # every red photon leaves a quantum) and damps the one against it (Gamma' + A', only a blue sideband), at every
@@ -31,8 +34,8 @@ self-oscillation."""
 #   n_b = (Gamma n_th + A) / (Gamma - A),   n_b' = Gamma' n_th' / (Gamma' + A')   (no back-action limit of the cooling),
 #   threshold A = Gamma:
 #   P = hbar w_L Gamma (kappa^2 / 4 + (Delta - Om)^2) (kappa^2 / 4 + Delta^2) / (g^2 kappa kappa_in).
-# The numbers below come from the whole linear system (drift eigenvalues, covariance), the rates of single sidebands and
-# the start of the search for the threshold from the first-order formulas.
+# The numbers below come from the whole linear system (drift eigenvalues, covariance), only the start of the search for
+# the threshold from the first-order formulas.
 #
 # Baths: b is a complex amplitude, (b + b^+) / sqrt(2) no displacement (that is b + b'^+), so a friction on the
 # momentum of one running wave means nothing: every bath is a rotating-wave channel (error 1 / Q), and the output
@@ -51,7 +54,7 @@ from ..core.constants import HBAR
 from ..core.model_check import STRICT
 from .gaussian import (GaussianSystem, UnstableSystemError, nonnegative, positive, thermal_input, total_kappa,
                        unique_channels)
-from .measures import occupation, thermal_occupation
+from .measures import occupation, symplectic_form, thermal_occupation
 
 FORWARD, BACKWARD = 'forward', 'backward'
 DIRECTIONS = (FORWARD, BACKWARD)
@@ -218,18 +221,30 @@ class CounterPropagatingLight:
             raise ValueError(f'unknown wave {name!r}; waves: {[wave.name for wave in self.waves]}')
         return wave
 
-    def _emission(self, wave, omega, side):
-        """|e_c|^2 (2,) of the header per photon direction, at the frequency omega [rad/s] of the wave."""
+    def _source(self, wave, side):
+        """(2,) what a unit of the wave turns into light per direction [rad/s]: g x source of the header."""
         first = (side == RED) != wave.with_light                    # which light the sideband is made of
-        source = np.array([self.alpha[1], 0.0] if first else [0.0, self.alpha[0]])
-        shift = -omega if side == RED else omega
-        resolvent = np.linalg.inv(-1j * shift * np.eye(2) - self._optical_drift(self.grating))
-        return np.abs(wave.rate_angular * (resolvent @ source)) ** 2
+        return wave.rate_angular * np.array([self.alpha[1], 0.0] if first else [0.0, self.alpha[0]])
+
+    def _line_photons(self, wave, side):
+        """(2,) photons in the resonator per direction that the wave has put on that side of the laser (header)."""
+        from scipy.linalg import solve_sylvester
+        # d(y)/dt = O y + s x, x = b^+ (red) or b (blue): light that only this wave feeds. First <y^+ r^T>, then <y^+ y>
+        optics, source = self._optical_drift(self.grating), self._source(wave, side)
+        wave_row = np.zeros(self.model.dimension, dtype=np.complex128)
+        wave_row[list(self.model.mode_slots(wave.name))] = np.array([1.0, -1j if side == RED else 1j]) / math.sqrt(2.0)
+        ordered = self.covariance + 0.5j * symplectic_form(len(self.model.mode_names))                    # <r r^T>
+        mixed = solve_sylvester(optics.conj(), self.model.drift.T.astype(np.complex128),
+                                -np.outer(source.conj(), wave_row.conj() @ ordered))
+        fed = np.outer(mixed @ wave_row, source)
+        return np.diag(solve_sylvester(optics.conj(), optics.T, -(fed + fed.conj().T))).real
 
     def rate_damping(self, name) -> float:
         """First-order optical damping [rad/s] (header)."""
         wave = self._wave(name)
-        blue, red = (float(self._emission(wave, wave.omega, side).sum()) for side in (BLUE, RED))
+        blue, red = (float((np.abs(np.linalg.solve(-1j * shift * np.eye(2) - self._optical_drift(self.grating),
+                                                   self._source(wave, side))) ** 2).sum())
+                     for side, shift in ((BLUE, wave.omega), (RED, -wave.omega)))
         return self.kappa * (blue - red)
 
     def wave_numbers(self, name) -> dict:
@@ -248,18 +263,17 @@ class CounterPropagatingLight:
 
     def sidebands(self, name) -> list:
         """The lines this wave gives the outgoing light: dicts of 'direction', 'side' (red: below the laser), 'distance'
-        and 'linewidth' [Hz], 'rate' [photons / s through the port], 'height' [photons / s / Hz: the whole spectrum
-        there], those below FAINT left out."""
+        and 'linewidth' [Hz], 'rate' [photons / s through the port, at any strength of the coupling], 'height'
+        [photons / s / Hz: the whole spectrum there], those below FAINT left out. Lines of waves less than a linewidth
+        apart on one side also interfere: their rates then do not add up to the light there."""
         wave, numbers = self._wave(name), self.wave_numbers(name)
         lines = []
         for side in (RED, BLUE):
-            quanta = numbers['occupation'] + (1.0 if side == RED else 0.0)
-            emitted = self._emission(wave, _TWO_PI * numbers['frequency'], side)
             at = [numbers['frequency'] * (-1.0 if side == RED else 1.0)]
             lines += [{'direction': direction, 'side': side, 'distance': numbers['frequency'],
-                       'linewidth': numbers['linewidth'], 'rate': self.kappa_port * float(share) * quanta,
+                       'linewidth': numbers['linewidth'], 'rate': self.kappa_port * float(photons),
                        'height': float(self.output_flux(at, direction)[0])}
-                      for direction, share in zip(DIRECTIONS, emitted)]
+                      for direction, photons in zip(DIRECTIONS, self._line_photons(wave, side))]
         strongest = max(line['rate'] for line in lines)
         return [line for line in lines if line['rate'] > FAINT * strongest]
 

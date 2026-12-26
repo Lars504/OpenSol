@@ -492,6 +492,11 @@ class BORAssembly:
                          r_centres=self.r_axis.real_centres, r_widths=self.dr_cells, z_widths=self.dz_cells,
                          r_axis=self.r_axis, z_axis=self.z_axis)
 
+    def e_fields(self, azimuthal_order, solution):
+        """yee_e_fields of an active solution vector of that order, without assembling its system."""
+        parts = self._class_operators(axis_class(azimuthal_order))
+        return _e_fields(self.shape, parts.unknown_index, int(self.full_mass.size), int(azimuthal_order), solution)
+
     def order_family(self, class_index):
         """(K0 - k0^2 diag(mass), (K1, K2) (() for class 0), unknown_index) of axis class 0 | 1 (scipy CSR
         complex128): A(m) = base + m K1 + m^2 K2 for every order m of the class (the line-block shift family)."""
@@ -553,14 +558,18 @@ def point_current_rhs(system, ix, iz, component, current, order=None):
 def yee_e_fields(system, solution):
     """complex128 E phasors on their Yee points of an active solution vector (inactive points 0; at |m| = 1 the axis
     E_r recovered from cell 0, module header): er (nr+1, nz), ephi (nr, nz), ez (nr, nz+1) (yee_fields' E part)."""
-    nr, nz = system.shape
-    n_er, n_u, _ = _full_offsets(system.shape)
-    full = np.zeros(system.full_size, dtype=np.complex128)
-    full[system.unknown_index] = np.asarray(solution, dtype=np.complex128)
+    return _e_fields(system.shape, system.unknown_index, system.full_size, system.azimuthal_order, solution)
+
+
+def _e_fields(shape, unknown_index, full_size, order, solution):
+    nr, nz = shape
+    n_er, n_u, _ = _full_offsets(shape)
+    full = np.zeros(full_size, dtype=np.complex128)
+    full[unknown_index] = np.asarray(solution, dtype=np.complex128)
     fields = {'er': full[:n_er].reshape(nr + 1, nz), 'ephi': 1j * full[n_er:n_er + n_u].reshape(nr, nz),
               'ez': full[n_er + n_u:].reshape(nr, nz + 1)}
-    if _regular_axis(system.azimuthal_order):
-        fields['er'][0] = 1j * fields['ephi'][0] / system.azimuthal_order
+    if _regular_axis(order):
+        fields['er'][0] = 1j * fields['ephi'][0] / order
     return fields
 
 
@@ -593,9 +602,14 @@ def yee_centres(yee):
     fields = {'er': 0.5 * (er[:-1] + er[1:]), 'ephi': yee['ephi'], 'ez': 0.5 * (ez[:, :-1] + ez[:, 1:]),
               'hr': 0.5 * (hr[:, :-1] + hr[:, 1:]), 'hz': 0.5 * (hz[:-1] + hz[1:]),
               'hphi': 0.25 * (hphi[:-1, :-1] + hphi[1:, :-1] + hphi[:-1, 1:] + hphi[1:, 1:])}
-    e_squared = {'r': 0.5 * (np.abs(er[:-1]) ** 2 + np.abs(er[1:]) ** 2), 'phi': np.abs(yee['ephi']) ** 2,
-                 'z': 0.5 * (np.abs(ez[:, :-1]) ** 2 + np.abs(ez[:, 1:]) ** 2)}
-    return fields, e_squared
+    return fields, e_squared_cells(yee)
+
+
+def e_squared_cells(yee):
+    """dict 'r' | 'phi' | 'z' of the (nr, nz) cell mean |E_c|^2 of a yee_fields or yee_e_fields dict."""
+    er, ez = yee['er'], yee['ez']
+    return {'r': 0.5 * (np.abs(er[:-1]) ** 2 + np.abs(er[1:]) ** 2), 'phi': np.abs(yee['ephi']) ** 2,
+            'z': 0.5 * (np.abs(ez[:, :-1]) ** 2 + np.abs(ez[:, 1:]) ** 2)}
 
 
 # ---- flux (module header): E of the cells inside the cut, H on it; per radian x 2 pi, x 1/2 time average ----

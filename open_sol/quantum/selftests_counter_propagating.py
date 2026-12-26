@@ -16,7 +16,8 @@ _POWER = 1e-9                                 # W: 520 photons, 0.8 x threshold
 # Tolerances (relative) and why:
 _ROUND_OFF = 1e-9
 _SOLVES = 1e-6         # two ways to solve lines of width 1e-4 x frequency; measured 1e-10
-_WEAK = 2e-3           # rates of single sidebands: G^2 / kappa^2 ~ 1e-4, Gamma / kappa
+_WEAK = 2e-3           # closed forms to first order: G^2 / kappa^2 ~ 1e-4, Gamma / kappa
+_LINES = 1e-4          # sum of single lines: they interfere by about their width / their distance (3e-5)
 _AREA = 2e-3           # line summed over +-300 widths: 1 / (pi 300) = 1e-3 outside
 
 
@@ -81,6 +82,9 @@ def _check_equations(add):
         _close(add, f'{name}_quanta', [light.wave_numbers(wave.name)['occupation'] for wave in light.waves], own[2:],
                _SOLVES)
         _close(add, f'{name}_turned_share', light.turned_share, own[:2].sum() / sum(light.photon_numbers), _SOLVES)
+        _close(add, f'{name}_lines_sum', sum(line['rate'] for wave in light.waves
+                                               for line in light.sidebands(wave.name)),
+               light.kappa_port * light.turned_share * sum(light.photon_numbers), _LINES)
         for index, direction in enumerate(DIRECTIONS):
             flux = light.output_flux(frequencies, direction)
             expected = np.array([_own_flux(light, frequency, index) for frequency in frequencies])
@@ -142,6 +146,12 @@ def _check_balance(add):
     offsets = 0.5 * line['linewidth'] * np.sinh(np.linspace(-math.asinh(600.0), math.asinh(600.0), 2001))
     flux = alone.output_flux(-(line['distance'] + offsets), 'backward')
     _close(add, 'spectrum_area', np.trapezoid(flux, offsets), line['rate'], _AREA)
+    for wave, detuning, power in ((_WITH, 5.3e6, 1e-9), (_AGAINST, -5.2e6, 5e-6)):    # 4 g^2 n / kappa^2 = 7e-5, 0.2
+        strong = _light(waves=[wave], detuning=detuning, power=power)
+        numbers, (line,) = strong.wave_numbers(wave[0]), strong.sidebands(wave[0])
+        quanta = strong.waves[0].gamma * abs(numbers['occupation'] - numbers['thermal_occupation'])
+        _close(add, f'photons_are_quanta_{wave[0]}', line['rate'], strong.kappa_port / strong.kappa * quanta,
+               _ROUND_OFF)
     cooled = _light(waves=[(*_AGAINST[:4], 0.0, False)])
     _small(add, 'ground_state_stays', abs(cooled.wave_numbers('against')['occupation']), _ROUND_OFF)
     _small(add, 'vacuum_gives_no_light', np.abs(cooled.output_flux([-5.2e6, 5.2e6], 'backward')).max(), _ROUND_OFF)

@@ -63,6 +63,7 @@ from .linear import DrivenFilm, film_about
 from .modes import solve_film_modes
 from .renderer import STATE_FIELD_NAMES
 from .static_profile import solve_static_profile
+from .thin_film import thickness_texts
 
 ALPHA_ARRAY = 'alpha_vdw'                  # MaterialGrid array [m^5/s^2]
 MEAN_THICKNESS, RESERVOIR_HEIGHT = 'mean_thickness', 'reservoir_height'
@@ -1024,17 +1025,25 @@ class SuperfluidFilmBase(PhysicsSolver):
                                          'amount of helium a hole of this size could as well be full: both states are stable, the '
                                          'drawing decides (filled_volume fills it)')
 
+    def _wall_bends(self) -> np.ndarray:
+        """(m,) largest curvature [1/m], unsigned, of the wall under each film element."""
+        return np.abs(self.static_space.curvatures).max(axis=(1, 2))
+
     def _static_checks(self, profile) -> None:
         """Run warnings about the range of the model."""
         if self.holes is None:                 # else the hole_table tells it
             self._check_two_states(profile)
         self._check_dose(profile)
         self._check_corners(profile)
+        space, wall = self.static_space, ~self.static_space.free_surface
+        for key, text in thickness_texts(space, wall, space.element_means(profile.thickness), self.part_areas,
+                                         self._wall_bends(), self.mirror_axes, place_text):
+            self.warn_once(key, text)
         layers = float(atomic_layers(profile.minimum, self.helium.density))
         if layers < MIN_ATOMIC_LAYERS:
             self.warn_once('thin', f'the film is only {layers:.2g} atomic layers thick ({profile.minimum:.3g} m) at its '
-                                   'thinnest: the first layers are solid and superfluidity in such a film differs from '
-                                   'the bulk values used here')
+                                   'thinnest: the first layers are solid, and such a film is less superfluid than '
+                                   'the bulk values used here and stops being superfluid at a lower temperature')
         if profile.maximum > 1.01 * NON_RETARDED_LIMIT and self.retardation_length is None:   # 1 %: round-off
             ratio = profile.maximum / TYPICAL_RETARDATION
             error = 1.0 - math.sqrt(1.0 + 4.0 / 3.0 * ratio) / (1.0 + ratio)     # of c3 ~ sqrt(h U''), laws.py

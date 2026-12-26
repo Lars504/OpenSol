@@ -546,13 +546,19 @@ def _face_extents(space, pairs, ends, normals, smallest_turn) -> np.ndarray:
 # ---- checks and the held volume, for a film solver ----
 def missed_text(space, law, lines, helium, profile, potential) -> str:
     """A warning for a film without its corners where they would take up more than MISSED_COMPLIANCE of what the film
-    does, '' else. How much: only of fillets that fit on their faces. A wider one ends at the edges of its faces and
-    takes up far less than the formula says (radius 0.9 um against a step of 0.22 um around r = 1 um: 270 % told,
-    44 % integrated)."""
-    held = None if not helium.surface_tension > 0.0 else lines.at_rest(
-        space, law, profile.chemical_potential, potential, helium.surface_tension / helium.density)
-    if held is None:
+    does or where nothing holds them (a film above saturation), '' else. How much: only of fillets that fit on their
+    faces. A wider one ends at the edges of its faces and takes up far less than the formula says (radius 0.9 um against
+    a step of 0.22 um around r = 1 um: 270 % told, 44 % integrated)."""
+    if not helium.surface_tension > 0.0:
         return ''
+    deficit = lines.deficit(space, profile.chemical_potential, potential).min(axis=1)
+    if not (deficit > 0.0).all():
+        return (f'helium gathers in the inner corners of the solid, near {lines.place(int(deficit.argmin()))} without '
+                'end: this film is above saturation (surface tension on a strongly bent body, or light, does that), so '
+                'the corners draw helium from it and none of them comes to rest. That is left out here: the real film '
+                'is thinner by an unknown amount and has other waves, and corner_helium does not hold it either. Take '
+                'less helium, or fill the space with a filled_volume')
+    held = lines.at_rest(space, law, profile.chemical_potential, potential, helium.surface_tension / helium.density)
     films = np.where(space.free_surface[:, None], 0.0, 1.0 / law.vdw.restoring(
         np.where(space.free_surface[:, None], 1.0, space.values_at_quadrature(profile.thickness))))
     count = len(lines.parts)

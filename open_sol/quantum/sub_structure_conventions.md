@@ -51,6 +51,7 @@ Formulas, noise models and numerical limits are in the module headers.
 ## Light turned around by running waves (counter_propagating)
 - b and b' are complex amplitudes of waves that run around a ring, not displacements: 'lindblad' baths only, and no
   formula of `optomechanics` holds (one pump gives each wave one sideband; no sign of the detuning cools both).
+- `sidebands` rates are exact at any coupling (photons that only this wave feeds), `rate_damping` is first order.
 - `LinearModel.output_flux` counts photons (0 for vacuum); `output_spectrum` is symmetrised, 1/2 for vacuum.
 
 ## Transducer (transducer)

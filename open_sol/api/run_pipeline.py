@@ -43,12 +43,19 @@ _STUDY_SUMMARY_KEYS = ('optimization', 'noise_frequencies', 'n_modes', 'n_resona
 
 
 class RunError(Exception):
-    """run() without out_dir: the study failed after building (message, traceback text)."""
+    """run() without out_dir: the study failed after building (message, traceback text, warnings of the build and the
+    run before it: the text of the exception ends with them)."""
 
-    def __init__(self, message, traceback_text):
-        super().__init__(message)
+    def __init__(self, message, traceback_text, warnings=()):
+        super().__init__(message + _warnings_text(warnings))
         self.message = message
         self.traceback = traceback_text
+        self.warnings = list(warnings)
+
+
+def _warnings_text(messages) -> str:
+    """The warnings that came before a failure, for the text of its exception; '' without any."""
+    return ''.join(['\nWarnings before it failed:', *(f'\n- {message}' for message in messages)]) if messages else ''
 
 
 # ---- run ----
@@ -423,13 +430,15 @@ def _unconverged_text(study_summary):
 
 def _raise_failure(session, collector, recorder, message, traceback_text):
     """No out_dir and a failed run: close the session nobody will receive, then re-raise the failed build's own
-    exception (frames cleared) when no build succeeded, else raise RunError."""
+    exception (frames cleared, the warnings as a note) when no build succeeded, else raise RunError."""
     release_session(None, session, emit=collector.emit)
     if collector.built_summary is None and recorder.exception is not None:
         build_exception = recorder.exception
         gpu_memory.drop_exception_frames(build_exception)   # build_session's frame has finished since it was kept
+        if collector.warnings:
+            build_exception.add_note(_warnings_text(collector.warnings).lstrip())
         raise build_exception
-    raise RunError(message, traceback_text)
+    raise RunError(message, traceback_text, collector.warnings)
 
 
 def _after_interrupt(collector, tracker, results, out_dir, written_files):

@@ -124,9 +124,29 @@ def _check_sphere(results_by_name):
     checks.add('ring_waves_only', bool((_column(results, 'g0', _SHIFT) == 0.0).all()))
     checks.add_error('no_sharp_edge', float(np.abs(_column(results, 'edge_error', _COUPLING)).max()), 0.0)
     _check_absorbed(checks, results)
+    _check_choice(checks, results)
     _check_absent(checks, results)
     _check_standing(checks, results, rate)
     return checks.result()
+
+
+def _check_choice(checks, results):
+    """The resonance is the fundamental TE one (E_z at the equator); others chosen by number warn and name it."""
+    from types import SimpleNamespace
+    from ..em.resonance_shape import choice_messages, count_maxima
+    light = results.session.physics[_LIGHT]
+    own, resonances = light.resonance_shapes()[0], light.eigen_solve.resonances
+    checks.add('fundamental_mode', own.fundamental and own.solid_fraction > 0.8 and own.ez_fraction > 0.9, own.row())
+    checks.add('fundamental_is_silent', choice_messages(light, 1) == [])
+    shapes = [replace(own, solid_fraction=0.01), replace(own, radial_maxima=2, solid_fraction=0.7),
+              replace(own, radial_maxima=2, solid_fraction=0.7, ez_fraction=0.1), own]
+    mixed = SimpleNamespace(name=_LIGHT, resonance_shapes=lambda: shapes,
+                            eigen_solve=SimpleNamespace(resonances=[resonances[0]] * len(shapes)))
+    texts = [' '.join(text for _, text in choice_messages(mixed, number)) for number in range(1, 5)]
+    checks.add('choice_named', 'optical_mode 4' in texts[0] and 'solid_energy_fraction' in texts[0]
+               and 'not the fundamental' in texts[1] and 'optical_mode 4' in texts[1] and texts[2:] == ['', ''], texts)
+    counts = [count_maxima(values) for values in ([1, 2, 3], [3, 1, 2, 0], [0, 5, 4.5, 5, 0], [9, 1, 0.5], [1, 1])]
+    checks.add('maxima_counted', counts == [1, 2, 1, 1, 1], counts)
 
 
 def _check_absorbed(checks, results):
