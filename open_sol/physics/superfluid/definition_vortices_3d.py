@@ -4,8 +4,8 @@ their tables and the splitting of the waves that run with and against the flow."
 # refusals by other topics (filled volumes, corner helium, mode_nonlinearity) therefore hold here too.
 from ...core.constants import TETRAHEDRON_MESH
 from ...core.mirror import mirror_faces
-from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, FeatureType, Issue, Param,
-                             feature_path)
+from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICS_STUDY, STATIONARY_STUDY,
+                             FeatureType, Issue, Param, feature_path)
 from .definition_common import FILM_TEMPERATURE_FEATURE, SURFACE_TYPE_NAME, enabled
 from .definition_vortices import (_CORE_RADIUS, _ON_A_SOLID, CURRENT_FEATURE, FLOW_TABLE_FEATURE, SOLVED_TEXT,
                                   SPLITTING_FEATURE, VORTEX_FEATURE, VORTEX_TABLE_FEATURE, _apply_hole_current,
@@ -13,7 +13,7 @@ from .definition_vortices import (_CORE_RADIUS, _ON_A_SOLID, CURRENT_FEATURE, FL
                                   _validate_quantum_number, _validate_splitting, _vortices)
 from .definition_vortices import _splitting_result as _planar_splitting_result
 
-STUDIES_WITH_FLOW = (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY)
+STUDIES_WITH_FLOW = (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, OPTOMECHANICS_STUDY)
 _GRIDS = (TETRAHEDRON_MESH,)
 _PLACE = (('x', 'm'), ('y', 'm'), ('z', 'm'))
 _SPLITTING_COLUMNS = (('resonance_at_rest', '1'), ('frequency_at_rest', 'Hz'), ('source', '1'), ('number', '1'), *_PLACE,
@@ -113,7 +113,7 @@ SURFACE_FEATURES = (
                     'post without film (uncoated_solid), around which the flow then runs. Mesh for the waves only: for the flow '
                     'the elements near a vortex are halved until its edge, corner or the far side of a thin plate is resolved. '
                     'Within 0.2 element sizes of a vortex the liquid turns like a solid body. Vortices do not move. Refused: '
-                    'runs in time, optomechanics studies, mirror planes, film_temperature, evaporation, filled_volume, '
+                    'runs in time, mirror planes, film_temperature, evaporation, filled_volume, '
                     f'corner_helium. {_ON_A_SOLID}',
         apply=_apply_vortex, validate=_validate_vortex, grids=_GRIDS),
     FeatureType(

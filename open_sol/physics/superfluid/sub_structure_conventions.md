@@ -96,6 +96,9 @@ objects and every registration point are in the header of `solver.py`. Here is o
   rate: it is no frequency shift, and `cavity_drive` relies on the mark.
 - Light of order M and the film wave of order 2 M that is solved run around the axis the same way (both
   exp(-j m phi)). Its partner of order -2 M has no number: `opposite_waves` finds it in the reversed flow, by its shape.
+- With a vibrating solid the rate of counter-propagating light is film + solid (`_SolidPart`, G of
+  `mechanics.optomechanics_fem.TurningRates`), for the partner wave (`opposite_waves`) too: a term added to one of
+  the two places alone breaks sum g^2 (with) = sum g^2 (against). With a flow amplitudes are complex: never take a sign.
 - The film order is a setting, because mesh, held axis and matrices exist before the light. It is checked against 2
   |M| in validation and again by `axial_wavenumber` between the two solves.
 - The pull converges slowly at sharp edges and the frequencies do not show it: a new result made of the pull at the
@@ -233,10 +236,10 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Vibrating solid, driven: heat, evaporation, full holes, corners, light, potentials per mass, reduced sweeps, a free
   body, viscoelastic or mixed solids and PML, a force on a face or along another axis than two of the drawing, runs in
   time.
-- Vibrating solid: a flow with film temperature, full holes, corners, light or mirror planes, vortices that move against
-  the wall, counter-propagating light, damping or temperature of the film with full holes, normal or compressible helium
-  in holes, change of the attraction by bending, joint modes at 0 Hz, bath temperature from a heat physics, a solid
-  deformed by the light under the film, planar and 1D films.
+- Vibrating solid: a flow with film temperature, full holes, corners or mirror planes, vortices that move against
+  the wall, light that travels around a 3D solid, damping or temperature of the film with full holes, normal or
+  compressible helium in holes, change of the attraction by bending, joint modes at 0 Hz, bath temperature from a heat
+  physics, a solid deformed by the light under the film, planar and 1D films.
 - Inner corners: vortices, runs in time, `mode_nonlinearity`; own evaporation and heat to the wall; a strain that
   opens the corner; light solved again with this helium; corners between a coated and a bare face; planar and 1D
   films; the way of the flow through the fillet, r^3 pieces where lines meet.
@@ -257,7 +260,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
   study of waves (stationary only).
 - Light: one solve kept for a sweep of the helium, the film as a layer, light solved again on the deformed film, a
   drive that sets the photon number of `optical_deformation`, with counter-propagating light in the noise study a
-  standing film wave, waves that shift the same resonance, a noisy laser, quadratures, anything above the threshold,
+  standing film wave, waves that shift the same resonance, the coupling of an uneven rim computed from its shape
+  (`wave_splitting` is a number that the user gives) or together with light from both sides, a noisy laser, quadratures, anything above the threshold,
   `feedback_cooling` of film waves, `quantum_noise` in 3D (em_fdfd_3d has no cavity_drive), an optical solve for
   planar films, the pull per photon against the radius as a table from the axisymmetric type.
 - Light that holds vortices: light that changes in time, its own heat (only through a coupled heat physics), light

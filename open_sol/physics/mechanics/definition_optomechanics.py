@@ -73,7 +73,8 @@ _PARAMS = (
               'instead of the fixed value above. Leave empty to use the fixed value.'),
     Param('scattering', 'choice', 'forward', label='Brillouin scattering', choices=SCATTERING,
           choice_labels=(('forward', 'Forward (vibrations in the cross-section)'),
-                         ('backward', 'Backward (vibrations travelling along the guide)')),
+                         ('backward', 'Backward (vibrations travelling along the guide)'),
+                         ('counter_propagating', 'Between the two directions around an axis')),
           help='forward: the plane-strain (k_z = 0) modes; g0 = the optical frequency shift, brillouin_gain the forward '
                "intramodal gain. backward (em_modes only): the study sets the solid's k_z = 2 Re beta before its modal "
                'solve (guided 2.5D modes; axial_wavenumber stays empty; supports optional; |Q| and m_eff include u_z) '
@@ -83,10 +84,19 @@ _PARAMS = (
                'dn_eff_dx columns the forward-backward coupling rate (a ring: between its counter-propagating modes), '
                'brillouin_gain the backward gain. All couplings of one solid need the same scattering (backward: same '
                'optical physics and mode). Guided modes near 2 v_L n_eff / lambda (tens of GHz) need the solid '
-               'target_frequency (0 finds the lowest, flexural ones).',
+               'target_frequency (0 finds the lowest, flexural ones). counter_propagating (em_fdfd_bor light, '
+               'axisymmetric '
+               'solid on triangles): vibrations with twice the azimuthal order of the light turn it around the axis '
+               'into the '
+               'opposite direction, as the counter_propagating film coupling; moving boundary and photoelastic part, '
+               'all strain '
+               'components; no frequency shift (g_om, g0 columns NaN), the rate is in counter_propagating_rate.',
           tip='Forward: the vibrations within the cross-section shift the light. Backward: vibrations travelling '
               'along the guide reflect the light into the opposite direction (backward Brillouin scattering); waveguide '
-              'mode only.'),
+              'mode only.\n\n'
+              'Between the two directions around an axis: vibrations with twice as many crests around a disk or ring '
+              'as the '
+              'light turn it around; body-of-revolution light only.'),
     Param('prescribed_normal_displacement', 'float', None, label='Prescribed boundary motion', unit='m', optional=True,
           help='em_fdfd_bor or em_fdfd_3d optics: a uniform outward motion q . n of every optical permittivity '
                'interface bordering the solid, without a mechanical mode; extra prescribed_g_om [rad/s/m] = its '
@@ -166,7 +176,14 @@ _DESCRIPTION = (
     'on a pec / pmc z wall of the optics, extra mirror_factor; a pec / pmc z face the solid holds by a roller only '
     'counts the drawn half), normalisation point: the nearest solid dof (triangles only), no om_integrand, dn_eff_dx and brillouin_gain '
     'NaN; extras optical_azimuthal_order, optical_q_factor, solid_mesh, mechanical_azimuthal_order, '
-    'prescribed_normal_displacement, prescribed_g_om, prescribed_dkappa_dx. em_fdfd_3d optics (3D '
+    'prescribed_normal_displacement, prescribed_g_om, prescribed_dkappa_dx. scattering counter_propagating: g_om and '
+    'g0 columns '
+    'NaN, effective_mass that of the wave running around the axis (twice that of cos(m phi)), more columns at the end '
+    '[Hz]: '
+    'counter_propagating_rate, the size of g / 2 pi in H = hbar g a+^dagger a- (b + b\'^dagger) + h.c. (b, b\' the '
+    'vibrations '
+    'with and against the light), and its parts rate_moving_boundary, rate_photoelastic (they add up). em_fdfd_3d '
+    'optics (3D '
     'resonance; solid_mechanics_3d on tetrahedra, on the same or its own mesh: the solid is sampled by point location; '
     'no periodic optical faces): '
     'Cartesian integrals over the window (PML and PEC left out), U = sum eps0 eps |E|^2 dV; moving boundary per '
@@ -304,6 +321,27 @@ def _backward_issues(physics_spec, feature_spec, values, path):
         issues.append(Issue('info', path, 'backward scattering with target_frequency 0 finds the lowest guided modes '
                                           '(flexural / torsional); the backward Brillouin modes lie near 2 v n_eff / '
                                           'lambda (tens of GHz in silicon): set the solid target_frequency there'))
+    return issues
+
+
+def _counter_propagating_issues(vctx, physics_spec, values, optical, settings, path):
+    """Counter-propagating light needs waves around one axis on both sides, the solid's with twice the light's order."""
+    label = 'scattering counter_propagating'
+    raw = physics_spec.settings if isinstance(physics_spec.settings, dict) else {}
+    if optical.type != _BOR_TYPE or physics_spec.type == _SOLID_3D_TYPE or raw.get('geometry') != 'axisymmetric':
+        return [Issue('error', path, f"{label} needs light and vibrations that travel around one axis: an {_BOR_TYPE} "
+                                     "optical physics and a solid_mechanics solid with geometry axisymmetric. Use scattering "
+                                     "forward "
+                                     'otherwise')]
+    issues = []
+    order, twice = raw.get('azimuthal_order') or 0, 2 * abs(settings.get('azimuthal_order') or 0)
+    if twice == 0 or order != twice:
+        remedy = (f"Set azimuthal_order {twice} on '{physics_spec.name}' (now {order})" if twice else
+                  f"'{optical.name}' has order 0, which has no opposite direction: use scattering forward")
+        issues.append(Issue('error', path, f'{label}: only vibrations with twice the azimuthal order of the light turn it '
+                                           f'around. {remedy}'))
+    if values.get('prescribed_normal_displacement') is not None:
+        issues.append(Issue('error', path, f'{label} shifts no frequency: leave prescribed_normal_displacement empty'))
     return issues
 
 
@@ -585,6 +623,8 @@ def _validate(vctx, physics_spec, feature_spec, values):
                                                f'{optical.type}): the phonon k_z = 2 beta of a guided mode'))
     if values['scattering'] == 'backward':
         issues.extend(_backward_issues(physics_spec, feature_spec, values, path))
+    elif values['scattering'] == 'counter_propagating':
+        issues.extend(_counter_propagating_issues(vctx, physics_spec, values, optical, settings, path))
     if physics_spec.type != _SOLID_3D_TYPE:   # the material preview is the 2D drawing
         issues.extend(_material_issues(vctx, path, values, optical))
         issues.extend(_crystal_mirror_issues(vctx, physics_spec, values, path))

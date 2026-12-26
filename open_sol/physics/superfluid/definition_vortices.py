@@ -509,9 +509,8 @@ _PART = Param('part', 'int', 1, label='Film part', min=1,
 _POSITIONS = Param('positions', 'table', None, label='Positions', optional=True, columns=(('x', 'm'), ('y', 'm')),
                    help='One site per row, besides the selected point objects.',
                    tip='Places of the sites, if you do not draw them as points.')
-_ON_A_SOLID = ('On a vibrating solid (coupling solid_superfluid_motion): in the eigenfrequency and '
-               'frequency_response studies, the flow is tied to the moving wall; not with film_temperature, '
-               'evaporation, filled holes, corner_helium, nor in optomechanics and quantum_noise studies.')
+_ON_A_SOLID = ('On a vibrating solid (coupling solid_superfluid_motion) the flow is tied to the moving wall; not with '
+               'film_temperature, evaporation, filled holes or corner_helium.')
 _CURRENT_TEXT = 'A flow that never stops around a hole of the film: '
 FLAT_FEATURES = (
     FeatureType(

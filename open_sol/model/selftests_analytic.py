@@ -892,7 +892,9 @@ ANALYTIC_SELFTEST_CASES = (
                     'the threshold bracketed; closed forms for kappa / Omega = 100 and 0.1 (damping, quanta, height '
                     'of the lines, threshold, 2e-3); one quantum per photon below the laser frequency, area of a '
                     'line, no light from vacuum, thermal quanta without light, equal and opposite effects without a '
-                    'flow; refusals. error = number of failed sub-checks, tolerance 0.',
+                    'flow; a pair coupled by an uneven rim: its two lines at the mean -+ sqrt(D^2 + S^2) / 2 (1e-6), '
+                    'quanta and light out against the equations, areas; refusals. error = number of failed sub-checks, '
+                    'tolerance 0.',
         specs=lambda: {},
         check=_check_quantum_counter_propagating,
         max_wall_time=10.0),

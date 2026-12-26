@@ -76,33 +76,29 @@ def _enabled(spec, kind) -> list:
 
 
 def _light(feature) -> tuple:
-    """(optical physics, mode, normalisation) an optomechanical_coupling reads."""
+    """(optical physics, mode, normalisation, scattering) of an optomechanical_coupling."""
     params = feature.params if isinstance(feature.params, dict) else {}
-    return params.get('optical_physics'), params.get('optical_mode', 1), params.get('optical_normalisation', 'automatic')
+    return tuple(params.get(name, default) for name, default in (
+        ('optical_physics', None), ('optical_mode', 1), ('optical_normalisation', 'automatic'), ('scattering', 'forward')))
 
 
 def _light_issues(vctx, path, solid_spec, film_spec) -> list:
     """A joint mode moves the light by film and solid together: each coupling of the film needs its partner on the solid.
     Quantum numbers count the joint modes only."""
     issues = []
-    solid_side = [feature for feature in _enabled(solid_spec, LIGHT_FEATURE)
-                  if (feature.params or {}).get('scattering', 'forward') == 'forward']
+    solid_side = _enabled(solid_spec, LIGHT_FEATURE)
     film_side = _enabled(film_spec, LIGHT_FEATURE)
     if vctx.study_type in OPTOMECHANICAL_STUDIES and not (solid_side and film_side):
-        issues.append(Issue('error', path, f"an {vctx.study_type} study needs an {LIGHT_FEATURE} (scattering forward) on both "
+        issues.append(Issue('error', path, f"an {vctx.study_type} study needs an {LIGHT_FEATURE} on both "
                                            f"'{solid_spec.name}' and '{film_spec.name}', to the same optical mode: a joint mode "
                                            'moves the light by both'))
         return issues
     known = [_light(feature) for feature in solid_side]
     for feature in film_side:
-        if (feature.params or {}).get('scattering', 'forward') != 'forward':
-            issues.append(Issue('error', path, f"'{feature.name}' of '{film_spec.name}' scatters light around the ring: the part "
-                                               'of a vibrating solid in that is not known. Use scattering forward, or disable '
-                                               'the coupling'))
-        elif vctx.study_type in OPTOMECHANICAL_STUDIES and _light(feature) not in known:
+        if vctx.study_type in OPTOMECHANICAL_STUDIES and _light(feature) not in known:
             issues.append(Issue('error', path, f"'{feature.name}' of '{film_spec.name}' has no partner in '{solid_spec.name}': "
-                                               f'add an {LIGHT_FEATURE} with the same optical_physics, optical_mode and '
-                                               'optical_normalisation there'))
+                                               f'add an {LIGHT_FEATURE} with the same optical_physics, optical_mode, '
+                                               f"optical_normalisation and scattering ({_light(feature)[3]}) there"))
         elif vctx.study_type in OPTOMECHANICAL_STUDIES and known.count(_light(feature)) > 1:
             twins = ', '.join(f"'{own.name}'" for own in solid_side if _light(own) == _light(feature))
             issues.append(Issue('error', path, f"'{feature.name}' of '{film_spec.name}' has several partners in "
@@ -120,18 +116,13 @@ def _light_issues(vctx, path, solid_spec, film_spec) -> list:
     return issues
 
 
-def _flow_issues(vctx, path, film_spec) -> list:
+def _flow_issues(path, film_spec) -> list:
     """What a flow over a vibrating wall does not go with (helium in holes and corners: refused with any flow)."""
     flows = [feature for kind in FLOW_FEATURES for feature in _enabled(film_spec, kind)]
     if not flows:
         return []
     named = f"'{flows[0].name}' ({flows[0].type}) of '{film_spec.name}'"
     issues = []
-    if vctx.study_type in OPTOMECHANICAL_STUDIES:
-        issues.append(Issue('error', path, f'{named}: on a vibrating solid a flow is known in the '
-                                           f'{EIGENFREQUENCY_STUDY} and {FREQUENCY_RESPONSE_STUDY} studies only (this '
-                                           f'study: {vctx.study_type}). Change '
-                                           'the study, or disable the flow or the coupling'))
     warm = [feature for kind in (FILM_TEMPERATURE_FEATURE, 'evaporation') for feature in _enabled(film_spec, kind)]
     if warm:
         issues.append(Issue('error', path, f"{named} and '{warm[0].name}' ({warm[0].type}): the heat that a flow "
@@ -210,7 +201,7 @@ def _validate_motion(vctx, coupling_spec, values):
         issues.append(Issue('error', path, f"set target_frequency of '{film_spec.name}' above 0, near the joint mode wanted "
                                            f"(for one of the solid: its frequency in '{solid_spec.name}')"))
     issues += _light_issues(vctx, path, solid_spec, film_spec)
-    issues += _flow_issues(vctx, path, film_spec)
+    issues += _flow_issues(path, film_spec)
     damped = _enabled(film_spec, DAMPING_FEATURE) + _enabled(film_spec, FILM_TEMPERATURE_FEATURE)
     if damped and (_enabled(film_spec, 'filled_volume') or film.get('hole_filling') == 'automatic'):
         issues.append(Issue('error', path, f"'{damped[0].name}' ({damped[0].type}) of '{film_spec.name}' acts on the flow against "
@@ -251,12 +242,17 @@ MOTION_TYPE = CouplingType(
                 'factors of the solid (even damping; not its thermoelastic or gas film damping), linear_damping of the '
                 'film (acts on the superflow relative to the wall; not with full holes) and film_temperature with '
                 'evaporation and substrate_conductance; loss_table gains '
-                'q_solid. Light: film and solid each need an optomechanical_coupling (forward) to the same optical mode; the '
+                'q_solid. Light: film and solid each need an optomechanical_coupling to the same optical mode, with '
+                'the same scattering; the '
                 "film's table then holds the joint modes: g_om and g0 = both parts, added with their phases, in the columns "
-                'g_om_film, g_om_solid, g0_film, g0_solid; that of the solid stays the one without helium. quantum_noise counts '
+                'g_om_film, g_om_solid, g0_film, g0_solid; that of the solid stays the one without helium. With '
+                'scattering '
+                'counter_propagating (r, z; azimuthal_order twice that of the light) counter_propagating_rate is the '
+                'sum, its '
+                'parts are rate_film and rate_solid. quantum_noise counts '
                 'the joint modes only: baths go on the film. The film and its deformation by light at rest do not change the '
                 'light solve nor press on the solid. Flow (persistent_current, spread_vortices around an axis; vortex, '
-                'persistent_current in 3D) in the eigenfrequency and frequency_response studies: vortices stay where '
+                'persistent_current in 3D): vortices stay where '
                 'they are on the moving wall, the flow is felt by the film, by the wall that pushes and stretches it '
                 'and by the solid as a gyroscope; vortex_splitting lists the joint modes. frequency_response: the '
                 'drives of the solid (its loads, displacements, base) and a pressure_drive of the film act on both '
@@ -264,8 +260,9 @@ MOTION_TYPE = CouplingType(
                 'of the film gives the motion along one direction per force along another. The solid then needs a '
                 'support and constant moduli (losses: mechanical_loss_factor), sweep_method direct; not with '
                 'film_temperature, evaporation, full holes, corner_helium or light. Refused in all studies: flow with '
-                'film_temperature, evaporation, full holes, corner_helium, mirror planes or in optomechanics and '
-                'quantum_noise studies; light scattered around the ring, piezoelectric, guided, periodic or absorbing '
+                'film_temperature, evaporation, full holes, corner_helium or mirror planes; piezoelectric, guided, '
+                'periodic or '
+                'absorbing '
                 'solids. Left out: pressure of the helium at rest on the solid, terms of film thickness / radius of '
                 'the wall, change of the attraction by bending, strain that opens an inner corner, pressure of a flow '
                 'on the solid (second order in its speed), sound in helium (warning above omega l / c1 = 0.3, error '

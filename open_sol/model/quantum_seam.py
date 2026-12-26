@@ -460,21 +460,26 @@ class RunningWaveData:
 class ScatteringDriveData:
     """A laser on a resonance whose light the waves turn around: power and backward_power [W] at the port, detunings
     (n_det,) [rad/s] (main detuning first) from the resonance as the light holds it, mode_splitting [rad/s] = the
-    distance of the two peaks that a fixed roughness makes of the resonance."""
+    distance of the two peaks that a fixed roughness makes of the resonance, wave_splitting [rad/s] that of the two an
+    uneven rim makes of each pair of waves without a flow."""
     power: float
     detunings: np.ndarray
     backward_power: float = 0.0
     mode_splitting: float = 0.0
+    wave_splitting: float = 0.0
 
 
 def _scattering_system(optical, waves, drive, detuning, model_check):
     """quantum.CounterPropagatingLight at one detuning [rad/s]: rad/s -> Hz here."""
+    behind = {(wave.physics, wave.mode): wave.name for wave in waves if not wave.with_light}
+    uneven = [(wave.name, behind[wave.physics, wave.mode], float(drive.wave_splitting) / _TWO_PI)
+              for wave in waves if wave.with_light] if drive.wave_splitting else ()
     return quantum.CounterPropagatingLight(
         optical.omega / _TWO_PI, _channels(optical),
         [quantum.RunningWave(wave.name, wave.omega / _TWO_PI, wave.quality_factor, wave.rate / _TWO_PI,
                              wave.bath_temperature, wave.with_light) for wave in waves],
         optical.port, float(drive.power), float(detuning) / _TWO_PI, float(drive.backward_power),
-        float(drive.mode_splitting) / _TWO_PI, model_check)
+        float(drive.mode_splitting) / _TWO_PI, uneven, model_check)
 
 
 # scattering(): per detuning and wave, (result key, wave_numbers key, x 2 pi)
@@ -489,7 +494,9 @@ def scattering(optical, waves, drive, model_check=STRICT) -> dict:
     in the sidebands / photons of the laser, inside the resonator), 'grating_shift' (/ kappa); (n_det, n_waves)
     'coupling_rate' g sqrt(n), 'optical_damping' (< 0: amplified), 'optical_spring' [rad/s], 'occupation',
     'sideband_rate' [photons / s leaving backwards through the port in the sidebands of that wave]; floats
-    'uncertainty_margin' (nan: every point above threshold) and 'commutator_residual'. Above threshold turned_share,
+    'uncertainty_margin' (nan: every point above threshold) and 'commutator_residual'; 'lines' {wave name: [(frequency,
+    linewidth)] [Hz]} at the main detuning, two where drive.wave_splitting couples the pair (damping and spring are then
+    those of the wave on an even rim). Above threshold turned_share,
     occupation and sideband_rate are nan."""
     detunings = np.asarray(drive.detunings, dtype=np.float64)
     per_wave = {key: np.full((detunings.size, len(waves)), math.nan)
@@ -499,6 +506,8 @@ def scattering(optical, waves, drive, model_check=STRICT) -> dict:
     margins, commutator = [], 0.0
     for index, detuning in enumerate(detunings):
         system = _scattering_system(optical, waves, drive, detuning, model_check)
+        if index == 0:
+            lines = {wave.name: system.lines(wave.name) for wave in waves}
         points['photon_number'][index], points['photon_number_backward'][index] = system.photon_numbers
         points['threshold_power'][index] = float(drive.power) * system.threshold_factor()
         points['grating_shift'][index] = system.grating_shift
@@ -513,7 +522,7 @@ def scattering(optical, waves, drive, model_check=STRICT) -> dict:
             if system.stable:
                 per_wave['sideband_rate'][index, column] = sum(
                     line['rate'] for line in system.sidebands(wave.name) if line['direction'] == 'backward')
-    return {**points, **per_wave, 'uncertainty_margin': min(margins, default=math.nan),
+    return {**points, **per_wave, 'lines': lines, 'uncertainty_margin': min(margins, default=math.nan),
             'commutator_residual': commutator}
 
 

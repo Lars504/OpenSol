@@ -521,7 +521,14 @@ _SCATTERING_DESCRIPTION = (
     'wave grows by itself (Brillouin lasing; backward_power in proportion); above it the main detuning fails the run, '
     'a point of detuning_scan is nan. turned_share: photons in the sidebands / of the laser, must stay << 1. The bath '
     f"tables get {SCATTERING_COLUMNS[0][0]} .. {SCATTERING_COLUMNS[-1][0]}. The baths act as rotating_wave whatever "
-    f'bath_model says (running waves; error 1 / Q). input_state coherent and detuning_reference effective only; not '
+    f'bath_model says (running waves; error 1 / Q). wave_splitting couples b and b\' by an uneven rim, hbar K '
+    f'(b^dagger b\' + '
+    'h.c.), K = half of it: both waves then hold both lines (mechanical_modes: lines [[frequency, linewidth], ..] '
+    '[Hz]), each sends '
+    'light back at two distances; occupation, sideband_rate and threshold_power are those of the coupled pair, '
+    'optical_damping '
+    'and optical_spring those of the wave on an even rim. input_state coherent and detuning_reference effective only; '
+    'not '
     'together with dispersive couplings to the same resonance.')
 _SIDEBAND_DESCRIPTION = (
     'Spectrum of the light that film waves turn around (quantum_noise study, the cavity_drive on this physics with an '
@@ -534,7 +541,9 @@ _SIDEBAND_DESCRIPTION = (
     'is the wave that runs with the laser, backward_blue the one against it: a flow in the film moves them to '
     'different distances. Extra sidebands: per line {physics, mode, wave (with / against), direction, side, distance '
     '[Hz], linewidth [Hz], rate [photons / s], height [photons / s / Hz], height_power [W/Hz]}; also photon_number, '
-    'detuning [Hz], uncertainty_margin, commutator_residual, output_commutator_error, notes.')
+    'detuning [Hz], uncertainty_margin, commutator_residual, output_commutator_error, notes. With wave_splitting each '
+    'wave has '
+    'two lines per side, which share its rate.')
 _READOUT_DESCRIPTION = (
     'Homodyne detection of the light leaving a port of the driven resonance ({ports}) in the quantum_noise study, at '
     'the main detuning of the cavity_drive (on the same physics). Result \'xy\' vs analysis frequency [Hz] (the '

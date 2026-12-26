@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from ...core.constants import HBAR, TETRAHEDRON_MESH, TRIANGLE_MESH
-from ...model.schema import EIGENFREQUENCY_STUDY, QUANTUM_NOISE_STUDY, SelfTestCase
+from ...model.schema import EIGENFREQUENCY_STUDY, OPTOMECHANICS_STUDY, QUANTUM_NOISE_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks, cpu_defaults, no_runs
 from ...model.spec import (CouplingSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
@@ -741,6 +741,65 @@ def _light_model(change=None):
     return spec
 
 
+# 'shifted' and 'turned': the gel sphere of superfluid_vibrating_sphere in a round metal cavity with light of l = 1, M =
+# 1. Vibrations l = 2 are one tensor operator: g between M = 1 and -1 by m = 2 is <1 1|T_22|1 -1> / <1 1|T_20|1 1> =
+# sqrt(6) times g0 by m = 0 (TE and TM, each part by itself; the coupling 2, 1 of the two orders is sqrt(3 / 5) / sqrt(1
+# / 10)). 'turned' has a flow around the axis on top. What moves the light (eta, a) commutes with itself, so sum g^2
+# over the waves that run with the light = that over those against it, and the sum of g^2 / Omega over both is a
+# compliance at rest, changed by v^2 only.
+_CAVITY, _TM_LIGHT, _TURNED_QUANTA, _TURNED_WAVES = 1.2 * _R, 4.69671e-6, 5, 4            # that l = 1 resonance [m]
+
+
+def _cavity_model(order, quanta=0):
+    from .selftests_optomechanics import _BATH, _BUDGET, _COUPLING, _DRIVE, _LIGHT, _light
+    spec, side = _sphere_model(2, _TURNED_WAVES if quanta else 2, 2, order=order), 1.3 * _R
+    spec.title = 'Self-test: vibrating sphere and film that shift light or turn it around'
+    spec.geometry += [GeometrySpec('cavity', 'circle', {'cx': 0.0, 'cy': side, 'r': _CAVITY}),
+                      GeometrySpec('window', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': side, 'y1': 2.0 * side}),
+                      GeometrySpec('metal', 'difference', {'base': 'window', 'subtract': ['cavity']})]
+    spec.materials[0].properties.update(eps_r=4.0, photoelastic_p11=_PHOTOELASTIC[0], photoelastic_p12=_PHOTOELASTIC[1])
+    scattering, (film, solid) = 'counter_propagating' if order else 'forward', spec.physics
+    film.features = [film.features[0], _light(_COUPLING, scattering=scattering, helium_permittivity=_DENSE,
+                                              mechanical_quality_factor=_QUALITY)]
+    solid.features = [_light(_COUPLING, scattering=scattering)]
+    light = PhysicsSpec(_LIGHT, 'em_fdfd_bor', features=[FeatureSpec('wall', 'pec_domain', ['metal'])], settings={
+        'azimuthal_order': 1, 'wavelength': _TM_LIGHT, 'discretization': 'quadratic',
+        **{f'bc_{face}': 'pec' for face in ('x_hi', 'y_lo', 'y_hi')}})
+    spec.physics.insert(0, light)
+    settings = {'n_mechanical_modes': spec.study.settings['n_resonances'], 'n_optical_resonances': 1}
+    spec.study = StudySpec(type=OPTOMECHANICS_STUDY, settings=settings)
+    if quanta:
+        film.features += [FeatureSpec('turning', 'persistent_current', params={'quantum_number': quanta}),
+                          FeatureSpec(_BATH, 'mechanical_bath', params={'first_mode': 1, 'n_modes': _TURNED_WAVES})]
+        light.features += [FeatureSpec(_BUDGET, 'loss_budget'),
+                           FeatureSpec(_DRIVE, 'cavity_drive', params={'external_linewidth': 5e9, 'power': 1e-12,
+                                                                       'detuning': 0.0})]
+        spec.study = StudySpec(type=QUANTUM_NOISE_STUDY, settings={
+            **settings, 'frequency_start': 1e5, 'frequency_stop': 1e6, 'n_frequencies': 3})
+    return spec
+
+
+def _add_turned(checks, results_by_name):
+    from .selftests_optomechanics import _BATH, _COUPLING
+    shifted, turned = results_by_name['shifted'], results_by_name['turned']
+    (_, bare), (_, own) = (_table(results, _SOLID, _COUPLING) for results in (shifted, turned))
+    here = int(np.argmax(np.abs(bare['g0'])))
+    there = int(np.argmin(np.abs(own['frequency'] - bare['frequency'][here])))
+    for old, new in (('g0', 'counter_propagating_rate'), ('g0_moving_boundary', 'rate_moving_boundary'),
+                     ('g0_photoelastic', 'rate_photoelastic')):
+        checks.add_relative(new, abs(own[new][there] / bare[old][here]), math.sqrt(6.0), 5e-3)
+    checks.add('no_shift', bool(np.isnan(own['g0']).all()))
+    (_, still), (_, joint), (_, bath) = (_table(shifted, _WAVES, _COUPLING), _table(turned, _WAVES, _COUPLING),
+                                         _table(turned, _WAVES, _BATH))
+    checks.add_error('turned_parts_add_up', float(np.abs((joint['rate_film'] + joint['rate_solid'])
+                                                         / joint['counter_propagating_rate'] - 1.0).max()), 1e-9)
+    ways = [(bath[f'frequency_{way}'], bath[f'scattering_rate_{way}'] ** 2) for way in ('with', 'against')]
+    checks.add_bound('flow_changes_each', float(np.abs(ways[0][1] / ways[1][1] - 1.0).max()), 1e-2, at_least=True)
+    checks.add_relative('commuting', float(ways[0][1].sum()), float(ways[1][1].sum()), 1e-4)
+    checks.add_relative('compliance', 0.5 * float(sum((rate / frequency).sum() for frequency, rate in ways)),
+                        6.0 * float((still['g0'] ** 2 / still['frequency']).sum()), 5e-3)
+
+
 def _table(results, physics, feature):
     table = results.result(physics, feature)
     rows = np.array(table['rows'], dtype=np.float64).reshape(-1, len(table['columns']))
@@ -780,13 +839,15 @@ def _check_light(results_by_name):
     checks.add('counted_once', series == [f'occupation:{_WAVES}:{number}' for number in (1, 2)], series)
     checks.add_relative('bath_quality', float(bath['quality_factor'][0]), _QUALITY, 1e-12)
 
+    _add_turned(checks, results_by_name)
+
     def enabled(film, solid, name, physics):
         physics.features.append(FeatureSpec('extra', name))
     changes = {'accepted': ('', None),
                'partner': ('has no partner', lambda film, solid: solid.features[-1].params.update(optical_mode=2)),
                'partners': ('several partners', lambda film, solid: solid.features.append(_light('again'))),
                'bath': ('count twice', lambda film, solid: enabled(film, solid, 'mechanical_bath', solid)),
-               'ring': ('around the ring', lambda film, solid: film.features.append(
+               'ring': ('and scattering (counter_propagating) there', lambda film, solid: film.features.append(
                    _light('back', scattering='counter_propagating')))}
     for name, (text, change) in changes.items():
         errors = ' | '.join(issue.message for issue in validate(_light_model(change)) if issue.level == 'error')
@@ -843,8 +904,13 @@ SUPERFLUID_WALL_MOTION_CASES = (
         'superfluid_vibrating_sphere_light', 'Joint modes of a sphere and its superfluid film with light (r, z)',
         'The glass sphere with a whispering-gallery resonance at the crossing l = 2, quantum_noise study: g0 of the two joint '
         'modes and its parts of film and solid against integrals of sines and the closed modes (2e-2); the sum of g0^2 / '
-        'Omega is that of the uncoupled modes (1e-2); two modes count, not four; refused models.',
-        lambda: {'driven': _light_model()}, _check_light, backends=('cpu',)),
+        'Omega is that of the uncoupled modes (1e-2); two modes count, not four; refused models. A sphere in a round '
+        'cavity: '
+        'vibration, film and joint modes with two crests turn light of order 1 around sqrt(6) times as strongly as '
+        'those with '
+        'none shift it (5e-3), with a flow the sums of g^2 and g^2 / Omega over the waves both ways are kept.',
+        lambda: {'driven': _light_model(), 'shifted': _cavity_model(0), 'turned': _cavity_model(2, _TURNED_QUANTA)},
+        _check_light, backends=('cpu',)),
     SelfTestCase(
         'superfluid_vibrating_sphere_3d', 'Elastic sphere vibrating under its superfluid film (3D, mirror planes)',
         'The crossing of superfluid_vibrating_sphere on an octant with symmetry planes (two waves and two modes of l = 2, '
