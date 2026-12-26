@@ -7,7 +7,11 @@ last eigenfrequency solve on it. Host numpy."""
 #   linear along the axis), so bending, torsion and axial modes all show. Cross-section = the equal-area square (frame)
 #   or the rectangle of the same A and I (beam), its half widths clipped to DISPLAY_HALF_WIDTHS x structure size: a true
 #   member is often a fraction of a pixel wide. The clip changes the drawing only.
-# - plate / shell: a closed slab, the mid-surface nodes moved +- h / 2 along the normal: u = u_mid + theta x (+- h n / 2).
+# - plate / shell: closed slabs between the underside and the upper side of the section (+- h / 2, or the heights of a
+#   layered one) along the normal n: u(z) = u(z_n) + theta x (z - z_n) n, z_n the height whose motion the solver gives:
+#   0, or the neutral height of a layered plate, which does not move in the plane. Density = mass per area / height, so
+#   the kinetic energy density of the page (rho |u|^2) is the mean over the layers. Ribs of a shell are bars of true
+#   size.
 # Triangles are counter-clockwise seen from outside, as in mode_shapes.py. No stress is kept: displacement only.
 from dataclasses import dataclass
 from typing import Callable
@@ -32,6 +36,7 @@ class ModeSurface:
     density: np.ndarray                                 # float64 (n,) [kg/m^3]
     window: tuple                                       # (low corner (3,), high corner (3,)) [m]
     displacement: Callable[[np.ndarray], np.ndarray]    # solution vector (n_dofs,) -> (n, 3) [m]
+    as_drawn: bool = True                               # False: pieces placed in space, x and y are not the drawing's
 
 
 def display_half_widths(half_widths, size) -> np.ndarray:
@@ -71,30 +76,71 @@ def tube_surface(starts, ends, axes, half_widths, density, truss, window, local_
                        window=window, displacement=displacement)
 
 
-def slab_surface(points, normals, triangles, thickness, density, window, mid_motion) -> ModeSurface:
-    """ModeSurface of a slab around mid-surface triangles (m, 3) (indices into points, counter-clockwise about the unit
-    normals), both (n_points, 3): only the nodes used are drawn; density (m,) kg/m^3 per triangle; mid_motion(vector) ->
-    (displacement, rotation), each (n_points, 3) global."""
-    used, inverse = np.unique(triangles.ravel(), return_inverse=True)
+def slab_surface(points, normals, triangles, below, above, density, window, mid_motion, piece=0,
+                 neutral=0.0) -> ModeSurface:
+    """ModeSurface of slabs on surface triangles (m, 3) (indices into points (n_points, 3), counter-clockwise about the
+    unit normals at their corners (m, 3, 3)), from `below` under the surface to `above` it along the normal [m] (float
+    or (m,)): one closed body per connected set of triangles of one piece number, `below` and `above`, so that steps of
+    a layered section and the lines where pieces meet keep their true shape. density (m,) kg/m^3 per triangle;
+    mid_motion(vector) -> (displacement of the points at height `neutral` (m,), rotation), each (n_points, 3) global."""
+    m, n_points = len(triangles), len(points)
+    piece, below, above, neutral = (np.broadcast_to(np.asarray(values, dtype=np.float64), (m,))
+                                    for values in (piece, below, above, neutral))
+    body = np.unique(np.stack([piece, below, above], axis=1), axis=0, return_inverse=True)[1].reshape(-1)
+    used, first, inverse = np.unique((body[:, None] * n_points + triangles).ravel(), return_index=True,
+                                     return_inverse=True)
     faces = np.asarray(inverse).reshape(-1, 3)
-    n = used.size
-    offset = 0.5 * thickness * normals[used]
-    nodes = np.concatenate([points[used] + offset, points[used] - offset])          # top, then bottom
+    n, points_used, owner = used.size, used % n_points, first // 3
+    share = np.bincount(faces.ravel(), minlength=n)
+
+    def nodal(values):
+        return np.bincount(faces.ravel(), weights=np.repeat(values, 3), minlength=n) / share
+
+    normal, middle = normals.reshape(-1, 3)[first], nodal(neutral)
+    nodes = np.concatenate([points[points_used] + above[owner][:, None] * normal,
+                            points[points_used] - below[owner][:, None] * normal])          # top, then bottom
     edges = faces[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2)
     rim = edges[~np.isin(edges[:, 0] * n + edges[:, 1], edges[:, 1] * n + edges[:, 0])]   # no neighbour across it
     a, b = rim[:, 0], rim[:, 1]
-    body = np.concatenate([faces, faces[:, ::-1] + n, np.stack([a + n, b + n, b], axis=1),
-                           np.stack([a + n, b, a], axis=1)])
-    share = np.bincount(faces.ravel(), minlength=n)
-    node_density = np.bincount(faces.ravel(), weights=np.repeat(density, 3), minlength=n) / share
+    triangles_drawn = np.concatenate([faces, faces[:, ::-1] + n, np.stack([a + n, b + n, b], axis=1),
+                                      np.stack([a + n, b, a], axis=1)])
+    up, down = (above[owner] - middle)[:, None] * normal, (below[owner] + middle)[:, None] * normal
 
     def displacement(vector):
-        moves, turns = mid_motion(vector)
-        lever = np.cross(turns[used], offset)
-        return np.concatenate([moves[used] + lever, moves[used] - lever])
+        moves, turns = (values[points_used] for values in mid_motion(vector))
+        return np.concatenate([moves + np.cross(turns, up), moves - np.cross(turns, down)])
 
-    return ModeSurface(nodes=nodes, triangles=body.astype(np.int32), density=np.tile(node_density, 2), window=window,
-                       displacement=displacement)
+    return ModeSurface(nodes=nodes, triangles=triangles_drawn.astype(np.int32), density=np.tile(nodal(density), 2),
+                       window=window, displacement=displacement)
+
+
+def rib_surface(rib, window) -> ModeSurface:
+    """ModeSurface of a bound shell_ribs.ShellRib: per element a bar of its area between its outer fibres."""
+    section, count = rib.section, len(rib.pairs)
+    height = section.above + section.below
+    shift = 0.5 * (section.above - section.below)                  # middle of the drawn bar over the centroid
+    points = rib.positions + (section.eccentricity + shift) * rib.axes[:, None, 2]
+
+    def local_ends(vector):
+        ends = rib.local_ends(vector).reshape(count, 2, 6)         # of the centroid
+        ends[:, :, 0] += shift * ends[:, :, 4]
+        ends[:, :, 1] -= shift * ends[:, :, 3]
+        return ends
+    return tube_surface(points[:, 0], points[:, 1], rib.axes,
+                        np.broadcast_to([0.5 * section.constants.area / height, 0.5 * height], (count, 2)), rib.rho,
+                        np.zeros(count, dtype=bool), window, local_ends)
+
+
+def joined_surface(surfaces, as_drawn=True) -> ModeSurface:
+    """One ModeSurface of several bodies on one solution vector, in the window of the first."""
+    starts = np.cumsum([0, *(len(surface.nodes) for surface in surfaces)])
+    return ModeSurface(
+        nodes=np.concatenate([surface.nodes for surface in surfaces]),
+        triangles=np.concatenate([surface.triangles + start for surface, start in zip(surfaces, starts)]).astype(
+            np.int32),
+        density=np.concatenate([surface.density for surface in surfaces]), window=surfaces[0].window,
+        as_drawn=as_drawn,
+        displacement=lambda vector: np.concatenate([surface.displacement(vector) for surface in surfaces]))
 
 
 def structural_mode_shapes_result(solver, name) -> dict:
@@ -109,10 +155,13 @@ def structural_mode_shapes_result(solver, name) -> dict:
     for index, resonance in enumerate(resonances):
         real[index] = surface.displacement(resonance.displacement)
     low, high = (np.asarray(corner, dtype=np.float64) for corner in surface.window)
+    window = np.concatenate([low, high])
+    if not surface.as_drawn:
+        window[[0, 1, 3, 4]] = np.nan          # no mirror images across the faces of the drawing
     return {'kind': MODE_SHAPES_KIND, 'nodes': surface.nodes, 'triangles': surface.triangles,
             'resonance_number': np.arange(1, len(resonances) + 1, dtype=np.int32),
             'frequency': np.array([resonance.frequency for resonance in resonances], dtype=np.float64),
             'q_factor': np.full(len(resonances), np.nan), 'displacement_re': real,
             'displacement_im': np.zeros_like(real), 'bloch_k': np.zeros(3), 'periodic': np.zeros(3, dtype=np.int8),
-            'period': high - low, 'window': np.concatenate([low, high]), 'phase_convention': PHASE_CONVENTION,
+            'period': high - low, 'window': window, 'phase_convention': PHASE_CONVENTION,
             'unit': 'm', 'density': surface.density}

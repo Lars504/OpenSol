@@ -26,6 +26,7 @@ MODE_FIGURE_KEYS = ('font_size', 'title_size', 'title', 'color_min', 'color_max'
                     'contour_step', 'contour_color', 'contour_width', 'x_min', 'x_max', 'y_min', 'y_max', 'z_min',
                     'z_max', 'background', 'export_scale')
 _INT16_MAX = 32767
+_ON_PLANE = 1e-6                       # x the size of the body: this far past a mirror plane is round-off
 # optional per-mode groups beside the displacement: page group -> (PlayerMode attribute, components per node); the
 # piezoelectric potential travels with the stress (the mode_shapes feature keeps both or neither)
 FIELD_GROUPS = {'stress': ('stress', 6), 'strain': ('strain', 6), 'potential': ('potential', 1)}
@@ -145,7 +146,7 @@ def _mirror_data(mirrors, positions, scale, lattice_axis):
     if len(set(faces)) != len(faces):
         raise ValueError(f'mirror faces repeat: {faces}')
     data = []
-    tolerance = 1e-6 * (float(np.max(np.ptp(positions, axis=0))) or 1.0)
+    tolerance = _ON_PLANE * (float(np.max(np.ptp(positions, axis=0))) or 1.0)
     for mirror in mirrors:
         if mirror.face not in OUTER_FACES or mirror.sign not in (1, -1):
             raise ValueError(f'mirror {mirror.face!r} sign {mirror.sign!r}: faces {OUTER_FACES}, signs +1 / -1')
@@ -350,7 +351,8 @@ def _group_values(entry, group, j):
 
 def _result_mirrors(entry, mirror_faces, periodic):
     """PlayerMirrors of {face: sign} on the window faces of a mode_shapes result dict; RuntimeWarning for what is not
-    offered (a result without its window, a face across a Bloch-periodic axis)."""
+    offered (a result without its window, a face across a Bloch-periodic axis, one the body does not end on: a drawn
+    tube or slab may reach past it, a curved shell turns away, pieces placed in space have NaN there)."""
     if not mirror_faces:
         return []
     window = entry.get('window')
@@ -358,16 +360,26 @@ def _result_mirrors(entry, mirror_faces, periodic):
         warnings.warn('web page mirror images: not offered (this mode_shapes result is from before the domain window '
                       'was kept with it: compute again)', RuntimeWarning, stacklevel=4)
         return []
-    mirrors, across = [], []
+    mirrors, across, turned = [], [], []
+    low, high = entry['nodes'].min(axis=0), entry['nodes'].max(axis=0)
+    slack = _ON_PLANE * float(np.max(high - low))
     for face, sign in sorted(mirror_faces.items()):
         index = 'xyz'.index(face[0])
         if periodic[index]:
             across.append(face)
             continue
-        mirrors.append(PlayerMirror(face, float(window[index + (3 if face.endswith('_hi') else 0)]), int(sign)))
+        position = float(window[index + (3 if face.endswith('_hi') else 0)])
+        beyond = high[index] - position if face.endswith('_hi') else position - low[index]
+        if not beyond <= slack:     # NaN too
+            turned.append(face)
+            continue
+        mirrors.append(PlayerMirror(face, position, int(sign)))
     if across:
         warnings.warn(f"web page mirror images: not across {', '.join(across)} (a Bloch-periodic axis of the cell)",
                       RuntimeWarning, stacklevel=4)
+    if turned:
+        warnings.warn(f"web page mirror images: not across {', '.join(turned)} (the drawn body does not end on that "
+                      'plane)', RuntimeWarning, stacklevel=4)
     return mirrors
 
 

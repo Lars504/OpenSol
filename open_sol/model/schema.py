@@ -1773,7 +1773,7 @@ RESULT_KIND_DOCS = {
         ('kind', "'mode_shapes', str"),
         ('nodes', 'surface node positions, float64 (n, 3), m: the vertices (and, quadratic elements, edge midpoints) '
                   'of the boundary faces of the solid, numbered compactly; beam / frame / plate / shell: of the drawn '
-                  'body (tubes along the members, a slab of the thickness)'),
+                  'body (tubes along the members, slabs of the true height, ribs as bars)'),
         ('triangles', 'surface triangles, int32 (m, 3), indices into nodes, counter-clockwise seen from outside the '
                       'solid (quadratic elements: each face split into 4 at its edge midpoints)'),
         ('resonance_number', '1-based resonance of each mode, int32 (r,), in the resonance_table row order'),
@@ -1786,11 +1786,13 @@ RESULT_KIND_DOCS = {
         ('periodic', '1 per Bloch-periodic axis, else 0, int8 (3,)'),
         ('period', 'cell length L per axis (the mesh extent), float64 (3,), m'),
         ('window', 'domain window (x0, y0, z0, x1, y1, z1) without any PML shell, float64 (6,), m: the mirror planes of '
-                   'a half / quarter model lie on its faces (shell: the box around the mapped mid-surface)'),
+                   'a half / quarter model lie on its faces (shell: the box around the mapped mid-surface; NaN along '
+                   'x and y for pieces placed in space, which do not end on the faces of the drawing)'),
         ('phase_convention', "Bloch phase and time convention of the displacement, str, e.g. 'u(x + L) = u(x) "
                              "exp(-j k L), time exp(+j omega t)'"),
         ('unit', "unit of nodes and the displacement, str ('m')"),
-        ('density', 'mass density at each node (mean over the solid elements around it), float64 (n,), kg/m^3'),
+        ('density', 'mass density at each node (mean over the solid elements around it; layered plate / shell: mass '
+                    'per area / height), float64 (n,), kg/m^3'),
         ('stress_re', "mode_shapes fields 'stress' / 'stress_strain' only: real part of the complex modal stress at "
                       'the nodes, float32 (r, n, 6) (components xx, yy, zz, xy, xz, yz), Pa, in the normalisation and '
                       'phase of the displacement'),

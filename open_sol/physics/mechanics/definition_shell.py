@@ -400,8 +400,10 @@ _FEATURES = tuple(
     *layer_features('shell'),
     energy_monitor_feature('shell'),
     resonance_table_feature((TRIANGLE_MESH,)),
-    mode_shapes_feature((TRIANGLE_MESH,), 'a closed slab of the shell thickness around the mapped surface'
-                                          ' (nodal normals)'),
+    mode_shapes_feature((TRIANGLE_MESH,), 'a closed slab of the shell thickness around the mapped surface '
+                                          '(nodal normals), one per piece; under layers between the underside and the '
+                                          'upper side of each stack, with its mean density; ribs as bars of their '
+                                          'area between their outer fibres. The rest shape is the unloaded shell'),
     buckling_table_feature((TRIANGLE_MESH,)),
     equilibrium_path_feature('shell_probe', (TRIANGLE_MESH,), 'F_x, F_y, F_z [N]'),
     *response_features('shell', ('u_x', 'u_y', 'u_z'), ('x', 'y', 'z'),

@@ -828,6 +828,10 @@ discretisations are in the module headers and are not repeated here.
   hold full solution vectors. The surface is a drawing (tubes, slabs), closed and outward: the mode self-tests check its
   enclosed volume, and its displacement against the exact shapes.
 - `DISPLAY_HALF_WIDTHS` clips the drawn member width only; never read a section constant back from the surface.
+- `slab_surface` closes one body per piece of a shell and per section (underside, upper side): nodes that a fold, a
+  joint or a step of the layers shares are drawn once per body. Heights and density of a layered section come from
+  `LaminateSection`, never from `thickness` and `rho`.
+- The body rests on the unloaded shape, also for modes about a prestressed or largely deflected state.
 - Truss bars turn with their chord, not with the node rotations (`line_fem.member_curves(truss=)`, shared with
   frame_figure).
 
