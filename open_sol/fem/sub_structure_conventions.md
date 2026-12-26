@@ -210,6 +210,7 @@ Estimates and solve method:
   An item that breaks this is shown in the wrong step.
 - Every feature that adds a term to the matrix must show in the taught equations (`DiffusionWords`): a volumetric loss
   sets `loss`, `loss_text` and `loss_drive`. A new boundary condition or discretisation changes `diffusion_teaching`.
+  Pass `axisymmetric` on (element integrals carry r, per radian); `ring_curl` is the A_phi form of `magnetostatics.py`.
 - Open: the cuDSS first-plan peak (~39 B per entry) was measured before symmetry was vouched for.
 
 ## Factor entry count (`dissection.py`)

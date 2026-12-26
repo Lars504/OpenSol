@@ -1685,7 +1685,8 @@ def _with_potential_method(estimate, kind, settings_values, context, refactorize
         estimate, words=words, linear=context.solvers.get('linear'), backend=solver_backend(context.spec),
         unknowns=unknowns, unknowns_text=unknowns_text, row_entries=row_entries, refactorizes=refactorizes or swept,
         repeat=repeat, probes=te.diffusion_probe_count(context.physics_spec), solve_text=solve_text,
-        fem_order=fem_order, dimensions=3 if context.spec.is_3d else 2, unsymmetric=hall)
+        fem_order=fem_order, dimensions=3 if context.spec.is_3d else 2,
+        axisymmetric=not context.spec.is_3d and is_axisymmetric(settings_values), unsymmetric=hall)
     if method is not None and (nonlinear or reactions):   # the Newton rounds: named once, at the step that repeats
         method = replace(method, steps=method.steps[:-1] + (replace(method.steps[-1], terms=('damped_newton',)),))
     return estimate if method is None else replace(estimate, methods=(method,))

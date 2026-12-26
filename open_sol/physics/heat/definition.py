@@ -1747,7 +1747,8 @@ def _with_heat_method(estimate, settings_values, mesh, context, transient, refac
         refactorizes=refactorizes or steady_radiation or swept, repeat=repeat,
         probes=diffusion_probe_count(context.physics_spec),
         face_values=time_following_values(context.physics_spec) if context.spec.study.type == TIME_DEPENDENT_STUDY
-        else 0, sources_work=sources_work, fem_order=fem_order, dimensions=3 if context.spec.is_3d else 2)
+        else 0, sources_work=sources_work, fem_order=fem_order, dimensions=3 if context.spec.is_3d else 2,
+        axisymmetric=not context.spec.is_3d and is_axisymmetric(settings_values))
     return estimate if method is None else replace(estimate, methods=(method,))
 
 

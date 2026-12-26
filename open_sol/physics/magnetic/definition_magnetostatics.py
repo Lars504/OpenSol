@@ -875,7 +875,7 @@ def _words_2d(axisymmetric, triangles=False) -> DiffusionWords:
         symbols = ((r'A_{\varphi}', 'the vector potential around the axis, solved on the drawn (r, z) half-plane'),
                    (r'\mathbf{J}', 'current density around the axis (coils, current sources)')) + common
         teach = dict(unknown='A', unknown_text='vector potential', coefficient=r'\nu',
-                     coefficient_text='reluctivity')
+                     coefficient_text='reluctivity', ring_curl=True)
     else:
         equation = (r'-\nabla \cdot \left( \frac{\nu}{r} \nabla \psi \right) &= J_{\varphi} + \left( \nabla \times '
                     r'\nu \mathbf{B}_{r} \right)_{\varphi} \\ \psi &= r A_{\varphi}')
@@ -925,10 +925,12 @@ def magnetostatics_solve_method(estimate, settings_values, context, *, words, un
     only); fem_order / dimensions: as diffusion_solve_method (0: finite-volume cells)."""
     from ...model.schema import solver_backend
     iterations = saturation_iterations(settings_values, context, magnets)
+    axisymmetric = dimensions == 2 and is_axisymmetric(settings_values)
     method = diffusion_solve_method(
         estimate, words=words, linear=context.solvers.get('linear'), backend=solver_backend(context.spec),
         unknowns=unknowns, unknowns_text=unknowns_text, row_entries=row_entries, refactorizes=iterations is not None,
-        probes=diffusion_probe_count(context.physics_spec), fem_order=fem_order, dimensions=dimensions)
+        probes=diffusion_probe_count(context.physics_spec), fem_order=fem_order, dimensions=dimensions,
+        axisymmetric=axisymmetric)
     if method is None:
         return None
     moved = {label: key for key, labels in (('sources', sources), ('saturate', loop), ('fields', fields))

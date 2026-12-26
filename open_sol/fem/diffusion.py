@@ -2127,8 +2127,9 @@ class DiffusionWords:
     physics has a convective (Robin) face; flux_text ('heat') what crosses a face; loss (TeX of a per-volume diagonal
     coefficient a of add_loss / add_diagonal_loss, 'h_{v}'), loss_text and loss_drive (TeX of what it adds to the
     right-hand side per volume, 'h_{v} T_{\\infty}') when a feature adds a volumetric loss a (u - u_ext); depth: the
-    words after a 2D cell area / volume ('' the default: per metre of depth or the whole ring); fields_equation /
-    fields_symbols the write-back's derived fields."""
+    words after a 2D cell area / volume ('' the default: per metre of depth or the whole ring); ring_curl: the unknown
+    is the vector potential around the axis on elements (fem.magnetostatics: curls in place of gradients, a remanence
+    B_r in the right-hand side); fields_equation / fields_symbols the write-back's derived fields."""
     field: str
     equations: str
     sources_title: str
@@ -2153,6 +2154,7 @@ class DiffusionWords:
     loss_text: str = ''
     loss_drive: str = ''
     depth: str = ''
+    ring_curl: bool = False
     fields_equation: str = ''
     fields_symbols: tuple = ()
 
@@ -2175,12 +2177,17 @@ def coupled_repeat_teaching(words, rebuilt) -> dict:
                 diagram='coupling_exchange')
 
 
-def diffusion_teaching(words, fem_order, dimensions, transient) -> dict:
+def diffusion_teaching(words, fem_order, dimensions, transient, axisymmetric=False) -> dict:
     """Teaching fields (equation, symbols, diagram) per step key of a diffusion solve method: the finite-volume cell
     balance with series (harmonic-mean) face conductances of core.fv_diffusion_3d (fem_order 0), or the Galerkin
-    stiffness of the Lagrange elements here (fem_order 1 / 2; dimensions 3: tetrahedra)."""
+    stiffness of the Lagrange elements here (fem_order 1 / 2; dimensions 3: tetrahedra; axisymmetric: every integral
+    weighted by r, per radian, as fem.assembly._weights)."""
     u, c, s = words.unknown, words.coefficient, words.source
-    measure = r'\, dV' if dimensions == 3 else r'\, dA'
+    if axisymmetric and dimensions == 3 or words.ring_curl and not (axisymmetric and fem_order):
+        raise ValueError(f'DiffusionWords of {words.field}: no equations for dimensions {dimensions}, fem_order '
+                         f'{fem_order}, axisymmetric {axisymmetric}, ring_curl {words.ring_curl}')
+    ring = r' \, r' if axisymmetric else ''
+    measure = ring + (r' \, dV' if dimensions == 3 else r' \, dA')
     storing = transient and words.capacity_density
     if bool(words.loss) != bool(words.loss_drive):
         raise ValueError(f'DiffusionWords of {words.field}: loss and loss_drive go together, got {words.loss!r} and '
@@ -2241,14 +2248,18 @@ def diffusion_teaching(words, fem_order, dimensions, transient) -> dict:
                 'sources': dict(equation=sources, symbols=sources_symbols,
                                 diagram=f'balance_cell:u={_plain(u)},c={_plain(c)},boundary=1')}
     domain = r'\int_{\Omega}'
-    assemble = rf'\sum_{{j}} K_{{ij}} {u}_{{j}} &= b_{{i}} \\ K_{{ij}} &= {domain} {c} \, \nabla \varphi_{{i}} \cdot ' \
-               rf'\nabla \varphi_{{j}} {measure}'
+    slopes = (r'\mathbf{C}_{i} \cdot \mathbf{C}_{j}' if words.ring_curl
+              else r'\nabla \varphi_{i} \cdot \nabla \varphi_{j}')
+    assemble = rf'\sum_{{j}} K_{{ij}} {u}_{{j}} &= b_{{i}} \\ K_{{ij}} &= {domain} {c} \, {slopes}{measure}'
     if words.robin:
-        assemble += rf' + \int_{{\Gamma}} {words.robin} \, \varphi_{{i}} \varphi_{{j}} \, ds'
+        assemble += rf' + \int_{{\Gamma}} {words.robin} \, \varphi_{{i}} \varphi_{{j}}{ring} \, ds'
     if loss:
-        assemble += rf' + {domain} {loss} \, \varphi_{{i}} \varphi_{{j}} {measure}'
+        assemble += rf' + {domain} {loss} \, \varphi_{{i}} \varphi_{{j}}{measure}'
     if storing:
-        assemble += rf' \\ M_{{ij}} &= {domain} {words.capacity_density} \, \varphi_{{i}} \varphi_{{j}} {measure}'
+        assemble += rf' \\ M_{{ij}} &= {domain} {words.capacity_density} \, \varphi_{{i}} \varphi_{{j}}{measure}'
+    if words.ring_curl:
+        assemble += (r' \\ \mathbf{C}_{i} &= \left( -\frac{\partial \varphi_{i}}{\partial z}, \, \frac{1}{r} '
+                     r'\frac{\partial \left( r \varphi_{i} \right)}{\partial r} \right)')
     shape = {1: 'linear', 2: 'quadratic'}[int(fem_order)]
     cell = 'tetrahedron' if dimensions == 3 else 'triangle'
     assemble_symbols = (
@@ -2257,9 +2268,14 @@ def diffusion_teaching(words, fem_order, dimensions, transient) -> dict:
                          f'each {cell}'),
         ('K_{ij}', 'stiffness matrix: nonzero only when nodes i and j share an element'),
         (c, f'{words.coefficient_text} (a tensor for an anisotropic material)'),
-        (r'\Omega', 'the elements that ' + ('conduct' if not storing else 'conduct or store')
-                    + (' or carry the loss' if loss else '')),
+        (r'\Omega', 'the elements that take part in the solve'),
         ('b_{i}', 'right-hand side (next step)'))
+    if axisymmetric:
+        assemble_symbols += (('r', 'distance from the axis: a ring at r has the length r per radian, so every integral '
+                                   'over the drawn (r, z) half-plane is weighted by it'),)
+    if words.ring_curl:
+        assemble_symbols += ((r'\mathbf{C}_{i}', 'flux density (r, z) of the shape function of node i: the curl of a '
+                                                 'potential around the axis (on the axis the potential is 0)'),)
     if words.robin:
         assemble_symbols += ((words.robin, f'{words.robin_text} on the boundary edges'),
                              (r'\Gamma', 'the convective boundary'))
@@ -2268,11 +2284,18 @@ def diffusion_teaching(words, fem_order, dimensions, transient) -> dict:
     if storing:
         assemble_symbols += (('M_{ij}', f'capacity (mass) matrix: {words.capacity_text}, spread over the shape '
                                         'functions'),)
-    flux = r' + \int_{\Gamma} q \, \varphi_{i} \, ds' if words.flux_text else ''
-    drive = rf' + {domain} {words.loss_drive} \, \varphi_{{i}} {measure}' if loss else ''
-    sources = (rf'b_{{i}} = {domain} {s} \, \varphi_{{i}} {measure}{drive}{flux} - \sum_{{j \text{{ held}}}} K_{{ij}} '
+    flux = rf' + \int_{{\Gamma}} q \, \varphi_{{i}}{ring} \, ds' if words.flux_text else ''
+    drive = rf' + {domain} {words.loss_drive} \, \varphi_{{i}}{measure}' if loss else ''
+    if words.ring_curl:
+        drive += rf' + {domain} {c} \, \mathbf{{B}}_{{r}} \cdot \mathbf{{C}}_{{i}}{measure}'
+    sources = (rf'b_{{i}} = {domain} {s} \, \varphi_{{i}}{measure}{drive}{flux} - \sum_{{j \text{{ held}}}} K_{{ij}} '
                rf'{u}_{{j}}')
     sources_symbols = ((s, words.source_text),)
+    if axisymmetric:
+        sources_symbols += (('r', 'distance from the axis: the weight of the rings, as in the matrix'),)
+    if words.ring_curl:
+        sources_symbols += ((r'\mathbf{B}_{r}', 'remanent flux density of a permanent magnet (0 elsewhere)'),
+                            (r'\mathbf{C}_{i}', 'curl of the shape function of node i, as in the matrix'))
     if loss:
         sources_symbols += ((words.loss_drive, f'the loss {_plain(loss)} times the outside value it pulls toward'),)
     if flux:
@@ -2361,7 +2384,7 @@ def diffusion_solver_steps(linear, backend, *, unknowns, solution, prepare=(), s
 
 def diffusion_solve_method(estimate, *, words, linear, backend, unknowns, unknowns_text, row_entries, transient=False,
                            refactorizes=False, repeat=None, probes=0, face_values=0, sources_work=(), solve_text='',
-                           fem_order=0, dimensions=2, unsymmetric=False):
+                           fem_order=0, dimensions=2, axisymmetric=False, unsymmetric=False):
     """SolveMethod of a DiffusionSystem / FEM diffusion physics' solve in a stationary or time_dependent study (None
     without a resolved 'linear' solver), mirroring its step(): the build assembles and prepares the solver (finalize),
     the study adds the sources, solves and writes the fields; estimate = the physics' MemoryEstimate (its items placed
@@ -2371,7 +2394,8 @@ def diffusion_solve_method(estimate, *, words, linear, backend, unknowns, unknow
     diagram keywords), None without; probes / face_values: the recipe's probe and face-value items; sources_work:
     run-time labels of the physics' own work per solve (FEM host work); solve_text: replaces words.solution in the
     solve step (driven bases); fem_order: 0 = finite-volume cells (DiffusionSystem), 1 / 2 = Lagrange elements;
-    dimensions: 2 or 3 (the teaching equations' measure); unsymmetric: general LU factors."""
+    dimensions: 2 or 3, axisymmetric: (r, z) half-plane (the teaching equations' measure); unsymmetric: general LU
+    factors."""
     from ..core.solve_method import MethodStep, SolveMethod
     from ..core.time_estimate import (DIFFUSION_ASSEMBLY_ITEM, DIFFUSION_FACE_VALUES_ITEM, DIFFUSION_PROBES_ITEM,
                                       DIFFUSION_RHS_ITEM, DIFFUSION_UPDATE_ITEM)
@@ -2379,7 +2403,7 @@ def diffusion_solve_method(estimate, *, words, linear, backend, unknowns, unknow
         return None
     groups = diffusion_item_groups(estimate)
     entries = round(float(row_entries))
-    teaching = diffusion_teaching(words, fem_order, dimensions, transient)
+    teaching = diffusion_teaching(words, fem_order, dimensions, transient, axisymmetric)
     if fem_order:
         title = 'Turn the equations into one matrix (finite elements)'
         built = (f'The equations are averaged with the shape function of each node, one equation per node: each of '
