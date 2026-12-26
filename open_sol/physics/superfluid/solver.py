@@ -502,9 +502,10 @@ class SuperfluidFilmBase(PhysicsSolver):
         reasons = ((not self.helium.surface_tension > 0.0, 'without surface tension nothing rounds the helium in a '
                                                            'corner'),
                    (self.time_stepper is not None, 'a time-dependent run knows the thin film only'),
-                   (self._background is not None or self.vortices is not None, 'the steady flow of vortices and '
-                                                                               'currents along corners is not '
-                                                                               'modelled'))
+                   ((self._background is not None or self.vortices is not None)
+                    and (self.static_space.kind != 'outline' or self.solid_name is not None),
+                    'the steady flow of vortices and currents along corners is known on outlines (axisymmetric film) '
+                    'with the solid at rest only'))
         for found, text in reasons:
             if found:
                 raise ValueError(f'{self.label}: helium in inner corners (corner_helium) does not work here: {text}')

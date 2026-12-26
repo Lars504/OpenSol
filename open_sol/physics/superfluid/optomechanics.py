@@ -377,7 +377,8 @@ def relative_splitting(film, mode) -> float:
     other way, first order in the background flow (module header; on a vibrating wall P - T omega of vortices.py)."""
     if film.flow is None:
         return 0.0
-    work = np.vdot(mode.eta, film.flow @ mode.phi_amplitude)
+    moved = mode.eta if film.corners is None else np.concatenate([mode.eta, mode.extra['corner']])
+    work = np.vdot(moved, film.grown_flow @ mode.phi_amplitude)
     if film.wall is not None:
         amplitude, own = mode.extra['solid'], film.wall_flow
         work += np.vdot(amplitude, own.stretched @ mode.phi_amplitude) - mode.omega.real * (

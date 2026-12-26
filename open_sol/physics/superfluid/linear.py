@@ -71,7 +71,8 @@ response. Host numpy, scipy inside functions."""
 # rows. Terms of the equation 'phi' need these rows too (grown_inertia, potential_source give them). a has a scale of
 # its own. On a moving wall (add_corners first) B and Ma hold the share of the corners and C has a block of rows for a
 # (MovingWall.lifted_corners): K_etaeta = [[A, 0, C], [0, K_aa, C^c], [C^T, C^cT, Ka]]; the friction and heat terms
-# above hold with rho M chi -> [rho M, C]^T chi. Not with a background flow.
+# above hold with rho M chi -> [rho M, C]^T chi. A background flow along the corners has N_c (k, n) below N
+# (corners.py): G_phi,phi += -[N, N_c]^T, G_eta,(eta a) += [N^H, N_c^H]; not on a moving wall.
 import math
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -155,6 +156,7 @@ class LinearFilm:
         self.wall = None              # MovingWall of add_wall_motion
         self.corners = None           # corners.CornerTerms of add_corners
         self.flow = None              # N of add_background_flow (header), None at rest: further fields read it
+        self.corner_flow = None       # N_c (k, n) of that flow, with corners
         self.wall_flow = None         # wall_flow.WallFlow of that flow over a moving wall
         self.friction = None          # (Gamma, P) of add_flow_damping over a moving wall
         self._terms = []                                                                           # (equation, field, G)
@@ -295,13 +297,14 @@ class LinearFilm:
     def add_rate_term(self, equation, field_name, matrix) -> None:
         """Add matrix @ field to the right-hand side of the rate equation of `equation` (time-domain signs, module
         header); sparse (dofs of equation, dofs of field), real or complex; 'phi' and 'eta' count the film's dofs,
-        whether or not filled volumes extend the potential; with corners the equation 'phi' has their rows below."""
+        whether or not filled volumes extend the potential; with corners the equation 'phi' has their rows below, and
+        'eta' may have their columns behind."""
         for name in (equation, field_name):
             if name not in self.capacities:
                 raise ValueError(f"{self.name}: no field {name!r} in the linear film (it has {', '.join(self.fields)}; "
                                  'add_field first)')
         shape = (self._rows_of(equation), self.capacities[field_name].shape[0])
-        if matrix.shape != shape:
+        if matrix.shape != shape and not (field_name == 'eta' and matrix.shape == (shape[0], self._rows_of('phi'))):
             raise ValueError(f'{self.name}: the term of {field_name!r} in the rate of {equation!r} must have the shape '
                              f'{shape}, got {matrix.shape}')
         self._terms.append((equation, field_name, matrix.tocsr()))
@@ -357,17 +360,21 @@ class LinearFilm:
         factor = factorize_host(stiffness[free][:, free], real=True)
         return _expanded(np.column_stack([factor.solve_host(column) for column in self.wall.flowing[free].T]), free)
 
-    def add_background_flow(self, velocity, mobile_density=None) -> None:
+    def add_background_flow(self, velocity, mobile_density=None, corner_speed=None) -> None:
         """Waves on a film that flows at v0 = velocity [m/s] ((m, q, c), components space.gradient_names, or one vector
         (c,)): real, tangent to the surface, rho_s d v0 divergence-free with no flux across the edge. mobile_density:
         d(rho_s h)/dh [kg/m^3] (None: rho_s, a superfluid fraction that does not depend on the thickness; if it does, the
-        energy (rho_s h)'' v0^2 / 2 belongs into add_restoring as well)."""
+        energy (rho_s h)'' v0^2 / 2 belongs into add_restoring as well); corner_speed: with corners, v0 along them [m/s]
+        (e, q)."""
         velocity = np.asarray(velocity)
         if self.wall is not None and (self.extended or len(self.fields) > 2 or self.flow is not None):
             raise ValueError(f'{self.name}: over a vibrating solid the flow is given once and as a whole, without '
                              'filled volumes and a film temperature')
-        if self.corners is not None:
-            raise ValueError(f'{self.name}: a background flow is not known with helium in inner corners')
+        if self.corners is not None and (self.wall is not None or self.corners.lines.radius is None):
+            raise ValueError(f'{self.name}: with helium in inner corners a background flow is known on outlines at '
+                             'rest only')
+        if (corner_speed is None) != (self.corners is None):
+            raise ValueError(f'{self.name}: the background flow and the film must both know the helium in corners')
         if np.iscomplexobj(velocity):
             raise ValueError(f'{self.name}: the background flow must be a real velocity')
         mobile = self.superfluid_density if mobile_density is None else self.space.at_quadrature(mobile_density)
@@ -375,6 +382,11 @@ class LinearFilm:
         flux = mobile[..., None] * velocity
         carried = self.space.advection(flux)
         self.flow = carried if self.flow is None else self.space.combine((1.0, self.flow), (1.0, carried))
+        if self.corners is not None:
+            import scipy.sparse
+            along = self.corners.carried(corner_speed)
+            self.corner_flow = along if self.corner_flow is None else self.corner_flow + along
+            carried = scipy.sparse.vstack([carried, along], format='csr')
         self.add_rate_term('eta', 'eta', carried.conj().T.tocsr())
         self.add_rate_term('phi', 'phi', -carried)
         if self.wall is not None:
@@ -384,6 +396,14 @@ class LinearFilm:
             self.add_wall_term('solid_rate', 'phi', -own.stretched)
             self._wall_rates += [('phi', 'solid', -own.carried), ('solid_rate', 'eta', own.carried.conj().T),
                                  ('solid_rate', 'solid', own.turning)]
+
+    @property
+    def grown_flow(self):
+        """N, with corners [N, N_c] below each other: rows eta, a."""
+        if self.corner_flow is None:
+            return self.flow
+        import scipy.sparse
+        return scipy.sparse.vstack([self.flow, self.corner_flow], format='csr')
 
     def add_restoring(self, coef) -> None:
         """Add rho dmu/dh [kg/(m^2 s^2)], a coefficient, to the restoring force A (e.g. the gradient of an optical

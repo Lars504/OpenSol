@@ -160,8 +160,8 @@ def _finished(film, corners, thickness):
     return film
 
 
-def _post(order=0, thickness=_FILM, corners=True, slot=False):
-    """Solver of a post on a plate, both coated; slot: a ring slot 1 um wide in the plate, full of helium."""
+def _post(order=0, thickness=_FILM, corners=True, slot=False, setting=None):
+    """Solver of a post on a plate, both coated; slot: a ring slot 1 um wide in the plate, full of it; setting(film)."""
     from ...fem.domain import TriangleDomain
     from .selftests_filling import _rectangles
     from .solver import ALPHA_ARRAY
@@ -176,6 +176,8 @@ def _post(order=0, thickness=_FILM, corners=True, slot=False):
     film.add_region('coating', ((z < 0.0) | (radius < _POST)) & ~column, _ALPHA)
     if slot:
         film.add_filled('full', column)
+    if setting is not None:
+        setting(film)
     return _finished(film, corners, thickness)
 
 
@@ -239,6 +241,27 @@ def _post_waves(order, count, corners) -> np.ndarray:
     return _zeros(mismatch, count)
 
 
+def _turning_waves(quanta, near) -> np.ndarray:
+    """Waves of order 1 of _post_waves next to `near` [rad/s] under a current of so many quanta around the post, v =
+    kappa n / (2 pi r): film and corner see omega - v / r. Without surface tension of the waves."""
+    from scipy.integrate import solve_ivp
+    from scipy.optimize import brentq
+    from .laws import CIRCULATION_QUANTUM
+    _, area, compliance = _corner(_FILM, -math.sqrt(0.5) / _POST)
+    turn, square = _FRACTION * quanta * CIRCULATION_QUANTUM / (2.0 * math.pi), 3.0 * _ALPHA / _FILM ** 3 * _FRACTION
+
+    def mismatch(omega):
+        def slopes(r, y):
+            return y[1] / r, (1.0 / r - r * (omega - turn / r ** 2) ** 2 / square) * y[0]
+        value, slope = solve_ivp(slopes, (_FLOOR, _POST), (1.0, 0.0), 'DOP853', rtol=1e-9, atol=1e-12).y[:, -1]
+        seen = omega - turn / _POST ** 2
+        kappa = complex(seen ** 2 / square - _POST ** -2) ** 0.5
+        cosine, sine = np.cos(kappa * _WALL), kappa * np.sin(kappa * _WALL)
+        return float(((seen ** 2 * compliance - _FRACTION * area / _POST ** 2) * value * cosine
+                      + _FRACTION * _FILM * (slope / _POST * cosine + sine * value)).real)
+    return np.array([brentq(mismatch, 0.97 * omega, 1.03 * omega, xtol=1e-3) for omega in near])
+
+
 def _groove_waves(widths, share, count, corners=True) -> np.ndarray:
     _, area, compliance = _corner(_FILM) if corners else (0.0, 0.0, 0.0)
     found = []
@@ -266,6 +289,8 @@ def _add_waves(checks, name, film, expected, tolerance=_WAVE_TOLERANCE) -> None:
 
 # ---- superfluid_film_corner_post (no runs)
 def _check_post(results_by_name):
+    from .laws import CIRCULATION_QUANTUM
+    from .vortices import film_vortices
     checks = SubChecks()
     radius, area, _ = _corner(_FILM, -math.sqrt(0.5) / _POST)
     for order in (0, 1):
@@ -287,6 +312,27 @@ def _check_post(results_by_name):
     for name, value in (('radius', radius), ('cross_section', area), ('volume', 2.0 * math.pi * _POST * area),
                         ('length', 2.0 * math.pi * _POST), ('opening', 90.0)):
         checks.add_relative(name, row[name], value, 1e-5)
+    # a current around the post, 20 quanta (0.03 m/s): film and corner flow along
+    film = _post(1, setting=lambda solver: film_vortices(solver).add_ring('current', 20, 1))
+    checks.add('current_quiet', not film.runtime_warnings, list(film.runtime_warnings))
+    film.solve_eigenfrequencies(3)
+    rest = _post_waves(1, 3, True)
+    expected = (_turning_waves(20, rest) - _turning_waves(-20, rest)) / (2.0 * math.pi)
+    rows, _ = film.vortices.splitting(film.eigen_solve)
+    rows = [row for row in rows if row[2] == 'total']
+    for column, name in ((8, 'splitting'), (9, 'first_order')):
+        checks.add_error(name, float(np.abs([row[column] for row in rows] / expected - 1.0).max()), 1e-3)
+    turn, bare = 20 * CIRCULATION_QUANTUM / (2.0 * math.pi), copy(film.vortices)
+    bare.solver = copy(film)
+    bare.solver.corner_helium = lambda: None                 # the totals of the film alone
+    full, alone = film.vortices.totals(1e-10), bare.totals(1e-10)
+    # v^2 / 2 draws helium off the corner: A ~ D^-2, D = alpha / d^3 + (rho_s / rho) v^2 / 2: 3.3e-4,
+    # and a tenth less of it for the bend
+    drawn = (1.0 + _FRACTION * (turn / _POST) ** 2 / 2.0 * _FILM ** 3 / _ALPHA) ** -2
+    flux = 2.0 * math.pi * _RHO * _FRACTION * area * drawn * turn
+    checks.add_relative('corner_momentum', full['angular_momentum'] - alone['angular_momentum'], flux * _POST, 1e-4)
+    checks.add_relative('corner_energy', full['kinetic_energy'] - alone['kinetic_energy'],
+                        0.5 * flux * turn / _POST, 1e-4)
     # both growing fields: the helium of a full slot (potential) and of the corner (cross-section)
     film = _post(slot=True)
     film.solve_eigenfrequencies(2)
@@ -350,6 +396,22 @@ def _check_terms(results_by_name):
     losses = mode_losses(heat, mode)
     told = [value for name, value in losses.items() if name.startswith('q_') and name not in ('q_total', 'q_other')]
     checks.add_relative('heat_balance', sum(1.0 / value for value in told), 1.0 / losses['q_total'], 1e-6, **losses)
+    # helium that turns like a solid: every frequency moves by the turns, by rho_s / rho of the turns
+    rate, space, lines = 2.0e3, film.static_space, film.corners
+    turned, velocity = film.new_film(), np.zeros((film.static_space.n_elements, film.static_space.n_points, 2))
+    velocity[..., 1] = rate * space.radius
+    speed = lines.along(space, velocity)              # r v = W r^2 continued by a straight line: (1 um / R)^2 / 100
+    checks.add_error('turns_with_the_film', float(np.abs(speed / (rate * _POST) - 1.0).max()), 2e-4)
+    turned.add_background_flow(velocity, corner_speed=np.full(speed.shape, rate * _POST))
+    carried = turned.grown_flow + 1j * _FRACTION * rate * turned.grown_inertia
+    checks.add_error('solid_turn', abs(carried).max() / (rate * abs(turned.grown_inertia).max()), 1e-9)
+    mode, = solve_film_modes(turned, bare.frequency, 1).modes
+    checks.add_relative('solid_turn_wave', mode.omega.real - bare.omega.real, _FRACTION * rate, 1e-6)
+    heat = FilmHeat(turned, 1.2, entropy=50.0, specific_heat=300.0, conductivity=0.1, conductance=300.0)
+    losses = mode_losses(heat, solve_film_modes(turned, bare.frequency, 1).modes[0])
+    told = [value for name, value in losses.items() if name.startswith('q_') and name not in ('q_total', 'q_other')]
+    checks.add_relative('heat_balance_turning', sum(1.0 / value for value in told), 1.0 / losses['q_total'], 1e-6,
+                        **losses)
     # a push: over the whole film nothing moves
     even = _post()
     system, omega = even.new_film(), 1.1 * bare.omega.real
@@ -430,6 +492,9 @@ def _check_terms(results_by_name):
                                ('vortices', 'vortices', {'vortices': film})):
         other = _post()
         vars(other).update(change)
+        if name == 'vortices':
+            other.refuse_corners()                         # an outline takes them, a vibrating one does not
+            other.solid_name = 'solid'
         _refused(checks, f'refuses_{name}', text, other.refuse_corners)
     return checks.result()
 
@@ -489,14 +554,15 @@ def _check_volume(results_by_name):
     def errors(model):
         return ' | '.join(issue.message for issue in validate(model) if issue.level == 'error')
     checks.add('accepted', not errors(_post_spec()), errors(_post_spec()))
+    flowing = _post_spec(azimuthal_order=1, features=[FeatureSpec('pairs', 'vortex_splitting'), FeatureSpec(
+        'flow', 'persistent_current', params={'quantum_number': 1})])
+    checks.add('accepts_current', not errors(flowing), errors(flowing))
     table = _post_spec(False, features=[FeatureSpec('lines', 'corner_table')])
     signal = FeatureSpec('start', 'initial_thickness', params={'relative': 'cos(x)'})
     for name, text, model in (
             ('table_alone', 'corner_helium', table),
             ('no_tension', 'surface tension rounds', _post_spec(surface_tension=False)),
             ('twice', 'keep one', _post_spec(features=[FeatureSpec('more', 'corner_helium')])),
-            ('current', 'along corners',
-             _post_spec(features=[FeatureSpec('flow', 'persistent_current', params={'quanta': 1})])),
             ('shift', 'without corners', _post_spec(features=[FeatureSpec('shift', 'mode_nonlinearity')])),
             ('time', 'works in', _post_spec(features=[signal], study=StudySpec(type=TIME_DEPENDENT_STUDY)))):
         checks.add(f'refuses_{name}', text in errors(model), errors(model))
@@ -515,7 +581,8 @@ CORNER_CASES = (
         'superfluid_film_corner_post', 'Superfluid film: waves around the foot of a post',
         'Waves of order 0 and 1 on a plate and the post on it, joined by the helium in the corner, against Bessel and '
         'cosine functions with its flow and compliance; without the feature the closed form without corner and a '
-        'warning; a full slot in the plate as well.', no_runs, _check_post),
+        'warning; splitting by a current around the post, its energy and angular momentum in the corner; a full slot '
+        'in the plate as well.', no_runs, _check_post),
     SelfTestCase(
         'superfluid_film_corner_groove', 'Superfluid film: waves along a groove (3D)',
         'Two faces that meet at a right angle, waves across and along the edge against their closed form; a V-shaped '

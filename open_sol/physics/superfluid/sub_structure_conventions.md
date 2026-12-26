@@ -127,6 +127,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
   are `solved_pairs`.
 - Outlines: vortices alone carry nothing around the axis at a pole (an end of the film on the axis). What a pole carries
   is a vortex there, a `persistent_current` (`RingFlow`).
+- A ring of light with 2 M spots has 2 M waves along its trap: rays around a ring take their number from
+  `vortex_traps._Waves`, a fixed one (24, 32) samples the bright spots only and reads far too deep a trap.
 - Waves at rest that nearly coincide are any mixture of what the flow tells apart: never read the diagonal of their
   coupling (`FilmVortices._ring_waves`).
 - 3D films have their own features of the same names (`definition_vortices_3d`), flow (`vortex_flow_surface`) and
@@ -178,6 +180,7 @@ objects and every registration point are in the header of `solver.py`. Here is o
   `CornerLines.at_rest`.
 - In a blind round hole a corner closes at r = R / 2, but the full hole needs r > 0.56 R: in between there is no
   state, and the error of `check_feet` is right.
+- With a background flow the rows of `eta` in N are `film.grown_flow` (corners below), `film.flow` those of the film.
 - No fine mesh is needed at a corner: 1e-5 from the closed forms with elements of 1 um at 100 kHz.
 
 ## Holes that fill by themselves (`hole_states`)
@@ -240,7 +243,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
   the wall, light that travels around a 3D solid, damping or temperature of the film with full holes, normal or
   compressible helium in holes, change of the attraction by bending, joint modes at 0 Hz, bath temperature from a heat
   physics, a solid deformed by the light under the film, planar and 1D films.
-- Inner corners: vortices, runs in time, `mode_nonlinearity`; own evaporation and heat to the wall; a strain that
+- Inner corners: vortices and currents in 3D (the corner's current is a jump of the stream function) and over a
+  vibrating solid, runs in time, `mode_nonlinearity`; own evaporation and heat to the wall; a strain that
   opens the corner; light solved again with this helium; corners between a coated and a bare face; planar and 1D
   films; the way of the flow through the fillet, r^3 pieces where lines meet.
 - Filled volumes: helium in the ends of an oval hole that is otherwise open, light that follows the state of holes,

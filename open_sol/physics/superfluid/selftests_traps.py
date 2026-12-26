@@ -417,7 +417,7 @@ def _check_rates(results_by_name):
 def _check_map(checks) -> None:
     """What is read off the map: basins and passes on chains of points, the loss of an orbit in a cubic well."""
     import scipy.sparse
-    from .vortex_traps import _Basins, _persistence, _Search, film_temperature
+    from .vortex_traps import _Basins, _persistence, _Search, _Waves, film_temperature
 
     def chain(n):
         return scipy.sparse.diags([np.ones(n - 1), np.ones(n), np.ones(n - 1)], [-1, 0, 1]).tocsr()
@@ -432,6 +432,13 @@ def _check_map(checks) -> None:
     checks.add('equal_traps', sorted(way[0] for way in basins.passes.values()) == [3, 3])
     walls = _persistence(np.array([0.0, 4.0, 1.0, 9.0, 0.5, 6.0]), chain(6))
     checks.add_error('walls', float(np.abs(walls - [[0.0, 9.0], [0.5, 9.0], [1.0, 4.0]]).max()), 1e-12)
+    # 64 waves around, their overtone and a slow one, from fewer rays than waves
+    def line(angles):
+        return 3.0 + 2.0 * np.cos(angles - 0.3) - np.cos(64.0 * angles + 0.7) + 0.2 * np.sin(128.0 * angles)
+    around = 2.0 * math.pi * np.arange(384) / 384
+    waves = _Waves.of(line(around), 1e-3)
+    checks.add_error('waves_of_a_ring', float(np.abs(waves.smooth(line(waves.angles)) - line(around)).max()), 1e-9)
+    checks.add('few_rays', waves.count < 64 and waves.ripple(line(waves.angles)) < 1e-9, waves.count)
     # W = r^2 / 2 - x^3 / 3, pass at (1, 0) of the height 1 / 6: I = int lap W dA = int (2 - 2 x) 2 y dx = 72 / 35 there
     n = 121
     x, y = (part.ravel() for part in np.meshgrid(np.linspace(-0.8, 1.6, n), np.linspace(-1.2, 1.2, n), indexing='ij'))

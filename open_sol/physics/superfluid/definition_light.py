@@ -244,8 +244,8 @@ FLAT_FEATURES = (
                   help='Radius a0 at which the energy of the flow stops: as in the vortex_table.',
                   tip='Size of the hole in the middle of a vortex, about an atom wide.'),
             Param('largest_number', 'int', 40, label='Traps listed', min=1, max=1000,
-                  help='The deepest ones are kept; the result says when more were found. Each costs some 40 flow '
-                       'solves, a ring some 200.',
+                  help='The deepest ones are kept, a ring counts as one; a note says when more were found. Each '
+                       'costs some 40 flow solves, a ring some 200.',
                   tip='How many traps to list, deepest first.')),
         summary='Finds the places where the film holds a vortex, for example just inside a bright ring of light: how '
                 'deep each trap is, and how long heat leaves a vortex in it.',
@@ -271,7 +271,9 @@ FLAT_FEATURES = (
                     'then x, y is its lowest place, ring_radius its length / (2 pi), and depth what it takes to leave the '
                     'ring, not to move along it (a note tells how much the energy changes along the bottom). Minima on the '
                     'bottom of a ring that hold more than 1 k_B T and 1 % of that depth have rows of their own, with the '
-                    'depth to the next one. sense either: both senses alike (no currents around holes). The field '
+                    'depth to the next one. In derived values orbit_frequency > 0 marks the point traps, ring_radius > '
+                    "0 the rings: 'depth*(orbit_frequency > 0)' with operation max is the deepest point trap. "
+                    'sense either: both senses alike (no currents around holes). The field '
                     'vortex_energy (0 without a trap_table) shows W of a counter-clockwise quantum. That light traps a '
                     'vortex this way follows from published parts (energy of a vortex on uneven film, arXiv:0807.0413; '
                     'push of light on a film), no measurement is known. The times are orders of magnitude: an error of '
