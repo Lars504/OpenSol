@@ -70,6 +70,7 @@ _TWO_PI = 2.0 * math.pi
 _OPTICAL = 'optical'                           # = quantum.optomechanics.OPTICAL_MODE
 _BATHS = {'brownian': 'brownian', 'rotating_wave': 'lindblad'}   # MechanicalModeData -> quantum.MechanicalMode bath
 _ROUNDOFF = 1e-12                              # relative slack of a rate sum (ports within kappa)
+_BUDGET_SLACK = 1e-3                           # x kappa, = resonance_budget.LOSS_BUDGET_TOLERANCE
 
 
 def _require(condition, message):
@@ -84,10 +85,11 @@ def _finite(value) -> bool:
 @dataclass(frozen=True, eq=False)
 class OpticalModeData:
     """One solved optical resonance (or em_modes ring mode) as the quantum stage uses it, every override applied.
-    kappa_absorption / kappa_radiation are NaN without a loss budget; kappa_ports ((port name, rad/s), ...) the other
-    open ports (an entry named `port` is the drive port and must equal kappa_external); sources (('kappa', 'solve' |
-    'override'), ('kappa_external', 'port' | 'override'), ...). The quantum channels are channel_rates(): the drive
-    port, the other ports and INTERNAL_CHANNEL = the undetected rest of kappa."""
+    kappa_absorption / kappa_radiation are NaN without a loss budget and those of the solve beside an overridden kappa
+    (absorption_rate); kappa_ports ((port name, rad/s), ...) the other open ports (an entry named `port` is the drive
+    port and must equal kappa_external); sources (('kappa', 'solve' | 'override'), ('kappa_external', 'port' |
+    'override'), ...). The quantum channels are channel_rates(): the drive port, the other ports and INTERNAL_CHANNEL =
+    the undetected rest of kappa."""
     physics: str
     mode: int                    # 1-based resonance / mode number
     omega: float                 # rad/s, Re omega of the resonance (em_modes ring: 2 pi C0 / wavelength)
@@ -136,6 +138,20 @@ class OpticalModeData:
         if internal > _ROUNDOFF * self.kappa:
             channels.append((INTERNAL_CHANNEL, internal, 'absorption'))
         return tuple(channels)
+
+    def absorption_rate(self) -> tuple:
+        """(rate [rad/s] at which the materials absorb the stored light, '') or (None, why it is not known): the loss
+        budget splits the solved kappa, not one that was typed in."""
+        internal = sum(rate for name, rate, _kind in self.channel_rates() if name == INTERNAL_CHANNEL)
+        if dict(self.sources).get('kappa') == 'override' or not math.isfinite(self.kappa_absorption):
+            if internal == 0.0:
+                return 0.0, ''
+            return None, 'the linewidth was typed in, not solved: its loss may be absorption or scattering'
+        if self.kappa_absorption < -_ROUNDOFF * self.kappa:
+            return None, 'the materials amplify the light'
+        if self.kappa_absorption > internal + _BUDGET_SLACK * self.kappa:
+            return None, 'the loss budget finds more absorption than the linewidth leaves beside the ports'
+        return max(self.kappa_absorption, 0.0), ''
 
 
 @dataclass(frozen=True, eq=False)
@@ -311,10 +327,10 @@ def _unstable_text(detuning, reference, error) -> str:
 
 def _linearise(optical, modes, channels, drive, detuning, model_check) -> dict:
     """The linearised system at one detuning [rad/s]: {'system' (quantum.OptomechanicalSystem; None without
-    mechanical modes), 'gaussian' (its GaussianSystem), 'model' (LinearModel), 'n_cav', 'detuning_effective' [rad/s],
-    'phases' {port: output carrier phase, 'input': input carrier phase} [rad]}. The input covariance is rotated from
-    the input carrier frame into the intracavity frame here; model_check: LinearModel.model_check. ValueError naming
-    the detuning when it is unstable."""
+    mechanical modes), 'gaussian' (its GaussianSystem), 'model' (LinearModel), 'n_cav', 'detuning_effective',
+    'laser_frequency' [rad/s], 'phases' {port: output carrier phase, 'input': input carrier phase} [rad]}. The input
+    covariance is rotated from the input carrier frame into the intracavity frame here; model_check:
+    LinearModel.model_check. ValueError naming the detuning when it is unstable."""
     frequency, hz = optical.omega / _TWO_PI, float(detuning) / _TWO_PI
     pull = quantum.static_pull(modes) if modes else 0.0
     state = quantum.classical_steady_state(frequency, optical.kappa, optical.kappa_external, drive.power, hz, pull,
@@ -328,7 +344,8 @@ def _linearise(optical, modes, channels, drive, detuning, model_check) -> dict:
                                                          'lowest', covariance))
             system.model.model_check = model_check
             return {'system': system, 'gaussian': system.system, 'model': system.model, 'n_cav': system.n_cav,
-                    'detuning_effective': system.detuning_effective, 'phases': system.carrier_phases()}
+                    'detuning_effective': system.detuning_effective, 'laser_frequency': state['omega_laser'],
+                    'phases': system.carrier_phases()}
         gaussian = quantum.GaussianSystem((_OPTICAL,))
         gaussian.add_frequency(_OPTICAL, -state['detuning_effective'])
         for channel in channels:
@@ -341,8 +358,25 @@ def _linearise(optical, modes, channels, drive, detuning, model_check) -> dict:
         raise ValueError(_unstable_text(detuning, drive.detuning_reference, error)) from None
     kappa = sum(channel.kappa for channel in channels)
     return {'system': None, 'gaussian': gaussian, 'model': model, 'n_cav': state['n_cav'],
-            'detuning_effective': state['detuning_effective'],
+            'detuning_effective': state['detuning_effective'], 'laser_frequency': state['omega_laser'],
             'phases': _carrier_phases(state['n_cav'], state['detuning_effective'], kappa, channels, optical.port)}
+
+
+def power_split(optical, photons, laser_frequency, power) -> tuple:
+    """({name: W per detuning}, why the absorbed power is missing or '') of a laser of `power` [W] (every direction
+    together) at laser_frequency [rad/s] that keeps `photons` in the resonance: a channel of rate kappa_j takes hbar
+    omega_L kappa_j n. 'power_lost' (absorbed and radiated), 'power_other_ports', 'power_returned' = the rest, which
+    leaves by the drive port; 'power_absorbed' only where OpticalModeData.absorption_rate knows it. Light at the laser
+    frequency only: the share that vibrations shift or keep is left out."""
+    flux = HBAR * np.asarray(laser_frequency, dtype=np.float64) * np.asarray(photons, dtype=np.float64)   # W s
+    rates = optical.channel_rates()
+    lost = flux * sum(rate for name, rate, _kind in rates if name == INTERNAL_CHANNEL)
+    others = flux * sum(rate for name, rate, kind in rates[1:] if kind == 'port')
+    split = {'power_returned': float(power) - lost - others, 'power_other_ports': others, 'power_lost': lost}
+    absorbed, unknown = optical.absorption_rate()
+    if absorbed is not None:
+        split['power_absorbed'] = flux * absorbed
+    return split, unknown
 
 
 def _uncertainty_margin(covariance) -> float:
@@ -365,8 +399,8 @@ _COOLING_KEYS = (('coupling_rate', 'g', True), ('optical_damping', 'optical_damp
 def cooling(optical, mechanical, drive, model_check=STRICT) -> dict:
     """Linearised cavity optomechanics of one driven optical mode (OpticalModeData) and its coupled vibration modes
     (list of MechanicalModeData, one multimode linear system; [] = the optical mode alone) at every drive detuning
-    (DriveData), looping over the detunings only -> dict of float64 arrays: 'photon_number', 'detuning_effective'
-    [rad/s] (n_det,); per detuning and mode (n_det, n_mech): 'coupling_rate' g = g0 sqrt(n) [rad/s],
+    (DriveData), looping over the detunings only -> dict of float64 arrays: 'photon_number', 'detuning_effective' and
+    'laser_frequency' [rad/s] (n_det,); per detuning and mode (n_det, n_mech): 'coupling_rate' g = g0 sqrt(n) [rad/s],
     'optical_damping' / 'optical_spring' [rad/s] (exact: the drift eigenvalue of the mode minus the bare one; the weak-
     coupling closed forms as 'optical_damping_rates' / 'optical_spring_rates'), 'cooperativity' 4 g^2 / (kappa
     Gamma_m), 'quantum_cooperativity' (/ n_th; inf at n_th = 0), 'occupation' (steady Lyapunov covariance) split into
@@ -380,11 +414,12 @@ def cooling(optical, mechanical, drive, model_check=STRICT) -> dict:
     detunings = np.asarray(drive.detunings, dtype=np.float64)
     n_det, n_mech = detunings.size, len(modes)
     per_mode = {key: np.full((n_det, n_mech), math.nan) for key, _name, _rate in _COOLING_KEYS}
-    photons, effective = np.empty(n_det), np.empty(n_det)
+    photons, effective, laser = np.empty(n_det), np.empty(n_det), np.empty(n_det)
     margin, commutator = math.inf, 0.0
     for index, detuning in enumerate(detunings):
         point = _linearise(optical, modes, channels, drive, detuning, model_check)
         photons[index], effective[index] = point['n_cav'], point['detuning_effective']
+        laser[index] = point['laser_frequency']
         system = point['system']
         covariance = system.covariance if system is not None else point['model'].steady_covariance()
         margin = min(margin, _uncertainty_margin(covariance))
@@ -394,7 +429,7 @@ def cooling(optical, mechanical, drive, model_check=STRICT) -> dict:
             for key, name, rate in _COOLING_KEYS:
                 per_mode[key][index, column] = _TWO_PI * numbers[name] if rate else numbers[name]
     occupation = per_mode['occupation']
-    return {'photon_number': photons, 'detuning_effective': effective, **per_mode,
+    return {'photon_number': photons, 'detuning_effective': effective, 'laser_frequency': laser, **per_mode,
             'sideband_asymmetry': occupation / (occupation + 1.0),
             'thermal_occupation': np.array([mode.n_thermal for mode in modes], dtype=np.float64),
             'uncertainty_margin': margin, 'commutator_residual': commutator,

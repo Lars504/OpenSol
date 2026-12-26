@@ -6,6 +6,7 @@ disk against closed forms and a direct open_sol.quantum build; the seam's sign, 
 paths and its squeezed-light sources (degenerate, pump-power chain, non-degenerate, Kerr) against closed forms; the
 drive / readout / feedback validation. CPU only; the template specs are built inside the cases."""
 import copy
+import dataclasses
 import math
 
 from ..core.constants import HBAR, K_B
@@ -214,6 +215,8 @@ def _check_drive(results_by_name):
     checks.add('detunings', x.size == 2 and x[zero] == 0.0 and x[red] < 0.0, value=x.tolist())
     checks.add_relative('photon_number_on_resonance', photons[zero],
                         4.0 * kappa_ex * _DRIVE_POWER / (HBAR * omega * kappa ** 2), _PHOTON_TOLERANCE)
+    checks.add('lossless_power_returns', drive['main_power_lost'] == drive['main_power_absorbed'] == 0.0
+               and drive['main_power_returned'] == _DRIVE_POWER, value=drive['main_power_returned'])
     mechanical_frequency, quality, temperature, g0 = (float(_column(bath, name)[0]) for name in
                                                       ('frequency', 'quality_factor', 'bath_temperature', 'g0'))
     checks.add_relative('red_sideband_at_minus_omega', -x[red], mechanical_frequency, 1e-12)
@@ -277,10 +280,13 @@ def _seam_records(detuning_factor, power, **readout):
 def _check_seam(results_by_name):
     """Without a run: red detuning cools and blue at high power is refused naming Hz and the scan; an optical-only
     coherent drive gives shot noise, a 10 dB amplitude-squeezed one through a lossless one-port cavity keeps 10 dB in
-    the amplitude quadrature of the output carrier; heterodyne and ports above kappa are refused."""
+    the amplitude quadrature of the output carrier; the drive power splits like the input-output relation of a cavity
+    with two ports, absorption and radiation, and not into an absorbed share under a typed linewidth; heterodyne and
+    ports above kappa are refused."""
     import numpy as np
 
-    from .quantum_seam import OpticalModeData, ReadoutData, cooling, readout_spectra
+    from .quantum_seam import (DriveData, OpticalModeData, ReadoutData, cooling, drive_input_covariance, power_split,
+                               readout_spectra)
     checks = SubChecks()
     optical, mechanical, drive = _seam_records(-1.0, 1e-9)
     red = cooling(optical, mechanical, drive)
@@ -308,6 +314,21 @@ def _check_seam(results_by_name):
     checks.add_error('lossless_squeezing_kept', float(np.max(np.abs(filtered['output_noise_min'] - 0.1))), 1e-9)
     checks.add_error('amplitude_squeezing_in_carrier_frame', float(np.max(np.abs(filtered['optimal_angle']))), 1e-9)
     checks.add_error('output_commutator', float(filtered['output_commutator_error']), 1e-10)
+    kappa, power, detuning = 1e9, 1e-3, 3e8   # rad/s, W: ports 0.3 and 0.2 kappa, 0.4 absorbed, 0.1 radiated
+    split = OpticalModeData('em', 1, 1e15, kappa, 0.3 * kappa, 0.4 * kappa, 0.1 * kappa, (('drop', 0.2 * kappa),),
+                            (('kappa', 'solve'),), 'bus')
+    pumped = cooling(split, [], DriveData(power, [detuning], drive_input_covariance('coherent', 0.0)))
+    parts, unknown = power_split(split, pumped['photon_number'], pumped['laser_frequency'], power)
+    amplitude = 1.0 / complex(0.5 * kappa, -detuning)   # intracavity field per incoming one, over sqrt(kappa_ex)
+    for name, share in (('returned', abs(1.0 - 0.3 * kappa * amplitude) ** 2),
+                        ('other_ports', 0.3 * 0.2 * abs(kappa * amplitude) ** 2),
+                        ('lost', 0.3 * 0.5 * abs(kappa * amplitude) ** 2),
+                        ('absorbed', 0.3 * 0.4 * abs(kappa * amplitude) ** 2)):
+        checks.add_relative(f'power_{name}', float(parts[f'power_{name}'][0]), power * share, 1e-12)
+    typed = dataclasses.replace(split, sources=(('kappa', 'override'),))
+    parts, unknown_typed = power_split(typed, pumped['photon_number'], pumped['laser_frequency'], power)
+    checks.add('typed_linewidth_absorption_unknown',
+               not unknown and bool(unknown_typed) and 'power_absorbed' not in parts, value=unknown_typed)
     checks.add_raises('heterodyne_refused', lambda: ReadoutData('heterodyne', 0.0, 1.0))
     checks.add_raises('ports_above_kappa_refused',
                       lambda: OpticalModeData('em', 1, 1e15, 1e9, 6e8, kappa_ports=(('drop', 6e8),), port='bus'))

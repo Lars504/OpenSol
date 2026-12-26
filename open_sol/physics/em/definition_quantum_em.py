@@ -15,8 +15,8 @@ from ...core.memory_estimate import BOOL_BYTES, COMPLEX128_BYTES, FLOAT64_BYTES,
 from ...model.definition_helpers import eigen_factorization
 from ...model.definition_quantum import (LOSS_BUDGET_COLUMNS, LOSS_BUDGET_FEATURE, LOSS_BUDGET_UNITS,
                                          NONLINEAR_COUPLING_FEATURE, OPTICAL_MODE_PARAM, PARTNER_MODE_PARAM,
-                                         PARTNER_PHYSICS_PARAM, STORED_PHOTONS_FEATURE, QuantumFeatureRecord, attach,
-                                         record_result)
+                                         PARTNER_PHYSICS_PARAM, POWER_SERIES, STORED_PHOTONS_FEATURE,
+                                         QuantumFeatureRecord, attach, record_result)
 from ...model.definition_quantum import (CAVITY_DRIVE_FEATURE, COOLING_COLUMNS, DISPLACEMENT_SERIES,
                                          DRIVE_EXTERNAL_PORT, DRIVE_MODE_SERIES, DRIVE_PARAMS, DRIVE_PORT_PARAM,
                                          DRIVE_SERIES, QUANTUM_READOUT_FEATURE, READOUT_PARAMS, SCATTERING_COLUMNS,
@@ -482,7 +482,7 @@ _DRIVE_DESCRIPTION = (
     'this physics and optical_mode; each such solid or superfluid film needs a mechanical_bath) '
     "and solves the steady state per detuning (loop over detunings only). Result 'xy' vs detuning [Hz] (main detuning "
     "and detuning_scan, ascending): "
-    f"{', '.join(name for name, _unit in DRIVE_SERIES)} [Hz], then per coupled vibration mode a series "
+    f"{', '.join(f'{name} [{unit}]' for name, unit in DRIVE_SERIES)}, then per coupled vibration mode a series "
     f"'<name>:<solid>:<mode>' of {', '.join(name for name, _unit in DRIVE_MODE_SERIES)} (rates g / 2 pi, optical "
     'damping (exact: the drift eigenvalue minus the bare one) and spring [Hz]; occupation = steady state, '
     'occupation_rates = the rate equation (Gamma_m n_th + A_+) / (Gamma_m + A_- - A_+), occupation_limit = the '
@@ -492,7 +492,20 @@ _DRIVE_DESCRIPTION = (
     "'quantum_uncertainty'), commutator_residual ('quantum_commutator'), notes. The mechanical_bath tables get the "
     f"columns {', '.join(COOLING_COLUMNS)} at the main detuning (sideband_asymmetry = n / (n + 1)). Detuning sign: "
     'negative = red = cooling. An unstable detuning (blue side above the parametric instability) fails the run naming '
-    'it. One cavity_drive per model.')
+    'it. One cavity_drive per model. '
+    f"Where the laser power goes [W], series {', '.join(name for name, _unit in POWER_SERIES)}, a channel of rate "
+    'kappa_j taking hbar omega_laser kappa_j x photon number: power_returned leaves by the drive port, power_lost is '
+    'absorbed and radiated (kappa minus the ports); these two and power_other_ports add up to power. Only light at '
+    'the laser frequency is counted, not the small share that vibrations shift. '
+    'power_absorbed = the material absorption of the loss budget (Im eps, conducting sheets) of the solved linewidth; '
+    'it is 0 for a material without loss. A linewidth override does not say what its loss is: power_absorbed is then '
+    'missing (absorbed_power_unknown says why, a derived value that names it is not found) and power_lost is its upper '
+    'limit. '
+    'The value at the main detuning is also main_power_absorbed, main_power_lost, ... To heat a heat model with it: a '
+    "derived value of source '<physics>.<this feature>', expression main_power_absorbed, operation last, gives the "
+    'watts; in the heat model (a run of its own) a heat_source on the absorbing part takes Q = watts / volume of that '
+    'part, entered as a parameter. This spreads the heat evenly; with several absorbing materials split it by the '
+    "columns absorption:<material> of a loss_budget (em_fdfd types).")
 _SCATTERING_DESCRIPTION = (
     ' Film waves that turn the light around (a superfluid_film_axisymmetric of twice the azimuthal order, its '
     'optomechanical_coupling with scattering counter_propagating, a mechanical_bath): H = hbar g a+^dagger a- (b + '

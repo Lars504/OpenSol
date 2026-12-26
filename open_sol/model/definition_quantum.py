@@ -67,6 +67,9 @@ DRIVE_SERIES = (('photon_number', '1'), ('detuning_effective', 'Hz'))
 DRIVE_MODE_SERIES = (('coupling_rate', 'Hz'), ('optical_damping', 'Hz'), ('optical_spring', 'Hz'),
                      ('cooperativity', '1'), ('quantum_cooperativity', '1'), ('occupation', '1'),
                      ('occupation_rates', '1'), ('occupation_limit', '1'))
+# cavity_drive, behind all others: where the laser power goes (power_absorbed only where the split of the loss is
+# known); at the main detuning also as the extra 'main_<name>'
+POWER_SERIES = (('power_returned', 'W'), ('power_other_ports', 'W'), ('power_lost', 'W'), ('power_absorbed', 'W'))
 # quantum_readout (x = analysis frequency [Hz]): OUTPUT_NOISE_SERIES (output_noise_max / optimal_angle with quadrature
 # 'optimal' only), DISPLACEMENT_SERIES when a vibration mode is coupled
 OUTPUT_NOISE_SERIES = (('output_noise', '1'), ('output_noise_db', 'dB'), ('output_noise_max', '1'),
@@ -137,6 +140,20 @@ def record_result(record, label) -> dict:
     if record.result is None:
         raise ValueError(f"not solved yet: {label} ({record.kind} '{record.feature}' of physics '{record.physics}')")
     return record.result
+
+
+def add_power_split(result, summary, split, unknown, order) -> str:
+    """Add quantum_seam.power_split's (split, unknown), whose first entry is the main detuning, to a cavity_drive 'xy'
+    result in `order` (POWER_SERIES, main_<name>, absorbed_power_unknown = why there is no absorbed power) and to the
+    summary 'drive' -> the words of the run log."""
+    for name, unit in POWER_SERIES:
+        if name in split:
+            result['series'][name], result['series_units'][name] = split[name][order], unit
+            result[f'main_{name}'] = float(split[name][0])
+    result['absorbed_power_unknown'] = unknown
+    summary.update({name: float(split[name][0]) for name in ('power_lost', 'power_absorbed') if name in split})
+    absorbed = f'absorbed share not known: {unknown}' if unknown else f"{split['power_absorbed'][0]:.4g} W absorbed"
+    return f"{split['power_lost'][0]:.4g} W lost in the resonator ({absorbed})"
 
 
 def feature_records(physics_by_name, kind=None) -> list:

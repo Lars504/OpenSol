@@ -12,7 +12,7 @@ from ...model.expressions import Expression, ExpressionError
 from ...model.geometry import expand_entities, perimeter_weights
 from ...model.schema import Issue, conformal_boundaries_physics, feature_path
 from ...model.spec import RESERVED_ENTITY_NAMES
-from .contact_layers import ContactLaw
+from .contact_layers import ContactLaw, PhononRadiationLaw
 
 # A curved or slanted outline on a box grid is a staircase: its area exceeds the drawn surface by a factor f (circle and
 # cylinder 4 / pi = 1.27, sphere 1.5, a 45 degree edge 1.41), and the layer conducts f times too much.
@@ -22,9 +22,12 @@ _ALIGNED_KINDS = frozenset({'rectangle', 'box'})   # outlines along the grid axe
 _CURVED_KINDS = frozenset({'circle', 'ellipse', 'rounded_rectangle', 'cylinder_z', 'sphere'})
 
 
+PHONON_RADIATION = 'phonon_radiation'   # contact_layer.specify: a flux A_K (T_in^4 - T_out^4)
+
+
 def law_param(specify) -> str:
-    """The contact_layer parameter that may depend on the interface temperature."""
-    return 'k_film' if specify == 'film' else 'R_c'
+    """The contact_layer parameter that sets the conductance (R_c and k_film may follow the interface temperature)."""
+    return {'film': 'k_film', PHONON_RADIATION: 'A_K'}.get(specify, 'R_c')
 
 
 def own_temperature_names(physics_name) -> tuple:
@@ -33,9 +36,11 @@ def own_temperature_names(physics_name) -> tuple:
 
 
 def follows_temperature(params, parameters) -> bool:
-    """Whether raw contact_layer params hold a resistance or film conductivity beyond the parameters (an expression of
-    T); estimates only."""
+    """Whether raw contact_layer params make the resistance follow the temperature (phonon radiation, or an expression
+    of T); estimates and the refusal of a thermal network."""
     params = params if isinstance(params, dict) else {}
+    if params.get('specify') == PHONON_RADIATION:
+        return True
     raw = params.get(law_param(params.get('specify')))
     return isinstance(raw, str) and plain_number(raw, parameters) is None
 
@@ -60,8 +65,10 @@ def _law_function(specify, value, thickness, parameters, physics_name):
 
 def contact_conductance(values, parameters, physics_name, feature_name):
     """h [W/(m^2 K)] of a contact_layer's resolved values: a float (k_film / thickness or 1 / R_c), or a ContactLaw
-    where the resistance or film conductivity is an expression of the interface temperature T."""
+    where the resistance or film conductivity is an expression of the interface temperature T or phonons radiate."""
     specify = values['specify']
+    if specify == PHONON_RADIATION:
+        return PhononRadiationLaw(values['A_K'], f"heat '{physics_name}', contact_layer '{feature_name}'")
     value, thickness = values[law_param(specify)], values['thickness']
     if not isinstance(value, Expression):
         return value / thickness if specify == 'film' else 1.0 / value
@@ -228,6 +235,9 @@ def _law_issues(vctx, physics_spec, path, values, start_temperature, azimuthal_o
     specify = values['specify']
     name = law_param(specify)
     value = values[name]
+    if specify == PHONON_RADIATION:
+        return [Issue('error', path, 'phonon radiation needs azimuthal_order 0: at an order m != 0 the solve gives the '
+                                     'amplitude of cos(m phi), not a temperature')] if azimuthal_order else []
     if not isinstance(value, Expression):
         return []
     foreign = _foreign_names(value, vctx.parameters, physics_spec.name)

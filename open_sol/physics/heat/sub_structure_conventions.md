@@ -115,6 +115,9 @@ On tensor meshes (`ContactDiffusionSystem`, the system of every HeatPhysics):
 On both: a resistance R(T) is read at the mean interface temperature, not at cell values. Steady rounds share the
 radiation loop, a transient step reads it once, before the capacity refresh. The point and the resistances in use belong
 to `solution_state`.
+- Phonon radiation (`PhononRadiationLaw`, flux A_K (T1^4 - T2^4)) reads the two faces, not their mean. Its steady rounds
+  mix ln h per face: mixing T or ln T diverges from a start far from the solution. One round with a T <= 0 is allowed,
+  a settled one is not (`InterfaceTemperatures.coldest`).
 
 ## Thermoelectric slot (`thermoelectric_flux` of FEMHeatMixin)
 - The Peltier load int S T J . grad w takes the T from BEFORE the solve: a stationary loop converges it, a transient

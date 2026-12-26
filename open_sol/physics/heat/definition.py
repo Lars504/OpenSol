@@ -49,8 +49,8 @@ from ...solvers.line_block import (MAX_CHUNK_SHIFTS, MEMORY_FRACTION as LINE_BLO
                                    shift_bytes as line_block_shift_bytes)
 from .boundaries import BCSide, HeatBoundaryConfig
 from .contact_layers import CONTACT_TOLERANCE, ContactLaw
-from .definition_contact_layers import (STAIRCASE_LIMIT, apply_tensor_contact_layer, contact_conductance,
-                                        contact_layer_issues, follows_temperature)
+from .definition_contact_layers import (PHONON_RADIATION, STAIRCASE_LIMIT, apply_tensor_contact_layer,
+                                        contact_conductance, contact_layer_issues, follows_temperature)
 from .definition_thermal_network import NETWORK_FEATURE_TYPES, network_memory, network_time
 from .materials import THERMAL_PROPERTY_ARRAYS, THERMAL_SCHEMA
 from .renderer import HeatRenderer
@@ -668,15 +668,15 @@ class ContactLayer:
 def _apply_contact_layer(ctx, solver, feature_spec, values, selection):
     """The layer on the cell faces (tensor: HeatPhysics.add_contact_layer), outline edges (triangles) or interface
     faces (tetrahedra: FEMHeatMixin.add_contact_layer) of the selected objects, each oriented out of the first selected
-    object holding exactly one of its two cells / elements; a constant h follows a reused sweep build, one of T builds
-    every value. Returns its ContactLayer (the feature scalars)."""
+    object holding exactly one of its two cells / elements; a constant h and A_K follow a reused sweep build, a value of
+    T builds every value. Returns its ContactLayer (the feature scalars)."""
     conductance = contact_conductance(values, ctx.parameters, solver.name, feature_spec.name)
     if ctx.domain.grid_kind in FREE_MESH_KINDS:
         handle = _add_facet_contact_layer(ctx, solver, selection.objects, conductance)
     else:
         handle = apply_tensor_contact_layer(ctx, solver, feature_spec.name, selection.objects, conductance)
-    if not isinstance(conductance, ContactLaw):
-        names = [name for name in ('thickness', 'k_film', 'R_c')   # an unused value may be an expression of T
+    if values['specify'] == PHONON_RADIATION or not isinstance(conductance, ContactLaw):
+        names = [name for name in ('thickness', 'k_film', 'R_c', 'A_K')   # an unused value may be an expression of T
                  if isinstance(values[name], (int, float))]
 
         def set_conductance(*followed):
@@ -1700,7 +1700,7 @@ def _with_heat_method(estimate, settings_values, mesh, context, transient, refac
                   'materials of that moment.')
     elif contacts_follow:
         repeat = ('Repeat until the temperature settles (fixed point, Anderson mixing)',
-                  'A contact resistance follows the mean temperature of its interface: the matrix is rebuilt with the '
+                  'A contact resistance follows the temperature of its interface: the matrix is rebuilt with the '
                   'new resistance' + (', material values' if materials_follow else '')
                   + (', radiated heat' if radiation else '') + ' and the steps repeat until the interface temperatures '
                   f'change by less than {CONTACT_TOLERANCE:.0e} (at most {RADIATION_MAX_ITERATIONS} rounds). The '
@@ -2440,14 +2440,18 @@ _FEATURES = (
     FeatureType(CONTACT_LAYER_FEATURE, 'Contact layer (thin film or contact resistance)', 'boundary_condition',
                 'boundary', allow_outer_faces=False,
                 params=(Param('specify', 'choice', 'contact_resistance', label='Specify by',
-                              choices=('film', 'contact_resistance'),
+                              choices=('film', 'contact_resistance', PHONON_RADIATION),
                               choice_labels=(('film', 'Thin film (thickness and conductivity)'),
-                                             ('contact_resistance', 'Contact resistance')),
+                                             ('contact_resistance', 'Contact resistance'),
+                                             (PHONON_RADIATION, 'Phonon radiation (low temperature)')),
                               help='film: a layer of thickness d and conductivity k_film, h = k_film / d; '
-                                   'contact_resistance: R_c per area, h = 1 / R_c. The layer is not meshed: it stores '
-                                   'no heat, so keep d well below the parts it separates.',
+                                   'contact_resistance: R_c per area, h = 1 / R_c; phonon_radiation: the flux is '
+                                   'A_K (T_in^4 - T_out^4), the Kapitza contact of two cold solids. The layer is not '
+                                   'meshed: it stores no heat, so keep d well below the parts it separates.',
                               tip='Whether you know the layer as a thin film (its thickness and conductivity) or '
-                                  'directly as a thermal contact resistance.'),
+                                  'directly as a thermal contact resistance. Phonon radiation is for contacts below '
+                                  'a few kelvin, where the heat crossing grows with the fourth power of the '
+                                  'temperature.'),
                         Param('thickness', 'float', 1e-5, label='Film thickness', unit='m', min=0.0,
                               min_exclusive=True, follows_parameters=True, visible_if=(('specify', ('film',)),),
                               help='d of the film (not drawn: the parts on both sides touch in the geometry). Follows '
@@ -2477,22 +2481,44 @@ _FEATURES = (
                               tip='Temperature drop across the joint per unit heat flux through it. It may depend on '
                                   'the temperature T of the interface (the mean of its two sides), e.g. '
                                   '1e-4*(300/T).\n\nBare metal joints about 1e-5 to 1e-3, thermal grease or pads about '
-                                  '1e-6 to 1e-5.')),
+                                  '1e-6 to 1e-5.'),
+                        Param('A_K', 'float', None, label='Phonon radiation coefficient', unit='W/(m^2 K^4)', min=0.0,
+                              min_exclusive=True, follows_parameters=True,
+                              visible_if=(('specify', (PHONON_RADIATION,)),),
+                              help='Flux A_K (T_in^4 - T_out^4) through the contact, T_in / T_out the temperatures on '
+                                   'its two faces; between nearly equal ones the conductance is 4 A_K T^3. No built-in '
+                                   'value: take a measured one (a measured Kapitza conductance h_K = c T^3 gives A_K = '
+                                   'c / 4). Estimate from the speeds of sound alone (diffuse mismatch, every phonon '
+                                   'scattered at the interface): A_K = 2.55e9 S_1 S_2 / (S_1 + S_2) with S = 1 / c_l^2 '
+                                   '+ 2 / c_t^2 of each solid (c_l, c_t in m/s; 2.55e9 = pi^2 k_B^4 / (120 hbar^3)); '
+                                   '2.55e9 S of either solid, every phonon crossing, is the upper limit. Phonons only: '
+                                   'no electrons between two metals, and T well below the Debye temperatures. Not for '
+                                   'an interface to helium by that estimate (measured values are 10 to 100 times '
+                                   'above mismatch theory). Keep T0 of the physics near the temperatures of the '
+                                   'parts. Follows reuse_build.',
+                              tip='How much heat crosses the contact per area: the flux is this number times the '
+                                  'difference of the fourth powers of the two temperatures. Take it from a '
+                                  'measurement if you can; the help text of the program gives an estimate from the '
+                                  'speeds of sound.')),
                 summary='A thin resistive layer or imperfect contact between two touching parts: the temperature '
                         'jumps across the selected object boundaries, in proportion to the heat crossing them.',
                 description='Thermal contact resistance / thin film on the boundaries of the selected objects where '
                             'they touch another conducting part (tensor: cell faces, triangles: outline edges, '
                             'tetrahedra: interface faces): T jumps across them and the flux h (T_in - T_out) crosses, '
-                            'h = k_film / d or 1 / R_c. Element meshes: the dofs are doubled along the layer '
+                            'h = k_film / d, 1 / R_c, or with phonon_radiation A_K (T_in^2 + T_out^2)(T_in + T_out), '
+                            'i.e. the flux A_K (T_in^4 - T_out^4). '
+                            'Element meshes: the dofs are doubled along the layer '
                             '(fem.interface_layers), discretization order unchanged. Tensor meshes: a face of area A '
                             'conducts A / (d_1 / k_1 + 1 / h + d_2 / k_2), d the half cells, without a new unknown. '
                             'Both exact for a 1D layered strip. No heat is stored in the layer. Outline pieces '
                             'on the domain edge or beside a k = 0 material carry no layer (no heat crosses there: '
                             'pieces chosen at build, from the conductivities at T0); a layer ending inside a '
-                            'conducting region stays continuous at its end nodes. h may follow the mean interface '
+                            'conducting region stays continuous at its end nodes. h may follow the interface '
                             f'temperature: a steady solve repeats until it changes by less than {CONTACT_TOLERANCE:g} '
                             f'(relative; at most {RADIATION_MAX_ITERATIONS} solves), a transient step uses the '
-                            'temperatures at its start (first order in the step). Element meshes: not combined with '
+                            'temperatures at its start (first order in the step). What leaves one side enters the '
+                            'other exactly, at any step. Phonon radiation in the thermal_noise study is 4 A_K T0^3. '
+                            'Element meshes: not combined with '
                             'convection, radiation (surface-to-ambient or surface-to-surface) or heat_flux on the same '
                             'outline (run error: they would act on one side), nor with a point heat source on a layer '
                             'node or periodic ties through it; temperature on the same outline holds both sides. '
