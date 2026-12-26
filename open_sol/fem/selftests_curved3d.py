@@ -14,6 +14,7 @@ _BALL_CELLS = (4, 8)               # octant-split Kuhn cells per side of the cub
 _BALL_RADIUS = 1.0
 _STRAIGHT_ORDER = 1.8              # observed volume convergence orders (asymptotic 2 / >= 3; estimates)
 _CURVED_ORDER = 2.8
+_VALLEY = 0.15                     # share by which the nodes beside an edge move towards each other: a valley
 _CURVED_GAIN = 20.0                # straight / curved volume error on the finer ball
 _SEED = 9
 
@@ -25,12 +26,12 @@ def _box_mesh():
     return structured_box_mesh(edges, edges * 0.8, edges * 1.2)
 
 
-def ball_mesh(cells, radius=_BALL_RADIUS):
+def ball_mesh(cells, radius=_BALL_RADIUS, octants=True):
     """Kuhn cube [-1, 1]^3 (cells even) split per octant along the cell diagonal from the corner nearest the centre
     (mirror-conforming on the mid planes), nodes mapped p -> p |p|_inf / |p|_2 (cube surface onto the sphere), scaled
     to radius; straight (no edge midpoints). Every element keeps its inner corner off the surface: the plain Kuhn split
     leaves flat elements with all four nodes on the sphere along the cube edges, which no P2 surface map can keep
-    valid (its two curved boundary faces bulge into each other)."""
+    valid (its two curved boundary faces bulge into each other); octants False gives that one."""
     from .mesh3d import _KUHN_PATHS, build_tetrahedron_mesh
     if cells < 2 or cells % 2:
         raise ValueError(f'ball_mesh needs an even number of cells per side, got {cells}')
@@ -38,7 +39,7 @@ def ball_mesh(cells, radius=_BALL_RADIUS):
     axis = np.linspace(-1.0, 1.0, size)
     points = np.stack(np.meshgrid(axis, axis, axis, indexing='ij'), axis=-1).reshape(-1, 3)
     index = np.stack(np.meshgrid(*(np.arange(cells),) * 3, indexing='ij'), axis=-1).reshape(-1, 3)
-    mirrored = index < cells // 2                       # (c, 3): this axis's diagonal runs from the high side
+    mirrored = (index < cells // 2) & octants           # (c, 3): this axis's diagonal runs from the high side
 
     def node(offset):
         corner = index + np.where(mirrored, 1 - np.asarray(offset), np.asarray(offset))
@@ -146,7 +147,41 @@ def _check_ball_volume(_):
     add('curved_order', math.log(errors['curved'][0] / errors['curved'][1]) / math.log(ratio), _CURVED_ORDER,
         at_least=True)
     add('curved_gain', errors['straight'][1] / errors['curved'][1], _CURVED_GAIN, at_least=True)
+    errors['valley'] = _valley_checks(checks, exact)
     return checks.result(errors=errors)
+
+
+def _valley_checks(checks, exact) -> float:
+    """What gmsh leaves here and there: a flat element outside, over an edge where two facets form a valley, all four
+    nodes on the sphere. The edges of one stay straight and all others bend; those of a plain Kuhn ball, which has such
+    elements along whole lines, are too many: refused. Returns the volume error."""
+    from .curved3d import curved_mesh
+    from .mesh3d import build_tetrahedron_mesh
+    ball = ball_mesh(_BALL_CELLS[1])
+    outer = np.flatnonzero(ball.face_elements[:, 1] < 0)
+    centres = ball.points[ball.faces[outer]].mean(axis=1)
+    first = outer[np.argmax(centres[:, 2])]                    # the facet next to the pole and one across an edge
+    shared = np.array([len(set(ball.faces[first]) & set(face)) for face in ball.faces[outer]])
+    nodes = [(set(ball.faces[face]) ^ set(ball.faces[first]), set(ball.faces[face]) & set(ball.faces[first]))
+             for face in outer[shared == 2]]
+    apart, edge = max(nodes, key=lambda pair: np.linalg.norm(np.subtract(*ball.points[sorted(pair[1])])))
+    apart, edge = sorted(apart), sorted(edge)                  # the longest edge: across it lies the shortest diagonal
+    points = ball.points.copy()
+    points[apart] += _VALLEY * (points[apart].mean(axis=0) - points[apart])
+    points[apart] *= _BALL_RADIUS / np.linalg.norm(points[apart], axis=1)[:, None]
+    valley = build_tetrahedron_mesh(points, np.concatenate([ball.tets, [[*apart, *edge]]]),
+                                    region=np.append(np.zeros(ball.n_elements, dtype=np.int32), -1))
+    curved = curved_mesh(valley, [sphere_surface()])
+    flat = curved.element_edges[-1]
+    checks.add('valley_stays_straight', not curved.thin_elements and np.array_equal(
+        curved.edge_midpoints[flat], points[curved.edges[flat]].mean(axis=1)), int(curved.curved_elements().sum()))
+    checks.add('straight_edges_counted', curved.straight_edges == (5, 1152), curved.straight_edges)   # 8^2 x 6 x 3
+    error = abs(_volume(curved) / exact - 1.0)
+    checks.add_bound('valley_gain', abs(float(valley.volumes().sum()) / exact - 1.0) / error, _CURVED_GAIN,
+                     at_least=True)
+    checks.add_raises('plain_kuhn_refused', lambda: curved_mesh(ball_mesh(_BALL_CELLS[0], octants=False),
+                                                                [sphere_surface()]))
+    return error
 
 
 def _check_tangent_blocks(_):
@@ -298,7 +333,9 @@ CURVED_3D_SELFTEST_CASES = (
         description='CPU: octant-split Kuhn cubes of 4 and 8 cells per side mapped onto the unit ball (curved_mesh '
                     'snaps the boundary edge midpoints onto the sphere): straight volume error order >= 1.8, curved '
                     '(P2 map, degree-6 rule) order >= 2.8 and 20 x smaller on the finer ball (measured 1.93, 3.89, '
-                    '457). error = number of failed sub-checks, tolerance 0.',
+                    '457). One flat element over a valley of the finer surface, all nodes on the sphere, keeps '
+                    'straight edges without losing that gain; the plain Kuhn ball, full of them, is refused. error = '
+                    'number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_ball_volume,
         max_wall_time=60.0),

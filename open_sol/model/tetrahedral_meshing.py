@@ -28,7 +28,8 @@ object interface face tags (mesh.object_faces from element_membership, the build
 # MeshSpec.sweep_axis 'z' dispatches to model.swept_meshing (the 2D footprint swept through z layers).
 # MeshSpec.geometry_order 2 (gmsh and swept layers): fem.curved3d.curved_mesh moves the edge midpoints onto the spheres,
 # cylinder mantles and arc sides of the prisms (ellipses, tapers) of the same Solids (TetrahedronMesh.edge_midpoints),
-# after the region tags; swept layers: the vertical walls the footprint conforms to (swept_solids).
+# after the region tags; swept layers: the vertical walls the footprint conforms to (swept_solids), on a polar grid
+# swept_meshing.bent_polar_mesh.
 import time
 from dataclasses import replace
 
@@ -91,7 +92,7 @@ def tetrahedralize(spec, parameters, registry=None, mesh=None, *, shapes=None, s
     if getattr(sizing, 'sweep_axis', ''):   # swept prism layers: the 2D mesher (builtin / gmsh) in-plane
         from .swept_meshing import swept_tetrahedra
         built = swept_tetrahedra(spec, parameters, shapes, sizing, names, region_of, timings)
-        if sizing.geometry_order == 2:
+        if sizing.geometry_order == 2 and not sizing.polar_segments:
             solids = swept_solids(shapes, sizing, *tetrahedron_box(spec, parameters, sizing), window[5])
     elif sizing.mesher == 'gmsh':
         low, high = tetrahedron_box(spec, parameters, sizing)
@@ -116,16 +117,22 @@ def tetrahedralize(spec, parameters, registry=None, mesh=None, *, shapes=None, s
             built = replace(built, sheets=sheet_faces(built, sheets))
     if sizing.geometry_order == 2:   # module header; the builtin Kuhn split is refused by meshing._geometry_order
         curving = time.perf_counter()
-        built = curved_mesh(built, solid_surfaces(solids),   # overridden: make_domain reports it for every build
-                            STRICT if model_check_level(spec) == ERROR else reported_elsewhere())
+        judge = STRICT if model_check_level(spec) == ERROR else reported_elsewhere()   # make_domain: every build
+        if getattr(sizing, 'polar_segments', 0):
+            from .swept_meshing import bent_polar_mesh
+            built = bent_polar_mesh(built, shapes, sizing, judge)
+        else:
+            built = curved_mesh(built, solid_surfaces(solids), judge)
         timings['curved_geometry'] = time.perf_counter() - curving
     faces_started = time.perf_counter()
-    columns, object_faces, shares = shell_columns(built), {}, {}
+    columns, object_faces, shares, sizes = shell_columns(built), {}, {}, {}
+    window_volumes = np.where(built.window_elements(), built.volumes(), 0.0)
     for name in names:
         member = element_membership(built, name, shapes)
+        sizes[name] = float(window_volumes[member].sum())
         object_faces[name] = interface_faces(built, member).astype(np.int32)
         shares.update({(name, face): share for face, share in shell_shares(columns, member).items()})
-    built = replace(built, object_faces=object_faces, shell_shares=shares)
+    built = replace(built, object_faces=object_faces, shell_shares=shares, object_volumes=sizes)
     timings['object_faces'] = time.perf_counter() - faces_started
     if log is not None:
         label = default_mesh_name(spec) if mesh is None else mesh
@@ -217,11 +224,10 @@ def model_solids(shapes, sizing, low, high) -> list:
 
 def swept_solids(shapes, sizing, low, high, size_z) -> list:
     """fem.gmsh3d Solids of the primitives whose vertical walls a swept mesh conforms to (the outlined footprint less
-    swept_meshing.unswept_primitives and a polar footprint's polar_unfollowed): the surfaces of its curved elements."""
+    swept_meshing.unswept_primitives): the surfaces of its curved elements (a polar mesh: bent_polar_mesh)."""
     from .swept_meshing import footprint_shapes, unswept_primitives
     footprint = footprint_shapes(shapes)
     loose = unswept_primitives(shapes, footprint, np.asarray(sizing.layer_edges, dtype=np.float64), size_z)[0]
-    loose |= set(sizing.polar_unfollowed)
     overhang = SOLID_OVERHANG * float(np.max(high - low))
     return [Solid(name, kind, values, axis=axis, loops=loops) for name in footprint.outlined if name not in loose
             for kind, values, axis, loops in _solids(shapes[name], low - overhang, high + overhang)]

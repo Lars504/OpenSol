@@ -186,11 +186,12 @@ class TriangleSizing:
     layer_edges_digest: str = ''
     # swept tetrahedra with MeshSpec.polar_segments > 0 (model.swept_meshing.polar_sizing): the equal angular cells,
     # the axis point (x, y) [m] (the window centre), the float64 ring radii [m] (0 first; the one rule of mesher and
-    # estimate; repr shows their sha1) and the domain primitives the polar grid does not follow (tagged per element);
-    # 0 / () elsewhere
+    # estimate; repr shows the sha1 of radii and maps) and the domain primitives the polar grid does not follow (tagged
+    # per element); 0 / () elsewhere
     polar_segments: int = 0
     polar_centre: tuple = ()
     polar_radii: tuple | np.ndarray = field(default=(), repr=False)
+    polar_maps: tuple | np.ndarray = field(default=(), repr=False)   # (n, 2, 2) [m] beside ellipses (polar_ring_radii)
     polar_radii_digest: str = ''
     polar_unfollowed: tuple = ()
     # triangles and swept footprints: BoundaryLayerSizing per MeshSpec.boundary_layers entry (graded side layers)
@@ -840,23 +841,34 @@ def make_domain(spec, parameters, registry=None, *, resolved_geometry=None, mesh
     """Domain (GPU MaterialGrid) of one mesh (its name; None = default_mesh_name); resolved_geometry defaults to a
     strict resolve_geometry. A 'triangles' mesh gives a fem.domain.TriangleDomain (model.triangle_meshing), a
     'tetrahedra' mesh a fem.domain3d.TetrahedronDomain (model.tetrahedral_meshing), through element_mesh (a reuse
-    is logged as info to log(level, text)); its nearly folded curved elements go to model_check here, not in the
-    mesher: a kept mesh was made under another setting or for a preview."""
+    is logged as info to log(level, text)); its nearly folded curved elements and lost objects (mesh_objects) go to
+    model_check here, not in the mesher: a kept mesh was made under another setting or for a preview."""
     registry = registry if registry is not None else get_registry()
     mesh_spec = spec.mesh_by_name(default_mesh_name(spec) if mesh is None else mesh)
     shapes = resolve_geometry(spec, parameters) if resolved_geometry is None else resolved_geometry
     kind = mesh_values(mesh_spec, parameters)['kind']
     if kind in FREE_MESH_KINDS:
+        from .mesh_objects import refuse_misfits
         element_grid, reused = element_mesh(spec, parameters, registry, mesh_spec.name, shapes=shapes, log=log)
         if reused and log is not None:
             log('info', f"mesh '{mesh_spec.name}': reused the {element_grid.n_elements:,} {kind} made earlier from "
                         'the same mesh settings and geometry (not meshed again)')
+        refuse_misfits(spec, mesh_spec, element_grid, shapes, mesh_values(mesh_spec, parameters), model_check)
         if kind == TRIANGLE_MESH:
             from ..fem.domain import TriangleDomain
             return TriangleDomain(element_grid)
         from ..fem.curved3d import refuse_thin_elements
         from ..fem.domain3d import TetrahedronDomain
-        refuse_thin_elements(element_grid, model_check, f"mesh '{mesh_spec.name}': ")
+        advice = None
+        if len(element_grid.thin_elements) and mesh_values(mesh_spec, parameters)['polar_segments']:
+            from .swept_meshing import polar_fold_advice
+            advice = polar_fold_advice(tetrahedron_sizing(spec, mesh_spec, parameters, registry))
+        refuse_thin_elements(element_grid, model_check, f"mesh '{mesh_spec.name}': ", advice)
+        if element_grid.straight_edges and log is not None:
+            straight, curved = element_grid.straight_edges
+            log('info', f"mesh '{mesh_spec.name}': {straight} of {curved:,} edges on curved surfaces stayed straight: "
+                        'the mesher left flat elements with all four corners on the surface, which would fold. The '
+                        'surface is slightly less exact there; another element size on it usually avoids this')
         _warn_unresolved_shell(spec, element_grid, model_check, mesh_spec.name)
         return TetrahedronDomain(element_grid)
     plan = _plan(spec, parameters, registry, shapes, mesh_spec)

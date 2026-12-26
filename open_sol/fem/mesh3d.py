@@ -63,9 +63,13 @@ class TetrahedronMesh:
     # chord midpoints except on curved surfaces); None: straight (affine) elements, the fast paths
     edge_midpoints: np.ndarray | None = None
     thin_elements: tuple = ()   # indices of nearly folded curved elements (fem.curved3d.refuse_thin_elements)
+    # (edges on curved surfaces kept straight for flat elements, all edges on them that would bend); () when none
+    # (fem.curved3d._straight_slivers; model.meshing.make_domain logs it)
+    straight_edges: tuple = ()
     # (domain object, outer face) -> how well the PML shell behind that face resolves the object (shell_shares;
     # model.meshing.make_domain warns); None: not computed
     shell_shares: dict | None = None
+    object_volumes: dict | None = None   # domain object -> volume [m^3] of its window elements (model.mesh_objects)
 
     @property
     def n_points(self) -> int:

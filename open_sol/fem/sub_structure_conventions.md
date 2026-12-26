@@ -266,8 +266,14 @@ Building:
 - `surface_faces` / `_facets` choose what bends. Interior chords between surface nodes stay straight, else their
   elements fold. An outer face flat on an axis plane is never taken as curved: synthetic meshes need node angles off the
   axes.
+- Only real faces (outer, or between two regions) hold their edges in an axis plane. A swept mesh goes on above an
+  object as facets that lie flat on one by chance; holding those pulls the rim off its circle and folds elements.
+- A fold depends on the bulge of an edge against the element width beyond it, not on layer thickness: smaller elements
+  across the wall alone make it worse. The advice of a refusal follows the mesh kind (`advice`).
 - A new surface kind gives `tolerance`, `distance`, `on_surface`, `inside` and `project(points, fixed)`.
-- An element with all four nodes on one surface cannot stay valid. A plain Kuhn split of a ball has them; use the octant
+- An element with all four nodes on one surface cannot stay valid. gmsh leaves one now and then, at sizes that change
+  with its version: `_straight_slivers` keeps its edges straight, up to 1 % of the bent edges, more is refused. A plain
+  Kuhn split of a ball is full of them; use the octant
   split of `ball_mesh` (selftests_curved3d).
 - Nearly folded elements are kept (`mesh.thin_elements`) and judged in each build (`refuse_thin_elements`), not in
   the mesher: a reused mesh would lose the refusal.
@@ -317,7 +323,8 @@ Shared rules: "Scalar diffusion". 3D only:
   shift on a closed ring.
 - A new triangle kind of `polar_footprint` keeps one direction per 2D edge and an acyclic order per triangle, else the
   prisms stop conforming silently (interior faces become boundary faces).
-- The polar mesh is invariant under one angular cell inside its last ring only: the box ring is not.
+- The polar mesh is invariant under one angular cell inside its last ring only, and only where the rings are
+  round (`maps` make them ellipses): the box ring is not.
 
 ## Vector elasticity (`elasticity.py`, `elasticity3d.py`, `elastic_drives.py`)
 - Every assembler a harmonic pencil uses takes `stretch=`. One without it leaves the PML unstretched, and it reflects.

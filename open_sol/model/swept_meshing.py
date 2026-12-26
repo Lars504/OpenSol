@@ -8,12 +8,14 @@ structured polar grid instead (segment-periodic: a sliding interface's surface).
 # x / y PML ring is the triangle ring of pml_layers. Vertical-walled primitives (boxes, z cylinders, untapered z prisms,
 # untapered x / y rectangles) conform; spheres, other x / y prisms and tapers are tagged per element (a staircase).
 # Polar footprint (polar_segments N): fem.prism_layers.polar_footprint about the z axis through the window centre, rings
-# at the centred circles (polar_circles) graded by dx / refinement dx (polar_ring_radii, stored in the sizing: the one
-# rule of mesher and estimate), a box ring to the window sides; prisms split by arrow keys (arrow_prism_mesh), never by
-# node order (a closed ring has no node order that is invariant under a turn). Only the centred circles and
-# window-filling boxes conform; everything else is tagged per element (polar_unfollowed).
-# MeshSpec.geometry_order 2: tetrahedral_meshing.swept_solids bends the edges on the conforming curved walls after the
-# split (both footprints: their outline nodes lie on the circles / ellipses / corner arcs).
+# at the centred circles and ellipses (polar_rings) graded by dx / refinement dx (polar_ring_radii, stored in the
+# sizing: the one rule of mesher and estimate), a box ring to the window sides; prisms split by arrow keys
+# (arrow_prism_mesh), never by node order (a closed ring has no node order that is invariant under a turn). Only these
+# rings and window-filling boxes conform; everything else is tagged per element (polar_unfollowed), and refused where
+# that loses the object (mesh_objects).
+# MeshSpec.geometry_order 2, after the split: on free triangles the edges on the conforming curved walls bend
+# (tetrahedral_meshing.swept_solids); on the polar grid the rings between the walls bend along (bent_polar_mesh), so
+# that thin rings do not fold.
 import hashlib
 import math
 import time
@@ -22,6 +24,8 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from ..core.constants import FACES, TETRAHEDRON_MESH
+from ..core.model_check import STRICT
+from ..fem.curved3d import STRAIGHT_REMEDY, with_midpoints
 from ..fem.mesh3d import PLANE_TOLERANCE
 from ..fem.prism_layers import (arrow_prism_mesh, periodic_order_key, polar_footprint, swept_counts,
                                 swept_tetrahedron_mesh)
@@ -243,6 +247,9 @@ def _pslg_faces(triangles, constraint_edges, pml_faces) -> np.ndarray:
 
 # ---- structured polar footprint (MeshSpec.polar_segments; fem.prism_layers.polar_footprint) ----
 POLAR_GAP = 0.01   # x the inscribed radius: a centred circle closer to the window sides is no ring (tagged per element)
+POLAR_AXIS_RATIO = 4.0   # length / width of an ellipse up to which the polar rings follow it (the cells are its image)
+POLAR_SQUEEZE = 0.1      # smallest / largest distance between two neighbouring rings beside an ellipse
+POLAR_BEND_REACH = 10.0  # x the bulge of a drawn ring's segments: how far beside it the other rings bend along
 
 
 def polar_problem(sizing) -> str:
@@ -273,9 +280,13 @@ def polar_sizing(spec, parameters, shapes, sizing, segments, label):
         raise ValueError(f'{label}: {problem}')
     size_x, size_y = (float(length) for length in domain_size(spec, parameters))
     centre = (0.5 * size_x, 0.5 * size_y)
-    radii, unfollowed = polar_ring_radii(footprint_shapes(shapes), sizing, centre, segments)
-    return replace(sizing, polar_segments=segments, polar_centre=centre, polar_radii=radii,
-                   polar_radii_digest=hashlib.sha1(radii.tobytes()).hexdigest(), polar_unfollowed=unfollowed)
+    try:
+        radii, maps, unfollowed = polar_ring_radii(footprint_shapes(shapes), sizing, centre, segments)
+    except ValueError as exc:
+        raise ValueError(f'{label}: {exc}') from None
+    digest = hashlib.sha1(radii.tobytes() + (maps.tobytes() if len(maps) else b'')).hexdigest()
+    return replace(sizing, polar_segments=segments, polar_centre=centre, polar_radii=radii, polar_maps=maps,
+                   polar_radii_digest=digest, polar_unfollowed=unfollowed)
 
 
 def _polar_slack(centre) -> float:
@@ -283,57 +294,99 @@ def _polar_slack(centre) -> float:
     return PLANE_TOLERANCE * 2.0 * max(centre)
 
 
-def polar_circles(footprint, centre) -> dict:
-    """{primitive name: radius [m]} of the footprint circles (circles / z cylinders) centred on the polar axis within
-    the plane tolerance and smaller than (1 - POLAR_GAP) x the inscribed radius: the conforming rings."""
+def polar_rings(footprint, centre) -> dict:
+    """{primitive name: (2, 2) map [m]} of the footprint circles (circles / z cylinders) and ellipses centred on the
+    polar axis within the plane tolerance and smaller than (1 - POLAR_GAP) x the inscribed radius: the conforming rings,
+    centre + map @ (cos, sin) (a circle, or an ellipse as round as the tolerance: radius x identity)."""
     slack, inner = _polar_slack(centre), min(centre)
-    circles = {}
+    rings = {}
     for name, flat in footprint.outlined.items():
-        if flat.kind != 'circle':
+        if flat.kind not in ('circle', 'ellipse'):
             continue
         values = flat.values
-        radius = float(values['r'])
-        if (math.hypot(values['cx'] - centre[0], values['cy'] - centre[1]) <= slack
-                and slack < radius < (1.0 - POLAR_GAP) * inner):
-            circles[name] = radius
-    return circles
+        semi = sorted(float(values[key]) for key in (('r', 'r') if flat.kind == 'circle' else ('a', 'b')))
+        if not (math.hypot(values['cx'] - centre[0], values['cy'] - centre[1]) <= slack
+                and slack < semi[0] and semi[1] < (1.0 - POLAR_GAP) * inner):
+            continue
+        if semi[1] - semi[0] <= slack:
+            rings[name] = 0.5 * (semi[0] + semi[1]) * np.eye(2)
+            continue
+        cosine, sine = math.cos(math.radians(values['angle'])), math.sin(math.radians(values['angle']))
+        axes = np.array([[cosine, -sine], [sine, cosine]])
+        rings[name] = axes @ np.diag([float(values['a']), float(values['b'])]) @ axes.T
+    return rings
+
+
+def _ring_radius(ring) -> float:
+    """Radius [m] of the circle with a ring's area (a circle: its radius)."""
+    return float(ring[0, 0]) if ring[0, 1] == 0.0 and ring[0, 0] == ring[1, 1] else math.sqrt(np.linalg.det(ring))
+
+
+def _nested_rings(rings) -> list:
+    """The distinct maps of polar_rings from the smallest out (equal ones within the tolerance once); ValueError naming
+    the ellipse that the polar grid cannot follow with good elements: longer than POLAR_AXIS_RATIO x its width, or
+    crossing or almost touching the ring beside it (POLAR_SQUEEZE)."""
+    remedy = ("Set polar_segments to 0: the free triangles follow every ellipse. A centred circle in its place gets a "
+              'ring of the polar grid')
+    distinct = []
+    for name, ring in sorted(rings.items(), key=lambda item: _ring_radius(item[1])):
+        lengths = np.linalg.eigvalsh(ring)
+        if lengths[1] > POLAR_AXIS_RATIO * lengths[0]:
+            raise ValueError(f"polar_segments: the ellipse '{name}' is {lengths[1] / lengths[0]:.3g} times as long as "
+                             f'wide; the rings of the polar grid follow ellipses up to {POLAR_AXIS_RATIO:g}. {remedy}')
+        if distinct:
+            other, last = distinct[-1]
+            gaps = np.linalg.eigvalsh(ring - last)
+            if np.abs(gaps).max() <= PLANE_TOLERANCE * 2.0 * lengths[1]:
+                continue
+            if gaps[0] < POLAR_SQUEEZE * gaps[1]:
+                raise ValueError(f"polar_segments: the outlines of '{other}' and '{name}' cross or almost touch, so "
+                                 f'no ring of the polar grid fits between them. {remedy}')
+        distinct.append((name, ring))
+    return [ring for _, ring in distinct]
 
 
 def polar_ring_radii(footprint, sizing, centre, segments) -> tuple:
-    """(float64 ring radii [m] from 0, sorted tuple of the domain primitives the grid does not follow) of a polar
-    footprint: a ring at every polar_circles radius, each annulus between them cut into equal rings no wider than its
-    size (h_max, or the smallest object_sizes entry of an object whose footprint holds the annulus' mid radius at any
-    of the segment angles), the last ring that size inside the inscribed radius (none when within half a size of the
-    largest circle; half the inscribed radius in an empty window). Followed: those circles and rectangles covering the
-    window footprint; the others (and the unswept primitives) are tagged per element."""
+    """(float64 ring radii [m] from 0, their (n, 2, 2) maps [m] or () when all are circles, sorted tuple of the domain
+    primitives the grid does not follow) of a polar footprint: a ring at every one of polar_rings, each annulus between
+    them cut into equal rings no wider than its size (h_max, or the smallest object_sizes entry of an object whose
+    footprint holds the annulus' middle at any of the segment angles), the last ring a circle that size inside the
+    inscribed radius (none when within half a size of the largest ring; half the inscribed radius in an empty window).
+    Beside an ellipse the maps go over linearly and the radii are those of equal area. Followed: those rings and
+    rectangles covering the window footprint; the others (and the unswept primitives) are tagged per element."""
     slack, inner = _polar_slack(centre), min(centre)
-    circles = polar_circles(footprint, centre)
+    drawn = polar_rings(footprint, centre)
     angles = (2.0 * math.pi / segments) * np.arange(segments)
+    directions = np.stack([np.cos(angles), np.sin(angles)])
 
-    def size_at(radius):
-        x, y = centre[0] + radius * np.cos(angles), centre[1] + radius * np.sin(angles)
+    def size_at(ring):
+        x, y = np.asarray(centre)[:, None] + ring @ directions
         size = float(sizing.h_max)
         for name, object_size in sizing.object_sizes.items():
             if object_size < size and name in footprint.sized and np.any(rasterize(name, footprint.sized, x, y, np)):
                 size = float(object_size)
         return size
 
-    radii = [0.0]
-    for outer in sorted(circles.values()):
-        lower = radii[-1]
-        if outer - lower <= slack:   # equal radii (within the tolerance): one ring
-            continue
-        size = size_at(0.5 * (lower + outer))
-        cells = max(1, math.ceil((outer - lower) / size - 1e-9))
-        radii += np.linspace(lower, outer, cells + 1)[1:].tolist()
-    lower = radii[-1]
-    size = size_at(0.5 * (lower + inner))
+    maps = [np.zeros((2, 2))]
+
+    def add_rings(outer, size):
+        lower = maps[-1]
+        cells = max(1, math.ceil(float(np.linalg.eigvalsh(outer - lower)[1]) / size - 1e-9))
+        maps.extend(np.linspace(lower, outer, cells + 1)[1:])
+
+    for outer in _nested_rings(drawn):
+        add_rings(outer, size_at(0.5 * (maps[-1] + outer)))
+    lower = float(np.linalg.eigvalsh(maps[-1])[1])
+    size = size_at(0.5 * (maps[-1] + inner * np.eye(2)))
     last = inner - size
     if last - lower > 0.5 * size:
-        cells = max(1, math.ceil((last - lower) / size - 1e-9))
-        radii += np.linspace(lower, last, cells + 1)[1:].tolist()
+        add_rings(last * np.eye(2), size)
     elif lower == 0.0:
-        radii.append(0.5 * inner)
+        maps.append(0.5 * inner * np.eye(2))
+    maps = np.stack(maps)
+    radii = np.array([_ring_radius(ring) for ring in maps])
+    if all(ring[0, 1] == 0.0 and ring[0, 0] == ring[1, 1] for ring in maps):
+        maps = ()
     size_x, size_y = 2.0 * centre[0], 2.0 * centre[1]
 
     def covers_window(flat):   # corners in any order
@@ -345,15 +398,16 @@ def polar_ring_radii(footprint, sizing, centre, segments) -> tuple:
                 and max(values['y0'], values['y1']) >= size_y - slack)
 
     unfollowed = set(footprint.unswept) | {name for name, flat in footprint.outlined.items()
-                                           if name not in circles and not covers_window(flat)}
-    return np.asarray(radii, dtype=np.float64), tuple(sorted(unfollowed))
+                                           if name not in drawn and not covers_window(flat)}
+    return radii, maps, tuple(sorted(unfollowed))
 
 
 def polar_triangles(sizing, size_x, size_y) -> tuple:
     """fem.prism_layers.polar_footprint (points, triangles in arrow order, annulus) of a polar sizing with its box ring
     on the window sides (0, 0) - (size_x, size_y) [m]."""
     return polar_footprint(sizing.polar_radii, sizing.polar_segments, sizing.polar_centre,
-                           box=(0.0, 0.0, float(size_x), float(size_y)))
+                           box=(0.0, 0.0, float(size_x), float(size_y)),
+                           maps=sizing.polar_maps if len(sizing.polar_maps) else None)
 
 
 def _polar_tetrahedra(spec, parameters, shapes, sizing, names, region_of, timings):
@@ -376,12 +430,12 @@ def _polar_tetrahedra(spec, parameters, shapes, sizing, names, region_of, timing
 
 
 def _polar_entities(mesh, shapes, sizing, annulus, z_edges, size_z, names) -> np.ndarray:
-    """int64 mesher volume per element of a polar mesh: (band between the polar_circles rings, the box ring its own;
+    """int64 mesher volume per element of a polar mesh: (band between the polar_rings, the box ring its own;
     z band between conforming planes; membership of each region object holding an unfollowed or unswept primitive),
     as _swept_entities."""
     footprint = footprint_shapes(shapes)
     radii = np.asarray(sizing.polar_radii, dtype=np.float64)
-    rings = np.unique(np.fromiter(polar_circles(footprint, sizing.polar_centre).values(), dtype=np.float64))
+    rings = np.unique([_ring_radius(ring) for ring in polar_rings(footprint, sizing.polar_centre).values()])
     middles = np.append(0.5 * (radii[1:] + radii[:-1]), np.inf)   # per annulus index, the box ring last
     band = np.searchsorted(rings, middles)[np.asarray(annulus, dtype=np.int64)]
     layer, triangle = np.divmod(np.arange(mesh.n_elements, dtype=np.int64) // 3, len(band))
@@ -394,6 +448,75 @@ def _polar_entities(mesh, shapes, sizing, annulus, z_edges, size_z, names) -> np
         inset = mesh.inset_centroids()
         columns += [contains_points_3d(name, shapes, *inset.T).astype(np.int64) for name in held]
     return _row_ids(columns)
+
+
+def polar_ring_bends(sizing, drawn) -> np.ndarray:
+    """(n rings,) share 0 .. 1 of its arc's bulge by which the segments of each ring of a polar sizing bend at
+    geometry_order 2: 1 on the drawn rings (polar_rings) and falling linearly to 0 within POLAR_BEND_REACH bulges beside
+    them, outside the last one at the latest at the window sides. So narrow rings beside a round wall bend with it
+    instead of folding, and rings wide enough for the bulge stay straight."""
+    maps = sizing.polar_maps if len(sizing.polar_maps) else sizing.polar_radii[:, None, None] * np.eye(2)
+    lengths = np.linalg.eigvalsh(maps)   # semi-axes (narrow, long) per ring
+    bends = np.zeros(len(maps))
+    if not drawn:
+        return bends
+    bulge = 1.0 - math.cos(math.pi / sizing.polar_segments)
+    rows = np.unique([int(np.argmin(np.abs(maps - ring).max(axis=(1, 2)))) for ring in drawn.values()])
+    for row in rows:
+        reach = np.full(len(maps), POLAR_BEND_REACH * bulge * lengths[row, 1])
+        if row == rows[-1]:
+            reach[row:] = min(reach[row], min(sizing.polar_centre) - lengths[row, 1])
+        distances = np.abs(np.linalg.eigvalsh(maps - maps[row]))
+        bends = np.maximum(bends, 1.0 - distances.min(axis=1) / reach)
+    bends[0] = 0.0   # the centre
+    return bends
+
+
+def bent_polar_mesh(mesh, shapes, sizing, model_check=STRICT):
+    """Copy of a polar mesh (_polar_tetrahedra) with curved elements: every edge between two nodes of one angular cell
+    moves its midpoint out in the x-y plane by the bulge of the arc there x the mean polar_ring_bends share of its two
+    rings; all layers alike, so the elements are the prisms of one bent footprint. The mesh itself without a drawn
+    ring."""
+    bends = polar_ring_bends(sizing, polar_rings(footprint_shapes(shapes), sizing.polar_centre))
+    if not bends.any():
+        return mesh
+    segments, n_rings = sizing.polar_segments, len(bends) - 1
+    n_points = mesh.n_points // len(sizing.layer_edges)
+    ring, turn = np.divmod(np.asarray(mesh.edges, dtype=np.int64) % n_points - 1, segments)   # node 0: the centre
+    across = (turn[:, 1] - turn[:, 0]) % segments
+    rows = np.flatnonzero((ring >= 0).all(axis=1) & (ring < n_rings).all(axis=1) & np.isin(across, (1, segments - 1)))
+    ring, turn, forward = ring[rows] + 1, turn[rows], across[rows] == 1
+    share = bends[ring].mean(axis=1)
+    middle = (2.0 * math.pi / segments) * (np.where(forward, turn[:, 0], turn[:, 1]) + 0.5)
+    outward = np.stack([np.cos(middle), np.sin(middle)], axis=1)
+    maps = sizing.polar_maps if len(sizing.polar_maps) else sizing.polar_radii[:, None, None] * np.eye(2)
+    midpoints = mesh.points[mesh.edges].mean(axis=1)
+    midpoints[rows, :2] += (share * (1.0 - math.cos(math.pi / segments)))[:, None] * np.einsum(
+        'nab,nb->na', 0.5 * (maps[ring[:, 0]] + maps[ring[:, 1]]), outward)
+    return with_midpoints(mesh, midpoints, model_check, polar_fold_advice(sizing))
+
+
+def polar_fold_problem(shapes, sizing, model_check=STRICT) -> str:
+    """The refusal ('' for none) of the curved elements of a polar sizing that fold or nearly fold, before the mesh is
+    built: every layer bends as one footprint whatever its thickness, so a single layer of it gives the verdict.
+    model_check: reported_elsewhere() where a near fold is overridden (the build reports it)."""
+    size_x, size_y = (2.0 * value for value in sizing.polar_centre)
+    points, triangles, _ = polar_triangles(sizing, size_x, size_y)
+    layer = np.asarray(sizing.layer_edges, dtype=np.float64)[[0, -1]]
+    try:
+        bent_polar_mesh(arrow_prism_mesh(points, triangles, layer), shapes, replace(sizing, layer_edges=layer),
+                        model_check)
+    except ValueError as exc:
+        return str(exc)
+    return ''
+
+
+def polar_fold_advice(sizing) -> str:
+    """The remedy for curved elements of a polar mesh that fold: only those between a round wall and the window sides,
+    or a second wall, can (polar_ring_bends)."""
+    return (f'the segments of a round wall (polar_segments {sizing.polar_segments}) bulge by more than the room to the '
+            'window sides, or to the next wall, allows. Take more polar_segments, or a wider domain (a smaller dx does '
+            f'not help), {STRAIGHT_REMEDY}')
 
 
 def polar_estimate(spec, parameters, sizing) -> tuple:
