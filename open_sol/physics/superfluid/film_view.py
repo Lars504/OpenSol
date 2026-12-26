@@ -392,16 +392,6 @@ def _flow_moments(history, moments, most) -> np.ndarray:
     return np.unique(np.concatenate([moments[np.searchsorted(way, steps * (1.0 - 1e-12))], moments[[0, -1]], changes]))
 
 
-def _quanta_at(history, time) -> np.ndarray:
-    """(v,) quanta of all vortices at a time: a pair of unequal ones leaves the stronger with the rest."""
-    quanta = np.array([history.quanta_of[number] for number in range(1, history.count + 1)], dtype=np.int64)
-    for event in history.events:
-        if event['kind'] == 'pair' and event['time'] <= time * (1.0 + 1e-12):
-            pair = sorted((event['vortex'] - 1, event['partner'] - 1), key=lambda index: -abs(quanta[index]))
-            quanta[pair] = quanta[pair].sum(), 0
-    return quanta
-
-
 def _moving_flow(solver, history, moments, holes, kept, notes) -> FilmMovingFlow:
     """The flow at a few of the records `moments`: one back-solve each with the factor at hand. holes: those of the
     scene's currents, kept: indices of the scene's vortices in the history."""
@@ -414,7 +404,7 @@ def _moving_flow(solver, history, moments, holes, kept, notes) -> FilmMovingFlow
     velocity, count = np.empty((len(chosen), space.n_dofs, 3), dtype=np.float32), vortices.flow.n_solves
     for row, moment in enumerate(chosen):
         there = held[row] != ABSENT
-        solution = vortices.flow.solve(places[row, there], _quanta_at(history, history.times[moment])[there],
+        solution = vortices.flow.solve(places[row, there], history.quanta_at(history.times[moment])[there],
                                        CIRCULATION_QUANTUM * history.hole_quanta[moment])
         if solution is None:
             raise RuntimeError(f'{solver.label}: a recorded place of a vortex lies off the film')

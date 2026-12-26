@@ -157,7 +157,7 @@ def _trap_specs():
     return {'spot': _spec('a vortex in a dark spot', [
         _light('light', intensity=spot, peak_field_squared=_field(_DIP * _STIFF)),
         FeatureSpec('one', 'vortex', [], {'positions': [[0.5 * _BOX + 0.1 * _SPOT, 0.5 * _BOX]]}),
-        FeatureSpec('path', 'vortex_motion', [], {'friction': _GRIP, 'duration': 0.15 * period, 'samples': 2}),
+        FeatureSpec('path', 'vortex_motion', [], {'friction': _GRIP, 'duration': 2.25 * period, 'samples': 30}),
         FeatureSpec('traps', 'trap_table')], _still(), _disk(_R, _BOX), _SPOT / 3.0, 'disk', size=(_BOX, _BOX))}
 
 
@@ -183,8 +183,14 @@ def _check_trap(results_by_name):
     path = results.result(_PHYSICS, 'path')
     way = np.asarray(path['series']['x_1']) + 1j * np.asarray(path['series']['y_1']) - middle * (1.0 + 1j)
     times = np.asarray(path['x'])
-    checks.add_error('against_its_sense',
-                     float(np.abs(way / way[0] - np.exp(-(1j * orbit + 1.0 / settling) * times)).max()), 0.1)
+    checks.add_error('against_its_sense', float(np.abs(way / way[0] - np.exp(-(1j * orbit + 1.0 / settling) * times)
+                                                       )[:3].max()), 0.1)
+    held, = path['held']                                                     # two turns, 13 recorded times in each
+    checks.add('held_from_the_start', held['at_the_end'] and held['trap'] == 1 and held['turns'] == 2
+               and held['start'] == 0.0 and not any('samples' in text for text in path['notes']), [held, path['notes']])
+    checks.add_relative('turns', held['orbit_frequency'], orbit / (2.0 * math.pi), 3e-2)
+    checks.add_relative('orbit_shrinks', held['settling_time'] or math.nan, settling, 5e-2)
+    checks.add_relative('turn_now', path['series']['orbit_frequency_1'][-1], held['orbit_frequency'], 1e-12)
 
     # the ring of passes: only friction leads out. Radial first passage: 1 / k = Z_0 int dr exp(W / kT) / (2 pi r g a
     # kT), all the way to the edge's side of the pass
@@ -495,7 +501,8 @@ TRAP_CASES = (
     SelfTestCase(
         'superfluid_film_light_trap', 'Superfluid film: a vortex in a dark spot of light',
         'A dark spot in the middle of a disk: depth, pass, orbit frequency, settling time and escape speed against '
-        'own integrals; the path of a vortex set free in it; time held against the radial first passage, also in the valley inside '
+        'own integrals; the path of a vortex set free in it, reported as held, its turns and how they shrink; time '
+        'held against the radial first passage, also in the valley inside '
         'an even ring of thick film. Energy of a '
         'vortex over a dip of 30 % (exact) and beside a shallow one (first-order integral), the map against exact '
         'solves.',

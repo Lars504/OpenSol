@@ -8,6 +8,8 @@ forms, a current around a hole, the splitting of waves on a disk (plane and outl
 #   ring a < r < b, N quanta around the hole:  E = (N kappa)^2 D ln(b / a) / (4 pi),   L_z = N kappa D (b^2 - a^2) / 2
 # A pair of opposite vortices at the distance s far from edges moves at kappa / (2 pi s) across its line; with the friction
 # a both approach the other at a times that speed: s^2 = s0^2 - 2 a kappa t / pi.
+# One vortex with the friction a on the disk: r' = a v_phi(r), so from r0 to r1 it takes 2 pi / (a kappa) x
+# (R^2 ln(r1 / r0) - (r1^2 - r0^2) / 2) and turns by ln(r1 / r0) / a.
 # Waves J_1(k r) of a disk, x = k R, J_1'(x) = 0: int_0^x J_1^2 dt / t = (1 - J_0^2 - J_1^2) / 2, int_0^x J_1^2 t dt =
 # (x^2 - 1) J_1^2 / 2, J_0 = J_1 / x.
 import math
@@ -254,10 +256,11 @@ def _splitting_specs():
     two = [_vortex('middle', 0.0, quanta=-_STRENGTH), FeatureSpec('halfway', 'pin_site', [], {
         'positions': [[_MIDDLE + _PLACE, _MIDDLE]], 'radius': 1e-7, 'depth': 1e-21, 'occupied_quanta': -_STRENGTH}),
         FeatureSpec('resonances', 'resonance_table')]
+    path = FeatureSpec('path', 'vortex_motion', [], {'duration': 1.5e-3, 'samples': 3})
     k = _CROWD[0][1] / _RADIUS
     stiffness = 3.0 * _ALPHA / _THICKNESS ** 4 + 3.5e-4 / _RHO * k ** 2
     crowd = math.sqrt(_FRACTION * _THICKNESS * stiffness) * k / (2.0 * math.pi)
-    return {'none': disk([], 3), 'edge': _edge_spec(), 'two': disk(two), 'crowd': disk(two, 6, crowd, 10.0),
+    return {'none': disk([], 3), 'edge': _edge_spec(), 'two': disk([*two, path]), 'crowd': disk(two, 6, crowd, 10.0),
             'outline': outline(_splitting_features([
                 FeatureSpec('middle', 'persistent_current', [], {'quantum_number': _STRENGTH}),
                 FeatureSpec('halfway', 'spread_vortices', [], {'net_quanta': _STRENGTH, 'inner_radius': _PLACE})]),
@@ -404,6 +407,27 @@ def _check_quiet(checks, solver) -> None:
     checks.add_error('quiet_middle', abs(moved.min() / _RADIUS - 1e-3 ** (1.0 / 16.0)), 0.06)
 
 
+def _check_signal(checks, results, k) -> None:
+    """The splitting along the path of the vortices and the map of it, against the integrals at their places."""
+    from .vortices import disk_splitting
+    path, film = results.result(_PHYSICS, 'path'), results.session.physics[_PHYSICS]
+    pair, = (name for name in path['series'] if name.startswith('splitting_'))
+    series = {name: np.asarray(values) for name, values in path['series'].items()}
+    places = np.stack([np.hypot(series[f'x_{one}'] - _MIDDLE, series[f'y_{one}'] - _MIDDLE) for one in (1, 2)])
+    expected = -sum(np.array([disk_splitting(1, k, _RADIUS, place, _STRENGTH, _FRACTION) for place in own])
+                    for own in places)
+    checks.add_relative('signal_at_the_start', series[pair][0],
+                        _lowest_pair(results)['total', 0]['first_order_splitting'], 5e-3)
+    checks.add_error('signal_on_the_way', float(np.abs(series[pair] / expected - 1.0).max()), 5e-3,
+                     places=(places / _RADIUS).tolist())
+    checks.add_bound('signal_changes', float(np.ptp(expected) / abs(expected[0])), 0.02, at_least=True)
+    points = _MIDDLE + _RADIUS * np.array([[0.0, 0.0], [0.3, 0.0], [0.0, -0.6], [0.6, 0.6]])
+    flow, response = film.vortices.flow, film.vortices.response
+    shown = flow.interpolate(response.pair_map(int(pair.split('_')[1])), *flow.locate(points))
+    formula = [disk_splitting(1, k, _RADIUS, place, 1, _FRACTION) for place in np.hypot(*(points - _MIDDLE).T)]
+    checks.add_error('map', float(np.abs(shown / formula - 1.0).max()), 5e-3)
+
+
 def _check_splitting(results_by_name):
     from .vortices import disk_splitting
     checks = SubChecks()
@@ -433,6 +457,7 @@ def _check_splitting(results_by_name):
     table = results_by_name['two'].result(_PHYSICS, 'splitting')
     checks.add('only_the_pair_asked_for', len(_all_pairs(results_by_name['two'])) == 1 and not table['warnings'],
                table['warnings'])
+    _check_signal(checks, results_by_name['two'], k)
     _check_edge(checks, results_by_name['edge'])
     _check_crowd(checks, results_by_name['crowd'])
     _check_mixed_pairs(checks)
@@ -493,8 +518,17 @@ def _check_pair(results_by_name):
 # ---- superfluid_film_vortex_paths: the turn of superfluid_film_vortex_flow inside a run in time (the steps end where the
 # vortex crosses its solid-body core, about 20 of them; the waves have nothing to do), and a film that a potential linear
 # in x makes 18 % thicker on the left and 10 % thinner on the right edge. The lines of constant energy, about D ln((R^2 -
-# r^2) / (R a0)), lead outwards there: on the circle of an even film the energy would change by 4 %
+# r^2) / (R a0)), lead outwards there: on the circle of an even film the energy would change by 4 %. With friction a
+# vortex winds outwards on the even disk
 _TILT = 1.0                                                                  # potential at the right edge [m^2/s^2]
+
+
+_GRIP, _FAR = 0.5, 0.8 * _RADIUS                                            # friction, distance at the end
+
+
+def _time_outwards(radius) -> float:
+    return (2.0 * math.pi / (_GRIP * CIRCULATION_QUANTUM)
+            * (_RADIUS ** 2 * math.log(radius / _PLACE) - 0.5 * (radius ** 2 - _PLACE ** 2)))
 
 
 def _path_specs():
@@ -502,13 +536,17 @@ def _path_specs():
     disk, vortex = [_circle('disk', _RADIUS)], _vortex('one', _PLACE)
     run = StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': eighth, 'n_snapshots': 1})
     tilt = FeatureSpec('tilt', 'static_load', ['disk'], {'potential': f'{_TILT / _RADIUS!r} * (x - {_MIDDLE!r})'})
+    outwards = {'friction': _GRIP, 'duration': _time_outwards(_FAR), 'samples': 2}
     return {
         'in_time': _spec('a vortex in a run in time', [vortex, FeatureSpec('path', 'vortex_motion'),
                                                        FeatureSpec('waves', 'energy_history')],
                          run, disk, _RADIUS / 10.0, 'disk', settings={'time_step': 0.1 * eighth}),
         'tilted': _spec('a vortex on a film of varying thickness',
                         [vortex, tilt, FeatureSpec('path', 'vortex_motion', [], {'duration': eighth, 'samples': 6})],
-                        _still(), disk, _RADIUS / 10.0, 'disk')}
+                        _still(), disk, _RADIUS / 10.0, 'disk'),
+        'outwards': _spec('a vortex that friction carries outwards',
+                          [vortex, FeatureSpec('path', 'vortex_motion', [], outwards)], _still(), disk, _RADIUS / 10.0,
+                          'disk')}
 
 
 def _check_paths(results_by_name):
@@ -525,6 +563,11 @@ def _check_paths(results_by_name):
     _, energy, x, y = paths['tilted']
     checks.add_error('energy_kept_on_a_slope', float(np.abs(energy / energy[0] - 1.0).max()), 1e-3, values=energy.tolist())
     checks.add_bound('leaves_the_circle', math.hypot(x[-1], y[-1]) / _PLACE, 1.15, at_least=True)
+    _, _, x, y = paths['outwards']
+    checks.add_relative('distance_with_friction', math.hypot(x[-1], y[-1]), _FAR, 3e-3)
+    checks.add_error('turn_with_friction', abs(math.atan2(y[-1], x[-1]) - math.log(_FAR / _PLACE) / _GRIP), 1e-2)
+    held = results_by_name['outwards'].result(_PHYSICS, 'path')['held']
+    checks.add('not_held', held == [], held)                               # it turns in its own sense, no trap
     return checks.result()
 
 
@@ -564,11 +607,12 @@ VORTEX_CASES = (
         'superfluid_film_vortex_splitting', 'Superfluid film: splitting of waves by vortices',
         'Lowest waves (m = 1) of a disk with four quanta in the middle and four halfway out, on the plane (clockwise; the '
         'second on a pinning site) and as an outline (counter-clockwise): first-order parts against Bessel integrals, '
-        'their sum against the solve with flow; three pairs of order 5 to 12 within 2 %, each against its own '
-        'integral; two equal disks, a flow on one, whose waves at rest are on both; a film that warms its solid: the '
-        'same splitting whichever wave the study solves; no splitting beyond that of the mesh without vortices; the '
-        'flow on a disk whose thin edge carries no long waves; partners that an uneven film holds apart; crests around, '
-        'and how the two tables name each other; progress of a solve and its stop.',
+        'their sum against the solve with flow, their change along the path of the vortices and its map; three pairs '
+        'of order 5 to 12 within 2 %, each against its own integral; two equal disks, a flow on one, whose waves at '
+        'rest are on both; a film that warms its solid: the same splitting whichever wave the study solves; no '
+        'splitting beyond that of the mesh without vortices; the flow on a disk whose thin edge carries no long waves; '
+        'partners that an uneven film holds apart; crests around, and how the two tables name each other; '
+        'progress of a solve and its stop.',
         _splitting_specs, _check_splitting),
     SelfTestCase(
         'superfluid_film_vortex_pair', 'Superfluid film: a pair of opposite vortices in motion',
@@ -576,9 +620,10 @@ VORTEX_CASES = (
         'approach as s^2 = s0^2 - 2 a kappa t / pi and vanish.',
         _pair_specs, _check_pair),
     SelfTestCase(
-        'superfluid_film_vortex_paths', 'Superfluid film: a vortex in a run in time and on a sloping film',
+        'superfluid_film_vortex_paths', 'Superfluid film: paths of one vortex',
         'One vortex turns around the middle of a disk at the known rate inside a time_dependent run while the film stays at '
-        'rest; on a film whose thickness varies by a quarter across the disk it leaves that circle and keeps its energy.',
+        'rest; on a film whose thickness varies by a quarter across the disk it leaves that circle and keeps its '
+        'energy; with friction it reaches 0.8 of the radius after the time and the angle of the closed form.',
         _path_specs, _check_paths),
     SelfTestCase(
         'superfluid_film_vortex_refusals', 'Superfluid film: refused vortex features',
