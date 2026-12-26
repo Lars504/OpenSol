@@ -16,37 +16,37 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/laser/: lines 456-463
 - open_sol/materials/: lines 465-533
 - open_sol/mesh_study/: lines 535-545
-- open_sol/model/: lines 547-685
-- open_sol/photonic_circuit/: lines 687-706
-- open_sol/photonic_link/: lines 708-722
-- open_sol/physics/: lines 724-728
-- open_sol/physics/acoustics/: lines 730-783
-- open_sol/physics/ale/: lines 785-791
-- open_sol/physics/em/: lines 793-936
-- open_sol/physics/em/solvers/: lines 938-962
-- open_sol/physics/em3d/: lines 964-1058
-- open_sol/physics/eme/: lines 1060-1081
-- open_sol/physics/fluid/: lines 1083-1114
-- open_sol/physics/heat/: lines 1116-1159
-- open_sol/physics/magnetic/: lines 1161-1326
-- open_sol/physics/mechanics/: lines 1328-1601
-- open_sol/physics/membrane/: lines 1603-1629
-- open_sol/physics/migration/: lines 1631-1639
-- open_sol/physics/moisture/: lines 1641-1649
-- open_sol/physics/nlfd/: lines 1651-1684
-- open_sol/physics/particles/: lines 1686-1694
-- open_sol/physics/pde/: lines 1696-1708
-- open_sol/physics/potential/: lines 1710-1802
-- open_sol/physics/semiconductor/: lines 1804-1876
-- open_sol/physics/species/: lines 1878-1887
-- open_sol/physics/superfluid/: lines 1889-1972
-- open_sol/quantum/: lines 1974-1988
-- open_sol/quantum_well/: lines 1990-1997
-- open_sol/rcwa/: lines 1999-2008
-- open_sol/solvers/: lines 2010-2032
-- open_sol/thin_film/: lines 2034-2040
-- open_sol/viz/: lines 2042-2060
-- open_sol/web/: lines 2062-2099
+- open_sol/model/: lines 547-686
+- open_sol/photonic_circuit/: lines 688-707
+- open_sol/photonic_link/: lines 709-723
+- open_sol/physics/: lines 725-729
+- open_sol/physics/acoustics/: lines 731-784
+- open_sol/physics/ale/: lines 786-792
+- open_sol/physics/em/: lines 794-937
+- open_sol/physics/em/solvers/: lines 939-963
+- open_sol/physics/em3d/: lines 965-1059
+- open_sol/physics/eme/: lines 1061-1082
+- open_sol/physics/fluid/: lines 1084-1115
+- open_sol/physics/heat/: lines 1117-1160
+- open_sol/physics/magnetic/: lines 1162-1327
+- open_sol/physics/mechanics/: lines 1329-1602
+- open_sol/physics/membrane/: lines 1604-1630
+- open_sol/physics/migration/: lines 1632-1640
+- open_sol/physics/moisture/: lines 1642-1650
+- open_sol/physics/nlfd/: lines 1652-1685
+- open_sol/physics/particles/: lines 1687-1695
+- open_sol/physics/pde/: lines 1697-1709
+- open_sol/physics/potential/: lines 1711-1803
+- open_sol/physics/semiconductor/: lines 1805-1877
+- open_sol/physics/species/: lines 1879-1888
+- open_sol/physics/superfluid/: lines 1890-1973
+- open_sol/quantum/: lines 1975-1989
+- open_sol/quantum_well/: lines 1991-1998
+- open_sol/rcwa/: lines 2000-2009
+- open_sol/solvers/: lines 2011-2033
+- open_sol/thin_film/: lines 2035-2041
+- open_sol/viz/: lines 2043-2061
+- open_sol/web/: lines 2063-2100
 
 ## open_sol/
 
@@ -588,6 +588,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `layout_lines.py`: Line parameters straight from a chip layout: a vertical cut through a layout and its process stack as a 2D cross-section model, the metal in it as terminals and grounds of electric_currents_ac with a line_parameters feature
 - `layout_rules.py`: Design-rule check of a layout (CPU, host numpy): minimum width, gap, separation of two layers, enclosure of one layer by another, area and corner angle of the layers of a model.fab_layout Layout, on the exact outlines ...
 - `lithography.py`: What a mask prints (host numpy): drawn plane regions as a lithography step leaves them, as polygons again, so every mesher, material and physics takes the result like a drawn shape
+- `mesh_objects.py`: Does a built element mesh hold what is drawn? Objects without an element, or whose elements fill far more or less than the drawn volume (area), are refused before the solve (meshing.make_domain): the run would go on with another device
 - `mesh_refinement.py`: Refined MeshSpecs of the S7.7 refinement levels (CPU, no GPU work): a mesh frozen to explicit numeric sizes, the 'uniform' sequence (every size x factor), the 'adaptive' axis bands from marked indicator cells (tensor meshes in 1D / 2D / 3D ...
 - `mesh_transfer.py`: S7.2 grid transfers between the meshes of one build: the transfer factory (tensor <-> tensor: core.grid_transfer; a triangle mesh: fem.transfer through TriangleTransfer; a tetrahedron mesh: fem.transfer3d through TetrahedronTransfer) and ...
 - `meshing.py`: Mesh planning from a ModelSpec, per mesh (S7.2: ModelSpec.meshes, PhysicsSpec.mesh): merged domain requirements of the physics on a mesh, CPU mesh estimates (no GPU work) and the Domain
