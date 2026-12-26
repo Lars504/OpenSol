@@ -50,6 +50,16 @@ inside functions."""
 # (capacity rho c A, rows of a: + s C^T theta, the entropy term with the grown L); it does not evaporate and gives no
 # heat to the wall of its own. The sum of squares there stays exact, with (1/2) a K_aa a in the energy.
 #
+# Flow at rest along a ring (vortices, currents: v_phi = Gamma / (2 pi R), which no thickness changes). The energy per
+# length is rho_s (A + a) (v + phi')^2 / 2 + rho a^2 / (2 dA/dm), so
+#   rho a_t += -d/ds (rho_s a v),   rho phi_t += -rho_s v phi' (rows of a),   N_c(b, psi) = int rho_s v b psi' ds:
+# N gains the rows N_c (linear.py); this mass leaves its heat behind too. v^2 / 2 is part of V, so of D: the fillet at
+# rest knows the flow. Check: v = W r on film and corner gives N, N_c = -j m W (rho_s / rho) [M, C]: every frequency
+# moves by m W rho_s / rho.
+# Waves along the corner alone run at c^2 = (rho_s / rho) A / (dA/dm), about c3^2 / 6 for r >> h: a faster flow is not
+# stable there. In 3D the mass rho_s A v along a line is a jump of the stream function of vortex_flow_surface, which has
+# none; A / h is some 17 um at 10 nm of film, no small correction: refused.
+#
 # Left out: r^3 pieces where lines meet or end; surface tension along the line (relative (r q)^2 for the wavenumber q
 # along it); order r / R in the line flow; the way through the fillet (path error ~ L); helium at convex edges; corners
 # between a coated and an uncoated face, which carries no film here.
@@ -227,6 +237,17 @@ class CornerLines:
         points = np.asarray(space.points).reshape(-1, self.middles.shape[1])
         return coated[cKDTree(points[coated]).query(self.middles)[1]]
 
+    def along(self, space, velocity) -> np.ndarray:
+        """(e, q) [m/s] of a flow v0 (m, q, 2) of a film on an outline along its rings: r v_phi / R, r v_phi
+        continued to the corner on both faces (vortices in a face change it along the way)."""
+        if self.radius is None:
+            raise ValueError('superfluid film: the flow along inner corners is known on outlines only')
+        distance = np.linalg.norm(space.points[self.faces] - self.middles[:, None, None], axis=3)      # (e, 2, q)
+        near = np.argsort(distance, axis=2)[..., :2]
+        (d0, d1), (g0, g1) = (np.moveaxis(np.take_along_axis(values, near, axis=2), 2, 0)
+                              for values in (distance, (space.radius * velocity[..., 1])[self.faces]))
+        return ((g0 + (g0 - g1) * d0 / (d1 - d0)).mean(axis=1) / self.radius)[:, None]
+
     def place(self, element) -> str:
         return place_text(self.middles[element])
 
@@ -296,6 +317,11 @@ class CornerHelium:
         total = sum(self.energy_densities(change, phi, density, superfluid_density, order))
         return self.lines.integral(total, self.lines.line, self.lines.count)
 
+    def flow_ratio(self, speed, superfluid_share) -> np.ndarray:
+        """(e,) largest |v0| / speed of the waves along the corner alone (module header), v0 (e, q) along the lines."""
+        section = self.fillet
+        return np.abs(speed * np.sqrt(section.compliance / (superfluid_share * section.area))).max(axis=1)
+
     def table(self) -> list:
         """One dict per smooth line: centre (a point on it), length, opening [deg], radius, cross_section, volume,
         equivalent_width (strip of the film beside it that takes up as much helium), foot_share; means along the
@@ -362,6 +388,11 @@ class CornerTerms:
         added = (np.einsum('eqci,eqcj->ij', weighted, moved)
                  - np.einsum('eqi,eqj->ij', (lines.weights * self.flowing)[..., None] * along, along))
         return *result, lifted, 0.5 * (added + added.T)
+
+    def carried(self, speed):
+        """N_c (k, n) of the module header for a flow v0 (e, q) [m/s] along rings."""
+        lines, mobile = self.lines, self.density * self.flowing / self.mass
+        return (-1j * lines.on_film(lines.matrix(mobile * speed * self.order / lines.radius[:, None])).T).tocsr()
 
     def _loads(self, coefficient, values) -> np.ndarray:
         """(e, n, j) int coefficient (e, q) values (e, q, j) psi ds."""
@@ -583,8 +614,8 @@ def missed_text(space, law, lines, helium, profile, potential) -> str:
     return (f'{start}a rounded filling of radius {held.fillet.radius[worst].mean():.3g} m, and is left out here: under '
             f'a wave the corners would take up {percent:g} % of what the film does'
             f"{'' if fits.all() else ' (without those whose filling does not fit between the faces)'}, which lowers "
-            'resonance frequencies. The feature corner_helium includes it (not yet with vortices, currents or runs in '
-            'time)')
+            'resonance frequencies. The feature corner_helium includes it (not in 3D with vortices or currents, not '
+            'in runs in time)')
 
 
 def check_feet(lines, held, helium, label) -> str:

@@ -4,16 +4,19 @@ from ...core.constants import TRIANGLE_MESH
 from ...core.solver_base import ResultNotSolved
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES, STATIONARY_STUDY,
                              FeatureType, Issue, Param, feature_path)
-from .definition_common import TYPED, enabled
+from .definition_common import AXISYMMETRIC_TYPE_NAME, TYPED, enabled
 from .definition_nonlinear import SHIFT_FEATURE
 from .definition_vortices import FLOW_FEATURES, FLOW_TABLE_FEATURE, SPLITTING_FEATURE, VORTEX_TABLE_FEATURE
 from .filling import FACET_TURN
 
 CORNER_FEATURE, CORNER_TABLE_FEATURE = 'corner_helium', 'corner_table'
 STUDIES_WITH_CORNERS = (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, *OPTOMECHANICAL_STUDIES)
-_NO_FLOW = 'the steady flow of vortices and currents along corners is not modelled'
+_NO_FLOW = ('the steady flow of vortices and currents along corners is not known in 3D, and a corner carries as much '
+            'of it as a wide strip of film. Draw a round body as an (r, z) outline (axisymmetric film), or remove one '
+            'of the two')
+_FLOWS = (*FLOW_FEATURES, SPLITTING_FEATURE, VORTEX_TABLE_FEATURE, FLOW_TABLE_FEATURE)       # known on outlines
 _REFUSED = {
-    **dict.fromkeys((*FLOW_FEATURES, SPLITTING_FEATURE, VORTEX_TABLE_FEATURE, FLOW_TABLE_FEATURE), _NO_FLOW),
+    **dict.fromkeys(_FLOWS, _NO_FLOW),
     SHIFT_FEATURE: 'the frequency shift with the height is written for a film without corners'}
 
 AXISYMMETRIC_SCALARS = SURFACE_SCALARS = {
@@ -60,7 +63,8 @@ def validate(vctx, physics_spec, values) -> list:
                                            f'{vctx.study_type}): remove or disable it there'))
     issues += [Issue('error', feature_path(physics_spec, feature),
                      f"does not work together with '{present[0].name}' ({CORNER_FEATURE}): {_REFUSED[feature.type]}")
-               for feature in enabled(physics_spec, *_REFUSED)]
+               for feature in enabled(physics_spec, *_REFUSED)
+               if physics_spec.type != AXISYMMETRIC_TYPE_NAME or feature.type not in _FLOWS]
     return issues
 
 
@@ -84,7 +88,9 @@ AXISYMMETRIC_FEATURES = SURFACE_FEATURES = (
                     'acts on this helium as on the film; with film_temperature it is as warm as the film beside it, '
                     'does not evaporate and gives no heat to the wall of its own (nor with '
                     'superfluid_heat_evaporation: the faces under it exchange as if bare, too much by the '
-                    'area it rounds off, up to 5 % of a face). '
+                    'area it rounds off, up to 5 % of a face). Its heat leaves through the film at the corner line: '
+                    'with thermal_conductivity 0 the Q of the waves, and with much heat their frequency, depend on '
+                    'the mesh. '
                     'Light (optomechanical_coupling, optical_deformation) pulls on it as on the film beside it: its '
                     'share is in g_om, g0, helium_optical_shift (alone: corner_optical_shift of the coupling table) '
                     'and in the shape at rest. The solved light counts at the round surface, not at the wall: at 1.55 '
@@ -98,8 +104,11 @@ AXISYMMETRIC_FEATURES = SURFACE_FEATURES = (
                     'over 25 % of a face (or of the radius of the corner line), error above 50 %; warning where '
                     'omega^2 r^3 rho / sigma > 0.3 (the surface no longer follows the wave), error above 3. Errors of '
                     'order film thickness / r and (r / radius of the line)^2. Not with time_dependent '
-                    'studies, vortices and currents, and mode_nonlinearity. Without this feature a warning says '
-                    'where corners would matter.',
+                    'studies and mode_nonlinearity. Vortices and currents (persistent_current, spread_vortices): on '
+                    'outlines only, where the corners flow along with the film and add to splittings, energy and '
+                    'angular momentum; warning where they flow faster than half the speed of waves along the corner '
+                    '(at 10 nm on glass near 1 m/s), error above it; not with a vibrating solid. Without this feature '
+                    'a warning says where corners would matter.',
         apply=_apply_corners, grids=(TRIANGLE_MESH,)),
     FeatureType(
         CORNER_TABLE_FEATURE, 'Corner table', 'monitor', None, result_kind='table',

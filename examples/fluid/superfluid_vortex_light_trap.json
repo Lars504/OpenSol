@@ -1,6 +1,6 @@
 {
  "title": "Light holds a vortex in a dark spot on a silicon nitride disk (superfluid_film)",
- "description": "Light that runs around a small silicon nitride disk squeezes the helium film on it into bright, thick and dark, thin places. A vortex that starts between them is caught by one of the dark spots.\n\n**Heat is left out, and in a real disk it wins.** With `Q_light` = 1e7 the disk loses 86 uW while it holds this light. A glass microsphere warmed by 0.24 mK per absorbed pW at 0.28 K (4.1e-9 W/K, arXiv:2208.05660), so a few nW absorbed are already about 1 K. If this disk is cooled as well as that sphere, it stays within 0.03 K (10 % of `T_film`) only if less than about 0.12 nW, 1.4e-6 of the lost light, is absorbed: an absorption Q above 7e12. Silicon nitride reaches about 1e9 to 1e10, the best glass about 1e11. **So the trap shown here is the push of light alone, not what steady light in a disk of today would give.**\n\n### Model\n- A silicon nitride disk (n = 2.0, 0.5 um thick) of radius `R_disk` = 5.31 um seen from above, with a film of `d_film` = 10 nm on its top face at `T_film` = 0.3 K.\n- `light`: the lowest TE mode at 1.55 um with `M_light` = 32 wavelengths around: effective index 1.75, bright ring at `r_ring` = 4.84 um, half width `w_ring` = 0.445 um. These four numbers come from the mode of a flat disk (Bessel function inside, radiated wave outside). The disk holds this light: radiation alone would give Q = 2.7e7.\n- Light goes both ways with unequal strength: `contrast` = 0.4 of full standing-wave spots. `N_photon` = 5.5e6 photons are stored.\n- `f_pull` = 1.13 GHz per nm of film on the top face: f (eps_he - 1) / (2 L), with f = 193.4 THz, eps_he - 1 = 0.057 and L = 4.91 um, the integral of eps E^2 over the height divided by E^2 at the surface. An `optomechanical_coupling` of the axisymmetric film type gives the value of your disk.\n- `alpha_disk` = 4.05e-24 m^5/s^2 and `l_retard` = 23 nm **are assumed**: the pair measured on silicon (arXiv:cond-mat/0605663). We know of no measurement on silicon nitride. The length weakens the attraction at 10 nm as the plain 1 / h^3 law is right for a few nm only.\n- `start`: one counter-clockwise vortex, 4 um from the middle, 0.3 um beside a trap. `path` follows it for `t_run` = 0.3 ms.\n- `traps` lists the dark spots that can hold a vortex. Its friction 2e-6 was measured on smooth silica at 0.5 K (7.5 nm film, arXiv:1902.04409).\n- **`path` has a friction of 0.5 to keep the run short.** With 2e-6 the vortex would circle for a minute before it comes to rest in a trap.\n\n### Physics\n- The electric field pulls helium to bright places. The film is thicker there, and a vortex costs energy in proportion to the thickness around it. So it is drawn to thin, dark places.\n- A vortex is also pulled to the rim by its own mirror image. The bright ring works as a fence against that. The traps lie just inside the ring, not on it.\n- In a trap the vortex moves in small circles against its own sense of rotation. Friction makes it settle, heat makes it jump out: here into one of the two neighbouring traps.\n- That light traps a vortex this way follows from published parts (energy of a vortex on an uneven film, arXiv:0807.0413, and the push of light on a film). We know of no measurement and no published calculation of the whole.\n\n### Curves & tables tab\n\n| Where | Value | Computed | By hand |\n|---|---|---|---|\n| `light` | `peak_pressure` | 260 Pa | 260 Pa |\n| `light` | `largest_increase` (under the ring), `largest_decrease` (far from it) | +1.68 nm, -0.37 nm | +1.69 nm, -0.37 nm |\n| `light` | `stored_energy`, `power_lost` | 7.05e-13 J, 86 uW | the same |\n| `traps` | number of traps | the 3 deepest of 64 | 2 x 32 = 64 alike |\n| `traps` | distance from the middle, to the pass | 4.19 um, 0.23 um | 4.20 um, 0.23 um |\n| `traps` | `depth` | 4.29e-23 J, 3.1 K, 10.4 k_B T | 4.5e-23 J, 3.3 K, 10.9 k_B T |\n| `traps` | `orbit_frequency` | 4.6 to 4.9 kHz | 5.2 kHz |\n| `traps` | `escape_speed` | 2.2 mm/s for a flow that rises slowly; a sudden one needs only about 0.7 of it | 2.2 mm/s |\n| `traps` | `loss_over_kt` | 2.3e-4: friction takes almost nothing per orbit, so heat acts slowly | 2.4e-4 |\n| `traps` | `time_held`, `held_at_least` | 8 hours, 3 to 4 s | 12 hours, 5 s |\n| `path` | end | 4.18 um from the middle at 2.8 degrees, in a dark spot | 4.19 um at 2.8 degrees |\n\nBy hand means sums over the waves of the pattern, to first order in the change of the thickness and with the rim as one mirror for the vortex. That makes the depth 5 % too large, 0.5 k_B T, and so the time 1.5 times too long. The three traps are alike; what they differ by is the error of the mesh.\n\n`time_held` goes as 1 / friction: 5 days with 1.4e-7. The times are orders of magnitude: an error of 1 k_B T in the depth is a factor of 3, and at 0.5 K instead of 0.3 K 8 hours are about 10 minutes.\n\n### Field tab\n- `film_thickness`: thick ring with 64 crests.\n- `vortex_energy`: energy of one vortex placed anywhere. The traps are the small hollows inside the ring.\n\n### Notes\n- To see what heat does, add a heat physics with your absorbed power and the coupling `heat_superfluid_temperature`: `traps` then uses the thickness and the temperature it gives.\n- Two vortices push each other much harder than this light holds them: 16 mm/s at a distance of 1 um against the 2.2 mm/s of the trap. Two on opposite sides of the disk feel 0.4 mm/s and may stay, a vortex in every dark spot does not.\n- More light is not always better: it pushes the valley inwards, away from the crests. At 1.1e7 photons the traps are about half as deep as here. Below about 3.6e6 photons at this contrast the fence is too low and there are no traps (both by hand).\n- Full contrast (1) leaves gaps in the fence at the dark spots, the vortex slips through to the rim.\n- With one more vortex, a pin or a current around a hole the table still describes a single vortex alone.\n- Run time: about 30 s on four processor cores, 50 s with figures, 28 000 triangles. A coarser `h_fine` is faster, but `traps` notes when a trap is narrower than 2 element edges. With 0.07 um the depth stays within 1 %.",
+ "description": "Light that runs around a small silicon nitride disk squeezes the helium film on it into bright, thick and dark, thin places. A vortex that starts between them is caught by one of the dark spots.\n\n**Heat is left out, and in a real disk it wins.** With `Q_light` = 1e7 the disk loses 86 uW while it holds this light. A glass microsphere warmed by 0.24 mK per absorbed pW at 0.28 K (4.1e-9 W/K, arXiv:2208.05660), so a few nW absorbed are already about 1 K. If this disk is cooled as well as that sphere, it stays within 0.03 K (10 % of `T_film`) only if less than about 0.12 nW, 1.4e-6 of the lost light, is absorbed: an absorption Q above 7e12. Silicon nitride reaches about 1e9 to 1e10, the best glass about 1e11. **So the trap shown here is the push of light alone, not what steady light in a disk of today would give.**\n\n### Model\n- A silicon nitride disk (n = 2.0, 0.5 um thick) of radius `R_disk` = 5.31 um seen from above, with a film of `d_film` = 10 nm on its top face at `T_film` = 0.3 K.\n- `light`: the lowest TE mode at 1.55 um with `M_light` = 32 wavelengths around: effective index 1.75, bright ring at `r_ring` = 4.84 um, half width `w_ring` = 0.445 um. These four numbers come from the mode of a flat disk (Bessel function inside, radiated wave outside). The disk holds this light: radiation alone would give Q = 2.7e7.\n- Light goes both ways with unequal strength: `contrast` = 0.4 of full standing-wave spots. `N_photon` = 5.5e6 photons are stored.\n- `f_pull` = 1.13 GHz per nm of film on the top face: f (eps_he - 1) / (2 L), with f = 193.4 THz, eps_he - 1 = 0.057 and L = 4.91 um, the integral of eps E^2 over the height divided by E^2 at the surface. An `optomechanical_coupling` of the axisymmetric film type gives the value of your disk.\n- `alpha_disk` = 4.05e-24 m^5/s^2 and `l_retard` = 23 nm **are assumed**: the pair measured on silicon (arXiv:cond-mat/0605663). We know of no measurement on silicon nitride. The length weakens the attraction at 10 nm as the plain 1 / h^3 law is right for a few nm only.\n- `start`: one counter-clockwise vortex, 4 um from the middle, 0.3 um beside a trap. `path` follows it for `t_run` = 0.3 ms.\n- `traps` lists the places that can hold a vortex: the circle just inside the bright ring as a whole and, on it, the first three of its 64 dark spots. Its friction 2e-6 was measured on smooth silica at 0.5 K (7.5 nm film, arXiv:1902.04409).\n- **`path` has a friction of 0.5 to keep the run short.** With 2e-6 the vortex would circle for a minute before it comes to rest in a trap.\n\n### Physics\n- The electric field pulls helium to bright places. The film is thicker there, and a vortex costs energy in proportion to the thickness around it. So it is drawn to thin, dark places.\n- A vortex is also pulled to the rim by its own mirror image. The bright ring works as a fence against that. The traps lie just inside the ring, not on it.\n- In a trap the vortex moves in small circles against its own sense of rotation. Friction makes it settle, heat makes it jump out: here into one of the two neighbouring traps.\n- That light traps a vortex this way follows from published parts (energy of a vortex on an uneven film, arXiv:0807.0413, and the push of light on a film). We know of no measurement and no published calculation of the whole.\n\n### Curves & tables tab\n\n| Where | Value | Computed | By hand |\n|---|---|---|---|\n| `light` | `peak_pressure` | 260 Pa | 260 Pa |\n| `light` | `largest_increase` (under the ring), `largest_decrease` (far from it) | +1.68 nm, -0.37 nm | +1.69 nm, -0.37 nm |\n| `light` | `stored_energy`, `power_lost` | 7.05e-13 J, 86 uW | the same |\n| `traps` | number of traps (`shape` point) | 3 of 64 | 2 x 32 = 64 alike |\n| `traps` | distance from the middle, to the pass | 4.19 um, 0.23 um | 4.20 um, 0.23 um |\n| `traps` | `depth` | 4.29e-23 J, 3.1 K, 10.4 k_B T | 4.5e-23 J, 3.3 K, 10.9 k_B T |\n| `traps` | `orbit_frequency` | 4.6 to 4.9 kHz | 5.2 kHz |\n| `traps` | `escape_speed` | 2.2 mm/s for a flow that rises slowly; a sudden one needs only about 0.7 of it | 2.2 mm/s |\n| `traps` | `loss_over_kt` | 2.3e-4: friction takes almost nothing per orbit, so heat acts slowly | 2.4e-4 |\n| `traps` | `time_held`, `held_at_least` | 8 hours, 3 to 4 s | 12 hours, 5 s |\n| `path` | end | 4.18 um from the middle at 2.8 degrees, in a dark spot | 4.19 um at 2.8 degrees |\n\nBy hand means sums over the waves of the pattern, to first order in the change of the thickness and with the rim as one mirror for the vortex. That makes the depth 5 % too large, 0.5 k_B T, and so the time 1.5 times too long. The three point traps are alike; what they differ by is the error of the mesh.\n\nThe first row (`shape` ring) is the whole circle on which the 64 traps lie: to leave it a vortex must cross the bright ring, at its lowest places 49 k_B T high. So heat moves a vortex from one dark spot to the next long before it gets out to the rim. The derived values take the point traps alone: only these have an `orbit_frequency`.\n\n`time_held` goes as 1 / friction: 5 days with 1.4e-7. The times are orders of magnitude: an error of 1 k_B T in the depth is a factor of 3, and at 0.5 K instead of 0.3 K 8 hours are about 10 minutes.\n\n### Field tab\n- `film_thickness`: thick ring with 64 crests.\n- `vortex_energy`: energy of one vortex placed anywhere. The traps are the small hollows inside the ring.\n\n### Notes\n- To see what heat does, add a heat physics with your absorbed power and the coupling `heat_superfluid_temperature`: `traps` then uses the thickness and the temperature it gives.\n- Two vortices push each other much harder than this light holds them: 16 mm/s at a distance of 1 um against the 2.2 mm/s of the trap. Two on opposite sides of the disk feel 0.4 mm/s and may stay, a vortex in every dark spot does not.\n- More light is not always better: it pushes the valley inwards, away from the crests. At 1.1e7 photons the traps are about half as deep as here. Below about 3.6e6 photons at this contrast the fence is too low and there are no traps (both by hand).\n- Full contrast (1) leaves gaps in the fence at the dark spots, the vortex slips through to the rim.\n- With one more vortex, a pin or a current around a hole the table still describes a single vortex alone.\n- Run time: about 30 s on four processor cores, 50 s with figures, 28 000 triangles. A coarser `h_fine` is faster, but `traps` notes when a trap is narrower than 2 element edges. With 0.07 um the depth stays within 1 %.",
  "version": 2,
  "parameters": [
   {
@@ -241,7 +241,7 @@
      "selection": [],
      "params": {
       "friction": "friction_film",
-      "largest_number": 3
+      "largest_number": 4
      },
      "enabled": true
     }
@@ -279,38 +279,41 @@
  },
  "derived_values": [
   {
-   "name": "depth_deepest",
-   "expression": "depth",
+   "name": "ring_depth_in_kt",
+   "expression": "depth_over_kt*(ring_radius > 0)",
    "selection": [],
-   "operation": "at",
+   "operation": "max",
+   "source": "film.traps"
+  },
+  {
+   "name": "depth_deepest",
+   "expression": "depth*(orbit_frequency > 0)",
+   "selection": [],
+   "operation": "max",
    "source": "film.traps",
-   "at": 0,
    "reference": "depth_ref",
    "tolerance": 0.2
   },
   {
    "name": "depth_in_kt",
-   "expression": "depth_over_kt",
+   "expression": "depth_over_kt*(orbit_frequency > 0)",
    "selection": [],
-   "operation": "at",
-   "source": "film.traps",
-   "at": 0
+   "operation": "max",
+   "source": "film.traps"
   },
   {
    "name": "held",
-   "expression": "time_held",
+   "expression": "time_held*(orbit_frequency > 0)",
    "selection": [],
-   "operation": "at",
-   "source": "film.traps",
-   "at": 0
+   "operation": "max",
+   "source": "film.traps"
   },
   {
    "name": "loss_per_orbit",
-   "expression": "loss_over_kt",
+   "expression": "loss_over_kt*(orbit_frequency > 0)",
    "selection": [],
-   "operation": "at",
-   "source": "film.traps",
-   "at": 0
+   "operation": "max",
+   "source": "film.traps"
   },
   {
    "name": "x_end",

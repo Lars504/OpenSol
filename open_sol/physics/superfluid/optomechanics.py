@@ -371,7 +371,8 @@ def relative_splitting(film, mode) -> float:
     other way, first order in the background flow (module header)."""
     if film.flow is None:
         return 0.0
-    return abs(np.vdot(mode.eta, film.flow @ mode.phi_amplitude).imag) / mode.total_energy
+    moved = mode.eta if film.corners is None else np.concatenate([mode.eta, mode.extra['corner']])
+    return abs(np.vdot(moved, film.grown_flow @ mode.phi_amplitude).imag) / mode.total_energy
 
 
 class FilmOptomechanicalCoupling:

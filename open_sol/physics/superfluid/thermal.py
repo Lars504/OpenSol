@@ -206,7 +206,7 @@ class FilmHeat:
             film.add_wall_term(TEMPERATURE, 'solid_rate', start * entropy * wall.flowing)
             film.add_wall_term('solid_rate', TEMPERATURE, entropy * wall.stretched.T)
         if flow is not None:
-            film.add_rate_term(TEMPERATURE, 'eta', -start * entropy * flow.conj().T.tocsr())
+            film.add_rate_term(TEMPERATURE, 'eta', -start * entropy * film.grown_flow.conj().T.tocsr())
         if self._mobility.any():
             mobility, heat = self._mobility, self._heat
             for field_name, force in (('eta', film.restoring_matrix), ('phi', flow)):
@@ -258,9 +258,13 @@ class FilmHeat:
         flux = self.film.film_flux() @ potential
         if self.film.flow is not None:
             flux = flux + self.film.flow.conj().T @ eta
+            if corner is not None:
+                flux = flux + self.film.corner_flow.conj().T @ corner
         film = (np.vdot(potential, flux) + np.vdot(eta, self._surface_force(eta, phi_amplitude, solid))).real
         if corner is not None:
             film += np.vdot(corner, self.film.corners.restoring @ corner).real
+            if self.film.flow is not None:
+                film += np.vdot(corner, self.film.corner_flow @ potential).real
         if solid is not None:
             wall, (amplitude, rate) = self.film.wall, solid
             film += (np.vdot(amplitude, wall.lifted.T @ eta + wall.stiffness @ amplitude)

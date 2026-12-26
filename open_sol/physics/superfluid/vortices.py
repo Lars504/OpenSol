@@ -57,6 +57,8 @@ S. Forstner et al., New J. Phys. 21, 053029 (2019)). Host numpy, scipy inside fu
 # film and solid, and the flow changes K and the capacity B (wall_flow.py): x_a^H (K1 - omega B1) x_b with P = eta^H N
 # phi^ + a^H G phi^ and x_a^H B1 x_b = j (T - T^H), T_ab = eta_a^H E a_b - a_a^H W a_b / 2.
 #
+# Helium in inner corners (corners.py; outlines): eta grows by a, N by N_c for the flow along the ring, K0 by K_aa.
+#
 # Pairs (planar films). Resonances of high order crowd: near order 24 of a disk the pairs lie 0.2 to 0.7 % apart, a
 # strong flow splits them by more. Frequencies alone do not tell them apart, a rigid turn does: its H_ab (1 rad/s) is
 # +-j m rho_s / rho within a pair of a round film and 0 between pairs, whatever the mesh (1 % at three P2 elements per
@@ -378,17 +380,21 @@ class FilmVortices:
         self._place()
         self._resting = True
         try:
-            amount = solver._held_amount(solver.static_potential(space))
             edges = solver.edge_force
-            profile = solve_static_profile(space, solver.law, helium.density, helium.surface_tension,
-                                           start=self._rest_thickness, solver=solver.linear_solver,
-                                           name=f'{self.label} (without flow)', edges=edges, **amount)
+            if solver.corner_turn is None:
+                amount = solver._held_amount(solver.static_potential(space))
+                profile = solve_static_profile(space, solver.law, helium.density, helium.surface_tension,
+                                               start=self._rest_thickness, solver=solver.linear_solver,
+                                               name=f'{self.label} (without flow)', edges=edges, **amount)
+                potential = amount['potential']
+            else:                                              # a given volume is shared with the corners
+                profile, _, potential = solver.rest_state(start=self._rest_thickness, warn=False)
         finally:
             self._resting = False
         thickness = profile.thickness
         self._rest_thickness, self._solution, self._velocity = thickness, None, None
         self._rest_edges = None if edges is None else edges.at_rest(thickness, profile.chemical_potential,
-                                                                    amount['potential'], helium.density)
+                                                                    potential, helium.density)
         local = space.values_at_quadrature(thickness)
         fraction = np.broadcast_to(helium.superfluid_fraction(local), local.shape)
         self._speeds = third_sound_speed(local, solver.law, fraction)
@@ -614,14 +620,37 @@ class FilmVortices:
         """The terms of the flow in a LinearFilm."""
         velocity = self._sense * self._present_velocity()
         mobile, bend = mobile_fractions(self.solver.helium, film.thickness)
-        film.add_background_flow(velocity, film.density * mobile)
+        film.add_background_flow(velocity, film.density * mobile, self._corner_speed(film, velocity))
         if bend.any():
             film.add_restoring(0.5 * film.density * bend / film.thickness * (velocity ** 2).sum(axis=-1))
 
+    def _corner_speed(self, film, velocity) -> np.ndarray | None:
+        """v0 along the corner lines (None: no helium in corners), checked against the waves along them."""
+        if film.corners is None:
+            return None
+        lines, held = film.corners.lines, self.solver.corner_helium()
+        speed = lines.along(film.space, velocity)
+        ratios = held.flow_ratio(speed, self.solver.bulk_fraction)
+        worst = int(np.argmax(ratios))
+        text = (f'the vortices and currents move the helium in the inner corner near {lines.place(worst)} at '
+                f'{ratios[worst]:.2g} times the speed of the waves along this corner (slower than those of the film)')
+        if ratios[worst] >= 1.0:
+            raise ValueError(f'{self.label}: {text}: short waves along it would grow. Take fewer quanta, a corner '
+                             'further from the axis or a thinner film')
+        if ratios[worst] > FAST_FLOW * (1.0 + 1e-6):
+            self.solver.warn_once('fast corner', f'{text}: first-order splittings are rough there. Fewer quanta or a '
+                                                 'thinner film slow it down')
+        return speed
+
     def _coupling_matrix(self, film, velocity):
-        """N = advection(w v0) of the module header."""
+        """N = advection(w v0) of the module header, with the rows N_c of corners below."""
         mobile = film.density * mobile_fractions(self.solver.helium, film.thickness)[0]
-        return film.space.advection(mobile[..., None] * velocity)
+        carried = film.space.advection(mobile[..., None] * velocity)
+        if film.corners is None:
+            return carried
+        import scipy.sparse
+        return scipy.sparse.vstack([carried, film.corners.carried(film.corners.lines.along(film.space, velocity))],
+                                   format='csr')
 
     # ---- totals ----
     def totals(self, core_radius) -> dict:
@@ -632,8 +661,13 @@ class FilmVortices:
             quanta = np.array([own for _, own, _, _ in self._rings])
             circulation = self.rings.circulation(quanta)
             outermost = np.unravel_index(int(np.argmax(self.rings.space.radius)), circulation.shape)
-            return {'kinetic_energy': self.rings.energy(circulation, self.mass_at_quadrature, core_radius),
-                    'angular_momentum': self.rings.angular_momentum(circulation, self.mass_at_quadrature),
+            held, energy, momentum = self.solver.corner_helium(), 0.0, 0.0
+            if held is not None:
+                lines, speed = held.lines, held.lines.along(self.rings.space, self._present_velocity())
+                flux = lines.weights * self.solver.helium.density * self.solver.bulk_fraction * held.fillet.area * speed
+                energy, momentum = 0.5 * float((flux * speed).sum()), float((flux * lines.radius[:, None]).sum())
+            return {'kinetic_energy': energy + self.rings.energy(circulation, self.mass_at_quadrature, core_radius),
+                    'angular_momentum': momentum + self.rings.angular_momentum(circulation, self.mass_at_quadrature),
                     'circulation': float(circulation[outermost])}
         present = self.present
         return {'kinetic_energy': self.solution.energy(core_radius),
@@ -933,9 +967,11 @@ class FilmVortices:
 
     @staticmethod
     def _halves(mode) -> tuple:
-        """(phi^, eta) of a FilmMode; on a vibrating wall with v^ behind phi^ and a behind eta."""
+        """(phi^, eta) of a FilmMode; on a vibrating wall with v^ behind phi^ and a behind eta, else with the change of
+        the helium in corners behind eta."""
         if 'solid' not in mode.extra:
-            return mode.phi_amplitude, mode.eta
+            corner = mode.extra.get('corner')
+            return mode.phi_amplitude, mode.eta if corner is None else np.concatenate([mode.eta, corner])
         return (np.concatenate([mode.phi_amplitude, mode.extra['solid_rate']]),
                 np.concatenate([mode.eta, mode.extra['solid']]))
 
@@ -943,7 +979,9 @@ class FilmVortices:
     def _stiffness_images(rest, phi, eta) -> tuple:
         """K0 x of the film at rest, as (phi half, eta half); the wall without its loss factor."""
         if rest.wall is None:
-            return rest.flux_stiffness @ phi, rest.restoring_matrix @ eta
+            force = rest.restoring_matrix @ eta[:rest.space.n_dofs]
+            return rest.flux_stiffness @ phi, force if rest.corners is None else np.concatenate(
+                [force, rest.corners.restoring @ eta[rest.space.n_dofs:]])
         wall, count = rest.wall, rest.space.n_dofs
         level, moved = eta[:count], eta[count:]
         return (np.concatenate([rest.film_flux() @ phi[:count], wall.mass @ phi[count:]]),
@@ -951,9 +989,9 @@ class FilmVortices:
                                 wall.lifted.T @ level + wall.stiffness.real @ moved]))
 
     def _film_coupling(self, rest, velocity, phi, eta) -> np.ndarray:
-        """eta^H N phi^, the part of P (header "Splitting") without a wall."""
-        count = rest.space.n_dofs
-        return eta[:count].conj().T @ (self._coupling_matrix(rest, velocity) @ phi[:count])
+        """eta^H N phi^, the part of P (header "Splitting") without a wall, with the helium in corners."""
+        carried = self._coupling_matrix(rest, velocity)
+        return eta[:carried.shape[0]].conj().T @ (carried @ phi[:rest.space.n_dofs])
 
     def _wall_coupling(self, rest, velocity, phi, eta, omega) -> np.ndarray:
         """P - T omega (header "Splitting") on a vibrating wall."""

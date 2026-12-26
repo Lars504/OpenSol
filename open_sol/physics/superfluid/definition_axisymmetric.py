@@ -132,8 +132,8 @@ AXISYMMETRIC_FILM = PhysicsType(
                 "drawn and selected in a filled_volume feature, or found by the run (hole_filling 'automatic': they fill and "
                 'empty with the amount of helium); otherwise one that closes by itself is refused with that hint. The '
                 'curvature energy of the liquid on bent walls is included (wall_curvature). Helium that gathers in '
-                'inner corners: corner_helium. Not modelled: single vortices off the axis and their motion, large '
-                'waves of azimuthal order >= 1 in time.',
+                'inner corners: corner_helium, also with such flows. Not modelled: single vortices off the '
+                'axis and their motion, large waves of azimuthal order >= 1 in time.',
     summary='A superfluid helium film on a round object such as a disk, toroid or sphere: its thickness, and the '
             'third-sound waves on it by their number of crests around the axis, with frequency and effective mass. Draw the '
             'cross-section on a triangle mesh.',

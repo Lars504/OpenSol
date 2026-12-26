@@ -121,7 +121,7 @@ def _light_issues(vctx, path, solid_spec, film_spec) -> list:
 
 
 def _flow_issues(vctx, path, film_spec) -> list:
-    """What a flow over a vibrating wall does not go with (helium in holes and corners: refused with any flow)."""
+    """What a flow over a vibrating wall does not go with (helium in holes: refused with any flow)."""
     flows = [feature for kind in FLOW_FEATURES for feature in _enabled(film_spec, kind)]
     if not flows:
         return []
@@ -132,6 +132,10 @@ def _flow_issues(vctx, path, film_spec) -> list:
                                            f'{EIGENFREQUENCY_STUDY} and {FREQUENCY_RESPONSE_STUDY} studies only (this '
                                            f'study: {vctx.study_type}). Change '
                                            'the study, or disable the flow or the coupling'))
+    corners = _enabled(film_spec, 'corner_helium')
+    if corners:
+        issues.append(Issue('error', path, f"{named} and '{corners[0].name}' (corner_helium): the flow along corners "
+                                           'that vibrate is not known. Disable one of the two, or the coupling'))
     warm = [feature for kind in (FILM_TEMPERATURE_FEATURE, 'evaporation') for feature in _enabled(film_spec, kind)]
     if warm:
         issues.append(Issue('error', path, f"{named} and '{warm[0].name}' ({warm[0].type}): the heat that a flow "

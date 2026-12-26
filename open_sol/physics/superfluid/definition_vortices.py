@@ -228,7 +228,11 @@ def _splitting_result(session, solver, record, feature_spec, options, columns=_S
         raise ResultNotSolved(f"{SPLITTING_FEATURE} '{feature_spec.name}': not solved yet (run one of the studies "
                               f"{', '.join(EIGEN_STUDIES)})")
     columns = columns + ((SOLID_COLUMNS[0],) if solver.solid_name is not None else ()) + _SOLVED_COLUMNS
-    return _table(columns, record.rows, warnings=list(record.notes))
+    heat = solver.film_heat
+    notes = {} if heat is None or heat.name is None else {'notes': [
+        f"first_order_splitting is that of the waves at rest without the heat of '{heat.name}'; solved_splitting "
+        'has it']}
+    return _table(columns, record.rows, warnings=list(record.notes), **notes)
 
 
 def _require_solved(solver, feature_spec) -> None:
@@ -759,7 +763,8 @@ FEATURES = (
                     "source 'total', then every vortex and current alone (first-order parts add up). "
                     'frequency_at_rest: without flow, and without the shift by film_temperature, evaporation and '
                     'linear_damping, which only the modes themselves and solved_splitting have; '
-                    'first_order_splitting [Hz] from the waves at rest, > 0 where the counter-clockwise wave is faster; '
+                    'first_order_splitting [Hz] from the waves at rest, > 0 where the counter-clockwise wave is faster '
+                    '(with film_temperature the two differ as far as heat changes the wave, a note says so); '
                     'solved_splitting [Hz] from the solve with flow (needs both waves in the study: ask for enough '
                     'resonances); splitting_at_rest [Hz] of an imperfectly round film or mesh, part of both totals. '
                     f'{SOLVED_TEXT}On an outline the partner wave comes from a second solve with the flow reversed and '

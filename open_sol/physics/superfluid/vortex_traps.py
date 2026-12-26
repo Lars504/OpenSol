@@ -49,7 +49,9 @@ long: the energy of one vortex over the film, its minima, the passes out of them
 # mesh). It is found on the map: the points below some level around a minimum enclose a hill, or a hole of the film, that
 # rises as far above that level as the level lies above the bottom. On rays from the middle of the hill exact solves give the
 # bottom W_v and the crest W_c of its way out as closed lines, between the rays by trigonometric interpolation. B = min W_c -
-# min W_v. The vortex moves along the valley without a barrier worth the name, so the rates above take for
+# min W_v. A bright ring with 2 M spots has 2 M waves along it, too many for a ray on each side of every one: the waves
+# are read off the map, and the number of rays is such that every one of them shows as another slow wave (`_Waves`). The
+# vortex moves along the valley without a barrier worth the name, so the rates above take for
 #   sqrt(det H_min)   2 pi kT / int exp(-(W_v - min W_v) / kT) sqrt(2 pi kT / c_v) dl,    c_v the curvature across it,
 # with l the mean radius of the crest: for equal rays the k of the first-passage integral of the radius. A minimum on the
 # bottom has a row of its own where it holds more than HOLLOW kT and RIPPLE B. The same rays give the crest around a point
@@ -89,7 +91,9 @@ HOLLOW, EVEN = 1.0, 0.05       # module header "Search"
 LEVEL = 0.05                   # x the curvature across: a pass that falls faster than this to its sides is none
 RING_LEVELS = 0.003, 0.01, 0.03, 0.07, 0.15, 0.3, 0.45     # x the depth: heights above the bottom at which a ring is looked for
 RIPPLE = 0.01                  # x the depth of a ring: shallower hollows of its bottom are no traps, lower hills no middle
-RING_RAYS, MOST_RAYS, LINE_POINTS, RAY_POINTS = 24, 96, 384, 100               # places of exact solves around, of a _Line, along a ray
+RING_RAYS, MOST_RAYS, RAY_POINTS = 24, 96, 100     # rays of exact solves around a ring, points of the map along a ray
+LINE_POINTS = 384, 1536        # least and most points of a _Line, rays of the map
+WAVE_SHARE = 0.03, 0.1         # a wave along a ring counts above these x (strongest one, k_B T)
 MOST_EXITS = 200               # deepest ways out that are searched for rings
 FEW_ELEMENTS, FEW_THICKNESSES = 2.0, 5.0       # distance minimum - pass, in longest edges of an element and in film
 #                                                thicknesses, below which a warning follows (2 edges: 1 % in the depth)
@@ -229,6 +233,55 @@ class Trap:
         return delta, *times, regime if times[0] is not None else 'practically_for_ever'
 
 
+@dataclass(frozen=True, eq=False)
+class _Waves:
+    """Which waves a line around a ring has: count rays at even angles see the wave number k as the slow one bins[k] of
+    slot {slot: (k, turned around)}, one per slot; points: places of the interpolated line."""
+    count: int
+    slots: dict
+    points: int
+
+    @classmethod
+    def of(cls, lines, heat) -> '_Waves | None':
+        """From W along lines on the map (.., n) at even angles; heat: k_B T [J]. None: no number of rays tells
+        them apart."""
+        points = np.shape(lines)[-1]
+        sizes = 2.0 / points * np.abs(np.fft.rfft(np.atleast_2d(lines), axis=1))
+        sizes[:, 0] = 0.0
+        least = np.maximum(WAVE_SHARE[0] * sizes.max(axis=1, keepdims=True), WAVE_SHARE[1] * heat)
+        found = (sizes >= least).any(axis=0)
+        found[:4] = True
+        waves = np.flatnonzero(found)
+        if 3 * waves[-1] > points:
+            return None
+        for count in range(max(RING_RAYS, 3 * len(waves)), MOST_RAYS + 1):
+            seen = (waves + (count - 1) // 2) % count - (count - 1) // 2
+            slots = np.abs(seen)
+            if len(np.unique(slots)) == len(waves) and 2 * slots.max() < count:
+                return cls(count, {int(slot): (int(k), bool(own < 0)) for slot, k, own in zip(slots, waves, seen)},
+                           points)
+        return None
+
+    @property
+    def angles(self) -> np.ndarray:
+        return 2.0 * math.pi * np.arange(self.count) / self.count
+
+    def smooth(self, values) -> np.ndarray:
+        """(points,) from values (count,) at the rays."""
+        seen, waves = np.fft.rfft(values) / self.count, np.zeros(self.points // 2 + 1, dtype=np.complex128)
+        for slot, value in enumerate(seen):
+            k, turned_around = self.slots.get(slot, (slot, False))
+            half = 0.5 if 2 * slot == self.count else 1.0                   # the shortest one, once for both its signs
+            waves[k] += half * (np.conj(value) if turned_around else value)
+        return np.fft.irfft(waves, self.points) * self.points
+
+    def ripple(self, values) -> float:
+        """Height of the short waves that are none of the known ones."""
+        sizes = 2.0 / self.count * np.abs(np.fft.rfft(values))
+        return 4.0 * math.sqrt(sum(float(size) ** 2 for slot, size in enumerate(sizes)
+                                   if slot > self.count // 4 and slot not in self.slots))
+
+
 @dataclass(eq=False)
 class _Line:
     """A closed line around centre (2,), read at even angles (k,): radius [m], energy W [J], bend [J/m^2]: size of the
@@ -240,16 +293,10 @@ class _Line:
     ripple: float
 
     @classmethod
-    def through(cls, centre, radius, energy, bend) -> '_Line':
+    def through(cls, centre, radius, energy, bend, waves) -> '_Line':
         """By trigonometric interpolation of a few places at even angles."""
-        count, share = len(radius), np.fft.rfft(energy)[len(radius) // 4 + 1:] * 2.0 / len(radius)
-
-        def smooth(values):
-            waves = np.fft.rfft(values)
-            waves[-1] *= 0.5                                                # the shortest one, once for both its signs
-            return np.fft.irfft(waves, LINE_POINTS) * LINE_POINTS / count
-        return cls(centre, smooth(radius), smooth(energy), np.exp(smooth(np.log(bend))),
-                   4.0 * float(np.sqrt((np.abs(share) ** 2).sum())))
+        return cls(centre, waves.smooth(radius), waves.smooth(energy), np.exp(waves.smooth(np.log(bend))),
+                   waves.ripple(energy))
 
     @property
     def lengths(self) -> np.ndarray:
@@ -796,12 +843,13 @@ class _Search:
                 break
         return rings
 
-    def _around(self, centre, radii, steps) -> _Line | None:
-        """The line where the exact W is stationary along rays from centre, near radii (k,) at even angles; steps (k,) [m]:
-        of the differences. None: it leaves the film or bends the other way somewhere."""
+    def _around(self, centre, radii, steps, waves) -> _Line | None:
+        """The line where the exact W is stationary along the rays of waves from centre, near radii (n,) at even angles;
+        steps (n,) [m]: of the differences. None: it leaves the film or bends the other way somewhere."""
+        around = 2.0 * math.pi * np.arange(len(radii)) / len(radii)
+        radii, steps = (np.interp(waves.angles, around, own, period=2.0 * math.pi) for own in (radii, steps))
         radius, energy, bend = (np.empty(len(radii)) for _ in range(3))
-        for index, (start, step) in enumerate(zip(radii, steps)):
-            angle = 2.0 * math.pi * index / len(radii)
+        for index, (angle, start, step) in enumerate(zip(waves.angles, radii, steps)):
             ray = np.array([math.cos(angle), math.sin(angle)])
             near, far = (self.exact(centre + (start + side * step) * ray) for side in (-1.0, 1.0))
             if near is None or far is None:
@@ -819,13 +867,14 @@ class _Search:
                                                          curvature)
         if not ((bend > 0.0).all() or (bend < 0.0).all()) or not (radius > 0.0).all():
             return None
-        return _Line.through(centre, radius, energy, np.abs(bend))
+        return _Line.through(centre, radius, energy, np.abs(bend), waves)
 
-    def _rays(self, values, centre, count) -> tuple:
-        """Along rays from centre at even angles: radii (r,) [m], W of the map (count, r), NaN off the film, film elements
-        (count, r) and reference coordinates (count, r, 2)."""
+    def _rays(self, values, centre) -> tuple:
+        """Along rays from centre at even angles: radii (r,) [m], W of the map (n, r), NaN off the film, film elements
+        (n, r) and reference coordinates (n, r, 2)."""
+        far, count = float(np.linalg.norm(self.space.dof_points - centre, axis=1).max()), LINE_POINTS[0]
+        count = 2 * int(min(max(count, 2.0 * math.pi * far / float(np.median(self.sizes))), LINE_POINTS[1])) // 2
         angles = 2.0 * math.pi * np.arange(count) / count
-        far = float(np.linalg.norm(self.space.dof_points - centre, axis=1).max())
         radii = np.linspace(0.0, far, max(RAY_POINTS, int(2.0 * far / float(np.median(self.sizes)))))
         points = centre + radii[:, None] * np.stack([np.cos(angles), np.sin(angles)], axis=1)[:, None]
         elements, reference = self.edges.locate(points.reshape(-1, 2))
@@ -851,38 +900,45 @@ class _Search:
             result[index] = bottom + best if outwards else bottom - best
         return result
 
-    def _crest_around(self, values, place, distance) -> _Line | None:
+    @staticmethod
+    def _heights(energies, places) -> np.ndarray:
+        """Per ray W of the map at the crest or bottom next to the index in places, by a parabola through 3 points."""
+        own, places = np.arange(len(energies)), np.clip(places, 1, energies.shape[1] - 2)
+        before, middle, after = (energies[own, places + step] for step in (-1, 0, 1))
+        bend = before - 2.0 * middle + after
+        with np.errstate(divide='ignore', invalid='ignore'):
+            top = middle - (after - before) ** 2 / (8.0 * bend)
+        return np.where(np.isfinite(top) & (np.abs(after - before) <= 2.0 * np.abs(bend)), top, middle)
+
+    def _crest_around(self, values, place, distance, heat) -> _Line | None:
         """The line of passes around a point trap by exact solves; None where some way out has no crest."""
-        radii, energies, *_ = self._rays(values, place, RING_RAYS)
-        crests = self._crests(energies, np.zeros(RING_RAYS, dtype=np.int64), True)
+        radii, energies, *_ = self._rays(values, place)
+        crests = self._crests(energies, np.zeros(len(energies), dtype=np.int64), True)
         step = max(DIFFERENCE[0] * float(np.median(self.sizes)), DIFFERENCE[1] * distance)
-        return self._around(place, radii[crests], np.full(RING_RAYS, step)) if (radii[crests] > step).all() else None
+        if not (radii[crests] > step).all():
+            return None
+        waves = _Waves.of(self._heights(energies, crests), heat)
+        return None if waves is None else self._around(place, radii[crests], np.full(len(crests), step), waves)
 
     def _ring_trap(self, values, basins, ring) -> Trap | None:
         """The ring trap by exact solves on rays from the hill inside; None where the valley is not one line around it."""
-        points, start = self.space.dof_points, ring.point
-        count = RING_RAYS
-        while True:
-            radii, energies, elements, reference = self._rays(values, ring.centre, count)
-            within = np.zeros(energies.shape, dtype=bool)
-            on = elements >= 0
-            within[on] = self.flow.interpolate(ring.inside.astype(np.float64), elements[on], reference[on]) > 0.5
-            if not within.any(axis=1).all():
-                return None
-            bottoms = np.where(within, energies, math.inf).argmin(axis=1)
-            along = energies[np.arange(count), bottoms]
-            waves = np.abs(np.fft.rfft(along - along.mean()))
-            fastest = int(np.flatnonzero(waves >= 0.2 * waves.max()).max())
-            if np.ptp(along) < ring.hollow or count >= min(4 * fastest, MOST_RAYS):
-                break
-            count = min(4 * fastest, MOST_RAYS)                              # enough places for every wave along the bottom
-        away = points[start] - ring.centre
-        nearest = int(round(math.atan2(away[1], away[0]) / (2.0 * math.pi) * count)) % count
+        radii, energies, elements, reference = self._rays(values, ring.centre)
+        within = np.zeros(energies.shape, dtype=bool)
+        on = elements >= 0
+        within[on] = self.flow.interpolate(ring.inside.astype(np.float64), elements[on], reference[on]) > 0.5
+        if not within.any(axis=1).all():
+            return None
+        bottoms = np.where(within, energies, math.inf).argmin(axis=1)
+        away = self.space.dof_points[ring.point] - ring.centre
+        nearest = int(round(math.atan2(away[1], away[0]) / (2.0 * math.pi) * len(energies))) % len(energies)
         outwards = float(np.linalg.norm(away)) > radii[bottoms[nearest]]
         crests = self._crests(energies, bottoms, outwards)
-        size = float(np.median(self.sizes))
+        size, heat = float(np.median(self.sizes)), K_B * float(self.temperature[ring.point])
+        waves = _Waves.of([self._heights(energies, found) for found in (bottoms, crests)], heat)
+        if waves is None:
+            return None
         steps = np.maximum(DIFFERENCE[0] * size, DIFFERENCE[1] * np.abs(radii[crests] - radii[bottoms]))
-        valley, crest = (self._around(ring.centre, radii[found], steps) for found in (bottoms, crests))
+        valley, crest = (self._around(ring.centre, radii[found], steps, waves) for found in (bottoms, crests))
         if valley is None or crest is None:
             return None
         lowest, passing = int(np.argmin(valley.energy)), int(np.argmin(crest.energy))
@@ -941,7 +997,7 @@ class _Search:
                            for v in (basins.point[label], start)]).reshape(-1, 6)
         limit = self.owner.largest_number
         if len(entries) > limit:
-            self.warnings.append(f'{len(entries)} traps found, only the {limit} deepest are listed (largest_number)')
+            self.notes.append(f'{len(entries)} traps found, the {limit} deepest are listed (largest_number)')
         found, lost = [], dict.fromkeys(('minimum', 'pass', 'place of its own'), 0)
         for *_, own in entries[:limit]:
             if own not in names:
@@ -992,7 +1048,9 @@ class _Search:
             return 'pass'
         trap.outlet, trap.barrier, trap.outlet_curvature = high[0], float(high[1][0] - energy), high[2]
         soft = np.linalg.eigvalsh(trap.outlet_curvature)
-        crest = self._crest_around(values, place, distance) if soft[1] < LEVEL * abs(soft[0]) else None
+        crest = None
+        if soft[1] < LEVEL * abs(soft[0]):
+            crest = self._crest_around(values, place, distance, K_B * trap.temperature)
         if crest is not None:                                            # nearly a ring of passes: too even for the map
             self._set_rim(trap, crest)
         trap.steepest = self._steepest(place, trap.outlet)
