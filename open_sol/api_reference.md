@@ -881,7 +881,7 @@ A model is one JSON object (ModelSpec.to_dict(); api.save / api.load) made of th
 
 #### `RefinementSpec` - items of MeshSpec.refinements
 
-- `object` (str; required): Geometry object whose region is refined (domain object, line or point).
+- `object` (str; required): Geometry object whose region is refined (domain object, line or point; an input of a composite by its own name or as <composite>.<part>, which in an array means every copy).
 - `dx` (float | int | str; required): Target cell size in m in that region; it applies only when finer than the base size.
 - `margin` (float | int | str | None; default null): Distance in m around the object that is refined too (3D: along z as well); null = 3 * the axis cell size.
 - `dx_x` (float | int | str | None; default null): Cell size in m along x only (anisotropic refinement); null = dx. A value >= the base size leaves x unrefined, e.g. for a waveguide crossing the domain along x.
@@ -1145,7 +1145,7 @@ A model is one JSON object (ModelSpec.to_dict(); api.save / api.load) made of th
 - Selection kinds: domain | boundary | point | line | interface. An entity list (MaterialSpec.selection, FeatureSpec.selection, DerivedValueSpec.selection, SelectionSpec.entities) holds geometry object names, named selections of the same kind (expanded recursively) and reserved entity names.
 - Domain entities: domain objects and all (the whole domain; build masks include the PML ring). Boundary entities: the outer faces x_lo (left), x_hi (right), y_lo (bottom), y_hi (top) and domain objects = their perimeter cells inside the object (the window edge is no perimeter). Point and line entities: point and line objects.
 - 3D models (DomainSpec.size_z set) add the outer faces z_lo and z_hi; the 2D domain kinds become prisms over z0 / z1 (null = full height), points and lines sit at their z (null = mid-height), and box, cylinder_z, sphere, cad_solid and sheet are 3D-only (cad_solid and sheet: gmsh tetrahedron meshes only; a sheet is no domain object and no selection entity). Fields are cut planes (the mid-height z cut unless an x / y / z plane is chosen).
-- Inputs of a composite (union, intersection, difference, array) cannot be selected on their own.
+- Inputs of a composite (union, intersection, difference, array) are named '<composite>.<part>' (their whole drawn region, see geometry), never by their own name alone.
 
 ### Values
 
@@ -1377,7 +1377,7 @@ ModelSpec.geometry objects are named shapes in m (Params: GeometrySpec.params); 
 - Coordinates are physical, in m, with the origin at the lower-left corner of the physical domain: x from 0 to size_x (to the right), y from 0 to size_y (up); EM PML cells lie outside.
 - Masks test cell centres: rectangles, polygons, splines (their sampled polygon) and boxes are half-open ([x0, x1) x [y0, y1), corners in any order: a centre on x0 / y0 is inside, on x1 / y1 outside), circles, ellipses and spheres closed; rounded rectangles are half-open along their straight sides, closed on their corner arcs; a point or line end exactly on a cell edge goes to the upper cell.
 - Validation's material preview uses float64 cell centres while the build tests float32 centres clamped into the window, so cells exactly on a boundary can differ: avoid material edges exactly on cell centres.
-- Composite inputs (union, intersection, difference, array; composites included) are consumed: they can no longer be selected on their own and may feed only one composite.
+- Composite inputs (union, intersection, difference, array; composites included) are consumed: they may feed only one composite, and entity lists and refinements name them '<composite>.<part>', e.g. 'plate.hole': the composite that is no input itself, then any object in it at any depth. A part stands for its region as drawn, as an object drawn a second time over it would: also where the composite cuts it away (the hole of a difference, to fill it), whole where a union or a difference trims it, and in every copy of an array. Its material competes by list order with that of the composite: list it later to win. It adds nothing to the mesh. No parts: shapes on the mask of a printed object, and features that need one kind of object (rectangle, box). Params that name one object (a window, read_at) take its own name, consumed or not.
 - An array repeats its base object on an nx x ny (x nz) grid of copies moved by multiples of pitch_x / pitch_y / pitch_z, the base being the first copy: one GeometrySpec for thousands of holes or pillars. It acts as one domain object (a union of its copies) in selections, materials, features and refinements; meshes follow every copy's outline. Copies are internal shapes named '<array>[i,j]' (never selectable); overlapping copies get a validation warning.
 - A printed object (kind printed) is what lithography makes of its inputs, the shapes drawn on the mask: their union (1 inside, 0 outside) convolved with a 2D Gaussian of standard deviation blur, cut at threshold, every edge then moved outward by bias. At threshold 0.5 straight edges of wide shapes stay in place, corners retreat by 0.77 blur along the diagonal, line ends pull back and lines narrower than 1.35 blur vanish; shapes closer than that merge. The inputs are drawings, no part of the device: only the resulting polygons ('<name>[1]' ..., never selectable) reach meshes and materials. A shape that ends at the domain edge is rounded there: draw it 3 blur lengths past. 3D: upright inputs with vertical walls and the same z0, z1.
 - 3D extrusion of the 2D domain kinds (params z0, z1, axis, sidewall_angle; 3D models only: in 2D they must stay null / 'z' / 0): the shape is extruded along axis between z0 and z1, centres with min(z0, z1) <= coordinate < max(z0, z1) inside. axis 'x' / 'y': the shape's (x, y) are the model's (y, z) / (x, z), the ellipse angle turns from the first toward the second, and z0 / z1 (both required, beyond the domain to run into the PML) are its ends along x / y: a circle with axis 'x' is a cylinder along x. Faces parallel to the mesh axes become snap nodes on refined meshes; curved faces are staircased. sidewall_angle (deg, -90 < angle < 90, needs z0 and z1): the shape as given sits at min(z0, z1) and is offset inward by (s - min(z0, z1)) tan(angle) toward the other end (positive narrows: etched ridges, tapers; negative widens: undercuts, V-grooves as a widening hole); rectangles shrink on every side, circles become cones, ellipses frusta (both semi-axes by the same offset), polygons and splines (their sampled polygon) are offset per vertex (mitred; simple polygons only); a collapsing or self-intersecting offset is an error. Slanted walls are staircased per z cell; along x / y each cross-section is sampled in 256 steps.
@@ -1554,7 +1554,7 @@ Params:
 
 ### Geometry kind `union` - Union
 
-Union of domain objects: a cell centre inside any input is inside. Inputs (domain objects, composites included) are consumed.
+Union of domain objects: a cell centre inside any input is inside. Inputs (domain objects, composites included) are consumed: selections name them '<composite>.<input>'.
 
 - Entity kind domain; composite
 
@@ -1564,7 +1564,7 @@ Params:
 
 ### Geometry kind `intersection` - Intersection
 
-Intersection of domain objects: a cell centre must be inside every input. Inputs (domain objects, composites included) are consumed.
+Intersection of domain objects: a cell centre must be inside every input. Inputs (domain objects, composites included) are consumed: selections name them '<composite>.<input>'.
 
 - Entity kind domain; composite
 
@@ -1574,7 +1574,7 @@ Params:
 
 ### Geometry kind `difference` - Difference
 
-The base object minus the subtracted objects: a cell centre inside the base and outside every subtracted object is inside. Inputs (domain objects, composites included) are consumed.
+The base object minus the subtracted objects: a cell centre inside the base and outside every subtracted object is inside. Inputs (domain objects, composites included) are consumed: selections name them '<composite>.<input>'.
 
 - Entity kind domain; composite
 
@@ -1586,7 +1586,7 @@ Params:
 
 ### Geometry kind `array` - Array
 
-Rectangular array of nx x ny (x nz in 3D) copies of the base object, copy (i, j, k) moved by (i pitch_x, j pitch_y, k pitch_z); a union of the copies, acting as one domain object (see the array note). Meshes follow every copy (triangles: curved edges on circles, ellipses and rounded-rectangle arcs; gmsh tetrahedra: the solids of each copy). Composite bases are copied whole (a hole with a ring cut out, nested arrays). At most 200000 copies. Inputs (domain objects, composites included) are consumed.
+Rectangular array of nx x ny (x nz in 3D) copies of the base object, copy (i, j, k) moved by (i pitch_x, j pitch_y, k pitch_z); a union of the copies, acting as one domain object (see the array note). Meshes follow every copy (triangles: curved edges on circles, ellipses and rounded-rectangle arcs; gmsh tetrahedra: the solids of each copy). Composite bases are copied whole (a hole with a ring cut out, nested arrays). At most 200000 copies. Inputs (domain objects, composites included) are consumed: selections name them '<composite>.<input>'.
 
 - Entity kind domain; composite
 
@@ -1608,7 +1608,7 @@ Params:
 
 ### Geometry kind `printed` - Printed shape (lithography)
 
-What lithography makes of the input shapes: the outline where their union, blurred by a 2D Gaussian (standard deviation blur), reaches threshold, moved outward by bias; polygons again (see the note on printed shapes). Inputs (domain objects, composites included) are consumed.
+What lithography makes of the input shapes: the outline where their union, blurred by a 2D Gaussian (standard deviation blur), reaches threshold, moved outward by bias; polygons again (see the note on printed shapes). Inputs (domain objects, composites included) are consumed: selections name them '<composite>.<input>'.
 
 - Entity kind domain; composite
 
@@ -5323,7 +5323,7 @@ Attraction of a helium-4 film to this solid: chemical potential per mass -alpha_
 
 #### `superfluid_film.film.alpha_vdw`
 
-Attraction of the solid under this film (chemical potential per mass -alpha_vdw / h^3), instead of the coefficient of the objects' material. Empty: the material's.
+Attraction of the solid under this film (chemical potential per mass -alpha_vdw / h^3), instead of the coefficient of the objects' material. May depend on x, y (r, z; 3D: x, y, z), one value per mesh element, as in a material. Empty: the material's.
 
 #### `superfluid_film.held_edge`
 
@@ -24771,7 +24771,7 @@ The film lies on the selected objects (planar triangles; cells of a 1D model): t
 - Category domain_condition; selection domain entities, at least 1; mesh kinds tensor, triangles; result none
 
 Params:
-- `alpha_vdw` [m^5/s^2] (> 0; nullable) - Van der Waals coefficient. Help: shared `superfluid_film.film.alpha_vdw`
+- `alpha_vdw` [m^5/s^2] (> 0; nullable; may use x, y) - Van der Waals coefficient. Help: shared `superfluid_film.film.alpha_vdw`
 
 ### Feature `superfluid_film.held_edge` - Held edge
 
@@ -25055,7 +25055,7 @@ Params:
 
 ### Feature `superfluid_film.persistent_current` - Persistent current
 
-The circulation around the hole that holds the selected object (an object without film, fully enclosed by film) is quantum_number x h / m_4; holes without this feature have none. The object only marks the hole and need not fill it. A shape subtracted by a difference is used up and cannot be selected: draw a copy of it, or any smaller object, in the hole, or type positions, which mark many holes at once. A vortex pinned in a hole or on a pedestal is such a current. A hole filled with helium is thick film, not a hole of the film: no current can be held around it. A hole keeps its quanta unless vortex_motion has a release_velocity or a vortex reaches it. One mark per hole.
+The circulation around the hole that holds the selected object (an object without film, fully enclosed by film) is quantum_number x h / m_4; holes without this feature have none. The object only marks the hole and need not fill it: the shape a difference takes away, selected as <object>.<shape>, or any object drawn in the hole. The holes of an array need positions, one point in each. A vortex pinned in a hole or on a pedestal is such a current. A hole filled with helium is thick film, not a hole of the film: no current can be held around it. A hole keeps its quanta unless vortex_motion has a release_velocity or a vortex reaches it. One mark per hole.
 
 - Category domain_condition; selection domain entities, 0 to 1; mesh kinds triangles; result none
 
@@ -25322,7 +25322,7 @@ Params:
   z component of the direction the coated faces point to (any length).
 - `direction_angle` [deg] (default 45; (0, 180]; visible when coated_faces in (direction)) - Largest angle to the direction
   A face is coated when its outward normal is at most this far from the direction. Each mesh face is judged by itself, so on a round object the film ends along a ragged line of mesh faces.
-- `alpha_vdw` [m^5/s^2] (> 0; nullable) - Van der Waals coefficient. Help: shared `superfluid_film.film.alpha_vdw`
+- `alpha_vdw` [m^5/s^2] (> 0; nullable; may use x, y) - Van der Waals coefficient. Help: shared `superfluid_film.film.alpha_vdw`
 
 ### Feature `superfluid_film_3d.uncoated_solid` - Uncoated solid
 
@@ -25818,7 +25818,7 @@ Params:
   Coats the free faces of the selected objects facing outwards or inwards (steeper than 45 degrees). Faces that touch share their film at the edge between them.
 - `coat_underside` (bool; default true) - Undersides
   Coats the free faces of the selected objects facing down (within 45 degrees of -z). Faces that touch share their film at the edge between them.
-- `alpha_vdw` [m^5/s^2] (> 0; nullable) - Van der Waals coefficient. Help: shared `superfluid_film.film.alpha_vdw`
+- `alpha_vdw` [m^5/s^2] (> 0; nullable; may use x, y) - Van der Waals coefficient. Help: shared `superfluid_film.film.alpha_vdw`
 
 ### Feature `superfluid_film_axisymmetric.uncoated_solid` - Uncoated solid
 
