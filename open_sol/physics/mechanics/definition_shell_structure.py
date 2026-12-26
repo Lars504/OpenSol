@@ -317,10 +317,11 @@ STRUCTURE_FEATURES = (
                             'both directions, torsion; consistent mass with rotary inertia, geometric stiffness of the '
                             'axial force (linear_buckling, prestressed_modes), loss factor. Rib and shell agree '
                             'exactly for constant curvature and stretch, elsewhere up to O(h^2). '
-                            "Result 'table': per element end the distance along the line, X, Y, Z, axial force N "
-                            '(tension > 0), shear force and bending moment out of the surface, torsion moment, '
-                            'lateral shear force and moment, stresses at the outer fibre on the side of the normal and '
-                            'on the other side, largest |stress| with the lateral bending; extras max_axial_force, '
+                            "Result 'table': per element end line, element, distance (along the line), X, Y, Z, "
+                            'axial_force (tension > 0), shear_force and bending_moment out of the surface, '
+                            'torsion_moment, shear_force_lateral, bending_moment_lateral, stress_above and '
+                            'stress_below (outer fibre on the side of the normal and on the other side), '
+                            'stress_largest (|stress| with the lateral bending); extras max_axial_force, '
                             'max_bending_moment, max_stress (frequency_response: of the real part). Curved lines are '
                             'chords with the length of the shell line. Not here: large_deflection, thermal strain and '
                             'film stress of the rib itself, warping.',

@@ -333,7 +333,10 @@ GAIN_SPECTRUM_FEATURE = FeatureType(
               help='Wavelengths of the spectrum, equally spaced.', tip='Number of wavelengths in the plot.')),
     summary='Shows which wavelengths the quantum wells amplify, and how much, at several carrier densities.',
     description="Result 'xy' of the quantum_well feature of this physics, with its data and the doping of its cells; "
-                'the bias of the device does not enter. Gain changes sign at the quasi-Fermi separation.',
+                'the bias of the device does not enter. Gain changes sign at the quasi-Fermi separation. Series versus '
+                "wavelength: 'te N=<density>' and 'tm N=<density>' (spontaneous emission: 'N=<density>') per "
+                "density, the number as %.4g in 1/m^3; versus density: 'gain at <design wavelength in nm> nm', "
+                "'peak te' and 'peak tm' (spontaneous emission: 'spontaneous_rate').",
     apply=_apply_monitor, result=_spectrum_result, validate=_validate_monitor, grids=(TENSOR_MESH,))
 
 

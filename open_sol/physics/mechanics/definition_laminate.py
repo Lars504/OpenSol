@@ -567,7 +567,7 @@ def layer_features(what) -> tuple:
             'layer_stress', 'Layer stresses', 'monitor', 'domain', result_kind='table',
             summary='Lists the stress at the bottom and top of every layer on the selected domains.',
             description="Result 'table' per layer and face: the area means of stress_11, stress_22, stress_12 (element "
-                        'axes: mesh x, y) and the extremes of the von Mises and in-plane principal stresses [Pa] over '
+                        'axes: mesh x, y) and von_mises_max, principal_max, principal_min (in the plane) [Pa] over '
                         'the selected elements, initial stress included (mode shapes: the stress of the shape alone). '
                         'Constant per element; free-edge and interlaminar stresses are not resolved.',
             apply=_apply_selected_cells, result=_layer_stress_result, validate=_validate_needs_layers,

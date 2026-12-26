@@ -18,7 +18,7 @@ from ..core.renderer import primary_field_info
 from ..core.solver_base import ResultNotSolved
 from ..core.wavelengths import wavelength_label
 from ..io.model_io import export_volume
-from ..io.results_io import ResultsData, load_results, save_results
+from ..io.results_io import ResultsData, arrays_hint, load_results, save_results
 from ..model.analytic import (CURVE_RESULT_KINDS, FFT_SERIES, RATIO_SERIES, built_parameters, derived_curve_plots,
                               feature_curve, field_plane_height, is_segment_3d, line_curve, line_endpoints, line_plane,
                               snapshot_index, split_key, sweep_derived_xy, sweep_overlay_xy, sweep_quantities,
@@ -141,7 +141,8 @@ class Results(ResultsPages):
         return False
 
     def summary(self) -> dict:
-        """Deep copy of the summary.json content (JSON-able after results_io.json_safe)."""
+        """Deep copy of the summary.json content (JSON-able after results_io.json_safe): of a curve only its min / max,
+        its arrays are in result()."""
         return copy.deepcopy(self._data.summary)
 
     def field_names(self) -> list:
@@ -155,16 +156,25 @@ class Results(ResultsPages):
         left out (not solved for by this study, or failed: a log line each), else the saved ones."""
         return list(self._result_kinds())
 
+    def arrays_hint(self):
+        """One line on how to read the arrays of the saved run (summary() has only min / max of a curve), None when it
+        has none or did not save them."""
+        saved = self.out_dir is not None and (self._data.summary.get('files') or {}).get('arrays')
+        return arrays_hint(self._data, Path(self.out_dir).as_posix()) if saved else None
+
     def field(self, name, physics=None, plane=None, unfold=False, native=False):
         """FieldData on the native window cells (values float32 (nx, ny), x_centers / y_centers float64); name is
         'physics.component' or a component unique among field_names() (or narrowed by physics). 3D models: plane
         (axis 'x' | 'y' | 'z', position [m]) picks the cut (live Results only; saved fields are the mid-height z
-        cut). unfold: the field mirrored
-        over the model's x / y mirror faces and the rotation axis of an axisymmetric field (core.mirror.unfold_faces /
-        unfold_field; ValueError for a field without a parity; a parity-sector run: the last sector's signs, whose
-        state this is). Polar / spherical domains: a containing-cell
-        image over the sector's box, or with native (live only) the (r, angle) window cells (axes ('r', 'phi' |
-        'theta'), y_centers in rad, mapped_centres the drawing-plane x / y)."""
+        cut). Triangle meshes, native or not, live or saved: values is an image over the window, NaN outside the
+        mesh; the numbers on the mesh are in triangulation (None for a field constant per element):
+            nodes, triangles, node_values = results.field('heat.T').triangulation   # (n, 2) m, (k, 3), (n,)
+        with the edge midpoints among the nodes at quadratic order, of the drawn part also with unfold.
+        Tetrahedra: samples on the cut plane only. unfold: the field mirrored over the model's x / y mirror faces and
+        the rotation axis of an axisymmetric field (core.mirror.unfold_faces / unfold_field; ValueError for a field
+        without a parity; a parity-sector run: the last sector's signs, whose state this is). Polar / spherical domains:
+        a containing-cell image over the sector's box, or with native (live only) the (r, angle) window cells (axes
+        ('r', 'phi' | 'theta'), y_centers in rad, mapped_centres the drawing-plane x / y)."""
         matches = self._field_matches(name, physics)
         if len(matches) != 1:
             raise self._field_lookup_error(name, physics, matches)
@@ -196,10 +206,11 @@ class Results(ResultsPages):
         return dict(ordered_sector_specs(self.spec))[sectors['labels'][-1]]
 
     def result(self, physics, feature=None, **options) -> dict:
-        """Feature result dict of (physics, feature) or one 'physics.feature' key. Live: Session.feature_result(
-        **options); otherwise the saved dict, where only freq_index (dft_fields) is accepted (adds freq_index +
-        intensity like the live call). ResultNotSolved (live) / KeyError for a result the run does not have; of a run
-        that did not complete they name its first error."""
+        """Feature result dict of (physics, feature) or one 'physics.feature' key (names in the model), arrays
+        included: a curve is result('em.through')['series'][NAME] over ['x'], describe <type>.<feature> has the keys.
+        Live: Session.feature_result(**options); otherwise the saved dict, where only freq_index (dft_fields) is
+        accepted (adds freq_index + intensity like the live call). ResultNotSolved (live) / KeyError for a result the
+        run does not have; of a run that did not complete they name its first error."""
         physics, feature = _result_key_parts(physics, feature)
         self._check_solved(physics)
         if self.is_live:

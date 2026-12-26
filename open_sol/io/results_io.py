@@ -1,5 +1,6 @@
 """Saved run results: summary.json (digests), results.npz (arrays), log.txt and model.json; CPU only (numpy)."""
 import hashlib
+import itertools
 import json
 import math
 from dataclasses import asdict, dataclass, field, replace
@@ -21,7 +22,7 @@ RESULTS_FORMAT_VERSION = 1
 NONFINITE_STRINGS = {math.nan: 'nan', math.inf: 'inf', -math.inf: '-inf'}   # JSON text of non-finite floats
 _NONFINITE_FLOATS = {text: number for number, text in NONFINITE_STRINGS.items()}
 _MAX_JSON_ARRAY_ELEMENTS = 10_000
-_MAX_DIGEST_TABLE_ROWS = 50
+_MAX_DIGEST_TABLE_ROWS, _HINT_ARRAY_NAMES = 50, 3
 SUMMARY_FILE = 'summary.json'
 LOG_FILE = 'log.txt'
 _ARRAYS_FILE = 'results.npz'
@@ -268,6 +269,10 @@ def save_results(directory, data, save_arrays=True, written_files=None):
         _write_table_csv(directory / _PARAMETER_STUDY_FILE, columns, rows, {})
         files['parameter_study'] = _PARAMETER_STUDY_FILE
     data.summary['files'] = files
+    ways = arrays_hint(data, '<this folder>')
+    data.summary['arrays'] = None if ways is None else (
+        f'Here curves and fields are min / max only, tables at most {_MAX_DIGEST_TABLE_ROWS} rows. The arrays '
+        + (f'(names: python -m open_sol describe results.results_npz): {ways}' if save_arrays else 'were not saved.'))
     if save_arrays:
         arrays, metadata = _results_arrays(data)
         _write_npz(directory / _ARRAYS_FILE, arrays, json_safe(metadata), atomic=False)
@@ -282,6 +287,24 @@ def save_results(directory, data, save_arrays=True, written_files=None):
         written_files['model'] = _MODEL_FILE
     write_json(directory / SUMMARY_FILE, data.summary)
     return files
+
+
+def arrays_hint(data, directory):
+    """How to read the arrays of a run in directory, with its first curve or field as the example; None without one."""
+    ways, names = [], []
+    for key, result in data.results.items():
+        arrays = {}
+        _split_result(result, f'result/{_npz_name_part(key)}/', arrays)
+        if arrays:
+            ways, names = [f".result('{key}')"], list(arrays)[:_HINT_ARRAY_NAMES]
+            break
+    for key, record in itertools.islice(data.fields.items(), 1):
+        on_mesh = record.triangulation is not None   # values is only an image of it
+        ways.append(f".field('{key}'){'.triangulation (nodes, triangles, node values)' if on_mesh else ''}")
+        names = names or [f"field/{key}/{'node_values' if on_mesh else 'values'}"]
+    if not ways:
+        return None
+    return f"open_sol.Results.load('{directory}'){' or '.join(ways)}, or in {_ARRAYS_FILE} {', '.join(names)}"
 
 
 def _write_exports(directory, results) -> list:

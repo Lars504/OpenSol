@@ -112,9 +112,10 @@ retired; the browser GUI imports its recent files, last folder and plot styles o
    frame (bridges, towers), plate or shell it animates the vibration modes:
    `python -m open_sol run examples/mechanics/truss_bridge_modes.json --html`.
 
-   `python -m open_sol describe --brief` lists every topic in one line; `describe <type>` documents one physics,
-   feature or study type, `describe vortex trap light` searches for words, `describe examples superfluid` for
-   templates and example models. Exit codes: 0 ok, 1 model / run failure, 2 usage.
+   `python -m open_sol describe` lists every topic in one line; `describe <type>` documents one physics,
+   feature or study type (a long one by one line per part; `--full`: all of it), `describe vortex trap light` searches
+   for words, `describe examples superfluid` for templates and example models. Exit codes: 0 ok, 1 model / run failure,
+   2 usage.
 
 2. A multiphysics template: `thermo_optic_heater` (FDFD + heat + electric currents, stationary). A gold strip heater
    with sigma_dc(T) heats a silicon slab waveguide; Joule, thermo-optic and resistive feedback iterate:
@@ -161,8 +162,8 @@ Never run `api.run` and the GUI's worker in one process: both use the GPU on the
 
 ## Links
 
-- `open_sol/api_reference.md`: the full model reference (= `python -m open_sol describe`; types, settings, result
+- `open_sol/api_reference.md`: the full model reference (= `python -m open_sol describe --full`; types, settings, result
   kinds, file formats; templates as a one-line index).
-- `open_sol/api_templates.md`: the model JSON of every template (= `python -m open_sol describe templates`).
+- `open_sol/api_templates.md`: the model JSON of every template (= `python -m open_sol describe templates --full`).
 - `examples/README.md`: example scripts and GUI model files.
 - `structure_conventions.md`: code structure, conventions and gotchas for developers.

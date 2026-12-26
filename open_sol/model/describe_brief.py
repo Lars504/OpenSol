@@ -1,22 +1,40 @@
-"""Short views of the API reference (describe(topic, brief=True)): one line per part of a topic, params by name with
-unit and default, and without a topic every topic in one line."""
+"""Short views of the API reference (describe(topic, brief=True), and what the command shows of a long text): one line
+per part of a topic, params by name with unit and default, and without a topic every topic in one line."""
+from collections import Counter
+
 from . import describe as reference_text
-from .describe_search import first_sentence, scalar_outputs
+from .describe_search import chapter_notes, first_sentence, note_name, scalar_outputs
 
-_MAX_LINE_CHARS, _MAX_OVERVIEW_CHARS = 200, 130   # of a line in a topic's short view / in the list of all topics
-_READ_MORE = ('Whole text: python -m open_sol describe {topic}. One part: add its name after a dot. Search: describe '
-              'WORDS.')
+_MAX_LINE_CHARS, _MAX_OVERVIEW_CHARS = 200, 115   # of a line in a topic's short view / in the list of all topics
 
 
-def brief_text(topic, registry) -> str:
-    """The short view of one topic (describe_topics()), or of the whole reference (None)."""
-    if topic is None:
-        return reference_text._markdown(_overview_blocks(registry))
-    reference = reference_text._checked_reference(registry, reference_text._topic_sections(registry, topic))
-    view = reference_text._topic_view(reference, topic)
+def brief_text(topic, view, n_chars) -> str:
+    """The short view of one topic (describe_topics()): view is its part of the reference, n_chars the length of its
+    whole text."""
     (section, content), = view.items()
     blocks = _CHAPTERS[section](content) if section in _CHAPTERS else _type_blocks(section, content)
-    return reference_text._markdown(blocks + [[_READ_MORE.format(topic=topic)]])
+    return short_text(topic, blocks, n_chars)
+
+
+def overview_text(registry) -> str:
+    """Every topic in one line."""
+    return reference_text._markdown(_overview_blocks(registry))
+
+
+def short_text(topic, blocks, n_chars, owner=None) -> str:
+    """Text of blocks that stand for one of n_chars; its first line says how to get that, or a part of it (owner: the
+    topic its parts have, default this one)."""
+    return reference_text._markdown([[f'Short view of {_size(n_chars)}. Whole: python -m open_sol describe {topic} '
+                                      f'--full. One part: describe {owner or topic}.<name>.']] + blocks)
+
+
+def clipped_text(topic, heading, lines, n_chars, owner=None) -> str:
+    """The short view of bullets under a heading, a text of n_chars: a line of each."""
+    return short_text(topic, [heading, [_clipped(line) for line in lines]], n_chars, owner)
+
+
+def _size(n_chars):
+    return f'{max(1, round(n_chars / 1000))} kB'
 
 
 def _overview_blocks(registry):
@@ -27,7 +45,7 @@ def _overview_blocks(registry):
                 'mesh': 'mesh settings', 'solvers': 'solver types and roles', 'templates': 'model files to start from',
                 'results': 'command line, reports, Python API, result columns', 'selftests': 'every self-test case'}
     blocks = [['# open_sol topics'],
-              ['One line per topic; describe <topic> gives its text, describe <topic> --brief its parts, describe '
+              ['One line per topic; describe <topic> gives its text (a long one: its parts, --full: all), describe '
                '<physics>.<feature>[.<parameter>] one part, describe WORDS searches all of it.'],
               ['## Chapters'], [f'- `{topic}` - {text}' for topic, text in chapters.items()]]
     for section, title in (('physics_types', 'Physics types'), ('coupling_types', 'Coupling types'),
@@ -103,31 +121,40 @@ def _spec_blocks(section):
     return [['## Model spec'], [section['about']],
             [f"- `{item['name']}` ({item['where']}): {', '.join(entry['name'] for entry in item['fields'])}"
              for item in section['dataclasses']],
-            [f"Notes: {', '.join(section['notes'])}"]]
+            _notes('spec', section)]
+
+
+def _notes(topic, section):
+    """One line per heading of a chapter's notes: the name that shows it, the heading and the size of its text."""
+    return ['Notes:', *(f'- `{note_name(heading)}` - {heading} ({_size(sum(map(len, lines)))})'
+                        for heading, lines in chapter_notes(topic, section).items())]
 
 
 def _expressions_blocks(section):
     return [['## Expressions'], [section['about']],
             ['Functions: ' + ', '.join(item['name'] for item in section['functions'])],
-            ['Constants: ' + ', '.join(item['name'] for item in section['constants'])]]
+            ['Constants: ' + ', '.join(item['name'] for item in section['constants'])], _notes('expressions', section)]
 
 
 def _geometry_blocks(section):
-    return [['## Geometry'], [section['about']], [_item_line(item, names=True) for item in section['kinds'].values()]]
+    return [['## Geometry'], [section['about']], [_item_line(item, names=True) for item in section['kinds'].values()],
+            _notes('geometry', section)]
 
 
 def _materials_blocks(section):
     return [['## Materials'], [section['about']],
             [_clipped(f"- `{item['name']}`: {first_sentence(item['description'])}")
-             for item in section['library'].values()]]
+             for item in section['library'].values()], _notes('materials', section)]
 
 
 def _mesh_blocks(section):
-    return [['## Mesh'], [section['about']], _params('Mesh settings', section['params'])]
+    return [['## Mesh'], [section['about']], _params('Mesh settings', section['params']),
+            _notes('mesh', section)]
 
 
 def _solvers_blocks(section):
-    return [['## Solvers'], [section['about']], [_item_line(item, names=True) for item in section['types'].values()]]
+    return [['## Solvers'], [section['about']], [_item_line(item, names=True) for item in section['types'].values()],
+            _notes('solvers', section)]
 
 
 def _templates_blocks(section):
@@ -137,13 +164,18 @@ def _templates_blocks(section):
 
 
 def _results_blocks(section):
-    return [['## Results, reports and files'], [section['about']], [f"Notes: {', '.join(section['notes'])}"],
+    return [['## Results, reports and files'], [section['about']], _notes('results', section),
             ['Result kinds (keys):', *(f"- `{kind}`: {', '.join(key['key'] for key in item['keys'])}"
                                        for kind, item in section['result_kinds'].items())]]
 
 
 def _selftests_blocks(cases):
-    return [['## Registered selftest cases'], [f"- `{case['name']}` - {case['label']}" for case in cases]]
+    families = Counter(case['name'].partition('_')[0] for case in cases)
+    return [['## Registered selftest cases'],
+            [f"{len(cases)} cases. describe selftests.<start of a name> shows those that start so, e.g. selftests."
+             f"{next(iter(families), '')}; the names: python -m open_sol selftest --list."],
+            ['Cases by the first word of their names: '
+             + ', '.join(f'{family} {count}' for family, count in families.items())]]
 
 
 _CHAPTERS = {'spec': _spec_blocks, 'expressions': _expressions_blocks, 'geometry': _geometry_blocks,

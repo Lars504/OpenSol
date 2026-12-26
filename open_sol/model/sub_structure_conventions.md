@@ -33,6 +33,11 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
   lives once in the spec notes 'Physics, couplings and study'.
 - Repeated help texts stay identical word for word: consecutive params then share one entry, and the reference prints a
   long text once.
+- The command shows a text over `describe.SHORT_VIEW_CHARS` in its short view (`describe_brief`), which has to stay
+  below that itself; Python `describe(topic)`, `--json`, `--out` and the reference files always give the whole.
+- A line of the results notes that starts with the name of a command, summary key or function is a part of its own
+  (`describe results.summary_json.build`, `describe Results.field`): start new lines so (`describe_search._NOTE_PART`).
+- The description of a feature with a result names the series, columns or extra keys as they are spelled in the dict.
 - A new kind of entry in `describe._reference` is found by a search only after an `_add_*` line in
   `describe_search._entries`. `SYNONYMS` holds only words that no text has.
 - In a search 'template(s)' and 'example(s)' are no text to find: either asks for both kinds of models

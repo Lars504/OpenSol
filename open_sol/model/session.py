@@ -486,7 +486,7 @@ class Session:
         themselves (_logical_field_data); native changes nothing on a Cartesian grid. A cylindrical (r, phi, z) sector
         takes z cuts only, each shown as the polar window. 1D models: the (wx, 1) cells along the drawing's x axis
         (_line_field_data), with or without native. The physics' own mesh (FieldData.mesh); a triangle mesh: a raster
-        of 4 pixels per element (within TRIANGLE_FIELD_PIXELS) plus the triangulation."""
+        of 4 pixels per element (within TRIANGLE_FIELD_PIXELS) plus the triangulation, which has the node values."""
         self._require_open()
         physics = self._owner(component, physics)
         view = self._physics_view(physics)
