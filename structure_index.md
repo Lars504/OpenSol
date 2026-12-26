@@ -22,31 +22,31 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/: lines 724-728
 - open_sol/physics/acoustics/: lines 730-783
 - open_sol/physics/ale/: lines 785-791
-- open_sol/physics/em/: lines 793-935
-- open_sol/physics/em/solvers/: lines 937-961
-- open_sol/physics/em3d/: lines 963-1057
-- open_sol/physics/eme/: lines 1059-1080
-- open_sol/physics/fluid/: lines 1082-1113
-- open_sol/physics/heat/: lines 1115-1158
-- open_sol/physics/magnetic/: lines 1160-1325
-- open_sol/physics/mechanics/: lines 1327-1600
-- open_sol/physics/membrane/: lines 1602-1628
-- open_sol/physics/migration/: lines 1630-1638
-- open_sol/physics/moisture/: lines 1640-1648
-- open_sol/physics/nlfd/: lines 1650-1683
-- open_sol/physics/particles/: lines 1685-1693
-- open_sol/physics/pde/: lines 1695-1707
-- open_sol/physics/potential/: lines 1709-1801
-- open_sol/physics/semiconductor/: lines 1803-1875
-- open_sol/physics/species/: lines 1877-1886
-- open_sol/physics/superfluid/: lines 1888-1968
-- open_sol/quantum/: lines 1970-1984
-- open_sol/quantum_well/: lines 1986-1993
-- open_sol/rcwa/: lines 1995-2004
-- open_sol/solvers/: lines 2006-2028
-- open_sol/thin_film/: lines 2030-2036
-- open_sol/viz/: lines 2038-2056
-- open_sol/web/: lines 2058-2095
+- open_sol/physics/em/: lines 793-936
+- open_sol/physics/em/solvers/: lines 938-962
+- open_sol/physics/em3d/: lines 964-1058
+- open_sol/physics/eme/: lines 1060-1081
+- open_sol/physics/fluid/: lines 1083-1114
+- open_sol/physics/heat/: lines 1116-1159
+- open_sol/physics/magnetic/: lines 1161-1326
+- open_sol/physics/mechanics/: lines 1328-1601
+- open_sol/physics/membrane/: lines 1603-1629
+- open_sol/physics/migration/: lines 1631-1639
+- open_sol/physics/moisture/: lines 1641-1649
+- open_sol/physics/nlfd/: lines 1651-1684
+- open_sol/physics/particles/: lines 1686-1694
+- open_sol/physics/pde/: lines 1696-1708
+- open_sol/physics/potential/: lines 1710-1802
+- open_sol/physics/semiconductor/: lines 1804-1876
+- open_sol/physics/species/: lines 1878-1887
+- open_sol/physics/superfluid/: lines 1889-1971
+- open_sol/quantum/: lines 1973-1987
+- open_sol/quantum_well/: lines 1989-1996
+- open_sol/rcwa/: lines 1998-2007
+- open_sol/solvers/: lines 2009-2031
+- open_sol/thin_film/: lines 2033-2039
+- open_sol/viz/: lines 2041-2059
+- open_sol/web/: lines 2061-2098
 
 ## open_sol/
 
@@ -868,6 +868,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `renderer_fdtd_bor.py`: Renderer of the body-of-revolution FDTD (solvers/fdtd_bor.BORFDTDPhysics): window-shaped float32 instantaneous centre fields of the standing wave, their moduli, materials, and the frequency_domain phasors (Re / modulus per component, |E|) ...
 - `renderer_sphere.py`: Renderer of the spherically symmetric FDFD (solvers/fdfd_sphere.SpherePhysics): window-shaped float32 radial profiles of the shown solution (sphere-RMS amplitudes of E_r, E_t, H_r, H_t summed over every solved multipole term), |E|, |E|^2, ...
 - `resonance_budget.py`: Loss budget of a solved resonance from the eigen pencil: material and operator absorption, out-flow, ports and radiation summing to its decay rate; the photon number per watt of a port drive, the ring form of a guided mode (em_modes), the ...
+- `resonance_shape.py`: Which mode a solved body-of-revolution resonance is, from its field (host numpy): the share of its energy in the solids, the number of field maxima along r and along z there and the share of E_z (ResonanceShape); the extra columns of the ...
 - `results.py`: Result dicts of EM monitors (numpy arrays, builtin floats / ints / str) for plots, export and the GUI.
 - `roughness_loss.py`: Interface roughness scattering loss of cross-section modes (em_modes feature 'roughness_loss'): the volume-current (Payne-Lacey / Marcuse) radiation of the polarisation a rough wall adds, from the solved mode's fields on the walls of the ...
 - `selftests.py`: Analytic E_z-polarisation EM self-test cases (line-current Hankel field and far-field isotropy; the plane-wave and Fresnel cases come from selftests_hz's polarisation-generic factories), the wall-plane case of both FDTD polarisations (wall ...
@@ -1888,6 +1889,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 ## open_sol/physics/superfluid/
 
 - `__init__.py`: Superfluid helium-4 films (third sound) on solid surfaces: film laws (laws), the finite element film spaces on planes, curves and 3D surfaces (space, space_curve, space_surface), the static thickness (static_profile), the linear wave ...
+- `contacts.py`: Where the drawing alone tells that a film goes between two touching objects: the neighbour's material has no data of a solid and counts as empty space (film types on a drawn solid)
 - `convex_edges.py`: EdgeForce: the force of the liquid surface at convex edges of a coated solid that are sharp or rounded with a few nm, in the film at rest and in its waves; the edges of an outline or of faces in 3D
 - `corners.py`: Helium that gathers in the inner corners of a coated solid: the fillet at rest (radius, cross-section and its change with the chemical potential), the corner lines of a film space, and their terms in the film waves
 - `definition.py`: The physics type 'superfluid_film' (a superfluid film on the plane of a 2D model or the line of a 1D model) and the registration of every superfluid film type, their templates and self-tests.
@@ -1956,6 +1958,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `static_profile.py`: Equilibrium thickness of a film at rest: Newton solve of the static film equation at a given chemical potential (film connected with a reservoir) or a held helium volume
 - `surface_loops.py`: SurfaceLoops: the closed lines that a steady flow can run around on a film over faces of a 3D solid: its edge lines and the loops of its handles (holes through the coated body)
 - `thermal.py`: Temperature of a superfluid film: the small temperature change of a wave as a third field of LinearFilm (entropy left behind by the superflow, evaporation, heat into the substrate), its losses channel by channel, and the thermomechanical ...
+- `thin_film.py`: Where a film is too thick for the thin-film equations: against the bend of its wall, the body under it, the gap in front of it and its own width
 - `volume.py`: BulkPotential: velocity potential of the superfluid helium that fills holes, slots and gaps (real finite elements on the filled mesh elements: tetrahedra, or (r, z) triangles at azimuthal order m) and its join to the film on the free ...
 - `vortex_flow.py`: Incompressible flow of point vortices and persistent currents on a superfluid film at rest: FilmEdges (the closed edge lines of a planar film), FilmFlow (its stream function by finite elements, the logarithms at the vortices kept analytic) ...
 - `vortex_flow_surface.py`: SurfaceFlow: the incompressible flow of point vortices, currents around edge lines and currents around handles on a film over faces of a 3D solid (its stream function by finite elements, the logarithm at each vortex kept analytic)
