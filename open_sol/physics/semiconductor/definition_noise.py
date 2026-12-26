@@ -45,7 +45,7 @@ def noise_method_step(physics_spec, points, labels) -> MethodStep:
         '(carriers crossing between neighbours, recombination and generation, light, traps) then adds its own strength '
         'times the square of this sensitivity; random dopants add the same way.',
         creates=tuple(HeldObject(label) for label in labels),
-        equation=(r'\mathbf{A}^{\mathsf{T}} \mathbf{y} &= \mathbf{J}^{\mathsf{T}} \mathbf{w}, \quad \mathbf{g} = '
+        equation=(r'\mathbf{A}^{T} \mathbf{y} &= \mathbf{J}^{T} \mathbf{w}, \quad \mathbf{g} = '
                   r'\mathbf{w} - \mathbf{y} \\ S_{I} &= \sum_{s} \left| g_{s} \right|^{2} S_{s}, \quad S_{s} = 2 '
                   r'\left( R_{s}^{+} + R_{s}^{-} \right)'),
         symbols=((r'\mathbf{A}, \mathbf{J}', 'the small-signal matrix and the Jacobian with the rows of the contacts'),

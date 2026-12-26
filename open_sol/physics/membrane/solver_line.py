@@ -244,6 +244,9 @@ class MembraneLinePhysics(MembraneBase):
     def _displacement_dofs(self):
         return slice(0, None, 2) if self.line_family == 'hermite' else slice(None)
 
+    def _dof_points(self) -> np.ndarray:
+        return dof_points(self.line_dofs)[:, None]
+
     def _field_shape(self) -> tuple:
         return tuple(self.domain.materials.shape)
 

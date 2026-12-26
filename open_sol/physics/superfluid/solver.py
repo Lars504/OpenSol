@@ -1335,6 +1335,25 @@ class SuperfluidFilmBase(PhysicsSolver):
                             f'resonance {number}: {resonance.text()}', int(number),
                             resonance.mode.extra.get('temperature'), resonance.mode.extra.get('bulk')))
 
+    def solve_window_resonances(self, n_resonances):
+        """model.solver_hooks.ResonanceWindowSolver: the resonances of the film alone; reset_frequency_response drops
+        them."""
+        if self.solid_name is not None:
+            raise ValueError(f"{self.label}: a film that is driven together with its solid '{self.solid_name}' gives "
+                             'no resonance for the frequency window: type the frequencies')
+        solve = self.solve_eigenfrequencies(n_resonances)
+        return (solve, [self.mode_shape(resonance) for resonance in solve.resonances],
+                [resonance.q_factor for resonance in solve.resonances])
+
+    def mode_shape(self, resonance) -> tuple:
+        """model.solver_hooks.ModeShapeSolver: the thickness change, the diagonal of the restoring matrix."""
+        return (self.film.space.dof_points, np.asarray(resonance.mode.eta)[:, None],
+                np.abs(self.film.restoring_matrix.diagonal()))
+
+    def response_shape(self) -> np.ndarray:
+        """model.solver_hooks.ResonanceWindowSolver: the complex thickness change of the last driven solve."""
+        return np.asarray(self.response.eta)[:, None]
+
     def reset_frequency_response(self) -> None:
         """Forget the records of an earlier sweep; a film on a vibrating solid is driven together with it from now
         on."""

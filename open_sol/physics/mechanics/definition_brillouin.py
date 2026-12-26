@@ -1133,11 +1133,12 @@ def _resolution_issues(vctx, feature, path, optical, data, settings_values, wave
 
 def _validation_frequencies(vctx):
     """Study frequencies [Hz] of the frequency_response study solving the solid (of
-    definition_helpers.frequency_response_values; None for another study or settings that do not resolve)."""
+    definition_helpers.frequency_response_values; None for another study, a window around a resonance or settings that
+    do not resolve)."""
     if vctx.study_type != FREQUENCY_RESPONSE_STUDY:
         return None
     study_values = frequency_response_values(vctx.spec, vctx.registry, vctx.parameters)
-    return None if study_values is None else study_frequencies(study_values)
+    return None if study_values is None else study_frequencies(study_values) or None
 
 
 def _line_issues(vctx, path, data, wavelength) -> list:
@@ -1778,7 +1779,7 @@ def brillouin_memory_items(context, settings_values, mesh, *, unknowns, vector_d
     form = _SolidForm(context, settings_values, mesh, unknowns=unknowns, vector_dofs=vector_dofs, local=local,
                       components=components, moduli_kept=moduli_kept)
     study = frequency_response_values(context.spec, context.registry, context.parameters) or {}
-    n_frequencies = len(study_frequencies(study)) if study else 1
+    n_frequencies = len(study_frequencies(study)) or int(study['n_frequencies']) if study else 1
     method = study.get('sweep_method', 'direct')
     vector = _COMPLEX_BYTES * int(unknowns)
     columns = sum(drive.columns for drive in counts)

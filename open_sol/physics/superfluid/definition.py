@@ -134,6 +134,7 @@ SUPERFLUID_FILM = PhysicsType(
     solver_roles=SOLVER_ROLES,
     backends=('gpu', 'cpu'),               # host solves either way; the element fields on the Domain's backend
     grids=FILM_GRIDS,
+    resonance_window_grids=FILM_GRIDS,
     mesh_method=_mesh_method,
 )
 

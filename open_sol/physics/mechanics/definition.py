@@ -2809,6 +2809,7 @@ SOLID_MECHANICS = PhysicsType(
     solver_roles={'linear': SOLID_LINEAR_ROLE, 'eigen': eigen_role(MODAL_STUDIES + BUCKLING_STUDIES,
                                                                 mixed_factorization=True,
                                                                 auto_factorizations={TRIANGLE_MESH: 'cudss'})},
+    resonance_window_grids=(TRIANGLE_MESH,),   # solver_common.FEMSolidCommon.solve_window_resonances
     frequency_sweep_methods=('direct', 'adaptive', 'modal'),   # frequency_response.HarmonicSystem.plan_reduced
     backends=('gpu', 'cpu'),   # cpu: scipy CSR + numpy block-Jacobi twin; modal, guided, piezo solves are host anyway
     create=with_constant_settings(with_interface_layers(_create_solid, {CRACK_FEATURE: crack_facets})),

@@ -156,6 +156,7 @@ _DIRECT_TOLERANCE = 1e-8      # the study's readout vs open_sol.quantum.optomech
 _FEEDBACK_TOLERANCE = 5e-2    # cold-damping minimum vs the rotating-wave optimum (filter, broadband imprecision)
 _CONDITIONAL_TOLERANCE = 2e-2   # Riccati conditional occupation vs its rotating-wave closed form
 _MARGIN_FLOOR = -1e-9         # uncertainty_margin: >= this (round-off of a pure state)
+_WINDOW_LINEWIDTHS, _WINDOW_TOLERANCE = 1e4, 1e-6   # run 'window': its width; two solves of one mode (relative)
 _DRIVE_FEATURES = {'em': (FeatureSpec('drive', 'cavity_drive',
                                       params={'optical_mode': 1, 'linewidth': _DRIVE_LINEWIDTH,
                                               'external_linewidth': _DRIVE_LINEWIDTH, 'power': _DRIVE_POWER,
@@ -189,7 +190,12 @@ def _drive_spec():
 
 
 def _drive_specs():
-    return {'drive': _drive_spec()}
+    window = _drive_spec()   # the analysis frequencies around mode 1, its linewidth from the bath
+    window.study.settings = {**{name: value for name, value in window.study.settings.items()
+                                if name not in ('frequency_start', 'frequency_stop')},
+                             'frequency_range': 'resonance', 'window_linewidths': _WINDOW_LINEWIDTHS,
+                             'n_frequencies': 21}
+    return {'drive': _drive_spec(), 'window': window}
 
 
 def _column(table, name):
@@ -258,6 +264,17 @@ def _check_drive(results_by_name):
                      cold['conditional_occupation'] * (1.0 - 1e-6), at_least=True)
     for name, result in (('drive', drive), ('phase', phase), ('squeezing', squeezing), ('cold', cold)):
         checks.add_bound(f'{name}_uncertainty_margin', result['uncertainty_margin'], _MARGIN_FLOOR, at_least=True)
+    summary = results_by_name['window'].summary()
+    window, solved = summary['resonance_window'], summary['noise_frequencies']
+    half = 0.5 * _WINDOW_LINEWIDTHS * mechanical_frequency / quality
+    checks.add('window_follows_mode_1', (window['physics'], window['mode'], window['loss_from'], len(solved))
+               == ('solid', 1, 'mechanical bath', 21), value=window)
+    checks.add_error('window_range', max(abs(solved[0] - mechanical_frequency + half),
+                                         abs(solved[-1] - mechanical_frequency - half)) / half, _WINDOW_TOLERANCE)
+    # on resonance (main detuning 0) the light neither shifts nor widens the line
+    line, width = window['driven_lines'][0]
+    checks.add_error('window_driven_line', max(abs(line / mechanical_frequency - 1.0),
+                                               abs(width * quality / mechanical_frequency - 1.0)), _WINDOW_TOLERANCE)
     checks.add('bath_quantum_columns', 'occupation' in bath['columns'] and len(bath['rows'][0]) == len(bath['columns']),
                value=list(bath['columns']))
     return checks.result()
@@ -574,7 +591,9 @@ QUANTUM_NOISE_SELFTEST_CASES = (
                     f'numbers (relative {_DIRECT_TOLERANCE:g}: the unit chain); the feedback minimum vs the '
                     f'rotating-wave optimum ({_FEEDBACK_TOLERANCE:g}), the conditional occupation vs its closed form '
                     f'({_CONDITIONAL_TOLERANCE:g}), minimum >= conditional; uncertainty margins >= '
-                    f'{_MARGIN_FLOOR:g}; the bath table carries the quantum columns. error = number of failed '
+                    f'{_MARGIN_FLOOR:g}; the bath table carries the quantum columns. A second run with frequency_range '
+                    f'resonance: analysis frequencies over {_WINDOW_LINEWIDTHS:g} linewidths f / Q of the bath around '
+                    'mode 1, the driven line on it. error = number of failed '
                     'sub-checks, tolerance 0.',
         specs=_drive_specs,
         check=_check_drive),

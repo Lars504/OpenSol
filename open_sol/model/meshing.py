@@ -2883,6 +2883,7 @@ def _mesh_memory(spec, parameters, registry, shapes, mesh, mesh_name, on_mesh, s
     """(MemoryEstimate, build-cache bytes) of one mesh and the physics on it (on_mesh; its material arrays those of
     mesh_material_types); physics and features whose type does not run on the mesh's kind are left out (validate
     refuses them); one mesh: identical to the whole model. by_physics receives each physics' own parts combined."""
+    from .resonance_window import window_memory   # it imports the study module, which imports this one
     names = {physics_spec.name for physics_spec in on_mesh}
     present_types = mesh_material_types(spec, registry, mesh_name)
     view = _spec_with_physics(spec, on_mesh) if several else spec
@@ -2908,8 +2909,12 @@ def _mesh_memory(spec, parameters, registry, shapes, mesh, mesh_name, on_mesh, s
             settings = physics_settings(physics_type, physics_spec, parameters)
             solvers = resolved_solvers(spec, registry, physics_spec, spec.study.type, parameters, plain_roles)
             context = MemoryContext(spec, physics_spec, parameters, registry, regions, solvers, mesh=mesh)
-            parts.append(physics_type.memory_estimate(settings, mesh, context).labelled(
-                f"physics '{physics_spec.name}'"))
+            estimate = physics_type.memory_estimate(settings, mesh, context)
+            parts.append(estimate.labelled(f"physics '{physics_spec.name}'"))
+            parts.append(window_memory(spec, registry, physics_spec, parameters, lambda other, roles:
+                                       physics_type.memory_estimate(settings, mesh, MemoryContext(
+                                           other, physics_spec, parameters, registry, regions, roles, mesh=mesh)),
+                                       estimate).labelled(f"physics '{physics_spec.name}'"))
         for feature_spec in physics_spec.features:
             if not feature_spec.enabled:
                 continue

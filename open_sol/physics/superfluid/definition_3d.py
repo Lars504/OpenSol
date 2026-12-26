@@ -320,5 +320,6 @@ SURFACE_FILM = PhysicsType(
     solver_roles=SOLVER_ROLES,
     backends=('gpu', 'cpu'),               # host solves either way; the element fields on the Domain's backend
     grids=_GRIDS,
+    resonance_window_grids=_GRIDS,
     mesh_method=_mesh_method,
 )

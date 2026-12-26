@@ -292,10 +292,22 @@ def study_duration(vctx):
     return None if values is None else values.get('duration')
 
 
+RANGE_PARAM = 'frequency_range'                            # study setting (model.resonance_window)
+START_STOP, AROUND_RESONANCE = 'start_stop', 'resonance'
+
+
+def around_resonance(values) -> bool:
+    """The study's resolved settings ask for a window around a resonance (its range is known only in the run)."""
+    return values.get(RANGE_PARAM, START_STOP) == AROUND_RESONANCE
+
+
 def study_frequencies(values, ascending=False) -> list:
     """Frequencies [Hz] of a frequency sweep study's resolved settings, in solve order: the explicit list (sorted with
     ascending), else n_frequencies from frequency_start to frequency_stop, linear or (log_spacing) geometric; 1 = the
-    arithmetic / geometric mean. The one spacing rule (frequency_response / thermal_noise, physics PML references)."""
+    arithmetic / geometric mean. [] for a window around a resonance (ResonanceWindow.values types its range in). The
+    one spacing rule (frequency_response / thermal_noise, physics PML references)."""
+    if around_resonance(values):
+        return []
     if values['frequencies']:
         frequencies = [float(frequency) for frequency in values['frequencies']]
         return sorted(frequencies) if ascending else frequencies
@@ -320,12 +332,12 @@ def frequency_response_values(spec, registry, parameters):
 
 def study_frequency_band(spec, registry, parameters):
     """(lowest, highest) frequency [Hz] of a frequency_response study (study_frequencies of
-    frequency_response_values), None for another study or values that do not resolve."""
+    frequency_response_values), None for another study, a window around a resonance or values that do not resolve."""
     values = frequency_response_values(spec, registry, parameters)
     if values is None:
         return None
     frequencies = study_frequencies(values)
-    return min(frequencies), max(frequencies)
+    return (min(frequencies), max(frequencies)) if frequencies else None
 
 
 def wavelength_range_issues(values, path):

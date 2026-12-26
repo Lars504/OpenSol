@@ -523,6 +523,9 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         """FEMSolidCommon hook: (n_dofs, 2) points of the solid map's dofs (axisymmetric: r, z)."""
         return self.system.dofs.dof_points()
 
+    def _mode_points(self):
+        return self.system.dofs.dof_points()
+
     def _duffing_depth(self) -> tuple:
         """FEMSolidCommon hook: (factor, per m of depth) of the Duffing coefficients: planar thickness (None: 1, per m
         of depth); axisymmetric whole rings (1, False)."""
@@ -1089,7 +1092,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             raise ValueError(f'{self._label()}: {system.n_rigid_motions} rigid motion(s) are free and the target '
                              'frequency is 0, where K - 0 M is singular: set the target > 0 or add supports')
         self.modal_mass = system.mass(self._solid_density('an eigenfrequency study'))
-        stiffness = self._pencil_stiffness(with_loads=True)
+        stiffness = self._pencil_stiffness(with_loads=self.modal_loads)
         loss = self._stiffness_loss()
         components = system.components
         bloch = system.bloch   # periodic sides: x = P x_r of the Bloch masters (planar, so no axis tie beside it)

@@ -36,8 +36,10 @@ PROGRESS_STAGES = {
     'Resonance solve': 'Eigen solve',
     'Buckling solve': 'Buckling solve',
     'Pull-in curve': 'Pull-in curve',
+    'Load path': 'Load path',
     'Nonlinear mode coefficients': 'Nonlinear mode coefficients',
     'Frequency solves': 'Frequency loop',
+    'Resonance for the window': 'Resonance for the window',
     'Optical drives': 'Optical drives',
     'Channel solves': 'Channel solves',
     'Feedback rounds': 'Feedback rounds',
@@ -45,7 +47,9 @@ PROGRESS_STAGES = {
     'Mechanical modes': _OPTOMECHANICAL_MODES,
     'Quantum noise': 'Quantum noise',
     'Noise spectra': 'Thermal noise',
+    'Port excitations': 'Port excitations',
     'Parameter estimation': STUDY,
+    'Parameter study': STUDY,   # whole runs, one per parameter set
     'Stationary solve': 'Stationary solve',
     'Static bias solve': 'Stationary solve',   # a stationary study with a small-signal physics: bias, then the rest
     'Small-signal solve': 'Stationary solve',

@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ..core.model_check import model_check_of
-from .definition_helpers import study_frequencies
+from .definition_helpers import around_resonance, study_frequencies
 from .definition_quantum import (CAVITY_DRIVE_FEATURE, LOSS_BUDGET_FEATURE, MECHANICAL_BATH_FEATURE,
                                  NONLINEAR_COUPLING_FEATURE, OPTICAL_MODE_PARAM, OPTICAL_QUANTUM_FEATURES,
                                  PARTNER_MODE_PARAM, PARTNER_PHYSICS_PARAM, QUANTUM_FEATURES, bath_modes, bath_table,
@@ -19,12 +19,15 @@ from .definition_quantum import (COOLING_COLUMNS, COOLING_UNITS, DISPLACEMENT_SE
                                  FEEDBACK_SERIES, OUTPUT_NOISE_SERIES, QUANTUM_READOUT_FEATURE, READOUT_PARAM,
                                  add_power_split, hz_to_rad, mode_series_name)
 from .definition_quantum import (ELECTROMECHANICAL_PARAM, TRANSDUCER_CIRCUIT_RESONATOR, TRANSDUCER_FEATURE,
-                                 TRANSDUCER_SERIES)
+                                 TRANSDUCER_SERIES, WAVE_SENSES)
 from .definition_quantum import (COUPLING_PARAM, PARAMETRIC_COUPLING_PROCESS, PARAMETRIC_KERR, PARAMETRIC_KERR_PAIR,
                                  PARAMETRIC_PAIR_PROCESSES, PARAMETRIC_PAIR_SERIES, PARAMETRIC_SERIES,
                                  PARAMETRIC_SOURCE_FEATURE, PUMP_POWER_INPUT, SIDEBAND_SPECTRUM_FEATURE)
+from .resonance_window import (FIXED_ONLY, RESONANCE_SOURCE, judge_lines, open_window, range_param, window_issues,
+                               window_params)
 from .schema import QUANTUM_NOISE_STUDY, STATIONARY_STUDY, Issue, Param, StudyType, feature_path
-from .solver_hooks import EigenfrequencySolver, ModeCouplingSolver, ModeSolver
+from .solver_hooks import (EigenfrequencySolver, MechanicalBathSolver, ModeCouplingSolver, ModeShapeSolver,
+                           ModeSolver)
 from .study import (Cancelled, LogEvent, _background_fixed_point_params, _background_stage, _count_progress,
                     _frequency_range_issues, _scipy_issues, _selected_physics, _solve_static_states, joint_order, joint_sources)
 from .study_optomechanics import (MECHANICAL_STAGE, MODE_COUNT_PARAMS, OPTICAL_STAGE, coupled_optical_modes,
@@ -50,7 +53,8 @@ class QuantumRun:
     optical_modes[name]."""
     session: object
     values: dict                  # the resolved study settings
-    frequencies: np.ndarray       # analysis frequencies [Hz], ascending (study_frequencies), float64
+    frequencies: np.ndarray       # analysis frequencies [Hz], ascending (study_frequencies), float64; empty until
+                                  # _lay_window has laid a window around a resonance (after the bath stage)
     optical: list                 # optical physics names, runner order
     optical_modes: dict           # optical physics -> its selected mode / resonance number (1-based)
     mechanical: list              # solid physics with optomechanical couplings, runner order ([] = optical only), without
@@ -73,6 +77,7 @@ class QuantumRun:
     readouts: dict = field(default_factory=dict)
     # _parametric_numbers per parametric_source feature name (computed once: its readout and its own stage read it)
     parametric: dict = field(default_factory=dict)
+    window: object = None         # resonance_window.ResonanceWindow of a window around a vibration mode
 
     def solver(self, name):
         """The solver of physics `name`."""
@@ -928,8 +933,10 @@ def _run_quantum_noise(session, values, emit, control, service):
     stage = _background_stage(
         session, background, mechanical + optical, values, emit, control, service,
         ('quantum noise', 'a quantum noise study feeds no optical or mechanical mode back into other physics'),
-        f'Quantum noise study: {len(frequencies)} analysis frequencies, {frequencies[0]:.4g}-{frequencies[-1]:.4g} '
-        f"Hz; optical physics {', '.join(optical)}; mechanical physics {', '.join(mechanical) or 'none'}; quantum "
+        'Quantum noise study: '
+        + (f"{values['n_frequencies']} analysis frequencies around a vibration mode" if around_resonance(values) else
+           f'{len(frequencies)} analysis frequencies, {frequencies[0]:.4g}-{frequencies[-1]:.4g} Hz')
+        + f"; optical physics {', '.join(optical)}; mechanical physics {', '.join(mechanical) or 'none'}; quantum "
         f"features {', '.join(record.feature for record in records) or 'none'}; background physics "
         f"{', '.join(background) or 'none'}",
         [OPTICAL_STAGE] + [MECHANICAL_STAGE] * bool(mechanical) + [QUANTUM_STAGE] * bool(staged))
@@ -953,12 +960,50 @@ def _run_quantum_noise(session, values, emit, control, service):
                       'mechanical': [{'physics': name} for name in counted]})
     if status == 'completed' and staged:
         status = _solve_quantum_stages(run, staged)
+    if status == 'completed' and around_resonance(values) and run.window is None:   # no stage that reads the range
+        _lay_window(run)
     if not mechanical:   # no mechanical snapshots: one of the optical state (the quantum stages change no field)
         stage.recorder.record(final=True, label='quantum noise' if status == 'completed' else None)
     stage.live.update(final=True)
     return {'status': status, 'ticks': n_found, 'tick_unit': 'resonance', 't_end': runner.t,
             'fixed_point': stage.fixed_point, 'n_resonances': n_found,
-            'noise_frequencies': frequencies.tolist() if status == 'completed' else [], 'quantum': run.summary}
+            'noise_frequencies': run.frequencies.tolist() if status == 'completed' else [], 'quantum': run.summary,
+            **({'resonance_window': run.window.record} if run.window is not None else {})}
+
+
+def _lay_window(run) -> None:
+    """run.window around the vibration mode the settings name (linewidth from its mechanical_bath, else from the
+    resonance) and run.frequencies over it."""
+    name = run.values['window_physics'] or (run.mechanical[0] if len(run.mechanical) == 1 else None)
+    if name not in run.mechanical:
+        raise ValueError(f"window_physics '{run.values['window_physics'] or ''}': the frequency window needs one of "
+                         f"the physics whose vibration modes are solved ({', '.join(run.mechanical) or 'none here'})")
+    solver = run.solver(name)
+    solve = solver.eigen_solve
+    bathed = {mode['mode']: mode['quality_factor'] for mode in run.mechanical_modes if mode['physics'] == name}
+
+    def quality(number):
+        if number in bathed:
+            return bathed[number], 'mechanical bath'
+        return (solver.resonance_quality(number) if isinstance(solver, MechanicalBathSolver)
+                else solve.resonances[number - 1].q_factor), RESONANCE_SOURCE
+    shapes = ([solver.mode_shape(resonance) for resonance in solve.resonances] if isinstance(solver, ModeShapeSolver)
+              else None)
+    run.window = open_window(run.session, run.values, name, solve, shapes, run.emit, quality)
+    run.frequencies = np.asarray(study_frequencies(run.window.values(run.values), ascending=True), dtype=np.float64)
+
+
+def _judge_window(run) -> None:
+    """Compare the line of the followed mode under the driven light at the main detuning with the window."""
+    followed, drive = (run.window.record['physics'], run.window.record['mode']), run.drive
+    if 'cooling' in drive:
+        lines = [(rad_to_hz(mode.omega + drive['cooling']['optical_spring'][0, column]),
+                  rad_to_hz(mode.gamma + drive['cooling']['optical_damping'][0, column]))
+                 for column, mode in enumerate(drive['mechanical']) if (mode.physics, mode.mode) == followed]
+    else:   # light turned around: the wave that runs with it
+        lines = [line for entry in drive['record'].result['mechanical_modes'] for line in entry['lines']
+                 if (entry['physics'], entry['mode']) == followed and entry['wave'] == WAVE_SENSES[0]]
+    judge_lines(run.window, lines, run.emit)
 
 
 def _refuse_unhandled(records):
@@ -1015,7 +1060,11 @@ def _solve_quantum_stages(run, staged) -> str:
             run.emit(_count_progress(runner, done / total, done, wall_start,
                                      f"quantum: {kind} ({', '.join(record.feature for record in records)})",
                                      'feature'))
+            if run.window is None and around_resonance(run.values) and kind != MECHANICAL_BATH_FEATURE:
+                _lay_window(run)
             handler(run, records)
+            if run.window is not None and kind == CAVITY_DRIVE_FEATURE:
+                _judge_window(run)
             missing = [record.feature for record in records if record.result is None]
             if missing:
                 raise RuntimeError(f"the {kind} quantum stage left no result for {', '.join(missing)}")
@@ -1056,6 +1105,12 @@ def _validate_quantum_noise(vctx, values):
                                                 'optical and mechanical modes and the g0 tables (as optomechanics) '
                                                 'and no driven quantum noise figure'))
     sourced = _sourced_readouts(vctx, sources)
+    joined = _joined(vctx)
+    issues += window_issues(vctx, values, {
+        physics.name: physics for physics, feature in enabled if feature.type == _COUPLING_FEATURE
+        and physics.name not in joined and vctx.spec.study.solves(physics.name)}, {
+            name: 'its vibrations are part of the joint modes of the film it is coupled to' for name in joined},
+        values['n_mechanical_modes'])
     return (issues + _drive_relation_issues(vctx, enabled, drives[0] if drives else None, sourced)
             + _parametric_relation_issues(vctx, enabled, sources, drives, sourced))
 
@@ -1263,15 +1318,19 @@ def _parametric_relation_issues(vctx, enabled, sources, drives, sourced) -> list
 
 
 _PARAMS = (
+    range_param('analysis frequencies'),
     Param('frequency_start', 'float', 1e5, label='Start analysis frequency', unit='Hz', min=0.0, min_exclusive=True,
+          visible_if=FIXED_ONLY,
           help='Lowest analysis (sideband) frequency Omega / (2 pi) of the noise spectra, used when frequencies is '
                'empty. Typical: a decade below the lowest mechanical frequency.',
           tip='Lowest frequency of the noise spectra, in hertz. Noise is measured at frequencies offset from the '
               'laser (sidebands), not at the light frequency itself.'),
     Param('frequency_stop', 'float', 1e9, label='Stop analysis frequency', unit='Hz', min=0.0, min_exclusive=True,
+          visible_if=FIXED_ONLY,
           help='Must exceed frequency_start. Typical: a decade above the highest mechanical frequency or the optical '
                'linewidth kappa / (2 pi), whichever is larger.',
           tip="Highest frequency of the noise spectra, in hertz. Must be larger than 'Start analysis frequency'."),
+    *window_params(),
     Param('n_frequencies', 'int', 401, label='Number of analysis frequencies', min=1, max=100000,
           help='Both ends included, spaced as log_spacing selects (1 = the geometric or arithmetic mean). Each is one '
                'small linear solve of the mode equations (no field solve): thousands are cheap.',
@@ -1328,7 +1387,10 @@ _DESCRIPTION = (
     'solid with an electromechanical_coupling) too; parametric_source (any number, optical only: no drive '
     'needed) squeezes its own resonance, a quantum_readout it names detects it instead of a drive (no feedback from '
     'it), a cavity_drive on its resonance or on the pump resonance of its coupling is an error, at or above threshold '
-    'fails the run; results are cleared at the start of each run.')
+    'fails the run; results are cleared at the start of each run. frequency_range resonance lays the analysis '
+    'frequencies around one of the vibration modes (numbers and frequencies without the light; linewidth from its '
+    'mechanical_bath, else from the resonance), then compares the line that the light has shifted and widened '
+    '(optical spring, optical damping, at the main detuning) with the window and warns when it is not inside.')
 
 
 def _time_counts(values):

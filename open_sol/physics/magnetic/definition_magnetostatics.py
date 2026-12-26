@@ -874,7 +874,7 @@ def _words_2d(axisymmetric, triangles=False) -> DiffusionWords:
                     r'\mathbf{A}')
         symbols = ((r'A_{\varphi}', 'the vector potential around the axis, solved on the drawn (r, z) half-plane'),
                    (r'\mathbf{J}', 'current density around the axis (coils, current sources)')) + common
-        teach = dict(unknown=r'A_{\varphi}', unknown_text='vector potential', coefficient=r'\nu',
+        teach = dict(unknown='A', unknown_text='vector potential', coefficient=r'\nu',
                      coefficient_text='reluctivity')
     else:
         equation = (r'-\nabla \cdot \left( \frac{\nu}{r} \nabla \psi \right) &= J_{\varphi} + \left( \nabla \times '

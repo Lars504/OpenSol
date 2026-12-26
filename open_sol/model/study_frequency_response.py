@@ -5,17 +5,20 @@ frequency of a list in Hz, one labelled snapshot per frequency (setting snapshot
 # A frequency-domain study (a frequency list in Hz) for the mechanics; the EM frequency_domain study stays
 # wavelength-based. Each frequency is one complex factorisation per solved physics (a cuDSS factor reuses its plan).
 
-from .definition_helpers import study_frequencies
+from .definition_helpers import around_resonance, study_frequencies
+from .resonance_window import (FIXED_ONLY, RESONANCE_SOURCE, ResponseCheck, open_window, range_param,
+                               window_issues, window_params)
 from .schema import FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, Issue, Param, StudyType
-from .solver_hooks import FrequencyResponseSolver, PhysicsDriveSolver, ReducedSweepSolver
+from .solver_hooks import FrequencyResponseSolver, PhysicsDriveSolver, ReducedSweepSolver, ResonanceWindowSolver
 from .study import (_PARITY_SECTORS_PARAM, Cancelled, LogEvent, _SolverWarnings, _background_fixed_point_params,
-                    _background_stage, _count_progress, _frequency_range_issues, _physics_text, _scipy_issues,
-                    _selected_physics, _solve_static_states, _solver_roles, _study_solved_types,
+                    _background_stage, _count_progress, _frequency_range_issues, _log_eigen_solve, _physics_text,
+                    _scipy_issues, _selected_physics, _solve_static_states, _solver_roles, _study_solved_types,
                     _with_parity_sectors, run_clock)
 
 STUDY_NAME = FREQUENCY_RESPONSE_STUDY
 _FREQUENCY_STAGE = 'Frequency solves'
 _DRIVE_STAGE = 'Optical drives'   # bind_physics_drives of the solved PhysicsDriveSolvers (only when one has drives)
+_WINDOW_STAGE = 'Resonance for the window'
 _DRIVE_TICK_UNIT = 'drive column set'
 # the frequency-response types (missing-physics remedy)
 _SOLVED_TYPES_TEXT = ('solid_mechanics, solid_mechanics_3d, beam, frame, membrane, plate, shell, pressure_acoustics, '
@@ -32,9 +35,9 @@ def frequency_label(frequency):
 
 def _run_frequency_response(session, values, emit, control, service):
     """Background stationary solve, background -> solved couplings once, the static states, the physics drives of the
-    solved PhysicsDriveSolvers (bind_physics_drives, stage 'Optical drives' only when one has drives), then per
-    frequency solve_frequency_response of every solved physics and a snapshot labelled 'f = <Hz> Hz' as the snapshots
-    setting selects."""
+    solved PhysicsDriveSolvers (bind_physics_drives, stage 'Optical drives' only when one has drives; before them the
+    resonance a window follows, _resonance_window), then per frequency solve_frequency_response of every solved physics
+    and a snapshot labelled 'f = <Hz> Hz' as the snapshots setting selects."""
     runner = session.runner
     frequencies = study_frequencies(values)
     snapshots = values['snapshots']
@@ -42,15 +45,25 @@ def _run_frequency_response(session, values, emit, control, service):
                                        f'add a {_SOLVED_TYPES_TEXT} physics', selected=_selected_physics(session))
     drivers = [name for name in solved
                if isinstance(runner.physics[name], PhysicsDriveSolver) and runner.physics[name].physics_drives]
+    windowed, window, response = around_resonance(values), None, None
     stage = _background_stage(
         session, background, solved, values, emit, control, service,
         ('frequency response', 'a frequency response study feeds no harmonic solution back into other physics'),
-        f"Frequency response study: {len(frequencies)} frequencies, {min(frequencies):.6g}-{max(frequencies):.6g} Hz; "
-        f"solved physics {', '.join(solved)}; background physics {', '.join(background) or 'none'}",
-        [_DRIVE_STAGE] * bool(drivers) + [_FREQUENCY_STAGE])
+        'Frequency response study: '
+        + (f"{values['n_frequencies']} frequencies around a resonance; " if windowed else
+           f'{len(frequencies)} frequencies, {min(frequencies):.6g}-{max(frequencies):.6g} Hz; ')
+        + f"solved physics {', '.join(solved)}; background physics {', '.join(background) or 'none'}",
+        [_WINDOW_STAGE] * windowed + [_DRIVE_STAGE] * bool(drivers) + [_FREQUENCY_STAGE])
     status, n_solved, frequency_sweep = stage.status, 0, None
     if status == 'completed':
         _solve_static_states(runner, solved, False, emit)   # loads are the drive: the initial stress alone
+        if windowed:   # about the static states of the drive
+            window, status = _resonance_window(session, solved, values, stage.stages.stage_emit(_WINDOW_STAGE), emit,
+                                               control, service)
+    if status == 'completed':
+        if windowed:
+            values = window.values(values)
+            frequencies = study_frequencies(values)
         if drivers:   # after the optics' background solve and the static states, before the records are reset
             status = _bind_physics_drives(session, drivers, stage.stages.stage_emit(_DRIVE_STAGE), emit, control,
                                           service)
@@ -61,6 +74,12 @@ def _run_frequency_response(session, values, emit, control, service):
             solver.reset_frequency_response()
         emit_stage = stage.stages.stage_emit(_FREQUENCY_STAGE)
         frequency_sweep = _plan_reduced_sweeps(solvers, frequencies, values, emit, emit_stage, runner)
+        if windowed:
+            if snapshots == 'all':   # else the sweep forms no fields to compare
+                response = ResponseCheck(window, solvers[window.record['physics']], emit)
+            else:
+                emit(LogEvent('info', 'whether the driven peak lies inside the window is checked only with a stored '
+                                      'snapshot of every frequency'))
         wall_start = run_clock()
         for index, frequency in enumerate(frequencies):
             if control.checkpoint_cancelled(service):
@@ -73,6 +92,8 @@ def _run_frequency_response(session, values, emit, control, service):
             for solver in solvers.values():
                 solver.solve_frequency_response(frequency)
             solver_warnings.check()
+            if response is not None:
+                response.sample(frequency)
             if snapshots == 'all':
                 stage.recorder.record(final=index == len(frequencies) - 1, label=label)
             stage.live.update()
@@ -85,6 +106,8 @@ def _run_frequency_response(session, values, emit, control, service):
                                       f'{len(frequencies)} about '
                                       f'{first_seconds + second_seconds * (len(frequencies) - 1):.3g} s'))
         emit_stage(_count_progress(runner, 1.0, n_solved, wall_start, f'{n_solved} frequencies solved', 'frequency'))
+        if response is not None and status == 'completed':
+            response.finish()
         if n_solved:   # A4 / R6: a fields-free last solve (snapshots last / none, or a cancel) is shown now
             for solver in solvers.values():
                 if isinstance(solver, ReducedSweepSolver):
@@ -94,7 +117,29 @@ def _run_frequency_response(session, values, emit, control, service):
     stage.live.update(final=True)
     return {'status': status, 'ticks': n_solved, 'tick_unit': 'frequency', 't_end': runner.t,
             'fixed_point': stage.fixed_point, 'response_frequencies': frequencies[:n_solved],
-            'frequency_sweep': frequency_sweep}
+            'frequency_sweep': frequency_sweep, **({'resonance_window': window.record} if window is not None else {})}
+
+
+def _resonance_window(session, solved, values, emit_stage, emit, control, service) -> tuple:
+    """(ResonanceWindow, status) around the resonance the settings name: one search of its physics before the drive."""
+    runner = session.runner
+    joined = {coupling.target for coupling in runner.couplings if getattr(coupling, 'joint_modes', False)}
+    able = [name for name in solved if isinstance(runner.physics[name], ResonanceWindowSolver) and name not in joined]
+    name = values['window_physics'] or (able[0] if len(able) == 1 else None)
+    if name not in able:
+        raise ValueError(f"window_physics '{values['window_physics'] or ''}': the frequency window needs one of the "
+                         f"solved physics that can give a resonance ({', '.join(able) or 'none here'})")
+    if control.checkpoint_cancelled(service):
+        return None, 'cancelled'
+    wall_start = run_clock()
+    emit_stage(_count_progress(runner, 0.0, 0, wall_start, f'{_physics_text(session, name)}: resonance search for the '
+                                                           'frequency window', 'search'))
+    solve, shapes, qualities = runner.physics[name].solve_window_resonances(values['window_modes'])
+    _log_eigen_solve(name, solve, emit)
+    window = open_window(session, values, name, solve, shapes, emit,
+                         lambda number: (qualities[number - 1], RESONANCE_SOURCE))
+    emit_stage(_count_progress(runner, 1.0, 1, wall_start, 'frequency window set', 'search'))
+    return window, 'completed'
 
 
 def _bind_physics_drives(session, drivers, emit_stage, emit, control, service) -> str:
@@ -163,7 +208,39 @@ def _validate_frequency_response(vctx, values):
     # scipy: the reductions need it even with a cuDSS factor
     issues = _scipy_issues(STUDY_NAME, 'host sparse factorisation') + _frequency_range_issues(values)
     issues.extend(_sweep_method_issues(vctx, values['sweep_method']))
+    if around_resonance(values):
+        issues.extend(_window_issues(vctx, values))
     return issues
+
+
+def _window_issues(vctx, values):
+    """window_issues with the solved physics that give a resonance on their mesh, and why the others do not."""
+    driven_with = {coupling.target: coupling.source for coupling in vctx.spec.couplings
+                   if coupling.enabled and _joins_modes(vctx, coupling)}
+    candidates, refused = {}, {}
+    for physics, physics_type in _study_solved_types(vctx, STUDY_NAME):
+        kind, grids = vctx.spec.mesh_of(physics).kind, physics_type.resonance_window_grids
+        if physics.name in driven_with:
+            refused[physics.name] = f"it is driven together with '{driven_with[physics.name]}'"
+        elif kind in grids:
+            candidates[physics.name] = physics
+        else:
+            refused[physics.name] = (f"{physics_type.label} gives this study no resonance"
+                                     + (f" on a mesh of kind '{kind}' (it does on {' and '.join(grids)})" if grids
+                                        else ''))
+    issues = window_issues(vctx, values, candidates, refused, values['window_modes'])
+    if values['parity_sectors']:
+        issues.append(Issue('error', ('study',), 'a window around a resonance does not go with parity_sectors: each '
+                                                 'sector has other resonances. Set the symmetry faces of one sector '
+                                                 'instead'))
+    return issues
+
+
+def _joins_modes(vctx, coupling) -> bool:
+    try:
+        return vctx.registry.coupling_type(coupling.type).joint_modes
+    except KeyError:   # reported at the coupling
+        return False
 
 
 def _sweep_method_issues(vctx, method):
@@ -181,12 +258,14 @@ def _sweep_method_issues(vctx, method):
 
 
 _PARAMS = (
+    range_param('frequencies of the sweep'),
     Param('frequency_start', 'float', 1e6, label='Start frequency', unit='Hz', min=0.0, min_exclusive=True,
-          help='Range used when frequencies is empty.',
+          visible_if=FIXED_ONLY, help='Range used when frequencies is empty.',
           tip='Lowest frequency of the sweep, in hertz.'),
     Param('frequency_stop', 'float', 2e6, label='Stop frequency', unit='Hz', min=0.0, min_exclusive=True,
-          help='Must exceed frequency_start (equal allowed with n_frequencies = 1).',
+          visible_if=FIXED_ONLY, help='Must exceed frequency_start (equal allowed with n_frequencies = 1).',
           tip="Highest frequency of the sweep, in hertz. Must be larger than 'Start frequency'."),
+    *window_params(6),
     Param('n_frequencies', 'int', 101, label='Number of frequencies', min=1,
           help='Both ends included, spaced as log_spacing selects (1 = the arithmetic or geometric mean). Each costs '
                'one complex factorisation per solved physics; resolve a resonance of quality factor Q at f0 with a '
@@ -312,7 +391,12 @@ _DESCRIPTION = (
     'solved physics apply once); couplings '
     'reading a solved physics: validation error; StudySpec.solved_physics restricts the solved physics. ticks = '
     'frequencies; summary response_frequencies (+ frequency_sweep with a reduced sweep). parity_sectors: membrane '
-    'symmetry / antisymmetry faces are mirror planes too.')
+    'symmetry / antisymmetry faces are mirror planes too. frequency_range resonance: solid_mechanics on triangles, '
+    'solid_mechanics_3d on tetrahedra, membrane and superfluid films (not on a solid driven with them) first search '
+    'their own resonances in the static state of the drive (solids and films: the default host eigenvalue solver) and '
+    'the frequencies are laid around the chosen one. That search counts material loss, PML and squeeze films, not '
+    'frequency-dependent moduli or a sound field or film on the solid; with snapshots all the run compares the driven '
+    'motion in the shape of the resonance and warns when its peak is not inside.')
 
 
 def _time_counts(values):

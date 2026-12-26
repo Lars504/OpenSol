@@ -205,6 +205,7 @@ class Session:
         self.build_seconds = float(build_seconds)
         self.warnings = list(warnings)
         self.warning_log = None             # study._WarningLog of the run_study that built it (None: built alone)
+        self.followed_modes = {}            # physics -> resonance a frequency window follows (resonance_window)
         self.run_finished = False           # the results are those of a finished run (study._run_built)
         self._renderers = {}
         self._access = None                 # this view's FieldAccess (the `access` property; display caches inside)
