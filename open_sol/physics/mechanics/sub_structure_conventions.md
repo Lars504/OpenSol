@@ -123,7 +123,8 @@ discretisations are in the module headers and are not repeated here.
 ## Eigenfrequency study (`modal.py`)
 - Every solver but the matrix-free `solver3d` builds its pencil in `_modal_pencil(lowest_target)` -> (ModalPencil,
   finish), which `solve_eigenfrequencies` and `modal.MultiShiftModes` share. A new pencil variant goes there once
-  (`finish`: piezo expansion, gas films).
+  (`finish`: piezo expansion, gas films) and passes `with_loads=self.modal_loads` on (False only in
+  `solve_window_resonances`: about the static state of the drive).
 - Modal and frequency-response operators are rebuilt in host float64 from the ElementStiffness
   (`_build_harmonic_operators`), never taken from the solve-precision device CSR: a 'single' linear node must not
   perturb the pencil.

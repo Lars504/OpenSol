@@ -164,5 +164,6 @@ AXISYMMETRIC_FILM = PhysicsType(
     solver_roles=SOLVER_ROLES,
     backends=('gpu', 'cpu'),
     grids=(TRIANGLE_MESH,),
+    resonance_window_grids=(TRIANGLE_MESH,),
     mesh_method=_mesh_method,
 )

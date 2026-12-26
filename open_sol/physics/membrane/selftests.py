@@ -12,7 +12,7 @@ from ...core.constants import C0, TRIANGLE_MESH
 from ...model.schema import EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, SelfTestCase, SelfTestVariant
 from ...model.selftest_helpers import cpu_defaults, float32_value, scaled_worst_result
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
-                           PhysicsSpec, SolverDefaultsSpec, StudySpec)
+                           ParameterSpec, PhysicsSpec, SolverDefaultsSpec, StudySpec, SweepSpec)
 
 _PHYSICS = 'membrane'
 _MEMBRANE_TYPE = 'membrane'   # = definition.MEMBRANE_TYPE_NAME (selftests never import the definition)
@@ -256,6 +256,8 @@ _STRING_PROBE = 'middle_probe'
 _STRING_RESPONSE_TOLERANCE = 1e-5      # relative to the largest |w|
 _STRING_FIT_TOLERANCE = 1e-2           # relative Q of the Lorentzian fit
 _STRING_EIGEN_TOLERANCE = 1e-6
+_STRING_TENSIONS = (1.0, 1.21)         # 'window': swept factors of the tension, f_1 grows with their square root
+_STRING_WINDOW = 10.0                  # width of its frequency window in linewidths
 
 
 def _string_first_frequency():
@@ -270,20 +272,27 @@ def _string_frequencies():
 def _string_spec(run):
     material = {**_FILM, 'loss_factor': _STRING_LOSS}
     features = [FeatureSpec('ends', 'clamped', ['x_lo', 'x_hi'])]
-    if run == 'response':
+    parameters = []
+    if run != 'modes':
         features += [FeatureSpec('load', 'pressure_load', ['all'], {'pressure': _STRING_PRESSURE}),
                      FeatureSpec(_STRING_PROBE, 'field_probe', ['middle'])]
         study = StudySpec(type=FREQUENCY_RESPONSE_STUDY, settings={'frequencies': _string_frequencies()})
         derived = [DerivedValueSpec('q_fit', 'w_abs*w_abs', [], 'lorentz_fit', source=f'{_PHYSICS}.{_STRING_PROBE}',
                                     fit='q')]
         settings = {}
+        if run == 'window':
+            material['tension'], derived = f'{_TENSION!r}*pull', []
+            parameters = [ParameterSpec('pull', '1')]
+            study = StudySpec(type=FREQUENCY_RESPONSE_STUDY, settings={
+                'frequency_range': 'resonance', 'window_linewidths': _STRING_WINDOW, 'window_modes': 2,
+                'n_frequencies': 21}, sweep=SweepSpec(parameter='pull', values=list(_STRING_TENSIONS)))
     else:
         features.append(FeatureSpec(_TABLE, 'resonance_table'))
         study = StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 1})
         derived = []
         settings = {'target_frequency': _string_first_frequency()}
     return ModelSpec(
-        title=f'Self-test: lossy 1D membrane string ({run})',
+        title=f'Self-test: lossy 1D membrane string ({run})', parameters=parameters,
         domain=DomainSpec(size_x=_STRING_LENGTH, size_y=None),
         geometry=[GeometrySpec('middle', 'point', {'x': 0.5 * _STRING_LENGTH, 'y': 0.0})],
         materials=[MaterialSpec('lossy_film', properties=material, selection=['all'])],
@@ -293,7 +302,7 @@ def _string_spec(run):
 
 
 def _string_specs():
-    return {'response': _string_spec('response'), 'modes': _string_spec('modes')}
+    return {run: _string_spec(run) for run in ('response', 'modes', 'window')}
 
 
 def _string_closed_form(frequencies):
@@ -319,7 +328,22 @@ def _check_string(results_by_name):
               'lorentz_q': abs(q_fit / (1.0 / _STRING_LOSS) - 1.0),
               'eigen_q': abs(eigen_q / exact_q - 1.0),
               'eigen_frequency': abs(eigen_frequency / expected_frequency - 1.0)}
-    tolerances = {'response': _STRING_RESPONSE_TOLERANCE, 'points': 0.5, 'lorentz_q': _STRING_FIT_TOLERANCE,
+    window = results_by_name['window'].summary()
+    records = window['sweep']['resonance_window']
+    for record, tension in zip(records, _STRING_TENSIONS, strict=True):   # f0 -+ n f0 / 2 Q of every value
+        centre = expected_frequency * math.sqrt(tension)
+        half = 0.5 * _STRING_WINDOW * centre / exact_q
+        for name, value in (('frequency', centre), ('frequency_start', centre - half),
+                            ('frequency_stop', centre + half)):
+            errors[f'window {name} {tension:g}'] = abs(record[name] - value) / centre
+        errors[f'window peak {tension:g}'] = abs(record['response_peak'] - centre) / centre
+    solved = window['response_frequencies']
+    errors['window solved'] = max(abs(solved[0] / records[-1]['frequency_start'] - 1.0),
+                                  abs(solved[-1] / records[-1]['frequency_stop'] - 1.0), abs(len(solved) - 21))
+    errors['window shape'] = abs(records[-1]['shape_share'] - 1.0)
+    tolerances = {**{name: _STRING_EIGEN_TOLERANCE for name in errors if name.startswith('window')},
+                  **{name: _STRING_WINDOW / 20.0 / exact_q for name in errors if name.startswith('window peak')},
+                  'response': _STRING_RESPONSE_TOLERANCE, 'points': 0.5, 'lorentz_q': _STRING_FIT_TOLERANCE,
                   'eigen_q': _STRING_EIGEN_TOLERANCE, 'eigen_frequency': _STRING_EIGEN_TOLERANCE}
     return scaled_worst_result(errors, tolerances, q_fit=q_fit, eigen_q=eigen_q, exact_q=exact_q,
                                eigen_frequency=eigen_frequency, expected_frequency=expected_frequency,
@@ -843,7 +867,10 @@ MEMBRANE_SELFTEST_CASES = (
         f'{_STRING_POINTS} frequencies around f_1 against p / (rho_s omega^2) (1 / cos(k L / 2) - 1), k = omega '
         f'sqrt(rho_s / (T (1 + j eta))) ({_STRING_RESPONSE_TOLERANCE:g} of the peak), a lorentz_fit of |w|^2 against Q '
         f'= 1 / eta ({_STRING_FIT_TOLERANCE:g}: line shape and background), and the eigenfrequency resonance (complex '
-        f'pencil) against Q = Re s / (2 Im s), s = sqrt(1 + j eta), and f_1 Re s ({_STRING_EIGEN_TOLERANCE:g}).',
+        f'pencil) against Q = Re s / (2 Im s), s = sqrt(1 + j eta), and f_1 Re s ({_STRING_EIGEN_TOLERANCE:g}). '
+        'Third run: a sweep of the tension with frequency_range resonance, whose window has to move with f_1: centre '
+        f'and ends f_1 (1 -+ {_STRING_WINDOW:g} / 2 Q) ({_STRING_EIGEN_TOLERANCE:g} of f_1), the driven peak on the '
+        'step nearest f_1.',
         _string_specs, _check_string),
     SelfTestCase(
         'membrane_guide_evanescent', 'Membrane: evanescent decay below cut-off (P2 triangles)',

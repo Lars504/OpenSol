@@ -932,6 +932,7 @@ class MultiShiftModes:
     _modal_pencil(lowest_target) -> (ModalPencil, finish(ModalSolve) -> ModalSolve), kept as eigen_solve; the solver
     gives _label() (its error label) and piezoelectric."""
 
+    modal_loads = True      # the static state of a modal pencil holds the loads (False: as that of a driven response)
     piezoelectric = False   # the solver's own flag: a piezoelectric pencil refuses 'band'
 
     def _label(self) -> str:

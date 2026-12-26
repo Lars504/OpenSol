@@ -539,6 +539,24 @@ class MembraneBase(PhysicsSolver):
         self._publish()
 
     # --- frequency_response study hooks -------------------------------------------
+    def solve_window_resonances(self, n_resonances):
+        """ResonanceWindowSolver hook: solve_eigenfrequencies with the shapes, the resonance table left empty."""
+        solve = self.solve_eigenfrequencies(n_resonances)
+        shapes = [self.mode_shape(resonance) for resonance in solve.resonances]
+        self.eigen_solve = None
+        return solve, shapes, [resonance.q_factor for resonance in solve.resonances]
+
+    def mode_shape(self, resonance):
+        """ModeShapeSolver hook: w at its dof points, the diagonal of the mass (0 on held dofs)."""
+        dofs = self._displacement_dofs()
+        weights = np.zeros(self._n_full())
+        weights[self.system.global_ids[self.system.pencil.free]] = np.abs(self.system.pencil.part('mass').diagonal())
+        return self._dof_points()[dofs], np.asarray(resonance.field)[dofs][:, None], weights[dofs]
+
+    def response_shape(self):
+        """ResonanceWindowSolver hook: the complex w of the shown response."""
+        return np.asarray(self.values)[self._displacement_dofs()][:, None]
+
     def reset_frequency_response(self):
         """Forget the probe / port records, the PML reference and any reduced model of an earlier frequency_response run."""
         self._response_reference = None
@@ -1049,6 +1067,10 @@ class MembraneBase(PhysicsSolver):
     def _displacement_dofs(self):
         """Index of the full-numbering dofs that are displacements (every one; Hermite lines: the w dofs)."""
         return slice(None)
+
+    def _dof_points(self) -> np.ndarray:
+        """(n_full, d) positions [m] of the full numbering."""
+        raise NotImplementedError
 
     def _probe_row(self, probe):
         """(1, n_full) sparse row giving the probe's w from physical full-numbering values (time domain)."""

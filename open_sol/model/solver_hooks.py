@@ -51,6 +51,24 @@ class EigenfrequencySolver(Protocol):
 
 
 @runtime_checkable
+class ModeShapeSolver(Protocol):
+    """Optional on an EigenfrequencySolver: mode_shape(resonance) -> (points (n, d) [m], values (n, c), weights
+    (n,) >= 0) of a resonance of its last eigen solve; the weights (diagonal of the mass) make different modes
+    nearly orthogonal (model.resonance_window recognises a mode by it)."""
+    def mode_shape(self, resonance): ...
+
+
+@runtime_checkable
+class ResonanceWindowSolver(ModeShapeSolver, Protocol):
+    """frequency_response on the grids of PhysicsType.resonance_window_grids: solve_window_resonances(n) -> (EigenSolve,
+    [mode_shape of each], [Q of each, inf: no loss]) about the static state of the drive, before
+    reset_frequency_response, nothing of it kept; response_shape() -> the complex (n, c)
+    values, as of mode_shape, of the shown driven response."""
+    def solve_window_resonances(self, n_resonances): ...
+    def response_shape(self): ...
+
+
+@runtime_checkable
 class EigenProgressSolver(Protocol):
     """Optional on an EigenfrequencySolver whose solve can take minutes: progress(fraction, text) is called during
     solve_eigenfrequencies and raises to cancel it; None: nobody listens."""

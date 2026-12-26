@@ -439,7 +439,7 @@ class PiezoSolidFEMPhysics(SolidMechanicsFEMPhysics):
                              'frequency is 0, where K - 0 M is singular: set the target > 0 or add supports')
         piezo = self._piezo_system
         self.modal_mass = self._coupled_mass(system.mass(self._solid_density('an eigenfrequency study')))
-        piezo.set_pencil(self._pencil_operator(with_loads=True))
+        piezo.set_pencil(self._pencil_operator(with_loads=self.modal_loads))
         prolongation = shell = None
         if self._bloch_ties is not None:
             prolongation = bloch_prolongation(*self._bloch_ties, piezo.free)[1]

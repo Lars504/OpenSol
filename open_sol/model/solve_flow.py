@@ -55,12 +55,12 @@ from ..core.constants import TENSOR_MESH
 from ..core.memory_estimate import EIGEN_SOLVE_PHASE, SELECT_RESONANCE_PHASE, SOLVER_ITEM_PREFIX, solver_item
 from ..solvers.roles import BACKENDS, GRID_KINDS, PRECISIONS, SOLVER_ROLES, resolved_precision
 from .builder import CHECK_MESHING_STAGE
-from .definition_helpers import MODAL_NONLINEARITY_FEATURES, PHYSICS_DRIVE_FEATURES
+from .definition_helpers import MODAL_NONLINEARITY_FEATURES, PHYSICS_DRIVE_FEATURES, around_resonance
 from .schema import (EIGENFREQUENCY_STUDY, ELECTROSTATIC_PULL_IN_STUDY, FREQUENCY_DOMAIN_STUDY,
                      FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY, LOAD_PATH_STUDY,
                      MESH_PARAMS, MODE_ANALYSIS_STUDY, NONLINEAR_STUDY, OPTIMIZATION_STUDY, OPTOMECHANICS_STUDY,
-                     OPTOMECHANICAL_STUDIES, PERIODIC_STEADY_STATE_STUDY, QUANTUM_NOISE_STUDY, STATIONARY_STUDY,
-                     THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY, known_physics,
+                     OPTOMECHANICAL_STUDIES, PERIODIC_STEADY_STATE_STUDY, PORT_SWEEP_STUDY, QUANTUM_NOISE_STUDY,
+                     STATIONARY_STUDY, THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY, known_physics,
                      resolved_solvers, solver_backend, solver_grid)
 from .time_estimate import BUILD_OWNER_PREFIX, estimation_runs, parameter_study_runs, study_counts
 
@@ -1915,6 +1915,13 @@ def _study_steps(spec, study_type, counts, run_time, registry):
             ('Wavelength loop', f'{points} wavelengths' if points else '',
              'For each wavelength every time-harmonic physics solves in order and one snapshot '
              "'lambda = <nm> nm' is kept; the last wavelength stays loaded.", [], ('solve',))]
+    if name == PORT_SWEEP_STUDY:
+        return background + [
+            ('Port excitations', 'one pulse per port and mode',
+             'The modes of every port are found once. Then each port mode in turn sends one short light pulse into the '
+             'device, from zero fields, and time steps follow it until the energy left in the model has decayed or the '
+             'longest pulse time is reached. The waves that arrive at all ports during one pulse give one column of '
+             'the S matrix. One snapshot is kept, after the last pulse.', [], _SOLVED_JOBS)]
     if name == MODE_ANALYSIS_STUDY:
         return background + [('Mode solve', '', 'Every mode physics finds its modes, then one snapshot per mode '
                                                 "('mode k: n_eff = ...').", [], _SOLVED_JOBS)]
@@ -1973,7 +1980,11 @@ def _study_steps(spec, study_type, counts, run_time, registry):
         settings = spec.study.settings if isinstance(spec.study.settings, dict) else {}
         kept = {'all': 'one snapshot per frequency', 'last': 'a snapshot of the last frequency only',
                 'none': 'no snapshot'}.get(settings.get('snapshots', 'all'), 'snapshots as the study setting chooses')
-        return background + drives + [('Frequency loop', f'{points} frequencies' if points else '',
+        search = ([('Resonance for the window', f"{settings.get('window_modes', 6)} resonances",
+                    'One search finds the resonances of the physics the frequency window follows, by the shift-invert '
+                    'eigenvalue solver; the range of the frequency loop is laid around the chosen one.', [], ())]
+                  if around_resonance(settings) else [])
+        return background + search + drives + [('Frequency loop', f'{points} frequencies' if points else '',
                               'One driven solve per frequency (or a faster reduced or modal sweep where chosen); '
                               f'{kept}.', [], _SOLVED_JOBS)]
     if name == OPTIMIZATION_STUDY:

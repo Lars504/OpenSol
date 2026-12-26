@@ -2683,6 +2683,7 @@ MEMBRANE = PhysicsType(
     backends=('gpu', 'cpu'),   # host scipy solves either way; state arrays on the Domain's xp
     grids=_GRIDS,
     mesh_method=_mesh_method,
+    resonance_window_grids=_GRIDS,
     frequency_sweep_methods=('direct', 'adaptive', 'modal'),
     eigen_searches=('nearest', 'targets', 'band'),
 )

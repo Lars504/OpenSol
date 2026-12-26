@@ -919,6 +919,8 @@ def frequency_text(context) -> str:
     if not values:
         return ''
     frequencies = study_frequencies(values, ascending=True)
+    if not frequencies:
+        return f"at {int(values['n_frequencies'])} frequencies around a resonance, which is found first"
     if len(frequencies) == 1:
         return f'at {hertz_text(frequencies[0])}'
     return f'at {len(frequencies)} frequencies from {hertz_text(frequencies[0])} to {hertz_text(frequencies[-1])}'

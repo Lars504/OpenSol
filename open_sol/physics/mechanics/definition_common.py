@@ -1056,7 +1056,7 @@ def shown_state_count(context) -> int:
     if study == LINEAR_BUCKLING_STUDY:
         return int(values.get('n_modes') or 1)
     if study == FREQUENCY_RESPONSE_STUDY and values and values.get('snapshots', 'all') == 'all':
-        return len(study_frequencies(values))
+        return len(study_frequencies(values)) or int(values['n_frequencies'])
     if study == TIME_DEPENDENT_STUDY and values:
         interval = float(values.get('output_interval') or 0.0)
         return (int(math.ceil(float(values.get('duration') or 0.0) / interval)) + 1 if interval > 0.0

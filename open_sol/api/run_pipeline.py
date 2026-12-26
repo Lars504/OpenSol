@@ -36,10 +36,11 @@ _LIVE_RESULTS_WARNING_PATTERN = r'\d+ earlier Results still hold a GPU session' 
 # eigenfrequency / optomechanics, nonlinear_frequency_domain, frequency_response, a reduced frequency_domain sweep;
 # convergence: StudySpec.adaptation,
 # also written as convergence.json; estimation: StudySpec.estimation; quantum: quantum_noise, with noise_frequencies;
-# parameter_study: StudySpec.parameter_study, its runs also as parameter_study.csv)
+# resonance_window: a frequency window around a resonance; parameter_study: StudySpec.parameter_study, its
+# runs also as parameter_study.csv)
 _STUDY_SUMMARY_KEYS = ('optimization', 'noise_frequencies', 'n_modes', 'n_resonances', 'n_channels', 'nonlinear_solve',
                        'feedback', 'response_frequencies', 'frequency_sweep', 'convergence', 'estimation',
-                       'wavelength_sweep', 'iteration_history', 'quantum', 'parameter_study')
+                       'wavelength_sweep', 'iteration_history', 'quantum', 'parameter_study', 'resonance_window')
 
 
 class RunError(Exception):
@@ -880,6 +881,7 @@ def _sweep_record(sweep, curve_errors, collector):
                        for entry in sweep['failed']],
             'converged': list(sweep['converged']),
             'derived_series': list(sweep.get('derived_series') or []), **kept_record,
+            **({'resonance_window': list(sweep['resonance_window'])} if 'resonance_window' in sweep else {}),
             **({'builds': int(sweep['builds'])} if 'builds' in sweep else {}),
             **({'sector_derived': [{name: list(values) for name, values in per_value.items()}
                                    for per_value in sweep['sector_derived']]} if 'sector_derived' in sweep else {})}

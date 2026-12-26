@@ -503,6 +503,9 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         """FEMSolidCommon hook: (n, 3) points of the active (solid) dofs of the full map."""
         return self.system.full.dof_points()[self.system.active]
 
+    def _mode_points(self):
+        return self.system.full.dof_points()
+
     def _duffing_depth(self) -> tuple:
         """FEMSolidCommon hook: whole bodies (1, not per m of depth)."""
         return 1.0, False
@@ -1107,7 +1110,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
                                         bloch_text=bloch_text, rigid_motions=system.n_rigid_motions,
                                         **self._piezo_shell())
             return pencil, lambda solve: self._evaluated_films(piezo.expanded(solve))
-        stiffness = self._pencil_stiffness(with_loads=True)
+        stiffness = self._pencil_stiffness(with_loads=self.modal_loads)
         loss = self._stiffness_loss()   # eta K of the elastic stiffness only (K_sigma carries no loss)
         prolongation = (system.prolongation if bloch is None   # rigid connectors, else None
                         else bloch_prolongation(*bloch.vector_masters(), system.free)[1])

@@ -420,6 +420,9 @@ class PhysicsType:
     # frequency_response sweep_method values the type's solver serves ('adaptive' / 'modal': solver_hooks
     # ReducedSweepSolver); the study's validate refuses the others
     frequency_sweep_methods: tuple = ('direct',)
+    # MESH_KINDS on which the solver gives a frequency_response a resonance to lay its window around (solver_hooks
+    # ResonanceWindowSolver; model.resonance_window); () = none
+    resonance_window_grids: tuple = ()
     # frequency_domain sweep_method values the type's solver serves ('reduced': solver_hooks ReducedWavelengthSolver);
     # the study's validate refuses the others
     wavelength_sweep_methods: tuple = ('direct',)

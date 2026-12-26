@@ -861,6 +861,7 @@ def _coupling_type(registry, name):
 def _physics_part(spec, parameters, registry, physics_spec, mesh, memory_parts, backend, study, coupled, fixed_point,
                   ordering_kept=False, plain_roles=frozenset(), continues_previous=False, live_parameters=frozenset()):
     """(TimeEstimate labelled "physics '<name>'", every) of one physics; a missing or failing recipe -> not estimated."""
+    from .resonance_window import window_time   # it imports the study module, which imports this one
     label = f"physics '{physics_spec.name}'"
     try:
         physics_type = registry.physics_type(physics_spec.type)
@@ -874,7 +875,9 @@ def _physics_part(spec, parameters, registry, physics_spec, mesh, memory_parts, 
         context = TimeContext(spec, physics_spec, parameters, registry, solvers, mesh,
                               memory_parts.get(physics_spec.name), backend, study, coupled, fixed_point, ordering_kept,
                               continues_previous, frozenset(live_parameters))
-        part = physics_type.time_estimate(settings, mesh, context).labelled(label)
+        part = physics_type.time_estimate(settings, mesh, context)
+        search = window_time(context, lambda other: physics_type.time_estimate(settings, mesh, other))
+        part = (part if search is None else combine((part, search))).labelled(label)
     except Exception as exc:   # a recipe bug: never stops validation nor costs the other physics' estimates
         return TimeEstimate(not_estimated=(f'{label} (recipe failed: {exc})',)), 1
     every = physics_spec.every if isinstance(physics_spec.every, int) and physics_spec.every > 0 else 1

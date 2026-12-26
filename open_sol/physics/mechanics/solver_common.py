@@ -12,6 +12,7 @@ from ...core.constants import DTYPE
 from ...core.error_indicators import compliance, face_jump_indicator
 from ...core.model_check import model_check_of
 from ...core.solver_base import PhysicsSolver, quasi_static_step
+from ...fem.elasticity import GUIDED_COMPONENTS
 from ...fem.reduced_outputs import field_policy
 from ...solvers.pcg import SOLVER_DTYPE_NAMES, PCGSolver
 from .buckling_loads import SplitLoads
@@ -26,6 +27,7 @@ from .safety import UTILISATION, element_utilisation, require_solution
 from .solid_design import SolidDesign
 from .stress_measures import STRESS_COMPONENTS_2D, STRESS_MEASURES_2D, plane_measure
 from .tangent_update import newton_proposer
+from .thermoelastic import gas_inverses
 from .viscoelastic import DISPLACEMENT, MIXED, element_moduli, group_indices, harmonic_parts, parameter_groups
 
 MATERIAL_STATE_ARRAYS = ('youngs_modulus', 'poisson_ratio')
@@ -828,6 +830,33 @@ class FEMSolidCommon(SplitLoads, LinearSurfaceTerms, GasFilmSolver, SolidDesign,
         return last, record
 
     # --- frequency_response study hooks (both kinds) ---------------------------
+    def solve_window_resonances(self, n_resonances):
+        """ResonanceWindowSolver hook: solve_eigenfrequencies about the static state without the loads; Q with the
+        damping of the squeeze films (thermoelastic.gas_inverses)."""
+        self.modal_loads = False
+        try:
+            solve = self.solve_eigenfrequencies(n_resonances)
+            losses = [1.0 / resonance.q_factor + gas for resonance, gas in
+                      zip(solve.resonances, gas_inverses(self, len(solve.resonances)))]
+            return (solve, [self.mode_shape(resonance) for resonance in solve.resonances],
+                    [1.0 / loss if loss else math.inf for loss in losses])
+        finally:
+            self.modal_loads, self.eigen_solve, self.modal_mass = True, None, None
+            for film in self.squeeze_films:
+                film.rows = None
+
+    def mode_shape(self, resonance):
+        """ModeShapeSolver hook: displacements at the dof points, the diagonal of the mass."""
+        points = self._mode_points()
+        components = GUIDED_COMPONENTS if getattr(self, 'guided', False) else self.system.components
+        count = components * len(points)   # piezoelectric: the potential follows
+        return (points, np.asarray(resonance.displacement).reshape(-1)[:count].reshape(-1, components),
+                np.abs(self.modal_mass.diagonal()[:count:components]))
+
+    def response_shape(self):
+        """ResonanceWindowSolver hook: the complex displacement of the shown response."""
+        return self._complex_displacement
+
     def reset_frequency_response(self):
         """Forget the FrequencyPoints, frequency probe and support reaction records of an earlier frequency_response run
         (the study calls it first), the plan and field policy and the kept systems' reduced models
@@ -897,6 +926,7 @@ class FEMSolidCommon(SplitLoads, LinearSurfaceTerms, GasFilmSolver, SolidDesign,
     # _harmonic_inputs() -> (load, operators), _harmonic_solve(omega, load, operators, fields=True) -> (x, A x),
     # _current_harmonic(), _plan_reduced(omegas, method, load, operators, reduced), _clear_harmonic_plans(),
     # _show_frequency_response(solution, omega), _solid_dof_points() -> (n, d) points of the solid's dofs,
+    # _mode_points() -> (n, d) points of every dof a MechanicalResonance.displacement holds,
     # _duffing_depth() -> (planar depth factor, per m of depth)
     def _refuse_frequency_moduli(self) -> None:
         """Hook: ValueError where the formulation is not linear in the moduli (triangles: plane stress)."""

@@ -2721,6 +2721,7 @@ SOLID_MECHANICS_3D = PhysicsType(
     solver_roles={'linear': CG_ELASTIC_3D_LINEAR_ROLE,
                   'eigen': eigen_role(MODAL_STUDIES + BUCKLING_STUDIES, mixed_factorization=True,
                                       auto_factorizations={TETRAHEDRON_MESH: 'cudss'}, block_eigen=True)},
+    resonance_window_grids=(TETRAHEDRON_MESH,),   # solver_common.FEMSolidCommon.solve_window_resonances
     frequency_sweep_methods=('direct', 'adaptive', 'modal'),   # tetrahedra: frequency_response.HarmonicSystem
     backends=('gpu', 'cpu'),   # cpu: numpy twins of the kernels3d RawKernels (Gauss points), numba product
     create=with_constant_settings(with_interface_layers(_create_solid_3d)),

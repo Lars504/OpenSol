@@ -513,6 +513,11 @@ Masks and paint order:
   solver's records, never in snapshots.
 - `publish_frequency_response()` runs after every sweep with a solved frequency, also after a cancel, before the 'last'
   snapshot.
+- Window around a resonance (`resonance_window`, `frequency_range` 'resonance'; also quantum_noise): the range is
+  unknown before the run, `study_frequencies` gives [] and `study_frequency_band` None. A check that needs frequencies
+  skips it. A type joins by the `ResonanceWindowSolver` hooks and `PhysicsType.resonance_window_grids`; its search must
+  use the static state of the drive and leave no resonance behind. `followed_modes` (one dict per run_study, handed to
+  every session) keeps the followed shape from sweep value to sweep value.
 - Physics drives (`PhysicsDriveSolver`): bound after the background stage and the static states, before
   `reset_frequency_response`. The hook leaves the background physics as it is, since snapshots and results read it
   later: extra solves go through `solve_moved_beam`. A new drive feature joins

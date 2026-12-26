@@ -87,11 +87,13 @@ def geiger_method_step(physics_spec, labels, work) -> MethodStep:
         'falls to the solution. The dark counts are the pairs generated without light times this probability.' + ramp,
         role='linear', terms=('newton',), creates=tuple(labels), work=tuple(work),
         equation=(r'\sum_{j} h^{n}_{ij} \left( P_{n,j} - P_{n,i} \right) - r_{n,i} P_{n,i} + \sum_{j} g^{n}_{ij} '
-                  r'\overline{\left( 1 - P_{n} \right) S} &= 0 \\ S &= P_{n} + P_{p} - P_{n} P_{p} \\ '
+                  r'\frac{Q_{i} + Q_{j}}{2} &= 0 \\ Q &= \left( 1 - P_{n} \right) S, \quad '
+                  r'S = P_{n} + P_{p} - P_{n} P_{p} \\ '
                   r'R_{\text{dark}} &= \int G_{\text{thermal}} \, S \, dV'),
         symbols=(('P_{n}, P_{p}', 'chance that one electron / one hole starts a lasting avalanche (holes: the same '
                                   'equation with their rates)'),
                  ('S', 'the same for an electron-hole pair'),
+                 ('Q', 'chance that a new pair starts it and the electron that made the pair does not'),
                  (r'h^{n}_{ij}', 'electrons that cross from cell i to its neighbour j per second and electron density'),
                  (r'g^{n}_{ij}', 'pairs an electron creates on that step, from the ionisation coefficient'),
                  (r'r_{n,i}', 'loss by recombination'),

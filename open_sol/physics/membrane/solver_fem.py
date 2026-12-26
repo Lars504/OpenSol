@@ -855,6 +855,9 @@ class MembraneFEMPhysics(MembraneBase):
         self._discard_system()
 
     # --- time domain hooks (solver_common) ----------------------------------------------------
+    def _dof_points(self) -> np.ndarray:
+        return self.full_dofs.dof_points()
+
     def _probe_row(self, probe):
         import scipy.sparse
         return scipy.sparse.csr_matrix(([1.0], ([0], [int(probe.location)])), shape=(1, self._n_full()))

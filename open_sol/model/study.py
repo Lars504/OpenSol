@@ -30,7 +30,7 @@ from ..solvers.roles import resolved_precision
 from .analytic import derived_references, is_segment_3d, line_endpoints
 from .builder import build as build_model, external_memory_record, run_memory_record
 from .meshing import element_meshes_kept
-from .definition_helpers import SNAPSHOT_BYTE_LIMIT, SNAPSHOT_PIXELS, wavelength_range_issues
+from .definition_helpers import SNAPSHOT_BYTE_LIMIT, SNAPSHOT_PIXELS, around_resonance, wavelength_range_issues
 from .expressions import evaluate_parameters, evaluate_scalar
 from .schema import (FREQUENCY_DOMAIN_STUDY, MODE_ANALYSIS_STUDY, RESULT_KINDS, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
                      Issue, Param, StudyType, get_registry, known_physics, node_label, resolve_values)
@@ -307,12 +307,13 @@ def run_study(spec, emit, control, build=None, service=None, on_session=None):
     build_seconds_total = 0.0   # every build of the study (sweep values, refinement levels, parity sectors)
     build_stage_seconds_total = {}   # build ledger stage -> wall seconds summed over every build
     builds = 0
+    followed_modes = {}   # physics -> the resonance a frequency window followed in the runs so far (resonance_window)
 
     def track_session(session):
         nonlocal latest_session, build_seconds_total, builds
         latest_session = session
         if session is not None:
-            session.warning_log = warning_log
+            session.warning_log, session.followed_modes = warning_log, followed_modes
             build_seconds_total += session.build_seconds
             builds += 1
             for owner, seconds in (session.build_memory or {}).get('seconds', ()):
@@ -624,6 +625,8 @@ class _SweepTable:
         self.kept_fields = _KeptSweepFields(emit) if spec.study.sweep.keep_fields else None
         if self.kept_fields is not None:
             self.table['snapshots'] = []   # per value: its host Snapshots ([] for a failed value)
+        if around_resonance(spec.study.settings or {}):
+            self.table['resonance_window'] = []   # per value: its summary record, None for a failed value
         self.last_summary = None    # summary of the last computed value
         self.last_index = None      # its sweep value index
         self.last_live = False      # the last processed value was computed (its session is the live one)
@@ -660,6 +663,8 @@ class _SweepTable:
                             {} if summary is None else summary['derived'])
         table['results'].append({} if results is None else results)
         table['derived_series'].append(None if summary is None else summary.get('derived_series'))
+        if 'resonance_window' in table:
+            table['resonance_window'].append(None if summary is None else summary.get('resonance_window'))
         for name, entry in columns.items():
             table[name].append(entry)
         if self.kept_fields is not None:
@@ -2260,8 +2265,9 @@ def _study_solved_types(vctx, study_name):
 
 
 def _frequency_range_issues(values) -> list:
-    """[error] for a frequency range that does not increase (more than one frequency, no explicit list)."""
-    if values['frequencies'] or values['frequency_stop'] > values['frequency_start'] or values['n_frequencies'] <= 1:
+    """[error] for a frequency range that does not increase (more than one frequency, no explicit list or window)."""
+    if (around_resonance(values) or values['frequencies'] or values['frequency_stop'] > values['frequency_start']
+            or values['n_frequencies'] <= 1):
         return []
     return [Issue('error', ('study',), f"frequency_stop {values['frequency_stop']:.6g} Hz must exceed frequency_start "
                                        f"{values['frequency_start']:.6g} Hz")]
@@ -2462,6 +2468,7 @@ def _selftest_cases():
     from .selftests_progress import PROGRESS_SELFTEST_CASES   # run_clock: progress across a pause
     from .selftests_run_compare import RUN_COMPARE_SELFTEST_CASES   # app_state.run_compare (browser Compare runs)
     from .selftests_quantum_noise import QUANTUM_NOISE_SELFTEST_CASES   # the quantum_noise study skeleton
+    from .selftests_resonance_window import RESONANCE_WINDOW_SELFTEST_CASES   # frequency_range 'resonance' (no run)
     from .selftests_rcwa import RCWA_SELFTEST_CASES   # the rcwa package (no model run)
     from .selftests_snapshot_solutions import SNAPSHOT_SOLUTION_SELFTEST_CASES   # GUI snapshot solutions
     from .selftests_solve_flow_teaching import SOLVE_FLOW_TEACHING_SELFTEST_CASES   # solve flow equations / pictures
@@ -2482,7 +2489,7 @@ def _selftest_cases():
             *PROGRESS_SELFTEST_CASES, *CANVAS_VIEW_SELFTEST_CASES, *SOLVE_FLOW_TEACHING_SELFTEST_CASES,
             *RUN_COMPARE_SELFTEST_CASES, *LITHOGRAPHY_SELFTEST_CASES, *FAB_LAYOUT_SELFTEST_CASES,
             *LAYOUT_IMPORT_SELFTEST_CASES, *LAYOUT_RULES_SELFTEST_CASES,
-            *QUANTUM_NOISE_SELFTEST_CASES, *APP_SELFTEST_CASES,
+            *QUANTUM_NOISE_SELFTEST_CASES, *RESONANCE_WINDOW_SELFTEST_CASES, *APP_SELFTEST_CASES,
             *RCWA_SELFTEST_CASES)
 
 

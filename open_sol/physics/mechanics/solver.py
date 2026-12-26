@@ -670,6 +670,18 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
                 'mass': self.modal_mass, 'axial_wavenumber': self.axial_wavenumber if self.guided else None,
                 **(self._piezo_system.displacement_block(self.modal_mass) if self.piezoelectric else {})}
 
+    def mode_shape(self, resonance):
+        """ModeShapeSolver hook: displacements at the grid nodes, the diagonal of the mass."""
+        x_edges, y_edges = self.domain.cell_edges()
+        window_x, window_y = self.system.window
+        points = np.stack(np.meshgrid(x_edges[window_x.start:window_x.stop + 1],
+                                      y_edges[window_y.start:window_y.stop + 1], indexing='ij'), axis=-1).reshape(-1, 2)
+        values = np.asarray(resonance.displacement).reshape(len(points), -1)
+        components = values.shape[1]
+        if self.piezoelectric:   # the potential is no motion
+            values = values[:, :DISPLACEMENT_COMPONENTS]
+        return points, values, np.abs(self.modal_mass.diagonal()[::components])
+
     def mode_weights(self, number, weighting):
         """MechanicalBathSolver hook: (points (n, 2) [m], weights (n,)) of vibration mode `number` on the solid cells
         (bath.tensor_mode_weights; guided and piezoelectric modes refused)."""

@@ -1048,7 +1048,7 @@ def resolution_issues(vctx, physics_spec, values, path, order_m=0) -> list:
     frequency = float(values['target_frequency']) if vctx.study_type in EIGEN_STUDIES else 0.0
     if vctx.study_type == FREQUENCY_RESPONSE_STUDY and study:
         try:
-            frequency = max(study_frequencies(study))
+            frequency = max(study_frequencies(study), default=float(values['target_frequency']))
         except ValueError:                     # reported by the study
             return []
     if frequency > 0.0:
