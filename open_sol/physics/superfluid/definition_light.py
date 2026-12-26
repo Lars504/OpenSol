@@ -245,7 +245,7 @@ FLAT_FEATURES = (
                   tip='Size of the hole in the middle of a vortex, about an atom wide.'),
             Param('largest_number', 'int', 40, label='Traps listed', min=1, max=1000,
                   help='The deepest ones are kept, a ring counts as one; a note says when more were found. Each '
-                       'costs some 40 flow solves, a ring some 200.',
+                       'costs some 70 flow solves, a ring some 200.',
                   tip='How many traps to list, deepest first.')),
         summary='Finds the places where the film holds a vortex, for example just inside a bright ring of light: how '
                 'deep each trap is, and how long heat leaves a vortex in it.',
@@ -257,7 +257,9 @@ FLAT_FEATURES = (
                     'coupled heat physics, else that of the film), depth = W at the lowest pass that leads to a trap '
                     'as deep or to an edge - W at the minimum, over k_B T, way_out (what lies behind) and place of '
                     'that pass. Hollows below about 1 k_B T count as part of a deeper trap. orbit_frequency of small '
-                    'circles, against the sense of the vortex (empty for a ring); escape_speed: superflow past the '
+                    'circles, against the sense of the vortex (empty for a ring), the limit that the turns of a '
+                    'vortex_motion near as they shrink: wide ones are slower. A note names traps too narrow for the '
+                    'mesh to give it to 3 %; escape_speed: superflow past the '
                     'place that carries the vortex over the pass when it rises slowly (a sudden one with little friction needs less, about '
                     '0.7 of it); settling_time of the orbits, for a ring onto its bottom; time_held: mean time until heat '
                     'lifts the vortex out of the trap, a ring trap as a whole wherever it was on it, '
@@ -279,7 +281,7 @@ FLAT_FEATURES = (
                     'push of light on a film), no measurement is known. The times are orders of magnitude: an error of '
                     '1 k_B T in the depth is a factor of 3, and the temperature counts as much. Traps alike by '
                     'symmetry show the error of the mesh: with 2 to 3 element edges from minimum to pass about 1 % in '
-                    'depth, 10 % in orbit_frequency and time_held, 30 % in held_at_least, which counts passes whose '
+                    'depth, 5 % in orbit_frequency and time_held, 30 % in held_at_least, which counts passes whose '
                     'heights differ by that error.',
         apply=_apply_traps, result=_traps_result, grids=_GRIDS),
 )

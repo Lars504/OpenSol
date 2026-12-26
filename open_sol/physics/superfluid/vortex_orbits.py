@@ -34,6 +34,7 @@ STIFFEST = 2.0, 2.5                            # largest degree: first + second 
 TRY_AGAIN = 0.5                                # x the turn that found no StillFlow
 UNRESOLVED = 1.0                               # [rad] turn of the velocity in one step: the orbit is as small as the
 #                                                tolerance of the steps, the vortex rests in the trap
+SETTLING_TURNS, ALIKE = 4, 0.03                # turns behind a settling time: one pair of small ones misses it by 4 %
 STEADY = 1e-3                                  # shrinking of the orbit per turn that is told as settling
 PAUSE = 2.0                                    # x the last turn: a longer time without a turn ends the hold
 MOST_SAMPLES = 4000                            # of a vortex_motion feature
@@ -67,10 +68,13 @@ class Hold:
 
     @property
     def settling_time(self) -> float | None:
-        """[s] in which the radius falls to 1 / e, from the last two turns; None: it does not fall."""
+        """[s] in which the radius falls to 1 / e, from the last SETTLING_TURNS as quick as the last one within
+        ALIKE, two at least; None: it does not fall."""
         if len(self.turns) < 2:
             return None
-        (*_, before, wide), (*_, after, narrow) = self.turns[-2:]
+        last = self.turns[-SETTLING_TURNS:]
+        first = next((turn for turn in last[:-2] if abs((turn[1] - turn[0]) / self.period - 1.0) < ALIKE), last[-2])
+        (*_, before, wide), (*_, after, narrow) = first, last[-1]
         rate = math.log(wide / narrow) / (after - before) if narrow > 0.0 and wide > 0.0 else 0.0
         return float(1.0 / rate) if rate * self.period > STEADY else None
 
@@ -212,7 +216,7 @@ class OrbitLog:
         return float(self._sizes[self.edges.locate(places[-1:])[0][0]])
 
 
-def _spread_points(count) -> np.ndarray:
+def spread_points(count) -> np.ndarray:
     """(count, 2) even over the unit disk."""
     number = np.arange(count) + 0.5
     radius, angle = np.sqrt(number / count), math.pi * (3.0 - math.sqrt(5.0)) * number
@@ -232,7 +236,7 @@ def _tables(points, degree) -> tuple:
     return u[:, first] * v[:, second], du[:, first] * v[:, second], u[:, first] * dv[:, second], first, second
 
 
-def _powers(coefficients, first, second, degree) -> np.ndarray:
+def powers(coefficients, first, second, degree) -> np.ndarray:
     """(degree + 1, degree + 1) coefficients of u^i v^j."""
     from numpy.polynomial import chebyshev
     table, change = np.zeros((degree + 1, degree + 1)), np.zeros((degree + 1, degree + 1))
@@ -241,6 +245,29 @@ def _powers(coefficients, first, second, degree) -> np.ndarray:
         own = chebyshev.cheb2poly(np.eye(degree + 1)[order])
         change[:len(own), order] = own
     return change @ table @ change.T
+
+
+def smooth_energy(spots, energies, slopes, degrees) -> tuple:
+    """(coefficients (Joule) of a polynomial of the energy at spots (n, 2) of the unit disk, their orders first, second,
+    degree, rms misfit of the slopes / the largest one, relative covariance (k, k) of the coefficients). energies (n,)
+    [J], slopes (n, 2) [J] by the coordinates of the disk; of degrees the one with the least generalised
+    cross-validation. None: no slope at all."""
+    scale, best = float(np.linalg.norm(slopes, axis=1).max()), None
+    if scale == 0.0:
+        return None
+    wanted = np.concatenate([VALUE_WEIGHT * (energies - energies.mean()), slopes[:, 0], slopes[:, 1]]) / scale
+    for degree in degrees:
+        values, along, across, first, second = _tables(spots, degree)
+        matrix = np.concatenate([VALUE_WEIGHT * values, along, across])
+        found = np.linalg.lstsq(matrix, wanted, rcond=None)[0]
+        misfit = matrix @ found - wanted
+        score = float(misfit @ misfit) / (1.0 - len(first) / len(wanted)) ** 2
+        if best is None or score < best[0]:
+            best = score, degree, found, misfit, matrix, first, second
+    _, degree, found, misfit, matrix, first, second = best
+    spread = float(misfit @ misfit) / (len(wanted) - len(found)) * np.linalg.inv(matrix.T @ matrix)
+    return (scale * found, first, second, degree,
+            math.sqrt(float((misfit[len(spots):] ** 2).sum()) / len(spots)), scale ** 2 * spread)
 
 
 @dataclass(frozen=True, eq=False)
@@ -272,7 +299,7 @@ class StillFlow:
         angles = np.linspace(0.0, 2.0 * math.pi, 64, endpoint=False)
         rim = centre + (np.stack([np.cos(angles), np.sin(angles)], axis=1) * half) @ axes
         room = float(flow.edges.nearest(rim)[0].min())
-        spots, dense = _spread_points(SAMPLES), _spread_points(MASS_SAMPLES)
+        spots, dense = spread_points(SAMPLES), spread_points(MASS_SAMPLES)
         elements, reference = flow.edges.locate(centre + (dense * half) @ axes)
         if room <= 2.0 * reach or (elements < 0).any() or (flow.edges.locate(rim)[0] < 0).any():
             return None
@@ -286,26 +313,14 @@ class StillFlow:
             energies[index] = solution.energy(core_radius)
             slopes[index] = CIRCULATION_QUANTUM * quanta * mass * turned(solution.vortex_velocities(core_radius)[0])
         slopes = slopes @ axes.T * half                        # by the scaled coordinates
-        mean, scale = float(energies.mean()), float(np.linalg.norm(slopes, axis=1).max())
-        if scale == 0.0:
-            return None
-        wanted = np.concatenate([VALUE_WEIGHT * (energies - mean), slopes[:, 0], slopes[:, 1]]) / scale
-        best = None
         highest = STIFFEST[0] + STIFFEST[1] * half.min() / element
-        for degree in [own for own in DEGREES if own <= highest]:
-            values, along, across, first, second = _tables(spots, degree)
-            matrix = np.concatenate([VALUE_WEIGHT * values, along, across])
-            found = np.linalg.lstsq(matrix, wanted, rcond=None)[0]
-            misfit = matrix @ found - wanted
-            score = float(misfit @ misfit) / (1.0 - len(first) / len(wanted)) ** 2
-            if best is None or score < best[0]:
-                best = score, degree, found, math.sqrt(float((misfit[SAMPLES:] ** 2).sum()) / SAMPLES)
-        _, degree, found, scatter = best
-        if scatter > SCATTER:
+        fitted = smooth_energy(spots, energies, slopes, [own for own in DEGREES if own <= highest])
+        if fitted is None or fitted[4] > SCATTER:
             return None
-        values, _, _, first, second = _tables(dense, degree)
+        found, first, second, degree, scatter, _ = fitted
+        values = _tables(dense, degree)[0]
         thick = np.linalg.lstsq(values, masses, rcond=None)[0]
-        return cls(centre, frame, scale * _powers(found, first, second, degree), _powers(thick, first, second, degree),
+        return cls(centre, frame, powers(found, first, second, degree), powers(thick, first, second, degree),
                    quanta, room, float(half.min()), scatter)
 
     def share(self, places) -> float:

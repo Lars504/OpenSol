@@ -65,9 +65,12 @@ long: the energy of one vortex over the film, its minima, the passes out of them
 # deeper one goes on with the other as a part of it, until it meets one as deep (within a hollow) or an edge. A hollow
 # shallower than max(ripples of the mesh, HOLLOW kT; at T = 0 EVEN x the depth of its host) is no trap but part of its
 # host. The deepest traps are refined with exact solves (Newton, slopes from the velocity of the vortex, curvatures from
-# their differences). All numbers of the table come from these, but the loss per orbit, the count of passes and the room
-# in side hollows, which are read off the map, stretched to the exact depth. The map is good to 1e-3 e0 D over a shallow
-# dip inside a disk, to 0.03 e0 D over a strong ring of light at its rim, to 0.2 e0 D near the corners of a small plate.
+# their differences; at the minimum in the end from a polynomial through W and slopes within the trap: where a dip
+# is narrow against the way to the pass, differences over a tenth of that way gave 9 % too low a frequency, the
+# polynomial 1 %, both against the exact W of a round film). All numbers of the table come from these, but the loss per
+# orbit, the count of passes and the room in side hollows, which are read off the map, stretched to the exact depth.
+# The map is good to 1e-3 e0 D over a shallow dip inside a disk, to 0.03 e0 D over a strong ring of light at its rim,
+# to 0.2 e0 D near the corners of a small plate.
 import math
 from dataclasses import dataclass, field
 
@@ -76,12 +79,19 @@ import numpy as np
 from ...core.constants import K_B
 from .laws import CIRCULATION_QUANTUM
 from .vortex_flow import FilmEdges, FilmFlow, turned
+from .vortex_orbits import powers, smooth_energy, spread_points
 
 SAMPLES = 50                   # places of exact solves behind the map
 LOG_STEP = 2.0                 # of the trapezoidal rule in ln s: error 6e-4
 LOG_TAIL = 4.0                 # beyond the range of k^2 on the mesh
 NOISE = (1e-3, 1e-4)           # basins flatter than these x (range of the pattern part, e0 D) are ripples of the mesh
 DIFFERENCE = (0.3, 0.1)        # x element size, x distance minimum - pass (the larger one): step of the curvatures
+FIT_SAMPLES, FIT_DEGREE = 24, 6                # exact solves and polynomial behind the curvature of a point trap ..
+FIT_REACH = 0.25, 0.4          # .. within this x the distance to the pass, across a narrow one up to this x the depth
+FIT_ELEMENTS, FIT_WIDEST = 2.0, 1.6            # .. but at least this x the element size, widened this much at most
+FIT_ERRORS = 3.0               # true error of the root of its determinant / that by the scatter of the fit (22 meshes)
+GOOD, USEFUL = 0.03, 0.08      # that error: larger ones are told; above the second the differences are better
+FINE = 2.5                     # elements within the radius of the fit that are good
 NEWTON_STEPS, NEWTON_ERROR = 9, 1e-2           # x element size
 SOFT = 1e-3                    # x the largest curvature: smaller ones count as this in a Newton step
 ESCAPE_SAMPLES = 7             # places on the way out
@@ -164,6 +174,8 @@ class Trap:
     valley: object = None                      # _Line of the bottom of a ring trap
     width: float = None                        # of a ring trap: from the bottom to the pass
     rim_radius: float = None                   # of the ring of passes; None: the distance
+    error: float = 0.0                         # of sqrt(det curvature), relative
+    wanted: float = math.inf                   # element size [m] around the minimum that gives it to GOOD
 
     @property
     def distance(self) -> float:
@@ -712,6 +724,34 @@ class _Search:
         matrix = np.array(columns)
         return 0.5 * (matrix + matrix.T)
 
+    def _refine_curvature(self, trap) -> None:
+        """Set the curvature, its error and `wanted` of a trap with known pass, from a polynomial through W and its
+        slopes in an ellipse within the trap: a narrow trap gets softer within the steps of DIFFERENCE, and shorter ones
+        show the scatter of single solves. On a mesh too coarse for the fit the differences stay."""
+        stiff, axes = np.linalg.eigh(trap.curvature)
+        half = np.minimum(FIT_REACH[0] * trap.distance, np.sqrt(2.0 * FIT_REACH[1] * trap.barrier / stiff))
+        spots, trap.wanted, trap.error = spread_points(FIT_SAMPLES), math.sqrt(half[0] * half[1]) / FINE, math.inf
+        elements = self.edges.locate(trap.place + (spots * half) @ axes.T)[0]
+        size = float(self.sizes[elements[elements >= 0]].mean())
+        half = np.clip(FIT_ELEMENTS * size, half, FIT_WIDEST * half)
+        half = np.minimum(half, 0.5 * float(self.edges.nearest(trap.place[None])[0][0]))
+        found = [self.exact(place) for place in trap.place + (spots * half) @ axes.T]
+        if any(own is None for own in found):
+            return
+        energies, slopes = (np.array([own[part] for own in found]) for part in (0, 1))
+        coefficients, first, second, degree, _, spread = smooth_energy(
+            spots, energies, slopes @ axes * half, (FIT_DEGREE,))
+        # d2 / du2, d2 / du dv, d2 / dv2 in the middle, from the powers u^2, u v, v^2
+        units = [powers(unit, first, second, degree) for unit in np.eye(len(first))]
+        table = np.array([[2.0 * unit[2, 0], unit[1, 1], 2.0 * unit[0, 2]] for unit in units]).T
+        (a, b, c), spread = table @ coefficients, table @ spread @ table.T
+        det, slope = a * c - b * b, np.array([c, -2.0 * b, a])
+        if not (a > 0.0 and det > 0.0):
+            return
+        trap.error = FIT_ERRORS * 0.5 * math.sqrt(float(slope @ spread @ slope)) / det
+        if trap.error < USEFUL:
+            trap.curvature = axes @ (np.array([[a, b], [b, c]]) / np.outer(half, half)) @ axes.T
+
     def _stationary(self, start, saddle, away) -> tuple | None:
         """(place, exact(place), curvature) of the minimum or the pass near start; None when there is none. away: [m]
         between them."""
@@ -1031,6 +1071,7 @@ class _Search:
                                   f'{float(np.ptp(trap.valley.energy)):.2g} J only, its depth of {trap.barrier:.3g} J is what it '
                                   'takes to leave the ring. Other traps listed on that bottom have the depth to the next one there')
         self._warn(found)
+        self._tell_rough(found)
         return _Analysis(found, values, on_map, self.notes, self.warnings)
 
     def _trap(self, values, basins, label) -> Trap | str:
@@ -1053,6 +1094,7 @@ class _Search:
             crest = self._crest_around(values, place, distance, K_B * trap.temperature)
         if crest is not None:                                            # nearly a ring of passes: too even for the map
             self._set_rim(trap, crest)
+        self._refine_curvature(trap)
         trap.steepest = self._steepest(place, trap.outlet)
         level = float(values[start])
         stretch = trap.barrier / (level - float(values[basins.point[label]]))        # of the map to the exact depth
@@ -1067,6 +1109,17 @@ class _Search:
         # two points of one element on both sides of the crest lie up to half an element from it
         trap.blur = abs(float(np.linalg.eigvalsh(trap.outlet_curvature)[0])) * high[1][4] ** 2 / 8.0
         return trap
+
+    def _tell_rough(self, traps) -> None:
+        """Note on traps too narrow for the mesh to give their small orbits well."""
+        rough = [(number, trap) for number, trap in enumerate(traps, 1) if trap.error > GOOD]
+        if rough:
+            worst = max(trap.error for _, trap in rough)
+            size = f'some {100.0 * worst:.0f} %' if worst < USEFUL else '10 to 15 %'
+            names = ', '.join(str(number) for number, _ in rough)
+            self.notes.append(f'trap {names}: orbit_frequency and settling_time '
+                              f'are good to {size} only, the trap is narrow for its mesh. Elements of '
+                              f'{min(trap.wanted for _, trap in rough):.2g} m there give them to {100.0 * GOOD:.0f} %')
 
     def _warn(self, traps) -> None:
         coarse = [trap for trap in traps if trap.distance < FEW_ELEMENTS * trap.size]

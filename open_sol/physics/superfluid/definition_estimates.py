@@ -26,7 +26,8 @@ from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, DAMPIN
 from .laws import dispersion_omega
 from .definition_filling import AUTOMATIC, filled_size
 from .definition_vortices import (FEATURES as VORTEX_RESULTS, FLOW_FEATURES, MOTION_FEATURE, PIN_TABLE_FEATURE,
-                                  SPLITTING_FEATURE, SURFACE_PIN_FEATURE, VORTEX_TABLE_FEATURE, flow_sources,
+                                  PIN_FEATURE, SPLITTING_FEATURE, SURFACE_PIN_FEATURE, VORTEX_TABLE_FEATURE,
+                                  flow_sources,
                                   moves_vortices)
 from .definition_thermal import SUBSTRATE_FEATURE
 from .modes import APPLICATIONS_PER_BASIS, EXTRA_PAIRS
@@ -64,6 +65,7 @@ _NEAR_ELEMENTS, _NEAR_BYTES = 1500, 1e9     # per vortex of a 3D film: halved el
 _DRIFT_BYTES = 1.3e9             # per vortex of a 3D film listed in a vortex_table: the test functions of its drift
 _EXTRA_MODES = 2                 # = vortices.EXTRA_MODES
 _MOTION_SOLVES_GUESS = 3000.0    # 6 per step of the vortex motion, some 500 steps
+_STILL_SOLVES_GUESS = 1500.0     # a single vortex: 500 to 1000 until it leaves or turned once, 2200 into a trap
 
 
 _BULK_POINTS = {2: {1: 0.5, 2: 2.0}, 3: {1: 0.18, 2: 1.35}}       # dofs per mesh element inside filled volumes, by dimension
@@ -163,12 +165,19 @@ def _flow_solves(context) -> float:
     if enabled(context.physics_spec, SPLITTING_FEATURE):
         count += flow_sources(context.physics_spec)
     if moves_vortices(context.physics_spec):
-        count += _MOTION_SOLVES_GUESS
+        count += _STILL_SOLVES_GUESS if _smooth_flow(context) else _MOTION_SOLVES_GUESS
         if (enabled(context.physics_spec, SPLITTING_FEATURE) and _solves_modes(context)
                 and not _on_solid(context)):                                                     # vortex_signal
             modes = wanted_resonances(study_values(context.spec, context.registry, context.parameters)) + _EXTRA_MODES
             count += 0.5 * modes * (modes - 1)
     return count
+
+
+def _smooth_flow(context) -> bool:
+    """A single vortex on a planar film at rest: vortex_orbits follows its turns in a trap on a fit."""
+    pinned = enabled(context.physics_spec, PIN_FEATURE, SURFACE_PIN_FEATURE)
+    return (not _on_solid(context) and context.spec.study.type != TIME_DEPENDENT_STUDY and not pinned
+            and flow_sources(context.physics_spec) == 1)
 
 
 def _on_solid(context) -> bool:

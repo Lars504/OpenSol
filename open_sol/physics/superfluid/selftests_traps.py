@@ -190,6 +190,7 @@ def _check_trap(results_by_name):
                and held['start'] == 0.0 and not any('samples' in text for text in path['notes']), [held, path['notes']])
     checks.add_relative('turns', held['orbit_frequency'], orbit / (2.0 * math.pi), 3e-2)
     checks.add_relative('orbit_shrinks', held['settling_time'] or math.nan, settling, 5e-2)
+    checks.add_relative('held_as_listed', held['orbit_frequency'], _cell(results, 'traps', 'orbit_frequency'), 3e-2)
     checks.add_relative('turn_now', path['series']['orbit_frequency_1'][-1], held['orbit_frequency'], 1e-12)
 
     # the ring of passes: only friction leads out. Radial first passage: 1 / k = Z_0 int dr exp(W / kT) / (2 pi r g a
@@ -460,9 +461,33 @@ def _check_map(checks) -> None:
         dof_points=np.stack([x, y], 1), element_dofs=elements)), cubic, basins.labels, basins.joined(basins.passes[label][2]),
         float(cubic[basins.point[label]]), 1.0 / 6.0 - 1e-6)
     checks.add_relative('loss_of_an_orbit', integrals[0], 72.0 / 35.0, 1e-2)
+    _check_curvature(checks)
     solver = SimpleNamespace(static_space=SimpleNamespace(dof_entities=np.array([2, 0])), film_heat=SimpleNamespace(
         surface_temperature=np.array([0.3, 0.4, 0.5])))
     checks.add_error('local_temperature', float(np.abs(film_temperature(solver) - [0.5, 0.3]).max()), 1e-15)
+
+
+def _check_curvature(checks) -> None:
+    """Dips narrow against the way to the pass, W = 1 - exp(-x^2 - y^2 / 4) with turned axes: the curvatures 2 and
+    1 / 2, not those of the differences, 5 % less; with elements as wide as the dip and scatter these stay."""
+    from .vortex_traps import USEFUL, Trap, _Search
+    turn, stiff = np.array([[0.8, -0.6], [0.6, 0.8]]), np.array([1.0, 0.25])
+    before, noise = turn @ np.diag(1.9 * stiff) @ turn.T, np.random.default_rng(1)
+    edges = SimpleNamespace(locate=lambda places: (np.zeros(len(places), dtype=np.int64), None),
+                            nearest=lambda places: (np.array([9.0]), None))
+    for name, size, blur in (('narrow_dip', 0.1, 0.0), ('blurred_dip', 0.6, 0.3)):
+        def solve(place):
+            own = place @ turn
+            rest = math.exp(-float(own @ (stiff * own)))
+            return (1.0 - rest + blur * noise.normal(),
+                    turn @ (2.0 * rest * stiff * own) + blur * noise.normal(size=2), 1.0, 1.0, size)
+        trap = Trap(np.zeros(2), 0.0, before, 1.0, 1.0, size, outlet=turn @ np.array([0.0, 2.4]), barrier=1.0)
+        _Search._refine_curvature(SimpleNamespace(exact=solve, sizes=np.array([size]), edges=edges), trap)
+        if blur:
+            checks.add(name, trap.curvature is before and trap.error > USEFUL, trap.error)
+        else:
+            checks.add_error(name, float(np.abs(trap.curvature - turn @ np.diag(2.0 * stiff) @ turn.T).max()), 2e-2,
+                             estimate=trap.error)
 
 
 def _check_refused(checks) -> None:
@@ -516,7 +541,7 @@ TRAP_CASES = (
         'superfluid_film_escape_rates', 'Superfluid film: rates of escape from a trap',
         'Langer rate at a pass with and without the sideways part of the mobility, the correction for small friction '
         'in both limits, several passes and low walls between them, a ring of passes, side hollows, the loss of an '
-        'orbit in a cubic well, and the cases in which no time is given; contradicting settings of light and trap '
-        'table are refused.',
+        'orbit in a cubic well, the curvature of a narrow dip, and the cases in which no time is given; '
+        'contradicting settings of light and trap table are refused.',
         no_runs, _check_rates),
 )
