@@ -39,14 +39,14 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/potential/: lines 1713-1805
 - open_sol/physics/semiconductor/: lines 1807-1879
 - open_sol/physics/species/: lines 1881-1890
-- open_sol/physics/superfluid/: lines 1892-1975
-- open_sol/quantum/: lines 1977-1991
-- open_sol/quantum_well/: lines 1993-2000
-- open_sol/rcwa/: lines 2002-2011
-- open_sol/solvers/: lines 2013-2035
-- open_sol/thin_film/: lines 2037-2043
-- open_sol/viz/: lines 2045-2063
-- open_sol/web/: lines 2065-2102
+- open_sol/physics/superfluid/: lines 1892-1977
+- open_sol/quantum/: lines 1979-1993
+- open_sol/quantum_well/: lines 1995-2002
+- open_sol/rcwa/: lines 2004-2013
+- open_sol/solvers/: lines 2015-2037
+- open_sol/thin_film/: lines 2039-2045
+- open_sol/viz/: lines 2047-2065
+- open_sol/web/: lines 2067-2104
 
 ## open_sol/
 
@@ -1967,7 +1967,9 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `vortex_flow.py`: Incompressible flow of point vortices and persistent currents on a superfluid film at rest: FilmEdges (the closed edge lines of a planar film), FilmFlow (its stream function by finite elements, the logarithms at the vortices kept analytic) ...
 - `vortex_flow_surface.py`: SurfaceFlow: the incompressible flow of point vortices, currents around edge lines and currents around handles on a film over faces of a 3D solid (its stream function by finite elements, the logarithm at each vortex kept analytic)
 - `vortex_motion.py`: Motion of point vortices on a planar superfluid film: carried by the local superfluid velocity, slowed by mutual friction with the resting normal fluid, held by pins, released by holes and edges, removed when opposite vortices meet or one ...
+- `vortex_orbits.py`: Vortices that circle in a trap on a film at rest: OrbitLog finds their turns, since when they are held, how fast they circle and how the orbit shrinks; StillFlow is the velocity of a single one as a smooth function of its place
 - `vortex_pinning.py`: Pinning of point vortices on a superfluid film: sites of a smooth potential that hold one vortex each (PinSites), a rough surface that holds slow vortices anywhere (SurfacePinning), the rules by which a vortex is caught and torn off ...
+- `vortex_signal.py`: SplittingResponse: the first-order splitting of the waves of a planar superfluid film as a function of the place of the vortices, from one solve per pair of waves instead of one flow per place
 - `vortex_traps.py`: VortexTraps: where the uneven thickness of a planar superfluid film at rest holds a vortex, how firmly and for how long: the energy of one vortex over the film, its minima, the passes out of them, escape by heat
 - `vortices.py`: FilmVortices: the vortices and persistent currents of one superfluid film solver
 - `vortices_surface.py`: SurfaceVortices: the vortices and persistent currents of a superfluid film on a 3D solid: where they sit, their flow (vortex_flow_surface) and what it does to the waves (vortices.FilmVortices)
