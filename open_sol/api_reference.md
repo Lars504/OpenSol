@@ -34445,7 +34445,7 @@ Params:
 - `duration` [s] (> 0; nullable) - Duration
   The vortices are followed this long over the film at rest, from their drawn places; the waves of the study still see them there. From near the middle of a disk to its rim takes about 3e-3 s / alpha at 2 um radius and 10 nm of film, in proportion to the area.
 - `samples` (int; default 200; [1, 4000]) - Recorded times
-  Equal steps of the duration. A vortex near a rim circles the axis up to some 1e5 times a second: the recorded angles count whole turns, lines between the places do not show them.
+  Equal steps of the duration. A vortex near a rim circles the axis up to some 1e5 times a second: the recorded angles count whole turns, the film picture then draws the slow drift.
 
 ### Feature `superfluid_film_axisymmetric.trap_table` - Vortex traps
 
