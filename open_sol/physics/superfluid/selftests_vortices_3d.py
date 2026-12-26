@@ -9,6 +9,9 @@ ring against closed forms, the splitting of waves on a sphere, a disk on a post 
 #   ring with the section r = a .. b, height c, S = closed line integral of ds / r around the section = 2 ln(b / a) + c / a
 #       + c / b: a quantum through the hole v = kappa / (2 pi r), E = kappa^2 D S / (4 pi), L = kappa D area / (2 pi);
 #       a quantum around the arm v = kappa / (S r), E = pi kappa^2 D / S; no energy between the two
+#   disk of radius R and height c on a post of radius a (no film on it), vortex on top at r: seen from the axis the film is a flat
+#       disk of radius b = (R^2 / a) exp(c / R) (int ds / r over side and underside = c / R + ln(R / a)), on top drawn as it is, so
+#       E = kappa^2 D / (4 pi) ln((b^2 - r^2) / (b a0)), speed kappa r / (2 pi (b^2 - r^2)) counter-clockwise
 #   waves of degree l on a sphere, +1 and -1 at its poles: the waves +-m differ by (2 l + 1) kappa (rho_s / rho) / (4 pi^2 R^2)
 #       in frequency, the same for every m
 import math
@@ -105,8 +108,8 @@ def _check_flow(results_by_name):
     checks.add_relative('pair_energy', pair.energy(_CORE), 2.0 * unit * math.log(2.0 * _R * math.sin(0.5 * angle) / _CORE), 1e-4)
     spin = kappa * _MASS * _R * (places[0] - places[1])
     checks.add_error('pair_angular_momentum', np.linalg.norm(pair.angular_momentum() - spin) / np.linalg.norm(spin), 1e-3)
-    drift = np.linalg.norm(pair.vortex_velocities(_CORE), axis=1)
-    checks.add_error('pair_drift', np.abs(drift / (kappa / (4.0 * math.pi * _R * math.tan(0.5 * angle))) - 1.0).max(), 1e-2)
+    drift = np.linalg.norm(pair.vortex_velocities(_CORE)[0], axis=1)
+    checks.add_error('pair_drift', np.abs(drift / (kappa / (4.0 * math.pi * _R * math.tan(0.5 * angle))) - 1.0).max(), 2e-3)
     checks.add_raises('closed_sum', lambda: flow.solve([1, 1], [], []))
 
     # half the sphere, a vortex halfway to the edge: its quantum goes around the edge
@@ -231,6 +234,13 @@ def _check_disk(results_by_name):
     checks.add_error('axis', abs(_cell(solid, 'split', 'axis_z') - 1.0), 1e-3)
     checks.add_relative('angular_momentum', _cell(solid, 'flow', 'angular_momentum_z'),
                         _cell(outline, 'flow', 'angular_momentum'), 1e-3)
+    # b = 4.3 R here: a wall at the rim would carry the vortex 24 x faster
+    r, b = 0.5 * _DISK, _DISK ** 2 / _POST * math.exp(_HEIGHT / _DISK)
+    speed = CIRCULATION_QUANTUM * r / (2.0 * math.pi * (b * b - r * r))
+    found = np.array([_cell(solid, 'list', f'velocity_{axis}') for axis in 'xyz'])
+    checks.add_error('drift', float(np.linalg.norm(found - speed * np.array([-0.8, 0.6, 0.0]))) / speed, 3e-3)
+    checks.add('drift_error', _cell(solid, 'list', 'velocity_error') < 3e-2 * speed
+               and not solid.result(_PHYSICS, 'list')['warnings'], _cell(solid, 'list', 'velocity_error'))
     checks.add_relative('edge_distance', _cell(solid, 'list', 'edge_distance'), math.hypot(0.5 * _DISK - _POST, _HEIGHT), 1e-2)
     waves = solid.result(_PHYSICS, 'waves')
     place = waves['columns'].index('crests_around')
@@ -285,7 +295,7 @@ SURFACE_VORTEX_CASES = (
     SelfTestCase(
         'superfluid_film_3d_vortices', 'Superfluid film (3D): a vortex on a disk on a post',
         'A vortex halfway out on top splits the lowest waves as the same vortex spread over a ring in the axisymmetric type; '
-        'angular momentum, tables, crests around and picture.',
+        'angular momentum, drift against the conformal map of the film, tables, crests around and picture.',
         _disk_specs, _check_disk),
     SelfTestCase(
         'superfluid_film_3d_vortex_refusals', 'Superfluid film (3D): refused flows',

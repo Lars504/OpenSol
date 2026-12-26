@@ -47,6 +47,7 @@ from .wall_motion import surface_motion
 LEAST_FLOW = 1e-3              # x the largest coupling by the flow: below it two waves are no pair
 OFF_FILM = 0.25                # x the size of a film element: a vortex typed this far off the film still lies on it
 EQUAL_MODES = 3e-3             # relative distance below which waves may belong together (degree 2 of a sphere, R / 6: 3e-4)
+UNSURE, COARSE = 0.2, 3e-4     # x the drift, x its own flow at the distance of the next edge: errors of a drift above both warn
 MODE_TRIES = 4                 # solves at rest, each for half as many modes again
 _AXES = 'xyz'
 
@@ -268,15 +269,27 @@ class SurfaceVortices(FilmVortices):
         return {'kinetic_energy': self.solution.energy(core_radius), 'angular_momentum': self.solution.angular_momentum()}
 
     def rows(self, core_radius) -> list:
-        """(kind, number, x, y, z, quanta, axis, speed x, y, z, distance to the nearest edge) of every vortex, then of the
-        current around every edge line and handle; None where a value has no meaning."""
+        """(kind, number, x, y, z, quanta, axis, speed x, y, z, distance to the nearest edge, error of the speed) of every
+        vortex, then of the current around every edge line and handle; None where a value has no meaning."""
         self._require_flow()
-        speeds = self.solution.vortex_velocities(core_radius)
-        rows = [('vortex', index + 1, *map(float, place), int(quanta), None, *map(float, speed), away)
-                for index, (place, quanta, speed, away) in enumerate(zip(self.positions, self.quanta, speeds,
-                                                                         self._edge_distances))]
+        speeds, errors = self.solution.vortex_velocities(core_radius)
+        rows = [('vortex', index + 1, *map(float, place), int(quanta), None, *map(float, speed), away, float(error))
+                for index, (place, quanta, speed, away, error) in enumerate(zip(self.positions, self.quanta, speeds,
+                                                                                self._edge_distances, errors))]
         return rows + [('edge' if loop is None else 'handle', number, *map(float, centre), quanta, _AXES[axis], None, None,
-                        None, None) for number, centre, axis, quanta, _, loop in self._currents()]
+                        None, None, None) for number, centre, axis, quanta, _, loop in self._currents()]
+
+    def unsure_speeds(self, core_radius) -> list:
+        """Warnings on vortices whose drift the mesh leaves open."""
+        speeds, errors = self.solution.vortex_velocities(core_radius)
+        own = CIRCULATION_QUANTUM * np.abs(self.quanta) / (2.0 * math.pi * self.flow.reaches)
+        unsure = np.flatnonzero((errors > UNSURE * np.linalg.norm(speeds, axis=1)) & (errors > COARSE * own))
+        if not len(unsure):
+            return []
+        worst = unsure[np.argmax(errors[unsure])]
+        return [f'the drift of {len(unsure)} vortex(es) is not resolved, e.g. of vortex {worst + 1}: '
+                f'{np.linalg.norm(speeds[worst]):.2g} m/s with an error of about {errors[worst]:.2g} m/s '
+                '(velocity_error). Refine the mesh of the surface around them']
 
     # ---- snapshots: nothing moves ----
     def solution_state(self) -> None:

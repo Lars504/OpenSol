@@ -151,7 +151,7 @@ def _check_waves(results_by_name):
 # ---- superfluid_film_view_vortices ----
 def _vortex_specs():
     specs, traps = selftests_vortices._flow_specs(), selftests_traps._ring_specs()['ring']
-    next(feature for feature in traps.physics[0].features if feature.name == 'traps').params['largest_number'] = 2
+    next(feature for feature in traps.physics[0].features if feature.name == 'traps').params['largest_number'] = 3
     return {**{name: specs[name] for name in ('disk', 'ring')}, 'traps': traps}
 
 
@@ -182,9 +182,10 @@ def _add_moving(checks, scene, vortex, middle):
 
 
 def _check_traps(checks, results):
-    """Four equal traps between bright spots, two of them in the table: places, depths and light."""
+    """A ring trap with four equal traps on its bottom between bright spots, two of these in the table: places, depths and
+    light."""
     scene, table = _scene(results), results.result(_PHYSICS, 'traps')
-    checks.add('traps_found', len(scene.traps) == 4 and sorted(trap.number for trap in scene.traps) == [0, 0, 1, 2]
+    checks.add('traps_found', sorted(trap.number for trap in scene.traps) == [0, 0, 1, 2, 3]
                and len(scene.vortex_energies) == 1, [trap.number for trap in scene.traps])
     listed, energy = {trap.number: trap for trap in scene.traps if trap.number}, scene.vortex_energies[0]
     for row in table['rows']:
@@ -192,27 +193,30 @@ def _check_traps(checks, results):
         trap = listed[row['trap']]
         found = [*trap.position[:2], *trap.pass_position[:2], trap.depth, trap.depth_over_heat, trap.time_held]
         exact = [row[name] for name in ('x', 'y', 'pass_x', 'pass_y', 'depth', 'depth_over_kt', 'time_held')]
+        found, exact = zip(*((own, value) for own, value in zip(found, exact) if value is not None))       # no time: too shallow
         checks.add_error(f"trap_{row['trap']}", float(np.abs(np.divide(found, exact) - 1.0).max()), 1e-9)
-    depth, middle = listed[1].depth, 0.5 * selftests_traps._RING_BOX
-    checks.add_error('traps_equal', max(abs(trap.depth / depth - 1.0) for trap in scene.traps), 0.1)
+    traps = [trap for trap in scene.traps if trap.number != 1]
+    depth, middle = listed[2].depth, 0.5 * selftests_traps._RING_BOX
+    checks.add_error('traps_equal', max(abs(trap.depth / depth - 1.0) for trap in traps), 0.1)
     turn = [np.angle(np.exp(4j * (math.atan2(trap.position[1] - middle, trap.position[0] - middle) - math.pi / 8.0)))
-            for trap in scene.traps]                     # dark where 4 phi = pi / 2
+            for trap in traps]                           # dark where 4 phi = pi / 2
     checks.add_error('traps_in_the_dark', float(np.abs(turn).max()) / 4.0, 4e-2)
-    node = np.linalg.norm(scene.positions - listed[1].pass_position, axis=1).argmin()
+    node = np.linalg.norm(scene.positions - listed[2].pass_position, axis=1).argmin()
     checks.add_relative('energy_at_the_pass', float(energy.energy[node]) - energy.bottom, depth, 0.15)
     x, y = (scene.positions[:, axis] - middle for axis in (0, 1))
     ring = np.exp(-((np.hypot(x, y) - selftests_traps._FENCE) / selftests_traps._FENCE_WIDTH) ** 2)
     light = ring * (1.0 - selftests_traps._CONTRAST * np.sin(4.0 * np.arctan2(y, x)))
     inside = np.hypot(x, y) < 0.95 * selftests_traps._RING_R
     checks.add_error('light', float(np.abs(scene.light - light / light.max())[inside].max()), 5e-2)
-    text, trap = scene.holding_text(listed[1]), listed[1]
+    text, trap = scene.holding_text(listed[2]), listed[2]
     checks.add('holding_text', text.startswith('holds a vortex for about ') and scene.light_heating_left_out
                and text.endswith(' at friction 1e-6, without heating by the light'), text)
     out = trap.pass_position - trap.position
     checks.add('inside_the_trap', scene.trap_holding(trap.position + 0.5 * out, 1) is trap
                and scene.trap_holding(trap.position + 0.2 * out, -1) is trap)
+    checks.add('inside_the_ring', scene.trap_holding([middle, middle], 1) is listed[1])
     checks.add('outside_the_trap', all(scene.trap_holding(place, 1) is None for place in (
-        [middle, middle], [middle + 0.97 * selftests_traps._RING_R, middle], [math.nan, math.nan])))
+        [middle + 0.97 * selftests_traps._RING_R, middle], [math.nan, math.nan])))
     _add_storage(checks, 'traps', scene)
 
 

@@ -25,6 +25,15 @@ numpy, scipy inside functions."""
 #   E = (1/2) [sum_j psi_j C_j + sum_l a_l P_l - kappa sum_i n_i (psi - S_i + c_i sqrt(D) f(a0 / L_i))(x_i)]
 #   L = int x x D v0 dA = -2 [int psi n dA - sum_j psi_j A_j] + sum_l a_l int x x (n x Y_l) dA,   A_j = (1/2) int x x dl
 #   x_i' = n x grad (psi - S_i) / D_i + (kappa n_i / (4 pi)) ln(a0 / l) n x grad ln D.
+# Slope of the regular part u = psi - sum S at x_i, by test functions instead of the slope in one triangle (that one is wrong by
+# 0.5 % of c_i / L_i, whatever the mesh of the film: 0.2 mm/s 0.4 um from an edge, more than a vortex on a thin post drifts). With
+# X_a the coordinates in the tangent plane, b_s(r) = 1 / r^2 continued smoothly to 0 inside s, and
+#   w_a = X_a (b_t - b_T) / (2 pi):   int grad u . grad w_a dA = <d_a u>_t - <d_a u>_T   on a flat film,
+# <..>_s the mean over the disk r < s with the weight (1 - r^2 / s^2)^2, T <= L_i, t = SOFT T. u obeys the equation above
+# for w_a too, up to the logarithms' int (1/D) grad S_k . grad w_a (0 for its own on a flat even film), so with the solved u_h
+#   d_a u(x_i) = <d_a u_h>_t + D_i [F(w_a) - int (1/D) grad u_h . grad w_a],   F the right-hand side:
+# its error is that of u_h times that of a second smooth solution, about 100 x smaller and falling with the mesh. A smaller T
+# has a larger error: the difference is velocity_error.
 # Sphere, quanta +1 and -1 at the angle g: psi = (kappa D / 2 pi) sum n_i ln|x - x_i|, E = (kappa^2 D / 2 pi) ln(2 R sin(g / 2) /
 # a0), speed kappa cot(g / 2) / (4 pi R).
 import math
@@ -42,6 +51,8 @@ REACH = 0.8                    # L_i x the distance to the nearest edge line, cr
 FINENESS = 0.25                # largest element x max(L_i, distance to the vortex)
 TURNED = 0.5                   # n . n_i below, or height over the tangent plane above, this x the distance: turned away
 MOST_ELEMENTS = 400_000        # of the halved mesh beyond the film's own
+CLEAR = 0.8                    # largest test function of a slope x the distance to the next vortex
+SUPPORTS, SOFT = (1.0, 0.7), 0.03              # its two sizes, soft core x size
 SHRINKING = 24                 # halvings of the triangles around a vortex in the sum for its logarithm
 _TWO_PI = 2.0 * math.pi
 _TAIL = 11.0 / 12.0            # f(t) - ln t at t = 0
@@ -188,6 +199,14 @@ class _FlowMesh:
                          parent_elements=self.parents)
 
 
+def _softened(squares, size) -> tuple:
+    """(b, db / d(r^2)) of b = 1 / r^2 at r^2 = squares, inside size continued to r = 0 with two continuous derivatives."""
+    inside = squares < size ** 2
+    u, safe = np.where(inside, squares / size ** 2, 1.0), np.where(inside, 1.0, squares)
+    return (np.where(inside, (3.0 - 3.0 * u + u * u) / size ** 2, 1.0 / safe),
+            np.where(inside, (2.0 * u - 3.0) / size ** 4, -1.0 / safe ** 2))
+
+
 def _mapped(nodes, shares, bary) -> tuple:
     """(points, d/d b1, d/d b2), each (k, q, 3), of triangles (k, 6, 3) at barycentrics bary (1 | k, q, 3) of the parts whose
     corners have the barycentrics shares (k, 3, 3)."""
@@ -236,19 +255,18 @@ class SurfaceFlowSolution:
             velocity[rows] *= np.minimum(squares / core ** 2, 1.0)[:, None]
         return velocity.reshape(flow.space.normals.shape)
 
-    def _regular(self) -> tuple:
-        """(psi - S_i, its gradient) at every vortex."""
+    def _regular(self) -> np.ndarray:
+        """psi - S_i at every vortex."""
         flow = self.flow
         values = (self.rest[flow.mesh_space.element_dofs[flow.home]] * flow.home_basis).sum(axis=1)
-        slopes = np.einsum('in,inc->ic', self.local[flow.home], flow.home_slopes)
-        return values + flow.mutual @ self.quanta, slopes + np.einsum('ijc,j->ic', flow.mutual_slopes, self.quanta)
+        return values + flow.mutual @ self.quanta
 
     def energy(self, core_radius) -> float:
         """Kinetic energy [J] outside hollow cores of radius a0 [m]."""
         flow, kappa = self.flow, CIRCULATION_QUANTUM
         own = kappa * self.quanta * flow.mass / _TWO_PI * _logarithm((core_radius / flow.reaches) ** 2)[0]
         return float(0.5 * (self.constants @ self.circulations + self.fluxes @ self.periods
-                            - kappa * (self.quanta @ (self._regular()[0] + own))))
+                            - kappa * (self.quanta @ (self._regular() + own))))
 
     def angular_momentum(self) -> np.ndarray:
         """(3,) L [kg m^2/s], the same about every point."""
@@ -259,13 +277,21 @@ class SurfaceFlowSolution:
             total = total - self.constants @ np.array([line['area'] for line in flow.loops.lines])
         return -2.0 * total + self.fluxes @ flow.strip_moments
 
-    def vortex_velocities(self, core_radius) -> np.ndarray:
-        """(n, 3) [m/s] with which the flow carries every vortex, were it free."""
-        flow = self.flow
-        slopes = self._regular()[1] / flow.mass[:, None]
+    def vortex_velocities(self, core_radius) -> tuple:
+        """((n, 3) [m/s] with which the flow carries every vortex, were it free; (n,) [m/s] its error by the mesh around
+        the vortex: what the smaller test functions change)."""
+        flow, kappa = self.flow, CIRCULATION_QUANTUM
+        surplus = kappa * np.bincount(flow.part, self.quanta, minlength=len(flow.free_lines)) / flow.part_areas
+        surplus[np.array(flow.free_lines) >= 0] = 0.0                       # goes around the edge line, else spread evenly
+        slopes = np.empty((len(SUPPORTS), len(self.quanta), 3))
+        for index, (triangles, reads, sources, sizes, tangents) in enumerate(flow.slope_reads()):
+            slopes[:, index] = (np.einsum('tkna,kn->ta', reads, self.local[triangles])
+                                - np.einsum('tna,n->ta', sources, self.quanta) + surplus[flow.part[index]] * sizes) @ tangents
+        slopes += np.einsum('ijc,j->ic', flow.mutual_slopes, self.quanta)
         lengths = np.log(core_radius / flow.reaches) + _TAIL
-        slopes = slopes + (CIRCULATION_QUANTUM / (2.0 * _TWO_PI) * self.quanta * lengths / flow.mass)[:, None] * flow.mass_slopes
-        return np.cross(flow.normals, slopes)
+        slopes += (kappa / (2.0 * _TWO_PI) * self.quanta * lengths)[:, None] * flow.mass_slopes
+        velocities = np.cross(flow.normals, slopes / flow.mass[:, None])
+        return velocities[0], np.linalg.norm(velocities[1] - velocities[0], axis=1)
 
 
 class SurfaceFlow:
@@ -297,6 +323,8 @@ class SurfaceFlow:
         inside = fine.reference_points[None] @ self.mesh.shares
         self.root = np.sqrt(self._mass_at(np.repeat(self.mesh.parents, fine.n_points), inside.reshape(-1, 3),
                                           slopes=False)[0].reshape(fine.weights.shape))
+        self.part_areas = np.bincount(loops.part_of_element, space.element_areas, minlength=space.n_components)
+        self._slope_reads = None
         self._find_homes()
         self._strips()
         self._loads()
@@ -360,7 +388,6 @@ class SurfaceFlow:
             best = int(np.argmax(own[:, :, 0].min(axis=1)))
             self.home[index], shares[index] = inside[best], own[best, :, 0]
         self.home_basis = _basis(2, shares)
-        self.home_slopes = self._slopes_in(self.home, shares, self._duals(self.elements, self.shares))
 
     def _slopes_in(self, triangles, shares, duals) -> np.ndarray:
         """(s, 6, 3) surface gradients of the shape functions of triangles (s,) at their barycentrics (s, 3), duals: those of
@@ -429,6 +456,21 @@ class SurfaceFlow:
             shares = (_HALF_CORNERS[None] @ shares[near][:, None]).reshape(-1, 3, 3)
         return np.concatenate(done_rows), np.concatenate(done_shares)
 
+    def _points_around(self, index) -> tuple:
+        """Quadrature points of the shrinking triangles around vortex `index`: triangles (s,), barycentrics (s, 3) in them and
+        in their film elements, places (s, 3) [m], weights (s,) [m^2], normals (s, 3)."""
+        from ...fem.quadrature3d import triangle_face_rule
+        bary, rule = triangle_face_rule(CURVED_RULE_DEGREE)
+        rows, shares = self._shrinking(index)
+        triangles, parents = np.repeat(rows, len(bary)), self.mesh.parents[rows]
+        places, first, second = _mapped(self.loops.nodes[parents], shares @ self.mesh.shares[rows], bary[None])
+        cross = np.cross(first, second)
+        sizes = np.linalg.norm(cross, axis=-1)
+        inner = (bary[None] @ shares).reshape(-1, 3)
+        normals = cross / sizes[..., None] * self.loops.sides[parents][:, None, None]
+        return (triangles, inner, np.einsum('sp,spn->sn', inner, self.mesh.shares[triangles]), places.reshape(-1, 3),
+                (0.5 * sizes * rule).ravel(), normals.reshape(-1, 3))
+
     def _logarithm_at(self, index, elements, shares, places) -> tuple:
         """(S_i, grad_s S_i) per quantum at places (s, 3) in film elements (s,)."""
         apart = places - self.positions[index]
@@ -446,33 +488,73 @@ class SurfaceFlow:
     def _loads(self) -> None:
         """Per vortex and quantum: triangles and int (1/D) grad S_i . grad N_n there, int S_i n dA; what the logarithms give
         at the other vortices."""
-        from ...fem.quadrature3d import triangle_face_rule
         count = len(self.elements)
-        bary, rule = triangle_face_rule(CURVED_RULE_DEGREE)
         self.log_loads, self.log_moments = [], np.zeros((count, 3))
         self.mutual, self.mutual_slopes = np.zeros((count, count)), np.zeros((count, count, 3))
         for index in range(count):
-            rows, shares = self._shrinking(index)
-            inner = (bary[None] @ shares).reshape(-1, 3)                       # in the triangle of the mesh
-            triangles = np.repeat(rows, len(bary))
-            outer = np.einsum('sp,spn->sn', inner, self.mesh.shares[triangles])
+            triangles, inner, outer, places, weights, normals = self._points_around(index)
             elements = self.mesh.parents[triangles]
-            places, first, second = _mapped(self.loops.nodes[self.mesh.parents[rows]], shares @ self.mesh.shares[rows],
-                                            bary[None])
-            cross = np.cross(first, second)
-            weights = 0.5 * np.linalg.norm(cross, axis=-1) * rule
-            values, gradient, mass = self._logarithm_at(index, elements, outer, places.reshape(-1, 3))
+            values, gradient, mass = self._logarithm_at(index, elements, outer, places)
             slopes = self._slopes_in(triangles, inner, self._duals(elements, outer))
-            local = np.einsum('snc,sc->sn', slopes, gradient) * (weights.ravel() / mass)[:, None]
+            local = np.einsum('snc,sc->sn', slopes, gradient) * (weights / mass)[:, None]
             used, at = np.unique(triangles, return_inverse=True)
             self.log_loads.append((used, np.stack([np.bincount(at, local[:, n], minlength=len(used)) for n in range(6)], axis=1)))
-            normals = cross * self.loops.sides[self.mesh.parents[rows]][:, None, None]
-            self.log_moments[index] = 0.5 * np.einsum('kq,q,kqc->c', values.reshape(weights.shape), rule, normals)
+            self.log_moments[index] = (values * weights) @ normals
             others = np.flatnonzero((np.arange(count) != index)
                                     & (np.linalg.norm(self.positions - self.positions[index], axis=1) < self.reaches[index]))
             if len(others):
                 self.mutual[others, index], self.mutual_slopes[others, index], _ = self._logarithm_at(
                     index, self.elements[others], self.shares[others], self.positions[others])
+
+    # ---- slopes at the vortices ----
+    def slope_reads(self) -> list:
+        """Per vortex what gives grad (psi - sum S) there (module header "Slope") with test functions of the reaches
+        SUPPORTS x the largest: triangles (k,), weights (2, k, 6, 2) of psi - sum S at their dofs, (2, n, 2) of the quanta
+        behind the other terms, (2, 2) of an even source, tangents (2, 3)."""
+        if self._slope_reads is None:
+            apart = np.linalg.norm(self.positions[:, None] - self.positions, axis=-1)
+            np.fill_diagonal(apart, np.inf)
+            self._slope_reads = [self._slope_read(index, apart[index]) for index in range(len(self.elements))]
+        return self._slope_reads
+
+    def _slope_read(self, index, apart) -> tuple:
+        normal, reach = self.normals[index], min(self.reaches[index], CLEAR * apart.min(initial=np.inf))
+        tangents = np.linalg.svd(normal[None])[2][1:]
+        around = self._points_around(index)
+        near = ((around[3] - self.positions[index]) ** 2).sum(axis=1) < reach ** 2
+        triangles, within, on_film, places, weights, facing = (values[near] for values in around)
+        away = places - self.positions[index]
+        elements, squares, along = self.mesh.parents[triangles], (away ** 2).sum(axis=1), away @ tangents.T
+        slopes = self._slopes_in(triangles, within, self._duals(elements, on_film))
+        scale = weights * self.mass[index] / self._mass_at(elements, on_film, slopes=False)[0]
+        # the tangent plane: d x / d (its coordinates), area there
+        upright = facing @ normal
+        steps = tangents - (facing @ tangents.T / upright[:, None])[..., None] * normal
+        level = weights * upright
+        gradients = {other: self._logarithm_at(other, elements, on_film, places)[1] for other, far in enumerate(apart)
+                     if other == index or far < reach + self.reaches[other]}
+        # what a flat even film has at the same r and angle, but for the test function: r dr d(angle), d S_i / d r and cos, sin
+        flat = np.linalg.norm(along, axis=1)
+        even = (level * np.einsum('sc,sac,sa->s', away, steps, along) / flat ** 3 * np.sqrt(squares)
+                * CIRCULATION_QUANTUM * self.mass[index] / _TWO_PI
+                * _logarithm(squares / self.reaches[index] ** 2)[1] / self.reaches[index] ** 2)[:, None] * along
+        used, at = np.unique(triangles, return_inverse=True)
+        reads, sources, sizes = [], np.zeros((len(SUPPORTS), len(apart), 2)), []
+        for number, outer in enumerate(reach * np.array(SUPPORTS)):
+            inner = SOFT * outer
+            (small, small_slope), (large, large_slope) = _softened(squares, inner), _softened(squares, outer)
+            factor, factor_slope = (small - large) / _TWO_PI, (small_slope - large_slope) / _TWO_PI
+            # grad w_a but for a part along the normal
+            test = factor[:, None, None] * tangents + 2.0 * (factor_slope[:, None] * along)[..., None] * away[:, None]
+            core = np.where(squares < inner ** 2, (1.0 - squares / inner ** 2) ** 2, 0.0) * level
+            local = np.einsum('snc,sac->sna', slopes, steps * (core / core.sum())[:, None, None]
+                              - test * scale[:, None, None])
+            reads.append(np.stack([_per_triangle(len(used), at, local[..., a]) for a in range(2)], axis=-1))
+            for other, gradient in gradients.items():
+                sources[number, other] = np.einsum('s,sc,sac->a', scale, gradient, test)
+            sources[number, index] -= (factor + 2.0 * squares * factor_slope) @ even              # the sum of this is 0
+            sizes.append(self.mass[index] * (weights * factor) @ along)
+        return used, np.stack(reads), sources, np.stack(sizes), tangents
 
     # ---- the system ----
     def _factorize(self, solver) -> None:

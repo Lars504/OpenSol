@@ -7,7 +7,7 @@ from ...core.constants import TRIANGLE_MESH
 from ...core.solver_base import ResultNotSolved
 from ...model.schema import FeatureType, Issue, Param, feature_path
 from .definition_common import FILM_TYPE_NAME, at_points, enabled
-from .definition_vortices import CORE_RADIUS, _table
+from .definition_vortices import CORE_RADIUS, _table, rim_notes
 
 PATTERN_FEATURE, TRAP_FEATURE = 'light_pattern', 'trap_table'
 EXPRESSION, RING, TABLE = 'expression', 'ring', 'table'
@@ -96,6 +96,9 @@ def _traps_result(session, solver, traps, feature_spec, options):
     _require_solved(solver, feature_spec)
     rows, notes, warnings = traps.table()
     friction, transverse = traps.friction()
+    names = [name for name, _ in COLUMNS]
+    x, y = names.index('x'), names.index('y')
+    notes = notes + rim_notes(solver, traps.edges(), [(row[x], row[y]) for row in rows])
     return _table(COLUMNS, rows, notes=notes, warnings=warnings, friction=friction, transverse_friction=transverse)
 
 
@@ -242,27 +245,33 @@ FLAT_FEATURES = (
                   tip='Size of the hole in the middle of a vortex, about an atom wide.'),
             Param('largest_number', 'int', 40, label='Traps listed', min=1, max=1000,
                   help='The deepest ones are kept; the result says when more were found. Each costs some 40 flow '
-                       'solves.',
+                       'solves, a ring some 200.',
                   tip='How many traps to list, deepest first.')),
         summary='Finds the places where the film holds a vortex, for example just inside a bright ring of light: how '
                 'deep each trap is, and how long heat leaves a vortex in it.',
         description='Energy W(x) of one quantum on the film at rest (its whole thickness profile: light, substrate, '
                     'fountain pressure of a coupled heat physics, currents around holes; without the other vortices, '
-                    'which push far harder than most light at distances of a few um, and without pin_site). One row '
+                    'which push far harder than most light at distances of a few um, and without pin_site). The outer edge is '
+                    'a wall: a film that goes on around the rim pulls less, its traps are deeper (vortex_table). One row '
                     'per minimum, deepest first: place, thickness and temperature there (of the solid below with a '
                     'coupled heat physics, else that of the film), depth = W at the lowest pass that leads to a trap '
                     'as deep or to an edge - W at the minimum, over k_B T, way_out (what lies behind) and place of '
                     'that pass. Hollows below about 1 k_B T count as part of a deeper trap. orbit_frequency of small '
-                    'circles, against the sense of the vortex; escape_speed: superflow past the place that carries the '
-                    'vortex over the pass when it rises slowly (a sudden one with little friction needs less, about '
-                    '0.7 of it); settling_time of the orbits; time_held: mean time until heat lifts the vortex out, '
+                    'circles, against the sense of the vortex (empty for a ring); escape_speed: superflow past the '
+                    'place that carries the vortex over the pass when it rises slowly (a sudden one with little friction needs less, about '
+                    '0.7 of it); settling_time of the orbits, for a ring onto its bottom; time_held: mean time until heat '
+                    'lifts the vortex out of the trap, a ring trap as a whole wherever it was on it, '
                     'over all passes about as low; held_at_least: the same if friction did refill the hottest orbits '
                     'at once, a lower bound that hardly depends on a small friction; loss_over_kt: friction loss of '
                     'one orbit at the height of the pass over k_B T (below 1 time_held goes as 1 / friction); escape: '
-                    'saddle, ring (a round trap), slow_loss (low walls between the passes, little friction), or why no '
+                    'saddle, ring (passes alike all around), slow_loss (low walls between the passes, little friction), or why no '
                     'time is given: too_shallow (depth < 3 k_B T), no_friction, no_friction_given, no_temperature, '
                     'neither_saddle_nor_ring, no_pass (the energy falls to all sides), loss_unknown, '
-                    'practically_for_ever. sense either: both senses alike (no currents around holes). The field '
+                    "practically_for_ever; shape: 'point', or 'ring' for a closed valley, as inside an even ring of light, "
+                    'then x, y is its lowest place, ring_radius its length / (2 pi), and depth what it takes to leave the '
+                    'ring, not to move along it (a note tells how much the energy changes along the bottom). Minima on the '
+                    'bottom of a ring that hold more than 1 k_B T and 1 % of that depth have rows of their own, with the '
+                    'depth to the next one. sense either: both senses alike (no currents around holes). The field '
                     'vortex_energy (0 without a trap_table) shows W of a counter-clockwise quantum. That light traps a '
                     'vortex this way follows from published parts (energy of a vortex on uneven film, arXiv:0807.0413; '
                     'push of light on a film), no measurement is known. The times are orders of magnitude: an error of '

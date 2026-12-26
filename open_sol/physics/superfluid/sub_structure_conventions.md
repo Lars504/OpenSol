@@ -132,11 +132,16 @@ objects and every registration point are in the header of `solver.py`. Here is o
   differ, so never compare quanta of lines from two meshes; the flow does not depend on the choice.
 - On symmetric solids a list of modes that ends inside a group of equal waves gives a wrong first-order splitting
   without a sign of it: take whole groups (`SurfaceVortices._modes_at_rest`).
+- The drift of a vortex on a 3D film comes from an integral over a wide test function (`SurfaceFlow.slope_reads`): the
+  slope in one triangle keeps an error that no mesh of the film removes, as elements there follow the nearest edge.
+- On a plane the outer edge is a wall for vortices: every result about their place, energy or drift carries
+  `definition_vortices.rim_notes`, which `film_ends_at_edge` silences.
 - The stream function uses the thickness without the dent of its own flow (one extra static solve).
 - The field `vortex_energy` is an estimate, corrected at some places by a SMOOTH surface: a membrane through them has
   a dent at every place, deeper than a trap. The numbers of `trap_table` come from exact solves.
 - One standing ring of light holds nothing on its dark spots, they are saddles towards the rim. Traps lie just inside
-  a bright ring whose contrast leaves the fence closed.
+  a bright ring whose contrast leaves the fence closed. Under an even ring the trap is a closed valley: the mesh splits
+  its bottom into chance minima, so a ring trap is recognised by the hill it goes around, never by one minimum.
 
 ## Filled volumes (`volume`, `filling`)
 - `mean_thickness` x `part_areas` (coated area without mouths) is all that a part holds outside its holes, menisci

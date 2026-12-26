@@ -26,7 +26,8 @@ from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, DAMPIN
 from .laws import dispersion_omega
 from .definition_filling import AUTOMATIC, filled_size
 from .definition_vortices import (FEATURES as VORTEX_RESULTS, FLOW_FEATURES, MOTION_FEATURE, PIN_TABLE_FEATURE,
-                                  SPLITTING_FEATURE, SURFACE_PIN_FEATURE, flow_sources, moves_vortices)
+                                  SPLITTING_FEATURE, SURFACE_PIN_FEATURE, VORTEX_TABLE_FEATURE, flow_sources,
+                                  moves_vortices)
 from .definition_thermal import SUBSTRATE_FEATURE
 from .modes import APPLICATIONS_PER_BASIS, EXTRA_PAIRS
 from .nonlinear import STEPS_PER_PERIOD, WAVE_ELEMENTS
@@ -60,6 +61,7 @@ _STEP_ITERATIONS, _STEP_FACTORS = 3.0, 0.5          # guesses per time step: New
 _BAND_ROWS = 22                  # LAPACK band array of both fields of quadratic line elements, float64 per unknown
 _FLOW_FACTOR, FLOW_ITEM = 'factor of the vortex flow', 'flow of the vortices and currents'
 _NEAR_ELEMENTS, _NEAR_BYTES = 1500, 1e9     # per vortex of a 3D film: halved elements of the flow, bytes of its logarithm
+_DRIFT_BYTES = 1.3e9             # per vortex of a 3D film listed in a vortex_table: the test functions of its drift
 _MOTION_SOLVES_GUESS = 3000.0    # 6 per step of the vortex motion, some 500 steps
 
 
@@ -317,7 +319,8 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
         logs = 16.0 * quadrature * max(1, flow_sources(context.physics_spec))
         solves = _flow_solves(context) if planar else 1.0
         if _on_solid(context):                  # found once, then only read
-            logs += _NEAR_BYTES * flow_sources(context.physics_spec) / solves
+            listed = _DRIFT_BYTES if enabled(context.physics_spec, VORTEX_TABLE_FEATURE) else 0.0
+            logs += (_NEAR_BYTES + listed) * flow_sources(context.physics_spec) / solves
         factor = _factor_bytes(size, _flow_points(size, context), False) if planar else 0
         items.append(te.TimeItem(FLOW_ITEM, 'solve', solves, 'guess',
                                  (te.HostStream(2.0 * factor + logs), numpy_calls(150))))

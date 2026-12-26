@@ -236,13 +236,20 @@ def _require_solved(solver, feature_spec) -> None:
         raise ResultNotSolved(f"{feature_spec.type} '{feature_spec.name}': needs a solve first")
 
 
+def rim_notes(solver, edges, places) -> list:
+    """`FilmEdges.rim_note` for vortices at places on a planar film, unless the user says that the film ends there."""
+    return [] if edges is None or solver.film_ends_at_edge else edges.rim_note(places)
+
+
 def _vortex_table_result(session, solver, core_radius, feature_spec, options):
     _require_solved(solver, feature_spec)
     vortices = solver.vortices
-    rows = vortices.rows(core_radius)
-    if not vortices.has_pins:
-        return _table(_VORTEX_COLUMNS, rows)
-    return _table((*_VORTEX_COLUMNS, ('state', '1')), [(*row, state) for row, state in zip(rows, vortices.states())])
+    rows, columns = vortices.rows(core_radius), _VORTEX_COLUMNS
+    if vortices.has_pins:
+        rows, columns = [(*row, state) for row, state in zip(rows, vortices.states())], (*columns, ('state', '1'))
+    if vortices.edges is None:                                                                  # an outline
+        return _table(columns, rows)
+    return _table(columns, rows, notes=rim_notes(solver, vortices.edges, vortices.present.positions))
 
 
 def _pin_table_result(session, solver, core_radius, feature_spec, options):
@@ -288,6 +295,7 @@ def _motion_result(session, solver, motion, feature_spec, options):
             series[f'{name}_{number + 1}'], units[f'{name}_{number + 1}'] = places[:, number, axis], 'm'
     return {'kind': 'xy', 'x': np.array(history.times), 'x_label': 'Time', 'x_unit': 's', 'y_label': 'vortex motion',
             'series': series, 'series_units': units, 'paths_left_out': history.count - shown,
+            'notes': rim_notes(solver, vortices.edges, places[0]),
             'lost': [{'time': time, 'where': where, 'vortices': list(numbers)} for time, where, numbers in history.lost],
             **extra}
 
@@ -686,6 +694,7 @@ FLAT_FEATURES = (
                     'numerical errors. shaking_loss, what friction takes while waves shake held vortices, is only '
                     'reported: the waves are not damped by it. Key events: time, kind, vortex and place of every '
                     'capture, release and loss. '
+                    'The outer edge is a wall: vortex_table says what a film that goes on around the rim changes. '
                     'Not included: creep of held vortices by heat, pairs that appear inside the film, the sound a moving '
                     'vortex sends out.',
         apply=_apply_motion, result=_motion_result, validate=_validate_motion, grids=_GRIDS),
@@ -766,10 +775,16 @@ FEATURES = (
     FeatureType(
         VORTEX_TABLE_FEATURE, 'Vortex table', 'monitor', None, params=(_CORE_RADIUS,), result_kind='table',
         summary='Lists the vortices and persistent currents: place, strength and how fast each vortex drifts.',
-        description='Rows: every vortex (number, x, y, quantum_number, velocity with which the flow of all others, the edges '
-                    'and the slope of the film carry it, without friction and waves; distance to the nearest edge) and the '
-                    'current around every hole. On an outline: one row per feature, x the (mean) radius. After a '
-                    'time-dependent study: where they are at the end. With pins the column state says pinned or free.',
+        description="One row per vortex and per hole. source: vortex or current (around a hole), number of the vortex or "
+                    'hole as in vortex_motion, x, y [m], quantum_number (> 0 counter-clockwise), '
+                    'velocity_x, velocity_y [m/s] with which the flow of all others, the edges and the slope of the film carry '
+                    'it, without friction and waves, edge_distance [m] to the nearest edge. The outer edge is a wall: on a '
+                    'coated disk whose film goes on around the rim to a post (radius a) an edge carries a vortex far more '
+                    'slowly, by (R^4 / a^2 - r^2) / (R^2 - r^2) at the distance r from the middle of a thin disk of radius '
+                    'R: superfluid_film_3d solves that, a note says so (setting film_ends_at_edge). On an outline: one '
+                    'row per feature, x the (mean) radius, source vortices for a ring of them. '
+                    'After a time-dependent study: where they are at the end. '
+                    'With pins a column state: pinned or free.',
         apply=_apply_table, result=_vortex_table_result, grids=_GRIDS),
     FeatureType(
         FLOW_TABLE_FEATURE, 'Flow table', 'monitor', None, params=(_CORE_RADIUS,), result_kind='table',

@@ -188,7 +188,7 @@ def _check_trap(results_by_name):
 
     # the ring of passes: only friction leads out. Radial first passage: 1 / k = Z_0 int dr exp(W / kT) / (2 pi r g a
     # kT), all the way to the edge's side of the pass
-    checks.add('ring', table['rows'][0][-1] == 'ring', table['rows'][0][-4:])
+    checks.add('ring', table['rows'][0][table['columns'].index('escape')] == 'ring', table['rows'][0][-6:])
     radii = np.linspace(1e-3, 0.95, 8000) * _R
     energy = _spot_energy(radii[::20])[0]
     energy = np.interp(radii, radii[::20], energy) - numbers['depth']
@@ -206,6 +206,7 @@ def _check_trap(results_by_name):
 def _check_energy(checks, results) -> None:
     """vortex_traps on films of given D: a deep dip against the exact radial integral, a shallow one beside the vortex
     against the first-order integral, the map against exact solves."""
+    from scipy.interpolate import CubicSpline
     from scipy.special import exp1
     from .vortex_flow import FilmEdges, FilmFlow
     from .vortex_traps import _Search
@@ -237,6 +238,25 @@ def _check_energy(checks, results) -> None:
     step = np.array([2e-2 * _SPOT, 0.0])
     difference = (deep.exact(place + step)[0] - deep.exact(place - step)[0]) / (2.0 * step[0])
     checks.add_relative('slope', slope[0], difference, 2e-2)
+    # an even ring of thick film: no minimum stands out on its valley. 1 / k as for the spot, W from exact solves on one ray
+    fence, heat = 0.6 * _R, K_B * _TYPED['temperature']
+    even = search(_THICKNESS * (1.0 + 0.2 * np.exp(-((np.sqrt(spread) * _SPOT - fence) / (0.1 * _R)) ** 2)))
+    found = even.run()
+    checks.add('even_ring', [trap.valley is not None for trap in found.traps] == [True], found.notes)
+    if found.traps and found.traps[0].valley is not None:
+        trap, radii = found.traps[0], np.linspace(0.02, 0.72, 71) * _R
+        energy = np.array([even.exact(middle + [0.6 * r, 0.8 * r])[0] for r in radii])
+        top = int(np.argmax(energy))
+        bottom = int(np.argmin(energy[:top]))
+        checks.add_relative('even_ring_radius', trap.valley.radius.mean(), radii[bottom], 0.02)
+        checks.add_relative('even_ring_depth', trap.barrier, energy[top] - energy[bottom], 5e-3)
+        fine, low = np.linspace(radii[0], radii[-1], 8000), energy[bottom]
+        energy = CubicSpline(radii, energy)(fine)
+        well = float((2.0 * math.pi * fine * np.exp((low - energy) / heat))[fine < radii[top]].sum())
+        wall = float((np.exp((energy - energy.max()) / heat) / (2.0 * math.pi * fine)).sum())
+        grip = _GRIP / (CIRCULATION_QUANTUM * trap.mass)
+        held = well * wall * (fine[1] - fine[0]) ** 2 / (grip * heat) * math.exp(trap.barrier / heat)
+        checks.add_relative('even_ring_held', trap.escape(heat, _GRIP, 0.0, 1)[1] or math.nan, held, 0.1)
     # the map of the run, a dip of 2 % without the dent of the vortex on it, but for a constant
     values, own = film.vortex_traps.energy_map(), search(film.vortices._rest_thickness)
     errors = [values[index] - own.exact(space.dof_points[index])[0] for index in np.flatnonzero(spread < 9.0)[::97]]
@@ -294,22 +314,31 @@ def _check_ring(results_by_name):
 
     def column(name):
         return np.array([row[table['columns'].index(name)] for row in table['rows']])
-    checks.add('count', len(table['rows']) == 4, table['warnings'])
-    if len(table['rows']) != 4:
+    shapes = list(column('shape'))
+    checks.add('count', shapes == ['ring'] + 4 * ['point'], table['warnings'])
+    if shapes != ['ring'] + 4 * ['point']:
         return checks.result()
+    ring, table = dict(zip(table['columns'], table['rows'][0])), {**table, 'rows': table['rows'][1:]}
     x, y, depth = column('x') - 0.5 * _RING_BOX, column('y') - 0.5 * _RING_BOX, column('depth')
     # dark where cos(4 phi + pi / 2) = -1
     off = np.angle(np.exp(4j * (np.arctan2(y, x) - math.pi / 8.0))) / 4.0
     checks.add_error('angles', float(np.abs(off).max()), 3e-2)
     checks.add_error('equal', float(np.ptp(depth) / depth.mean()), 5e-2)
-    checks.add('ways', all(way.startswith('trap ') for way in column('way_out')), list(column('way_out')))
+    checks.add('ways', ring['way_out'] == 'outer_edge' and all(way.startswith('trap ') for way in column('way_out')),
+               list(column('way_out')))
     from scipy.optimize import minimize_scalar
     energy, bounds = _ring_energy(), (0.35 * _RING_R, _FENCE - 0.2 * _FENCE_WIDTH)
     low, high = (minimize_scalar(energy, bounds=bounds, args=(phi,), method='bounded', options={'xatol': 1e-9})
                  for phi in (0.0, math.pi / 4.0))
     checks.add_relative('distance', float(np.hypot(x, y).mean()), float(low.x), 2e-2)
     checks.add_relative('depth', float(depth.mean()), float(high.fun - low.fun), 3e-2)
-    own = results.session.physics[_PHYSICS].vortex_traps.analyses()[0].on_map
+    # out of the ring: over the crest at a dark ray
+    crest = minimize_scalar(lambda r: -energy(r, 0.0), bounds=(float(low.x), _FENCE), method='bounded', options={'xatol': 1e-9})
+    checks.add_relative('ring_depth', ring['depth'], float(-crest.fun - low.fun), 3e-2)
+    checks.add_relative('ring_radius', ring['ring_radius'], 0.5 * float(low.x + high.x), 2e-2)
+    checks.add_relative('ring_pass', math.hypot(ring['pass_x'] - 0.5 * _RING_BOX, ring['pass_y'] - 0.5 * _RING_BOX), float(crest.x),
+                        3e-2)
+    own = results.session.physics[_PHYSICS].vortex_traps.analyses()[0].on_map[1:]
     checks.add_error('depths_of_the_map', float(np.abs((own[:, 5] - own[:, 2]) / depth.mean() - 1.0).max()), 0.1)
     # both neighbours count: held_at_least = exp(B / kT) / (2 x orbit frequency) for little friction, but for the
     # errors h of the map between the two passes, exp(-h / kT), and the walls towards the middle and the edge
@@ -333,13 +362,13 @@ def _check_rates(results_by_name):
         growing = 0.5 * (a * (c - b) + math.sqrt(a * a * (c + b) ** 2 + 4.0 * (1.0 - transverse) ** 2 * b * c))
         expected = growing / (2.0 * math.pi) * h / math.sqrt(b * c)
         for sense in (1, -1):
-            found = saddle_rate(h * np.eye(2), saddle, mobility(mass, a, transverse, sense))
+            found = saddle_rate(h, saddle, mobility(mass, a, transverse, sense))
             checks.add_relative(f'{name}_{"minus" if sense < 0 else "plus"}', found, expected, 1e-9)
     # small losses: Y = delta exp(-0.8239 sqrt(delta)) (0.8239 = -zeta(1/2) / sqrt(pi)); large: 1
     checks.add_relative('small_loss', loss_factor(1e-3), 1e-3 * math.exp(-0.82389 * math.sqrt(1e-3)), 1e-3)
     checks.add_relative('large_loss', loss_factor(60.0), 1.0, 1e-6)
     # a ring of passes with constant height: escape of friction across a barrier of the length 2 pi l
-    checks.add_relative('ring', ring_rate(h * np.eye(2), 1.5, c, 0.0, mobility(mass, 0.4), 0.1),
+    checks.add_relative('ring', ring_rate(h, 1.5, c, 0.0, mobility(mass, 0.4), 0.1),
                         0.4 * 1.5 * h * math.sqrt(c / (2.0 * math.pi * 0.1)), 1e-9)
 
     def trap(barrier, along=b, across=-c, orbits=(np.array([0.0, 1000.0]), np.array([40.0, 40.0])), **more):
@@ -415,7 +444,8 @@ def _check_map(checks) -> None:
     basins = _Basins(cubic, links, [np.flatnonzero(x > 1.59)], 1e-6, np.full(n * n, 1e-3))
     label = next(own for own in basins.passes if math.hypot(x[basins.point[own]], y[basins.point[own]]) < 0.03)
     heights, integrals = _Search._orbits(SimpleNamespace(space=SimpleNamespace(
-        dof_points=np.stack([x, y], 1), element_dofs=elements)), cubic, basins, label, 1.0 / 6.0 - 1e-6)
+        dof_points=np.stack([x, y], 1), element_dofs=elements)), cubic, basins.labels, basins.joined(basins.passes[label][2]),
+        float(cubic[basins.point[label]]), 1.0 / 6.0 - 1e-6)
     checks.add_relative('loss_of_an_orbit', integrals[0], 72.0 / 35.0, 1e-2)
     solver = SimpleNamespace(static_space=SimpleNamespace(dof_entities=np.array([2, 0])), film_heat=SimpleNamespace(
         surface_temperature=np.array([0.3, 0.4, 0.5])))
@@ -458,14 +488,15 @@ TRAP_CASES = (
     SelfTestCase(
         'superfluid_film_light_trap', 'Superfluid film: a vortex in a dark spot of light',
         'A dark spot in the middle of a disk: depth, pass, orbit frequency, settling time and escape speed against '
-        'own integrals; the path of a vortex set free in it; time held against the radial first passage. Energy of a '
+        'own integrals; the path of a vortex set free in it; time held against the radial first passage, also in the valley inside '
+        'an even ring of thick film. Energy of a '
         'vortex over a dip of 30 % (exact) and beside a shallow one (first-order integral), the map against exact '
         'solves.',
         _trap_specs, _check_trap),
     SelfTestCase(
         'superfluid_film_ring_traps', 'Superfluid film: traps of a standing ring of light',
         'A bright ring with a standing part of two waves around: four equal traps just inside it at the dark angles, '
-        'their depth against a first-order integral, both neighbours counted as ways out.',
+        'their depth and that of the whole ring against a first-order integral, both neighbours counted as ways out.',
         _ring_specs, _check_ring),
     SelfTestCase(
         'superfluid_film_escape_rates', 'Superfluid film: rates of escape from a trap',
