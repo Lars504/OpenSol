@@ -162,9 +162,12 @@ def film_vortices(solver) -> 'FilmVortices':
     """The solver's FilmVortices, made and registered on first use."""
     found = solver.vortices
     if found is None:
+        from .solver_outline import AxisymmetricFilmPhysics
         from .solver_surface import SurfaceFilmPhysics
+        from .vortices_outline import OutlineVortices
         from .vortices_surface import SurfaceVortices
-        found = solver.vortices = (SurfaceVortices if isinstance(solver, SurfaceFilmPhysics) else FilmVortices)(solver)
+        found = solver.vortices = (SurfaceVortices if isinstance(solver, SurfaceFilmPhysics) else
+                                   OutlineVortices if isinstance(solver, AxisymmetricFilmPhysics) else FilmVortices)(solver)
     return found
 
 

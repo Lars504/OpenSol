@@ -493,11 +493,34 @@ def _quanta(count) -> str:
     return f"{abs(count)} {'quantum' if abs(count) == 1 else 'quanta'}"
 
 
+def _outline_vortices(solver, history) -> list:
+    """FilmVortex of the single vortices on a round body, with their way over it (history: vortex_outline_motion
+    .RoundHistory or None)."""
+    vortices, result = solver.vortices, []
+    for index, single in vortices.singles.items():
+        film = vortices.film(single.part)
+
+        def around(x, y, angle):
+            r = np.asarray(x) - film.axis
+            return np.stack([r * np.cos(angle), r * np.sin(angle), np.asarray(y)], axis=-1)
+        across, path = vortices._tangent(film, single.arc), {}
+        if history is not None and np.ptp(history.places[np.isfinite(history.places[:, index, 0]), index, 2:], axis=0).any():
+            x, y, angle, _ = history.places[:, index].T
+            path = {'path': around(x, y, np.radians(angle)), 'path_times': np.array(history.times),
+                    'path_held': np.where(np.isnan(x), ABSENT, np.where(history.held[:, index], ROUGH, FREE))}
+        result.append(FilmVortex(
+            position=around(*single.place, single.angle), quanta=single.quanta, label=f'vortex {index + 1}',
+            normal=around(across[1] + film.axis, -across[0], single.angle), **path))
+    return result
+
+
 def _ring_currents(solver, positions) -> list:
     """FilmCurrent of the currents and the vortices spread around the axis of an outline."""
     vortices, space = solver.vortices, solver.static_space
     result = []
-    for (_, quanta, radii, part), middle in zip(vortices._rings, vortices.rings.radii):
+    for index, ((_, quanta, radii, part), middle) in enumerate(zip(vortices._rings, vortices.rings.radii)):
+        if index in vortices.singles:
+            continue
         own = positions[space.component_of_dof == part - 1]
         if radii is None:
             radius, text = float(own[:, 0].min()), f'{_quanta(quanta)} around the axis'
@@ -598,7 +621,7 @@ def film_traps(solver) -> tuple:
     and, without times, the others of the energy map."""
     traps, energies, rows = [], [], {}
     table = solver.vortex_traps
-    if table is None:
+    if table is None or solver.static_space.kind == 'outline':             # rings: the trap_table lists them
         return traps, energies
     from .vortex_traps import COLUMNS, film_temperature
     points, friction = solver.static_space.dof_points, table.friction()[0]
@@ -665,7 +688,11 @@ def film_scene(solver, title='', vortex_history=None, light_patterns=()) -> Film
     vortices, pins, currents = [], [], []
     if solver.vortices is not None and kind == 'outline':
         currents = _ring_currents(solver, positions)
-        if any(radii is not None for _, _, radii, _ in solver.vortices._rings):
+        vortices = _outline_vortices(solver, vortex_history)
+        if vortices:
+            notes.append('The flow is drawn averaged around the axis, as the waves feel it')
+        if any(radii is not None and index not in solver.vortices.singles
+               for index, (_, _, radii, _) in enumerate(solver.vortices._rings)):
             notes.append('An axisymmetric model spreads its vortices evenly around the axis')
     elif solver.vortices is not None and kind == 'surface':
         vortices, currents = _surface_vortices(solver, notes)

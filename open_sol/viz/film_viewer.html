@@ -1417,7 +1417,7 @@ function heldAt(v, time) {                    // what holds a vortex then: a pin
 }
 const heldBy = (name) => name === 'rough surface' ? 'held by the rough surface' : PINS.some((p) => p.label === name) ? "held by pin '" + name + "'" : name ? 'held by ' + name : 'held';
 function holdText(v, time) {                  // 'free', or 'held by ..'
-  const k = heldAt(v, time), at = k === null ? (v.pinned ? v.hole : null) : k === ROUGH ? 'rough surface' : k >= 0 ? PINS[k].label : null;
+  const k = heldAt(v, time), at = k === null ? (v.pinned ? v.hole : null) : k === ROUGH ? (TURN ? 'a rim' : 'rough surface') : k >= 0 ? PINS[k].label : null;
   if (at !== null) return heldBy(at); const t = trapNow(v, time); return t === null ? 'free' : t.number ? 'in ' + t.name.toLowerCase() : LIGHT ? 'in a light trap' : 'in a trap';
 }
 const isHeld = (text) => text.startsWith('held');
