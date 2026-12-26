@@ -121,6 +121,8 @@ def _apply_ring_current(ctx, solver, feature_spec, values, selection):
 
 
 def _apply_spread(ctx, solver, feature_spec, values, selection):
+    if values['net_quanta'] == 0:              # validation says so
+        return None
     inner, outer = _spread_radii(values)
     _vortices(solver).add_ring(feature_spec.name, values['net_quanta'], values['part'], (inner, outer))
     return None
@@ -282,10 +284,12 @@ def _motion_result(session, solver, motion, feature_spec, options):
 
 # ---- validation ----
 def _validate_quantum_number(vctx, physics_spec, feature_spec, values):
-    name = 'net_quanta' if feature_spec.type == SPREAD_FEATURE else 'quantum_number'
-    if values[name] == 0:
+    if feature_spec.type == SPREAD_FEATURE:
+        return [] if values['net_quanta'] else [
+            Issue('info', feature_path(physics_spec, feature_spec), 'net_quanta is 0: there is no vortex')]
+    if values['quantum_number'] == 0:
         return [Issue('error', feature_path(physics_spec, feature_spec),
-                      f'{name} is 0, which is no flow: use 1, -1, .. or disable the feature')]
+                      'quantum_number is 0, which is no flow: use 1, -1, .. or disable the feature')]
     return []
 
 
@@ -699,7 +703,7 @@ AXISYMMETRIC_FEATURES = (
         SPREAD_FEATURE, 'Vortices spread over a ring', 'domain_condition', None,
         params=(Param('net_quanta', 'int', 1, label='Circulation quanta', min=-1000000, max=1000000,
                       help='Of all vortices together, > 0 counter-clockwise seen from above: +1 per counter-clockwise, -1 per '
-                           'clockwise one.',
+                           'clockwise one. 0: no vortex (a sweep may pass it).',
                       tip='Number of vortices turning counter-clockwise minus those turning clockwise.'),
                 Param('inner_radius', 'float', 5e-6, label='Inner radius', unit='m', min=0.0, min_exclusive=True,
                       help='Distance of the vortices from the axis, or the inner limit of the ring that holds them.',

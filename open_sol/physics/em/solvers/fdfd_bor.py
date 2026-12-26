@@ -36,6 +36,7 @@ from ..materials import register_em_arrays
 from ..placement import box_cells, flux_line_cells, port_cells, window_cell
 from ..renderer_bor import BORRenderer
 from ..resonance_budget import pencil_budget
+from ..resonance_shape import SHAPE_COLUMNS, cell_shape
 from ..yee_grid import cpml_grading_cell_size
 from .host_fdfd import SYSTEM_MATERIALS, HostFDFDBase, direct_text
 
@@ -179,6 +180,7 @@ class BORPhysics(FocusedBeamDrive, HostFDFDBase, PhysicsSolver):
         self._batch_key = None
         self._batch_assemblies = {}   # omega -> (BORMaterials, BORAssembly) of the later batch members
         self.last_batch_size = None   # wavelengths of the last batched line-block factorisation
+        self._shapes = None           # (EigenSolve, its resonance_shape.ResonanceShapes)
         self._eigen_assembly = None   # BORAssembly of the last eigen-solve (select_resonance rebuilds its orders)
         self._eigen_system = None
         self._yee = None             # body_of_revolution.yee_fields of the last driven solve (monitors)
@@ -301,6 +303,13 @@ class BORPhysics(FocusedBeamDrive, HostFDFDBase, PhysicsSolver):
             raise ValueError(f'loss budget: resonance {number} not found ({len(self.loss_budgets)} resonance(s) '
                              'solved)')
         return copy.deepcopy(self.loss_budgets[int(number) - 1])
+
+    def resonance_shapes(self):
+        """[resonance_shape.ResonanceShape] of every resonance of the last eigen solve, computed when first asked."""
+        solve = self.eigen_solve
+        if self._shapes is None or self._shapes[0] is not solve:
+            self._shapes = solve, [cell_shape(self._eigen_assembly, resonance) for resonance in solve.resonances]
+        return self._shapes[1]
 
     def select_resonance(self, number):
         """Show resonance `number` (1-based) of the last eigenfrequency solve in the fields and state (in-plane H
@@ -948,13 +957,15 @@ def bor_flux_result(monitor) -> dict:
 
 
 def bor_resonance_table_result(table, physics) -> dict:
-    """eigenfrequency.resonance_table_result plus the last column azimuthal_order (the order of each resonance; rows
-    order by order as the eigen-solve lists them) and the extra azimuthal_orders (the solved list)."""
+    """eigenfrequency.resonance_table_result plus the last columns azimuthal_order (the order of each resonance; rows
+    order by order as the eigen-solve lists them) and resonance_shape.SHAPE_COLUMNS, and the extra azimuthal_orders (the
+    solved list)."""
     result = resonance_table_result(table, physics)
     resonances = physics.eigen_solve.resonances
-    result['columns'] = list(result['columns']) + ['azimuthal_order']
-    result['units'] = list(result['units']) + ['1']
-    result['rows'] = [list(row) + [resonance.azimuthal_order] for row, resonance in zip(result['rows'], resonances)]
+    result['columns'] = [*result['columns'], 'azimuthal_order', *(name for name, _ in SHAPE_COLUMNS)]
+    result['units'] = [*result['units'], '1', *(unit for _, unit in SHAPE_COLUMNS)]
+    result['rows'] = [[*row, resonance.azimuthal_order, *shape.row()]
+                      for row, resonance, shape in zip(result['rows'], resonances, physics.resonance_shapes())]
     result['azimuthal_orders'] = list(physics.eigen_solve.info['azimuthal_orders'])
     return result
 

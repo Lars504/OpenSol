@@ -11,7 +11,8 @@ from ...core.solver_base import ResultNotSolved
 from ...model.definition_helpers import enabled_feature_entities
 from ...model.expressions import evaluate_scalar
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path
-from .definition_common import (FILM_FEATURE, FILM_TEMPERATURE_FEATURE, FILM_TYPE_NAME, TYPED, empty_regions, enabled)
+from .definition_common import (FILM_FEATURE, FILM_TEMPERATURE_FEATURE, FILM_TYPE_NAME, TYPED, UNCOATED_FEATURE,
+                                empty_regions, enabled)
 from .definition_nonlinear import SHIFT_FEATURE
 from .definition_vortices import FLOW_FEATURES, FLOW_TABLE_FEATURE, SPLITTING_FEATURE, VORTEX_TABLE_FEATURE
 from .filling import place_text
@@ -20,7 +21,6 @@ from .hole_states import ADDING, HISTORIES, REMOVING, HolePlace, HoleStates
 FILLED_FEATURE, HOLE_TABLE_FEATURE = 'filled_volume', 'hole_table'
 DRAWN, AUTOMATIC = 'drawn', 'automatic'
 HELIUM_MATERIAL = 'helium_4'
-_UNCOATED = 'uncoated_solid'                # = definition_axisymmetric.UNCOATED_FEATURE, which imports the topics
 _NO_FLOW = 'the steady flow of vortices and currents inside filled volumes is not modelled'
 _REFUSED = {
     **dict.fromkeys((*FLOW_FEATURES, SPLITTING_FEATURE, VORTEX_TABLE_FEATURE, FLOW_TABLE_FEATURE), _NO_FLOW),
@@ -242,7 +242,8 @@ def validate(vctx, physics_spec, values) -> list:
         issues.append(Issue('error', path, 'the free surface of a filled volume is held by surface tension: switch '
                                            'surface_tension on and give a value > 0'))
     taken = [(feature, set(entities)) for feature, entities in enabled_feature_entities(vctx, physics_spec,
-                                                                                         (FILM_FEATURE, _UNCOATED))]
+                                                                                         (FILM_FEATURE,
+                                                                                          UNCOATED_FEATURE))]
     for feature, entities in enabled_feature_entities(vctx, physics_spec, (FILLED_FEATURE,)):
         own = feature_path(physics_spec, feature)
         if 'all' in entities:

@@ -265,6 +265,34 @@ def _raised(read, *arguments):
     return '', ''
 
 
+def _check_kept_warnings(checks):
+    """A film around a disk on a post that the model cannot know as a solid: the check warns of the film between
+    them, and so do the exceptions of a run that fails later, in its study or in its build."""
+    from .. import api
+    from .spec import FeatureSpec
+    spec = api.template('superfluid_disk_resonator')
+    post = next(material for material in spec.materials if material.selection == ['post'])
+    post.library, post.properties = None, {'eps_r': 4.0}
+    said = f"the material '{post.name}' has no data of a solid"
+    failures = []
+
+    def fails(settings, **values):
+        settings.update(values)
+        try:
+            api.run(spec, backend='cpu').close()
+        except Exception as error:   # noqa: BLE001 - its text is compared
+            failures.append(''.join([type(error).__name__, ': ', str(error), *getattr(error, '__notes__', ())]))
+    texts = [issue['message'] for issue in api.check(spec)['issues']]
+    checks.add('check_warns', sum(said in text for text in texts) == 1, texts)
+    fails(spec.physics[0].settings, mean_thickness=4e-6)       # thicker than any film that comes to rest
+    fails(spec.study.settings, n_resonances=-1)
+    checks.add('failed_run_warns', len(failures) == 2 and failures[0].startswith('RunError')
+               and failures[1].startswith('ModelError') and all(text.count(said) == 1 for text in failures), failures)
+    spec.study.settings['n_resonances'] = 1
+    spec.physics[0].features.append(FeatureSpec('bare', 'uncoated_solid', selection=['post']))
+    checks.add('remedy_works', not any(said in issue['message'] for issue in api.check(spec)['issues']))
+
+
 def _check_ended_runs(_results_by_name):
     """A film that no wave can cross fails in its study; the same film without vortices is stopped before its solve,
     then completes with a result that an eigenfrequency study does not give."""
@@ -302,6 +330,7 @@ def _check_ended_runs(_results_by_name):
         checks.add('names_agree', kinds and names == results.result_names() == loaded.result_names()
                    and 'film.history' not in names, {'live': names, 'loaded': loaded.result_names()})
         checks.add('reason_kept', 'time_dependent' in _raised(loaded.result, 'film.history')[1])
+    _check_kept_warnings(checks)
     return checks.result()
 
 
@@ -314,7 +343,9 @@ PROGRESS_SELFTEST_CASES = (
                     'field(), result() and figure() of the live, closed and loaded Results raise with the cause (no '
                     'field of zeros), and no result is listed. Completed with an energy_history, which only a '
                     'time_dependent study gives: result_names() is the same list live, closed and loaded, each entry '
-                    'readable. error = number of failed sub-checks, tolerance 0.',
+                    'readable. A film between a disk and a post of a material without the data of a solid: check warns, '
+                    'the exception of a run that fails in its study or its build repeats it, and the remedy silences it. '
+                    'error = number of failed sub-checks, tolerance 0.',
         specs=no_runs,
         check=_check_ended_runs,
         backends=('cpu',),

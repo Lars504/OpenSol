@@ -7,7 +7,7 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STA
                              PhysicsType, feature_path)
 from .definition_common import (AXISYMMETRIC_TYPE_NAME, AZIMUTHAL_ORDER, COMMON_SETTINGS, FILM_FEATURE, LOAD_FEATURES,
                                 MATERIAL_PROPERTIES, PROFILE_FEATURE, RESULT_FEATURES, SOLVER_ROLES,
-                                film_feature, film_validation, held_edge_feature, scalar_names,
+                                UNCOATED_FEATURE, contact_issues, film_feature, film_validation, held_edge_feature, scalar_names,
                                 scalars_help, solver_settings, substrate_masks)
 from .definition_estimates import memory_estimate, time_estimate
 from .definition_film_view import AUTOMATIC_RESULTS
@@ -16,7 +16,6 @@ from .definition_topics import (set_up_topics, topic_features, topic_issues, top
 from .renderer import STATE_FIELD_NAMES, film_field_infos
 from .solver import ALPHA_ARRAY
 
-UNCOATED_FEATURE = 'uncoated_solid'
 _GEOMETRY = Param(
     GEOMETRY_SETTING, 'choice', AXISYMMETRIC, label='Geometry', choices=(AXISYMMETRIC,),
     choice_labels=((AXISYMMETRIC, 'Axisymmetric (r, z)'),),
@@ -80,7 +79,7 @@ def _create(ctx, physics_spec, values):
     from .solver_outline import AxisymmetricFilmPhysics
     if ctx.domain.grid_kind != TRIANGLE_MESH:
         raise ValueError(f"{AXISYMMETRIC_TYPE_NAME} '{physics_spec.name}' needs a triangles mesh")
-    solids, empty, others = substrate_masks(ctx)
+    solids, empty, others = substrate_masks(ctx, physics_spec)
     solver = AxisymmetricFilmPhysics(ctx.domain, azimuthal_order=values['azimuthal_order'], solids=solids,
                                      empty=empty, others=others, **solver_settings(ctx, physics_spec, values))
     return set_up_topics(ctx, solver, physics_spec, values)
@@ -99,6 +98,7 @@ def _validate(vctx, physics_spec, values):
         if 'all' in entities:
             issues.append(Issue('error', feature_path(physics_spec, feature),
                                 "selects 'all', which leaves no free face: select the coated objects"))
+    issues += contact_issues(vctx, physics_spec)
     return issues + topic_issues(vctx, physics_spec, values) + axisymmetric_issues(
         vctx, physics_spec, path, 'superfluid film', axis_severity='error',
         axis_consequence='waves of order m >= 1 already vanish there and an m = 0 wave needs no condition')

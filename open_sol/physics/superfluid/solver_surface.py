@@ -217,6 +217,14 @@ class SurfaceFilmPhysics(SuperfluidFilmBase):
                                                  'makes it thicker below than above: the two halves are not alike. Set '
                                                  'gravity to 0 or draw the whole object')
 
+    def _wall_bends(self):
+        if self.mesh.curved:
+            return super()._wall_bends()
+        if self._bends is None:
+            self._bends = faceted_bends(self.static_space)
+        labels, bends = self._bends
+        return np.abs(bends)[labels]
+
     def _closed_walls(self, profile, potential):
         yield from self._closed_gaps(profile)
         yield from self._closed_facets(profile, potential)

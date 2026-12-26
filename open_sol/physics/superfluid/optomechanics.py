@@ -72,9 +72,9 @@ import numpy as np
 
 from ...core.backend import to_host
 from ..mechanics.optomechanics import OPTOMECHANICS_TABLE_COLUMNS, OPTOMECHANICS_TABLE_UNITS
-from ..mechanics.optomechanics_open import OPTICAL_NORMALISATIONS, absorbed_messages, finish_table
+from ..mechanics.optomechanics_open import OPTICAL_NORMALISATIONS, finish_table, resonance_messages
 from .optics import (FILM_WAVES, THIN_FILM_ERROR, counter_propagating_coupling, counter_propagating_vacuum_rate,
-                     fields_at, filling_shift, forward_pull, optical_chemical_potential, pull_density,
+                     fields_at, filling_shift, forward_pull, light_near_film, optical_chemical_potential, pull_density,
                      sampled_thickness_error, stored_photon_energy, surface_optical_samples)
 from .sharp_edges import edge_errors
 
@@ -97,6 +97,7 @@ WEIGHTINGS = ('dissipation', 'strain', 'kinetic')   # = model.definition_quantum
 HIDDEN, LARGEST_HIDDEN = 0.1, 0.5                   # share of an arc outside the free space of light: warning, error
 _DEPTHS = 4                                         # Gauss points from the corner to the arc
 NO_SPLITTING = 1e-9                                 # relative_splitting up to here is round-off (a flow: about v0 / c3)
+FAR_SHARE = 1e-3                                    # optics.light_near_film below which a warning follows
 FACE_ERROR = 0.02                                   # _face_error from which on a warning follows
 _INSET = 1e-3                                       # x the element size: temperature points lie this far in the solid
 _TWO_PI = 2.0 * math.pi
@@ -187,6 +188,15 @@ def _thickness_message(solver, samples, error) -> list:
     return [('warning', f'the film is up to {solver.profile.maximum:.3g} m thick and the light ({samples.wavelength:.4g} m) '
                         f'falls off so fast in front of the solid that pull and force are overstated by about {error:.0%}: '
                         'they are taken at the surface of the solid (thin film)')]
+
+
+def _far_message(samples, number) -> list:
+    share = light_near_film(samples)
+    if share >= FAR_SHARE:
+        return []
+    return [('warning', f'optical resonance {number} has hardly any light at the film: about {share:.1g} of its energy '
+                        'within a wavelength / 2 pi of it. It may belong to metal walls, an absorber or another body: look '
+                        'at its field, choose another optical_mode, and compare helium_optical_shift')]
 
 
 def _filling(solver, optical, number, samples) -> tuple:
@@ -646,7 +656,8 @@ class FilmOptomechanicalCoupling:
         return quality
 
     def _notes(self, solver, samples, error, references) -> list:
-        notes = _thickness_message(solver, samples, error)
+        notes = [] if self.mode_messages else _far_message(samples, self.optical_mode)
+        notes += _thickness_message(solver, samples, error)
         if self.scattering == FORWARD and samples.azimuthal_order is not None and solver.azimuthal_order:
             notes.append(('warning', f'film waves of azimuthal order {solver.azimuthal_order} change the light path as much '
                                      'as they shorten it: they do not shift a resonance that travels around the axis (g0 is '
@@ -783,9 +794,10 @@ class OpticalDeformation:
         _refuse_painted(solver, self._behind)
         self.error = thickness_error(solver, optical, self.samples, self.effective_index)
         energy = stored_photon_energy(self.samples, **self.drive)
+        about = resonance_messages(optical, self.optical_mode) or _far_message(self.samples, self.optical_mode)
         return [('info', f"'{self.name}': the light of '{self.optical_physics}' ({energy:.4g} J) pulls on the film with up to "
                          f'{solver.helium.density * float(np.abs(self.values).max()):.4g} Pa'),
-                *absorbed_messages(optical, self.optical_mode),
+                *about,
                 *_thickness_message(solver, self.samples, self.error)]
 
     def face_messages(self, solver, change) -> list:

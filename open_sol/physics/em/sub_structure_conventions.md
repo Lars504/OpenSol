@@ -561,6 +561,8 @@ Tensor meshes only. The 2D and BOR beams share `FocusedBeamSource`, their physic
 - On triangles (`fem_bor`, `solvers/fdfd_bor_fem`): eigenfrequency only. Compare with Yee far from the PML only, whose
   outer edges differ (pmc and pec). Keep quadratic elements: linear ones lock in the axis layer at m = 0 and |m| = 1.
   Display values on the axis are approximate (`AXIS_NODE_SHRINK`). Wanted next: driven solves.
+- Which mode a resonance is (`resonance_shape`): energy and maxima are counted in the solids, never in the window: a
+  mode of metal walls is as smooth as the fundamental one. Its warnings reach every optomechanical coupling.
 
 ## Body-of-revolution FDTD (`fdtd_bor`, `fdtd_bor_ports`, `solvers/fdtd_bor`, em_fdtd_bor)
 - Yee only: the leap-frog has no linear solve; conforming answers belong in em_fdfd_bor on triangles.

@@ -324,7 +324,8 @@ _BOR_TOLERANCES = {
     'budget_residual': 1e-3,                  # the conservation tolerance: ARPACK vectors x 2 Q of a WGM (Q up to ~1e6)
     'linewidth wiring': 1e-12,                # the same solved omega
     'lossless absorption': 1e-6,              # round-off of u^H K' u relative to kappa ~ 1e-16 x Q
-}
+    'which mode': 0.1,                        # light outside the silicon, share of E_z (0 on the equator); 1 more per
+}                                             # wrong count of maxima: the fundamental mode, then two along r
 
 
 def _bor_specs():
@@ -350,6 +351,8 @@ def _check_bor(results_by_name):
                                          abs(linewidth / (2.0 * float(resonance['frequency_imag'])) - 1.0))
         errors['lossless absorption'] = max(errors['lossless absorption'],
                                             abs(float(row['linewidth_absorption'])) / linewidth)
+    errors['which mode'] = max(1.0 - row['solid_energy_fraction'] + row['ez_fraction'] + (row['axial_maxima'] != 1)
+                               + (row['radial_maxima'] != number) for number, row in enumerate(table, start=1))
     details = {'q_factor': float_list(row['q_factor'] for row in rows),
                'azimuthal_order': [int(row['azimuthal_order']) for row in rows],
                'budget_residual': float_list(row['budget_residual'] for row in rows)}

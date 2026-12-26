@@ -246,7 +246,12 @@ _RESONANCE_TABLE_DESCRIPTION = (
     "(wavelength setting) first; accurate only near it. Result 'table', one row per resonance: resonance_number, "
     'wavelength = 2 pi C0 / Re(omega) [m], frequency / frequency_imag = Re / Im(omega) / (2 pi) [Hz] (> 0 decays), '
     'q_factor = Re(omega) / (2 Im(omega)) (inf when lossless and closed), pml_fraction (share of the ring-volume '
-    '|E|^2 in PML cells; > 0.5 dropped), azimuthal_order; extras target_wavelength [m], selected_resonance, '
+    '|E|^2 in PML cells; > 0.5 dropped), azimuthal_order, and which mode it is: solid_energy_fraction (share of the '
+    'electric energy in the solids, i.e. in what is denser than the surroundings: near 0 for modes of metal walls, '
+    'absorber or empty space), radial_maxima and axial_maxima (number of field maxima along r and along z in the solids: '
+    'the fundamental mode of an order has 1 and 1, the others leak more or couple less to a film on the rim), '
+    'ez_fraction (share of E_z there: near 1 field along the axis, near 0 in the plane; compare modes of one kind); '
+    'extras target_wavelength [m], selected_resonance, '
     "azimuthal_orders. Q versus a parameter: derived value source '<physics>.<this feature>', expression q_factor, "
     'operation at, at = 0.')
 

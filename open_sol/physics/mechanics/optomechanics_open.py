@@ -39,6 +39,7 @@ import numpy as np
 
 from ...core.constants import C0, EPS0
 from ..em.eigenfrequency import PML_WARN_FRACTION
+from ..em.resonance_shape import choice_messages
 
 OPTICAL_NORMALISATIONS = ('automatic', 'open', 'closed')
 DISSIPATIVE_COLUMNS = ('dkappa_dx', 'g_kappa', 'g0_closed')   # the last OPTOMECHANICS_TABLE_COLUMNS
@@ -274,6 +275,12 @@ def absorbed_messages(optical, number) -> list:
                         f'radiates strongly. {remedy}')]
 
 
+def resonance_messages(optical, number) -> list:
+    """absorbed_messages, else em.resonance_shape.choice_messages (walls instead of the body, not the fundamental
+    mode)."""
+    return absorbed_messages(optical, number) or choice_messages(optical, number)
+
+
 def finish_table(table, coupling, overlap, optical) -> dict:
     """Add the normalisation extras to a filled coupling table (optical_normalisation 'open' / 'closed',
     optical_q_factor, notes) and keep the (level, text) messages on the coupling for the study log: mode_messages, about
@@ -281,6 +288,6 @@ def finish_table(table, coupling, overlap, optical) -> dict:
     table['optical_normalisation'] = 'closed' if overlap.open is None else 'open'
     table['optical_q_factor'] = overlap.q_factor
     coupling.messages = coupling_notes(table, coupling.optical_normalisation, overlap.open_reason, overlap.q_factor)
-    coupling.mode_messages = absorbed_messages(optical, coupling.optical_mode)
+    coupling.mode_messages = resonance_messages(optical, coupling.optical_mode)
     table['notes'] = [text for _, text in (*coupling.mode_messages, *coupling.messages)]
     return table

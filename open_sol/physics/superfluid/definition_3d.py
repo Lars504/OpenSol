@@ -14,7 +14,7 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STA
 from .definition_axisymmetric import UNCOATED_SOLID
 from .definition_common import (COMMON_SETTINGS, EIGEN_STUDIES, FILM_FEATURE, HELD_EDGE_FEATURE, LOAD_FEATURES,
                                 MATERIAL_PROPERTIES, RESULT_FEATURES, SOLVER_ROLES, SURFACE_TYPE_NAME, coated_area,
-                                factor_size_issues, film_feature, film_validation, held_edge_feature, scalar_names,
+                                contact_issues, factor_size_issues, film_feature, film_validation, held_edge_feature, scalar_names,
                                 scalars_help, solver_settings, substrate_masks)
 from .definition_estimates import memory_estimate, surface_counts, time_estimate
 from .definition_film_view import AUTOMATIC_RESULTS
@@ -209,7 +209,7 @@ def _create(ctx, physics_spec, values):
     from .solver_surface import SurfaceFilmPhysics
     if ctx.domain.grid_kind != TETRAHEDRON_MESH:
         raise ValueError(f"{SURFACE_TYPE_NAME} '{physics_spec.name}' needs a tetrahedra mesh")
-    solids, empty, others = substrate_masks(ctx)
+    solids, empty, others = substrate_masks(ctx, physics_spec)
     solver = SurfaceFilmPhysics(
         ctx.domain, up_direction=values['up_direction'], solids=solids, empty=empty, others=others,
         mirror_axes=tuple('xyz'.index(face[0]) for face in mirror_faces(ctx.spec)),
@@ -255,6 +255,7 @@ def _validate(vctx, physics_spec, values):
         _, points = surface_counts(vctx.mesh, area, element_order(values))
         issues += factor_size_issues(vctx, physics_spec, values, path, points,
                                      f'film area about {area:.3g} m^2 at the smallest element size')
+    issues += contact_issues(vctx, physics_spec)
     return issues + topic_issues(vctx, physics_spec, values)
 
 

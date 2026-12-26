@@ -924,6 +924,9 @@ def _run_built(session, spec, registry, emit, control, service):
         additions = study_type.run(session, values, emit, control, service) or {}
     except Cancelled:   # a run that does not handle cancellation itself
         additions = {'status': 'cancelled'}
+    except Exception:   # what the solvers found before the failure may be its cause
+        _tell_solver_warnings(session)
+        raise
     session.domain.backend.synchronize()   # kernels still queued belong to the study time (cpu: nothing)
     study_seconds = time.perf_counter() - study_start
     session.context.check_dynamic_ranges()   # range exits after the last periodic check raise too
@@ -2965,6 +2968,15 @@ class _WarningLog:
             self._emit(LogEvent(level, line))
 
 
+def _tell_solver_warnings(session) -> None:
+    """The runtime_warnings of the solvers that the log of the study does not hold yet."""
+    if session.warning_log is None:
+        return
+    for name, solver in session.physics.items():
+        for message in list(getattr(solver, 'runtime_warnings', ())):
+            session.warning_log.tell_solver(name, message)
+
+
 def tell_result_warnings(session, results) -> None:
     """Into the run log, each text once per run_study: the runtime_warnings of the solvers that the study has not
     logged (added while results were computed), then 'physics.feature: text' of the 'warnings' (what may make a
@@ -2973,9 +2985,7 @@ def tell_result_warnings(session, results) -> None:
     log = session.warning_log
     if log is None or not session.run_finished:
         return
-    for name, solver in session.physics.items():
-        for message in list(getattr(solver, 'runtime_warnings', ())):
-            log.tell_solver(name, message)
+    _tell_solver_warnings(session)
     for key, result in results.items():
         for level, entry in (('warning', 'warnings'), ('info', 'notes')):
             for text in result.get(entry) or ():

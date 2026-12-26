@@ -152,6 +152,12 @@ class AxisymmetricFilmPhysics(SuperfluidFilmBase):
         return points[..., 1]
 
     # ---- gaps and round walls ----
+    def _wall_bends(self):
+        space = self.static_space
+        if self._bends is None:
+            self._bends = drawn_bends(space, FACET_TURN if self.corner_turn is None else self.corner_turn)
+        return np.maximum(super()._wall_bends(), np.abs(self._bends))
+
     def _static_checks(self, profile) -> None:
         super()._static_checks(profile)
         for _, error in self._closed_walls(profile, self._rest_potential):

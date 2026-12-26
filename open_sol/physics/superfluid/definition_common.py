@@ -13,6 +13,7 @@ from ...model.definition_helpers import (eigen_role, element_order, enabled_feat
                                          optional_material_param, plain_number, selected_material_data,
                                          study_frequencies, validate_points_inside)
 from ...model.expressions import Expression, compile_expression, evaluate_scalar
+from ...model.geometry import expand_entities
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES,
                              TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path, resolve_values)
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
@@ -29,6 +30,7 @@ FILM_TYPE_NAME, AXISYMMETRIC_TYPE_NAME = 'superfluid_film', 'superfluid_film_axi
 SURFACE_TYPE_NAME = 'superfluid_film_3d'
 FILM_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)       # tensor: 1D models only (validation refuses a 2D one)
 FILM_FEATURE, HELD_EDGE_FEATURE, DAMPING_FEATURE = 'film', 'held_edge', 'linear_damping'
+UNCOATED_FEATURE = 'uncoated_solid'
 COUPLING_FEATURE = 'optomechanical_coupling'    # definition_optomechanics; the optomechanical studies solve films with one
 FILM_TEMPERATURE_FEATURE, HEAT_DRIVE_FEATURE = 'film_temperature', 'heat_drive'
 # features with which the waves decay or relax: modes need target_frequency > 0, their matrices are complex or unsymmetric
@@ -39,6 +41,7 @@ MOTION_COUPLING = 'solid_superfluid_motion'           # = coupling.definitions_s
 BY_TEMPERATURE, TYPED = 'by_temperature', 'typed'
 EIGEN_STUDIES = (EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES)   # studies that solve film modes with the 'eigen' solver
 DEFAULT_THICKNESS = 10e-9
+NEAR_TRANSITION = 0.1                           # [K] below the bulk transition where a warning follows
 _SOLID_PROPERTIES = (ALPHA_ARRAY, 'youngs_modulus', 'c11')   # a material with one of these is a solid
 EMPTY_MATERIALS = ('vacuum', 'air', 'helium_4')      # library or typed materials a film may face
 
@@ -344,9 +347,38 @@ def empty_regions(ctx) -> list:
             and (libraries.get(region.name) or region.name.lower()) in EMPTY_MATERIALS]
 
 
-def substrate_masks(ctx) -> tuple:
+def film_contacts(spec, shapes, parameters, physics_spec) -> dict:
+    """{material name: contacts.touching_materials entries} of the materials that are neither a solid nor vacuum or
+    gas and touch the film; {} where the drawing does not resolve."""
+    from .contacts import touching_materials
+    bare, empty = [], []
+    for material, properties, _ in selected_material_data(spec):
+        if not is_solid(properties):
+            ((empty if (material.library or material.name.lower()) in EMPTY_MATERIALS else bare).append(material.name))
+    if not bare:
+        return {}
+    contacts = {}
+    try:
+        uncoated = [name for feature in enabled(physics_spec, UNCOATED_FEATURE)
+                    for name in expand_entities(spec, feature.selection)]
+        for entry in touching_materials(spec, shapes, parameters, physics_spec, bare, empty, uncoated):
+            contacts.setdefault(entry[0], []).append(entry)
+    except (ValueError, KeyError, TypeError, ArithmeticError):    # a drawing that does not resolve: reported there
+        return {}
+    return contacts
+
+
+def contact_issues(vctx, physics_spec) -> list:
+    """Warnings for the film between touching objects, one per material."""
+    from .contacts import contact_text
+    return [Issue('warning', ('physics', physics_spec.name), contact_text(entries))
+            for entries in film_contacts(vctx.spec, vctx.shapes, vctx.parameters, physics_spec).values()]
+
+
+def substrate_masks(ctx, physics_spec) -> tuple:
     """(solids, empty, others) from the materials: bool per element where the material is a solid, bool per element where it
-    is vacuum or gas (EMPTY_MATERIALS), and (name, bool per element) of each material that says neither."""
+    is vacuum or gas (EMPTY_MATERIALS), and (name, bool per element) of each material that says neither, without
+    those the validation of this build has warned about (contact_issues)."""
     shape = ctx.domain.materials.shape
     solids, empty, others = ctx.xp.zeros(shape, dtype=bool), ctx.xp.zeros(shape, dtype=bool), []
     vacant = empty_regions(ctx)
@@ -358,6 +390,9 @@ def substrate_masks(ctx) -> tuple:
             solids |= region.mask
         elif region.name not in names:
             others.append((region.name, region.mask))
+    if others:
+        told = film_contacts(ctx.spec, ctx.resolved_geometry, ctx.parameters, physics_spec)
+        others = [entry for entry in others if entry[0] not in told]
     return solids, empty, others
 
 
@@ -793,6 +828,14 @@ def film_validation(vctx, physics_spec, values, order_m=0) -> list:
         issues.append(Issue('error', path, 'a film fed from a bath needs gravity > 0: its thickness follows from the '
                                            'height above the level'))
     issues += _amount_issues(vctx, physics_spec, values, path)
+    temperature, transition = float(values['temperature']), helium_data.LAMBDA_TEMPERATURE
+    if values['helium_properties'] == BY_TEMPERATURE and transition - temperature < NEAR_TRANSITION:
+        fraction = float(helium_data.superfluid_fraction(temperature))
+        issues.append(Issue('warning', path, (
+            f'{temperature:g} K is close to the superfluid transition of bulk helium ({transition:.4g} K). The run takes the '
+            f'superfluid fraction of bulk helium ({fraction:.2g}), but in a film it is smaller and vanishes at a lower '
+            'temperature, the lower the thinner the film: this one may not be superfluid at all. Lower the temperature, or '
+            'type a measured fraction (helium_properties typed)')))
     study, waves = vctx.study_type, solves_waves(vctx, physics_spec)
     if waves and study in EIGEN_STUDIES and not values['target_frequency'] > 0.0:
         damped = enabled(physics_spec, *DAMPING_FEATURES)

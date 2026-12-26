@@ -647,14 +647,13 @@ def _build(spec, registry, log, live_parameters):
         # first (no budgets, size limits only warn (Issue.awaits_mesh): no mesher run for a model that fails anyway),
         # then the meshes are built (kept for the domain stage, so no second mesher run; one that cannot fit in the RAM
         # is refused before its mesher runs) and the memory and size judgements and the ledger check are on their counts
-        _raise_errors(validate(spec, registry, estimates=estimates))
+        _raise_errors(validate(spec, registry, estimates=estimates), log)
         meshing_start = time.perf_counter()
         estimates = _built_estimates(spec, registry, estimates, log)
         meshing_seconds = time.perf_counter() - meshing_start
     issues = validate(spec, registry, memory_budget=budget, host_budget=host_budget, estimates=estimates)
-    _raise_errors(issues)
-    for issue in issues:
-        log(issue.level, f'{node_label(issue.path)}: {issue.message}')
+    _raise_errors(issues, log)
+    _log_issues(issues, log)
     validated = time.perf_counter()
 
     if estimates.inputs.parameter_errors:   # validate reports them: fail loudly if it did not
@@ -864,7 +863,12 @@ def _build_on_gpu(spec, registry, parameters, shapes, log, ledger, start, live_p
                 updates.append(update)
     for name in sim.physics:
         with ledger.track(f"physics '{name}' finalize"), _issue_at(('physics', name)):
-            finalize_messages = sim.finalize([name])[name]   # marked finalized: a later sim.run() skips it
+            try:
+                finalize_messages = sim.finalize([name])[name]   # marked finalized: a later sim.run() skips it
+            except Exception:   # what the solver found before it failed may be the cause
+                for message in getattr(sim.runner.physics[name], 'finalize_warnings', ()):
+                    ctx.log('warning', f"physics '{name}': {message}")
+                raise
         for message in finalize_messages:
             ctx.log('warning', f"physics '{name}': {message}")
         for note in getattr(sim.runner.physics[name], 'finalize_notes', ()):   # optional: e.g. assembly timings
@@ -1404,11 +1408,17 @@ def _named_evaluation(label, evaluate):
 
 
 # ---- GPU memory: estimate and ledger ----
-def _raise_errors(issues):
-    """ModelError of the error-level issues, if any."""
+def _raise_errors(issues, log):
+    """ModelError of the error-level issues, if any; the warnings beside them go to the log first."""
     errors = [issue for issue in issues if issue.level == 'error']
     if errors:
+        _log_issues([issue for issue in issues if issue.level == 'warning'], log)
         raise ModelError(errors)
+
+
+def _log_issues(issues, log):
+    for issue in issues:
+        log(issue.level, f'{node_label(issue.path)}: {issue.message}')
 
 
 def _built_estimates(spec, registry, estimates, log):

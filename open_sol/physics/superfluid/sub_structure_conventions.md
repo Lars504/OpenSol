@@ -35,6 +35,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
   sizes in the estimates). A further wave field also counts in `definition_common.film_fields`.
 - A new filling kind enters `solver.FILLINGS`, `_held_amount`, `definition_common.filling` / `_amount_issues` /
   `_expected_film` and `scalar_names`. `_held_amount` takes a kind it does not know for a reservoir_height.
+- Film beside a material that is no known solid: the validation tells it from the drawing (`contacts.py`), the build
+  only what that did not find (`substrate_masks` leaves the told materials out of `others`).
 - A topic with a term on the film must say whether it works with each of these, and lift or extend the refusal:
   - helium in corners: `definition_corners.validate` and `solver.refuse_corners`, both
   - filled volumes: `solver.refuse_volumes`
