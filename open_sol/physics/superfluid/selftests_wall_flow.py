@@ -97,6 +97,7 @@ _DISK, _THICK, _POST, _HIGH, _TUNED = 1.5e-6, 0.15e-6, 0.08e-6, 4e-6, 6.397e-9
 _DISK_SPLITTINGS = {'axis': (2196.0, 2721.6), 'halfway': (1867.2, 2301.3)}
 _SEGMENTS, _TUNED_3D = 16, 6.3905e-9                    # the film that gives this mesh the solid_share of the outline
 _THICK_FILM, _HEAVY_SPLITTING = 12e-9, (187.5,)         # a pair 98.8 % solid (outline: halfway, thick film)
+_HEAVY_CELL = 0.15e-6                                   # at 0.2 um post (+0.9 %) and disk (-0.5 %) only cancel
 
 
 def _flow_features(quanta, radius=None):
@@ -133,8 +134,9 @@ def _disk_model(radius):
         solver_defaults=cpu_defaults(), study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 2}))
 
 
-def _solid_disk_model(thickness, target, count):
-    """The same disk in 3D with one vortex halfway out: a mesh of _SEGMENTS equal sectors, so that it splits no pair."""
+def _solid_disk_model(thickness, target, count, cell=0.2e-6):
+    """The same disk in 3D with one vortex halfway out: a mesh of _SEGMENTS equal sectors, so that it splits no pair;
+    cell: element size [m], also the most in the height of the post."""
     middle = 1.2 * _DISK
     return ModelSpec(
         title='Self-test: one vortex on a disk that swings on its post, 3D',
@@ -153,17 +155,17 @@ def _solid_disk_model(thickness, target, count):
                              settings={'discretization': 'quadratic', 'target_frequency': target},
                              features=[FeatureSpec('foot', 'fixed', ['z_lo'])])],
         couplings=[CouplingSpec('ride', 'solid_superfluid_motion', _SOLID, _WAVES)],
-        meshes=[MeshSpec(name='elements', kind=TETRAHEDRON_MESH, mode='nonuniform', dx=0.2e-6, sweep_axis='z',
+        meshes=[MeshSpec(name='elements', kind=TETRAHEDRON_MESH, mode='nonuniform', dx=cell, sweep_axis='z',
                          polar_segments=_SEGMENTS, geometry_order=2,
                          refinements=[RefinementSpec('post', _POST, margin=0.0, dx_z=0.3e-6),
-                                      RefinementSpec('disk', 0.2e-6, margin=0.0, dx_z=0.5 * _THICK)])],
+                                      RefinementSpec('disk', cell, margin=0.0, dx_z=0.5 * _THICK)])],
         solver_defaults=cpu_defaults(), study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': count}))
 
 
 def _flow_specs():
     return {'sphere': _turning_sphere(_QUANTA), 'back': _turning_sphere(-_QUANTA), 'axis': _disk_model(None),
             'halfway': _disk_model(0.5 * _DISK), 'solid': _solid_disk_model(_TUNED_3D, 1.016e6, 4),
-            'heavy': _solid_disk_model(_THICK_FILM, 1.0179e6, 2)}
+            'heavy': _solid_disk_model(_THICK_FILM, 1.0179e6, 2, _HEAVY_CELL)}
 
 
 def _totals(results) -> dict:
