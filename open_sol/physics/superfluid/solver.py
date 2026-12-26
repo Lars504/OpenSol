@@ -1507,6 +1507,10 @@ class SuperfluidFilmBase(PhysicsSolver):
             return np.zeros(self.static_space.n_dofs) if traps is None else traps.energy_map()
         if self.shown is None:
             return np.zeros(self.static_space.n_dofs)
+        if component == 'vortex_signal':                  # 0 without a vortex_splitting or a partner of this wave
+            pair = None if self.splitting_record is None else self.splitting_record.pairs.get(self.shown.resonance)
+            response = None if pair is None or self.vortices is None else self.vortices.response
+            return np.zeros(self.static_space.n_dofs) if response is None else response.pair_map(pair[0])
         name, part = component.rsplit('_', 1)
         values = self._shown_values(name)
         return {'re': np.real, 'im': np.imag, 'abs': np.abs, 'phase': np.angle}[part](values)

@@ -62,6 +62,7 @@ _BAND_ROWS = 22                  # LAPACK band array of both fields of quadratic
 _FLOW_FACTOR, FLOW_ITEM = 'factor of the vortex flow', 'flow of the vortices and currents'
 _NEAR_ELEMENTS, _NEAR_BYTES = 1500, 1e9     # per vortex of a 3D film: halved elements of the flow, bytes of its logarithm
 _DRIFT_BYTES = 1.3e9             # per vortex of a 3D film listed in a vortex_table: the test functions of its drift
+_EXTRA_MODES = 2                 # = vortices.EXTRA_MODES
 _MOTION_SOLVES_GUESS = 3000.0    # 6 per step of the vortex motion, some 500 steps
 
 
@@ -163,6 +164,10 @@ def _flow_solves(context) -> float:
         count += flow_sources(context.physics_spec)
     if moves_vortices(context.physics_spec):
         count += _MOTION_SOLVES_GUESS
+        if (enabled(context.physics_spec, SPLITTING_FEATURE) and _solves_modes(context)
+                and not _on_solid(context)):                                                     # vortex_signal
+            modes = wanted_resonances(study_values(context.spec, context.registry, context.parameters)) + _EXTRA_MODES
+            count += 0.5 * modes * (modes - 1)
     return count
 
 

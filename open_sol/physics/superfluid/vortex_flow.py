@@ -490,6 +490,17 @@ class FilmFlow:
         self._factor = None
 
     # ---- reads at points ----
+    turned = staticmethod(turned)
+
+    @property
+    def hole_points(self) -> list:
+        """One film dof on the line of every hole."""
+        return [self.edges.dofs[loop][0] for loop in self.edges.holes]
+
+    def locate(self, points) -> tuple:
+        """`FilmEdges.locate`."""
+        return self.edges.locate(points)
+
     def interpolate(self, field, elements, reference) -> np.ndarray:
         """(n, ...) values of film fields (n_dofs, ...) at reference points (n, 2) of film elements (n,)."""
         from ...fem.elements import lagrange_values
@@ -561,6 +572,13 @@ class FilmFlow:
         self.n_solves += 1
         return FlowSolution(self, positions, quanta, circulations, solution[self.n_free:],
                             self._spread @ solution + fixed, sources, coefficients, owners, elements, reference, load)
+
+    def adjoint(self, vector) -> np.ndarray:
+        """(n_dofs,) chi, 0 on the outer lines and constant on every hole line, with int (1/D) grad chi . grad w =
+        int vector . grad w for all such w; vector (m, q, 2)."""
+        found = self._factor.solve_host(self._spread.T @ self.space.gradient_load(vector))
+        self.n_solves += 1
+        return self._spread @ found
 
     def _slope_load(self, sources, coefficients, roots) -> np.ndarray:
         """-sum_p c_p int [(D^-1/2 - D_p^-1/2) grad ln r_p - ln(r_p / l) grad D^-1/2] . grad w dA."""

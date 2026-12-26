@@ -175,6 +175,7 @@ class _Motion:
     def __init__(self, duration, samples):
         self.duration, self.samples = duration, samples
         self.solved, self.path = None, None    # (static solve, VortexHistory)
+        self._told = None                      # (SplittingResponse, VortexHistory, what it gave)
 
     def history(self, solver):
         """VortexHistory: the live one of a time-dependent run, else that over `duration` on the film at rest."""
@@ -186,6 +187,17 @@ class _Motion:
         if self.solved is not solver._profile:
             self.path, self.solved = vortices.trajectories(self.duration, self.samples), solver._profile
         return self.path
+
+    def splittings(self, solver, history) -> tuple:
+        """vortex_signal.SplittingResponse.along for the pairs of a vortex_splitting feature in the last resonance
+        solve; ({}, []) without one, or in a run in time."""
+        response = solver.vortices.response
+        if solver.eigen_solve is None or solver.splitting_record is None or response is None or (
+                solver.splitting_record.solve is not solver.eigen_solve):
+            return {}, []
+        if self._told is None or self._told[0] is not response or self._told[1] is not history:
+            self._told = response, history, response.along(history)
+        return self._told[2]
 
 
 def _apply_motion(ctx, solver, feature_spec, values, selection):
@@ -297,9 +309,25 @@ def _motion_result(session, solver, motion, feature_spec, options):
     for number in range(shown):
         for axis, name in enumerate(('x', 'y')):
             series[f'{name}_{number + 1}'], units[f'{name}_{number + 1}'] = places[:, number, axis], 'm'
+    notes = rim_notes(solver, vortices.edges, places[0])
+    splittings, mixed = motion.splittings(solver, history)
+    for pair, values in splittings.items():
+        series[f'splitting_{pair}'], units[f'splitting_{pair}'] = values, 'Hz'
+    if mixed:
+        notes.append(f"other waves mix into the pairs {', '.join(map(str, mixed))} at some places of the path: there "
+                     'splitting_<n> is that of the pair alone')
+    if solver.time_stepper is None:
+        from .vortex_orbits import held_rows, orbit_notes
+        held = held_rows(history, solver.vortex_traps)
+        for number in sorted({hold.number for hold in history.holds})[:MAX_TRACKS]:
+            turns = [hold.along(history.times) for hold in history.holds if hold.number == number]
+            for name, unit, values in zip(('orbit_frequency', 'orbit_radius'), ('Hz', 'm'), np.sum(turns, axis=0)):
+                series[f'{name}_{number}'], units[f'{name}_{number}'] = values, unit
+        notes += orbit_notes(history, held, motion.duration, motion.samples)
+        extra['held'] = held
     return {'kind': 'xy', 'x': np.array(history.times), 'x_label': 'Time', 'x_unit': 's', 'y_label': 'vortex motion',
             'series': series, 'series_units': units, 'paths_left_out': history.count - shown,
-            'notes': rim_notes(solver, vortices.edges, places[0]),
+            'notes': notes,
             'lost': [{'time': time, 'where': where, 'vortices': list(numbers)} for time, where, numbers in history.lost],
             **extra}
 
@@ -635,7 +663,11 @@ FLAT_FEATURES = (
         params=(Param('friction', 'float', 0.0, label='Mutual friction', unit='1', min=0.0,
                       help='Coefficient alpha of x_dot = (1 - alpha_t) v - alpha s z x v (s: sense of the vortex, v: superfluid '
                            'velocity there) with the normal fluid at rest. 0: none. No value is built in: in a film it '
-                           'depends on temperature and thickness.',
+                           'depends on temperature and thickness. On an even film the time of a single vortex from one '
+                           'distance from the middle to another goes exactly as 1 / alpha: on a round one of radius R '
+                           '2 pi m_4 / (alpha h) x (R^2 ln(r1 / r0) - (r1^2 - r0^2) / 2); so does that in which a '
+                           'small orbit in a round trap shrinks. On an uneven film, and among several vortices, only '
+                           'for alpha << 1, where the loss per turn is small.',
                       tip='Drag by the resting normal liquid. It lets vortices spiral to the edge or into each other. 0: '
                           'they circle for ever.'),
                 Param('transverse_friction', 'float', 0.0, label='Transverse friction', unit='1', min=-1.0, max=1.0,
@@ -675,8 +707,10 @@ FLAT_FEATURES = (
                       tip='Change it for another random run of the same kind.'),
                 Param('duration', 'float', None, label='Duration', unit='s', min=0.0, min_exclusive=True, optional=True,
                       help='Studies other than time_dependent: the vortices are followed this long over the film at rest, '
-                           'from their drawn places; the waves of the study still see them there. A vortex halfway out on '
-                           'a disk of 20 um radius takes about 0.12 s for a turn.',
+                           'from their drawn places. The waves of the study are solved with them at these places; how '
+                           'their splitting changes along the path is told with a vortex_splitting feature (series '
+                           'splitting_<n>). A vortex halfway out on a disk of 20 um radius takes about 0.12 s for a '
+                           'turn, one in a trap far less: every turn is followed.',
                       tip='How long to follow the vortices when the study itself has no time.'),
                 Param('samples', 'int', 200, label='Recorded times', min=1, max=4000,
                       help='Equal steps of the duration.', tip='Number of recorded times.')),
@@ -697,6 +731,21 @@ FLAT_FEATURES = (
                     'numerical errors. shaking_loss, what friction takes while waves shake held vortices, is only '
                     'reported: the waves are not damped by it. Key events: time, kind, vortex and place of every '
                     'capture, release and loss. '
+                    'With a duration, for a vortex that circles in a trap of the film (a minimum of its energy, '
+                    'against its own sense, once around at least): orbit_frequency_<k> [Hz] and orbit_radius_<k> [m] '
+                    '(rms distance from its middle) of the turn at each time, 0 while it is not held, and key held, '
+                    'one entry per stay: vortex, start, end, at_the_end (still there when the run ended), x, y (middle '
+                    'of the last turn), turns, orbit_frequency, first_radius, last_radius, settling_time, shape and, '
+                    'with a trap_table, trap: its number there (that table reads slopes a tenth of the way to the pass '
+                    'apart: in a narrow trap its orbit_frequency is some 10 % lower than that of the last turns, its '
+                    'settling_time longer). A note asks for more samples where the turns are too quick to be drawn. A '
+                    'single vortex, without pins and release_velocity, is followed through its turns on a smooth fit '
+                    'of its energy from 150 solves of the flow, a note tells their scatter. '
+                    f'With a {SPLITTING_FEATURE} feature in a study of resonances: splitting_<n> [Hz], the '
+                    'first_order_splitting of the pair resonance_at_rest = n with the vortices and currents as they '
+                    'are at each time, for how the signal of a vortex moves. It holds for vortices slow against the '
+                    'waves; a wave that rings longer than a turn takes sees the mean over the turn, with sidebands at '
+                    'orbit_frequency. '
                     'The outer edge is a wall: vortex_table says what a film that goes on around the rim changes. '
                     'Not included: creep of held vortices by heat, pairs that appear inside the film, the sound a moving '
                     'vortex sends out.',
@@ -773,7 +822,11 @@ FEATURES = (
                     'two waves of a pair are found by how a rigid turn couples them, also where many resonances crowd; '
                     'the first order takes all of them together; two waves that the shape of the film holds more than '
                     '2 % apart have no row, a warning names them. One vortex in the middle of a uniform disk: '
-                    '(m h / (2 pi^2 m_4)) (rho_s / rho) int J_m^2 dr / r / int J_m^2 r dr. Costs one more resonance '
+                    '(m h / (2 pi^2 m_4)) (rho_s / rho) int J_m^2 dr / r / int J_m^2 r dr. The field vortex_signal '
+                    '[Hz] shows for the shown resonance the first-order splitting that one counter-clockwise quantum '
+                    'would give at each place: put a trap where it is large to measure a vortex there, where it is '
+                    'steep to see it move. '
+                    f'Along a path: series splitting_<n> of {MOTION_FEATURE}. Costs one more resonance '
                     'solve (an outline: two).',
         apply=_apply_splitting, result=_splitting_result, validate=_validate_splitting, grids=_GRIDS),
     FeatureType(

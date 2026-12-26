@@ -88,7 +88,9 @@ from .modes import MULTIPLET_TOLERANCE, solve_film_modes
 from .static_profile import solve_static_profile
 from .vortex_flow import FilmEdges, FilmFlow, RingFlow, turned
 from .vortex_motion import VortexArray, VortexHistory
+from .vortex_orbits import OrbitLog
 from .vortex_pinning import FREE, PIN_FORCE, Pinning, PinSites, SurfacePinning, step_depth, wall_barrier
+from .vortex_signal import MATCH_WEIGHT, SplittingResponse, pair_sizes
 from .wall_flow import wall_flow
 
 CORE_RADIUS = 1e-10            # [m] "approximately 1 A": G. W. Rayfield, F. Reif, Phys. Rev. 136 (1964) A1194 (vortex rings
@@ -106,7 +108,6 @@ PARTNER_TURN = 0.7             # the same for two waves far apart; waves of diff
 LEAST_TURN = 0.1               # x rho_s / rho: a rigid turn couples a pair of order m by m, waves of order 0 by 0
 MOST_NAMED = 4                 # pairs that a note names
 EXTRA_MODES = 2                # modes at rest beyond the wanted ones (the partner of the last)
-MATCH_WEIGHT = 0.6             # share of the energy of a mode with flow in the pair at rest it is matched to
 MIXING = 0.03                  # outlines: |H_ab| / distance in frequency above which two waves are treated together
 HELD_SHARE = 0.97              # share of a solved wave that the modes at rest in hand hold: below, a note
 CLUSTER_TRIES = 2000           # random places per vortex before a cluster counts as impossible
@@ -187,6 +188,7 @@ class FilmVortices:
         self._pin_sites = None                     # PinSites of the film at rest now (None: no sites)
         self._resting = False                      # inside the static solve without the flow
         self._sense = 1.0                          # -1 while the waves of the reversed flow are solved
+        self.response = None                       # SplittingResponse of the last `splitting`: planar films with a row
         self._solution = self._velocity = None     # FlowSolution of `present` and its velocity
         self._rest_thickness = self._rest_edges = None
         solver.set_background_velocity(_NAME, lambda owner, space: self.velocity(space))
@@ -771,12 +773,14 @@ class FilmVortices:
         """History of the vortices over duration [s] on the film at rest, from their initial places."""
         self._require_flow()
         motion, vortices, history = self.motion, self.initial.copy(), VortexHistory(len(self.initial))
+        orbits = OrbitLog(self.edges, self.solver.element_sizes)
         core, times = motion.core_radius, np.linspace(0.0, float(duration), int(samples) + 1)
         motion.reset()
         history.record(0.0, vortices, self.flow, core, motion=motion)
         for start, end in zip(times[:-1], times[1:]):
-            motion.advance(vortices, self.flow, start, end - start)
+            motion.advance(vortices, self.flow, start, end - start, orbits=orbits)
             history.record(end, vortices, self.flow, core, motion=motion)
+        history.holds, history.smooth = orbits.finish(vortices, float(duration)), orbits.still
         return history
 
     # time participant of the film's time stepper (solver header)
@@ -843,7 +847,7 @@ class FilmVortices:
         counter-clockwise wave is the faster one. solved_pairs: {number of the resonance at rest: numbers of the
         counter-clockwise and the clockwise wave in eigen_solve, None: not in it}; pair_crests: {that number: (crests
         around or nan, share of the strongest order)}. Resonances at rest are counted like those of the study."""
-        solver, self.solved_pairs, self.pair_crests = self.solver, {}, {}
+        solver, self.solved_pairs, self.pair_crests, self.response = self.solver, {}, {}, None
         if self.outline and not solver.azimuthal_order:
             return [], ['waves of azimuthal order 0 have no partner running the other way: set azimuthal_order >= 1']
         rest = solver.new_film(terms=False)
@@ -869,7 +873,7 @@ class FilmVortices:
         energies = self._stiffness_images(rest, phi, eta)
         if self.outline:
             return self._ring_rows(eigen_solve, rest, modes, weights, energies, sources, parts, total)
-        rows, notes = [], []
+        rows, notes, running_pairs = [], [], []
         turns = [scaled(self._film_coupling(rest, flow, phi, eta)) for flow in self._rigid_rotations(rest.space)]
         if rest.wall is not None:
             turns = [turn + part for turn, part in zip(turns, self._solid_turns(rest, modes))]
@@ -877,7 +881,7 @@ class FilmVortices:
         least = LEAST_TURN * fraction
         solved = [(mode.frequency, self._shares(mode, rest, energies, weights), number)
                   for number, mode in enumerate(eigen_solve.modes, 1)]
-        levels, states = np.linalg.eigh(np.diag(omega) + total)                                  # between all modes in hand
+        levels, states = np.linalg.eigh(np.diag(omega) + total[None])      # between all modes in hand
         away = np.abs(omega - 2.0 * math.pi * solver.target_frequency)
         asked = np.argsort(away, kind='stable')[:int(eigen_solve.info['requested'])]
         pairs = self._find_pairs(omega, turns, total, least, notes, asked)
@@ -895,14 +899,10 @@ class FilmVortices:
                 continue
             lower, upper = np.linalg.eigvalsh(within(np.diag(omega)))
             frequency, still = (lower + upper) / (4.0 * math.pi), (upper - lower) / (2.0 * math.pi)
-            shares = (np.abs(basis.T @ states) ** 2).sum(axis=0)
-            low, high = np.sort(np.argsort(-shares, kind='stable')[:2])
-            if min(shares[low], shares[high]) >= MATCH_WEIGHT:
-                size = levels[high] - levels[low]
-            else:
+            (size,), (mixed,) = pair_sizes(omega, total[None], basis, (levels, states))
+            if mixed:
                 notes.append(f'the flow mixes the waves at {frequency:.6g} Hz with others close by: the first-order '
                              'splitting is that of the pair alone, compare the frequencies with and without flow')
-                size = np.ptp(np.linalg.eigvalsh(within(np.diag(omega) + total)))
             full = None
             if found_both:
                 (above, state, faster), (below, _, slower) = sorted(matches, key=lambda entry: -entry[0])
@@ -911,6 +911,7 @@ class FilmVortices:
             else:
                 notes.append(f'the pair at {frequency:.6g} Hz was not found complete in the solve with flow: ask the study '
                              'for more resonances')
+            running_pairs.append((first + 1, basis, sense))
             rows.append((first + 1, frequency, 'total', 0, *self.no_place, None, still,
                          math.copysign(size / (2.0 * math.pi), own * sense), full, *axis))
             for source, part in zip(sources, parts):
@@ -922,6 +923,10 @@ class FilmVortices:
             crests = mode_crests(solver, eta[:rest.space.n_dofs] * np.sqrt(weights) @ running)
             self.pair_crests = {number: (math.nan if order is None else order, share)
                                 for number, order, share in zip(numbers, crests.orders, crests.shares)}
+            if isinstance(self.flow, FilmFlow):
+                mobile = rest.density * mobile_fractions(solver.helium, rest.thickness)[0]
+                self.response = SplittingResponse(self.flow, mobile / self.flow.root ** 2, phi, eta, scale, omega,
+                                                  running_pairs, self._cores)
         paired = np.zeros(len(omega))
         for _, basis in pairs:
             paired += (basis ** 2).sum(axis=1)

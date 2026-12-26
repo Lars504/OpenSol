@@ -6,6 +6,7 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, OPT
 
 # studies that solve a wave; the stationary one has none
 WAVE_STUDIES = (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, *OPTOMECHANICAL_STUDIES, TIME_DEPENDENT_STUDY)
+EIGEN_STUDIES = (EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES)
 STATE_FIELD_NAMES = ('film_thickness', 'film_eta_re', 'film_eta_im', 'film_eta_abs')   # state(): per mesh element
 _AXIS_TEXTS = {'x': 'x', 'y': 'y', 'z': 'z', 's': 'along the outline', 'phi': 'around the axis'}
 
@@ -40,6 +41,8 @@ def film_field_infos(axes, wave_study=False) -> dict:
                            cmap='viridis'))
     if tuple(axes) == ('x', 'y'):              # flat films
         infos.append(FieldInfo('vortex_energy', 'Energy of one vortex', unit='J', cmap='viridis'))
+        infos.append(FieldInfo('vortex_signal', 'Splitting of this wave by one vortex at each place', unit='Hz',
+                               signed=True, cmap='RdBu_r', requires_study=EIGEN_STUDIES, parity='scalar'))
     return {info.name: info for info in infos}
 
 

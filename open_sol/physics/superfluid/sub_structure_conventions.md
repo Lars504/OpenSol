@@ -116,8 +116,12 @@ objects and every registration point are in the header of `solver.py`. Here is o
   film, nor divide by it. Whether a flow is too fast there: `FilmVortices._mach`.
 - Whether vortices move decides what a run solves: ask `definition_vortices.moves_vortices`; a vortex_motion feature
   alone does not mean it.
-- Over a `duration` vortices move on the film at rest, and the waves of that study still see the drawn places. In a
-  run in time the film at rest keeps the dent of the first arrangement.
+- Over a `duration` vortices move on the film at rest, and the waves of that study are solved with the drawn places;
+  splittings elsewhere come from `vortex_signal.SplittingResponse`, never from a flow per place. In a run in time the
+  film at rest keeps the dent of the first arrangement.
+- The velocity of a vortex from one solve scatters by about 1 % from place to place: read its derivatives from a fit
+  over two elements or more (`vortex_orbits.StillFlow`), never from close differences. Long orbits need a velocity
+  that comes from one energy, else they open or shrink.
 - States of vortices change between accepted steps, never inside one. Their number can grow: histories are padded with
   NaN, `numbers` never repeat.
 - A thickness step narrower than an element makes the drift within about two elements of it wrong (20 % seen): keep
