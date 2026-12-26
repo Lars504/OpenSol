@@ -12,7 +12,7 @@
     {"name": "v0", "expression": 1e-3, "description": "outward normal velocity amplitude [m/s]"},
     {"name": "r_1", "expression": 0.2, "description": "radius of probe_near [m] (+z axis)"},
     {"name": "r_2", "expression": 0.25, "description": "radius of probe_far [m] (direction (1, 1, -1) / sqrt(3))"},
-    {"name": "h_air", "expression": "8*cm", "description": "tetrahedron size in the air [m] (at 6 cm gmsh leaves a sliver with all four nodes on the sphere, which folds when its edges are bent onto the sphere)"},
+    {"name": "h_air", "expression": "8*cm", "description": "tetrahedron size in the air [m]"},
     {"name": "h_ball", "expression": "2.5*cm", "description": "tetrahedron size on the sphere [m]: the surface triangles"},
     {"name": "f_lo", "expression": 100.0, "description": "lowest frequency [Hz]"},
     {"name": "f_hi", "expression": 1000.0, "description": "highest frequency [Hz]"},

@@ -13,9 +13,9 @@ per-point Jacobians, its Newton inverse, and the P2 face map (points, area eleme
 # take grad N = J^-T grad_ref N per point (CurvedGeometry, fem.assembly3d.rule_chunks_3d).
 # Three nodes on a surface do not make a facet of it: a cylinder cap or a plane cutting the solid has such faces too
 # (its chords cross the disc). A facet between two elements separates the surface's inside from its outside (the
-# centroids decide, whatever the facet's orientation); one on the outer boundary is a facet unless it is flat on an
-# axis plane. Edges of axis-aligned plane faces (caps, window, symmetry and periodic planes) stay in their planes: the
-# projection moves only their free coordinates.
+# centroids decide, whatever the facet's orientation; where the outer element is thinner than the bulge its fourth
+# node); one on the outer boundary is a facet unless it is flat on an axis plane. Edges of axis-aligned plane faces
+# (caps, window, symmetry and periodic planes) stay in their planes: the projection moves only their free coordinates.
 # gmsh and the swept footprint put surface nodes on the exact surface, so they pass the surface test; the mid-edge nodes
 # come from the exact surface here instead of gmsh's own second-order meshes (exact for the analytic primitives, no
 # change of gmsh's output or cache). A tapered or elliptic side is the ruled mantle P = c(s) + a(s) cos t e1 +
@@ -24,9 +24,10 @@ per-point Jacobians, its Newton inverse, and the P2 face map (points, area eleme
 # splines (sampled polygons) stay faceted.
 # Validity: det J (cubic) at the CHECK_LATTICE lattice points (corners, edges, faces, inside) and the rule points of
 # tetrahedron_rule(CHECK_DEGREE) of every curved element keeps the affine sign and at least MIN_JACOBIAN_RATIO of the
-# affine |det J|: a folded element (det J <= 0) raises, those below the ratio are kept (mesh.thin_elements) and
-# go to model_check.refuse (core.model_check: refuse_thin_elements, for every build, also on a kept mesh); refine near
-# the surface. A sampled bound, not a Bernstein-coefficient proof.
+# affine |det J| (an element with all four nodes on one surface cannot, once three edges at a corner bend: the few of
+# a gmsh mesh stay straight, _straight_slivers): a folded element (det J <= 0) raises, those below the ratio are kept
+# (mesh.thin_elements) and go to model_check.refuse (core.model_check: refuse_thin_elements, for every build, also on a
+# kept mesh). A sampled bound, not a Bernstein-coefficient proof.
 import hashlib
 from dataclasses import dataclass, replace
 
@@ -41,6 +42,7 @@ from .quadrature3d import tetrahedron_rule
 SURFACE_RTOL = 1e-6        # x the radius: a node this close to an analytic surface lies on it
 RULED_RTOL = 1e-4          # the same for a ruled mantle (x its smallest semi-axis: CAD section curves are fitted)
 MIN_JACOBIAN_RATIO = 0.2   # curved det J / affine det J at the check points of every curved element (validity)
+SLIVER_SHARE = 0.01        # of the bent edges: most that may stay straight for flat elements (_straight_slivers)
 CHECK_DEGREE = 4           # tetrahedron_rule of the validity check (plus the lattice points)
 CHECK_LATTICE = 6          # lattice degree of the validity check points (84 points: 5 per edge, 10 per face)
 INTERSECTION_SWEEPS = 50   # alternating projections of an edge midpoint lying on two surfaces
@@ -289,7 +291,7 @@ def curved_mesh(mesh, surfaces, model_check=STRICT):
     corners = mesh.points[mesh.faces[candidates]]        # (k, 3, 3)
     candidate_edges = _face_edges(mesh, candidates)      # (k, 3)
     spread = np.ptp(corners, axis=1)                     # (k, 3) coordinate spreads of each face [m]
-    sides = _side_centroids(mesh, candidates)
+    sides = _sides(mesh, candidates)
     holders = np.zeros((len(surfaces), mesh.n_edges), dtype=bool)
     facets = np.zeros(len(candidates), dtype=bool)
     for index, surface in enumerate(surfaces):
@@ -300,9 +302,11 @@ def curved_mesh(mesh, surfaces, model_check=STRICT):
     if not holder_count.any():
         return mesh
     slack = plane_slack(mesh.bounds)
-    planes = np.zeros((mesh.n_edges, 3), dtype=bool)     # coordinates an edge keeps: it bounds a face flat on them
-    for axis in range(3):
-        planes[candidate_edges[~facets & (spread[:, axis] <= slack)].ravel(), axis] = True
+    pairs = mesh.face_elements[candidates]
+    real = (pairs[:, 1] < 0) | (mesh.region[pairs[:, 0]] != mesh.region[np.maximum(pairs[:, 1], 0)])
+    planes = np.zeros((mesh.n_edges, 3), dtype=bool)     # coordinates an edge keeps: it bounds a real face flat on them
+    for axis in range(3):   # not the swept continuation of a mantle's facets above its object, flat by chance
+        planes[candidate_edges[real & ~facets & (spread[:, axis] <= slack)].ravel(), axis] = True
     midpoints = chords.copy()
     for index, surface in enumerate(surfaces):
         single = np.flatnonzero(holders[index] & (holder_count == 1))
@@ -317,29 +321,75 @@ def curved_mesh(mesh, surfaces, model_check=STRICT):
     shared = np.flatnonzero(holder_count > 1)
     if shared.size:
         midpoints[shared] = _intersection_midpoints(chords[shared], surfaces, holders[:, shared], planes[shared])
+    kept = _straight_slivers(mesh, midpoints, chords, surfaces)
+    n_straight = int(np.count_nonzero((kept != midpoints).any(axis=1)))
+    if n_straight:
+        mesh = replace(mesh, straight_edges=(n_straight, int(np.count_nonzero((midpoints != chords).any(axis=1)))))
+    return with_midpoints(mesh, kept, model_check)
+
+
+def _straight_slivers(mesh, midpoints, chords, surfaces) -> np.ndarray:
+    """midpoints with straight edges on the elements that fold because all four nodes lie on one surface: bent edges
+    are tangent to it, so three of them at a corner span no volume. A mesher leaves a few (a flat element over an edge
+    where two facets form a valley). Unchanged when that takes more than SLIVER_SHARE of the bent edges: the mesh is
+    then refused."""
+    bent = (midpoints != chords).any(axis=1)
+    elements = np.flatnonzero(bent[mesh.element_edges].sum(axis=1) >= 3)
+    on_one = np.zeros(len(elements), dtype=bool)
+    nodes, where = np.unique(mesh.tets[elements], return_inverse=True)
+    for surface in surfaces:
+        on_one |= surface.on_surface(mesh.points[nodes])[where.reshape(-1, 4)].all(axis=1)
+    elements = elements[on_one]
+    if not elements.size:
+        return midpoints
+    folding = elements[_jacobian_ratios(replace(mesh, edge_midpoints=midpoints), elements) < MIN_JACOBIAN_RATIO]
+    edges = np.unique(mesh.element_edges[folding])
+    if np.count_nonzero(bent[edges]) > SLIVER_SHARE * np.count_nonzero(bent):
+        return midpoints
+    midpoints = midpoints.copy()
+    midpoints[edges] = chords[edges]
+    return midpoints
+
+
+def with_midpoints(mesh, midpoints, model_check=STRICT, advice=None):
+    """Copy of a TetrahedronMesh with the edge midpoints (n_edges, 3) [m], judged (check_curved_elements,
+    refuse_thin_elements); digest updated. advice: the remedy a refusal names (default FOLD_ADVICE)."""
     digest = hashlib.sha256((mesh.digest + 'p2').encode() + midpoints.tobytes()).hexdigest()
     curved = replace(mesh, edge_midpoints=midpoints, digest=digest)
-    curved = replace(curved, thin_elements=check_curved_elements(curved))
-    refuse_thin_elements(curved, model_check)
+    curved = replace(curved, thin_elements=check_curved_elements(curved, advice))
+    refuse_thin_elements(curved, model_check, advice=advice)
     return curved
 
 
-def _side_centroids(mesh, faces) -> tuple:
-    """(centroids of the elements on both sides of mesh faces (k, 3) each, bool (k,): two sides)."""
+def _sides(mesh, faces) -> tuple:
+    """(centroids of the elements on both sides of mesh faces, their nodes off the face, each (k, 2, 3), bool (k,): two
+    sides; else both are those of the one element)."""
     pairs = mesh.face_elements[faces].astype(np.int64)
-    centroids = mesh.centroids()
-    return centroids[pairs[:, 0]], centroids[np.maximum(pairs[:, 1], 0)], pairs[:, 1] >= 0
+    elements = np.where(pairs >= 0, pairs, pairs[:, :1])
+    nodes = mesh.tets[elements].astype(np.int64).sum(axis=2) - mesh.faces[faces].astype(np.int64).sum(axis=1)[:, None]
+    return mesh.centroids()[elements], mesh.points[nodes], pairs[:, 1] >= 0
 
 
-def _facets(surface, corners, spread, first, second, inner) -> np.ndarray:
-    """Bool per face (corners (k, 3, 3), coordinate spreads (k, 3), neighbour centroids, two-sided): a facet of the
-    surface. Its three nodes lie on it and it separates the surface's inside from its outside; on the outer boundary
-    (one side) it is not flat on an axis plane (the caps and the box planes clipping a solid)."""
+def _facets(surface, corners, spread, centroids, opposite, inner) -> np.ndarray:
+    """Bool per face (corners (k, 3, 3), coordinate spreads (k, 3), _sides): a facet of the surface. Its three nodes lie
+    on it and it separates the surface's inside from its outside: the centroids of its two elements do, or, where the
+    outer element is thinner than the bulge over the facet, its fourth node is outside; on the outer boundary (one
+    side) it is not flat on an axis plane (the caps and the box planes clipping a solid)."""
     on_face = surface.on_surface(corners.reshape(-1, 3)).reshape(-1, 3).all(axis=1)
     rows = np.flatnonzero(on_face)
-    separates = surface.inside(first[rows]) != surface.inside(second[rows])
+    inside = surface.inside(centroids[rows].reshape(-1, 3)).reshape(-1, 2)
     slanted = spread[rows].min(axis=1) > SURFACE_RTOL * surface.radius
-    on_face[rows] = np.where(inner[rows], separates, slanted)
+    on_face[rows] = np.where(inner[rows], inside[:, 0] != inside[:, 1], slanted)
+    unclear = rows[inner[rows] & inside.all(axis=1)]
+    if unclear.size:
+        middles = corners[unclear].mean(axis=1)
+        outward = surface.project(middles) - middles
+        normals = np.cross(corners[unclear, 1] - corners[unclear, 0], corners[unclear, 2] - corners[unclear, 0])
+        along = np.abs(np.sum(normals * outward, axis=1))   # a cap has its outward direction in its own plane
+        side = np.einsum('kpc,kc->kp', opposite[unclear] - middles[:, None], outward)
+        outer = opposite[unclear, np.argmax(side, axis=1)]
+        on_face[unclear] = ((along > 0.5 * np.linalg.norm(normals, axis=1) * np.linalg.norm(outward, axis=1))
+                            & ~surface.inside(outer) & (surface.distance(outer) > surface.tolerance))
     return on_face
 
 
@@ -385,37 +435,48 @@ def p2_determinants(mesh, elements, reference) -> np.ndarray:
     return np.einsum('...c,...c->...', column_0, np.cross(column_1, column_2))
 
 
-_REFINE_ADVICE = 'refine the mesh near the curved surfaces (curvature_factor, a surface refinement)'
+STRAIGHT_REMEDY = ('or set geometry_order to 1: straight elements never fold, but round walls become polygons, so '
+                   'frequencies and other results converge more slowly with the element size')
+FOLD_ADVICE = ('their edges on a round wall bulge by more than the elements beside it are thick. Take smaller elements '
+               'along that wall (gmsh: a refinement on its surface; swept layers: a refinement on the object, or a '
+               f'smaller curvature_factor), {STRAIGHT_REMEDY}')
 
 
-def refuse_thin_elements(mesh, model_check, label='') -> None:
-    """model_check.refuse for a mesh with nearly folded curved elements (mesh.thin_elements)."""
+def refuse_thin_elements(mesh, model_check, label='', advice=None) -> None:
+    """model_check.refuse for a mesh with nearly folded curved elements (mesh.thin_elements); advice: the remedy
+    (default FOLD_ADVICE)."""
     if mesh.thin_elements:
         model_check.refuse(f'{label}curved geometry: {len(mesh.thin_elements)} curved tetrahedra nearly fold (det J '
                            f'below {MIN_JACOBIAN_RATIO:g} of the straight element) '
-                           f'{element_places(mesh, mesh.thin_elements)}; {_REFINE_ADVICE}',
+                           f'{element_places(mesh, mesh.thin_elements)}; {advice or FOLD_ADVICE}',
                            'the elements are used as they are: fields in them are inaccurate and the solver may need '
                            'more iterations')
 
 
-def check_curved_elements(mesh) -> tuple:
+def check_curved_elements(mesh, advice=None) -> tuple:
     """Indices of the curved elements whose det J drops below MIN_JACOBIAN_RATIO of the affine one at the
     degree-CHECK_LATTICE lattice points (corners, edges, faces, inside) or the CHECK_DEGREE rule points; ValueError
-    when it vanishes or changes sign there."""
+    (naming advice, default FOLD_ADVICE) when it vanishes or changes sign there."""
     elements = np.flatnonzero(mesh.curved_elements())
-    points = np.concatenate([_check_points(), tetrahedron_rule(CHECK_DEGREE).points])
-    folded, thin = [], []
-    for start in range(0, elements.size, CHUNK_ELEMENTS):
-        chunk = elements[start:start + CHUNK_ELEMENTS]
-        determinant = p2_determinants(mesh, chunk, points)
-        affine = tetrahedron_geometry(mesh, chunk).determinant
-        ratio = (determinant / affine[:, None]).min(axis=1)
-        folded += chunk[~(ratio > 0.0)].tolist()
-        thin += chunk[(ratio > 0.0) & (ratio < MIN_JACOBIAN_RATIO)].tolist()
+    ratios = _jacobian_ratios(mesh, elements)
+    folded = elements[~(ratios > 0.0)].tolist()
+    thin = elements[(ratios > 0.0) & (ratios < MIN_JACOBIAN_RATIO)].tolist()
     if folded:
         raise ValueError(f'curved geometry: {len(folded)} curved tetrahedra fold (det J <= 0) '
-                         f'{element_places(mesh, folded)}; {_REFINE_ADVICE}')
+                         f'{element_places(mesh, folded)}; {advice or FOLD_ADVICE}')
     return tuple(thin)
+
+
+def _jacobian_ratios(mesh, elements) -> np.ndarray:
+    """(m,) smallest det J / affine det J of the P2 map of mesh elements (m,) at the check points
+    (check_curved_elements)."""
+    points = np.concatenate([_check_points(), tetrahedron_rule(CHECK_DEGREE).points])
+    ratios = np.empty(len(elements))
+    for start in range(0, len(elements), CHUNK_ELEMENTS):
+        chunk = elements[start:start + CHUNK_ELEMENTS]
+        affine = tetrahedron_geometry(mesh, chunk).determinant
+        ratios[start:start + CHUNK_ELEMENTS] = (p2_determinants(mesh, chunk, points) / affine[:, None]).min(axis=1)
+    return ratios
 
 
 def p2_nodes(mesh, elements) -> np.ndarray:
@@ -536,8 +597,9 @@ _CHUNK_POINTS = 24             # points of the largest rule the curved assembly 
 
 
 def curved_estimates(geometry_order, n_edges) -> tuple:
-    """(host items ((label, bytes), ...), assembly work factor) of a tetrahedron mesh estimate's geometry order: the edge
-    midpoints and one chunk of per-point P2 maps (points, J, J^-1, det) for order 2; ((), 1.0) for straight meshes."""
+    """(host items ((label, bytes), ...), assembly work factor) of a tetrahedron mesh estimate's geometry order: the
+    edge midpoints and one chunk of per-point P2 maps (points, J, J^-1, det) for order 2; ((), 1.0) for straight
+    meshes."""
     if int(geometry_order) != 2:
         return (), 1.0
     chunk = CHUNK_ELEMENTS * _CHUNK_POINTS * (3 + 9 + 9 + 1) * 8

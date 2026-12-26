@@ -11,6 +11,7 @@ import numpy as np
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.gpu_memory import format_bytes
 from ..core.metric import ring_angle
+from ..core.model_check import ERROR, STRICT, reported_elsewhere
 from ..materials import REGISTRY as MATERIAL_LIBRARY, TABLE_KINDS, crystal_entries
 from .analytic import (COMPLEX_FIT_OPERATIONS, CURVE_FUNCTION_ARITY, CURVE_RESULT_KINDS, CURVE_VARIABLES,
                        DERIVED_CURVE_VARIABLES, DERIVED_RESULT_KINDS, FFT_SERIES, FIT_QUANTITIES, RATIO_SERIES,
@@ -45,8 +46,9 @@ from .schema import (ADAPTATION_METHODS, BACKENDS, DERIVED_OPERATIONS, FIELD_DER
                      THERMAL_NOISE_STUDY, Issue, ValidationContext, check_value, conformal_boundaries_physics,
                      coupling_role_text, coupling_type_accepts, coupling_writes, default_precision_ignored,
                      effective_coupling_every, with_default_precision, with_node_precision, feature_precision_misfit,
-                     fill_defaults, get_registry, memory_check_level, output_field_names, param_visible,
-                     physics_scalar_outputs, reference_names, refusal_issue, restricted_feature_precisions, short_repr,
+                     fill_defaults, get_registry, memory_check_level, model_check_level, output_field_names,
+                     param_visible, physics_scalar_outputs, reference_names, refusal_issue,
+                     restricted_feature_precisions, short_repr,
                      soft_range_problem, solver_backend, solver_grid, solver_misfit, state_field_names,
                      subpixel_smoothing_physics, valid_every)
 from .spec import OUTER_FACES, OUTER_FACES_3D, REFINEMENT_PLACES, RESERVED_ENTITY_NAMES, SWEEP_SPACINGS, outer_faces
@@ -1548,7 +1550,7 @@ class _Validator:
         """sweep_axis 'z' (swept prism layers): the meshing rules (swept_mesh_problem) as an error, an info,
         a warning naming the primitives tagged per element (no vertical side walls)."""
         from .geometry import is_array_copy
-        from .swept_meshing import footprint_shapes, swept_mesh_problem
+        from .swept_meshing import footprint_shapes, polar_fold_problem, swept_mesh_problem
         problem = swept_mesh_problem(mesh_spec, self.spec.dimensions == 3)
         if problem:
             self.error(path, problem)
@@ -1559,14 +1561,20 @@ class _Validator:
             centre = ', '.join(f'{value:.4g}' for value in sizing.polar_centre)
             self.info(path, f'polar_segments {sizing.polar_segments}: a structured polar grid about the z axis through '
                             f'the window centre ({centre}) m, {len(sizing.polar_radii) - 1} rings (one at every '
-                            'circle / z cylinder centred there) and a ring out to the window sides, stacked in z '
-                            'layers; it repeats under a turn by one angular cell (a sliding interface at a ring radius)')
+                            'circle, ellipse and z cylinder centred there) and a ring out to the window sides, '
+                            'stacked in z layers; between circles it repeats under a turn by one angular cell (a '
+                            'sliding interface at a round ring)')
             loose = [name for name in sizing.polar_unfollowed if not is_array_copy(name)]
             if loose:
-                self.warning(path, f"polar_segments: {', '.join(repr(name) for name in loose)} are not circles / z "
-                                   'cylinders centred on the polar axis (inside 0.99 x the inscribed radius) nor boxes '
-                                   'filling the window, so they are tagged per element (a staircase of the polar '
-                                   'cells)')
+                self.warning(path, f"polar_segments: {', '.join(repr(name) for name in loose)} are not circles, "
+                                   'ellipses or z cylinders centred on the polar axis (inside 0.99 x the inscribed '
+                                   'radius) nor boxes filling the window, so they are tagged per element (a staircase '
+                                   'of the polar cells). polar_segments 0 follows every shape with vertical walls')
+            if sizing.geometry_order == 2:
+                overridden = model_check_level(self.spec) != ERROR
+                problem = polar_fold_problem(self.vctx.shapes, sizing, reported_elsewhere() if overridden else STRICT)
+                if problem:
+                    self.error(path, problem)
             return
         self.info(path, f"sweep_axis 'z': {mesh_spec.mesher} triangles in the x-y plane stacked in z layers, each "
                         'prism split into 3 tetrahedra; layers from the z grading (refinement dx_z / dx, z axis '

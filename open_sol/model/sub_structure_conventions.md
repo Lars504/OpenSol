@@ -288,6 +288,8 @@ Masks and paint order:
 - `element_membership` is the one inclusion rule of the builder's object masks and of the mesh's `object_faces`.
 - `mesh.shell_shares` say how much of an object the absorbing layer holds behind the window: elements there are not
   fitted to an object that ends at the window, so a thin one is lost or doubled (`make_domain` warns).
+- An object is on the mesh by its element centroids, so one that no edge follows can vanish. `mesh_objects` refuses that
+  in `make_domain` for triangles and tetrahedra: a new mesh kind needs its sizes in `meshed_sizes` and a remedy.
 - `_solids` alone decides which primitives gmsh conforms to (the validate warnings read it): a new 3D kind or prism
   option adds its solid there and its twins in fem.gmsh3d.
 - gmsh counts are estimates (TETRAHEDRON_FILL, uncalibrated); builtin and polar swept counts are exact, since mesher and
@@ -303,12 +305,13 @@ Masks and paint order:
 - The footprint goes through `triangle_meshing._plain_parts(size_field=)`: a change to the 2D mesher reaches swept
   meshes.
 - With geometry_order 2 the walls of `tetrahedral_meshing.swept_solids` are bent, conforming primitives only: a new
-  conforming footprint kind needs its curved surface in `_solids`.
+  conforming footprint kind needs its curved surface in `_solids`. A polar grid is bent by its rings instead
+  (`bent_polar_mesh`); `polar_fold_problem` judges one layer of it, exactly, for `check`.
 - Boundary layers reach them through the footprint (x / y faces and objects); z faces take `face_sizes`.
 - `polar_segments` > 0 replaces the footprint by a structured polar grid: code that reads the footprint as output of the
   triangle mesher (time estimate, GUI texts, em3d port rules) tests `sizing.polar_segments` too.
-- The polar axis is always z through the window centre; only centred circles, z cylinders and boxes that fill the window
-  conform. A matching sliding_interface validates against `sizing.polar_centre` / `polar_segments`.
+- The polar axis is always z through the window centre; only centred circles, ellipses, z cylinders and boxes that fill
+  the window conform. A matching sliding_interface validates against `sizing.polar_centre` / `polar_segments`.
 
 ## Build (`builder`)
 - Every step runs under `_issue_at(path)`, so an exception becomes an Issue at that node, and under

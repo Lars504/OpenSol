@@ -107,7 +107,7 @@ _CORNER_SNAP = 0.1      # x the pitch: a box corner this close to a ray becomes 
 _FOLD_RTOL = 1e-12      # 2 x area / (box diagonal)^2 at or below which a box-ring triangle counts as folded
 
 
-def polar_footprint(radii, n_angles, centre=(0.0, 0.0), cells=None, start=0.0, box=None) -> tuple:
+def polar_footprint(radii, n_angles, centre=(0.0, 0.0), cells=None, start=0.0, box=None, maps=None) -> tuple:
     """(points (n, 2) [m], triangles (t, 3) with their vertices in arrow order, annulus (t,) int: triangle between
     radii[a] and radii[a + 1], a = len(radii) - 1 for the box ring) of a structured polar grid about centre (x, y)
     [m]: rings at increasing radii [m] (radii[0] == 0: a centre node with a fan of triangles), n_angles equal angular
@@ -118,7 +118,9 @@ def polar_footprint(radii, n_angles, centre=(0.0, 0.0), cells=None, start=0.0, b
     out to the rectangle: one node per ray where it leaves the box (a corner within _CORNER_SNAP pitches of a ray
     becomes that node), the other corners as extra nodes of the cell they fall in (that cell a fan from its inner node
     at angle k), so the box sides are element sides; ValueError when the box does not hold the last ring strictly or
-    a box-ring triangle would fold (an inner ring too close to the box for the pitch). Node order: the centre, the
+    a box-ring triangle would fold (an inner ring too close to the box for the pitch). maps (len(radii), 2, 2) [m]:
+    elliptic rings, node = centre + map @ (cos, sin) (a circle: radius x identity; radii then only count and order the
+    rings); ValueError when two of them cross. Node order: the centre, the
     rings inside out (angle k within a ring), the box nodes, the corners; triangles: the fan, the annuli inside out
     (two per cell), the box ring by cell."""
     radii = np.asarray(radii, dtype=np.float64).ravel()
@@ -140,6 +142,9 @@ def polar_footprint(radii, n_angles, centre=(0.0, 0.0), cells=None, start=0.0, b
     angles = math.radians(float(start)) + pitch * np.arange(per_ring)
     offsets = np.stack([np.outer(rings, np.cos(angles)), np.outer(rings, np.sin(angles))], axis=-1).reshape(-1, 2)
     offsets[np.abs(offsets) <= 1e-15 * float(radii[-1])] = 0.0   # exact window planes through the centre
+    if maps is not None:
+        ring_maps = np.asarray(maps, dtype=np.float64).reshape(radii.size, 2, 2)[radii.size - rings.size:]
+        offsets = np.einsum('rab,kb->rka', ring_maps, offsets[:per_ring] / rings[0]).reshape(-1, 2)
     centre = np.asarray(centre, dtype=np.float64).reshape(2)
     points_2d = centre[None, :] + offsets
     first = 1 if fan else 0
@@ -160,13 +165,27 @@ def polar_footprint(radii, n_angles, centre=(0.0, 0.0), cells=None, start=0.0, b
         triangles.append(np.stack([np.column_stack([inner, outer, outer_next]),
                                    np.column_stack([inner, inner_next, outer_next])], axis=1).reshape(-1, 3))
         annulus.append(np.full(2 * count, first + ring, dtype=np.int64))
+    if maps is not None:
+        _refuse_crossed_rings(points_2d, triangles[-(rings.size - 1):] if rings.size > 1 else [])
     if box is not None:
-        added, ring_triangles = _box_ring(points_2d, centre, float(rings[-1]), angles, node(rings.size - 1, k), box,
+        reach = float(rings[-1]) if maps is None else float(np.linalg.norm(ring_maps[-1], 2))
+        added, ring_triangles = _box_ring(points_2d, centre, reach, angles, node(rings.size - 1, k), box,
                                           start, pitch)
         points_2d = np.vstack([points_2d, added])
         triangles.append(ring_triangles)
         annulus.append(np.full(len(ring_triangles), radii.size - 1, dtype=np.int64))
     return points_2d, np.concatenate(triangles), np.concatenate(annulus)
+
+
+def _refuse_crossed_rings(points_2d, annuli) -> None:
+    """ValueError when a cell between two elliptic rings of polar_footprint folds (annuli: its two triangles per cell in
+    arrow order, the first counter-clockwise, the second clockwise)."""
+    for cells in annuli:
+        a, b, c = (points_2d[cells[:, column]] for column in range(3))
+        twice_area = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])
+        twice_area[1::2] *= -1.0
+        if not (twice_area > _FOLD_RTOL * np.ptp(points_2d[cells], axis=(0, 1)).max() ** 2).all():
+            raise ValueError('polar_footprint: two elliptic rings cross or touch')
 
 
 def _box_ring(points_2d, centre, radius, angles, last, box, start, pitch) -> tuple:

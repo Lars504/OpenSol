@@ -9,7 +9,7 @@ import numpy as np
 from ..core.constants import TETRAHEDRON_MESH
 from ..model.schema import SelfTestCase
 from ..model.selftest_helpers import SubChecks
-from ..model.spec import DomainSpec, GeometrySpec, MeshSpec, ModelSpec
+from ..model.spec import DomainSpec, GeometrySpec, MeshBoundaryLayerSpec, MeshSpec, ModelSpec
 
 # tapered elliptic column along z: semi-axes (a, b) at z = 0 and z = height, turned by _TURN about its axis
 _ENDS = ((1.0, 0.6), (0.8, 0.45))
@@ -252,6 +252,57 @@ def _check_swept(_):
     return checks.result(errors=errors, elements=mesh.n_elements, curved_elements=int(mesh.curved_elements().sum()))
 
 
+def _check_disc_on_post(_):
+    """A disc on an elliptic post, curved: on the polar grid with rings narrower than the bulge of a segment (narrow
+    rings bend along: no thin element) and on free triangles (the walls go on above the post as planes between equal
+    regions, which must not hold the rim): the volumes are the drawn ones, that of the box is exact. Segments that
+    bulge into the window side are refused by check's test of one layer and by the mesher alike, rows of elements
+    thinner than the bulge outside the post by the mesher (not left straight)."""
+    from ..model.geometry import resolve_geometry
+    from ..model.meshing import tetrahedron_sizing
+    from ..model.schema import get_registry
+    from ..model.swept_meshing import polar_fold_problem
+    from ..model.tetrahedral_meshing import element_membership, tetrahedralize
+    from .assembly3d import assemble_lagrange_load_3d
+    from .dofs3d import lagrange_dofs_3d
+    checks, registry = SubChecks(), get_registry()
+    radius, height, half = 1.0 * _UM, 0.2 * _UM, 1.2 * _UM
+    post = {'a': 0.3 * _UM, 'b': 0.2 * _UM, 'angle': 25.0}
+
+    def model(**mesh):
+        spec = ModelSpec(title='Self-test: a curved disc on a post',
+                         domain=DomainSpec(size_x=2.0 * half, size_y=2.0 * half, size_z=2.0 * height))
+        spec.geometry = [GeometrySpec('disc', 'cylinder_z', {'cx': half, 'cy': half, 'r': radius, 'z0': height,
+                                                             'z1': 2.0 * height}),
+                         GeometrySpec('post', 'ellipse', {'cx': half, 'cy': half, 'z0': 0.0, 'z1': height, **post})]
+        spec.meshes = [MeshSpec(name='swept', kind=TETRAHEDRON_MESH, mode='uniform', mesher='builtin', sweep_axis='z',
+                                geometry_order=2, **mesh)]
+        return spec
+    exact = {'disc': math.pi * radius ** 2 * height, 'post': math.pi * post['a'] * post['b'] * height}
+    found = {}
+    for kind, mesh_values in (('polar', dict(dx=0.05 * _UM, polar_segments=16)),
+                              ('free', dict(dx=0.25 * _UM, curvature_factor=0.4))):
+        spec = model(**mesh_values)
+        mesh, shapes = tetrahedralize(spec, {}, registry, 'swept'), resolve_geometry(spec, {})
+        dofs = lagrange_dofs_3d(mesh, 2, geometry_order=2)
+        for name, volume in exact.items():
+            members = element_membership(mesh, name, shapes)
+            error = abs(float(assemble_lagrange_load_3d(dofs, elements=members).sum()) / volume - 1.0)
+            found[f'{kind}_{name}'] = error
+            checks.add_bound(f'{kind}_{name}_volume', error, 1e-3)
+        checks.add_bound(f'{kind}_box', abs(float(assemble_lagrange_load_3d(dofs).sum())
+                                            / (8.0 * half ** 2 * height) - 1.0), _ROUND_OFF)
+    coarse = model(dx=0.25 * _UM, polar_segments=8)
+    sizing = tetrahedron_sizing(coarse, coarse.meshes[0], {}, registry)
+    checks.add_bound('check_refuses_bulge', float('polar_segments' in polar_fold_problem(
+        resolve_geometry(coarse, {}), sizing)), 1.0, at_least=True)
+    checks.add_raises('mesher_refuses_bulge', lambda: tetrahedralize(coarse, {}, registry, 'swept'))
+    layered = model(dx=0.25 * _UM, boundary_layers=[MeshBoundaryLayerSpec('post', first=0.004 * _UM, layers=2,
+                                                                          side='outside')])
+    checks.add_raises('thin_outer_rows_refused', lambda: tetrahedralize(layered, {}, registry, 'swept'))
+    return checks.result(errors=found)
+
+
 CURVED_SURFACES_3D_SELFTEST_CASES = (
     SelfTestCase(
         name='fem_curved_surface_projection',
@@ -286,5 +337,17 @@ CURVED_SURFACES_3D_SELFTEST_CASES = (
                     'number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_swept,
+        max_wall_time=60.0),
+    SelfTestCase(
+        name='fem_curved_disc_on_post',
+        label='FEM tetrahedra: curved disc on an elliptic post, swept',
+        description='CPU: geometry_order 2 with sweep_axis z on a disc standing on an elliptic post, on a polar grid '
+                    'of 16 segments whose rings are narrower than the bulge of a segment, and on free triangles: '
+                    'object volumes within 1e-3 of the drawn ones, the box volume to 1e-10. With 8 segments the wall '
+                    'bulges into the window side: refused before the mesh is built (check) and by the mesher; so are '
+                    'element rows outside the post that are thinner than the bulge. error = number of failed '
+                    'sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_check_disc_on_post,
         max_wall_time=60.0),
 )

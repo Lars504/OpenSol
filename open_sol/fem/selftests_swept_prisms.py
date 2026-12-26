@@ -9,7 +9,7 @@ import numpy as np
 from ..core.constants import TETRAHEDRON_MESH
 from ..model.schema import SelfTestCase
 from ..model.selftest_helpers import SubChecks, checks_result
-from ..model.spec import (DomainSpec, GeometrySpec, MeshAxisSpec, MeshFaceSizeSpec, MeshSpec, ModelSpec,
+from ..model.spec import (DomainSpec, GeometrySpec, MaterialSpec, MeshAxisSpec, MeshFaceSizeSpec, MeshSpec, ModelSpec,
                           RefinementSpec)
 from .selftests_mesh_sizes3d import _refusal_text
 
@@ -119,6 +119,47 @@ def _polar_box_checks(add):
     landed = sum(tuple(row) in keys for row in images.tolist())
     add('polar_ring_turns_onto_itself', len(ring_faces) == 2 * 2 * _POLAR_CELLS and float(distance.max()) <= 1e-12
         and landed == len(ring_faces), {'faces': len(ring_faces), 'landed': landed})
+
+
+def _drawn_objects_checks(add, registry):
+    """A disc on a post in a polar mesh: an ellipse as round as the disc's axis gives the circle's mesh, an elliptic
+    post its own ring (volume share of the N-gon, exact), one that crosses the disc is refused. Objects no element
+    edge follows: a bar far smaller than the cells beside the axis is refused, and is not when a later material covers
+    it."""
+    from ..core.model_check import STRICT
+    from ..model.meshing import make_domain, tetrahedron_sizing
+    from ..model.tetrahedral_meshing import tetrahedralize
+    centre = {'cx': 1.2 * _UM, 'cy': 1.2 * _UM}
+
+    def model(kind, values, covered=False):
+        spec = ModelSpec(title='Self-test: objects on a polar mesh',
+                         domain=DomainSpec(size_x=2.4 * _UM, size_y=2.4 * _UM, size_z=0.4 * _UM))
+        spec.geometry = [GeometrySpec('disc', 'cylinder_z', {**centre, 'r': _UM, 'z0': 0.2 * _UM, 'z1': 0.4 * _UM}),
+                         GeometrySpec('post', kind, {**values, 'z0': 0.0, 'z1': 0.2 * _UM}),
+                         GeometrySpec('cover', 'cylinder_z', {**centre, 'r': 0.5 * _UM, 'z0': 0.0, 'z1': 0.2 * _UM})]
+        spec.materials = [MaterialSpec('body', library='silica', selection=['disc', 'post']),
+                          MaterialSpec('film', library='silicon', selection=['cover'] if covered else [])]
+        spec.meshes = [MeshSpec(name='polar', kind=TETRAHEDRON_MESH, mode='uniform', dx=0.4 * _UM, sweep_axis='z',
+                                polar_segments=_POLAR_CELLS)]
+        return spec
+
+    def built(kind, values):
+        return tetrahedralize(model(kind, values), {}, registry, 'polar')
+    circle = built('circle', {**centre, 'r': 0.2 * _UM})
+    add('round_ellipse_is_a_circle', np.array_equal(
+        circle.points, built('ellipse', {**centre, 'a': 0.2 * _UM, 'b': 0.2 * _UM}).points), circle.n_points)
+    spec = model('ellipse', {**centre, 'a': 0.3 * _UM, 'b': 0.1 * _UM, 'angle': 20.0})
+    polygon = math.sin(2.0 * math.pi / _POLAR_CELLS) / (2.0 * math.pi / _POLAR_CELLS)
+    share = tetrahedralize(spec, {}, registry, 'polar').object_volumes['post'] / (math.pi * 0.03 * 0.2 * _UM ** 3)
+    add('elliptic_ring', abs(share / polygon - 1.0) <= _EXACT_RTOL, share)
+    crossing = model('ellipse', {**centre, 'a': 1.1 * _UM, 'b': 0.8 * _UM})
+    refused = {'crossing': _refusal_text(lambda: tetrahedron_sizing(crossing, crossing.meshes[0], {}, registry))}
+    bar = {'x0': 1.2 * _UM, 'y0': 1.3 * _UM, 'x1': 1.24 * _UM, 'y1': 1.32 * _UM}
+    for name, covered in (('lost', False), ('covered', True)):
+        loose = model('rectangle', bar, covered)
+        refused[name] = _refusal_text(lambda: make_domain(loose, {}, registry, mesh='polar', model_check=STRICT))
+    add('objects_refused', 'cross' in refused['crossing'] and "'post'" in refused['lost']
+        and not refused['covered'], refused)
 
 
 def _patch_checks(add):
@@ -255,6 +296,7 @@ def _check_model(results_by_name):
 
     registry = get_registry()
     _model_checks(add, registry)
+    _drawn_objects_checks(add, registry)
     _refusal_checks(add, registry)
     return checks_result(checks)
 
@@ -289,7 +331,9 @@ SWEPT_PRISMS_SELFTEST_CASES = (
             f'surface (1e-9: conforming walls and layers); disc volume within {_DISC_RTOL:g} of pi r^2 h, the '
             f'sphere (tagged per element) within {_BALL_RTOL:g}; the element-mesh key changes with sweep_axis; '
             'size_points, x axes options, dx_x unlike dx, an x_lo face size and where edges are refused, z face '
-            'sizes and a z axis accepted. error = failed sub-checks, tolerance 0.'),
+            'sizes and a z axis accepted. polar_segments: a round ellipse gives the mesh of the circle, an elliptic '
+            'post has the volume of its 12-gon (1e-10), one that crosses the disc is refused; a bar far smaller '
+            'than the cells is refused, not when a later material covers it. error = failed sub-checks, tolerance 0.'),
         specs=lambda: {},
         check=_check_model,
         max_wall_time=180.0),
