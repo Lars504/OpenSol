@@ -286,7 +286,7 @@ def _check_flow(results_by_name):
     changes = {'accepted': ('', lambda film, spec: film.features.append(FeatureSpec('loss', 'linear_damping'))),
                'warm': ('heat that a flow carries', lambda film, spec: film.features.append(
                    FeatureSpec('warm', 'film_temperature'))),
-               'light': ('frequency_response studies only', lambda film, spec: setattr(
+               'light': ('moves the light by both', lambda film, spec: setattr(
                    spec.study, 'type', QUANTUM_NOISE_STUDY)),
                'filled': ('inside filled volumes is not modelled', lambda film, spec: film.features.append(
                    FeatureSpec('full', 'filled_volume', ['sphere']))),
@@ -307,7 +307,7 @@ def _check_flow(results_by_name):
     for name, (text, change) in {
             'mirror': ('mirror plane', lambda spec: spec.physics[1].features.append(FeatureSpec(
                 'half', 'symmetry', ['x_lo']))),
-            'light': ('frequency_response studies only', lambda spec: setattr(
+            'light': ('a flow on a 3D film works in', lambda spec: setattr(
                 spec.study, 'type', QUANTUM_NOISE_STUDY)),
             'driven_mirror': ('needs the whole body', lambda spec: _drive(spec.physics[0], spec) or spec.physics[
                 1].features.append(FeatureSpec('half', 'symmetry', ['x_lo'])))}.items():

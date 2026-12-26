@@ -18,7 +18,7 @@ from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, FILM_F
                                 SURFACE_TYPE_NAME, enabled, study_values)
 from .definition_vortices import ring_flow_features
 from .optomechanics import (COUNTER_PROPAGATING, DEFORMATION_COLUMNS, FILM_COLUMNS, FORWARD, JOINT_COLUMNS, RATE_COLUMN,
-                            SCATTERING, FilmOptomechanicalCoupling, OpticalDeformation)
+                            SCATTERING, TURNED_COLUMNS, FilmOptomechanicalCoupling, OpticalDeformation)
 from .optics import FILM_WAVES, THIN_FILM_ERROR
 from .sharp_edges import EDGE_ERROR
 
@@ -394,11 +394,16 @@ _COUPLING = FeatureType(
         'whose part in g_om and g0 is counted like that of the film), film_wave, helium_permittivity, '
         'ambient_permittivity, optical_azimuthal_order, mechanical_azimuthal_order, '
         'optical_q_factor, notes. On a vibrating solid (coupling '
-        'solid_superfluid_motion; forward only) the rows are the joint modes, also those that are mostly solid: the solid needs '
-        'an optomechanical_coupling to the same optical_physics, optical_mode and optical_normalisation, whose moving boundary '
+        'solid_superfluid_motion) the rows are the joint modes, also those that are mostly solid: the solid needs '
+        'an optomechanical_coupling with the same optical_physics, optical_mode, optical_normalisation and scattering, '
+        'whose '
+        'moving boundary '
         'and photoelastic part count for each mode with its amplitude and sign. Further columns '
         f"{', '.join(name for name, _ in JOINT_COLUMNS)}: g_om and g0 are the sums of their parts; g_om_photoelastic is the "
-        "solid's, g_om_moving_boundary the rest; per metre of the larger of thickness change and wall displacement. Where the "
+        "solid's, g_om_moving_boundary the rest; per metre of the larger of thickness change and wall displacement. "
+        "With "
+        f"counter_propagating light they are NaN and {' + '.join(name for name, _ in TURNED_COLUMNS)} = {RATE_COLUMN}. "
+        'With vortices or currents the waves are running ones and their parts add up with their phases. Where the '
         'parts cancel a note says so: what is left has the errors of both.'),
     apply=_apply_coupling, result=_coupling_result, validate=_validate_coupling, grids=(TRIANGLE_MESH,))
 _DEFORMATION = FeatureType(

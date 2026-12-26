@@ -54,12 +54,17 @@ from .optomechanics_open import (DISSIPATIVE_COLUMNS, DISSIPATIVE_UNITS, OPTICAL
 NORMALISATIONS = ('max', 'point')
 BOR_POLARIZATION = 'bor'   # = physics/em solvers.fdfd_bor.BOR_POLARIZATION: em_fdfd_bor optics (optomechanics_fem)
 FDFD_3D_TYPE = 'em_fdfd_3d'   # type_label of 3D optics (FDFDPhysics3D / FEMResonancePhysics3D): optomechanics_3d
-SCATTERING = ('forward', 'backward')   # optomechanical_coupling: k_z = 0 plane strain, or k_z = 2 beta guided modes
+COUNTER_PROPAGATING = 'counter_propagating'   # = superfluid.optomechanics: between the two light waves around an axis
+# optomechanical_coupling: k_z = 0 plane strain, k_z = 2 beta guided modes, or crests around the axis
+# (optomechanics_fem)
+SCATTERING = ('forward', 'backward', COUNTER_PROPAGATING)
 OPTOMECHANICS_TABLE_COLUMNS = ('mechanical_mode', 'frequency', 'effective_mass', 'zero_point_motion',
                                'g_om_moving_boundary', 'g_om_photoelastic', 'g_om', 'dn_eff_dx',
                                'g0_moving_boundary', 'g0_photoelastic', 'g0', 'brillouin_gain') + DISSIPATIVE_COLUMNS
 OPTOMECHANICS_TABLE_UNITS = ('1', 'Hz', 'kg', 'm', 'rad/s/m', 'rad/s/m', 'rad/s/m', '1/m', 'Hz', 'Hz', 'Hz',
                              '1/(W m)') + DISSIPATIVE_UNITS
+# behind them with counter-propagating light: g of H = hbar g a+^dagger a- (b + b'^dagger) + h.c. and its parts
+TURNING_COLUMNS = (('counter_propagating_rate', 'Hz'), ('rate_moving_boundary', 'Hz'), ('rate_photoelastic', 'Hz'))
 _MIRROR_NAMES = ('symmetric', 'antisymmetric')   # BCType values of the EM mirror faces
 
 
@@ -662,6 +667,8 @@ class OptomechanicalCoupling:
         # (host full-grid bool mask, (6, 6) Voigt p in model axes) of the crystal materials: their full photoelastic tensor
         self.crystal_regions = tuple(crystal_regions)
         self.backward = scattering == 'backward'   # guided vibration modes at k_z = 2 Re beta, the twin overlap
+        self.counter_propagating = scattering == COUNTER_PROPAGATING
+        self.turning = None                        # optomechanics_fem.TurningRates of the last evaluate with such light
         self.quality_factor = quality_factor   # mechanical Q_m of the Brillouin gain column (None: NaN)
         # name of a thermoelastic_damping feature of the solid: its per-mode q_total is Q_m instead (None: not used)
         self.quality_from = quality_from
@@ -694,9 +701,12 @@ class OptomechanicalCoupling:
         mode of `optical` (backward: the solid's guided modes at k_z = 2 Re beta); em_fdfd_3d optics:
         optomechanics_3d.coupling_table_3d, em_fdfd_bor optics or another finite-element solid:
         optomechanics_fem.axisymmetric_coupling_table (neither has an om_integrand)."""
-        self.table = self.integrands = None
+        self.table = self.integrands = self.turning = None
         self.messages, self.mode_messages = [], []
         data = solid.modal_overlap_data()
+        if self.counter_propagating and getattr(optical, 'polarization', None) != BOR_POLARIZATION:
+            raise ValueError(f"optomechanical_coupling '{self.name}': scattering {COUNTER_PROPAGATING} needs "
+                             'em_fdfd_bor light, which travels around an axis, and an axisymmetric solid')
         if getattr(optical, 'type_label', None) == FDFD_3D_TYPE:
             from .optomechanics_3d import coupling_table_3d
             self.table = coupling_table_3d(self, optical, solid, data)
@@ -740,6 +750,17 @@ class OptomechanicalCoupling:
             'normalisation': 'max' if reference is None else 'point',
             'reference_node': None if reference is None else [int(index) for index in reference]}
         return finish_table(self.table, self, overlap, optical)
+
+
+    def opposite_waves(self, optical, solid) -> list:
+        """The partner of every row that runs around the axis the other way (FilmOptomechanicalCoupling.opposite_waves):
+        without a flow the numbers of the row itself."""
+        if not self.counter_propagating or self.table is None:
+            raise ValueError(f"optomechanical_coupling '{self.name}': no counter-propagating rates evaluated")
+        place = {name: self.table['columns'].index(name) for name in ('frequency', TURNING_COLUMNS[0][0])}
+        return [{'frequency': row[place['frequency']], 'rate': row[place[TURNING_COLUMNS[0][0]]],
+                 'quality': solid.resonance_quality(number), 'share': 1.0}
+                for number, row in enumerate(self.table['rows'], start=1)]
 
 
 def optomechanical_table_result(coupling) -> dict:

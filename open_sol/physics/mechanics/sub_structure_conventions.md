@@ -243,6 +243,8 @@ discretisations are in the module headers and are not repeated here.
   `doubled_product` with `conjugate`, never a bare `np.abs(E) ** 2`, and only the unknowns the norm counts
   (`without_image_cells`, `without_image_faces`: pec / pmc wall images are copies inside the 2D window).
 - `finish_table` ends every table path. New columns go at the END of OPTOMECHANICS_TABLE_COLUMNS.
+- Scattering counter_propagating (order 2 |M|) fills no g_om or g0 (NaN, table 'dispersive' False) but
+  counter_propagating_rate, and `coupling.turning` for the film on it. Its mass is that of the running wave, 2 Q^T M Q.
 - dkappa_dx is the change of the TOTAL linewidth; its split over ports and absorption is no first-order overlap. The
   quantum_noise study therefore keeps kappa constant and says so in a note.
 - The solid hands its data over only through `modal_overlap_data()`. `OptomechanicalCoupling.evaluate` dispatches on the

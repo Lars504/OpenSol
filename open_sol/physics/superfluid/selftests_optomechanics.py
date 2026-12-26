@@ -268,6 +268,7 @@ def _check_quantum(results_by_name):
             ('squeezed', 'only an ideal laser', _turned_model(drive={'input_state': 'squeezed', 'squeezing_db': 3.0})),
             ('bare', 'detuning_reference bare', _turned_model(drive={'detuning_reference': 'bare'})),
             ('phase', 'the phase between', _turned_model(drive={'backward_power': 1e-6, 'mode_splitting': 1e9})),
+            ('uneven', 'the uneven rim and the', _turned_model(drive={'mode_splitting': 1e9, 'wave_splitting': 1e3})),
             ('nothing_turned', 'has an effect only where', _turned_model(scattering='forward',
                                                                          drive={'mode_splitting': 1e9}))):
         found = [issue.message for issue in validate(model) if issue.level == 'error']

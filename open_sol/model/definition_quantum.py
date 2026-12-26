@@ -531,7 +531,7 @@ DRIVE_PARAMS = (
           help='Classical noise added to both quadratures of the input light, in shot-noise units (0 = coherent).',
           tip='Extra noise of the laser in both quadratures, in units of the ideal laser noise.'),
 )
-BACKWARD_POWER_PARAM, MODE_SPLITTING_PARAM = 'backward_power', 'mode_splitting'
+BACKWARD_POWER_PARAM, MODE_SPLITTING_PARAM, WAVE_SPLITTING_PARAM = 'backward_power', 'mode_splitting', 'wave_splitting'
 # cavity_drive on em_fdfd_bor alone: light that film waves turn around
 SCATTERING_DRIVE_PARAMS = (
     Param(BACKWARD_POWER_PARAM, 'float', 0.0, label='Power from the other side', unit='W', min=0.0,
@@ -546,6 +546,22 @@ SCATTERING_DRIVE_PARAMS = (
                'detuning then counts from the middle between the peaks. 0 = a smooth resonator.',
           tip='Distance between the two peaks of a split resonance, in hertz. Real resonators often show two peaks '
               'because roughness reflects a little light. 0: one peak.'),
+    Param(WAVE_SPLITTING_PARAM, 'float', 0.0, label='Splitting of the waves by an uneven rim', unit='Hz', min=0.0,
+          help='Only with an optomechanical_coupling of scattering counter_propagating: a rim that is not quite round '
+               'couples the '
+               'wave with the light to the one against it at half this rate, the same for every wave listed in the '
+               'mechanical_bath. Without a flow their one frequency f becomes f -+ half of it (two standing waves); '
+               'with a flow '
+               'that sets the two apart by D: mean -+ sqrt(D^2 + wave_splitting^2) / 2. A number you give (e.g. '
+               'measured), not '
+               'computed from a shape; up to 10 % of f. Not together with backward_power or mode_splitting (the phase '
+               'between '
+               'the rim and the light from behind would matter). Several waves: their lines must not overlap, for the '
+               'same reason. '
+               '0 = an even rim.',
+          tip='Distance in hertz between the two peaks that a slightly uneven rim makes of a pair of waves running '
+              'opposite ways, '
+              'without vortices. 0: a perfectly round rim.'),
 )
 SIDEBAND_PARAMS = (
     Param('detection_efficiency', 'float', 1.0, label='Detection efficiency', unit='1', min=0.0, min_exclusive=True,

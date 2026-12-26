@@ -37,6 +37,14 @@ self-oscillation."""
 # The numbers below come from the whole linear system (drift eigenvalues, covariance), only the start of the search for
 # the threshold from the first-order formulas.
 #
+# Uneven rim: a height that varies around the ring turns b into b', + K (b^+ b' + h.c.) for a pair of the same crests.
+# Without light the pair runs at the mean of Om and Om' +- sqrt((Om - Om')^2 / 4 + K^2) (Om = Om': two standing
+# patterns, 2 K apart). The phase of K is one of g / g'^*, so again the relative phase of a_+ and a_-: free with one
+# pump and J = 0, else refused. (With several pairs one free phase is too little: it matters where lines of two pairs
+# overlap.) Every sum above holds with the drift that contains K; the light of one wave leaves in two lines, its photons
+# are shared by height x width (exact while the lines are apart). K << Om only: K (b b' + h.c.) is left out, a relative
+# error K / 2 Om of K.
+#
 # Baths: b is a complex amplitude, (b + b^+) / sqrt(2) no displacement (that is b + b'^+), so a friction on the
 # momentum of one running wave means nothing: every bath is a rotating-wave channel (error 1 / Q), and the output
 # commutators hold.
@@ -60,6 +68,7 @@ FORWARD, BACKWARD = 'forward', 'backward'
 DIRECTIONS = (FORWARD, BACKWARD)
 RED, BLUE = 'red', 'blue'
 SEVERAL_STATES = 0.1          # shift by the resting grating / kappa above which other steady states may exist
+WIDEST_SPLIT = 0.1            # 2 K / Om above which the coupling by an uneven rim is no small one (header)
 FAINT = 1e-6                  # x the strongest sideband of a wave: weaker ones are not listed
 _TWO_PI = 2.0 * math.pi
 _GRATING_STEPS, _GRATING_TOLERANCE = 500, 1e-13
@@ -110,12 +119,13 @@ class RunningWave:
 class CounterPropagatingLight:
     """Header. optical_frequency [Hz] of both light waves, channels: DecayChannels of either (linewidths [Hz]), waves:
     RunningWaves; the laser enters by channel `port` with power [W] forwards and backward_power [W] the other way,
-    detuning [Hz]; splitting [Hz]: distance of the two peaks that a fixed roughness makes of the resonance (2 J / 2 pi).
+    detuning [Hz]; splitting [Hz]: distance of the two peaks that a fixed roughness makes of the resonance (2 J / 2 pi);
+    uneven: (name of a wave with the light, of its partner against it, 2 K / 2 pi [Hz]) per pair that the rim couples.
     ValueError without a steady state; a system above threshold can be built, `stable` tells it, and its spectra raise
     UnstableSystemError."""
 
     def __init__(self, optical_frequency, channels, waves, port, power, detuning, backward_power=0.0, splitting=0.0,
-                 model_check=STRICT):
+                 uneven=(), model_check=STRICT):
         self.omega_optical = _TWO_PI * positive('optical_frequency', optical_frequency)
         self.channels, self.waves = unique_channels(channels), tuple(waves)
         self.kappa = total_kappa(self.channels)
@@ -136,6 +146,9 @@ class CounterPropagatingLight:
             raise ValueError('light from both sides on a split resonance: the result depends on the phase between the '
                              'two lasers and the roughness, which is not known. Give backward_power or splitting, '
                              'not both')
+        self.uneven = {}
+        for name, partner, distance in uneven:
+            self._couple(name, partner, 0.5 * _TWO_PI * nonnegative('splitting of the waves', distance))
         self.model_check = model_check
         self.pull = sum(wave.rate_angular ** 2 / complex(wave.omega, (-0.5 if wave.with_light else 0.5) * wave.gamma)
                         for wave in self.waves)                                                           # D
@@ -143,7 +156,28 @@ class CounterPropagatingLight:
         self.system = self._system(self.alpha, self.grating)
         self.model = self.system.model()
         self.model.model_check = model_check
+        # the waves as they run on an even ring: numbers of each by itself (the eigenmodes of a coupled pair are of
+        # both)
+        self.even = self._system(self.alpha, self.grating, False).model() if self.uneven else self.model
         self._covariance = self._stable = None
+
+    def _couple(self, name, partner, rate):
+        """Take K = `rate` [rad/s] between two waves that run opposite ways."""
+        pair = self._wave(name), self._wave(partner)
+        if not rate:
+            return
+        taken = {key for both in self.uneven for key in both}
+        if not pair[0].with_light or pair[1].with_light or {name, partner} & taken:
+            raise ValueError('an uneven rim couples a wave that runs with the light to its one partner against it, got '
+                             f"'{name}' and '{partner}'")
+        if self.scatter or self.powers[1]:
+            raise ValueError('waves split by an uneven rim, and light from both sides or a split resonance: the result '
+                             'depends on the phase between the two, which is not known. Give only one of them')
+        slowest = min(wave.omega for wave in pair)
+        if 2.0 * rate > WIDEST_SPLIT * slowest:
+            raise ValueError(f"waves split by {2.0 * rate / _TWO_PI:.4g} Hz at {slowest / _TWO_PI:.4g} Hz: above "
+                             f'{WIDEST_SPLIT:.0%} the rim is no small disturbance any more and changes their shapes')
+        self.uneven[name, partner] = rate
 
     # ---- steady state and linear system ----
     def _optical_drift(self, grating):
@@ -167,7 +201,7 @@ class CounterPropagatingLight:
                          f'shifts the resonance by up to {strongest / _TWO_PI:.3g} Hz, against a linewidth of '
                          f'{self.kappa / _TWO_PI:.3g} Hz: lower the power')
 
-    def _system(self, alpha, grating) -> GaussianSystem:
+    def _system(self, alpha, grating, rim=True) -> GaussianSystem:
         system = GaussianSystem((*DIRECTIONS, *(wave.name for wave in self.waves)))
         for direction in DIRECTIONS:
             system.add_frequency(direction, -self.delta)
@@ -184,6 +218,8 @@ class CounterPropagatingLight:
             system.add_two_mode_squeezing(gains, wave.name, wave.rate_angular * abs(pump),
                                             cmath.phase(pump) - 0.5 * math.pi)
             system.add_beam_splitter(swaps, wave.name, wave.rate_angular * abs(other), cmath.phase(other))
+        for (name, partner), rate in self.uneven.items() if rim else ():
+            system.add_beam_splitter(name, partner, rate)
         return system
 
     # ---- numbers ----
@@ -250,9 +286,10 @@ class CounterPropagatingLight:
     def wave_numbers(self, name) -> dict:
         """'coupling_rate' g sqrt(n) of the forward light, 'optical_damping', 'optical_spring' (drift eigenvalue minus
         the bare one; damping < 0: amplified) [Hz], 'frequency' and 'linewidth' [Hz] with the light, 'occupation' (nan
-        above threshold) and 'thermal_occupation'."""
+        above threshold) and 'thermal_occupation'. On an uneven rim all but the occupation are those of the wave on an
+        even one; `lines` has what is seen."""
         wave = self._wave(name)
-        value = self.model.mode_eigenvalue(name)
+        value = self.even.mode_eigenvalue(name)
         return {'coupling_rate': float(wave.rate) * abs(self.alpha[0]),
                 'optical_damping': (-2.0 * value.real - wave.gamma) / _TWO_PI,
                 'optical_spring': (value.imag - wave.omega) / _TWO_PI, 'frequency': value.imag / _TWO_PI,
@@ -261,19 +298,34 @@ class CounterPropagatingLight:
                                else math.nan),
                 'thermal_occupation': wave.n_thermal}
 
+    def lines(self, name) -> list:
+        """[(frequency, linewidth)] [Hz] with the light of this wave, slowest first: two where an uneven rim couples it to
+        its partner."""
+        pair = next((pair for pair in self.uneven if name in pair), None)
+        if pair is None:
+            values = [self.model.mode_eigenvalue(name)]
+        else:
+            slots = [slot for each in pair for slot in self.model.mode_slots(each)]
+            values, vectors = np.linalg.eig(self.model.drift)
+            weights = np.where(values.imag > 0.0, (np.abs(vectors[slots]) ** 2).sum(axis=0), -1.0)
+            values = sorted(values[np.argsort(weights)[-2:]], key=lambda value: value.imag)
+        return [(float(value.imag) / _TWO_PI, -2.0 * float(value.real) / _TWO_PI) for value in values]
+
     def sidebands(self, name) -> list:
         """The lines this wave gives the outgoing light: dicts of 'direction', 'side' (red: below the laser), 'distance'
         and 'linewidth' [Hz], 'rate' [photons / s through the port, at any strength of the coupling], 'height'
         [photons / s / Hz: the whole spectrum there], those below FAINT left out. Lines of waves less than a linewidth
-        apart on one side also interfere: their rates then do not add up to the light there."""
-        wave, numbers = self._wave(name), self.wave_numbers(name)
-        lines = []
+        apart on one side also interfere: their rates then do not add up to the light there. Two lines of a coupled pair
+        share the rate of the wave (header)."""
+        wave, found, lines = self._wave(name), self.lines(name), []
+        at, widths = (np.array(values) for values in zip(*found))
         for side in (RED, BLUE):
-            at = [numbers['frequency'] * (-1.0 if side == RED else 1.0)]
-            lines += [{'direction': direction, 'side': side, 'distance': numbers['frequency'],
-                       'linewidth': numbers['linewidth'], 'rate': self.kappa_port * float(photons),
-                       'height': float(self.output_flux(at, direction)[0])}
-                      for direction, photons in zip(DIRECTIONS, self._line_photons(wave, side))]
+            for direction, photons in zip(DIRECTIONS, self._line_photons(wave, side)):
+                heights = self.output_flux(at * (-1.0 if side == RED else 1.0), direction)
+                shares = heights * widths / max(float(heights @ widths), 1e-300) if len(at) > 1 else [1.0]
+                lines += [{'direction': direction, 'side': side, 'distance': distance, 'linewidth': width,
+                           'rate': self.kappa_port * float(photons) * float(share), 'height': float(height)}
+                          for (distance, width), share, height in zip(found, shares, heights)]
         strongest = max(line['rate'] for line in lines)
         return [line for line in lines if line['rate'] > FAINT * strongest]
 
@@ -296,8 +348,8 @@ class CounterPropagatingLight:
         """Ascending frequencies > 0 [Hz] that resolve the line of every wave."""
         lines = []
         for wave in self.waves:
-            numbers = self.wave_numbers(wave.name)
-            lines += [numbers['frequency'] + 0.5 * sign * numbers['linewidth'] * _LINE_OFFSETS for sign in (-1.0, 1.0)]
+            lines += [frequency + 0.5 * sign * linewidth * _LINE_OFFSETS
+                      for frequency, linewidth in self.lines(wave.name) for sign in (-1.0, 1.0)]
         grid = np.unique(np.concatenate(lines))
         return grid[grid > 0.0]
 

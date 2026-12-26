@@ -33,12 +33,13 @@ def _equations(light):
     """(M, decay, quanta) of d/dt (a_+, a_-, b, b', their daggers) = M (..) + inputs, from [H, .] of the header."""
     b, back = light.waves
     ahead, behind = light.alpha
-    turn = light.scatter + light.grating
+    turn, rim = light.scatter + light.grating, sum(light.uneven.values())
     own, swap = np.zeros((4, 4), dtype=complex), np.zeros((4, 4), dtype=complex)       # M (a) and M (a^dagger)
     own[0, 0] = own[1, 1] = 1j * light.delta - 0.5 * light.kappa
     own[0, 1], own[1, 0] = -1j * turn, -1j * np.conj(turn)
     for row, wave in ((2, b), (3, back)):
         own[row, row] = -1j * wave.omega - 0.5 * wave.gamma
+    own[2, 3] = own[3, 2] = -1j * rim
     own[0, 2], swap[1, 2] = -1j * b.rate_angular * behind, -1j * b.rate_angular * ahead
     swap[0, 3], own[1, 3] = -1j * back.rate_angular * behind, -1j * back.rate_angular * ahead
     swap[2, 1], own[2, 0] = -1j * b.rate_angular * ahead, -1j * b.rate_angular * np.conj(behind)
@@ -69,6 +70,7 @@ def check_quantum_counter_propagating(add):
     _check_equations(add)
     _check_one_pump(add)
     _check_balance(add)
+    _check_uneven(add)
     _check_refusals(add)
 
 
@@ -76,7 +78,7 @@ def _check_equations(add):
     from .counter_propagating import DIRECTIONS
     frequencies = np.array([-5.3e6, -5.2e6, -5.2997e6, 5.2e6, 5.3e6, 1e6])
     for name, both in (('one_pump', {}), ('two_pumps', {'backward_power': 0.4 * _POWER}),
-                       ('split', {'splitting': 4e6})):
+                       ('split', {'splitting': 4e6}), ('uneven', {'uneven': [('with', 'against', 2e4)]})):
         light = _light(**both)
         own = _own_quanta(light)
         _close(add, f'{name}_quanta', [light.wave_numbers(wave.name)['occupation'] for wave in light.waves], own[2:],
@@ -95,7 +97,7 @@ def _check_equations(add):
         factor = light.threshold_factor()
         for step, stable in ((0.999, True), (1.001, False)):
             nearly = _light(**{'power': _POWER * factor * step,
-                               **{key: value * (factor * step if key == 'backward_power' else 1.0)
+                               **{key: value * factor * step if key == 'backward_power' else value
                                   for key, value in both.items()}})
             add(f'{name}_threshold_{step}', nearly.stable == stable, factor=factor)
     near, far = (1.0 / complex(0.5 * _KAPPA, -distance) for distance in (0.0, 40e6))       # from the two peaks
@@ -170,7 +172,37 @@ def _check_balance(add):
     _close(add, 'no_flow_height_ratio', heights[0] / heights[1], (n + 1.0) / n * (widths[1] / widths[0]) ** 2, _WEAK)
 
 
+def _check_uneven(add):
+    """Pair coupled by an uneven rim: the two normal modes, half and half without a flow but for the light at the two
+    distances; the area of each line, against the stronger one of its wave; no coupling."""
+    apart = _WITH[1] - _AGAINST[1]
+    split, still = 5e4, ('against', *_WITH[1:5], False)
+    for name, waves in (('flow', (_WITH, _AGAINST)), ('standing', (_WITH, still))):
+        light = _light(waves=waves, power=1e-15, uneven=[('with', 'against', split)])
+        middle, step = 0.5 * (waves[0][1] + waves[1][1]), 0.5 * math.hypot(waves[0][1] - waves[1][1], split)
+        found = light.lines('with')
+        _close(add, f'uneven_{name}_modes', [frequency - middle for frequency, _ in found], [-step, step], _SOLVES)
+        _close(add, f'uneven_{name}_width', sum(width for _, width in found),
+               sum(wave.gamma for wave in light.waves) / _TWO_PI, _SOLVES)
+    slow, fast = light.sidebands('with')
+    seen = [line['rate'] * (0.25 * _KAPPA ** 2 + (_DETUNING - line['distance']) ** 2) for line in (slow, fast)]
+    _close(add, 'uneven_standing_half_each', seen[0], seen[1], _WEAK)
+    light = _light(uneven=[('with', 'against', 0.5 * apart)])
+    lines = [line for wave in light.waves for line in light.sidebands(wave.name)]
+    for line in lines:
+        offsets = 0.5 * line['linewidth'] * np.sinh(np.linspace(-math.asinh(300.0), math.asinh(300.0), 2001))
+        flux = light.output_flux((line['distance'] + offsets) * (-1.0 if line['side'] == 'red' else 1.0), 'backward')
+        strongest = max(other['rate'] for other in lines if other['side'] == line['side'])
+        _small(add, f"uneven_area_{line['side']}_{line['distance']:.0f}",
+               abs(np.trapezoid(flux, offsets) - line['rate']) / strongest, 2.0 * _AREA)
+    plain, nearly = _light(), _light(uneven=[('with', 'against', 1e-3)])
+    _close(add, 'even_limit', [nearly.wave_numbers(wave.name)['occupation'] for wave in plain.waves],
+           [plain.wave_numbers(wave.name)['occupation'] for wave in plain.waves], _SOLVES)
+
+
 def _check_refusals(add):
+    _raises(add, 'uneven_on_a_split_resonance', lambda: _light(splitting=1e6, uneven=[('with', 'against', 1e3)]))
+    _raises(add, 'uneven_far', lambda: _light(uneven=[('with', 'against', 1e6)]))
     _raises(add, 'two_pumps_on_a_split_resonance', lambda: _light(backward_power=1e-9, splitting=1e6))
     _raises(add, 'no_power', lambda: _light(power=0.0))
     _raises(add, 'unknown_direction', lambda: _light().output_flux([1e6], 'sideways'))

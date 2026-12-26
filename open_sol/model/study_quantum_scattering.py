@@ -16,12 +16,12 @@ from .definition_quantum import (BACKWARD_POWER_PARAM, CAVITY_DRIVE_FEATURE, FEE
                                  MECHANICAL_BATH_FEATURE, MODE_SPLITTING_PARAM, OPTICAL_MODE_PARAM,
                                  QUANTUM_READOUT_FEATURE, SCATTERING_COLUMNS, SCATTERING_SERIES, SCATTERING_WAVE_SERIES,
                                  SIDEBAND_SERIES, SIDEBAND_SPECTRUM_FEATURE, TRANSDUCER_FEATURE, WAVE_SENSES,
-                                 bath_modes, hz_to_rad, mode_series_name, rad_to_hz)
+                                 WAVE_SPLITTING_PARAM, bath_modes, hz_to_rad, mode_series_name, rad_to_hz)
 from .schema import Issue, feature_path
 from .study import LogEvent
 
 COUNTER_PROPAGATING = 'counter_propagating'       # = physics.superfluid.optomechanics (this layer stays below physics)
-SCATTERING_DRIVE_ONLY = (BACKWARD_POWER_PARAM, MODE_SPLITTING_PARAM)
+SCATTERING_DRIVE_ONLY = (BACKWARD_POWER_PARAM, MODE_SPLITTING_PARAM, WAVE_SPLITTING_PARAM)
 _ONE_RESONANCE_FEATURES = (QUANTUM_READOUT_FEATURE, FEEDBACK_COOLING_FEATURE, TRANSDUCER_FEATURE)
 _TURNED_SHARE = 0.05         # photons in the sidebands / of the laser above which the pump is no longer constant
 _SEVERAL_STATES = 0.1        # = quantum.counter_propagating.SEVERAL_STATES
@@ -48,11 +48,15 @@ def scattering_drive_problems(values) -> list:
     if values.get(BACKWARD_POWER_PARAM) and values.get(MODE_SPLITTING_PARAM):
         problems.append(f'{BACKWARD_POWER_PARAM} and {MODE_SPLITTING_PARAM} together: the result depends on the phase '
                         'between the two light waves and the roughness, which is not known. Set one of them to 0')
+    if values.get(WAVE_SPLITTING_PARAM):
+        problems += [f'{WAVE_SPLITTING_PARAM} and {name} together: the result depends on the phase between the uneven rim '
+                     'and the light that comes from behind, which is not known. Set one of them to 0'
+                     for name in (BACKWARD_POWER_PARAM, MODE_SPLITTING_PARAM) if values.get(name)]
     return problems
 
 
 def unscattered_drive_problems(values) -> list:
-    """Settings of light from both sides on a drive that no wave turns around."""
+    """Settings of light and waves running both ways on a drive that no wave turns around."""
     return [f'{name} has an effect only where an optomechanical_coupling of scattering {COUNTER_PROPAGATING} names '
             'this resonance: set it to 0' for name in SCATTERING_DRIVE_ONLY if values.get(name)]
 
@@ -143,7 +147,10 @@ def _running_waves(run, record, couplings) -> tuple:
         if partner['share'] < _LOW_SHARE:
             notes.append(f"the flow gives wave {number} of '{name}' and the one that runs the other way different "
                          f"shapes ({partner['share']:.0%} in common): which waves are listed side by side is a guess, "
-                         'the light sees all of them')
+                         'the light sees all of them'
+                         + (f'. {WAVE_SPLITTING_PARAM} couples only the two side by side, so the lines it gives are a guess '
+                            'too: use fewer vortices, or a film whose waves are further apart' if record.values.get(
+                                WAVE_SPLITTING_PARAM) else ''))
         if min(quality, bathed['quality_factor']) < _LOW_QUALITY:
             notes.append(f"wave {number} of '{name}' is so strongly damped (Q = "
                          f"{min(quality, bathed['quality_factor']):.3g}) "
@@ -180,7 +187,8 @@ def solve_scattering_drive(run, record, optical, couplings, detunings_of) -> Non
     waves, notes = _running_waves(run, record, couplings)
     detunings = detunings_of(waves)
     drive = ScatteringDriveData(float(values['power']), detunings, float(values.get(BACKWARD_POWER_PARAM) or 0.0),
-                                hz_to_rad(values.get(MODE_SPLITTING_PARAM) or 0.0))
+                                *(hz_to_rad(values.get(name) or 0.0) for name in (MODE_SPLITTING_PARAM,
+                                                                                  WAVE_SPLITTING_PARAM)))
     numbers = scattering(optical, waves, drive, model_check_of(run.session.domain))
     threshold = float(numbers['threshold_power'][0])
     if np.isnan(numbers['occupation'][0]).any():
@@ -221,13 +229,15 @@ def solve_scattering_drive(run, record, optical, couplings, detunings_of) -> Non
         'external_linewidth': rad_to_hz(optical.kappa_external),
         'escape_efficiency': optical.kappa_external / optical.kappa,
         'power': drive.power, BACKWARD_POWER_PARAM: drive.backward_power,
-        MODE_SPLITTING_PARAM: rad_to_hz(drive.mode_splitting), 'port': optical.port,
+        MODE_SPLITTING_PARAM: rad_to_hz(drive.mode_splitting),
+        WAVE_SPLITTING_PARAM: rad_to_hz(drive.wave_splitting), 'port': optical.port,
         'detuning_reference': values['detuning_reference'], 'detuning_unit': values['detuning_unit'],
         'input_state': values['input_state'], 'sources': [list(item) for item in optical.sources],
         'scattering': COUNTER_PROPAGATING, 'main_threshold_power': threshold,
         'mechanical_modes': [{'physics': wave.physics, 'mode': wave.mode, 'wave': _sense(wave),
                               'frequency': rad_to_hz(wave.omega), 'scattering_rate': rad_to_hz(wave.rate),
-                              'quality_factor': wave.quality_factor} for wave in waves],
+                              'quality_factor': wave.quality_factor,
+                              'lines': [list(line) for line in numbers['lines'][wave.name]]} for wave in waves],
         'uncertainty_margin': float(numbers['uncertainty_margin']),
         'commutator_residual': float(numbers['commutator_residual']), 'notes': notes}
     _bath_columns(run, waves, numbers, notes)
@@ -247,7 +257,10 @@ def solve_scattering_drive(run, record, optical, couplings, detunings_of) -> Non
                               + ''.join(f'; {_wave_text(wave)}: optical damping '
                                         f"{rad_to_hz(numbers['optical_damping'][0, column]):.4g} Hz, n = "
                                         f"{numbers['occupation'][0, column]:.4g}"
-                                        for column, wave in enumerate(waves))))
+                                        for column, wave in enumerate(waves))
+                              + ''.join(f"; the uneven rim mixes {_wave_text(wave)} and its partner: lines at "
+                                        + ' and '.join(f'{line[0]:.6g} Hz' for line in numbers['lines'][wave.name])
+                                        for wave in waves if wave.with_light and drive.wave_splitting)))
     for note in notes:
         run.emit(LogEvent('warning', f'{record.physics}: {label}: {note}'))
 
