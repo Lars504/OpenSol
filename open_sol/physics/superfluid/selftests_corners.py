@@ -160,14 +160,15 @@ def _finished(film, corners, thickness):
     return film
 
 
-def _post(order=0, thickness=_FILM, corners=True, slot=False, setting=None):
-    """Solver of a post on a plate, both coated; slot: a ring slot 1 um wide in the plate, full of it; setting(film)."""
+def _post(order=0, thickness=_FILM, corners=True, slot=False, setting=None, near=()):
+    """Solver of a post on a plate, both coated; slot: a ring slot 1 um wide in the plate, full of it; setting(film);
+    near: distances [m] of more nodes from the corner."""
     from ...fem.domain import TriangleDomain
     from .selftests_filling import _rectangles
     from .solver import ALPHA_ARRAY
     from .solver_outline import AxisymmetricFilmPhysics
-    r = np.concatenate([[0.0, 0.5 * _POST], np.linspace(_POST, _FLOOR, 16)])
-    mesh = _rectangles(r, np.concatenate([[-2.0 * _UM, -1.0 * _UM], np.linspace(0.0, _WALL, 14)]))
+    r = np.sort(np.concatenate([[0.0, 0.5 * _POST], np.linspace(_POST, _FLOOR, 16), _POST + np.array(near)]))
+    mesh = _rectangles(r, np.sort(np.concatenate([[-2.0 * _UM, -1.0 * _UM], np.linspace(0.0, _WALL, 14), near])))
     radius, z = mesh.points[mesh.triangles].mean(axis=1).T
     column = (np.abs(radius - 17.5 * _UM) < 0.5 * _UM) & (z < 0.0) & (z > -1.0 * _UM) & slot
     domain = TriangleDomain(mesh, backend='cpu')
@@ -381,7 +382,7 @@ def _check_terms(results_by_name):
     from .modes import solve_film_modes
     from .selftests_auto_filling import _automatic, _limits
     from .selftests_filled import _mirrored_plate, _pressure, _refused
-    from .thermal import FilmHeat, mode_losses, vapour_exchange
+    from .thermal import FilmHeat, FilmHeatModel, corner_mesh_shift, mode_losses, vapour_exchange
     checks = SubChecks()
     film = _post(1)
     bare = solve_film_modes(film.film, 0.0, 1).modes[0]
@@ -396,6 +397,28 @@ def _check_terms(results_by_name):
     losses = mode_losses(heat, mode)
     told = [value for name, value in losses.items() if name.startswith('q_') and name not in ('q_total', 'q_other')]
     checks.add_relative('heat_balance', sum(1.0 / value for value in told), 1.0 / losses['q_total'], 1e-6, **losses)
+    # heat of the corner on elements of 1 um, wider than the film needs for it, and on fine ones there
+    def warmed(solver):
+        model = solver.film_heat = FilmHeatModel(0.5)
+        model.name, model.entropy, model.specific_heat, model.conductivity = 'warm', 0.86, 5.0, 1e-5
+        model.vapour = (1.8e4, 2e-3, 1.0)
+        solver.add_linear_term('warm', model.add_terms)
+    waves, told = [], []
+    for near in ((), 0.8 * _UM * 0.5 ** np.arange(6)):
+        warm = _post(1, setting=warmed, near=near)
+        warm.target_frequency = bare.frequency
+        solved = warm.solve_eigenfrequencies(1)
+        waves.append(solved.modes[0])
+        told.append([text for text in solved.info['warnings'] if 'hangs on the mesh' in text])
+        if not len(near):
+            fields = waves[0].eta, waves[0].phi_amplitude, waves[0].extra['temperature']
+            energy = sum(warm.film_heat.heat.energy(*fields, corner=waves[0].extra['corner']))
+            shift = corner_mesh_shift(warm.film_heat.heat, warm.corner_helium(), warm.law.restoring(
+                warm.film.thickness), waves[0].omega.real, waves[0].extra['corner'], energy)[0].sum()
+    checks.add('heat_on_wide_elements', len(told[0]) == 1 and 'do not trust its Q' in told[0][0], told[0])
+    checks.add('heat_on_fine_elements', not told[1], told[1])
+    checks.add_error('mesh_shift', abs(waves[0].omega + shift - waves[1].omega) / abs(waves[1].omega - waves[0].omega),
+                     0.1, shift=[shift.real, shift.imag], omegas=[str(wave.omega) for wave in waves])
     # helium that turns like a solid: every frequency moves by the turns, by rho_s / rho of the turns
     rate, space, lines = 2.0e3, film.static_space, film.corners
     turned, velocity = film.new_film(), np.zeros((film.static_space.n_elements, film.static_space.n_points, 2))
@@ -589,7 +612,8 @@ CORNER_CASES = (
         'groove cut at its mirror plane.', no_runs, _check_groove),
     SelfTestCase(
         'superfluid_film_corner_terms', 'Superfluid film: friction, heat, a push and limits of the helium in corners',
-        'Q = omega / Gamma, the loss budget with evaporation and heat, a uniform push that moves nothing, the power of '
+        'Q = omega / Gamma, the loss budget with evaporation and heat, the heat of the corner on '
+        'elements too wide for it (warned) and on fine ones, a uniform push that moves nothing, the power of '
         'another one against friction, the checks of reach and speed, a square hole that loses its corners when it '
         'fills, and what is refused.', no_runs, _check_terms),
     SelfTestCase(

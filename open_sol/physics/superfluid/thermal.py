@@ -82,6 +82,16 @@ potential of a film at rest on a surface that is not equally warm. Host numpy, s
 # omega. On a vibrating solid k stays that of the film wave: for a joint mode that is mostly one of the solid the film's
 # temperature varies over the longer scale of that vibration, its Y is then smaller (|k| delta >> 1) than the one used.
 #
+# Helium in inner corners (corners.py) leaves its heat T0 s rho a_t per length on the corner line, from where the film
+# takes it: theta = that heat / Y, Y = j omega rho c A + (per face) sqrt(kappa d X), X = G + 2 nu R + K q*^2 / T0 + j
+# omega rho (c d + T0 s^2 / f): exchange and heat capacity at even mu, which levels out at once over such short ways.
+# The width sqrt(kappa d / |X|) is often below an element, 0 for kappa = 0: the elements then take the heat instead,
+# with Y_h, that of an endless row of them (condensed to its ends a, b: Y_h^2 = a^2 - b^2). Beside the spring rho /
+# (dA/dm) of a the heat is a spring rho x, x = j omega T0 s^2 rho / Y, so the mesh moves the wave by
+#   delta omega = omega rho int |a|^2 (x - x_h) (1 + C x_h) / (1 + C x) ds / (4 E),   C = dA/dm, E = mean energy,
+# which corner_heat_text judges. Waves around a post, 1.5 um elements, kappa 1e-5 W/(m K): Q 45 and 22643 Hz give 58 and
+# 22689, with 0.1 um elements 60 and 22686. A rough number where delta omega / omega is above some %.
+#
 # Film at rest under a slowly varying temperature T(x) (a heated substrate): mu equal everywhere means -alpha / h^3 + V -
 # int_T0^T s dT' = mu_0, the potential fountain_potential: thicker where it is warm. Mass that evaporates there and
 # condenses at the cold places returns as superflow without friction; its small potential difference is left out.
@@ -103,6 +113,8 @@ _NO_LOSS = 1e-11               # and the same as a share of omega x energy (1 / 
 _GROUP = 1e-3                  # modes closer than this (relative) are solved together, with G_eff at their mean
 _SETTLED = (1e-3, 1e-10)       # own_frequencies: change of omega against Im omega, against |omega|
 _MAX_ROUNDS = 12
+CORNER_LOSS, CORNER_SHIFT = 0.05, 1e-3      # part of the loss, of the frequency that hangs on the mesh beside corners:
+                                           # above them a warning follows
 
 
 # ---- exchange with the vapour ----
@@ -169,7 +181,8 @@ class FilmHeat:
     def __init__(self, film, temperature, *, entropy, specific_heat, conductivity=0.0, conductance=0.0, exchange=None):
         space = film.space
         self.film, self.temperature, self.entropy = film, float(temperature), float(entropy)
-        conductance = space.at_quadrature(conductance)
+        self.specific_heat, self.conductivity = float(specific_heat), float(conductivity)
+        self.conductance = conductance = space.at_quadrature(conductance)
         if not (self.temperature > 0.0 and self.entropy >= 0.0 and specific_heat > 0.0 and conductivity >= 0.0
                 and (np.real(conductance) >= 0.0).all()):
             raise ValueError(f'{film.name}: a film temperature needs a temperature and a specific heat > 0, and an entropy, '
@@ -179,6 +192,7 @@ class FilmHeat:
         if film.corners is not None:                         # corners.py: as warm as the film beside them
             self.capacity = (self.capacity + film.density * specific_heat * film.corners.contents).tocsr()
         self._mobility = self._heat = np.zeros(space.n_dofs)                                   # K, L* per dof
+        self.exchange = exchange
         self._conducting = {}                                                                  # channel -> its matrix
         if exchange is not None:
             self._mobility, self._heat, gas = (
@@ -291,6 +305,79 @@ class FilmHeat:
         for name, matrix in self._conducting.items():
             powers[name] = 0.5 * float(np.vdot(temperature, matrix @ temperature).real) / self.temperature
         return powers
+
+
+# ---- the heat of helium in corners on a mesh ----
+def _row_admittance(conduction, exchange, size, order) -> np.ndarray:
+    """Y_h [W/(m K)] of the header at the end of an endless row of elements of a size [m]: conduction kappa d [W/K],
+    exchange X [W/(m^2 K)]."""
+    if order == 1:
+        end, across = conduction / size + exchange * size / 3.0, -conduction / size + exchange * size / 6.0
+    else:
+        stiff, mass = conduction / (3.0 * size), exchange * size / 30.0
+        middle, beside = 16.0 * stiff + 16.0 * mass, 2.0 * mass - 8.0 * stiff
+        end = 7.0 * stiff + 4.0 * mass - beside ** 2 / middle
+        across = stiff - mass - beside ** 2 / middle
+    return np.sqrt((end - across) * (end + across))
+
+
+def corner_mesh_shift(heat, held, restoring, omega, change, energy) -> tuple:
+    """(delta omega (e,) [rad/s] of the header, width (e,), element size (e,) [m] beside each corner element of
+    corners.CornerHelium) for a wave at omega [rad/s] with a (k,) and the mean energy [J]; restoring f (m, q)."""
+    film, lines, start, entropy = heat.film, held.lines, heat.temperature, heat.entropy
+    space, faces, density = film.space, lines.faces, film.density
+    thickness, force, gone = (np.broadcast_to(values, space.weights.shape)[faces].mean(axis=2)
+                              for values in (film.thickness, restoring, heat.conductance))
+    if heat.exchange is not None:
+        mobility, latent, gas = (np.broadcast_to(value, (space.n_components,))[space.component_of_element[faces]]
+                                 for value in (heat.exchange.mobility, heat.exchange.heat,
+                                               heat.exchange.gas_conductance))
+        gone = gone + gas + mobility * (latent + start * entropy) ** 2 / start
+    taken = gone + 1j * omega * density * (heat.specific_heat * thickness + start * entropy ** 2 / force)
+    conduction = heat.conductivity * thickness
+    if space.kind == 'outline':
+        ends = space.dof_points[space.element_dofs[faces][..., :2]]
+        size = np.linalg.norm(ends[:, :, 1] - ends[:, :, 0], axis=2)
+    else:
+        size = 2.0 * space.element_areas[faces] / lines.lengths[:, None]                   # height of the triangle
+    own = 1j * omega * density * heat.specific_heat * held.fillet.area
+    spring, on_mesh = (1j * omega * start * entropy ** 2 * density / (own + face.sum(axis=1)[:, None]) for face in (
+        np.sqrt(conduction * taken), _row_admittance(conduction, taken, size, space.order)))
+    give = held.fillet.compliance
+    shift = (np.abs(lines.values(change)) ** 2 * (spring - on_mesh) * (1.0 + give * on_mesh) / (1.0 + give * spring)
+             * lines.weights).sum(axis=1)
+    widths = np.sqrt(conduction / np.abs(taken))
+    worst = np.argmin(widths / size, axis=1)[:, None]
+    return (omega * density / (4.0 * energy) * shift,
+            *(np.take_along_axis(values, worst, axis=1)[:, 0] for values in (widths, size)))
+
+
+def corner_heat_text(heat, held, restoring, omega, change, energy, loss_rate, driven=False) -> tuple:
+    """(|delta omega| / omega, a warning where the heat of the helium in corners hangs on the mesh, '' else): header.
+    loss_rate: Im omega [rad/s] of the wave, of a driven film that by heat alone."""
+    if not (heat.entropy > 0.0 and energy > 0.0):
+        return 0.0, ''
+    shifts, widths, sizes = corner_mesh_shift(heat, held, restoring, omega, change, energy)
+    shift, worst = shifts.sum(), int(np.argmax(np.abs(shifts)))
+    lost = abs(shift.imag) > max(CORNER_LOSS * abs(loss_rate), _NO_LOSS * omega)
+    moved = abs(shift.real) > CORNER_SHIFT * omega
+    if not (lost or moved):
+        return abs(shift) / omega, ''
+    named = (['the loss by heat' if driven else 'its Q'] if lost else []) + (
+        [f'{"the frequencies of resonances" if driven else "its frequency"} (by about '
+         f'{100.0 * abs(shift.real) / omega:.2g} %)'] if moved else [])
+    text = (f'at {omega / (2.0 * math.pi):.6g} Hz the heat of the helium in the inner corner near '
+            f'{held.lines.place(worst)} leaves through the film beside it over a width of ')
+    if heat.conductivity > 0.0:
+        text += (f'{widths[worst]:.2g} m, the elements there measure {sizes[worst]:.2g} m: this wave hangs on the '
+                 f'mesh, do not trust {" and ".join(named)}. Elements beside the corner no larger than that width '
+                 'help, or a higher thermal_conductivity of film_temperature; more evaporation or '
+                 'substrate_conductance does not')
+    else:
+        text += (f'0 (thermal_conductivity of film_temperature is 0), so over one element, {sizes[worst]:.2g} m: this '
+                 f'wave hangs on the mesh, do not trust {" and ".join(named)}. A thermal_conductivity above 0 helps; '
+                 'finer elements alone hardly do, more evaporation or substrate_conductance does not')
+    return abs(shift) / omega, text
 
 
 def mode_losses(heat, mode) -> dict:
