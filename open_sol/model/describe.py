@@ -3,6 +3,7 @@ and the templates: describe() gives markdown text or a JSON-able dict (CPU only,
 import json
 import math
 import numbers
+import re
 import types
 from dataclasses import MISSING, asdict, fields, is_dataclass
 
@@ -33,9 +34,15 @@ TEMPLATES_FILE = 'api_templates.md'   # the template JSON (the main file's Templ
 _CONTENTS_SPLIT_LINES = 400   # a '## ' section longer than this also lists its '### ' subsections in the contents
 _LEADING_TOPICS = ('spec', 'expressions', 'geometry', 'materials', 'mesh', 'solvers')
 _TRAILING_TOPICS = ('templates', 'results')
+SELFTEST_ABOUT = ('selftest checks the program itself, not a model of yours. To check a model: '
+                  'python -m open_sol check MODEL')   # the first line of its help and output
 _SELFTESTS_TOPIC = 'selftests'   # topic only: the selftest cases (the 'results' section only points to it)
 _JSON_LINE_WIDTH = 120   # template JSON: a value stays on one line while it fits, else one key / item per line
 SHORT_VIEW_CHARS = 20000   # the command shows a topic, or a part of one, with a longer text in its short view
+_LISTED_TEXT_CHARS = 400       # a description or help text longer than this is shown as a list, one item per sentence,
+_LISTED_SENTENCE_CHARS = 250   # and a sentence longer than this as its parts between semicolons (_listed_text)
+ABBREVIATIONS = ('al cf eq incl resp vs Ref Acoust Am Appl Chem Compos Conf Electron Eng Int J Lett Mater Nat Opt Phys '
+                 'Pol Proc Rep Rev Sci Ser Soc Struct Syst Technol Vac Vib').split()   # their dot ends no sentence
 _SHARED_TEXT_MIN_CHARS = 150   # full reference: a physics / coupling / study text this long seen twice is shared
 _PARAM_LEGEND = (   # spec notes 'Param lines'; every topic view with param lines starts with _LEGEND_LINE
     'Param lines read "- `name` [unit] (facts) - Label", the help indented below ([1] = dimensionless). '
@@ -345,8 +352,10 @@ _SPEC_FIELD_HELP = {
                      '(tensor meshes and builtin tetrahedra).',
     'MeshSpec.size_points': 'Element-size sources in m: [x, y, h] on triangles, [x, y, z, h] on tetrahedra (h > 0, '
                             'mesher gmsh only: refused with builtin tetrahedra), each growing by max_ratio with the '
-                            'distance like an object size; adaptive mesh refinement writes them into adapted triangle meshes (convergence report '
-                            'adapted_meshes). [] = none.',
+                            'distance like an object size. Every value is a number or an expression of the '
+                            "parameters, e.g. ['R_disk', 'z_disk', '30*nm'], so the points move with the drawing; "
+                            'a point may lie anywhere. Adaptive mesh refinement appends numbers to an adapted '
+                            'triangle mesh (convergence report adapted_meshes). [] = none.',
     'MeshSpec.face_sizes': 'Tetrahedra only: element sizes near plane faces (MeshFaceSizeSpec), every mode; gmsh: a '
                            'size field over the face rectangle; builtin: a band [c - distance, c + distance] across '
                            'the whole face plane (the plane an element face). [] = none.',
@@ -1073,7 +1082,8 @@ _RESULTS_NOTES = (
         '(api.check_layout) -> <first file stem>_layout_check.json beside the file; prints each rule with its '
         'violations (at most 10, the report has all) and the layers without a rule; exit 0 when every rule holds, 1 '
         'when one is broken or cannot be checked (e.g. a layer without shapes).',
-        'selftest [NAME ...] [--heavy | --all] [--out DIR] [--reset] [--json] [--list]: the built-in checks, then the '
+        f'selftest [NAME ...] [--heavy | --all] [--out DIR] [--reset] [--json] [--list]: {SELFTEST_ABOUT}. It runs the '
+        'built-in checks, then the '
         'registered analytic cases (the named ones, heavy or not; else the non-heavy ones, with --heavy only the '
         'heavy ones, with --all every one) -> selftest_report_light.json, selftest_report_heavy.json (--all: both) '
         'or selftest_report_named.json (names given), plus one <case>/<run>/ run directory per run; a run '
@@ -1175,7 +1185,8 @@ _RESULTS_NOTES = (
     )),
     ('summary.json', (
         'open_sol_version, status (completed | partial | timeout | cancelled | failed), message, model {title, file, '
-        'study_type}, wall_time (s).',
+        'study_type}, wall_time (s: reading the model, build and study; the start of the program and what follows the '
+        'study, i.e. reading the results, figures and files, are not in it; the CLI run prints the total too).',
         'build {nx, ny, nz (1 in 2D), n_cells, dt, dx_min, dx_max, npml_sides, build_seconds, gpu_bytes, '
         'session_gpu_bytes, '
         'gpu_breakdown [[build stage, bytes]] (pool use added by each stage; "build temporaries freed" is negative), '
@@ -1404,7 +1415,9 @@ _RESULTS_NOTES = (
         'physics of the run has a feature of the same name, so no file overwrites another (the .sub\'s subckt then '
         '<physics>_<feature>); the result\'s export_file names the written file]}.',
         'status failed: see message (an out-of-GPU-memory failure says so and names the budget and the remedies), '
-        'issues, errors and traceback; timeout: max_wall_time was reached and the results are partial; partial: '
+        'issues, errors (list of texts, each different error once, with the sweep values or parameter-study runs it '
+        "cost behind it: '<error> (sweep P = 1, 2: the results are NaN)') "
+        'and traceback; timeout: max_wall_time was reached and the results are partial; partial: '
         'a sweep finished but some values failed (message "k/n sweep values failed ...", sweep.failed; their derived '
         'values are NaN and their results empty).',
         'A digest that cannot be computed is {error: "Type: message"}. A result that may be wrong adds its warnings '
@@ -1576,7 +1589,9 @@ _RESULTS_NOTES = (
     ('log.txt', (
         "One line per event, '[<elapsed s>] [<level>] <message>': log events, the build (Built, or BuildFailed with "
         'its issues and traceback), sweep steps, the end of the study (finished or failed), the time-out and GPU '
-        'memory leak warnings; warnings at Results.close() are appended.',
+        "memory leak warnings; warnings at Results.close() are appended. An error line that quotes the error before "
+        "it says 'the error above'. Results.log is the same as a list of str, one per line; the warning and error "
+        "texts alone are summary()['warnings'] and summary()['errors'].",
     )),
     ('Python API (open_sol.api, re-exported by open_sol)', (
         "describe(topic=None, as_dict=False, brief=False, search=False) -> this reference as text (templates as an "
@@ -1814,8 +1829,8 @@ _RESULTS_NOTES = (
         'page of Results.export_html() into out_dir (a helium film, or the animated mode shapes of an '
         'eigenfrequency run, a mode_shapes feature added when the model has none and kept in model.json; else the '
         'first stored field), a path to that '
-        'file; listed in summary files.pages, a warning when it could not be written; progress(event) receives every '
-        'event except live frames. '
+        'file; listed in summary files.pages, a warning when it could not be written; progress=True prints a short '
+        'line per event; progress(event) receives every event except live frames, str(event) is its line. '
         'With out_dir it always writes summary.json and log.txt and never raises (except KeyboardInterrupt); '
         'without out_dir a failed build re-raises its exception (ModelError with .issues), a failed run raises '
         'RunError(message, traceback, warnings) whose text ends with the warnings before the failure, and a '
@@ -1834,7 +1849,8 @@ _RESULTS_NOTES = (
         'computed or failed sweep value), '
         'StudyFinished(summary dict), StudyFailed(message, traceback, out_of_memory, session_live, build_memory). '
         'build_memory: the build ledger record (summary.json failed_build_memory layout) or null.',
-        'Results: status, spec, out_dir, session (live only), build_summary, log, is_live; summary() -> dict; '
+        'Results: status, spec, out_dir, session (live only), build_summary, log (list of str: the lines of log.txt), '
+        "is_live; summary() -> the summary.json dict (its lists 'warnings' and 'errors' hold those texts); "
         'field_names(), result_names() (the results result() gives: those this study does not solve for are left out); '
         'after a run that failed or was stopped, field(), result() and the other readers raise with its first error, '
         'also (ResultNotSolved) for a physics it had not solved, whose state is only the starting value; what an '
@@ -1879,7 +1895,8 @@ _RESULTS_NOTES = (
         'through the structure as export_html; closed / loaded: the saved mid-height z cut plus the stored cuts of '
         'a last snapshot at the same time).',
         'Results.sweep_value_results(index) -> CPU-only Results of one value of a keep_fields sweep: its stored '
-        'fields and snapshots, the model at that value (no feature results).',
+        'fields and snapshots, the model at that value. It has no feature results: the tables and curves of every '
+        "sweep value come from sweep_result('physics.feature')[index] of the whole run, with or without keep_fields.",
         "Results.export_html(path, what=None, physics=None, title=None, geometry=True, planes=None, figure=None, "
         'fields=None, max_bytes=None, sweep_index=None) -> the written .html path: a self-contained web page (no '
         'network, WebGL2; PNG and video export), live, closed or loaded alike; other result kinds raise ValueError. '
@@ -1950,8 +1967,9 @@ _RESULTS_NOTES = (
         '(axis, position '
         "[m]) = the StudySpec.stored_cuts plane on that axis nearest position, an int = that stored cut; "
         'sweep_result(physics, feature) or '
-        "sweep_result('physics.feature') -> [result dict, or None for a failed value] in summary()['sweep']"
-        "['values'] order; sweep_xy(physics, feature=None, column='frequency', sort=True) -> 'xy' result of a "
+        "sweep_result('physics.feature') -> [result dict (a table, spectrum, ... of that value), or None for a failed "
+        "value] in summary()['sweep']['values'] order (the fields of a value: sweep_field or sweep_value_results); "
+        "sweep_xy(physics, feature=None, column='frequency', sort=True) -> 'xy' result of a "
         "per-value 'table' result vs the swept parameter, series '<column>_<k>' = the k-th smallest value of that "
         'column per sweep value (sort=False: the k-th row), NaN where missing (e.g. the bands of a '
         "resonance_monitor over a Bloch k sweep); sweep() -> copy of the sweep table {parameter, values, derived, "
@@ -3050,7 +3068,7 @@ def _view_blocks(view, shared=None, template_index=False, legend=False):
                     '<physics>.<feature>, <physics>.<feature>.<param>, <coupling or study type>.<param> or a type '
                     'name.']]
         for text, key in shared.items():
-            blocks += [[f'#### `{key}`'], [text]]
+            blocks += [[f'#### `{key}`'], _listed_text(text)]
     if 'shared_features' in view:
         blocks += [['## Features of every physics type'],
                    ['They read results of the run and nothing of the physics that holds them: add them to any one '
@@ -3080,7 +3098,7 @@ def _spec_blocks(section):
     blocks = [['## Model spec'], [section['about']], ['### Spec dataclasses']]
     for entry in section['dataclasses']:
         blocks.append([f"#### `{entry['name']}` - {entry['where']}"])
-        blocks.append([_spec_field_line(field_entry) for field_entry in entry['fields']])
+        blocks.append([line for field_entry in entry['fields'] for line in _spec_field_lines(field_entry)])
     blocks.append(['### Param kinds'])
     blocks.append([f'- `{kind}`: {text}' for kind, text in section['param_kinds'].items()])
     return blocks + _notes_blocks(section['notes'])
@@ -3199,7 +3217,7 @@ def _physics_blocks(entry, shared):
               _params_lines(entry['material_properties'], shared, material=True),
               ['### Fields'], _fields_lines(entry)]
     if entry['scalar_outputs']:
-        blocks.append([f"Scalar outputs: {entry['scalar_outputs']}"])
+        blocks.append(_listed_text(f"Scalar outputs: {entry['scalar_outputs']}"))
     blocks += [['### Source slots'],
                [f"- `{slot['name']}` ({slot['unit']}): {slot['meaning']}" for slot in entry['source_slots']]
                or ['- none']]
@@ -3299,7 +3317,8 @@ def _json_lines(value, indent='', prefix='', suffix=''):
 
 def _results_blocks(section):
     blocks = [['## Results, reports and files'], [section['about']],
-              [f"Registered selftest cases are not listed here: describe('{_SELFTESTS_TOPIC}') (python -m open_sol "
+              ['Registered selftest cases (of the program, not of your model) are not listed here: '
+               f"describe('{_SELFTESTS_TOPIC}') (python -m open_sol "
                f'describe {_SELFTESTS_TOPIC}) gives each name, label and what it checks, python -m open_sol selftest '
                '--list the names.']] + _notes_blocks(section['notes'])
     blocks.append(['### Result kinds (Results.result and Session.feature_result dicts)'])
@@ -3311,7 +3330,7 @@ def _results_blocks(section):
 
 def _selftests_blocks(cases):
     """Topic 'selftests': every registered case with its full description."""
-    return [['## Registered selftest cases'],
+    return [['## Registered selftest cases'], [f'{SELFTEST_ABOUT}.'],
             [f"- `{case['name']}` - {case['label']}: {case['description']} (at most "
              f"{_value_text(case['max_wall_time'])} s per run{'; heavy' if case['heavy'] else ''}"
              f"{_variants_text(case['variants'])})" for case in cases]
@@ -3456,9 +3475,10 @@ def _range_text(entry):
     return f"{'(' if entry['min_exclusive'] else '['}{_value_text(low)}, {_value_text(high)}]"
 
 
-def _spec_field_line(entry):
+def _spec_field_lines(entry):
     status = 'required' if entry['required'] else f"default {_value_text(entry['default'])}"
-    return f"- `{entry['name']}` ({entry['type']}; {status}): {entry['help']}"
+    first, *further = _listed_text(entry['help']) or ['']
+    return [f"- `{entry['name']}` ({entry['type']}; {status}): {first}", *(f'  {line}' for line in further)]
 
 
 def _field_line(entry, mark=''):
@@ -3534,16 +3554,49 @@ def _bullets(lines):
     return [line if line.startswith('  - ') else f'- {line}' for line in lines]
 
 
+def _split_text(text, mark):
+    """text cut after each mark ('.' or ';') outside brackets that white space follows: a full stop of an
+    abbreviation, of initials or of '..' is none. ' '.join of the parts is the text."""
+    parts, start, depth = [], 0, 0
+    for found in re.finditer(rf'[(\[{{]|[)\]}}]|(?<=[^\s.]){re.escape(mark)} +(?=\S)', text):
+        if found.group(0) in '([{':
+            depth += 1
+        elif found.group(0) in ')]}':
+            depth = max(depth - 1, 0)
+        elif depth == 0:
+            word = re.split(r'[\s(]', text[start:found.start()])[-1]
+            initial = len(word) == 1 and word.isupper() and re.match(r'[A-Z]\.', text[found.end():])
+            if mark == '.' and (word in ABBREVIATIONS or initial or re.fullmatch(r'[a-z]\.[a-z]', word)):
+                continue
+            parts.append(text[start:found.start() + 1])
+            start = found.end()
+    return parts + [text[start:]]
+
+
+def _listed_text(text, indent=''):
+    """Lines of a description or help text: itself, or when long its first sentence and one list item per further
+    sentence, a long sentence with a sub-item per part between semicolons. The words and their order stay."""
+    if len(text) <= _LISTED_TEXT_CHARS:
+        return [f'{indent}{text}']
+    lines = []
+    for sentence in _split_text(text, '.'):
+        first, *parts = _split_text(sentence, ';') if len(sentence) > _LISTED_SENTENCE_CHARS else [sentence]
+        lines.append(f"{indent}{'- ' if lines else ''}{first}")
+        lines += [f"{indent}{'  ' if len(lines) > 1 else ''}- {part}" for part in parts]
+    return lines
+
+
 def _paragraph(text):
-    return [text] if text else []
+    return _listed_text(text) if text else []
 
 
 def _text_lines(text, shared, indent=''):
-    """[indent + text], or the 'Help: shared `<key>`' pointer line when shared ({text: key}) has it; [] if empty."""
+    """_listed_text of text, or the 'Help: shared `<key>`' pointer line when shared ({text: key}) has it; [] if
+    empty."""
     if not text:
         return []
     key = shared.get(text)
-    return [f'{indent}Help: shared `{key}`' if key is not None else f'{indent}{text}']
+    return [f'{indent}Help: shared `{key}`'] if key is not None else _listed_text(text, indent)
 
 
 def _yes_no(flag):

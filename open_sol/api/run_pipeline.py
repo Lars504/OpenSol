@@ -25,10 +25,11 @@ from ..model.conservation import conservation_messages, conservation_record
 from ..model.expressions import error_message
 from ..model.schema import Issue, get_registry, node_label, solver_backend, with_gui_run_features
 from ..model.study import (LIVE_UPDATE_PARAM, BuildFailed, Built, LiveFrame, LiveResults, LogEvent, Progress,
-                           RunControl, StudyFailed, StudyFinished, StudyStarted, SweepStep, field_meshes,
-                           not_solved_text, release_session, run_study, tell_result_warnings, tick_count_text)
+                           RunControl, StudyFailed, StudyFinished, StudyStarted, SweepStep, cells_text,
+                           distinct_errors, field_meshes, not_solved_text, release_session, run_study,
+                           tell_result_warnings)
 from .common import (_apply_backend, _as_spec, _dft_intensity_stack, _dft_max_intensity, _error_text,
-                     _host_field_record, _issue_record, _log_line, _model_file, apply_parameters, cells_text)
+                     _host_field_record, _issue_record, _log_line, _model_file, apply_parameters)
 from .results import _LIVE_RESULTS, Results
 
 _LIVE_RESULTS_WARNING_PATTERN = r'\d+ earlier Results still hold a GPU session'   # start of _live_results_warning
@@ -62,12 +63,14 @@ def _warnings_text(messages) -> str:
 def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, save_arrays=True,
         parameters=None, backend=None, snapshots=True, html=False) -> 'Results':
     """Build + run a spec on this thread, blocking (never next to a GUI BackendWorker in one process) -> Results;
-    progress: callable(event) or True (ProgressPrinter to stdout); parameters {name: expression} and backend ('auto' |
-    'gpu' | 'cpu': solver_defaults.backend) override the model (kept in model.json); snapshots False stores only the
-    final state (StudyType.final_state_settings, not kept in model.json). html True (<out_dir>/<name>.html) or a path:
-    writes the web page of Results.export_html() while the run is live; an eigenfrequency run without a mode_shapes
-    feature gets one (schema.with_gui_run_features, kept in model.json). With out_dir it always writes
-    summary.json + log.txt (a failed report write: status 'failed'); without, a failed build re-raises, a failed run raises RunError (no GPU budget: RuntimeError)."""
+    progress: True prints short lines, those of the running study at most every 2 s (ProgressPrinter to stdout), or
+    callable(event), which gets every event but live frames (str(event) is its short line); parameters {name:
+    expression} and backend ('auto' | 'gpu' | 'cpu': solver_defaults.backend) override the model (kept in model.json);
+    snapshots False stores only the final state (StudyType.final_state_settings, not kept in model.json). html True
+    (<out_dir>/<name>.html) or a path: writes the web page of Results.export_html() while the run is live; an
+    eigenfrequency run without a mode_shapes feature gets one (schema.with_gui_run_features, kept in model.json). With
+    out_dir it always writes summary.json + log.txt (a failed report write: status 'failed'); without, a failed build
+    re-raises, a failed run raises RunError (no GPU budget: RuntimeError)."""
     if progress is True:
         progress = ProgressPrinter()
     max_wall_time = None if max_wall_time is None else float(max_wall_time)
@@ -181,22 +184,38 @@ class _Collector:
         self.start = start                  # perf_counter of the run start (log elapsed times)
         self.lines = []
         self.warnings = []
-        self.errors = []
+        self.error_lines = []
+        self.logged_tracebacks = set()
         self.built_summary = None
         self.build_failure = None
         self.final_event = None
 
+    @property
+    def errors(self):
+        """The error texts so far, each different error once (study.distinct_errors)."""
+        return distinct_errors(self.error_lines)
+
     def add_line(self, level, message):
-        """One '[elapsed] [level] message' log line; warnings and errors are also kept as text."""
-        self.lines.append(_log_line(self.start, level, message))
-        if level == 'warning':
+        """One '[elapsed] [level] message' log line; warnings and errors are also kept as text. An error that quotes
+        the error line before it ('study failed: build failed: ...') refers to it instead of repeating it."""
+        text = message
+        if level == 'error':
+            if self.error_lines and self.error_lines[-1] in message:
+                text = message.replace(self.error_lines[-1], 'the error above')
+            self.error_lines.append(message)
+        elif level == 'warning':
             self.warnings.append(message)
-        elif level == 'error':
-            self.errors.append(message)
+        self.lines.append(_log_line(self.start, level, text))
 
     def add_detail(self, text):
         """Multi-line detail (issues, traceback) indented under the previous line."""
         self.lines.extend(f'    {line}' for line in text.rstrip('\n').split('\n'))
+
+    def add_traceback(self, text):
+        """The traceback of a failure as detail, unless the log has it already (a study that fails with its build)."""
+        if text and text not in self.logged_tracebacks:
+            self.logged_tracebacks.add(text)
+            self.add_detail(text)
 
     def emit(self, event):
         if isinstance(event, LogEvent):
@@ -208,26 +227,21 @@ class _Collector:
             self.build_failure = event
             self.add_line('error', f'build failed: {event.message}')
             for issue in event.issues:
-                self.add_detail(f'[{issue.level}] {node_label(issue.path)}: {issue.message}')
-            if event.traceback:
-                self.add_detail(event.traceback)
+                text = f'{node_label(issue.path)}: {issue.message}'
+                if text not in event.message:   # a ModelError quotes its issues
+                    self.add_detail(f'[{issue.level}] {text}')
+            self.add_traceback(event.traceback)
         elif isinstance(event, SweepStep):
-            self.add_line('info', _sweep_step_text(event))
+            self.add_line('info', str(event))
         elif isinstance(event, StudyStarted):
-            self.add_line('info', 'study started')
+            self.add_line('info', str(event))
         elif isinstance(event, StudyFinished):
             self.final_event = event
-            summary = event.summary
-            t_end_text = (f"t_end {float(summary.get('t_end', math.nan)):.6g} s, "
-                          if summary.get('tick_unit', 'step') == 'step' else '')   # time-stepped studies only
-            self.add_line('info', f"study finished ({summary.get('status')}): {tick_count_text(summary)}, "
-                                  f"{t_end_text}wall {float(summary.get('wall_time', math.nan)):.2f} s")
+            self.add_line('info', str(event))
         elif isinstance(event, StudyFailed):
             self.final_event = event
             self.add_line('error', f'study failed: {event.message}')
-            if event.traceback and (self.build_failure is None
-                                    or event.traceback != self.build_failure.traceback):
-                self.add_detail(event.traceback)
+            self.add_traceback(event.traceback)
         if self.progress is not None and not isinstance(event, (LiveFrame, LiveResults)):
             try:
                 self.progress(event)
@@ -251,40 +265,9 @@ class ProgressPrinter:
             if now - self._last_progress < self.period:
                 return
             self._last_progress = now
-            text = _progress_text(event)
-        elif isinstance(event, LogEvent):
-            text = f'[{event.level}] {event.message}'
-        elif isinstance(event, Built):
-            summary = event.summary
-            text = (f'built {cells_text(summary.nx, summary.ny, summary.nz, summary.n_cells)} in '
-                    f'{summary.build_seconds:.1f} s')
-        elif isinstance(event, BuildFailed):
-            text = f'[error] build failed: {event.message}'
-        elif isinstance(event, SweepStep):
-            text = _sweep_step_text(event)
-        else:
+        elif not isinstance(event, (LogEvent, Built, BuildFailed, SweepStep)):   # the run's report tells the rest
             return
-        print(text, file=sys.stdout if self.stream is None else self.stream, flush=True)
-
-
-def _progress_text(event):
-    """'  42% t = ... / ... s, 1234 steps/s' (time-dependent) or '  42% <message>' (build, stationary); a run of
-    several stages adds '[stage 2/3 <name> 45%]' after the run percentage."""
-    percent = f'{100.0 * event.fraction:3.0f}%'
-    if len(event.stages) > 1 and 0 <= event.stage_index < len(event.stages):
-        stage_percent = 100.0 * (event.fraction if event.stage_fraction is None else event.stage_fraction)
-        percent += (f' [stage {event.stage_index + 1}/{len(event.stages)} {event.stages[event.stage_index]} '
-                    f'{stage_percent:.0f}%]')
-    if event.t_end > 0.0:
-        text = (f'{percent} t = {event.t:.4g} / {event.t_end:.4g} s, '
-                f'{event.ticks_per_second:.0f} {event.tick_unit}s/s')
-        return f'  {text}' + (f'  {event.message}' if event.message else '')
-    return f'  {percent} {event.message}'
-
-
-def _sweep_step_text(event):
-    """'sweep 1/3: P = 2' of a SweepStep (the GUI's wording)."""
-    return f'sweep {event.index + 1}/{event.count}: {event.parameter} = {event.value:g}'
+        print(event, file=sys.stdout if self.stream is None else self.stream, flush=True)
 
 
 class _BuildRecorder:
@@ -562,7 +545,7 @@ def _session_results(spec, session, build_summary, study_summary, log_entries, m
     for clock, level, message in log_entries:
         collector.lines.append(f'{clock} [{level}] {message}')
         if level in ('warning', 'error'):
-            (collector.warnings if level == 'warning' else collector.errors).append(message)
+            (collector.warnings if level == 'warning' else collector.error_lines).append(message)
     if study_summary.get('status') == 'cancelled':
         status, message = 'cancelled', 'the study was cancelled'
     else:

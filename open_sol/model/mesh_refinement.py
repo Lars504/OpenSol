@@ -19,7 +19,7 @@ import numpy as np
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from .geometry import GEOMETRY_KINDS, axis_parallel_faces, domain_map, domain_size, domain_size_z
 from .meshing import (MESH_ESTIMATE_ERRORS, UNIFORM_AUTO_DIVISORS, _auto_sizes, _axis_plans, _explicit_refinements,
-                      _features_requiring_uniform_mesh, estimate_mesh, mesh_values)
+                      _features_requiring_uniform_mesh, estimate_mesh, mesh_values, size_point_values)
 from .spec import REFINEMENT_PLACES, MeshAxisSpec, MeshBandSpec, RefinementSpec
 
 # an object refinement this close to the base size changes no cell size but makes the object's flat faces cell edges
@@ -55,8 +55,7 @@ def refined_axes(spec, parameters) -> tuple:
 
 def frozen_mesh_spec(spec, mesh_spec, parameters, registry, shapes):
     """Copy of mesh_spec with every size a number and auto mode replaced by the grid it gives (nonuniform at its base
-    size with its object refinements, or uniform for a lattice Boltzmann mesh); segments become custom edges; size
-    points are kept."""
+    size with its object refinements, or uniform for a lattice Boltzmann mesh); segments become custom edges."""
     mesh = mesh_values(mesh_spec, parameters)
     mode, dx = mesh['mode'], mesh['dx']
     refinements = _explicit_refinements(spec, mesh_spec, parameters, shapes, REFINEMENT_PLACES)   # sizing refuses
@@ -78,12 +77,14 @@ def frozen_mesh_spec(spec, mesh_spec, parameters, registry, shapes):
                                          bands=[MeshBandSpec(float(lo), float(hi), float(band_dx))
                                                 for lo, hi, band_dx in plan.bands],
                                          edges=[] if plan.edges is None else [float(edge) for edge in plan.edges]))
+    size_points = size_point_values(mesh_spec.size_points, parameters, 3 if mesh['kind'] == TETRAHEDRON_MESH else 2)
     return replace(
         mesh_spec, kind=mesh['kind'], mode=mode, dx=float(dx), max_ratio=float(mesh['max_ratio']),
         wavelength_min=None, points_per_wavelength=mesh['points_per_wavelength'],
         refinements=[] if mode == 'uniform' else [_refinement_spec(refinement) for refinement in refinements],
         outer_dx=mesh['outer_dx'], outer_ratio=mesh['outer_ratio'], axes=axes, h_min=mesh['h_min'],
-        curvature_factor=mesh['curvature_factor'], mesher=mesh['mesher'], pml_layers=mesh['pml_layers'])
+        curvature_factor=mesh['curvature_factor'], mesher=mesh['mesher'], pml_layers=mesh['pml_layers'],
+        size_points=size_points)
 
 
 def uniform_mesh_spec(frozen, factor):
@@ -98,7 +99,7 @@ def uniform_mesh_spec(frozen, factor):
     axes = [replace(axis_spec, bands=[replace(band, dx=scaled(band.dx)) for band in axis_spec.bands],
                     edges=_resampled_edges(axis_spec.edges, 1.0 / factor), segments=[])
             for axis_spec in frozen.axes]
-    size_points = [[*map(float, entry[:-1]), float(entry[-1]) * factor] for entry in frozen.size_points]
+    size_points = [[*entry[:-1], entry[-1] * factor] for entry in frozen.size_points]
     face_sizes = [replace(face_size, size=f'({face_size.size}) * {factor!r}' if isinstance(face_size.size, str)
                           else float(face_size.size) * factor) for face_size in frozen.face_sizes]
     # boundary layers keep their count and growth; the first thickness scales with the sizes (a refined level is

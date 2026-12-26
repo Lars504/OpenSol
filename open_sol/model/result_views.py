@@ -14,6 +14,25 @@ from .expressions import ExpressionError, error_message, evaluate_scalar
 _REFERENCE_ERRORS = (ValueError, KeyError, ExpressionError)   # a failing reference: shown as its error text
 
 
+# ---- plain values ----
+def plain_scalars(value):
+    """value with every numpy scalar (also a 0-d array) in its dicts, lists and tuples as the plain bool / int / float /
+    complex / str; arrays are passed on, not copied, and a container without such a scalar is passed on too."""
+    if isinstance(value, np.generic) or (isinstance(value, np.ndarray) and value.ndim == 0):
+        return value.item()
+    if isinstance(value, dict):
+        plain = {key: plain_scalars(item) for key, item in value.items()}
+        return plain if any(plain[key] is not item for key, item in value.items()) else value
+    if isinstance(value, (list, tuple)):
+        plain = [plain_scalars(item) for item in value]
+        if all(new is old for new, old in zip(plain, value)):
+            return value
+        if isinstance(value, list):
+            return plain
+        return type(value)(*plain) if hasattr(value, '_fields') else tuple(plain)
+    return value
+
+
 # ---- texts ----
 def count_text(count, noun) -> str:
     """'1 frame', '36 frequencies', '2 boxes': count and the English plural of noun (singular for exactly 1)."""

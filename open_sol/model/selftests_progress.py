@@ -3,8 +3,8 @@ RunControl.checkpoint (also when cancelled while paused), a paused transient run
 count running time only while summary wall_time stays the wall clock, and app_state.run_status takes the paused
 time off a sweep's time remaining; registered by study.register. Warnings of
 computed results reach the run log once (study.tell_result_warnings), what a run that ended early or a study without
-some result gives to the readers of api.Results, a build's memory warning knows the host items of the cpu backend, and
-a derived series is quiet about values that come with the first step."""
+some result gives to the readers of api.Results, the texts of events and failures, a build's memory warning
+knows the host items of the cpu backend, and a derived series is quiet about values that come with the first step."""
 import threading
 import time
 
@@ -136,6 +136,30 @@ def _check_progress_pause(_results_by_name):
     return checks.result()
 
 
+def _run_text_checks(add):
+    """str() of the study events, the errors of a run told once each, and results without numpy scalars."""
+    import json
+
+    import numpy as np
+
+    from .result_views import plain_scalars
+    from .study import BuildFailed, Progress, SweepStep, distinct_errors, lost_run_text
+    lines = [str(Progress(0.42, 0.0, 0.0, 3, 1.0, 2.0, 'Solving', stages=('a', 'b'), stage_index=1,
+                          stage_fraction=0.5)), str(SweepStep(0, 3, 'P', 2.0)), str(BuildFailed('no mesh', 'long', []))]
+    add('event_lines', lines == ['   42% [stage 2/2 b 50%] Solving', 'sweep 1/3: P = 2',
+                                 '[error] build failed: no mesh'],
+        lines)
+    build = 'build failed: no mesh'
+    lost = [lost_run_text('sweep P =', value, text) for value, text in ((1, build), (2, build), (3, 'singular'))]
+    errors = distinct_errors([build, lost[0], build, lost[1], lost[2], f'study failed: none; first error: {build}'])
+    add('errors_once', errors == [f'{build} (sweep P = 1, 2: the results are NaN)',
+                                  'singular (sweep P = 3: the results are NaN)']
+        and distinct_errors([build, f'study failed: {build}']) == [build], errors)
+    field = np.zeros(4)
+    result = plain_scalars({'rows': [[np.int64(3), np.bool_(True), np.float32(0.5), 1.0, None]], 'field': field})
+    add('plain_rows', json.dumps(result['rows']) == '[[3, true, 0.5, 1.0, null]]' and result['field'] is field)
+
+
 def _build_memory_checks(add):
     """The memory warning of made-up build ledgers: estimate 1 MiB of device arrays and 100 MiB of host items."""
     from types import SimpleNamespace
@@ -251,6 +275,7 @@ def _check_result_warnings(_results_by_name):
     plain = {'kind': 'table', 'columns': ['a'], 'units': ['1'], 'n_rows': 1, 'rows': [[1.0]]}
     checks.add('digest', result_digest(results['film.b']) == {**plain, 'warnings': ['thin']})
     checks.add('plain_digest', result_digest(table) == result_digest({**table, 'warnings': []}) == plain)
+    _run_text_checks(checks.add)
     _build_memory_checks(checks.add)
     _start_point_checks(checks.add)
     return checks.result()
@@ -359,7 +384,9 @@ PROGRESS_SELFTEST_CASES = (
                     'unchanged without any. A made-up build whose memory exceeds the device arrays warns on the cpu '
                     'backend only beyond the host items too. The derived series of a made-up run in time stays quiet '
                     'about a scalar output missing only before the first step, and warns once of one that is missing '
-                    'later or never comes, of a wrong name and of a division by zero. error = number of failed '
+                    'later or never comes, of a wrong name and of a division by zero. Made-up failures of a sweep '
+                    'become one error text each with the values they cost, study events print as short lines, and '
+                    'numpy scalars in a table become plain numbers. error = number of failed '
                     'sub-checks, tolerance 0.',
         specs=no_runs,
         check=_check_result_warnings,

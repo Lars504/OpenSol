@@ -615,7 +615,7 @@ def _check_triangle_parts(_results):
     from ..fem.indicators import diffusion_indicator, element_sizes
     from .geometry import resolve_geometry
     from .mesh_refinement import adaptive_mesh_spec, frozen_mesh_spec, uniform_mesh_spec
-    from .meshing import estimate_mesh, size_points_problem
+    from .meshing import estimate_mesh, size_point_values
     from .schema import get_registry
     from .triangle_meshing import triangulate
     checks = SubChecks()
@@ -698,9 +698,26 @@ def _check_triangle_parts(_results):
                                                                        for entry in adapted[0].size_points])
         scaled = uniform_mesh_spec(adapted[0], 0.5)
         add('size_points_uniform_scale', math.isclose(scaled.size_points[0][2], 0.5 * adapted[0].size_points[0][2]))
-    add('size_points_problems', size_points_problem([]) == '' and size_points_problem([[0.0, 0.0, 1e-7]]) == ''
-        and bool(size_points_problem([[0.0, 0.0, -1.0]])) and bool(size_points_problem([[0.0, 0.0]]))
-        and bool(size_points_problem({'x': 1})))
+    # entries of parameter expressions: numbers of the same values, frozen for the levels of a mesh study, renamed
+    parameters = {'side': _FEM_SIDE, 'tip': 1e-7}
+    written, numbers = [['side', 'side / 2', '2*tip'], [0, 0.0, 1e-7]], [[_FEM_SIDE, _FEM_SIDE / 2, 2e-7],
+                                                                         [0.0, 0.0, 1e-7]]
+    pointed = replace(spec.meshes[0], size_points=written)
+    renamed = ModelSpec(parameters=[ParameterSpec('side', _FEM_SIDE), ParameterSpec('tip', 1e-7)],
+                        meshes=[replace(pointed)])
+    renamed.rename_parameter('tip', 'edge', registry)
+    add('size_point_expressions', size_point_values(written, parameters) == numbers
+        and frozen_mesh_spec(spec, pointed, parameters, registry, shapes).size_points == numbers
+        and ModelSpec.from_dict(renamed.to_dict()).meshes[0].size_points == [['side', 'side / 2', '2*edge'],
+                                                                             [0, 0.0, 1e-7]])
+    refused = 0
+    for entries in ([[0.0, 0.0, -1.0]], [[0.0, 0.0]], {'x': 1}, [['side', 0.0, 'missing']], [[0.0, 'side', '-tip']],
+                    [[True, 0.0, 1e-7]]):
+        try:
+            size_point_values(entries, parameters)
+        except ValueError:
+            refused += 1
+    add('size_points_problems', size_point_values([], {}) == [] and refused == 6, refused)
     return checks.result()
 
 
@@ -888,7 +905,8 @@ ADAPTATION_SELFTEST_CASES = (
                     '(quadratic, h^4); a Gaussian indicator on a uniform heat triangles mesh gives size points whose '
                     'rebuilt mesh has 1.3 to 2.4x the elements (growth 1.7), elements near the peak < 0.8x the old '
                     'size and far ones within 0.75 to 1.33x; size_points survive the JSON round trip, scale in a '
-                    'uniform level and malformed entries are reported. error = number of failed sub-checks, '
+                    'uniform level, may be parameter expressions (evaluated, frozen, renamed) and malformed entries '
+                    'are refused. error = number of failed sub-checks, '
                     'tolerance 0.',
         specs=lambda: {},
         check=_check_triangle_parts),

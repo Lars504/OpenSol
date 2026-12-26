@@ -196,8 +196,8 @@ class MeshSpec:
     # triangles: the half (quarter) window meshed and mirrored about the window centre line x / y
     mirror_x: bool = _MESH_DEFAULTS['mirror_x']
     mirror_y: bool = _MESH_DEFAULTS['mirror_y']
-    # element-size sources [m] graded by max_ratio: triangles [x, y, h] (written by adaptive refinement, S7.7 A3),
-    # tetrahedra [x, y, z, h]
+    # element-size sources [m] graded by max_ratio, values numbers or expressions: triangles [x, y, h], tetrahedra
+    # [x, y, z, h]; adaptive refinement appends numbers (S7.7 A3)
     size_points: list = field(default_factory=list)
     face_sizes: list = field(default_factory=list)   # tetrahedra: MeshFaceSizeSpec (sizes near plane faces)
     # triangles (and swept prism footprints): MeshBoundaryLayerSpec (graded layers along chosen sides)
@@ -894,6 +894,7 @@ class ModelSpec:
             for face_size in mesh_spec.face_sizes:
                 face_size.size = _rename_value(face_size.size, rename)
                 face_size.distance = _rename_value(face_size.distance, rename)
+            mesh_spec.size_points = _rename_value(mesh_spec.size_points, rename)
             for layer in mesh_spec.boundary_layers:
                 for name in ('first', 'growth', 'layers'):
                     setattr(layer, name, _rename_value(getattr(layer, name), rename))

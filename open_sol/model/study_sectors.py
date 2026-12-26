@@ -10,6 +10,7 @@ from ..core.mirror import (MIRROR_SIGNS, combine_sector_fields, combine_sector_p
                            combine_sector_totals, field_parity, mirror_faces, sector_specs, unfold_field)
 from .analytic import derived_curve_result, derived_references, is_curve_source, result_value
 from .expressions import ExpressionError, compile_expression, evaluate_scalar, referenced_names
+from .result_views import plain_scalars
 from .schema import EIGENFREQUENCY_STUDY, MODE_ANALYSIS_STUDY
 from .session import Snapshot, earlier_derived_names, live_snapshot_index
 from .study import (LogEvent, SweepStep, _RunFailure, _SweepTable, _build_and_run, _collect_baseline,
@@ -438,4 +439,4 @@ def _combined_results(sector_results, n_faces) -> dict:
         combine_sector_port_totals(combined)
     except (ValueError, TypeError):   # ports recorded different frequencies: each keeps its own incident power
         pass
-    return combined
+    return plain_scalars(combined)

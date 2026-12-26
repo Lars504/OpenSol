@@ -16,7 +16,7 @@ from ..app_state.mesh_form import (
     mesh_estimate_text, mesh_form_numbers, mesh_form_params, mesh_methods_lines, mesh_user_entries, mesh_users,
     mesh_users_edit, mesh_value_edit, mesh_values, meshes_overview_rows, refined_mode, refinement_axes,
     refinement_edit, refinement_rows, remove_mesh_axis_edit, remove_mesh_axis_item_edit, remove_refinement_edit,
-    reset_automatic_offered, size_points_text, whole_model_estimate_text)
+    reset_automatic_offered, size_points_edit, size_points_param, size_points_text, whole_model_estimate_text)
 from ..app_state.mesh_texts import mesh_color
 from ..app_state.node_forms import MESH_MODE_LABEL, set_mesh_mode
 from ..model.expressions import error_message
@@ -67,8 +67,11 @@ def _build_mesh(form):
         form.note(sizes, 'auto.sizes', text)
         form.button(sizes, 'auto.edit', 'Edit these sizes', _mode_setter(form, name, mode),
                     tip=EDIT_AUTOMATIC_SIZES_TIP, reason='' if enabled else text)
-    points_text = size_points_text(mesh_spec)
-    if points_text:
+    points_param, points_text = size_points_param(mesh_spec), size_points_text(mesh_spec)
+    if points_param is not None:
+        form.param(form.section('', key='size_points'), points_param, mesh_spec.size_points or None, 'size_points',
+                   lambda rows: form.mutate(*size_points_edit(name, rows)))
+    elif points_text:
         form.note(form.section('', key='size_points'), 'size_points', points_text, tip=MESH_SIZE_POINTS_TIP)
     _refinements(form, name, mesh_spec)
     if mesh_axes_shown(mesh_spec):

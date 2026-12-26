@@ -19,8 +19,9 @@ if report['n_errors']:
                        if issue['level'] == 'error'))
 print(f"check: {report['status']}, {report['mesh']['n_cells']:,} cells, ~{report['study']['n_steps']} steps")
 
-# summary.json, log.txt, results.npz, figures/ and an interactive web page (animated modes of an eigenfrequency study)
-with api.run(spec, out_dir='headless_run_out', figures=True, html=True) as results:
+# summary.json, log.txt, results.npz, figures/ and an interactive web page (animated modes of an eigenfrequency study);
+# progress=True prints short lines while it runs
+with api.run(spec, out_dir='headless_run_out', progress=True, figures=True, html=True) as results:
     print(f'run: {results.status}; fields {results.field_names()}; results {results.result_names()}')
     print(f"web page: {results.summary()['files']['pages']}")
     flux = results.result('em.transmitted_flux')   # dict: wavelength [m], power ({flux['unit']})

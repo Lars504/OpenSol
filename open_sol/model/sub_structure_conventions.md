@@ -37,6 +37,8 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
   below that itself; Python `describe(topic)`, `--json`, `--out` and the reference files always give the whole.
 - A line of the results notes that starts with the name of a command, summary key or function is a part of its own
   (`describe results.summary_json.build`, `describe Results.field`): start new lines so (`describe_search._NOTE_PART`).
+- describe shows a long description or help text as a list, an item per sentence and a sub-item per part between
+  semicolons (`_listed_text`): give each column or setting its own part. The GUIs show the text as it is written.
 - The description of a feature with a result names the series, columns or extra keys as they are spelled in the dict.
 - A new kind of entry in `describe._reference` is found by a search only after an `_add_*` line in
   `describe_search._entries`. `SYNONYMS` holds only words that no text has.
@@ -415,6 +417,8 @@ Masks and paint order:
   - cupy's `ufunc.reduceat` can only add: no `np.maximum.reduceat` on device arrays. No host read inside a reduction.
   - Its device temporaries (`reduction_temporaries`) are booked by `meshing._display_read_elements`; 'mean' needs 3 to 4
     times the plane and is not booked.
+- `Session.feature_result` (and `study_sectors._combined_results`) hands out plain numbers in place of numpy scalars
+  (`result_views.plain_scalars`): a feature need not convert its rows, code that calls a result callback itself must.
 
 ## Worker (`worker`; GUI side: app_state sub file "Worker jobs")
 - The worker is the only thread of the GUI process that touches cupy or a Session; its events carry CPU data.

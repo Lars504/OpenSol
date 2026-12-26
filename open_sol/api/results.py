@@ -108,13 +108,14 @@ class Results(ResultsPages):
         self.out_dir = out_dir
         self.session = session
         self.build_summary = build_summary
-        self.log = log                      # log.txt lines; close-time warnings are appended
+        self.log = log                      # list of str, the lines of log.txt; close-time warnings are appended
         self._data = data if data is not None else ResultsData(
             summary={}, fields={}, results={}, sweep_results=[], snapshots=[], log_lines=[], spec=spec,
             figure_files=[])                # host cache: what save() writes and a closed Results serves
         self._log_start = time.perf_counter() if log_start is None else log_start
         self._left_out = {}                 # result key -> why the run summary has no such result (reason text)
         self._told_unfinished = False       # _check_solved has warned
+        self._is_sweep_value = False        # made by sweep_value_results: fields without feature results
         self.build_sequence = None
         if session is not None:
             self.build_sequence = next(_BUILD_SEQUENCE)
@@ -142,7 +143,7 @@ class Results(ResultsPages):
 
     def summary(self) -> dict:
         """Deep copy of the summary.json content (JSON-able after results_io.json_safe): of a curve only its min / max,
-        its arrays are in result()."""
+        its arrays are in result(). 'warnings' and 'errors' are lists of texts; `log` has the lines of log.txt."""
         return copy.deepcopy(self._data.summary)
 
     def field_names(self) -> list:
@@ -223,6 +224,9 @@ class Results(ResultsPages):
         key = f'{physics}.{feature}'
         stored = self._data.results.get(key)
         if stored is None:
+            if self._is_sweep_value:
+                raise KeyError(f'the Results of one sweep value holds fields only: take {key!r} of that value from '
+                               f"the Results of the whole run, sweep_result({key!r})[index]")
             swept = any(key in value_results for value_results in self._data.sweep_results)
             raise KeyError(f"no saved result {key!r}{self._left_out_text(key)}{self._outcome_text()}; saved: "
                            f"{', '.join(self._data.results) or 'none'}"
@@ -324,7 +328,8 @@ class Results(ResultsPages):
 
     def sweep_result(self, physics, feature=None) -> list:
         """Result dict of (physics, feature) or 'physics.feature' per sweep value (summary()['sweep']['values']
-        order; None for a failed value), live, closed or loaded alike."""
+        order; None for a failed value), live, closed or loaded alike: the tables and curves of every value (its
+        fields: sweep_field, sweep_value_results)."""
         physics, feature = _result_key_parts(physics, feature)
         key = f'{physics}.{feature}'
         sweep_results = self._data.sweep_results
@@ -394,7 +399,8 @@ class Results(ResultsPages):
 
     def sweep_value_results(self, index) -> 'Results':
         """CPU-only Results of sweep value index from its kept snapshots (SweepSpec.keep_fields): its stored fields and
-        snapshots with the model at that value; no feature results."""
+        snapshots with the model at that value; no feature results: those are in sweep_result(key)[index] of this
+        Results."""
         kept = self._data.sweep_snapshots
         if not kept:
             raise KeyError('no kept sweep snapshots: run the sweep with keep_fields true')
@@ -412,7 +418,9 @@ class Results(ResultsPages):
         data = ResultsData(summary={}, fields={key: _SnapshotRecord(field_data)
                                                for key, field_data in state.fields.items()},
                            snapshots=list(snapshots), spec=value_spec)
-        return Results(self.status, value_spec, None, None, None, [], data=data)
+        value_results = Results(self.status, value_spec, None, None, None, [], data=data)
+        value_results._is_sweep_value = True
+        return value_results
 
     def sweep_figure(self, quantity, path, series=None, title='') -> str:
         """PNG of a sweep: quantity 'physics.feature' = that result per swept value, one curve each

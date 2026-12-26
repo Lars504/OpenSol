@@ -36,7 +36,7 @@ from .app import app_issues
 from .meshing import (MESH_ESTIMATE_ERRORS, PHYSICS_BASE_DIVISOR, PHYSICS_OBJECT_DIVISOR,
                       backend_memory, boundary_config_difference_text, estimate_meshes,
                       awaits_built_mesh, fitted_memory_estimate, has_estimated_counts, largest_adjacent_ratio,
-                      memory_by_owner, memory_owner_text, mesh_memory_problem, plain_roles_text, size_points_problem,
+                      memory_by_owner, memory_owner_text, mesh_memory_problem, plain_roles_text, size_point_values,
                       with_smallest_counts)
 from .schema import (ADAPTATION_METHODS, BACKENDS, DERIVED_OPERATIONS, FIELD_DERIVED_OPERATIONS,
                      GLOBAL_DERIVED_OPERATION, INTERFACE_OPERATIONS, NONLINEAR_STUDY, OPTOMECHANICAL_STUDIES,
@@ -1368,13 +1368,17 @@ class _Validator:
         if mesh_spec.axes and mesh_spec.mode == 'uniform' and sized_kind is None:   # meshing checks axis entries
             self.info(path, 'mesh axes options are ignored in uniform mode (used in nonuniform and auto modes)')
         if mesh_spec.size_points:
-            problem = size_points_problem(mesh_spec.size_points, 3 if mesh_spec.kind == TETRAHEDRON_MESH else 2)
             if element_kind is None:
                 self.error(path, 'size_points apply to triangle ([x, y, h]) and tetrahedron ([x, y, z, h]) meshes '
                                  f'only (adaptive refinement writes them on triangles); remove them for kind '
                                  f'{mesh_spec.kind}')
-            elif problem:
-                self.error(path, problem)
+            else:
+                try:
+                    size_point_values(mesh_spec.size_points, self.vctx.parameters,
+                                      3 if mesh_spec.kind == TETRAHEDRON_MESH else 2)
+                except ValueError as exc:
+                    failed = self._failed_parameter_message(mesh_spec.size_points)
+                    self.error(path, f'size_points: {failed}' if failed else str(exc))
         mirrors = [f'mirror_{axis}' for axis in ('x', 'y') if getattr(mesh_spec, f'mirror_{axis}') is True]
         if mirrors and not triangles:
             self.error(path, f"{' / '.join(mirrors)} apply to triangle meshes only; set them false for kind "

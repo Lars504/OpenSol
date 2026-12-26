@@ -253,9 +253,12 @@ def base_cell_size(mesh_spec, parameters):
 
 
 # ---- texts of the mesh forms (gui.mesh_form and web.forms_schema show them) ----
-MESH_SIZE_POINTS_TIP = ('Element sizes the adaptive mesh refinement placed at the nodes of the elements it refined (kept '
-                        'with the mesh, e.g. by Keep adapted mesh). Each one makes the triangles near that point at '
-                        'most that size.')
+MESH_SIZE_POINTS_TIP = ('Points with their own element size: the elements near each point are at most that large and '
+                        'grow away from it. One point per line, its position and the size, separated by commas; every '
+                        'value can be an expression of the parameters, so that the points move with the drawing.\n\n'
+                        'Adaptive mesh refinement adds such points too (kept with the mesh, e.g. by Keep adapted '
+                        'mesh).')
+SIZE_POINTS_LISTED = 200       # more points (adaptive refinement writes thousands) are counted, not listed
 REFINEMENTS_TITLE = 'Refinements (graded and automatic modes)'
 MESH_AXES_TITLE = 'Per-axis options (graded and automatic modes)'
 BANDS_TIP = 'Bands between two coordinates of this axis with a finer cell size; only this axis is refined there.'
@@ -330,10 +333,28 @@ def mesh_users(spec, mesh_name) -> list:
     return [physics.name for physics in spec.physics_on(mesh_name)]
 
 
-def size_points_text(mesh_spec) -> str:
-    """'Size points: n from mesh refinement', '' without any."""
+def size_points_param(mesh_spec):
+    """Table Param of MeshSpec.size_points: on the meshes that take them (triangles, gmsh tetrahedra without layers)
+    and wherever some are set; None elsewhere and beyond SIZE_POINTS_LISTED (size_points_text counts those)."""
     count = len(mesh_spec.size_points)
-    return f'Size points: {count:,} from mesh refinement' if count else ''
+    if count > SIZE_POINTS_LISTED or not count and tensor_graded(mesh_spec):
+        return None
+    names = 'xyzh' if mesh_spec.kind == TETRAHEDRON_MESH else 'xyh'
+    return Param('size_points', 'table', None, label='Element size at points', optional=True,
+                 columns=tuple((name, 'm') for name in names),
+                 help='Points with their own element size h, one per row', tip=MESH_SIZE_POINTS_TIP)
+
+
+def size_points_text(mesh_spec) -> str:
+    """The count of size points too many for a table (size_points_param), else ''."""
+    count = len(mesh_spec.size_points)
+    return f'Element size at points: {count:,} points, too many to list' if count > SIZE_POINTS_LISTED else ''
+
+
+def size_points_edit(mesh_name, rows):
+    """(section, apply, label) setting MeshSpec.size_points to table rows (None: no points)."""
+    return ('mesh', lambda spec: setattr(spec.mesh_by_name(mesh_name), 'size_points', rows or []),
+            'Set mesh: Element size at points')
 
 
 def mesh_methods_lines(document, mesh_spec) -> list:
