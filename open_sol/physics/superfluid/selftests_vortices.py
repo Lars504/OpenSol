@@ -93,7 +93,7 @@ def _flow_specs():
         'disk': _spec('one vortex on a disk', [_vortex('one', _PLACE), *_tables(), motion], _still(),
                       [_circle('disk', _RADIUS)], _RADIUS / 10.0, 'disk'),
         'square': _spec('one vortex on a square', [_vortex('one', 0.0), *_tables()], _still(), [_square()],
-                        _RADIUS / 10.0, 'square'),
+                        _RADIUS / 10.0, 'square', settings={'film_ends_at_edge': True}),
         'ring': _spec('persistent current around a hole',
                       [FeatureSpec('current', 'persistent_current', ['post'], {'quantum_number': _QUANTA}), *_tables()],
                       # the subtracted shape is used up by the difference: a copy of it marks the hole
@@ -118,6 +118,10 @@ def _check_disk(checks, disk):
     x, y = (np.asarray(path['series'][name]) - _MIDDLE for name in ('x_1', 'y_1'))
     checks.add_relative('quarter_turn', math.atan2(y[-1], x[-1]), 0.5 * math.pi, 5e-3)
     checks.add_error('circle', float(np.abs(np.hypot(x, y) / _PLACE - 1.0).max()), 2e-3)
+    # (R^4 / a^2 - r^2) / (R^2 - r^2) for a film that goes on underneath, a = R / 2 and R / 5
+    notes = [disk.result(_PHYSICS, name)['notes'] for name in ('list', 'path')]
+    checks.add('rim_note', all(len(own) == 1 and '5 times with a post' in own[0] and '33 times with one' in own[0]
+                               for own in notes), notes)
 
 
 def _check_flow(results_by_name):
@@ -127,6 +131,8 @@ def _check_flow(results_by_name):
     conformal = 4.0 * math.sqrt(math.pi) * 2.0 * _RADIUS / math.gamma(0.25) ** 2
     checks.add_relative('square_energy', _cell(square, 'flow', 'kinetic_energy'),
                         _ENERGY * math.log(conformal / _CORE), 1e-3)
+
+    checks.add('no_rim_note', square.result(_PHYSICS, 'list')['notes'] == [])
 
     ring = results_by_name['ring']
     checks.add_relative('ring_quanta', _cell(ring, 'flow', 'circulation_quanta'), _QUANTA, 1e-12)
@@ -508,7 +514,8 @@ VORTEX_CASES = (
         'A vortex halfway out on a disk drifts and turns around the middle as its mirror image demands, with the known energy '
         'and angular momentum; energy of a vortex in the middle of a square (conformal radius); a current of three quanta '
         'around a hole: energy, angular momentum and speed. Rings of vortices on outline films that cover the axis '
-        'below: angular momentum, no flow around the rim, one ring alone on a closed film is refused.',
+        'below: angular momentum, no flow around the rim, one ring alone on a closed film is refused. The note on a film '
+        'that goes on around the rim, gone with film_ends_at_edge.',
         _flow_specs, _check_flow),
     SelfTestCase(
         'superfluid_film_vortex_splitting', 'Superfluid film: splitting of waves by vortices',

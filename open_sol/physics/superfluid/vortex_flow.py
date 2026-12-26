@@ -68,6 +68,11 @@ def _cross(first, second) -> np.ndarray:
     return first[..., 0] * second[..., 1] - first[..., 1] * second[..., 0]
 
 
+def _times(factors) -> str:
+    low, high = f'{factors.min():.2g}', f'{factors.max():.2g}'
+    return f'{low} times' if low == high else f'{low} to {high} times'
+
+
 class FilmEdges:
     """The closed edge lines ("loops") of a planar FilmSpace, every film part with one outer loop. edges (k,) mesh edges
     sorted by loop; loop_of_edge (k,); areas (loops,) [m^2] enclosed, > 0 outer, < 0 holes; holes (h,) loop numbers;
@@ -128,6 +133,35 @@ class FilmEdges:
         if (outer != 1).any():
             raise ValueError(f'{name}: film part {int(np.argmax(outer != 1)) + 1} has {int(outer[outer != 1][0])} outer '
                              'edge lines, expected one (does the drawn film touch itself at a corner?)')
+
+    def rim_note(self, places) -> list:
+        """[text] that vortices at places (n, 2) see the drawn rim as a wall, and how much a film that goes on around it
+        would change; [] without places. Rim of radius R, film underneath to a post of radius a: by the conformal map
+        r -> R^2 / r of the underside the whole film is a flat disk of radius R^2 / a (a thin disk)."""
+        places = np.asarray(places, dtype=np.float64).reshape(-1, 2)
+        places = places[np.isfinite(places).all(axis=1)]
+        if not len(places):
+            return []
+        share, size = np.full(len(places), np.nan), np.full(len(places), np.inf)            # r / R, R of the rim around each
+        for loop in np.flatnonzero(self.areas > 0.0):
+            points = self.rim_points[self.loop_of_edge == loop]
+            centre = 0.5 * (points.min(axis=0) + points.max(axis=0))
+            away, radius = np.linalg.norm(points - centre, axis=1), math.sqrt(float(self.areas[loop]) / math.pi)
+            if np.ptp(away) > 0.02 * radius:
+                continue
+            distance = np.linalg.norm(places - centre, axis=1)
+            inside = (distance < radius) & (radius < size)
+            share[inside], size[inside] = distance[inside] / radius, radius
+        text = 'the outer edge of the drawn film counts as a wall, right only where the film really ends there. Where it '\
+               'goes on around the rim, as on a coated disk on a post, the edge carries a vortex along far more slowly'
+        share = share[np.isfinite(share)]
+        if len(share):
+            half, fifth = (_times((ratio ** 2 - share ** 2) / (1.0 - share ** 2)) for ratio in (2.0, 5.0))
+            text += f' (here {half} with a post of half the radius of the disk, {fifth} with one of a fifth)'
+        return [text + ', and it pulls less on it: energies differ and traps are deeper. Then use superfluid_film_3d, or for '
+                'the vortices alone on a thin round disk draw it with the radius (disk radius)^2 / (post radius). If the '
+                'film ends as drawn, or the disk is drawn that large: switch the setting film_ends_at_edge on, which '
+                'only removes this note']
 
     def _describe_rims(self, beside, local, forward) -> None:
         from ...fem.elements import edge_geometry

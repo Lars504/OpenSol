@@ -344,30 +344,41 @@ class FilmScene:
         return float(self.energy_of(trap).energy[np.linalg.norm(self.positions - trap.pass_position, axis=1).argmin()])
 
     def trap_holding(self, place, quanta) -> FilmTrap | None:
-        """The trap a vortex at place (2 | 3,) sits in: on the map its energy is below that of the pass, in one hollow
-        with the trap. Of the film at rest, without the pull of other vortices."""
+        """The trap a vortex at place (2 | 3,) sits in, the nearest of several (traps can lie on the bottom of a ring trap): on
+        the map its energy is below that of the pass, in one hollow with the trap. Of the film at rest, without the pull
+        of other vortices."""
         place = np.asarray(place, dtype=np.float64)[:2]
         near = [trap for trap in self.traps if trap.sense in (0, np.sign(quanta))]
         if not near or not np.isfinite(place).all():
             return None
-        trap = min(near, key=lambda own: np.linalg.norm(own.position[:2] - place))
+        near.sort(key=lambda own: np.linalg.norm(own.position[:2] - place))
+        return next((trap for trap in near if self._holds(trap, place)), None)
+
+    def _holds(self, trap, place) -> bool:
         points, energy, top = self.positions[:, :2], self.energy_of(trap).energy, self.pass_energy(trap)
-        low = np.nan_to_num(energy, nan=np.inf) < top
-        cells, inside = self.cells[low[self.cells].any(axis=1)], np.zeros(len(points), dtype=bool)
-        inside[np.linalg.norm(points - trap.position[:2], axis=1).argmin()] = True
-        while True:                                                          # grow over the neighbours below the pass
-            grown = inside.copy()
-            grown[cells[inside[cells].any(axis=1)]] = True
-            grown &= low | inside
-            if (grown == inside).all():
+        start = np.linalg.norm(points - trap.position[:2], axis=1).argmin()
+        depth = top - energy[start]
+        while True:
+            low = np.nan_to_num(energy, nan=np.inf) < top
+            cells, inside = self.cells[low[self.cells].any(axis=1)], np.zeros(len(points), dtype=bool)
+            inside[start] = True
+            while True:                                                      # grow over the neighbours below the pass
+                grown = inside.copy()
+                grown[cells[inside[cells].any(axis=1)]] = True
+                grown &= low | inside
+                if (grown == inside).all():
+                    break
+                inside = grown
+            # far below the trap: the point nearest to the pass lies above the lowest way out of the map
+            if energy[inside].min() > energy[start] - 0.5 * depth or top <= energy[start] + 0.5 * depth:
                 break
-            inside = grown
+            top -= 0.05 * depth
         cells = cells[inside[cells].any(axis=1)]
         first, second, third = points[cells].transpose(1, 0, 2)
         share = np.linalg.solve(np.stack([second - first, third - first], axis=2), (place - first)[..., None])[..., 0]
         share = np.column_stack([1.0 - share.sum(axis=1), share])            # of the corners of each cell
         cell = share.min(axis=1).argmax()
-        return trap if share[cell].min() > -1e-6 and share[cell] @ energy[cells[cell]] < top else None
+        return bool(share[cell].min() > -1e-6 and share[cell] @ energy[cells[cell]] < top)
 
     def size(self) -> float:
         """Largest extent of the film [m], of the whole turned body for an outline."""

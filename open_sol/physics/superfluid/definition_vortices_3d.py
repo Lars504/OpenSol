@@ -20,7 +20,8 @@ _SPLITTING_COLUMNS = (('resonance_at_rest', '1'), ('frequency_at_rest', 'Hz'), (
                       ('quantum_number', '1'), ('splitting_at_rest', 'Hz'), ('first_order_splitting', 'Hz'),
                       ('solved_splitting', 'Hz'), ('axis_x', '1'), ('axis_y', '1'), ('axis_z', '1'))
 _VORTEX_COLUMNS = (('source', '1'), ('number', '1'), *_PLACE, ('quantum_number', '1'), ('axis', '1'),
-                   ('velocity_x', 'm/s'), ('velocity_y', 'm/s'), ('velocity_z', 'm/s'), ('edge_distance', 'm'))
+                   ('velocity_x', 'm/s'), ('velocity_y', 'm/s'), ('velocity_z', 'm/s'), ('edge_distance', 'm'),
+                   ('velocity_error', 'm/s'))
 _FLOW_COLUMNS = (('kinetic_energy', 'J'), *((f'angular_momentum_{axis}', 'kg m^2/s') for axis in 'xyz'),
                  ('largest_speed', 'm/s'), ('largest_speed_over_third_sound', '1'))
 
@@ -41,7 +42,8 @@ def _splitting_result(session, solver, record, feature_spec, options):
 
 def _vortex_table_result(session, solver, core_radius, feature_spec, options):
     _require_solved(solver, feature_spec)
-    return _table(_VORTEX_COLUMNS, solver.vortices.rows(core_radius))
+    vortices = solver.vortices
+    return _table(_VORTEX_COLUMNS, vortices.rows(core_radius), warnings=vortices.unsure_speeds(core_radius))
 
 
 def _flow_table_result(session, solver, core_radius, feature_spec, options):
@@ -155,10 +157,15 @@ SURFACE_FEATURES = (
     FeatureType(
         VORTEX_TABLE_FEATURE, 'Vortex table', 'monitor', None, params=(_CORE_RADIUS,), result_kind='table',
         summary='Lists the vortices and all lines a current can run around: place, strength, drift of each vortex.',
-        description="Rows 'vortex': place on the surface, quantum_number, velocity with which the flow of all others, the shape of "
-                    'the surface and the slope of the film would carry it (it is held still), straight distance to the nearest edge '
-                    "of the film. Rows 'edge' (every edge of the film) and 'handle' (lines around holes through coated objects and around "
-                    'their arms): centre of the line, quanta around it, counter-clockwise seen from the + side of axis.',
+        description="Rows of source 'vortex': number, x, y, z [m] on the surface, quantum_number, velocity_x, _y, _z [m/s] with "
+                    'which the flow of all others, the shape of the surface and the slope of the film would carry it (it is '
+                    'held still), edge_distance [m]: straight distance to the nearest edge of the film, velocity_error [m/s]: '
+                    'what the mesh leaves open of the velocity (a warning follows where that is a '
+                    'large part and a finer mesh helps). Round walls of flat facets (geometry_order 1) shift the drift of a '
+                    'vortex close to them by more than that: take order 2 there. '
+                    "Sources 'edge' (every edge of the film) and 'handle' (lines around holes through coated objects and around "
+                    'their arms): x, y, z the centre of the line, quantum_number around it, counter-clockwise '
+                    'seen from the + side of axis.',
         apply=_apply_table, result=_vortex_table_result, grids=_GRIDS),
     FeatureType(
         FLOW_TABLE_FEATURE, 'Flow table', 'monitor', None, params=(_CORE_RADIUS,), result_kind='table',

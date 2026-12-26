@@ -28,6 +28,16 @@ _UP_DIRECTION = Param(
     help='Direction gravity points against. out_of_plane: the drawn surface is horizontal and all of it at one height. x / '
          'y: the drawing is a vertical wall, the film gets thinner upwards (y: 2D models only).',
     tip='Which way is up. It matters for a film above a bath and over heights of millimetres.')
+_ENDS_AT_EDGE = Param(
+    'film_ends_at_edge', 'bool', False, label='Film ends at its outer edge',
+    help='Changes no number. The results of vortices on a plane take the outer edge of the drawn film as a wall and carry a '
+         'note about it: a film that goes on around the rim (a coated disk on a post) lets them drift far more slowly. '
+         'true: the film really ends there, or the disk is drawn with the radius (disk radius)^2 / (post radius), '
+         'which gives the vortices on top the right energy, speed and paths (thin disk, even film; waves need the real '
+         'size): no note.',
+    tip='Switch it on when the helium really ends at the edge you drew. It only removes a note from the results of '
+        'vortices.\n\nOn a coated disk that stands on a post the film goes on around the rim, and vortices drift '
+        'far more slowly than on this plane.')
 FEATURES = (
     film_feature(
         summary='Says which objects of the drawing carry the helium film.',
@@ -46,6 +56,7 @@ def _create(ctx, physics_spec, values):
     family = PlanarFilmPhysics if ctx.domain.grid_kind == TRIANGLE_MESH else LineFilmPhysics
     solver = family(ctx.domain, up_direction=values['up_direction'], empty=empty_regions(ctx),
                     **solver_settings(ctx, physics_spec, values))
+    solver.film_ends_at_edge = values['film_ends_at_edge']
     return set_up_topics(ctx, solver, physics_spec, values)
 
 
@@ -100,7 +111,7 @@ SUPERFLUID_FILM = PhysicsType(
             'with their frequencies, effective masses and response to a pressure. Use a triangle mesh, or a 1D model '
             'for a strip.',
     group='fluid',
-    settings=(_UP_DIRECTION, *COMMON_SETTINGS, *topic_settings(FILM_TYPE_NAME)),
+    settings=(_UP_DIRECTION, *COMMON_SETTINGS, _ENDS_AT_EDGE, *topic_settings(FILM_TYPE_NAME)),
     features=FEATURES,
     automatic_results=AUTOMATIC_RESULTS,
     material_properties=MATERIAL_PROPERTIES,
