@@ -422,6 +422,7 @@ _FILM_SIDE, _FILM_THICKNESS = 1.0, 0.01
 _WAVE_SQUARED = 2.0 * math.pi ** 2 / _FILM_SIDE ** 2
 _SHEET_STRESS = 3.0 * _YOUNGS * _FILM_THICKNESS ** 2 / (12.0 * (1.0 - _POISSON ** 2)) * _WAVE_SQUARED
 _MODE_TOLERANCE = 3e-2
+_DRAWN_TOLERANCE = 1e-9       # mode_shapes: volume and mass inside the drawn surface
 
 
 def _tension_specs():
@@ -434,8 +435,41 @@ def _tension_specs():
                              (_FILM_SIDE, _FILM_SIDE), 16, {'prestressed_modes': True})}
 
 
+def _drawn_body(type_name, support) -> tuple:
+    """(ModeSurface, no solve) of a strip 1 x 0.5 that exists only through its layers, on their underside: silicon
+    everywhere, metal on the half x < 0.5."""
+    from ...model.builder import build
+    spec = _spec('drawn body', type_name, [
+        FeatureSpec('root', support, ['x_lo']),
+        _layer('silicon', 0.004, constants='isotropic', E=160e9, nu=0.3, rho=2000.0),
+        FeatureSpec('metal', 'layer', ['left'], {'thickness': 0.002, 'constants': 'isotropic', 'E': 200e9, 'nu': 0.3,
+                                                 'rho': 8000.0})],
+        StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 1}), (1.0, 0.5), 4,
+        {'stack_reference': 'bottom'}, thickness=0.05)
+    spec.geometry.append(GeometrySpec('left', 'rectangle', {'x0': 0.0, 'x1': 0.5, 'y0': 0.0, 'y1': 0.5}))
+    spec.materials = [MaterialSpec('drawing', properties={'rho': 1.0}, selection=['all'])]
+    session = build(spec, log=lambda level, message: None)
+    try:
+        return session.sim.physics[_PHYSICS].mode_surface()
+    finally:
+        session.close()
+
+
+def _check_drawn_bodies(checks):
+    for type_name, support in (('plate', 'clamped'), ('shell', 'fixed')):
+        body = _drawn_body(type_name, support)
+        corners = body.nodes[body.triangles]
+        parts = np.einsum('ij,ij->i', corners[:, 0], np.cross(corners[:, 1], corners[:, 2])) / 6.0
+        mass = float(parts @ body.density[body.triangles].mean(axis=1))
+        checks.add_relative(f'{type_name}: drawn volume', float(parts.sum()), 0.25 * (2 * 0.004 + 0.002),
+                            _DRAWN_TOLERANCE)
+        checks.add_relative(f'{type_name}: drawn mass', mass, 0.25 * (2 * 8.0 + 16.0), _DRAWN_TOLERANCE)
+        checks.add_error(f'{type_name}: on its underside', abs(float(body.nodes[:, 2].min())), 0.0)
+
+
 def _check_tension(results_by_name):
     checks = SubChecks()
+    _check_drawn_bodies(checks)
     bending = _YOUNGS * _FILM_THICKNESS ** 3 / (12.0 * (1.0 - _POISSON ** 2))
     expected = math.sqrt(4.0 * bending * _WAVE_SQUARED ** 2 / (_RHO * _FILM_THICKNESS)) / (2.0 * math.pi)
     rows = results_by_name['tension'].result(_PHYSICS, 'modes')['rows']
@@ -501,6 +535,8 @@ LAMINATE_CASES = (
         name='shell_film_tension_modes',
         label='Shell: vibration of a sheet in film tension',
         description=('Square sheet held at its edges with a film stress that doubles the first frequency, 16 x 16 '
-                     f'cells, prestressed_modes: omega^2 = (D k^4 + N k^2) / (rho h) ({_MODE_TOLERANCE:g}).'),
+                     f'cells, prestressed_modes: omega^2 = (D k^4 + N k^2) / (rho h) ({_MODE_TOLERANCE:g}). The body '
+                     'that mode_shapes draws of a plate and a shell with a second layer on one half: its volume and mass '
+                     f'({_DRAWN_TOLERANCE:g}).'),
         specs=_tension_specs, check=_check_tension),
 )

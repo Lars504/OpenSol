@@ -919,6 +919,7 @@ def _write_web_page(results, collector, html):
         try:
             what = results.default_page()
             path = Path(results.out_dir) / results.page_file_name(what) if html is True else Path(html)
+            path.parent.mkdir(parents=True, exist_ok=True)      # the run directory is made by the save after this
             written = Path(results.export_html(path, what))
         except Exception as exc:   # a page must not cost the report
             collector.add_line('warning', f'web page not written: {_error_text(exc)}')

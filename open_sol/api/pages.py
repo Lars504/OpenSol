@@ -350,8 +350,8 @@ class ResultsPages:
     def default_page(self) -> str:
         """What export_html shows when not told: the only film_view result, without one the only mode_shapes result, else
         the first stored field, else the first dft_fields result. ValueError when there is a choice to make (several
-        film_view or mode_shapes results), nothing to show, or the modes of the run were not kept (_lacks_mode_shapes:
-        a field map of one mode is a poor stand-in)."""
+        film_view or mode_shapes results), nothing to show (no fields; those of a 1D model are curves), or the modes of
+        the run were not kept (_lacks_mode_shapes: a field map of one mode is a poor stand-in)."""
         kinds = self._result_kinds()
         keys = self._results_of(kinds, FILM_VIEW_KIND) or self._results_of(kinds, 'mode_shapes')
         if len(keys) == 1:
@@ -361,6 +361,9 @@ class ResultsPages:
         if self._lacks_mode_shapes():
             raise ValueError(f'the mode shapes of this run were not kept: {_MODES_ADVICE}. Or choose what to export: '
                              + self._html_choices() + self._outcome_text())
+        if self._is_line():
+            raise ValueError('a web page shows maps, and the fields of a 1D model are curves: export figures '
+                             '(run / show with --figures)' + self._outcome_text())
         held = self.field_names()
         fields = [key for key in self._data.summary.get('stored_fields') or held if key in held]
         candidates = fields + [key for key, kind in kinds.items() if kind == 'dft_fields']
@@ -383,13 +386,17 @@ class ResultsPages:
         kinds = list(self._result_kinds().values())
         if FILM_VIEW_KIND not in kinds and self._lacks_mode_shapes():
             return f'{again}  (animated mode shapes; runs the model again)'
-        if not self._data.summary.get('stored_fields') and not {*_PAGE_NAMES, 'dft_fields'} & set(kinds):
+        maps = not self._is_line() and (self._data.summary.get('stored_fields') or 'dft_fields' in kinds)
+        if not maps and not set(_PAGE_NAMES) & set(kinds):
             return ''
         if self.out_dir is None or not (self._data.summary.get('files') or {}).get('arrays'):
             return again
         first = FILM_VIEW_KIND if FILM_VIEW_KIND in kinds else 'mode_shapes'       # as default_page
         what = ' --what NAME' if kinds.count(first) > 1 else ''
         return f'python -m open_sol show {shlex.quote(str(self.out_dir))} --html{what}'
+
+    def _is_line(self) -> bool:
+        return self.spec is not None and self.spec.dimensions == 1
 
     def _lacks_mode_shapes(self) -> bool:
         """True when the model's study solves modes a mode_shapes feature could have kept, and it has none."""

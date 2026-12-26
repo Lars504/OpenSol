@@ -108,8 +108,9 @@ def _build_parser():
     run_parser.add_argument('--html', metavar='FILE', nargs='?', const='',
                             help='write a self-contained web page to turn, colour and animate in a browser: the '
                                  'vibration modes of an eigenfrequency study (solid on tetrahedra, beam, frame, plate, '
-                                 'shell), else the first stored field; default <out>/<model stem>_modes.html or '
-                                 '<model stem>_<field>.html (another field: show DIR --html --what NAME)')
+                                 'shell) or a helium film, else the first stored field; default '
+                                 '<out>/<model stem>_modes.html, <model stem>_film.html or <model stem>_<field>.html '
+                                 '(another field: show DIR --html --what NAME)')
     run_parser.add_argument('--max-wall-time', type=float, metavar='S',
                             help='stop after S seconds of wall time (status timeout, partial results)')
     run_parser.add_argument('--no-arrays', action='store_true', help='do not write results.npz')

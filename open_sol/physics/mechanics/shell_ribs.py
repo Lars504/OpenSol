@@ -143,18 +143,19 @@ class ShellRib:
         self.axes = np.stack([e1, np.cross(e3, e1), e3], axis=1)
         count = len(self.pairs)
         if self.material is None:
-            youngs, poisson, rho, self.loss = (np.einsum('ks,ks->k', weight, values[rows]) for values in shell_material)
+            youngs, poisson, self.rho, self.loss = (np.einsum('ks,ks->k', weight, values[rows])
+                                                    for values in shell_material)
             if np.any(~(youngs > 0.0)):
                 raise ValueError(f"{what}: the drawn material has no youngs_modulus there (a layered shell?): set the "
                                  "rib's material to 'own'")
         else:
-            youngs, poisson, rho, self.loss = (np.full(count, float(value)) for value in (
+            youngs, poisson, self.rho, self.loss = (np.full(count, float(value)) for value in (
                 self.material.youngs, self.material.poisson, self.material.rho, self.material.loss))
         constants = self.section.constants
         sections = {name: np.full(count, getattr(constants, name)) for name in type(constants).__dataclass_fields__}
         self.local_stiffness, mass, geometric = local_blocks(
-            self.lengths, youngs, youngs / (2.0 * (1.0 + poisson)), rho, sections, np.zeros(count, dtype=bool), True,
-            True)
+            self.lengths, youngs, youngs / (2.0 * (1.0 + poisson)), self.rho, sections, np.zeros(count, dtype=bool),
+            True, True)
         # rows: local rib dofs (u_1, u_2, u_3, theta_1, theta_2, theta_3) x 2 from the global dofs of the two nodes
         node = np.zeros((count, 6, 6))
         node[:, :3, :3] = node[:, 3:, 3:] = self.axes
@@ -170,10 +171,13 @@ class ShellRib:
         self.start = starts - starts[first][np.cumsum(first) - 1]   # distance from the start of its line [m]
         self.positions = xyz[self.pairs]
 
+    def local_ends(self, displacement) -> np.ndarray:
+        """(k, 12) local u, theta of the rib's centroid at both ends for the nodal dofs of every node."""
+        return np.einsum('kai,ki->ka', self.transform, displacement[self._shown_dofs()])
+
     def forces(self, displacement) -> np.ndarray:
         """(k, 2, 6) N, V_y, V_z, T, M_y, M_z at the two ends of every element for the nodal dofs of every node."""
-        local = np.einsum('kai,ki->ka', self.transform, displacement[self._shown_dofs()])
-        ends = np.einsum('kab,kb->ka', self.local_stiffness, local)
+        ends = np.einsum('kab,kb->ka', self.local_stiffness, self.local_ends(displacement))
         none = np.zeros((len(ends), 3))
         return np.stack([section_forces(ends, none, 0.0 * self.lengths), section_forces(ends, none, self.lengths)],
                         axis=1)

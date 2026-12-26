@@ -9,6 +9,7 @@ from ...model.schema import FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, SelfTest
 from ...model.selftest_helpers import SubChecks, cpu_defaults, float32_value, no_runs
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
+from .selftests_beam import surface_volume
 
 _PHYSICS, _SHELL = 'structure', 'shell'
 _YOUNGS, _RHO = float32_value(70e9), 2700.0     # nu = 0 wherever beam theory is the reference
@@ -254,6 +255,8 @@ def _check_sections(_results):
         checks.add(f'{name}: hanging nodes', hanging > 50 if points else hanging < 5, hanging)
         checks.add_relative(f'{name}: tip', _mean(tee, 'web_top')[2], expected, 3e-2)
         checks.add_error(f'{name}: balance', _balance(tee, 'web_top', (0.0, 0.0, -1e3)), _ROUND)
+        checks.add_relative(f'{name}: drawn volume', surface_volume(vars(tee.mode_surface())),
+                            2.0 * _DEPTH * _BEAM * _WALL, _ROUND)
     # tension along X through a joint of three edges: a flat strip with an idle web (nu = 0) is strained uniformly, so
     # the indicator vanishes though three facets share every edge of the joint
     pulled = _solved(_strip(tip=np.array([1e5, 0.0, 0.0]), idle_web=True))
@@ -323,8 +326,8 @@ def _tube_on_plate():
 def _refusal_specs() -> dict:
     """{case: (spec, text its message must contain)}."""
     def changed(spec, **replacements):
-        spec.physics[0].features = [replacements.get(feature.name, feature) for feature in spec.physics[0].features]
-        spec.physics[0].features = [feature for feature in spec.physics[0].features if feature is not None]
+        features = [replacements.get(feature.name, feature) for feature in spec.physics[0].features]
+        spec.physics[0].features = [feature for feature in features if feature is not None]
         return spec
     up, along = (0.0, 0.0, 1.0), (0.0, 1.0, 0.0)
     touching = _spec('touching', {'a': (0.0, 0.5, 0.0, 0.2), 'b': (0.5, 1.0, 0.0, 0.2)}, 0.1, [
@@ -449,6 +452,12 @@ def _check_rib_beam(results_by_name):
     bent = _solved(_ribbed((0.0, 0.0, -10.0)))
     tip = _mean(bent, 'sheet_right')
     checks.add_relative('tip force', tip[2], -10.0 * length ** 3 / (3.0 * bending), 1e-2)
+    drawn = bent.mode_surface()                             # the body of mode_shapes: sheet and bar
+    checks.add_relative('drawn volume', surface_volume(vars(drawn)), length * (sheet + bar), _ROUND)
+    turn = np.array([0.3, -0.2, 0.5])
+    rigid = np.concatenate([np.cross(turn, bent._xyz), np.broadcast_to(turn, bent._xyz.shape)], axis=1)
+    checks.add_error('drawn body: rigid rotation', np.abs(drawn.displacement(rigid.ravel())
+                                                          - np.cross(turn, drawn.nodes)).max(), _ROUND)
     rib = bent.ribs[0]
     rows = np.array(bent.rib_rows(rib))
     checks.add_error('distance along the line', np.abs(rows[:, 2] - rows[:, 3]).max(), 1e-12)
@@ -511,7 +520,7 @@ SHELL_STRUCTURE_CASES = (
         description='Tip deflection and sway of a bracket of two plates (frame formula), of a cantilever T of flange '
                     'and web (parallel-axis second moment and shear flow; matching and other nodes) with the balance '
                     'of forces and moments, and the twist of a square tube folded from one strip (Bredt), also with '
-                    'large_deflection.',
+                    'large_deflection; the volume of the T that mode_shapes draws.',
         specs=no_runs, check=_check_sections),
     SelfTestCase(
         name='shell_joint_surfaces',
@@ -528,6 +537,7 @@ SHELL_STRUCTURE_CASES = (
                     'force and stress of the bar, eccentric compression, buckling load and first mode (1 %, stress 2 '
                     '%); the bar below the sheet given by its section properties is the mirror image; the loss factor '
                     'of sheet and bar; a rib across a joint with nodes that do not match, turned in space; '
-                    'large_deflection and lines off the shell are refused.',
+                    'large_deflection and lines off the shell are refused; the drawn body of mode_shapes has the '
+                    'volume of sheet and bar and turns rigidly with them.',
         specs=_driven_rib_specs, check=_check_rib_beam),
 )

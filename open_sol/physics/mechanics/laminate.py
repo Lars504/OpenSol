@@ -433,14 +433,19 @@ class LaminateSection:
     def unsymmetric(self) -> bool:
         """True when some element's stack has no neutral plane: A^-1 B is no multiple of the unit matrix, so no choice
         of the reference height removes B (the case the plate only approximates: module header)."""
-        shift = 0.5 * (self.neutral[:, 0, 0] + self.neutral[:, 1, 1])
+        shift = self.neutral_height
         rest = np.abs(self.neutral - shift[:, None, None] * np.eye(3)).max(axis=(1, 2))
         return bool(np.any(rest > UNSYMMETRIC_TOLERANCE * self.height))
 
     @property
+    def neutral_height(self) -> np.ndarray:
+        """(m,) height z_n = (P_11 + P_22) / 2 of the neutral plane [m]."""
+        return 0.5 * (self.neutral[:, 0, 0] + self.neutral[:, 1, 1])
+
+    @property
     def neutral_rotary(self) -> np.ndarray:
-        """(m,) rotary inertia per area about the neutral plane z_n = (P_11 + P_22) / 2."""
-        shift = 0.5 * (self.neutral[:, 0, 0] + self.neutral[:, 1, 1])
+        """(m,) rotary inertia per area about the neutral plane."""
+        shift = self.neutral_height
         m0, m1, m2 = self.mass
         return m2 - 2.0 * shift * m1 + shift ** 2 * m0
 

@@ -202,7 +202,8 @@ _FEATURES = tuple(
     *layer_features('plate'),
     energy_monitor_feature('plate'),
     resonance_table_feature((TRIANGLE_MESH,)),
-    mode_shapes_feature((TRIANGLE_MESH,), 'a closed slab of the plate thickness'),
+    mode_shapes_feature((TRIANGLE_MESH,), 'a closed slab of the plate thickness; under layers between the '
+                                          'underside and the upper side of each stack, with its mean density'),
     buckling_table_feature((TRIANGLE_MESH,)),
     *response_features('plate', ('w',), ('z',), lambda solver, functions, values: solver.add_base_acceleration(
         functions[0])),

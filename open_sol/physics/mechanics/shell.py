@@ -1411,17 +1411,30 @@ class ShellPhysics(FrequencyResponse, LoadPathFollowing, FinalTemperature, Physi
         return self._geometric_stiffness(solution, initial)
 
     def mode_surface(self):
-        """structural_modes.ModeSurface of the shell: a closed slab of the shell thickness around the mapped surface
-        (a closed seam welded)."""
-        from .structural_modes import slab_surface
-        corners = self.domain.mesh.triangles[self.elements][:, :3].astype(np.int64)
-        rho = np.asarray(to_host(self.domain.materials.rho), dtype=np.float64).reshape(-1)[self.elements]
+        """structural_modes.ModeSurface of the shell: a closed slab per piece of the shell thickness around the mapped
+        surface (a closed seam welded), under layers between the underside and the upper side of each stack; ribs as
+        bars."""
+        from .structural_modes import joined_surface, rib_surface, slab_surface
+        section, owners = self._section, self._node_map[self._corners]
+        if section is None:
+            below = above = 0.5 * self.thickness
+            density = np.asarray(to_host(self.domain.materials.rho), dtype=np.float64).reshape(-1)[self.elements]
+        else:
+            below, above, density = -section.bottom, section.bottom + section.height, section.mass[0] / section.height
+        if self.structure is None:
+            normals, piece = self._node_normals[owners], 0
+        else:                    # pieces share the nodes of folds and joints, never their normals
+            normals = self.structure.corner_normals(self.elements)
+            piece = self.structure.element_patch[self.elements]
 
         def mid_motion(vector):
             values = vector.reshape(-1, COMPONENTS)
             return values[:, :3], values[:, 3:]
-        return slab_surface(self._xyz, self._node_normals, self._node_map[corners], self.thickness, rho,
-                            (self._xyz.min(axis=0), self._xyz.max(axis=0)), mid_motion)
+        placed = self._xyz if self.structure is None else self._xyz[np.unique(self._corners)]
+        window = placed.min(axis=0), placed.max(axis=0)
+        bodies = [slab_surface(self._xyz, normals, owners, below, above, density, window, mid_motion, piece=piece),
+                  *(rib_surface(rib, window) for rib in self.ribs)]
+        return joined_surface(bodies, as_drawn=self.structure is None)
 
     def solve_buckling(self, n_modes):
         """BucklingSolve: the static state of every load, K_sigma of its membrane forces, then the smallest positive
