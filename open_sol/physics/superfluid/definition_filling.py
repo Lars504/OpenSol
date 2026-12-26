@@ -261,7 +261,7 @@ AXISYMMETRIC_FEATURES = SURFACE_FEATURES = (
     FeatureType(
         FILLED_FEATURE, 'Filled volume', 'domain_condition', 'domain',
         summary='Marks holes, slots and gaps that are full of liquid helium. Draw the helium as an object that fits exactly '
-                'into the hole.',
+                'into the hole, or select the hole that a difference cuts, as <object>.<hole>.',
         description='The selected objects hold superfluid helium up to the faces around them: draw each one exactly as high as '
                     'its hole, flush with the coated faces, with the material vacuum or helium_4. Its faces against solids '
                     'carry no film; its free faces ("mouths") are liquid surfaces that join the films around them into one. '

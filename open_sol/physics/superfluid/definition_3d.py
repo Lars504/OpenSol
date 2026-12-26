@@ -15,7 +15,7 @@ from .definition_axisymmetric import UNCOATED_SOLID
 from .definition_common import (COMMON_SETTINGS, EIGEN_STUDIES, FILM_FEATURE, HELD_EDGE_FEATURE, LOAD_FEATURES,
                                 MATERIAL_PROPERTIES, RESULT_FEATURES, SOLVER_ROLES, SURFACE_TYPE_NAME, coated_area,
                                 contact_issues, factor_size_issues, film_feature, film_validation, held_edge_feature, scalar_names,
-                                scalars_help, solver_settings, substrate_masks)
+                                scalars_help, solver_settings, substrate_masks, typed_alpha)
 from .definition_estimates import memory_estimate, surface_counts, time_estimate
 from .definition_film_view import AUTOMATIC_RESULTS
 from .definition_topics import (set_up_topics, topic_features, topic_issues, topic_scalars, topic_settings,
@@ -57,7 +57,8 @@ def _apply_film(ctx, solver, feature_spec, values, selection):
     facing = {}
     if values['coated_faces'] == BY_DIRECTION:
         facing = {'direction': tuple(values[f'direction_{axis}'] for axis in 'xyz'), 'angle': values['direction_angle']}
-    solver.add_region(feature_spec.name, ctx.domain_mask(selection.entities), values['alpha_vdw'], **facing)
+    mask = ctx.domain_mask(selection.entities)
+    solver.add_region(feature_spec.name, mask, typed_alpha(ctx, values['alpha_vdw'], mask), **facing)
     return None
 
 

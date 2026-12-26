@@ -34,8 +34,9 @@ from ..app_state.canvas_scene import (ABSORBING_FILL_RGBA, CUT_LINE_COLOR, GRID_
                                       glyph_color, glyph_geometry, glyph_symbol, highlight_request,
                                       material_color as _material_color)
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
-from ..model.geometry import GEOMETRY_KINDS, expand_entities, preview_pixel_centers
+from ..model.geometry import GEOMETRY_KINDS, drawn_object, expand_entities, preview_pixel_centers
 from ..model.schema import known_physics
+from ..model.spec import PART_SEPARATOR
 from .document import mesh_of_node
 from .forms import rich_tooltip, wrapped_label
 from .helpers import field_mesh_name
@@ -1047,7 +1048,8 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
             curves, markers = _split_markers(polylines)
             points.extend(markers)
             (consumed if name in model.consumed else main).extend(curves)
-            if GEOMETRY_KINDS[kind].composite and self.mode == 'geometry' and name not in model.hidden:
+            if (GEOMETRY_KINDS[kind].composite and self.mode == 'geometry' and name not in model.hidden
+                    and PART_SEPARATOR not in name):
                 u, v = model.label_point(name)   # on the object (a shell's not in its hole)
                 self._add_overlay(self._text_item(name, '#404040', (u, v), (0.5, 0.5)), 6)
         if main:
@@ -1098,6 +1100,8 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         face_segments = model.face_segments()
         polylines, points, mask = [], [], None
         for entity in expanded:
+            if entity not in model.shapes:   # a part of a composite that no list names yet: the object itself
+                entity = drawn_object(entity)
             if entity in face_segments:
                 polylines.append(face_segments[entity])
                 continue

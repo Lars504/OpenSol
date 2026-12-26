@@ -148,7 +148,8 @@ the sections of the files you touch (`grep '^#'`). What a module offers is in it
 ### Drawing and editing geometry (canvas_draw_shapes, canvas_transform; browser only)
 - `canvas_transform` keeps parameter expressions by folding offsets, factors and quarter turns into them; anything it
   cannot fold is refused with a reason (`TransformRefused`), never replaced by a number.
-- Booleans and arrays take over the entity lists of their inputs (`_hand_over`): a consumed object cannot be selected.
+- Booleans and arrays take over the entity lists of their inputs (`_hand_over`): the bare name of a consumed object
+  cannot be selected. Selected parts of the inputs ('<composite>.<part>') become parts of the result.
 - Edits are in the x-y plane; heights never change.
 - Select domain moves the geometry so that the box corner is (0, 0), but not the positions held by physics: its note
   says so.

@@ -180,13 +180,13 @@ def _validate(vctx, physics_spec, feature_spec, values):
 
 def _expanded(spec, selection):
     """The selected objects, None when the selection does not expand or is empty (reported by the selection checks)."""
-    from ...model.geometry import domain_entities, expand_entities
+    from ...model.geometry import domain_entities, expand_entities, object_parts
 
     try:
         entities = expand_entities(spec, selection)
     except (ValueError, TypeError):
         return None
-    return entities if entities and set(entities) <= set(domain_entities(spec)) else None
+    return entities if entities and set(entities) <= {*domain_entities(spec), *object_parts(spec)} else None
 
 
 def _length(name, label, text, tip, default=None, visible_if=(), **options):

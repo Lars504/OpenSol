@@ -17,6 +17,7 @@ SUPPORTED_SPEC_VERSIONS = (1, 2)
 OUTER_FACES = FACES                  # the outer faces of a 2D model (z_lo / z_hi exist only in 3D: outer_faces(spec))
 OUTER_FACES_3D = FACES_3D
 RESERVED_ENTITY_NAMES = OUTER_FACES_3D + ('all',)
+PART_SEPARATOR = '.'   # '<composite>.<part>' in entity lists (geometry.object_parts): object names are identifiers
 
 
 OUTER_FACES_1D = FACES[:2]           # x_lo / x_hi: the two ends of a 1D model (DomainSpec.size_y null)
@@ -680,18 +681,15 @@ class ModelSpec:
             return
         self._check_entity_name(new)
         obj.name = new
-        self._map_entity_lists(lambda entities: [new if entity == old else entity for entity in entities])
+        self._map_entity_lists(lambda entities: [_renamed_entity(entity, old, new) for entity in entities])
         for values, params in self._geometry_param_dicts():
             _map_refs(values, params, 'geometry', old, new)
         for refinement in (refinement for mesh_spec in self.meshes for refinement in mesh_spec.refinements):
-            if refinement.object == old:
-                refinement.object = new
+            refinement.object = _renamed_entity(refinement.object, old, new)
         for face_size in (face_size for mesh_spec in self.meshes for face_size in mesh_spec.face_sizes):
-            if face_size.entity == old:
-                face_size.entity = new
+            face_size.entity = _renamed_entity(face_size.entity, old, new)
         for layer in (layer for mesh_spec in self.meshes for layer in mesh_spec.boundary_layers):
-            if layer.entity == old:
-                layer.entity = new
+            layer.entity = _renamed_entity(layer.entity, old, new)
         for derived in self.derived_values:
             if derived.point == old:
                 derived.point = new
@@ -1032,13 +1030,16 @@ class ModelSpec:
         """Delete a geometry object and strip every reference (entity lists, composites, refinements, typed refs)."""
         obj = self.geometry_object(name)
         self.geometry = [other for other in self.geometry if other is not obj]
-        self._map_entity_lists(lambda entities: [entity for entity in entities if entity != name])
+        self._map_entity_lists(lambda entities: [entity for entity in entities if not _names_object(entity, name)])
         for values, params in self._geometry_param_dicts():
             _map_refs(values, params, 'geometry', name, None)
         for mesh_spec in self.meshes:
-            mesh_spec.refinements = [refinement for refinement in mesh_spec.refinements if refinement.object != name]
-            mesh_spec.face_sizes = [face_size for face_size in mesh_spec.face_sizes if face_size.entity != name]
-            mesh_spec.boundary_layers = [layer for layer in mesh_spec.boundary_layers if layer.entity != name]
+            mesh_spec.refinements = [refinement for refinement in mesh_spec.refinements
+                                     if not _names_object(refinement.object, name)]
+            mesh_spec.face_sizes = [face_size for face_size in mesh_spec.face_sizes
+                                    if not _names_object(face_size.entity, name)]
+            mesh_spec.boundary_layers = [layer for layer in mesh_spec.boundary_layers
+                                         if not _names_object(layer.entity, name)]
         for derived in self.derived_values:
             if derived.point == name:
                 derived.point = ''
@@ -1094,6 +1095,16 @@ class ModelSpec:
         _check_new_name(new, taken, 'geometry/selection')
         if new in RESERVED_ENTITY_NAMES:
             raise ValueError(f'{new!r} is reserved (reserved entity names: {list(RESERVED_ENTITY_NAMES)})')
+
+    def entity_names(self) -> list:
+        """The texts in every entity list (selections, materials, features, derived values) and mesh size entry."""
+        lists = [selection.entities for selection in self.selections]
+        lists += [item.selection for item in (*self.materials, *self.derived_values)]
+        lists += [feature.selection for physics in self.physics for feature in physics.features]
+        for mesh_spec in self.meshes:
+            lists.append([item.object for item in mesh_spec.refinements])
+            lists.append([item.entity for item in (*mesh_spec.face_sizes, *mesh_spec.boundary_layers)])
+        return [name for names in lists if isinstance(names, (list, tuple)) for name in names if isinstance(name, str)]
 
     def _map_entity_lists(self, transform):
         """Replace every entity list (selections, materials, features, derived values) by transform(list)."""
@@ -1232,6 +1243,18 @@ def _rename_layout_inputs(layout, old, new):
 def _rename_dotted(value, old, new):
     """'<old>.<rest>' -> '<new>.<rest>' (stored fields, result keys); any other value unchanged."""
     return new + value[len(old):] if isinstance(value, str) and value.startswith(old + '.') else value
+
+
+def _names_object(entity, name) -> bool:
+    """True when an entity list entry is geometry object name or, as '<composite>.<part>', holds it."""
+    return isinstance(entity, str) and name in entity.split(PART_SEPARATOR)
+
+
+def _renamed_entity(entity, old, new):
+    """An entity list entry after geometry object old is renamed, '<composite>.<part>' included."""
+    if not _names_object(entity, old):
+        return entity
+    return PART_SEPARATOR.join(new if item == old else item for item in entity.split(PART_SEPARATOR))
 
 
 def _expression_names(value) -> frozenset:

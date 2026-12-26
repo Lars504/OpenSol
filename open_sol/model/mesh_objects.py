@@ -11,9 +11,9 @@ device. Host numpy only."""
 import numpy as np
 
 from ..core.constants import TRIANGLE_MESH
-from .geometry import (CAD_KIND, GEOMETRY_KINDS, ResolvedShape, bounding_box, contains_points_3d, expand_entities,
-                       is_array_copy, mask_objects, material_paint_order, material_selections, primitive_names,
-                       rasterize, z_extent)
+from .geometry import (CAD_KIND, GEOMETRY_KINDS, ResolvedShape, bounding_box, contains_points_3d, drawn_object,
+                       expand_entities, is_array_copy, mask_objects, material_paint_order, material_selections,
+                       primitive_names, rasterize, z_extent)
 
 SIZE_SHARES = (0.5, 2.0)      # meshed / drawn volume outside: refused
 _CLEAR_SHARES = (0.7, 1.4)    # shares of the coarse sample that need no fine one
@@ -97,7 +97,8 @@ def _is_blank(material) -> bool:
 
 def misfits(spec, shapes, window, meshed, features=()) -> list:
     """[(name, meshed / drawn volume or area)] of the judged objects the mesh loses or holds at a wrong size. meshed:
-    name -> volume (2D: area) of its elements inside the window; objects missing there are not judged."""
+    name -> volume (2D: area) of its elements inside the window; objects missing there are not judged. A lost object
+    that is also selected as a part of its composite is listed by its own name only."""
     found, selections = [], material_selections(spec, failed=())
     featured = [name for entities in features for name in _expanded(spec, entities) if name in shapes
                 and GEOMETRY_KINDS[shapes[name].kind].entity_kind == 'domain' and shapes[name].kind != CAD_KIND]
@@ -112,7 +113,8 @@ def misfits(spec, shapes, window, meshed, features=()) -> list:
         else:   # no points: an object that holds nothing (an empty intersection)
             if share is not None and _visible(name, spec, shapes, points, selections, featured):
                 found.append((name, share))
-    return found
+    names = {name for name, _ in found}
+    return [(name, share) for name, share in found if drawn_object(name) == name or drawn_object(name) not in names]
 
 
 def meshed_sizes(mesh, spec, shapes, features=()) -> dict:

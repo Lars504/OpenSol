@@ -10,7 +10,7 @@ from .geometry import (GEOMETRY_KINDS, SHEET_KIND, UNION_KINDS, composite_inputs
                        expand_entities, is_array_copy, material_paint_order, material_selections, outline, point_z,
                        resolve_geometry, surface_faces, vertical_section)
 from .schema import known_physics
-from .spec import outer_faces
+from .spec import PART_SEPARATOR, outer_faces
 
 _FACE_BUDGET = 6000          # automatic n_segments keeps about this many faces over all round objects
 _SEGMENTS_RANGE = (12, 48)   # automatic n_segments bounds
@@ -65,6 +65,7 @@ def build_scene(spec, parameters, registry=None, highlight=(), n_segments=None) 
     scene.highlighted_faces = [face for face in (*outer_faces(spec), 'all') if face in highlighted]
     owners, scene.background = _material_owners(spec)
     leaves = _domain_leaves(spec, shapes)
+    parts = _selected_leaves(shapes)
     if n_segments is None:
         n_round = sum(shapes[leaf].kind in ('circle', 'ellipse', 'cylinder_z', 'sphere')
                       or (shapes[leaf].kind == 'rounded_rectangle' and shapes[leaf].values['r'] > 0.0)
@@ -77,8 +78,10 @@ def build_scene(spec, parameters, registry=None, highlight=(), n_segments=None) 
             scene.problems.append(f'{leaf}: {exc}')
             continue
         if faces or edges:
-            scene.solids.append(SceneSolid(top, faces, edges, owners.get(top), solid,
-                                           top in highlighted or leaf in highlighted))
+            holders = parts.get(leaf, ())
+            material, solid = _leaf_material(owners, top, solid, holders)
+            scene.solids.append(SceneSolid(top, faces, edges, material, solid, top in highlighted or leaf in highlighted
+                                           or any(part in highlighted for part, _ in holders)))
     for name, shape in shapes.items():   # zero-thickness sheets: a flat face and its outline, no material
         if shape.kind == SHEET_KIND:
             faces, edges = surface_faces(name, shapes, scene.size, n_segments)
@@ -134,6 +137,7 @@ def plane_outlines(spec, parameters, plane=None, n_segments=128) -> tuple:
     shapes = resolve_geometry(spec, parameters, errors=errors)
     problems = [f'{name}: {message}' for name, message in errors.items()]
     owners, _ = _material_owners(spec)
+    parts = _selected_leaves(shapes)
     outlines = []
     sheets = [(name, name, True) for name, shape in shapes.items() if shape.kind == SHEET_KIND and plane is not None]
     for top, leaf, solid in _domain_leaves(spec, shapes) + sheets:
@@ -143,7 +147,7 @@ def plane_outlines(spec, parameters, plane=None, n_segments=128) -> tuple:
             problems.append(f'{leaf}: {exc}')
             continue
         if polylines:
-            outlines.append(PlaneOutline(top, polylines, owners.get(top), solid))
+            outlines.append(PlaneOutline(top, polylines, *_leaf_material(owners, top, solid, parts.get(leaf, ()))))
     glyphs = []
     if plane is None:
         for name, shape in shapes.items():
@@ -179,14 +183,32 @@ def _domain_leaves(spec, shapes) -> list:
     return [(top, leaf, solid) for top in tops for leaf, solid in _leaves(top, shapes, True)]
 
 
+def _selected_leaves(shapes) -> dict:
+    """{primitive: [(selected part of a composite holding it, solid there)]} (geometry.object_parts)."""
+    holders = {}
+    for part in (name for name in shapes if PART_SEPARATOR in name):
+        for leaf, solid in _leaves(part, shapes, True):
+            holders.setdefault(leaf, []).append((part, solid))
+    return holders
+
+
+def _leaf_material(owners, top, solid, parts) -> tuple:
+    """(material index, solid) of a primitive of the object `top`: the last painted of `top` and of the selected parts
+    [(name, solid there)] holding it; a hole that a part fills is solid."""
+    painted = [owners[name] for name, inside in ((top, solid), *parts) if inside and name in owners]
+    if painted:
+        return max(painted)[1], True
+    return owners[top][1] if top in owners else None, solid
+
+
 def _material_owners(spec) -> tuple:
-    """({object name: index of the material that wins it (last in material_paint_order)}, [background indices])."""
+    """({object name: (place in material_paint_order, index) of the material that wins it}, [background indices])."""
     expanded = material_selections(spec)
     owners, background = {}, []
-    for index in material_paint_order(expanded):
+    for place, index in enumerate(material_paint_order(expanded)):
         if 'all' in expanded[index]:
             background.append(index)
-        owners.update((entity, index) for entity in expanded[index] if entity != 'all')
+        owners.update((entity, (place, index)) for entity in expanded[index] if entity != 'all')
     return owners, background
 
 

@@ -8,7 +8,7 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STA
 from .definition_common import (AXISYMMETRIC_TYPE_NAME, AZIMUTHAL_ORDER, COMMON_SETTINGS, FILM_FEATURE, LOAD_FEATURES,
                                 MATERIAL_PROPERTIES, PROFILE_FEATURE, RESULT_FEATURES, SOLVER_ROLES,
                                 UNCOATED_FEATURE, contact_issues, film_feature, film_validation, held_edge_feature, scalar_names,
-                                scalars_help, solver_settings, substrate_masks)
+                                scalars_help, solver_settings, substrate_masks, typed_alpha)
 from .definition_estimates import memory_estimate, time_estimate
 from .definition_film_view import AUTOMATIC_RESULTS
 from .definition_topics import (set_up_topics, topic_features, topic_issues, topic_scalars, topic_settings,
@@ -34,7 +34,8 @@ _FACE_PARAMS = tuple(
 
 
 def _apply_film(ctx, solver, feature_spec, values, selection):
-    solver.add_region(feature_spec.name, ctx.domain_mask(selection.entities), values['alpha_vdw'],
+    mask = ctx.domain_mask(selection.entities)
+    solver.add_region(feature_spec.name, mask, typed_alpha(ctx, values['alpha_vdw'], mask),
                       faces=tuple(values[name] for name in _COATED_FACES))
     return None
 

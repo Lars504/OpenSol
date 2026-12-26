@@ -17,7 +17,7 @@ from . import meshing
 from .definition_helpers import dynamic_material_values
 from .expressions import referenced_names
 from .field_laws import field_law
-from .geometry import (bounding_box, domain_entities, domain_extent, domain_size_z, expand_entities, resolve_geometry,
+from .geometry import (bounding_box, domain_extent, domain_size_z, expand_entities, resolve_geometry, tagged_objects,
                        z_extent)
 from .schema import (FREE_MESH_KINDS, FREQUENCY_DOMAIN_STUDY, FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY,
                      get_registry, resolve_values, resolved_solvers, solver_backend, state_field_names)
@@ -761,7 +761,7 @@ def mesh_build_items(spec, parameters, meshes, kept_keys, prefix='', shapes=None
             if swept:
                 items.append(TimeItem(f'{label}footprint triangle mesher', 'mesh', 1.0, 'guess', mesher_ops))
                 continue
-            objects = sum(1 for entity in domain_entities(spec) if entity != 'all' and entity in shapes)
+            objects = len(tagged_objects(spec, shapes))
             items += [TimeItem(f'{label}triangle mesher', 'mesh', 1.0, 'guess', mesher_ops),
                       TimeItem(f'{label}mesh tagging', 'object', float(objects), 'exact',
                                (HostStream(TAGGING_HOST_BYTES_PER_ELEMENT * n_elements),))]

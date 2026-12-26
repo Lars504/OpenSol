@@ -9,7 +9,7 @@ from ...core.model_check import model_check_of
 from ...model.definition_helpers import (build_refusal_issues, cross_term_materials, mesh_kind_of, plain_number,
                                          preview_selection_mask)
 from ...model.expressions import Expression, ExpressionError
-from ...model.geometry import expand_entities, perimeter_weights
+from ...model.geometry import drawn_object, expand_entities, perimeter_weights
 from ...model.schema import Issue, conformal_boundaries_physics, feature_path
 from ...model.spec import RESERVED_ENTITY_NAMES
 from .contact_layers import ContactLaw
@@ -274,7 +274,8 @@ def _tensor_issues(vctx, physics_spec, feature_spec, path) -> list:
     if spec.domain.coordinates != 'cartesian' or spec.dimensions == 1:
         return issues   # the build judges an outline drawn over a polar grid (1D: always a grid face)
     if spec.is_3d:
-        curved = [f"'{name}' ({kinds[name]})" for name in objects if kinds.get(name) in _CURVED_KINDS]
+        drawn = {name: kinds.get(drawn_object(name)) for name in objects}
+        curved = [f"'{name}' ({kind})" for name, kind in drawn.items() if kind in _CURVED_KINDS]
         if curved:   # the factor needs the voxels: the build computes it, refuses above STAIRCASE_LIMIT
             issues.append(Issue('warning', path, f"the curved outline of {', '.join(curved)} is a staircase on a box "
                                                  'grid: a contact layer there acts on too large an area. The build '

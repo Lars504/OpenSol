@@ -75,23 +75,28 @@ def _add_equipartition(checks, name, results, tolerance=1e-7):
 _STRIP_CELLS, _STRIP_MODES = 40, 4
 _STRIP_LENGTHS = {'long': 10e-6, 'capillary': 1e-6}      # sigma k^2 / rho against f: 5e-3 and 0.5 at n = 4 / n = 4
 _STRIP_TOLERANCE = 5e-5
+_UNEVEN = f"{_ALPHA:g}*(1 + x/{_STRIP_LENGTHS['long']:g})"       # a coefficient that doubles along the strip
 
 
 def _strip_wavenumbers(length):
     return np.arange(1, _STRIP_MODES + 1) * math.pi / length
 
 
-def _strip_spec(length, count, target=0.0):
+def _strip_spec(length, count, target=0.0, coating=None, materials=()):
     return _spec('waves of a strip (1D)', DomainSpec(size_x=length, size_y=None),
                  MeshSpec(mode='uniform', dx=length / _STRIP_CELLS), _FLAT, {'target_frequency': target},
-                 [_film('all'), FeatureSpec(_TABLE, 'resonance_table'), FeatureSpec('rest', 'film_table')],
-                 _modes_study(count))
+                 [coating or _film('all'), FeatureSpec(_TABLE, 'resonance_table'), FeatureSpec('rest', 'film_table')],
+                 _modes_study(count), materials=materials)
 
 
 def _strip_specs():
     second = float(_omega(_strip_wavenumbers(_STRIP_LENGTHS['long']))[1]) / (2.0 * math.pi)
     return {**{name: _strip_spec(length, _STRIP_MODES) for name, length in _STRIP_LENGTHS.items()},
-            'target': _strip_spec(_STRIP_LENGTHS['long'], 1, second)}
+            'target': _strip_spec(_STRIP_LENGTHS['long'], 1, second),
+            'uneven_typed': _strip_spec(_STRIP_LENGTHS['long'], 1, coating=_film('all', alpha_vdw=_UNEVEN)),
+            'uneven_material': _strip_spec(
+                _STRIP_LENGTHS['long'], 1, coating=_film('all', alpha_vdw=None),
+                materials=[MaterialSpec('wall', properties={'alpha_vdw': _UNEVEN}, selection=['all'])])}
 
 
 def _check_strip(results_by_name):
@@ -114,6 +119,11 @@ def _check_strip(results_by_name):
         checks.add_relative(f'{name}_volume', _column(results, 'volume', 'rest')[0], _THICKNESS * length, 1e-6)
     second = float(_omega(_strip_wavenumbers(_STRIP_LENGTHS['long']))[1]) / (2.0 * math.pi)
     checks.add_relative('target_mode_2', _column(results_by_name['target'], 'frequency')[0], second, _STRIP_TOLERANCE)
+    typed, material = (np.concatenate([_column(results_by_name[f'uneven_{given}'], 'frequency'), *(
+        _column(results_by_name[f'uneven_{given}'], name, 'rest') for name in ('thickness_min', 'thickness_max'))])
+        for given in ('typed', 'material'))
+    checks.add('coefficient_typed_as_expression', np.array_equal(typed, material) and typed[2] > 1.1 * typed[1],
+               {'film feature': typed.tolist(), 'material': material.tolist()})
     return checks.result()
 
 
@@ -428,7 +438,8 @@ SUPERFLUID_FILM_CASES = (
         f'Free strips of 10 and 1 um under 10 nm of helium, {_STRIP_CELLS} quadratic cells: the {_STRIP_MODES} lowest '
         'waves against omega^2 = r d k^2 (3 alpha / d^4 + sigma k^2 / rho), k = n pi / L (at 1 um surface tension counts), '
         f'to {_STRIP_TOLERANCE:g}; effective mass, zero-point thickness, equal kinetic and surface energy, held volume, '
-        'no wave at 0 Hz; and a search at the second wave.',
+        'no wave at 0 Hz; a search at the second wave; and a van der Waals coefficient that grows along the strip gives '
+        'the same film typed in the film feature as in the material.',
         _strip_specs, _check_strip),
     SelfTestCase(
         'superfluid_film_disk', 'Superfluid film: Bessel waves of a disk (plane)',

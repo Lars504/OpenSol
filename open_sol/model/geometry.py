@@ -4,7 +4,8 @@ origin, DomainMap); masks test cell centres (mapped ones on such domains: raster
 (spec v2 size_z) extrude the 2D kinds along an axis over z0..z1, optionally tapered (Z_PARAM_NAMES), and add box /
 cylinder_z / sphere; every 3D object is rasterised as xy cross-sections per z cell (_section). An array resolves into
 moved copies of its base (extra resolved shapes named '<array>[i,j]', is_array_copy), OR-ed like a union; a printed
-object (model.lithography) into a union of polygons."""
+object (model.lithography) into a union of polygons. A selection reaches an object inside a composite as
+'<composite>.<part>' (object_parts, _part_shape)."""
 import itertools
 import math
 import os
@@ -16,7 +17,7 @@ from ..core.constants import LUMPED_PORT_SHEET, PEC_SHEET, RESISTIVE_SHEET, SHEE
 from ..core.metric import ANGLE_WRAPS, AXIS_ANGLE_SNAP, CARTESIAN, Coordinates, from_cartesian, to_cartesian
 from .expressions import error_message, evaluate_scalar
 from .schema import Param, resolve_values, short_repr
-from .spec import outer_faces
+from .spec import PART_SEPARATOR, outer_faces
 
 AXIS_TOLERANCE = 1e-6   # relative to max(size_x, size_y): tolerance for "line is horizontal / vertical"
 _RADIUS_SLACK = 1e-9    # relative: a rounded_rectangle radius this far above half its shorter side is clamped to it
@@ -69,7 +70,7 @@ def _length(name, default, label, help_text, tip, positive=False, visible_if=())
 
 
 # description sentences shared by several kinds (origin, masks and extrusion: describe's geometry notes)
-_CONSUMES_INPUTS = 'Inputs (domain objects, composites included) are consumed.'
+_CONSUMES_INPUTS = "Inputs (domain objects, composites included) are consumed: selections name them '<composite>.<input>'."
 _TIP_FROM_ORIGIN = 'measured from the lower-left corner of the simulated region'   # GUI tips
 _TIP_CENTRE_X = f'x of the centre, {_TIP_FROM_ORIGIN}.'
 _TIP_CENTRE_Y = f'y of the centre, {_TIP_FROM_ORIGIN}.'
@@ -77,8 +78,8 @@ _TIP_CENTRE_Y = f'y of the centre, {_TIP_FROM_ORIGIN}.'
 _COMPOSITE_INPUTS = Param(name='inputs', kind='names', default=(), label='Input objects', ref_kind='geometry',
                           help='Domain objects combined by this operation (at least one); each is consumed.',
                           tip='Objects combined by this operation.\n\n'
-                              'Each then belongs to this object only: it can no longer be selected on its own or '
-                              'used in another combination.')
+                              'Each then belongs to this object only and cannot be used in another combination. '
+                              'Selections list it as a part of this object.')
 
 _ONLY_3D = '3D models only (null in 2D).'
 _TIP_ONLY_3D = 'Used only when the model is 3D.'
@@ -250,11 +251,11 @@ GEOMETRY_KINDS = {kind.name: kind for kind in (
         Param(name='base', kind='ref', default=None, label='Base object', ref_kind='geometry',
               help='Domain object the others are subtracted from; consumed.',
               tip='Object the others are cut out of.\n\n'
-                  'It then belongs to this object only and can no longer be selected on its own.'),
+                  'It then belongs to this object: selections list it as a part of it.'),
         Param(name='subtract', kind='names', default=(), label='Objects to subtract', ref_kind='geometry',
               help='Domain objects removed from the base (may be empty); each is consumed.',
               tip="Objects cut out of 'Base object'; the list can be empty.\n\n"
-                  'They then belong to this object only and can no longer be selected on their own.')),
+                  'They then belong to this object: selections list them as parts of it.')),
         composite=True,
         summary='One object with other objects cut out of it.',
         description='The base object minus the subtracted objects: a cell centre inside the base and outside every '
@@ -264,7 +265,7 @@ GEOMETRY_KINDS = {kind.name: kind for kind in (
               help='Domain object repeated (a primitive or a composite); the first copy, at its own position; '
                    'consumed.',
               tip='Object repeated on the grid; it stays where it is as the first copy.\n\n'
-                  'It then belongs to this array only and can no longer be selected on its own.'),
+                  'It then belongs to this array.'),
         Param(name='nx', kind='int', default=2, label='Copies along x', unit='1', min=1.0,
               help='Number of copies along x, the base included.',
               tip='How many copies along x, counting the base object.'),
@@ -521,13 +522,51 @@ def primitive_names(name, shapes) -> list:
 
 
 def consumed_objects(spec) -> set:
-    """Names used as inputs of composite objects (no longer selectable on their own)."""
+    """Names used as inputs of composite objects (selectable as parts of them only: object_parts)."""
     consumed = set()
     for obj in spec.geometry:
         kind = GEOMETRY_KINDS.get(obj.kind)
         if kind is not None and kind.composite and isinstance(obj.params, dict):
             consumed.update(composite_inputs(kind, obj.params))
     return consumed
+
+
+def object_parts(spec) -> dict:
+    """{'<composite>.<part>': (composite, ..., part)}: every object under a composite that is no input itself, at any
+    depth, with the chain of objects down to it (spec order). The name stands for the part's region as drawn: also where
+    the composite cuts it away (the hole of a difference), and in every copy of an array on the way. Shapes on a mask
+    (under a printed object) are no parts of the device."""
+    objects = {obj.name: obj for obj in spec.geometry}
+    consumed, masks = consumed_objects(spec), mask_objects(spec)
+    parts = {}
+
+    def visit(chain):
+        obj = objects[chain[-1]]
+        kind = GEOMETRY_KINDS.get(obj.kind)
+        if kind is None or not kind.composite or not isinstance(obj.params, dict):
+            return
+        for name in composite_inputs(kind, obj.params):
+            if name in objects and name not in masks and name not in chain:   # a cycle: reported by resolve_geometry
+                parts[f'{chain[0]}{PART_SEPARATOR}{name}'] = (*chain, name)
+                visit((*chain, name))
+    for obj in spec.geometry:
+        if obj.name not in consumed:
+            visit((obj.name,))
+    return parts
+
+
+def drawn_object(entity) -> str:
+    """Name of the geometry object of the spec that an entity stands for: '<composite>.<part>' -> the part."""
+    return entity.rpartition(PART_SEPARATOR)[2]
+
+
+def selected_parts(spec, names=None) -> dict:
+    """The object_parts among `names` (None: what the entity lists and mesh sizes of the spec name)."""
+    named = [name for name in (spec.entity_names() if names is None else names) if PART_SEPARATOR in name]
+    if not named:
+        return {}
+    parts = object_parts(spec)
+    return {name: parts[name] for name in dict.fromkeys(named) if name in parts}
 
 
 def mask_objects(spec) -> set:
@@ -556,6 +595,12 @@ def _objects_of_kind(spec, wanted_entity_kind, exclude=frozenset()) -> list:
 
 def domain_entities(spec) -> list:
     return ['all'] + _objects_of_kind(spec, 'domain', consumed_objects(spec))
+
+
+def tagged_objects(spec, shapes) -> list:
+    """Resolved domain objects whose elements and faces a mesh tags: those of domain_entities, then the selected parts."""
+    return ([name for name in domain_entities(spec) if name != 'all' and name in shapes]
+            + [name for name in shapes if PART_SEPARATOR in name])
 
 
 def boundary_entities(spec) -> list:
@@ -1099,9 +1144,27 @@ def _array_copies(name, values, shapes) -> dict:
 
 
 def is_array_copy(name) -> bool:
-    """True for the names resolve_geometry gives array copies and printed polygons (never a valid object name: they hold
-    '[')."""
-    return '[' in name
+    """True for the names resolve_geometry gives array copies, printed polygons and selected parts of composites (never a
+    valid object name: they hold '[' or PART_SEPARATOR)."""
+    return '[' in name or PART_SEPARATOR in name
+
+
+def _part_shape(name, chain, shapes) -> ResolvedShape:
+    """The region of a part (object_parts) as one more resolved shape: a union, under one array an array, of the shapes
+    of the part that are resolved already. Meshers read plain shapes only, so it adds nothing to the mesh."""
+    found, origin, arrays = [chain[0]], chain[0], []
+    for part in chain[1:]:   # the copies of a composite list their inputs in the order of the original
+        kind, values = GEOMETRY_KINDS[shapes[origin].kind], shapes[origin].values
+        if shapes[origin].kind == 'array':
+            arrays.append(values)
+            found = [copy for node in found for copy in shapes[node].values['inputs']]
+        else:
+            place = composite_inputs(kind, values).index(part)
+            found = [composite_inputs(kind, shapes[node].values)[place] for node in found]
+        origin = part
+    if len(arrays) == 1:   # its rasters visit each copy only near its points
+        return ResolvedShape(name, 'array', {**arrays[0], 'base': found[0], 'inputs': found})
+    return ResolvedShape(name, 'union', {'inputs': found})
 
 
 def _moved_copy(source, shapes, offset, copy_name, suffix, added) -> str:
@@ -1281,7 +1344,8 @@ def resolve_geometry(spec, parameters, errors=None, masks=False) -> dict:
     """Evaluate every geometry object -> {name: ResolvedShape} in spec order; ValueError naming the first failure.
     errors=dict -> partial mode: record {name: message}, skip the object and its dependents, never raise. A printed
     object comes back as a union of its polygons; the mask shapes under it are no part of the device (meshers read every
-    shape of the dict), so they are left out unless masks (drawing them)."""
+    shape of the dict), so they are left out unless masks (drawing them). The parts of composites that the spec selects
+    follow at the end (_part_shape)."""
     failures = {}
     evaluated = {}            # name -> (kind name, values) for objects whose own params resolved
     seen = set()
@@ -1364,7 +1428,14 @@ def resolve_geometry(spec, parameters, errors=None, masks=False) -> dict:
         if obj.name in shapes and obj.name not in hidden:
             ordered[obj.name] = shapes[obj.name]
             ordered.update(copies.get(obj.name, {}))
+    ordered.update(resolve_parts(spec, ordered))
     return ordered
+
+
+def resolve_parts(spec, shapes, names=None) -> dict:
+    """{'<composite>.<part>': ResolvedShape} of the selected_parts whose composite is resolved in shapes."""
+    return {name: _part_shape(name, chain, shapes) for name, chain in selected_parts(spec, names).items()
+            if chain[0] in shapes}
 
 
 # ---- rasterisation ----

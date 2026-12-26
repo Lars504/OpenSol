@@ -321,7 +321,8 @@ _SPEC_FIELD_HELP = {
                             'tetrahedra: maximum element sizes in / along / at the object, gmsh tetrahedra also '
                             "along its edges or at its surface only (where); builtin tetrahedra: tensor bands, "
                             'per-axis sizes included).',
-    'RefinementSpec.object': 'Geometry object whose region is refined (domain object, line or point).',
+    'RefinementSpec.object': 'Geometry object whose region is refined (domain object, line or point; an input of a '
+                             'composite by its own name or as <composite>.<part>, which in an array means every copy).',
     'RefinementSpec.dx': 'Target cell size in m in that region; it applies only when finer than the base size.',
     'RefinementSpec.margin': 'Distance in m around the object that is refined too (3D: along z as well); null = 3 '
                              '* the axis cell size.',
@@ -859,8 +860,14 @@ _GEOMETRY_NOTES = (
     'on a cell edge goes to the upper cell.',
     "Validation's material preview uses float64 cell centres while the build tests float32 centres clamped into the "
     'window, so cells exactly on a boundary can differ: avoid material edges exactly on cell centres.',
-    'Composite inputs (union, intersection, difference, array; composites included) are consumed: they can no longer '
-    'be selected on their own and may feed only one composite.',
+    'Composite inputs (union, intersection, difference, array; composites included) are consumed: they may feed only '
+    "one composite, and entity lists and refinements name them '<composite>.<part>', e.g. 'plate.hole': the composite "
+    'that is no input itself, then any object in it at any depth. A part stands for its region as drawn, as an object '
+    'drawn a second time over it would: also where the composite cuts it away (the hole of a difference, to fill it), '
+    'whole where a union or a difference trims it, and in every copy of an array. Its material competes by list order '
+    'with that of the composite: list it later to win. It adds nothing to the mesh. No parts: shapes on the mask of a '
+    'printed object, and features that need one kind of object (rectangle, box). Params that name one object (a window, '
+    'read_at) take its own name, consumed or not.',
     'An array repeats its base object on an nx x ny (x nz) grid of copies moved by multiples of pitch_x / pitch_y / '
     'pitch_z, the base being the first copy: one GeometrySpec for thousands of holes or pillars. It acts as one '
     'domain object (a union of its copies) in selections, materials, features and refinements; meshes follow every '
@@ -2398,7 +2405,8 @@ def _spec_notes():
             'cylinder_z, sphere, cad_solid and sheet are 3D-only (cad_solid and sheet: gmsh tetrahedron meshes only; '
             'a sheet is no domain object and no selection entity). Fields are cut planes (the mid-height z cut unless '
             'an x / y / z plane is chosen).',
-            'Inputs of a composite (union, intersection, difference, array) cannot be selected on their own.',
+            "Inputs of a composite (union, intersection, difference, array) are named '<composite>.<part>' (their whole "
+            'drawn region, see geometry), never by their own name alone.',
         ],
         'Values': [
             'Numeric fields and float / int params take a number or an expression string of parameters, e.g. '

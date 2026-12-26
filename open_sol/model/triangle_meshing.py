@@ -11,8 +11,9 @@ from ..fem.mesh import Curve, build_triangle_mesh
 from ..fem.mesher import (SizeField, add_layer_ring, build_pslg, clamp_into_window, mesh_pslg, reflect_mesh,
                           window_inset)
 from ..fem.quality import mesh_quality
-from .geometry import (GEOMETRY_KINDS, POLYGON_KINDS, UNION_KINDS, bounding_box, domain_entities, domain_size,
-                       is_plain, material_selections, primitive_names, rasterize, resolve_geometry, rounded_corners)
+from .geometry import (GEOMETRY_KINDS, POLYGON_KINDS, UNION_KINDS, bounding_box, domain_size, is_plain,
+                       material_selections, primitive_names, rasterize, resolve_geometry, rounded_corners,
+                       tagged_objects)
 from .schema import get_registry
 
 _OUTLINE_SPACING = 0.25   # sampled outline sources of a sized object: spacing / its size
@@ -39,7 +40,7 @@ def triangulate(spec, parameters, registry=None, mesh=None, *, shapes=None, sizi
              else _plain_parts(shapes, window, sizing, periodic_axes))
     points, triangles, pml_faces = parts['points'], parts['triangles'], parts['pml_faces']
     meshed = time.perf_counter()
-    names = [name for name in domain_entities(spec) if name != 'all' and name in shapes]
+    names = tagged_objects(spec, shapes)
     masks = element_masks(shapes, names, window, points[triangles].mean(axis=1))
     region = np.full(len(triangles), -1, dtype=np.int32)
     for index, name in enumerate(names):

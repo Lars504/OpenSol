@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 
-from .schema import SelfTestCase
+from .schema import SelfTestCase, get_registry
 from .selftest_helpers import SubChecks
 from .spec import DomainSpec, GeometrySpec, ModelSpec
 
@@ -176,6 +176,53 @@ def _validation_checks(add):
         add('nz_without_pitch_z_refused', 'pitch_z' in str(exc), str(exc))
 
 
+# ---- parts of composites ----
+def _part_checks(add):
+    """'<composite>.<part>': every part at any depth, its region (closed form) in every copy, no extra shape while none is
+    selected, renamed and removed with its objects, what stays refused."""
+    from .geometry import PRINTED_KIND, object_parts, rasterize, resolve_geometry
+    from .spec import MaterialSpec
+    from .validate import validate
+
+    um = _UM
+    spec = _spec([('disc', 'circle', {'cx': 0.2 * um, 'cy': 0.2 * um, 'r': 0.15 * um}),
+                  ('core', 'circle', {'cx': 0.2 * um, 'cy': 0.2 * um, 'r': 0.07 * um}),
+                  ('ring', 'difference', {'base': 'disc', 'subtract': ['core']}),
+                  ('rings', 'array', {'base': 'ring', 'nx': 2, 'ny': 2, 'pitch_x': 0.4 * um, 'pitch_y': 0.4 * um}),
+                  ('blocks', 'array', {'base': 'rings', 'nx': 2, 'ny': 1, 'pitch_x': 0.9 * um, 'pitch_y': 1.0 * um}),
+                  ('drawn', 'rectangle', {'x0': 0.2 * um, 'y0': 1.0 * um, 'x1': 0.8 * um, 'y1': 1.3 * um}),
+                  ('line', PRINTED_KIND, {'inputs': ['drawn'], 'blur': 0.02 * um})])
+    add('parts', sorted(object_parts(spec)) == ['blocks.core', 'blocks.disc', 'blocks.ring', 'blocks.rings'],
+        sorted(object_parts(spec)))
+    add('unselected_parts_unresolved', not any('.' in name for name in resolve_geometry(spec, {})))
+    spec.materials = [MaterialSpec('m_disc', selection=['blocks.disc']), MaterialSpec('m_core', selection=['blocks.core']),
+                      MaterialSpec('m_rings', selection=['blocks.rings'])]
+    shapes = resolve_geometry(spec, {})
+    x, y = np.random.default_rng(3).uniform((0.0, 0.0), _WINDOW, size=(20000, 2)).T
+    radius = np.min([np.hypot(x - (0.2 + 0.4 * i + 0.9 * k) * um, y - (0.2 + 0.4 * j) * um)
+                     for i in range(2) for j in range(2) for k in range(2)], axis=0)
+    for name, expected in (('blocks.disc', radius <= 0.15 * um), ('blocks.core', radius <= 0.07 * um),
+                           ('blocks.rings', (radius <= 0.15 * um) & (radius > 0.07 * um))):
+        add(f'{name}_in_every_copy', np.array_equal(rasterize(name, shapes, x, y, np), expected))
+
+    def messages(*selection):
+        spec.materials[0].selection = list(selection)
+        return [issue.message for issue in validate(spec) if issue.level == 'error' and issue.path == ('material', 'm_disc')]
+    add('part_accepted', not messages('blocks.disc'), messages('blocks.disc'))
+    for name, text in (('core', "'blocks.core' selects"), ('ring.core', "write 'blocks.core'"), ('blocks.disk', 'no object'),
+                       ('drawn', 'on a mask'), ('line.drawn', 'on a mask')):
+        found = messages(name)
+        add(f'{name}_refused', len(found) == 1 and text in found[0], found)
+    spec.materials[0].selection = ['blocks.disc']
+    spec.rename_geometry('blocks', 'field', get_registry())
+    spec.rename_geometry('core', 'hole', get_registry())
+    names = [material.selection for material in spec.materials]
+    add('renamed', names == [['field.disc'], ['field.hole'], ['field.rings']], names)
+    spec.remove_geometry('hole', get_registry())
+    names = [material.selection for material in spec.materials]
+    add('removed', names == [['field.disc'], [], ['field.rings']], names)
+
+
 # ---- 3D ----
 def _three_d_checks(add):
     """z copies: names, z extent, contains_points_3d (bucketed along z, and an open-ended base bucketed in xy) equal to
@@ -230,6 +277,7 @@ def _check_geometry(results_by_name):
     _resolve_checks(add)
     _raster_checks(add)
     _validation_checks(add)
+    _part_checks(add)
     _three_d_checks(add)
     return checks.result()
 
@@ -275,7 +323,36 @@ def _check_triangle_mesh(results_by_name):
                                 window, centroids)
     written_masks = element_masks(_shapes(written), written_names, window, centroids)
     add('element_masks', np.array_equal(array_masks['holes'], np.logical_or.reduce(list(written_masks.values()))))
+    _check_part_mesh(add)
     return checks.result(elements=int(array_mesh.n_elements))
+
+
+def _check_part_mesh(add):
+    """The hole of an array of rings painted by its part name: the same elements and outline edges as a second array drawn
+    over the holes, on the mesh the rings have without it."""
+    from .geometry import resolve_geometry
+    from .spec import MaterialSpec
+    from .triangle_meshing import element_masks, triangulate
+
+    core = dict(_HOLE, r=0.08 * _UM)
+    rings = [('hole', 'circle', _HOLE), ('core', 'circle', core),
+             ('ring', 'difference', {'base': 'hole', 'subtract': ['core']}),
+             ('rings', 'array', dict(_HOLE_ARRAY, base='ring'))]
+    drawn = _spec(rings + [('again', 'circle', core), ('cores', 'array', dict(_HOLE_ARRAY, base='again'))])
+    named, plain = _spec(rings), _spec(rings)
+    named.materials = [MaterialSpec('fill', selection=['rings.core'])]
+    meshes = [triangulate(spec, {}, sizing=_sizing()) for spec in (named, drawn, plain)]
+    add('part_adds_nothing_to_the_mesh', np.array_equal(meshes[0].points, meshes[2].points)
+        and np.array_equal(meshes[0].triangles, meshes[2].triangles))
+    masks = [element_masks(resolve_geometry(spec, {}), [name], (0.0, 0.0, *_WINDOW),
+                           mesh.points[mesh.triangles].mean(axis=1))[name]
+             for spec, name, mesh in ((named, 'rings.core', meshes[0]), (drawn, 'cores', meshes[1]))]
+    areas = [float(np.abs(mesh.areas())[mask].sum()) for mesh, mask in zip(meshes, masks)]
+    exact = 6.0 * math.pi * core['r'] ** 2
+    add('part_area', abs(areas[0] - areas[1]) <= 1e-9 * exact and 0.9 * exact < areas[0] < exact,
+        {'part': areas[0], 'drawn_again': areas[1], 'exact': exact})
+    edges = [len(mesh.edge_tags.get(name, ())) for mesh, name in zip(meshes, ('rings.core', 'cores'))]
+    add('part_outline_edges', edges[0] == edges[1] > 0, edges)
 
 
 GEOMETRY_ARRAY_SELFTEST_CASES = (
@@ -290,7 +367,9 @@ GEOMETRY_ARRAY_SELFTEST_CASES = (
             'raster (each copy tested only near its points) equals the union of the copies exactly on float64 and '
             'float32 centres for 30 x 20 rounded rectangles, 12 x 9 overlapping rotated ellipses and 8 x 8 '
             'polygons, as do rasterize_window and triangle_meshing.contained; the overlap warning. validate: nx 0, '
-            'pitch 0, no base, a point base, nz in 2D, a base used twice refused, overlapping copies warned. 3D: a '
+            'pitch 0, no base, a point base, nz in 2D, a base used twice refused, overlapping copies warned. Parts '
+            "('<composite>.<part>') of an array of arrays of rings against the closed form, their refusals, renamed and "
+            'removed with their objects. 3D: a '
             '3 x 3 x 2 post array (z extent, point tests bucketed along z equal the copies, rasterize_box vs '
             f'contains_points_3d share <= {_SECTION_MISMATCH:g}) and an open-ended bar array; one gmsh solid per '
             'copy. error = failed sub-checks, tolerance 0.'),
