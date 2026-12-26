@@ -1,0 +1,224 @@
+{
+ "title": "A vortex on a disk drifts to the rim, which holds it (superfluid_film_axisymmetric)",
+ "description": "One vortex starts on top of a silica disk on a post, 0.5 um from the middle. The helium film is thin at the rims, and a vortex costs less energy there. So it drifts outwards, the upper rim catches it after 16 minutes, and it stays.\n\n### Model\n- Drawing: half of a cut through a round object, axis on the left. A silica disk of radius `R_disk` = 2 um, 0.5 um thick, on a dry post of radius 0.6 um. Both rims are rounded by `r_edge` = 20 nm.\n- `film`: 7.5 nm of helium at 0.5 K on the top, the side and the underside of the disk. It ends at the post.\n- `vortex`: a single vortex at a point of the outline.\n- `motion`: follows it for `t_end` = 1200 s over the film at rest. `friction` = 2e-6 fits vortices on smooth silica at 0.5 K and 7.5 nm (arXiv:1902.04409).\n- `traps`: the places that hold a vortex. `energy`: energy of a vortex and how fast it circles, along the outline.\n\n### Results (cpu, 6 s)\n- `motion`: `x_1`, the distance from the axis, grows from 0.5 um and stays at 1.99 um. Key `events`: a capture by the upper rim at 950 s. `vortices` stays 1: a held vortex is not lost. Before, it circles 1.1e5 times: 79 times a second at the start, 7 kHz at 1.9 um.\n- `traps`: the lower rim (trap 1) and the upper one (trap 2).\n\n| Rim | `thickness` | `depth_over_kt` | `escape_speed` |\n|---|---|---|---|\n| upper | 2.94 nm | 441 | 2.1 m/s |\n| lower | 2.94 nm | 498 | 2.2 m/s |\n\n- `time_held` is 1e191 s and more: at 0.5 K heat does not free it. Flow past the rim does, from the `escape_speed` on.\n\nThe rounding of a real rim is not known without a look at it, so it is a parameter. For the upper rim:\n\n| `r_edge` | thickness there | `depth_over_kt` | `escape_speed` | caught after |\n|---|---|---|---|---|\n| 0 (sharp) | 1.80 nm | 466 | 5.0 m/s | 1104 s |\n| 20 nm | 2.94 nm | 441 | 2.1 m/s | 950 s |\n| 50 nm | 3.72 nm | 395 | 1.1 m/s | 798 s |\n| 200 nm | 5.32 nm | 187 | 0.35 m/s | 492 s |\n\n### Notes\n- By hand: with friction a vortex moves outwards at `friction` times its speed around the axis. The times go as 1 / `friction` and about as the area of the disk. Measured frictions run from 2e-6 to 1.\n- The run warns that the film is not thin against the 20 nm of the rim (19 %), and 3 nm are only some 8 atomic layers: thin film theory is an estimate there, and more so at a sharp rim.\n- On the rim the vortex comes to rest: the pull that made it circle now holds it from both sides.\n- Several vortices of one sense (rows of `positions`, with `angles`) are caught one after the other and spread around the rim; such runs take some 10 s and need a larger `friction` or a shorter `t_end`.\n- A vortex for the waves: add `vortex_splitting` and run an eigenfrequency study with `azimuthal_order` 1 or more.\n",
+ "version": 2,
+ "parameters": [
+  {
+   "name": "R_disk",
+   "expression": "2*um",
+   "description": "radius of the silica disk [m]"
+  },
+  {
+   "name": "h_disk",
+   "expression": "0.5*um",
+   "description": "thickness of the disk [m]"
+  },
+  {
+   "name": "r_edge",
+   "expression": "20*nm",
+   "description": "rounding of its two rims [m], at most h_disk/2; 0: sharp"
+  },
+  {
+   "name": "r_post",
+   "expression": "0.6*um",
+   "description": "radius of the post under it [m]"
+  },
+  {
+   "name": "d_film",
+   "expression": "7.5*nm",
+   "description": "mean thickness of the helium film [m]"
+  },
+  {
+   "name": "r_start",
+   "expression": "0.5*um",
+   "description": "distance of the vortex from the axis at the start [m]"
+  },
+  {
+   "name": "friction",
+   "expression": 2e-06,
+   "description": "mutual friction coefficient"
+  },
+  {
+   "name": "h_rim",
+   "expression": "5*nm",
+   "description": "element size at the rims [m]"
+  },
+  {
+   "name": "t_end",
+   "expression": 1200.0,
+   "description": "time for which the vortex is followed [s]"
+  }
+ ],
+ "domain": {
+  "size_x": "1.2*R_disk",
+  "size_y": "0.5*um + 1.4*h_disk"
+ },
+ "geometry": [
+  {
+   "name": "disk",
+   "kind": "rounded_rectangle",
+   "params": {
+    "x0": "-R_disk",
+    "y0": "0.5*um",
+    "x1": "R_disk",
+    "y1": "0.5*um + h_disk",
+    "r": "r_edge"
+   }
+  },
+  {
+   "name": "post",
+   "kind": "rectangle",
+   "params": {
+    "x0": 0.0,
+    "y0": 0.0,
+    "x1": "r_post",
+    "y1": "0.5*um"
+   }
+  },
+  {
+   "name": "lower_rim",
+   "kind": "point",
+   "params": {
+    "x": "R_disk - 0.293*r_edge",
+    "y": "0.5*um + 0.293*r_edge"
+   }
+  },
+  {
+   "name": "upper_rim",
+   "kind": "point",
+   "params": {
+    "x": "R_disk - 0.293*r_edge",
+    "y": "0.5*um + h_disk - 0.293*r_edge"
+   }
+  }
+ ],
+ "selections": [],
+ "materials": [
+  {
+   "name": "silica",
+   "library": "silica",
+   "properties": {},
+   "dispersion": null,
+   "selection": [
+    "disk",
+    "post"
+   ]
+  }
+ ],
+ "physics": [
+  {
+   "name": "film",
+   "type": "superfluid_film_axisymmetric",
+   "settings": {
+    "temperature": 0.5,
+    "mean_thickness": "d_film"
+   },
+   "features": [
+    {
+     "name": "coating",
+     "type": "film",
+     "selection": [
+      "disk"
+     ],
+     "params": {},
+     "enabled": true
+    },
+    {
+     "name": "vortex",
+     "type": "vortex",
+     "selection": [],
+     "params": {
+      "positions": [
+       [
+        "r_start",
+        "0.5*um + h_disk"
+       ]
+      ]
+     },
+     "enabled": true
+    },
+    {
+     "name": "list",
+     "type": "vortex_table",
+     "selection": [],
+     "params": {},
+     "enabled": true
+    },
+    {
+     "name": "traps",
+     "type": "trap_table",
+     "selection": [],
+     "params": {},
+     "enabled": true
+    },
+    {
+     "name": "energy",
+     "type": "vortex_energy_curve",
+     "selection": [],
+     "params": {},
+     "enabled": true
+    },
+    {
+     "name": "motion",
+     "type": "vortex_motion",
+     "selection": [],
+     "params": {
+      "friction": "friction",
+      "duration": "t_end",
+      "samples": 120
+     },
+     "enabled": true
+    }
+   ],
+   "every": 1
+  }
+ ],
+ "couplings": [],
+ "meshes": [
+  {
+   "name": "triangles",
+   "kind": "triangles",
+   "mode": "nonuniform",
+   "dx": "40*nm",
+   "max_ratio": 1.3,
+   "refinements": [
+    {
+     "object": "lower_rim",
+     "dx": "h_rim"
+    },
+    {
+     "object": "upper_rim",
+     "dx": "h_rim"
+    }
+   ]
+  }
+ ],
+ "solver_defaults": {
+  "backend": "cpu"
+ },
+ "study": {
+  "type": "stationary",
+  "settings": {},
+  "stored_fields": [
+   "film.film_thickness"
+  ],
+  "sweep": null
+ },
+ "derived_values": [
+  {
+   "name": "held",
+   "expression": "pinned",
+   "selection": [],
+   "operation": "last",
+   "source": "film.motion"
+  },
+  {
+   "name": "depth_over_kt",
+   "expression": "depth_over_kt",
+   "selection": [],
+   "operation": "max",
+   "source": "film.traps"
+  }
+ ],
+ "analytic_curves": []
+}

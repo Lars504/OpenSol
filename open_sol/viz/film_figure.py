@@ -879,11 +879,11 @@ def _draw_flow(scene):
         ring = np.column_stack([middle[0] + reach * np.cos(around), middle[1] + reach * np.sin(around),
                                 np.full(len(around), height)])
         _arrow(axes, camera.project(ring)[:, :2] / scale)
-    if scene.kind != 'outline':
-        _vortices_on_wave(axes, camera, scale, scene, scene.thickness, lift)
+    _vortices_on_wave(axes, camera, scale, scene, scene.thickness, lift)
     _bar(sheet, scene, 'speed', cmap, limits, 'speed of\nthe flow\n(m/s)')
     sheet.captions.append(f'Film thickness drawn x {_times(lift)}. Arrows: sense of the flow'
-                          + (' around the axis.' if scene.kind == 'outline' else '. Vortices on the far side are not marked.'))
+                          + (' around the axis.' if scene.kind == 'outline' else '.')
+                          + (' Vortices on the far side are not marked.' if scene.vortices or scene.kind != 'outline' else ''))
     _notes(sheet, scene, ('vibrates', 'masses', 'velocity', 'moments'))
     return sheet
 
@@ -931,8 +931,12 @@ def _vortices_on_wave(axes, camera, scale, scene, height, lift):
     for vortex in scene.vortices:
         if not np.isfinite(vortex.position).all():
             continue
-        sign, node = 1 if vortex.quanta > 0 else -1, cKDTree(scene.positions).query(vortex.position)[1]
-        place = vortex.position + lift * height[node] * scene.normals[node]
+        spot = vortex.position
+        if scene.kind == 'outline':                                             # the film is given at one angle
+            spot = np.array([np.hypot(*spot[:2]), 0.0, spot[2]])
+        sign, node = 1 if vortex.quanta > 0 else -1, cKDTree(scene.positions).query(spot)[1]
+        place = vortex.position + lift * height[node] * (
+            vortex.normal if scene.kind == 'outline' else scene.normals[node])
         around = sign * np.radians(np.linspace(20.0, 290.0, 61))
         up = vortex.normal
         if scene.kind != 'planar' and up @ camera.axes[2] <= 0.0:

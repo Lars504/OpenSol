@@ -126,15 +126,16 @@ AXISYMMETRIC_FILM = PhysicsType(
                 'unless a film_temperature feature is added (evaporation, heat into the solid). Fields are shown on the '
                 'elements beside the outline (velocity along the outline s and around the axis phi); the film_profile '
                 'feature gives them against the distance along the film. With em_fdfd_bor light: vacuum coupling of the '
-                'waves, deformation by light (optomechanics, quantum_noise). Vortices enter as their mean flow around the axis '
-                '(spread_vortices, persistent_current). '
+                'waves, deformation by light (optomechanics, quantum_noise). Vortices act on the waves by their mean flow around '
+                'the axis (vortex, spread_vortices, persistent_current); single ones move over the whole body and are held by its '
+                'rims (vortex_motion, trap_table, vortex_energy_curve). '
                 'A time_dependent study solves the full film with waves of any height, symmetric about the axis; '
                 'mode_nonlinearity gives the frequency shift with the height. Ring slots and holes full of helium are '
                 "drawn and selected in a filled_volume feature, or found by the run (hole_filling 'automatic': they fill and "
                 'empty with the amount of helium); otherwise one that closes by itself is refused with that hint. The '
                 'curvature energy of the liquid on bent walls is included (wall_curvature). Helium that gathers in '
-                'inner corners: corner_helium, also with such flows. Not modelled: single vortices off the '
-                'axis and their motion, large waves of azimuthal order >= 1 in time.',
+                'inner corners: corner_helium, also with such flows. Not modelled: large waves of azimuthal order '
+                '>= 1 in time.',
     summary='A superfluid helium film on a round object such as a disk, toroid or sphere: its thickness, and the '
             'third-sound waves on it by their number of crests around the axis, with frequency and effective mass. Draw the '
             'cross-section on a triangle mesh.',

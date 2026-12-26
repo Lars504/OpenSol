@@ -17,11 +17,12 @@ definition_<topic>.py to every film type."""
 # response into definition_common.DRIVE_FEATURES. A topic imports definition_common, never this module.
 from . import (definition_corners, definition_driven, definition_film_view, definition_filling, definition_light,
                definition_nonlinear, definition_optomechanics, definition_thermal, definition_vortices,
-               definition_vortices_3d)
+               definition_vortices_3d, definition_vortices_outline)
 from .definition_common import AXISYMMETRIC_TYPE_NAME, FILM_TYPE_NAME, SURFACE_TYPE_NAME
 
 TOPICS = (definition_optomechanics, definition_thermal, definition_vortices, definition_nonlinear, definition_filling,
-          definition_corners, definition_film_view, definition_light, definition_vortices_3d, definition_driven)
+          definition_corners, definition_film_view, definition_light, definition_vortices_3d, definition_vortices_outline,
+          definition_driven)
 
 _OWN_FEATURES = {FILM_TYPE_NAME: 'FLAT_FEATURES', AXISYMMETRIC_TYPE_NAME: 'AXISYMMETRIC_FEATURES',
                  SURFACE_TYPE_NAME: 'SURFACE_FEATURES'}

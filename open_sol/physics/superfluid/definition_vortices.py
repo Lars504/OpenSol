@@ -252,7 +252,7 @@ def _vortex_table_result(session, solver, core_radius, feature_spec, options):
     if vortices.has_pins:
         rows, columns = [(*row, state) for row, state in zip(rows, vortices.states())], (*columns, ('state', '1'))
     if vortices.edges is None:                                                                  # an outline
-        return _table(columns, rows)
+        return _table((*columns, *vortices.extra_columns), rows)
     return _table(columns, rows, notes=rim_notes(solver, vortices.edges, vortices.present.positions))
 
 
@@ -480,7 +480,8 @@ def validate(vctx, physics_spec, values) -> list:
                             f'a film has one {MOTION_FEATURE} feature: remove or disable the others'))
     if moving and not moves_vortices(physics_spec):
         issues.append(Issue('error', feature_path(physics_spec, moving[0]),
-                            f"there is no vortex to move: add a '{VORTEX_FEATURE}' or '{CLUSTER_FEATURE}' feature"))
+                            f"there is no vortex to move: add a '{VORTEX_FEATURE}' "
+                            + ('feature' if physics_spec.type == AXISYMMETRIC_TYPE_NAME else f"or '{CLUSTER_FEATURE}' feature")))
     issues += _validate_pinning(vctx, physics_spec, moving)
     for feature in enabled(physics_spec, SPLITTING_FEATURE):
         if physics_spec.type == AXISYMMETRIC_TYPE_NAME and not int(values['azimuthal_order']):
@@ -745,7 +746,7 @@ AXISYMMETRIC_FEATURES = (
                     'net_quanta of all features must add up to 0. The rest of the flow of single vortices, which '
                     'varies around the axis, is '
                     'left out: it does not shift a wave of one azimuthal order in first order, but it mixes orders and '
-                    f'moves the vortices. Use the planar film type for those (its solid is at rest). {_ON_A_SOLID}',
+                    f'moves the vortices. The feature {VORTEX_FEATURE} places single ones, which vortex_motion moves. {_ON_A_SOLID}',
         apply=_apply_spread, validate=_validate_spread, grids=_GRIDS),
 )
 SOLVED_TEXT = ('counter_clockwise_resonance and clockwise_resonance: the numbers of the two waves in the study, as '
@@ -785,16 +786,18 @@ FEATURES = (
                     'it, without friction and waves, edge_distance [m] to the nearest edge. The outer edge is a wall: on a '
                     'coated disk whose film goes on around the rim to a post (radius a) an edge carries a vortex far more '
                     'slowly, by (R^4 / a^2 - r^2) / (R^2 - r^2) at the distance r from the middle of a thin disk of radius '
-                    'R: superfluid_film_3d solves that, a note says so (setting film_ends_at_edge). On an outline: one '
-                    'row per feature, x the (mean) radius, source vortices for a ring of them. '
+                    'R: superfluid_film_3d solves that, a note says so (setting film_ends_at_edge). On an outline: x, y on '
+                    'the drawing, one row per single vortex (velocity_x, velocity_y along the outline, empty on a sharp rim; '
+                    'last columns angle [deg] and velocity_around the axis, > 0 counter-clockwise seen from above) and one per '
+                    'feature of spread vortices (source vortices, x their mean radius). '
                     'After a time-dependent study: where they are at the end. '
                     'With pins a column state: pinned or free.',
         apply=_apply_table, result=_vortex_table_result, grids=_GRIDS),
     FeatureType(
         FLOW_TABLE_FEATURE, 'Flow table', 'monitor', None, params=(_CORE_RADIUS,), result_kind='table',
         summary='Energy, angular momentum and strength of the steady flow of all vortices and currents.',
-        description='One row: kinetic_energy [J] outside cores of core_radius (hollow, no energy of their own; on an outline '
-                    'only the mean flow around the axis), angular_momentum [kg m^2/s], circulation along the outer edges in '
+        description='One row: kinetic_energy [J] outside cores of core_radius (hollow, no energy of their own; '
+                    'spread_vortices: only the mean flow around the axis), angular_momentum [kg m^2/s], circulation along the outer edges in '
                     'm^2/s and in quanta (outline: at the largest radius), largest_speed [m/s] at the mesh points and '
                     'largest_speed_over_third_sound (a run warns above 0.5 and refuses 1; on bent walls a ratio above '
                     '0.5 counts the surface tension, which carries the film over short stretches). A half drawing: of the '
@@ -814,10 +817,13 @@ def moves_vortices(physics_spec) -> bool:
 
 
 def ring_flow_features(vctx, physics_spec) -> list:
-    """Enabled currents and ring vortices of an axisymmetric film that leave a flow in it: not those at one place whose
-    quanta add up to 0."""
+    """Enabled currents and vortices of an axisymmetric film that leave a flow in it: not currents and spread vortices at one
+    place whose quanta add up to 0."""
     placed = {}
-    for feature in enabled(physics_spec, CURRENT_FEATURE, SPREAD_FEATURE):
+    for feature in enabled(physics_spec, VORTEX_FEATURE, CURRENT_FEATURE, SPREAD_FEATURE):
+        if feature.type == VORTEX_FEATURE:
+            placed[feature.name] = [(feature, 1)]
+            continue
         declared = next(entry for entry in AXISYMMETRIC_FEATURES if entry.name == feature.type)
         values = vctx.values(declared.params, feature.params)
         if values is None:                     # reported there

@@ -127,6 +127,14 @@ objects and every registration point are in the header of `solver.py`. Here is o
   are `solved_pairs`.
 - Outlines: vortices alone carry nothing around the axis at a pole (an end of the film on the axis). What a pole carries
   is a vortex there, a `persistent_current` (`RingFlow`).
+- Single vortices on outlines (`vortices_outline`) are two things at once: for the waves a ring in `RingFlow` (their mean
+  flow, all of the first order of a splitting), for energy, speed, traps and motion the whole flow (`vortex_outline.
+  RoundFilm`, no mesh of its own: u = int ds / r along the outline). Traps of an outline come from its curve W(u),
+  never from the searches of `vortex_traps`.
+- D between the knots of a `RoundFilm` must follow its slope (exponential in u): steps of constant D converge in the
+  energy but leave speeds 20 % wrong.
+- A sharp rim is a kink of W: the speed jumps there and a vortex is held by both sides. Never step over it or take a
+  slope on it (`RoundMotion` ends a step on it). Alone it comes to rest there: it has no orbit frequency.
 - A ring of light with 2 M spots has 2 M waves along its trap: rays around a ring take their number from
   `vortex_traps._Waves`, a fixed one (24, 32) samples the bright spots only and reads far too deep a trap.
 - Waves at rest that nearly coincide are any mixture of what the flow tells apart: never read the diagonal of their
@@ -271,15 +279,15 @@ objects and every registration point are in the header of `solver.py`. Here is o
   `feedback_cooling` of film waves, `quantum_noise` in 3D (em_fdfd_3d has no cavity_drive), an optical solve for
   planar films, the pull per photon against the radius as a table from the axisymmetric type.
 - Light that holds vortices: light that changes in time, its own heat (only through a coupled heat physics), light
-  solved again on the dented film, traps of several vortices together, traps on outlines and 3D faces, random paths by
+  solved again on the dented film, traps of several vortices together, traps on 3D faces, random paths by
   heat (the times are rates).
 - Convex edges: corners where three creases meet, walls that change the angle of an edge as they vibrate, 45 degree
   chamfers on 3D meshes of flat facets (`convex_edges`).
-- Vortices: 1D films, single ones off the axis of an outline (only their mean flow), motion, pins and clusters on 3D
-  faces, there also a flow with mirror planes or film temperature; pins on outlines, pairs that appear inside the
-  film, creep by heat, damping of waves by held vortices (`shaking_loss` reports it), sound of a moving vortex
-  (`capture_loss` stands for it at a site), a generator of random sites, the 1 / r^2 tail of a thick disk smaller
-  than the mesh.
+- Vortices: 1D films, motion, pins and clusters on 3D faces, there also a flow with mirror planes or film temperature;
+  on outlines single sites that hold one, `corner_helium` beside single ones, closed rings of film, runs in time;
+  pairs that appear inside the film, creep by heat, damping of waves by held vortices (`shaking_loss` reports it),
+  sound of a moving vortex (`capture_loss` stands for it at a site), a generator of random sites, the 1 / r^2 tail of
+  a thick disk smaller than the mesh.
 - Finite heights: order m >= 1 in time (use the planar type), odd symmetry at a `held_edge` (it acts as a reservoir),
   shifts between two waves (cross-Kerr) or with damping or flow, a dry spot that opens and closes, moving contact
   lines.

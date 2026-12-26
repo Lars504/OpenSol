@@ -157,10 +157,12 @@ def _selftest_cases():
     from .selftests_volume import SUPERFLUID_VOLUME_CASES
     from .selftests_vortices import VORTEX_CASES
     from .selftests_vortices_3d import SURFACE_VORTEX_CASES
+    from .selftests_vortices_outline import OUTLINE_VORTEX_CASES
     return (SUPERFLUID_FILM_CASES + SURFACE_FILM_CASES + THERMAL_FILM_CASES + VORTEX_CASES
             + PINNING_CASES + SUPERFLUID_LIGHT_CASES + NONLINEAR_FILM_CASES + SUPERFLUID_VOLUME_CASES + FILLING_CASES
             + FILLED_CASES + AUTO_FILLING_CASES + CELL_CASES + DOSE_CASES + CORNER_CASES
-            + COUPLED_CORNER_CASES + VIEW_CASES + TRAP_CASES + SURFACE_VORTEX_CASES)
+            + COUPLED_CORNER_CASES + VIEW_CASES + TRAP_CASES + SURFACE_VORTEX_CASES
+            + OUTLINE_VORTEX_CASES)
 
 
 def register(registry):
