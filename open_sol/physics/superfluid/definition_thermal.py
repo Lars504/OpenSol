@@ -297,13 +297,17 @@ FEATURES = (
     FeatureType(
         LOSS_TABLE_FEATURE, 'Loss table', 'monitor', None, result_kind='table',
         summary='Splits the damping of each wave into evaporation, heat into the gas and into the solid, and the rest.',
-        description='Eigenfrequency study, one row per resonance: q_total and the quality factor each channel alone would '
-                    'give the same wave, 1 / q_total = sum of 1 / q; q_evaporation, q_gas_conduction (heat the gas atoms '
+        description='Eigenfrequency study, one row per resonance (resonance_number, frequency [Hz]): q_total and the '
+                    'quality factor each channel alone would give the same wave, 1 / q_total = sum of 1 / q; '
+                    'q_evaporation, q_gas_conduction (heat the gas atoms '
                     'carry), q_substrate, q_film_conduction, on a vibrating solid q_solid (its loss factor), q_other '
                     '(linear damping and all else), inf without loss; '
                     'thermal_share, the part of the energy that sits in the heat capacity; temperature_per_thickness, '
                     'largest temperature change per largest thickness change [K/m]. Frequency response, one row per '
-                    'frequency: mean energies and mean power lost per channel (T0 x entropy produced) at the given drive. '
+                    'frequency: film_energy (flow and surface) and thermal_energy (in the heat capacity), means over '
+                    'time '
+                    '[J], and the mean power lost per channel [W], power_evaporation and so on (T0 x entropy produced), '
+                    'at the given drive. '
                     'Needs a film_temperature feature.',
         apply=_apply_loss_table, result=_loss_table_result, validate=_validate_loss_table, grids=FILM_GRIDS),
 )

@@ -38,9 +38,9 @@ from ..core import host_memory
 from .session import (LIVE_SOLUTION, ScalarNotReported, SelectedSolution, Snapshot, StoredSolution, blank_field,
                       earlier_derived_names, live_snapshot_index, snapshot_solution_names, solution_bytes)
 from .result_views import count_text
-from .solver_hooks import (BiasedSolver, HarmonicFrequencyPlanner, HarmonicSolver, JointModeSolver, ModeSolver,
-                           PrestressSolver, PulsedHarmonicSolver, ReducedWavelengthSolver, SolutionStateSolver, SourceReadingSolver,
-                           SteadyStateStopSolver, WarmStartSolver, hook_names)
+from .solver_hooks import (BiasedSolver, EigenProgressSolver, HarmonicFrequencyPlanner, HarmonicSolver, JointModeSolver,
+                           ModeSolver, PrestressSolver, PulsedHarmonicSolver, ReducedWavelengthSolver,
+                           SolutionStateSolver, SourceReadingSolver, SteadyStateStopSolver, WarmStartSolver, hook_names)
 from ..solvers.reduced_basis import SWEEP_METHODS as WAVELENGTH_SWEEP_METHODS
 
 __all__ = [
@@ -1979,7 +1979,8 @@ def _solve_mode_snapshots(session, mode_physics, recorder, live, emit, control, 
 def _numbered_snapshots(session, names, solve, select, reselect, noun, tick_unit, recorder, live, emit, control,
                         service, final_last=True, solve_phase=None, select_phase=None):
     """solve(name, solver) of every named physics -> its numbered solutions' label texts (cancel checks between
-    solves; measured as run phase solve_phase, each select as select_phase: measured_phase), then per number k one
+    solves, and inside those of an EigenProgressSolver; measured as run phase solve_phase, each
+    select as select_phase: measured_phase), then per number k one
     snapshot labelled '<noun> k: <text>' (several physics: '<name> <text>' joined;
     mirror faces add their parity, '<noun> k [x_lo symmetric]: ...') after select(solver, k) of each physics with a
     k-th solution, the fields of the others NaN (they hold another number); the last final unless final_last is
@@ -1996,11 +1997,25 @@ def _numbered_snapshots(session, names, solve, select, reselect, noun, tick_unit
     for index, (name, solver) in enumerate(solvers.items()):
         if control.checkpoint_cancelled(service):
             return 'cancelled', 0
+        reports = isinstance(solver, EigenProgressSolver)
+        waits = '' if reports else '; stopping waits for this solve'
         emit(_count_progress(runner, index / len(solvers), index, wall_start,
-                             f'Solving the {noun}s of {_physics_text(session, name)}; stopping waits for this solve',
-                             tick_unit))
-        with measured_phase(session, name, solve_phase):
-            texts[name] = solve(name, solver)
+                             f'Solving the {noun}s of {_physics_text(session, name)}{waits}', tick_unit))
+
+        def progress(fraction, text, index=index, physics_text=_physics_text(session, name)):
+            emit(_count_progress(runner, (index + fraction) / len(solvers), index, wall_start,
+                                 f'{physics_text}: {text}', tick_unit))
+            control.checkpoint(service)   # raises Cancelled
+        if reports:
+            solver.report_eigen_progress(progress)
+        try:
+            with measured_phase(session, name, solve_phase):
+                texts[name] = solve(name, solver)
+        except Cancelled:
+            return 'cancelled', 0
+        finally:
+            if reports:
+                solver.report_eigen_progress(None)
         solver_warnings.check()
     count = max((len(entries) for entries in texts.values()), default=0)
     if count == 0:

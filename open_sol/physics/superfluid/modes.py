@@ -61,6 +61,7 @@ scipy inside functions."""
 # the energies are those of helium and solid; a flow v0 adds its part Re(j eta^H N phi^ + j a^H G phi^) / 2 to the
 # total (its other terms, E and W of wall_flow.py, do no work).
 import math
+import time
 import warnings
 from dataclasses import dataclass, field
 
@@ -80,6 +81,10 @@ MOST_RELAXATIONS = 8           # so many are locked one by one with m > 1
 FEW_RESTARTS = 20              # of a search with m > 1: more mean a cluster of relaxations
 MULTIPLET_TOLERANCE = 1e-3     # relative distance of the first mode left out to the last kept: a cut multiplet
 MAX_COMPLETENESS_ROUNDS = 60
+# operator applications of a search and its completeness rounds per basis vector, by the number of fields, for estimates
+# and progress (seen: 5 to 10; 5 to 40, most where waves far above the target are asked for)
+APPLICATIONS_PER_BASIS = {2: 8.0, 3: 18.0}
+REPORT_SECONDS = 0.5           # between two reports of a search
 ZERO_LEVEL = 1e-12             # mean of e0 (header) against its absolute mean: below, none
 
 
@@ -149,9 +154,29 @@ class FilmModes:
         return np.array([mode.frequency for mode in self.modes])
 
 
-def solve_film_modes(film, target_frequency, n_modes=6, *, eigen_solver=None) -> FilmModes:
+class SearchReport:
+    """Progress of the mode searches of one eigen solve: callback(fraction, text), which may raise to stop the solve;
+    searches: how many calls of solve_film_modes are to come."""
+
+    def __init__(self, callback, searches=1):
+        self.callback, self.searches = callback, max(int(searches), 1)
+        self.done, self.what, self._last = -1, '', -math.inf
+
+    def start(self, what) -> None:
+        self.done, self.what, self._last = self.done + 1, what, -math.inf
+
+    def at(self, share, text, always=False) -> None:
+        """share: done of the present search, 0 to 1."""
+        now = time.perf_counter()
+        if always or now - self._last >= REPORT_SECONDS:
+            self._last = now
+            self.callback(min((self.done + share) / self.searches, 0.99), f'{self.what}: {text}')
+
+
+def solve_film_modes(film, target_frequency, n_modes=6, *, eigen_solver=None, report=None, what='waves') -> FilmModes:
     """FilmModes: the n_modes modes of a LinearFilm nearest target_frequency [Hz] >= 0 (0: the lowest ones; > 0 needed with
-    damping or a reservoir). eigen_solver: an ArpackShiftInvertSolver runtime (None: a host one)."""
+    damping or a reservoir). eigen_solver: an ArpackShiftInvertSolver runtime (None: a host one); report: a
+    SearchReport, what: the name of this search in it."""
     from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
     from ...solvers.cudss_factor import release_factor
     target_frequency, n_modes = float(target_frequency), int(n_modes)
@@ -160,7 +185,10 @@ def solve_film_modes(film, target_frequency, n_modes=6, *, eigen_solver=None) ->
                          f'{n_modes!r}')
     system = film.system
     eigen_solver = ArpackShiftInvertSolver() if eigen_solver is None else eigen_solver
-    search = _Search(system, 2.0 * math.pi * target_frequency * (1.0 + SHIFT_OFFSET), n_modes, eigen_solver)
+    if report is not None:
+        report.start(what)
+        report.at(0.0, f'factorisation of {system.size:,} unknowns')
+    search = _Search(system, 2.0 * math.pi * target_frequency * (1.0 + SHIFT_OFFSET), n_modes, eigen_solver, report)
     before = eigen_solver.operator_applications
     try:
         omegas, vectors, cut, converged = search.run()
@@ -186,9 +214,10 @@ def solve_film_modes(film, target_frequency, n_modes=6, *, eigen_solver=None) ->
 class _Search:
     """The Krylov side of solve_film_modes: factor, projected operator, span, reduction (module header)."""
 
-    def __init__(self, system, sigma, n_modes, eigen_solver):
+    def __init__(self, system, sigma, n_modes, eigen_solver, report=None):
         self.system, self.sigma, self.n_modes, self.eigen_solver = system, sigma, n_modes, eigen_solver
-        self.label = system.film.name
+        self.label, self.report = system.film.name, report
+        self.applications, self.stage = 0, f'looking for {n_modes}'
         self.random = np.random.default_rng(0)
         more = len(system.slices) > 2          # header "Further fields"
         self.positive, self.floor = (FIELD_FRACTION, ZERO_FRACTION * sigma) if more else (POSITIVE_FRACTION, 0.0)
@@ -290,6 +319,9 @@ class _Search:
 
     def apply(self, vector, mirror=None) -> np.ndarray:
         """T_Q vector; mirror (m of the header): S vector."""
+        self.applications += 1
+        if self.report is not None:
+            self.report.at(min(self.applications / self.expected, 0.95), f'{self.stage} ({self.applications} steps)')
         projected = self.project(np.asarray(vector).reshape(-1))
         result = self.project(self.factor.solve_host(self.system.capacity @ projected))
         return result if mirror is None else projected + (mirror + 1.0) * self.sigma * result
@@ -315,11 +347,14 @@ class _Search:
 
     def run(self) -> tuple:
         """(omega (k,), projected vectors (n, k), cut multiplet, complete) of the wanted modes, ascending in Re omega."""
+        from ...solvers.arpack_shift_invert import arnoldi_basis_size
         limit = self.system.size - 2
         if limit < 1:
             raise ValueError(f'{self.label}: too few free dofs for a mode ({self.system.size}); refine the mesh')
         count = min((2 if self.sigma == 0.0 else 1) * self.n_modes + EXTRA_PAIRS, limit)
         mirror = 1.0 if self.more_fields else None
+        self.expected = (APPLICATIONS_PER_BASIS[len(self.system.slices)]
+                         * arnoldi_basis_size(count, self.system.size, getattr(self.eigen_solver, 'subspace_size', 0)))
         while True:
             omega, vectors, converged = self._eigs(count, mirror)
             if int(self._waves(omega).sum()) >= self.n_modes or count == limit or not converged:
@@ -334,6 +369,7 @@ class _Search:
         for _ in range(MAX_COMPLETENESS_ROUNDS):
             omega, modes = self._reduced(span)
             order = self._wanted(omega)
+            self.stage = f'{min(len(order), self.n_modes)} of {self.n_modes} found, looking for any nearer the target'
             reach = np.inf                     # distance from the shift within which every mode must be in the span
             if len(order) >= self.n_modes:
                 last = omega[order[self.n_modes - 1]]

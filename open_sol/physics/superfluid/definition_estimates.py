@@ -27,7 +27,8 @@ from .laws import dispersion_omega
 from .definition_filling import AUTOMATIC, filled_size
 from .definition_vortices import (FEATURES as VORTEX_RESULTS, FLOW_FEATURES, MOTION_FEATURE, PIN_TABLE_FEATURE,
                                   SPLITTING_FEATURE, SURFACE_PIN_FEATURE, flow_sources, moves_vortices)
-from .modes import EXTRA_PAIRS
+from .definition_thermal import SUBSTRATE_FEATURE
+from .modes import APPLICATIONS_PER_BASIS, EXTRA_PAIRS
 from .nonlinear import STEPS_PER_PERIOD, WAVE_ELEMENTS
 from .renderer import STATE_FIELD_NAMES
 
@@ -42,6 +43,8 @@ _STREAM_PASSES = 6               # reads and writes of an assembled block in one
 # matrices of n unknowns by the number of fields: their terms, then K, B and the shifted matrix (rho M, L, A; with a
 # temperature also the capacity, the conductances and 7 rate terms)
 _WAVE_MATRICES = {2: 3 + 2 + 2 + 4, 3: 13 + 8 + 3 + 9}
+_FILLED_NODES = {2: 1.0, 3: 2.0}  # solves on a factor of 3 fields per point against one of as many scalar unknowns
+OWN_FREQUENCY_ITEM = 'waves again with the solid at their own frequencies'
 STATIC_ITEM, WAVE_ASSEMBLY_ITEM = 'static film thickness (assembly)', 'film wave matrices'
 STATIC_FACTOR_ITEM = 'static film thickness (factorisations)'
 _GEOMETRY, _MATRICES = 'film quadrature data (float64)', 'film matrices (CSR, float64)'
@@ -143,6 +146,12 @@ def _flowing(context) -> bool:
 def _ring_flow(context) -> bool:
     """The flow is uniform around an axis: closed form, no stream function, a real pencil."""
     return context.physics_spec.type == AXISYMMETRIC_TYPE_NAME
+
+
+def _warm_solid(context) -> bool:
+    """A solid that warms with the wave: the film matrix depends on the frequency (thermal.own_frequencies)."""
+    return any((feature.params or {}).get('conductivity') is not None
+               for feature in enabled(context.physics_spec, SUBSTRATE_FEATURE))
 
 
 def _flow_solves(context) -> float:
@@ -351,9 +360,17 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
             for feature in enabled(context.physics_spec, COUPLING_FEATURE)))
         parts.append(context.solver_work(
             'eigen', unknowns=float(size.unknowns), nnz=float(size.fields ** 2 * size.entries),
-            value_bytes=16 if _damped(context) else 8,
-            eigenpairs=_pairs(settings_values, context), solves=searches, factorizations=searches, **common,
+            value_bytes=16 if _damped(context) else 8, applications_per_basis=APPLICATIONS_PER_BASIS[size.fields],
+            eigenpairs=_pairs(settings_values, context), solves=searches, factorizations=searches,
+            **{**common, 'solve_scale': scale * (1.0 if size.on_curve else _FILLED_NODES[size.fields])},
             **({} if cudss else {'backend': 'cpu'})))
+        if _warm_solid(context):                 # thermal.own_frequencies
+            solve = te.HostSolve(float(size.unknowns), 2, True, scale=2.0 * scale)
+            items.append(te.TimeItem(
+                OWN_FREQUENCY_ITEM, 'iteration',
+                float(wanted_resonances(study_values(context.spec, context.registry, context.parameters))), 'guess',
+                (te.HostStream(36.0 * _STREAM_PASSES * blocks + 60.0 * quadrature), numpy_calls(300),
+                 te.HostLU(float(size.unknowns), 2, True, scale=scale), (4.0, solve))))
     limit, missing = math.inf, ()
     if study == TIME_DEPENDENT_STUDY:
         band = 4.0 * _BAND_ROWS * FLOAT64_BYTES * size.unknowns if size.on_curve else 0.0          # factor and solves
@@ -505,6 +522,10 @@ def _eigen_method(settings_values, context, size, names) -> SolveMethod:
         'Modes at the same frequency are separated in a small problem; the search goes on until nothing nearer the target '
         'is missing. Kinetic and surface energy of each mode must agree: they give its effective mass.',
         role='eigen', terms=('rayleigh_quotient',), creates=(_VECTORS,))
+    warm = () if not _warm_solid(context) else (MethodStep(
+        'own', 'Solve each wave again at its own frequency',
+        'How far the solid warms depends on the frequency. The matrices are built anew at the frequency of each wave, '
+        'until it no longer changes.', work=(OWN_FREQUENCY_ITEM,)),)
     light = () if not _coupled(context) else (MethodStep(
         'light', 'Weigh each wave with the light on the surface',
         'The solved light is read just outside the coated surface; its strength there times the thickness change of a wave, '
@@ -512,7 +533,7 @@ def _eigen_method(settings_values, context, size, names) -> SolveMethod:
         creates=(_LIGHT,), work=(LIGHT_ITEM,)),)
     return SolveMethod((*_static_steps(size, names, context), *_flow_steps(context), _assemble_step(size),
                         *_temperature_steps(size), search,
-                        factorise, iterate, check, *light),
+                        factorise, iterate, check, *warm, *light),
                        set_up=_set_up(size), **_teaching())
 
 

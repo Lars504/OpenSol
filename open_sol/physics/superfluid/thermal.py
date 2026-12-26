@@ -448,6 +448,10 @@ class FilmHeatModel:
                 groups.append([mode])
         try:
             for group in groups:
+                if solver.search_report is not None:
+                    solver.search_report.at(0.95 + 0.05 * len(refined) / len(modes),
+                                            f'{len(refined)} of {len(modes)} solved again at their own '
+                                            'frequency', always=True)
                 found = self._settled(solver, group)
                 self._mode_heats.update((mode, self.heat) for mode in found)
                 refined += found

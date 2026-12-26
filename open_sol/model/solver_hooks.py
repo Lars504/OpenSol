@@ -51,6 +51,13 @@ class EigenfrequencySolver(Protocol):
 
 
 @runtime_checkable
+class EigenProgressSolver(Protocol):
+    """Optional on an EigenfrequencySolver whose solve can take minutes: progress(fraction, text) is called during
+    solve_eigenfrequencies and raises to cancel it; None: nobody listens."""
+    def report_eigen_progress(self, progress): ...
+
+
+@runtime_checkable
 class MultiShiftEigenSolver(Protocol):
     """Optional on an EigenfrequencySolver (eigenfrequency search 'targets' / 'band'): the union of the n nearest each
     target [Hz], or every resonance in [f_lo, f_hi] [Hz]; both set eigen_solve (frequency order) like the single solve."""

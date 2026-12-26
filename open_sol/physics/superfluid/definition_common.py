@@ -21,6 +21,7 @@ from ...solvers.host_direct import HOST_DIRECT_DOUBLE_BACK_ENDS, factor_label
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
 from . import helium_data
+from .crests import resonance_crests
 from .helium_cell import AREA_SOURCES, CELL_AREA, MEASURED_POINT, HeliumDose, dose_state, gas_deficit
 from .laws import STANDARD_GRAVITY, VanDerWaals, dispersion_wavenumber, pressure_deficit, reservoir_deficit
 from .solver import (ALPHA_ARRAY, FEW_ELEMENTS, FILLINGS, GAS_PRESSURE, HELIUM_DOSE, LOST_ELEMENTS, MEAN_THICKNESS,
@@ -537,14 +538,24 @@ RESONANCE_COLUMNS = (('resonance_number', '1'), ('frequency', 'Hz'), ('frequency
 # and its largest displacement / the motion the masses are for
 SOLID_COLUMNS = (('solid_share', '1'), ('solid_mode', '1'), ('shift_from_solid', 'Hz'), ('solid_displacement', '1'))
 CORNER_COLUMNS = (('corner_share', '1'),)   # only with corner_helium: energy of the helium in inner corners / total
+# behind all others: crests.py, not in 1D; and with a vortex_splitting feature the row of the wave there
+CREST_COLUMNS = (('crests_around', '1'), ('crest_share', '1'), ('node_circles', '1'))
+PAIR_COLUMNS = (('resonance_at_rest', '1'), ('running_sense', '1'), ('solved_splitting', 'Hz'))
+CREST_TEXT = ('crests_around: number of crests around the centre of each film part (azimuthal order), measured from the '
+              'solved shape; in 3D around x, y or z, the one that sorts the waves best; an outline: its azimuthal_order. '
+              'nan where the film is not round about it or less than 95 % of the wave is of one order: crest_share is '
+              'the share of its strongest order. ')
 
 
 def _resonance_table_result(session, solver, point, feature_spec, options):
     solve = solver.eigen_solve
     if solve is None:
         raise ResultNotSolved(f"resonance_table '{feature_spec.name}': not solved yet (run an eigenfrequency study)")
-    rows = []
-    for resonance in solve.resonances:
+    rows, crests = [], resonance_crests(solver)
+    columns = 3 if solver.static_space.kind == 'planar' else 2           # node circles on a plane only
+    record = solver.splitting_record
+    pairs = None if record is None or record.solve is not solve else record.pairs
+    for index, resonance in enumerate(solve.resonances):
         mode = resonance.mode
         reference = 1.0 if point is None else complex(point.value(solver, mode.eta))
         wavelengths = solver.wavelength(resonance.frequency)
@@ -554,13 +565,19 @@ def _resonance_table_result(session, solver, point, feature_spec, options):
                      solver.elements_per_wavelength(resonance.frequency, mode), mode.equipartition_error,
                      mode.residual])
         if solver.wall_motion is not None:                 # joint modes with a vibrating solid (wall_motion.py)
-            index, bare = solver.wall_motion.strongest(mode), solver.solid_modes
+            strongest, bare = solver.wall_motion.strongest(mode), solver.solid_modes
             moved = solver.wall_motion.largest_displacement(mode)
-            rows[-1] += [mode.solid_share, int(bare.numbers[index]),
-                         resonance.frequency - float(bare.frequencies[index]),
+            rows[-1] += [mode.solid_share, int(bare.numbers[strongest]),
+                         resonance.frequency - float(bare.frequencies[strongest]),
                          moved / abs(reference) if reference else math.inf]
         if solver.corner_turn is not None:
             rows[-1].append(solver.corner_share(mode))
+        if crests is not None:
+            order, circles = crests.orders[index], crests.circles[index]
+            rows[-1] += [math.nan if order is None else order, crests.shares[index],
+                         math.nan if circles is None else circles][:columns]
+        if pairs is not None:
+            rows[-1] += pairs.get(resonance.number, (math.nan,) * 3)
     normalisation = ('largest thickness change' if point is None
                      else f"thickness change at the point '{feature_spec.selection[0]}'")
     if point is None and solver.wall_motion is not None:
@@ -570,14 +587,17 @@ def _resonance_table_result(session, solver, point, feature_spec, options):
     if solver.mirror_factor != 1.0:
         normalisation += f'; mass of the whole film, {solver.mirror_factor:g} x the drawn part (mirror planes)'
     units = dict(RESONANCE_COLUMNS + (SOLID_COLUMNS if solver.wall_motion is not None else ())
-                 + (CORNER_COLUMNS if solver.corner_turn is not None else ()))
+                 + (CORNER_COLUMNS if solver.corner_turn is not None else ())
+                 + (CREST_COLUMNS[:columns] if crests is not None else ())
+                 + (PAIR_COLUMNS if pairs is not None else ()))
     if session.spec.dimensions == 1:
         units['effective_mass'] = 'kg/m'       # per metre across
         normalisation += '; zero-point thickness of a strip 1 m across'
     return {'kind': 'table', 'columns': list(units), 'units': list(units.values()), 'rows': rows,
             'normalisation': normalisation,
             'target_frequency': solve.info['target_frequency'], 'selected_resonance': solver.selected_resonance,
-            'azimuthal_order': solver.azimuthal_order, 'warnings': list(solve.info['warnings'])}
+            'azimuthal_order': solver.azimuthal_order, 'crest_axis': '' if crests is None else crests.axis,
+            'warnings': list(solve.info['warnings'])}
 
 
 FILM_COLUMNS = (('part', '1'), ('area', 'm^2'), ('volume', 'm^3'), ('thickness_min', 'm'), ('thickness_mean', 'm'),
@@ -749,7 +769,11 @@ RESULT_FEATURES = (
                             'zero_point_thickness: its zero-point motion); masses are then for the larger of thickness '
                             'change and displacement of the solid under the film (with a point: the thickness change '
                             'there). With corner_helium also '
-                            'corner_share (energy of the helium in inner corners / total).',
+                            'corner_share (energy of the helium in inner corners / total). '
+                            f'{CREST_TEXT}node_circles: circles on which the wave stands still, on one round flat film '
+                            '(else nan). With a vortex_splitting feature also resonance_at_rest (its row there), '
+                            'running_sense (1: the counter-clockwise wave of the pair, -1: the clockwise one) and '
+                            'solved_splitting [Hz] of the pair; nan: no row there.',
                 apply=_apply_resonance_table, result=_resonance_table_result, validate=_validate_eigen_result,
                 grids=FILM_GRIDS),
     FeatureType('film_table', 'Film table', 'monitor', None, result_kind='table',

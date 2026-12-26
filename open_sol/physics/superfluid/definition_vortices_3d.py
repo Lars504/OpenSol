@@ -163,8 +163,8 @@ SURFACE_FEATURES = (
     FeatureType(
         FLOW_TABLE_FEATURE, 'Flow table', 'monitor', None, params=(_CORE_RADIUS,), result_kind='table',
         summary='Energy and angular momentum of the steady flow of all vortices and currents, and how fast it is.',
-        description='One row: kinetic_energy [J] outside cores of core_radius (hollow, no energy of their own), angular momentum '
-                    '[kg m^2/s] about any point (the flow is closed), largest speed at the mesh points and its ratio to the speed '
-                    'of third sound (a run warns above 0.5 and refuses 1).',
+        description='One row: kinetic_energy [J] outside cores of core_radius (hollow, no energy of their own), '
+                    'angular_momentum_x, _y, _z [kg m^2/s] about any point (the flow is closed), largest_speed [m/s] at '
+                    'the mesh points and largest_speed_over_third_sound (a run warns above 0.5 and refuses 1).',
         apply=_apply_table, result=_flow_table_result, grids=_GRIDS),
 )

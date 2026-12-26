@@ -195,7 +195,7 @@ def _model(title, physics_type, geometry, features, mesh, size, settings, count)
         physics=[PhysicsSpec(_PHYSICS, physics_type, settings={
             **_TYPED, 'target_frequency': 0.0, 'wall_curvature': False, **settings}, features=[
             FeatureSpec('coating', 'film', ['disk'], {'alpha_vdw': _ALPHA}), FeatureSpec('bare', 'uncoated_solid', ['post']),
-            *features, *_tables(), FeatureSpec('split', 'vortex_splitting')])],
+            *features, *_tables(), FeatureSpec('split', 'vortex_splitting'), FeatureSpec('waves', 'resonance_table')])],
         meshes=[mesh], solver_defaults=cpu_defaults(), study=StudySpec(EIGENFREQUENCY_STUDY, {'n_resonances': count}))
 
 
@@ -232,6 +232,10 @@ def _check_disk(results_by_name):
     checks.add_relative('angular_momentum', _cell(solid, 'flow', 'angular_momentum_z'),
                         _cell(outline, 'flow', 'angular_momentum'), 1e-3)
     checks.add_relative('edge_distance', _cell(solid, 'list', 'edge_distance'), math.hypot(0.5 * _DISK - _POST, _HEIGHT), 1e-2)
+    waves = solid.result(_PHYSICS, 'waves')
+    place = waves['columns'].index('crests_around')
+    checks.add('crests', waves['crest_axis'] == 'z' and [row[place] for row in waves['rows']] == [1, 1, 0]
+               and _cell(solid, 'split', 'crests_around') == 1, [row[place:] for row in waves['rows']])
     # over the side and the underside the way around the vortex on top becomes the way around the post
     rows = solid.result(_PHYSICS, 'list')['rows']
     checks.add('edge_line', len(rows) == 2 and rows[1][0] == 'edge' and rows[1][5] == 1, [row[0] for row in rows])
@@ -281,7 +285,7 @@ SURFACE_VORTEX_CASES = (
     SelfTestCase(
         'superfluid_film_3d_vortices', 'Superfluid film (3D): a vortex on a disk on a post',
         'A vortex halfway out on top splits the lowest waves as the same vortex spread over a ring in the axisymmetric type; '
-        'angular momentum, tables and picture.',
+        'angular momentum, tables, crests around and picture.',
         _disk_specs, _check_disk),
     SelfTestCase(
         'superfluid_film_3d_vortex_refusals', 'Superfluid film (3D): refused flows',

@@ -153,8 +153,10 @@ def _check_flow(results_by_name):
 
 # ---- superfluid_film_vortex_splitting: m = 1 waves; four quanta make the splitting large against that of the mesh
 _ZERO, _J1 = 1.8411837813, 0.5818652242
+_BETWEEN = 75.6e3              # nearer to 38.8 kHz for the wave with the flow, to 112.4 kHz for the one against it
 _STRENGTH = 4
-_CROWD = ((12, 13.878843), (5, 13.987189), (8, 14.115519))        # orders of three pairs within 2 %, zeros of J_m'
+# orders of three pairs within 2 %, zeros of J_m', circles where they stand still
+_CROWD = ((12, 13.878843, 0), (5, 13.987189, 2), (8, 14.115519, 1))
 # a film that warms the solid under it: its operator follows the frequency, 38.8 kHz for the wave
 _OFF_TARGET = 20e3
 _WARM = (('film_temperature', [], {'entropy': 50.0, 'specific_heat': 100.0}),
@@ -252,7 +254,8 @@ def _splitting_specs():
     return {'none': disk([], 3), 'edge': _edge_spec(), 'two': disk(two), 'crowd': disk(two, 6, crowd, 10.0),
             'outline': outline(_splitting_features([
                 FeatureSpec('middle', 'persistent_current', [], {'quantum_number': _STRENGTH}),
-                FeatureSpec('halfway', 'spread_vortices', [], {'net_quanta': _STRENGTH, 'inner_radius': _PLACE})])),
+                FeatureSpec('halfway', 'spread_vortices', [], {'net_quanta': _STRENGTH, 'inner_radius': _PLACE})]),
+                target_frequency=_BETWEEN),
             'twins': _twin_disks(), 'warm': warm(_STRENGTH), 'warm_back': warm(-_STRENGTH)}
 
 
@@ -270,16 +273,33 @@ def _lowest_pair(results) -> dict:
 
 def _check_crowd(checks, results) -> None:
     """Three pairs of order 5 to 12 within 2 %, each against its own Bessel integral."""
+    from .crests import mode_crests
     from .vortices import disk_splitting
     pairs = _all_pairs(results)
     checks.add('crowd_pairs', len(pairs) == len(_CROWD), len(pairs))
-    for (order, zero), rows in zip(_CROWD, pairs):
+    table = results.result(_PHYSICS, 'resonances')
+    waves = [dict(zip(table['columns'], row)) for row in table['rows']]
+    for (order, zero, circles), rows in zip(_CROWD, pairs):
         expected = -sum(disk_splitting(order, zero / _RADIUS, _RADIUS, place, _STRENGTH, _FRACTION)
                         for place in (0.0, _PLACE))
         for name in ('first_order_splitting', 'solved_splitting'):
             value = rows['total', 0][name]
             checks.add_relative(f'crowd_{order}_{name}', math.nan if value is None else value, expected, 5e-3)
-        _check_numbers(checks, f'crowd_{order}_numbers', results, rows['total', 0])
+        total = rows['total', 0]
+        _check_numbers(checks, f'crowd_{order}_numbers', results, total)
+        own = [wave for wave in waves if wave['resonance_at_rest'] == total['resonance_at_rest']]
+        found = [(wave['crests_around'], wave['node_circles'], wave['solved_splitting'] == total['solved_splitting'],
+                  total[{1: 'counter_clockwise_resonance', -1: 'clockwise_resonance'}[wave['running_sense']]]
+                  == wave['resonance_number']) for wave in own]
+        checks.add(f'crowd_{order}_crests', 
+                   total['crests_around'] == order and found == [(order, circles, True, True)] * 2,
+                   [total['crests_around'], found])
+    # half of the wave with two crests, half with three: no number
+    solver = results.session.physics[_PHYSICS]
+    x, y = (solver.static_space.dof_points - _MIDDLE).T / _RADIUS
+    mixed = mode_crests(solver, ((x ** 2 - y ** 2) / math.sqrt(1.0 / 6.0)
+                                 + (x ** 3 - 3.0 * x * y ** 2) / math.sqrt(1.0 / 8.0))[:, None])
+    checks.add('mixed_crests', mixed.orders == (None,) and abs(mixed.shares[0] - 0.5) < 0.02, mixed.shares)
 
 
 def _check_numbers(checks, name, results, row) -> None:
@@ -329,6 +349,9 @@ def _check_mixed_rings(checks) -> None:
     found = FilmVortices._far_partners(np.array([1.0, 1.05, 2.0, 2.01, 3.0]), coupling, 0.1,
                                        np.array([False, False, True, True, False]), np.arange(5))
     checks.add('far_partners', found == [(0, 1)], found)
+    found = FilmVortices._far_partners(np.array([1.0, 1.05, 2.0, 2.01, 3.0]), coupling, 0.1, np.zeros(5, dtype=bool),
+                                       np.array([0]))
+    checks.add('far_partner_not_asked_for', not found, found)
 
 
 def _check_twins(checks, results) -> None:
@@ -346,6 +369,25 @@ def _check_twins(checks, results) -> None:
               waves[row['counter_clockwise_resonance'] - 1].frequency - row['frequency_at_rest'] for row in rows]
     checks.add_error('twins_numbers', float(np.max([abs(shift - 0.5 * (row['solved_splitting'] or math.nan))
                                                     for shift, row in zip(shifts, rows)])), 20.0, found=shifts)
+
+
+def _check_progress(checks, solver) -> None:
+    """A resonance solve tells how far it is, and an error raised there (a cancelled study) stops it."""
+    told = []
+
+    def listen(fraction, text):
+        told.append((fraction, text))
+        if len(told) == 3:
+            raise InterruptedError
+    solver.report_eigen_progress(listen)
+    try:
+        solver.solve_eigenfrequencies(1)
+        stopped = False
+    except InterruptedError:
+        stopped = True
+    finally:
+        solver.report_eigen_progress(None)
+    checks.add('progress', stopped and 0.0 <= told[0][0] <= told[-1][0] < 1.0 and 'unknowns' in told[0][1], told)
 
 
 def _check_quiet(checks, solver) -> None:
@@ -391,6 +433,7 @@ def _check_splitting(results_by_name):
     _check_mixed_rings(checks)
     _check_twins(checks, results_by_name['twins'])
     _check_quiet(checks, results_by_name['outline'].session.physics[_PHYSICS])
+    _check_progress(checks, results_by_name['twins'].session.physics[_PHYSICS])
     # the partner wave is solved like the first one: which of the two the study asked for makes no difference
     there, back = (_lowest_pair(results_by_name[name])['total', 0]['solved_splitting']
                    for name in ('warm', 'warm_back'))
@@ -517,7 +560,8 @@ VORTEX_CASES = (
         'their sum against the solve with flow; three pairs of order 5 to 12 within 2 %, each against its own '
         'integral; two equal disks, a flow on one, whose waves at rest are on both; a film that warms its solid: the '
         'same splitting whichever wave the study solves; no splitting beyond that of the mesh without vortices; the '
-        'flow on a disk whose thin edge carries no long waves; partners that an uneven film holds apart.',
+        'flow on a disk whose thin edge carries no long waves; partners that an uneven film holds apart; crests around, '
+        'and how the two tables name each other; progress of a solve and its stop.',
         _splitting_specs, _check_splitting),
     SelfTestCase(
         'superfluid_film_vortex_pair', 'Superfluid film: a pair of opposite vortices in motion',

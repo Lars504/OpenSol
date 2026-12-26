@@ -283,8 +283,10 @@ AXISYMMETRIC_FEATURES = SURFACE_FEATURES = (
         HOLE_TABLE_FEATURE, 'Hole table', 'monitor', None, result_kind='table',
         summary='The holes that fill and empty by themselves: which are full, and at which film thickness they change.',
         description="One row per hole of hole_filling 'automatic' and per filled_volume: name of the shape, centre, radius 2 A / P, "
-                    'area A and rim length P of the mouth that empties first, number of mouths, volume, full (1 or 0), '
-                    'both_states (1: the other state is stable at this amount of helium too), fills_above and empties_below (film '
+                    'area A and perimeter P (length of the rim) of the mouth that empties first, number of mouths, '
+                    'volume, '
+                    'full (1 or 0), both_states (1: the other state is stable at this amount of helium too), '
+                    'fills_above and empties_below (film '
                     'thickness on flat faces at the limits of a long hole with this wall, or, with inner corners, of the largest '
                     'round hole in it, and this mouth; the solve decides, a hole shorter than about three radii fills later; '
                     'nan: no film on the wall; elements of half the radius find them to 0.5 % in 3D), flat_film (such a film now) and '

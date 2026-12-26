@@ -5,6 +5,7 @@ separate volume, refusals; plus the two templates."""
 # f = 3 alpha / d^4, r = rho_s / rho; m_eff = rho int |eta|^2 dA / (r d k^2) for a largest |eta| of 1. The liquid is typed
 # (helium_properties 'typed') and the coefficient given in the film feature, so no table and no float32 enters.
 import math
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -363,6 +364,7 @@ def _check_static_parts(results_by_name):
     from .laws import VanDerWaals
     from .linear import film_about
     from .modes import solve_film_modes
+    from .solver import SuperfluidFilmBase
     from .space_curve import line_film_space
     from .static_profile import solve_static_profile
     checks = SubChecks()
@@ -395,6 +397,8 @@ def _check_static_parts(results_by_name):
     ends = step.thickness[np.array([0, 40])]             # the nodes come first in dof_entities
     checks.add_relative('step_volume', step.volume.sum(), _THICKNESS * 4e-6, 1e-9)
     checks.add_relative('step_ratio', ends[0] / ends[1], 2.0 ** (1.0 / 3.0), 1e-6)
+    beside = SuperfluidFilmBase._at_steps(SimpleNamespace(static_space=joined), law.alpha[:, 0])     # for its warning
+    checks.add('elements_at_step', np.flatnonzero(beside).tolist() == [19, 20], np.flatnonzero(beside).tolist())
 
     def film_on(cells):
         small = line_film_space(np.linspace(0.0, 1e-6, cells + 1))
