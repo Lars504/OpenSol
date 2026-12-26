@@ -16,37 +16,37 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/laser/: lines 456-463
 - open_sol/materials/: lines 465-533
 - open_sol/mesh_study/: lines 535-545
-- open_sol/model/: lines 547-686
-- open_sol/photonic_circuit/: lines 688-707
-- open_sol/photonic_link/: lines 709-723
-- open_sol/physics/: lines 725-729
-- open_sol/physics/acoustics/: lines 731-784
-- open_sol/physics/ale/: lines 786-792
-- open_sol/physics/em/: lines 794-937
-- open_sol/physics/em/solvers/: lines 939-963
-- open_sol/physics/em3d/: lines 965-1059
-- open_sol/physics/eme/: lines 1061-1082
-- open_sol/physics/fluid/: lines 1084-1115
-- open_sol/physics/heat/: lines 1117-1160
-- open_sol/physics/magnetic/: lines 1162-1327
-- open_sol/physics/mechanics/: lines 1329-1602
-- open_sol/physics/membrane/: lines 1604-1630
-- open_sol/physics/migration/: lines 1632-1640
-- open_sol/physics/moisture/: lines 1642-1650
-- open_sol/physics/nlfd/: lines 1652-1685
-- open_sol/physics/particles/: lines 1687-1695
-- open_sol/physics/pde/: lines 1697-1709
-- open_sol/physics/potential/: lines 1711-1803
-- open_sol/physics/semiconductor/: lines 1805-1877
-- open_sol/physics/species/: lines 1879-1888
-- open_sol/physics/superfluid/: lines 1890-1973
-- open_sol/quantum/: lines 1975-1989
-- open_sol/quantum_well/: lines 1991-1998
-- open_sol/rcwa/: lines 2000-2009
-- open_sol/solvers/: lines 2011-2033
-- open_sol/thin_film/: lines 2035-2041
-- open_sol/viz/: lines 2043-2061
-- open_sol/web/: lines 2063-2100
+- open_sol/model/: lines 547-688
+- open_sol/photonic_circuit/: lines 690-709
+- open_sol/photonic_link/: lines 711-725
+- open_sol/physics/: lines 727-731
+- open_sol/physics/acoustics/: lines 733-786
+- open_sol/physics/ale/: lines 788-794
+- open_sol/physics/em/: lines 796-939
+- open_sol/physics/em/solvers/: lines 941-965
+- open_sol/physics/em3d/: lines 967-1061
+- open_sol/physics/eme/: lines 1063-1084
+- open_sol/physics/fluid/: lines 1086-1117
+- open_sol/physics/heat/: lines 1119-1162
+- open_sol/physics/magnetic/: lines 1164-1329
+- open_sol/physics/mechanics/: lines 1331-1604
+- open_sol/physics/membrane/: lines 1606-1632
+- open_sol/physics/migration/: lines 1634-1642
+- open_sol/physics/moisture/: lines 1644-1652
+- open_sol/physics/nlfd/: lines 1654-1687
+- open_sol/physics/particles/: lines 1689-1697
+- open_sol/physics/pde/: lines 1699-1711
+- open_sol/physics/potential/: lines 1713-1805
+- open_sol/physics/semiconductor/: lines 1807-1879
+- open_sol/physics/species/: lines 1881-1890
+- open_sol/physics/superfluid/: lines 1892-1975
+- open_sol/quantum/: lines 1977-1991
+- open_sol/quantum_well/: lines 1993-2000
+- open_sol/rcwa/: lines 2002-2011
+- open_sol/solvers/: lines 2013-2035
+- open_sol/thin_film/: lines 2037-2043
+- open_sol/viz/: lines 2045-2063
+- open_sol/web/: lines 2065-2102
 
 ## open_sol/
 
@@ -599,6 +599,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `polygon_spacing.py`: Exact widths, gaps and distances of plane regions given as boundary loops (host numpy, scipy inside a function): where a region, or the space around it, is narrower than a length (`facing_spots`), where two regions come closer to each ...
 - `process_stack.py`: Reusable process stacks: what a fabrication process makes of the layers of a chip layout (material, height, thickness, sidewall angle per layer, films without a mask, etched regions), and the 3D model of an in-memory model.fab_layout ...
 - `quantum_seam.py`: Plain-number records of solved optical and mechanical modes and the calls that turn them into quantum figures of merit through open_sol.quantum (the only module of the package that calls it).
+- `resonance_window.py`: A frequency window around a resonance of the model (study settings frequency_range 'resonance' of frequency_response and quantum_noise): the shared Params and their checks, the range from the resonance found, the same vibration followed ...
 - `result_views.py`: Data side of the result views both GUIs share (Qt gui.results*, browser web.results_api): sorted curve xy dicts, the Sweep tab's plots (labels and xy per analytic.sweep_quantities entry) and the Derived values / Derived curves texts and ...
 - `sampling.py`: Random parameter sets and their statistics on plain numbers (numpy and the standard library, no scipy): marginal distributions, plain random and Latin hypercube samples with correlations, summary statistics, the Wilson interval of a yield ...
 - `scene_3d.py`: 3D preview scene of a 3D model (view_3d C; numpy only, GUI-thread safe): surface faces of every domain object in its material's paint order and of the sheets, point / line glyphs and highlights; drawn by viz.scene_figure (no model import ...
@@ -636,6 +637,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_progress.py`: CPU self-tests of run progress across a pause: study.run_clock leaves out the time a thread waits paused in RunControl.checkpoint (also when cancelled while paused), a paused transient run's Progress wall times and rates count running time ...
 - `selftests_quantum_noise.py`: Self-tests of the quantum_noise study (model.study_quantum_noise): without quantum features it reproduces an optomechanics run (same g0 table, same snapshots) and adds the analysis frequencies and the 'quantum' summary; validation refuses ...
 - `selftests_rcwa.py`: Self-test cases of the RCWA package (rcwa_*, CPU, no model run): each runs the matching rcwa.selftests check with its SubChecks.add (the checks live in rcwa, which imports no model outside its selftests module).
+- `selftests_resonance_window.py`: Self-test of model.resonance_window without a run: sine shapes of a string as the resonances of two sweep values.
 - `selftests_run_compare.py`: CPU self-test of the Compare runs rules (app_state.run_compare, the browser's Compare runs view) on synthetic runs: the model diff lists exactly the settings that differ, cost ratios and bars, derived differences, curves keep a run's ...
 - `selftests_sampling.py`: Self-tests of the parameter study (StudySpec.parameter_study): CPU checks of its parts without a model run (samples, distributions, statistics, yield interval, sensitivity, parameter sets and refusals, report, text tables) and a 1D heat ...
 - `selftests_sensor.py`: Self-test of the sensor figures of merit (core.sensor_noise, model.definition_sensor): the transfer-function integrals of tabulated and shaped noise against closed forms, the refusals and references of both features
