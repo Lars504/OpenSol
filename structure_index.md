@@ -22,32 +22,32 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/: lines 731-735
 - open_sol/physics/acoustics/: lines 737-790
 - open_sol/physics/ale/: lines 792-798
-- open_sol/physics/em/: lines 800-945
-- open_sol/physics/em/solvers/: lines 947-971
-- open_sol/physics/em3d/: lines 973-1069
-- open_sol/physics/eme/: lines 1071-1092
-- open_sol/physics/fluid/: lines 1094-1125
-- open_sol/physics/heat/: lines 1127-1170
-- open_sol/physics/magnetic/: lines 1172-1337
-- open_sol/physics/mechanics/: lines 1339-1613
-- open_sol/physics/membrane/: lines 1615-1641
-- open_sol/physics/migration/: lines 1643-1651
-- open_sol/physics/moisture/: lines 1653-1661
-- open_sol/physics/nlfd/: lines 1663-1696
-- open_sol/physics/particles/: lines 1698-1706
-- open_sol/physics/pde/: lines 1708-1720
-- open_sol/physics/potential/: lines 1722-1814
-- open_sol/physics/semiconductor/: lines 1816-1888
-- open_sol/physics/species/: lines 1890-1899
-- open_sol/physics/superfluid/: lines 1901-1997
-- open_sol/plane_wave/: lines 1999-2005
-- open_sol/quantum/: lines 2007-2021
-- open_sol/quantum_well/: lines 2023-2030
-- open_sol/rcwa/: lines 2032-2041
-- open_sol/solvers/: lines 2043-2067
-- open_sol/thin_film/: lines 2069-2075
-- open_sol/viz/: lines 2077-2095
-- open_sol/web/: lines 2097-2134
+- open_sol/physics/em/: lines 800-946
+- open_sol/physics/em/solvers/: lines 948-972
+- open_sol/physics/em3d/: lines 974-1070
+- open_sol/physics/eme/: lines 1072-1093
+- open_sol/physics/fluid/: lines 1095-1126
+- open_sol/physics/heat/: lines 1128-1171
+- open_sol/physics/magnetic/: lines 1173-1338
+- open_sol/physics/mechanics/: lines 1340-1614
+- open_sol/physics/membrane/: lines 1616-1642
+- open_sol/physics/migration/: lines 1644-1652
+- open_sol/physics/moisture/: lines 1654-1662
+- open_sol/physics/nlfd/: lines 1664-1697
+- open_sol/physics/particles/: lines 1699-1707
+- open_sol/physics/pde/: lines 1709-1721
+- open_sol/physics/potential/: lines 1723-1815
+- open_sol/physics/semiconductor/: lines 1817-1889
+- open_sol/physics/species/: lines 1891-1900
+- open_sol/physics/superfluid/: lines 1902-1998
+- open_sol/plane_wave/: lines 2000-2006
+- open_sol/quantum/: lines 2008-2022
+- open_sol/quantum_well/: lines 2024-2031
+- open_sol/rcwa/: lines 2033-2042
+- open_sol/solvers/: lines 2044-2068
+- open_sol/thin_film/: lines 2070-2076
+- open_sol/viz/: lines 2078-2096
+- open_sol/web/: lines 2098-2135
 
 ## open_sol/
 
@@ -830,6 +830,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_modes.py`: Model definition of 'em_modes' (full-vector cross-section modes: settings, material vocabulary, mode table / dispersion features) on definition_common, with its templates and self-tests; definition.register calls register.
 - `definition_nonlinear.py`: C5 model features of the FDTD types em_fdtd_ez / _hz: 'nonlinear_medium' (chi2 with poling, Kerr, two-photon absorption and TPA free carriers; solvers/fdtd_nonlinear) and 'gain_medium' (four-level gain; solvers/fdtd_gain) on the selected ...
 - `definition_phase_change.py`: C5 model feature 'phase_change_medium' of the in-plane EM types (em_fdtd_* / em_fdfd_*): a crystallinity state (physics/em/phase_change.py) whose mixed amorphous / crystalline permittivity replaces eps / sigma_e on the selected cells, ...
+- `definition_polar.py`: Model rules of the em_fdfd_ez / em_fdfd_hz types on a polar (r, phi) domain: the faces, the azimuthal order, and the features, materials, couplings and studies that are right on (r, phi) cells (every other one is refused by name).
 - `definition_quantum_em.py`: Quantum-facing features of the EM types, one block per feature: 'loss_budget' (decay-rate budget of each optical resonance: absorption, ports, radiation; em_fdfd_ez / _hz on tensor grids, em_fdfd_bor, em_modes rings), 'stored_photons' ...
 - `definition_resonance.py`: EM resonance_monitor (A6) over the shared row of model.definition_resonance: the ResonanceProbe declarations of the FDTD EM types (em_fdtd_ez / _hz here, em_fdtd_3d through em_resonance_probe), the EM source pulse ends, and register() for ...
 - `definition_sparameters.py`: Model feature 'sparameters' of the mode-port EM types (em_fdfd_ez / _hz, em_fdtd_ez / _hz, em_fdfd_bor, em_fdtd_bor): the S-matrix column of the one mode_source over the named mode_monitor ports, or (the 2D Cartesian types, no source_port) ...
@@ -924,7 +925,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_optical_trap.py`: Self-tests of the optical-trap forces: CPU checks of physics/em/optical_trap (plane-wave radiation pressure vs the Mie series, the beam's multipole expansion vs its direct angular-spectrum sum, a Rayleigh sphere's gradient force, the ...
 - `selftests_optimization.py`: Self-tests of the optimization study (C7): the design-density chain rule against finite differences (CPU) and a small em_fdfd_ez waveguide-gap design that must raise its transmission objective (model run); the waveguide_bend_optimization ...
 - `selftests_phase_change.py`: C5 phase-change self-tests: the crystallisation kinetics and mixing on the CPU (isothermal JMAK, melting, linear quench against the rate integral, Lorentz-Lorenz mixing), and an isothermal em_fdtd_hz anneal driven by transient heat through ...
-- `selftests_polar.py`: CPU self-tests of the 2D FDFD on polar (r, phi) Domains (scripted FDFDPhysics on the cpu backend): PEC disk cavity and dielectric whispering-gallery resonances vs Bessel / Hankel closed forms, a ring of phased line currents in a C_4 sector ...
+- `selftests_polar.py`: CPU self-tests of the 2D FDFD on polar (r, phi) Domains (scripted FDFDPhysics on the cpu backend, one case also as a model file): PEC disk cavity and dielectric whispering-gallery resonances vs Bessel / Hankel closed forms, a ring of ...
 - `selftests_port_sweep.py`: Self-tests of the 2D port sweeps (sparameters feature without a source_port): em_fdfd_ez / _hz in a frequency_domain or stationary study, em_fdtd_ez / _hz in the port_sweep study
 - `selftests_precision.py`: Self-test of the double-precision 2D FDTD stepper (explicit_kernels precision 'double'): the phase drift of a lossless pec cavity mode over a 5 ps ring-down against the exact discrete Yee frequency.
 - `selftests_quantum.py`: Model-run self-tests of the quantum-facing EM features against closed forms: loss_budget on em_fdfd_ez / _hz (uniformly lossy closed cavity: all absorption; leaky Fabry-Perot slab: radiation, two plane-wave ports, uniform loss tangent), ...
