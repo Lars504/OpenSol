@@ -140,6 +140,19 @@ class PointLocator:
         index = np.floor((points - self.low) / self.cell).astype(np.int64)
         return np.clip(index, 0, self.shape - 1)
 
+    def holding(self, point) -> Location:
+        """Location of every element that holds one point (2,) [m]: several on an edge or a node, none outside."""
+        point = np.asarray(point, dtype=np.float64).reshape(1, 2)
+        index = np.floor((point - self.low) / self.cell).astype(np.int64)
+        if ((index < 0) | (point > self.low + self.cell * self.shape)).any():
+            return Location(np.zeros(0, dtype=np.int64), np.zeros((0, 2)))
+        index = np.minimum(index, self.shape - 1)[0]
+        bucket = index[0] * self.shape[1] + index[1]
+        candidate = self.bucket_elements[self.bucket_start[bucket]:self.bucket_start[bucket + 1]]
+        local, depth = self._references(candidate, np.repeat(point, len(candidate), axis=0))
+        held = depth >= -INSIDE_TOLERANCE
+        return Location(candidate[held], local[held])
+
     def locate(self, points) -> Location:
         """Location of (n, 2) points [m]; among several containing elements the one the point lies deepest in."""
         points = np.asarray(points, dtype=np.float64).reshape(-1, 2)
@@ -168,17 +181,7 @@ class PointLocator:
             return element, reference
         offsets = np.arange(len(point_of)) - np.repeat(np.cumsum(counts) - counts, counts)
         candidate = self.bucket_elements[np.repeat(starts, counts) + offsets]
-        local = np.einsum('kcd,kd->kc', self.inverse[candidate], points[point_of] - self.origin[candidate])
-        curved = np.flatnonzero(self.curved[candidate])
-        if curved.size:   # Newton only where the point lies near the element (a bucket shares many far candidates)
-            elements, located = candidate[curved], points[point_of[curved]]
-            near = ((located >= self._near_low[elements]) & (located <= self._near_high[elements])).all(axis=1)
-            local[curved[~near]] = np.inf
-            curved = curved[near]
-            if curved.size:
-                local[curved] = self._newton(candidate[curved], points[point_of[curved]], local[curved])
-        depth = np.minimum(np.minimum(local[:, 0], local[:, 1]), 1.0 - local[:, 0] - local[:, 1])
-        depth = np.where(np.isfinite(depth), depth, -np.inf)
+        local, depth = self._references(candidate, points[point_of])
         # per point (candidates are grouped by point) the first candidate of largest depth: segmented argmax
         group_counts = counts[counts > 0]
         group_starts = np.cumsum(group_counts) - group_counts
@@ -188,6 +191,21 @@ class PointLocator:
         element[point_of[first[hit]]] = candidate[first[hit]]
         reference[point_of[first[hit]]] = local[first[hit]]
         return element, reference
+
+    def _references(self, candidate, points) -> tuple:
+        """(reference coordinates (k, 2), depth (k,): the least barycentric one, -inf unreachable) of points (k, 2) in
+        the elements `candidate` (k,)."""
+        local = np.einsum('kcd,kd->kc', self.inverse[candidate], points - self.origin[candidate])
+        curved = np.flatnonzero(self.curved[candidate])
+        if curved.size:   # Newton only where the point lies near the element (a bucket shares many far candidates)
+            elements, located = candidate[curved], points[curved]
+            near = ((located >= self._near_low[elements]) & (located <= self._near_high[elements])).all(axis=1)
+            local[curved[~near]] = np.inf
+            curved = curved[near]
+            if curved.size:
+                local[curved] = self._newton(candidate[curved], points[curved], local[curved])
+        depth = np.minimum(np.minimum(local[:, 0], local[:, 1]), 1.0 - local[:, 0] - local[:, 1])
+        return local, np.where(np.isfinite(depth), depth, -np.inf)
 
     def _newton(self, elements, points, start):
         """Reference coordinates of points under the P2 map of curved elements (Newton from the affine guess; a

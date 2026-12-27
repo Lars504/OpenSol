@@ -331,7 +331,7 @@ class TensorAccess(FieldAccess):
             return self._evaluate_interface(compiled, interface, operation, earlier)
         window_shape = self.window_shape()
         xp = self.domain.xp
-        namespace = self.evaluation_namespace(compiled.names, earlier)
+        namespace = self.evaluation_namespace(compiled.names, earlier, one_sided=operation == 'mode_volume')
         by_planes = self._reduces_by_planes()
         if operation == 'at':
             if by_planes:
@@ -572,9 +572,10 @@ class TensorAccess(FieldAccess):
                 touched.add(face)
         return touched
 
-    def evaluation_namespace(self, names, earlier=None):
+    def evaluation_namespace(self, names, earlier=None, one_sided=False):
         """Window-shaped namespace: the view's mesh-free namespace, x / y (3D: z) cell centres, state arrays
-        (windowed) and renderer fields; fields of physics on other meshes from their access (values_on_window)."""
+        (windowed) and renderer fields; fields of physics on other meshes from their access (values_on_window, which
+        takes one_sided)."""
         view = self.view
         namespace = view._plain_namespace(names, earlier)
         if 'x' in names or 'y' in names:
@@ -591,7 +592,7 @@ class TensorAccess(FieldAccess):
             if source is view:
                 namespace[name] = self.window_values(physics, field_name, states)
             else:
-                namespace[name] = source.access.values_on_window(self, physics, field_name, states)
+                namespace[name] = source.access.values_on_window(self, physics, field_name, states, one_sided)
         return namespace
 
     def _centre_coordinates(self):
@@ -627,7 +628,7 @@ class TensorAccess(FieldAccess):
             return value[self.domain.physical_window()]
         return value
 
-    def values_on_window(self, target, physics, field_name, states):
+    def values_on_window(self, target, physics, field_name, states, one_sided=False):
         """Linear interpolation between this window's centres onto target's (clamped; a cached GridTransfer, D2);
         non-array state values as they are."""
         values = self.window_values(physics, field_name, states)
@@ -650,7 +651,7 @@ class TensorAccess(FieldAccess):
         return tuple(np.asarray(centres[window], dtype=np.float64)
                      for centres, window in zip(self.domain.cell_centers(), self.domain.physical_window()))
 
-    def values_at(self, physics, field_name, points, location, states):
+    def values_at(self, physics, field_name, points, location, states, one_sided=False):
         """Clamped bilinear between the window centres of a Cartesian 2D window; non-array state values as they
         are."""
         x_centres, y_centres = self.cartesian_centres(f"field '{physics}.{field_name}'")

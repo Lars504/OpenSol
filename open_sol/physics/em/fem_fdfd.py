@@ -454,11 +454,13 @@ def element_state(system, coefficients) -> tuple:
 def nodal_fields(system, coefficients, nodal_dofs) -> dict:
     """Complex (nodal_dofs.n_dofs,) display fields on a full-mesh Lagrange map of the layout's degree: 'u' the
     out-of-plane unknown (exact, 0 at nodes of PEC elements only), 'fx' / 'fy' the in-plane field averaged over the
-    non-PEC elements sharing a node."""
+    non-PEC elements sharing a node (each copy of a fem.dofs.one_sided_dofs map: those of its side)."""
     layout = system.layout
     dofs = layout.dofs
     u = np.zeros(nodal_dofs.n_dofs, dtype=np.complex128)
     u[np.searchsorted(nodal_dofs.global_ids, dofs.global_ids)] = coefficients
+    if nodal_dofs.copy_origin is not None:   # continuous: the copies follow the entities, which come first
+        u[nodal_dofs.entity_count:] = u[nodal_dofs.copy_origin]
     local_nodes = _LOCAL_NODES[layout.order]
     totals = np.zeros((nodal_dofs.n_dofs, 2), dtype=np.complex128)
     counts = np.zeros(nodal_dofs.n_dofs)

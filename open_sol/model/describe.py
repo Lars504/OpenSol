@@ -601,12 +601,16 @@ _SPEC_FIELD_HELP = {
                                   "source and for operation 'expression'.",
     'DerivedValueSpec.point': "Field operations only: point object of 'at' (required: the value in the window cell "
                               "containing it) and of 'mode_volume' (integral / the value there; '' = integral / "
-                              'maximum over the selection).',
+                              'maximum over the selection; on triangles a point on a material outline takes the '
+                              'larger of the two sides, with a warning).',
     'DerivedValueSpec.operation': f"{' | '.join(DERIVED_OPERATIONS)}. Over fields ("
                                   f"{', '.join(FIELD_DERIVED_OPERATIONS)}): mean is area-weighted, integral = sum of "
                                   'value * cell area (per unit z length; geometry axisymmetric: ring volume 2 pi r * '
                                   'cell area), mode_volume = integral / (maximum over the selection, or the value at '
-                                  'point) [m^3; 2D: m^2], at = the value in the cell containing point; every '
+                                  'point) [m^3; 2D: m^2], at = the value in the cell containing point. On triangles '
+                                  'an EM field that jumps at a material outline (E in the plane) keeps both sides in '
+                                  'mode_volume only; the other operations read node values averaged over both sides, '
+                                  'so eps*|E|^2 comes out too large beside an outline, its maximum most of all. Every '
                                   'operation but at covers the unfolded structure: a selection reaching mirror faces '
                                   'adds its images, each field with its mirror sign and x, y, z reflected (an odd '
                                   'field integrates to 0; mean = unfolded integral / unfolded measure). '

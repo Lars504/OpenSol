@@ -137,6 +137,8 @@ Bloch: `dofs.bloch_master_map(partners_of)` needs no mesh object; reuse it for a
 
 ## Domain, sampling, transfers (`domain*.py`, `sampling*.py`, `field_samplers.py`, `transfer*.py`)
 Reading fields:
+- `dofs.one_sided_dofs(dofs, cut)` parts a map along edges for display values with a jump. Its copies have no mesh
+  entity: continuous values reach them through `copy_origin`.
 - Node values come from `sampling.node_values` (global ids), never from located nodes.
 - The module-level caches `raster_sampler` / `locator` are for scripts and self-tests, not for Session code.
 - `located()` / `locate()` keep a READ-ONLY points array by identity, and a sampler per dof map by identity. So callers

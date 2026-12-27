@@ -188,12 +188,14 @@ class FieldAccess:
                              'its mirror parity is unknown')
         return info
 
-    def values_at(self, physics, field_name, points, location, states):
-        """float64 values of a field of a physics on this mesh at (n, 2) points [m] (triangle-mesh evaluations)."""
+    def values_at(self, physics, field_name, points, location, states, one_sided=False):
+        """float64 values of a field of a physics on this mesh at (n, 2) points [m] (triangle-mesh evaluations);
+        one_sided: on triangles node values that keep the jumps at material outlines (renderer.one_sided_field)."""
         self._unsupported(f"reading field '{physics}.{field_name}' at triangle-mesh points")
 
-    def values_on_window(self, target, physics, field_name, states):
-        """A field of a physics on this mesh on the tensor window of TensorAccess `target` (derived values, D3)."""
+    def values_on_window(self, target, physics, field_name, states, one_sided=False):
+        """A field of a physics on this mesh on the tensor window of TensorAccess `target` (derived values, D3);
+        one_sided: as values_at."""
         self._unsupported(f"reading field '{physics}.{field_name}' on another mesh")
 
     def selected_objects(self, selection):

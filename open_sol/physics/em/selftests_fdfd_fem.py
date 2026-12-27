@@ -8,8 +8,8 @@ import numpy as np
 from ...core.constants import C0, EPS0, MU0, TRIANGLE_MESH
 from ...model.schema import EIGENFREQUENCY_STUDY, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import float_list, skip_without_cudss
-from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
-                           StudySpec)
+from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
+                           PhysicsSpec, StudySpec)
 from .selftests_bor import _match
 from .selftests_conical_fem import _cudss_comparison
 from .selftests_modes_fem import _report, _sizing
@@ -57,6 +57,13 @@ _LAYER_FILL = 0.4
 _LAYER_PHASES = (0.3, 0.2)        # k L / (2 pi) per axis
 _LAYER_TARGET = 1.2e-6
 _LAYER_TOLERANCE = 1e-4           # relative k0
+# mode area where E jumps: hz, thin layer across a PEC box, eps |E|^2 largest just outside it
+_SHEET_BOX = (1.0e-6, 0.5e-6)
+_SHEET_THICKNESS = 60e-9
+_SHEET_EPS = 12.0
+_SHEET_BESIDE = 1e-9              # m from the layer: the point of the second area
+_SHEET_TARGET = 1.04e-6
+_SHEET_TOLERANCE = 3e-2           # relative area (node means mixing the sides of the layer: 0.59)
 
 # ---- model runs: vacuum guide between two PEC walls (first mode only) with a lossy off-centre block: no radiation, so
 # reflected + transmitted + absorbed = 1 and the ports carry the whole out-flow of its resonance
@@ -283,7 +290,47 @@ def _layer_specs():
             study=StudySpec(type=_EIGEN_STUDY, settings={'n_resonances': 4}))
         spec.solver_defaults.backend = 'cpu'
         specs[polarization] = spec
+    specs['sheet'] = _sheet_spec()
     return specs
+
+
+def _sheet_spec():
+    """hz eigenfrequency run of the thin layer in a PEC box with its mode area: table column and derived values (over
+    the maximum and over the value at a point just outside the layer)."""
+    size_x, size_y = _SHEET_BOX
+    settings = {f'bc_{face}': 'pec' for face in ('x_lo', 'x_hi', 'y_lo', 'y_hi')}
+    energy = 'em_eps_xx*(em_ex_re**2 + em_ex_im**2) + em_eps_yy*(em_ey_re**2 + em_ey_im**2)'
+    spec = ModelSpec(
+        title='em_fdfd_hz on triangles: mode area of a thin layer', domain=DomainSpec(size_x=size_x, size_y=size_y),
+        geometry=[GeometrySpec('layer', 'rectangle', {'x0': 0.5 * (size_x - _SHEET_THICKNESS), 'y0': 0.0,
+                                                      'x1': 0.5 * (size_x + _SHEET_THICKNESS), 'y1': size_y}),
+                  GeometrySpec('beside', 'point', {'x': 0.5 * (size_x - _SHEET_THICKNESS) - _SHEET_BESIDE,
+                                                     'y': 0.5 * size_y})],
+        materials=[MaterialSpec('high', properties={'eps_r': _SHEET_EPS}, selection=['layer'])],
+        physics=[PhysicsSpec(_PHYSICS, 'em_fdfd_hz', settings=dict(settings, wavelength=_SHEET_TARGET), features=[
+            FeatureSpec(_TABLE, 'resonance_table', params={'mode_volume': True})])],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_SHEET_THICKNESS)],
+        study=StudySpec(type=_EIGEN_STUDY, settings={'n_resonances': 1}),
+        derived_values=[DerivedValueSpec('area', energy, [], 'mode_volume'),
+                        DerivedValueSpec('area_beside', energy, [], 'mode_volume', point='beside')])
+    spec.solver_defaults.backend = 'cpu'
+    return spec
+
+
+def _sheet_areas(k0):
+    """(int / max, int / value _SHEET_BESIDE outside the layer) [m^2] of eps |E|^2 of H_z =
+    X(x) cos(pi y / b), X = cos(q x) in the layer and decaying to X' = 0 on the walls outside, at the
+    resonance k0 [rad/m]."""
+    size_x, size_y = _SHEET_BOX
+    half, gap, k_y = 0.5 * _SHEET_THICKNESS, 0.5 * (size_x - _SHEET_THICKNESS), math.pi / size_y
+    q, g = math.sqrt(_SHEET_EPS * k0 ** 2 - k_y ** 2), math.sqrt(k_y ** 2 - k0 ** 2)
+    edge = math.cos(q * half)   # X at the outline
+    inside, outside = math.sin(2.0 * q * half) / (4.0 * q), math.sinh(2.0 * g * gap) / (4.0 * g)
+    layer = (k_y ** 2 * (0.5 * half + inside) + q ** 2 * (0.5 * half - inside)) / _SHEET_EPS
+    gaps = (edge / math.cosh(g * gap)) ** 2 * (k_y ** 2 * (0.5 * gap + outside) + g ** 2 * (outside - 0.5 * gap))
+    integral = size_y * (layer + gaps)
+    peak = (k_y * edge) ** 2
+    return integral / peak, integral / peak * (math.cosh(g * gap) / math.cosh(g * (gap - _SHEET_BESIDE))) ** 2
 
 
 def _layer_mismatch(polarization, k0, order):
@@ -298,7 +345,8 @@ def _layer_mismatch(polarization, k0, order):
 
 
 def _check_layers(results_by_name):
-    """Every table resonance brackets a zero of the layer dispersion relation within the tolerance on k0."""
+    """Every table resonance brackets a zero of the layer dispersion relation within the tolerance on k0; the mode areas
+    of the thin layer match the closed form at the computed k0, table column and derived value alike."""
     normalized, details = {}, {}
     for polarization in ('ez', 'hz'):
         rows = results_by_name[polarization].result(_PHYSICS, _TABLE)['rows']
@@ -310,6 +358,13 @@ def _check_layers(results_by_name):
             normalized[f'{polarization} resonance {number}'] = 0.0 if bracketed else math.inf
         normalized[f'{polarization} row count'] = 0.0 if len(rows) == 4 else math.inf
         details[polarization] = {'computed_k0': float_list(computed)}
+    sheet = results_by_name['sheet']
+    row, derived = sheet.result(_PHYSICS, _TABLE)['rows'][0], sheet.summary()['derived']
+    exact = _sheet_areas(2.0 * math.pi * float(row[2]) / C0)
+    for name, reference in zip(('area', 'area_beside'), exact):
+        normalized[f'mode {name}'] = abs(derived[name] / reference - 1.0) / _SHEET_TOLERANCE
+    normalized['mode area of the table'] = 0.0 if float(row[-1]) == derived['area'] else math.inf
+    details['sheet'] = {'area': derived['area'], 'area_beside': derived['area_beside'], 'exact': float_list(exact)}
     return _report(normalized, details)
 
 
@@ -479,7 +534,12 @@ FDFD_FEM_SELFTESTS = (
             f'{_LAYER_PHASES[0]:g} (x) and {_LAYER_PHASES[1]:g} (y), 4 resonances near {_LAYER_TARGET * 1e6:g} um. '
             'Expected: each k0 is a root of cos(k_x L) = cos a cos b - (p + 1 / p) sin a sin b / 2 (p = q2 / q1, hz: / '
             f'eps) at k_y + 2 pi n / L_y within {_LAYER_TOLERANCE:g} relative. Pins the matched mesh sides, the phases '
-            'on faces and corners and the LU search of the general pencil.'),
+            'on faces and corners and the LU search of the general pencil. sheet: em_fdfd_hz in a PEC box with a '
+            f'{_SHEET_THICKNESS * 1e9:g} nm layer of eps {_SHEET_EPS:g}, h = the layer thickness: operation '
+            'mode_volume of eps |E|^2 (over the maximum, and over the value at a point just outside the layer: nearly '
+            'the same) against the closed '
+            f'form within {_SHEET_TOLERANCE:g}, equal to the mode_area of the resonance_table. Pins the one-sided '
+            'reads at an outline where E jumps.'),
         specs=_layer_specs,
         check=_check_layers),
     SelfTestCase(

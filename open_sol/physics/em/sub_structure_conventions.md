@@ -466,6 +466,8 @@ Tensor meshes only. The 2D and BOR beams share `FocusedBeamSource`, their physic
 ## FDFD on triangles (`fem_fdfd`, `solvers/fdfd_2d_fem`, `solvers/fem_em_base`)
 - A new triangle EM physics subclasses `fem_em_base.TriangleEMPhysics`; a member that both 2D FDFD physics need goes
   into `harmonic_shell.HarmonicEMShell`, never into a copy.
+- Its `_outline_materials()` must name every material its fields jump with, else `one_sided_field` (mode volumes) mixes
+  the two sides there. `_shown_nodal_fields` must accept a map with copies (`fem.dofs.one_sided_dofs`).
 - Walls come from `fdfd_domain_requirements(settings)`: a TriangleDomain carries no BoundaryConfig. A feature that runs
   here lists 'triangles' in its `grids` and validates per mesh kind (`definition_fdfd._per_mesh_kind`).
 - With periodic faces `layout.free` lists one dof per tied class: matrices, loads and region rows go through

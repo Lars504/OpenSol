@@ -21,6 +21,13 @@ class FEMFieldRenderer(PhysicsRenderer):
         dofs, coefficients = self.physics.fem_field(component)
         return dofs, np.asarray(coefficients, dtype=np.float64)
 
+    def one_sided_field(self, component) -> tuple:
+        """fem_field with a copy of the nodes on material outlines per side (fem.dofs.one_sided_dofs), so a field that
+        jumps there keeps both values: the physics' own one_sided_field, else (it has none) its fem_field."""
+        self.field_info(component)
+        dofs, coefficients = getattr(self.physics, 'one_sided_field', self.physics.fem_field)(component)
+        return dofs, np.asarray(coefficients, dtype=np.float64)
+
     def device_field(self, component):
         """The fem_field coefficients as a float32 run-backend vector (1D, dof order)."""
         _, coefficients = self.fem_field(component)
