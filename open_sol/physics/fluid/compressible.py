@@ -487,6 +487,13 @@ class CompressibleFlow(PhysicsSolver):
                     f"{self.type_label} '{self.name}': periodic {_AXIS_NAMES[axis]} with gravity_{_AXIS_NAMES[axis]} = "
                     f'{self.gravity[axis]:g} m/s^2: the hydrostatic pressure is not periodic (close those faces with '
                     'walls)', PERIODIC_GRAVITY_CONSEQUENCE)
+            if self.faces[lo][0] == 'periodic':
+                # beyond a periodic face lie the cells of the other side, solid ones included; the ghosts of every other
+                # face are gas (a mirror or a state of the gas cell beside them)
+                count = self.window_shape[axis]
+                before = (slice(None),) * axis
+                for ghost in (0, 1, count + 2, count + 3):
+                    self._gas_padded[before + (ghost,)] = self._gas_padded[before + (2 + (ghost - 2) % count,)]
         # a one-cell periodic axis: both faces see the same state pair, so its sweep adds exactly 0 (skipped)
         self._trivial_axes = tuple(self.window_shape[axis] == 1 and self.faces[self._axis_faces(axis)[0]][0] ==
                                    'periodic' for axis in range(self.ndim))
