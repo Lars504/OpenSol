@@ -194,6 +194,9 @@ def pde_time_estimate(settings_values, mesh, context):
     def counter(name):
         return ('solvers', context.name, 'counters', name)
 
+    on_cudss = linear_solver_cudss(context.solvers)
+    if on_cudss:   # the solver work of a factor refreshed from device values books no upload of the host Jacobian
+        jacobian_ops += (te.Transfer(FLOAT64_BYTES * entries),)
     items = [te.TimeItem(RESIDUAL_ITEM, 'iteration', iterations, iterations_kind, residual_ops, limit=limit,
                          per_step=per_step, counter=counter('residual_assemblies')),
              te.TimeItem(JACOBIAN_ITEM, 'assembly', jacobians, jacobians_kind, jacobian_ops,
@@ -207,9 +210,10 @@ def pde_time_estimate(settings_values, mesh, context):
         items.append(te.TimeItem(INITIAL_ACCELERATION_ITEM, 'setup', 1.0, 'exact', residual_ops + jacobian_ops))
         if not jacobians_per_step:   # next to one factor per step it is left out
             factorizations += 1.0
-    host = {} if linear_solver_cudss(context.solvers) else {'backend': 'cpu'}
+    host = {} if on_cudss else {'backend': 'cpu'}
     linear = context.solver_work(
         'linear', solves=iterations, solves_kind=iterations_kind, per_step=per_step, factorizations=factorizations,
-        factorizations_kind=jacobians_kind, factorizations_per_step=jacobians_per_step, **system, **host)
+        factorizations_kind=jacobians_kind, factorizations_per_step=jacobians_per_step, device_values=True,
+        **system, **host)
     dt_limit = float(settings_values.get('time_step') or math.inf) if transient else math.inf
     return te.combine((te.TimeEstimate(tuple(items), dt_limit=dt_limit), linear))

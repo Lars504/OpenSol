@@ -8,7 +8,7 @@ import numpy as np
 
 from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate,
-                                     host_real_lu_bytes, solver_item)
+                                     host_real_lu_bytes, solver_items)
 from ...core.monitors import probe_result
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof, window_face_edges
 from ...model.definition_helpers import DISCRETIZATION_PARAM, element_order, eigen_role, validate_points_inside
@@ -17,6 +17,7 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, STATIONARY_STUDY, TIME_DEPEND
                              PhysicsType, feature_path)
 from ...solvers.host_direct import HOST_DIRECT_DOUBLE_BACK_ENDS
 from ...solvers.roles import SolverRole
+from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .coefficients import (ALL_COEFFICIENTS, COUPLED_SLOTS, MAX_VARIABLES, VARIABLE_NAMES, coefficient_names,
                            is_unset, solution_names)
 from .definition_time import pde_time_estimate
@@ -301,8 +302,10 @@ def _validate(vctx, physics_spec, settings_values):
 # ---- memory estimate ----
 def _memory_estimate(settings_values, mesh, context):
     """Host: the interleaved Jacobian CSR (pattern data, its free restriction, a factor input copy), the slot map of
-    the FixedPatternCsr (int32 per block entry), the value / rate / history vectors and the SuperLU factor (FEM fill
-    heuristic) on the 'linear' job; device: the float32 per-element state."""
+    the FixedPatternCsr (int32 per block entry), the value / rate / history vectors and the factor of the 'linear' job
+    (SuperLU at the FEM fill heuristic, MUMPS / PARDISO scaled from it; an eigenfrequency study: the 'eigen' factor by
+    the same heuristic); on cuDSS its LU, refreshed from the Jacobian values (harmonic_direct.cudss_ldlt_items);
+    device: the float32 per-element state."""
     order = element_order(settings_values)
     n_variables = int(settings_values.get('n_variables', 1))
     dimension = 3 if mesh.kind == TETRAHEDRON_MESH else 2
@@ -312,14 +315,22 @@ def _memory_estimate(settings_values, mesh, context):
     local = {(2, 1): 3, (2, 2): 6, (3, 1): 4, (3, 2): 10}[(dimension, order)]
     block_entries = int(mesh.n_elements) * (local * n_variables) ** 2
     csr = FLOAT64_CSR_ENTRY_BYTES * entries
+    superlu_label = 'host SuperLU factor L + U (float64, FEM fill heuristic)'
+    superlu = int(FEM_FILL_FACTOR * host_real_lu_bytes(unknowns, dimensions=dimension))
+    if context.spec.study.type == EIGENFREQUENCY_STUDY:   # K - sigma M on the 'eigen' job: no 'linear' factor is made
+        factor_items, cudss = ((superlu_label, superlu),), {}
+    else:
+        factor_items = host_ldlt_factor_items(context, superlu_label, superlu, unknowns, entries,
+                                              value_bytes=FLOAT64_BYTES, symmetric=False)
+        cudss = cudss_ldlt_estimate_items(context, unknowns, entries, (), value_bytes=FLOAT64_BYTES,
+                                          dimensions=dimension, symmetric=False, device_values=True)
     host_items = [('Jacobian CSR (pattern data, free restriction, factor input)', 3 * csr),
                   ('FixedPatternCsr slot map (int32 per element block entry)', 4 * block_entries),
                   ('unknown vectors (values, rates, history, residual: 8 x float64)', 8 * FLOAT64_BYTES * unknowns),
-                  (solver_item('linear', 'host SuperLU factor L + U (float64, FEM fill heuristic)'),
-                   int(FEM_FILL_FACTOR * host_real_lu_bytes(unknowns, dimensions=dimension)))]
+                  *solver_items('linear', factor_items)]
     n_fields = n_variables * (2 + dimension) + len(COUPLED_SLOTS)
     items = [(f'element state ({n_fields} x float32)', n_fields * FLOAT32_BYTES * int(mesh.n_elements))]
-    return MemoryEstimate.from_items(items, host_items=host_items)
+    return MemoryEstimate.from_items(items, host_items=host_items, **cudss)
 
 
 # ---- type ----

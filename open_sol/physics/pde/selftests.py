@@ -1,13 +1,14 @@
 """coefficient_form_pde self-tests against analytic solutions on the unit square / cube: manufactured Poisson
 (P2 exact for a quadratic, P1 on sin sin), transient heat (BDF2) and wave (Newmark) decay of the fundamental mode,
 the Dirichlet eigenvalues pi^2 (m^2 + n^2) of the square, a nonlinear c = 1 + u^2 problem by Newton and Picard, a
-coupled two-variable system (biharmonic split), Poisson on tetrahedra, and a field_transfer chain (one PDE's u as the
-source of another). Also the 'pde_poisson_square' template. Registered by definition.register."""
+coupled two-variable system (biharmonic split), Poisson on tetrahedra, a field_transfer chain (one PDE's u as the source
+of another) and the Newton run on cuDSS. Also the 'pde_poisson_square' template. Registered by definition.register."""
 import math
 
 from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...model.schema import EIGENFREQUENCY_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
-from ...model.selftest_helpers import cpu_defaults, last_value, scaled_worst_result
+from ...model.selftest_helpers import (SubChecks, cpu_defaults, last_value, scaled_worst_result, skip_without_cudss,
+                                       solver_role, with_direct_node)
 from ...model.spec import (CouplingSpec, DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
 
@@ -157,6 +158,29 @@ def _check_nonlinear(results):
     return scaled_worst_result(errors, {name: NONLINEAR_TOLERANCE for name in errors})
 
 
+def _device_newton_runs():
+    if skip_without_cudss() is not None:
+        return {}
+    spec = with_direct_node(_nonlinear_runs()['newton'], 'cudss')
+    spec.solver_defaults.backend = 'gpu'
+    return {'newton': spec}
+
+
+def _check_device_newton(results):
+    skipped = skip_without_cudss()
+    if skipped is not None:
+        return skipped
+    run = results['newton']
+    checks = SubChecks()
+    for x, feature in ((PROBE[0], 'centre_u'), (OFF_CENTRE[0], 'off_u')):
+        checks.add_error(feature, abs(last_value(run, 'pde', feature) - x), NONLINEAR_TOLERANCE)
+    counters = solver_role(run, 'pde', 'linear')['counters']
+    checks.add('back end', counters['back_end'] == 'cudss', counters['back_end'])
+    checks.add_bound('factorisations', counters['factorizations'], 2, at_least=True)
+    checks.add_bound('plans', counters['cudss_plans'], 1)
+    return checks.result()
+
+
 # ---- coupled system: -lap u = v, -lap v = 4 pi^4 sin sin (u = sin sin, v = 2 pi^2 sin sin) ----
 SYSTEM_TOLERANCE = 2e-3   # relative to the amplitudes 1 and 2 pi^2 (P2, h = 1/10)
 
@@ -267,6 +291,13 @@ SELFTEST_CASES = (
                      'u = x is linear, so P2 reproduces it; Newton (finite-difference coefficient derivatives) and '
                      f'Picard both converge to it (tolerance {NONLINEAR_TOLERANCE:g} at two probes).'),
         specs=_nonlinear_runs, check=_check_nonlinear),
+    SelfTestCase(
+        name='pde_nonlinear_cudss', label='Coefficient form PDE: Newton on a refreshed cuDSS factor (GPU)',
+        description=('The Newton run of pde_nonlinear_diffusion on the gpu backend with the cudss back end: the same '
+                     f'exact u = x at both probes (tolerance {NONLINEAR_TOLERANCE:g}), at least two factorisations and '
+                     'one cuDSS plan (every later Jacobian refreshes the first factor). Skipped without cuDSS. '
+                     'measured = error = failed sub-checks, tolerance 0.'),
+        specs=_device_newton_runs, check=_check_device_newton, backends=('gpu',)),
     SelfTestCase(
         name='pde_two_variable_system', label='Coefficient form PDE: coupled two-variable system',
         description=('-lap u = v, -lap v = 4 pi^4 sin(pi x) sin(pi y), u = v = 0 on the edges (biharmonic split): u = '
