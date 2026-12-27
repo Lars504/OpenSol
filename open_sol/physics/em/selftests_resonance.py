@@ -23,6 +23,16 @@ _SYNTHETIC_OUT_OF_BAND = ((1.2e14, 100.0, 1.0, 1.0), (3.5e14, 30.0, 2.0, 0.0))
 _SYNTHETIC_NOISE = 1e-6                # rms white noise, then float32 rounding
 _SYNTHETIC_SEED = 20261012
 _SYNTHETIC_TOLERANCE = 1e-3
+# fit residual, same case: two exact damped cosines (f, Q, amplitude, phase). Band half-width W = 1.5e14 Hz and dt give
+# 3 W = 4.5e14 >= the Nyquist frequency 4e14 Hz: no filter and no decimation, so the samples are exactly 4 exponentials
+# (each cosine and its image) and white noise keeps its rms
+_RESIDUAL_DT = 1.25e-15                # s
+_RESIDUAL_STEPS = 400
+_RESIDUAL_BAND = (0.5e14, 3.5e14)      # Hz
+_RESIDUAL_MODES = ((1.0e14, 100.0, 1.0, 0.3), (2.6e14, 500.0, 0.3, -1.2))
+_RESIDUAL_EXACT_LIMIT = 1e-10          # float64 round-off 2e-16 times the powers and conditioning of the 4-pole fit
+_RESIDUAL_NOISE = 1e-7                 # rms; its singular values stay ~10 x below the 1e-6 order threshold: 4 poles
+_RESIDUAL_FACTOR = 1.5                 # measured / known noise residual: sqrt(1 - 4 / 400) and the pole errors ~ 1 %
 # em_resonance_joint_fit (CPU): (frequency [Hz], Q, (amplitude, phase) per channel); each channel lacks one mode
 _JOINT_MODES = ((1.9e14, 50.0, ((1.0, 0.3), (0.5, 1.0))), (2.1e14, 500.0, ((0.3, -1.2), (0.0, 0.0))),
                 (2.6e14, 2000.0, ((0.0, 0.0), (0.2, 2.5))))
@@ -118,9 +128,28 @@ def _nearest_row(frequencies, frequency):
     return int(np.argmin(np.abs(np.asarray(frequencies) - frequency))) if len(frequencies) else None
 
 
-def _check_synthetic(results_by_name):
-    """Recovered frequency, Q, amplitude (relative) and phase (rad) of each in-band mode; worst of all four."""
+def _fit_residual_check():
+    """(violations, details) of the fit residual of _RESIDUAL_MODES: round-off for the exact signal, 0 for an all-zero
+    second channel, rms(noise) / rms(signal + noise) within _RESIDUAL_FACTOR with noise added."""
     from ...core.resonance import harmonic_inversion
+    signal = _ring_down(np.arange(_RESIDUAL_STEPS) * _RESIDUAL_DT, _RESIDUAL_MODES)
+    noise = _RESIDUAL_NOISE * np.random.default_rng(_SYNTHETIC_SEED).standard_normal(signal.size)
+    exact = harmonic_inversion(np.stack([signal, np.zeros_like(signal)]), _RESIDUAL_DT, *_RESIDUAL_BAND)
+    noisy = harmonic_inversion(signal + noise, _RESIDUAL_DT, *_RESIDUAL_BAND)
+    expected = float(np.linalg.norm(noise) / np.linalg.norm(signal + noise))
+    violations = []
+    if not (exact['fit_residual'] <= _RESIDUAL_EXACT_LIMIT and exact['fit_residuals'][1] == 0.0):
+        violations.append('exact signal')
+    if not expected / _RESIDUAL_FACTOR <= noisy['fit_residual'] <= expected * _RESIDUAL_FACTOR:
+        violations.append('known noise')
+    return violations, {'exact': [float(value) for value in exact['fit_residuals']], 'noisy': noisy['fit_residual'],
+                        'noisy_expected': expected, 'model_orders': [exact['model_order'], noisy['model_order']]}
+
+
+def _check_synthetic(results_by_name):
+    """Recovered frequency, Q, amplitude (relative) and phase (rad) of each in-band mode; worst of all four; inf when a
+    fit residual is wrong (_fit_residual_check) or this good signal's lies above the warning threshold."""
+    from ...core.resonance import FIT_RESIDUAL_WARNING, harmonic_inversion
     times = np.arange(_SYNTHETIC_STEPS) * _SYNTHETIC_DT
     signal = _ring_down(times, _SYNTHETIC_MODES + _SYNTHETIC_OUT_OF_BAND)
     signal = (signal + _SYNTHETIC_NOISE * np.random.default_rng(_SYNTHETIC_SEED).standard_normal(times.size))
@@ -139,12 +168,17 @@ def _check_synthetic(results_by_name):
         errors.append(max(mode_errors.values()))
         per_mode[f'{frequency:.3g}'] = {name: float(value) for name, value in mode_errors.items()}
     worst = int(np.argmax(errors))
+    violations, residuals = _fit_residual_check()
+    if not found['fit_residual'] < FIT_RESIDUAL_WARNING:
+        violations.append('float32 signal above the warning threshold')
     return {'measured': float(found['frequency'].size), 'expected': float(len(_SYNTHETIC_MODES)),
-            'error': float(errors[worst]), 'tolerance': _SYNTHETIC_TOLERANCE,
+            'error': math.inf if violations else float(errors[worst]), 'tolerance': _SYNTHETIC_TOLERANCE,
             'details': {'worst_mode_frequency': _SYNTHETIC_MODES[worst][0], 'errors_by_mode': per_mode,
                         'n_rows': int(found['frequency'].size), 'sample_interval': found['sample_interval'],
                         'n_taps': found['n_taps'], 'n_samples': found['n_samples'],
-                        'model_order': found['model_order'], 'note': found['note']}}
+                        'model_order': found['model_order'], 'note': found['note'],
+                        'fit_residual': found['fit_residual'], 'fit_residual_cases': residuals,
+                        'fit_residual_violations': violations}}
 
 
 def _joint_traces(times):
@@ -283,7 +317,11 @@ RESONANCE_SELFTEST_CASES = (
                     'with its frequency, Q and amplitude (relative error) and phase (rad); error = the worst of all, '
                     'tolerance 1e-3: noise and the 100 dB anti-alias filter leave ~1e-5; a wrong filter-gain '
                     'correction, decimation alias or time reference shows up at >= 1e-2. measured / expected = the '
-                    'number of rows / in-band modes (informational).',
+                    'number of rows / in-band modes (informational). fit_residual (relative rms of the signal that '
+                    'the poles leave unexplained), error inf when wrong: below the warning threshold for this signal; '
+                    'for two exact damped cosines (400 float64 samples, no filter) round-off, limit 1e-10, and 0 for '
+                    'an all-zero second channel; with added noise of 1e-7 rms the known rms(noise) / rms(signal) '
+                    'within a factor of 1.5.',
         specs=lambda: {},
         check=_check_synthetic),
     SelfTestCase(

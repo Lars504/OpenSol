@@ -7,6 +7,12 @@ reference sample. A FIR filter maps every exponential onto itself (amplitude tim
 filter gain is divided out exactly at each fitted pole; only the first n_taps samples are spent on the filter.
 Several probes (channels) share their poles: their Hankel matrices are stacked (each channel scaled to unit peak), and
 the amplitudes are fitted per channel, so a mode on the nodal line of one probe is still found through the others.
+
+Fit residual of channel c: r_c = rms_q(sum_k b_ck w_k^q - x_c[q]) / rms_q(x_c[q]) over the decimated samples x_c that
+the least-squares fit takes. x_c is the filtered signal with the filter's transition band, not the requested band alone,
+and every pole of that fit counts, also those dropped from the table afterwards (out of band, inconsistent, weak). A
+large r_c hints at missed or unresolved resonances, noise or a source still running; a small one does not prove that the
+table is complete: a dropped pole may have explained the signal, or a mode may be absent from every probe.
 """
 import math
 
@@ -34,6 +40,10 @@ _CHECK_PENCIL_DIVISOR = 5
 _FALLBACK_CHECK_DIVISOR = 2
 AMPLITUDE_FLOOR = 1e-4    # in-band resonances below this fraction of the strongest one are dropped
 _MAX_GROWTH = 2.0         # poles growing by more than this over the analysed window are dropped
+# fit residual (module header) above which ResonanceMonitor warns: 1 % rms = 1e-4 of the signal energy. A good run lies
+# orders below: float32 rounding ~1e-7 of the trace, the parts below the pencil's order threshold ~1e-6, images and
+# aliases in the 100 dB stopband 1e-5; only a band signal weaker than ~1e-5 of the whole trace has 1 % rounding noise
+FIT_RESIDUAL_WARNING = 1e-2
 BAND_KINDS = ('wavelength', 'frequency')   # band in vacuum wavelengths [m] (EM) or in frequencies [Hz]
 # per analysed step: float64 trace, arange, complex128 mix / baseband and three FFT arrays of ~2x the length (a rough
 # upper figure); the matrix pencil: Hankel <= MAX_SAMPLES^2 / 4 complex128 entries, x 3 for the QR copy and the SVD
@@ -181,8 +191,10 @@ def harmonic_inversion(signal, dt, frequency_min, frequency_max):
     """Resonances of a real signal sampled every dt (n = 0 the reference time) in [frequency_min, frequency_max] Hz; a
     2D signal (n_channels, n_steps) holds several probes fitted with shared poles. Dict of float64 arrays frequency,
     decay_rate [1/s], Q, amplitude and phase [rad] (in the channel where the resonance is largest), error (descending
-    amplitude), amplitudes / phases (n_rows, n_channels), plus sample_interval, n_taps, n_samples, model_order and note
-    ('' or why nothing was analysed)."""
+    amplitude), amplitudes / phases (n_rows, n_channels), plus sample_interval, n_taps, n_samples, model_order, note
+    ('' or why nothing was analysed) and the fit residual of the module header: fit_residuals (n_channels,) per channel
+    (0 for a channel that is zero throughout), fit_residual (float) their largest, channel_rms (n_channels,) the rms of
+    the samples it is relative to; all nan when nothing was fitted."""
     signal = np.asarray(signal, dtype=np.float64)
     channels = signal[None, :] if signal.ndim == 1 else signal
     n_channels, n_steps = channels.shape
@@ -191,7 +203,8 @@ def harmonic_inversion(signal, dt, frequency_min, frequency_max):
     centre = 0.5 * (frequency_max + frequency_min)
     result = {name: np.zeros(0) for name in ('frequency', 'decay_rate', 'Q', 'amplitude', 'phase', 'error')}
     result.update(amplitudes=np.zeros((0, n_channels)), phases=np.zeros((0, n_channels)), sample_interval=0, n_taps=0,
-                  n_samples=0, model_order=0, note='')
+                  n_samples=0, model_order=0, note='', fit_residuals=np.full(n_channels, np.nan), fit_residual=math.nan,
+                  channel_rms=np.full(n_channels, np.nan))
     if not 0.0 < frequency_min < frequency_max or frequency_max >= 0.5 / dt:
         result['note'] = (f'band {frequency_min:.4g} to {frequency_max:.4g} Hz must be increasing, positive and below '
                           f'the Nyquist frequency 1 / (2 dt) = {0.5 / dt:.4g} Hz')
@@ -219,6 +232,11 @@ def harmonic_inversion(signal, dt, frequency_min, frequency_max):
         return result
     vandermonde = poles[None, :] ** np.arange(n_samples)[:, None]
     fitted = np.linalg.lstsq(vandermonde, samples.T, rcond=None)[0]   # (n_poles, n_channels)
+    # relative rms of what the poles leave unexplained; a zero channel is fitted by zeros: 0 (a NaN one stays NaN)
+    channel_rms = np.sqrt(np.mean(np.abs(samples) ** 2, axis=1))
+    misfit_rms = np.sqrt(np.mean(np.abs(vandermonde @ fitted - samples.T) ** 2, axis=0))
+    fit_residuals = np.divide(misfit_rms, channel_rms, out=np.zeros(n_channels), where=channel_rms != 0.0)
+    result.update(fit_residuals=fit_residuals, fit_residual=float(fit_residuals.max()), channel_rms=channel_rms)
     step = sample_interval * dt
     exponents = np.log(poles) / step               # -gamma + j (omega - omega_centre) [1/s]
     angular = 2.0 * math.pi * centre + exponents.imag
@@ -295,11 +313,26 @@ class ResonanceMonitor:
             return C0 / self.band_max, C0 / self.band_min
         return self.band_min, self.band_max
 
+    def _fit_warnings(self, analysis):
+        """[text] naming the points whose fit residual exceeds FIT_RESIDUAL_WARNING, [] without one or without a fit.
+        Points with less than AMPLITUDE_FLOOR of the strongest point's rms do not count (a joint fit with a point on a
+        nodal line): float32 rounding, ~1e-7 of the field, may be all they hold. point_fit_residuals still has them."""
+        residuals, rms = analysis['fit_residuals'], analysis['channel_rms']
+        poor = np.flatnonzero((residuals > FIT_RESIDUAL_WARNING) & (rms >= AMPLITUDE_FLOOR * rms.max()))
+        if not poor.size:
+            return []
+        names = ', '.join(f'{self.point_names[index]} ({residuals[index]:.2g})' for index in poor)
+        return [f'the fitted resonances leave more than {FIT_RESIDUAL_WARNING:g} (relative rms, fit_residual) of the '
+                f'analysed signal unexplained at {names}: resonances may be missing or inaccurate (too close for the '
+                'analysed window, noise, or a source still running); run longer, start the analysis later or narrow '
+                'the band']
+
     def result(self, waveforms, unit, dt):
         """'table' result: one row per resonance (descending amplitude) of `columns` plus the analysis extras
-        (component, unit, dt, start_time, end_time, sample_interval, n_samples, model_order, <band>_min / _max, note,
-        points, point_amplitudes / point_phases per row and point); waveforms = the sources' temporal objects (pulse
-        end), dt [s] = the recorded step."""
+        (component, unit, dt, start_time, end_time, sample_interval, n_samples, model_order, fit_residual (nan without a
+        fit), <band>_min / _max, note, warnings, points, point_amplitudes / point_phases per row and point,
+        point_fit_residuals per point ([] without a fit)); waveforms = the sources' temporal objects (pulse end), dt [s]
+        = the recorded step."""
         dt = float(dt)
         traces = [probe.get_data() for probe in self.probes]   # every probe records the same steps
         n_recorded = min(int(to_host(trace_times).size) for trace_times, _ in traces)
@@ -334,9 +367,13 @@ class ResonanceMonitor:
                   'component': self.field_component, 'unit': unit, 'dt': dt, 'start_time': reference_time,
                   'end_time': end_time, 'sample_interval': int(analysis['sample_interval']),
                   'n_samples': int(analysis['n_samples']), 'model_order': int(analysis['model_order']),
+                  'fit_residual': analysis['fit_residual'],
                   f'{self.band}_min': self.band_min, f'{self.band}_max': self.band_max, 'note': analysis['note'],
-                  'points': list(self.point_names),
+                  'warnings': self._fit_warnings(analysis), 'points': list(self.point_names),
                   'point_amplitudes': [[float(value) for value in row] for row in analysis['amplitudes']],
-                  'point_phases': [[float(value) for value in row] for row in analysis['phases']]}
+                  'point_phases': [[float(value) for value in row] for row in analysis['phases']],
+                  # [] without a fit: results_io restores the nan of a scalar extra, not one inside a list
+                  'point_fit_residuals': ([] if math.isnan(analysis['fit_residual'])
+                                          else [float(value) for value in analysis['fit_residuals']])}
         self._cached = (key, result)
         return result
