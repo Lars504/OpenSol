@@ -39,15 +39,15 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/potential/: lines 1721-1813
 - open_sol/physics/semiconductor/: lines 1815-1887
 - open_sol/physics/species/: lines 1889-1898
-- open_sol/physics/superfluid/: lines 1900-1995
-- open_sol/plane_wave/: lines 1997-2003
-- open_sol/quantum/: lines 2005-2019
-- open_sol/quantum_well/: lines 2021-2028
-- open_sol/rcwa/: lines 2030-2039
-- open_sol/solvers/: lines 2041-2065
-- open_sol/thin_film/: lines 2067-2073
-- open_sol/viz/: lines 2075-2093
-- open_sol/web/: lines 2095-2132
+- open_sol/physics/superfluid/: lines 1900-1996
+- open_sol/plane_wave/: lines 1998-2004
+- open_sol/quantum/: lines 2006-2020
+- open_sol/quantum_well/: lines 2022-2029
+- open_sol/rcwa/: lines 2031-2040
+- open_sol/solvers/: lines 2042-2066
+- open_sol/thin_film/: lines 2068-2074
+- open_sol/viz/: lines 2076-2094
+- open_sol/web/: lines 2096-2133
 
 ## open_sol/
 
@@ -1926,6 +1926,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `evaporation.py`: Steady evaporation of a superfluid film that a warm solid heats: the heat the film takes from the solid at every place as a law q(T) for a heat physics (heat.surface_law), the mass that evaporates, and the superflow that brings it back; ...
 - `filling.py`: Helium that fills holes, slots and gaps: when an open hole fills and a filled one empties (closed forms), the filled volumes of a model with their free surfaces ("mouths"), the check that these lie flush in the coated faces, and the walls ...
 - `film_view.py`: The picture of a solved film: core.film_scene.FilmScene of any film solver (strip, plane, outline, faces of a 3D solid) with its thickness, waves, stored states of a run in time, flow, vortices, helium in corners and holes, and the solid
+- `heating.py`: The temperature of a superfluid film in a run in time: typed (TypedHeat) or solved from absorbed power (SolvedHeat), with evaporation and the superfluid fraction that follow it; a quick look at a pulse before the run
 - `helium_cell.py`: A closed cell with a given amount of helium-4: doses of gas from a known volume at room temperature shared between the films on all walls, the gas and a pool at the bottom; plain formulas for the chemical potential of the film on a sample
 - `helium_data.py`: Bulk properties of liquid helium-4 at saturated vapour pressure against temperature (superfluid fraction, density, entropy, specific heat, latent heat, vapour pressure, surface tension, first sound), numpy in / out.
 - `hole_states.py`: HoleStates: holes that fill and empty by themselves (hole_filling 'automatic')
@@ -1934,7 +1935,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `linear.py`: LinearFilm: small waves of a superfluid film about its static thickness as one system K x = omega B x that later topics extend (background flow, damping, further fields), with the driven response at a frequency and the static response
 - `mode_nonlinearity.py`: How the frequency of a film wave changes with its height, to second order in the amplitude: ModeNonlinearity solves the static and the second-harmonic response a mode drives and gives the shift per squared amplitude and per phonon
 - `modes.py`: Third-sound modes of a LinearFilm: shift-invert eigen solve of its pencil at a target frequency, complete to degenerate partners, and the mode data (effective mass, zero-point thickness, energies, equipartition)
-- `nonlinear.py`: FilmTimeStepper, the superfluid film at any amplitude in time: thickness h and velocity potential phi of the full film energy, advanced by an implicit step that keeps the energy and the volume, with its drives, initial states and records
+- `nonlinear.py`: FilmTimeStepper, the superfluid film at any amplitude in time: thickness h and velocity potential phi of the full film energy, advanced by an implicit step that keeps the energy and the volume, with its drives, initial states and records; ...
 - `optics.py`: Optical side of a superfluid film (host numpy): the surface samples of one optical resonance on the film-bearing faces, the frequency pull of a film displacement, the coupling of counter-propagating resonances through a film wave, the ...
 - `optics_3d.py`: Surface samples of an em_fdfd_3d resonance on the film-bearing faces of its tetrahedron mesh, for the superfluid film optics (host numpy).
 - `optics_bor.py`: Surface samples of an axisymmetric (em_fdfd_bor) resonance on the film-bearing edges of its triangle mesh, for the superfluid film optics (host numpy).
@@ -1992,7 +1993,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `vortices_surface.py`: SurfaceVortices: the vortices and persistent currents of a superfluid film on a 3D solid: where they sit, their flow (vortex_flow_surface) and what it does to the waves (vortices.FilmVortices)
 - `wall_flow.py`: wall_flow: what a steady flow of the film (vortices, persistent currents) adds to the joint waves of film and vibrating wall: matrices for linear.LinearFilm.add_background_flow, on outlines and surfaces
 - `wall_motion.py`: WallMotion: the vibrations of the solid that carries a superfluid film, as terms of the film's linear system (the moving wall of linear.LinearFilm.add_wall_motion), from the modes a mechanics solver found
-- `warming.py`: FilmWarming, a typed temperature of the superfluid film in a run in time (heat_signal): the thermomechanical potential -int s dT that drives the film, and what such a run leaves out (the lower superfluid fraction; evaporation without its ...
+- `warming.py`: What the heat_signals of a superfluid film give a run in time: FilmWarming, a typed temperature with the thermomechanical potential -int s dT that drives the film, or FilmPower, absorbed power (heating solves the temperature); and what ...
 
 ## open_sol/plane_wave/
 
