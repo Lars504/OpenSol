@@ -39,14 +39,14 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/potential/: lines 1713-1805
 - open_sol/physics/semiconductor/: lines 1807-1879
 - open_sol/physics/species/: lines 1881-1890
-- open_sol/physics/superfluid/: lines 1892-1982
-- open_sol/quantum/: lines 1984-1998
-- open_sol/quantum_well/: lines 2000-2007
-- open_sol/rcwa/: lines 2009-2018
-- open_sol/solvers/: lines 2020-2042
-- open_sol/thin_film/: lines 2044-2050
-- open_sol/viz/: lines 2052-2070
-- open_sol/web/: lines 2072-2109
+- open_sol/physics/superfluid/: lines 1892-1984
+- open_sol/quantum/: lines 1986-2000
+- open_sol/quantum_well/: lines 2002-2009
+- open_sol/rcwa/: lines 2011-2020
+- open_sol/solvers/: lines 2022-2044
+- open_sol/thin_film/: lines 2046-2052
+- open_sol/viz/: lines 2054-2072
+- open_sol/web/: lines 2074-2111
 
 ## open_sol/
 
@@ -1910,6 +1910,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_optomechanics.py`: Topic 'light' of the superfluid film types: the features optomechanical_coupling (shift and scattering of an optical resonance by film waves), optical_deformation (the film at rest under stored light) and mechanical_bath, their validation ...
 - `definition_thermal.py`: The temperature of the superfluid film types: features that let a wave change the temperature of the film (entropy, evaporation, heat into the substrate), a heat drive, the loss table, and the slot through which a heat physics sets the ...
 - `definition_topics.py`: The topic modules of the superfluid film types (damping, heat, optics, vortices, ..): one entry in TOPICS adds a definition_<topic>.py to every film type.
+- `definition_vortex_count.py`: The feature vortex_count of planar superfluid films: the number of vortices from measured splittings, and which waves tell it best.
 - `definition_vortices.py`: The vortex features of the superfluid film types: vortices, random clusters, persistent currents, pins that hold vortices, their tables, the splitting of waves that run with and against the flow, and the motion of vortices.
 - `definition_vortices_3d.py`: The vortex features of the 3D superfluid film type: vortices and persistent currents on the surface of a solid, their tables and the splitting of the waves that run with and against the flow.
 - `definition_vortices_outline.py`: The features for single vortices on the film of a round body (axisymmetric film type): vortex, vortex_motion, trap_table and vortex_energy_curve.
@@ -1966,6 +1967,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `thermal.py`: Temperature of a superfluid film: the small temperature change of a wave as a third field of LinearFilm (entropy left behind by the superflow, evaporation, heat into the substrate), its losses channel by channel, and the thermomechanical ...
 - `thin_film.py`: Where a film is too thick for the thin-film equations: against the bend of its wall, the body under it, the gap in front of it and its own width
 - `volume.py`: BulkPotential: velocity potential of the superfluid helium that fills holes, slots and gaps (real finite elements on the filled mesh elements: tetrahedra, or (r, z) triangles at azimuthal order m) and its join to the film on the free ...
+- `vortex_count.py`: VortexCount: how many vortices a planar superfluid film holds, from the measured splittings of its waves: signal of one quantum per wave, best weights, net number with its error
 - `vortex_flow.py`: Incompressible flow of point vortices and persistent currents on a superfluid film at rest: FilmEdges (the closed edge lines of a planar film), FilmFlow (its stream function by finite elements, the logarithms at the vortices kept analytic) ...
 - `vortex_flow_surface.py`: SurfaceFlow: the incompressible flow of point vortices, currents around edge lines and currents around handles on a film over faces of a 3D solid (its stream function by finite elements, the logarithm at each vortex kept analytic)
 - `vortex_motion.py`: Motion of point vortices on a planar superfluid film: carried by the local superfluid velocity, slowed by mutual friction with the resting normal fluid, held by pins, released by holes and edges, removed when opposite vortices meet or one ...
