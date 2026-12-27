@@ -10,24 +10,27 @@ import numpy as np
 
 from ...core.constants import TRIANGLE_MESH
 from ...core.solver_base import ResultNotSolved
-from ...model.definition_helpers import validate_points_inside
+from ...model.definition_helpers import EXPORT_CLASH_NOTE, validate_points_inside
+from ...model.geometry import cad_file_path
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path, resolve_values
 from .definition_common import (AXISYMMETRIC_TYPE_NAME, CREST_COLUMNS, CREST_TEXT, EIGEN_STUDIES, SOLID_COLUMNS,
                                 SURFACE_TYPE_NAME, enabled)
 from .laws import CIRCULATION_QUANTUM
 
 VORTEX_FEATURE, CLUSTER_FEATURE, CURRENT_FEATURE = 'vortex', 'vortex_cluster', 'persistent_current'
-SPREAD_FEATURE, MOTION_FEATURE = 'spread_vortices', 'vortex_motion'
+SPREAD_FEATURE, MOTION_FEATURE, START_FEATURE = 'spread_vortices', 'vortex_motion', 'earlier_vortices'
 SPLITTING_FEATURE, VORTEX_TABLE_FEATURE, FLOW_TABLE_FEATURE = 'vortex_splitting', 'vortex_table', 'flow_table'
 COUNT_FEATURE = 'vortex_count'                     # definition_vortex_count
 SPLITTING_FEATURES = (SPLITTING_FEATURE, COUNT_FEATURE)        # those that need the waves at rest and their pairs
 PIN_FEATURE, SURFACE_PIN_FEATURE, PIN_TABLE_FEATURE = 'pin_site', 'surface_pinning', 'pin_table'
 # those that make a flow (a pin with a vortex on it; an empty one still makes the film's FilmVortices, estimated alike)
-FLOW_FEATURES = (VORTEX_FEATURE, CLUSTER_FEATURE, CURRENT_FEATURE, SPREAD_FEATURE, PIN_FEATURE)
+FLOW_FEATURES = (VORTEX_FEATURE, CLUSTER_FEATURE, CURRENT_FEATURE, SPREAD_FEATURE, PIN_FEATURE, START_FEATURE)
+UNREAD_START = 10              # vortices of an earlier run that cannot be read yet, for the estimates
 CORE_RADIUS = 1e-10            # = vortices.CORE_RADIUS (source there); the runtime modules load with the solver only
 COUNTER_CLOCKWISE, CLOCKWISE, MIXED = 'counter_clockwise', 'clockwise', 'mixed'
 _SIGNS = {COUNTER_CLOCKWISE: 1, CLOCKWISE: -1, MIXED: 0}
 AT_RADIUS, NEVER = 'at_radius', 'never'                        # vortex_motion.capture
+MAKING_SPEEDS = ('release_velocity', 'pair_velocity')          # of vortex_motion: they make vortices
 STRENGTHS = ('depth', 'thickness_change', 'critical_velocity')  # pin_site: exactly one is given
 MAX_TRACKS = 50                # vortices whose paths, and holes whose quanta, the motion result lists
 _GRIDS = (TRIANGLE_MESH,)
@@ -61,6 +64,16 @@ def _apply_pins(ctx, solver, feature_spec, values, selection):
                                strength=(given[0], float(values[given[0]])), capture_radius=values['capture_radius'],
                                quanta=int(values['occupied_quanta']))
     return None
+
+
+def _apply_start(ctx, solver, feature_spec, values, selection):
+    from .vortex_start import read_start
+    try:
+        start = read_start(cad_file_path(values['start_from'], ctx.spec.source_folder))
+    except ValueError as error:
+        raise ValueError(f"{START_FEATURE} '{feature_spec.name}': {error}") from error
+    _vortices(solver).set_start(feature_spec.name, start)
+    return start
 
 
 def _strength_text(given) -> str:
@@ -209,7 +222,8 @@ def _apply_motion(ctx, solver, feature_spec, values, selection):
     vortices.set_motion(VortexMotion(values['friction'], values['transverse_friction'], values['core_radius'],
                                      values['capture_distance'], name=solver.label,
                                      release_velocity=values['release_velocity'],
-                                     edge_nucleation=values['edge_nucleation']),
+                                     edge_nucleation=values['edge_nucleation'],
+                                     pair_velocity=values['pair_velocity'], most_pairs=values['most_pairs']),
                         capture=values['capture'] == AT_RADIUS, seed=values['seed'])
     solver.add_time_participant(feature_spec.name, vortices)
     return _Motion(values['duration'], values['samples'])
@@ -225,6 +239,8 @@ _LEDGER_SERIES = (('friction_loss', 'friction_loss'), ('capture_loss', 'capture_
                   ('release_work', 'release_work'), ('wave_work', 'work'), ('shaking_loss', 'shaking_loss'))
 _VORTEX_COLUMNS = (('source', '1'), ('number', '1'), ('x', 'm'), ('y', 'm'), ('quantum_number', '1'),
                    ('velocity_x', 'm/s'), ('velocity_y', 'm/s'), ('edge_distance', 'm'))
+_START_COLUMNS = (('source', '1'), ('number', '1'), ('earlier_number', '1'), ('x', 'm'), ('y', 'm'),
+                  ('quantum_number', '1'), ('held', '1'))
 _FLOW_COLUMNS = (('kinetic_energy', 'J'), ('angular_momentum', 'kg m^2/s'), ('circulation', 'm^2/s'),
                  ('circulation_quanta', '1'), ('largest_speed', 'm/s'), ('largest_speed_over_third_sound', '1'))
 _PIN_COLUMNS = (('place', '1'), ('number', '1'), ('feature', '1'), ('x', 'm'), ('y', 'm'), ('radius', 'm'), ('depth', 'J'),
@@ -271,6 +287,25 @@ def _vortex_table_result(session, solver, core_radius, feature_spec, options):
     return _table(columns, rows, notes=rim_notes(solver, vortices.edges, vortices.present.positions))
 
 
+def _start_result(session, solver, start, feature_spec, options):
+    from .vortex_start import COPY_SUFFIX
+    _require_solved(solver, feature_spec)
+    vortices = solver.vortices
+    begun, state = vortices.initial, start.state
+    rows = [('vortex', index + 1, start.numbers[index], *begun.positions[index].tolist(), int(begun.quanta[index]),
+             row['held']) for index, row in enumerate(state['vortices'])]
+    middles = vortices.edges.loop_middles()[vortices.edges.holes]
+    was = vortices.start_holes                                       # number there of every hole here
+    rows += [('current', hole + 1, was[hole], *middles[hole].tolist(), int(begun.hole_quanta[hole]), '')
+             for hole in np.flatnonzero(begun.hole_quanta).tolist()]
+    return _table(_START_COLUMNS, rows, notes=[
+        f'Starts from {start.text()}. Time begins at 0 again; the waves, the energies booked and the state of random '
+        'numbers of that run are not continued.', *vortices.start_notes],
+        taken_from=start.source, start_time=state['time'], start_title=state['title'],
+        net_quanta=int(begun.quanta.sum()), hole_quanta=int(begun.hole_quanta.sum()),
+        export_file=f'{feature_spec.name}{COPY_SUFFIX}', export_text=start.copy_text(), export_param='start_from')
+
+
 def _pin_table_result(session, solver, core_radius, feature_spec, options):
     _require_solved(solver, feature_spec)
     vortices = solver.vortices
@@ -296,7 +331,13 @@ def _motion_result(session, solver, motion, feature_spec, options):
               'angular_momentum': np.array(history.momenta)}
     units = {'vortices': '1', 'kinetic_energy': 'J', 'angular_momentum': 'kg m^2/s'}
     vortices, extra = solver.vortices, {}
-    if vortices.has_pins or vortices.motion.release_velocity is not None:
+    extra['events'] = [dict(event) for event in history.events]
+    from .vortex_start import LEFT_SUFFIX
+    study, last = session.spec.study.type, vortices.present if history.left is None else history.left
+    extra.update(export_file=f'{feature_spec.name}{LEFT_SUFFIX}', export_text=vortices.left_text(
+        last, history.times[-1], title=session.spec.title, physics=solver.label,
+        feature=feature_spec.name, study=study))
+    if vortices.has_pins or vortices.motion.makes_vortices:
         from .vortex_pinning import FREE
         series['pinned'], units['pinned'] = (np.array(history.held) != FREE).sum(axis=1).astype(np.float64), '1'
         energies = {'pin_energy': np.array(history.pin_energies),
@@ -304,7 +345,6 @@ def _motion_result(session, solver, motion, feature_spec, options):
                     **{name: history.booked(booked) for name, booked in _LEDGER_SERIES}, 'energy_balance': history.balance()}
         series.update(energies)
         units.update(dict.fromkeys(energies, 'J'))
-        extra['events'] = [dict(event) for event in history.events]
     quanta = np.array(history.hole_quanta, dtype=np.float64)                                    # (t, holes)
     for hole in np.flatnonzero(quanta.any(axis=0))[:MAX_TRACKS]:
         series[f'hole_quanta_{hole + 1}'], units[f'hole_quanta_{hole + 1}'] = quanta[:, hole], '1'
@@ -313,6 +353,8 @@ def _motion_result(session, solver, motion, feature_spec, options):
         for axis, name in enumerate(('x', 'y')):
             series[f'{name}_{number + 1}'], units[f'{name}_{number + 1}'] = places[:, number, axis], 'm'
     notes = rim_notes(solver, vortices.edges, places[0])
+    if vortices.motion.pairs is not None:
+        notes += vortices.motion.pairs.doubts.values()
     splittings, mixed = motion.splittings(solver, history)
     for pair, values in splittings.items():
         series[f'splitting_{pair}'], units[f'splitting_{pair}'] = values, 'Hz'
@@ -405,6 +447,28 @@ def _repels(values) -> bool:
     return (values['depth'] or 0.0) < 0.0 or (values['thickness_change'] or 0.0) > 0.0
 
 
+def _validate_start(vctx, physics_spec, feature_spec, values):
+    from .vortex_start import read_start
+    path = feature_path(physics_spec, feature_spec)
+    others = [feature
+              for feature in enabled(physics_spec, VORTEX_FEATURE, CLUSTER_FEATURE, CURRENT_FEATURE, PIN_FEATURE)
+              if feature.type != PIN_FEATURE or _param(feature, 'occupied_quanta')]
+    issues = [Issue('error', feature_path(physics_spec, feature), (
+        f"places vortices or currents beside those that '{feature_spec.name}' brings from an earlier run, maybe the "
+        'same ones twice: ' + ('set occupied_quanta to 0' if feature.type == PIN_FEATURE else
+                               'disable one of the two')))
+        for feature in others]
+    if len(own := enabled(physics_spec, START_FEATURE)) > 1 and own[0] is not feature_spec:
+        issues.append(Issue('error', path, f'a film has one {START_FEATURE} feature: remove or disable the others'))
+    if not values['start_from'].strip():
+        return [*issues, Issue('error', path, 'start_from is empty: give the folder of an earlier run')]
+    try:
+        start = read_start(cad_file_path(values['start_from'], vctx.spec.source_folder))
+    except ValueError as error:
+        return [*issues, Issue('error', path, str(error))]
+    return [*issues, Issue('info', path, f'starts from {start.text()}')]
+
+
 def _validate_cluster(vctx, physics_spec, feature_spec, values):
     issues = validate_points_inside(vctx, physics_spec, feature_spec, values)
     path = feature_path(physics_spec, feature_spec)
@@ -448,6 +512,16 @@ def _validate_motion(vctx, physics_spec, feature_spec, values):
     if values['edge_nucleation'] and values['release_velocity'] is None:
         issues.append(Issue('error', path, 'edge_nucleation needs release_velocity, the speed along an edge at which vortices '
                                            'appear: no value of a real edge is built in'))
+    if values['pair_velocity'] is not None:
+        narrowest = CIRCULATION_QUANTUM / (2.0 * math.pi * values['pair_velocity'])          # the width at the barrier
+        if capture is not None and 2.0 * capture > 1.5 * narrowest:                          # vortex_pairs.py
+            issues.append(Issue('error', path, (
+                f'a pair appears {1.5 * narrowest:.3g} m wide at pair_velocity {values["pair_velocity"]:.3g} m/s, '
+                f'narrower where the flow is faster: capture_distance {capture:.3g} m would destroy it at once. Lower '
+                f'it to {0.5 * narrowest:.2g} m or less')))
+        if not values['friction']:
+            issues.append(Issue('info', path, 'without friction a new pair hardly opens: its two drift on side by '
+                                              'side. Set friction to see them part or destroy each other'))
     return issues
 
 
@@ -504,7 +578,10 @@ def _validate_pinning(vctx, physics_spec, moving) -> list:
 def validate(vctx, physics_spec, values) -> list:
     """What the vortex features need from each other and from the settings."""
     if physics_spec.type == SURFACE_TYPE_NAME:             # definition_vortices_3d
-        return []
+        return [Issue('error', feature_path(physics_spec, feature),
+                      'vortices on the faces of a 3D solid stay where they are drawn: motion, new pairs and the '
+                      'vortices of an earlier run are for flat films (superfluid_film)')
+                for feature in enabled(physics_spec, MOTION_FEATURE, START_FEATURE)]
     issues, moving = [], enabled(physics_spec, MOTION_FEATURE)
     for feature in moving[1:]:
         issues.append(Issue('error', feature_path(physics_spec, feature),
@@ -519,7 +596,8 @@ def validate(vctx, physics_spec, values) -> list:
             issues.append(Issue('error', feature_path(physics_spec, feature),
                                 'waves of azimuthal order 0 run neither with nor against the flow: set azimuthal_order to 1 '
                                 'or more'))
-    if not enabled(physics_spec, *FLOW_FEATURES):
+    if not enabled(physics_spec, *FLOW_FEATURES) and not (vctx.study_type == TIME_DEPENDENT_STUDY
+                                                          and moves_vortices(physics_spec)):
         issues += [Issue('info', feature_path(physics_spec, feature), 'the film has no vortex and no persistent current: '
                                                                       'every value will be 0')
                    for feature in enabled(physics_spec, SPLITTING_FEATURE, VORTEX_TABLE_FEATURE, FLOW_TABLE_FEATURE)]
@@ -663,17 +741,40 @@ FLAT_FEATURES = (
                     'oscillating flow it sticks and slips. Acts through a vortex_motion feature. One per film.',
         apply=_apply_surface_pinning, grids=_GRIDS),
     FeatureType(
+        START_FEATURE, 'Vortices of an earlier run', 'domain_condition', None, result_kind='table',
+        params=(Param('start_from', 'str', None, label='Run folder',
+                      help='Folder of an earlier run of a model with the same film and a vortex_motion feature, or the '
+                           'file <feature>.vortices.json in it (needed when that run moved the vortices of several '
+                           'films). Relative to the model file (absolute allowed). The run must have come to its end; '
+                           'a sweep is refused.',
+                      tip='Where the earlier run is saved.\n\nIts last vortices are where this one begins.'),),
+        summary='Begins with the vortices and hole currents that an earlier run left behind.',
+        description='Takes the places, quanta and holders (pinning site, rough surface) of all vortices and the quanta '
+                    'around the holes from the end of a run with a vortex_motion feature, instead of drawn ones. Works '
+                    f'in every study: with a {MOTION_FEATURE} the motion goes on, without one the waves of a resonance '
+                    f'study feel what was left behind ({SPLITTING_FEATURE}, {VORTEX_TABLE_FEATURE}). The mesh may '
+                    'differ, the drawing must not: holes are found by their middle and area, sites by their place; a '
+                    'hole or a vortex that finds no place on this film is an error, a missing pinning site too once '
+                    f'vortices move. Not together with {VORTEX_FEATURE}, {CLUSTER_FEATURE}, {CURRENT_FEATURE} or '
+                    'occupied sites. Time starts at 0 again. Not continued: waves, booked energies, random numbers. '
+                    'Vortices are numbered anew from 1; rows: source (vortex or current), number, earlier_number, x, '
+                    'y, quantum_number, held (at the end of the earlier run). Further keys: taken_from (file and its '
+                    'sha256), start_time [s], start_title, net_quanta, hole_quanta. The run keeps a copy, '
+                    f'<feature>.start.json ({EXPORT_CLASH_NOTE}), and its own model.json names that copy: it repeats '
+                    'the run also after the earlier folder has changed.',
+        apply=_apply_start, result=_start_result, validate=_validate_start, grids=_GRIDS),
+    FeatureType(
         MOTION_FEATURE, 'Motion of the vortices', 'domain_condition', None, result_kind='xy',
         params=(Param('friction', 'float', 0.0, label='Mutual friction', unit='1', min=0.0,
-                      help='Coefficient alpha of x_dot = (1 - alpha_t) v - alpha s z x v (s: sense of the vortex, v: superfluid '
-                           'velocity there) with the normal fluid at rest. 0: none. No value is built in: in a film it '
-                           'depends on temperature and thickness. On an even film the time of a single vortex from one '
-                           'distance from the middle to another goes exactly as 1 / alpha: on a round one of radius R '
-                           '2 pi m_4 / (alpha h) x (R^2 ln(r1 / r0) - (r1^2 - r0^2) / 2); so does that in which a '
-                           'small orbit in a round trap shrinks. On an uneven film, and among several vortices, only '
-                           'for alpha << 1, where the loss per turn is small.',
-                      tip='Drag by the resting normal liquid. It lets vortices spiral to the edge or into each other. 0: '
-                          'they circle for ever.'),
+                      help='Coefficient alpha of x_dot = (1 - alpha_t) v - alpha s z x v (s: sense of the vortex, v: '
+                           'superfluid velocity there) with the normal fluid at rest. 0: none. No value is built in: '
+                           'in a film it depends on temperature and thickness. On an even film the time of a single '
+                           'vortex from one distance from the middle to another goes exactly as 1 / alpha: on a round '
+                           'one of radius R 2 pi m_4 / (alpha h) x (R^2 ln(r1 / r0) - (r1^2 - r0^2) / 2); so does that '
+                           'in which a small orbit in a round trap shrinks. On an uneven film, and among several '
+                           'vortices, only for alpha << 1, where the loss per turn is small.',
+                      tip='Drag by the resting normal liquid. It lets vortices spiral to the edge or into each other. '
+                          '0: they circle for ever.'),
                 Param('transverse_friction', 'float', 0.0, label='Transverse friction', unit='1', min=-1.0, max=1.0,
                       help='Coefficient alpha_t above; it changes the speed along the flow, no energy.',
                       tip='Slows the drift along the flow by this share. Usually 0.'),
@@ -706,6 +807,26 @@ FLAT_FEATURES = (
                 Param('edge_nucleation', 'bool', False, label='New vortices at outer edges',
                       help='The same at the outer edges of the film: vortices enter there above release_velocity.',
                       tip='Also lets fast flow along the outer edge create vortices.'),
+                Param('pair_velocity', 'float', None, label='Speed that makes pairs', unit='m/s', min=0.0,
+                      min_exclusive=True, optional=True,
+                      help='Where the superflow inside the film is faster than this against the wall at rest (steady '
+                           'flow and, in a time-dependent run, waves), two vortices of quanta +1 and -1 appear, at the '
+                           'fastest mesh point first. They sit across the flow, in the sense that slows it between '
+                           'them, 1.5 h / (2 pi m_4 v) apart (48 nm at 0.5 m/s; at 1.0 times that, 32 nm, they would '
+                           'neither part nor meet), or up to 5.6 times it where the flow at one of them is weaker. The '
+                           'flow that counts leaves out what the nearest vortex adds: no vortex makes pairs by its own '
+                           'flow. A pair keeps two of its widths away from edges and vortices; nearer to an edge '
+                           'release_velocity and edge_nucleation act. Pairs come at one instant until no place is '
+                           'left: far above pair_velocity in a wide region their number follows from this rule of '
+                           'distances, a real film has a rate that nobody knows. A run in time looks at the end of '
+                           'each of its steps: a shorter time_step shows whether it misses the peak of a wave. Empty: '
+                           'no pairs. No value is built in: it has to be measured.',
+                      tip='Flow speed at which two opposite vortices appear in the middle of the film.\n\nEmpty: '
+                          'never.'),
+                Param('most_pairs', 'int', 200, label='Most new pairs', min=1, max=100000,
+                      help='The run stops with an error when pair_velocity would make more pairs than this: every '
+                           'vortex makes the steps slower and shorter.',
+                      tip='A safety stop: the run ends with a message when more pairs than this appear.'),
                 Param('seed', 'int', 1, min=0, max=2 ** 31 - 1, label='Random seed',
                       help='Of the random ways of surface_pinning.mean_free_path; the same seed gives the same run.',
                       tip='Change it for another random run of the same kind.'),
@@ -726,15 +847,20 @@ FLAT_FEATURES = (
                     'kinetic_energy [J] (constant without friction until one is lost), angular_momentum [kg m^2/s], '
                     f'x_<k>, y_<k> [m] of the first {MAX_TRACKS} vortices (x_1, y_1, ...), hole_quanta_<k> around the '
                     f'hole k (as in the vortex_table) where it is not 0 all the time, {MAX_TRACKS} at most. Further '
-                    'key lost: when and where each vanished. With pin_site or surface_pinning features or a '
-                    'release_velocity also the series pinned (number held) and [J] pin_energy, total_energy (flow and '
-                    'pins: constant without friction, waves and events), the energies booked so far: '
-                    'friction_loss, capture_loss (to a pin), removal_loss (vortices that vanish), release_work '
-                    '(vortices that appear), wave_work (done by the waves on free vortices); energy_balance, '
+                    'key lost: when and where each vanished. Key events, one entry per change in the order of time: '
+                    'time, kind (capture, release: by a pin; hole_release, nucleation: a new one from a hole, an outer '
+                    'edge; pair_nucleation: two new ones inside the film; pair: two that destroy each other; edge, '
+                    'hole: lost there), vortex (its number), quantum_number, x, y [m] just before the change (new '
+                    'ones: where they appear), for the second one of a pair partner, partner_quantum_number, '
+                    'partner_x, partner_y, further site or hole. With pin_site or surface_pinning features, a '
+                    'release_velocity or a pair_velocity also the series pinned (number held) and [J] pin_energy, '
+                    'total_energy (flow and pins: constant without friction, waves and events), the energies booked so '
+                    'far: friction_loss, capture_loss (to a pin), removal_loss (vortices that vanish), release_work '
+                    '(energy of the flow of vortices that appear; the waves of a run in time do not lose it), '
+                    'wave_work (done by the waves on free vortices); energy_balance, '
                     'total_energy + losses - works, stays constant up to '
                     'numerical errors. shaking_loss, what friction takes while waves shake held vortices, is only '
-                    'reported: the waves are not damped by it. Key events: time, kind, vortex and place of every '
-                    'capture, release and loss. '
+                    'reported: the waves are not damped by it. '
                     'With a duration, for a vortex that circles in a trap of the film (a minimum of its energy, '
                     'against its own sense, once around at least): orbit_frequency_<k> [Hz] and orbit_radius_<k> [m] '
                     '(rms distance from its middle) of the turn at each time, 0 while it is not held, and key held, '
@@ -743,16 +869,18 @@ FLAT_FEATURES = (
                     'with a trap_table, trap: its number there. These are the turns at the radius the orbit has then: '
                     'a wide orbit is slower than the small ones of the trap_table, which it nears as it shrinks. A note '
                     'asks for more samples where the turns are too quick to be drawn. A '
-                    'single vortex, without pins and release_velocity, is followed through its turns on a smooth fit '
-                    'of its energy from 150 solves of the flow, a note tells their scatter. '
+                    'single vortex, without pins, release_velocity and pair_velocity, is followed through its turns on '
+                    'a smooth fit of its energy from 150 solves of the flow, a note tells their scatter. '
                     f'With a {SPLITTING_FEATURE} feature in a study of resonances: splitting_<n> [Hz], the '
                     'first_order_splitting of the pair resonance_at_rest = n with the vortices and currents as they '
                     'are at each time, for how the signal of a vortex moves. It holds for vortices slow against the '
                     'waves; a wave that rings longer than a turn takes sees the mean over the turn, with sidebands at '
                     'orbit_frequency. '
                     'The outer edge is a wall: vortex_table says what a film that goes on around the rim changes. '
-                    'Not included: creep of held vortices by heat, pairs that appear inside the film, the sound a moving '
-                    'vortex sends out.',
+                    f'The file <feature>.vortices.json in the run folder ({EXPORT_CLASH_NOTE}) holds what is left at '
+                    f'the end: the feature {START_FEATURE} of another model starts from it. '
+                    'Not included: creep of held vortices by heat, pairs made by heat below pair_velocity, the sound a '
+                    'moving vortex sends out.',
         apply=_apply_motion, result=_motion_result, validate=_validate_motion, grids=_GRIDS),
     FeatureType(
         PIN_TABLE_FEATURE, 'Pin table', 'monitor', None, params=(_CORE_RADIUS,), result_kind='table',
@@ -865,12 +993,13 @@ NOT_ON_SURFACES = tuple(feature.name for feature in FEATURES)
 
 
 def moves_vortices(physics_spec) -> bool:
-    """There is a vortex_motion and something for it to move: a vortex, also on a pin, or holes and edges that may send
-    some out."""
+    """There is a vortex_motion and something for it to move: a vortex, also on a pin, or a speed at which holes, edges
+    or the film itself make some."""
     moving = enabled(physics_spec, MOTION_FEATURE)
     return bool(moving) and (bool(enabled(physics_spec, VORTEX_FEATURE, CLUSTER_FEATURE))
                              or any(_param(feature, 'occupied_quanta') for feature in enabled(physics_spec, PIN_FEATURE))
-                             or _param(moving[0], 'release_velocity') is not None)
+                             or bool(enabled(physics_spec, START_FEATURE))
+                             or any(_param(moving[0], name) is not None for name in MAKING_SPEEDS))
 
 
 def ring_flow_features(vctx, physics_spec) -> list:
@@ -891,8 +1020,18 @@ def ring_flow_features(vctx, physics_spec) -> list:
     return [feature for found in placed.values() if sum(quanta for _, quanta in found) for feature, _ in found]
 
 
-def flow_sources(physics_spec) -> int:
-    """Vortices and currents the enabled features make (0: a film at rest), for the estimates."""
+def _started_sources(feature, folder) -> int:
+    from .vortex_start import read_start
+    try:
+        start = read_start(cad_file_path(_param(feature, 'start_from'), folder))
+    except (ValueError, TypeError, AttributeError):                         # validation says so
+        return UNREAD_START
+    return len(start.quanta) + sum(bool(edge['quanta']) for edge in start.state['edges'])
+
+
+def flow_sources(physics_spec, folder='') -> int:
+    """Vortices and currents the enabled features make (0: a film at rest), for the estimates; folder: that of the
+    model file (ModelSpec.source_folder), where an earlier run is looked for."""
     total = 0
     for feature in enabled(physics_spec, *FLOW_FEATURES):
         params = feature.params if isinstance(feature.params, dict) else {}
@@ -904,6 +1043,8 @@ def flow_sources(physics_spec) -> int:
                 continue
             positions = params.get('positions')
             total += max(1, len(feature.selection or ()) + (len(positions) if isinstance(positions, (list, tuple)) else 0))
+        elif feature.type == START_FEATURE:
+            total += _started_sources(feature, folder)
         else:
             total += 1
     return total

@@ -1,4 +1,5 @@
 """Saved run results: summary.json (digests), results.npz (arrays), log.txt and model.json; CPU only (numpy)."""
+import copy
 import hashlib
 import itertools
 import json
@@ -283,7 +284,7 @@ def save_results(directory, data, save_arrays=True, written_files=None):
     (directory / LOG_FILE).write_text(''.join(f'{line}\n' for line in data.log_lines), encoding='utf-8',
                                        newline='\n')
     if data.spec is not None:
-        save_model(data.spec, directory / _MODEL_FILE, atomic=False)
+        save_model(_with_kept_files(data.spec, data.results), directory / _MODEL_FILE, atomic=False)
         written_files['model'] = _MODEL_FILE
     write_json(directory / SUMMARY_FILE, data.summary)
     return files
@@ -325,6 +326,19 @@ def _write_exports(directory, results) -> list:
         (directory / name).write_text(str(result['export_text']), encoding='utf-8', newline='\n')
         written.append(name)
     return written
+
+
+def _with_kept_files(spec, results):
+    """The spec for model.json: a feature whose result carries 'export_param' names the file written beside it in that
+    parameter (a copy of what the run read, so that the saved model repeats it); the spec itself when none does."""
+    kept = [(key.split('.', 1), result['export_param'], str(result['export_file'])) for key, result in results.items()
+            if isinstance(result, dict) and result.get('export_param')]
+    if not kept:
+        return spec
+    spec = copy.deepcopy(spec)
+    for (physics, feature), name, file in kept:
+        spec.physics_by_name(physics).feature(feature).params[name] = file
+    return spec
 
 
 def load_summary(directory):

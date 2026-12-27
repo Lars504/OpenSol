@@ -318,8 +318,7 @@ class Pinning:
         speed = np.linalg.norm(carried, axis=1)
 
         def note(kind, index, site=None):
-            event = {'time': float(time), 'kind': kind, 'vortex': int(vortices.numbers[index])}
-            events.append(event if site is None else {**event, 'site': int(site) + 1})
+            events.append(vortices.event(time, kind, index, **({} if site is None else {'site': int(site) + 1})))
         if sites is not None:
             on_site = np.flatnonzero(before >= 0)
             limit = sites.critical_speed(before[on_site], quanta[on_site], mass[on_site])

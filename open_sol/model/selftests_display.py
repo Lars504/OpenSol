@@ -422,6 +422,7 @@ def _round_trip_checks(add):
     from ..viz.display_reduce import DisplayReduction
     from .field_data import FieldData
     from .session import Snapshot
+    from .spec import DomainSpec, FeatureSpec, ModelSpec, PhysicsSpec
     reduction = DisplayReduction('nearest', (3.0, 2.5), 'cells', False)
     shown_reduction = DisplayReduction('peak', (3.0, 2.5), 'cells', False)
     values = np.arange(20, dtype=np.float32).reshape(5, 4)
@@ -430,9 +431,19 @@ def _round_trip_checks(add):
                         reduction=shown_reduction)
     field = FieldData('heat', 'T', values, extent, info, 0.0, None, native_shape=(15, 10), reduction=reduction,
                       display=display)
-    data = ResultsData(summary={'status': 'completed'}, snapshots=[Snapshot(time=0.0, fields={'heat.T': field})])
+    # a feature that keeps a copy of a file it read: the saved model names the copy, the spec at hand does not change
+    reader = FeatureSpec('left', 'earlier_vortices', [], {'start_from': '../earlier'})
+    spec = ModelSpec(title='kept file', domain=DomainSpec(size_x=1.0, size_y=1.0), geometry=[],
+                     physics=[PhysicsSpec('film', 'superfluid_film', features=[reader])])
+    kept = {'kind': 'table', 'columns': ['number'], 'units': ['1'], 'rows': [[1]], 'export_file': 'left.start.json',
+            'export_text': '{}', 'export_param': 'start_from'}
+    data = ResultsData(summary={'status': 'completed'}, snapshots=[Snapshot(time=0.0, fields={'heat.T': field})],
+                       spec=spec, results={'film.left': kept})
     with tempfile.TemporaryDirectory() as directory:
         save_results(directory, data)
+        add('saved_model_names_the_copy', load_results(directory).spec.physics[0].features[0].params['start_from']
+            == 'left.start.json' and (Path(directory) / 'left.start.json').is_file()
+            and reader.params['start_from'] == '../earlier')
         loaded = load_results(directory).snapshots[0].fields['heat.T']
         path = Path(directory) / 'results.npz'
         with np.load(path, allow_pickle=False) as npz:

@@ -74,7 +74,8 @@ def _check_run(checks, results) -> None:
     arrival = np.trapezoid(1.0 / np.interp(way, radius[:-1], speed[:-1]), way) / _FRICTION
     events = motion['events']
     checks.add('caught_by_the_rim', [event['kind'] for event in events] == ['capture'] and not motion['lost']
-               and motion['held_at_the_end'] == [1] and math.isclose(events[0]['x'], _DISK))
+               and motion['held_at_the_end'] == [1] and math.isclose(events[0]['x'], _DISK)
+               and events[0]['quantum_number'] == row['quantum_number'], events)
     checks.add_error('arrival', abs(events[0]['time'] / arrival - 1.0), 0.01)
     series = motion['series']
     checks.add_error('energy_balance', np.ptp(series['energy_balance']) / series['kinetic_energy'][0], 1e-6)
@@ -159,6 +160,9 @@ def _check_sphere(checks) -> None:
     meeting = -4.0 * math.pi * _SPHERE ** 2 / (0.2 * CIRCULATION_QUANTUM) * math.log(math.cos(0.5 * gap))
     pair = RoundVortices(film, u, [0.0, turn], quanta, [1, 2])
     RoundMotion(film, 0.2, 0.0, _CORE, 2.0 * _CORE, {}).run(pair, np.array([0.0, 1.2 * meeting]))
+    met = pair.events[0]
+    checks.add('sphere_pair_event', [met['kind'], met['quantum_number'], met['partner_quantum_number']]
+               == ['pair', *quanta] and met['partner_x'] > 0.0, met)
     checks.add_error('sphere_pair_meets',
                      abs(pair.lost[0][0] / meeting - 1.0) if [own[1] for own in pair.lost] == ['pair']
                      else math.inf, 1e-3)

@@ -128,7 +128,13 @@ objects and every registration point are in the header of `solver.py`. Here is o
   over two elements or more (`vortex_orbits.StillFlow`), never from close differences. Long orbits need a velocity
   that comes from one energy, else they open or shrink.
 - States of vortices change between accepted steps, never inside one. Their number can grow: histories are padded with
-  NaN, `numbers` never repeat.
+  NaN, `numbers` never repeat. Whatever changes one writes an event by `VortexArray.event`, before the change; whether
+  pins, edges or pairs act: `VortexMotion.tracked`.
+- Pairs inside the film (`vortex_pairs`): what makes one is the flow without the most that any one vortex adds, never
+  the whole flow, else each pair makes the next. They come one by one at one instant until no place is left: adding
+  one per step makes the number a matter of the steps. In a run in time only the ends of the film's steps are seen.
+- What a run leaves for the next one (`vortex_start`): numbers of holes, edges and sites depend on mesh and feature
+  order, so a file compares places. A new state of a vortex that the motion needs belongs into that file.
 - A thickness step narrower than an element makes the drift within about two elements of it wrong (20 % seen): keep
   vortices and sites four elements away, or refine there.
 - Pairs of the splitting table on a plane come from the coupling of a rigid turn, never from frequencies alone: high
@@ -302,7 +308,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
   chamfers on 3D meshes of flat facets (`convex_edges`).
 - Vortices: 1D films, motion, pins and clusters on 3D faces, there also a flow with mirror planes or film temperature;
   on outlines single sites that hold one, `corner_helium` beside single ones, closed rings of film, runs in time;
-  pairs that appear inside the film, creep by heat, damping of waves by held vortices (`shaking_loss` reports it),
+  pairs and creep by heat, a rate of new pairs, waves that lose what a new vortex takes, vortices of an earlier run
+  beside drawn ones, damping of waves by held vortices (`shaking_loss` reports it),
   sound of a moving vortex (`capture_loss` stands for it at a site), a generator of random sites, the 1 / r^2 tail of
   a thick disk smaller than the mesh.
 - `vortex_count`: outlines and 3D films, vortices whose places depend on each other (pairs born together), quanta around
