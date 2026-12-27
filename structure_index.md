@@ -10,44 +10,44 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/circuit/: lines 125-138
 - open_sol/core/: lines 140-217
 - open_sol/coupling/: lines 219-295
-- open_sol/fem/: lines 297-409
-- open_sol/gui/: lines 411-447
-- open_sol/io/: lines 449-457
-- open_sol/laser/: lines 459-466
-- open_sol/materials/: lines 468-536
-- open_sol/mesh_study/: lines 538-548
-- open_sol/model/: lines 550-694
-- open_sol/photonic_circuit/: lines 696-715
-- open_sol/photonic_link/: lines 717-731
-- open_sol/physics/: lines 733-737
-- open_sol/physics/acoustics/: lines 739-792
-- open_sol/physics/ale/: lines 794-800
-- open_sol/physics/em/: lines 802-951
-- open_sol/physics/em/solvers/: lines 953-977
-- open_sol/physics/em3d/: lines 979-1075
-- open_sol/physics/eme/: lines 1077-1098
-- open_sol/physics/fluid/: lines 1100-1131
-- open_sol/physics/heat/: lines 1133-1176
-- open_sol/physics/magnetic/: lines 1178-1344
-- open_sol/physics/mechanics/: lines 1346-1621
-- open_sol/physics/membrane/: lines 1623-1649
-- open_sol/physics/migration/: lines 1651-1659
-- open_sol/physics/moisture/: lines 1661-1669
-- open_sol/physics/nlfd/: lines 1671-1704
-- open_sol/physics/particles/: lines 1706-1714
-- open_sol/physics/pde/: lines 1716-1728
-- open_sol/physics/potential/: lines 1730-1823
-- open_sol/physics/semiconductor/: lines 1825-1897
-- open_sol/physics/species/: lines 1899-1908
-- open_sol/physics/superfluid/: lines 1910-2006
-- open_sol/plane_wave/: lines 2008-2014
-- open_sol/quantum/: lines 2016-2030
-- open_sol/quantum_well/: lines 2032-2039
-- open_sol/rcwa/: lines 2041-2050
-- open_sol/solvers/: lines 2052-2076
-- open_sol/thin_film/: lines 2078-2084
-- open_sol/viz/: lines 2086-2104
-- open_sol/web/: lines 2106-2143
+- open_sol/fem/: lines 297-410
+- open_sol/gui/: lines 412-448
+- open_sol/io/: lines 450-458
+- open_sol/laser/: lines 460-467
+- open_sol/materials/: lines 469-537
+- open_sol/mesh_study/: lines 539-549
+- open_sol/model/: lines 551-695
+- open_sol/photonic_circuit/: lines 697-716
+- open_sol/photonic_link/: lines 718-732
+- open_sol/physics/: lines 734-738
+- open_sol/physics/acoustics/: lines 740-793
+- open_sol/physics/ale/: lines 795-801
+- open_sol/physics/em/: lines 803-952
+- open_sol/physics/em/solvers/: lines 954-978
+- open_sol/physics/em3d/: lines 980-1076
+- open_sol/physics/eme/: lines 1078-1099
+- open_sol/physics/fluid/: lines 1101-1132
+- open_sol/physics/heat/: lines 1134-1177
+- open_sol/physics/magnetic/: lines 1179-1345
+- open_sol/physics/mechanics/: lines 1347-1622
+- open_sol/physics/membrane/: lines 1624-1650
+- open_sol/physics/migration/: lines 1652-1660
+- open_sol/physics/moisture/: lines 1662-1670
+- open_sol/physics/nlfd/: lines 1672-1705
+- open_sol/physics/particles/: lines 1707-1715
+- open_sol/physics/pde/: lines 1717-1729
+- open_sol/physics/potential/: lines 1731-1824
+- open_sol/physics/semiconductor/: lines 1826-1898
+- open_sol/physics/species/: lines 1900-1909
+- open_sol/physics/superfluid/: lines 1911-2007
+- open_sol/plane_wave/: lines 2009-2015
+- open_sol/quantum/: lines 2017-2031
+- open_sol/quantum_well/: lines 2033-2040
+- open_sol/rcwa/: lines 2042-2051
+- open_sol/solvers/: lines 2053-2077
+- open_sol/thin_film/: lines 2079-2085
+- open_sol/viz/: lines 2087-2105
+- open_sol/web/: lines 2107-2144
 
 ## open_sol/
 
@@ -349,6 +349,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `mixed_elasticity3d.py`: Taylor-Hood u-p pieces of the elasticity on tetrahedra: P1 pressure spaces per element group and the coupling / pressure mass blocks of a P2 displacement DofMap3D, the pressure at element points and its nodal display values (the ...
 - `nedelec_faces3d.py`: Surface terms of the tetrahedral Nedelec spaces: face sets (planar port rectangles, region surfaces) with owner elements and outward normals, tangential traces of the degree 1 / 2 basis, the tangential face mass and load on the full 3D dof ...
 - `object_surfaces.py`: Which mesh facets of drawn objects (2D edges, 3D faces) a condition on their surface acts on: loads, supports, springs, contacts and gas films of the solids, temperatures and heat exchange, moisture records
+- `outline_fields.py`: Fields that jump at a material outline of a triangle mesh (E and D, B and H, stress, strain): the display fields of fem_field are node means over all elements around a node, which mix both sides of an outline
 - `periodic_constraints.py`: Periodic and sector (rotational) symmetry constraints of element meshes: the SymmetryMap of a source boundary onto its destination (a translation, or a rotation by the sector angle about a centre / axis), dof matching on the two boundaries ...
 - `piezo2d.py`: Piezoelectric coupling of a vector Lagrange displacement (the solid map) with a scalar potential on the full map of the same triangle mesh and order: K_uphi = int B^T e^T grad N, K_phiphi = int grad N . eps grad N, the prestress of e^T ...
 - `pml.py`: Physics-neutral PML coordinate stretches: PMLStretch of the layer ring of a TriangleMesh (planar or the axisymmetric stretched radius) or the shell of a TetrahedronMesh, with the coefficient transforms of a scalar operator -div(a grad u) + ...
