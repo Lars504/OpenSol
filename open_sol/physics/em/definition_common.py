@@ -31,7 +31,7 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, FREQU
                              state_field_names)
 from . import PARKABLE_ARRAYS, EMPhysics
 from .boundaries import BoundaryConfig
-from .eigenfrequency import ResonanceTable, resonance_filter_time_item
+from .eigenfrequency import LOW_SEARCH_PAIRS, LOW_SEARCH_SUFFIX, ResonanceTable, resonance_filter_time_item
 from .material_fit import MAX_LORENTZ_POLES, NK_FIT_DEFAULTS, NK_FIT_MODEL
 from .materials import DrudePole, LorentzPole
 from .placement import PERMITTIVITY_ARRAYS
@@ -963,6 +963,60 @@ def resonance_eigenpairs(context, optical=True) -> int:
     return 2 * int(wanted) + 10
 
 
+def with_low_search(search, eigenpairs, modes_below, searches=1.0, limit_searches=None):
+    """search(eigenpairs) (TimeEstimate of a squared-Cayley solve_resonances for 2 n + 10 eigenpairs) + the items of
+    its second search below the target (eigenfrequency header "Completeness"), which only the run decides on: a guess
+    of 1 in GUESS_RANGE, at most once per search (`searches` as search prices them; limit_searches: the most of them).
+    No such items when a closed model has so many modes below the target (modes_below, a vacuum estimate; 0 = unknown,
+    or an open model: its false modes use up the pairs) that the first search holds every nearer one: by the mode
+    density that takes ~0.35 n + 1 of them in 3D and ~0.48 n + 1 in a cross-section; n + 2 leaves a margin. The
+    counters of the eigen role add up over both searches: then no item is compared with them, only the seconds."""
+    first = search(eigenpairs)
+    if modes_below >= (eigenpairs - 10) // 2 + 2:
+        return first
+    scale = 1.0 if limit_searches is None else float(limit_searches) / float(searches)
+    second = tuple(replace(item, label=item.label + LOW_SEARCH_SUFFIX, count=item.count / te.GUESS_RANGE,
+                           count_kind='guess', limit=scale * float(item.count if item.limit is None else item.limit),
+                           counter=()) for item in search(LOW_SEARCH_PAIRS).items)
+    return replace(first, items=tuple(replace(item, counter=()) if item.role == 'eigen' or item.unit == 'factorisation'
+                                      else item for item in first.items) + second)
+
+
+def window_lengths(mesh) -> tuple:
+    """Side lengths [m] of a MeshEstimate: the window of a tensor one, the meshed extent of a triangle / tetrahedron
+    one."""
+    if mesh.kind == TENSOR_MESH:
+        edges = [mesh.window_edges(axis) for axis in ('x', 'y', 'z')[:3 if mesh.nz > 1 else 2]]
+        return tuple(float(axis[-1] - axis[0]) for axis in edges)
+    return tuple(float(high - low) for low, high in zip(mesh.extent[::2], mesh.extent[1::2]))
+
+
+def has_absorber(settings_values) -> bool:
+    """Whether a face of the window has absorbing layers."""
+    return any(name.startswith('bc_') and value == 'cpml' for name, value in settings_values.items())
+
+
+def cross_section_modes_below(settings_values, mesh) -> float:
+    """Modes of the empty cross-section window below the target wavelength at k_z (Weyl, both polarizations), 0 of an
+    open one (with_low_search)."""
+    if has_absorber(settings_values):
+        return 0.0
+    width, height = window_lengths(mesh)[:2]
+    k_squared = (2.0 * math.pi / float(settings_values['wavelength'])) ** 2 - float(settings_values['k_z']) ** 2
+    return width * height * max(k_squared, 0.0) / (2.0 * math.pi)
+
+
+def axisymmetric_modes_below(settings_values, mesh) -> float:
+    """Modes of the azimuthal order that has fewest in the empty (r, z) window of radius a and height h below the target
+    wavelength: h (k a - m)^2 / (2 pi a) (Weyl, both polarizations), 0 of an open one (with_low_search)."""
+    if has_absorber(settings_values):
+        return 0.0
+    radius, height = window_lengths(mesh)[:2]
+    size = 2.0 * math.pi * radius / float(settings_values['wavelength'])
+    order = max(abs(int(m)) for m in settings_values.get('azimuthal_orders') or (settings_values['azimuthal_order'],))
+    return height * max(size - order, 0.0) ** 2 / (2.0 * math.pi * radius)
+
+
 def eigen_backend_kwargs(context) -> dict:
     """solver_work kwargs of the 'eigen' role: {} on a cuDSS factorization (the run backend), else the host SuperLU
     ({'backend': 'cpu'})."""
@@ -987,29 +1041,34 @@ def scaled_ops(ops, factor):
     return tuple((factor * entry[0], entry[1]) if isinstance(entry, tuple) else (factor, entry) for entry in ops)
 
 
-def fem_resonance_time_estimate(settings_values, mesh, context, label, bytes_per_entry, calls, eigenpairs, n_orders=1.0,
-                                **eigen_work):
+def fem_resonance_time_estimate(settings_values, mesh, context, label, bytes_per_entry, calls, eigenpairs, modes_below,
+                                n_orders=1.0, basis_per_wanted=0):
     """Eigen-solved FEM type on a triangles mesh (fem_modes unknowns; em_fdfd_bor, em_fdfd_conical): one FEM assembly
     (`label`, bytes_per_entry per stored entry, `calls` Python calls), the resonance filter (A, M, W; a search per
     order) and per order a factorisation and a squared-Cayley eigen-solve of 'eigen' (two solves per application; host
     SuperLU priced at FEM_LU_FILL_FACTOR x the 2D curve, uncalibrated; cuDSS on the profile's 2D cudss curves at the
-    same scale); eigen_work: further solver_work kwargs."""
+    same scale), and its second search (with_low_search; modes_below); basis_per_wanted: fem_bor's Arnoldi basis."""
     from .fem_modes import DISCRETIZATION_ORDERS, FEM_ENTRIES_PER_ROW, FEM_LU_FILL_FACTOR, estimated_unknowns
     from .memory_estimates import search_single_basis   # (memory_estimates imports this module)
     order = DISCRETIZATION_ORDERS[settings_values['discretization']]
     unknowns = float(estimated_unknowns(int(mesh.n_elements), int(mesh.n_edges), int(mesh.n_nodes), order))
     nnz = FEM_ENTRIES_PER_ROW[order] * unknowns
     assembly = te.TimeEstimate((te.TimeItem(label, 'assembly', 1.0, 'exact',
-                                            (te.HostStream(bytes_per_entry * nnz), te.PythonCalls(calls))),
-                                resonance_filter_time_item(context.backend, unknowns, 3.0 * nnz,
-                                                           eigenpairs * n_orders, symmetric=True)))
-    return te.combine((assembly, context.solver_work(
-        'eigen', unknowns=unknowns, nnz=nnz, value_bytes=16, solves=n_orders, factorizations=n_orders, rhs=2,
-        eigenpairs=eigenpairs, factor_scale=FEM_LU_FILL_FACTOR, solve_scale=FEM_LU_FILL_FACTOR,
-        single_basis=search_single_basis(   # squared Cayley (fem_bor / fem_conical): complex128 basis
-            eigen_factorization(context.solvers), unknowns,
-            eigen_factorization(context.solvers) in CUDSS_FACTORIZATIONS, True, spectral_map='squared_cayley'),
-        **eigen_work, **eigen_backend_kwargs(context))))
+                                            (te.HostStream(bytes_per_entry * nnz), te.PythonCalls(calls))),))
+
+    def search(wanted):
+        return te.combine((
+            te.TimeEstimate((resonance_filter_time_item(context.backend, unknowns, 3.0 * nnz, wanted * n_orders,
+                                                        symmetric=True),)),
+            context.solver_work(
+                'eigen', unknowns=unknowns, nnz=nnz, value_bytes=16, solves=n_orders, factorizations=n_orders, rhs=2,
+                eigenpairs=wanted, factor_scale=FEM_LU_FILL_FACTOR, solve_scale=FEM_LU_FILL_FACTOR,
+                default_basis=basis_per_wanted * wanted,
+                single_basis=search_single_basis(   # squared Cayley (fem_bor / fem_conical): complex128 basis
+                    eigen_factorization(context.solvers), unknowns,
+                    eigen_factorization(context.solvers) in CUDSS_FACTORIZATIONS, True, spectral_map='squared_cayley'),
+                **eigen_backend_kwargs(context))))
+    return te.combine((assembly, with_low_search(search, eigenpairs, modes_below)))
 
 
 # features whose media read the permittivity / sigma_e arrays as device arrays (C5 media, phase-change writes)

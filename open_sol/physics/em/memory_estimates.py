@@ -18,7 +18,7 @@ from ...model.definition_resonance import point_trace_items
 from ...model.schema import OPTIMIZATION_STUDY, TIME_DEPENDENT_STUDY, resolve_values, solver_backend
 from ...solvers.arpack_shift_invert import (APPLICATIONS_ITEM, CUDSS_FACTORIZATIONS, EIGSH_SHIFT_RELATIVE_OFFSET,
                                             FACTORISATIONS_ITEM, LDLT_FACTORIZATIONS, MIXED_EIGEN_MIN_UNKNOWNS,
-                                            MIXED_FACTORIZATIONS, arnoldi_basis_bytes, arnoldi_basis_size,
+                                            MIXED_FACTORIZATIONS, PLAN_ITEM, arnoldi_basis_bytes, arnoldi_basis_size,
                                             device_arnoldi_fits)
 from ...solvers.bloch_basis import bloch_basis_bytes
 from ...solvers.device_matrices import device_matrix_bytes
@@ -35,8 +35,9 @@ from .definition_bloch_bands import band_sweep_steps, planned_band_sweeps
 from .definition_common import (FREQUENCY_DOMAIN_STUDY, _q_accum_referenced, _study_wavelengths, brillouin_reads,
                                 brillouin_scan_solves, eigen_solved, fdtd_parked_material_arrays)
 from .solvers.fdtd_2d_base import PARKED_BLOCK_CELLS
-from .eigenfrequency import (FILTER_DEVICE_BLOCK_COLUMNS, FILTER_ITEM, MAX_WIDENINGS, MIXED_ARPACK_TOLERANCE,
-                             MIXED_EIGS_REFINEMENTS, PML_RESONANCE_FRACTION, SHIFT_RELATIVE_OFFSET, single_basis_search)
+from .eigenfrequency import (FILTER_DEVICE_BLOCK_COLUMNS, FILTER_ITEM, LOW_SEARCH_PAIRS, LOW_SEARCH_SUFFIX,
+                             MAX_WIDENINGS, MIXED_ARPACK_TOLERANCE, MIXED_EIGS_REFINEMENTS, PML_RESONANCE_FRACTION,
+                             SHIFT_RELATIVE_OFFSET, single_basis_search)
 from .fdtd_solve_methods import YEE_2D_STEP_ITEM, fdtd_solve_method
 from .focused_beam import wave_count
 from .materials import GYRATION_Z
@@ -49,8 +50,8 @@ from .port_sweep import sweeps_all_ports
 from .solve_methods_fdfd import (FEM_HELMHOLTZ_ASSEMBLY_ITEM, HELMHOLTZ_ASSEMBLY_ITEM, BOR_ASSEMBLY_ITEM,
                                  BOR_FOCUSED_BEAM_ITEM, BOR_PORT_MODES_ITEM, NO_FORMULATION, curl_curl_formulation,
                                  driven_direct_method, factorised_when, helmholtz_formulation, resonance_teaching,
-                                 CELL_AREAS, FEM_BOR_ASSEMBLY_ITEM, SHIFT_OFFSET_EXPONENT, bor_formulation,
-                                 rebuild_occasion, recycles, symmetrized_text, symmetrizer_symbol)
+                                 CELL_AREAS, FEM_BOR_ASSEMBLY_ITEM, LOW_SEARCH_TEACHING, SHIFT_OFFSET_EXPONENT,
+                                 bor_formulation, rebuild_occasion, recycles, symmetrized_text, symmetrizer_symbol)
 
 # FDFD kept Helmholtz term plan (operators._HelmholtzPlan): per cell 9 terms (4 per x / y product + the cell term) into
 # 5 operator entries; int32: 3 per product term, the first term of each entry, (entry, term) of the other terms (the
@@ -399,6 +400,7 @@ def resonance_search_method(*, unknowns, unknowns_text, row_entries, target_wave
                    terms=(('rayleigh_quotient',) if quotients else ()) + ('pml',),
                    creates=filter_held + (HeldObject(search['eigenvectors'][0], until='fields'),),
                    work=(FILTER_ITEM,), **teaching['filter']),
+    ) + ((_low_search_step(symmetric, factor, applied, search),) if cayley else ()) + (
         MethodStep('fields', 'Write the fields back to the mesh',
                    'The chosen resonance becomes the electric and magnetic field on the mesh: the result you plot. '
                    'Choosing another resonance repeats only this step.',
@@ -415,6 +417,23 @@ def resonance_search_method(*, unknowns, unknowns_text, row_entries, target_wave
               'the first step of the study.')
     return SolveMethod(steps, resolved=tuple(resolved), set_up=set_up, equation=formulation.equation,
                        symbols=formulation.symbols, diagram=formulation.diagram)
+
+
+def _low_search_step(symmetric, factor, applied, search) -> MethodStep:
+    """The second search of a squared-Cayley solve_resonances (eigenfrequency header "Completeness"): the first one's
+    factor, basis and filter are freed before it and their memory is taken again (fewer pairs; it widens
+    by the same rules)."""
+    again = dict.fromkeys((*factor, *applied, search['basis'][0], *(label for _, label, _ in search['filter'])))
+    return MethodStep(
+        'low_search', 'Only if needed: search once more below the target',
+        'Candidates are found by the ratio of their frequency to the target, but listed by the difference, so a '
+        'resonance far below the target can be missing although it is nearer than the last one listed. The solver '
+        'checks this. Only then it frees the factors, factorises once more at a lower frequency, looks for '
+        f'{LOW_SEARCH_PAIRS} candidates there and adds the new ones. The log says down to which frequency the list is '
+        'complete.', role=EIGEN_ROLE, terms=('ldlt' if symmetric else 'lu', 'squared_cayley'), again=tuple(again),
+        also_work=tuple(item + LOW_SEARCH_SUFFIX for item in (FACTORISATIONS_ITEM, APPLICATIONS_ITEM, FILTER_ITEM,
+                                                              PLAN_ITEM)),
+        **LOW_SEARCH_TEACHING)
 
 
 # eigenfrequency._solve_resonances: an own factor is of A + (sigma - k_t^2) M, sigma = k_t^2 (1 + SHIFT_RELATIVE_OFFSET)

@@ -387,6 +387,10 @@ Capture rules: root file, core sub file "Step graphs". What each graph holds: he
 ### Eigenfrequency (`eigenfrequency`, shared by 2D FDFD, BOR, conical, em_fdfd_3d, FEM)
 Maps, filters, widenings and polish: its header.
 - The cost grows as the square of the eigenpairs asked for: ask only for resonances that exist near the target.
+- The map ranks modes by |ln omega| (squared Cayley) or |k^2 - k_t^2|, the returned list by |omega - omega_t|: a pass
+  can lack a nearer mode. `solve_resonances` checks this: the squared Cayley map searches once more at a lower
+  frequency, shift-invert only warns (header "Completeness"). Whoever relies on a complete list reads
+  `info['complete_distance']`, and a time estimate of such a search goes through `definition_common.with_low_search`.
 - Measures per column go through `_ResonanceFilter` (one sparse product per block), never through host matvec loops.
 - The Krylov iteration and the filter are two device phases that never overlap; estimators book them as `EIGEN_PHASE`
   and `FILTER_PHASE` (`resonance_search_items`, `own_cudss_search_items`).

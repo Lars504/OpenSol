@@ -721,6 +721,30 @@ NANOBEAM_CELL_TEMPLATE = (NANOBEAM_CELL_KEY, NANOBEAM_CELL_LABEL, NANOBEAM_CELL_
 _SWEEP_KX = (0.2, 0.24, 0.28, 0.32, 0.36, 0.4)   # 2 pi / L
 _SWEEP_KY = 0.1
 _SWEEP_BANDS = 4
+# single search at the first vector: of 8 asked the lowest pair (0.22 of 2 pi c0 / L) is nearer the target than others,
+# but farther on the logarithmic scale of the eigenvalue map than all the pairs a pass finds; the 4 nearest are not
+_LOW_PAIR_RESONANCES = 8
+_COMPLETE_RESONANCES = 4
+
+
+def _check_low_pair(checks, lattice_at):
+    """solve_eigenfrequencies with and without a mode below the target that the first search cannot see
+    (eigenfrequency header "Completeness")."""
+    lattice = lattice_at(tuple(2.0 * math.pi / _LATTICE_PERIOD * part for part in (_SWEEP_KX[0], _SWEEP_KY, 0.0)))
+    bands = _lattice_omegas(_SWEEP_KX[0], float(np.float32(_CELL)), (_SWEEP_KY, 0.0))
+    for name, asked in (('low_pair', _LOW_PAIR_RESONANCES), ('complete', _COMPLETE_RESONANCES)):
+        solve = lattice.solve_eigenfrequencies(asked)
+        expected = _nearest(bands, lattice.omega, asked)
+        _add_band_checks(checks, name, [mode.omega for mode in solve.resonances], [omega.real for omega in expected],
+                         asked)
+        checks[f'{name}_warnings'] = (float(len(solve.info['warnings'])), 0.0)
+        checks[f'{name}_second_search'] = (float((solve.info['second_search'] is None) == (name == 'low_pair')), 0.0)
+        lowest = min(omega.real for omega in bands)
+        pair = [mode.field / np.linalg.norm(mode.field) for mode in solve.resonances
+                if abs(mode.omega / lowest - 1.0) < 1e-3]
+        checks[f'{name}_lowest_modes'] = (abs(len(pair) - (2.0 if name == 'low_pair' else 0.0)), 0.0)
+        if len(pair) == 2:   # both members, not one of them twice
+            checks[f'{name}_same_mode'] = (abs(np.vdot(*pair)), 0.9)
 
 
 def _check_band_sweep(_results):
@@ -754,9 +778,13 @@ def _check_band_sweep(_results):
     checks['lossless_not_hermitian'] = (float(not pencil.hermitian), 0.0)
 
     cells = (np.full(_LATTICE_CELLS, _CELL),) * 3
-    lattice = FDFDPhysics3D(_domain(cells, {face: 'periodic' for face in faces},
-                                    _filled((_LATTICE_CELLS,) * 3, np.eye(3)), shear=False),
-                            wavelength=_LATTICE_PERIOD / 0.6)
+
+    def lattice_at(wave_vector):
+        return FDFDPhysics3D(_domain(cells, {face: 'periodic' for face in faces},
+                                     _filled((_LATTICE_CELLS,) * 3, np.eye(3)), bloch_k=wave_vector, shear=False),
+                             wavelength=_LATTICE_PERIOD / 0.6)
+    _check_low_pair(checks, lattice_at)
+    lattice = lattice_at((0.0, 0.0, 0.0))
     path = 2.0 * math.pi / _LATTICE_PERIOD * np.array([(kx, _SWEEP_KY, 0.0) for kx in _SWEEP_KX])
     sweep = bloch_band_sweep(lattice, path, _SWEEP_BANDS)
     deviations = []
@@ -841,7 +869,9 @@ FDFD_3D_CASES = (
                     f'to round-off ({_IDENTITY_TOLERANCE:g}) and is found Hermitian; the sweep over {len(_SWEEP_KX)} '
                     f'Bloch vectors of a vacuum cell of {_LATTICE_CELLS}^3 cells gives the {_SWEEP_BANDS} discrete '
                     f'plane-wave modes nearest the target within {_RUN_TOLERANCE:g} from fewer full solves than Bloch '
-                    'vectors. error = number of failed sub-checks, tolerance 0.',
+                    f'vectors. One search of that cell for {_LOW_PAIR_RESONANCES} modes returns the nearest ones, both '
+                    'members of the lowest pair included, by a second search at a lower frequency; one for '
+                    f'{_COMPLETE_RESONANCES} makes no second search. error = number of failed sub-checks, tolerance 0.',
         specs=dict,
         check=_check_band_sweep),
     SelfTestCase(

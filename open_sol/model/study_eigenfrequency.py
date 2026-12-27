@@ -223,8 +223,11 @@ def _search_issues(vctx, values):
 _EIGENFREQUENCY_PARAMS = (
     Param('n_resonances', 'int', 6, label='Number of resonances', min=1, max=100,
           help='Resonances kept per eigen-solved physics (fewer may come back, with a warning; 1-10 typical; '
-               'targets: per target; band: per shift of the march, more = fewer, larger shifts). EM: the 2 n + 10 '
-               'eigenvalues k^2 nearest k_t^2 are found, those with over half their |field|^2 in PML cells (and '
+               'targets: per target; band: per shift of the march, more = fewer, larger shifts). EM: 2 n + 10 '
+               'eigenvalues k^2 are found (2D: nearest k_t^2; em_fdfd_3d, em_fdfd_bor, em_fdfd_conical: nearest on a '
+               'logarithmic frequency scale, then a second, smaller search at a lower frequency where a nearer '
+               'resonance below the target could be missing: one more factorisation, the more likely the larger n and '
+               'the fewer resonances lie below the target), those with over half their |field|^2 in PML cells (and '
                'static ones) dropped, the rest ranked by |omega - omega_t|: with PML ask for a few more. '
                'solid_mechanics, solid_mechanics_3d on tetrahedra and membrane: the n + 4 eigenvalues omega^2 nearest '
                '(2 pi target_frequency)^2 (2 n + 4 complex ones with a loss factor or PML; a free solid adds its '

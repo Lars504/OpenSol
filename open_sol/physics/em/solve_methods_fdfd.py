@@ -592,6 +592,15 @@ _FILTER_SYMBOLS = (
                            'of the layers'))
 
 
+# the step after them on the squared Cayley map (memory_estimates._low_search_step)
+LOW_SEARCH_TEACHING = dict(
+    equation=(r'\theta(\omega) &= \frac{\omega^{2} \omega_{t}^{2}}{\left( \omega^{2} - \omega_{t}^{2} \right)^{2}} \\ '
+              r'\theta(\omega_{t} - R) &\ge \theta_{\mathrm{min}} \qquad \text{(nothing is missing)}'),
+    symbols=((r'\theta_{\mathrm{min}}', 'the smallest size of theta among all candidates found, dropped ones included'),
+             (r'\omega_{t}', 'angular frequency of the target'),
+             (r'R', 'distance of the farthest resonance listed from the target, in angular frequency')))
+
+
 def resonance_teaching(spectral_map) -> dict:
     """Teaching fields of the resonance search steps by key ('transform', 'factorise', 'iterate', 'filter') for a
     spectral map of eigenfrequency.SPECTRAL_MAPS."""

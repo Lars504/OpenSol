@@ -15,7 +15,8 @@ from ...solvers.arpack_shift_invert import APPLICATIONS_ITEM, FACTORISATIONS_ITE
 from ...solvers.bloch_basis import STATIC_FRACTION
 from .bloch_bands import (GENERAL_TOLERANCE, HERMITIAN_TOLERANCE, MIN_EXTRA_MODES, MIN_WRAP_CELLS, PHASE_SNAP,
                           BandCurves, BandDiagram, default_extra_modes)
-from .eigenfrequency import FILTER_ITEM, REGION_COLUMN, resonance_filter_time_item
+from .definition_common import with_low_search
+from .eigenfrequency import FILTER_ITEM, LOW_SEARCH_SUFFIX, REGION_COLUMN, resonance_filter_time_item
 
 BLOCH_BANDS = DISPERSION_SWEEP_FEATURES[0]   # 'bloch_bands' (the solve flow lists its step by it)
 BLOCH_BAND_CURVES = 'bloch_band_curves'
@@ -189,9 +190,10 @@ def planned_band_sweeps(context) -> list:
     return sweeps
 
 
-def with_band_sweeps(context, estimate, *, unknowns, nnz, basis_per_wanted=0, **work):
+def with_band_sweeps(context, estimate, *, unknowns, nnz, basis_per_wanted=0, modes_below=None, **work):
     """estimate (the resonance solve of an em_fdfd type) + its planned band sweeps: per full solve one LU and one
-    unpolished search of the 'eigen' role for 2 modes + 10 eigenpairs (work: its further SolverWork fields), and the
+    unpolished search of the 'eigen' role for 2 modes + 10 eigenpairs (work: its further SolverWork fields; modes_below:
+    a squared-Cayley search with its second one, definition_common.with_low_search), and the
     reduced problems on the host, one per Bloch vector and full solve. The count counters of the eigen role add up over
     both kinds of solve, so no item is compared with them; their seconds are."""
     sweeps = planned_band_sweeps(context)
@@ -201,11 +203,18 @@ def with_band_sweeps(context, estimate, *, unknowns, nnz, basis_per_wanted=0, **
                                            for item in estimate.items))]
     for sweep in sweeps:
         solves, eigenpairs = float(sweep.full_solves), 2 * sweep.modes + 10
-        search = context.solver_work('eigen', unknowns=unknowns, nnz=nnz, value_bytes=COMPLEX128_BYTES, solves=solves,
-                                     solves_kind='guess', factorizations=solves, factorizations_kind='guess',
-                                     eigenpairs=eigenpairs, default_basis=basis_per_wanted * eigenpairs, **work)
-        per_solve = resonance_filter_time_item(context.backend, unknowns, nnz, eigenpairs)
-        items = [*search.items, replace(per_solve, count=solves * per_solve.count, limit=sweep.limit * per_solve.limit)]
+
+        def full_solves(wanted, solves=solves, limit=sweep.limit):
+            search = context.solver_work('eigen', unknowns=unknowns, nnz=nnz, value_bytes=COMPLEX128_BYTES,
+                                         solves=solves, solves_kind='guess', factorizations=solves,
+                                         factorizations_kind='guess', eigenpairs=wanted,
+                                         default_basis=basis_per_wanted * wanted, **work)
+            per_solve = resonance_filter_time_item(context.backend, unknowns, nnz, wanted)
+            return replace(search, items=(*search.items, replace(per_solve, count=solves * per_solve.count,
+                                                                 limit=limit * per_solve.limit)))
+        search = (full_solves(eigenpairs) if modes_below is None else
+                  with_low_search(full_solves, eigenpairs, modes_below, solves, sweep.limit))
+        items = list(search.items)
         if sweep.n_points > 1:   # per evaluation: L on the new modes and on the bands, both in a half-grown basis
             columns, basis = sweep.modes + sweep.n_bands, 0.5 * sweep.modes * solves
             ops = (te.HostStream(COMPLEX128_CSR_ENTRY_BYTES * nnz
@@ -254,7 +263,8 @@ def band_sweep_steps(sweeps, unknowns, library, *, operator, solve, modes, again
             role='eigen', terms=('lu', 'shift_invert'),
             creates=(*(HeldObject(label, until='sweep_solves') for label in solve), *modes), again=tuple(again),
             work=(FACTORISATIONS_ITEM + SWEEP_SUFFIX, APPLICATIONS_ITEM + SWEEP_SUFFIX, FILTER_ITEM + SWEEP_SUFFIX),
-            also_work=(PLAN_ITEM + SWEEP_SUFFIX,),
+            also_work=(PLAN_ITEM + SWEEP_SUFFIX, *(item + LOW_SEARCH_SUFFIX + SWEEP_SUFFIX for item in (
+                FACTORISATIONS_ITEM, APPLICATIONS_ITEM, FILTER_ITEM, PLAN_ITEM))),
             equation=r'K(\mathbf{k}_{i}) - \sigma M &= L U \\ K(\mathbf{k}_{i}) \, \mathbf{u}_{i,n} &= '
                      r'\lambda_{i,n} M \mathbf{u}_{i,n}, \qquad n = 1, \ldots, m',
             symbols=(solved, (r'L, U', 'lower and upper triangular factors'),
