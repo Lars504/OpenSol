@@ -40,6 +40,7 @@ import numpy as np
 
 from ...core.backend import to_host
 from ...core.constants import C0, EPS0, HBAR, MU0
+from .eigenfrequency import q_is_bound, q_text
 from .fdfd_monitors import _ascending_wavelength
 from .fdfd_ports import ModeSourcePhasor
 
@@ -171,6 +172,18 @@ def budget_dict(omega, omega_target, number, *, kappa_mass, kappa_operator, kapp
             'stored_energy': float(energy_constant) * abs(energy_weight), 'energy_weight': energy_weight,
             'budget_residual': residual,
             'target_offset': abs(float(omega_target) - omega.real) / omega.real, 'notes': notes}
+
+
+def mark_bound(budget, resonance) -> None:
+    """Where the decay rate of `resonance` is lost in the error of its solve (eigenfrequency.q_is_bound): the budget's
+    'q_limit' (what budget_table shows for its Q) and a note first."""
+    if not q_is_bound(resonance):
+        return
+    budget['q_limit'] = resonance.q_limit
+    budget['notes'].insert(0, f"loss budget of resonance {budget['resonance_number']}: {q_text(resonance)}, its decay "
+                              'rate is smaller than the error of the solve: linewidth, escape efficiency and photons '
+                              'per watt are not known, only that the linewidth is small. More absorption in the '
+                              'materials gives them a value')
 
 
 def _resonance_text(omega):

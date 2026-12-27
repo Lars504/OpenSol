@@ -47,6 +47,7 @@ from dataclasses import replace
 import numpy as np
 
 from ...core.constants import C0, EPS0, HBAR, TENSOR_MESH
+from ..em.eigenfrequency import resolved_q
 from .optomechanics_open import (DISSIPATIVE_COLUMNS, DISSIPATIVE_UNITS, OPTICAL_NORMALISATIONS, OpenNormError,
                                  LOW_Q, coupling_rates, doubled_product, finish_table, open_energy, squared,
                                  without_image_cells, without_image_faces, yee_2d_energy)
@@ -505,7 +506,7 @@ def optical_overlap(optical, number, window, backward=False, optical_normalisati
         return _with_open(in_plane_ez_overlap(field[window], *arguments, omega, mirrored, staircase),
                           lambda norm: in_plane_ez_overlap(without_image_cells(optical, field)[window], *arguments,
                                                            omega_complex, mirrored, staircase, norm),
-                          optical_normalisation, resonance.q_factor, lambda: yee_2d_energy(optical, number))
+                          optical_normalisation, resolved_q(resonance), lambda: yee_2d_energy(optical, number))
     # hz: E faces of the shown resonance (wall rows filled), from the curl at the assembly omega -> at the resonance
     shown = optical.selected_resonance
     if shown != number:
@@ -523,8 +524,8 @@ def optical_overlap(optical, number, window, backward=False, optical_normalisati
                                    cell_widths, window, (system.periodic_x, system.periodic_y), frequency,
                                    float(2 ** n_mirrors), norm)
 
-    return _with_open(build(omega), lambda norm: build(omega_complex, norm), optical_normalisation, resonance.q_factor,
-                      lambda: yee_2d_energy(optical, number))
+    return _with_open(build(omega), lambda norm: build(omega_complex, norm), optical_normalisation,
+                      resolved_q(resonance), lambda: yee_2d_energy(optical, number))
 
 
 # ---- g0 ----

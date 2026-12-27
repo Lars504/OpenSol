@@ -27,7 +27,7 @@ from ..app_state.results_text import (BUILD_FAILED_REASON as _BUILD_FAILED_REASO
 from ..io.model_io import export_result
 from ..model.analytic import built_parameters, is_wavelength_xy
 from ..model.result_views import curve_error_notes, evaluate_derived_curves, fetch_feature_results
-from ..viz.result_plots import table_cell_text
+from ..viz.result_plots import table_row_texts
 from .estimation_results import EstimationTab, estimation_curve_options, estimation_plots, estimation_report
 from .forms import derived_operation_text, fill_table, read_only_table, rich_tooltip, wrapped_label
 from .helpers import ask_save_path
@@ -884,7 +884,7 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
             return
         self._result_table_source = result
         headers = [] if result is None else table_headers(result)
-        rows = [] if result is None else result['rows']
+        rows = [] if result is None else table_row_texts(result)
         table = self._result_table
         table.clear()
         table.setColumnCount(len(headers))
@@ -892,7 +892,7 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
         table.setHorizontalHeaderLabels(headers)
         for row_index, row in enumerate(rows):
             for column_index, value in enumerate(row):
-                table.setItem(row_index, column_index, QtWidgets.QTableWidgetItem(table_cell_text(value)))
+                table.setItem(row_index, column_index, QtWidgets.QTableWidgetItem(value))
         table.resizeColumnsToContents()
 
     # ---- derived values tab ----

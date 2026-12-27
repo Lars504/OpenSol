@@ -392,6 +392,10 @@ Maps, filters, widenings and polish: its header.
   can lack a nearer mode. `solve_resonances` checks this: the squared Cayley map searches once more at a lower
   frequency, shift-invert only warns (header "Completeness"). Whoever relies on a complete list reads
   `info['complete_distance']`, and a time estimate of such a search goes through `definition_common.with_low_search`.
+- `q_factor` can be a lower bound (`q_is_bound`, header "Accuracy of Q"): a consumer that needs the decay reads
+  `resolved_q` (inf there), a table marks the rows in `lower_bounds`, a loss budget dict has `q_limit`
+  (`resonance_budget.mark_bound`: its kappa is then noise). New resonance tables return through
+  `resonance_extras.resonance_table_callback`, which also appends the optional columns.
 - Measures per column go through `_ResonanceFilter` (one sparse product per block), never through host matvec loops.
 - The Krylov iteration and the filter are two device phases that never overlap; estimators book them as `EIGEN_PHASE`
   and `FILTER_PHASE` (`resonance_search_items`, `own_cudss_search_items`).

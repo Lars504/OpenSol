@@ -56,6 +56,7 @@ from ...fem.elements import element_geometry
 from ...fem.indicators import edge_sides
 from ...fem.quadrature import triangle_rule
 from ...fem.sampling import LocatedPoints, evaluate, locator
+from ..em.eigenfrequency import resolved_q
 from .optomechanics import (COUNTER_PROPAGATING, OPTOMECHANICS_TABLE_COLUMNS, OPTOMECHANICS_TABLE_UNITS,
                             TURNING_COLUMNS, displacement_resonances,
                             inverse_permittivity_changes,
@@ -381,7 +382,7 @@ def bor_optical_samples(optical, number, optical_normalisation='automatic', coun
                                            for name in ('radius', 'weights', 'field', 'eps', 'points'))
     energy = electric_energy(radius, weights, field, eps)
 
-    q_factor = float(resonance.q_factor)
+    q_factor = resolved_q(resonance)
     open_norm, open_reason = open_energy(optical_normalisation, q_factor,
                                          lambda: body_of_revolution_energy(optical, number, coefficients))
     forms = (True,) if open_norm is None else (True, False)   # conjugate: closed form, then the open one

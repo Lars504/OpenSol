@@ -13,7 +13,7 @@ from ..fem_bor import (FEM_BOR_SIZE_REMEDY, FEMBORAssembly, element_means, fem_b
                        resonance_coefficients, solve_fem_bor_resonances, window_electric_energy)
 from ..harmonic import shown_phasor_fields
 from ..renderer_bor import BORRenderer
-from ..resonance_budget import element_budget
+from ..resonance_budget import element_budget, mark_bound
 from ..resonance_shape import element_shape
 from .fdfd_bor import BOR_MATERIAL_SCHEMA_KEY, BOR_PERMITTIVITY_ARRAYS, BOR_PERMITTIVITY_SLOTS, BOR_POLARIZATION
 from .fem_em_base import TriangleEMPhysics
@@ -126,6 +126,7 @@ class FEMBORPhysics(TriangleEMPhysics):
             stored, absorbed = window_electric_energy(assembly, coefficients, order)
             budget = element_budget(resonance.omega, stored, absorbed, assembly.omega, number,
                                     energy_constant=0.5 * EPS0 * ring_angle(order))
+            mark_bound(budget, resonance)
             self.runtime_warnings.extend(budget['notes'])
             self._loss_budgets[number] = {**budget, 'azimuthal_order': order}
         return copy.deepcopy(self._loss_budgets[number])

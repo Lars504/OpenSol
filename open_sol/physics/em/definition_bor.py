@@ -39,7 +39,7 @@ from .definition_common import (BOTH_GRIDS, BOX_CELLS, DEFAULT_WAVELENGTH, EIGEN
                                 raw_settings, resonance_eigenpairs, resonance_table_study_issues, role_counter,
                                 scaled_ops, scipy_issues, shortest_solved_wavelength, single_object, source_slot_docs,
                                 unused_wavelength_issues, validate_driven_point, with_low_search,
-                                write_dispersive_materials)
+                                write_dispersive_materials, MODE_VOLUME_PARAM, Q_LIMIT_HELP)
 from .definition_feature_validation import (_box_issues, _focused_beam_row_messages, _line_axes, _line_cells,
                                             _line_issues, _line_material_indices, _line_medium_index,
                                             REFUSED, _selected_shapes, _shape_issues, focused_beam_end_wavelengths,
@@ -47,6 +47,7 @@ from .definition_feature_validation import (_box_issues, _focused_beam_row_messa
 from .definition_quantum_em import (bor_loss_budget_feature, cavity_drive_feature, quantum_readout_feature,
                                     sideband_spectrum_feature)
 from .definition_sparameters import sparameters_feature
+from .resonance_extras import resonance_table_callback
 from .eigenfrequency import resonance_filter_time_item
 from .focused_beam import NORMAL_RANGE
 from ...solvers.line_block import factor_solve_ops
@@ -254,7 +255,7 @@ _RESONANCE_TABLE_DESCRIPTION = (
     'ez_fraction (share of E_z there: near 1 field along the axis, near 0 in the plane; compare modes of one kind); '
     'extras target_wavelength [m], selected_resonance, '
     "azimuthal_orders. Q versus a parameter: derived value source '<physics>.<this feature>', expression q_factor, "
-    'operation at, at = 0.')
+    'operation at, at = 0.' + Q_LIMIT_HELP)
 
 
 def _validate_resonance_table(vctx, physics_spec, feature_spec, values):
@@ -771,11 +772,12 @@ _FEATURES = (
                         'the axis, at each solved wavelength. Draw the rectangle in the liquid around the bead.',
                 apply=_apply_optical_force, result=object_result(bor_optical_force_result),
                 validate=_validate_optical_force),
-    FeatureType('resonance_table', 'Resonance table', 'monitor', None, result_kind='table',
+    FeatureType('resonance_table', 'Resonance table', 'monitor', None, params=(MODE_VOLUME_PARAM,), result_kind='table',
                 description=_RESONANCE_TABLE_DESCRIPTION,
                 summary="Lists the resonances found by an 'Eigenfrequency' study: wavelength, frequency, quality "
                         'factor and how much of each lies in the absorbing layers.',
-                apply=apply_resonance_table, result=object_result(bor_resonance_table_result, with_solver=True),
+                apply=apply_resonance_table,
+                result=resonance_table_callback(bor_resonance_table_result, (MODE_VOLUME_PARAM,)),
                 validate=_validate_resonance_table, grids=BOTH_GRIDS),
     bor_loss_budget_feature(),
     cavity_drive_feature('bor'),

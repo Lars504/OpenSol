@@ -225,6 +225,7 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         self.n_extra_solves = 0       # solve_moved_beam solves (scan positions; solution / monitors untouched)
         self.eigen_solve = None       # eigenfrequency.EigenSolve of the last solve_eigenfrequencies
         self.resonance_region = None  # eigenfrequency.ResonanceRegion of a resonance_table selection, None = none
+        self.min_q_factor = 0.0       # set_min_q_factor
         self.selected_resonance = None   # 1-based resonance shown in solution / state, None = the driven solve
         # Quantum features (model.definition_quantum records, solver_hooks.QuantumFeatureSolver); the loss budget of the
         # eigen solves they request: HarmonicEMShell.request_loss_budget
@@ -351,6 +352,10 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
             raise ValueError(f'resonance region cells {region.cells.shape} do not match the grid {self._field_re.shape}')
         self.resonance_region = region
 
+    def set_min_q_factor(self, value):
+        """The eigen solve leaves out decaying resonances of a lower quality factor and searches on (0: none)."""
+        self.min_q_factor = float(value)
+
     def solve_eigenfrequencies(self, n_resonances):
         """eigenfrequency study hook: up to n_resonances resonances nearest the wavelength setting (shift-invert on the
         system assembled there, eigenfrequency.solve_resonances; a line_block linear solver's factor of that system,
@@ -383,8 +388,9 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         # Kept mode fields likewise: the nonlinear rates are products of 3-4 of them.
         budgeted = self.loss_budget_request is not None or bool(self.mode_field_request)
         options = {'field_of': lambda vector: vector.reshape(shape), 'eigen_solver': self.eigen_solver,
+                   'min_q_factor': self.min_q_factor,
                    'symmetrizer': self._eigen_symmetrizer(system.omega),
-                   'rayleigh_symmetrizer': None if budgeted else self._adjoint_symmetrizer(host_operator)}
+                   'left_symmetrizer' if budgeted else 'rayleigh_symmetrizer': self._adjoint_symmetrizer(host_operator)}
         energy_constant = 0.5 * (EPS0 if system.polarization == 'ez' else MU0)   # U = this x Re(E_M) (M = eps | mu)
         if self.resonance_region is not None:
             options.update(in_region=self.resonance_region.cells.ravel(),

@@ -38,7 +38,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0, EPS0
-from ..em.eigenfrequency import PML_WARN_FRACTION
+from ..em.eigenfrequency import PML_WARN_FRACTION, q_is_bound
 from ..em.resonance_shape import choice_messages
 
 OPTICAL_NORMALISATIONS = ('automatic', 'open', 'closed')
@@ -277,8 +277,14 @@ def absorbed_messages(optical, number) -> list:
 
 def resonance_messages(optical, number) -> list:
     """absorbed_messages, else em.resonance_shape.choice_messages (walls instead of the body, not the fundamental
-    mode)."""
-    return absorbed_messages(optical, number) or choice_messages(optical, number)
+    mode); else a decay rate lost in the error of the solve."""
+    messages = absorbed_messages(optical, number) or choice_messages(optical, number)
+    solve = getattr(optical, 'eigen_solve', None)
+    if messages or solve is None or not q_is_bound(solve.resonances[number - 1]):
+        return messages
+    return [('info', f"optical resonance {number} of '{optical.name}' ({solve.resonances[number - 1].text()}) decays "
+                     'more slowly than the solve can resolve: the coupling treats it as lossless (optical_q_factor = '
+                     'inf). A loss of the materials in the model gives it a linewidth')]
 
 
 def finish_table(table, coupling, overlap, optical) -> dict:

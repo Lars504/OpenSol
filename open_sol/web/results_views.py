@@ -41,7 +41,7 @@ from ..app_state.results_text import (BUILD_FAILED_REASON, RUN_DROPPED_REASON, R
                                       study_lost_reason, sweep_step_text)
 from ..model.analytic import built_parameters, is_wavelength_xy, parameters_with, split_key
 from ..model.result_views import curve_error_notes, evaluate_derived_curves, fetch_feature_results
-from ..viz.result_plots import table_cell_text, xy_series_groups
+from ..viz.result_plots import table_row_texts, xy_series_groups
 
 VIEWS = ('probes', 'fft', 'spectra', 'far_field', 'xy', 'derived_series', 'derived_curves', 'sweep', 'convergence',
          'estimation', 'parameter_study', 'profile')
@@ -451,7 +451,7 @@ def _xy_view(context, request):
              'plot_visible': (xy is not None and bool(xy['series'])) or result is None or not is_table,
              'table': None if not is_table else {
                  'headers': table_headers(result),
-                 'rows': [[table_cell_text(value) for value in row] for row in result['rows']]}}
+                 'rows': table_row_texts(result)}}
 
     def overlays(name, xy):
         lines, errors = [], []

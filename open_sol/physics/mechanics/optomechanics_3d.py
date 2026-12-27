@@ -47,6 +47,7 @@ import numpy as np
 
 from ...core.constants import C0, EPS0, TENSOR_MESH, TETRAHEDRON_MESH
 from ...core.model_check import model_check_of
+from ..em.eigenfrequency import resolved_q
 from .optomechanics import (OPTOMECHANICS_TABLE_COLUMNS, OPTOMECHANICS_TABLE_UNITS, displacement_resonances,
                             inverse_permittivity_changes,
                             permittivity_changes, shear_photoelastic_coefficient)
@@ -109,7 +110,7 @@ def _with_open(resonance, energy, open_norm, open_reason, boundaries, kernels, m
     """The closed Overlap3D on `samples` (its remaining fields), with the open-cavity one as `open` when open_norm is
     given; boundaries / kernels = the (closed[, open]) weights and volume kernels."""
     omega = complex(resonance.omega)
-    common = {'wavelength': _TWO_PI * C0 / omega.real, 'q_factor': float(resonance.q_factor), 'mesh_kind': mesh_kind,
+    common = {'wavelength': _TWO_PI * C0 / omega.real, 'q_factor': resolved_q(resonance), 'mesh_kind': mesh_kind,
               **samples}
     opened = None if open_norm is None else Overlap3D(omega=omega, energy=open_norm, boundary_weights=boundaries[1],
                                                       volume_kernels=kernels[1], **common)
@@ -229,7 +230,7 @@ def nedelec_overlap(optical, number, bounds, optical_normalisation='automatic') 
     elements = np.flatnonzero(usable)
     if not elements.size:
         raise ValueError(f"optical physics '{optical.name}': no window element outside PEC")
-    open_norm, open_reason = open_energy(optical_normalisation, float(resonance.q_factor),
+    open_norm, open_reason = open_energy(optical_normalisation, resolved_q(resonance),
                                          lambda: nedelec_energy(optical, number))
     forms = (True,) if open_norm is None else (True, False)   # conjugate: closed form, then the open one
 
@@ -364,7 +365,7 @@ def yee_overlap(optical, number, bounds, optical_normalisation='automatic') -> O
                                 * np.asarray(system.in_window, dtype=np.float64))
     weights = weights.reshape((3,) + shape)
     energy = complex(np.sum(EPS0 * weights * np.abs(field) ** 2 * mass))   # eps0 W eps |E|^2 per live window face
-    open_norm, open_reason = open_energy(optical_normalisation, float(resonance.q_factor),
+    open_norm, open_reason = open_energy(optical_normalisation, resolved_q(resonance),
                                          lambda: yee_3d_energy(optical, number))
     forms = (True,) if open_norm is None else (True, False)   # conjugate: closed form, then the open one
     links = [0.5 * (axis_widths + face_partner(axis_widths, 0, False)) for axis_widths in widths]   # centre to centre

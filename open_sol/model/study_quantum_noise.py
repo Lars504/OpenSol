@@ -154,6 +154,10 @@ def _drive_optical_mode(run, record, number=None, linewidth='linewidth', externa
     kappa, kappa_source = float(budget['kappa']) - ports.get(port, 0.0) + kappa_external, 'solve'
     if values[linewidth] > 0.0:
         kappa, kappa_source = hz_to_rad(values[linewidth]), 'override'
+    elif 'q_limit' in budget and external_source == 'port':
+        raise ValueError(f"{record.kind} '{record.feature}': the decay rate of resonance {number} of "
+                         f"'{record.physics}' is smaller than the error of the solve (Q > {budget['q_limit']:.2g}), so "
+                         f'its linewidth is not known: set {linewidth} and {external_linewidth}')
     return OpticalModeData(record.physics, number, float(np.real(budget['omega'])), kappa, kappa_external,
                            float(budget['kappa_absorption']), float(budget['kappa_radiation']),
                            tuple((name, rate) for name, rate in ports.items() if name != port),

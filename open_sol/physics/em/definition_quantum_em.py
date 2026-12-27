@@ -67,7 +67,8 @@ def _quality(omega_real, rate):
 def budget_table(budgets, extra_columns=()) -> dict:
     """'table' of resonance_budget dicts (one row each, LOSS_BUDGET_COLUMNS, then linewidth:<port> and escape:<port>
     per port, absorption:<region> per region and extra_columns ((budget key, unit), ...)); extras ports, regions,
-    target_offset (per row), notes, budget_tolerance, port_overcount_tolerance."""
+    target_offset (per row), notes, budget_tolerance, port_overcount_tolerance. A budget with 'q_limit' (mark_bound):
+    q_factor is that lower bound ('lower_bounds' {'q_factor': rows from 0}), the efficiencies are NaN."""
     ports = list(budgets[0]['kappa_ports']) if budgets else []
     regions = list(budgets[0]['kappa_regions']) if budgets else []
     columns = list(LOSS_BUDGET_COLUMNS) + [f'linewidth:{name}' for name in ports] + [f'escape:{name}' for name in ports]
@@ -82,22 +83,26 @@ def budget_table(budgets, extra_columns=()) -> dict:
         omega_real, kappa = budget['omega'].real, budget['kappa']
         external = budget['kappa_external']
         first_port = budget['kappa_ports'][ports[0]] if ports else 0.0
-        escape = external / kappa if kappa != 0.0 else 0.0
+        known = math.nan if 'q_limit' in budget else 1.0
+        escape = known * external / kappa if kappa != 0.0 else 0.0
         row = [budget['resonance_number'], omega_real / (2.0 * math.pi), _rate_hz(kappa),
                _rate_hz(budget['kappa_absorption']), _rate_hz(budget['kappa_out']), _rate_hz(external),
-               _rate_hz(budget['kappa_radiation']), _quality(omega_real, kappa),
+               _rate_hz(budget['kappa_radiation']), budget.get('q_limit', _quality(omega_real, kappa)),
                _quality(omega_real, budget['kappa_absorption']), _quality(omega_real, budget['kappa_radiation']),
                _quality(omega_real, external), escape,
-               photons_per_watt(omega_real, kappa, first_port) if first_port else 0.0, budget['budget_residual']]
+               0.0 if not first_port else math.nan if 'q_limit' in budget else photons_per_watt(
+                   omega_real, kappa, first_port), budget['budget_residual']]
         row += [_rate_hz(budget['kappa_ports'][name]) for name in ports]
-        row += [budget['kappa_ports'][name] / kappa if kappa != 0.0 else 0.0 for name in ports]
+        row += [known * budget['kappa_ports'][name] / kappa if kappa != 0.0 else 0.0 for name in ports]
         row += [_rate_hz(budget['kappa_regions'][name]) for name in regions]
         row += [budget[key] for key, _ in extra_columns]
         rows.append(row)
         notes.extend(budget['notes'])
+    bounds = [row for row, budget in enumerate(budgets) if 'q_limit' in budget]
     return {'kind': 'table', 'columns': columns, 'units': units, 'rows': rows, 'ports': ports, 'regions': regions,
             'target_offset': [budget['target_offset'] for budget in budgets], 'notes': notes,
-            'budget_tolerance': LOSS_BUDGET_TOLERANCE, 'port_overcount_tolerance': PORT_OVERCOUNT_TOLERANCE}
+            'budget_tolerance': LOSS_BUDGET_TOLERANCE, 'port_overcount_tolerance': PORT_OVERCOUNT_TOLERANCE,
+            **({'lower_bounds': {'q_factor': bounds}} if bounds else {})}
 
 
 def _owning_physics(spec, feature_spec):
@@ -182,7 +187,8 @@ _BUDGET_TERMS_TEXT = (
     'frequency / linewidth), split into linewidth_absorption (material loss: Im eps, Im mu, conducting sheets; gain '
     'gives a negative value) + linewidth_out (energy leaving the window: into the PML or through the walls); '
     'linewidth_out = linewidth_ports + linewidth_radiation. q_factor, q_absorption, q_radiation, q_external = '
-    'frequency / the matching linewidth (inf for a zero one); escape_efficiency = linewidth_ports / linewidth; '
+    'frequency / the matching linewidth (inf for a zero one; q_factor beyond the accuracy of the solve: a lower bound, '
+    'shown as > value, and the efficiencies nan); escape_efficiency = linewidth_ports / linewidth; '
     'photons_per_watt = kappa_ex / (hbar omega (kappa / 2)^2) [1/W] on resonance through the first port (0 without '
     f'ports); budget_residual = |kappa - sum of the parts| / kappa (checked <= {LOSS_BUDGET_TOLERANCE:g} by the '
     "conservation check 'resonance_loss_budget')")

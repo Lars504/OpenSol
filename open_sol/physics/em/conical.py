@@ -47,7 +47,7 @@ from ...solvers.direct_estimates import size_issue
 from ...solvers.sparse_direct import factorize_host
 from .boundaries import cpml_axis_profiles
 from .cross_section_modes import assemble_cross_section, cross_section_layout, fill_images, to_centres
-from .eigenfrequency import EigenSolve, solve_resonances
+from .eigenfrequency import EigenSolve, q_text, solve_resonances
 from .operators import axis_stretch, bloch_wrap_phases
 from .placement import dipole_faces
 from .yee_grid import yee_inverse_spacings
@@ -92,16 +92,18 @@ class ConicalSystem:
 @dataclass(frozen=True, eq=False)
 class ConicalResonance:
     """One resonance at fixed k_z: complex omega [rad/s] (Im > 0 decays), vacuum wavelength 2 pi C0 / Re omega [m], Q,
-    PML share of |E|^2 dA and the full-grid field dict (conical_fields; 1 real at its largest E sample)."""
+    PML share of |E|^2 dA, the full-grid field dict (conical_fields; 1 real at its largest E sample) and
+    eigenfrequency.Resonance.q_limit."""
     omega: complex
     wavelength: float
     q_factor: float
     pml_fraction: float
     fields: dict
+    q_limit: float = math.nan
 
     def text(self):
-        """'lambda = 1536.54 nm, Q = 1023' (Q = inf when lossless)."""
-        return f'lambda = {self.wavelength * 1e9:.6g} nm, Q = {self.q_factor:.4g}'
+        """'lambda = 1536.54 nm, Q = 1023' (q_text)."""
+        return f'lambda = {self.wavelength * 1e9:.6g} nm, {q_text(self)}'
 
 
 @dataclass(frozen=True, eq=False)
@@ -385,7 +387,8 @@ def solve_conical_resonances(cell_widths, boundary_config, pml_dx, materials, k_
     del operator
     resonances = [ConicalResonance(omega=resonance.omega, wavelength=resonance.wavelength,
                                    q_factor=resonance.q_factor, pml_fraction=resonance.pml_fraction,
-                                   fields=conical_fields(system, resonance.field, resonance.omega))
+                                   fields=conical_fields(system, resonance.field, resonance.omega),
+                                   q_limit=resonance.q_limit)
                   for resonance in solve.resonances]
     info = dict(solve.info, k_z=system.k_z, assembly_seconds=assembled - started,
                 seconds=time.perf_counter() - started)

@@ -12,7 +12,7 @@ from .solver_hooks import (DispersionSweepSolver, EigenfrequencySolver, ModalNon
 from .study import (_PARITY_SECTORS_PARAM, Cancelled, LogEvent, _background_fixed_point_params, _background_stage,
                     _count_progress, _log_eigen_solve, _numbered_snapshots, _physics_text, _reselect_first_resonance,
                     _scipy_issues, _selected_physics, _solve_static_states, _solver_roles, _study_solved_types,
-                    _with_parity_sectors, join_modes, joint_order, run_clock)
+                    _with_parity_sectors, join_modes, joint_order, run_clock, tell_unabsorbing_materials)
 
 STUDY_NAME = EIGENFREQUENCY_STUDY
 _RESONANCE_STAGE = 'Resonance solve'
@@ -185,6 +185,7 @@ def _solve_resonance_snapshots(session, solved, values, recorder, live, emit, co
         join_modes(name, solver, session.runner.physics, emit)
         eigen_solve = _search_solve(name, solver, values)
         _log_eigen_solve(name, eigen_solve, emit)
+        tell_unabsorbing_materials(session, name, eigen_solve.resonances, emit)
         return [resonance.text() for resonance in eigen_solve.resonances]
 
     return _numbered_snapshots(session, solved, solve, lambda solver, number: solver.select_resonance(number),

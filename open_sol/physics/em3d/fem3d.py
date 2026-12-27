@@ -275,6 +275,7 @@ class FEMPhysics3D:
         self.eigen_solve = None
         self.selected_resonance = None  # 1-based
         self.resonance_region = None    # eigenfrequency.ResonanceRegion (cells = bool per element), None = none
+        self.min_q_factor = 0.0         # of the resonances that the eigen solve keeps (0: all)
         self.boundary_terms = []        # fem_driven_terms3d.DrivenBoundaryTerm3D, labels unique (add_boundary_term)
         self.sources = []               # fem_driven3d.DrivenSource3D volume sources (add_source)
         self.driven = None              # fem_driven3d.DrivenSolve3D of the last driven solve
@@ -598,7 +599,7 @@ class FEMPhysics3D:
             spectral_map='squared_cayley', warnings=() if issue is None else (issue[1],), eigen_solver=self.eigen_solver,
             tolerance_floor=ARPACK_TOLERANCE_FLOOR if self.pml.active else 0.0,
             basis_per_wanted=ARNOLDI_BASIS_PER_WANTED, symmetric=system.symmetric, equilibration=system.equilibration,
-            definite_mass=system.definite_mass,
+            definite_mass=system.definite_mass, min_q_factor=self.min_q_factor,
             **region_options)
         return self.eigen_solve
 

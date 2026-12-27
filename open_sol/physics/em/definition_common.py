@@ -7,6 +7,7 @@ import numpy as np
 
 from ...core import time_estimate as te
 from ...core.constants import C0, EPS0, FACE_LABELS, FACES, MU0, TENSOR_MESH, TRIANGLE_MESH
+from ...core.mirror import mirror_faces
 from ...core.model_check import reported_elsewhere
 from ...core.sources import GaussianPulse, RickerWavelet
 from ...core.wavelengths import resolved_wavelengths, wavelength_range
@@ -36,6 +37,7 @@ from .material_fit import MAX_LORENTZ_POLES, NK_FIT_DEFAULTS, NK_FIT_MODEL
 from .materials import DrudePole, LorentzPole
 from .placement import PERMITTIVITY_ARRAYS
 from .port_sweep import drives_pulse
+from .resonance_extras import largest_circle, mode_centre
 from .results import (dft_result, far_field_result, flux_result, mode_monitor_result, mode_source_result,
                       probe_result)
 
@@ -879,6 +881,81 @@ def validate_driven_point(vctx, physics_spec, feature_spec, values):
             + eigen_only_feature_issues(vctx, physics_spec, feature_spec))
 
 
+# ---- resonance_table options (resonance_extras) ----
+Q_LIMIT_HELP = (
+    ' q_factor is inf only in a model without any loss mechanism (no absorbing layer, no lossy material). Where the '
+    'decay is slower than the solve can resolve, q_factor is a lower bound, shown as > value, and a last column '
+    'q_limit gives this limit for every row (rounding of the numbers and residual of the eigenvector, usually 1e13 to '
+    '1e15). It says nothing about the errors of the model itself, which no single solve knows: reflection of the '
+    'absorbing layer, mesh size, outlines drawn as staircases or polygons. For those compare Q at a finer mesh and a '
+    'thicker absorbing layer.')
+MIN_Q_FACTOR_PARAM = Param(
+    'min_q_factor', 'float', 0.0, label='Minimum quality factor', unit='1', min=0.0,
+    help='Resonances that decay with a lower Q are left out, and the search goes on for others in their place: up to '
+         'twice it doubles the number of eigenvalues, so it may take a few times as long (not in the time estimate) '
+         'and may still find fewer than n_resonances. The notes of the table name the left out ones; resonance_number '
+         'counts the kept ones, as everywhere else (selected resonance, optomechanics, sweeps). 0 keeps all.',
+    tip='Leaves out resonances that lose their light quickly, for example 1000 to skip the background modes of the '
+        'surroundings, and looks for better ones instead.\n\n0 keeps every resonance.')
+MODE_VOLUME_PARAM = Param(
+    'mode_volume', 'bool', False, label='Mode volume',
+    help='Adds the last column mode_volume [m^3] (2D: mode_area [m^2]) for every resonance: int eps |E|^2 / max(eps '
+         '|E|^2) over the model without the absorbing layer, mirror images included (periodic faces: of the drawn '
+         'period; a polar sector: of the sector). The same number as a derived value of operation \'mode_volume\' of '
+         'eps_r * e_intensity; not on triangles with E in the plane, where this column is the right one: it takes the '
+         'maximum over element means, the derived value over node means, which mix both sides of an outline. On '
+         'rectangular cells a maximum at a curved outline converges slowly. Needs no solve.',
+    tip='Lists how tightly each resonance confines the light: the space it fills, as a volume (2D: an area).')
+MODE_NUMBERS_PARAM = Param(
+    'mode_numbers', 'bool', False, label='Mode numbers of a round device',
+    help='Adds the last columns azimuthal_number (waves around the circle, +m and -m together: both partners of a '
+         'standing cos / sin pair show the same number), azimuthal_share (its part of int |E_z|^2 (H_z) over the '
+         'largest circle about the centre that fits the model; below 0.9 the mode is a mixture, e.g. of a dented rim, '
+         'and the table says so) and radial_number (maxima along the radius; empty (nan) for a share below 0.5). '
+         'Mirror planes must pass through the centre.',
+    tip='For disks and rings: how many waves fit around the device and how many rings of light lie across it.\n\n'
+        'The share tells how pure that count is.')
+MODE_CENTRE_PARAM = Param(
+    'mode_centre', 'ref', None, label='Centre object', ref_kind='geometry', optional=True,
+    visible_if=(('mode_numbers', (True,)),),
+    help="Circle, ellipse or point object at the centre of the mode numbers; empty = the centre shared by all circles "
+         'and ellipses of the model. A polygon needs a point object.',
+    tip='The object that marks the centre of the device. Leave empty when all circles of the model share one centre.')
+RESONANCE_TABLE_PARAMS = (MIN_Q_FACTOR_PARAM, MODE_VOLUME_PARAM, MODE_NUMBERS_PARAM, MODE_CENTRE_PARAM)
+
+
+def apply_min_q_factor(solver, values) -> None:
+    """The min_q_factor of a resonance_table to its solver."""
+    if values.get('min_q_factor'):
+        solver.set_min_q_factor(values['min_q_factor'])
+
+
+def resonance_option_issues(vctx, physics_spec, feature_spec, values) -> list:
+    """Errors for a second min_q_factor of a physics (the eigen solve takes one) and for mode_numbers without a usable
+    centre."""
+    path, issues = feature_path(physics_spec, feature_spec), []
+    if values.get('min_q_factor'):
+        for other in physics_spec.features:
+            if other is feature_spec:
+                break
+            if (other.enabled and other.type == feature_spec.type
+                    and (other.params or {}).get('min_q_factor') not in (None, 0, 0.0)):
+                issues.append(Issue('error', path, f"resonance_table '{other.name}' has a min_q_factor too: the eigen "
+                                                   'solve takes one per physics, for all its tables (set it on one)'))
+                break
+    if values.get('mode_numbers') and vctx.domain_size is not None:
+        if vctx.spec.domain.coordinates != 'cartesian':
+            return issues + [Issue('error', path, 'mode_numbers reads circles on a Cartesian drawing: on a '
+                                                  f'{vctx.spec.domain.coordinates} grid switch it off')]
+        try:
+            window = (0.0, 0.0, *vctx.domain_size[:2])
+            largest_circle(mode_centre(vctx.shapes, values.get('mode_centre') or '', window), window,
+                           mirror_faces(vctx.spec, physics_spec.name))
+        except (KeyError, ValueError) as exc:
+            issues.append(Issue('error', path, str(exc)))
+    return issues
+
+
 def apply_resonance_table(ctx, solver, feature_spec, values, selection):
     """ResonanceTable marker of a resonance_table without a region (em_fdfd_bor, em_fdfd_conical)."""
     return ResonanceTable()
@@ -1124,11 +1201,33 @@ def create_em_physics(ctx, physics_spec, settings_values, polarization, backgrou
     return em
 
 
+def unabsorbing_materials(ctx) -> tuple:
+    """Names of the materials of the model that let light through without absorption: no electric or magnetic
+    conductivity and no damped pole; vacuum and air (permittivity 1) left out. A value that depends on a field counts as
+    an absorption."""
+    def number(value):
+        try:
+            return float(ctx.eval_scalar(value))
+        except (ExpressionError, TypeError, ValueError):
+            return math.inf
+    names = []
+    for region in ctx.material_regions:
+        properties = {name: value for name, value in region.properties.items() if value is not None}
+        dense = region.dispersion or any(abs(number(value) - 1.0) > 1e-3 for name, value in properties.items()
+                                         if name in PERMITTIVITY_PROPERTY_NAMES)
+        lossy = (any(number(properties[name]) != 0.0 for name in ('sigma_e', 'sigma_m') if name in properties)
+                 or any(number(pole.get('gamma', 0.0)) != 0.0 for pole in region.dispersion))
+        if dense and not lossy:
+            names.append(region.name)
+    return tuple(names)
+
+
 def write_dispersive_materials(ctx, physics_spec, solver, background_targets):
     """solver.add_dispersive per pole of every non-empty dispersive material region, its background permittivity
     written into the MaterialGrid arrays background_targets, then solver.materials_changed for those arrays. With
     solver_defaults.conformal_boundaries reaching a solver that has conformal_pole_weights (2D FDTD) the poles take
     the cut-cell shares of the region's drawn outline (BuildContext.conformal_locator_of, material_test)."""
+    solver.unabsorbing_materials = unabsorbing_materials(ctx)
     material_property_params = ctx.registry.physics_type(physics_spec.type).material_properties
     materials = ctx.domain.materials
     field_names = FIELD_COORDINATE_NAMES.union(ctx.parameters)   # x, y (+ z in 3D; validate rejects z in 2D)

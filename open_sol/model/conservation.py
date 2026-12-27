@@ -317,7 +317,8 @@ def _resonance_records(physics_spec, result):
 def _loss_budget_records(result):
     """resonance_loss_budget of a loss_budget table: the largest budget_residual over its rows, raised to the largest
     excess of -linewidth_radiation / |linewidth_out| over port_overcount_tolerance (ports over-counting); a
-    non-numeric cell is a NaN residual (failed loudly, never skipped)."""
+    non-numeric cell is a NaN residual (failed loudly, never skipped). Rows whose decay rate is lost in the error of the
+    solve (lower_bounds) have no sum to compare: left out, counted in terms n_unresolved."""
     columns = list(result['columns'])
     rows = result.get('rows') or []
     if not rows:
@@ -326,7 +327,10 @@ def _loss_budget_records(result):
     residual_index = columns.index('budget_residual')
     radiation_index, out_index = columns.index('linewidth_radiation'), columns.index('linewidth_out')
     worst_budget, worst_overcount, worst_row = 0.0, 0.0, None
+    unresolved = set((result.get('lower_bounds') or {}).get('q_factor') or ())
     for row_number, row in enumerate(rows):
+        if row_number in unresolved:
+            continue
         budget, radiation, out = (_float_cell(row[index]) for index in (residual_index, radiation_index, out_index))
         if budget is None or radiation is None or out is None:
             return [{'check': 'resonance_loss_budget', 'residual': math.nan,
@@ -336,6 +340,8 @@ def _loss_budget_records(result):
             worst_row = row_number
         worst_budget, worst_overcount = max(worst_budget, budget), max(worst_overcount, overcount)
     terms = {'n_resonances': len(rows), 'max_budget_residual': worst_budget, 'max_port_overcount': worst_overcount}
+    if unresolved:
+        terms['n_unresolved'] = len(unresolved)
     if worst_row is not None:
         terms['worst_resonance_row'] = worst_row + 1
     return [{'check': 'resonance_loss_budget', 'residual': max(worst_budget, worst_overcount), 'terms': terms}]

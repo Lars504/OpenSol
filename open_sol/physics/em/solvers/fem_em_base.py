@@ -141,6 +141,12 @@ class TriangleEMPhysics(PhysicsSolver):
             raise ValueError(f"{self.type_label} on triangles has no field '{component}'")
         return nodal_dofs, nodal[component]
 
+    def element_energy(self):
+        """Host float64 (n_elements,) element means of eps_r |E|^2 of the shown solution [up to one factor]: eps jumps
+        across outlines, where the fem_field node means mix both sides. None: E is continuous there, read fem_field."""
+        permittivity = np.asarray(to_host(self.domain.materials.eps_r), dtype=np.float64)
+        return permittivity * np.asarray(to_host(self.element_fields['e_intensity']), dtype=np.float64)
+
     def _nodal_dof_map(self):
         """Full-mesh Lagrange DofMap of the element degree (built once)."""
         if self._nodal_dofs is None:

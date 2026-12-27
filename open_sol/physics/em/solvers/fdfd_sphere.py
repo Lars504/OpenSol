@@ -15,7 +15,7 @@ from ....core.solver_base import PhysicsSolver
 from ....core.wavelengths import wavelength_label
 from ....solvers.arpack_shift_invert import ArpackShiftInvertSolver
 from ....solvers.sparse_direct import SparseDirectSolver, scipy_available
-from ..eigenfrequency import q_factor_of, resonance_table_result
+from ..eigenfrequency import q_text, resolved_q_factor, resonance_table_result, unknown_accuracy_warning
 from ..fdfd_monitors import _ascending_wavelength
 from ..harmonic import cell_permeability, cell_permittivity, write_float32
 from ..materials import (DrudePole, LorentzPole, material_solution_state, outer_medium_value, register_em_arrays,
@@ -324,10 +324,11 @@ class SphereResonance:
     system: object
     residual: float = 0.0
     region_fraction: float = math.nan
+    q_limit: float = math.nan   # eigenfrequency.Resonance.q_limit
 
     def text(self):
         """'l = 3 er, lambda = 812.4 nm, Q = 154.3'."""
-        return f'l = {self.order} {self.family}, lambda = {self.wavelength * 1e9:.6g} nm, Q = {self.q_factor:.4g}'
+        return f'l = {self.order} {self.family}, lambda = {self.wavelength * 1e9:.6g} nm, {q_text(self)}'
 
 
 @dataclass(frozen=True, eq=False)
@@ -731,11 +732,16 @@ class SpherePhysics(PhysicsSolver):
             if len(candidates) < n_resonances:
                 warnings.append(f'{family} ({FAMILY_TEXTS[family]}) l = {order}: {len(candidates)} of {n_resonances} '
                                 'resonances found near the target')
+            lossless = system.lossless
+            if not lossless:
+                warnings.extend(unknown_accuracy_warning((candidate.omega, candidate.decay_floor)
+                                                         for candidate in candidates))
             for candidate in candidates:
+                q_factor, q_limit = resolved_q_factor(candidate.omega, candidate.decay_floor, lossless)
                 resonances.append(SphereResonance(
                     omega=complex(candidate.omega), wavelength=2.0 * math.pi * C0 / candidate.omega.real,
-                    q_factor=q_factor_of(candidate.omega), pml_fraction=0.0, field=candidate.node_values,
-                    family=family, order=order, system=system, residual=candidate.residual))
+                    q_factor=q_factor, pml_fraction=0.0, field=candidate.node_values, family=family, order=order,
+                    system=system, residual=candidate.residual, q_limit=q_limit))
         self.eigen_solve = SphereEigenSolve(resonances, dict(
             totals, warnings=warnings, n_requested=n_resonances * len(self.terms), n_terms=len(self.terms),
             target_wavelength=2.0 * math.pi * C0 / omega, multipole_orders=list(self.orders),

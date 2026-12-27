@@ -35,7 +35,7 @@ from ..harmonic import cell_permeability, cell_permittivity, shown_phasor_fields
 from ..materials import register_em_arrays
 from ..placement import box_cells, flux_line_cells, port_cells, window_cell
 from ..renderer_bor import BORRenderer
-from ..resonance_budget import pencil_budget
+from ..resonance_budget import mark_bound, pencil_budget
 from ..resonance_shape import SHAPE_COLUMNS, cell_shape
 from ..yee_grid import cpml_grading_cell_size
 from .host_fdfd import SYSTEM_MATERIALS, HostFDFDBase, direct_text
@@ -277,6 +277,7 @@ class BORPhysics(FocusedBeamDrive, HostFDFDBase, PhysicsSolver):
             for number, budget in enumerate(merged, start=1):
                 budget['resonance_number'] = number
                 budget['azimuthal_order'] = int(self.eigen_solve.resonances[number - 1].azimuthal_order)
+                mark_bound(budget, self.eigen_solve.resonances[number - 1])
                 self.runtime_warnings.extend(budget['notes'])
             self.loss_budgets = merged
         return self.eigen_solve

@@ -30,6 +30,19 @@ omega; dispersion and the PML stretch are frozen at the target, so resonances ar
 # its pairs hold the gap as soon as one of them lies outside it. The first factor is freed before (never two), the
 # pencil stays frozen at omega_t, and the few pairs beside the n kept vectors stay below the vectors of the first pass
 # (memory estimates book one search for both cases).
+# Accuracy of Q. Im omega of a high Q is a difference near the round-off of the solve. _decay_floors estimates the error
+# of k^2 of each listed pair (mu = k_t^2 - k^2, r = A u - mu M u, left vector y: y^T A = mu y^T M) as the sum of
+# - the first order |y^T r| / |y^T M u|; y = D u where D A is complex symmetric (then exact), else (Bloch phase,
+#   gyration) conj(u) W: exact for a lossless pencil, right to the PML share for a high Q. A Rayleigh polish leaves 0;
+# - polished pairs: the second order, sum over the other pairs i of the pass of c_i^2 / |mu - mu_i|, c_i the share of r
+#   along pair i, plus the rest of r^2 over the distance to the pairs that were not found; if that leaves the decay
+#   unresolved, the rest is r^T D (A - sigma M)^-1 r by one solve with the factor (far smaller for a rough residual);
+# - the round-off of A, M and the products: eps x |y| (2 |diag A| + |mu diag M|) |u| summed as independent errors.
+# FLOOR_SAFETY x this, as Im omega, is the floor: |Im omega| below it, of either sign, gives q_factor = q_limit = Re
+# omega / (2 floor), a lower bound. A lossless pencil (_lossless_pencil, from the values) has a real spectrum: Q = inf.
+# Closed form of a lossy cavity: em_q_floor. On disks of Q 1e1 to 1e16 against the same pencils solved in long double,
+# the floor was 7 to 3e4 times the true error. Not in the floor, since no solve on one mesh knows them:
+# the reflection of the absorbing layer, the mesh, outlines drawn as staircases or polygons.
 import functools
 import math
 import os
@@ -49,6 +62,7 @@ PML_WARN_FRACTION = 1e-2        # a mode that is used (port, coupling) with a la
 RESONANCE_TABLE_COLUMNS = ('resonance_number', 'wavelength', 'frequency', 'frequency_imag', 'q_factor', 'pml_fraction')
 RESONANCE_TABLE_UNITS = ('1', 'm', 'Hz', 'Hz', '1', '1')
 REGION_COLUMN = ('region_energy_fraction', '1')   # (name, unit) appended to the table when the solve had a region
+Q_LIMIT_COLUMN = ('q_limit', '1')     # last one where a q_factor is a lower bound (with_q_limits)
 SPECTRAL_MAPS = ('shift_invert', 'squared_cayley')
 STATIC_RELATIVE_K2 = 1e-6       # squared_cayley: |k^2| below this times k_t^2 is a discrete gradient (static), dropped
 # own factor: sigma = k_t^2 (1 + this) and A + (sigma - k_t^2) M (as conical.py): a lossless target exactly on a
@@ -60,6 +74,7 @@ LOW_SEARCH_SUFFIX = ' (second search, if needed)'   # of its run-time items
 _REACH_PHASE = 0.1              # |arg omega| up to which a reach in ln omega holds: modes of Q > 1 / (2 tan 0.1) = 5
 _REACH_TOLERANCE = 1e-6         # relative, of |theta| at the edge of the range (polished against Krylov values)
 SAME_MODE_FREQUENCY = 1e-4      # relative: modes of the two searches this near in omega are compared by their vectors
+SAME_PAIR_DISTANCE = 1e-9       # of k_t^2: pairs of a pass this near in k^2 are one mode or a degenerate set (floors)
 SAME_MODE_RESIDUAL = 1e-2       # a unit vector nearer than this to the span of the known ones is one of them
 # relative residual of a mode of the second search above which its factor counts as inaccurate (RuntimeError): 1e-2 is
 # still ~1e-4 of the frequency (symmetric pencil). Emulated mixed factor (complex64 LU, one refinement), re-entrant 3D
@@ -67,6 +82,11 @@ SAME_MODE_RESIDUAL = 1e-2       # a unit vector nearer than this to the span of 
 LOW_SEARCH_RESIDUAL = 1e-2
 _THETA_FLOOR = 1e-12            # |theta| below this times the largest: pinned / PEC unknowns (infinite k^2)
 _LOSSLESS_RELATIVE_IMAG = 1e-12   # |Im omega| below this times Re omega is round-off: Q = inf
+FLOOR_SAFETY = 4.0              # floor of Im omega / estimated error (module header "Accuracy of Q")
+_LEAST_FLOOR = 1e-30            # of Re omega: least floor (an estimate of exactly 0 came from underflow)
+_LOSSLESS_ASYMMETRY = 1e-10     # of the largest entry: G A off its Hermitian transpose by less is assembly round-off
+_LOSSLESS_DIAGONAL = 1e-15      # |Im| of a diagonal entry of G A below this x |entry|: a sum of conjugate phases
+_NAMED_LOW_Q = 8                # left out resonances that a table names
 _START_VECTOR_SEED = 6          # deterministic ARPACK start vector (no symmetry, so odd modes are reached too)
 # mixed LDL^T of D A (cudss_mixed on the device, mumps_mixed / pardiso_mixed on the host): one float64 refinement step
 # per solve (~3e-8 on the Mie eighth sphere, cuDSS) and ARPACK stopped above that noise; the Rayleigh quotients of the
@@ -204,17 +224,19 @@ def _host_product(matrix, vectors):
 class Resonance:
     """One resonance: complex omega [rad/s] (Im > 0 decays), vacuum wavelength 2 pi C0 / Re omega [m], Q, PML share of
     the |u|^2 energy weights, the field (the caller's field_of of the unknowns, 1 real at its peak |u|) and the region
-    share of the same weights (NaN without a region)."""
+    share of the same weights (NaN without a region). q_limit: the largest Q that the solve can tell from no decay (NaN:
+    a lossless pencil, whose Q is inf, or no estimate); q_factor = q_limit is a lower bound."""
     omega: complex
     wavelength: float
     q_factor: float
     pml_fraction: float
     field: np.ndarray
     region_fraction: float = math.nan
+    q_limit: float = math.nan
 
     def text(self):
-        """'lambda = 1536.54 nm, Q = 1023' (Q = inf when lossless)."""
-        return f'lambda = {self.wavelength * 1e9:.6g} nm, Q = {self.q_factor:.4g}'
+        """'lambda = 1536.54 nm, Q = 1023' (Q = inf when lossless, 'Q > 3e+13' for a lower bound)."""
+        return f'lambda = {self.wavelength * 1e9:.6g} nm, {q_text(self)}'
 
 
 @dataclass(frozen=True, eq=False)
@@ -236,6 +258,8 @@ class EigenSolve:
         arnoldi = f" ({info['arnoldi']})" if info.get('arnoldi') else ''
         region = (f", {info.get('region_resonances_dropped', 0)} below the region energy fraction "
                   f"{info.get('min_region_fraction', 0.0):g} dropped" if info.get('region') else '')
+        if info.get('min_q_factor'):
+            region += f", {len(info['low_q_dropped'])} below Q = {info['min_q_factor']:g} left out"
         return (f"{len(self.resonances)} of {info['n_requested']} resonances near lambda = "
                 f"{info['target_wavelength'] * 1e9:.6g} nm: {info['n_unknowns']:,} unknowns ({factor}; "
                 f"eigs{arnoldi} {info['eigen_seconds']:.3g} s{widened}, {info['operator_applications']} operator "
@@ -353,7 +377,8 @@ class _PencilMass:
 def solve_resonances(host_operator, mass, omega_target, energy_weights, in_window, n_resonances, field_of=None,
                      spectral_map='shift_invert', warnings=(), eigen_solver=None, factorization=None, ordering=None,
                      tolerance_floor=0.0, basis_per_wanted=0, symmetrizer=None, symmetric=False, equilibration=None,
-                     in_region=None, min_region_fraction=0.0, rayleigh_symmetrizer=None, definite_mass=None):
+                     in_region=None, min_region_fraction=0.0, rayleigh_symmetrizer=None, definite_mass=None,
+                     min_q_factor=0.0, left_symmetrizer=None):
     """EigenSolve of up to n_resonances resonances nearest omega_target [rad/s] of the host operator A assembled there
     (module header) on flat unknowns: mass = complex M diagonal (0 = pinned row) or scipy sparse M (FEM; a pinned row
     is all zero), energy_weights = (n,) |u|^2 weights or a sparse real (Bloch: Hermitian) energy matrix W (per-row
@@ -375,9 +400,11 @@ def solve_resonances(host_operator, mass, omega_target, energy_weights, in_windo
     and min_region_fraction in [0, 1] (module header); rayleigh_symmetrizer (n,) D with D A complex symmetric, checked
     by the caller: a complex A is polished (module header) on any factor, SuperLU and a given one too; definite_mass
     (module header "Real spectra"): True = the caller vouches a real sparse M definite (FEM masses of positive real
-    eps), None = only a diagonal M of one sign on the free rows counts, False = never. An own factor
-    (factorization None) is released on return and on an exception (root "GPU memory and session lifetime": cuDSS /
-    MUMPS / PARDISO memory is invisible to the pools, and a traceback would keep it alive)."""
+    eps), None = only a diagonal M of one sign on the free rows counts, False = never; min_q_factor: decaying
+    resonances of a lower Q are left out and searched past like PML modes (info 'low_q_dropped' [(wavelength, Q)]);
+    left_symmetrizer: D as rayleigh_symmetrizer, for the error of Im omega alone (no polish). An own factor
+    (factorization None) is released on return and on an exception (root "GPU memory and session lifetime":
+    cuDSS / MUMPS / PARDISO memory is invisible to the pools, and a traceback would keep it alive)."""
     owned = []   # the own factor, once made
     try:
         return _solve_resonances(
@@ -386,7 +413,7 @@ def solve_resonances(host_operator, mass, omega_target, energy_weights, in_windo
             ordering=ordering, tolerance_floor=tolerance_floor, basis_per_wanted=basis_per_wanted,
             symmetrizer=symmetrizer, symmetric=symmetric, equilibration=equilibration, in_region=in_region,
             min_region_fraction=min_region_fraction, rayleigh_symmetrizer=rayleigh_symmetrizer,
-            definite_mass=definite_mass)
+            definite_mass=definite_mass, min_q_factor=float(min_q_factor), left_symmetrizer=left_symmetrizer)
     finally:
         _release_factors(owned)
 
@@ -394,7 +421,7 @@ def solve_resonances(host_operator, mass, omega_target, energy_weights, in_windo
 def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, in_window, n_resonances, field_of,
                       spectral_map, warnings, eigen_solver, factorization, ordering, tolerance_floor, basis_per_wanted,
                       symmetrizer, symmetric, equilibration, in_region, min_region_fraction, rayleigh_symmetrizer,
-                      definite_mass):
+                      definite_mass, min_q_factor, left_symmetrizer):
     """solve_resonances; its own factor is appended to `owned` as soon as it exists (the caller releases it)."""
     started = time.perf_counter()
     eigen_solver = ArpackShiftInvertSolver() if eigen_solver is None else eigen_solver
@@ -420,6 +447,12 @@ def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, 
         raise ValueError(f'solve_resonances: only {n_free} free unknowns remain outside the PEC / wall cells')
     target_squared = (omega_target / C0) ** 2
     target_wavelength = 2.0 * math.pi * C0 / omega_target
+    # left vectors of the error estimate and the metric in which a lossless pencil is Hermitian (header "Accuracy of Q")
+    left_scale = next((np.asarray(scale).ravel() for scale in (symmetrizer, rayleigh_symmetrizer, left_symmetrizer)
+                       if scale is not None), np.ones(n_unknowns) if symmetric else None)
+    left_weights = energy_weights if b_mass.matrix is None else np.ones(n_unknowns)
+    lossless = _lossless_pencil(host_operator, b_mass, left_weights if left_scale is None else left_scale, free,
+                                left_scale is not None)
     random = np.random.default_rng(_START_VECTOR_SEED)
     start_vector = (random.standard_normal(n_unknowns) + 1j * random.standard_normal(n_unknowns))
     start_vector[~free] = 0.0
@@ -441,6 +474,7 @@ def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, 
         refine = False      # a mixed polished factor: MIXED_EIGS_REFINEMENTS float64 steps per solve
         scaled_b = b_mass   # (D A)^-1 (D B) = A^-1 B: same theta and vectors
         factor_operator = operator
+        factor_scale = 1.0  # the factor is that of diag(factor_scale) (A + (shift - k_t^2) M)
         row_scale = None    # D of an own symmetrized factor (the Rayleigh quotients use D A and D B)
         floor = tolerance_floor
         if factorization is None:
@@ -448,7 +482,7 @@ def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, 
             symmetrized = symmetrizer is not None and eigen_solver.factorization in LDLT_FACTORIZATIONS
             if symmetrized:
                 row_scale = np.asarray(symmetrizer, dtype=np.complex128).ravel()
-                scaled_b = b_mass.scaled(row_scale)
+                scaled_b, factor_scale = b_mass.scaled(row_scale), row_scale
                 factor_operator = (scipy.sparse.diags(row_scale) @ operator).tocsr()
             factorization = eigen_solver.factorize_host(factor_operator, ordering=ordering,
                                                         symmetric=symmetrized or bool(symmetric),
@@ -544,7 +578,7 @@ def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, 
                 theta = np.asarray(theta, dtype=np.complex128)
                 candidates, dropped, rayleigh_change = _filtered_candidates(
                     theta, vectors, spectral_map, shift, resonance_filter, omega_target, polish, min_region_fraction,
-                    real_spectrum=real_spectrum)
+                    real_spectrum=real_spectrum, min_q_factor=min_q_factor)
                 # stop when enough, or at the limit
                 if enough(candidates, theta, previous_count) or widenings == MAX_WIDENINGS or n_wanted >= n_free - 2:
                     break
@@ -573,6 +607,12 @@ def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, 
 
         passes = eigen_passes(n_wanted, start_vector)   # the decomposition is freed on return
         resonance_filter = None   # frees the device copies before the fields are built
+        if not lossless:
+            floors = _decay_floors(host_operator, b_mass, target_squared, passes.candidates[:n_resonances],
+                                   passes.vectors if polish else None, left_scale, left_weights,
+                                   lambda residual: factorization.solve_host(factor_scale * residual))
+            passes.candidates[:n_resonances] = [candidate[:4] + (floor,) + candidate[5:]
+                                                for candidate, floor in zip(passes.candidates, floors)]
         if not passes.converged:
             warnings.append(f'{name}ARPACK converged {np.size(passes.theta)} of {passes.n_wanted} eigenvalues near '
                             f'lambda = {shift_wavelength * 1e9:.6g} nm; resonances may be missing')
@@ -622,6 +662,8 @@ def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, 
                             name='second search, below the target: ')
             _check_low_search(host_operator, b_mass, target_squared, second.passes, theta_needed,
                               eigen_solver.factorization, low_shift)
+            dropped['low_q'] += [omega for omega in second.passes.dropped['low_q']
+                                 if all(abs(omega - known) > 1e-6 * abs(omega) for known in dropped['low_q'])]
             new = _new_modes(candidates, second.passes.candidates, n_resonances)
             candidates = sorted(candidates + new, key=lambda candidate: candidate[0])[:n_resonances]
             covered = _log_reach(second.passes.theta) >= half_width
@@ -640,20 +682,26 @@ def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, 
             complete_distance, gap_side = target_squared - (complete_from / C0) ** 2, 'below'
             gap_warning = _gap_warning(complete_from, 'below', line_factor)
             warnings.append(gap_warning)
-        finite_q = any(math.isfinite(q_factor_of(candidate[1])) for candidate in candidates)
+        finite_q = not lossless
         if second_info is not None or low_gap is not None or complete_from > omega_target - candidates[-1][0]:
             complete_text = (f'complete down to {_frequency_text(complete_from)}'
                              + (' for modes of Q > 5' if finite_q else ''))
-    resonances = [_resonance(omega, pml_fraction, vector if field_of is None else field_of(vector), region_fraction)
-                  for _, omega, pml_fraction, region_fraction, vector in candidates]
+    if not lossless:
+        warnings.extend(unknown_accuracy_warning((candidate[1], candidate[4]) for candidate in candidates))
+    resonances = [_resonance(omega, pml_fraction, vector if field_of is None else field_of(vector), region_fraction,
+                             floor, lossless)
+                  for _, omega, pml_fraction, region_fraction, floor, vector in candidates]
     if len(resonances) < n_resonances:
         region_text = (f" and {dropped['region']} below the region energy fraction {min_region_fraction:g}"
                        if in_region is not None else '')
+        if min_q_factor > 0.0:
+            region_text += f" and {len(dropped['low_q'])} below min_q_factor {min_q_factor:g}"
         warnings.append(f'{len(resonances)} of {n_resonances} resonances found near lambda = '
                         f"{target_wavelength * 1e9:.6g} nm ({dropped['pml']} PML resonances{region_text} dropped among "
-                        f'the {n_wanted} eigenvalues nearest it): set the wavelength nearer the resonance (a coarse mesh '
-                        'shifts it), raise n_resonances, or resolve the cladding and PML better (PML modes crowd a '
-                        'coarse one)' + (', or lower min_region_fraction' if dropped['region'] else ''))
+                        f'the {n_wanted} eigenvalues nearest it): set the wavelength nearer the resonance (a coarse '
+                        'mesh shifts it), raise n_resonances, or resolve the cladding and PML better (PML modes crowd '
+                        'a coarse one)' + (', or lower min_region_fraction' if dropped['region'] else '')
+                        + (', or lower min_q_factor' if dropped['low_q'] else ''))
     info = {'n_unknowns': n_unknowns, 'n_requested': n_resonances, 'target_wavelength': target_wavelength,
             'factor_host_bytes': first.host_bytes, 'factor_seconds': first.factor_seconds,
             'eigen_seconds': first.eigen_seconds, 'seconds': time.perf_counter() - started,
@@ -661,6 +709,9 @@ def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, 
             'eigenvalues_converged': n_converged, 'pml_resonances_dropped': dropped['pml'], 'warnings': warnings,
             'nested_dissection': first.factor_text is None and ordering is not None, 'region': in_region is not None,
             'region_resonances_dropped': dropped['region'], 'min_region_fraction': min_region_fraction}
+    if min_q_factor > 0.0:
+        info.update(min_q_factor=min_q_factor, low_q_dropped=[
+            (2.0 * math.pi * C0 / omega.real, omega.real / (2.0 * omega.imag)) for omega in dropped['low_q']])
     if first.factor_text is not None:
         info['factor_text'] = first.factor_text
     if first.arnoldi in ('device Krylov-Schur', 'host Krylov-Schur'):
@@ -798,7 +849,7 @@ def _check_low_search(host_operator, b_mass, target_squared, passes, theta_neede
     the host operator L + k_t^2 M) by more than LOW_SEARCH_RESIDUAL of |k^2 M u|, or a static field, which an exact
     factor maps to theta = 0, ranks inside the gap (|theta| > theta_needed)."""
     error = 0.0
-    for _, omega, _, _, vector in passes.candidates:
+    for _, omega, *_, vector in passes.candidates:
         k_squared = (omega / C0) ** 2
         weighted = b_mass.times(vector)   # B u = -M u
         remainder = _host_product(host_operator, vector) + (target_squared - k_squared) * weighted
@@ -842,6 +893,83 @@ def _real_definite_pencil(host_operator, b_mass, row_scale, free, definite_mass)
         return False
     values = diagonal.real[free]
     return bool(values.size) and bool(np.all(values > 0.0) or np.all(values < 0.0))
+
+
+def _lossless_pencil(host_operator, b_mass, metric, free, symmetric) -> bool:
+    """Whether G A and G M (G = diag(metric), real) are Hermitian on the free rows: the model has no absorbing layer,
+    loss or gain, and every k^2 of a mode with u^H G M u != 0 is real. symmetric: G A is complex symmetric, so it has to
+    be real; else up to round-off, and the diagonal decides for almost every lossy model, so that only lossless ones pay
+    for a transpose."""
+    import scipy.sparse
+    metric = np.asarray(metric)
+    if np.any(metric.imag[free] != 0.0):
+        return False
+    metric = metric.real
+
+    def hermitian(matrix):
+        if not np.iscomplexobj(matrix.data):
+            return True   # symmetric in G, or a real mass
+        diagonal = matrix.diagonal()[free]
+        n_imaginary = int(np.count_nonzero(matrix.data.imag))
+        # nothing but the diagonal has imaginary parts: no phases that could leave round-off there
+        if n_imaginary == int(np.count_nonzero(matrix.diagonal().imag)) or symmetric:
+            return n_imaginary == 0
+        if np.any(np.abs(diagonal.imag) > _LOSSLESS_DIAGONAL * np.abs(diagonal)):
+            return False
+        scaled = (scipy.sparse.diags(metric) @ matrix).tocsr()
+        largest = float(np.max(np.abs(scaled.data), initial=0.0))
+        difference = (scaled - scaled.conj().T).tocsr()
+        difference.data[np.repeat(~free, np.diff(difference.indptr)) | ~free[difference.indices]] = 0.0   # pinned rows
+        return float(np.max(np.abs(difference.data), initial=0.0)) <= _LOSSLESS_ASYMMETRY * largest
+    mass_real = not np.any(b_mass.diagonal.imag) if b_mass.matrix is None else hermitian(b_mass.matrix)
+    return mass_real and hermitian(host_operator)
+
+
+def _decay_floors(host_operator, b_mass, target_squared, candidates, pass_vectors, left_scale, left_weights,
+                  inverse) -> list:
+    """Floor of |Im omega| [rad/s] of each candidate (module header "Accuracy of Q"): pass_vectors (n, k) of a polished
+    pass (second order), None else; left_scale (n,) D of the left vectors D u, None: conj(u) left_weights; inverse(r):
+    a solve with the factor of the search, once per candidate that the cheap bound leaves unresolved."""
+    if not candidates:
+        return []
+    operator_diagonal = np.abs(host_operator.diagonal())
+    mass_diagonal = np.abs(b_mass.diagonal if b_mass.matrix is None else b_mass.matrix.diagonal())
+    floors, others = [], None
+    if pass_vectors is not None and left_scale is not None:
+        norms, products = np.empty((2, pass_vectors.shape[1]), dtype=np.complex128)
+        for column in range(norms.size):   # one at a time: no second copy of the block
+            vector = pass_vectors[:, column]
+            left = left_scale * vector
+            norms[column], products[column] = -left @ b_mass.times(vector), left @ _host_product(host_operator, vector)
+        others = np.abs(norms) > 0.0
+        shifts = np.where(others, products, 0.0) / np.where(others, norms, 1.0)   # mu_i, their Rayleigh quotients
+        reach = float(np.max(np.abs(shifts[others]), initial=0.0))
+    for _, omega, _, _, _, vector in candidates:
+        shift = target_squared - (omega / C0) ** 2   # mu
+        weighted = -b_mass.times(vector)             # M u
+        residual = _host_product(host_operator, vector) - shift * weighted
+        left = left_scale * vector if left_scale is not None else vector.conj() * left_weights
+        norm = abs(complex(left @ weighted))
+        if not norm > 0.0:
+            floors.append(math.inf)
+            continue
+        size = np.abs(left) * (2.0 * operator_diagonal + abs(shift) * mass_diagonal) * np.abs(vector)
+        error = (abs(complex(left @ residual)) + float(np.finfo(np.float64).eps) * float(np.linalg.norm(size))) / norm
+        if others is not None:
+            scaled = left_scale * residual
+            shares = np.abs(scaled @ pass_vectors) ** 2 / np.where(others, np.abs(norms), math.inf)
+            distances = np.abs(shifts - shift)
+            own = distances <= SAME_PAIR_DISTANCE * abs(target_squared)
+            found = float(np.sum(np.where(own, 0.0, shares / np.where(own, 1.0, distances))))
+            massive = mass_diagonal > 0.0
+            whole = float(np.sum(np.abs(scaled[massive] * residual[massive]) / mass_diagonal[massive]))
+            rest = whole / max(reach - abs(shift), 1e-3 * reach)   # as if all of it were just beyond the found pairs
+            to_floor = FLOOR_SAFETY * C0 ** 2 / (2.0 * omega.real)
+            if to_floor * (error + (found + rest) / norm) >= abs(omega.imag):
+                rest = min(rest, abs(complex(scaled @ np.asarray(inverse(residual)))))   # sum c_i^2 / (mu_i - mu)
+            error += (found + rest) / norm
+        floors.append(FLOOR_SAFETY * error * C0 ** 2 / (2.0 * omega.real))
+    return floors
 
 
 @dataclass(eq=False)
@@ -1075,10 +1203,11 @@ def resonance_filter_time_item(backend, unknowns, filter_entries, eigenpairs, sy
 
 
 def _filtered_candidates(theta, vectors, spectral_map, shift, resonance_filter, omega_target, polish,
-                         min_region_fraction=0.0, real_spectrum=False):
-    """(candidates (|omega - omega_t|, omega, pml_fraction, region_fraction, vector) nearest first, dropped counts
-    {'pml', 'region'} and 'static_theta', the largest |theta| of a static one, largest relative k^2 move of the polish
-    or None) of one ARPACK pass, measures from resonance_filter (a _ResonanceFilter); polish: float64 Rayleigh quotients
+                         min_region_fraction=0.0, real_spectrum=False, min_q_factor=0.0):
+    """(candidates (|omega - omega_t|, omega, pml_fraction, region_fraction, floor of Im omega (NaN: not estimated yet),
+    vector) nearest first, dropped counts {'pml', 'region'}, 'low_q' (omegas of the decaying ones below min_q_factor,
+    nearest first) and 'static_theta', the largest |theta| of a static one, largest relative k^2 move of the polish or
+    None) of one ARPACK pass, measures from resonance_filter (a _ResonanceFilter); polish: float64 Rayleigh quotients
     of D A, D B; min_region_fraction: region; real_spectrum (_real_definite_pencil): the polished k^2 keep their real
     parts (module header "Real spectra")."""
     usable = np.isfinite(theta) & (np.abs(theta) > _THETA_FLOOR * float(np.max(np.abs(theta), initial=0.0)))
@@ -1101,7 +1230,8 @@ def _filtered_candidates(theta, vectors, spectral_map, shift, resonance_filter, 
               else np.abs(k_squared) <= STATIC_RELATIVE_K2 * shift)   # discrete gradient: no resonance
     omegas = C0 * np.sqrt(k_squared)   # principal branch: Re >= 0
     candidates = []
-    dropped = {'pml': 0, 'region': 0, 'static_theta': float(np.max(np.abs(theta[usable][static]), initial=0.0))}
+    dropped = {'pml': 0, 'region': 0, 'low_q': [],
+               'static_theta': float(np.max(np.abs(theta[usable][static]), initial=0.0))}
     totals, windows, regions = measures['energy'].real, measures['window'].real, measures['region'].real
     for column, omega in enumerate(omegas):
         if static[column] or not omega.real > 1e-6 * omega_target:   # static (hz Neumann constant) or spurious
@@ -1117,9 +1247,13 @@ def _filtered_candidates(theta, vectors, spectral_map, shift, resonance_filter, 
             if region_fraction < min_region_fraction:
                 dropped['region'] += 1
                 continue
-        candidates.append((abs(omega - omega_target), complex(omega), pml_fraction, region_fraction,
+        if omega.imag > 0.0 and omega.real < 2.0 * min_q_factor * omega.imag:
+            dropped['low_q'].append(complex(omega))
+            continue
+        candidates.append((abs(omega - omega_target), complex(omega), pml_fraction, region_fraction, math.nan,
                            vectors[:, column]))
     candidates.sort(key=lambda candidate: candidate[0])
+    dropped['low_q'].sort(key=lambda omega: abs(omega - omega_target))
     return candidates, dropped, rayleigh_change
 
 
@@ -1162,16 +1296,55 @@ def _host_direct_factor_text(factor, factor_seconds, polish):
             f'MiB of host memory{refinement}{library_solve_text(factor)}')
 
 
-def _resonance(omega, pml_fraction, field, region_fraction=math.nan):
-    """Resonance of a complex omega with its field scaled to 1 (real) at the first cell of largest |u|."""
+def _resonance(omega, pml_fraction, field, region_fraction, floor, lossless):
+    """Resonance of a complex omega (floor, lossless: resolved_q_factor) with its field scaled to 1 (real) at the first
+    cell of largest |u|."""
     peak_index = int(np.argmax(np.abs(field)))
     field = field / field.flat[peak_index]
-    return Resonance(omega=omega, wavelength=2.0 * math.pi * C0 / omega.real, q_factor=q_factor_of(omega),
-                     pml_fraction=pml_fraction, field=field, region_fraction=float(region_fraction))
+    q_factor, q_limit = resolved_q_factor(omega, floor, lossless)
+    return Resonance(omega=omega, wavelength=2.0 * math.pi * C0 / omega.real, q_factor=q_factor,
+                     pml_fraction=pml_fraction, field=field, region_fraction=float(region_fraction), q_limit=q_limit)
+
+
+def q_is_bound(resonance) -> bool:
+    """Whether the q_factor of a resonance is a lower bound (its decay rate is lost in the error of the solve)."""
+    return getattr(resonance, 'q_factor', None) == getattr(resonance, 'q_limit', math.nan)
+
+
+def resolved_q(resonance) -> float:
+    """Q for a consumer that needs the decay itself: inf (no decay found) where q_factor is only a lower bound."""
+    return math.inf if q_is_bound(resonance) else float(resonance.q_factor)
+
+
+def q_text(resonance) -> str:
+    """'Q = 1023', 'Q = inf' or, for a lower bound, 'Q > 3e+13'."""
+    return f'Q > {resonance.q_factor:.2g}' if q_is_bound(resonance) else f'Q = {resonance.q_factor:.4g}'
+
+
+def resolved_q_factor(omega, floor, lossless):
+    """(q_factor, q_limit) of a complex resonance omega [rad/s] whose |Im| is known to `floor` [rad/s] (module header
+    "Accuracy of Q"): (inf, NaN) without a loss mechanism, else q_limit = Re / (2 floor), which is q_factor too where
+    |Im| <= floor. A floor that is not finite (unknown_accuracy_warning) says nothing: (the plain Q, NaN)."""
+    omega = complex(omega)
+    if lossless:
+        return math.inf, math.nan
+    if not math.isfinite(floor):
+        return (omega.real / (2.0 * omega.imag) if omega.imag else math.inf), math.nan
+    limit = omega.real / (2.0 * max(floor, _LEAST_FLOOR * omega.real))
+    return (limit if abs(omega.imag) <= omega.real / (2.0 * limit) else omega.real / (2.0 * omega.imag)), limit
+
+
+def unknown_accuracy_warning(omegas_and_floors) -> list:
+    """[warning] naming the resonances (pairs omega, floor [rad/s]) whose floor is not finite, else []."""
+    named = ', '.join(f'lambda = {2.0 * math.pi * C0 / complex(omega).real * 1e9:.6g} nm'
+                      for omega, floor in omegas_and_floors if not math.isfinite(floor))
+    return [f'the accuracy of the decay rate could not be estimated for the resonance at {named}: its left and right '
+            'eigenvectors are orthogonal (two resonances about to merge), so do not rely on its Q'] if named else []
 
 
 def q_factor_of(omega):
-    """Q = Re omega / (2 Im omega) of a complex resonance omega [rad/s]; inf when |Im| is round-off (lossless)."""
+    """Q = Re omega / (2 Im omega) of a complex resonance omega [rad/s] without an error estimate; inf when |Im| is
+    round-off (lossless)."""
     omega = complex(omega)
     if abs(omega.imag) <= _LOSSLESS_RELATIVE_IMAG * omega.real:
         return math.inf
@@ -1238,6 +1411,28 @@ def resonance_table_result(table, physics) -> dict:
         rows.append(row)
     columns = RESONANCE_TABLE_COLUMNS + ((REGION_COLUMN[0],) if with_region else ())
     units = RESONANCE_TABLE_UNITS + ((REGION_COLUMN[1],) if with_region else ())
-    return {'kind': 'table', 'columns': list(columns), 'units': list(units), 'rows': rows,
-            'target_wavelength': float(solve.info['target_wavelength']),
-            'selected_resonance': physics.selected_resonance}
+    result = {'kind': 'table', 'columns': list(columns), 'units': list(units), 'rows': rows,
+              'target_wavelength': float(solve.info['target_wavelength']),
+              'selected_resonance': physics.selected_resonance}
+    low = solve.info.get('low_q_dropped')
+    if low:
+        named = ', '.join(f'{wavelength * 1e9:.6g} nm (Q = {quality:.3g})'
+                          for wavelength, quality in low[:_NAMED_LOW_Q])
+        result['notes'] = [f"{len(low)} resonances below min_q_factor {solve.info['min_q_factor']:g} were found and "
+                           f"left out, nearest first: {named}{', ...' if len(low) > _NAMED_LOW_Q else ''}"]
+    return result
+
+
+def with_q_limits(result, resonances) -> dict:
+    """The 'table' `result` (one row per resonance) of a resonance_table; where a q_factor is a lower bound: also the
+    last column Q_LIMIT_COLUMN, 'lower_bounds' {'q_factor': rows from 0} and a note."""
+    bounds = [row for row, resonance in enumerate(resonances) if q_is_bound(resonance)]
+    if not bounds:
+        return result
+    numbers = ', '.join(str(row + 1) for row in bounds)
+    note = (f'the decay of resonance {numbers} is slower than this solve can resolve: q_factor is there a lower bound '
+            '(= q_limit), which follows from the rounding of the numbers, not from a computed loss')
+    return {**result, 'columns': [*result['columns'], Q_LIMIT_COLUMN[0]],
+            'units': [*result['units'], Q_LIMIT_COLUMN[1]],
+            'rows': [[*row, resonance.q_limit] for row, resonance in zip(result['rows'], resonances)],
+            'lower_bounds': {'q_factor': bounds}, 'notes': [*result.get('notes', ()), note]}

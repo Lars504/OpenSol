@@ -321,6 +321,10 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
                              'elements')
         self.fem.resonance_region = region
 
+    def set_min_q_factor(self, value):
+        """The eigen solve leaves out decaying resonances of a lower quality factor and searches on (0: none)."""
+        self.fem.min_q_factor = float(value)
+
     def set_subpixel_smoothing(self, geometry):
         """Ignored: element meshes follow the material outlines (schema refuses it on tetrahedra)."""
         return
