@@ -95,7 +95,9 @@ def averaged_inverse_eps(lattice, shape, eps_function, supersample=4):
     across it in mixed cells (module header; without a direction, e.g. a thin sheet in the middle of a cell, the average
     of the two over all directions). eps_function(x, y, z) gets arrays of Cartesian points [m] in the cell spanned by
     the lattice vectors from the origin and returns the relative permittivity there (real, positive; an array or a
-    scalar). supersample: points per cell and axis (one number or three)."""
+    scalar). supersample: points per cell and axis (one number or three). The average places an interface parallel to
+    the cell faces to 1 / (2 supersample) of a cell only, an error of first order in the cell size: layers off the cell
+    faces need more points across them (e.g. (64, 1, 1)); on oblique and curved interfaces it averages out."""
     lattice, shape = _checked_lattice(lattice), _checked_shape(shape)
     samples = (supersample,) * 3 if np.ndim(supersample) == 0 else tuple(supersample)
     if len(samples) != 3 or any(int(count) != count or count < 1 for count in samples):
@@ -235,7 +237,8 @@ class PhotonicCrystal:
     # --- bands ---
 
     def bands(self, k_points, n_bands, *, backend=None, precision='mixed', tolerance=DEFAULT_TOLERANCE,
-              max_iterations=0, guard_vectors=0, reuse_previous=True, keep_vectors=False, checkpoint=None):
+              max_iterations=0, guard_vectors=0, reuse_previous=True, keep_vectors=False, checkpoint=None,
+              start_vectors=None):
         """BandResult of the n_bands lowest bands at k_points (nk, 3), coordinates along b1, b2, b3 (-1 .. 1; an axis of
         one cell takes any value), best in the order of a path.
 
@@ -246,7 +249,10 @@ class PhotonicCrystal:
         dense group. reuse_previous starts every k from the vectors of the one before: only the random guard vectors
         then find a band of another symmetry that moved into the lowest n_bands, so check a doubtful path with False.
         keep_vectors: host vectors of every k (n_bands x 2 N complex numbers each). checkpoint() is called before every
-        k (it may raise to stop). A k that does not converge is reported by a warning and converged False."""
+        k (it may raise to stop). A k that does not converge is reported by a warning and converged False.
+        start_vectors: one entry per k, the BandResult.vectors of a similar crystal on the same lattice, grid and
+        k_points (the design before a small change), used instead of the k before; None entries fall back to
+        reuse_previous. As there, only the guard vectors find a band of another symmetry."""
         from ..core.backend import array_module, default_backend_name
         from ..solvers.block_eigen import DENSE_MAX_RATIO, PRECISIONS, BlockEigenSolver, block_size
         from .operator import fitted_launch_rows
@@ -260,6 +266,7 @@ class PhotonicCrystal:
             raise ValueError(f'tolerance must lie between 0 and 1, got {tolerance!r}')
         if precision not in PRECISIONS:
             raise ValueError(f"precision must be one of {', '.join(PRECISIONS)}, got {precision!r}")
+        start_vectors = self._checked_start_vectors(start_vectors, len(points))
         backend = default_backend_name() if backend is None else backend
         xp = array_module(backend)
         operator = self.operator(xp, fitted_launch_rows(self.shape, n_bands, guard_vectors, precision,
@@ -292,7 +299,10 @@ class PhotonicCrystal:
                 solver.iteration_owner = ('plane_wave', 'bands')   # one stream of the iteration log for all k
                 start = None
                 if operator.n_free >= DENSE_MAX_RATIO * block_size(wanted, guard_vectors):   # else a dense solve
-                    start = self._start_rows(operator, previous, n_zero, wanted, precision)
+                    if start_vectors[index] is None:
+                        start = self._start_rows(operator, previous, n_zero, wanted, precision)
+                    else:   # the same k and so the same basis; the two constant fields of k = 0 are not searched for
+                        start = start_vectors[index][n_zero:n_bands]
                 found = solver.lowest(n, wanted, operator.stiffness, operator.mass, operator.precondition, xp,
                                       mask=operator.mask, default_max_iterations=DEFAULT_MAX_ITERATIONS,
                                       complex_rows=True, start_rows=start)
@@ -316,6 +326,19 @@ class PhotonicCrystal:
         texts = self._report(points, problems, near_zero, np.count_nonzero(~converged))
         return BandResult(C0 / self._length * np.sqrt(eigenvalues), residuals, converged, iterations,
                           time.perf_counter() - started, texts, points, kept)
+
+    def _checked_start_vectors(self, start_vectors, nk):
+        """start_vectors of `bands` as a list with one entry (rows or None) per k."""
+        if start_vectors is None:
+            return [None] * nk
+        start_vectors = list(start_vectors)
+        if len(start_vectors) != nk:
+            raise ValueError(f'start_vectors must have one entry per Bloch vector ({nk}), got {len(start_vectors)}')
+        for rows in start_vectors:
+            if rows is not None and (np.ndim(rows) != 2 or rows.shape[1] != 2 * self.n_cells or rows.dtype.kind != 'c'):
+                raise ValueError(f'start_vectors must be complex rows (bands, {2 * self.n_cells}) of this grid '
+                                 f'(BandResult.vectors), got {np.shape(rows)}')
+        return start_vectors
 
     @staticmethod
     def _start_rows(operator, previous, n_zero, wanted, precision):

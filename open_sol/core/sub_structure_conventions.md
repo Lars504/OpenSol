@@ -30,6 +30,8 @@ A new accepted sync joins this list.
   the host. One wait and one transfer per result read.
 - elastic_waves with parked materials: the host coefficient rebuild.
 - nedelec_krylov: one per GMRES iteration, one per restart; a host coarse factor adds its round trip per V-cycle.
+- plane_wave: two scalar reads per Bloch vector (`set_k`); `gap_design` one density upload per trial and one read per
+  evaluation of the gap model.
 - spectral_gap: one read of the edges and one of the gradient per soft gap (the optimiser runs on the host).
 - laminar_flow, fluid_flow_3d: the velocity check per lattice check interval (>= 100 steps); reads per lattice, force
   and porous-face refresh.

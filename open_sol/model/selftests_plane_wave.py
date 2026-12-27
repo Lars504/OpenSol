@@ -53,4 +53,18 @@ PLANE_WAVE_SELFTEST_CASES = (
         specs=lambda: {},
         check=_plane_wave_check('check_plane_wave_operator'),
         max_wall_time=30.0),
+    SelfTestCase(
+        name='plane_wave_gap_design',
+        label='Photonic crystal gap design: first-order model at a degeneracy, quarter-wave stack',
+        description='CPU checks of open_sol.plane_wave.design_gap (no model run): a square lattice of 5 x 5 cells with '
+                    'tied cells, density filter and projection: the matrix model of the bands follows the true bands '
+                    'for a small random change of either sign, at a general Bloch vector and at k = 0, where it splits '
+                    'symmetry pairs (5e-3 of the largest shift); layers of eps 4 and 1 on 24 cells climb from a weak '
+                    'cosine to the gap of the quarter-wave stack, (4 / pi) asin(1 / 3) (1.5e-2 relative), with a third '
+                    'of dense material; refusals of a density outside 0 .. 1, eps_low > eps_high, a gap below the '
+                    'third band at k = 0, an unused variable and a filter smaller than a cell. error = number of '
+                    'failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_plane_wave_check('check_plane_wave_gap_design'),
+        max_wall_time=60.0),
 )

@@ -1,8 +1,10 @@
 """Self-test checks of the plane-wave band solver (CPU, no model run): plane waves of a homogeneous fcc cell, a layered
-crystal against its closed-form dispersion (normal and oblique, interfaces on cell faces and inside cells), and the
-operator, the vectors and the zone centre against an explicitly built matrix. The SelfTestCases that run them live in
+crystal against its closed-form dispersion (normal and oblique, interfaces on cell faces and inside cells), the
+operator, the vectors and the zone centre against an explicitly built matrix, and the gap design against true bands and
+the quarter-wave stack. The SelfTestCases that run them live in
 model.selftests_plane_wave, which passes its SubChecks.add."""
 import math
+import warnings
 
 import numpy as np
 
@@ -19,6 +21,14 @@ _FIELDS = 1e-6          # <F_i | 1/eps | F_j>: off-diagonal parts are of first o
 _LAYERS = 2e-3          # layers, 64 cells per period: second-order error, (h k)^2 / 24 x contrast ~ 7e-4 at most
 _OBLIQUE = 4e-3         # interfaces in mid-cell: first moment of eps in the cut cell, h^2 / 8 instead of h^2 / 24
 _ORDER = 2.5            # error of 32 / 64 cells: 4 at second order, 2 at first order (a wrong average of the cut cells)
+# gap design: a step of 1e-5 (rms density) moves bands by ~1e-5 of their frequency; what first-order theory drops is
+# smaller by that over the distance to the dropped bands (>= 1e-2 of the frequency), so ~1e-3 at most. The derivatives
+# are complex64 (1e-7) and the dense complex128 bands have a round-off of 1e-13 / 1e-5
+_DESIGN_STEP, _FIRST_ORDER = 1e-5, 5e-3
+_DEGENERATE = 1e-9      # distance of a symmetry pair, omega L / c0 of order 6: round-off
+# 24 cells: (h k)^2 / 24 ~ 1.6e-3 of each frequency in the dense layers, less in their difference; the rest is room for
+# cells at the interfaces that stay a little grey
+_QUARTER_WAVE = 1.5e-2
 
 _A = 1e-6               # lattice constant [m]
 
@@ -201,3 +211,75 @@ def check_plane_wave_operator(add):
     gap = crystal.gap(result, 4)
     lower, upper = exact[:, 3].max(), exact[:, 4].min()
     _within(add, 'relative_gap', abs(gap['relative_gap'] - 2.0 * (upper - lower) / (upper + lower)), 1e-6)
+
+
+def check_plane_wave_gap_design(add):
+    """design_gap: the first-order model through ties, filter and projection against true bands at a degeneracy, the
+    climb of a layered crystal to the quarter-wave stack, refusals."""
+    _check_first_order_model(add)
+    _check_quarter_wave_climb(add)
+
+
+def _check_first_order_model(add):
+    """Square lattice, 5 x 5 cells, density with the symmetry of the square (C4v about the centre of cell 0): at k = 0
+    each polarisation has a pair of equal bands. A random change of 13 variables tied by the half turn alone lowers the
+    symmetry to C2 and splits the pairs."""
+    from .gap_design import _GapProblem, symmetry_map
+    lattice, shape, beta = _A * np.eye(3), (5, 5, 1), 2.0
+    quarter_turn = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    # the cells (+-a, +-b), (+-b, +-a) with 0 <= b <= a <= 2: six orbits
+    add('orbits_of_the_square', int(symmetry_map(lattice, shape, [quarter_turn, np.diag([1.0, -1.0, 1.0])]).max()) == 5)
+    half_turn = symmetry_map(lattice, shape, [np.diag([-1.0, -1.0, 1.0])])
+    wave = np.cos(2.0 * math.pi * np.arange(5) / 5.0)
+    density = (0.5 + 0.15 * (wave[:, None] + wave))[:, :, None]
+    problem = _GapProblem(lattice, shape, 1.0, 4.0, [[0.0, 0.0, 0.0], [0.2, 0.1, 0.0]], 3, n_above=8,
+                          cell_map=half_turn, filter_radius=0.35 * _A, backend='cpu', precision='double')
+    add('tied_variables', problem.n_variables == 13)
+    x = problem.variables(density)
+    design = problem.evaluate(x, beta)
+    # bands 3 to 10 at k = 0 come from the eight waves |G| = 2 pi / a
+    distances = np.diff(design.levels[0, 2:10])
+    pair = int(np.argmin(distances))
+    _within(add, 'symmetry_pair', distances[pair], _DEGENERATE)
+    model, (_, first, stop, moving) = problem.model(design)
+    direction = np.random.default_rng(7).standard_normal(problem.n_variables)
+    direction /= np.linalg.norm(direction)
+    levels = design.levels[:, first:stop]
+    _within(add, 'model_at_the_design', np.max(np.abs(model.levels(0.0 * direction) - levels)), 1e-12)
+    for name, step in (('plus', _DESIGN_STEP * direction), ('minus', -_DESIGN_STEP * direction)):
+        trial = problem.evaluate(problem.moved(x, step), beta).levels
+        shift = float(np.max(np.abs(trial[:, first:stop] - levels)[moving]))
+        error = float(np.max(np.abs(trial[:, first:stop] - model.levels(step))[moving])) / shift
+        _within(add, f'first_order_levels_{name}', error, _FIRST_ORDER, shift=shift)
+        split = float(np.diff(trial[0, 2:10])[pair]) / shift
+        add(f'pair_split_{name}', split > 1e-3, split=split)
+
+
+def _check_quarter_wave_climb(add):
+    """Layers of eps 4 and 1: the largest first gap of all layered crystals is that of the quarter-wave stack,
+    (4 / pi) asin((n1 - n2) / (n1 + n2)), with the thickness 1 / 3 of the denser layers (8 of 24 cells). Every band
+    is double (two polarisations). The start is a weak cosine about a cell face, so that 8 cells fit symmetrically."""
+    from .gap_design import design_gap
+    lattice, n_cells = _A * np.eye(3), 24
+    start = (0.5 + 0.1 * np.cos(2.0 * math.pi * (np.arange(n_cells) + 0.5) / n_cells)).reshape(-1, 1, 1)
+    k = [[0.5, 0.0, 0.0], [0.35, 0.0, 0.0]]
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', RuntimeWarning)      # the gap of a few k_points is an upper bound
+        design = design_gap(lattice, start, 1.0, 4.0, k, 2, n_above=4, radius=0.1, min_gain=1e-5, max_iterations=60,
+                            backend='cpu')
+    exact = 4.0 / math.pi * math.asin(1.0 / 3.0)
+    gap = design.gap['relative_gap']
+    _within(add, 'quarter_wave_gap', abs(gap - exact) / exact, _QUARTER_WAVE, gap=gap, expected=exact,
+            start=design.history[0]['gap'], trials=len(design.history) - 1, stop_reasons=design.stop_reasons)
+    _within(add, 'dense_share', abs(float(design.density.mean()) - 1.0 / 3.0), 1.0 / n_cells)
+    gaps = [row['gap'] for row in design.history]
+    add('gap_never_falls', all(later >= earlier for earlier, later in zip(gaps, gaps[1:])))
+    add('upper_bound_said', any('upper bound' in text for text in design.warnings))
+
+    def refused(density=start, eps=(1.0, 4.0), k_points=k, n_below=2, **options):
+        return raises(lambda: design_gap(lattice, density, *eps, k_points, n_below, backend='cpu', **options))
+    add('refused_density', refused(density=start + 0.5))
+    add('refused_eps_order', refused(eps=(4.0, 1.0)))
+    add('refused_gap_above_zero_band', refused(k_points=[[0.0, 0.0, 0.0]], n_below=1))
+    add('refused_unused_variable', refused(cell_map=2 * (np.arange(n_cells) // 2).reshape(-1, 1, 1)))
+    add('refused_filter_below_cell', refused(filter_radius=0.5 * _A / n_cells))

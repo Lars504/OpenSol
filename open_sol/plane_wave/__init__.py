@@ -10,9 +10,19 @@ Scripting API (no model-layer type; SI units, the crystal is an array of grid ce
     crystal = plane_wave.PhotonicCrystal(lattice, inverse_eps)
     result = crystal.bands(k_points, 8)                                  # k along b1, b2, b3
     result.normalised(a), crystal.gap(result, 2)['relative_gap']
+    design = plane_wave.design_gap(lattice, density, 1.0, 12.0, k_points, 2)     # a density with a larger gap
+
+`design_gap`, `GapDesign` and `symmetry_map` (module gap_design) load on first access.
 """
 from .crystal import (DEFAULT_TOLERANCE, BandResult, PhotonicCrystal, averaged_inverse_eps, memory_bytes,
                       reciprocal_vectors)
 
 __all__ = ['PhotonicCrystal', 'BandResult', 'averaged_inverse_eps', 'reciprocal_vectors', 'memory_bytes',
-           'DEFAULT_TOLERANCE']
+           'DEFAULT_TOLERANCE', 'design_gap', 'GapDesign', 'symmetry_map']
+
+
+def __getattr__(name):
+    if name in ('design_gap', 'GapDesign', 'symmetry_map'):
+        from . import gap_design
+        return getattr(gap_design, name)
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
