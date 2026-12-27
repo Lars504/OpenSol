@@ -56,8 +56,13 @@ _FEATURE_LAUNCHES = {'flux_plane': 5, 'flux_box': 30, 'far_field': 30, 'mode_mon
                      'plane_wave_source': 10, 'dft_plane': 4, 'pec_domain': 0, 'gaussian_beam_source': 3,
                      'focused_beam_source': 3}
 _DEFAULT_FEATURE_LAUNCHES = 2
-_POLE_LAUNCHES = 2                     # per field set with poles: one drive + one correction kernel per pole (three
-                                       # components each, kernels3d pole section; one pole assumed)
+# pole launches per region and field set (engine3d _poles): one fused launch, two when another region reads its faces or
+# a conductor makes ca <= 0
+_POLE_STEP_LAUNCHES, _POLE_SPLIT_LAUNCHES = 1, 2
+# bytes per pole box cell each of those launches moves beside the pole item (E and the material index of the box; the
+# states and work faces are the item, streamed once by the step recipe with half of it written: the rest here)
+_POLE_LAUNCH_READ_BYTES = 3 * FLOAT32_BYTES + 2
+_POLE_E_WRITE_BYTES = 3 * FLOAT32_BYTES
 # numpy field twins (cpu backend without numba), counted from kernels3d with the cached coefficients: numpy passes
 # per field set and step over the grid (update_h ~31, update_e ~34) and per CPML layer cell (their layer passes:
 # H ~19, E ~21)
@@ -660,9 +665,54 @@ def _loss_box_cells(context, n_cells):
     return min(cells, n_cells)
 
 
+def _pole_box_state_bytes(region, n_sets, q_accum):
+    """Bytes per pole box cell of a region's states (3 J per Drude, 3 P + 3 dP per Lorentz pole and field set) and,
+    while accumulating, its 3 face work arrays (all float32; engine3d _PoleRegion)."""
+    return FLOAT32_BYTES * ((3 if q_accum else 0) + n_sets * (3 * region.n_drude + 6 * region.n_lorentz))
+
+
+def _tracks_absorption(settings_values, context) -> bool:
+    """Whether the engine accumulates q_accum (_create)."""
+    return bool(settings_values['track_absorption']) or _q_accum_referenced(
+        context.spec, context.physics_spec.name, context.registry)
+
+
+def _pole_work(settings_values, mesh, context, n_sets):
+    """(launches, bytes read, bytes written) of a step's pole launches; the bytes are those beside the pole memory item,
+    which explicit_step_estimate streams once and half writes. Per region and field set one launch (two when the boxes
+    of two dispersive materials touch: engine3d _poles; the ca bound of a strong conductor is not looked at) reads E
+    and the index of its box, writes E and the half of the states the recipe takes as read only. An upper bound: box
+    cells outside the material are skipped."""
+    regions = [region for region in context.material_regions
+               if (region.n_drude or region.n_lorentz) and region.box_cells > 0]
+    if not regions:
+        return 0, 0.0, 0.0
+
+    def touch(first, second):
+        if len(first.box_bounds) != 3 or len(second.box_bounds) != 3:
+            return True
+        return all(lo_a <= hi_b + 1 and lo_b <= hi_a + 1
+                   for (lo_a, hi_a), (lo_b, hi_b) in zip(first.box_bounds, second.box_bounds))
+    shape = (int(mesh.nx), int(mesh.ny), int(mesh.nz))
+    periodic = tuple(settings_values[f'bc_{axis}_lo'] == 'periodic' for axis in AXES)
+    q_accum = _tracks_absorption(settings_values, context)
+    launches, bytes_read, bytes_written = 0, 0.0, 0.0
+    for region in regions:
+        shared = any(touch(region, other) for other in regions if other is not region)
+        per_set = _POLE_SPLIT_LAUNCHES if shared else _POLE_STEP_LAUNCHES
+        cells = float(_pole_box_cells(region, shape, periodic))
+        launches += n_sets * per_set
+        bytes_read += cells * n_sets * per_set * _POLE_LAUNCH_READ_BYTES
+        bytes_written += cells * (n_sets * _POLE_E_WRITE_BYTES
+                                  + 0.5 * _pole_box_state_bytes(region, n_sets, q_accum))
+        if shared:   # the correction launch reads the states again
+            bytes_read += cells * _pole_box_state_bytes(region, n_sets, False)
+    return launches, bytes_read, bytes_written
+
+
 def _step_launches(settings_values, context, n_sets):
-    """(kernel launches per step, those of the numba-twinned Yee kernels): Yee (CPML fused in) / conformal field
-    kernels (x their host overhead weight), pole kernels and the features' kernels."""
+    """(kernel launches per step without the poles (_pole_work), those of the numba-twinned Yee kernels): Yee (CPML
+    fused in) / conformal field kernels (x their host overhead weight) and the features' kernels."""
     features = [feature for feature in context.physics_spec.features if feature.enabled]
     kinds = {feature.type for feature in features}
     conformal = context.spec.solver_defaults.conformal_boundaries is True and 'pec_domain' in kinds
@@ -671,16 +721,13 @@ def _step_launches(settings_values, context, n_sets):
     # streamed once like the fields (memory item 'CPML psi slabs')
     weight = 1 if context.backend == 'gpu' and STEP_GRAPHS else _FIELD_LAUNCH_WEIGHT
     numba_launches = weight * n_sets * 2
-    memory_items = context.memory.items if context.memory is not None else ()
-    poles = any(label.endswith(_POLE_ITEM_LABEL) and size > 0 for label, size in memory_items)
     # gpu: field probes / resonance monitors (FieldProbes) are recorded inside the E graph (core.monitors.FieldProbeRows;
     # the eager re-sample after an active source, pole or mirror row is not booked)
     graphed = ('field_probe', 'resonance_monitor') if context.backend == 'gpu' and STEP_GRAPHS else ()
     shared = flux_box_sharers(context)   # flux boxes / far fields stepped by another feature's FluxBox3D
     feature_launches = sum(0 if feature.name in shared or feature.type in graphed
                            else _FEATURE_LAUNCHES.get(feature.type, _DEFAULT_FEATURE_LAUNCHES) for feature in features)
-    launches = (numba_launches + weight * n_sets * (1 if conformal else 0)
-                + (n_sets * _POLE_LAUNCHES if poles else 0) + feature_launches)
+    launches = numba_launches + weight * n_sets * (1 if conformal else 0) + feature_launches
     return launches, numba_launches
 
 
@@ -710,19 +757,20 @@ def _numpy_twin_ops(settings_values, mesh, n_sets):
 
 def _time_estimate(settings_values, mesh, context):
     """Explicit 3D Yee engine: per Courant step (mesh dt) its arrays (fields, uint16 index, CPML slabs, poles, loss
-    accumulators) and its features' streamed once in the counted launches; on the cpu backend without numba also the
-    numpy field twins' passes over the grid and the CPML slabs."""
+    accumulators) and its features' streamed once in the counted launches, and the pole launches with the E they
+    re-stream; on the cpu backend without numba also the numpy field twins' passes over the grid and the CPML slabs."""
     n_sets = 2 if _bloch_active(settings_values) else 1
     launches, numba_launches = _step_launches(settings_values, context, n_sets)
     numpy_twins = context.backend == 'cpu' and not numba_available()
     estimate = explicit_step_estimate(context, YEE_3D_RECIPE, mesh.dt, launches=launches, numba=not numpy_twins,
                                       numba_items=_numba_stepped, numba_launches=numba_launches)
-    estimate = replace(estimate, items=estimate.items + _spectrum_fold_items(context))
-    if not numpy_twins:
-        return estimate
-    item = estimate.items[0]
-    return replace(estimate, items=(replace(item, ops=item.ops + _numpy_twin_ops(settings_values, mesh, n_sets)),)
-                   + estimate.items[1:])
+    extra_ops = _numpy_twin_ops(settings_values, mesh, n_sets) if numpy_twins else ()
+    pole_launches, bytes_read, bytes_written = _pole_work(settings_values, mesh, context, n_sets)
+    if pole_launches:
+        extra_ops += (Elementwise(bytes_read, bytes_written, pole_launches, numba=False), PythonCalls(pole_launches))
+    item, *others = estimate.items
+    return replace(estimate, items=(replace(item, ops=item.ops + extra_ops), *others,
+                                    *_spectrum_fold_items(context)))
 
 
 def _spectrum_fold_items(context) -> tuple:
@@ -765,14 +813,13 @@ def _memory_estimate(settings_values, mesh, context):
              (f'CPML psi slabs{set_text}', n_sets * cpml_psi_bytes(
                  {face: cells for face, cells in mesh.npml_sides.items()
                   if settings_values.get(f'bc_{face}') == 'cpml'}, shape))]
-    q_accum = bool(settings_values['track_absorption']) or _q_accum_referenced(
-        context.spec, context.physics_spec.name, context.registry)
+    q_accum = _tracks_absorption(settings_values, context)
     pole_bytes = 0
     periodic = tuple(settings_values[f'bc_{axis}_lo'] == 'periodic' for axis in AXES)
     for region in context.material_regions:
         if region.n_drude or region.n_lorentz:   # J / P, dP (+ face work while accumulating), membership (padded)
-            per_cell = (3 if q_accum else 0) + n_sets * (3 * region.n_drude + 6 * region.n_lorentz)
-            pole_bytes += (per_cell * FLOAT32_BYTES * _pole_box_cells(region, shape, periodic)
+            per_cell = _pole_box_state_bytes(region, n_sets, q_accum)
+            pole_bytes += (per_cell * _pole_box_cells(region, shape, periodic)
                            + _pole_box_cells(region, shape, periodic, padded=True))
     items.append((_POLE_ITEM_LABEL, pole_bytes))
     loss_cells = _loss_box_cells(context, n_cells) if q_accum else 0

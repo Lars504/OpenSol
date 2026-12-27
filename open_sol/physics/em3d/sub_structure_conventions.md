@@ -13,11 +13,12 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   `check_pole`), `renderer3d.YeeRenderer3D`, `mode_ports3d.axis_permittivity` (E component -> MaterialGrid array),
   `boundaries3d.along`: reuse, never a local copy.
 - Step graphs (gpu, `STEP_GRAPHS`; capture rules: root "Performance"): `advance` runs H (Yee + CPML per set +
-  conformal faces) and E (Yee + CPML per set + the probe launch) through `_fixed_block`. Fields, psi, material_id,
-  face_id and the 1D arrays are rewritten in place only; a new reassignable kernel argument joins the block's key. A
-  change of what the blocks hold updates `definition._step_launches` (gpu: weight 1, no probe launches).
+  conformal faces) and E (fused poles, Yee + CPML per set, the probe launch) through `_fixed_block`. Fields, psi,
+  material_id, face_id and the 1D arrays are rewritten in place only; a new reassignable kernel argument joins the
+  block's key. A change of what the blocks hold updates `definition._step_launches` / `_pole_work` (gpu: weight 1, no
+  probe launches).
 - Probes (gpu): FieldProbes are recorded at the end of the E block; a new eager E-side writer after it (source,
-  pole, mirror row) joins `_probes_need_resample`.
+  separate pole launches, mirror row) joins `_probes_need_resample`.
 - Materials: eps_r (= eps_zz), sigma_e, mu_r always; eps_xx / eps_yy / sigma_m only when a material sets them
   (`optional_material_schema`): never assume them (`engine.material_arrays`, `physics.permittivity_arrays`,
   `axis_permittivity`). The uint16 index (`material_index3d` header: re-quantisation of > 65534 values, error in
@@ -52,9 +53,17 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   snapshots, not fields after the pulse left (`selftests_mirror3d`).
 - Poles: the region box rule of `_pole_region` (one cell lo-side, a periodic axis from cell 0 spans the axis) is
   shared by `deposit_pole_work` and `definition._pole_box_cells` (the estimate): change them together. A box stores
-  only the pole states (+ face work while accumulating) and a uint8 membership box one row longer per axis: the
-  face weights (`kernels3d.pole_face_weights`) and cb are computed in `pole_drive_3d` / `pole_correct_3d` (one launch
-  per pole and field set; checked against the stored path by em3d_pole_kernels, the only Lorentz case).
+  only the pole states (+ face work while accumulating) and a uint8 membership box one row longer per axis; the
+  kernels compute the face weights (`kernels3d.pole_face_weights`) and cb. All poles of a region advance in one launch
+  (`kernels3d.pole_region_kernel`: comment with the scheme, one compile per pole counts, mode and work flag) inside
+  the E block, one route per region chosen by `engine._poles`: 'step' (drive, work and correction before the Yee
+  kernel) when no other region has a weighted face in common and ca > 0 off PEC (`_ca_positive`, a bound per rebuild),
+  else 'split' (drive before, correction after); regions `_fuses_poles` refuses keep the separate eager launches
+  (`FUSED_POLES` False: the reference). A change that makes the E kernel read E of a neighbour face, or writes E
+  between the pole launches and the Yee kernel, breaks 'step'; a change of the routes updates `definition._pole_work`.
+  Between steps the fused regions' last E^{n+1} work half is still open: whoever reads `region.work`, writes E or
+  changes the poles there calls `deposit_pole_work` / `_close_pole_work` first (`restore_solution` does). Checks:
+  em3d_pole_fused_route (fused against separate), em3d_pole_kernels (separate against stored weights and cb).
 - Losses: q_accum and the last window live on the loss box `engine.q_box` (ohmic box union pole windows, grown never
   shrunk by `_fit_q_box`, which every rebuild, enable and add_pole call); the last window is a host (pinned) copy
   filled asynchronously per window reset, read only through `host_last_q_accum` (the event wait), as the 2D engines.

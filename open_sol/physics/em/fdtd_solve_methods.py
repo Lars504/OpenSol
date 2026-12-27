@@ -210,7 +210,7 @@ _NORMALISE_SYMBOLS = (
 # time-centred (fdtd_ez_2d_kernels q_accum_ohmic; em3d ohmic_loss_3d splits each face between its two cells); 2D poles
 # in dissipation form at their update (fdtd_ez_2d_kernels _add_pole_dissipation_host: xbar = mean of the old and new
 # J / dp), nonlinear media loss_scale g Ebar^2 (fdtd_nonlinear), gain media nothing (fdtd_gain books no loss); em3d
-# poles the time-centred work J^{n+1/2} (E^n + E^{n+1}) / 2 (kernels3d pole_work_half); hz: all on the faces, each
+# poles the time-centred work J^{n+1/2} (E^n + E^{n+1}) / 2 (kernels3d pole_region_kernel); hz: all on the faces, each
 # split between the two cells it separates
 _ABSORBED_SUM = r'\bar{p} &= \frac{1}{T} \sum_{n} \left( \sigma \left( E^{n+1} \right)^{2}'
 _ABSORBED_COMMON_SYMBOLS = (

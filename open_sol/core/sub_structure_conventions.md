@@ -74,7 +74,8 @@ A new accepted sync joins this list.
   step (material drift check, re-solve above `mode_ports._RESOLVE_DRIFT`); the E_z ohmic-box refresh per
   `materials_changed` of sigma_e; the 2D FDTD coefficient layout checks (sigma_e == 0 at the first E rebuild after a
   sigma_e change, mu_r / sigma_m uniform per H rebuild, none once per cell; parked arrays: their x-row block uploads
-  per rebuild); em_fdtd_3d: the chunk uploads of parked material arrays per index rebuild, one face kind's geometry
+  per rebuild); em_fdtd_3d: the chunk uploads of parked material arrays and one max(sigma_e) read per index rebuild, one
+  face overlap check per pair of touching pole region boxes after a new region, one face kind's geometry
   upload per subpixel refresh; elastic_waves with parked materials: the host coefficient rebuild (downloads, uploads)
   per rebuild (build, a new runner dt); the power-balance terms of every driven FDFD solve
   (`fdfd_power_balance`, four scalars).
