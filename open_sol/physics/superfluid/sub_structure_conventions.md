@@ -76,11 +76,18 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - A source in time gives `add_drive` a `SignalPattern` (field x signal, still or moving), not its own closure.
 - Typed temperatures of several `heat_signal`s make ONE drive (`warming.FilmWarming`): they add up before the entropy
   is integrated. What such a run leaves out is told by `warming.verdict`, used by `check` and by the first step.
-- Evaporation in time (`evaporation.GasExchange`, `FilmTimeStepper.set_exchange`) needs a `heat_signal`; the gas is a
+- `heating` is the heat side of a step (`FilmTimeStepper.set_heat`): `TypedHeat`, or `SolvedHeat` for absorbed power,
+  theta at the quadrature points, eliminated inside every Newton iterate. It balances only as a whole: V_T, the mean
+  temperature and the entropy of a step belong together (header), never replace one of them by -int s dT.
+- The superfluid share rho_s(T) / rho_s(T0) is constant within a step; the kinetic energy it frees between two steps is
+  `converted` (energy balance) and heats the film. Friction, release and pair speeds of vortices do not follow T.
+- Heat capacity in time counts the surface (`helium_data.surface_heat_capacity`), `thermal` (one frequency) does not:
+  compare the two with `SolvedHeat(surface=False)` only.
+- Evaporation in time (`evaporation.GasExchange`) needs a `heat_signal`; the gas is a
   reservoir at the pressure of the film at rest. mu' of the film counts everything but pressure signals and damping. Work,
   loss and what the gas took are each booked with J: change one and the energy balance (kept to 1e-9) breaks.
 - Splitting the heat exchange off a time step is wrong while the step is longer than the exchange (ns above 0.6 K): Q of
-  small waves came out 20 times too low. A solved temperature belongs into the same implicit step.
+  small waves came out 20 times too low.
 
 ## Temperature and evaporation (`thermal`, `evaporation`; couplings: `coupling/definitions_superfluid.py`)
 - The thermal energy rho d c theta^2 / T0 is not in `total_energy` or m_eff. With the losses of `FilmHeat.losses`, 2
@@ -294,8 +301,9 @@ objects and every registration point are in the header of `solver.py`. Here is o
   its effective mass is that of the drawn half; parity sectors of a study do not know the film.
 - Film temperature: gas in a small closed cell (its pressure couples all points: a dense row), waves in the gas and
   its drift, a solid thinner than the depth its heat reaches or with ballistic phonons, helium properties that vary
-  along the film, viscous flow of the normal fluid, the heat capacity of the surface (ripplons, most of it below 0.8 K in
-  10 nm). In time: a temperature solved from absorbed power, rho_s(T) (typed temperatures: `heat_signal`).
+  along the film, viscous flow of the normal fluid, the heat capacity of the surface (ripplons, most of it below 0.7 K in
+  10 nm; runs in time have it). In time: conduction along the film, a solid that warms, a gas other than a reservoir,
+  heat from `linear_damping`, vortex friction and speeds that follow T.
 - Steady evaporation: flow resistance and conduction of the gas, a dry spot above the critical velocity, use in a
   study of waves (stationary only).
 - Light: one solve kept for a sweep of the helium, the film as a layer, light solved again on the deformed film, a

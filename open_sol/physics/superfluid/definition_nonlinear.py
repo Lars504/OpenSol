@@ -19,6 +19,7 @@ from .definition_common import (_LOAD_PARAMS, _PART_PARAM, DAMPING_FEATURE, EIGE
 from .definition_vortices import FLOW_FEATURES, MOTION_FEATURE
 
 SIGNAL_FEATURE, WARMING_FEATURE = 'pressure_signal', 'heat_signal'
+CHANGE, POWER = 'temperature_change', 'absorbed_power'           # what a heat_signal gives
 INITIAL_FEATURE, MODE_FEATURE = 'initial_thickness', 'initial_mode'
 POINT_HISTORY_FEATURE, PROFILE_HISTORY_FEATURE = 'thickness_history', 'profile_history'
 ENERGY_HISTORY_FEATURE, SHIFT_FEATURE = 'energy_history', 'mode_nonlinearity'
@@ -38,7 +39,12 @@ SCALARS = {
     'evaporated_mass': _IN_TIME + 'helium that evaporated less what condensed since the start [kg]; 0 without evaporation',
     'evaporation_energy': _IN_TIME + 'wave energy that left with it [J]; negative: the waves gained',
     'evaporation_heat': _IN_TIME + 'heat that evaporation and the gas took from the film since the start [J]; whatever '
-                                   'warms the film must bring it'}
+                                   'warms the film must bring it',
+    'converted_energy': _IN_TIME + 'flow energy that turned to heat where the superfluid fraction fell (heat_signal) [J]',
+    'largest_warming': _IN_TIME + 'largest temperature of the film now less the temperature setting [K]',
+    'absorbed_heat': _IN_TIME + 'heat that the absorbed_power of heat_signals brought since the start [J]',
+    'heat_to_solid': _IN_TIME + 'part of it that went on into the solid (substrate_conductance) [J]',
+    'stored_heat': _IN_TIME + 'heat in the film now less that at the start [J]; 0 for a typed temperature_change'}
 
 SETTINGS = (
     Param('time_step', 'float', None, label='Time step', unit='s', min=0.0, min_exclusive=True, optional=True,
@@ -93,18 +99,51 @@ def _apply_signal(axes):
     return apply
 
 
+_ONE_KIND = (f'type either {CHANGE} (the temperature is known) or {POWER} (it is solved): exactly one of the two')
+_MIXED = f'all heat_signals of a film must give the same: {CHANGE} or {POWER}'
+
+
+def _heat_kind(values):
+    """Which of the two a heat_signal gives; None: both or none."""
+    kinds = [name for name in (CHANGE, POWER) if values[name] is not None]
+    return kinds[0] if len(kinds) == 1 else None
+
+
+def _film_heat(solver, space):
+    """heating.TypedHeat or SolvedHeat of all heat_signals with the evaporation and the solid of the other features."""
+    from .evaporation import GasExchange
+    from .heating import SolvedHeat, TypedHeat
+    from .warming import FilmPower
+    heat, power = solver.film_heat, solver.film_heat.warming
+    gas = None if heat.vapour is None else GasExchange(space.component_of_element, solver.profile.chemical_potential,
+                                                       heat.vapour, heat.temperature)
+    if not isinstance(power, FilmPower):
+        power.evaporates = gas is not None
+        return TypedHeat(power, gas)
+    conductance = sum(value * solver.elements_in(mask)[:, None] for mask, value, _ in heat.conductances)
+    power.vapour, power.conductance = heat.vapour, conductance
+    return SolvedHeat(solver, space, power, gas, conductance)
+
+
 def _apply_heat_signal(axes):
     def apply(ctx, solver, feature_spec, values, selection):
         if solver.time_stepper is None:
             return None
         from .nonlinear import signal_step
-        from .warming import FilmWarming
-        pattern = _pattern(ctx, values, selection, axes,
-                           lambda solver, points: at_points(ctx, values['temperature_change'], points))
+        from .warming import FilmPower, FilmWarming
+        kind = _heat_kind(values)
+        if kind is None:
+            raise ValueError(f"{solver.label}: '{feature_spec.name}': {_ONE_KIND}")
+        pattern = _pattern(ctx, values, selection, axes, lambda solver, points: at_points(ctx, values[kind], points))
         heat, drive = solver.film_heat, lambda solver, space, time: None       # the first feature acts for all of them:
-        if heat.warming is None:                                               # temperatures add up, potentials do not
+        made = FilmPower if kind == POWER else FilmWarming                     # temperatures add up, potentials do not
+        if heat.warming is None:
             duration = study_values(ctx.spec, ctx.registry, ctx.parameters)['duration']
-            heat.warming = drive = FilmWarming(heat.temperature, duration)
+            heat.warming = made(heat.temperature, duration)
+            drive = drive if kind == POWER else heat.warming
+            solver.time_stepper.set_heat(_film_heat)
+        elif type(heat.warming) is not made:
+            raise ValueError(f"{solver.label}: '{feature_spec.name}': {_MIXED}")
         heat.warming.add(feature_spec.name, pattern)
         solver.time_stepper.add_drive(feature_spec.name, drive, signal_step(pattern.signal))
         return None
@@ -273,10 +312,20 @@ def _expected_changes(vctx, physics_spec, feature_spec, change):
 def _validate_heat_signal(vctx, physics_spec, feature_spec, values):
     """What a run would refuse or warn of (warming.FilmWarming.judge), as far as the drawing tells."""
     issues, path = _validate_in_time(vctx, physics_spec, feature_spec, values), feature_path(physics_spec, feature_spec)
-    change = values['temperature_change']
+    kind = _heat_kind(values)
+    if kind is None:
+        return issues + [Issue('error', path, _ONE_KIND)]
+    if any(feature.params.get(name) is not None for name in (CHANGE, POWER) if name != kind
+           for feature in enabled(physics_spec, WARMING_FEATURE)):
+        issues.append(Issue('error', path, _MIXED))
+    change = values[kind]
     if change in (0, 0.0):
-        return issues + [Issue('warning', path, 'temperature_change is 0: it moves nothing')]
-    issues += _uniform_issues(values, ('temperature_change',), 'temperature', path)
+        return issues + [Issue('warning', path, f'{kind} is 0: it moves nothing')]
+    issues += _uniform_issues(values, (kind,), kind.replace('_', ' '), path)
+    if kind == POWER and values['signal'] != 'gaussian_pulse':
+        issues.append(Issue('warning', path, f'a {values["signal"]} is negative for part of the time and takes heat out '
+                                             'of the film then: right only as the changing part of a steady power, for '
+                                             'small changes. A pulse of light or heat is a gaussian_pulse'))
     settings = vctx.values(vctx.registry.physics_type(physics_spec.type).settings, physics_spec.settings)
     duration = study_duration(vctx) if vctx.study_type == TIME_DEPENDENT_STUDY else None
     if settings is None or not duration or any(values[name] for name in values if name.startswith('travel_speed_')):
@@ -284,13 +333,31 @@ def _validate_heat_signal(vctx, physics_spec, feature_spec, values):
     changes = _expected_changes(vctx, physics_spec, feature_spec, change)
     if changes is None:
         return issues
+    expected = _expected_film(vctx, physics_spec, settings)
+    if kind == POWER:
+        return issues + _power_issues(vctx, physics_spec, values, settings, max(changes), float(duration), expected, path)
     from .warming import expected_verdict
-    expected = (None if enabled(physics_spec, EVAPORATION_FEATURE)                          # computed, not estimated
-                else _expected_film(vctx, physics_spec, settings))
+    if enabled(physics_spec, EVAPORATION_FEATURE):                                          # computed, not estimated
+        expected = None
     refused, notes = expected_verdict(float(settings['temperature']), changes, _signal(values), float(duration),
                                       expected, helium_state(settings).density)
     return issues + ([Issue('error', path, refused)] if refused else
                      [Issue('warning', path, text) for _, text in notes])
+
+
+def _power_issues(vctx, physics_spec, values, settings, power, duration, expected, path) -> list:
+    """Whether the film can hold the pulse at its strongest place, power [W/m^2] at signal 1."""
+    from .definition_thermal import expected_losses
+    from .warming import judged_times, pulse_notes
+    temperature = float(settings['temperature'])
+    losses = expected_losses(vctx, physics_spec, temperature) if expected is not None and temperature > 0.0 else None
+    if losses is None:
+        return []
+    vapour, conductance = losses
+    times, _ = judged_times([_signal(values)], duration)
+    notes = pulse_notes(temperature, times, power * np.asarray(_signal(values).value(times)), expected,
+                        helium_state(settings).density, vapour, conductance) if len(times) > 1 else []
+    return [Issue('warning', path, text) for _, text in notes]
 
 
 def _validate_initial(vctx, physics_spec, feature_spec, values):
@@ -394,28 +461,44 @@ def _signal_features(axes) -> tuple:
             apply=_apply_signal(axes), validate=_validate_signal, grids=FILM_GRIDS),
         FeatureType(
             WARMING_FEATURE, 'Heat pulse or signal', 'source', 'domain',
-            params=(Param('temperature_change', 'float', 0.01, label='Temperature change', unit='K', field_dependent=True,
+            params=(Param(CHANGE, 'float', None, label='Temperature change', unit='K', field_dependent=True, optional=True,
                           help='Of the film against the temperature setting of the physics, times the time signal; may '
                                'depend on x, y (r, z; 3D: x, y, z), e.g. a warm spot '
-                               '0.05*exp(-((x-50e-6)**2+(y-50e-6)**2)/5e-6**2). The film must stay between 0 and 2.17 K.',
-                          tip='How much warmer the film gets, for example under a laser spot. Helium flows to the warm '
-                              'place.'),
-                    *_signal_params('temperature', axes)),
+                               '0.05*exp(-((x-50e-6)**2+(y-50e-6)**2)/5e-6**2). The film must stay between 0 and 2.17 K. '
+                               f'Empty: give {POWER}.',
+                          tip='How much warmer the film gets, if you know it. Helium flows to the warm place.\n\nLeave '
+                              'empty to type the absorbed power instead.'),
+                    Param(POWER, 'float', None, label='Power absorbed in the film', unit='W/m^2', field_dependent=True,
+                          optional=True,
+                          help='Per area, times the time signal; may depend on x, y (r, z; 3D: x, y, z). What ends up in '
+                               'the film, not the light: the solid takes nearly all of a pulse or lets it pass, and only '
+                               'what it hands on in time counts here. Energy of a gaussian_pulse: 1.77 x width x this, '
+                               'for a gaussian spot of 1/e radius w times pi w^2. About 4 mJ/m^2 '
+                               'warm a 10 nm film to 2.17 K, 27 mJ/m^2 evaporate all of it. Its temperature is solved. '
+                               f'Empty: give {CHANGE}.',
+                          tip='Heat per area that the film itself takes up. Its temperature is then computed.\n\nMuch '
+                              'less than the light that falls on it.'),
+                    *_signal_params('heat', axes)),
             summary='Warms a spot of the film for a while, as a laser pulse does: helium flows to the warm place '
                     '(fountain effect) and waves run away from it.',
-            description='The film has the temperature setting + temperature_change x time signal, whatever it does. That '
-                        'acts as the potential per mass -int s dT [m^2/s^2] with the entropy s of bulk helium-4 (52 '
-                        'J/(kg K) at 1.2 K, 6.9 T^3 below 0.5 K), integrated because s rises steeply. A lasting change '
+            description='temperature_change: the film has the temperature setting + this x time signal, whatever it '
+                        'does. absorbed_power: its temperature is solved at every place from the heat it takes, its heat '
+                        'capacity (bulk helium-4 and the ripples of its surface, which hold most of it below 0.7 K in '
+                        '10 nm), what evaporates (evaporation), what goes into the solid (substrate_conductance G: G '
+                        '(T^4 - T0^4) / (4 T0^3), the solid stays at T0) and the superflow, which carries mass but no '
+                        'heat; heat conduction along the film is left out (about 1 um in 1 us). Without those two '
+                        'features the film keeps its heat. What linear_damping takes does not warm it. '
+                        'Warmth acts as the potential per mass -int s dT [m^2/s^2] with the entropy s of bulk helium-4 '
+                        '(52 J/(kg K) at 1.2 K, 6.9 T^3 below 0.5 K). A lasting change '
                         'dT makes the film thicker by about s dT / f, f = 3 alpha_vdw / h^4; a uniform one over a whole '
-                        'closed film moves nothing. The temperatures of several such features add up. The work is '
-                        'booked as that of a pressure. With another entropy: type potential = -(int s dT) in a '
-                        'pressure_signal. Evaporation takes helium away at the warm place (50 mK above 0.65 K a 10 nm '
-                        'film within 1 ms, above 1 K within 20 us): add an evaporation feature to compute it. The gas is '
-                        'then a reservoir that stays at the pressure and temperature of the film at rest, and the film no '
-                        'longer keeps its volume. The lower superfluid fraction at the warm place is left out. The run '
-                        'estimates what is left out and warns from 3 % on. The temperature is typed, not solved: how much '
-                        'heat it takes and how the wave itself warms the film are not in it. Used by the time_dependent '
-                        'study.',
+                        'closed film moves nothing. Several such features add up. The superfluid fraction follows the '
+                        'temperature like that of the bulk; friction, release and pair speeds of vortices do not. The '
+                        'work is booked as that of a pressure. Evaporation takes helium away at the warm place (50 mK '
+                        'above 0.65 K a 10 nm film within 1 ms, above 1 K within 20 us): add an evaporation feature to '
+                        'compute it, else the run estimates it and warns from 3 % on. The gas is then a reservoir that '
+                        'stays at the pressure and temperature of the film at rest, and the film no longer keeps its '
+                        'volume. Fields film_temperature_re (change of the temperature), histories temperature_change '
+                        '(thickness_history) and largest_warming (energy_history). Used by the time_dependent study.',
             apply=_apply_heat_signal(axes), validate=_validate_heat_signal, grids=FILM_GRIDS))
 
 
@@ -460,7 +543,8 @@ FEATURES = (
         POINT_HISTORY_FEATURE, 'Thickness over time', 'probe', 'point', object_kinds=('point',), max_entities=1,
         result_kind='timeseries',
         summary='Records the thickness of the film at a point after every time step.',
-        description='values: thickness change against the film at rest [m]; thickness: h [m]. The point must lie on the film. '
+        description='values: thickness change against the film at rest [m]; thickness: h [m]; with a heat_signal '
+                    'temperature_change [K] (mean over the elements around the point). The point must lie on the film. '
                     'Its Fourier transform shows the frequencies in the film.',
         apply=_apply_point_history, result=_history_result, validate=_validate_history, grids=FILM_GRIDS),
     FeatureType(
@@ -478,8 +562,10 @@ FEATURES = (
                     'tension (surface) add up to it; work of the pressures, loss to linear_damping: total - start = work - '
                     'loss up to the solver tolerance; volume_change [m^3] since the start (0 up to roundoff). With '
                     'evaporation: evaporated_mass [kg] = - density x volume_change, evaporation_energy [J] that left with '
-                    'it (total - start = work - loss - evaporation_energy) and evaporation_heat [J] taken from the film. A 3D '
-                    'model with mirror planes: of the drawn part.',
+                    'it (total - start = work - loss - evaporation_energy - converted_energy) and evaporation_heat [J] '
+                    'taken from the film. With a heat_signal: converted_energy [J] of superfluid that turned normal, '
+                    'largest_warming [K]; with absorbed_power also absorbed_heat, heat_to_solid and stored_heat [J]. A '
+                    '3D model with mirror planes: of the drawn part.',
         apply=_apply_energy_history, result=_history_result, validate=_validate_history, grids=FILM_GRIDS),
     FeatureType(
         SHIFT_FEATURE, 'Frequency shift with height', 'monitor', None, result_kind='table',

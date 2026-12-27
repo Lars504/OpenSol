@@ -36,7 +36,7 @@ back; the same exchange in a run in time (GasExchange). Host numpy."""
 # below a critical velocity none is needed. Helium in inner corners (corners.py "Steady evaporation") carries its share
 # along the corner, int rho_s A chi' psi' ds; the exchange stays that of the faces, too large by what fillets round off.
 #
-# In time (GasExchange, a term of nonlinear.py) the film has mu = mu_0 + mu', mu' = everything in its phi equation but the
+# In time (GasExchange, used by heating.py) the film has mu = mu_0 + mu', mu' = everything in its phi equation but the
 # pressure_signals and the damping, as in thermal: thickness, surface, flow, -int s dT. The gas is a reservoir at p_0, T0:
 #   nu_e = nu_0 tau^2 exp(b (1 - 1 / tau) + mu' / (R T)),   J = nu_e - nu_0,
 #   q = 2 R (T nu_e - T0 nu_0) + (b R T0 - mu') J
@@ -67,39 +67,32 @@ def gas_law(temperature, vapour, entropy, potential) -> tuple:
 
 
 class GasExchange:
-    """Evaporation and condensation of a film in time (header): what FilmTimeStepper.set_exchange makes. space, profile:
-    of the film at the start, vapour as in gas_law, warming: the warming.FilmWarming that types the temperature."""
+    """Evaporation and condensation of a film in time (header). part: film part of every element, potential: mu_0 of the
+    parts at the start, vapour as in gas_law, temperature: T0 [K]."""
 
-    def __init__(self, space, profile, vapour, warming):
-        self.warming, self.start = warming, warming.temperature
-        warming.evaporates = True                                       # nothing is left out that judge should tell
-        self._part, self._gas_potential = space.component_of_element, np.asarray(profile.chemical_potential, dtype=float)
-        rate, steepness = gas_law(self.start, vapour, float(helium_data.entropy(self.start)), self._gas_potential)
-        self._rate, self._steepness = rate[self._part][:, None], steepness[self._part][:, None]
+    def __init__(self, part, potential, vapour, temperature):
+        self.start, self._part, self._gas_potential = temperature, part, np.asarray(potential, dtype=np.float64)
+        rate, steepness = gas_law(temperature, vapour, float(helium_data.entropy(temperature)), self._gas_potential)
+        self._rate, self._steepness = rate[part][:, None], steepness[part][:, None]
         self._shift = 0.0                      # mu_0 of the film at rest now - that of the gas
-        self.fountain = 0.0                    # -int s dT in the present step, part of mu'
 
-    def follow(self, profile) -> None:
+    def follow(self, potential) -> None:
         """Another film at rest: the gas stays as it is."""
-        self._shift = (profile.chemical_potential - self._gas_potential)[self._part][:, None]
+        self._shift = (potential - self._gas_potential)[self._part][:, None]
 
-    def begin(self) -> None:
-        """Take the temperature of a step, once the drives were asked for it."""
-        self._temperature, self.fountain = self.warming.present
-        relative = self._temperature / self.start
-        self._thermal = SPECIFIC_GAS_CONSTANT * self._temperature
-        self._exponent = 2.0 * np.log(relative) + self._steepness * (1.0 - 1.0 / relative)
-
-    def flux(self, change) -> tuple:
-        """(J [kg/(m^2 s)], dJ/dmu') at the quadrature points for mu' (m, q) [m^2/s^2] against the film at rest now."""
-        flux = self._rate * np.expm1(self._exponent + (change + self._shift) / self._thermal)
-        return flux, (flux + self._rate) / self._thermal
-
-    def heat(self, change, flux) -> np.ndarray:
-        """q [W/m^2] that the exchange takes from the film, with J of the same mu'."""
-        gas, start = SPECIFIC_GAS_CONSTANT, self.start
-        return (2.0 * gas * (self._temperature * flux + (self._temperature - start) * self._rate)
-                + (self._steepness * gas * start - change - self._shift) * flux)
+    def exchange(self, theta, change) -> tuple:
+        """(J [kg/(m^2 s)], dJ/dT, dJ/dmu', q [W/m^2], dq/dT, dq/dmu') at the quadrature points for a film at T0 + theta
+        [K] and mu' (m, q) [m^2/s^2] against the film at rest now; q: heat that the exchange takes."""
+        gas, start, change = SPECIFIC_GAS_CONSTANT, self.start, change + self._shift
+        warm = start + theta
+        flux = self._rate * np.expm1(2.0 * np.log1p(theta / start) + self._steepness * theta / warm + change / (gas * warm))
+        emitted = flux + self._rate
+        by_temperature = emitted * (2.0 + (self._steepness * start - change / gas) / warm) / warm
+        by_potential = emitted / (gas * warm)
+        beyond = gas * self._steepness * start - change                                        # -mu, atoms at rest: 0
+        return (flux, by_temperature, by_potential, 2.0 * gas * (warm * flux + theta * self._rate) + beyond * flux,
+                2.0 * gas * emitted + (2.0 * gas * warm + beyond) * by_temperature,
+                (2.0 * gas * warm + beyond) * by_potential - flux)
 
 
 class FilmEvaporation:

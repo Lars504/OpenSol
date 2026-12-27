@@ -28,6 +28,7 @@ from .definition_filling import AUTOMATIC, filled_size
 from .definition_vortices import (COUNT_FEATURE, FEATURES as VORTEX_RESULTS, FLOW_FEATURES, MAKING_SPEEDS, MOTION_FEATURE,
                                   PIN_TABLE_FEATURE, PIN_FEATURE, SPLITTING_FEATURES, SURFACE_PIN_FEATURE,
                                   VORTEX_TABLE_FEATURE, flow_sources, moves_vortices)
+from .definition_nonlinear import POWER, WARMING_FEATURE
 from .definition_thermal import SUBSTRATE_FEATURE
 from .modes import APPLICATIONS_PER_BASIS, EXTRA_PAIRS
 from .nonlinear import STEPS_PER_PERIOD, WAVE_ELEMENTS
@@ -57,6 +58,7 @@ _LIGHT_VALUES = 60               # float64 per quadrature point: complex fields,
 _OPTICAL_DEFORMATION = 'optical_deformation'     # = definition_optomechanics.DEFORMATION_FEATURE
 STEP_ITEM = 'full film per time step (assembly, on a curve also the band solves)'
 _STEP_BLOCKS = 'matrix blocks of a time step'
+_HEAT_PASSES, _HEAT_CALLS = 400.0, 250              # of a solved temperature per correction: about as much as the rest
 _STEP_ITERATIONS, _STEP_FACTORS = 3.0, 0.5          # guesses per time step: Newton corrections, factorisations
 _BAND_ROWS = 22                  # LAPACK band array of both fields of quadratic line elements, float64 per unknown
 _FLOW_FACTOR, FLOW_ITEM = 'factor of the vortex flow', 'flow of the vortices and currents'
@@ -150,6 +152,11 @@ def _flowing(context) -> bool:
 def _ring_flow(context) -> bool:
     """The flow is uniform around an axis: closed form, no stream function, a real pencil."""
     return context.physics_spec.type == AXISYMMETRIC_TYPE_NAME
+
+
+def _solves_temperature(context) -> bool:
+    """A run in time with absorbed power (heating.SolvedHeat)."""
+    return any((feature.params or {}).get(POWER) is not None for feature in enabled(context.physics_spec, WARMING_FEATURE))
 
 
 def _warm_solid(context) -> bool:
@@ -395,8 +402,10 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
     limit, missing = math.inf, ()
     if study == TIME_DEPENDENT_STUDY:
         band = 4.0 * _BAND_ROWS * FLOAT64_BYTES * size.unknowns if size.on_curve else 0.0          # factor and solves
+        warm = _solves_temperature(context)
         items.append(te.TimeItem(STEP_ITEM, 'iteration', _STEP_ITERATIONS, 'guess',
-                                 (te.HostStream(6.0 * blocks + 90.0 * quadrature + band), numpy_calls(110)), per_step=True,
+                                 (te.HostStream(6.0 * blocks + (90.0 + warm * _HEAT_PASSES) * quadrature + band),
+                                  numpy_calls(110 + warm * _HEAT_CALLS)), per_step=True,
                                  counter=('solvers', context.name, 'counters', 'step_iterations')))
         limit = _expected_step(settings_values, mesh, context)
         if not math.isfinite(limit):
@@ -602,6 +611,7 @@ def _time_method(settings_values, context, size, names) -> SolveMethod:
         'Thickness and potential at the end of a step follow from the flow and the pressure halfway, for waves of any '
         'height. The means are chosen so that energy and volume are kept, whatever the step length.'
         + (' What evaporates in a step is booked in both.' if enabled(context.physics_spec, EVAPORATION_FEATURE) else '')
+        + (' The temperature of every point is solved within the same iteration.' if _solves_temperature(context) else '')
         + (' On a line the matrix has a few diagonals only and is solved at once.' if size.on_curve else ''),
         terms=('newton', 'galerkin_elements'), creates=(_MATRICES, _VECTORS, _STEP_BLOCKS)
         + ((names['factor'],) if size.on_curve else ()), work=(STEP_ITEM,),

@@ -1,5 +1,6 @@
 """FilmTimeStepper, the superfluid film at any amplitude in time: thickness h and velocity potential phi of the full film
-energy, advanced by an implicit step that keeps the energy and the volume, with its drives, initial states and records.
+energy, advanced by an implicit step that keeps the energy and the volume, with its drives, initial states and records;
+its temperature is that of heating.py.
 Host numpy, scipy inside functions."""
 # Energy (rho_s h = m(h) the mobile mass per area, v0 a steady background flow, V every static potential):
 #   H = int [m(h) |v0 + grad phi|^2 / 2 + rho U(h) + sigma |grad h|^2 / 2 + rho h V] dA
@@ -20,11 +21,13 @@ Host numpy, scipy inside functions."""
 # both hold to the tolerance of the Newton iteration, not to an order of a. Linear waves turn at (2 / a) atan(omega a / 2):
 # late by (omega a)^2 / 12, no damping.
 #
-# With an exchange with the gas (set_exchange: evaporation.GasExchange), J(mu') the mass that evaporates per area, taken at
+# With heat (set_heat: heating.TypedHeat or SolvedHeat), J(mu', ..) the mass that evaporates per area, taken at
 #   mu' = -2 (p - phi0) / a - Gamma p - V_p   (V_dr = V_p of the pressures + V_T of the warmth, which belongs to the liquid),
 # the first line gains -a int J w. Tested as above:
 #   E1 - E0 = -int V_dr (rho delta + a J) - Gamma int p (rho delta + a J) - a int J (mu' - V_T),   int rho delta = -a int J:
-# work of the drives on the flow (-div of it is rho delta + a J), loss, and what the helium that left had in energy.
+# work of the drives on the flow (-div of it is rho delta + a J), loss, and what the helium that left had in energy. A
+# typed temperature gives V_T as a drive, a solved one with J from the iterate. The mobile mass is then `share` x m(h),
+# share = rho_s(T) / rho_s(T0), one value per point and step; where it changes, m |v0 + grad phi|^2 / 2 turns to heat.
 #
 # Why implicit. The kinetic energy m(h) |grad phi|^2 / 2 couples h and phi, so H does not split into parts with explicit
 # flows; ripples have omega ~ k^2, which ties an explicit step to the square of the smallest element; the quadratic mass
@@ -36,7 +39,7 @@ Host numpy, scipy inside functions."""
 # solver after a reverse Cuthill-McKee numbering, both fields of a point side by side; else the film's 'linear' solver.
 # Held dofs keep eta = 0 and phi = 0 (a large reservoir at rest): the energy still balances, the volume does not.
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -110,6 +113,21 @@ class SignalPattern:
         if self.still:
             return strength * self._profile
         return strength * (self._here * self.field(solver, self._moved(space.points, time)))
+
+    def mean(self, solver, space, time, span):
+        """(m, q) mean over [time, time + span]: Gauss points on parts of half the shortest period; None for 0."""
+        steps = span / signal_step(self.signal)
+        parts = max(1, math.ceil(steps / 10.0))
+        nodes, weights = np.polynomial.legendre.leggauss(3 if steps <= 2.0 else 6)
+        times = time + span * (np.arange(parts)[:, None] + 0.5 * (nodes + 1.0)) / parts
+        strengths = np.asarray(self.signal.value(times)) * (0.5 * weights / parts)
+        if not strengths.any():
+            return None
+        self._take(solver, space)
+        if self.still:
+            return float(strengths.sum()) * self._profile
+        return sum(strength * (self._here * self.field(solver, self._moved(space.points, moment)))
+                   for moment, strength in zip(times.ravel(), strengths.ravel()) if strength)
 
     def extremes(self, solver, space) -> np.ndarray:
         """Flat indices of the quadrature points where the pattern at rest is largest and smallest."""
@@ -278,7 +296,8 @@ class _Point:
     quotient: object              # [m]
     stiffness: np.ndarray         # d(potential equation) / d(eta1) at the quadrature points
     edges: object                 # its element blocks at convex edges, None without them
-    exchange: object              # a dJ/dp at the quadrature points, None without evaporation
+    mass_terms: tuple             # what heat adds to the blocks (0, 0), (0, 1), (1, 0), (1, 1) of _blocks: coefficients of
+                                  # mass matrices at the quadrature points by delta, p, None: nothing
 
 
 # ---- the stepper ----
@@ -302,7 +321,9 @@ class FilmTimeStepper:
         self.records = []                     # .sample(stepper, time)
         self._drives, self._initial = {}, {}  # name -> f
         self._drive_steps = {}                # name -> longest step [s] that follows the drive
-        self._make_exchange = self._gas = None
+        self._make_heat = self._heat = self._share = None
+        self.temperature_change = None        # (n_dofs,) T - T0 [K] now, averaged around every film point; None: no heat
+        self.largest_warming = 0.0            # [K] now
         self._included = set()
         self._longest = None
         self._system = self._rest = self._now = None
@@ -317,11 +338,11 @@ class FilmTimeStepper:
         self._register(self._drives, name, potential)
         self._drive_steps[name] = float(longest_step)
 
-    def set_exchange(self, make) -> None:
-        """make(solver, space) -> evaporation.GasExchange, called once at the start."""
-        if self._make_exchange is not None:
-            raise ValueError(f'{self.solver.label}: a film has one exchange with the gas')
-        self._make_exchange = make
+    def set_heat(self, make) -> None:
+        """make(solver, space) -> heating.TypedHeat or SolvedHeat, called once at the start."""
+        if self._make_heat is not None:
+            raise ValueError(f'{self.solver.label}: a film has one temperature')
+        self._make_heat = make
 
     def add_initial(self, name, state) -> None:
         """state(solver, space) -> (eta [m], phi [m^2/s]) dof arrays added to the film at rest at the start."""
@@ -405,8 +426,8 @@ class FilmTimeStepper:
         flux = space.stiffness(self._mobile.values(local)[0]).diagonal()
         self._ratio = math.sqrt(float(restoring.mean()) / float(flux.mean()))                    # phi per eta
         self._floor = AMPLITUDE_FLOOR * profile.minimum
-        if self._make_exchange is not None:
-            self._gas = self._make_exchange(solver, space)
+        if self._make_heat is not None:
+            self._heat = self._make_heat(solver, space)
         self._layer = 1.0 / float(atomic_layers(1.0, self.density))
         place, width = _numbering(space)
         self._system = _Band(space, place, width) if width <= BAND_LIMIT else _Sparse(space, solver.linear_solver)
@@ -418,6 +439,7 @@ class FilmTimeStepper:
         solver, space = self.solver, self.space
         if self._now is not None and (self.steps or self._rest.profile is solver.profile):
             return
+        self._share = None                    # rho_s(T) / rho_s(T0) (m, q) of the last step, None: 1
         self._rest = self._at_rest(solver.background_velocity(space))
         eta, phi = np.zeros(space.n_dofs), np.zeros(space.n_dofs)
         for name, state in self._initial.items():
@@ -443,15 +465,22 @@ class FilmTimeStepper:
         self.start_energy = self._energy_scale = self.energy['total']
         self.work = self.loss = 0.0           # [J] done by the drives and moving rest states, lost to damping; so far
         self.evaporated = self.evaporation_energy = self.evaporation_heat = 0.0      # [kg], [J], [J]; so far
+        self._carried = 0.0                   # [J] V_T of the helium that evaporated
+        self.converted = self.fountain_work = 0.0          # [J] flow energy of superfluid that turned normal; work of V_T
         self._gone = 0.0                      # [kg/m^2] evaporated so far at the quadrature points
         self._moved = float(self.areas @ np.abs(eta))
         self.time = float(time)
         self._show()
 
+    @property
+    def _gas(self):
+        """evaporation.GasExchange, None without evaporation."""
+        return None if self._heat is None else self._heat.gas
+
     def _at_rest(self, velocity) -> _Rest:
         profile, gas = self.solver.profile, self._gas
         if gas is not None:
-            gas.follow(profile)
+            gas.follow(profile.chemical_potential)
         return _Rest(self.space, self._mobile, profile, velocity, self.solver.edges_at_rest(),
                      0.0 if gas is None else DRY_LAYERS * self._layer)
 
@@ -461,7 +490,19 @@ class FilmTimeStepper:
         phi.setflags(write=False)
         local = space.values_at_quadrature(eta)
         thickness = rest.local + local
-        return _Now(eta, phi, local, space.gradients_at_quadrature(phi), thickness, self._mobile.values(thickness)[0])
+        mobile = self._mobile.values(thickness)[0]
+        return _Now(eta, phi, local, space.gradients_at_quadrature(phi), thickness,
+                    mobile if self._share is None else self._share * mobile)
+
+    def _with_share(self, share) -> tuple:
+        """(the present state with another share of superfluid, the flow energy [J/m^2] that this sets free or None)."""
+        now, before = self._now, self._share
+        if share is None and before is None:
+            return now, None
+        whole = self._mobile.values(now.thickness)[0]
+        mobile = whole if share is None else share * whole
+        flow = now.slope if self._rest.velocity is None else now.slope + self._rest.velocity
+        return replace(now, mobile=mobile), 0.5 * (now.mobile - mobile) * (flow ** 2).sum(axis=-1)
 
     def _too_thin(self, eta, local) -> bool:
         rest = self._rest
@@ -481,7 +522,7 @@ class FilmTimeStepper:
         if velocity is not None:
             extra = now.mobile - rest.mobile
             kinetic = kinetic + extra * (velocity * now.slope).sum(axis=-1)
-            if self._mobile.constant is None:
+            if self._mobile.constant is None or self._share is not None:
                 kinetic = kinetic + (extra - rest.mobile_slope * now.local) * rest.half_square
         energies = {'kinetic': float(space.integral(kinetic)),
                     'attraction': self.density * float(space.integral(
@@ -593,9 +634,12 @@ class FilmTimeStepper:
 
     def _try_step(self, time, span) -> tuple:
         """Solve one step and take it: ('', error estimate or None), or (what went wrong, None) with nothing changed."""
-        start, drive = self._now, self._drive(time + 0.5 * span)
-        if self._gas is not None:
-            self._gas.begin()
+        start, drive, heat = self._now, self._drive(time + 0.5 * span), self._heat
+        share = converted = None
+        if heat is not None:
+            share = heat.prepare(time, span)
+            start, converted = self._with_share(share)
+            heat.begin(start.thickness, converted)
         delta, mean = self._predicted(time, span)
         guess = (delta.copy(), mean.copy()) if self.time_tolerance else None
         limit = NEWTON_TOLERANCE * max(self._peak, self._floor)
@@ -603,7 +647,11 @@ class FilmTimeStepper:
         same = self._factored is not None and abs(span - self._factored) <= 1e-9 * span
         fresh, rate, last = False, self._contraction if same else FIRST_CONTRACTION, math.inf
         for count in range(MAX_ITERATIONS):
-            point = self._evaluate(start, delta, mean, span, drive)
+            try:
+                point = self._evaluate(start, delta, mean, span, drive, share)
+            except RuntimeError as error:                  # the temperature of the film
+                self._factored = None
+                return str(error), None
             if point is None:
                 self._factored = None                      # an outdated matrix can cause this too
                 return self._rupture_text(start.eta + delta), None
@@ -629,7 +677,7 @@ class FilmTimeStepper:
             if size <= roundoff or (rate < LOST_CONTRACTION and size * rate / (1.0 - rate) <= limit):
                 if count and size > roundoff:
                     self._contraction = max(rate, 0.02)
-                return self._accept(time, span, delta, mean, drive, guess)
+                return self._accept(start, time, span, delta, mean, drive, guess, (share, converted))
             if count and rate > system.slow:               # take a matrix of the present iterate
                 if rate >= LOST_CONTRACTION and fresh:
                     self._factored = None
@@ -643,9 +691,9 @@ class FilmTimeStepper:
     def _potential_change(self, start, mean, span, drive) -> np.ndarray:
         """mu' [m^2/s^2] of the header at the quadrature points."""
         change = self.space.values_at_quadrature((2.0 / span) * (start.phi - mean) - self.damping * mean)
-        return change if drive is None else change - (drive / self.density - self._gas.fountain)
+        return change if drive is None else change - (drive / self.density - self._heat.fountain)
 
-    def _evaluate(self, start, delta, mean, span, drive):
+    def _evaluate(self, start, delta, mean, span, drive, share=None):
         """_Point of an iterate; None where the film would be ruptured."""
         space, rest, velocity = self.space, self._rest, self._rest.velocity
         local = start.local + space.values_at_quadrature(delta)
@@ -655,7 +703,12 @@ class FilmTimeStepper:
         slope = space.gradients_at_quadrature(mean)
         end_slope = 2.0 * slope - start.slope
         mobile, mobile_slope = self._mobile.values(thickness)
-        quotient, quotient_slope = self._mobile.quotient(start.thickness, thickness, start.mobile, mobile)
+        if share is None:
+            quotient, quotient_slope = self._mobile.quotient(start.thickness, thickness, start.mobile, mobile)
+        else:
+            quotient, quotient_slope = (share * value for value in self._mobile.quotient(
+                start.thickness, thickness, self._mobile.values(start.thickness)[0], mobile))
+            mobile, mobile_slope = share * mobile, share * mobile_slope
         middle = 0.5 * (start.mobile + mobile)
         flux = middle[..., None] * slope
         speed = 0.25 * ((start.slope ** 2).sum(axis=-1) + (end_slope ** 2).sum(axis=-1))         # Kbar
@@ -667,18 +720,24 @@ class FilmTimeStepper:
         force, force_slope = self.solver.law.mean_potential_change(rest.local, start.local, local)
         pressure = quotient * speed + self.density * force
         stiffness = self.density * force_slope
-        if self._mobile.constant is None:
+        if self._mobile.constant is None or share is not None:
             stiffness = stiffness + quotient_slope * speed
             if velocity is not None:
                 pressure = pressure + (quotient - rest.mobile_slope) * rest.half_square
                 stiffness = stiffness + quotient_slope * rest.half_square
         if drive is not None:
             pressure = pressure + drive
-        first, exchange = self.inertia @ delta - span * space.gradient_load(flux), None
-        if self._gas is not None:
-            evaporating, rate = self._gas.flux(self._potential_change(start, mean, span, drive))
-            first += span * space.load(evaporating)
-            exchange = -(2.0 + span * self.damping) * rate
+        first, mass_terms = self.inertia @ delta - span * space.gradient_load(flux), (None,) * 4
+        if self._heat is not None:
+            reaction = self._heat.react(thickness, self._potential_change(start, mean, span, drive))
+            if reaction.push is not None:
+                pressure = pressure + self.density * reaction.push
+            if reaction.flux is not None:
+                first += span * space.load(reaction.flux)
+            by_mean = -(2.0 + span * self.damping)                                               # a d mu' / dp
+            mass_terms = tuple(None if value is None else factor * value for value, factor in (
+                (reaction.flux_by_height, span), (reaction.flux_by_potential, by_mean),
+                (reaction.push_by_height, span * self.density), (reaction.push_by_potential, by_mean * self.density)))
         second = (self.inertia @ (2.0 * (mean - start.phi) + span * self.damping * mean)
                   + span * (space.load(pressure) + self.tension @ (start.eta + 0.5 * delta)))
         edges = None
@@ -686,7 +745,7 @@ class FilmTimeStepper:
             pushed, edges = rest.edges.step_force(start.eta, start.eta + delta)
             second += span * pushed
         first[space.held], second[space.held] = 0.0, 0.0
-        return _Point(first, second, middle, 0.5 * mobile_slope, flow, end_flow, quotient, stiffness, edges, exchange)
+        return _Point(first, second, middle, 0.5 * mobile_slope, flow, end_flow, quotient, stiffness, edges, mass_terms)
 
     def _blocks(self, point, span) -> np.ndarray:
         """(m, 2n, 2n) scaled element blocks of the Newton matrix, local unknowns 2 i + (0: delta, 1: p / ratio)."""
@@ -701,17 +760,20 @@ class FilmTimeStepper:
         blocks = np.empty((space.n_elements, 2 * count, 2 * count))
         blocks[:, 0::2, 0::2] = self._row * (mass - span * carried.transpose(0, 2, 1))
         blocks[:, 0::2, 1::2] = (-self._row * self._ratio * span) * square(space.stiffness_blocks(point.middle))
-        if point.exchange is not None:
-            blocks[:, 0::2, 1::2] += (self._row * self._ratio) * square(space.mass_blocks(point.exchange))
         blocks[:, 1::2, 0::2] = (self._row / self._ratio * span) * (square(space.mass_blocks(point.stiffness))
                                                                     + 0.5 * square(self._tension_blocks))
         if point.edges is not None:
             blocks[:, 1::2, 0::2] += (self._row / self._ratio * span) * square(point.edges)
         blocks[:, 1::2, 1::2] = self._row * ((2.0 + span * self.damping) * mass + span * turned)
+        for term, row, column, scale in zip(point.mass_terms, (0, 0, 1, 1), (0, 1, 0, 1),
+                                            (1.0, self._ratio, 1.0 / self._ratio, 1.0)):
+            if term is not None:
+                blocks[:, row::2, column::2] += (self._row * scale) * square(space.mass_blocks(term))
         return blocks
 
-    def _accept(self, time, span, delta, mean, drive, guess) -> tuple:
-        start, error = self._now, None
+    def _accept(self, start, time, span, delta, mean, drive, guess, turned) -> tuple:
+        """Take a step from `start` = _with_share(..); turned: (its share, the energy set free)."""
+        error = None
         eta, phi_change = start.eta + delta, 2.0 * (mean - start.phi)
         if self._too_thin(eta, start.local + self.space.values_at_quadrature(delta)):
             return self._rupture_text(eta), None
@@ -720,14 +782,17 @@ class FilmTimeStepper:
             if error is not None and error > self.time_tolerance:
                 return (f'the error of a step stays above time_tolerance ({error:.2g} against {self.time_tolerance:.2g}): '
                         'raise time_tolerance, or refine the mesh if the wave front is steep'), None
+        self._share, converted = turned
         self._now = self._state(eta, start.phi + phi_change)
         self._rates = self._rates[-1:] + [(time + 0.5 * span, delta / span, phi_change / span)]
         if self.damping:
             self.loss += self.damping * float(mean @ (self.inertia @ delta))
         if drive is not None:
             self.work -= float(self.space.integral(drive * (self._now.local - start.local)))
-        if self._gas is not None:
-            self._book_exchange(start, mean, span, drive)
+        if converted is not None:
+            self.converted += float(self.space.integral(converted))
+        if self._heat is not None:
+            self._book_heat(start, mean, span, drive)
         self._peak = max(self._peak, float(np.abs(eta).max()))
         self._moved = max(self._moved, float(self.areas @ np.abs(eta)))
         if self.time_tolerance:
@@ -736,26 +801,35 @@ class FilmTimeStepper:
         self.solver.counters['film_steps'] += 1
         return '', error
 
-    def _book_exchange(self, start, mean, span, drive) -> None:
-        """The ledgers of a taken step with evaporation (header)."""
-        space, gas = self.space, self._gas
+    def _book_heat(self, start, mean, span, drive) -> None:
+        """The ledgers of a taken step (header)."""
+        space, heat, now = self.space, self._heat, self._now
         change = self._potential_change(start, mean, span, drive)
-        flux, _ = gas.flux(change)
+        reaction, risen = heat.react(now.thickness, change), now.local - start.local
+        self.evaporation_heat += heat.book(reaction, now.thickness, change, span * space.weights)
+        flux, fountain = reaction.flux, heat.fountain if reaction.push is None else reaction.push
+        gathered = self.density * risen if flux is None else self.density * risen + span * flux
+        work = -float(space.integral(fountain * gathered))
+        self.fountain_work += work
+        if reaction.push is not None:                      # else among the drives
+            self.work += work
+        if flux is None:
+            return
         self._gone = self._gone + span * flux
         self.evaporated += span * float(space.integral(flux))
-        self.evaporation_energy += span * float(space.integral(flux * (change - gas.fountain)))
-        self.evaporation_heat += span * float(space.integral(gas.heat(change, flux)))
+        self.evaporation_energy += span * float(space.integral(flux * (change - fountain)))
+        self._carried += span * float(space.integral(flux * fountain))
         if drive is not None:
             self.work -= span / self.density * float(space.integral(drive * flux))
         if self.damping:
             self.loss += span * self.damping * float(space.integral(flux * space.values_at_quadrature(mean)))
         height, thin = self.thickness, MIN_ATOMIC_LAYERS * self._layer
         if height.min() < thin <= self._rest.profile.minimum:
-            self.solver.warn_once('drying film', f'{gas.warming.names}: evaporation thins the film to less than '
+            self.solver.warn_once('drying film', f'{heat.names}: evaporation thins the film to less than '
                                                  f'{MIN_ATOMIC_LAYERS:g} atomic layers ({thin:.2g} m), first near '
                                                  f'({self._where(height)}) m. So thin a film is hardly superfluid, but the run '
-                                                 'still lets helium flow in there as in a thick one. A smaller '
-                                                 'temperature_change or a shorter signal leaves more')
+                                                 'still lets helium flow in there as in a thick one. Less heat or a '
+                                                 'shorter signal leaves more')
 
     def _where(self, values) -> str:
         """Coordinates of the film point with the smallest of (n_dofs,) values."""
@@ -771,8 +845,8 @@ class FilmTimeStepper:
                 left = float((self._rest.thickness + self._rest.least)[int(np.argmin(part))])
                 return (f'the film dries out: less than {left:.2g} m ({DRY_LAYERS:g} atomic layers, or {THINNEST:.0%} of the '
                         f'film at rest where that is more) is left near ({where}) m, where '
-                        f'{gone:.2g} x the helium it had has evaporated, faster than the superflow brings more. Use a '
-                        'smaller temperature_change, a shorter signal, a smaller warm spot or a colder film')
+                        f'{gone:.2g} x the helium it had has evaporated, faster than the superflow brings more. Use '
+                        'less heat, a shorter signal, a smaller warm spot or a colder film')
         return (f'the film ruptures: less than {THINNEST:.0%} of its thickness is left near ({where}) m. Lower the '
                 'amplitude of the drive or of the initial state, refine the mesh where the film gets thin (steep fronts '
                 'undershoot), or shorten time_step')
@@ -799,12 +873,21 @@ class FilmTimeStepper:
         return self._rest.velocity
 
     @property
+    def heat_ledger(self) -> tuple:
+        """[J] since the start: absorbed, passed on to the solid, stored in the film; 0 for a typed temperature."""
+        return (0.0, 0.0, 0.0) if self._heat is None else (self._heat.absorbed, self._heat.to_solid, self._heat.stored)
+
+    @property
     def volume_change(self) -> float:
         """[m^3] since the start (0 up to roundoff without a held edge and evaporation)."""
         return float(self.areas @ (self.thickness - self._start_thickness))
 
     def _show(self) -> None:
-        self.solver.show_later(ShownWave(self._now.eta, -1j * self._now.phi, f't = {self.time:.6g} s'))
+        if self._heat is not None:
+            warmth = self._heat.change(self.solver, self.space, self.time)
+            self.temperature_change, self.largest_warming = self.space.nodal_average(warmth), float(warmth.max())
+        self.solver.show_later(ShownWave(self._now.eta, -1j * self._now.phi, f't = {self.time:.6g} s',
+                                         temperature=self.temperature_change))
 
     def _record(self) -> None:
         for record in self.records:
@@ -817,17 +900,30 @@ class FilmTimeStepper:
         return {'wave_energy': self.energy['total'], 'wave_kinetic_energy': self.energy['kinetic'],
                 'largest_rise': float(self._now.eta.max()), 'largest_dip': float(self._now.eta.min()),
                 'drive_work': self.work, 'damping_loss': self.loss, 'evaporated_mass': self.evaporated,
-                'evaporation_energy': self.evaporation_energy, 'evaporation_heat': self.evaporation_heat}
+                'evaporation_energy': self.evaporation_energy, 'evaporation_heat': self.evaporation_heat,
+                'converted_energy': self.converted, 'largest_warming': self.largest_warming,
+                **dict(zip(('absorbed_heat', 'heat_to_solid', 'stored_heat'), self.heat_ledger))}
 
     def conservation_records(self) -> list:
         """solver_hooks.ConservationSolver: energy above rest and film volume since the start."""
         if not self.steps:
             return [{'check': 'film_energy_balance', 'skipped': 'no time step was taken'}]
         change, scale, gas = self.energy['total'] - self.start_energy, self._energy_scale, self._gas is not None
-        missing = change - self.work + self.loss + self.evaporation_energy
+        missing = change - self.work + self.loss + self.evaporation_energy + self.converted
         records = [{'check': 'film_energy_balance', 'residual': abs(missing) / scale if scale > 0.0 else 0.0,
                     'terms': {'change': change, 'work': self.work, 'loss': self.loss,
-                              **({'evaporation': self.evaporation_energy} if gas else {})}}]
+                              **({'evaporation': self.evaporation_energy} if gas else {}),
+                              **({'converted': self.converted} if self.converted else {})}}]
+        if self._heat is not None and self._peak < self._floor:                # even heat: the flow is roundoff
+            records = [{'check': 'film_energy_balance',
+                        'skipped': f'the thickness changed by less than {AMPLITUDE_FLOOR:g} of it, too little for the steps'}]
+        absorbed, to_solid, stored = self.heat_ledger
+        if self._heat is not None and self._heat.turned_over > 0.0:
+            terms = {'absorbed': absorbed, 'converted': self.converted, 'to_solid': -to_solid, 'stored': -stored,
+                     'evaporation': -self.evaporation_heat, 'work_on_flow': -self.fountain_work,
+                     'carried_off': -self._carried}
+            records.append({'check': 'film_heat_balance', 'terms': terms,
+                            'residual': abs(sum(terms.values())) / self._heat.turned_over})
         if self.space.held.any():
             return records + [{'check': 'film_volume_balance', 'skipped': 'helium passes the held edge'}]
         moved, gone = max(self._moved, self._floor * self.space.area), self.evaporated / self.density
@@ -837,23 +933,28 @@ class FilmTimeStepper:
 
     # ---- snapshot solutions ----
     _LEDGER = ('time', 'steps', 'work', 'loss', 'energy', 'start_energy', '_energy_scale', '_moved', '_peak', '_spreads',
-               '_start_thickness', '_level', '_calm', 'evaporated', 'evaporation_energy', 'evaporation_heat', '_gone')
+               '_start_thickness', '_level', '_calm', 'evaporated', 'evaporation_energy', 'evaporation_heat', '_gone',
+               'converted', 'fountain_work', '_carried', '_share',
+               'temperature_change', 'largest_warming')
 
     def solution_state(self):
         """What restore_solution needs to go on from here (None before the start)."""
         if self._now is None:
             return None
         return {'rest': self._rest, 'now': (self._now.eta, self._now.phi), 'rates': list(self._rates),
-                'ledger': {name: getattr(self, name) for name in self._LEDGER}}
+                'ledger': {name: getattr(self, name) for name in self._LEDGER},
+                'heat': None if self._heat is None else self._heat.state()}
 
     def restore_solution(self, state) -> None:
         if state is None:
             self._now, self.steps = None, 0
             return
         self._rest, self._rates = state['rest'], list(state['rates'])
-        self._now = self._state(*state['now'])
         for name, value in state['ledger'].items():
             setattr(self, name, value)
+        self._now = self._state(*state['now'])
+        if self._heat is not None:
+            self._heat.restore(state['heat'])
 
 
 # ---- records ----
@@ -862,23 +963,28 @@ class PointHistory:
 
     def __init__(self, row):
         self.row = row
-        self.times, self.changes, self.heights = [], [], []
+        self.times, self.changes, self.heights, self.warmth = [], [], [], []
 
     def sample(self, stepper, time) -> None:
         dofs, weights = self.row(stepper.solver)
         self.times.append(time)
         self.changes.append(float(stepper.thickness_change[dofs] @ weights))
         self.heights.append(float(stepper.thickness[dofs] @ weights))
+        warmth = stepper.temperature_change
+        if warmth is not None:
+            self.warmth.append(float(warmth[dofs] @ weights))
 
     def result(self) -> dict:
         return {'kind': 'timeseries', 't': np.array(self.times), 'values': np.array(self.changes),
-                'component': 'thickness_change', 'unit': 'm', 'thickness': np.array(self.heights)}
+                'component': 'thickness_change', 'unit': 'm', 'thickness': np.array(self.heights),
+                **({'temperature_change': np.array(self.warmth)} if self.warmth else {})}
 
 
 class EnergyHistory:
     """Energies above rest, work, loss, volume change and what evaporated after every step."""
     names = ('total', 'kinetic', 'attraction', 'tension', 'work', 'loss', 'volume_change', 'evaporated_mass',
-             'evaporation_energy', 'evaporation_heat')
+             'evaporation_energy', 'evaporation_heat', 'converted_energy', 'largest_warming', 'absorbed_heat',
+             'heat_to_solid', 'stored_heat')
 
     def __init__(self, unit='J'):
         self.unit = unit
@@ -889,7 +995,7 @@ class EnergyHistory:
         self.times.append(time)
         self.rows.append((energy['total'], energy['kinetic'], energy['attraction'], energy['tension'], stepper.work,
                           stepper.loss, stepper.volume_change, stepper.evaporated, stepper.evaporation_energy,
-                          stepper.evaporation_heat))
+                          stepper.evaporation_heat, stepper.converted, stepper.largest_warming, *stepper.heat_ledger))
 
     def result(self) -> dict:
         columns = np.array(self.rows, dtype=np.float64).reshape(-1, len(self.names)).T

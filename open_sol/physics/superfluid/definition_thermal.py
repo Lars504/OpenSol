@@ -11,7 +11,7 @@ from . import helium_data
 from .definition_common import (_PHASE_PARAM, EIGEN_STUDIES, EVAPORATION_FEATURE, FILM_GRIDS, FILM_TEMPERATURE_FEATURE,
                                 HEAT_DRIVE_FEATURE, PointProbe, _validate_drive, _validate_probe, at_points, enabled,
                                 point_row)
-from .definition_nonlinear import WARMING_FEATURE
+from .definition_nonlinear import CHANGE, POWER, WARMING_FEATURE
 from .solver import VOLUME
 from .thermal import CHANNELS, TEMPERATURE, FilmHeatModel, LossRecord, SolidImpedance
 
@@ -24,8 +24,9 @@ _ONCE = (FILM_TEMPERATURE_FEATURE, EVAPORATION_FEATURE)
 _SOLID_PARAMS = ('conductivity', 'density', 'specific_heat')           # of thermal.SolidImpedance
 _SOLID_TEXT = ('the solid warms with the wave when its conductivity, density and specific heat are all given; give all '
                'three or none (then it stays at the film temperature)')
-_NO_WARMING = ('in a time-dependent run the evaporation follows the temperature that a heat_signal types: add a '
+_NO_WARMING = ('in a time-dependent run the evaporation follows the temperature that a heat_signal gives: add a '
                'heat_signal, or disable this feature')
+_EMPTY_IN_TIME = ('entropy', 'specific_heat')                           # of film_temperature: empty in a run in time
 SOURCE_SLOTS = {TEMPERATURE: ('K', 'temperature of the solid under the film at rest, one value per mesh node, then one per '
                                    'mesh edge (NaN: none); a warm place carries a thicker film (thermomechanical effect)')}
 
@@ -49,25 +50,24 @@ def _apply_film_temperature(ctx, solver, feature_spec, values, selection):
                           else float(values['specific_heat']))
     heat.conductivity = float(values['thermal_conductivity'])
     solver.add_linear_term(feature_spec.name, heat.add_terms)
+    if solver.time_stepper is not None:                                # heating.SolvedHeat has it
+        solver.time_stepper.include(feature_spec.name)
     return None
+
+
+def _vapour(values, temperature) -> tuple:
+    """(latent heat, saturated pressure, accommodation) of an evaporation feature."""
+    latent_heat, pressure = values['latent_heat'], values['vapour_pressure']
+    return (float(helium_data.latent_heat(temperature)) if latent_heat is None else float(latent_heat),
+            float(helium_data.vapour_pressure(temperature)) if pressure is None else float(pressure),
+            float(values['accommodation_coefficient']))
 
 
 def _apply_evaporation(ctx, solver, feature_spec, values, selection):
     heat = solver.film_heat
     if heat.vapour is not None:
         raise ValueError(f"{solver.label}: '{feature_spec.name}' is a second evaporation feature: keep one")
-    latent_heat, pressure = values['latent_heat'], values['vapour_pressure']
-    heat.vapour = (float(helium_data.latent_heat(heat.temperature)) if latent_heat is None else float(latent_heat),
-                   float(helium_data.vapour_pressure(heat.temperature)) if pressure is None else float(pressure),
-                   float(values['accommodation_coefficient']))
-    if solver.time_stepper is not None:
-        from .evaporation import GasExchange
-
-        def exchange(solver, space):
-            if heat.warming is None:
-                raise ValueError(f"{solver.label}: '{feature_spec.name}': {_NO_WARMING}")
-            return GasExchange(space, solver.profile, heat.vapour, heat.warming)
-        solver.time_stepper.set_exchange(exchange)
+    heat.vapour = _vapour(values, heat.temperature)                    # in time: read by definition_nonlinear._film_heat
     solver.invalidate()
     return None
 
@@ -160,13 +160,35 @@ def _validate_loss_table(vctx, physics_spec, feature_spec, values):
 
 
 def _in_time_issues(physics_spec, values) -> list:
-    """A time-dependent run: evaporation at a typed temperature, nothing that needs it as an unknown."""
-    issues = [Issue('error', feature_path(physics_spec, feature),
-                    'a time-dependent run does not solve the temperature of the film: disable this feature and type a '
-                    f"temperature in a heat_signal ('{EVAPORATION_FEATURE}' works with it) and other losses as linear_damping, "
-                    'or use an eigenfrequency or frequency response study')
-              for feature in enabled(physics_spec, FILM_TEMPERATURE_FEATURE, *_NEED_TEMPERATURE)
-              if feature.type != EVAPORATION_FEATURE]
+    """A time-dependent run: which losses go with a typed and with a solved temperature (heat_signal)."""
+    issues, warming = [], enabled(physics_spec, WARMING_FEATURE)
+    solved = any(feature.params.get(POWER) is not None for feature in warming)
+    for feature in enabled(physics_spec, FILM_TEMPERATURE_FEATURE, *_NEED_TEMPERATURE):
+        path, kind = feature_path(physics_spec, feature), feature.type
+        if kind == EVAPORATION_FEATURE:
+            continue
+        if kind == TEMPERATURE_PROBE_FEATURE:
+            text = ('records a frequency response: in a time-dependent run a thickness_history has the '
+                    'temperature_change of a point, energy_history the largest one')
+        elif kind in (HEAT_DRIVE_FEATURE, LOSS_TABLE_FEATURE):
+            text = (f'does not work in a time-dependent run: use a heat_signal with {POWER} and the balances of an '
+                    'energy_history')
+        elif not solved:
+            text = (f'a time-dependent run solves the temperature of the film only from the {POWER} of a heat_signal: '
+                    f'give that in place of {CHANGE}, or disable this feature')
+        elif kind == SUBSTRATE_FEATURE and any(feature.params.get(name) is not None for name in _SOLID_PARAMS):
+            text = ('in a time-dependent run the solid stays at the temperature of the setting: leave its conductivity, '
+                    'density and specific heat empty')
+        elif kind == FILM_TEMPERATURE_FEATURE and any(feature.params.get(name) for name in (*_EMPTY_IN_TIME,
+                                                                                            'thermal_conductivity')):
+            text = ('a time-dependent run needs entropy and specific heat at every temperature and leaves out conduction '
+                    'along the film: leave entropy and specific_heat empty (table of bulk helium) and thermal_conductivity 0')
+        else:
+            continue
+        issues.append(Issue('error', path, text))
+    if solved and not values['temperature'] > 0.0:
+        issues.append(Issue('error', feature_path(physics_spec, warming[0]),
+                            'at 0 K the liquid has neither entropy nor heat capacity: give the film a temperature > 0'))
     for feature in enabled(physics_spec, EVAPORATION_FEATURE):
         path = feature_path(physics_spec, feature)
         if not enabled(physics_spec, WARMING_FEATURE):
@@ -178,6 +200,22 @@ def _in_time_issues(physics_spec, values) -> list:
         if not values['temperature'] > 0.0:
             issues.append(Issue('error', path, 'at 0 K there is no gas: give the film a temperature > 0'))
     return issues
+
+
+def expected_losses(vctx, physics_spec, temperature):
+    """(vapour as in evaporation.gas_law or None, conductance [W/(m^2 K)]) of the evaporation and substrate_conductance
+    features; None when they do not resolve (reported there)."""
+    vapour, conductance = None, 0.0
+    for feature in enabled(physics_spec, EVAPORATION_FEATURE, SUBSTRATE_FEATURE):
+        declared = next(entry for entry in FEATURES if entry.name == feature.type)
+        values = vctx.values(declared.params, feature.params)
+        if values is None:
+            return None
+        if feature.type == EVAPORATION_FEATURE:
+            vapour = _vapour(values, temperature)
+        else:
+            conductance += float(values['conductance'])
+    return vapour, conductance
 
 
 def validate(vctx, physics_spec, values) -> list:
@@ -263,9 +301,9 @@ FEATURES = (
                     'drift of the gas near the surface: with it the exchange is up to 16/9 larger (accommodation 1), '
                     'so where exchange is slow the damping by evaporation can be up to 1.8 times stronger. '
                     'Needs a film_temperature feature; in a time_dependent study a heat_signal instead: the helium then '
-                    'evaporates by the full law at the typed temperature and the film loses it, its volume is no longer '
-                    'kept (filling volume, a sealed cell, is refused). The run stops where less than two atomic layers are '
-                    'left. The scalars evaporated_mass, evaporation_energy and evaporation_heat tell what the gas took.',
+                    'evaporates by the full law at the temperature of the film and the film loses it, its volume is no '
+                    'longer kept (filling volume, a sealed cell, is refused). The run stops where less than two atomic '
+                    'layers are left. The scalars evaporated_mass, evaporation_energy and evaporation_heat tell what the gas took.',
         apply=_apply_evaporation, grids=FILM_GRIDS),
     FeatureType(
         SUBSTRATE_FEATURE, 'Heat into the solid', 'domain_condition', 'domain',
@@ -302,7 +340,9 @@ FEATURES = (
                     '(about the wavelength / 2 pi, at most the penetration depth sqrt(2 K / (omega C)); a warning '
                     'when it is thinner) and for heat that diffuses (phonon mean free path shorter than that). A very '
                     'large G keeps the film isothermal, a very small one makes it adiabatic; the loss is largest in '
-                    'between. Needs a film_temperature feature.',
+                    'between. Needs a film_temperature feature; in a time_dependent study a heat_signal with '
+                    'absorbed_power instead, then G (T^4 - T0^4) / (4 T0^3) goes into a solid that stays at the '
+                    'temperature T0 of the setting (phonon radiation, G its slope at T0).',
         apply=_apply_substrate, validate=_validate_substrate, grids=FILM_GRIDS),
     FeatureType(
         HEAT_DRIVE_FEATURE, 'Oscillating heat', 'source', 'domain',

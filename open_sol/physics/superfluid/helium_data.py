@@ -255,6 +255,28 @@ def surface_tension(temperature):
     return _spline(_SURFACE_TENSION)(_checked(temperature, 'surface tension'))[()]
 
 
+def surface_entropy(temperature):
+    """Entropy of the free surface [J/(m^2 K)], -d(surface tension)/dT of the [DB98] spline: 6.5e-6 at 0.5 K, 1.9e-5 at 1 K,
+    4.3e-5 at 1.5 K. Thermal ripples (ripplons, omega^2 = sigma k^3 / rho) alone give 0.134 (rho / sigma)^(2/3) (7 / 3)
+    k_B^(7/3) T^(4/3) / hbar^(4/3): within 5 % of this from 0.2 to 0.65 K, 16 % less at 1 K. No film thickness in it: k h
+    is about 12 at 0.5 K in 10 nm."""
+    return -_surface_slopes()[0](_checked(temperature, 'surface entropy'))[()]
+
+
+def surface_heat_capacity(temperature):
+    """T d(surface_entropy)/dT [J/(m^2 K)]: 8.4e-6 at 0.5 K, 3.6e-5 at 1 K. In a 10 nm film more than that of the liquid
+    itself below about 0.7 K."""
+    values = _checked(temperature, 'surface heat capacity')
+    return (-values * _surface_slopes()[1](values))[()]
+
+
+@functools.lru_cache(maxsize=None)
+def _surface_slopes() -> tuple:
+    """First and second derivative of the surface tension spline."""
+    spline = _spline(_SURFACE_TENSION)
+    return spline.derivative(1), spline.derivative(2)
+
+
 def first_sound_speed(temperature):
     """Speed of first sound (pressure waves in bulk) [m/s]: 238.2 at 0 K, 237.8 at 1 K ([DB98] spline)."""
     return 1e2 * _spline(_FIRST_SOUND)(_checked(temperature, 'first sound speed'))[()]
