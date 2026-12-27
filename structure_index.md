@@ -29,25 +29,25 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/fluid/: lines 1101-1132
 - open_sol/physics/heat/: lines 1134-1177
 - open_sol/physics/magnetic/: lines 1179-1345
-- open_sol/physics/mechanics/: lines 1347-1622
-- open_sol/physics/membrane/: lines 1624-1650
-- open_sol/physics/migration/: lines 1652-1660
-- open_sol/physics/moisture/: lines 1662-1670
-- open_sol/physics/nlfd/: lines 1672-1705
-- open_sol/physics/particles/: lines 1707-1715
-- open_sol/physics/pde/: lines 1717-1729
-- open_sol/physics/potential/: lines 1731-1824
-- open_sol/physics/semiconductor/: lines 1826-1898
-- open_sol/physics/species/: lines 1900-1909
-- open_sol/physics/superfluid/: lines 1911-2007
-- open_sol/plane_wave/: lines 2009-2015
-- open_sol/quantum/: lines 2017-2031
-- open_sol/quantum_well/: lines 2033-2040
-- open_sol/rcwa/: lines 2042-2051
-- open_sol/solvers/: lines 2053-2077
-- open_sol/thin_film/: lines 2079-2085
-- open_sol/viz/: lines 2087-2105
-- open_sol/web/: lines 2107-2144
+- open_sol/physics/mechanics/: lines 1347-1623
+- open_sol/physics/membrane/: lines 1625-1651
+- open_sol/physics/migration/: lines 1653-1661
+- open_sol/physics/moisture/: lines 1663-1671
+- open_sol/physics/nlfd/: lines 1673-1706
+- open_sol/physics/particles/: lines 1708-1716
+- open_sol/physics/pde/: lines 1718-1730
+- open_sol/physics/potential/: lines 1732-1825
+- open_sol/physics/semiconductor/: lines 1827-1899
+- open_sol/physics/species/: lines 1901-1910
+- open_sol/physics/superfluid/: lines 1912-2008
+- open_sol/plane_wave/: lines 2010-2016
+- open_sol/quantum/: lines 2018-2032
+- open_sol/quantum_well/: lines 2034-2041
+- open_sol/rcwa/: lines 2043-2052
+- open_sol/solvers/: lines 2054-2078
+- open_sol/thin_film/: lines 2080-2086
+- open_sol/viz/: lines 2088-2106
+- open_sol/web/: lines 2108-2145
 
 ## open_sol/
 
@@ -349,7 +349,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `mixed_elasticity3d.py`: Taylor-Hood u-p pieces of the elasticity on tetrahedra: P1 pressure spaces per element group and the coupling / pressure mass blocks of a P2 displacement DofMap3D, the pressure at element points and its nodal display values (the ...
 - `nedelec_faces3d.py`: Surface terms of the tetrahedral Nedelec spaces: face sets (planar port rectangles, region surfaces) with owner elements and outward normals, tangential traces of the degree 1 / 2 basis, the tangential face mass and load on the full 3D dof ...
 - `object_surfaces.py`: Which mesh facets of drawn objects (2D edges, 3D faces) a condition on their surface acts on: loads, supports, springs, contacts and gas films of the solids, temperatures and heat exchange, moisture records
-- `outline_fields.py`: Fields that jump at a material outline of a triangle mesh (E and D, B and H, stress, strain): the display fields of fem_field are node means over all elements around a node, which mix both sides of an outline
+- `outline_fields.py`: Fields that jump at a material outline of a triangle or tetrahedron mesh (E and D, B and H, stress, strain): the display fields of fem_field / lagrange_field are node means over all elements around a node, which mix both sides there
 - `periodic_constraints.py`: Periodic and sector (rotational) symmetry constraints of element meshes: the SymmetryMap of a source boundary onto its destination (a translation, or a rotation by the sector angle about a centre / axis), dof matching on the two boundaries ...
 - `piezo2d.py`: Piezoelectric coupling of a vector Lagrange displacement (the solid map) with a scalar potential on the full map of the same triangle mesh and order: K_uphi = int B^T e^T grad N, K_phiphi = int grad N . eps grad N, the prestress of e^T ...
 - `pml.py`: Physics-neutral PML coordinate stretches: PMLStretch of the layer ring of a TriangleMesh (planar or the axisymmetric stretched radius) or the shell of a TetrahedronMesh, with the coefficient transforms of a scalar operator -div(a grad u) + ...
@@ -1597,6 +1597,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `slide_film.py`: Runtime of the feature slide_film_damping of the FEM solids: SlideFilm gives selected faces (tetrahedra) or edges (triangles) the tangential impedance of a gas film sheared along a parallel wall, in driven solves and per mode.
 - `solid_design.py`: Topology optimisation of a linear static FEM solid (triangles and tetrahedra; optimization study): the density region that scales stiffness and mass of the drawn material, the objectives (compliance, mean displacement, p-norm von Mises ...
 - `solid_indicators.py`: Error indicators of the solids beyond the linear triangles, by solver: tetrahedron_indicator (solid_mechanics_3d on tetrahedra), brick_indicator (its tensor bricks, per axis) and nonlinear_solid_indicator (nonlinear_solid and ...
+- `solid_outlines.py`: One-sided reads of the FEM solids (triangles and tetrahedra) at the outlines between bodies (fem.outline_fields): what separates two bodies, which outputs jump there, probes on an outline (SolidProbes), the own values of the linear solids ...
 - `solver.py`: Static 2D solid mechanics: planar per unit z length (plane strain, plane stress or generalized plane strain) or axisymmetric (r, z) whole rings; small strain, isotropic or anisotropic (c_ij, stiffness.py) linear elastic cells, thermal ...
 - `solver3d.py`: Static 3D solid mechanics on a Domain3D: small strain, isotropic linear elastic cells, thermal strain from the temperature-rise slot, supports, tractions and body forces; one ElasticSystem3D solve per change; the lowest vibration modes for ...
 - `solver_common.py`: Dimension-free part of the static solid mechanics physics (2D plane strain and 3D): the PhysicsSolver contract with the re-solve logic, coupled source slots, convergence record, reactions, warm start and the element Lame coefficients; ...
