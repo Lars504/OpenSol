@@ -162,24 +162,6 @@ class ElasticFEMSystem3D(DirectElasticSystem):
         self.operator_dirty = False
 
     @property
-    def device_tangent(self) -> bool:
-        """Newton tangents assembled and factorised on the GPU: the gpu backend with a cuDSS 'linear' back
-        end (SuperLU factors on the host, so its tangents stay host)."""
-        from ...solvers.sparse_direct import CUDSS_BACK_ENDS
-        return self.backend == 'gpu' and self.runtime.back_end in CUDSS_BACK_ENDS
-
-    def solve_tangent_device(self, values, indptr, indices, rhs) -> np.ndarray:
-        """Host free-dof solution x of T_ff x = rhs for the free-free tangent as device values on the host canonical
-        pattern (indptr, indices) of a device TangentAssembler3D: cuDSS refreshes its factor on the device."""
-        self._require_assembled()
-        n_free = int(np.count_nonzero(self.free))
-        if len(indptr) != n_free + 1:
-            raise ValueError(f'{self.label()}: reduced tangent of {len(indptr) - 1} rows, expected {n_free}')
-        # the solve right after is the factor's check (a reused plan skips its probe solves)
-        self.linear_solver.factorize_device_values(values, indptr, indices, defer_check=True)
-        return self._tangent_solution(rhs)
-
-    @property
     def static_operator(self):
         """Host real CSR K of the static solves: the operator, or with an elastic PML the unstretched K of every solid
         element (the shell a clamped elastic continuation; built at first use per assembly)."""

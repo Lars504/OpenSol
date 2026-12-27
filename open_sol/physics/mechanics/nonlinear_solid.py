@@ -5,7 +5,8 @@ total-Lagrangian Newton on one fixed tangent pattern (fem.finite_strain) with re
 planes and circles (contact.py) and between deformable boundaries (contact_pair.py, mortar), with Coulomb friction, and
 time integration: quasi-static (history and creep advance with t) or
 implicit dynamics with the consistent mass and Rayleigh damping by Newmark (average acceleration) or generalised-alpha
-(Chung-Hulbert, rho_infinity). Host numpy assembly; tangents factorised by the 'linear' sparse_direct runtime through
+(Chung-Hulbert, rho_infinity). Host numpy assembly, or the device element kernels of finite_strain_kernels.py on the gpu
+backend with a cuDSS solver (`_uses_device_kernels`); tangents factorised by the 'linear' sparse_direct runtime through
 system_fem.ElasticFEMSystem (holds, free set, rigid-motion check, reactions)."""
 # Stationary: the loads, prescribed displacements and plane motions at t are ramped over load_steps increments (load
 # factor s = k / load_steps; creep inactive: dt = 0). time_dependent: one step per runner step [t, t + dt] (t + dt values
@@ -35,6 +36,10 @@ system_fem.ElasticFEMSystem (holds, free set, rigid-motion check, reactions)."""
 # mid-Newton); a stale search inside Newton (contact.ContactSearchStale) cuts the increment like a Newton failure.
 # linear_elastic: K is assembled once per pattern (_elastic), f_int = K u and the tangent K + contact blocks, so an
 # iteration does no element work; the point strains and stresses are evaluated by _commit.
+# Device kernels (_uses_device_kernels): force(u) replaces deformation + evaluate + force, tangent_data() the tangent at
+# that u (only where Newton factorises, its values handed to cuDSS on the device); history and Cauchy stress live there,
+# the host copies (_shown_history, _cauchy, _deformation) are None after a commit until _point_state fills them. Loads,
+# norms, line search, inertia terms and contacts stay on the host; contact blocks are uploaded and added to the tangent.
 import math
 from types import SimpleNamespace
 
@@ -52,6 +57,7 @@ from ...fem.renderer import FEMFieldRenderer
 from . import constitutive
 from .contact import ContactSearchStale, RigidPlaneContact
 from .contact_pair import MortarContactPair
+from .finite_strain_kernels import KERNEL_MODELS, FiniteStrainKernels
 from .system_fem import ElasticFEMSystem
 
 DISCRETIZATIONS = {'quadratic': 2, 'linear': 1}
@@ -166,6 +172,7 @@ class NonlinearSolidPhysics(PhysicsSolver):
         self.n_step_cuts = 0
         self.n_contact_rounds = 0
         self.n_line_search_steps = 0
+        self.n_kernel_tangents = 0   # element tangents by the device kernels (_uses_device_kernels)
         self.prepare(domain)
 
     @staticmethod
@@ -210,6 +217,7 @@ class NonlinearSolidPhysics(PhysicsSolver):
         self.contacts = []
         self.probes = []
         self._assembler = None
+        self._kernels = None      # finite_strain_kernels.FiniteStrainKernels (_uses_device_kernels), else None: host
         self._dirty = True
         self._solved = False
         self.time = 0.0
@@ -266,11 +274,12 @@ class NonlinearSolidPhysics(PhysicsSolver):
 
     def work_counters(self) -> dict:
         """Newton iterations (residual evaluations), accepted increments (load steps, time steps and their halves),
-        step cuts, augmented-Lagrangian contact rounds and Newton line-search points; the tangent factorisations
-        count on the 'linear' runtime (scripts without one: its fem_ counters here)."""
+        step cuts, augmented-Lagrangian contact rounds, Newton line-search points and tangents built by the device
+        element kernels (0: the host route); the tangent factorisations count on the
+        'linear' runtime (scripts without one: its fem_ counters here)."""
         counters = {'newton_iterations': self.n_newton_iterations, 'increments': self.n_increments,
                     'step_cuts': self.n_step_cuts, 'contact_rounds': self.n_contact_rounds,
-                    'line_search_steps': self.n_line_search_steps}
+                    'line_search_steps': self.n_line_search_steps, 'kernel_tangents': self.n_kernel_tangents}
         if self.linear_solver is None and self.system.runtime.n_factorizations:
             counters.update({f'fem_{name}': value for name, value in self.system.linear_solver.work_counters().items()
                              if name != 'back_end'})
@@ -281,9 +290,11 @@ class NonlinearSolidPhysics(PhysicsSolver):
         history, time)."""
         if self._assembler is None or not self._solved:
             return {}
+        self._point_state()
+        history = self._history if self._kernels is None else self._shown_history
         return {'u': self._u.copy(), 'v': self._v.copy(), 'cauchy': self._cauchy.copy(),
                 'deformation': self._deformation.copy(), 'time': self.time,
-                'history': {name: value.copy() for name, value in self._history.items()}}
+                'history': {name: value.copy() for name, value in history.items()}}
 
     def restore_solution(self, state) -> None:
         if not state:
@@ -412,6 +423,7 @@ class NonlinearSolidPhysics(PhysicsSolver):
         self._deformation = assembler.deformation(self._u)
         self._cauchy = np.zeros((assembler.n_points, 3, 3))
         self._elastic_stiffness()
+        self._kernels = self._device_kernels()
         self._loads = []   # (unit load vector, its factor t -> float): _external
         for edges, t_x, t_y in self._tractions:
             self._loads += [(assemble_edge_traction(dofs, edges, 1.0, 0.0, axisymmetric=self.axisymmetric), t_x),
@@ -436,6 +448,19 @@ class NonlinearSolidPhysics(PhysicsSolver):
         """Extra pattern groups of every contact, in contact order (_newton adds their blocks in the same order)."""
         return [group for contact in self.contacts for group in contact.groups]
 
+    def _uses_device_kernels(self) -> bool:
+        """The one switch between the device element kernels and the host evaluation: the gpu backend with a cuDSS
+        'linear' solver, a material model with a kernel (every one but linear_elastic, which keeps K), and no mortar
+        contact pair (it rebuilds the pattern per increment and its blocks are member subsets: host)."""
+        return (self.system.device_tangent and self.material_model in KERNEL_MODELS
+                and not any(isinstance(contact, MortarContactPair) for contact in self.contacts))
+
+    def _device_kernels(self):
+        """FiniteStrainKernels of the assembled model at rest, None on the host route."""
+        if not self._uses_device_kernels():
+            return None
+        return FiniteStrainKernels(self._assembler, self.material_model, self._parameters)
+
     def _elastic_stiffness(self) -> None:
         """_elastic = (pattern data, host CSR) of the constant stiffness of linear_elastic on the assembler's current
         pattern (f_int = K u in _newton), None for every other model."""
@@ -459,6 +484,8 @@ class NonlinearSolidPhysics(PhysicsSolver):
                 damping_data = assembler.tangent_data(self._reference_moduli(), scale=beta, data=damping_data)
         self._mass = (mass_data, assembler.pattern.full(mass_data))
         self._damping = None if damping_data is None else (damping_data, assembler.pattern.full(damping_data))
+        if self._kernels is not None:
+            self._kernels.set_dynamic_matrices(mass_data, damping_data)
 
     def _refresh_contacts(self, predicted) -> None:
         """Contact candidate search at the start of an increment (predicted displacement); a changed candidate set
@@ -467,6 +494,9 @@ class NonlinearSolidPhysics(PhysicsSolver):
         for contact in self.contacts:
             changed = contact.refresh_candidates(predicted) or changed
         if changed:
+            if self._kernels is not None:
+                raise RuntimeError(f'{self._label()}: a contact changed the tangent pattern of the device kernels '
+                                   '(_uses_device_kernels must exclude it)')
             self._assembler.set_extra_groups(self._contact_groups())
             self._elastic_stiffness()
             if self._density is not None:
@@ -557,9 +587,12 @@ class NonlinearSolidPhysics(PhysicsSolver):
         committed = alpha_f * (self._internal0 - self._contact0 - self._external0)
         mass_scale = (1.0 - alpha_m) / (beta * dt * dt)
         damping_scale = (1.0 - alpha_f) * gamma / (beta * dt)
-        base = mass_scale * mass_data
-        if damping_data is not None:
-            base = base + damping_scale * damping_data
+        if self._kernels is not None:
+            base = self._kernels.dynamic_data(mass_scale, damping_scale)   # device data
+        else:
+            base = mass_scale * mass_data
+            if damping_data is not None:
+                base = base + damping_scale * damping_data
 
         def terms(displacement):
             acceleration = (displacement - u0 - dt * v0) / (beta * dt * dt) - (0.5 / beta - 1.0) * a0
@@ -583,9 +616,11 @@ class NonlinearSolidPhysics(PhysicsSolver):
         assembler = self._assembler
         if self._elastic is not None:
             self._internal0 = self._elastic[1] @ self._u
+        elif self._kernels is not None:
+            self._internal0 = self._kernels.force(self._u, 0.0)
         else:
             first = constitutive.evaluate(self.material_model, assembler.deformation(self._u), self._parameters,
-                                          self._history, 0.0)[0]
+                                          self._history, 0.0, want_tangent=False)[0]
             self._internal0 = assembler.force(first)
         self._contact0 = np.zeros(assembler.n_vector)
         for contact in self.contacts:
@@ -599,8 +634,18 @@ class NonlinearSolidPhysics(PhysicsSolver):
             rhs = rhs - self._damping[1] @ self._v
         free = self.system.free
         acceleration = np.zeros(assembler.n_vector)
-        acceleration[free] = self.system.solve_tangent_reduced(assembler.pattern.reduced(self._mass[0]), rhs[free])
+        mass_data = self._mass[0] if self._kernels is None else self._kernels.dynamic_data(1.0, 0.0)
+        acceleration[free] = self._solve_tangent(mass_data, rhs[free])
         self._a = acceleration
+
+    def _solve_tangent(self, data, rhs) -> np.ndarray:
+        """Host free-dof solution on the matrix of pattern data (host, or the device kernels' device data: its free
+        values refactorised by cuDSS without a round trip)."""
+        pattern = self._assembler.pattern
+        if self._kernels is None:
+            return self.system.solve_tangent_reduced(pattern.reduced(data), rhs)
+        return self.system.solve_tangent_device(self._kernels.reduced_values(data), pattern.reduced_indptr,
+                                                pattern.reduced_indices, rhs)
 
     def _increment(self, displacement, t, external, history_dt, dynamic, motion_scale):
         """One increment: Newton (contacts that need rounds: augmented-Lagrangian Uzawa updates and frozen friction
@@ -633,9 +678,9 @@ class NonlinearSolidPhysics(PhysicsSolver):
 
     def _newton(self, displacement, t, external, history_dt, dynamic, motion_scale):
         """Newton on the free dofs from `displacement` (held values set) at time t; SimpleNamespace of the converged
-        state (linear_elastic: deformation and cauchy None, filled by _commit). _NotConverged on max_iterations, a
+        state (linear_elastic, device kernels: no point values, _commit takes them). _NotConverged on max_iterations, a
         non-finite residual / update or a material failure (inverted element, creep return)."""
-        assembler, elastic = self._assembler, self._elastic
+        assembler, elastic, kernels = self._assembler, self._elastic, self._kernels
         deformation = moduli = cauchy = None
         trial = {}
         free = self.system.free
@@ -651,11 +696,17 @@ class NonlinearSolidPhysics(PhysicsSolver):
             self.n_newton_iterations += 1
             if elastic is not None:
                 internal = elastic[1] @ u
+            elif kernels is not None:
+                try:
+                    internal = kernels.force(u, history_dt)
+                except FloatingPointError as exc:
+                    raise _NotConverged(str(exc)) from None
             else:
                 deformation = assembler.deformation(u)
-                try:
-                    first, moduli, trial, cauchy = constitutive.evaluate(self.material_model, deformation,
-                                                                         self._parameters, self._history, history_dt)
+                try:   # moduli: a function, called below only where a tangent is factorised
+                    first, moduli, trial, cauchy = constitutive.evaluate(
+                        self.material_model, deformation, self._parameters, self._history, history_dt,
+                        want_tangent=False)
                 except FloatingPointError as exc:
                     raise _NotConverged(str(exc)) from None
                 internal = assembler.force(first)
@@ -709,14 +760,18 @@ class NonlinearSolidPhysics(PhysicsSolver):
                 data = weight * elastic[0]   # a new array: the contact blocks are added to it
                 if dynamic is not None:
                     data += dynamic.base_data
+            elif kernels is not None:
+                data = kernels.tangent_data(weight, None if dynamic is None else dynamic.base_data)
+                self.n_kernel_tangents += 1
             else:
                 data = None if dynamic is None else dynamic.base_data.copy()
-                data = assembler.tangent_data(moduli, scale=weight, data=data)
+                data = assembler.tangent_data(moduli(), scale=weight, data=data)
             # one (members, blocks) entry per extra group, in _contact_groups order
+            add_blocks = assembler.add_blocks if kernels is None else kernels.add_blocks
             group_blocks = [entry for contact_tangent in contact_tangents for entry in contact_tangent()]
             for index, (members, contact_blocks) in enumerate(group_blocks):
-                assembler.add_blocks(data, index, weight * contact_blocks, members)
-            update = self.system.solve_tangent_reduced(assembler.pattern.reduced(data), -residual[free])
+                add_blocks(data, index, weight * contact_blocks, members)
+            update = self._solve_tangent(data, -residual[free])
             if not np.all(np.isfinite(update)):
                 raise _NotConverged('non-finite Newton update')
             last_step = float(np.abs(update).max(initial=0.0))
@@ -730,13 +785,17 @@ class NonlinearSolidPhysics(PhysicsSolver):
         """Accept a converged increment: displacement, history, point stresses, contact states, dynamic state and the
         system's solution (reactions)."""
         self._u = solution.u
-        self._history = self._shown_history = solution.trial if solution.trial else self._history
-        if self._elastic is not None:   # _newton ran on K u: the point values of the committed state only
-            self._deformation = self._assembler.deformation(solution.u)
-            self._cauchy = constitutive.linear_elastic_stress(self._deformation, self._parameters)
+        if self._kernels is not None:   # the last evaluated state is solution.u's; host copies on demand (_point_state)
+            self._kernels.commit()
+            self._shown_history = self._cauchy = self._deformation = None
         else:
-            self._cauchy = solution.cauchy
-            self._deformation = solution.deformation
+            self._history = self._shown_history = solution.trial if solution.trial else self._history
+            if self._elastic is not None:   # _newton ran on K u: the point values of the committed state only
+                self._deformation = self._assembler.deformation(solution.u)
+                self._cauchy = constitutive.linear_elastic_stress(self._deformation, self._parameters)
+            else:
+                self._cauchy = solution.cauchy
+                self._deformation = solution.deformation
         for contact, record in zip(self.contacts, solution.contacts):
             contact.accept(record)
         if dynamic is not None:
@@ -749,11 +808,19 @@ class NonlinearSolidPhysics(PhysicsSolver):
 
     # --- outputs -------------------------------------------------------------------
 
+    def _point_state(self) -> None:
+        """Fill the host point values of the shown state (_shown_history, _cauchy, _deformation) after a commit of the
+        device kernels: one download per committed state that is read (outputs, solution_state)."""
+        if self._cauchy is None:
+            self._shown_history, self._cauchy = self._kernels.point_state()
+            self._deformation = self._assembler.deformation(self._u)
+
     def _ensure_outputs(self) -> dict:
         """{output name: host values}: nodal ones on the full-mesh dof map, element ones per mesh element (0 off the
         solid)."""
         if self._outputs is not None:
             return self._outputs
+        self._point_state()
         system, assembler = self.system, self._assembler
         outputs = {}
         rows = system.dofs.global_ids

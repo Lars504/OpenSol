@@ -20,11 +20,13 @@ from .contact import CONTACT_METHODS
 from .definition3d import _TET_FILL_FACTOR, _TET_LU_TIME_SCALE, _solid_fraction
 from .definition_common import (background_context, material_issues, plain_value, solid_study, support_result,
                                 union_masks)
-from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, factor_fill, host_factor_items,
+from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, factor_fill,
+                                   finite_strain_device_items, finite_strain_iteration_ops, host_factor_items,
                                    linear_factor_items)
 from .definition_methods import linear_back_end
 from .definition_nonlinear_solid import (_CONTACT_ROUNDS_GUESS, _ELASTIC_ENTRY_PASSES, _RHO_PARAM, _SETTINGS,
-                                         _contact_features, _contact_rounds, _linear_elastic, _time_function)
+                                         _KERNEL_POINT_BYTES, _contact_features, _contact_rounds, _device_kernels,
+                                         _linear_elastic, _time_function)
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 from .nonlinear_solid import DYNAMIC_INTEGRATIONS
 from .nonlinear_solid3d import FIELD_INFOS_3D, NonlinearSolid3DPhysics
@@ -355,28 +357,34 @@ def _dynamic(context, settings_values) -> bool:
 
 def _memory_estimate(settings_values, mesh, context):
     """Host: the tangent pattern, its data and the free-dof copy, the block scatter slots of the element chunks, the
-    point data of a Newton iteration (+ the full mass / damping copies of the dynamic schemes) and a host factor; a
-    cuDSS factor (refreshed per Newton tangent) on the device."""
+    point data of a Newton iteration (+ the full mass / damping copies of the dynamic schemes) and a host factor; on the
+    device a cuDSS factor (refreshed per Newton tangent) and the element kernels (point states, tangent values)."""
     context = background_context(context, context.physics_spec)
     order = element_order(settings_values)
     unknowns, entries, elements, points = _counts(settings_values, mesh, context.spec)
+    back_end = linear_back_end(context, unknowns)
+    kernels = _device_kernels(context, settings_values, back_end)
     width = 3 * _NODES_PER_ELEMENT[order]
     host_items = [('nonlinear solid 3D: tangent pattern, data and free-dof copy (host CSR)',
                    3 * FLOAT64_CSR_ENTRY_BYTES * entries),
                   ('nonlinear solid 3D: element block scatter slots (host int32)',
                    INT32_BYTES * width * width * elements),
-                  ('nonlinear solid 3D: quadrature-point data of a Newton iteration (host)', _POINT_BYTES * points)]
+                  ('nonlinear solid 3D: quadrature-point data of a Newton iteration (host)',
+                   (_KERNEL_POINT_BYTES if kernels else _POINT_BYTES) * points)]
     if _linear_elastic(settings_values):
         host_items.append(('nonlinear solid 3D: kept elastic stiffness values (host float64)',
                            FLOAT64_BYTES * entries))
     if _dynamic(context, settings_values):
         host_items.append(('nonlinear solid 3D: mass and damping matrices (host CSR)',
                            4 * FLOAT64_CSR_ENTRY_BYTES * entries))
-    back_end = linear_back_end(context, unknowns)
     on_gpu = context.spec.solver_defaults.backend != 'cpu'
     fill = factor_fill(mesh, order, unknowns, 3, 3)
     run_items, transient_items, factors = linear_factor_items(unknowns, entries, back_end, on_gpu, fill,
                                                               refreshed=True)
+    if kernels:
+        run_items = [*run_items, *finite_strain_device_items(
+            3, order, False, settings_values['material_model'], unknowns, entries, elements, points,
+            _dynamic(context, settings_values))]
     if back_end not in CUDSS_BACK_ENDS:
         host_items.extend(host_factor_items(back_end, 'SuperLU factor of the tangent (float64, heuristic)',
                                             int(_TET_FILL_FACTOR[order] * host_real_lu_bytes(unknowns, dimensions=3)),
@@ -408,7 +416,7 @@ def _build_time_estimate(settings_values, mesh, context, shapes):
 
 
 def _time_estimate(settings_values, mesh, context):
-    """Per increment _NEWTON_ITERATIONS_GUESS host assemblies and 'linear' tangent factorisations with one solve each, x
+    """Per increment _NEWTON_ITERATIONS_GUESS assemblies (device kernels or host), tangent factorisations and solves, x
     _CONTACT_ROUNDS_GUESS when a contact runs rounds; linear_elastic: products of the kept K, without contact one solve
     per increment on the run's one factor. Stationary: load_steps increments, time_dependent: one per time_step
     (per_step). Step halvings are not counted."""
@@ -422,9 +430,13 @@ def _time_estimate(settings_values, mesh, context):
     solves = increments * (1 if linear else _NEWTON_ITERATIONS_GUESS
                            * (_CONTACT_ROUNDS_GUESS if _contact_rounds(context) else 1))
     iterations = 2.0 * increments if linear else solves   # linear: the residual before and after its solve
+    kernels = _device_kernels(context, settings_values, linear_back_end(context, unknowns))
     if elastic:
         iteration_ops = (te.HostStream(_ELASTIC_ENTRY_PASSES * FLOAT64_CSR_ENTRY_BYTES * entries),
                          te.PythonCalls(_POINT_CALLS))
+    elif kernels:
+        iteration_ops = finite_strain_iteration_ops(3, order, False, settings_values['material_model'], unknowns,
+                                                    entries, elements, points)
     else:
         iteration_ops = _tangent_ops(order, entries, elements, points)
     items = (te.TimeItem('nonlinear solid 3D: Newton assembly (material model, internal force, tangent)', 'iteration',
@@ -434,8 +446,8 @@ def _time_estimate(settings_values, mesh, context):
     return te.combine((te.TimeEstimate(items, dt_limit=dt_limit), context.solver_work(
         'linear', unknowns=float(unknowns), nnz=float(entries), value_bytes=FLOAT64_BYTES, dimensions=3,
         solves=solves, solves_kind='guess', factorizations=1.0 if linear else solves, factorizations_kind='guess',
-        per_step=stepping, factorizations_per_step=stepping and not linear, factor_scale=_TET_LU_TIME_SCALE[order],
-        solve_scale=_TET_LU_TIME_SCALE[order])))
+        per_step=stepping, factorizations_per_step=stepping and not linear, device_values=kernels,
+        factor_scale=_TET_LU_TIME_SCALE[order], solve_scale=_TET_LU_TIME_SCALE[order])))
 
 
 def _steps_in_time(settings_values):
@@ -472,7 +484,9 @@ NONLINEAR_SOLID_3D = PhysicsType(
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY),
     default_study={'type': STATIONARY_STUDY},
     solver_roles={'linear': NONLINEAR_SOLID_3D_LINEAR_ROLE},
-    backends=('gpu', 'cpu'),   # host numpy assembly on both; the 'linear' factor on the run backend's direct solver
+    # cpu: host numpy assembly; gpu: device element kernels with a cuDSS 'linear' factor (nonlinear_solid
+    # NonlinearSolidPhysics._uses_device_kernels), else host numpy; the factor on the run backend's direct solver
+    backends=('gpu', 'cpu'),
     create=_create,
     validate=_validate,
     memory_estimate=_memory_estimate,

@@ -576,7 +576,7 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Factor / solve layer of both FEM systems: `system_fem.DirectElasticSystem`. 3D geometric nonlinearity (not piezo)
   defers K (`assemble(defer_operator=True)`: built at the first read of `operator`): "assembled?" checks go through
   `_operator_missing()`, never `operator is None` (that read assembles K).
-- Device tangents (3D: gpu backend and a cuDSS 'linear' back end): held `policy.data` is device data, so code using the
+- Device tangents (3D: `DirectElasticSystem.device_tangent`): held `policy.data` is device data, so code using the
   assembler's data goes through its methods (`full_product`, `solve_tangent_device`), never
   `assembler.full(data) @ host_vector`. Memory and the shared K / tangent block pattern (counted once, under the
   stiffness): fem sub file "Device tangents", "Block patterns". `newton_proposer` drops the full tangent data before
@@ -610,6 +610,16 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   Cauchy); history is committed only by `_commit`, so a failed or cut increment never touches it. A new model returns
   a symmetric A (the 'linear' factor is the symmetric one) or the factorisation must change; it raises
   FloatingPointError on a local failure (Newton turns it into a step cut), never returns NaN.
+- Device element kernels (`finite_strain_kernels.py`; the one switch is `NonlinearSolidPhysics._uses_device_kernels`,
+  repeated by the estimates' `_device_kernels`): gpu backend with a cuDSS 'linear' back end, every model but
+  linear_elastic, no contact pair. A formula change edits constitutive.py and the CUDA source (its header holds the
+  analytic tangents) together: nonlinear_solid_kernels_gpu compares them. A new model needs its branch there or stays
+  out of `KERNEL_MODELS` (host route). `tangent_data` evaluates at the displacement of the LAST `force` call, and
+  `commit` accepts that call's trial state: never call `force` between a converged residual and `_commit`. History and
+  Cauchy stress live on the device; host readers go through `_point_state()` (`_cauchy`, `_shown_history` are None after
+  a commit; `_history` stays the initial state). Rigid contacts are evaluated on the host, their blocks uploaded per
+  factorisation. A changed pattern would invalidate the kernels (`_refresh_contacts` raises).
+- `constitutive.evaluate(want_tangent=False)` returns a function () -> A in place of A: residual passes build no moduli.
 - Time functions: features hand callables of t evaluated at the END of each step (`_time_function`, Param
   time_dependent), never follow_time setters (those set start-of-step values, wrong for an implicit step).
 - Stationary: everything at t is ramped over load_steps (load factor scales loads, held values and plane motions);

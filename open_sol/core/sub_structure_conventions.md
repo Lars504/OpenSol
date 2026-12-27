@@ -96,7 +96,9 @@ A new accepted sync joins this list.
 - drift_diffusion on the device route (`device_newton`): the 40-byte status words twice per full Newton iteration (the
   finite flag before the factorisation, the update norm and flags after the solve) and once per chord step; per Newton
   call one state + generation upload and, when converged, one state download.
-- Mechanics: per Newton iteration of a device tangent (fem.elasticity3d.TangentAssembler3D(device=True)) the
+- Mechanics: per Newton iteration of a device tangent (fem.elasticity3d.TangentAssembler3D(device=True); nonlinear
+  solids: per residual evaluation of `finite_strain_kernels.FiniteStrainKernels.force`, whose download carries the
+  material failure flags; its point states one download per committed state that is read) the
   displacement up / force down and the operator norm of `CudssFactorization.refactorize_device_values` (its scatter
   sums are cupyx.scatter_add, never cupy.bincount, which syncs on max(x) per call); per assembly with the
   solid_mechanics_3d multigrid preconditioner (`multigrid3d.BrickMultigrid.build`) the power-iteration dots of every
