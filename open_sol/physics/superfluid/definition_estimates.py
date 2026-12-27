@@ -25,10 +25,9 @@ from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, DAMPIN
                                 enabled, film_fields, helium_state, study_values, wanted_resonances)
 from .laws import dispersion_omega
 from .definition_filling import AUTOMATIC, filled_size
-from .definition_vortices import (FEATURES as VORTEX_RESULTS, FLOW_FEATURES, MOTION_FEATURE, PIN_TABLE_FEATURE,
-                                  PIN_FEATURE, SPLITTING_FEATURE, SURFACE_PIN_FEATURE, VORTEX_TABLE_FEATURE,
-                                  flow_sources,
-                                  moves_vortices)
+from .definition_vortices import (COUNT_FEATURE, FEATURES as VORTEX_RESULTS, FLOW_FEATURES, MOTION_FEATURE,
+                                  PIN_TABLE_FEATURE, PIN_FEATURE, SPLITTING_FEATURES, SURFACE_PIN_FEATURE,
+                                  VORTEX_TABLE_FEATURE, flow_sources, moves_vortices)
 from .definition_thermal import SUBSTRATE_FEATURE
 from .modes import APPLICATIONS_PER_BASIS, EXTRA_PAIRS
 from .nonlinear import STEPS_PER_PERIOD, WAVE_ELEMENTS
@@ -144,8 +143,8 @@ def _damped(context) -> bool:
 
 def _flowing(context) -> bool:
     """A feature that makes the film's vortices.FilmVortices (also a table of a film without any)."""
-    return bool(enabled(context.physics_spec, *FLOW_FEATURES, MOTION_FEATURE, SURFACE_PIN_FEATURE, PIN_TABLE_FEATURE,
-                        *(feature.name for feature in VORTEX_RESULTS)))
+    return bool(enabled(context.physics_spec, *FLOW_FEATURES, *SPLITTING_FEATURES, MOTION_FEATURE, SURFACE_PIN_FEATURE,
+                        PIN_TABLE_FEATURE, *(feature.name for feature in VORTEX_RESULTS)))
 
 
 def _ring_flow(context) -> bool:
@@ -162,11 +161,13 @@ def _warm_solid(context) -> bool:
 def _flow_solves(context) -> float:
     """Expected solves of the stream function (planar and 3D films)."""
     count = 1.0
-    if enabled(context.physics_spec, SPLITTING_FEATURE):
+    if enabled(context.physics_spec, *SPLITTING_FEATURES):
         count += flow_sources(context.physics_spec)
+    if enabled(context.physics_spec, COUNT_FEATURE) and _solves_modes(context):       # the map of every pair of waves
+        count += 0.5 * wanted_resonances(study_values(context.spec, context.registry, context.parameters))
     if moves_vortices(context.physics_spec):
         count += _STILL_SOLVES_GUESS if _smooth_flow(context) else _MOTION_SOLVES_GUESS
-        if (enabled(context.physics_spec, SPLITTING_FEATURE) and _solves_modes(context)
+        if (enabled(context.physics_spec, *SPLITTING_FEATURES) and _solves_modes(context)
                 and not _on_solid(context)):                                                     # vortex_signal
             modes = wanted_resonances(study_values(context.spec, context.registry, context.parameters)) + _EXTRA_MODES
             count += 0.5 * modes * (modes - 1)
@@ -370,7 +371,8 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
     if _solves_modes(context):
         cudss = eigen_factorization(context.solvers) in CUDSS_FACTORIZATIONS
         # the splitting table: the waves at rest, on an outline also those of the reversed flow
-        searches = 1.0 + (0 if not enabled(context.physics_spec, SPLITTING_FEATURE) else 2 if _ring_flow(context) else 1)
+        searches = 1.0 + (0 if not enabled(context.physics_spec, *SPLITTING_FEATURES) else
+                          2 if _ring_flow(context) else 1)
         # light that waves turn around, driven: the waves against the flow (optomechanics.opposite_waves)
         searches += float(study == QUANTUM_NOISE_STUDY and _ring_flow(context) and _flowing(context) and any(
             isinstance(feature.params, dict) and feature.params.get('scattering') == 'counter_propagating'

@@ -260,12 +260,25 @@ def _splitting_specs():
     k = _CROWD[0][1] / _RADIUS
     stiffness = 3.0 * _ALPHA / _THICKNESS ** 4 + 3.5e-4 / _RHO * k ** 2
     crowd = math.sqrt(_FRACTION * _THICKNESS * stiffness) * k / (2.0 * math.pi)
-    return {'none': disk([], 3), 'edge': _edge_spec(), 'two': disk([*two, path]), 'crowd': disk(two, 6, crowd, 10.0),
+    # the splittings of the crowd typed as measured, without sign: how many quanta sit at the two places?
+    typed = [[2 * place + 1, abs(_two_places(order, zero / _RADIUS)), 0.5]
+             for place, (order, zero, _) in enumerate(_CROWD)]
+    counted = FeatureSpec('count', 'vortex_count', [], {
+        'measured_splittings': typed, 'positions': [[_MIDDLE, _MIDDLE], [_MIDDLE + _PLACE, _MIDDLE]]})
+    plan = FeatureSpec('count', 'vortex_count')
+    return {'none': disk([], 3), 'edge': _edge_spec(), 'two': disk([*two, path, plan]),
+            'crowd': disk([*two, counted], 6, crowd, 10.0),
             'outline': outline(_splitting_features([
                 FeatureSpec('middle', 'persistent_current', [], {'quantum_number': _STRENGTH}),
                 FeatureSpec('halfway', 'spread_vortices', [], {'net_quanta': _STRENGTH, 'inner_radius': _PLACE})]),
                 target_frequency=_BETWEEN),
             'twins': _twin_disks(), 'warm': warm(_STRENGTH), 'warm_back': warm(-_STRENGTH)}
+
+
+def _two_places(order, k) -> float:
+    """Splitting [Hz] by the vortices in the middle and halfway out."""
+    from .vortices import disk_splitting
+    return -sum(disk_splitting(order, k, _RADIUS, place, _STRENGTH, _FRACTION) for place in (0.0, _PLACE))
 
 
 def _all_pairs(results) -> list:
@@ -283,14 +296,12 @@ def _lowest_pair(results) -> dict:
 def _check_crowd(checks, results) -> None:
     """Three pairs of order 5 to 12 within 2 %, each against its own Bessel integral."""
     from .crests import mode_crests
-    from .vortices import disk_splitting
     pairs = _all_pairs(results)
     checks.add('crowd_pairs', len(pairs) == len(_CROWD), len(pairs))
     table = results.result(_PHYSICS, 'resonances')
     waves = [dict(zip(table['columns'], row)) for row in table['rows']]
     for (order, zero, circles), rows in zip(_CROWD, pairs):
-        expected = -sum(disk_splitting(order, zero / _RADIUS, _RADIUS, place, _STRENGTH, _FRACTION)
-                        for place in (0.0, _PLACE))
+        expected = _two_places(order, zero / _RADIUS)
         for name in ('first_order_splitting', 'solved_splitting'):
             value = rows['total', 0][name]
             checks.add_relative(f'crowd_{order}_{name}', math.nan if value is None else value, expected, 5e-3)
@@ -428,6 +439,39 @@ def _check_signal(checks, results, k) -> None:
     checks.add_error('map', float(np.abs(shown / formula - 1.0).max()), 5e-3)
 
 
+def _check_count(checks, two, crowd) -> None:
+    """vortex_count. Even over a disk a quantum splits m crests by m kappa (rho_s / rho) / (2 pi^2 R^2) in the mean, for
+    any shape along the radius; the error it tells against vortices at random places."""
+    from ...fem.quadrature import gauss_line
+    from .vortex_count import Signals, estimated
+    from .vortices import disk_splitting
+    per_crest = CIRCULATION_QUANTUM * _FRACTION / (2.0 * math.pi ** 2 * _RADIUS ** 2)
+    checks.add_relative('count_mean', _cell(two, 'count', 'signal'), per_crest, 1e-3)
+    t, weights = gauss_line(19)
+    square = sum(weight * 2.0 * place * disk_splitting(1, _ZERO / _RADIUS, _RADIUS, place * _RADIUS, 1, _FRACTION) ** 2
+                 for place, weight in zip(t, weights))
+    checks.add_relative('count_spread', _cell(two, 'count', 'signal_spread'), math.sqrt(square - per_crest ** 2), 1e-2)
+
+    table = crowd.result(_PHYSICS, 'count')
+    checks.add_error('count_at_known_places', abs(table['net_number'] - 2 * _STRENGTH), 3.0 * table['net_number_error'],
+                     told=table['net_number_error'], fits=table['chi_squared_chance'])
+    checks.add_bound('count_error', table['net_number_error'], 0.1)
+    checks.add_bound('count_fits', table['chi_squared_chance'], 0.01, at_least=True)
+
+    # three vortices one way and one back at random places of the disk, a thousand times, 1 Hz of noise, exact signals
+    film = crowd.session.physics[_PHYSICS]
+    space, share = film.vortices.flow.space, film.vortices.flow.space.weights.ravel()
+    maps = np.stack([space.values_at_quadrature(film.vortices.response.pair_map(number)).ravel()
+                     for number in (1, 3, 5)])
+    signals, random, senses = Signals.over(maps, share), np.random.default_rng(3), np.array([1.0, 1.0, 1.0, -1.0])
+    places = random.choice(len(share), (1000, 4), p=share / share.sum())
+    values = maps[:, places].transpose(1, 2, 0)                                              # (tries, vortices, waves)
+    splittings = np.einsum('v,tvk->tk', senses, values) + random.standard_normal((len(values), 3))
+    found = [estimated(own, signals, np.ones(3), 0.0, total=4.0) for own in splittings]
+    apart = np.array([(own.number - 2.0) / own.error for own in found])
+    checks.add_relative('count_scatter', math.sqrt((apart ** 2).mean()), 1.0, 0.08, mean=float(apart.mean()))
+
+
 def _check_splitting(results_by_name):
     from .vortices import disk_splitting
     checks = SubChecks()
@@ -460,6 +504,7 @@ def _check_splitting(results_by_name):
     _check_signal(checks, results_by_name['two'], k)
     _check_edge(checks, results_by_name['edge'])
     _check_crowd(checks, results_by_name['crowd'])
+    _check_count(checks, results_by_name['two'], results_by_name['crowd'])
     _check_mixed_pairs(checks)
     _check_mixed_rings(checks)
     _check_twins(checks, results_by_name['twins'])
@@ -586,7 +631,10 @@ def _check_refusals(results_by_name):
             ('no_place', 'has no place', [FeatureSpec('one', 'vortex')]),
             ('nothing_moves', 'no vortex to move', [FeatureSpec('path', 'vortex_motion', [], motion)]),
             ('two_motions', 'has one vortex_motion', [_vortex('one', 0.0), FeatureSpec('a', 'vortex_motion', [], motion),
-                                                      FeatureSpec('b', 'vortex_motion', [], motion)])):
+                                                      FeatureSpec('b', 'vortex_motion', [], motion)]),
+            ('sign_unknown', 'a splitting is < 0', [FeatureSpec('a', 'vortex_count', [], {
+                'measured_splittings': [[1, -20.0, 1.0]]})]),
+            ('two_counts', 'has one vortex_count', [FeatureSpec(name, 'vortex_count') for name in 'ab'])):
         found = errors(*features)
         checks.add(name, text in found, found)
     found = errors(_vortex('one', 0.0), *_tables(), FeatureSpec('path', 'vortex_motion', [], motion))
@@ -612,7 +660,8 @@ VORTEX_CASES = (
         'rest are on both; a film that warms its solid: the same splitting whichever wave the study solves; no '
         'splitting beyond that of the mesh without vortices; the flow on a disk whose thin edge carries no long waves; '
         'partners that an uneven film holds apart; crests around, and how the two tables name each other; '
-        'progress of a solve and its stop.',
+        'progress of a solve and its stop. The number of vortices from splittings: mean and spread of the signal over '
+        'a disk, eight quanta at two known places, the error it tells against random places.',
         _splitting_specs, _check_splitting),
     SelfTestCase(
         'superfluid_film_vortex_pair', 'Superfluid film: a pair of opposite vortices in motion',
@@ -627,7 +676,7 @@ VORTEX_CASES = (
         _path_specs, _check_paths),
     SelfTestCase(
         'superfluid_film_vortex_refusals', 'Superfluid film: refused vortex features',
-        'A place outside the drawing, no quantum, no place, motion without a vortex and two motions are refused; a complete '
-        'set is accepted.',
+        'A place outside the drawing, no quantum, no place, motion without a vortex, two motions, two counts and a '
+        'splitting < 0 typed as unsigned are refused; a complete set is accepted.',
         no_runs, _check_refusals),
 )

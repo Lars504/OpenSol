@@ -19,6 +19,8 @@ from .laws import CIRCULATION_QUANTUM
 VORTEX_FEATURE, CLUSTER_FEATURE, CURRENT_FEATURE = 'vortex', 'vortex_cluster', 'persistent_current'
 SPREAD_FEATURE, MOTION_FEATURE = 'spread_vortices', 'vortex_motion'
 SPLITTING_FEATURE, VORTEX_TABLE_FEATURE, FLOW_TABLE_FEATURE = 'vortex_splitting', 'vortex_table', 'flow_table'
+COUNT_FEATURE = 'vortex_count'                     # definition_vortex_count
+SPLITTING_FEATURES = (SPLITTING_FEATURE, COUNT_FEATURE)        # those that need the waves at rest and their pairs
 PIN_FEATURE, SURFACE_PIN_FEATURE, PIN_TABLE_FEATURE = 'pin_site', 'surface_pinning', 'pin_table'
 # those that make a flow (a pin with a vortex on it; an empty one still makes the film's FilmVortices, estimated alike)
 FLOW_FEATURES = (VORTEX_FEATURE, CLUSTER_FEATURE, CURRENT_FEATURE, SPREAD_FEATURE, PIN_FEATURE)
@@ -161,12 +163,13 @@ class _Splitting:
 
 
 def _apply_splitting(ctx, solver, feature_spec, values, selection):
-    record = _Splitting()
-    _vortices(solver)
-    solver.wave_searches += 2 if solver.name == AXISYMMETRIC_TYPE_NAME else 1          # at rest, against the flow
-    solver.add_mode_observer(feature_spec.name, record.observe)
-    solver.splitting_record = record
-    return record
+    """The _Splitting of the film: one for all SPLITTING_FEATURES, made by the first."""
+    if solver.splitting_record is None:
+        _vortices(solver)
+        solver.wave_searches += 2 if solver.name == AXISYMMETRIC_TYPE_NAME else 1      # at rest, against the flow
+        solver.splitting_record = _Splitting()
+        solver.add_mode_observer(feature_spec.name, solver.splitting_record.observe)
+    return solver.splitting_record
 
 
 class _Motion:
@@ -823,7 +826,8 @@ FEATURES = (
                     'two waves of a pair are found by how a rigid turn couples them, also where many resonances crowd; '
                     'the first order takes all of them together; two waves that the shape of the film holds more than '
                     '2 % apart have no row, a warning names them. One vortex in the middle of a uniform disk: '
-                    '(m h / (2 pi^2 m_4)) (rho_s / rho) int J_m^2 dr / r / int J_m^2 r dr. The field vortex_signal '
+                    '(m h / (2 pi^2 m_4)) (rho_s / rho) int J_m^2 dr / r / int J_m^2 r dr. How many vortices a measured '
+                    'splitting means: vortex_count (planar films). The field vortex_signal '
                     '[Hz] shows for the shown resonance the first-order splitting that one counter-clockwise quantum '
                     'would give at each place: put a trap where it is large to measure a vortex there, where it is '
                     'steep to see it move. '
