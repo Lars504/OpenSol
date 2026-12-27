@@ -15,6 +15,7 @@ from .field_data import FieldData
 from .interface_sampling import interface_selection
 
 KEPT_RASTERS = 4   # raster / window point sets kept per access (oldest dropped)
+ON_WALL = 1e-9          # least barycentric coordinate of a point that lies on an edge of its element
 SIDE_TOLERANCE = 1e-3   # relative difference of the sides of an outline that is reported for a point on it
 
 
@@ -28,6 +29,12 @@ def _read_only_points(x_centres, y_centres) -> np.ndarray:
     return points
 
 
+def _outline_void(renderer, component):
+    """Bool (n_elements,) elements that hold none of this field (the renderer's outline_void), None without them."""
+    read = getattr(renderer, 'outline_void', None)
+    return None if read is None else read(component)
+
+
 class TriangleAccess(ElementAccess):
     """Triangle meshes: fields as FE values at raster pixel centres plus the display triangulation; derived values
     from degree-4 quadrature samples of the window elements."""
@@ -35,6 +42,7 @@ class TriangleAccess(ElementAccess):
     def __init__(self, view):
         super().__init__(view)
         self._display_triangulations = {}   # (id(mesh), order) -> read-only (nodes, triangles) shared by every FieldData
+        self._wall_points = []   # (LocatedPoints, void elements, those of _located_outside), newest last
         self._raster_points = {}   # (n_u, n_v) -> read-only (n_u n_v, 2) pixel centres of field() / display_field()
         self._window_points = {}   # (x centres, y centres bytes) -> read-only window centres of values_on_window
         self._display_bins = {}   # (id(mesh), order, (n_u, n_v)) -> (points, PointBins, point areas) of display_field
@@ -121,7 +129,8 @@ class TriangleAccess(ElementAccess):
             self._raster_points[(n_u, n_v)] = points
             while len(self._raster_points) > KEPT_RASTERS:
                 self._raster_points.pop(next(iter(self._raster_points)))
-        values = fem_evaluate(dofs, coefficients, points, location=self._located(dofs, points)).reshape(n_u, n_v)
+        location = self._located_outside(renderer, component, dofs, points)
+        values = fem_evaluate(dofs, coefficients, points, location=location).reshape(n_u, n_v)
         triangulation = None
         if dofs.order > 0:   # node values = the coefficients: locating the nodes of a graded mesh took seconds
             dofs, coefficients = self.fem_field(renderer, component, drawn=True)
@@ -245,14 +254,19 @@ class TriangleAccess(ElementAccess):
 
     def _point_sides(self, names, elements) -> list:
         """The elements around one point (as positions, int64 arrays) per side of the outlines at which a field of
-        `names` jumps; one entry off every outline."""
+        `names` jumps, without a side that is empty for all of these fields; one entry off every outline."""
         view, mesh = self.view, self.domain.mesh
         edges = mesh.element_edges[elements]
         cut = np.zeros(edges.shape, dtype=bool)
+        empty = np.ones(len(elements), dtype=bool)
         for physics, field_name in {view._field_names[name] for name in names if name in view._field_names}:
             if view._physics_view(physics) is view:
-                outline = getattr(view.renderer(physics), 'outline_cut', lambda component: None)(field_name)
-                cut |= False if outline is None else outline[edges]
+                renderer = view.renderer(physics)
+                outline = getattr(renderer, 'outline_cut', lambda component: None)(field_name)
+                if outline is not None:
+                    cut |= outline[edges]
+                    void = _outline_void(renderer, field_name)
+                    empty &= False if void is None else void[elements]
         side = np.arange(len(elements))
         if not cut.any():
             side[:] = 0
@@ -260,7 +274,8 @@ class TriangleAccess(ElementAccess):
             for second in range(first + 1, len(elements)):
                 if np.isin(edges[first][~cut[first]], edges[second]).any():
                     side[side == side[second]] = side[first]
-        return [np.flatnonzero(side == label) for label in np.unique(side)]
+        sides = [np.flatnonzero(side == label) for label in np.unique(side)]
+        return [members for members in sides if not empty[members].all()] or sides
 
     def _values(self, compiled, points, earlier, location=None):
         """float64 (n,) values of the compiled expression at (n, 2) points [m] of this triangle mesh (location: their
@@ -289,18 +304,21 @@ class TriangleAccess(ElementAccess):
         sample lies in a curved element, where the P2 map is the affine one; else located anew)."""
         from ..fem.elements import curved_elements
         from ..fem.sampling import evaluate as fem_evaluate
-        dofs, coefficients = self.fem_field(self.view.renderer(physics), field_name)
+        renderer = self.view.renderer(physics)
+        dofs, coefficients = self.fem_field(renderer, field_name)
         mesh = self.domain.mesh
         if location is not None and (dofs.geometry_order == 2 or (   # quadrature_located's order 2 map
                 dofs.mesh is mesh and not curved_elements(mesh)[location.location.element].any())):
             return fem_evaluate(dofs, coefficients, location=location)
-        return fem_evaluate(dofs, coefficients, points, location=self._located(dofs, points))
+        return fem_evaluate(dofs, coefficients, points,
+                            location=self._located_outside(renderer, field_name, dofs, points))
 
     def values_on_window(self, target, physics, field_name, states):
         """FE evaluation at the window centres of a Cartesian 2D tensor target."""
         from ..fem.sampling import evaluate as fem_evaluate
         x_centres, y_centres = target.cartesian_centres(f"field '{physics}.{field_name}' on a triangle mesh")
-        dofs, coefficients = self.fem_field(self.view.renderer(physics), field_name)
+        renderer = self.view.renderer(physics)
+        dofs, coefficients = self.fem_field(renderer, field_name)
         x_centres = np.ascontiguousarray(x_centres, dtype=np.float64)
         y_centres = np.ascontiguousarray(y_centres, dtype=np.float64)
         key = (x_centres.tobytes(), y_centres.tobytes())   # the 1D centres: cheap to key, unlike the raster
@@ -310,13 +328,38 @@ class TriangleAccess(ElementAccess):
             self._window_points[key] = points
             while len(self._window_points) > KEPT_RASTERS:
                 self._window_points.pop(next(iter(self._window_points)))
-        values = fem_evaluate(dofs, coefficients, points, location=self._located(dofs, points))
+        values = fem_evaluate(dofs, coefficients, points,
+                              location=self._located_outside(renderer, field_name, dofs, points))
         return target.domain.xp.asarray(values.reshape(len(x_centres), len(y_centres)), dtype=DTYPE)
 
     def _located(self, dofs, points):
         """The domain's remembered LocatedPoints of points (basis shared across fields and reads); None (evaluate
         locates anew) for a dof map on another mesh."""
         return self.domain.located(points, dofs.geometry_order) if dofs.mesh is self.domain.mesh else None
+
+    def _located_outside(self, renderer, component, dofs, points):
+        """_located, but a point on the wall of the elements without this field (_outline_void) in the element beside
+        them: on a wall either one may be found, and the empty one reads 0."""
+        located = self._located(dofs, points)
+        void = _outline_void(renderer, component) if dofs.order > 0 and located is not None else None
+        if void is None:
+            return located
+        for held in self._wall_points:
+            if held[0] is located and held[1] is void:
+                return held[2]
+        from ..fem.sampling import LocatedPoints, Location
+        element, reference = located.location.element, located.location.reference
+        least = np.minimum(reference.min(axis=1), 1.0 - reference.sum(axis=1))
+        moved = None
+        for row in np.flatnonzero((element >= 0) & void[element] & (least <= ON_WALL)):
+            holding = self.domain.point_locator(dofs.geometry_order).holding(points[row])
+            beside = np.flatnonzero(~void[holding.element])
+            if beside.size:
+                moved = moved or Location(element.copy(), reference.copy())
+                moved.element[row], moved.reference[row] = holding.element[beside[0]], holding.reference[beside[0]]
+        result = located if moved is None else LocatedPoints(moved)
+        self._wall_points = [*self._wall_points[1 - KEPT_RASTERS:], (located, void, result)]
+        return result
 
     def _point_xy(self, point):
         """(x, y) [m] of point object `point` (the 'at' and mode_volume point)."""

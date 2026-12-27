@@ -14,10 +14,11 @@ OUTLINE_JUMP = 1e-3   # relative step of a material between two elements from wh
 _KEPT_MAPS = 4        # dof maps per OutlineSides (one per distinct set of outlines)
 
 
-def outline_cuts(mesh, materials, void=None) -> dict:
+def outline_cuts(mesh, materials, void=None, edges=None) -> dict:
     """{name: read-only bool (n_edges,) outline edges} of host per-element arrays {name: (n_elements(, components))}:
     the two elements of the edge differ by more than OUTLINE_JUMP of the larger one, or one of them is void (bool per
-    element: no field or none of this physics; its material is not looked at). '' = the void walls alone."""
+    element: no field or none of this physics; its material is not looked at). '' = the void walls alone. edges
+    {name: int64 mesh edges}: cuts without a material step (current sheets)."""
     first, second = np.asarray(mesh.edge_elements).T   # second -1: an outer edge
     inner = second >= 0
     void = np.zeros(mesh.n_elements, dtype=bool) if void is None else np.asarray(void, dtype=bool)
@@ -29,18 +30,22 @@ def outline_cuts(mesh, materials, void=None) -> dict:
         step = np.abs(values[first] - values[second]).max(axis=1)
         size = np.abs(values).max(axis=1)
         cuts[name] = walls | (filled & (step > OUTLINE_JUMP * np.maximum(size[first], size[second])))
+    for name, ids in (edges or {}).items():
+        cuts[name] = walls.copy()
+        cuts[name][ids] = True
     for cut in cuts.values():
         cut.flags.writeable = False
     return cuts
 
 
 class OutlineSides:
-    """The outlines of one set of materials: cut edges per name, the elements that touch them and the dof maps with
-    their own nodes. Shared by the stored states of a run while the outlines stay."""
+    """The outlines of one set of materials: cut edges per name, void elements (None: none), the elements that touch an
+    outline and the dof maps with their own nodes. Shared by the stored states of a run while the outlines stay."""
 
-    def __init__(self, mesh, cuts):
+    def __init__(self, mesh, cuts, void=None):
         self.mesh = mesh
         self.cuts = cuts
+        self.void = void
         self._touched = {}   # names -> bool (n_elements,)
         self._maps = []      # (dofs, touched, map, its elements), newest last
 
@@ -74,7 +79,7 @@ class OutlineSides:
 
     def arrays(self) -> list:
         """The arrays held, for the byte count of a stored state (one object per run: counted once)."""
-        return [*self.cuts.values(), *self._touched.values(),
+        return [*self.cuts.values(), *self._touched.values(), *([] if self.void is None else [self.void]),
                 *(array for dofs, _, own, elements in self._maps if own is not dofs
                   for array in (own.element_dofs, own.global_ids, own.copy_origin, elements))]
 
@@ -86,16 +91,33 @@ class OutlineFieldsMixin:
       it;
     - outline_materials() -> ({name: host per-element array (n_elements(, components))}, void mask or None), as solved.
       Give what separates bodies: with a field-dependent property its value at zero field, else every element is cut;
+    - outline_edges() -> {name: mesh edges int64}, only for jumps without a material step (a sheet that carries a
+      current): further names of outline_jumps, none of outline_materials;
     - outline_shown() -> an object that is replaced whenever the shown solution changes (None: none shown);
     - element_node_values(elements) -> {component: float64 (k, n_local)}: the shown fields at the element nodes (order
       of fem.elements) of mesh elements (k,), each from that element alone, 0 or NaN as fem_field does in void elements.
+      Not needed where every jump is () (fields that are continuous in their body): fem_field's own node values, and
+      outline_void_values (0 for a component left out) in the void elements.
     A physics with a solution_state adds outline_state() to it and calls restore_outline_state after the restore."""
 
     outline_jumps = {}
+    outline_void_values = {}
     _outline_nodal = None    # the components of outline_jumps that are node means (not per element)
     _outline_inputs = None   # (materials, void) copies the kept OutlineSides belong to
     _outline_sides = None
     _outline_record = None   # (outline_shown(), OutlineSides, {component: values (k, n_local)}, their elements)
+
+    def outline_edges(self) -> dict:
+        return {}
+
+    def element_node_values(self, elements) -> dict:
+        void = self.outline_materials()[1][elements]
+        values = {}
+        for name in self._outline_nodal:
+            dofs, coefficients = self.fem_field(name)
+            values[name] = coefficients[dofs.element_dofs[dofs.element_position[elements]]]
+            values[name][void] = self.outline_void_values.get(name, 0.0)
+        return values
 
     def one_sided_field(self, component) -> tuple:
         """(Lagrange DofMap, host float64 coefficients) of fem_field with own nodes in the elements that touch an
@@ -119,6 +141,12 @@ class OutlineFieldsMixin:
         names = self.outline_jumps.get(component)
         record = None if names is None else self._shown_outlines()
         return None if record is None else record[1].cut(names)
+
+    def outline_void(self, component):
+        """Bool (n_elements,) void elements of a component of outline_jumps: a point on their wall is read on the other
+        side. None: none, or no solution shown."""
+        record = self._shown_outlines() if component in self.outline_jumps else None
+        return None if record is None else record[1].void
 
     def outline_state(self):
         """What a solution_state needs to read one-sided later: the values in the elements at the outlines (nothing
@@ -155,17 +183,19 @@ class OutlineFieldsMixin:
         return self._outline_record
 
     def _current_sides(self) -> OutlineSides:
-        """OutlineSides of outline_materials(), kept while the materials or at least the outlines stay."""
+        """OutlineSides of outline_materials() / outline_edges(), kept while they or at least the outlines stay."""
         materials, void = self.outline_materials()
-        inputs = {**{name: np.asarray(array) for name, array in materials.items()},
+        edges = self.outline_edges()
+        inputs = {**{name: np.asarray(array) for name, array in {**materials, **edges}.items()},
                   '': np.zeros(0, dtype=bool) if void is None else np.asarray(void, dtype=bool)}
         kept = self._outline_inputs
         if kept is None or kept.keys() != inputs.keys() or not all(np.array_equal(kept[name], array)
                                                                    for name, array in inputs.items()):
-            cuts = outline_cuts(self.mesh, materials, void)
+            cuts = outline_cuts(self.mesh, materials, void, edges)
+            void = inputs[''].copy() if inputs[''].any() else None
             sides = self._outline_sides
-            if sides is None or sides.cuts.keys() != cuts.keys() or not all(
+            if sides is None or sides.cuts.keys() != cuts.keys() or not np.array_equal(sides.void, void) or not all(
                     np.array_equal(sides.cuts[name], cut) for name, cut in cuts.items()):
-                self._outline_sides = OutlineSides(self.mesh, cuts)
+                self._outline_sides = OutlineSides(self.mesh, cuts, void)
             self._outline_inputs = {name: array.copy() for name, array in inputs.items()}
         return self._outline_sides

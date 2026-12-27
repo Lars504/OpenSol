@@ -40,6 +40,7 @@ from ...fem.dofs import lagrange_dofs
 from ...fem.elements import lagrange_basis, lagrange_values
 from ...fem.harmonic import FACES_2D, RING_ANGLE, HarmonicCondition, ScalarHarmonicSystem
 from ...fem.mesher import MERGE_TOLERANCE, window_inset
+from ...fem.outline_fields import OutlineFieldsMixin
 from ...fem.pml import DEFAULT_PML_REFLECTION, pml_ring
 from ...fem.reduced_outputs import field_policy, wants_fields
 from ...fem.renderer import FEMFieldRenderer
@@ -1292,17 +1293,25 @@ def oriented_normals(normals, midpoints, pairs, member, centroids) -> np.ndarray
 
 
 # ---- triangles ----
-class PressureAcousticsFEMPhysics(AcousticHarmonicBase):
+class PressureAcousticsFEMPhysics(OutlineFieldsMixin, AcousticHarmonicBase):
     """pressure_acoustics on a fem.domain.TriangleDomain (module header): planar or axisymmetric (x = r), the PML on
     the mesh's layer ring (fem.pml.pml_ring), outer faces on their window edges (fem.diffusion.window_face_edges)."""
 
     grid_kind = TRIANGLE_MESH
     dimensions = 2
     faces = FACES_2D
+    outline_jumps = dict.fromkeys(NODAL_FIELDS, ())   # p ends at a rigid obstacle or an uncoupled solid
+    outline_void_values = {'spl': SPL_FLOOR}
 
     @property
     def geometry_order(self) -> int:
         return 1 if self.order == 1 else 2
+
+    def outline_materials(self) -> tuple:
+        return {}, ~self._active
+
+    def outline_shown(self):
+        return self._host_total()
 
     def renderer(self):
         return FEMFieldRenderer(self, self.name, self._field_infos(), self._time_label)

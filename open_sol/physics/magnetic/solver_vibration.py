@@ -20,6 +20,7 @@ from ...core.harmonic_probe import HarmonicProbeRecord
 from ...core.renderer import FieldInfo
 from ...core.solver_base import PhysicsSolver
 from ...fem.diffusion import window_face_edges
+from ...fem.outline_fields import OutlineFieldsMixin
 from ...fem.renderer import FEMFieldRenderer
 from .vibration_common import DISCRETIZATIONS, TONES, TwoToneMixing, VibrationCoil, VibrationStudies
 from .vibration_system import VibrationSystem
@@ -87,11 +88,12 @@ class BiasProbe:
     node: int
 
 
-class MagnetostrictiveVibrationPhysics(VibrationStudies, PhysicsSolver):
+class MagnetostrictiveVibrationPhysics(OutlineFieldsMixin, VibrationStudies, PhysicsSolver):
     """Coupled magnetostrictive small-signal solver (module header) on the window elements of a TriangleDomain."""
 
     type_label = TYPE_NAME
     material_schema = dict(MATERIAL_SCHEMA)
+    outline_jumps = dict.fromkeys(('u_abs', *(name for name, (index, _) in _NODAL_FIELDS.items() if index < 2)), ())
     mixing_quantities = MIXING_QUANTITIES
 
     def __init__(self, domain, *, axisymmetric=False, discretization='quadratic', thickness=1.0, frequency=0.0,
@@ -138,6 +140,7 @@ class MagnetostrictiveVibrationPhysics(VibrationStudies, PhysicsSolver):
         self._symmetry_faces = set()     # outer faces of this physics' symmetry features
         self._full_map = None
         self._element_map = None
+        self._outline_solution = (None, None)   # (shown phasor, bias) of outline_shown
 
     def finalize(self) -> None:
         """Material laws per element group, the axis rule (axisymmetric), the void-solid and gauge holds, coil
@@ -372,6 +375,19 @@ class MagnetostrictiveVibrationPhysics(VibrationStudies, PhysicsSolver):
         result = np.zeros(full.n_dofs)
         result[positions] = values
         return full, result
+
+    @property
+    def mesh(self):
+        return self.domain.mesh
+
+    def outline_materials(self) -> tuple:
+        """u ends where youngs_modulus is 0."""
+        return {}, ~(self._material_values('youngs_modulus') > 0.0)
+
+    def outline_shown(self):
+        if self._outline_solution[0] is not self._shown or self._outline_solution[1] is not self._bias:
+            self._outline_solution = (self._shown, self._bias)
+        return self._outline_solution
 
     def fem_field(self, component) -> tuple:
         if component not in FIELD_INFOS:

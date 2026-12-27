@@ -44,6 +44,7 @@ from ...fem.diffusion import window_face_edges
 from ...fem.dofs import lagrange_dofs
 from ...fem.elements import lagrange_basis, lagrange_values
 from ...fem.harmonic import FACES_2D, RING_ANGLE
+from ...fem.outline_fields import OutlineFieldsMixin
 from ...fem.renderer import FEMFieldRenderer
 from ...fem.sampling import Location, evaluate, locator
 from .solver_harmonic_fem import ACOUSTIC_HARMONIC_SCHEMA
@@ -115,7 +116,7 @@ class _Load:
     order: int
 
 
-class PressureAcousticsTransientPhysics(PhysicsSolver):
+class PressureAcousticsTransientPhysics(OutlineFieldsMixin, PhysicsSolver):
     """Time-domain pressure acoustics on a fem.domain.TriangleDomain (module header): boundaries, obstacles, point
     sources, initial pressures and probes are recorded by the definition callbacks; the operators are assembled at
     finalize (and after a material change); every step(t, dt) advances the scheme by dt in equal sub-steps of at most
@@ -128,6 +129,7 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
     coordinate_grids = ('cartesian',)
     conformal_locator = None
     grid_kind = TRIANGLE_MESH
+    outline_jumps = {'p': (), 'p_abs': ()}   # p ends at a rigid obstacle
     dimensions = 2
     faces = FACES_2D
 
@@ -844,6 +846,12 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
         if component in self.material_schema:
             return self.element_map, _host(getattr(self.domain.materials, component))
         raise KeyError(f"{self._label()} has no field '{component}'")
+
+    def outline_materials(self) -> tuple:
+        return {}, ~self._active
+
+    def outline_shown(self):
+        return self._p if self._built else None   # a new array per step and restore
 
     def _field_infos(self) -> dict:
         """The display FieldInfos of this instance (v_z in 3D only)."""

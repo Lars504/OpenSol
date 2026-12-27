@@ -141,6 +141,8 @@ Reading fields:
   `outline_fields.OutlineFieldsMixin` (the hook is in its docstring): elements at an outline then keep their own node
   values in every number. `outline_materials` must name every material the field jumps with, else the sides stay mixed;
   a field-dependent property enters with its zero-field value, else every element is cut and the map is rebuilt.
+- A continuous field that ends at the edge of its body (pressure, displacement, carriers) takes the mixin too, with `()`
+  in `outline_jumps` and the empty elements as void: else its node values spill into the empty element beside the body.
 - `dofs.with_own_nodes` copies have no mesh entity: continuous values reach them through `copy_origin`.
 - Node values come from `sampling.node_values` (global ids), never from located nodes.
 - The module-level caches `raster_sampler` / `locator` are for scripts and self-tests, not for Session code.
