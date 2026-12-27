@@ -22,7 +22,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, CUDSS_LINE
                                          static_permittivity_param)
 from ...model.expressions import ExpressionError, is_identifier, referenced_names
 from ...model.schema import (FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue,
-                              Param, PhysicsType, coupling_writes, resolve_values, solver_backend)
+                              Param, PhysicsType, UnsetValue, coupling_writes, resolve_values, solver_backend)
 from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, factor_device_bytes,
                                          index_map_bytes, operator_copy_bytes, refresh_peak_bytes, solve_buffer_bytes,
                                          solve_peak_bytes, time_item_labels)
@@ -33,6 +33,7 @@ from .carrier_models import (ARORA, BAND_EDGES, BAND_MODEL_CHOICES, BOLTZMANN, C
                              DEFAULT_REFERENCE_WORK_FUNCTION, DOPING_MOBILITY_MODELS, FERMI_DIRAC, INTRINSIC_DENSITY,
                              MASETTI, STATISTICS_CHOICES, CarrierModels)
 from ..circuit_feature import circuit_substep_item
+from ..potential.definition_unset import permittivity_unset
 from .definition_circuit import (AC_FACTOR_PARAM, CIRCUIT_ROUNDS_GUESS, CIRCUIT_SETTINGS, DRIVE_PARAM,
                                  STAGE_ROUNDS_GUESS, VOLTAGE_DRIVEN, circuit_features, circuit_issues,
                                  circuit_iterations, circuit_memory_items, circuit_method_step, driven_terminals,
@@ -1811,6 +1812,15 @@ def _features():
 
 
 _FIELD_INFOS = tuple(SEMICONDUCTOR_FIELD_INFOS.values())
+_UNSET_VALUES = (
+    permittivity_unset(('ohmic_contact', 'gate', 'schottky_contact')),
+    UnsetValue('carrier lifetime', ('lifetime_n', 'lifetime_p'), 'it counts as 1e-6 s',
+               'Set lifetime (silicon 1e-9 heavily doped to 1e-3 float zone); lifetime = 1e-6 says that this value is '
+               'meant.', covered_by=('ohmic_contact', 'gate', 'schottky_contact'),
+               concerns=lambda vctx, material, properties, poles: evaluates_to(
+                   properties.get('n_intrinsic'), vctx.parameters, lambda value: value > 0.0)),
+)
+
 DRIFT_DIFFUSION = PhysicsType(
     name=DRIFT_DIFFUSION_TYPE_NAME,
     label='Semiconductor (drift-diffusion)',
@@ -1828,6 +1838,7 @@ DRIFT_DIFFUSION = PhysicsType(
     grids=_ALL_GRIDS,   # triangles: FEMDriftDiffusionPhysics (solver_fem.py); tetrahedra: solver_tet.py
     mesh_method=_mesh_method,
     material_properties=_MATERIAL_PROPERTIES,
+    unset_values=_UNSET_VALUES,
     material_schema=SEMICONDUCTOR_SCHEMA,
     optional_material_schema={**OPTIONAL_SEMICONDUCTOR_SCHEMA, **OPTIONAL_STRESS_SCHEMA},
     state_fields=_FIELD_INFOS,

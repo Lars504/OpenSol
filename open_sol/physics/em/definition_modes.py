@@ -15,7 +15,8 @@ from ...solvers.line_block import factor_solve_ops
 from .definition_common import (BOTH_GRIDS, CPML_BC_HELP, DEFAULT_WAVELENGTH, EM_FAMILY, FREQUENCY_DOMAIN_STUDY,
                                 HOST_DIRECT_NAMES, OPTOMECHANICAL_STUDIES, PERIODIC_BC_HELP, all_solved_wavelengths,
                                 apply_pec,
-                                boundary_settings_params, eigen_backend_kwargs, em_material_params, fem_size_issues,
+                                boundary_settings_params, eigen_backend_kwargs, em_material_params, em_unset_values,
+                                fem_size_issues,
                                 first_solved_wavelength, kept_line_block_factors, make_validate_physics, mesh_kind,
                                 object_result, other_em_physics_labels, physics_counter, raw_settings,
                                 resolved_solved_wavelengths, role_counter,
@@ -1123,6 +1124,7 @@ EM_MODES = PhysicsType(
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES + _GYRATION_PROPERTIES,
+    unset_values=em_unset_values(_MATERIAL_PROPERTIES, MODE_PERMITTIVITY_SLOTS),
     material_schema=EM_MATERIAL_SCHEMAS[MODE_POLARIZATION],
     optional_material_schema={name: (0.0, (name,)) for name in GYRATION_ARRAYS[MODE_POLARIZATION]},
     state_fields=tuple(ModeRenderer.field_infos[name]

@@ -47,6 +47,7 @@ from .definition_magnetostatics import (MAGNETOSTATICS_TYPE_NAME, USE_LIBRARY_CU
                                         _GEOMETRY_PARAM, _MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES,
                                         _anisotropic_saturation, _apply_current_source, _curve_material_issues,
                                         validate_magnetic_common)
+from .definition_unset import AC_UNSET_VALUES
 from .london import LONDON_ARRAY, SUPERCONDUCTIVITY_SETTING
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_AC_SCHEMA, MAGNETIC_PROPERTY_ARRAYS, OPTIONAL_MAGNETIC_AC_SCHEMA,
                         NEGATIVE_LOSS_CONSEQUENCE, OPTIONAL_MAGNETIC_SCHEMA, REMANENCE_ARRAYS, SATURATION_ARRAY)
@@ -1254,6 +1255,7 @@ MAGNETIC_FIELDS_AC = PhysicsType(
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
+    unset_values=AC_UNSET_VALUES,
     ignored_material_properties=dict(IGNORED_MAGNET_LAW_NO_REMANENCE),
     material_schema=dict(MAGNETIC_AC_SCHEMA),
     optional_material_schema={**OPTIONAL_MAGNETIC_AC_SCHEMA,

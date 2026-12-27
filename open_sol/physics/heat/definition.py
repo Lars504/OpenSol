@@ -30,6 +30,7 @@ from ...model.definition_helpers import (
     antiperiodic_wrap, axisymmetric_issues, azimuthal_order_issues, azimuthal_order_of, cg_solver_issues,
     conducting_fraction, conducts, cross_term_materials, element_order, evaluates_to,
     face_conflicts, geometry_param, held_object_conflicts, held_outline, indefinite_cross_term_issue, is_axisymmetric,
+    is_gas_or_vacuum,
     linear_solver_direct, linear_solver_mixed, linear_solver_multigrid, linear_solver_precision, make_apply_inward_flux, make_point_probe,
     mapped_domain_issues, material_follows_state, material_follows_sweep, merged_materials, mirror_face_issues, mirror_feature_issues, on_tetrahedra, on_triangles,
     optional_material_param, outline_full_grid, own_mirror_face_conflicts, outline_pieces_of, perimeter_flux_weights, plain_number, point_cells,
@@ -39,9 +40,9 @@ from ...model.definition_helpers import (
 from ...model.definition_diffusion_design import diffusion_design_features, diffusion_optimization_iterations
 from ...model.expressions import is_identifier
 from ...model.geometry import expand_entities
-from ...model.schema import (OPTIMIZATION_STUDY, STATIONARY_STUDY, THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY,
-                             FeatureType, Issue, Param, PhysicsType, SolverRole, feature_path, model_check_level,
-                             refusal_issue, resolve_values)
+from ...model.schema import (OPTIMIZATION_STUDY, PERMITTIVITY_PROPERTY_NAMES, STATIONARY_STUDY, THERMAL_NOISE_STUDY,
+                             TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, SolverRole, UnsetValue,
+                             feature_path, model_check_level, refusal_issue, resolve_values)
 from ...model.spec import RESERVED_ENTITY_NAMES
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
 from ...solvers.line_block import (MAX_CHUNK_SHIFTS, MEMORY_FRACTION as LINE_BLOCK_MEMORY_FRACTION,
@@ -67,6 +68,7 @@ from .thermal_noise import (AXIAL_PROFILES, COLLECTED_SELECTIONS, DIRECTIONS, IN
                             WAVELENGTH_CONSEQUENCE, WEIGHTINGS, ThermalNoiseMonitor, thermal_noise_result)
 
 PHYSICS_TYPE_NAME = 'heat'
+THERMO_OPTIC_COUPLING = 'heat_em_thermo_optic'   # coupling.definitions; reads dndT of this physics
 _MODE_PHYSICS_TYPE = 'em_modes'
 _ILLUMINATION_PHYSICS_TYPES = ('em_fdfd_ez', 'em_fdfd_hz')
 
@@ -259,6 +261,39 @@ _MATERIAL_PROPERTIES = (   # isotropic entries before their components (componen
     _material_property('alpha_yy', 'Thermal expansion along y', '1/K',
                        help_text='Overrides alpha for this axis.',
                        tip=_component_tip('Thermal expansion along y', 'Thermal expansion coefficient')),
+)
+
+
+def _capacity_level(vctx, physics_spec, settings_values):
+    return '' if _is_steady(vctx.study_type, _time_mode(vctx, physics_spec, settings_values)) else 'warning'
+
+
+def _thermo_optic_level(vctx, physics_spec, settings_values):
+    """A warning when a thermo-optic coupling reads this physics' temperature."""
+    read = any(coupling.enabled and coupling.type == THERMO_OPTIC_COUPLING and coupling.source == physics_spec.name
+               for coupling in vctx.spec.couplings)
+    return 'warning' if read else ''
+
+
+HEAT_UNSET_VALUES = (
+    UnsetValue('thermal conductivity', ('k_xx', 'k_yy'),
+               'no heat flows there; the cells keep their temperature and drop any heat deposited in them (in '
+               'transient heat, density and heat capacity store it)',
+               'Set k; k = 0 says that no conduction is meant.', arrays_3d=('k_zz',),
+               concerns=lambda vctx, material, properties, poles: not is_gas_or_vacuum(vctx, properties)),
+    UnsetValue('density or heat capacity', ('rho', 'cp'),
+               'no heat is stored there, so the temperature follows its surroundings at once (a conducting region '
+               'without any capacity needs a held temperature or a cooled face)',
+               'Set rho and cp; 0 says that no storage is meant.', covered_by=('fixed_temperature_domain',),
+               level=_capacity_level,   # without conduction: reported for k, or meant
+               concerns=lambda vctx, material, properties, poles: conducts(properties, vctx.parameters, 'k')),
+    UnsetValue('thermo-optic coefficient', ('dndT_xx',),
+               'the refractive index does not change with the temperature there',
+               'Set dndT; dndT = 0 says that no change is meant.', instead=('dndT', 'dndT_yy', 'dndT_zz'),
+               level=_thermo_optic_level,
+               concerns=lambda vctx, material, properties, poles: (
+                   not is_gas_or_vacuum(vctx, properties)
+                   and any(properties.get(name) is not None for name in PERMITTIVITY_PROPERTY_NAMES))),
 )
 
 _RENDER_INFOS = HeatRenderer.field_infos
@@ -974,12 +1009,10 @@ def _heat_physics(spec):
 
 
 def _material_issues(vctx, physics_spec, path):
-    """k / rho / cp / k_xy (xy^2 < xx*yy) checks over the spec materials, reported once (by the first heat physics);
-    rho / cp are checked when any heat physics is transient."""
-    spec = vctx.spec
+    """k_xy (xy^2 < xx*yy) and conductor checks over the spec materials, reported once (by the first heat physics); an
+    unset k, rho or cp: HEAT_UNSET_VALUES."""
     if not reports_model_checks(vctx, physics_spec, PHYSICS_TYPE_NAME):
         return []
-    transient = any(not _is_steady(vctx.study_type, _time_mode(vctx, heat_spec)) for heat_spec in _heat_physics(spec))
     parameters = vctx.parameters
     issues, conducting = [], []
     selected_conductor = False
@@ -993,19 +1026,6 @@ def _material_issues(vctx, physics_spec, path):
         if not material.selection:
             continue
         selected_conductor = selected_conductor or has_conductivity
-        material_path = ('material', material.name)
-        if not has_conductivity:
-            issues.append(Issue('warning', material_path,
-                                f"material '{material.name}' has no thermal conductivity (k unset or 0): heat does "
-                                "not conduct there, and its cells keep their temperature and drop any heat deposited "
-                                "there (unless transient heat with rho and cp set stores it)"))
-        if transient:
-            missing = [name for name in ('rho', 'cp') if name not in properties]
-            if missing:
-                issues.append(Issue('warning', material_path,
-                                    f"material '{material.name}' sets no {' / '.join(missing)}: it has no heat "
-                                    "capacity in transient heat (quasi-static there; a conducting region without "
-                                    "any capacity needs a temperature anchor)"))
         if evaluates_to(properties.get('k_xy'), parameters, lambda k_xy: k_xy != 0.0):
             indefinite = indefinite_cross_term_issue(material.name, properties, parameters, 'k', 0.0)
             if indefinite is not None:
@@ -1016,10 +1036,10 @@ def _material_issues(vctx, physics_spec, path):
     if fraction == 0.0 and not selected_conductor:
         issues.append(Issue('error', path, 'no physical cell has a thermal conductivity: assign a material '
                                            'with k to the heat domain'))
-    elif fraction is not None and fraction < 1.0:
-        issues.append(Issue('warning', path,
-                            f'{100.0 * (1.0 - fraction):.3g}% of the domain has no thermal '
-                            'conductivity (no material with k): heat does not conduct there'))
+    painted = conducting_fraction(vctx, [True] * len(conducting))
+    if fraction and painted < 1.0:   # an unset k is reported with the material's name, a k of 0 is meant
+        issues.append(Issue('warning', path, f'{100.0 * (1.0 - painted):.3g}% of the domain has no material: heat '
+                                             'does not conduct there'))
     return issues
 
 
@@ -2726,6 +2746,7 @@ HEAT_PHYSICS = PhysicsType(
     features=_FEATURES,
     grids=(TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH),   # FEMHeatPhysics / FEMHeatPhysics3D
     material_properties=_MATERIAL_PROPERTIES,
+    unset_values=HEAT_UNSET_VALUES,
     material_schema=THERMAL_SCHEMA,
     state_fields=_STATE_FIELDS,
     output_fields=tuple(HeatRenderer.field_infos.values()),

@@ -13,7 +13,8 @@ from ...model.definition_helpers import (evaluates_to, face_conflicts, plain_num
 from ...model.geometry import expand_entities
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              SolverRole, feature_path)
-from .definition import (FLUID_MATERIAL_PROPERTIES, KE_UPDATE_NUMPY_CALLS, fluid_materials, lattice_flow_method,
+from .definition import (FLUID_MATERIAL_PROPERTIES, FLUID_UNSET_VALUES, KE_UPDATE_NUMPY_CALLS, fluid_materials,
+                         lattice_flow_method,
                          numpy_twin_step)
 from .lattice3d import HOST_CELL_BLOCK, N_DIRECTIONS_3D
 from .renderer import FluidRenderer3D
@@ -1106,6 +1107,7 @@ FLUID_FLOW_3D = PhysicsType(
     settings=_SETTINGS + TURBULENCE_SETTINGS + VISCOSITY_MODEL_SETTINGS + MULTIPHASE_SETTINGS,
     features=FEATURES_3D,
     material_properties=FLUID_MATERIAL_PROPERTIES,
+    unset_values=FLUID_UNSET_VALUES,
     material_schema=dict(FLUID_SCHEMA),
     state_fields=_STATE_FIELDS,
     output_fields=_FIELD_INFOS,

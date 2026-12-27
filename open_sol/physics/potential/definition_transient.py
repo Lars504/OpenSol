@@ -65,6 +65,7 @@ from .definition_contact_layers import (SCALARS_HELP as FILM_SCALARS_HELP, apply
 from .moving_geometry import moving_mesh_target
 from .definition_shells import (SCALARS_HELP as SHELL_SCALARS_HELP, current_shell_feature, current_shell_scalar_names,
                                 enabled_current_shells, with_shell_build_time)
+from .definition_unset import CURRENTS_TRANSIENT_UNSET_VALUES
 from .shells import SHELL_SCALAR_KEYS, SHELL_SCALAR_UNITS
 from .fields_ac import DISPERSION_ARRAYS, OPTIONAL_DISPERSION_SCHEMA
 from .breakdown_time import (TRANSIENT_BREAKDOWN_FEATURE, TRANSIENT_BREAKDOWN_SCALARS_HELP,
@@ -1186,6 +1187,7 @@ ELECTRIC_CURRENTS_TRANSIENT = PhysicsType(
     # pole ODEs), electric_currents' seebeck, plus the ferroelectric hysteresis set (this type only)
     material_properties=(*ELECTRIC_CURRENTS_AC.material_properties, *_SEEBECK_PARAMS, *FERRO_MATERIAL_PROPERTIES,
                          *pyroelectric_params()),
+    unset_values=CURRENTS_TRANSIENT_UNSET_VALUES,
     material_schema=dict(ELECTRIC_CURRENTS_AC.material_schema),
     # dispersion / ferroelectric arrays, when a material sets one; S and the piezoresistive coefficients, allocated
     # by heat_currents_seebeck / solid_currents_piezoresistive (target_material_arrays)

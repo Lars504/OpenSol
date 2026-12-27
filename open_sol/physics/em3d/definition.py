@@ -23,7 +23,7 @@ from ...model.schema import (FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY, PORT_SW
 from ...model.subpixel_geometry import estimated_interface_cells
 from ..em.definition_common import (EM_FAMILY, FLUX_PARAMS, POINT_SOURCE_SIGN, _monitor_wavelengths,
                                     _q_accum_referenced, background_permittivity, boundary_settings_params,
-                                    em_material_params, make_pole, unabsorbing_materials,
+                                    em_material_params, em_unset_values, make_pole, unabsorbing_materials,
                                     make_source_shortest_wavelength, make_validate_physics, object_result,
                                     probe_result_callback, settings_params, single_object, source_slot_docs,
                                     spectral_params, steps_in_time, waveform_params)
@@ -992,6 +992,8 @@ EM_FDTD_3D = PhysicsType(
     settings=_settings(),
     features=_FEATURES,
     material_properties=_FDTD_MATERIAL_PROPERTIES,
+    unset_values=em_unset_values(_FDTD_MATERIAL_PROPERTIES, _SLOT_ARRAYS,
+                                 ('pec_domain', 'design_region', 'shape_region'), time_domain=True),
     material_schema=_MATERIAL_SCHEMA,
     optional_material_schema=_FDTD_OPTIONAL_MATERIAL_SCHEMA,
     state_fields=(*(EMRenderer3D.field_infos[name] for name in ('ex', 'ey', 'ez', 'hx', 'hy', 'hz', 'eps_r')),

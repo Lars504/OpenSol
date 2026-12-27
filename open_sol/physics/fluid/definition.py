@@ -10,14 +10,15 @@ from ...core.model_check import ERROR
 from ...core.monitors import probe_result
 from ...core.solve_method import MethodStep, SolveMethod
 from ...core.time_estimate import HostStream, TimeEstimate, TimeItem, explicit_step_estimate, explicit_step_label
-from ...model.definition_helpers import (HALF_STORAGE_STEPPER_ROLE, evaluates_to, face_conflicts,
+from ...model.definition_helpers import (HALF_STORAGE_STEPPER_ROLE, evaluates_to, face_conflicts, is_gas_or_vacuum,
                                          mirror_feature_issues, optional_material_param, own_mirror_face_conflicts,
                                          plain_number, point_cells, reports_model_checks, resolved_stepper_precision,
                                          selected_material_data, uses_time, validate_points_inside)
 from ...solvers.explicit_kernels import stepper_precision
 from ...model.geometry import expand_entities
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
-                              coupling_writes, feature_path, model_check_level, refusal_issue, solver_backend)
+                              UnsetValue, coupling_writes, feature_path, model_check_level, refusal_issue,
+                              solver_backend)
 from .definition_models import (POROUS_FEATURE_2D, TURBULENCE_SETTINGS_2D, VISCOSITY_MODEL_SETTINGS_2D,
                                 model_arguments, model_issues, model_memory_items, uses_models)
 from .definition_phase import (INITIAL_PHASE_FEATURE, PHASE_FIELD_SETTINGS, phase_arguments, phase_field_issues,
@@ -122,6 +123,18 @@ _MATERIAL_PROPERTIES = (
             'Typical: silica 2200, silicon 2329, water 998.'),
 )
 FLUID_MATERIAL_PROPERTIES = _MATERIAL_PROPERTIES   # shared by the 3D / compressible fluid types (exactly equal Params)
+
+
+def _fluid_without_viscosity(vctx, material, properties, poles):
+    """A gas, or a liquid by its sound speed; anything else without a viscosity is meant as a solid."""
+    return properties.get('youngs_modulus') is None and properties.get('rho') is not None and (
+        is_gas_or_vacuum(vctx, properties) or properties.get('sound_speed') is not None)
+
+
+FLUID_UNSET_VALUES = (UnsetValue(
+    'viscosity', ('viscosity',), 'the flow treats this gas or liquid as a solid obstacle',
+    'Set viscosity (air 1.81e-5, water 1.0e-3 Pa s); viscosity = 0 says that an obstacle is meant.',
+    concerns=_fluid_without_viscosity),)
 
 
 # ---- feature callbacks (worker thread, GPU) ----
@@ -1190,6 +1203,7 @@ LAMINAR_FLOW = PhysicsType(
     settings=_SETTINGS + PHASE_FIELD_SETTINGS + TURBULENCE_SETTINGS_2D + VISCOSITY_MODEL_SETTINGS_2D,
     features=_FEATURES + (INITIAL_PHASE_FEATURE,),
     material_properties=_MATERIAL_PROPERTIES,
+    unset_values=FLUID_UNSET_VALUES,
     material_schema=dict(FLUID_SCHEMA),
     state_fields=_STATE_FIELDS,
     output_fields=_FIELD_INFOS,

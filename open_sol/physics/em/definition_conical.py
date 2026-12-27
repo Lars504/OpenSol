@@ -17,7 +17,7 @@ from .definition_common import (BOTH_GRIDS, CPML_BC_HELP, DEFAULT_WAVELENGTH, EI
                                 all_solved_wavelengths, apply_component_point_source, apply_field_probe,
                                 apply_flux_monitor, apply_pec, apply_resonance_table, boundary_settings_params,
                                 cross_section_modes_below, eigen_backend_kwargs, eigen_only_feature_issues,
-                                em_material_params,
+                                em_material_params, em_unset_values,
                                 fem_resonance_time_estimate, fem_size_issues, first_solved_wavelength,
                                 host_matrix_back_end_issues, make_validate_physics, mesh_kind, missing_source_issues,
                                 mode_line, object_result, physics_counter, raw_settings, resonance_eigenpairs,
@@ -447,6 +447,7 @@ EM_FDFD_CONICAL = PhysicsType(
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
+    unset_values=em_unset_values(_MATERIAL_PROPERTIES, CONICAL_PERMITTIVITY_SLOTS),
     material_schema=EM_MATERIAL_SCHEMAS[CONICAL_MATERIAL_SCHEMA_KEY],
     state_fields=tuple(ConicalRenderer.field_infos[name] for name in ('e_intensity', 'eps_r', 'eps_xx', 'eps_yy',
                                                                        'sigma_e'))

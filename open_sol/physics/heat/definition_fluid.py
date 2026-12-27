@@ -245,6 +245,7 @@ HEAT_FLUID_PHYSICS = PhysicsType(
     features=_FEATURES,
     grids=_GRIDS,
     material_properties=heat._MATERIAL_PROPERTIES,
+    unset_values=heat.HEAT_UNSET_VALUES,
     material_schema=THERMAL_SCHEMA,
     state_fields=heat._STATE_FIELDS,
     output_fields=tuple(HeatRenderer.field_infos.values()),

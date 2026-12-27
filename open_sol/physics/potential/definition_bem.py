@@ -29,6 +29,7 @@ from ...model.schema import (STATIONARY_STUDY, FeatureType, Issue, Param, Physic
 from ...solvers.sparse_direct import scipy_available
 from .definition_matrices import matrix_tables, node_subckt_export, subckt_pin_issues
 from .definition_terminals import MATRIX_CONVENTIONS
+from .definition_unset import ELECTROSTATICS_BEM_UNSET_VALUES
 from .forces_bem import BEM_FORCE_FEATURE, force_memory_items, force_time_items
 from .solver import POTENTIAL_PROPERTY_ARRAYS
 from .solver_bem import (ACA_TOLERANCE, AUTO_DENSE_PANELS, DIELECTRICS, DRIVES, FAST_FIELD_PAIRS, FIELD_INFOS,
@@ -872,6 +873,7 @@ ELECTROSTATICS_BEM = PhysicsType(
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
+    unset_values=ELECTROSTATICS_BEM_UNSET_VALUES,
     optional_material_schema={name: (default, _PERMITTIVITY_NAMES) for name, default in PERMITTIVITY_ARRAYS.items()},
     state_fields=tuple(FIELD_INFOS[name] for name in state_names(2)),
     output_fields=tuple(FIELD_INFOS.values()),

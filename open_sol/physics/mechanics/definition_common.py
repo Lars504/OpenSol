@@ -887,9 +887,8 @@ def materials_setting(vctx, names) -> list:
 def material_issues(vctx, physics_spec, path, type_name, element_name, tensor=False, fluid=False):
     """Stiffness checks over the spec materials, reported by the first physics of type_name: no youngs_modulus (tensor:
     or c11, shear_modulus / bulk_modulus, CIJ_ONLY: or c11; fluid, the mixed formulation: or a viscosity) anywhere
-    (error), poisson_ratio
-    unset (info), above the locking limit (warning naming element_name, e.g. 'bilinear') or above the solids' range
-    (error)."""
+    (error), poisson_ratio above the locking limit (warning naming element_name, e.g. 'bilinear') or above the solids'
+    range (error)."""
     if not reports_model_checks(vctx, physics_spec, type_name):
         return []
     parameters = vctx.parameters
@@ -909,10 +908,7 @@ def material_issues(vctx, physics_spec, path, type_name, element_name, tensor=Fa
         poisson_ratio = plain_value(properties.get('poisson_ratio'), parameters)
         if properties.get('youngs_modulus') is None:
             continue   # c_ij entries only (tensor)
-        if properties.get('poisson_ratio') is None:
-            issues.append(Issue('info', material_path,
-                                f"material '{material.name}' sets youngs_modulus but no poisson_ratio: 0 is used"))
-        elif poisson_ratio is not None and poisson_ratio > POISSON_RATIO_PARAM.soft_max:   # plates .. beams take it
+        if poisson_ratio is not None and poisson_ratio > POISSON_RATIO_PARAM.soft_max:   # plates .. beams take it
             issues.append(Issue('error', material_path,
                                 f"material '{material.name}' has poisson_ratio {poisson_ratio:g} > "
                                 f'{POISSON_RATIO_PARAM.soft_max:g}: a 2D / 3D solid has no stable stiffness there; '

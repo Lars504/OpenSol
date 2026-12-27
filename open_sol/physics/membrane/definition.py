@@ -34,8 +34,8 @@ from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZAT
                                          validate_points_inside)
 from ...model.geometry import expand_entities
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY, DomainRequirements,
-                             FeatureType, Issue, Param, PhysicsType, SolverRole, feature_path, refusal_issue,
-                             resolve_values, solver_backend)
+                             FeatureType, Issue, Param, PhysicsType, SolverRole, UnsetValue, feature_path,
+                             refusal_issue, resolve_values, solver_backend)
 from ...solvers.arpack_shift_invert import (APPLICATIONS_ITEM, CUDSS_FACTORIZATIONS, DEVICE_PENCIL_MIN_ENTRIES,
                                             FACTORISATIONS_ITEM, MIXED_EIGEN_MIN_UNKNOWNS, arnoldi_basis_bytes,
                                             arnoldi_basis_size)
@@ -2644,6 +2644,15 @@ _SCALARS_HELP = ('time_dependent: kinetic_energy 1/2 v^T M v, strain_energy 1/2 
                  'effective_mass w^H M w / max |w|^2 [kg]; NaN where a study does not define a value. 1D models per m '
                  'along y.')
 
+_UNSET_VALUES = (UnsetValue(
+    'loss', ('loss_factor',),
+    'the film is not damped there, so the Q factor and the amplitude at a resonance leave it out',
+    'Set loss_factor (about 1 / Q of the film); 0 says that no loss is meant.',
+    instead=('rayleigh_alpha', 'rayleigh_beta'),
+    level=lambda vctx, physics_spec, settings_values: '' if vctx.study_type == TIME_DEPENDENT_STUDY else 'warning',
+    concerns=lambda vctx, material, properties, poles: evaluates_to(
+        properties.get('areal_density'), vctx.parameters, lambda value: value > 0.0)),)
+
 MEMBRANE = PhysicsType(
     name=MEMBRANE_TYPE_NAME,
     label='Membrane',
@@ -2658,6 +2667,7 @@ MEMBRANE = PhysicsType(
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
+    unset_values=_UNSET_VALUES,
     material_schema=dict(MEMBRANE_SCHEMA),
     optional_material_schema=dict(OPTIONAL_MEMBRANE_SCHEMA),
     state_fields=_STATE_FIELD_INFOS,

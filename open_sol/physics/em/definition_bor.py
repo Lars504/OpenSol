@@ -32,6 +32,7 @@ from .definition_common import (BOTH_GRIDS, BOX_CELLS, DEFAULT_WAVELENGTH, EIGEN
                                 brillouin_drive_time_items, brillouin_scan_solves, focused_beam_power_param,
                                 resolved_solved_wavelengths,
                                 boundary_settings_params, eigen_only_feature_issues, eigen_solved, em_material_params,
+                                em_unset_values,
                                 fem_resonance_time_estimate, fem_size_issues, first_solved_wavelength,
                                 host_matrix_back_end_issues, kept_line_block_factors, make_far_field_result_callback,
                                 make_validate_physics, mesh_kind, missing_source_issues, mode_line, object_result,
@@ -1156,6 +1157,7 @@ EM_FDFD_BOR = PhysicsType(
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
+    unset_values=em_unset_values(_MATERIAL_PROPERTIES, BOR_PERMITTIVITY_SLOTS),
     material_schema=EM_MATERIAL_SCHEMAS[BOR_MATERIAL_SCHEMA_KEY],
     state_fields=tuple(BORRenderer.field_infos[name] for name in ('e_intensity', 'eps_r', 'eps_xx', 'eps_yy',
                                                                    'sigma_e'))

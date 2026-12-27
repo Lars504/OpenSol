@@ -20,6 +20,7 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STA
                              Param, PhysicsType, feature_path)
 from ..mechanics.definition_beam import resonance_table_feature
 from ..mechanics.definition_common import DENSITY_PARAM, LOSS_PROPERTIES
+from ..mechanics.definition_unset import VIBRATION_UNSET_VALUES
 from ..mechanics.material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 from .definition_ac import MAGNETIC_AC_MATERIAL_PROPERTIES
 from .definition_curie import IGNORED_CURIE
@@ -513,6 +514,7 @@ MAGNETOSTRICTIVE_VIBRATION = PhysicsType(
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
+    unset_values=VIBRATION_UNSET_VALUES,
     ignored_material_properties={**IGNORED_MAGNET_LAW_NO_REMANENCE, **IGNORED_CURIE},
     material_schema=dict(MATERIAL_SCHEMA),
     optional_material_schema={name: (0.0, (name,)) for name in (SATURATION_ARRAY, *MAGNETOSTRICTION_ARRAYS)},

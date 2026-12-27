@@ -11,9 +11,9 @@ from ...core.mirror import mirror_faces
 from ...core.model_check import reported_elsewhere
 from ...core.sources import GaussianPulse, RickerWavelet
 from ...core.wavelengths import resolved_wavelengths, wavelength_range
-from ...model.definition_helpers import (dynamic_material_values, eigen_factorization, evaluates_to, merged_materials,
-                                         parkable_material_arrays, plain_number, resolved_stepper_precision,
-                                         study_duration, validate_points_inside)
+from ...model.definition_helpers import (dynamic_material_values, eigen_factorization, evaluates_to, is_gas_or_vacuum,
+                                         merged_materials, parkable_material_arrays, plain_number,
+                                         resolved_stepper_precision, study_duration, validate_points_inside)
 from ...model.definition_quantum import quantum_optical_physics
 from ...model.expressions import (FIELD_COORDINATE_NAMES, ExpressionError, evaluate_scalar,
                                   referenced_names)
@@ -26,8 +26,9 @@ from ...solvers.explicit_kernels import stepper_precision
 # OPTOMECHANICAL_STUDIES (studies eigen- or mode-solving an optical physics for g0) are re-exported to the EM
 # definitions
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, FREQUENCY_RESPONSE_STUDY,
-                             GYRATION_PROPERTY_NAMES, OPTOMECHANICAL_STUDIES, PERMITTIVITY_PROPERTY_NAMES,
-                             TIME_DEPENDENT_STUDY, DomainRequirements, Issue, Param,
+                             GYRATION_PROPERTY_NAMES, MODE_ANALYSIS_STUDY, NONLINEAR_STUDY, OPTOMECHANICAL_STUDIES,
+                             PERMITTIVITY_PROPERTY_NAMES, TIME_DEPENDENT_STUDY, DomainRequirements, Issue, Param,
+                             UnsetValue,
                              array_owner, coupling_reads_absorbed_power, coupling_writes, feature_path, known_physics,
                              output_field_names, permittivity_arrays, refusal_issue, resolve_values,
                              state_field_names)
@@ -286,6 +287,52 @@ def em_material_params(polarization, helps, tips=None):
     return tuple(Param(name, 'float', default, label=label, unit=unit, min=default, field_dependent=True,
                        state_dependent=True, expands_to=arrays, help=helps[name], tip=tips[name])
                  for name, label, unit, default, arrays in rows)
+
+
+# ---- material values left unset (PhysicsType.unset_values) ----
+_LOSS_STUDIES = (EIGENFREQUENCY_STUDY, MODE_ANALYSIS_STUDY, NONLINEAR_STUDY)   # a result is a loss or limited by it
+
+
+def _permittivity_gap(vctx, material, properties, poles):
+    """Whether an unset permittivity is an assumption: not with poles (their eps_inf is the background)."""
+    return not poles
+
+
+def _absorption_level(vctx, physics_spec, settings_values):
+    """A warning where the study gives a Q factor, linewidth or propagation loss, else a note."""
+    counts = (vctx.study_type in _LOSS_STUDIES or physics_spec.type == 'em_modes'
+              or eigen_solved(vctx.spec, physics_spec.name))
+    return 'warning' if counts else 'info'
+
+
+def _absorption_gap(vctx, material, properties, poles):
+    """Whether an unset sigma_e is an assumption: not for a gas or vacuum, a material without permittivity (reported as
+    such), one with a damped pole, or poles the user wrote (their damping is given, 0 included)."""
+    if material.dispersion or is_gas_or_vacuum(vctx, properties):
+        return False
+    if any(evaluates_to(pole.get('gamma'), vctx.parameters, lambda gamma: gamma > 0.0) for pole in poles):
+        return False
+    values = [properties[name] for name in PERMITTIVITY_PROPERTY_NAMES if properties.get(name) is not None]
+    return bool(poles) or any(evaluates_to(value, vctx.parameters, lambda eps: abs(eps - 1.0) > 0.01)
+                              for value in values)
+
+
+def em_unset_values(material_properties, slots, covered_by=('pec_domain',), time_domain=False) -> tuple:
+    """UnsetValues (permittivity, absorption) of an EM type with these material Params and permittivity slots;
+    covered_by: its feature types that replace the material; time_domain: a time-stepping type, where a small sigma_e
+    needs more than single precision (_faint_loss_issues), so the remedy says so."""
+    small = (' A very small sigma_e is lost in single-precision time stepping: it needs double precision, where the '
+             'type has it, or a frequency-domain type.' if time_domain else '')
+    return (
+        UnsetValue('permittivity', permittivity_arrays(material_properties),
+                   'the field sees vacuum there (relative permittivity 1)',
+                   'Set eps_r or a dispersion model; eps_r = 1 says that vacuum is meant.',
+                   covered_by=covered_by, slots=tuple(slots), concerns=_permittivity_gap),
+        UnsetValue('absorption', ('sigma_e',),
+                   'the linear absorption is 0 there, so a Q factor, linewidth, propagation loss or absorbed power '
+                   'leaves it out',
+                   'Set sigma_e or a dispersion model with damping; sigma_e = 0 says that no loss is meant.' + small,
+                   instead=('sigma_m',), covered_by=covered_by, level=_absorption_level, concerns=_absorption_gap))
 
 
 # ---- feature parameters ----

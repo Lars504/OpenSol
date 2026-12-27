@@ -22,9 +22,11 @@ from .expressions import (FIELD_COORDINATE_NAMES, TIME_NAMES, Expression, Expres
                           referenced_names)
 from .geometry import (bounding_box, domain_object_rasterizer, domain_size_z, expand_entities, perimeter_weights,
                        point_z, preview_pixel_centers)
-from .schema import (EIGENFREQUENCY_STUDY, FREE_MESH_KINDS, FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY, Issue,
-                     Param, feature_path, known_physics, model_check_level, refusal_issue, resolve_values,
-                     solver_backend, state_field_names)
+from .schema import (EIGENFREQUENCY_STUDY, FREE_MESH_KINDS, FREQUENCY_RESPONSE_STUDY, PERMITTIVITY_PROPERTY_NAMES,
+                     TIME_DEPENDENT_STUDY, Issue, Param, feature_path, known_physics, model_check_level, refusal_issue,
+                     resolve_values, solver_backend, state_field_names)
+
+GAS_DENSITY = 20.0   # kg/m^3: a material up to it counts as a gas (is_gas_or_vacuum)
 
 
 def evaluates_to(value, parameters, predicate):
@@ -1567,6 +1569,19 @@ def merged_materials(vctx) -> list:
         kept = (vctx.spec.materials, spec_merged_materials(vctx.spec))
         vctx._merged_materials = kept   # a plain attribute of this context (not a dataclass field)
     return kept[1]
+
+
+def is_gas_or_vacuum(vctx, properties) -> bool:
+    """True for merged properties of a gas or of empty space: a density up to GAS_DENSITY, or without one a permittivity
+    set to 1 (within 1 %) and no stiffness. A material that says neither counts as a solid or liquid."""
+    density = plain_number(properties.get('rho'), vctx.parameters)
+    if properties.get('rho') is not None:
+        return density is not None and density <= GAS_DENSITY
+    if properties.get('youngs_modulus') is not None:
+        return False
+    values = [plain_number(properties[name], vctx.parameters) for name in (*PERMITTIVITY_PROPERTY_NAMES, 'eps_dc')
+              if properties.get(name) is not None]
+    return bool(values) and all(value is not None and abs(value - 1.0) <= 0.01 for value in values)
 
 
 def possible_material_names(spec, predicate) -> list:

@@ -933,6 +933,10 @@ _MATERIAL_NOTES = (
     'contains all is a background material: it fills only the cells no other material covers, wherever it sits in '
     'the list (of several, the later wins). Cells under no material keep the type defaults: vacuum for EM, k = 0 '
     'for heat, sigma_dc = 0 for electric_currents, eps_dc = 1 for electrostatics.',
+    'A value a physics reads and neither the material, its library entry nor a feature sets is reported by validation '
+    'where its default changes the result: a permittivity that counts as vacuum, a missing absorption, loss, '
+    'conductivity, stiffness .. (one message per physics and value, naming the materials). An explicit value, 0 '
+    'included, says that it is meant and ends the message.',
     'Only the properties of the physics types present, and only those the merged material sets, are written. A '
     'table property (e.g. magnetostatics bh_curve) is one constant table per material region, written to no array.',
     'A library material may carry tabulated curves ("tables": kind -> axes, units, interpolation, extrapolation, '

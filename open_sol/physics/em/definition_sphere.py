@@ -18,7 +18,8 @@ from ...solvers.arpack_shift_invert import APPLICATIONS_PER_BASIS_GUESS, arnoldi
 from .definition_common import (EIGENFREQUENCY_STUDY, EM_FAMILY, FREQUENCY_DOMAIN_STUDY, DEFAULT_WAVELENGTH,
                                 _complex_index, _em_physics_types, _material_issues, _permittivity_writer_issues,
                                 all_solved_wavelengths, apply_field_probe, apply_pec, apply_resonance_table,
-                                eigen_only_feature_issues, eigen_solved, em_material_params, first_solved_wavelength,
+                                eigen_only_feature_issues, eigen_solved, em_material_params, em_unset_values,
+                                first_solved_wavelength,
                                 host_matrix_back_end_issues, missing_source_issues, object_result,
                                 other_em_physics_labels, physics_counter, resonance_eigenpairs,
                                 resonance_table_study_issues, scipy_issues, shortest_solved_wavelength, single_object,
@@ -878,6 +879,7 @@ EM_FDFD_SPHERE = PhysicsType(
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
+    unset_values=em_unset_values(_MATERIAL_PROPERTIES, SPHERE_PERMITTIVITY_SLOTS),
     material_schema=EM_MATERIAL_SCHEMAS[SPHERE_MATERIAL_SCHEMA_KEY],
     state_fields=tuple(SphereRenderer.field_infos[name] for name in ('e_intensity', 'eps_r', 'sigma_e'))
     + (replace(SphereRenderer.field_infos['absorbed_power'], name='q_abs'),),

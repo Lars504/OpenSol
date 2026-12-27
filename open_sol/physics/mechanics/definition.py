@@ -93,6 +93,7 @@ from .definition_methods import (CONSISTENT_MASS_ITEM, DRIVE_COLUMNS_ITEM, FULL_
                                  response_method, static_method, unpriced, with_method)
 from .definition_frequency_response import (ADMITTANCE_FEATURE, FREQUENCY_RESPONSE_STUDY, anisotropy_issues,
                                             frequency_response_host_items, frequency_response_issues)
+from .definition_unset import solid_unset_values
 from .definition_viscoelastic import (VISCOELASTIC_WORK, scaled_fill, split_viscoelastic_items, viscoelastic_counts,
                                       viscoelastic_issues, viscoelastic_memory_items, viscoelastic_time_items)
 from .fields import (AZIMUTHAL_IMAG_FIELDS, DESIGN_FIELD_INFO, ENERGY_DENSITY_FIELDS, HARMONIC_IMAG_FIELDS,
@@ -2800,6 +2801,7 @@ SOLID_MECHANICS = PhysicsType(
     material_properties=(MATERIAL_PROPERTIES + (DENSITY_PARAM, PHOTOELASTIC_P44_PARAM) + PIEZO_MATERIAL_PROPERTIES
                          + STIFFNESS_TENSOR_PROPERTIES + LOSS_PROPERTIES + VISCOELASTIC_PROPERTIES
                          + INITIAL_STRESS_PROPERTIES + TED_MATERIAL_PROPERTIES + PYROELECTRIC_PROPERTIES),
+    unset_values=solid_unset_values(_FEATURES),
     material_schema={**MECHANICAL_SCHEMA, **DENSITY_SCHEMA, **SHEAR_PHOTOELASTIC_SCHEMA},
     optional_material_schema={**OPTIONAL_PIEZO_SCHEMA, **OPTIONAL_STIFFNESS_SCHEMA, **OPTIONAL_LOSS_SCHEMA,
                               **OPTIONAL_VISCOELASTIC_SCHEMA, **OPTIONAL_PRESTRESS_SCHEMA, **OPTIONAL_TED_SCHEMA,

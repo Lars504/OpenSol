@@ -94,6 +94,11 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
 - Model-wide material checks run once: `definition_helpers.reports_model_checks` (EM: the first physics of family 'em').
 - A property that a present type drops, though it changes the physics, is declared in
   `PhysicsType.ignored_material_properties`; a type makes no such check of its own (`check_materials` is the one place).
+- The opposite, a property a type reads that nothing sets, is a `schema.UnsetValue` in `PhysicsType.unset_values`
+  (`unset_values` module; one message per physics and entry, materials grouped). Declare one only where the default is
+  an assumption that changes the result (loss: warning where the study's numbers contain it, else info); a property
+  without an entry is silent. An explicit 0 counts as set: never test the value for "set". Errors for values the type
+  cannot run without stay in the type's validate.
 - Messages name the offending value (`short_repr`) and the valid alternatives.
 - Checks see the base parameter values only. `_check_sweep` repeats parameters, geometry, domain size, mesh and memory
   estimates per sweep value, nothing else.
