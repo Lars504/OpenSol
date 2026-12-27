@@ -731,6 +731,8 @@ Masks and paint order:
 - The steps of a solver job are worded once, in `solvers.solve_steps`: an estimator puts them between its own.
 - A wrapper that adds items of a study to a base estimate keeps the base's method: replace it by `with_methods` when
   the study runs another solve.
+- A later step that repeats a solve in the memory of an earlier one names those items in `MethodStep.again`, else the
+  memory shown for it is too low.
 - Every item of the physics belongs to a step ("in no step of the list" means an incomplete list); memory of a feature
   is listed apart.
 - What the build already computes for the solve goes in `SolveMethod.set_up`. A type without a method shows plain item

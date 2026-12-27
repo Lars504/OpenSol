@@ -407,7 +407,7 @@ _FEATURE_POINT = 3                # of _K_FRACTIONS: k_fraction 0.3, inside the 
 _FEATURE_TOLERANCE = 1e-6
 
 
-def _bands_feature_spec():
+def bands_feature_spec():
     """fdfd_band_diagram without its sweep, at _K_FRACTIONS[_FEATURE_POINT], with bloch_bands and its plot."""
     spec = fdfd_band_diagram_spec()
     spec.study.sweep = None
@@ -538,6 +538,6 @@ BLOCH_SELFTEST_CASES = (
                     f"study's own resonance_table: relative frequency difference within {_FEATURE_TOLERANCE:g} "
                     '(lossless, residual 1e-4: the frequency error is of second order in it). Also the Bloch vectors '
                     'of the path, the curves equal to the table, no warnings.',
-        specs=lambda: {'cell': _bands_feature_spec()},
+        specs=lambda: {'cell': bands_feature_spec()},
         check=_check_bands_feature),
 )

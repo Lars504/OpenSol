@@ -586,9 +586,10 @@ def _method_steps_html(flow, step, method) -> str:
         for held in flow_step.creates:
             until = 'the end' if held.last >= last else f'step {held.last + 1}'
             early = f', allocated before step {held.first + 1}' if held.first < index else ''
+            again = ''.join(f', again in step {number + 1}' for number in held.again)
             created.append(f'{html.escape(held.entry.label)} <b>{format_bytes(held.entry.bytes)}</b><br>'
                            f'<span class="small">{html.escape(_held_where(flow, held.entry))}, held to '
-                           f'{until}{early}</span>')
+                           f'{until}{again}{early}</span>')
         work = []
         for _box, entry in flow_step.time:
             count = entry.count if entry.repeats else entry.item.counts()[1]
@@ -626,7 +627,7 @@ def _method_grid_html(flow, method) -> str:
     for held in sorted(method.objects, key=lambda held: -held.entry.bytes):
         column = 2 if held.entry.group == 'host' else 1 if held.entry.group.startswith('external') else 0
         fill = GRID_COLORS[2 if cpu else column]
-        cells = ''.join(f'<td class="grid" bgcolor="{fill}"></td>' if held.first <= index <= held.last
+        cells = ''.join(f'<td class="grid" bgcolor="{fill}"></td>' if held.held_in(index)
                         else '<td class="grid"></td>' for index in range(count))
         since = ', held from the build' if held.first < 0 else ''
         rows.append(f'<tr><td>{html.escape(held.entry.label)}<br><span class="small">'

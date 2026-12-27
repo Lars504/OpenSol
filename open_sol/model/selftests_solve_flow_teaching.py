@@ -271,6 +271,25 @@ def _example_checks(add, stage_names):
             continue
         _flow_errors(errors, name, flow, stage_names)
     errors.record(add, 'example_flows', examples=len(examples))
+    _band_diagram_checks(add, stage_names, registry)
+
+
+def _band_diagram_checks(add, stage_names, registry):
+    """The flow of a bloch_bands model (no example has the feature): as an example's, with the stage 'Band diagram' at
+    its boxes and every estimate item of the physics in a step of its solve method."""
+    from ..app_state.document import ModelDocument
+    from ..app_state.flow_story import running_boxes
+    from ..app_state.flow_view import document_flow
+    from ..physics.em.selftests_bloch import bands_feature_spec
+    errors, name = _Errors(), 'bloch_bands'
+    flow = document_flow(ModelDocument(registry, bands_feature_spec()))
+    _flow_errors(errors, name, flow, stage_names)
+    if not running_boxes(flow, 'study', 'Band diagram')[0]:
+        errors.at(f"{name} · running stage 'Band diagram'", 'no box at work')
+    for method in flow.methods:
+        for _box, entry in method.stepless_memory + method.unclaimed_time:
+            errors.at(f'{name} · {method.physics}', f"'{entry.label}' is in no step of the solve method")
+    errors.record(add, 'band_diagram_flow')
 
 
 # ---- progress stages ------------------------------------------------------------------------------------------------
@@ -328,7 +347,8 @@ SOLVE_FLOW_TEACHING_SELFTEST_CASES = (
                     'reference, text >= 10, well-formed); one example per kind of model (physics, solver settings, '
                     'study, mesh kind) builds its solve flow and every equation, symbol and diagram of its boxes, '
                     'governing equations and solve-method steps renders, with its reading path, box details and the '
-                    'running boxes of each progress stage it runs; every progress stage of the study modules maps to '
+                    'running boxes of each progress stage it runs; so does a bloch_bands model, whose estimate items '
+                    'all belong to a step of its solve; every progress stage of the study modules maps to '
                     'a solve flow stage. A failure names example, physics, step and field. error = number of failed '
                     'sub-checks, tolerance 0.',
         specs=no_runs,

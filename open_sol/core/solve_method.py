@@ -138,6 +138,12 @@ TERMS = {
                           'mix that meets the tolerance replaces a full solve.',
                           r'\mathbf{u} \approx V \mathbf{y}, \qquad \mathbf{y} \text{ makes } | A V \mathbf{y} - '
                           r'\mathbf{b} | \text{ smallest}'),
+    'bloch_mode_expansion': Term('Reduced Bloch mode expansion',
+                                 'Once their Bloch phase is taken out, the modes of a periodic structure change slowly '
+                                 'with the wave vector k. So the modes u found at a few wave vectors k_i, each moved '
+                                 'by its phase, are mixed (weights y) into the modes at any k between them.',
+                                 r'\mathbf{u}(\mathbf{k}) \approx \sum_{i,n} y_{i,n} \, e^{-j (\mathbf{k} - '
+                                 r'\mathbf{k}_{i}) \cdot \mathbf{r}} \, \mathbf{u}_{i,n}'),
     'adjoint': Term('Adjoint method',
                     'One extra solve, with the transposed matrix, gives how the result changes with the material of '
                     'every cell at once, instead of one solve per cell.',
@@ -415,7 +421,8 @@ class MethodStep:
     are explained by terms), the solver job doing it (role; '' = the physics itself), the TERMS keys of the names it
     uses, the memory items it creates (HeldObject, or a bare label held beyond the last step) and the labels of the
     run-time items that price its work (as the recipe names them, without prefixes; also_work: those the recipe
-    prices only in some runs, e.g. a transfer of the gpu backend, so a missing one is no fault)."""
+    prices only in some runs, e.g. a transfer of the gpu backend, so a missing one is no fault). again: labels of
+    items of earlier steps, freed since, whose memory this step takes once more (a repeated solve)."""
     key: str
     title: str
     text: str
@@ -424,6 +431,7 @@ class MethodStep:
     creates: tuple = ()
     work: tuple = ()
     also_work: tuple = ()
+    again: tuple = ()
     equation: str = ''       # teaching fields: the module docstring
     symbols: tuple = ()
     diagram: str = ''
@@ -433,6 +441,7 @@ class MethodStep:
         object.__setattr__(self, 'symbols', _symbol_pairs(self.symbols, f"method step '{self.key}'"))
         object.__setattr__(self, 'work', tuple(str(label) for label in self.work))
         object.__setattr__(self, 'also_work', tuple(str(label) for label in self.also_work))
+        object.__setattr__(self, 'again', tuple(str(label) for label in self.again))
         object.__setattr__(self, 'creates', tuple(held if isinstance(held, HeldObject) else HeldObject(str(held))
                                                   for held in self.creates))
         unknown = [name for name in self.terms if name not in TERMS]
@@ -463,6 +472,10 @@ class SolveMethod:
             raise ValueError(f'solve method: duplicate step keys in {keys}')
         seen = set()
         for index, step in enumerate(self.steps):
+            unknown = [label for label in step.again if label not in seen]
+            if unknown:
+                raise ValueError(f"solve method: step '{step.key}' takes the memory of {', '.join(map(repr, unknown))} "
+                                 'again, which no earlier step creates')
             for held in step.creates:
                 if held.label in seen:
                     raise ValueError(f"solve method: memory item '{held.label}' is created by two steps")
@@ -486,5 +499,6 @@ class SolveMethod:
         """Copy without the created items whose label is not in `labels` (zero-byte items an estimate drops)."""
         labels = set(labels)
         return replace(self, steps=tuple(replace(step, creates=tuple(held for held in step.creates
-                                                                     if held.label in labels))
+                                                                     if held.label in labels),
+                                                 again=tuple(label for label in step.again if label in labels))
                                          for step in self.steps))

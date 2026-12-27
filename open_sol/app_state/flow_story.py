@@ -18,6 +18,7 @@ import re
 from ..core.gpu_memory import format_bytes
 from ..core.solve_method import TERMS
 from ..core.time_estimate import format_seconds
+from ..model.solve_flow import bytes_at_once
 from . import flow_diagrams
 from .flow_view import build_steps, totals_html
 from .math_markup import tex_to_mathml
@@ -38,6 +39,7 @@ PROGRESS_STAGES = {
     'Pull-in curve': 'Pull-in curve',
     'Load path': 'Load path',
     'Nonlinear mode coefficients': 'Nonlinear mode coefficients',
+    'Band diagram': 'Band diagram',
     'Frequency solves': 'Frequency loop',
     'Resonance for the window': 'Resonance for the window',
     'Optical drives': 'Optical drives',
@@ -244,21 +246,22 @@ def method_cost_rows(flow, method, index, first_of_box) -> list:
     card_word, host_word = _memory_words(flow)
     flow_step = method.steps[index]
     arrays, factors, host = method.held_bytes(index)
-    created = sum(held.entry.bytes for held in flow_step.creates)
+    created = bytes_at_once(held.entry for held in flow_step.creates)
     peak = index == method.peak_step() and len(method.steps) > 1 and (arrays + factors + host) > 0
     rows = []
     if flow.backend == 'cpu':
         total = arrays + factors + host
         if total:
             rows.append(('mem', card_word, f'<b>{format_bytes(total)}</b> held during this step'
-                         + (f' <span class="part">(+{format_bytes(created)} created here)</span>' if created else '')
+                         + (f' <span class="part">(+{format_bytes(sum(created))} created here)</span>'
+                            if any(created) else '')
                          + (_PEAK_BADGE if peak else '')))
     else:
         if arrays or factors:
             value = f'<b>{format_bytes(arrays + factors)}</b> held during this step'
             if factors:
                 value += f' <span class="part">({format_bytes(factors)} of it factors)</span>'
-            card_created = sum(held.entry.bytes for held in flow_step.creates if held.entry.group != 'host')
+            card_created = created[0] + created[1]
             if card_created:
                 value += f' <span class="part">+{format_bytes(card_created)} created here</span>'
             if peak:
