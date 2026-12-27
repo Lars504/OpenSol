@@ -21,6 +21,7 @@ from .laws import CIRCULATION_QUANTUM
 
 CORE_POINTS = np.array([[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]]) * math.sqrt(0.5)       # x r_c
 MATCH_WEIGHT = 0.6             # share of the energy of a mode with flow in the pair at rest it is matched to
+OWN_WAVE = 1e-6                # share of a wave at rest outside a pair, below: it belongs to the pair
 REAL_MODE = 1e-6               # imaginary part of a mode at rest, relative: above, the fields above are not enough
 
 
@@ -70,6 +71,20 @@ class SplittingResponse:
             waves = [(self.phi @ column, self.eta @ column) for column in basis.T]
             self._maps[number] = sense * CIRCULATION_QUANTUM / math.pi * self._field(*waves)
         return self._maps[number]
+
+    def neighbours(self, number, reach) -> list:
+        """[(distance [rad/s], (2, n_dofs) coupling [rad/s] of both waves of a pair at rest to the other one by a
+        quantum at each place)] of the waves at rest within `reach` [rad/s] of it."""
+        basis = next(basis for own, basis, _ in self.pairs if own == number)
+        middle, found = 0.5 * float((basis ** 2).sum(axis=1) @ self.omega), []
+        for other in np.flatnonzero(np.abs(self.omega - middle) < reach):
+            rest = -basis @ basis[other]                       # that wave without the part in the pair
+            rest[other] += 1.0
+            if rest @ rest > OWN_WAVE:
+                wave = self.phi @ rest, self.eta @ rest
+                found.append((abs(float(self.omega[other] - middle)), CIRCULATION_QUANTUM * np.stack(
+                    [self._field((self.phi @ column, self.eta @ column), wave) for column in basis.T])))
+        return found
 
     def matrices(self, positions, quanta, hole_quanta) -> np.ndarray:
         """(t, k, k) H_ab [rad/s] of the flow alone, vortices at positions (t, n, 2) [m] (NaN: not there) with quanta

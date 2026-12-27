@@ -549,7 +549,7 @@ RESONANCE_COLUMNS = (('resonance_number', '1'), ('frequency', 'Hz'), ('frequency
 # and its largest displacement / the motion the masses are for
 SOLID_COLUMNS = (('solid_share', '1'), ('solid_mode', '1'), ('shift_from_solid', 'Hz'), ('solid_displacement', '1'))
 CORNER_COLUMNS = (('corner_share', '1'),)   # only with corner_helium: energy of the helium in inner corners / total
-# behind all others: crests.py, not in 1D; and with a vortex_splitting feature the row of the wave there
+# behind all others: crests.py, not in 1D; and with vortex_splitting or vortex_count the row of the wave there
 CREST_COLUMNS = (('crests_around', '1'), ('crest_share', '1'), ('node_circles', '1'))
 PAIR_COLUMNS = (('resonance_at_rest', '1'), ('running_sense', '1'), ('solved_splitting', 'Hz'))
 CREST_TEXT = ('crests_around: number of crests around the centre of each film part (azimuthal order), measured from the '
@@ -783,7 +783,7 @@ RESULT_FEATURES = (
                             'there). With corner_helium also '
                             'corner_share (energy of the helium in inner corners / total). '
                             f'{CREST_TEXT}node_circles: circles on which the wave stands still, on one round flat film '
-                            '(else nan). With a vortex_splitting feature also resonance_at_rest (its row there), '
+                            '(else nan). With vortex_splitting or vortex_count also resonance_at_rest (its row there), '
                             'running_sense (1: the counter-clockwise wave of the pair, -1: the clockwise one) and '
                             'solved_splitting [Hz] of the pair; nan: no row there.',
                 apply=_apply_resonance_table, result=_resonance_table_result, validate=_validate_eigen_result,

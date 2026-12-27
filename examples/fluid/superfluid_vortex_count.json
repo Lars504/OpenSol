@@ -1,0 +1,44 @@
+{
+  "title": "How many vortices are in a helium film? (superfluid_film, vortex_count)",
+  "description": "A laser pulse leaves an unknown number of vortices in a superfluid helium film. Each vortex pulls the two lines of every wave a little apart. From these distances the feature `vortex_count` tells how many there are, and how sure that is.\n\n### Model\n- A film of 10 nm on a silica disk of radius `R_disk` = 10 um, seen from above. No vortex is drawn: the model only supplies what one vortex does to each wave.\n- `count` holds five typed splittings, each with an error of `s_line` = 1 Hz. They stand for a measurement; they were computed for five vortices at random places, all turning the same way, with 1 Hz of random noise added.\n\n### Result (Curves & tables tab, `count`)\n- Net number 4.4 +- 0.8: probably 4 or 5, perhaps 3 or 6. The number that was put in is 5.\n- `signal`: mean splitting by one vortex, 50.5 Hz per crest around the disk, whatever the frequency of the wave. `signal_spread`: how much that depends on the place of the vortex, 34 to 95 Hz. The places are unknown, and this makes nearly all of the error, not the noise of the lines.\n- `error_alone`: one wave alone would give an error of 1.0 to 3.3. `weight`: how much each wave counts in the best combination; a negative weight corrects for the places that another wave sees too strongly.\n\n### Try\n- Type 15 for `total_number`: if there may be 10 of one sense and 5 of the other, the lines look much the same, but the error grows to 1.5.\n- Clear `measured_splittings`: the table becomes a plan that tells which waves to measure.\n- Swap the splittings of the first two waves: the warning says that they do not fit together.\n\n### Notes\n- The two lines of a wave do not tell which one is which, so the sense of the vortices stays unknown. Vortices of opposite sense cancel: only the difference of their numbers is seen.",
+  "version": 2,
+  "parameters": [
+    {"name": "R_disk", "expression": "10*um", "description": "radius of the disk [m]"},
+    {"name": "s_line", "expression": 1.0, "description": "standard error of a measured splitting [Hz]"},
+    {"name": "W_box", "expression": "2.2*R_disk", "description": "side of the drawing [m]"}
+  ],
+  "domain": {"size_x": "W_box", "size_y": "W_box"},
+  "geometry": [
+    {"name": "disk", "kind": "circle", "params": {"cx": "W_box/2", "cy": "W_box/2", "r": "R_disk"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "silica", "library": "silica", "properties": {}, "dispersion": null, "selection": ["disk"]}
+  ],
+  "physics": [
+    {
+      "name": "film",
+      "type": "superfluid_film",
+      "settings": {"helium_properties": "typed", "helium_density": 145.12, "helium_surface_tension": 3.471e-4,
+                   "superfluid_fraction": 1.0, "gravity": 0.0, "mean_thickness": "10*nm"},
+      "features": [
+        {"name": "coating", "type": "film", "selection": ["disk"], "params": {"alpha_vdw": 2.6e-24}, "enabled": true},
+        {"name": "count", "type": "vortex_count", "selection": [], "params": {
+          "measured_splittings": [[1, 223.2, "s_line"], [3, 470.3, "s_line"], [6, 719.2, "s_line"],
+                                  [8, 942.0, "s_line"], [10, 104.6, "s_line"]]}, "enabled": true},
+        {"name": "modes", "type": "resonance_table", "selection": [], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "R_disk/12"}],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "eigenfrequency", "settings": {"n_resonances": 11},
+            "stored_fields": ["film.film_eta_re", "film.vortex_signal"]},
+  "derived_values": [
+    {"name": "number", "expression": "film_net_number", "selection": [], "operation": "expression"},
+    {"name": "number_error", "expression": "film_net_number_error", "selection": [], "operation": "expression"}
+  ],
+  "analytic_curves": []
+}

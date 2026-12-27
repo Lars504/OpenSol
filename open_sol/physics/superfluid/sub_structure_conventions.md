@@ -129,6 +129,11 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Pairs of the splitting table on a plane come from the coupling of a rigid turn, never from frequencies alone: high
   orders crowd. Its rows count the modes at rest; the numbers of the waves with flow, which every other table uses,
   are `solved_pairs`.
+- `vortex_splitting` and `vortex_count` share one `solver.splitting_record` (`_apply_splitting`): a condition on the first
+  asks for `SPLITTING_FEATURES`.
+- Counting vortices (`vortex_count`): their places are unknown but the same for all waves, and scatter grows with the
+  vortices of both senses. Never average waves with independent errors, nor give a sign to a splitting that was typed
+  without one.
 - Outlines: vortices alone carry nothing around the axis at a pole (an end of the film on the axis). What a pole carries
   is a vortex there, a `persistent_current` (`RingFlow`).
 - Single vortices on outlines (`vortices_outline`) are two things at once: for the waves a ring in `RingFlow` (their mean
@@ -294,6 +299,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
   pairs that appear inside the film, creep by heat, damping of waves by held vortices (`shaking_loss` reports it),
   sound of a moving vortex (`capture_loss` stands for it at a site), a generator of random sites, the 1 / r^2 tail of
   a thick disk smaller than the mesh.
+- `vortex_count`: outlines and 3D films, vortices whose places depend on each other (pairs born together), quanta around
+  holes as further unknowns.
 - Finite heights: order m >= 1 in time (use the planar type), odd symmetry at a `held_edge` (it acts as a reservoir),
   shifts between two waves (cross-Kerr) or with damping or flow, a dry spot that opens and closes, moving contact
   lines.

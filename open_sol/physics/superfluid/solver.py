@@ -240,7 +240,8 @@ class SuperfluidFilmBase(PhysicsSolver):
         self.wave_searches = 1                 # mode searches of one eigen solve: a feature that adds some counts them
         self.search_report, self._eigen_progress = None, None      # modes.SearchReport while somebody listens
         self.solved_crests = None              # crests.resonance_crests: (eigen solve, Crests)
-        self.splitting_record = None           # of a vortex_splitting feature, for resonance_table
+        self.splitting_record = None           # of vortex_splitting and vortex_count features, for resonance_table
+        self.vortex_count = None               # vortex_count.VortexCount of a vortex_count feature
         self.time_stepper = None
         self.damping_rates = {}                # linear_damping feature -> rate [1/s], also a term of the linear film
         self.time_participants = {}            # name -> object that moves with the film (module header)
@@ -451,6 +452,8 @@ class SuperfluidFilmBase(PhysicsSolver):
         values.update(self.helium_amounts)
         if self.vortex_traps is not None:
             values['trap_depth'] = self.vortex_traps.deepest
+        if self.vortex_count is not None:
+            values.update(self.vortex_count.scalars())
         if self.time_stepper is not None:
             values.update(self.time_stepper.scalars(self))
         return values
@@ -1507,7 +1510,7 @@ class SuperfluidFilmBase(PhysicsSolver):
             return np.zeros(self.static_space.n_dofs) if traps is None else traps.energy_map()
         if self.shown is None:
             return np.zeros(self.static_space.n_dofs)
-        if component == 'vortex_signal':                  # 0 without a vortex_splitting or a partner of this wave
+        if component == 'vortex_signal':                  # 0 without a splitting_record or a partner of this wave
             pair = None if self.splitting_record is None else self.splitting_record.pairs.get(self.shown.resonance)
             response = None if pair is None or self.vortices is None else self.vortices.response
             return np.zeros(self.static_space.n_dofs) if response is None else response.pair_map(pair[0])
