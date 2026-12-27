@@ -1923,7 +1923,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_vortices_3d.py`: The vortex features of the 3D superfluid film type: vortices and persistent currents on the surface of a solid, their tables and the splitting of the waves that run with and against the flow.
 - `definition_vortices_outline.py`: The features for single vortices on the film of a round body (axisymmetric film type): vortex, vortex_motion, trap_table and vortex_energy_curve.
 - `driven_wall.py`: DrivenWall: a vibrating solid and the superfluid film on it, driven together at one frequency after another (a frequency_response study with the coupling solid_superfluid_motion), and ResponseTensor: how far the body moves along one ...
-- `evaporation.py`: Steady evaporation of a superfluid film that a warm solid heats: the heat the film takes from the solid at every place as a law q(T) for a heat physics (heat.surface_law), the mass that evaporates, and the superflow that brings it back
+- `evaporation.py`: Steady evaporation of a superfluid film that a warm solid heats: the heat the film takes from the solid at every place as a law q(T) for a heat physics (heat.surface_law), the mass that evaporates, and the superflow that brings it back; ...
 - `filling.py`: Helium that fills holes, slots and gaps: when an open hole fills and a filled one empties (closed forms), the filled volumes of a model with their free surfaces ("mouths"), the check that these lie flush in the coated faces, and the walls ...
 - `film_view.py`: The picture of a solved film: core.film_scene.FilmScene of any film solver (strip, plane, outline, faces of a 3D solid) with its thickness, waves, stored states of a run in time, flow, vortices, helium in corners and holes, and the solid
 - `helium_cell.py`: A closed cell with a given amount of helium-4: doses of gas from a known volume at room temperature shared between the films on all walls, the gas and a pool at the bottom; plain formulas for the chemical potential of the film on a sample
@@ -1992,7 +1992,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `vortices_surface.py`: SurfaceVortices: the vortices and persistent currents of a superfluid film on a 3D solid: where they sit, their flow (vortex_flow_surface) and what it does to the waves (vortices.FilmVortices)
 - `wall_flow.py`: wall_flow: what a steady flow of the film (vortices, persistent currents) adds to the joint waves of film and vibrating wall: matrices for linear.LinearFilm.add_background_flow, on outlines and surfaces
 - `wall_motion.py`: WallMotion: the vibrations of the solid that carries a superfluid film, as terms of the film's linear system (the moving wall of linear.LinearFilm.add_wall_motion), from the modes a mechanics solver found
-- `warming.py`: FilmWarming, a typed temperature of the superfluid film in a run in time (heat_signal): the thermomechanical potential -int s dT that drives the film, and what the typed temperature leaves out (evaporation, the lower superfluid fraction)
+- `warming.py`: FilmWarming, a typed temperature of the superfluid film in a run in time (heat_signal): the thermomechanical potential -int s dT that drives the film, and what such a run leaves out (the lower superfluid fraction; evaporation without its ...
 
 ## open_sol/plane_wave/
 
