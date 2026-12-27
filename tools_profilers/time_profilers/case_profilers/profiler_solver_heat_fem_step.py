@@ -8,14 +8,15 @@ step) and with a double pcg (tolerance 1e-10):
   'tetrahedra_P1' (~3.0e4 unknowns, 1.6e5 elements)    --large ~4.9e5
   'tetrahedra_P2' (~3.0e4 unknowns, 2.0e4 elements)    --large ~4.9e5
 Parts: device step, its binding and transfers, the host solve and load assembly, linear solver, factorisation,
-publish, probes. Estimated (not measured) below a minute; --large several minutes (the tetrahedra cuDSS factors take
-GBs). --previous: the same runs on the host-vector step (own output folder), the whole-run comparison.
+publish, probes. --warmup runs coarse meshes first. Estimated (not measured) below a minute; --large several minutes (the
+tetrahedra cuDSS factors take GBs). --previous: the same runs on the host-vector step (own output folder), the whole-run
+comparison.
 --kernels: no profile; the previous step (host vectors, FEMDiffusionSystem[3D].solve) against the device step from one
 initial state over the same STEPS steps on structured meshes of these sizes: time per step, the part inside the linear
 solver, CG iterations, factorisations, largest relative difference of the final field and of the probe series.
 Expected (an estimate, to be checked here): the device step pays from ~1e4 unknowns with cuDSS; with pcg the gain per
 step is about the same time, so a small share of a step of many CG iterations. Run from any folder:
-python profiler_solver_heat_fem_step.py [--kernels] [--large] [--previous] [--repeat N] [--no-cprofile]
+python profiler_solver_heat_fem_step.py [--kernels] [--large] [--previous] [--warmup] [--repeat N] [--no-cprofile]
 [--runs NAME ...]"""
 import functools
 import sys
@@ -41,6 +42,7 @@ FOURIER = 10.0                 # D dt / h^2, h = one division: fixes the step, s
 STEPS = 100
 LARGE_STEPS = 10
 WARMUP_STEPS = 3               # --kernels, untimed: the host solve of the assembly, the binding, one compiled step
+WARMUP_DIVISIONS = 8           # --warmup: the coarse whole models
 CG_TOLERANCE = 1e-10
 # (mesh kind, order) -> divisions per side (default, --large)
 DIVISIONS = {('triangles', 1): (172, 706), ('triangles', 2): (86, 353),
@@ -88,6 +90,12 @@ def slab_specs(large):
     steps = LARGE_STEPS if large else STEPS
     return {f'{kind}_P{order}_{solver}': slab_spec(kind, order, divisions[large], steps, solver)
             for (kind, order), divisions in DIVISIONS.items() for solver in ('automatic', 'pcg')}
+
+
+def warmup_slab_specs():
+    """{run name: spec} of --warmup: every run's mesh kind, order and solver on WARMUP_DIVISIONS (compiles, cuDSS load)."""
+    return {f'{kind}_P{order}_{solver}': slab_spec(kind, order, WARMUP_DIVISIONS, WARMUP_STEPS, solver)
+            for kind, order in DIVISIONS for solver in ('automatic', 'pcg')}
 
 
 def use_host_step():
@@ -244,6 +252,7 @@ def _main():
         use_host_step()
     name = 'heat_fem_step' + ('_large' if flags['large'] else '') + ('_previous' if flags['previous'] else '')
     return profiler_harness.main(name, PARTS, __doc__, specs=lambda: slab_specs(flags['large']),
+                                 warmup_specs=warmup_slab_specs,
                                  note='host-vector steps' if flags['previous'] else 'device steps')
 
 

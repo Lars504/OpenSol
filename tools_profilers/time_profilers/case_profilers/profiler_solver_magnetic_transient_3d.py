@@ -4,12 +4,13 @@ elements) inside a sine current-driven coil, 48 x 48 x 36 mm of Kuhn tetrahedra,
 (elements / unknowns about): 'linear_small' (7.8e3 / 1e4), 'linear' (6.2e4 / 7.5e4), 'quadratic_small' (7.8e3 / 5e4) and
 'conductor' ('linear_small' with a current-driven copper bar beside the coil: a bordered operator). About 45 s by
 estimate; --runs picks some of them, --warmup runs the small model first (kernel compiles, cuDSS load), --large adds
-'quadratic' (6.2e4 / 4e5; several GB of cuDSS factor, minutes).
+'linear_large' (2.1e5 / 2.5e5, 4.1e4 of them saturating: tangents in more than one chunk) and 'quadratic' (6.2e4 / 4e5);
+several GB of cuDSS factor, minutes.
 --kernels instead steps grid models of the same block on the host evaluation and on the device loop that replaces it
 (one build each, same gpu backend and cuDSS) and compares them: ms per step after the first, ms of the publish of an
 accepted step (host work on both routes), of one law and force evaluation, line-search trial, direction terms, tangent
 operator, factorisation and solve, and the largest relative differences of force, energy, tangent and search terms on
-one identical state; the four models above, with --large the fifth. By estimate (not measured) the device loop pays
+one identical state; the four models above, with --large all six. By estimate (not measured) the device loop pays
 from about 1e3 saturating elements on; the factorisation bounds the gain of a whole step on large meshes. Run from any
 folder:
 python profiler_solver_magnetic_transient_3d.py [--large] [--warmup] [--runs NAME ...] [--no-cprofile]
@@ -33,11 +34,12 @@ TURNS, CURRENT = 200, 60.0                   # turns, A: the block passes J_s
 BAR_CURRENT = 100.0                          # A
 STEEL_MU, STEEL_POLARIZATION, STEEL_SIGMA = 1000.0, 1.0, 1e5   # initial mu_dc, J_s [T], S/m
 COPPER_SIGMA = 5.8e7                         # S/m
-SMALL, FINE = 4.0, 2.0                       # mm, edges of the Kuhn cubes
+SMALL, FINE, FINEST = 4.0, 2.0, 4.0 / 3.0     # mm, edges of the Kuhn cubes (whole fractions of the 4 mm grid)
 # run: (discretization, cube edge [mm], with the bar)
 MODELS = {'linear_small': ('linear', SMALL, False), 'linear': ('linear', FINE, False),
           'quadratic_small': ('quadratic', SMALL, False), 'conductor': ('linear', SMALL, True)}
-LARGE_MODELS = {'quadratic': ('quadratic', FINE, False)}
+# linear_large: 4.1e4 saturating elements, more than one NONLINEAR_CHUNK (2e4) of the solver; no self-test has that
+LARGE_MODELS = {'linear_large': ('linear', FINEST, False), 'quadratic': ('quadratic', FINE, False)}
 KERNEL_REPEATS = 5                           # timed calls per phase (one more is discarded)
 
 

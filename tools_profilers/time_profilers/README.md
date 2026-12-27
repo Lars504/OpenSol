@@ -242,7 +242,8 @@ profile whole models like every other script; run_all runs only that.
   separate launches.
 - `profiler_solver_pde.py`: Newton of coefficient_form_pde (2D, 3D, transient; `--kernels --large`); values refreshed in
   the kept pattern against a host factorisation per iteration, on SuperLU and cuDSS.
-- `profiler_solver_em_fdfd_eigen.py`: resonances of em_fdfd_ez / _hz / _bor (`--large`); `--kernels`: superlu, cudss and
+- `profiler_solver_em_fdfd_eigen.py`: resonances of em_fdfd_ez / _hz / _bor on tensor and triangle meshes, on the opt-in
+  cuDSS factorization (`--large`; `--automatic-solvers`: whole runs on SuperLU); `--kernels`: superlu, cudss and
   cudss_mixed on one model.
 - `profiler_solver_fluid_flow_3d.py`: transient fluid_flow_3d (duct, sphere with interpolated walls, pressure faces;
   `--scale F`, `--previous`: whole models on the previous path); store mode and fp16 populations against writing every
@@ -253,7 +254,8 @@ profile whole models like every other script; run_all runs only that.
   1e4 and 3e5 dofs; `--large`, `--host-steps`: whole runs on the host steps); device steps against the host steps from
   one state.
 - `profiler_solver_acoustic_bem_3d.py`: pressure_acoustics_bem_3d, rigid sphere at about 2,000 and 6,000 panels (needs
-  gmsh; `--large`: 12,000; `--precision mixed`, `--double-field`: whole runs on the other routes); `--kernels` (no gmsh):
+  gmsh; `--large`: 12,000; `--double-field`: whole runs on the float64 field), and in mixed precision
+  `profiler_solver_acoustic_bem_3d_mixed.py`; `--kernels` (no gmsh):
   double against mixed dense solve, float64 against float32 element field.
 - `profiler_solver_heat_fem_step.py`: the transient step of heat on triangles / tetrahedra at a fixed operator (P1, P2;
   cuDSS, pcg; `--large`: ~5e5 unknowns; `--previous`: whole runs on the host-vector step); against the host-vector step.
@@ -263,7 +265,8 @@ profile whole models like every other script; run_all runs only that.
   stress probe and with damping (`--large`: 2.5e5 unknowns; `--host`: whole runs on the previous route); device against
   host steps, stress probe by element patch against the whole mesh.
 - `profiler_solver_magnetic_transient_3d.py`: magnetic_fields_transient_3d (saturating block in a coil, edge elements of
-  degree 1 and 2, with a solid conductor; `--kernels --large`); device Newton loop against the host evaluation.
+  degree 1 and 2, with a solid conductor; `--large`: 2.5e5 and 4e5 unknowns); device Newton loop against the host
+  evaluation.
 - `profiler_solver_rcwa.py`: the RCWA wavelength loop on the cpu (1D nh 11 / 41, 2D nh 121, `--large`: 225; no GPU, not
   run by run_all); `--kernels`: worker threads against the serial loop (`--workers N ...`, `--cases`, `--wavelengths`,
   `--repeat`).

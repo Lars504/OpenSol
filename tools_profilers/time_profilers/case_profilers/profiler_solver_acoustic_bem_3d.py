@@ -3,8 +3,8 @@ far field and the element field) on gmsh tetrahedra (needs gmsh). Runs (panels n
 'panels_2000' (n 1.9e3; 0.06 GB) and 'panels_6000' (6e3; 0.6 GB), with --large instead 'panels_12000' (1.2e4; 2.3 GB,
 3.5 GB with --precision mixed). The parts split assembly / LU / substitution / refinement / fields. About 30 s by
 estimate (the double LU of n = 6e3 at 1/64 double rate dominates), --large several minutes in double.
-The whole run on the other routes: --precision mixed (complex64 LU and GMRES refinement; double is the previous solver)
-and --double-field (the float64 element field, the previous evaluation).
+The whole run on the other routes: profiler_solver_acoustic_bem_3d_mixed.py or --precision mixed (complex64 LU and GMRES
+refinement; double is the previous solver) and --double-field (the float64 element field, the previous evaluation).
 --kernels instead, no model run and no gmsh, on a curved ball of 1.7e3 and 6.9e3 panels (--large: 1.2e4; a host copy of
 the matrix, 16 n^2 bytes, beside the 24 n^2 on the device): the double and the mixed dense solve of the same matrix, well
 conditioned (k a = 1, Burton-Miller) and next to a fictitious resonance (k a = pi, the conventional equation alone), and the

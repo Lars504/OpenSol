@@ -1,11 +1,13 @@
-"""Profile the eigenfrequency study of em_fdfd_ez / em_fdfd_hz / em_fdfd_bor on the gpu backend: a silicon disk in a
-CPML box (ez, hz: the disk_resonator_eigenmodes template, 6 resonances) and a silicon microdisk (bor, m = 15: the
-microdisk_bor_eigenmodes template, 4 resonances, 3 unknowns per cell). Runs '<type>_small' (about 2e4 unknowns: ez, hz
-2.0e4, bor 1.9e4), '<type>_medium' (1.0e5, bor 9.1e4) and, with --large, '<type>_large' (4.0e5, bor 3.3e5). The models
-are as written: the eigen role on Automatic (host SuperLU); --compare factorization=superlu,cudss,cudss_mixed gives
-whole runs per factorization. Estimated about 60 s, most of it SuperLU on bor_medium; --large: minutes.
+"""Profile the eigenfrequency study of em_fdfd_ez / em_fdfd_hz / em_fdfd_bor on the gpu backend with the shift-invert
+factor on cuDSS: a silicon disk in a CPML box (ez, hz: the disk_resonator_eigenmodes template, 6 resonances) and a
+silicon microdisk (bor, m = 15: the microdisk_bor_eigenmodes template, 4 resonances, 3 unknowns per cell). Runs
+'<type>_small' (about 2e4 unknowns: ez, hz 2.0e4, bor 1.9e4), '<type>_medium' (1.0e5, bor 9.1e4), 'ez_triangles' and
+'bor_triangles' (quadratic elements, about 6e4) and, with --large, '<type>_large' (4.0e5, bor 3.3e5). The eigen role is
+on an arpack_shift_invert node with factorization cudss (Automatic: host SuperLU). Whole runs on the previous solver:
+--automatic-solvers, or both in one report: --compare factorization=superlu,cudss,cudss_mixed. Estimated below 60 s
+(SuperLU: about 60 s, most of it bor_medium); --large: minutes. --warmup runs the small models once first.
 --kernels: no study; the eigen solve alone (one built model, its eigen solver replaced) with factorization superlu,
-cudss and cudss_mixed, also on two triangle meshes (ez and bor, about 6e4 unknowns). Per case one untimed solve on each
+cudss and cudss_mixed on the same models. Per case one untimed solve on each
 cuDSS factorization, then per factorization: seconds of the factorisation, of the eigs run with its resonance filter and
 polish, of the whole search (their sum) and of the hook (+ host assembly), first row / this (search), operator
 applications, resonances found and the largest relative difference of the complex omega (each resonance of the first
@@ -15,7 +17,7 @@ Estimates, not measurements: cudss should pass superlu from about 5e4 unknowns (
 fill is larger); below, its plan and the per-application launches weigh more. cudss_mixed gains on the factorisation
 only, so from about 1e5. Run from any folder:
 python profiler_solver_em_fdfd_eigen.py [--large] [--runs NAME ...] [--no-cprofile]
-    [--compare factorization=superlu,cudss,cudss_mixed]
+    [--warmup] [--automatic-solvers | --compare factorization=superlu,cudss,cudss_mixed]
 python profiler_solver_em_fdfd_eigen.py --kernels [--large]"""
 import functools
 import sys
@@ -24,7 +26,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import profiler_harness  # noqa: E402
-from profiler_em2d_parts import FDFD_TENSOR, STUDY_RUNNERS, TENSOR_READS, parts  # noqa: E402
+from profiler_em2d_parts import (  # noqa: E402
+    FDFD_TENSOR, FDFD_TRIANGLES, STUDY_RUNNERS, TENSOR_READS, TRIANGLE_READS, parts)
 from profiler_em_bor_fdtd_common import BOR_TENSOR_PARTS, take_flag  # noqa: E402
 from profiler_harness import SOLVER_ROLE_PARTS, STUDY_PARTS, main  # noqa: E402
 
@@ -34,14 +37,15 @@ TYPES = ('ez', 'hz', 'bor')
 CELLS = {'small': {'ez': 4e-6 / 112, 'hz': 4e-6 / 112, 'bor': 30e-9},
          'medium': {'ez': 4e-6 / 286, 'hz': 4e-6 / 286, 'bor': 12e-9},
          'large': {'ez': 4e-6 / 602, 'hz': 4e-6 / 602, 'bor': 6e-9}}
-TRIANGLE_SIZES = {'ez': 50e-9, 'bor': 40e-9}   # m, quadratic elements (--kernels)
+TRIANGLE_SIZES = {'ez': 50e-9, 'bor': 40e-9}   # m, quadratic elements
 FACTORIZATIONS = ('superlu', 'cudss', 'cudss_mixed')
 SPLU_BOR_UNKNOWNS = 2e5   # above it --kernels skips superlu on bor (minutes, several GB of factor)
 
 
 def _spec(kind, cell, triangles=False):
-    """The disk (ez, hz) or microdisk (bor) template at the uniform cell / element size, gpu backend."""
+    """The disk (ez, hz) or microdisk (bor) template at the uniform cell / element size, gpu backend, cuDSS factor."""
     from open_sol.core.constants import TRIANGLE_MESH
+    from open_sol.model.selftest_helpers import with_direct_node
     from open_sol.model.spec import MeshSpec, SolverDefaultsSpec
     from open_sol.physics.em.selftests_bor import microdisk_bor_eigenmodes_spec
     from open_sol.physics.em.selftests_eigenfrequency import disk_resonator_eigenmodes_spec
@@ -54,12 +58,19 @@ def _spec(kind, cell, triangles=False):
     if triangles:
         spec.physics_by_name(PHYSICS).settings['discretization'] = 'quadratic'
     spec.solver_defaults = SolverDefaultsSpec(backend='gpu')
-    return spec
+    return with_direct_node(spec, 'cudss', role='eigen')
 
 
 def _specs(large):
-    return {f'{kind}_{size}': _spec(kind, CELLS[size][kind])
-            for size in ('small', 'medium') + (('large',) if large else ()) for kind in TYPES}
+    specs = {f'{kind}_{size}': _spec(kind, CELLS[size][kind])
+             for size in ('small', 'medium') + (('large',) if large else ()) for kind in TYPES}
+    specs.update({f'{kind}_triangles': _spec(kind, size, triangles=True) for kind, size in TRIANGLE_SIZES.items()})
+    return specs
+
+
+def _warmup_specs():
+    """{run: ModelSpec} of --warmup: the small models (cuDSS load, the kernels of the device eigen search)."""
+    return {f'{kind}_small': _spec(kind, CELLS['small'][kind]) for kind in TYPES}
 
 
 # ---- --kernels: superlu, cudss and cudss_mixed on one built model ----
@@ -129,12 +140,13 @@ def compare_kernels(large):
         raise SystemExit('--kernels compares cuDSS with SuperLU: it needs a CUDA device and nvmath-python')
     for label, spec in _specs(large).items():
         _compare(label, spec)
-    for kind, size in TRIANGLE_SIZES.items():
-        _compare(f'{kind}_triangles', _spec(kind, size, triangles=True))
 
 
-PARTS = STUDY_PARTS + SOLVER_ROLE_PARTS + STUDY_RUNNERS + TENSOR_READS + FDFD_TENSOR + BOR_TENSOR_PARTS + parts(
-    'em eigen', 'open_sol.physics.em.eigenfrequency', ('_filtered_candidates', 'squared_cayley_roots'))
+# the shared lists overlap (harmonic materials, eigen): each part once
+PARTS = tuple(dict.fromkeys(
+    STUDY_PARTS + SOLVER_ROLE_PARTS + STUDY_RUNNERS + TENSOR_READS + TRIANGLE_READS + FDFD_TENSOR + FDFD_TRIANGLES
+    + BOR_TENSOR_PARTS
+    + parts('em eigen', 'open_sol.physics.em.eigenfrequency', ('_filtered_candidates', 'squared_cayley_roots'))))
 
 if __name__ == '__main__':
     use_large = take_flag('--large')
@@ -142,4 +154,4 @@ if __name__ == '__main__':
         compare_kernels(use_large)
     else:
         main('em_fdfd_eigen' + ('_large' if use_large else ''), PARTS, __doc__, case=None,
-             specs=functools.partial(_specs, use_large))
+             specs=functools.partial(_specs, use_large), warmup_specs=_warmup_specs)

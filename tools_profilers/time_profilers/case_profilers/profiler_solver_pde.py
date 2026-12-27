@@ -1,9 +1,10 @@
 """Profile coefficient_form_pde on the gpu backend: the Newton loop of physics/pde/solver.py (host element assembly, the
 Jacobian factor refreshed by SparseDirectSolver.factorize_values, the solve) on -div((1 + u^2) grad u) = 20, u = 0 on
 the faces, quadratic elements. Runs (unknowns about): 'stationary_2d' the unit square (8e4), 'stationary_3d' the unit
-cube (3e4), 'transient_2d' the square with d_a = 1, 10 BDF2 steps from u = 0 (1.1e4). Each on a cudss node (Automatic:
-host SuperLU, --automatic-solvers; --compare back_end=scipy_splu,cudss for both). Estimated below 60 s, most of it
-host assembly. Physics rows: _assemble (assembly), _factorize (factorisation), _newton without them (solves, update).
+cube (3e4), 'transient_2d' the square with d_a = 1, 10 BDF2 steps from u = 0 (3.7e4). Each on a cudss node (Automatic:
+host SuperLU, --automatic-solvers; --compare back_end=scipy_splu,cudss for both). Estimated at about 60 s, most of it
+host assembly; --warmup runs coarse meshes of the three first. Physics rows: _assemble (assembly), _factorize
+(factorisation), _newton without them (solves, update).
 --kernels: no model run; the previous factorisation route (a host CSR handed to factorize_host at every iteration: index
 comparison, probe solve) against factorize_values, each on scipy_splu and on cudss, for the same
 problems on structured meshes of 4.0e4 (2D), 9.3e3 (3D) and 1.0e4 (transient) unknowns. First the recorded Jacobians of
@@ -14,7 +15,7 @@ Estimated below 60 s. --large adds 3.6e5 (2D) and 6.9e4 (3D, cudss only) unknown
 Estimates, not measurements: on cudss factorize_values should win at every size (most where index comparison and probe
 weigh against a small factor); cudss should pass scipy_splu from about 3e4 unknowns in 2D and 5e3 in 3D; on scipy_splu
 both routes factorise the same matrix (ratio 1). Run from any folder:
-python profiler_solver_pde.py [--runs NAME ...] [--no-cprofile] [--compare back_end=scipy_splu,cudss]
+python profiler_solver_pde.py [--warmup] [--runs NAME ...] [--no-cprofile] [--compare back_end=scipy_splu,cudss]
 python profiler_solver_pde.py --kernels [--large]"""
 import functools
 import statistics
@@ -28,7 +29,8 @@ from profiler_harness import SOLVER_ROLE_PARTS, STUDY_PARTS, main  # noqa: E402
 
 COEFFICIENTS = {'c': '1 + u**2', 'f': '20'}
 TIME_STEP, N_STEPS = 0.01, 10   # s
-ELEMENT = {'stationary_2d': 0.0075, 'stationary_3d': 0.07, 'transient_2d': 0.02}   # m, uniform mesh size
+ELEMENT = {'stationary_2d': 0.0075, 'stationary_3d': 0.07, 'transient_2d': 0.011}   # m, uniform mesh size
+WARMUP_ELEMENT = {'stationary_2d': 0.1, 'stationary_3d': 0.25, 'transient_2d': 0.1}   # m
 # --kernels: (label, dimension, cells per axis, transient); (2 cells + 1)^dimension unknowns before the fixed faces
 KERNEL_CASES = (('2D P2', 2, 100, False), ('3D P2', 3, 10, False), ('2D P2 transient', 2, 50, True))
 LARGE_CASES = (('2D P2, large', 2, 300, False), ('3D P2, large', 3, 20, False))
@@ -37,7 +39,7 @@ BACK_ENDS = ('scipy_splu', 'cudss')
 ROUTES = ('previous', 'values')
 
 
-def _specs():
+def _specs(element=ELEMENT):
     from open_sol.core.constants import TETRAHEDRON_MESH
     from open_sol.model.schema import TIME_DEPENDENT_STUDY
     from open_sol.model.selftest_helpers import with_direct_node
@@ -46,16 +48,16 @@ def _specs():
     from open_sol.physics.pde.selftests import CUBE_FACES, TYPE_NAME, _coefficients, _square_spec, _walls
     specs = {
         'stationary_2d': _square_spec('Profile: nonlinear PDE, square', [_coefficients(**COEFFICIENTS), _walls()],
-                                      element=ELEMENT['stationary_2d']),
+                                      element=element['stationary_2d']),
         'stationary_3d': ModelSpec(
             title='Profile: nonlinear PDE, cube', domain=DomainSpec(size_x=1.0, size_y=1.0, size_z=1.0),
             physics=[PhysicsSpec('pde', TYPE_NAME, settings={'n_variables': 1}, features=[
                 _coefficients(**COEFFICIENTS),
                 FeatureSpec('walls', 'dirichlet', list(CUBE_FACES), {'equation': 1, 'value': '0'})])],
-            meshes=[MeshSpec(name='mesh', kind=TETRAHEDRON_MESH, mode='uniform', dx=ELEMENT['stationary_3d'])]),
+            meshes=[MeshSpec(name='mesh', kind=TETRAHEDRON_MESH, mode='uniform', dx=element['stationary_3d'])]),
         'transient_2d': _square_spec(
             'Profile: nonlinear PDE, transient', [_coefficients(d_a='1', **COEFFICIENTS), _walls()],
-            {'time_mode': 'transient', 'time_step': TIME_STEP}, ELEMENT['transient_2d'],
+            {'time_mode': 'transient', 'time_step': TIME_STEP}, element['transient_2d'],
             StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': N_STEPS * TIME_STEP, 'n_snapshots': 1}))}
     for spec in specs.values():
         spec.solver_defaults = SolverDefaultsSpec(backend='gpu')
@@ -243,4 +245,4 @@ if __name__ == '__main__':
         compare_kernels('--large' in sys.argv[1:])
     else:
         sys.argv = [argument for argument in sys.argv if argument not in ('--kernels', '--large')]
-        main('pde', PARTS, __doc__, case=None, specs=_specs)
+        main('pde', PARTS, __doc__, case=None, specs=_specs, warmup_specs=lambda: _specs(WARMUP_ELEMENT))

@@ -160,7 +160,8 @@ COMMANDS = (
     'nonlinear_solid --warmup', 'magnetic_transient --warmup',
     'magnetic_transient_3d --warmup', 'em_fdtd_3d_poles --warmup', 'em_fdfd_eigen --warmup', 'pde --warmup',
     'heat_fem_step --warmup', 'fluid_flow_3d --warmup', 'acoustic_structure --warmup',
-    'acoustic_transient --warmup', 'acoustic_bem_3d --warmup', 'solid_dynamics --warmup',
+    'acoustic_transient --warmup', 'acoustic_bem_3d --warmup', 'acoustic_bem_3d_mixed --warmup',
+    'solid_dynamics --warmup',
 )
 PLOT_TITLE = 'case profilers per command'
 

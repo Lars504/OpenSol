@@ -55,6 +55,10 @@ comments hold the mechanics; this file keeps the cross-file rules.
   '<node>': ..."`, membrane, em_modes), else the variant runs and fails its build.
 - A command's plotted point sums its runs' walls: a solver twin of a model gets its own script
   (`*_double_factor.py`, `*_3d_block_eigen.py`), not a run added to an existing one.
+- A profiler of an opt-in solver path puts its own node on the runs: Automatic would time the path it replaces
+  (`--automatic-solvers` gives that one).
+- A `COMMANDS` entry with `--warmup` needs small `warmup_specs` in its script: without them the warm-up is the whole set
+  a second time, inside the command's time limit.
 - A result-changing option goes into the folder name (`output_name`) or into `case_input` in `main` (the reuse hash),
   else profiles of different settings share a report or a changed profile is reused.
 - `run_all_profilers.py` reads the harness's stdout markers, variant names (`variant_run` / `base_run`) and
