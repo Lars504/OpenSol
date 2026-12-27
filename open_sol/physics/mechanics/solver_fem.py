@@ -49,6 +49,7 @@ from .materials import (DENSITY_SCHEMA, EXPANSION_ARRAYS, LOSS_ARRAYS, MECHANICA
 from .modal import ModalPencil, MultiShiftModes
 from .nonlinear_start import NonlinearStart
 from .pml2d import DEFAULT_PML_REFLECTION, check_ring, elastic_pml_ring, ring_only_dofs, ring_wave_speed
+from .probe_patches import probe_patch
 from .renderer import SolidRenderer
 from .solver import (GENERALIZED_PLANE_STRAIN, GEOMETRIES, OUT_OF_PLANE_CONDITIONS, PLANE_STRAIN, PLANE_STRESS,
                      PhysicsDriveHooks, refuse_reduced_drive_columns)
@@ -87,6 +88,7 @@ _PRIMARY_OUTPUTS = ('u_x', 'u_y', 'u_z', 'u_abs')
 _OUTPUT_GROUPS = {'primary': _PRIMARY_OUTPUTS + _IMAG_FIELDS,
                   'derived': tuple(name for name in OUTPUT_ARRAYS if name not in _PRIMARY_OUTPUTS)
                   + _CENTROID_FIELDS}
+_POINT_OUTPUT_GROUPS = ('derived',)   # evaluated at the element points: a probe reads its element patch only
 
 
 def _restricted(stiffness, elements) -> ElementStiffness:
@@ -115,6 +117,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
     mode's group velocity in the solve info (propagation loss = Im omega / v_g); the static solves stay two-component."""
 
     _output_groups = _OUTPUT_GROUPS
+    _probe_patch_groups = _POINT_OUTPUT_GROUPS
 
     name = 'solid'
     material_schema = {**MECHANICAL_SCHEMA, **DENSITY_SCHEMA, **SHEAR_PHOTOELASTIC_SCHEMA}
@@ -704,7 +707,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         """Write a coupled slot: one value per element (a triangle target of a mesh transfer, or this mesh's own)."""
         if name not in self.source_slots:
             raise ValueError(f"{self._label()} accepts sources {', '.join(self.source_slots)}; got '{name}'")
-        self._ensure_outputs()   # pending outputs belong to the inputs of their solve (the temperature change)
+        self._keep_shown_inputs(name)
         self._drop_host_inputs()
         xp = self.domain.xp
         values = xp.asarray(array, dtype=DTYPE).reshape(-1)
@@ -751,6 +754,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         if self._newton is not None and self._newton.n_runs:   # load steps run, Newton iterations, tangent factors
             counters.update(self._newton.work_counters())
             counters.update(self._tangent_policy.counters())
+        counters.update(self._output_counters())
         counters.update(self._dynamic_counters())
         return self._add_drive_counters(counters)
 
@@ -889,7 +893,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
                              'accelerations need dynamics)')
         if not 0 <= int(node) < self.domain.mesh.n_points:
             raise ValueError(f'solid probe node {node} is not a mesh node')
-        probe = FieldProbe(int(node), 0, component)
+        probe = self._new_probe(node, component)
         self.probes.append(probe)
         return probe
 
@@ -1864,9 +1868,10 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
                                      axisymmetric=axisymmetric)
         return load
 
-    def _external_load(self):
+    def _external_load(self, with_coupled=True):
         """The dead-load part of _total_load (2 n_dofs): tractions and the applied + coupled body forces of the solid
-        window elements (no initial-stress or thermal term; no load in an elastic PML ring). An azimuthal order m >= 1
+        window elements (no initial-stress or thermal term; no load in an elastic PML ring); with_coupled False: the
+        feature loads alone (the load columns of structural_dynamics). An azimuthal order m >= 1
         (a frequency response driven by prescribed displacements): zeros (c n_dofs), ValueError when a traction or body
         force is set (cos(m phi) loads are not modelled)."""
         dofs = self.system.dofs
@@ -1883,12 +1888,14 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         load = np.zeros(COMPONENTS * dofs.n_dofs)
         for edges, t_x, t_y in self._tractions:
             load += assemble_edge_traction(dofs, edges, t_x, t_y, axisymmetric=axisymmetric)
-        if self._coupled_traction is not None:
+        if with_coupled and self._coupled_traction is not None:
             load += assemble_edge_traction(dofs, *self._coupled_traction, axisymmetric=axisymmetric)
-        coupled = np.stack([_host(self.fields.body_force_x), _host(self.fields.body_force_y)], axis=1)
+        force = self._body_force
+        if with_coupled:
+            force = force + np.stack([_host(self.fields.body_force_x), _host(self.fields.body_force_y)], axis=1)
         # window members only: an elastic PML ring takes no load (a coupled slot reaches its elements by the clamped-
         # centroid rule; without a ring every member is a window element)
-        body = np.where((self._solid & self._window_elements)[:, None], self._body_force + coupled, 0.0)
+        body = np.where((self._solid & self._window_elements)[:, None], force, 0.0)
         load += assemble_body_load(dofs, body[:, 0], body[:, 1], axisymmetric=axisymmetric)
         return load
 
@@ -1913,7 +1920,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         strain_xx, strain_yy, shear = strains[..., 0], strains[..., 1], strains[..., 2 if rows == 3 else 3]
         alpha_xx, alpha_yy, alpha_zz = (values[elements][:, None] for values in self._expansion())
         beta_x, beta_y, beta_z, beta_xy = (values[elements][:, None] for values in self._thermal_coefficients())
-        temperature_change = self._temperature_change()[elements][:, None] if thermal else 0.0
+        temperature_change = self._shown_temperature()[elements][:, None] if thermal else 0.0
         if self._axisymmetric or rows == GUIDED_ROWS:   # the hoop row, or zz = k_z W of guided strains (planar)
             strain_zz = strains[..., 2]
         elif self.out_of_plane == PLANE_STRESS:
@@ -2003,11 +2010,12 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
                 'pressure': -(stress_xx + stress_yy + stress_zz) / 3.0,
                 'pressure_im': -(stress_im[0] + stress_im[1] + stress_im[2]) / 3.0}
 
-    def _strains(self, displacement, reference_points):
-        """(displacement (m, q, c), Voigt strains (m, q, k)) of the solid map at reference points: fem.elasticity
+    def _strains(self, displacement, reference_points, dofs=None):
+        """(displacement (m, q, c), Voigt strains (m, q, k)) of the solid map (or its subset `dofs`, a probe patch, with
+        the displacement of that map) at reference points: fem.elasticity
         element_strains (Green-Lagrange strains after a nonlinear static solve), or azimuthal_element_strains for an
         order m >= 1."""
-        dofs = self.system.dofs
+        dofs = self.system.dofs if dofs is None else dofs
         if self.azimuthal_order:
             return azimuthal_element_strains(dofs, displacement, reference_points, self.azimuthal_order)
         if self._output_wavenumber is not None:   # a shown guided mode (U_x, U_y, W)
@@ -2028,12 +2036,13 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         """Host rho per element on the solid (0 elsewhere; cached, read-only)."""
         return self._host_input('density', lambda: np.where(self._solid, _host(self.domain.materials.rho), 0.0))
 
-    def _output_values(self, displacement, imaginary, reference_points, thermal, points, prestress, omega):
-        """(displacement values (m, q, c), {output: (m, q)}) at reference points of the solid elements: _point_outputs
+    def _output_values(self, displacement, imaginary, reference_points, thermal, points, prestress, omega, dofs=None):
+        """(displacement values (m, q, c), {output: (m, q)}) at reference points of the solid elements (or of those of
+        `dofs`, a probe patch: a real solution only): _point_outputs
         and the energy densities, static (omega None) 1/2 sigma : eps_el and 0, else the time averages 1/4 (sigma_r :
         eps_r + sigma_i : eps_i) and 1/4 rho omega^2 |u|^2 (imaginary: Im u (n_dofs, c) or None)."""
-        elements = self.system.dofs.elements
-        values, strains = self._strains(displacement, reference_points)
+        elements = (self.system.dofs if dofs is None else dofs).elements
+        values, strains = self._strains(displacement, reference_points, dofs)
         scale = 0.5 if omega is None else 0.25
         squared = np.sum(values ** 2, axis=-1)
         moduli = self._output_moduli
@@ -2085,6 +2094,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         self._complex_displacement = self._imag_centroids = self._derived_centroids = None
         self._nodal = {}
         self._pending_outputs = set(_OUTPUT_GROUPS)
+        self._kept_temperature = None
 
     def _write_element_field(self, name, values):
         """The per-element state array `name`: values on the solid map's elements, 0 elsewhere."""
@@ -2163,13 +2173,43 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             values[dofs.elements] = centre[name][:, 0]
             self._derived_centroids[name] = values
 
-    def _record_probes(self, t, replace_same_time):
-        self._ensure_outputs(probe.field_component for probe in self.probes)
-        full_ids = self.system.full_dofs.global_ids
-        for probe in self.probes:
-            values = self._nodal.get(probe.field_component)
-            value = 0.0 if values is None else values[np.searchsorted(full_ids, probe.ix)]
-            probe.record_value(np.float32(value), t, replace_same_time)
+    # --- point probe hooks (FEMSolidCommon) -----------------------------------------
+    def _field_probes(self) -> list:
+        return self.probes
+
+    def _nodal_probe_value(self, position, nodal) -> float:
+        return nodal[np.searchsorted(self.system.full_dofs.global_ids, self.probes[position].ix)]
+
+    def _shows_real_solution(self) -> bool:
+        return (self._output_moduli is None and self._output_imaginary is None and self._complex_displacement is None
+                and self._pressure is None and self._output_wavenumber is None and not self.azimuthal_order)
+
+    def _probe_target(self, position) -> tuple:
+        """The mesh node itself; a node off the solid map: no dof (value 0)."""
+        ids = self.system.dofs.global_ids
+        node = self.probes[position].ix
+        dof = int(np.searchsorted(ids, node))
+        found = dof < len(ids) and ids[dof] == node
+        return (np.array([dof]), np.ones(1)) if found else (np.zeros(0, dtype=np.int64), np.zeros(0))
+
+    def _build_probe_patch(self, group, targets):
+        """The solid elements around the probed nodes, with a small DofMap of them (same element and local dof order as
+        the solid map: both sort the mesh elements)."""
+        dofs = self.system.dofs
+        patch = probe_patch(targets, dofs.element_dofs, dofs.elements, dofs.n_dofs)
+        patch.dof_map = lagrange_dofs(dofs.mesh, dofs.order, elements=patch.elements,
+                                      geometry_order=dofs.geometry_order)
+        return patch
+
+    def _patch_outputs(self, group, patch, displacement) -> dict:
+        """The local dof values _write_derived_outputs averages, on the patch elements only."""
+        if not patch.elements.size:
+            return {}
+        dofs = patch.dof_map
+        generalized = self.out_of_plane == GENERALIZED_PLANE_STRAIN
+        return self._output_values(displacement[patch.dofs], None, local_dof_points(self.order), self._output_thermal,
+                                   dofs.dof_points()[dofs.element_dofs] if generalized else None,
+                                   self._output_prestress, self._output_omega, dofs=dofs)[1]
 
 
 class SolidFEMRenderer(SolidRenderer):

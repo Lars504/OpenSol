@@ -1727,7 +1727,8 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
                   ('stiffness CSR and its free-dof copy', 2 * csr_bytes),
                   (f'nodal outputs ({_TET_NODAL_OUTPUTS} x float64) and the mechanical point values',
                    FLOAT64_BYTES * (_TET_NODAL_OUTPUTS * scalar_dofs
-                                    + 2 * _TET_POINT_OUTPUTS * local * solid_elements)),
+                                    + 2 * _TET_POINT_OUTPUTS * local * solid_elements
+                                    + elements)),   # the dT kept for pending outputs (_keep_shown_inputs)
                   # solver_fem3d._point_values: (values (m, q, 3), Voigt strains (m, q, 6)) float64 of the solid
                   # elements at the dof points and the centroid, kept until the last point group is written; a complex
                   # solution (frequency response, a complex modal pencil) adds its imaginary part
@@ -2614,6 +2615,7 @@ def _selftest_cases():
     from .selftests_bloch3d import BLOCH_FEM_3D_CASES
     from .selftests_buckling import BUCKLING_3D_CASES
     from .selftests_dynamics import DYNAMICS_CASES_3D
+    from .selftests_dynamics_device import DYNAMICS_DEVICE_CASES_3D
     from .selftests_duffing import DUFFING_3D_CASES
     from .selftests_eigen_search import EIGEN_SEARCH_3D_CASES
     from .selftests_eigenfrequency import EIGENFREQUENCY_3D_CASES
@@ -2626,6 +2628,7 @@ def _selftest_cases():
     from .selftests_pml3d import PML_3D_CASES
     from .selftests_ports3d import PORTS_3D_CASES
     from .selftests_prestress_modes import PRESTRESS_3D_CASES
+    from .selftests_probe_patches import PROBE_PATCH_CASES_3D
     from .selftests_squeeze_film import SQUEEZE_FILM_CASES
     from .selftests_squeeze_film_model import SQUEEZE_FILM_MODEL_CASES
     from .selftests_swept_plate import SWEPT_PLATE_CASES
@@ -2635,7 +2638,8 @@ def _selftest_cases():
             + FREQUENCY_RESPONSE_3D_CASES + BLOCH_FEM_3D_CASES + MESH_SYMMETRY_3D_CASES + PML_3D_CASES
             + FREE_MODES_3D_CASES + PRESTRESS_3D_CASES + NONLINEAR_3D_CASES + DUFFING_3D_CASES + SQUEEZE_FILM_CASES
             + SQUEEZE_FILM_MODEL_CASES + SWEPT_PLATE_CASES + THERMOELASTIC_3D_CASES + QUANTUM_BATH_3D_CASES
-            + BUCKLING_3D_CASES + DYNAMICS_CASES_3D + PORTS_3D_CASES + BAND_KERR_3D_CASES)
+            + BUCKLING_3D_CASES + DYNAMICS_CASES_3D + PORTS_3D_CASES + BAND_KERR_3D_CASES
+            + DYNAMICS_DEVICE_CASES_3D + PROBE_PATCH_CASES_3D)
 
 
 def register(registry):

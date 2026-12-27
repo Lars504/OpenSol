@@ -458,6 +458,16 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Outputs are lazy (`_OUTPUT_GROUPS`, both FEM solids): `_write_outputs` only marks the groups pending. Code that
   changes unknown / potential / stiffness / inputs without a new `_write_outputs` calls `_ensure_outputs()` first, and
   a new reader of `_nodal` or the per-element outputs goes through it.
+  An injected input is the exception: `_keep_shown_inputs(slot)` keeps the temperature change of the pending outputs'
+  solve (`_shown_temperature`, read by `_point_outputs` / `_energy_values`; the loads read `_temperature_change`), so a
+  per-step coupling forces no output pass. A new input that an output formula reads must be kept there too.
+- Point probes of strain / stress / energy / E / D do not compute the lazy groups: `_record_probes` (solver_common)
+  evaluates them on their element patch (`probe_patches.py`) where `_probe_patch_covers` holds (group still pending, real
+  solution). Same quantity as the nodal arrays: the average over ALL solid (E / D: window) elements sharing each dof
+  of the probe, across material interfaces, equal weights. A new point output goes through `_output_values` (2D) /
+  `_point_outputs` / `_energy_values` / `_electric_values` with their element argument, so patches and the whole-mesh
+  pass share the formula; the patch route writes nothing into `_nodal` / `_pending_outputs`. Patches are rebuilt per
+  assembly (`_stiffness` identity). Counters: output_evaluations (whole-mesh passes), probe_patch_evaluations.
 - The point groups share `_point_values` (read-only: copy before subtracting alpha dT; dropped by
   `_release_point_values`): a new output at element points takes its strains from there (rows of a solid subset by
   searchsorted), never a fresh `element_strains_3d`. A new per-solve value an output group reads joins
@@ -555,6 +565,24 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   linear correction per step from the held-value predictor; J_FF is factorised per step size (cached for one dt,
   released and refactorised when dt changes). A material or held-set change rebuilds the operators (same layout or
   RuntimeError). Reactions are the end-of-step residual on the held rows (`accept_solution(residual=)`).
+- Device steps (`structural_dynamics_device.DeviceLinearDynamics`; the one predicate `DynamicSolid._steps_on_device`,
+  repeated by the estimates' `_device_steps`): gpu backend with a cuDSS 'linear' factor; every other solver steps on
+  the host (`LinearDynamics`). A formula change edits both files (the CUDA source holds predictor, right-hand side,
+  update). `_device_dynamics = False` forces the host steps (profiler comparison).
+- A device step publishes nothing by itself: `system.unknown` / `load` / `residual` are read on demand
+  (`DirectElasticSystem.defer_solution`), the rate fields are pending in `_ensure_outputs`, the point probes are device
+  rows (`ProbeRowTable`) recorded by `_flush_probe_rows`. The state is rewritten in place by the next step, so code
+  that keeps a solution copies the array it read, and code that changes the assembly or drops the integrator calls
+  `system.settle_solution()` first. Whatever changes an input of the outputs (temperature, stiffness, expansion, initial
+  stress) must reach `_ensure_outputs` or `_keep_shown_inputs` BEFORE the change: buffered rows are evaluated with the
+  inputs found at the flush. A probe that is neither a displacement, a rate field nor a patch output downloads u per
+  step (`_append_probe_row` returns False).
+- Loads of a device step: uploaded only when something beside the time followers set `_loads_dirty`; time-dependent
+  loads are one device column per value (`add_time_follower(unit_loads=)`, assembled once per stiffness by
+  `_unit_load`: a new load container must be emptied and put back there). A follower without unit_loads assembles the
+  loads on every change; one that only sets held values passes `()`.
+- The finite check of a device step is read every CHECK_STEPS steps and before every host read: the ValueError names
+  the step that failed, up to that many steps later. `dynamic_step_seconds` is launch time there.
 - Its estimate (`with_dynamics_memory`) replaces the static method by `definition_methods.dynamics_method` (assemble
   K / M / C, start acceleration, J_FF factorised per step size, generalised-alpha steps): the base must hold exactly
   one method with the static keys; the wrapper's items join through `with_methods(given=)`.
@@ -566,7 +594,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   variables), piezoelectric, stress_stiffening, geometric_nonlinearity (nonlinear_solid has its own dynamics), mixed,
   PML, periodic, azimuthal order, generalized plane strain, plane stress with a viscosity, free bodies. Viscosity /
   bulk_viscosity enter as the Kelvin-Voigt V from `_unit_group_stiffness`.
-- Rate fields v_* / a_* live in `_nodal` (probes, snapshots via solution_state / restore_solution);
+- Rate fields v_* / a_* live in `_nodal` (probes, snapshots via solution_state / restore_solution; read them after
+  `_ensure_outputs`);
   kinetic_energy_density stays the static / harmonic output (0 in a transient). Energies are `scalars()` (scalar
   outputs, 2D x thickness).
 

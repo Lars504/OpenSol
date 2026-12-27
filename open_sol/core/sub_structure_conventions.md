@@ -119,6 +119,9 @@ A new accepted sync joins this list.
   sums are cupyx.scatter_add, never cupy.bincount, which syncs on max(x) per call); per assembly with the
   solid_mechanics_3d multigrid preconditioner (`multigrid3d.BrickMultigrid.build`) the power-iteration dots of every
   level and the coarsest probe reads (never inside a V-cycle).
+- Dynamic FEM solids (`structural_dynamics_device`): the first-bad-step flag every CHECK_STEPS steps and before each
+  host read; the probe rows once per PROBE_TABLE_ROWS steps (and before a temperature injection or material change);
+  displacement, rates and load only when something reads them; a mixed cuDSS factor its refinement norms per solve.
 - magnetic_fields_transient (`transient_device`): per Newton iteration one read of the change and residual norms, one
   per line-search halving, the operator norm of the refreshed cuDSS factor's deferred check; with Jiles-Atherton
   elements or nonlinear magnets A down / forces up per evaluation and blocks up per assembly; with an external circuit

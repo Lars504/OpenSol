@@ -4,6 +4,7 @@ coefficients, initial_state), the DynamicsSettings of create, validation, the in
 time t (time_dependent load / prescribed-displacement Params: evaluated by the solver at the end of each dynamic step,
 at t in a quasi-static one), the energy scalar outputs, steps_in_time and the memory / run-time estimate additions.
 Light at import (no cupy-importing sibling at module level)."""
+import functools
 from dataclasses import replace
 
 from ...core import time_estimate as te
@@ -13,8 +14,9 @@ from ...fem.diffusion import lagrange_entries_per_dof
 from ...model.definition_helpers import element_order, merged_materials, uses_time
 from ...model.expressions import TIME_NAMES, Expression, ExpressionError, evaluate_scalar, referenced_names
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path
+from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .definition_common import background_context, plain_value, solid_study
-from .definition_methods import dynamics_method
+from .definition_methods import dynamics_method, linear_back_end
 from .materials import SHEAR_BRANCH_ARRAYS, BULK_BRANCH_ARRAYS
 from .structural_dynamics import (DYNAMIC_FIELD_INFOS_2D, DYNAMIC_FIELD_INFOS_3D, DYNAMIC_SCALARS, DYNAMIC_SCHEMES,
                                   INITIAL_STATES, QUASI_STATIC, DynamicsSettings, DynamicSolid)
@@ -24,6 +26,8 @@ INITIAL_VALUES_FEATURE = 'initial_values'
 _DYNAMIC_VISIBLE = (('time_integration', DYNAMIC_SCHEMES),)
 # feature params whose values may use time t (load and prescribed-displacement components)
 TIME_VALUE_NAMES = frozenset({'t_x', 't_y', 't_z', 'f_x', 'f_y', 'f_z', 'u_x', 'u_y', 'u_z'})
+_TIME_LOAD_NAMES = frozenset({'t_x', 't_y', 't_z', 'f_x', 'f_y', 'f_z'})
+_MAX_LOAD_COLUMNS = 8     # = structural_dynamics_device.MAX_LOAD_COLUMNS (not imported: cupy)
 _BRANCH_MODULI = tuple(pair[0] for pair in SHEAR_BRANCH_ARRAYS + BULK_BRANCH_ARRAYS)
 _VECTORS = 14            # host float64 vectors of the unknown size an integrator step holds (u, v, a, f, products)
 _CSR_COPIES = 4          # host CSR copies: M, the J_FF combination and its free-free restriction, held rows (guess)
@@ -34,6 +38,11 @@ COPIES_ITEM = 'structural dynamics: mass, J_FF and held-row copies (host CSR)'
 FACTOR_ITEM = solver_item('linear', 'dynamic J_FF factor (host estimate)')
 VECTORS_ITEM = 'structural dynamics: state and step vectors (float64)'
 STEP_ITEM = 'structural dynamics: CSR products and vector updates'
+DEVICE_MATRICES_ITEM = 'structural dynamics: M, K and dashpot V on the device (CSR)'
+DEVICE_VECTORS_ITEM = 'structural dynamics: device state, step vectors, load columns and probe rows (float64)'
+_DEVICE_VECTORS = 14     # device vectors: u, v, a, four of loads, two weighted ones and their products, rhs, solution
+_DEVICE_LAUNCHES = 5     # launches of a device step beside its products and the solve (three updates, load, probe row)
+_PROBE_TABLE_VALUES = 256 * 300   # float64 of a probe's buffered rows: ProbeRowTable rows x a P2 patch's values (guess)
 
 DYNAMICS_PARAMS = (
     Param('time_integration', 'choice', QUASI_STATIC, label='Time integration', choices=TIME_INTEGRATIONS,
@@ -166,7 +175,8 @@ def follow_time_loads(solver, functions, names, start, add_change, label) -> boo
         if any(changes.values()):
             add_change(*(changes.get(name, 0.0) for name in names))
             last.update(zip(timed_names, new))
-    solver.add_time_follower(values_at, set_loads)
+    unit_loads = [functools.partial(add_change, *(float(name == moved) for name in names)) for moved in timed_names]
+    solver.add_time_follower(values_at, set_loads, unit_loads)
     return True
 
 
@@ -186,7 +196,7 @@ def follow_time_held(solver, functions, names, dof_mask, label) -> bool:
         if changed:
             solver.set_held_values(dof_mask, *(changed.get(name) for name in names))
             last.update(changed)
-    solver.add_time_follower(values_at, set_held)
+    solver.add_time_follower(values_at, set_held, ())
     return True
 
 
@@ -397,11 +407,44 @@ def _is_dynamic(settings_values, mesh, fem_kind, context) -> bool:
             and context.spec.study.type == TIME_DEPENDENT_STUDY)
 
 
+def _device_steps(context, unknowns) -> bool:
+    """The estimate's copy of structural_dynamics.DynamicSolid._steps_on_device: a cuDSS 'linear' back end."""
+    return linear_back_end(context, unknowns) in CUDSS_BACK_ENDS
+
+
+def _load_columns(context) -> int:
+    """Load columns of the device steps: one per load value of time t, none above structural_dynamics_device
+    .MAX_LOAD_COLUMNS (assembled on the host then)."""
+    count = 0
+    for feature in _time_valued_features(context.physics_spec):
+        for name, value in feature.params.items():
+            if name in _TIME_LOAD_NAMES and isinstance(value, str):
+                try:
+                    count += not referenced_names(value).isdisjoint(TIME_NAMES)
+                except ExpressionError:
+                    continue
+    return count if count <= _MAX_LOAD_COLUMNS else 0
+
+
+def _device_items(context, unknowns, entries, dimensions) -> tuple:
+    """Run-time device items of structural_dynamics_device: K in full storage, M (its component-diagonal pattern: 1 /
+    dimensions of K's entries), V where a material sets a viscosity (K's pattern), the vectors, the load columns and
+    the probe rows; () for host steps."""
+    if not _device_steps(context, unknowns):
+        return ()
+    viscous = any(context.material_sets(name) for name in ('viscosity', 'bulk_viscosity'))
+    stored = entries * (1 + viscous) + entries // dimensions
+    probes = sum(1 for feature in context.physics_spec.features if feature.enabled and feature.type == 'solid_probe')
+    return ((DEVICE_MATRICES_ITEM, FLOAT64_CSR_ENTRY_BYTES * stored),
+            (DEVICE_VECTORS_ITEM, FLOAT64_BYTES * ((_DEVICE_VECTORS + _load_columns(context)) * unknowns
+                                                   + _PROBE_TABLE_VALUES * probes)))
+
+
 def with_dynamics_memory(estimate, fem_kind, dimensions):
     """memory_estimate of a solid type: `estimate` + in a dynamic time_dependent run on a fem_kind mesh the mass and
     J_FF copies (host CSR), the J_FF factor of the 'linear' role (host heuristic; cuDSS keeps it outside the pool) and
-    the integrator vectors; its solve method (definition_methods.dynamics_method) replaces the static one of
-    `estimate`, whose steps it reuses."""
+    the integrator vectors, with a cuDSS factor also their device copies (_device_items); its solve method
+    (definition_methods.dynamics_method) replaces the static one of `estimate`, whose steps it reuses."""
     def memory_estimate(settings_values, mesh, context):
         base = estimate(settings_values, mesh, context)
         if not _is_dynamic(settings_values, mesh, fem_kind, context):
@@ -413,16 +456,38 @@ def with_dynamics_memory(estimate, fem_kind, dimensions):
         extra = MemoryEstimate.from_items(host_items=(
             (COPIES_ITEM, _CSR_COPIES * FLOAT64_CSR_ENTRY_BYTES * entries),
             (FACTOR_ITEM, host_real_lu_bytes(unknowns, dimensions)),
-            (VECTORS_ITEM, _VECTORS * FLOAT64_BYTES * unknowns)))
-        method = dynamics_method(base.methods[0], settings_values, context, unknowns=unknowns, copies=(COPIES_ITEM,),
-                                 factor=(FACTOR_ITEM,), vectors=(VECTORS_ITEM,), step_work=(STEP_ITEM,))
+            (VECTORS_ITEM, _VECTORS * FLOAT64_BYTES * unknowns)),
+            run_items=_device_items(context, unknowns, entries, dimensions))
+        device = tuple(label for label, _ in extra.run_items)
+        copies = (COPIES_ITEM,) + tuple(label for label in device if label == DEVICE_MATRICES_ITEM)
+        vectors = (VECTORS_ITEM,) + tuple(label for label in device if label == DEVICE_VECTORS_ITEM)
+        method = dynamics_method(base.methods[0], settings_values, context, unknowns=unknowns, copies=copies,
+                                 factor=(FACTOR_ITEM,), vectors=vectors, step_work=(STEP_ITEM,))
         return replace(combine((base, extra)), methods=()).with_methods(
-            (method,), given=(COPIES_ITEM, FACTOR_ITEM, VECTORS_ITEM) + base.methods[0].labels())
+            (method,), given=copies + vectors + (FACTOR_ITEM,) + base.methods[0].labels())
     return memory_estimate
 
 
+def _step_ops(settings_values, context, unknowns, entries, dimensions) -> tuple:
+    """Ops of one step beside the solve: the host products and vector updates, or on the device K and M products (twice
+    with damping: the dissipated energy), the fused updates and the probe row; the solve is the 'linear' role's (whose
+    recipe still prices the two vector copies of a host solve)."""
+    if not _device_steps(context, unknowns):
+        return (te.HostStream(_STEP_PRODUCTS * FLOAT64_CSR_ENTRY_BYTES * entries
+                              + _VECTORS * FLOAT64_BYTES * unknowns),)
+    viscous = any(context.material_sets(name) for name in ('viscosity', 'bulk_viscosity'))
+    damped = bool(settings_values.get('rayleigh_alpha') or settings_values.get('rayleigh_beta') or viscous)
+    products = (te.Spmv(float(unknowns), float(entries * (1 + viscous))),
+                te.Spmv(float(unknowns), float(entries // dimensions)))
+    # reads / writes of the predictor (4 / 2), the right-hand side (5 / 1) and the update (5 / 4)
+    ops = products * (1 + damped) + (te.elementwise(unknowns, 14, 7, FLOAT64_BYTES, launches=_DEVICE_LAUNCHES,
+                                                    flops_per_element=60),
+                                     te.PythonCalls(_DEVICE_LAUNCHES + 2 * (1 + damped)))
+    return ops + ((te.Reduction(float(unknowns)),) if damped else ())
+
+
 def with_dynamics_time(estimate, fem_kind, dimensions):
-    """time_estimate of a solid type: `estimate` + in a dynamic time_dependent run the per-step host products and the
+    """time_estimate of a solid type: `estimate` + in a dynamic run the products of a step (_step_ops), the
     'linear' role's back substitution per step, its J_FF and start-acceleration factorisations (and the static start),
     dt_limit = time_step."""
     def time_estimate(settings_values, mesh, context):
@@ -430,9 +495,8 @@ def with_dynamics_time(estimate, fem_kind, dimensions):
         if not _is_dynamic(settings_values, mesh, fem_kind, context):
             return base
         unknowns, entries = _counts(settings_values, mesh, dimensions)
-        items = (te.TimeItem(STEP_ITEM, 'step', 1.0, 'exact',
-                             (te.HostStream(_STEP_PRODUCTS * FLOAT64_CSR_ENTRY_BYTES * entries
-                                            + _VECTORS * FLOAT64_BYTES * unknowns),), per_step=True),)
+        items = (te.TimeItem(STEP_ITEM, 'step', 1.0, 'exact', _step_ops(settings_values, context, unknowns, entries,
+                                                                        dimensions), per_step=True),)
         factorizations = 3.0 if settings_values.get('initial_state') == 'static_equilibrium' else 2.0
         return te.combine((base, te.TimeEstimate(items, dt_limit=float(settings_values['time_step'])),
                            context.solver_work('linear', unknowns=float(unknowns), nnz=float(entries),

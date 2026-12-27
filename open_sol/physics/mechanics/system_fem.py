@@ -29,6 +29,24 @@ def factor_text(runtime) -> str:
     return f'factor {where} in {runtime.last_factor_seconds or 0.0:.3g} s'
 
 
+def _solution_part(name, doc):
+    """Property of one part of the last solution (DirectElasticSystem): its host array, taken from the reader of a
+    solution kept elsewhere (defer_solution) at the first read; writing it drops the reader."""
+    stored = f'_{name}'
+
+    def read(self):
+        if self._deferred and name in self._deferred:
+            setattr(self, stored, self._deferred[name]())   # a reader that raises stays: the next read raises again
+            del self._deferred[name]
+        return getattr(self, stored)
+
+    def write(self, value):
+        if self._deferred:
+            self._deferred.pop(name, None)
+        setattr(self, stored, value)
+    return property(read, write, doc=doc)
+
+
 class DirectElasticSystem:
     """Factor / solve layer of ElasticFEMSystem and ElasticFEMSystem3D: K_ff factorised on demand by the 'linear'
     runtime, Newton tangent factors, static solves and reactions over the flat free mask `free` (c n) and
@@ -40,6 +58,11 @@ class DirectElasticSystem:
     _reaction_components = 2    # components a reaction reports (F_x, F_y; 3D F_z too)
     # largest |reaction| at the gauge pins of a free periodic cell / max |P^T f|: the loads balance
     GAUGE_BALANCE_TOLERANCE = 1e-6
+    _deferred = None   # {part of the last solution: its reader} (defer_solution), None: every part is on the host
+    unknown = _solution_part('unknown', 'Host (n, c) displacement of the last solve, accepted solution or shown mode.')
+    load = _solution_part('load', 'Host flat (c n,) load of the last static solve; None before one.')
+    residual = _solution_part('residual', 'Host flat (c n,) f_int - f_ext of a solution solved outside the K factor '
+                                          '(None: K u - f).')
 
     def _static_matrix(self):
         """Hook: host real CSR K of the static solves (the operator; 3D with an elastic PML its unstretched twin)."""
@@ -246,6 +269,20 @@ class DirectElasticSystem:
         self.load = np.asarray(load, dtype=np.float64)
         self.residual = None if residual is None else np.asarray(residual, dtype=np.float64).reshape(-1)
         self.n_solves += 1
+
+    def defer_solution(self, unknown, load, residual) -> None:
+        """accept_solution of a solution another object holds (the device integrator of structural dynamics): one
+        reader per part, returning the arrays accept_solution takes, called when `unknown`, `load` or `residual` is
+        first read. The holder defers again before it changes the state the readers see, or settles first."""
+        self._require_assembled()
+        self._deferred = {'unknown': lambda: np.asarray(unknown(), dtype=np.float64).reshape(-1, self.components),
+                          'load': load, 'residual': residual}
+        self.n_solves += 1
+
+    def settle_solution(self) -> None:
+        """Read every deferred part now (their holder is about to drop or change the state behind them)."""
+        for name in tuple(self._deferred or ()):
+            getattr(self, name)
 
     def reaction(self, dof_mask) -> tuple:
         """(F_x, F_y[, F_z]): sum of K u - f (a nonlinear solve: of its residual f_int - f_ext, the nominal force) over
