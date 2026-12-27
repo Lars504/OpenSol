@@ -115,8 +115,13 @@ _SETTINGS = (
           tip='Mass-proportional damping.'),
     Param('rayleigh_beta', 'float', 0.0, label='Rayleigh stiffness coefficient', unit='s',
           soft_min=0.0, soft_consequence=RAYLEIGH_CONSEQUENCE,
-          visible_if=_DYNAMIC_VISIBLE, help='beta_K of C = alpha_M M + beta_K K0 (dynamics).',
-          tip='Stiffness-proportional damping.'),
+          visible_if=_DYNAMIC_VISIBLE,
+          help='beta_K of C = alpha_M M + beta_K K0 (dynamics). K0 belongs to the undeformed shape, so it also brakes a '
+               'hyperelastic body turned by a large angle a: its spin decays at a rate of about 4 beta_K E sin^2(a) / '
+               '(rho r^2) (nu 0.3, more towards 0.5; r the radius of gyration); a warning tells when that counts. '
+               'Remedy: a smaller beta_K, or 0 with generalized_alpha and rho_infinity < 1 against the vibrations '
+               '(rayleigh_alpha brakes every motion).',
+          tip='Stiffness-proportional damping; also brakes bodies that turn far.'),
     Param('load_steps', 'int', 1, label='Load steps', min=1, max=10000,
           help='Stationary study: equal increments of every load, prescribed displacement and contact plane motion '
                '(path-dependent models follow the ramp). Each increment is halved recursively where Newton fails.',
