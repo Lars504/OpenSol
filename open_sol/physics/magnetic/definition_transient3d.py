@@ -44,24 +44,24 @@ from .core_loss import CORE_LOSS_CLOSE_CALLS, CORE_LOSS_STEP_CALLS, window_bytes
 from .definition_core_loss import (CORE_LOSS_FEATURE, CORE_LOSS_SCALARS_HELP, core_loss_feature,
                                    core_loss_scalar_names)
 from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
-from .definition_ac3d import (_FEATURES as _AC_3D_FEATURES, _SHEET_TRACE_DOFS, _TIE_INDEX_ARRAYS,
-                              MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES,
-                              NEDELEC_FACE_FEATURES, _apply_thin_layer, _build_time_estimate, _interior_sheets,
-                              _outer_faces, _validate_thin_layer, bordered_conductor_rows, coil_memory_3d,
-                              conductor_memory_3d, conductor_potential_step, free_unknowns, mirror_feature_types,
-                              nedelec_coil_terminal_issues, nedelec_mirror_issues, periodic_litz_issues,
-                              sheet_copy_dofs, sheet_faces_guess, thin_gap_feature_3d,
-                              validate_external_field_3d, validate_solid_conductor)
+from .definition_ac3d import (MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES, MAGNETIC_AC_3D_FEATURES, NEDELEC_FACE_FEATURES,
+                              SHEET_TRACE_DOFS, TIE_INDEX_ARRAYS, apply_thin_layer_3d, bordered_conductor_rows,
+                              coil_memory_3d, conductor_memory_3d, conductor_potential_step, free_unknowns,
+                              has_interior_sheets, mirror_feature_types, nedelec_build_time,
+                              nedelec_coil_terminal_issues, nedelec_mirror_issues, outer_mesh_faces,
+                              periodic_litz_issues, sheet_copy_dofs, sheet_faces_guess, thin_gap_feature_3d,
+                              validate_external_field_3d, validate_solid_conductor, validate_thin_layer_3d)
 from .definition_ac import EPS_DC_TIP
-from .definition_transient import (_LOAD_FORCE_NAMES, TRANSIENT_DISPLACEMENT_PARAM, TRANSIENT_EPS_DC_VALUES,
-                                   _ja_increments, _sets_ja, jiles_atherton_ops, load_torque_issues,
+from .definition_transient import (LOAD_FORCE_NAMES, TRANSIENT_DISPLACEMENT_PARAM, TRANSIENT_EPS_DC_VALUES,
+                                   ja_sub_increments, jiles_atherton_ops, load_torque_issues, sets_ja,
                                    transient_displacement_issues, vector_jiles_atherton_ops)
 from .definition_transient_homogenization import (LITZ_COIL_DESCRIPTION_3D,
                                                   LITZ_COIL_PARAMS, feature_painted_elements, homogenization_issues,
                                                   homogenization_memory_items, homogenization_scalar_names,
                                                   homogenization_time_items, transient_laminated_core_feature)
-from .definition_transient_surfaces import (_FIT_PARAMS, IMPEDANCE_FEATURE, SURFACE_LOSS_FEATURES, THIN_LAYER_FEATURE,
-                                            _layer_result, _number, surface_scalar_names, surface_warnings)
+from .definition_transient_surfaces import (IMPEDANCE_FEATURE, IMPEDANCE_FIT_PARAMS, SURFACE_LOSS_FEATURES,
+                                            THIN_LAYER_FEATURE, finite_feature_number, surface_layer_result,
+                                            surface_scalar_names, surface_warnings)
 from .surface_impedance_fit import DEFAULT_POLES
 from .definition_unset import TRANSIENT_UNSET_VALUES
 from .definition_waveforms import parse_harmonics, waveform_from_values, waveform_issues, waveform_params
@@ -435,7 +435,7 @@ def _validate_moving(vctx, physics_spec, feature_spec, values):
         if values.get('motion') == 'rotation':
             issues.extend(load_torque_issues(vctx, path, values))
         else:
-            issues.extend(load_torque_issues(vctx, path, values, 'load_force', _LOAD_FORCE_NAMES))
+            issues.extend(load_torque_issues(vctx, path, values, 'load_force', LOAD_FORCE_NAMES))
             issues.extend(_line_issues(path, values))
         issues.extend(_cut_issues(vctx, physics_spec, feature_spec, path, values))
         rotors = [feature.name for feature in physics_spec.features if feature.enabled and feature is not feature_spec
@@ -657,7 +657,7 @@ def _validate_transient_3d(vctx, physics_spec, settings_values):
 
 
 # ---- thin layers and impedance boundaries (solver: NedelecMagnetics3D surface terms, transient_surfaces) ----
-_AC_3D_BY_NAME = {feature.name: feature for feature in _AC_3D_FEATURES}
+_AC_3D_BY_NAME = {feature.name: feature for feature in MAGNETIC_AC_3D_FEATURES}
 _SURFACE_CONFLICTS = frozenset({'moving_conductor'})   # objects a surface feature may not share (beside the AC rules)
 
 
@@ -665,7 +665,7 @@ def _apply_impedance_boundary(ctx, solver, feature_spec, values, selection):
     """Selected objects: conductors left out of the solve (impedance on their surface); outer faces: one-sided; the
     fit band and branches of the feature."""
     mask = ctx.domain_mask(list(selection.objects)) if selection.objects else None
-    return solver.add_impedance_boundary(feature_spec.name, conductor_mask=mask, faces=_outer_faces(ctx, selection),
+    return solver.add_impedance_boundary(feature_spec.name, conductor_mask=mask, faces=outer_mesh_faces(ctx, selection),
                                          sigma=values['conductivity'], mu_r=values['relative_permeability'],
                                          f_min=values['f_min'], f_max=values['f_max'], n_poles=values['n_poles'])
 
@@ -697,7 +697,7 @@ def _surface_conflicts(vctx, physics_spec, feature_spec, values):
 
 def _validate_thin_layer_3d(vctx, physics_spec, feature_spec, values):
     """definition_ac3d's interior-sheet conflicts plus _surface_conflicts."""
-    return (_validate_thin_layer(vctx, physics_spec, feature_spec, values)
+    return (validate_thin_layer_3d(vctx, physics_spec, feature_spec, values)
             + _surface_conflicts(vctx, physics_spec, feature_spec, values))
 
 
@@ -738,10 +738,10 @@ SURFACE_FEATURES_3D = (
     replace(_AC_3D_BY_NAME[THIN_LAYER_FEATURE],
             summary='A metal sheet too thin to mesh, on outer faces or on the surface of domain objects: shields '
                     'changing fields with its eddy currents and reports its loss.',
-            description=_THIN_LAYER_DESCRIPTION, apply=_apply_thin_layer, result=_layer_result,
+            description=_THIN_LAYER_DESCRIPTION, apply=apply_thin_layer_3d, result=surface_layer_result,
             validate=_validate_thin_layer_3d, memory_estimate=None, memory_estimate_context=False),
-    replace(_AC_3D_BY_NAME[IMPEDANCE_FEATURE], params=_AC_3D_BY_NAME[IMPEDANCE_FEATURE].params + _FIT_PARAMS,
-            description=_IMPEDANCE_DESCRIPTION, apply=_apply_impedance_boundary, result=_layer_result,
+    replace(_AC_3D_BY_NAME[IMPEDANCE_FEATURE], params=_AC_3D_BY_NAME[IMPEDANCE_FEATURE].params + IMPEDANCE_FIT_PARAMS,
+            description=_IMPEDANCE_DESCRIPTION, apply=_apply_impedance_boundary, result=surface_layer_result,
             validate=_surface_conflicts),
 )
 
@@ -782,7 +782,7 @@ def _surface_counts(context, mesh) -> tuple:
             one_sided += outer
         else:
             one_sided += faces + outer
-            branches += (faces + outer) * (_number(feature, 'n_poles', DEFAULT_POLES, context.parameters)
+            branches += (faces + outer) * (finite_feature_number(feature, 'n_poles', DEFAULT_POLES, context.parameters)
                                            or DEFAULT_POLES)
     return interior, one_sided, branches, len(features)
 
@@ -794,7 +794,7 @@ def _surface_memory_items(context, mesh, order) -> tuple:
     interior, one_sided, branches, count = _surface_counts(context, mesh)
     if not count:
         return ()
-    trace = _SHEET_TRACE_DOFS[order]
+    trace = SHEET_TRACE_DOFS[order]
     sheet = interior * ((_SHEET_FACE_BLOCKS * 4 + 1) * trace * trace * FLOAT64_BYTES
                         + (4 * trace * trace + 2 * trace + 2 + 24) * INT64_BYTES + 2 * _FACE_SET_VALUES * FLOAT64_BYTES
                         + 2 * trace * trace * (FLOAT64_CSR_ENTRY_BYTES + _CSR_DATA * FLOAT64_BYTES))
@@ -805,7 +805,7 @@ def _surface_memory_items(context, mesh, order) -> tuple:
     if branches:
         items += (('impedance-boundary branch states (host float64)',
                    int(_BRANCH_FACE_VALUES * trace * FLOAT64_BYTES * branches)),)
-    if _interior_sheets(context.physics_spec):   # the split map's own element dofs and the longer dof vectors
+    if has_interior_sheets(context.physics_spec):   # the split map's own element dofs and the longer dof vectors
         items += (('interior thin layers: split Nedelec dof map and its dof copies (host)',
                    INT64_BYTES * _LOCAL_DOFS[order] * int(mesh.n_elements)
                    + 8 * FLOAT64_BYTES * sheet_copy_dofs(interior, order)),)
@@ -818,7 +818,7 @@ def _surface_time_items(context, mesh, order) -> list:
     interior, one_sided, branches, count = _surface_counts(context, mesh)
     if not count:
         return []
-    trace = _SHEET_TRACE_DOFS[order]
+    trace = SHEET_TRACE_DOFS[order]
     block_bytes = FLOAT64_BYTES * trace * trace * (4.0 * interior + one_sided)
     return [te.TimeItem('thin layers and impedance boundaries', 'step', 1.0, 'exact',
                         (te.HostStream(_SURFACE_STEP_PASSES * block_bytes
@@ -931,8 +931,8 @@ _TANGENT_NUMPY_CALLS = 120
 
 def _nonlinear_material(properties) -> bool:
     """Whether merged material properties give a saturating or hysteretic H(B)."""
-    return _sets_ja(properties) or any(properties.get(name) not in (None, 0, 0.0)
-                                       for name in (SATURATION_ARRAY, BH_CURVE_PROPERTY))
+    return sets_ja(properties) or any(properties.get(name) not in (None, 0, 0.0)
+                                      for name in (SATURATION_ARRAY, BH_CURVE_PROPERTY))
 
 
 def _conducting_material(properties) -> bool:
@@ -1193,7 +1193,7 @@ def _memory_estimate(settings_values, mesh, context):
     # P^T K P
     if _enabled(context.physics_spec, PERIODIC_FEATURE):
         built_items += (('periodic tie map: classes, P and the reduced operator with its slot map (host)',
-                         _TIE_INDEX_ARRAYS * INT64_BYTES * dofs + FLOAT64_CSR_ENTRY_BYTES * dofs
+                         TIE_INDEX_ARRAYS * INT64_BYTES * dofs + FLOAT64_CSR_ENTRY_BYTES * dofs
                          + (FLOAT64_CSR_ENTRY_BYTES + INT64_BYTES) * entries),)
     if sliding is not None:   # per kept position: P (column, sign per dof) and the P^T K P slot map; the surface split
         # (quadratic: a second entry of P only for faces whose node order the turn changes, the few at the numbering's
@@ -1204,7 +1204,7 @@ def _memory_estimate(settings_values, mesh, context):
         built_items += (('sliding interface: the tie reduction per kept rotor position (P and its P^T K P slot map, '
                          'host) and the surface copies (an upper figure)',
                          kept * ((INT64_BYTES + FLOAT64_BYTES) * dofs + 3 * INT64_BYTES * entries)
-                         + _TIE_INDEX_ARRAYS * INT64_BYTES * dofs),)
+                         + TIE_INDEX_ARRAYS * INT64_BYTES * dofs),)
         if order == 2 and isinstance(sliding.params, dict) and sliding.params.get('coupling') == 'interpolated':
             built_items += (('sliding interface: the wider operator rows of the quadratic interpolated ties (host, a '
                              'guess of the surface faces)',
@@ -1361,7 +1361,7 @@ def _periodic_law_counts(mesh, context, order) -> tuple:
 
     if not _saturates(context):
         return 0.0, PeriodicLawCounts()
-    hysteretic = count(_sets_ja) if _hysteretic(context) else 0.0
+    hysteretic = count(sets_ja) if _hysteretic(context) else 0.0
     magnets = count(magnet) if _magnets(context) else 0.0
     return (count(lambda properties: _nonlinear_material(properties) or magnet(properties)),
             PeriodicLawCounts(hysteretic, _JA_ROWS[order] * hysteretic, _RULE_POINTS[order] * magnets))
@@ -1404,10 +1404,10 @@ def _time_estimate(settings_values, mesh, context):
     factorised once per c0 / dt: twice per run with BDF2; a dynamic moving conductor: a factorisation and the port
     responses per trial speed), the Newton passes over the nonlinear elements, their
     Jiles-Atherton rows, the post-processing of the accepted step (the constants above) and the surface terms
-    (_surface_time_items; their dof split and blocks at the build: definition_ac3d._build_time_estimate) and the
+    (_surface_time_items; their dof split and blocks at the build: definition_ac3d.nedelec_build_time) and the
     laminated cores' / litz windings' auxiliary states (homogenization_time_items: the step context and the commit)
     and the core-loss windows (_core_loss_time_items). A BEM exterior: its dense products and solves per step and
-    n^3 / 3 flops of its fill per further factorisation (its build and the first fill: _build_time_estimate). A
+    n^3 / 3 flops of its fill per further factorisation (its build and the first fill: nedelec_build_time). A
     periodic_steady_state study: _periodic_time_estimate."""
     if is_periodic_study(context.spec):
         return _periodic_time_estimate(settings_values, mesh, context)
@@ -1512,8 +1512,8 @@ def _time_estimate(settings_values, mesh, context):
                          te.DenseFlops(12.0 * points * local * local * nonlinear, host=True),
                          numpy_calls(_TANGENT_NUMPY_CALLS)), **newton)]
         if _hysteretic(context):
-            rows = _JA_ROWS[order] * elements * painted_fraction(mesh, possible_material_names(context.spec, _sets_ja))
-            increments = _ja_increments(context, time_step)
+            rows = _JA_ROWS[order] * elements * painted_fraction(mesh, possible_material_names(context.spec, sets_ja))
+            increments = ja_sub_increments(context, time_step)
             # vector: one path per pass, 4 more in the tangent pass (not in a step's first, the reversible slope)
             ja_ops = (vector_jiles_atherton_ops(passes + 4.0, rows, 3, increments)
                       if settings_values.get('hysteresis_model') == 'vector' else
@@ -2046,7 +2046,7 @@ MAGNETIC_FIELDS_TRANSIENT_3D = PhysicsType(
     validate=_validate_transient_3d,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
-    build_time_estimate=_build_time_estimate,   # definition_ac3d's: interior sheets, a BEM exterior (its fill priced
+    build_time_estimate=nedelec_build_time,   # definition_ac3d's: interior sheets, a BEM exterior (its fill priced
     # complex: about 10 % high here)
     scalar_outputs=with_force_scalars(_scalar_outputs, 3),
     scalar_outputs_help=_SCALARS_HELP + force_scalars_help(3, ' At the latest step (instantaneous).'),

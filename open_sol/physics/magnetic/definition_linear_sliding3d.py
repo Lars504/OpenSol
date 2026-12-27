@@ -10,9 +10,9 @@ from ...core.mirror import mirror_faces
 from ...model.definition_helpers import build_refusal_issues
 from ...model.schema import FeatureType, Issue, Param, feature_path
 from .definition_band_travel import (TRAVEL_DESCRIPTION, travel_issues, travel_keywords, travel_params)
-from .definition_sliding3d import (_DYNAMIC, _number, _whole, LINEAR_SLIDING_FEATURE, circuit_issues, partner_issues,
-                                   shared_conductor_issues, sliding_result, travel_period)
-from .definition_transient import _LOAD_FORCE_NAMES, load_torque_function, load_torque_issues
+from .definition_sliding3d import (DYNAMIC_ONLY, LINEAR_SLIDING_FEATURE, circuit_issues, is_whole_step, number_or_none,
+                                   partner_issues, shared_conductor_issues, sliding_result, travel_period)
+from .definition_transient import LOAD_FORCE_NAMES, load_torque_function, load_torque_issues
 from .periodic import PERIODIC_FEATURE, validation_conditions
 
 _CELL_RTOL = 1e-6   # x the mean cell: cells along the travel this equal repeat (the build checks to its tolerance)
@@ -59,7 +59,7 @@ def _apply_linear_sliding(ctx, solver, feature_spec, values, selection):
     motion = {'motion': values['motion']}
     if values['motion'] == 'dynamic':
         motion.update(mass=values['mass'], damping=values['damping'],
-                      load=load_torque_function(ctx.parameters, values['load_force'], _LOAD_FORCE_NAMES),
+                      load=load_torque_function(ctx.parameters, values['load_force'], LOAD_FORCE_NAMES),
                       max_iterations=values['motion_max_iterations'], **travel_keywords(feature_spec, values))
     return solver.add_linear_sliding_interface(
         feature_spec.name, ctx.domain_mask(selection.entities), values['direction'], values['segments'],
@@ -80,26 +80,26 @@ def _validate_linear_sliding(vctx, physics_spec, feature_spec, values):
     direction = values.get('direction', 'x')
     dynamic = values.get('motion') == 'dynamic'
     if dynamic:
-        issues.extend(load_torque_issues(vctx, path, values, 'load_force', _LOAD_FORCE_NAMES))
+        issues.extend(load_torque_issues(vctx, path, values, 'load_force', LOAD_FORCE_NAMES))
         issues.extend(travel_issues(path, feature_spec, values, True))
-    segments, speed, initial = (_number(values.get(name)) for name in ('segments', 'speed', 'initial_position'))
-    time_step = _number(settings.get('time_step', 1e-4))
+    segments, speed, initial = (number_or_none(values.get(name)) for name in ('segments', 'speed', 'initial_position'))
+    time_step = number_or_none(settings.get('time_step', 1e-4))
     issues.extend(circuit_issues(vctx, path, physics_spec, settings, dynamic, speed, time_step, 'mover',
                                  'sliding mover'))
     issues.extend(_periodic_issues(vctx, physics_spec, path, 'xyz'.find(direction)))
     period = travel_period(vctx, values)
     if segments and segments >= 3 and period is not None:
         pitch = period / segments
-        if not dynamic and speed is not None and time_step is not None and not _whole(speed * time_step / pitch):
+        if not dynamic and speed is not None and time_step is not None and not is_whole_step(speed * time_step / pitch):
             issues.extend(build_refusal_issues(
                 vctx.spec, path, f'the mover travels {speed * time_step / pitch:.6g} segments per time step: choose '
                                  f'speed x time_step a multiple of period / segments = {pitch:.6g} m (locked '
                                  'positions)'))
-        if initial is not None and not _whole(initial / pitch):
+        if initial is not None and not is_whole_step(initial / pitch):
             issues.extend(build_refusal_issues(vctx.spec, path, 'initial_position must be a multiple of period / '
                                                                 f'segments = {pitch:.6g} m'))
-        stops = {name: _number(values.get(name)) for name in ('lower_stop', 'upper_stop')} if dynamic else {}
-        off = [name for name, stop in stops.items() if stop is not None and not _whole(stop / pitch)]
+        stops = {name: number_or_none(values.get(name)) for name in ('lower_stop', 'upper_stop')} if dynamic else {}
+        off = [name for name, stop in stops.items() if stop is not None and not is_whole_step(stop / pitch)]
         if off:
             issues.append(Issue('warning', path, f"{' and '.join(off)} between the mover's mesh positions (multiples "
                                                  f'of {pitch:.6g} m): the mover rests there with the force of the '
@@ -206,18 +206,18 @@ LINEAR_SLIDING_FEATURE_TYPE = FeatureType(
                        'x time_step must be a multiple of period / segments.',
                   tip='Speed of the mover (its starting speed when it moves by its equation of motion).'),
             Param('mass', 'float', 1.0, label='Mover mass', unit='kg', min=0.0, min_exclusive=True,
-                  visible_if=_DYNAMIC,
+                  visible_if=DYNAMIC_ONLY,
                   help='Mass m of the mover and what moves with it, of the whole machine (with its mirror images and '
                        'the cells of its periodic conditions).',
                   tip='Mass of everything that slides with the mover.'),
-            Param('damping', 'float', 0.0, label='Viscous damping', unit='N s/m', min=0.0, visible_if=_DYNAMIC,
+            Param('damping', 'float', 0.0, label='Viscous damping', unit='N s/m', min=0.0, visible_if=DYNAMIC_ONLY,
                   help='b of the friction force b v, whole machine.', tip='Friction force per unit speed; 0 for none.'),
-            Param('load_force', 'str', '0', label='Load force', unit='N', visible_if=_DYNAMIC,
+            Param('load_force', 'str', '0', label='Load force', unit='N', visible_if=DYNAMIC_ONLY,
                   help='Expression of the parameters, t [s], v [m/s] and x [m] (the position); > 0 opposes motion '
                        'along +direction, e.g. 5 + 2 * v; whole machine.',
                   tip='Force the load takes from the mover; may depend on time t, speed v and position x.'),
             Param('motion_max_iterations', 'int', 20, label='Motion iteration limit', unit='1', min=1,
-                  visible_if=_DYNAMIC,
+                  visible_if=DYNAMIC_ONLY,
                   help='Trial mesh positions per step (each one field solve) before the run stops (error).',
                   tip='Most field solves per step for the mover position before the run stops.'),
             *travel_params(True, three_d=True),

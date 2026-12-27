@@ -58,9 +58,9 @@ from .definition_transient_homogenization import (HOMOGENIZATION_SCALARS_HELP, L
 from .definition_transient_surfaces import (SURFACE_SCALARS_HELP, TRANSIENT_SURFACE_FEATURES, edge_counts,
                                             surface_issues, surface_memory_items, surface_scalar_names,
                                             surface_time_items)
-from .definition_magnetostatics import (USE_LIBRARY_CURVE, _BH_CURVE, MAGNETOSTATICS_MATERIAL_PROPERTIES,
-                                        _curve_material_issues,
-                                        external_field_mirror_issues, mirror_plane_issues, validate_whole_window)
+from .definition_magnetostatics import (BH_CURVE_PARAM, MAGNETOSTATICS_MATERIAL_PROPERTIES, USE_LIBRARY_CURVE,
+                                        curve_material_issues, external_field_mirror_issues, mirror_plane_issues,
+                                        validate_whole_window)
 from .definition_unset import TRANSIENT_UNSET_VALUES
 from .definition_waveforms import parse_harmonics, waveform_from_values, waveform_issues, waveform_params
 from .displacement import DISPLACEMENT_SETTING
@@ -98,7 +98,7 @@ RECYCLED_GMRES_ITERATIONS_GUESS = 3   # GMRES iterations on the old host factor 
 REFACTORED_SHARE_GUESS = 0.5          # share of the changed operators that refactorise the host factor (uncalibrated)
 JA_STEPS_PER_PERIOD_GUESS = 50        # time steps per excitation period without a periodic drive (the time_step help)
 _LOAD_NAMES = ('omega', 'theta')   # besides t and the parameters, the load torque may use these (rad/s, rad)
-_LOAD_FORCE_NAMES = ('v', 'x')     # the same of a linear band's load force (m/s, m)
+LOAD_FORCE_NAMES = ('v', 'x')      # the same of a linear band's load force (m/s, m)
 _BAND_SERIES = {'moving_band': ('torque', 'angle'), 'linear_moving_band': ('force', 'position')}   # = series_names
 _DYNAMIC = (('motion', ('dynamic',)),)
 _PLANAR = ((GEOMETRY_SETTING, ('planar',)),)
@@ -228,7 +228,7 @@ _BH_CURVE_HELP = (
     'material (validation error). A constant table per material (entries may be parameter expressions). A library '
     'material with a B-H table fills it when left unset (a set value replaces the library curve; use_library_curve '
     '= false drops it, e.g. for a Jiles-Atherton model of the same steel).')
-_MATERIAL_PROPERTIES = (
+MAGNETIC_TRANSIENT_MATERIAL_PROPERTIES = (
     *MAGNETOSTATICS_MATERIAL_PROPERTIES[:3],   # mu_dc, mu_dc_xx, mu_dc_yy (the magnetostatics Param objects)
     *(param for param in MAGNETIC_AC_MATERIAL_PROPERTIES if param.name in ('sigma_dc', 'sigma_dc_xx', 'sigma_dc_yy')),
     _ja_param('ja_ms', 'Jiles-Atherton saturation magnetisation', 'A/m', None,
@@ -248,7 +248,7 @@ _MATERIAL_PROPERTIES = (
               'Inter-domain coupling; small, typically 1e-4 to 1e-3.'),
     *(replace(_named(MAGNETOSTATICS_MATERIAL_PROPERTIES, name), help=_REMANENCE_HELP) for name in REMANENCE_ARRAYS),
     replace(_named(MAGNETOSTATICS_MATERIAL_PROPERTIES, SATURATION_ARRAY), help=_SATURATION_HELP),
-    replace(_BH_CURVE, help=_BH_CURVE_HELP),
+    replace(BH_CURVE_PARAM, help=_BH_CURVE_HELP),
     USE_LIBRARY_CURVE,
     *MAGNET_PARAMS,        # nonlinear magnets and the initial JA magnetisation (definition_magnets)
     *JA_INITIAL_PARAMS,
@@ -259,7 +259,8 @@ _MATERIAL_PROPERTIES = (
                               'which must be equal here (the out-of-plane field). ' + TRANSIENT_EPS_DC_VALUES,
                               EPS_DC_TIP),
 )
-_OPERATOR_PROPERTY_NAMES = tuple(param.name for param in _MATERIAL_PROPERTIES if param.name not in REMANENCE_ARRAYS)
+_OPERATOR_PROPERTY_NAMES = tuple(param.name for param in MAGNETIC_TRANSIENT_MATERIAL_PROPERTIES
+                                 if param.name not in REMANENCE_ARRAYS)
 _PERMEABILITY_NAMES = ('mu_dc', 'mu_dc_xx', 'mu_dc_yy')
 
 
@@ -511,7 +512,7 @@ def _apply_linear_moving_band(ctx, solver, feature_spec, values, selection):
     motion = {'motion': values['motion']}
     if values['motion'] == 'dynamic':
         motion.update(mass=values['mass'], damping=values['damping'],
-                      load=load_torque_function(ctx.parameters, values['load_force'], _LOAD_FORCE_NAMES),
+                      load=load_torque_function(ctx.parameters, values['load_force'], LOAD_FORCE_NAMES),
                       position_tolerance=values['position_tolerance'],
                       max_iterations=values['motion_max_iterations'], **travel_keywords(feature_spec, values))
     return solver.add_linear_moving_band(feature_spec.name, values['direction'], values['gap_position'],
@@ -571,7 +572,7 @@ def _validate_linear_band(vctx, physics_spec, feature_spec, values):
         return issues + [Issue('error', path, "direction 'x' is radial in axisymmetric geometry: a mover slides along "
                                               "the axis only, set direction 'y'")]
     if values.get('motion') == 'dynamic':
-        issues.extend(load_torque_issues(vctx, path, values, 'load_force', _LOAD_FORCE_NAMES))
+        issues.extend(load_torque_issues(vctx, path, values, 'load_force', LOAD_FORCE_NAMES))
         issues.extend(travel_issues(path, feature_spec, values, True))
     axis = 0 if values.get('direction') == 'x' else 1
     along = 'xy'[axis]
@@ -635,7 +636,7 @@ def _unknowns(mesh) -> int:
     return int(mesh.n_nodes)
 
 
-def _sets_ja(properties) -> bool:
+def sets_ja(properties) -> bool:
     return properties.get('ja_ms') not in (None, 0, 0.0)
 
 
@@ -647,14 +648,14 @@ def _saturates(properties, parameters) -> bool:
 
 def _material_issues(vctx, physics_spec):
     """Once per model, per selected material: the Jiles-Atherton completeness, ja_ms beside a saturating curve, the
-    curve rules (_curve_material_issues: a saturating remanence, both curves, a bad table), J_s beside differing
+    curve rules (curve_material_issues: a saturating remanence, both curves, a bad table), J_s beside differing
     mu_dc axes (errors)."""
     if not reports_model_checks(vctx, physics_spec, MAGNETIC_TRANSIENT_TYPE_NAME):
         return []
     issues = []
     for material, properties, _ in selected_material_data(vctx.spec):
         path = ('material', material.name)
-        if _sets_ja(properties):
+        if sets_ja(properties):
             missing = [key for key in ('ja_a', 'ja_k') if properties.get(key) in (None, 0, 0.0)]
             if missing:
                 issues.append(Issue('error', path, f"material '{material.name}' sets ja_ms but not "
@@ -665,8 +666,8 @@ def _material_issues(vctx, physics_spec):
                                                    f'({SATURATION_ARRAY} or {BH_CURVE_PROPERTY}): the hysteresis '
                                                    'model saturates itself (remove the curve)'
                                                    f'{library_curve_note(material, properties)}'))
-        issues.extend(_curve_material_issues(material, properties, vctx.parameters, REMANENCE_ARRAYS,
-                                             _PERMEABILITY_NAMES))
+        issues.extend(curve_material_issues(material, properties, vctx.parameters, REMANENCE_ARRAYS,
+                                            _PERMEABILITY_NAMES))
         issues.extend(magnet_material_issues(material, properties, vctx.parameters, REMANENCE_ARRAYS,
                                              ('mu_dc_xx', 'mu_dc_yy')))
         issues.extend(ja_initial_issues(material, properties, vctx.parameters,
@@ -846,7 +847,7 @@ def _create(ctx, physics_spec, values):
     for region in ctx.material_regions:
         raw_rows = region.properties.get(BH_CURVE_PROPERTY)
         if raw_rows is not None:
-            rows = resolve_values((_BH_CURVE,), {BH_CURVE_PROPERTY: raw_rows}, ctx.parameters)[BH_CURVE_PROPERTY]
+            rows = resolve_values((BH_CURVE_PARAM,), {BH_CURVE_PROPERTY: raw_rows}, ctx.parameters)[BH_CURVE_PROPERTY]
             solver.add_bh_curve(region.mask, rows)
     return solver
 
@@ -1038,7 +1039,7 @@ def _memory_estimate(settings_values, mesh, context):
                                              magnet_points=(points if context.material_sets(MAGNET_PARAMS[0].name)
                                                             else 0),
                                              hysteretic_elements=elements * painted_fraction(
-                                                 mesh, possible_material_names(context.spec, _sets_ja)),
+                                                 mesh, possible_material_names(context.spec, sets_ja)),
                                              exterior_dofs=exterior_trace_dofs(mesh, context))
     cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES,
                                       value_bytes=COMPLEX128_BYTES if periodic_study else FLOAT64_BYTES,
@@ -1176,7 +1177,7 @@ def _fastest_frequency(context) -> float:
     return fastest
 
 
-def _ja_increments(context, time_step) -> float:
+def ja_sub_increments(context, time_step) -> float:
     """Mean Jiles-Atherton sub-increments per evaluation: B swinging between -mu0 Ms and mu0 Ms at the fastest periodic
     drive (without one: JA_STEPS_PER_PERIOD_GUESS steps per period)."""
     fastest = _fastest_frequency(context)
@@ -1288,7 +1289,7 @@ def _time_estimate(settings_values, mesh, context):
     csr_entry_bytes = FLOAT64_BYTES + te.INDEX_BYTES
     fem_points = fem_elements * points_per_element
     curve_points = saturating * fem_points
-    hysteretic_elements = (elements * painted_fraction(mesh, possible_material_names(context.spec, _sets_ja))
+    hysteretic_elements = (elements * painted_fraction(mesh, possible_material_names(context.spec, sets_ja))
                            if hysteretic else 0.0)
 
     tangent_bytes = (_TANGENT_BYTES_PER_ELEMENT * fem_elements + _CURVE_BLOCK_BYTES_PER_POINT * curve_points
@@ -1321,7 +1322,7 @@ def _time_estimate(settings_values, mesh, context):
                                                 * (entries + band_entries)),
                                   numpy_calls(_RESIDUAL_NUMPY_CALLS)), per_step=True))
     if hysteretic:
-        increments = _ja_increments(context, time_step)
+        increments = ja_sub_increments(context, time_step)
         if settings_values.get('hysteresis_model') == 'vector':   # the path and the tangent's two beside it
             ja_ops = vector_jiles_atherton_ops(3.0, hysteretic_elements, 2, increments)
         else:
@@ -2001,7 +2002,7 @@ MAGNETIC_FIELDS_TRANSIENT = PhysicsType(
     summary=_PHYSICS_SUMMARY,
     settings=_SETTINGS,
     features=_FEATURES,
-    material_properties=_MATERIAL_PROPERTIES,
+    material_properties=MAGNETIC_TRANSIENT_MATERIAL_PROPERTIES,
     unset_values=TRANSIENT_UNSET_VALUES,
     material_schema=dict(MAGNETIC_TRANSIENT_SCHEMA),
     optional_material_schema=dict(OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA),

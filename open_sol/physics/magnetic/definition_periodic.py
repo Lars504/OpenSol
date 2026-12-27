@@ -25,17 +25,17 @@ _SAMPLE_COPIES = 4        # float64 (time_points, dofs) arrays alive in one resi
 _TANGENT_VALUES = 3       # float64 per saturating rule point and sample: the symmetric dH/dB
 _HARMONIC_VECTORS = 12    # complex (orders, dofs) arrays: state, trial, residual, F, rates, loads, held, Jacobian terms
 _SURFACE_COPIES = 3       # complex per surface block entry and order: the blocks, the CSR S_k, its product's scatter
-_CIRCUIT_MATRICES = 2     # complex (n_c, n_c) per order: G + j omega_k C and the Schur complement's inverse
-_INTERVAL_MATRICES = 4    # float64 (2 n, 2 n) per interval of a circuit with devices: stage matrices (linear part, the
+CIRCUIT_MATRICES = 2      # complex (n_c, n_c) per order: G + j omega_k C and the Schur complement's inverse
+INTERVAL_MATRICES = 4     # float64 (2 n, 2 n) per interval of a circuit with devices: stage matrices (linear part, the
                           # present one and its LAPACK copy), the devices' Jacobians at its two stages
-_INTERVAL_COLUMNS = 3     # (2 n, p (2 H + 1)) copies per interval of d currents / d emf (PeriodicCircuit.tangent)
-_INTERVAL_HARMONICS = 13  # values per interval and packed order: synthesis, projection and its Gauss points
+INTERVAL_COLUMNS = 3      # (2 n, p (2 H + 1)) copies per interval of d currents / d emf (PeriodicCircuit.tangent)
+INTERVAL_HARMONICS = 13   # values per interval and packed order: synthesis, projection and its Gauss points
 _SPECTRUM_COPIES = 6      # complex (2 H + 1, N, columns) arrays of PeriodicBand.cross: two-sided spectra, shifted forces
 _DISPERSIVE_COPIES = 3    # complex 3 x 3 per laminated / litz element and order: block D_k, CSR D_k, CSR D_k - D_0
-_MAGNET_HARMONICS = 8     # complex per nonlinear-magnet point and order: phasors and recoil tangent of two iterates,
+MAGNET_HARMONICS = 8      # complex per nonlinear-magnet point and order: phasors and recoil tangent of two iterates,
                           # B along the axis, period_minimum's temporaries
-_MAGNET_SAMPLES = 2       # float64 per such point and sample beside its tangents: B along it, recoil tangent
-_LOOP_VALUES = 34         # float64 per hysteretic element component and sample: the 10 arrays of a LoopCycle, three of
+MAGNET_SAMPLE_VALUES = 2  # float64 per such point and sample beside its tangents: B along it, recoil tangent
+LOOP_CYCLE_VALUES = 34    # float64 per hysteretic element component and sample: the 10 arrays of a LoopCycle, three of
                           # them alive (state, last trial, the next one), waveform and field of the Jacobian
 _DISPERSIVE_NU = 2        # complex per element and order: the in-plane reluctivities nu_k
 
@@ -155,7 +155,7 @@ def periodic_time_points(spec, parameters, orders, hysteretic=False) -> int:
     return points
 
 
-def _periodic_netlist(context):
+def periodic_netlist(context):
     """The enabled external circuit's parsed netlist, None without one or when it does not parse."""
     for feature in context.physics_spec.features:
         if feature.enabled and feature.type == EXTERNAL_CIRCUIT_FEATURE:
@@ -169,7 +169,7 @@ def _periodic_netlist(context):
 
 def periodic_circuit_size(context) -> int:
     """MNA unknowns (Netlist.n_unknowns) of the enabled external circuit (0 without one)."""
-    netlist = _periodic_netlist(context)
+    netlist = periodic_netlist(context)
     return 0 if netlist is None else int(netlist.n_unknowns)
 
 
@@ -195,7 +195,7 @@ def periodic_memory_items(context, dofs, saturating_points, factor_items, ports=
     periodic_cudss_items)."""
     orders = periodic_orders(context.spec, context.parameters)
     samples = periodic_time_points(context.spec, context.parameters, orders, hysteretic_elements > 0)
-    netlist = _periodic_netlist(context)
+    netlist = periodic_netlist(context)
     with_devices = netlist is not None and bool(netlist.nonlinear_elements)
     size = dofs + (ports if with_devices else circuit_size)
     packed = 2 * orders * size
@@ -211,11 +211,11 @@ def periodic_memory_items(context, dofs, saturating_points, factor_items, ports=
         columns = 2 * orders * ports
         items += (('harmonic-balance circuit period: stage matrices, sensitivities and port responses (host)',
                    int(COMPLEX128_BYTES * orders * ports * dofs + FLOAT64_BYTES * INTERVALS_PER_SAMPLE * samples * (
-                       _INTERVAL_MATRICES * 4 * circuit_size ** 2 + 4 * circuit_size * (1 + circuit_size + 2 * ports)
-                       + _INTERVAL_COLUMNS * 2 * circuit_size * columns + _INTERVAL_HARMONICS * 2 * orders))),)
+                       INTERVAL_MATRICES * 4 * circuit_size ** 2 + 4 * circuit_size * (1 + circuit_size + 2 * ports)
+                       + INTERVAL_COLUMNS * 2 * circuit_size * columns + INTERVAL_HARMONICS * 2 * orders))),)
     elif circuit_size:
         items += (('harmonic-balance circuit port responses and Schur complements (host complex128)',
-                   int(COMPLEX128_BYTES * orders * (ports * dofs + _CIRCUIT_MATRICES * circuit_size ** 2))),)
+                   int(COMPLEX128_BYTES * orders * (ports * dofs + CIRCUIT_MATRICES * circuit_size ** 2))),)
     if surface_entries:
         items += (('harmonic-balance surface blocks per order (host complex128)',
                    int(_SURFACE_COPIES * COMPLEX128_BYTES * orders * surface_entries)),)
@@ -224,11 +224,11 @@ def periodic_memory_items(context, dofs, saturating_points, factor_items, ports=
                    int(COMPLEX128_BYTES * orders * homogenized_elements * (9 * _DISPERSIVE_COPIES + _DISPERSIVE_NU))),)
     if magnet_points:
         items += (('harmonic-balance nonlinear magnets: tangents, lowest points and recoil lines (host)',
-                   int(magnet_points * ((2 * _TANGENT_VALUES + _MAGNET_SAMPLES) * FLOAT64_BYTES * samples
-                                        + _MAGNET_HARMONICS * COMPLEX128_BYTES * orders))),)
+                   int(magnet_points * ((2 * _TANGENT_VALUES + MAGNET_SAMPLE_VALUES) * FLOAT64_BYTES * samples
+                                        + MAGNET_HARMONICS * COMPLEX128_BYTES * orders))),)
     if hysteretic_elements:
         items += (('harmonic-balance hysteresis loops per sample (host float64)',
-                   int(2 * _LOOP_VALUES * FLOAT64_BYTES * samples * hysteretic_elements)),)
+                   int(2 * LOOP_CYCLE_VALUES * FLOAT64_BYTES * samples * hysteretic_elements)),)
     if exterior_dofs and factor_items:
         share = 1.0 if host_direct_back_end(context.solvers) is None else 0.5
         items += (('harmonic-balance BEM exterior block in the per-order factors (host complex128, dense)',

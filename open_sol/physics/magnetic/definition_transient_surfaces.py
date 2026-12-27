@@ -14,7 +14,7 @@ from ...core.constants import MU0
 from ...core.memory_estimate import FLOAT64_BYTES, INT64_BYTES
 from ...model.definition_helpers import numpy_calls, plain_number
 from ...model.schema import Issue, Param, feature_path
-from .definition_ac import _FEATURES as _AC_FEATURES
+from .definition_ac import MAGNETIC_AC_FEATURES
 from .surface_impedance_fit import DEFAULT_POLES, FIT_TOLERANCE, MAX_POLES
 
 THIN_LAYER_FEATURE, IMPEDANCE_FEATURE, THIN_GAP_FEATURE = 'thin_layer', 'impedance_boundary', 'thin_gap'
@@ -23,7 +23,7 @@ SURFACE_FEATURES = SURFACE_LOSS_FEATURES | {THIN_GAP_FEATURE}
 SHEET_DEPTH_FRACTION = 0.5   # warn above d = this x the skin depth at f = 1 / (2 pi time_step)
 DEFAULT_F_MIN, DEFAULT_F_MAX = 10.0, 1e5   # Hz, the default fit band (= solver_transient_fem.add_impedance_boundary)
 
-_AC_BY_NAME = {feature.name: feature for feature in _AC_FEATURES}
+_AC_BY_NAME = {feature.name: feature for feature in MAGNETIC_AC_FEATURES}
 
 _THIN_LAYER_DESCRIPTION = (
     'Triangle mesh only. A conducting and / or magnetic sheet (thickness d, conductivity sigma, relative_permeability '
@@ -84,14 +84,14 @@ def _apply_impedance_boundary(ctx, solver, feature_spec, values, selection):
                                          f_max=values['f_max'], n_poles=values['n_poles'])
 
 
-def _layer_result(session, solver, layer, feature_spec, options):
+def surface_layer_result(session, solver, layer, feature_spec, options):
     """One table row [feature, loss, energy, dissipated] of the latest step (an impedance boundary also fit_error)."""
     result = solver.layer_results(layer)
     return {'kind': 'table', 'columns': ['feature', 'loss', 'energy', 'dissipated'], 'units': ['', 'W', 'J', 'J'],
             'rows': [[layer.name, result['loss'], result['energy'], result['dissipated']]], **result}
 
 
-_FIT_PARAMS = (
+IMPEDANCE_FIT_PARAMS = (
     Param('f_min', 'float', DEFAULT_F_MIN, label='Lowest fitted frequency', unit='Hz', min=0.0, min_exclusive=True,
           help='Lower end of the band over which kappa sqrt(s) is fitted; below it the boundary keeps the fit (its '
                'constant a0: a resistive-inductive floor). Cover 1 / (2 pi duration).',
@@ -109,11 +109,11 @@ TRANSIENT_SURFACE_FEATURES = (
     replace(_AC_BY_NAME[THIN_LAYER_FEATURE],
             summary='A metal sheet or foil too thin to mesh on domain outlines or outer faces: shields changing fields '
                     'with its eddy currents and reports its loss.',
-            description=_THIN_LAYER_DESCRIPTION, apply=_apply_thin_layer, result=_layer_result),
-    replace(_AC_BY_NAME[IMPEDANCE_FEATURE], params=_AC_BY_NAME[IMPEDANCE_FEATURE].params + _FIT_PARAMS,
+            description=_THIN_LAYER_DESCRIPTION, apply=_apply_thin_layer, result=surface_layer_result),
+    replace(_AC_BY_NAME[IMPEDANCE_FEATURE], params=_AC_BY_NAME[IMPEDANCE_FEATURE].params + IMPEDANCE_FIT_PARAMS,
             summary='Replaces a good conductor by its surface: the field stays out of it apart from a thin skin '
                     'layer, whose loss is reported. Saves meshing the skin depth.',
-            description=_IMPEDANCE_DESCRIPTION, apply=_apply_impedance_boundary, result=_layer_result),
+            description=_IMPEDANCE_DESCRIPTION, apply=_apply_impedance_boundary, result=surface_layer_result),
     _AC_BY_NAME[THIN_GAP_FEATURE],   # the magnetostatics type (add_thin_gap: a constant stiffness in time)
 )
 
@@ -122,7 +122,7 @@ def _enabled_surfaces(physics_spec, types) -> list:
     return [feature for feature in physics_spec.features if feature.enabled and feature.type in types]
 
 
-def _number(feature, name, default, parameters):
+def finite_feature_number(feature, name, default, parameters):
     value = plain_number(feature.params.get(name, default), parameters)
     return None if value is None or not math.isfinite(value) else value
 
@@ -172,10 +172,10 @@ def surface_warnings(vctx, physics_spec, settings_values) -> list:
     duration = plain_number(((getattr(study, 'settings', None) or {}).get('duration')), parameters)
     for feature in _enabled_surfaces(physics_spec, SURFACE_LOSS_FEATURES):
         path = feature_path(physics_spec, feature)
-        sigma = _number(feature, 'conductivity', 5.8e7, parameters)
-        mu_r = _number(feature, 'relative_permeability', 1.0, parameters)
+        sigma = finite_feature_number(feature, 'conductivity', 5.8e7, parameters)
+        mu_r = finite_feature_number(feature, 'relative_permeability', 1.0, parameters)
         if feature.type == THIN_LAYER_FEATURE:
-            thickness = _number(feature, 'thickness', 1e-4, parameters)
+            thickness = finite_feature_number(feature, 'thickness', 1e-4, parameters)
             if None in (sigma, mu_r, thickness) or step_frequency is None or not (sigma > 0.0 and mu_r > 0.0):
                 continue
             depth = math.sqrt(2.0 * time_step / (MU0 * mu_r * sigma))   # delta at omega = 1 / time_step
@@ -187,9 +187,9 @@ def surface_warnings(vctx, physics_spec, settings_values) -> list:
                                     'field changes that fast; mesh the sheet as a conductor, or use the AC type '
                                     '(exact through the sheet) for a sine drive'))
             continue
-        f_min, f_max = (_number(feature, name, default, parameters)
+        f_min, f_max = (finite_feature_number(feature, name, default, parameters)
                         for name, default in (('f_min', DEFAULT_F_MIN), ('f_max', DEFAULT_F_MAX)))
-        poles = _number(feature, 'n_poles', DEFAULT_POLES, parameters)
+        poles = finite_feature_number(feature, 'n_poles', DEFAULT_POLES, parameters)
         if None in (f_min, f_max, poles):
             continue
         if not 0.0 < f_min < f_max:
@@ -269,7 +269,7 @@ def edge_counts(context, mesh) -> tuple:
         else:
             one_sided += inside + faces
         if feature.type == IMPEDANCE_FEATURE:
-            poles = _number(feature, 'n_poles', DEFAULT_POLES, context.parameters) or DEFAULT_POLES
+            poles = finite_feature_number(feature, 'n_poles', DEFAULT_POLES, context.parameters) or DEFAULT_POLES
             branches += (inside + faces) * poles
     return interior, one_sided, branches, len(features)
 

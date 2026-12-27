@@ -20,7 +20,7 @@ from ..circuit_feature import ADAPTIVE_TIME_STEP_SETTING, EXTERNAL_CIRCUIT_FEATU
 from .band_travel import positions_between
 from .definition_band_travel import (TRAVEL_DESCRIPTION, has_travel, travel_issues, travel_keywords, travel_params,
                                      travel_scalar_names)
-from .definition_transient import _LOAD_FORCE_NAMES, load_torque_function, load_torque_issues
+from .definition_transient import LOAD_FORCE_NAMES, load_torque_function, load_torque_issues
 from .periodic import PERIODIC_FEATURE, spec_window
 
 SLIDING_FEATURE = 'sliding_interface'
@@ -42,7 +42,7 @@ _REFUSED = {'external_field': 'its lift holds the outer faces in the lab frame',
 _LOCK_TOLERANCE = 1e-6   # = sliding3d.STEP_LOCK_TOLERANCE
 _CORNER_STEPS = 10_000   # time steps whose circuit corners validation checks (the run checks every step)
 _CENTRE_RTOL = 1e-6      # x the polar mesh centre coordinates: a sliding axis this far off it is refused
-_DYNAMIC = (('motion', ('dynamic',)),)
+DYNAMIC_ONLY = (('motion', ('dynamic',)),)
 
 
 def rotor_motion_params(visible_if, iterations_help) -> tuple:
@@ -181,7 +181,7 @@ def mover_motion_values(ctx, values) -> dict:
     """add_moving_conductor keywords of a translation by its equation of motion (mover_motion_params)."""
     return {'direction': tuple(values[f'direction_{axis}'] for axis in 'xyz'), 'mass': values['mass'],
             'damping': values['linear_damping'],
-            'load': load_torque_function(ctx.parameters, values['load_force'], _LOAD_FORCE_NAMES),
+            'load': load_torque_function(ctx.parameters, values['load_force'], LOAD_FORCE_NAMES),
             'max_iterations': values['motion_max_iterations'], 'position_tolerance': values['position_tolerance']}
 
 
@@ -215,11 +215,11 @@ def sliding_result(session, solver, sliding, feature_spec, options):
     return result
 
 
-def _number(value):
+def number_or_none(value):
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
-def _whole(value) -> bool:
+def is_whole_step(value) -> bool:
     return abs(value - round(value)) <= _LOCK_TOLERANCE
 
 
@@ -237,21 +237,21 @@ def _validate_sliding(vctx, physics_spec, feature_spec, values):
     if dynamic:
         issues.extend(load_torque_issues(vctx, path, values))
         issues.extend(travel_issues(path, feature_spec, values, False))
-    segments, speed, angle = (_number(values.get(name)) for name in ('segments', 'speed', 'initial_angle'))
-    time_step = _number(settings.get('time_step', 1e-4))
+    segments, speed, angle = (number_or_none(values.get(name)) for name in ('segments', 'speed', 'initial_angle'))
+    time_step = number_or_none(settings.get('time_step', 1e-4))
     issues.extend(circuit_issues(vctx, path, physics_spec, settings, dynamic, speed, time_step))
     if segments and segments >= 3:
         if (not dynamic and speed is not None and time_step is not None
-                and not _whole(speed * time_step * segments / 60.0)):
+                and not is_whole_step(speed * time_step * segments / 60.0)):
             issues.extend(build_refusal_issues(
                 vctx.spec, path, f'the rotor turns {speed * time_step * segments / 60.0:.6g} segments per time step: '
                                  f'choose speed x time_step a multiple of {60.0 / segments:.6g} rpm s (step-locked '
                                  'positions)'))
-        if angle is not None and not _whole(angle * segments / 360.0):
+        if angle is not None and not is_whole_step(angle * segments / 360.0):
             issues.extend(build_refusal_issues(vctx.spec, path, f'initial_angle must be a multiple of 360 / '
                                                                 f'{int(segments)} = {360.0 / segments:.6g} deg'))
-        stops = {name: _number(values.get(name)) for name in ('lower_stop', 'upper_stop')} if dynamic else {}
-        off = [name for name, stop in stops.items() if stop is not None and not _whole(stop * segments / 360.0)]
+        stops = {name: number_or_none(values.get(name)) for name in ('lower_stop', 'upper_stop')} if dynamic else {}
+        off = [name for name, stop in stops.items() if stop is not None and not is_whole_step(stop * segments / 360.0)]
         if off:
             issues.append(Issue('warning', path, f"{' and '.join(off)} between the rotor's mesh positions (multiples "
                                                  f'of 360 / {int(segments)} = {360.0 / segments:.6g} deg): the rotor '
@@ -337,7 +337,7 @@ def circuit_issues(vctx, path, physics_spec, settings, dynamic, speed, time_step
                                            f'most {limit:.4g} s, but beside the {moving_body} the circuit takes whole '
                                            f'time_steps only ({reason}): refine time_step, or replace the line by its '
                                            'lumped L = Z0 TD and C = TD / Z0'))
-    duration = _number(study_duration(vctx))
+    duration = number_or_none(study_duration(vctx))
     if None in (duration, time_step) or not (duration > 0.0 and time_step > 0.0):
         return issues
     try:
@@ -387,7 +387,7 @@ def _mesh_issues(vctx, path, values, segments, axis) -> list:
                                            f'{mesh_segments} (the surface repeats every 360 / {mesh_segments} deg)'))
     centre = tuple(float(value) for value in sizing.polar_centre)
     for index, name in enumerate(('centre_x', 'centre_y')):
-        value = _number(values.get(name))
+        value = number_or_none(values.get(name))
         if value is not None and abs(value - centre[index]) > _CENTRE_RTOL * max(centre):
             issues.append(Issue('error', path, f'{name} = {value:.6g} m is off the polar mesh axis: the window '
                                                f'centre ({centre[0]:.6g}, {centre[1]:.6g}) m'))
@@ -416,9 +416,9 @@ def sliding_positions(physics_spec, context) -> tuple:
         return None, 0, False
     params = feature.params if isinstance(feature.params, dict) else {}
     settings = physics_spec.settings if isinstance(physics_spec.settings, dict) else {}
-    segments = _number(params.get('segments', 24)) or 24
+    segments = number_or_none(params.get('segments', 24)) or 24
     segments = max(int(segments), 3)
-    speed, time_step = _number(params.get('speed', 0.0)), _number(settings.get('time_step', 1e-4))
+    speed, time_step = number_or_none(params.get('speed', 0.0)), number_or_none(settings.get('time_step', 1e-4))
     period, turn, rate = segments, 360.0, 60.0   # positions, the extent of N of them [deg; m], speed x time per N
     if feature.type == LINEAR_SLIDING_FEATURE:
         turn = rate = travel_period(context, params)
@@ -430,10 +430,10 @@ def sliding_positions(physics_spec, context) -> tuple:
     distinct = period
     if speed is not None and time_step is not None and params.get('motion', 'prescribed') != 'dynamic':
         per_step = speed * time_step * segments / rate
-        if _whole(per_step):   # (off the step lock, overridden: any position)
+        if is_whole_step(per_step):   # (off the step lock, overridden: any position)
             distinct = period // math.gcd(abs(int(round(per_step))) % period, period)
     elif params.get('motion') == 'dynamic' and has_travel(feature):
-        lower, upper = _number(params.get('lower_stop')), _number(params.get('upper_stop'))
+        lower, upper = number_or_none(params.get('lower_stop')), number_or_none(params.get('upper_stop'))
         if lower is not None and upper is not None and lower < upper:
             first, last = positions_between(lower, upper, turn / segments)
             distinct = min(period, last - first + 1)
@@ -503,7 +503,7 @@ SLIDING_FEATURE_TYPE = FeatureType(
                        'whole time steps (either motion).',
                   tip='Rotor speed in revolutions per minute (its starting speed when it moves by its equation of '
                       'motion).'),
-            *rotor_motion_params(_DYNAMIC, 'Trial mesh positions per step (each one field solve) before the run '
+            *rotor_motion_params(DYNAMIC_ONLY, 'Trial mesh positions per step (each one field solve) before the run '
                                            'stops (error).'),
             *travel_params(False, three_d=True),
             Param('initial_angle', 'float', 0.0, label='Initial angle', unit='deg',

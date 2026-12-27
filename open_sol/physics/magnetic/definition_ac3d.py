@@ -390,7 +390,7 @@ def validate_external_field_3d(vctx, physics_spec, feature_spec, values):
             + external_field_mirror_issues(vctx, physics_spec, feature_spec, values, 'vector_3d', 'xyz'))
 
 
-def _outer_faces(ctx, selection):
+def outer_mesh_faces(ctx, selection):
     """Mesh faces of the selected outer window faces (empty without any)."""
     if not selection.outer_faces:
         return np.zeros(0, dtype=np.int64)
@@ -400,16 +400,16 @@ def _outer_faces(ctx, selection):
 def _apply_impedance_boundary(ctx, solver, feature_spec, values, selection):
     """Selected objects: conductors left out of the solve (impedance on their surface); outer faces: one-sided."""
     mask = ctx.domain_mask(list(selection.objects)) if selection.objects else None
-    return solver.add_impedance_boundary(feature_spec.name, conductor_mask=mask, faces=_outer_faces(ctx, selection),
+    return solver.add_impedance_boundary(feature_spec.name, conductor_mask=mask, faces=outer_mesh_faces(ctx, selection),
                                          sigma=values['conductivity'], mu_r=values['relative_permeability'])
 
 
-def _apply_thin_layer(ctx, solver, feature_spec, values, selection):
+def apply_thin_layer_3d(ctx, solver, feature_spec, values, selection):
     """One-sided sheet on the selected outer faces; interior sheet (doubled dofs) on the interface faces of the
     selected objects between two window elements (their faces on the window boundary are dropped by the solver)."""
     interior = (ctx.boundary_faces(list(selection.objects)) if selection.objects
                 else np.zeros(0, dtype=np.int64))
-    return solver.add_thin_layer(feature_spec.name, _outer_faces(ctx, selection), values['thickness'],
+    return solver.add_thin_layer(feature_spec.name, outer_mesh_faces(ctx, selection), values['thickness'],
                                  values['conductivity'], values['relative_permeability'], values['backing'],
                                  interior_faces=interior)
 
@@ -418,7 +418,7 @@ def _apply_thin_layer(ctx, solver, feature_spec, values, selection):
 _SHEET_CONFLICTS = frozenset({'coil', 'solid_conductor', 'impedance_boundary', 'infinite_elements'})
 
 
-def _validate_thin_layer(vctx, physics_spec, feature_spec, values):
+def validate_thin_layer_3d(vctx, physics_spec, feature_spec, values):
     """An interior sheet (selected objects) on an object a coil, solid conductor, impedance boundary or the
     infinite-element layer of this physics also selects touches it: error (the build refuses it)."""
     path = feature_path(physics_spec, feature_spec)
@@ -443,7 +443,7 @@ def _validate_thin_layer(vctx, physics_spec, feature_spec, values):
 # Interior sheets (model guess): faces of a selection = the surface of a compact one (6 cells^(2/3), as heat's
 # contact layers), each with 3 edges shared by 2 faces (1.5 edge copies per face) and, degree 2, its own 2 dofs
 _SHEET_EDGES_PER_FACE = 1.5
-_SHEET_TRACE_DOFS = {1: 3, 2: 8}   # tangential trace dofs of a face (nedelec_faces3d.TRACE_COUNTS)
+SHEET_TRACE_DOFS = {1: 3, 2: 8}   # tangential trace dofs of a face (nedelec_faces3d.TRACE_COUNTS)
 
 
 def sheet_faces_guess(n_selected_cells) -> int:
@@ -465,7 +465,7 @@ def _thin_layer_memory(values, n_selected_cells, mesh, context):
     if not faces:
         return MemoryEstimate()
     settings = context.physics_spec.settings
-    trace = _SHEET_TRACE_DOFS[element_order(settings if isinstance(settings, dict) else None)]
+    trace = SHEET_TRACE_DOFS[element_order(settings if isinstance(settings, dict) else None)]
     entries = faces * (2 * trace) ** 2
     return MemoryEstimate.from_items(host_items=(
         ('interior thin layer: two-port face blocks (complex128), face mass and face sets',
@@ -872,7 +872,7 @@ _CSR_COPIES = 5      # complex host CSR copies (solver_ac_fem3d._OperatorParts):
 #                      M(sigma), one's free rows while it is eliminated, the kept free blocks of S and M(sigma) and
 #                      the per-frequency sum (the full ones are freed as they are eliminated: an upper figure)
 _DISPLACEMENT_CSR_COPIES = 1   # displacement_current: M(eps0 eps_dc) and its kept free block (real; upper figure)
-_TIE_INDEX_ARRAYS = 5    # int64 per dof of the periodic ties: union-find parents, roots, root slots, P indices / rows
+TIE_INDEX_ARRAYS = 5     # int64 per dof of the periodic ties: union-find parents, roots, root slots, P indices / rows
 _TANGENT_POINTS = 14   # rule points of a small-signal tangent block (upper figure, degree 4): (q, 3, 3) D and P^T D P
 
 
@@ -923,12 +923,12 @@ def _memory_estimate(settings_values, mesh, context):
     if enabled_periodic(context.physics_spec):
         # (the reduced blocks: among the CSR copies; quadratic: the second entries of P in cut-face rows not counted)
         built_items += (('periodic tie map: classes, P and the slot map of P^T K P (host)',
-                         _TIE_INDEX_ARRAYS * INT64_BYTES * dofs + FLOAT64_CSR_ENTRY_BYTES * dofs
+                         TIE_INDEX_ARRAYS * INT64_BYTES * dofs + FLOAT64_CSR_ENTRY_BYTES * dofs
                          + (INT64_BYTES + FLOAT64_BYTES) * entries),)
     built_items += displacement_memory_items(settings_values, elements, 3)
     built_items += london_memory_items(settings_values, elements, 3)
     built_items += moving_memory_items_3d(context.physics_spec, elements, entries, order, local)
-    if _interior_sheets(context.physics_spec):   # _split_sheets: the split map's own element dofs (one per physics)
+    if has_interior_sheets(context.physics_spec):   # _split_sheets: the split map's own element dofs (one per physics)
         built_items += (('interior thin layers: split Nedelec dof map (int64 element dofs)',
                          INT64_BYTES * local * elements),)
     litz = any(feature.enabled and feature.type == 'coil' and feature.params.get('winding') == 'litz'
@@ -967,14 +967,14 @@ def _memory_estimate(settings_values, mesh, context):
                                      methods=(method,), **cudss)
 
 
-def _interior_sheets(physics_spec) -> bool:
+def has_interior_sheets(physics_spec) -> bool:
     """An enabled thin_layer selects anything but outer faces (objects: an interior sheet; raw names, a guess)."""
     return any(feature.enabled and feature.type == 'thin_layer'
                and any(name not in FACES_3D for name in (feature.selection or ()))
                for feature in physics_spec.features)
 
 
-def _build_time_estimate(settings_values, mesh, context, shapes):
+def nedelec_build_time(settings_values, mesh, context, shapes):
     """A bem_exterior's dense block (exterior_build_time) and interior thin layers: the Nedelec dof split
     of the first host build (fem.interface_layers: host passes over the element edge table and the linking faces, a
     connected-components grouping, the split map's copy) and their two-port blocks (faces guessed as the
@@ -987,7 +987,7 @@ def _build_time_estimate(settings_values, mesh, context, shapes):
     if not faces:
         return exterior
     order = element_order(settings_values)
-    trace = _SHEET_TRACE_DOFS[order]
+    trace = SHEET_TRACE_DOFS[order]
     table_bytes = 6 * int(mesh.n_elements) * (_LOCAL_DOFS[order] + 6) * INT64_BYTES
     block_bytes = faces * (2 * trace) ** 2 * (COMPLEX128_BYTES + 2 * COMPLEX128_CSR_ENTRY_BYTES)
     sheets = te.TimeEstimate((te.TimeItem(
@@ -1224,7 +1224,7 @@ _PHYSICS_SUMMARY = ('Alternating magnetic fields with eddy currents in 3D: skin 
 _H_PARAMS = tuple(Param(f'H_{axis}', 'float', 0.0, label=f'Applied magnetic field {axis}', unit='A/m',
                         help='Peak amplitude at phase 0 (tangential part used).',
                         tip=f'Strength of the applied magnetic field along {axis} at the face.') for axis in 'xyz')
-_FEATURES = (
+MAGNETIC_AC_3D_FEATURES = (
     FeatureType('magnetic_insulation', 'Magnetic insulation', 'boundary_condition', 'boundary', allow_interior=False,
                 summary='Makes the magnetic field run along the selected domain faces, as on a far boundary. Every '
                         'face without another condition has it.',
@@ -1329,8 +1329,8 @@ _FEATURES = (
                               tip='What lies behind the sheet on an outer face (unused inside the domain).')),
                 summary='A metal sheet too thin to mesh, on outer faces or on the surface of domain objects: shields '
                         'alternating fields with its eddy currents and reports its loss.',
-                description=_THIN_LAYER_DESCRIPTION, apply=_apply_thin_layer, result=_surface_result,
-                validate=_validate_thin_layer, memory_estimate=_thin_layer_memory, memory_estimate_context=True,
+                description=_THIN_LAYER_DESCRIPTION, apply=apply_thin_layer_3d, result=_surface_result,
+                validate=validate_thin_layer_3d, memory_estimate=_thin_layer_memory, memory_estimate_context=True,
                 grids=_GRIDS),
     thin_gap_feature_3d('Harmonic: energy is the time average d nu int |B_n|^2 dS / 4 (peak phasors), mean_B_n '
                         'averages the peak |B_n|. Refused inside a moving_conductor (a gap on its surface is '
@@ -1369,7 +1369,7 @@ MAGNETIC_FIELDS_AC_3D = PhysicsType(
     description=_PHYSICS_DESCRIPTION,
     summary=_PHYSICS_SUMMARY,
     settings=_SETTINGS,
-    features=_FEATURES,
+    features=MAGNETIC_AC_3D_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
     unset_values=AC_UNSET_VALUES,
     ignored_material_properties=dict(IGNORED_MAGNET_LAW_NO_REMANENCE),
@@ -1386,7 +1386,7 @@ MAGNETIC_FIELDS_AC_3D = PhysicsType(
     validate=_validate_ac_3d,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
-    build_time_estimate=_build_time_estimate,
+    build_time_estimate=nedelec_build_time,
     scalar_outputs=with_force_scalars(_scalar_outputs, 3),
     scalar_outputs_help=_SCALARS_HELP + force_scalars_help(3, ' Time averages.'),
     solver_roles={'linear': MAGNETIC_AC_3D_LINEAR_ROLE},

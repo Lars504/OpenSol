@@ -18,9 +18,9 @@ from .bem_exterior import exterior_solve_text
 from .core_loss import core_loss_samples
 from .definition_ac3d import conductor_potential_step
 from .definition_core_loss import CORE_LOSS_FEATURE, CORE_LOSS_PERIOD
-from .definition_periodic import (_CIRCUIT_MATRICES, _INTERVAL_COLUMNS, _INTERVAL_HARMONICS, _INTERVAL_MATRICES,
-                                  _LOOP_VALUES, _MAGNET_HARMONICS, _MAGNET_SAMPLES, _periodic_netlist, circuit_issues,
-                                  periodic_circuit_size, periodic_orders, periodic_time_points)
+from .definition_periodic import (CIRCUIT_MATRICES, INTERVAL_COLUMNS, INTERVAL_HARMONICS, INTERVAL_MATRICES,
+                                  LOOP_CYCLE_VALUES, MAGNET_HARMONICS, MAGNET_SAMPLE_VALUES, circuit_issues,
+                                  periodic_circuit_size, periodic_netlist, periodic_orders, periodic_time_points)
 from .harmonic_balance import base_frequency, kept_orders, spectrum_orders, waveform_spectrum
 from .materials import REMANENCE_3D_ARRAYS
 from .periodic_circuit import INTERVALS_PER_SAMPLE
@@ -213,7 +213,7 @@ class PeriodicCircuitCounts(NamedTuple):
 def periodic_circuit_counts(context, ports) -> PeriodicCircuitCounts:
     """Counts of the enabled external circuit with `ports` circuit-driven devices (all 0 without one, or when its
     netlist does not parse: reported by validate)."""
-    netlist = _periodic_netlist(context)
+    netlist = periodic_netlist(context)
     if netlist is None:
         return PeriodicCircuitCounts()
     return PeriodicCircuitCounts(int(ports), periodic_circuit_size(context), bool(netlist.nonlinear_elements))
@@ -226,9 +226,9 @@ def _circuit_memory_item(circuit, orders, samples) -> tuple:
     size, packed = circuit.unknowns, 2 * orders * circuit.ports
     if not circuit.devices:
         return (('harmonic-balance circuit rows and their inverses per order (host complex128)',
-                 int(_CIRCUIT_MATRICES * COMPLEX128_BYTES * orders * size ** 2)),)
-    interval = (_INTERVAL_MATRICES * 4 * size ** 2 + 4 * size * (1 + size + 2 * circuit.ports)
-                + _INTERVAL_COLUMNS * 2 * size * packed + _INTERVAL_HARMONICS * 2 * orders)
+                 int(CIRCUIT_MATRICES * COMPLEX128_BYTES * orders * size ** 2)),)
+    interval = (INTERVAL_MATRICES * 4 * size ** 2 + 4 * size * (1 + size + 2 * circuit.ports)
+                + INTERVAL_COLUMNS * 2 * size * packed + INTERVAL_HARMONICS * 2 * orders)
     return (('harmonic-balance circuit period: stage matrices, sensitivities, port system (host float64)',
              int(FLOAT64_BYTES * (INTERVALS_PER_SAMPLE * samples * interval + _PORT_SYSTEMS * packed ** 2))),)
 
@@ -287,11 +287,12 @@ def periodic_memory_items_3d(counts, dofs, entries, elements, nonlinear_elements
     if laws.loop_points:
         nonlinear_items += (
             ('harmonic-balance hysteresis loops per sample and flux map (host float64)',
-             int(3 * (_LOOP_VALUES * FLOAT64_BYTES * samples + FLOAT64_CSR_ENTRY_BYTES * local) * laws.loop_points)),)
+             int(3 * (LOOP_CYCLE_VALUES * FLOAT64_BYTES * samples + FLOAT64_CSR_ENTRY_BYTES * local)
+                 * laws.loop_points)),)
     if laws.magnet_points:
         nonlinear_items += (
             ('harmonic-balance nonlinear magnets: lowest points, recoil lines and flux map (host)',
-             int((_MAGNET_HARMONICS * COMPLEX128_BYTES * orders + _MAGNET_SAMPLES * FLOAT64_BYTES * samples
+             int((MAGNET_HARMONICS * COMPLEX128_BYTES * orders + MAGNET_SAMPLE_VALUES * FLOAT64_BYTES * samples
                   + FLOAT64_CSR_ENTRY_BYTES * local) * laws.magnet_points)),)
     return items, nonlinear_items
 

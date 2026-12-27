@@ -14,12 +14,12 @@ from functools import partial
 from ...core.memory_estimate import (BOOL_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT64_BYTES,
                                      FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES, MemoryEstimate)
 from ...core.mirror import mirror_faces
+from ...model.definition_bem_exterior import selected_entities
 from ...model.definition_helpers import is_axisymmetric, plain_number
 from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...model.definition_infinite import (INFINITE_ELEMENTS_FEATURE, has_infinite_elements,
                                           infinite_elements_feature_type, on_tensor_mesh, tensor_layer_memory)
 from ...model.definition_periodic import PERIODIC_FEATURE
-from ...model.geometry import expand_entities
 from ...model.schema import Issue
 
 __all__ = ('INFINITE_ELEMENTS_2D', 'INFINITE_ELEMENTS_2D_TRIANGLES', 'INFINITE_ELEMENTS_3D', 'INFINITE_ELEMENTS_AC_3D',
@@ -65,12 +65,12 @@ _DESCRIPTION = (
     'no layer on rectangular cells (triangles / tetrahedra).')
 _SUMMARY = ('Turns the selected outer layer of the model into open space reaching to infinity, so the magnetic field '
             'can spread out freely and the drawn region can be kept small.')
-_CENTRE_NOTE = ' (also the origin of the applied potential of an external field)'
-_MIRROR_REASON = ('a radial layer cut by a mirror plane, or the origin of the applied potential of an external field, '
-                  'is centred on it')
+INFINITE_CENTRE_NOTE = ' (also the origin of the applied potential of an external field)'
+INFINITE_MIRROR_REASON = ('a radial layer cut by a mirror plane, or the origin of the applied potential of an external '
+                          'field, is centred on it')
 
 
-def _external_field(vctx, physics_spec):
+def has_external_field(vctx, physics_spec):
     """Beside an external field every layer (also 'cartesian') is centred on the mirror planes: its centre is the
     origin of the applied potential."""
     return any(feature.enabled and feature.type == 'external_field' for feature in physics_spec.features)
@@ -89,14 +89,14 @@ def _memory(values, n_selected_cells, mesh):
 
 
 _magnetic_feature_type = partial(infinite_elements_feature_type, summary=_SUMMARY, description=_DESCRIPTION,
-                                 centre_note=_CENTRE_NOTE, mirror_reason=_MIRROR_REASON,
-                                 centred_on_mirrors=_external_field, memory_estimate=_memory)
+                                 centre_note=INFINITE_CENTRE_NOTE, mirror_reason=INFINITE_MIRROR_REASON,
+                                 centred_on_mirrors=has_external_field, memory_estimate=_memory)
 
 
 def _tensor_issues(vctx, physics_spec, feature_spec, values, path):
     """Rectangular cells: no external_field beside the layer (its applied-at-infinity reduction is built on triangles
     only)."""
-    if not on_tensor_mesh(vctx, physics_spec) or not _external_field(vctx, physics_spec):
+    if not on_tensor_mesh(vctx, physics_spec) or not has_external_field(vctx, physics_spec):
         return []
     return [Issue('error', path, 'external_field beside an infinite-element layer on rectangular cells: the field '
                                  'applied at infinity is built on triangle meshes only (use a triangle mesh, or drop '
@@ -112,7 +112,7 @@ INFINITE_ELEMENTS_3D = _magnetic_feature_type(three_d=True)
 
 # ---- the 3D edge-element (Nedelec A) types: magnetic_fields_ac_3d, magnetic_fields_transient_3d ----
 _NEDELEC_LOCAL_DOFS = 20      # dofs per tetrahedron at Nedelec degree 2 (the upper figure of the layer's matrices)
-_NEDELEC_DOFS_PER_ELEMENT = 7   # ~2 (edges + faces) / elements at degree 2: the lift and load vectors (upper figure)
+NEDELEC_DOFS_PER_ELEMENT = 7   # ~2 (edges + faces) / elements at degree 2: the lift and load vectors (upper figure)
 _LAYER_CHUNK = 5_000          # = nedelec_common3d.LAYER_CHUNK (that module imports cupy)
 _NEDELEC_MAP = (
     'Infinite-element domain (3D edge elements): the selected domain objects form a layer around the modelled region '
@@ -164,24 +164,17 @@ _AC_3D_DOMAIN_FEATURES = ('coil', 'solid_conductor', 'moving_conductor', 'lamina
 _TRANSIENT_3D_DOMAIN_FEATURES = ('coil', 'solid_conductor', 'moving_conductor', 'core_loss')
 
 
-def _entities(spec, selection) -> set:
-    try:
-        return set(expand_entities(spec, selection))
-    except (ValueError, KeyError, TypeError):   # reported by the selection checks
-        return set()
-
-
-def _nedelec_issues(vctx, physics_spec, feature_spec, values, path, domain_features=(), external_field=True,
-                    periodic=False) -> list:
+def nedelec_layer_issues(vctx, physics_spec, feature_spec, values, path, domain_features=(), external_field=True,
+                         periodic=False) -> list:
     """Domain features sharing objects with the layer, (periodic False) a periodic / sector condition beside it, and
     (external_field False) an external field beside it: errors."""
-    layer = _entities(vctx.spec, feature_spec.selection) - {'all'}
+    layer = selected_entities(vctx.spec, feature_spec.selection) - {'all'}
     issues = []
     for feature in physics_spec.features:
         if not feature.enabled or feature is feature_spec:
             continue
         if feature.type in domain_features:
-            shared = sorted(layer & _entities(vctx.spec, feature.selection))
+            shared = sorted(layer & selected_entities(vctx.spec, feature.selection))
             if shared:
                 issues.append(Issue('error', path, f"{feature.type} '{feature.name}' shares {', '.join(shared)} with "
                                                    'the infinite-element layer, which must be source-free air: keep '
@@ -208,7 +201,7 @@ def _nedelec_memory(values, n_selected_cells, mesh, complex_values=True):
         items = (('infinite-element layer curl and mass matrices (complex128 CSR)',
                   2 * COMPLEX128_CSR_ENTRY_BYTES * entries * layer),
                  ('infinite-element applied-field lift and load (complex128)',
-                  2 * COMPLEX128_BYTES * _NEDELEC_DOFS_PER_ELEMENT * elements),
+                  2 * COMPLEX128_BYTES * NEDELEC_DOFS_PER_ELEMENT * elements),
                  ('infinite-element layer blocks of one chunk and their COO indices',
                   chunk * (2 * COMPLEX128_BYTES + 2 * INT64_BYTES)))
     else:
@@ -220,14 +213,14 @@ def _nedelec_memory(values, n_selected_cells, mesh, complex_values=True):
 
 
 INFINITE_ELEMENTS_AC_3D = infinite_elements_feature_type(
-    three_d=True, summary=_NEDELEC_SUMMARY, description=_AC_3D_DESCRIPTION, centre_note=_CENTRE_NOTE,
-    mirror_reason=_MIRROR_REASON, centred_on_mirrors=_external_field,
-    validate=partial(_nedelec_issues, domain_features=_AC_3D_DOMAIN_FEATURES),
+    three_d=True, summary=_NEDELEC_SUMMARY, description=_AC_3D_DESCRIPTION, centre_note=INFINITE_CENTRE_NOTE,
+    mirror_reason=INFINITE_MIRROR_REASON, centred_on_mirrors=has_external_field,
+    validate=partial(nedelec_layer_issues, domain_features=_AC_3D_DOMAIN_FEATURES),
     memory_estimate=_nedelec_memory)
 INFINITE_ELEMENTS_TRANSIENT_3D = infinite_elements_feature_type(
-    three_d=True, summary=_NEDELEC_SUMMARY, description=_TRANSIENT_3D_DESCRIPTION, centre_note=_CENTRE_NOTE,
-    mirror_reason=_MIRROR_REASON, centred_on_mirrors=_external_field,
-    validate=partial(_nedelec_issues, domain_features=_TRANSIENT_3D_DOMAIN_FEATURES, periodic=True),
+    three_d=True, summary=_NEDELEC_SUMMARY, description=_TRANSIENT_3D_DESCRIPTION, centre_note=INFINITE_CENTRE_NOTE,
+    mirror_reason=INFINITE_MIRROR_REASON, centred_on_mirrors=has_external_field,
+    validate=partial(nedelec_layer_issues, domain_features=_TRANSIENT_3D_DOMAIN_FEATURES, periodic=True),
     memory_estimate=partial(_nedelec_memory, complex_values=False))
 
 
@@ -255,8 +248,8 @@ def _transient_2d_issues(vctx, physics_spec, feature_spec, values, path) -> list
     """The edge-element rules without the periodic one's exception (domain features sharing objects with the layer,
     a periodic / sector condition beside it), thin layers / gaps / impedance boundaries beside it, and beside an
     external field a moving band (errors)."""
-    issues = _nedelec_issues(vctx, physics_spec, feature_spec, values, path,
-                             domain_features=_TRANSIENT_2D_DOMAIN_FEATURES)
+    issues = nedelec_layer_issues(vctx, physics_spec, feature_spec, values, path,
+                                  domain_features=_TRANSIENT_2D_DOMAIN_FEATURES)
     enabled = [feature for feature in physics_spec.features if feature.enabled and feature is not feature_spec]
     externals = [feature.name for feature in enabled if feature.type == 'external_field']
     for feature in enabled:
@@ -288,8 +281,8 @@ def _transient_2d_memory(values, n_selected_cells, mesh):
 
 
 INFINITE_ELEMENTS_TRANSIENT_2D = infinite_elements_feature_type(
-    three_d=False, summary=_SUMMARY, description=_TRANSIENT_2D_DESCRIPTION, centre_note=_CENTRE_NOTE,
-    mirror_reason=_MIRROR_REASON, centred_on_mirrors=_external_field, validate=_transient_2d_issues,
+    three_d=False, summary=_SUMMARY, description=_TRANSIENT_2D_DESCRIPTION, centre_note=INFINITE_CENTRE_NOTE,
+    mirror_reason=INFINITE_MIRROR_REASON, centred_on_mirrors=has_external_field, validate=_transient_2d_issues,
     memory_estimate=_transient_2d_memory)
 
 
@@ -335,7 +328,7 @@ def _h_2d_issues(vctx, physics_spec, feature_spec, values, path) -> list:
     """The edge-element rules (superconductor / conductor domains sharing objects with the layer, a periodic / sector
     condition beside it) and, planar without an odd mirror plane, a single conductor that may carry a transport
     current (its net current has no open-space limit; errors)."""
-    issues = _nedelec_issues(vctx, physics_spec, feature_spec, values, path, domain_features=_H_2D_DOMAIN_FEATURES)
+    issues = nedelec_layer_issues(vctx, physics_spec, feature_spec, values, path, domain_features=_H_2D_DOMAIN_FEATURES)
     settings = vctx.registry.physics_type(physics_spec.type).settings
     odd = any(sign < 0 for sign in mirror_faces(vctx.spec, physics_spec.name).values())
     if is_axisymmetric(vctx.values(settings, physics_spec.settings)) or odd:
@@ -378,8 +371,8 @@ def _h_2d_memory(values, n_selected_cells, mesh):
 
 
 INFINITE_ELEMENTS_H_2D = infinite_elements_feature_type(
-    three_d=False, summary=_NEDELEC_SUMMARY, description=_H_2D_DESCRIPTION, centre_note=_CENTRE_NOTE,
-    mirror_reason=_MIRROR_REASON, centred_on_mirrors=_external_field, validate=_h_2d_issues,
+    three_d=False, summary=_NEDELEC_SUMMARY, description=_H_2D_DESCRIPTION, centre_note=INFINITE_CENTRE_NOTE,
+    mirror_reason=INFINITE_MIRROR_REASON, centred_on_mirrors=has_external_field, validate=_h_2d_issues,
     memory_estimate=_h_2d_memory)
 
 
@@ -429,7 +422,7 @@ def _h_3d_issues(vctx, physics_spec, feature_spec, values, path) -> list:
     allowed: definition_h3d.ring_conductors)."""
     from .definition_h3d import ring_conductors   # lazy: it imports this module
     rings = ring_conductors(vctx, physics_spec)
-    issues = _nedelec_issues(vctx, physics_spec, feature_spec, values, path, domain_features=_H_3D_DOMAIN_FEATURES)
+    issues = nedelec_layer_issues(vctx, physics_spec, feature_spec, values, path, domain_features=_H_3D_DOMAIN_FEATURES)
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'conductor' and feature.name not in rings:
             issues.append(Issue('error', path, f"conductor '{feature.name}' reaches an outer face beside infinite "
@@ -462,6 +455,6 @@ def _h_3d_memory(values, n_selected_cells, mesh):
 
 
 INFINITE_ELEMENTS_H_3D = infinite_elements_feature_type(
-    three_d=True, summary=_NEDELEC_SUMMARY, description=_H_3D_DESCRIPTION, centre_note=_CENTRE_NOTE,
-    mirror_reason=_MIRROR_REASON, centred_on_mirrors=_external_field, validate=_h_3d_issues,
+    three_d=True, summary=_NEDELEC_SUMMARY, description=_H_3D_DESCRIPTION, centre_note=INFINITE_CENTRE_NOTE,
+    mirror_reason=INFINITE_MIRROR_REASON, centred_on_mirrors=has_external_field, validate=_h_3d_issues,
     memory_estimate=_h_3d_memory)

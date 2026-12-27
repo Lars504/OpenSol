@@ -24,15 +24,16 @@ from .body_force import magnetic_force_feature
 from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
 from .definition_ac3d import MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES, MAGNETIC_AC_3D_LINEAR_ROLE
 from .definition_curie import IGNORED_CURIE
-from .definition_h3d import (_CHOOSE_PARITY, _CHUNK_VALUES, _CONDUCTOR_DOF_VALUES, _ELEMENT_VALUES, _FACE_FEATURES,
-                             _GRIDS, _LAYER_BYTES_PER_ELEMENT, _LAYER_ITERATION_BYTES_PER_ELEMENT, _LIFT_VECTOR_PASSES,
-                             _RING_SEARCH_BYTES, _TIE_DOF_BYTES, _TIE_ENTRY_BYTES, _TIE_MAP_BYTES_PER_DOF,
-                             _TIE_MAP_NUMPY_CALLS, _TIE_REDUCE_BYTES_PER_ENTRY, _TIE_REDUCE_NUMPY_CALLS,
-                             RING_AXIS_PARAM, _apply_insulation, _apply_pmc, _apply_probe, _apply_symmetry,
-                             _circuit_ports, _drawn_rings, _enabled, _entries, _held_edges, _unknowns,
-                             h3d_transport_issues, ring_voltage_issues)
-from .definition_h_ac import (_CONVENTION, _PHASE_HELP, _SETTINGS as _SETTINGS_2D, CORRECTION_SOLVES_GUESS, _air_issues,
-                              _conductor_result, nonlinear_materials)
+from .definition_h import H_CHOOSE_PARITY, H_FACE_FEATURES, enabled_features, h_circuit_ports
+from .definition_h3d import (H3D_CHUNK_VALUES, H3D_CONDUCTOR_DOF_VALUES, H3D_ELEMENT_VALUES, H3D_GRIDS,
+                             H3D_LAYER_BYTES_PER_ELEMENT, H3D_LAYER_ITERATION_BYTES_PER_ELEMENT, H3D_LIFT_VECTOR_PASSES,
+                             H3D_RING_SEARCH_BYTES, H3D_TIE_DOF_BYTES, H3D_TIE_ENTRY_BYTES, H3D_TIE_MAP_BYTES_PER_DOF,
+                             H3D_TIE_MAP_NUMPY_CALLS, H3D_TIE_REDUCE_BYTES_PER_ENTRY, H3D_TIE_REDUCE_NUMPY_CALLS,
+                             RING_AXIS_PARAM, h3d_apply_insulation, h3d_apply_pmc, h3d_apply_probe, h3d_apply_symmetry,
+                             h3d_drawn_rings, h3d_held_edges, h3d_operator_entries, h3d_transport_issues, h3d_unknowns,
+                             ring_voltage_issues)
+from .definition_h_ac import (CORRECTION_SOLVES_GUESS, H_AC_CONVENTION, H_AC_SETTINGS, H_PHASE_HELP, h_ac_air_issues,
+                              h_ac_conductor_result, nonlinear_materials)
 from .definition_magnetostatics import external_field_mirror_issues, mirror_plane_issues, validate_whole_window
 from .definition_magnets import IGNORED_MAGNET_LAW_NO_REMANENCE
 from .infinite_elements import INFINITE_ELEMENTS_H_3D, has_infinite_elements
@@ -55,7 +56,7 @@ _REFUSED_FEATURES = {
 # ---- settings, materials ----
 _SETTINGS = tuple(
     replace(param, help=param.help.replace('smallest element area', 'smallest element size^2'))
-    for param in _SETTINGS_2D if param.name in ('frequency', 'air_resistivity'))
+    for param in H_AC_SETTINGS if param.name in ('frequency', 'air_resistivity'))
 _MATERIAL_PROPERTIES = (
     *MAGNETOSTATICS_3D_MATERIAL_PROPERTIES[:4],   # mu_dc, mu_dc_xx, mu_dc_yy, mu_dc_zz (shared Param objects)
     *MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES,      # sigma_dc, sigma_dc_xx, _yy, _zz
@@ -83,7 +84,7 @@ def _apply_conductor(ctx, solver, feature_spec, values, selection):
                                 voltage=values['voltage'])   # (the solver reads the value of its drive only)
 
 
-_FORCE_FEATURE = magnetic_force_feature(3, _GRIDS, ac=True, h_formulation=True)
+_FORCE_FEATURE = magnetic_force_feature(3, H3D_GRIDS, ac=True, h_formulation=True)
 
 
 def _apply_force(ctx, solver, feature_spec, values, selection):
@@ -120,17 +121,17 @@ def _validate_h_ac_3d(vctx, physics_spec, settings_values):
     definition_h3d; those of the periodic conditions and the infinite-element layer: their features' own validation);
     the materials without a linear phasor (nonlinear_materials, once per model; overridden the build reports them);
     scipy, a cusolver_qr node, the host direct size limits, the air-resistivity warnings
-    (definition_h_ac._air_issues)."""
+    (definition_h_ac.h_ac_air_issues)."""
     path = ('physics', physics_spec.name)
     enabled = [feature for feature in physics_spec.features if feature.enabled]
     issues = [Issue('error', feature_path(physics_spec, feature),
                     f'{MAGNETIC_H_AC_3D_TYPE_NAME} has no {feature.type}: {_REFUSED_FEATURES[feature.type]}')
               for feature in enabled if feature.type in _REFUSED_FEATURES]
-    issues.extend(face_conflicts(vctx, physics_spec, _FACE_FEATURES, path))
+    issues.extend(face_conflicts(vctx, physics_spec, H_FACE_FEATURES, path))
     if reports_model_checks(vctx, physics_spec, MAGNETIC_H_AC_3D_TYPE_NAME):
         for name, text in _nonlinear_materials(vctx.spec, vctx.parameters):
             issues.extend(build_refusal_issues(vctx.spec, ('material', name), text))
-    issues.extend(mirror_plane_issues(vctx, physics_spec, _FACE_FEATURES, choose_text=_CHOOSE_PARITY))
+    issues.extend(mirror_plane_issues(vctx, physics_spec, H_FACE_FEATURES, choose_text=H_CHOOSE_PARITY))
     externals = [feature.name for feature in enabled if feature.type == 'external_field']
     if len(externals) > 1:
         issues.append(Issue('error', path, f"{len(externals)} external_field features ({', '.join(externals)}): at "
@@ -147,7 +148,7 @@ def _validate_h_ac_3d(vctx, physics_spec, settings_values):
                                            'host matrices: use a host direct or cuDSS back end, or Automatic'))
     mesh = vctx.mesh
     if mesh is not None and mesh.kind == TETRAHEDRON_MESH:
-        unknowns = _unknowns(mesh)
+        unknowns = h3d_unknowns(mesh)
         if not linear_solver_cudss(solvers):
             if unknowns > SPLU_VECTOR_3D_LIMIT_UNKNOWNS:
                 issues.append(Issue('error', path, f'{unknowns:,} complex unknowns exceed the '
@@ -156,7 +157,7 @@ def _validate_h_ac_3d(vctx, physics_spec, settings_values):
             elif unknowns > SPLU_VECTOR_3D_WARN_UNKNOWNS:
                 issues.append(Issue('warning', path, f'{unknowns:,} complex unknowns: the host direct factor needs '
                                                      'many GB and minutes; consider cuDSS on the gpu backend'))
-        issues.extend(_air_issues(mesh, settings_values, path))
+        issues.extend(h_ac_air_issues(mesh, settings_values, path))
     return issues
 
 
@@ -198,35 +199,35 @@ def _memory_estimate(settings_values, mesh, context):
     edges: an upper figure), beside an infinite-element layer the complex parts of its lift (the rest: its feature);
     device: the float32 fields (uncalibrated)."""
     from .h_formulation3d import ASSEMBLY_CHUNK   # lazy: the solver imports cupy
-    dofs, elements, entries = _unknowns(mesh), int(mesh.n_elements), _entries(mesh)
+    dofs, elements, entries = h3d_unknowns(mesh), int(mesh.n_elements), h3d_operator_entries(mesh)
     factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, 3D curl-curl heuristic, '
                                           'uncalibrated)', host_lu_bytes(dofs, dimensions=3), dofs, entries)
     built_items = (('operator pattern (indices, slots) and its data arrays (host)',
                     (2 * INT64_BYTES + _PATTERN_DATA * FLOAT64_BYTES) * entries + 36 * INT64_BYTES * elements),
                    ('full mass and free operator (CSR, host)', 2 * COMPLEX128_CSR_ENTRY_BYTES * entries),
                    ('element geometry, Whitney curls and phasors (host)',
-                    ((_ELEMENT_VALUES + _COMPLEX_ELEMENT_VALUES) * FLOAT64_BYTES + 6 * INT64_BYTES) * elements),
+                    ((H3D_ELEMENT_VALUES + _COMPLEX_ELEMENT_VALUES) * FLOAT64_BYTES + 6 * INT64_BYTES) * elements),
                    ('element blocks of one build chunk (host float64)',
-                    _CHUNK_VALUES * FLOAT64_BYTES * min(elements, ASSEMBLY_CHUNK)),
+                    H3D_CHUNK_VALUES * FLOAT64_BYTES * min(elements, ASSEMBLY_CHUNK)),
                    ('edge vectors (host complex128)', _DOF_VECTORS * COMPLEX128_BYTES * dofs),
                    ('element results and materials (host float64)', _ELEMENT_RESULTS * FLOAT64_BYTES * elements))
-    conductors, rings = len(_enabled(context, 'conductor')), len(_drawn_rings(context))
+    conductors, rings = len(enabled_features(context, 'conductor')), len(h3d_drawn_rings(context))
     if conductors:
         built_items += (('transport conductor profiles and patch loops (host float64, every edge: an upper figure)',
-                         conductors * _CONDUCTOR_DOF_VALUES * FLOAT64_BYTES * dofs),)
+                         conductors * H3D_CONDUCTOR_DOF_VALUES * FLOAT64_BYTES * dofs),)
     if rings:
         built_items += (('ring sections: rim rows and complex responses, the section search (host, every element: an '
                          'upper figure)', rings * (FLOAT64_BYTES + 2 * COMPLEX128_BYTES) * dofs
-                         + _RING_SEARCH_BYTES * elements),)
-    ports = _circuit_ports(context)
+                         + H3D_RING_SEARCH_BYTES * elements),)
+    ports = h_circuit_ports(context)
     if ports:   # core.circuit.FieldCircuit (operator_changed without a key: one operator): [h; mu; nu] per port
-        size = dofs + rings + _held_edges(mesh)
+        size = dofs + rings + h3d_held_edges(mesh)
         built_items += (('external-circuit port columns (float64) and responses (complex128, host)',
                          int(response_cache_bytes(size, ports, COMPLEX128_BYTES)) + ports * FLOAT64_BYTES * size),)
-    if _enabled(context, PERIODIC_FEATURE):
+    if enabled_features(context, PERIODIC_FEATURE):
         built_items += (('periodic tie map: classes, P and the reduced operator P^T K P with its slot map (host)',
-                         _TIE_DOF_BYTES * dofs + (_TIE_ENTRY_BYTES + FLOAT64_BYTES) * entries),)
-    if has_infinite_elements(context.physics_spec) and _enabled(context, 'external_field'):
+                         H3D_TIE_DOF_BYTES * dofs + (H3D_TIE_ENTRY_BYTES + FLOAT64_BYTES) * entries),)
+    if has_infinite_elements(context.physics_spec) and enabled_features(context, 'external_field'):
         built_items += (('infinite-element lift of the applied phasor: imaginary parts (host float64)',
                          FLOAT64_BYTES * (_LIFT_DOF_VALUES * dofs + _LIFT_ELEMENT_VALUES * elements)),)
     cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTIES, dimensions=3)
@@ -250,8 +251,8 @@ def _time_estimate(settings_values, mesh, context):
     operator. An infinite-element layer: its mapped blocks once and its mapped law with the lift terms per residual
     (bounded by all elements); a periodic_condition: P^T K P per operator, P^T r and P y per solve (the reduced
     system's smaller factor is not credited)."""
-    unknowns, elements, entries = float(_unknowns(mesh)), float(mesh.n_elements), float(_entries(mesh))
-    rings = float(len(_drawn_rings(context)))
+    unknowns, elements, entries = float(h3d_unknowns(mesh)), float(mesh.n_elements), float(h3d_operator_entries(mesh))
+    rings = float(len(h3d_drawn_rings(context)))
     rebuilds = material_follows_state(context, _OPERATOR_PROPERTIES)
     driven = coupling_target(context) or rebuilds
     per_step = context.time_dependent and driven
@@ -262,7 +263,7 @@ def _time_estimate(settings_values, mesh, context):
     operators = events if rebuilds else 1.0
     operators_per_step = per_step and rebuilds
     on_cudss = linear_solver_cudss(context.solvers)
-    circuit, ports = bool(_enabled(context, EXTERNAL_CIRCUIT_FEATURE)), float(_circuit_ports(context))
+    circuit, ports = bool(enabled_features(context, EXTERNAL_CIRCUIT_FEATURE)), float(h_circuit_ports(context))
     event_solves = CORRECTION_SOLVES_GUESS + (1.0 if circuit else 0.0)
     port_solves = CORRECTION_SOLVES_GUESS * ports * (1.0 if operators_per_step or not per_step else 0.0) * operators
     residuals = events * (event_solves + 1.0) + port_solves
@@ -281,19 +282,19 @@ def _time_estimate(settings_values, mesh, context):
     responses = rings * (operators if operators_per_step or not per_step else 0.0)
     if has_infinite_elements(context.physics_spec):   # (bounded by all elements; complex: twice the float64 bytes)
         items.append(te.TimeItem('infinite-element layer: mapped mass and curl tensors', 'setup', 1.0, 'exact',
-                                 (te.HostStream(_LAYER_BYTES_PER_ELEMENT * elements), numpy_calls(60))))
+                                 (te.HostStream(H3D_LAYER_BYTES_PER_ELEMENT * elements), numpy_calls(60))))
         items.append(te.TimeItem('infinite-element layer: mapped law and applied-field lift terms', 'solve', residuals,
-                                 'guess', (te.HostStream(2 * _LAYER_ITERATION_BYTES_PER_ELEMENT * elements
-                                                         + _LIFT_VECTOR_PASSES * COMPLEX128_BYTES * unknowns),
+                                 'guess', (te.HostStream(2 * H3D_LAYER_ITERATION_BYTES_PER_ELEMENT * elements
+                                                         + H3D_LIFT_VECTOR_PASSES * COMPLEX128_BYTES * unknowns),
                                            numpy_calls(10)), per_step=per_step))
-    if _enabled(context, PERIODIC_FEATURE):   # (complex: the maps run on the real and the imaginary part)
+    if enabled_features(context, PERIODIC_FEATURE):   # (complex: the maps run on the real and the imaginary part)
         items.append(te.TimeItem('periodic reduction P^T K P', 'build', operators, kind if rebuilds else 'exact',
-                                 (te.HostStream(2 * _TIE_REDUCE_BYTES_PER_ENTRY * entries),
-                                  numpy_calls(2 * _TIE_REDUCE_NUMPY_CALLS)), per_step=operators_per_step))
+                                 (te.HostStream(2 * H3D_TIE_REDUCE_BYTES_PER_ENTRY * entries),
+                                  numpy_calls(2 * H3D_TIE_REDUCE_NUMPY_CALLS)), per_step=operators_per_step))
         items.append(te.TimeItem('periodic maps P^T r and P y', 'solve',
                                  events * event_solves + responses + port_solves, 'guess',
-                                 (te.HostStream(2 * _TIE_MAP_BYTES_PER_DOF * unknowns),
-                                  numpy_calls(2 * _TIE_MAP_NUMPY_CALLS)), per_step=per_step))
+                                 (te.HostStream(2 * H3D_TIE_MAP_BYTES_PER_DOF * unknowns),
+                                  numpy_calls(2 * H3D_TIE_MAP_NUMPY_CALLS)), per_step=per_step))
     linear = context.solver_work('linear', unknowns=unknowns, nnz=entries, value_bytes=16, dimensions=3,
                                  solves=events * event_solves + responses + port_solves, solves_kind='guess',
                                  per_step=per_step, factorizations=operators if refactorised else 1.0,
@@ -402,7 +403,7 @@ _SCALARS_HELP = (
 _PHYSICS_DESCRIPTION = (
     'Time-harmonic magnetic fields in 3D by the H formulation: the magnetic field phasor on lowest-order edge elements '
     'of tetrahedra, the current J = curl H constant per element, j omega mu H + curl(rho J) = 0, solved once per '
-    'frequency; no gauge is needed. ' + _CONVENTION.replace('magnetic_fields_ac:', 'magnetic_fields_ac_3d:') +
+    'frequency; no gauge is needed. ' + H_AC_CONVENTION.replace('magnetic_fields_ac:', 'magnetic_fields_ac_3d:') +
     'Linear conductors (diagonal sigma_dc), a real linear permeability (diagonal mu_dc), air_resistivity in every'
     ' other element. A uniform applied field with a phase per component (elliptical, rotating), net currents through '
     'conductors that cross the window or close to rings, prescribed, from a voltage around a ring or from an external '
@@ -424,7 +425,7 @@ def _field_params() -> tuple:
         params += [Param(f'B_{axis}', 'float', amplitude, label=f'Applied flux density {axis}', unit='T',
                          help='Peak amplitude.', tip=f'Peak strength of the applied field along {axis}.'),
                    Param(f'phase_{axis}', 'float', 0.0, label=f'Phase of the {axis} component', unit='deg',
-                         help=_PHASE_HELP, tip=f'Phase shift of the {axis} component in degrees. Two components 90 '
+                         help=H_PHASE_HELP, tip=f'Phase shift of the {axis} component in degrees. Two components 90 '
                                                'degrees apart: the field turns.')]
     return tuple(params)
 
@@ -432,21 +433,22 @@ def _field_params() -> tuple:
 _FEATURES = (
     FeatureType('magnetic_insulation', 'Magnetic insulation', 'boundary_condition', 'boundary', allow_interior=False,
                 summary='No magnetic flux crosses the selected outer faces.',
-                description=_INSULATION_DESCRIPTION, apply=_apply_insulation, grids=_GRIDS),
+                description=_INSULATION_DESCRIPTION, apply=h3d_apply_insulation, grids=H3D_GRIDS),
     FeatureType('perfect_magnetic_conductor', 'Perfect magnetic conductor', 'boundary_condition', 'boundary',
                 allow_interior=False,
                 summary='Makes the magnetic field cross the selected outer faces at right angles.',
-                description=_PMC_DESCRIPTION, apply=_apply_pmc, grids=_GRIDS),
+                description=_PMC_DESCRIPTION, apply=h3d_apply_pmc, grids=H3D_GRIDS),
     FeatureType('symmetry', 'Symmetry (field normal)', 'boundary_condition', 'boundary', allow_interior=False,
                 summary='Mirror plane: the model continues as its mirror image beyond the selected domain faces, '
                         'where the magnetic field crosses at right angles and currents run along the face, as on the '
                         'midplane of a wire. Only the part on one side needs to be drawn; totals count both sides.',
-                description=_SYMMETRY_DESCRIPTION, apply=_apply_symmetry, validate=_validate_symmetry, grids=_GRIDS),
+                description=_SYMMETRY_DESCRIPTION, apply=h3d_apply_symmetry, validate=_validate_symmetry,
+                grids=H3D_GRIDS),
     FeatureType('external_field', 'External magnetic field', 'domain_condition', 'domain', max_entities=1,
                 params=_field_params(),
                 summary='Applies a uniform alternating or rotating magnetic field, held on the outer faces.',
                 description=_EXTERNAL_FIELD_DESCRIPTION, apply=_apply_external_field,
-                validate=_validate_external_field, grids=_GRIDS),
+                validate=_validate_external_field, grids=H3D_GRIDS),
     FeatureType('conductor', 'Conductor with net current', 'domain_condition', 'domain', result_kind='table',
                 params=(Param('drive', 'choice', 'current', label='Drive', choices=('current', 'voltage', 'circuit'),
                               choice_labels=(('current', 'Given current'), ('voltage', 'Given voltage (rings)'),
@@ -478,17 +480,17 @@ _FEATURES = (
                         RING_AXIS_PARAM),
                 summary='Imposes the net alternating current through selected domains that cross the window or close '
                         'to a ring, and reports their impedance and loss.',
-                description=_CONDUCTOR_DESCRIPTION, apply=_apply_conductor, result=_conductor_result,
-                validate=_validate_conductor, grids=_GRIDS),
+                description=_CONDUCTOR_DESCRIPTION, apply=_apply_conductor, result=h_ac_conductor_result,
+                validate=_validate_conductor, grids=H3D_GRIDS),
     FeatureType('probe', 'Magnetic probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
                 params=(Param('component', 'choice', 'B_abs', label='Quantity', choices=_RESULT_FIELDS,
                               choice_labels=tuple((name, MAGNETIC_H_AC_3D_FIELD_INFOS[name].label)
                                                   for name in _RESULT_FIELDS),
                               help='Sampled after every solve.', tip='Quantity recorded at the point.'),),
                 result_kind='timeseries', summary='Records a magnetic quantity at a point after every solve.',
-                description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
-                validate=validate_points_inside, grids=_GRIDS),
-    external_circuit_feature(('conductor',), _GRIDS, analyses=('harmonic',)),
+                description=_PROBE_DESCRIPTION, apply=h3d_apply_probe, result=_probe_result,
+                validate=validate_points_inside, grids=H3D_GRIDS),
+    external_circuit_feature(('conductor',), H3D_GRIDS, analyses=('harmonic',)),
     h_periodic_feature_type(three_d=True),
     INFINITE_ELEMENTS_H_3D,
     replace(_FORCE_FEATURE, apply=_apply_force),
@@ -525,7 +527,7 @@ MAGNETIC_FIELDS_H_AC_3D = PhysicsType(
     scalar_outputs_help=_SCALARS_HELP + force_scalars_help(3, ' Time averages.'),
     solver_roles={'linear': MAGNETIC_AC_3D_LINEAR_ROLE},
     backends=('gpu', 'cpu'),   # host-assembled system; the float32 element fields on the Domain's xp
-    grids=_GRIDS,
+    grids=H3D_GRIDS,
     mesh_method=_mesh_method,
     mesh_periodic_axes=periodic_mesh_axes,
 )

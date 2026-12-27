@@ -43,7 +43,7 @@ def _table_problems(name, material):
     table (validation refuses both curves in one material); a first row (0, 0)."""
     from ...materials import BH_TABLE, effective_material_data
     from ...model.schema import check_value, resolve_values
-    from .definition_magnetostatics import _BH_CURVE
+    from .definition_magnetostatics import BH_CURVE_PARAM
     from .materials import BH_CURVE_PROPERTY, SATURATION_ARRAY
     from .saturation import bh_curve
     table = material.tables[BH_TABLE]
@@ -61,11 +61,11 @@ def _table_problems(name, material):
     if rows != table.rows():
         problems.append(f'the library merge gives {BH_CURVE_PROPERTY} {rows!r}, not the table rows')
         return problems, None
-    message = check_value(_BH_CURVE, rows, {})
+    message = check_value(BH_CURVE_PARAM, rows, {})
     if message is not None:
         problems.append(f'{BH_CURVE_PROPERTY} Param: {message}')
         return problems, None
-    resolved = resolve_values((_BH_CURVE,), {BH_CURVE_PROPERTY: rows}, {})[BH_CURVE_PROPERTY]
+    resolved = resolve_values((BH_CURVE_PARAM,), {BH_CURVE_PROPERTY: rows}, {})[BH_CURVE_PROPERTY]
     try:
         bh_curve(resolved)
     except ValueError as exc:

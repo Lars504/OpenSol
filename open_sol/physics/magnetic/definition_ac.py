@@ -42,11 +42,10 @@ from .definition_magnets import IGNORED_MAGNET_LAW_NO_REMANENCE
 from .definition_motion2d import (lu_factor_scale, lu_not_estimated, motion_term_features,
                                  moving_conductor_feature_2d, moving_memory_items, moving_scalar_names,
                                  moving_time_items)
-from .definition_magnetostatics import (MAGNETOSTATICS_TYPE_NAME, USE_LIBRARY_CURVE, _BH_CURVE, _BOTH_GRIDS,
-                                        _FEATURES as _DC_FEATURES,
-                                        _GEOMETRY_PARAM, _MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES,
-                                        _anisotropic_saturation, _apply_current_source, _curve_material_issues,
-                                        validate_magnetic_common)
+from .definition_magnetostatics import (A_TYPE_GEOMETRY_PARAM, BH_CURVE_PARAM, BOTH_2D_GRIDS, MAGNETOSTATICS_FEATURES,
+                                        MAGNETOSTATICS_MATERIAL_PROPERTIES, MAGNETOSTATICS_TYPE_NAME, USE_LIBRARY_CURVE,
+                                        anisotropic_saturation, apply_current_source, bh_curve_material_count,
+                                        curve_material_issues, validate_magnetic_common)
 from .definition_unset import AC_UNSET_VALUES
 from .london import LONDON_ARRAY, SUPERCONDUCTIVITY_SETTING
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_AC_SCHEMA, MAGNETIC_PROPERTY_ARRAYS, OPTIONAL_MAGNETIC_AC_SCHEMA,
@@ -153,7 +152,7 @@ DISPLACEMENT_PARAM = Param(
         'Turn it on for weakly conducting or strongly polarisable materials at high frequency, for example biological '
         'tissue, wet materials or ferrites, where the material permittivity matters. Leave it off for metals at '
         'ordinary frequencies.')
-_SETTINGS = (_GEOMETRY_PARAM, _FREQUENCY_PARAM, DISCRETIZATION_PARAM, *AC_NONLINEAR_SETTINGS, DISPLACEMENT_PARAM,
+_SETTINGS = (A_TYPE_GEOMETRY_PARAM, _FREQUENCY_PARAM, DISCRETIZATION_PARAM, *AC_NONLINEAR_SETTINGS, DISPLACEMENT_PARAM,
              SUPERCONDUCTIVITY_PARAM)
 
 
@@ -186,10 +185,10 @@ _EPS_DC_TIP = ('Relative permittivity of the material, used only when Displaceme
                '1.\n\nTypical: water 80, ferrites 10000 or more, insulation 2 to 5.')
 # public: magnetic_fields_ac_3d builds its own eps_dc Param (three arrays) with these texts
 EPS_DC_HELP_VALUES, EPS_DC_TIP = _EPS_DC_VALUES, _EPS_DC_TIP
-_DC_BY_NAME = {param.name: param for param in _DC_MATERIAL_PROPERTIES}
+_DC_BY_NAME = {param.name: param for param in MAGNETOSTATICS_MATERIAL_PROPERTIES}
 _MATERIAL_PROPERTIES = (
-    *_DC_MATERIAL_PROPERTIES[:3],   # mu_dc, mu_dc_xx, mu_dc_yy (the magnetostatics Param objects)
-    _DC_BY_NAME[SATURATION_ARRAY], _BH_CURVE,   # read with ac_nonlinearity 'effective_curve' (the curve Params)
+    *MAGNETOSTATICS_MATERIAL_PROPERTIES[:3],   # mu_dc, mu_dc_xx, mu_dc_yy (the magnetostatics Param objects)
+    _DC_BY_NAME[SATURATION_ARRAY], BH_CURVE_PARAM,   # read with ac_nonlinearity 'effective_curve' (the curve Params)
     USE_LIBRARY_CURVE,
     replace(_material_property('mu_dc_loss', 'Magnetic loss (imaginary permeability)', '1', _MU_LOSS_HELP,
                                'How much magnetic energy the material turns into heat per cycle; empty means none.\n\n'
@@ -445,7 +444,7 @@ def nonlinear_material_issues(vctx, physics_spec, nonlinearity, type_name, perme
     saturating = []
     for material, properties, _ in selected_material_data(vctx.spec):
         if not static_reports:
-            issues.extend(_curve_material_issues(material, properties, vctx.parameters, (), ()))
+            issues.extend(curve_material_issues(material, properties, vctx.parameters, (), ()))
         tabulated = properties.get(BH_CURVE_PROPERTY) is not None
         if tabulated or evaluates_to(properties.get(SATURATION_ARRAY), vctx.parameters, lambda value: value > 0.0):
             saturating.append((material, properties))
@@ -455,7 +454,7 @@ def nonlinear_material_issues(vctx, physics_spec, nonlinearity, type_name, perme
                                 'curve keeps the loss tangent mu_dc_loss / mu_dc, with mu_dc unset = 1; set mu_dc to '
                                 'the initial permeability the loss was measured against'))
     if not static_reports and type_name == MAGNETIC_AC_TYPE_NAME:
-        for name in _anisotropic_saturation(saturating, vctx.parameters):
+        for name in anisotropic_saturation(saturating, vctx.parameters):
             issues.append(Issue('error', ('material', name),
                                 f"material '{name}' sets {SATURATION_ARRAY} with mu_dc_xx != mu_dc_yy: the effective "
                                 'curve is isotropic; give one mu_dc'))
@@ -682,7 +681,7 @@ def add_effective_curves(ctx, solver, values) -> None:
     for region in ctx.material_regions:
         raw_rows = region.properties.get(BH_CURVE_PROPERTY)
         if raw_rows is not None:
-            rows = resolve_values((_BH_CURVE,), {BH_CURVE_PROPERTY: raw_rows}, ctx.parameters)[BH_CURVE_PROPERTY]
+            rows = resolve_values((BH_CURVE_PARAM,), {BH_CURVE_PROPERTY: raw_rows}, ctx.parameters)[BH_CURVE_PROPERTY]
             solver.add_bh_curve(region.mask, rows)
 
 
@@ -691,11 +690,6 @@ def add_effective_curves(ctx, solver, values) -> None:
 # mu_dc, J_s, curve index and the Anderson history (dX, dF per depth, weighted, previous x and f)
 _EFFECTIVE_ARRAYS = 7 + 3 * ANDERSON_DEPTH + 3
 EFFECTIVE_ITERATIONS_GUESS = 12   # iterations of one effective_curve fixed point (a guess below the limit)
-
-
-def bh_curve_material_count(spec) -> int:
-    """Selected materials (library merged) setting a bh_curve."""
-    return sum(1 for _, properties, _ in selected_material_data(spec) if properties.get(BH_CURVE_PROPERTY) is not None)
 
 
 def _saturates(context) -> bool:
@@ -1111,8 +1105,8 @@ def _scalar_outputs(settings_values, physics_spec):
 
 
 # ---- type ----
-_DC_FEATURES_BY_NAME = {feature.name: feature for feature in _DC_FEATURES}
-_FEATURES = (
+_DC_FEATURES_BY_NAME = {feature.name: feature for feature in MAGNETOSTATICS_FEATURES}
+MAGNETIC_AC_FEATURES = (
     # the magnetostatics features, but its infinite_elements (also rectangular cells) as the triangles-only copy: the
     # tensor AC operator (ac_operator) does not read the stretched geometry (MagneticACPhysics.set_infinite_elements)
     *(INFINITE_ELEMENTS_2D_TRIANGLES if name == INFINITE_ELEMENTS_FEATURE else _DC_FEATURES_BY_NAME[name]
@@ -1126,7 +1120,7 @@ _FEATURES = (
                               tip='Amplitude of the alternating current per area flowing out of the drawing (in '
                                   'axisymmetric models: around the axis).'),),
                 summary='Drives a given alternating current per area through the selected domains.',
-                description=_CURRENT_SOURCE_DESCRIPTION, apply=_apply_current_source, grids=_BOTH_GRIDS),
+                description=_CURRENT_SOURCE_DESCRIPTION, apply=apply_current_source, grids=BOTH_2D_GRIDS),
     FeatureType('coil', 'Coil or conductor', 'domain_condition', 'domain', result_kind='table',
                 params=(Param('conductor', 'choice', 'stranded', label='Conductor', choices=CONDUCTORS,
                               choice_labels=(('stranded', 'Stranded winding'), ('solid', 'Solid conductor')),
@@ -1176,7 +1170,7 @@ _FEATURES = (
                 summary='A winding of thin turns or a solid conductor carrying an alternating current; reports its '
                         'current, voltage, resistance, inductance and loss.',
                 description=_COIL_DESCRIPTION, apply=_apply_coil, result=_coil_result, validate=_validate_coil,
-                grids=_BOTH_GRIDS),
+                grids=BOTH_2D_GRIDS),
     FeatureType('thin_layer', 'Thin conducting layer', 'boundary_condition', 'boundary', result_kind='table',
                 params=(Param('thickness', 'float', 1e-4, label='Layer thickness', unit='m', min=0.0,
                               min_exclusive=True,
@@ -1218,15 +1212,15 @@ _FEATURES = (
                 result_kind='timeseries',
                 summary='Records the amplitude of the magnetic vector potential at a point after every solve.',
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
-                validate=validate_points_inside, grids=_BOTH_GRIDS),
+                validate=validate_points_inside, grids=BOTH_2D_GRIDS),
     # MagneticACFEMPhysics only (its circuit_ports)
     external_circuit_feature(('coil',), (TRIANGLE_MESH,), analyses=('harmonic',)),
-    core_loss_feature(_BOTH_GRIDS, False, lambda solver: 'W' if solver.axisymmetric else 'W/m',
+    core_loss_feature(BOTH_2D_GRIDS, False, lambda solver: 'W' if solver.axisymmetric else 'W/m',
                       'time averages; planar per m of length in W/m, axisymmetric whole rings in W; unfolded over the '
                       'model mirror planes'),
-    laminated_core_feature(_BOTH_GRIDS),
-    impedance_matrix_feature(_BOTH_GRIDS, True),
-    magnetic_force_feature(2, _BOTH_GRIDS, ac=True),
+    laminated_core_feature(BOTH_2D_GRIDS),
+    impedance_matrix_feature(BOTH_2D_GRIDS, True),
+    magnetic_force_feature(2, BOTH_2D_GRIDS, ac=True),
     moving_conductor_feature_2d(False),
 )
 
@@ -1253,7 +1247,7 @@ MAGNETIC_FIELDS_AC = PhysicsType(
     description=_PHYSICS_DESCRIPTION,
     summary=_PHYSICS_SUMMARY,
     settings=_SETTINGS,
-    features=_FEATURES,
+    features=MAGNETIC_AC_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
     unset_values=AC_UNSET_VALUES,
     ignored_material_properties=dict(IGNORED_MAGNET_LAW_NO_REMANENCE),

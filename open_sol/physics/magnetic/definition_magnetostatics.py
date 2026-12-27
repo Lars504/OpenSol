@@ -48,11 +48,11 @@ MAGNETOSTATICS_TYPE_NAME = 'magnetostatics'   # = selftests.MAGNETOSTATICS_TYPE_
 _OUTER_FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi')
 _FACE_FEATURES = frozenset({'magnetic_insulation', 'symmetry'})
 _ANCHOR_FEATURES = frozenset({'external_field', 'fixed_potential'})
-_BOTH_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)   # FeatureType.grids of the features MagneticFEMPhysics applies too
+BOTH_2D_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)   # FeatureType.grids of the features MagneticFEMPhysics applies too
 
 
 # ---- settings ----
-_GEOMETRY_PARAM = geometry_param(
+A_TYPE_GEOMETRY_PARAM = geometry_param(
     'A_z of currents along z, totals per m of depth (J/m, Wb/m, H/m)',
     'currents J_phi circle the axis; solved for psi = r A_phi with coefficients nu / r (2 pi psi = the flux through '
     'the circle of radius r), field A reports A_phi, totals are whole rings (J, Wb, H)',
@@ -60,7 +60,7 @@ _GEOMETRY_PARAM = geometry_param(
     'Currents circle the axis.',
     axis_text='psi = 0, exact half-cell axis conductance; a face feature on x_lo is a validation error')
 _SATURATION_TEXT = 'materials with saturation_polarization > 0 or a bh_curve'
-_NONLINEAR_SETTINGS = (   # loop of saturating materials (core.damped_iteration)
+SATURATION_SETTINGS = (   # loop of saturating materials (core.damped_iteration)
     Param('nonlinear_tolerance', 'float', 1e-6, label='Saturation iteration tolerance', unit='1', min=0.0,
           min_exclusive=True,
           help=f'Saturation loop stop ({_SATURATION_TEXT}; ignored without one). Tensor mesh: converged when a '
@@ -98,16 +98,16 @@ _NONLINEAR_SETTINGS = (   # loop of saturating materials (core.damped_iteration)
           tip='Fraction of each correction that is applied, between 0 and 1.\n\nKeep 0.5; lower it if the '
               'iteration does not settle. Not used on a triangle mesh.'),
 )
-_METHOD_LABELS = dict(next(param for param in _NONLINEAR_SETTINGS if param.name == 'nonlinear_method').choice_labels)
+_METHOD_LABELS = dict(next(param for param in SATURATION_SETTINGS if param.name == 'nonlinear_method').choice_labels)
 _SETTINGS = (
-    _GEOMETRY_PARAM,
+    A_TYPE_GEOMETRY_PARAM,
     DISCRETIZATION_PARAM,
-    *_NONLINEAR_SETTINGS,
+    *SATURATION_SETTINGS,
 )
 
 
 # ---- material vocabulary ----
-def _material_property(name, label, unit, help_text, tip, positive=False, arrays=MAGNETIC_PROPERTY_ARRAYS):
+def magnetic_property(name, label, unit, help_text, tip, positive=False, arrays=MAGNETIC_PROPERTY_ARRAYS):
     """Magnetic material property Param (default None: unset properties are never written); arrays = the property ->
     MaterialGrid arrays map (2D, or magnetostatics_3d's)."""
     return Param(name, 'float', None, label=label, unit=unit, min=0.0 if positive else None,
@@ -120,8 +120,8 @@ _MU_DC_HELP = (
     'wave physics. Typical: air, copper, aluminium 1; ferrite 1e3 - 1e4; electrical steel 4e3; Metglas 1e4 - 1e5; '
     'mu-metal 5e4. A large contrast is exact but slows Jacobi-PCG: tighten the tolerance (1e-10). With '
     'saturation_polarization: the initial permeability of the B-H curve.')
-_MU_DC_TIP = ('How strongly the material concentrates magnetic flux; empty means vacuum, 1.\n\n'
-              'Typical: air and copper 1, ferrite 1000 to 10000, Metglas up to 100000.')
+MU_DC_TIP = ('How strongly the material concentrates magnetic flux; empty means vacuum, 1.\n\n'
+             'Typical: air and copper 1, ferrite 1000 to 10000, Metglas up to 100000.')
 _MU_COMPONENT_TIP = ("Static relative permeability along {axis} of a material that magnetises differently along x and "
                      "y. Replaces 'Static relative permeability' for this direction.")
 _REMANENCE_HELP = (
@@ -149,12 +149,12 @@ _BH_CURVE_HELP = (
     'material (entries may be parameter expressions; no x, y or field dependence). A library material with a B-H '
     f'table fills it when left unset (a set value replaces the library curve; {USE_LIBRARY_CURVE_PROPERTY} = false '
     'drops it: the material is then linear at mu_dc or follows another law).')
-_BH_CURVE = Param(BH_CURVE_PROPERTY, 'table', None, label='B-H curve', min=0.0, optional=True, increasing=True,
-                  columns=(('H', 'A/m'), ('B', 'T')), help=_BH_CURVE_HELP,
-                  tip='Measured magnetisation curve of a soft magnetic material: one pair of field strength H and flux '
-                      'density B per line, both increasing.\n\nThe curve starts at zero; above the last pair the '
-                      'material is treated as fully saturated. Replaces the static relative permeability.\n\n'
-                      'Empty: the library curve, if the library material has one.')
+BH_CURVE_PARAM = Param(BH_CURVE_PROPERTY, 'table', None, label='B-H curve', min=0.0, optional=True, increasing=True,
+                       columns=(('H', 'A/m'), ('B', 'T')), help=_BH_CURVE_HELP,
+                       tip='Measured magnetisation curve of a soft magnetic material: one pair of field strength H and '
+                           'flux density B per line, both increasing.\n\nThe curve starts at zero; above the last pair '
+                           'the material is treated as fully saturated. Replaces the static relative permeability.\n\n'
+                           'Empty: the library curve, if the library material has one.')
 # A merge directive, not a value: read by materials.effective_material_data, never written to an array (a 'bool'
 # material property carries no expands_to) and never present in merged properties.
 USE_LIBRARY_CURVE = Param(
@@ -166,34 +166,33 @@ USE_LIBRARY_CURVE = Param(
          'library B-H table (validation warning). Every magnetic type that reads the curve declares it.',
     tip='Unchecked: ignore the measured B-H curve of the library material, so the material is linear (or follows '
         'the saturation or hysteresis values you set).\n\nOnly matters for library materials with a B-H curve.')
-_MATERIAL_PROPERTIES = (
-    _material_property('mu_dc', 'Static relative permeability', '1', _MU_DC_HELP, _MU_DC_TIP, positive=True),
-    _material_property('mu_dc_xx', 'Static relative permeability along x', '1',
-                       'Overrides mu_dc along x (axisymmetric: r).',
-                       _MU_COMPONENT_TIP.format(axis='x'), positive=True),
-    _material_property('mu_dc_yy', 'Static relative permeability along y', '1',
-                       'Overrides mu_dc along y (axisymmetric: z).',
-                       _MU_COMPONENT_TIP.format(axis='y'), positive=True),
-    _material_property('remanence_x', 'Remanence along x', 'T',
-                       _REMANENCE_HELP.format(axis='x', extra=' Axisymmetric on a tensor mesh: validation error '
-                                                              '(magnetise along z with remanence_y); triangles allow '
-                                                              'it.'),
-                       'Built-in magnetisation of a permanent magnet along x, as a flux density.\n\n'
-                       'Typical: neodymium magnets about 1.3. Not available in axisymmetric models.'),
-    _material_property('remanence_y', 'Remanence along y', 'T',
-                       _REMANENCE_HELP.format(axis='y (axisymmetric: along the axis z)', extra=''),
-                       'Built-in magnetisation of a permanent magnet along y (along the axis in axisymmetric models), '
-                       'as a flux density.\n\nTypical: neodymium magnets about 1.3.'),
-    _material_property(SATURATION_ARRAY, 'Saturation polarisation', 'T', _SATURATION_HELP,
-                       'Flux density the magnetisation of the material approaches in strong fields; empty means a '
-                       'linear material.\n\nTypical: iron 2.1, electrical steel 2.0, Metglas 0.6 to 1.6, ferrite 0.4.',
-                       positive=True),
-    _BH_CURVE,
+MAGNETOSTATICS_MATERIAL_PROPERTIES = (
+    magnetic_property('mu_dc', 'Static relative permeability', '1', _MU_DC_HELP, MU_DC_TIP, positive=True),
+    magnetic_property('mu_dc_xx', 'Static relative permeability along x', '1',
+                      'Overrides mu_dc along x (axisymmetric: r).',
+                      _MU_COMPONENT_TIP.format(axis='x'), positive=True),
+    magnetic_property('mu_dc_yy', 'Static relative permeability along y', '1',
+                      'Overrides mu_dc along y (axisymmetric: z).',
+                      _MU_COMPONENT_TIP.format(axis='y'), positive=True),
+    magnetic_property('remanence_x', 'Remanence along x', 'T',
+                      _REMANENCE_HELP.format(axis='x', extra=' Axisymmetric on a tensor mesh: validation error '
+                                                             '(magnetise along z with remanence_y); triangles allow '
+                                                             'it.'),
+                      'Built-in magnetisation of a permanent magnet along x, as a flux density.\n\n'
+                      'Typical: neodymium magnets about 1.3. Not available in axisymmetric models.'),
+    magnetic_property('remanence_y', 'Remanence along y', 'T',
+                      _REMANENCE_HELP.format(axis='y (axisymmetric: along the axis z)', extra=''),
+                      'Built-in magnetisation of a permanent magnet along y (along the axis in axisymmetric models), '
+                      'as a flux density.\n\nTypical: neodymium magnets about 1.3.'),
+    magnetic_property(SATURATION_ARRAY, 'Saturation polarisation', 'T', _SATURATION_HELP,
+                      'Flux density the magnetisation of the material approaches in strong fields; empty means a '
+                      'linear material.\n\nTypical: iron 2.1, electrical steel 2.0, Metglas 0.6 to 1.6, ferrite 0.4.',
+                      positive=True),
+    BH_CURVE_PARAM,
     USE_LIBRARY_CURVE,
     *MAGNET_PARAMS,   # the nonlinear magnet law (definition_magnets; triangles only)
     *CURIE_PARAMS,    # the Curie law (definition_curie; with the heat_magnetic_curie coupling)
 )
-MAGNETOSTATICS_MATERIAL_PROPERTIES = _MATERIAL_PROPERTIES   # public name: the AC / transient types reuse the Params
 
 
 # ---- feature texts ----
@@ -300,7 +299,7 @@ _PHYSICS_SUMMARY = ('Static magnetic fields of coils, currents and permanent mag
 
 
 # ---- feature apply / result callbacks (worker thread, GPU) ----
-def _face_setter(kind):
+def potential_face_setter(kind):
     """Apply callback of a face feature: Dirichlet ('dirichlet', 0) or Neumann ('neumann') on the selected outer
     faces (2D A: insulation is Dirichlet, axisymmetric x_lo a validation error; 3D phi_m: symmetry is Dirichlet)."""
     def apply_faces(ctx, solver, feature_spec, values, selection):
@@ -310,7 +309,7 @@ def _face_setter(kind):
     return apply_faces
 
 
-_apply_insulation, _apply_symmetry = _face_setter('dirichlet'), _face_setter('neumann')
+_apply_insulation, _apply_symmetry = potential_face_setter('dirichlet'), potential_face_setter('neumann')
 
 
 def _apply_external_field(ctx, solver, feature_spec, values, selection):
@@ -323,7 +322,7 @@ def _apply_fixed_potential(ctx, solver, feature_spec, values, selection):
     return None
 
 
-def _apply_current_source(ctx, solver, feature_spec, values, selection):
+def apply_current_source(ctx, solver, feature_spec, values, selection):
     """J added to J_applied on the selected cells; a parameter-only density follows a reused sweep build by the
     difference to the applied value (every mesh kind: the solvers are RerunSolvers)."""
     source_mask = ctx.domain_mask(selection.entities)
@@ -356,7 +355,7 @@ def _apply_thin_gap(ctx, solver, feature_spec, values, selection):
                                values['relative_permeability'])
 
 
-def _coil_result(session, solver, coil, feature_spec, options):
+def magnetostatics_coil_result(session, solver, coil, feature_spec, options):
     """One table row [feature, current, turns, flux_linkage, inductance] of the latest solve (per m of depth on a
     planar 2D solver; whole values axisymmetric and in 3D, whose solvers have no axisymmetric attribute)."""
     result = solver.coil_results(coil)
@@ -385,16 +384,13 @@ def _selection_entities(vctx, feature):
         return []
 
 
-def _validate_whole_window(vctx, physics_spec, feature_spec, values):
+def validate_whole_window(vctx, physics_spec, feature_spec, values):
     """Selection 'all' only (external_field of the 2D and 3D types)."""
     entities = _selection_entities(vctx, feature_spec)
     if entities and entities != ['all']:
         return [Issue('error', feature_path(physics_spec, feature_spec),
                       "external_field holds the outer ring of the whole window: select 'all' only")]
     return []
-
-
-validate_whole_window = _validate_whole_window   # public name: magnetic_fields_ac_3d reuses the check
 
 
 def _type_settings(vctx, physics_spec):
@@ -421,7 +417,7 @@ def external_field_mirror_issues(vctx, physics_spec, feature_spec, values, poten
 def _validate_external_field(vctx, physics_spec, feature_spec, values):
     """Selection 'all' only; axisymmetric: B_x = 0; the mirror-plane parity (external_field_mirror_issues)."""
     path = feature_path(physics_spec, feature_spec)
-    issues = _validate_whole_window(vctx, physics_spec, feature_spec, values)
+    issues = validate_whole_window(vctx, physics_spec, feature_spec, values)
     if (is_axisymmetric(vctx.values(_type_settings(vctx, physics_spec), physics_spec.settings))
             and values.get('B_x', 0.0) != 0.0):
         issues.append(Issue('error', path, 'an axisymmetric external field is axial only: set B_x (= B_r) to 0 and '
@@ -525,15 +521,15 @@ def _axisymmetric_issues(vctx, physics_spec, path, type_text):
     return issues
 
 
-def _bh_curve_rows(raw_rows, parameters):
+def bh_curve_rows(raw_rows, parameters):
     """Resolved bh_curve rows [(H, B), ...], None when the value fails the table checks (reported at the material)."""
     try:
-        return resolve_values((_BH_CURVE,), {BH_CURVE_PROPERTY: raw_rows}, parameters)[BH_CURVE_PROPERTY]
+        return resolve_values((BH_CURVE_PARAM,), {BH_CURVE_PROPERTY: raw_rows}, parameters)[BH_CURVE_PROPERTY]
     except (ValueError, TypeError, ArithmeticError):
         return None
 
 
-def _curve_material_issues(material, properties, parameters, remanence_names, permeability_names):
+def curve_material_issues(material, properties, parameters, remanence_names, permeability_names):
     """One selected material's B-H curve issues (2D and 3D): a saturation (saturation_polarization or bh_curve) with
     a remanence of remanence_names, both saturations, a bh_curve the curve rules reject (errors); one of
     permeability_names the user set beside a bh_curve (warning: ignored; a library entry's own mu_dc beside its B-H
@@ -563,7 +559,7 @@ def _curve_material_issues(material, properties, parameters, remanence_names, pe
         issues.append(Issue('warning', path, f"material '{material.name}': {', '.join(set_names)} "
                                              f'{"is" if len(set_names) == 1 else "are"} ignored in its '
                                              f'cells, where {BH_CURVE_PROPERTY} sets the permeability'))
-    rows = _bh_curve_rows(raw_rows, parameters)
+    rows = bh_curve_rows(raw_rows, parameters)
     if rows is not None:
         try:
             bh_curve(rows)
@@ -573,15 +569,15 @@ def _curve_material_issues(material, properties, parameters, remanence_names, pe
 
 
 def _saturation_issues(vctx, physics_spec):
-    """Once per model, per selected material: _curve_material_issues, the magnet-law rules (a tensor mesh refuses
+    """Once per model, per selected material: curve_material_issues, the magnet-law rules (a tensor mesh refuses
     magnet_coercivity)."""
     if not reports_model_checks(vctx, physics_spec, MAGNETOSTATICS_TYPE_NAME):
         return []
     issues = []
     data = selected_material_data(vctx.spec)
     for material, properties, _ in data:
-        issues.extend(_curve_material_issues(material, properties, vctx.parameters, REMANENCE_ARRAYS,
-                                             ('mu_dc', 'mu_dc_xx', 'mu_dc_yy')))
+        issues.extend(curve_material_issues(material, properties, vctx.parameters, REMANENCE_ARRAYS,
+                                            ('mu_dc', 'mu_dc_xx', 'mu_dc_yy')))
         issues.extend(magnet_material_issues(material, properties, vctx.parameters, REMANENCE_ARRAYS,
                                              ('mu_dc_xx', 'mu_dc_yy')))
     if not on_triangles(vctx, physics_spec):
@@ -600,7 +596,7 @@ def _validate_magnetostatics(vctx, physics_spec, settings_values):
                                                ('mu_dc', 'mu_dc_xx', 'mu_dc_yy'), 'mu_dc'))
 
 
-def _selected_material_properties(spec):
+def selected_material_properties(spec):
     """(material, properties) of the selected materials, library merged (failures are reported at the material)."""
     return [(material, properties) for material, properties, _ in selected_material_data(spec)]
 
@@ -608,12 +604,12 @@ def _selected_material_properties(spec):
 def _saturating_materials(spec, parameters):
     """(material, properties) of the selected materials (library merged) with saturation_polarization > 0 or a
     bh_curve."""
-    return [(material, properties) for material, properties in _selected_material_properties(spec)
+    return [(material, properties) for material, properties in selected_material_properties(spec)
             if properties.get(BH_CURVE_PROPERTY) is not None
             or evaluates_to(properties.get(SATURATION_ARRAY), parameters, lambda value: value > 0.0)]
 
 
-def _method_misfit(settings_values, triangles):
+def nonlinear_method_misfit(settings_values, triangles):
     """The nonlinear_method set for the other mesh kind ('newton' runs on triangles only, 'anderson' / 'picard' on
     tensor meshes only), else None."""
     method = (settings_values or {}).get('nonlinear_method', 'auto')
@@ -621,7 +617,7 @@ def _method_misfit(settings_values, triangles):
     return method if method != 'auto' and method not in allowed else None
 
 
-def _anisotropic_saturation(saturating, parameters):
+def anisotropic_saturation(saturating, parameters):
     """Names of the saturating materials with saturation_polarization > 0 and mu_dc_xx != mu_dc_yy (the triangle-mesh
     curve is isotropic)."""
     names = []
@@ -635,12 +631,12 @@ def _anisotropic_saturation(saturating, parameters):
 
 
 def _mesh_kind_issues(vctx, physics_spec, settings_values):
-    """nonlinear_method per mesh kind (_method_misfit); on triangles an isotropic mu_dc in every saturating material
-    (once per model)."""
+    """nonlinear_method per mesh kind (nonlinear_method_misfit); on triangles an isotropic mu_dc in every saturating
+    material (once per model)."""
     triangles = on_triangles(vctx, physics_spec)
     allowed = TRIANGLE_NONLINEAR_METHODS if triangles else TENSOR_NONLINEAR_METHODS
     issues = []
-    misfit = _method_misfit(settings_values, triangles)
+    misfit = nonlinear_method_misfit(settings_values, triangles)
     if misfit is not None:
         issues.append(Issue('error', ('physics', physics_spec.name),
                             f"nonlinear_method '{misfit}' runs on {'tensor meshes' if triangles else 'triangle meshes'} "
@@ -648,7 +644,7 @@ def _mesh_kind_issues(vctx, physics_spec, settings_values):
                             f"{'triangle' if triangles else 'tensor'} mesh"))
     if not triangles or not reports_model_checks(vctx, physics_spec, MAGNETOSTATICS_TYPE_NAME):
         return issues
-    for name in _anisotropic_saturation(_saturating_materials(vctx.spec, vctx.parameters), vctx.parameters):
+    for name in anisotropic_saturation(_saturating_materials(vctx.spec, vctx.parameters), vctx.parameters):
         issues.append(Issue('error', ('material', name),
                             f"material '{name}' sets {SATURATION_ARRAY} with mu_dc_xx != mu_dc_yy: on a triangle mesh "
                             'the saturating curve is isotropic (one energy of |B|); give one mu_dc'))
@@ -673,14 +669,14 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
                      else 'repeated solves with accelerated permeability updates (Anderson)')
         text += f' Saturation of {names} is solved by {iteration}.'
     problems = []
-    misfit = _method_misfit(settings_values, triangles)
+    misfit = nonlinear_method_misfit(settings_values, triangles)
     if misfit is not None:
         problems.append(f"Saturation iteration method '{_METHOD_LABELS.get(misfit, misfit)}' runs only on "
                         f"{'rectangular cells' if triangles else 'triangle meshes'}: choose Automatic.")
     if triangles:
         problems.extend(f'Material {name} saturates with different permeabilities along x and y, but on triangles '
                         'the saturation curve is the same in every direction: give it one permeability.'
-                        for name in _anisotropic_saturation(saturating, parameters))
+                        for name in anisotropic_saturation(saturating, parameters))
     elif saturating and method == 'picard':
         problems.append('The damped fixed point can oscillate where currents drive iron past the knee of its curve; '
                         'Automatic (Anderson) converges there.')
@@ -739,7 +735,7 @@ def _create(ctx, physics_spec, values):
     for region in ctx.material_regions:
         raw_rows = region.properties.get(BH_CURVE_PROPERTY)
         if raw_rows is not None:
-            rows = resolve_values((_BH_CURVE,), {BH_CURVE_PROPERTY: raw_rows}, ctx.parameters)[BH_CURVE_PROPERTY]
+            rows = resolve_values((BH_CURVE_PARAM,), {BH_CURVE_PROPERTY: raw_rows}, ctx.parameters)[BH_CURVE_PROPERTY]
             solver.add_bh_curve(region.mask, rows)
     return solver
 
@@ -749,16 +745,16 @@ _N_FIELDS = 9   # A, B_x, B_y, B_abs, H_x, H_y, w_mag, J_coupled, J_applied
 # history are compact on the saturating cells (solver._nonlinear_flat): the window is their upper bound here
 _SATURATION_WINDOW_ARRAYS = 9
 # Anderson history per state component (2 per window cell): dX, dF (depth each), weighted (depth + 1), x, f previous
-_ANDERSON_STATE_ARRAYS = 3 * ANDERSON_DEPTH + 3
-_CURVE_PROPOSAL_ARRAYS = 4   # float64 window temporaries of one table proposal (|H|, B(|H|), its extension, nu)
+ANDERSON_STATE_ARRAYS = 3 * ANDERSON_DEPTH + 3
+CURVE_PROPOSAL_ARRAYS = 4   # float64 window temporaries of one table proposal (|H|, B(|H|), its extension, nu)
 # float64 temporaries of the saturating cells' curve energy (saturation.curve_energy_density: |B|, mu, shares, the J_s
 # curve terms, a table's terms; compact: the window is their upper bound), one field update after the loop
 CURVE_ENERGY_ARRAYS = 14
 
 
-def _bh_curve_material_count(spec):
+def bh_curve_material_count(spec):
     """Selected materials (library merged) setting a bh_curve: one window mask each in the build."""
-    return sum(1 for _, properties in _selected_material_properties(spec)
+    return sum(1 for _, properties in selected_material_properties(spec)
                if properties.get(BH_CURVE_PROPERTY) is not None)
 
 
@@ -783,7 +779,7 @@ def _inductance_matrix_memory(values, n_selected_cells, mesh, context):
     elements = int(mesh.n_elements)
     items = [('inductance matrix: unit loads, responses and densities (float64, transient)',
               FLOAT64_BYTES * (coils * (2 * dofs + elements) + coils * coils))]
-    if context.material_sets(SATURATION_ARRAY) or _bh_curve_material_count(context.spec) > 0:
+    if context.material_sets(SATURATION_ARRAY) or bh_curve_material_count(context.spec) > 0:
         points = triangle_rule(PLANAR_DEGREES[order] + int(is_axisymmetric(settings))).weights.size
         items.append(('inductance matrix: frozen operator point state (float64, transient)',
                       _FEM_POINT_STATE * points * FLOAT64_BYTES * elements))
@@ -804,11 +800,11 @@ def _memory_estimate(settings_values, mesh, context):
     precision = linear_solver_precision(context)
     value_bytes = FLOAT64_BYTES if precision == 'float64' else FLOAT32_BYTES
     remanence = any(context.material_sets(name) for name in REMANENCE_ARRAYS)
-    n_curves = _bh_curve_material_count(context.spec)
+    n_curves = bh_curve_material_count(context.spec)
     saturation = context.material_sets(SATURATION_ARRAY) or n_curves > 0
     saturation_arrays = _SATURATION_WINDOW_ARRAYS + (
-        2 * _ANDERSON_STATE_ARRAYS if settings_values.get('nonlinear_method') in ('auto', 'anderson') else 0) + (
-        _CURVE_PROPOSAL_ARRAYS if n_curves else 0)
+        2 * ANDERSON_STATE_ARRAYS if settings_values.get('nonlinear_method') in ('auto', 'anderson') else 0) + (
+        CURVE_PROPOSAL_ARRAYS if n_curves else 0)
     kept_bytes = kept_preconditioner_bytes(window_cells, 5, value_bytes, context, saturation)
     loop_setup = 0
     if saturation and linear_solver_multigrid(context):
@@ -1071,7 +1067,7 @@ def saturation_iterations(settings_values, context, magnets=False):
     limit = int(settings_values['nonlinear_max_iterations'])
     if magnets:
         return min(NEWTON_ITERATIONS_GUESS, limit) + 1, limit + 1
-    if not (context.material_sets(SATURATION_ARRAY) or _bh_curve_material_count(context.spec) > 0):
+    if not (context.material_sets(SATURATION_ARRAY) or bh_curve_material_count(context.spec) > 0):
         return None
     return min(SATURATION_ITERATIONS_GUESS, limit), limit
 
@@ -1136,7 +1132,7 @@ def _triangle_memory_estimate(settings_values, mesh, context):
     points = triangle_rule(PLANAR_DEGREES[order] + int(is_axisymmetric(settings_values))).weights.size
     local = 6 if order == 2 else 3
     elements = int(mesh.n_elements)
-    saturation = context.material_sets(SATURATION_ARRAY) or _bh_curve_material_count(context.spec) > 0
+    saturation = context.material_sets(SATURATION_ARRAY) or bh_curve_material_count(context.spec) > 0
     # MagneticFEMSystem is its own system class: none of FEMDiffusionSystem's kept terms / slot maps
     system = fem_diffusion_estimate(mesh, order, element_fields=_N_FIELDS, nodal_fields=_FEM_NODAL_FIELDS,
                                     direct=linear_solver_direct(context), multigrid=linear_solver_multigrid(context),
@@ -1159,7 +1155,7 @@ def _triangle_memory_estimate(settings_values, mesh, context):
         fem_order=order))
 
 
-def _scalar_outputs(settings_values, physics_spec):
+def magnetostatics_scalar_outputs(settings_values, physics_spec):
     """energy, then <coil>_flux_linkage / <coil>_inductance per enabled coil feature."""
     names = ['energy']
     for feature in physics_spec.features:
@@ -1169,17 +1165,17 @@ def _scalar_outputs(settings_values, physics_spec):
 
 
 # ---- type ----
-_FEATURES = (
+MAGNETOSTATICS_FEATURES = (
     FeatureType('magnetic_insulation', 'Magnetic insulation', 'boundary_condition', 'boundary', allow_interior=False,
                 summary='Makes the magnetic field run along the selected domain edges, as on a far boundary or the '
                         'midplane between a current and its return. Every edge without another condition has it.',
-                description=_INSULATION_DESCRIPTION, apply=_apply_insulation, grids=_BOTH_GRIDS),
+                description=_INSULATION_DESCRIPTION, apply=_apply_insulation, grids=BOTH_2D_GRIDS),
     FeatureType('symmetry', 'Symmetry (field normal)', 'boundary_condition', 'boundary', allow_interior=False,
                 summary='Mirror plane: the model continues as its mirror image beyond the selected domain edges, '
                         'where the magnetic field crosses at right angles, as on the midplane of two equal currents. '
                         'Only the half on one side needs to be drawn; totals count both halves.',
                 description=_SYMMETRY_DESCRIPTION, apply=_apply_symmetry, validate=_validate_symmetry,
-                grids=_BOTH_GRIDS),
+                grids=BOTH_2D_GRIDS),
     FeatureType('external_field', 'External magnetic field', 'domain_condition', 'domain', max_entities=1,
                 params=(Param('B_x', 'float', 0.0, label='Applied flux density x', unit='T',
                               help='Axisymmetric: must be 0 (B_r).',
@@ -1190,7 +1186,7 @@ _FEATURES = (
                                   'models).\n\nThe Earth field is about 0.00005.')),
                 summary='Applies a uniform magnetic field, held at the domain edges, around the objects inside.',
                 description=_EXTERNAL_FIELD_DESCRIPTION, apply=_apply_external_field,
-                validate=_validate_external_field, grids=_BOTH_GRIDS),
+                validate=_validate_external_field, grids=BOTH_2D_GRIDS),
     FeatureType('fixed_potential', 'Fixed vector potential', 'domain_condition', 'domain',
                 params=(Param('potential', 'float', 0.0, label='Vector potential', unit='T m',
                               space_units=(('axisymmetric', 'T m^2'),),
@@ -1199,7 +1195,7 @@ _FEATURES = (
                               tip='Value the selected domains are held at; 0 keeps all magnetic flux out of them, '
                                   'like a superconductor.'),),
                 summary='Holds the magnetic potential in the selected domains, so no flux enters them.',
-                description=_FIXED_POTENTIAL_DESCRIPTION, apply=_apply_fixed_potential, grids=_BOTH_GRIDS),
+                description=_FIXED_POTENTIAL_DESCRIPTION, apply=_apply_fixed_potential, grids=BOTH_2D_GRIDS),
     FeatureType('current_source', 'Current density', 'domain_condition', 'domain',
                 params=(Param('density', 'float', 1e6, label='Current density', unit='A/m^2', field_dependent=True,
                               follows_parameters=True,
@@ -1208,7 +1204,7 @@ _FEATURES = (
                               tip='Current per area flowing out of the drawing (in axisymmetric models: around the '
                                   'axis).'),),
                 summary='Drives a given current per area through the selected domains.',
-                description=_CURRENT_SOURCE_DESCRIPTION, apply=_apply_current_source, grids=_BOTH_GRIDS),
+                description=_CURRENT_SOURCE_DESCRIPTION, apply=apply_current_source, grids=BOTH_2D_GRIDS),
     FeatureType('coil', 'Coil', 'domain_condition', 'domain', result_kind='table',
                 params=(Param('current', 'float', 1.0, label='Current', unit='A', follows_parameters=True,
                               help='Per turn, > 0 along +z (axisymmetric: counter-clockwise seen from +z); a reused '
@@ -1219,8 +1215,8 @@ _FEATURES = (
                               tip='Number of wire turns in the selected cross-section.')),
                 summary='A winding of many thin turns: drives the current through the selected domains and reports '
                         'its flux linkage and inductance.',
-                description=_COIL_DESCRIPTION, apply=_apply_coil, result=_coil_result, memory_estimate=_coil_memory,
-                grids=_BOTH_GRIDS),
+                description=_COIL_DESCRIPTION, apply=_apply_coil, result=magnetostatics_coil_result,
+                memory_estimate=_coil_memory, grids=BOTH_2D_GRIDS),
     FeatureType('thin_gap', 'Thin air gap', 'boundary_condition', 'line', object_kinds=('line',),
                 params=(Param('thickness', 'float', 1e-4, label='Gap thickness', unit='m', min=0.0,
                               min_exclusive=True,
@@ -1237,7 +1233,7 @@ _FEATURES = (
                 result_kind='timeseries',
                 summary='Records the magnetic vector potential at a point after every solve.',
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
-                validate=validate_points_inside, grids=_BOTH_GRIDS),
+                validate=validate_points_inside, grids=BOTH_2D_GRIDS),
     INFINITE_ELEMENTS_2D,
     BEM_EXTERIOR_2D,
     periodic_feature_type(three_d=False),
@@ -1259,8 +1255,8 @@ MAGNETOSTATICS = PhysicsType(
     description=_PHYSICS_DESCRIPTION,
     summary=_PHYSICS_SUMMARY,
     settings=_SETTINGS,
-    features=_FEATURES,
-    material_properties=_MATERIAL_PROPERTIES,
+    features=MAGNETOSTATICS_FEATURES,
+    material_properties=MAGNETOSTATICS_MATERIAL_PROPERTIES,
     material_schema=dict(MAGNETIC_SCHEMA),
     optional_material_schema=dict(OPTIONAL_MAGNETIC_SCHEMA),
     state_fields=_FIELD_INFOS,
@@ -1275,7 +1271,7 @@ MAGNETOSTATICS = PhysicsType(
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
     build_time_estimate=exterior_build_time,
-    scalar_outputs=with_force_scalars(_scalar_outputs, 2),
+    scalar_outputs=with_force_scalars(magnetostatics_scalar_outputs, 2),
     scalar_outputs_help=_SCALARS_HELP + force_scalars_help(2),
     dimensions=(2,),
     backends=('gpu', 'cpu'),   # MagneticPhysics on the Domain's xp; FEM: host + run backend

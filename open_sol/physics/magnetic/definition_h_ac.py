@@ -27,14 +27,14 @@ from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .body_force import magnetic_force_feature
 from .definition_ac import FREQUENCY_PARAM, MAGNETIC_AC_MATERIAL_PROPERTIES
 from .definition_curie import IGNORED_CURIE
-from .definition_h import (_CHOOSE_PARITY, _CONDITIONING_LIMIT, _CSR_COPIES, _DOF_VECTORS, _ELEMENT_VALUES,
-                           _FACE_FEATURES, _GRIDS, _LAYER_BYTES_PER_ELEMENT, _PLANAR, _apply_insulation, _apply_pmc,
-                           _apply_probe, _apply_symmetry, _circuit_ports, _enabled, _entries, _unknowns, h_magnetised,
-                           h_saturates, h_transport_issues)
+from .definition_h import (H_CHOOSE_PARITY, H_CONDITIONING_LIMIT, H_CSR_COPIES, H_DOF_VECTORS, H_ELEMENT_VALUES,
+                           H_FACE_FEATURES, H_GRIDS, H_LAYER_BYTES_PER_ELEMENT, PLANAR_ONLY, enabled_features,
+                           h_apply_insulation, h_apply_pmc, h_apply_probe, h_apply_symmetry, h_circuit_ports,
+                           h_magnetised, h_operator_entries, h_saturates, h_transport_issues, h_unknowns)
 from .definition_magnetostatics import (MAGNETOSTATICS_MATERIAL_PROPERTIES, USE_LIBRARY_CURVE,
                                          external_field_mirror_issues, mirror_plane_issues, validate_whole_window)
 from .definition_magnets import IGNORED_MAGNET_LAW_NO_REMANENCE, library_curve_note
-from .definition_transient import _sets_ja
+from .definition_transient import sets_ja
 from .infinite_elements import INFINITE_ELEMENTS_H_2D, has_infinite_elements
 from .materials import BH_CURVE_PROPERTY, MAGNETIC_AC_SCHEMA, REMANENCE_ARRAYS, SATURATION_ARRAY
 from .periodic import apply_periodic_conditions, h_periodic_feature_type, periodic_mesh_axes
@@ -47,7 +47,7 @@ _VECTOR_FIELDS = tuple(f'{name}_{part}' for name in ('B_x', 'B_y', 'H_x', 'H_y',
 _RESULT_FIELDS = ('B_abs', *_VECTOR_FIELDS, 'J_abs', 'q_loss', 'w_mag')   # = h_harmonic.H_AC_FIELD_NAMES
 
 # ---- settings, materials ----
-_SETTINGS = (
+H_AC_SETTINGS = (
     geometry_param(
         'the in-plane H on edge elements, currents J_z along z; losses, energies and voltages for the thickness',
         'H = (H_r, H_z) on edge elements with every integral weighted by r (ring volumes 2 pi r dA), currents J_phi '
@@ -64,7 +64,7 @@ _SETTINGS = (
                  'the kept factor, else a new factor). Skin depth delta = sqrt(2 / (omega mu0 mu_dc sigma_dc)): copper '
                  '9.3 mm at 50 Hz, 0.66 mm at 10 kHz; J is constant per element, so resolve delta with >= 4 elements '
                  'near conductor surfaces. Quasi-static: no displacement current (sizes << c / f).'),
-    Param('thickness', 'float', 1.0, label='Thickness', unit='m', min=0.0, min_exclusive=True, visible_if=_PLANAR,
+    Param('thickness', 'float', 1.0, label='Thickness', unit='m', min=0.0, min_exclusive=True, visible_if=PLANAR_ONLY,
           help='Out-of-plane length of the planar model: losses, energies, voltages, resistances and inductances are '
                'for this length (1 m: per metre). Unused axisymmetric (whole rings).',
           tip='Depth of the device out of the drawing plane.'),
@@ -99,7 +99,7 @@ def nonlinear_materials(spec, parameters, type_name=MAGNETIC_H_AC_TYPE_NAME, rem
         if h_saturates(properties, parameters):
             reasons.append(f'a saturation curve ({SATURATION_ARRAY} or {BH_CURVE_PROPERTY})'
                            f'{library_curve_note(material, properties)}')
-        if _sets_ja(properties):
+        if sets_ja(properties):
             reasons.append('Jiles-Atherton hysteresis (ja_ms)')
         if h_magnetised(properties, parameters, remanence_names):
             reasons.append('a remanence (a static field)')
@@ -127,7 +127,7 @@ _CONDUCTOR_UNITS = ('A', 'A', 'V', 'V', 'Ohm', 'H', 'W')
 _MOMENT_KEYS = ('magnetization_x_re', 'magnetization_x_im', 'magnetization_y_re', 'magnetization_y_im')
 
 
-def _conductor_result(session, solver, conductor, feature_spec, options):
+def h_ac_conductor_result(session, solver, conductor, feature_spec, options):
     """One table row [feature, _CONDUCTOR_KEYS...] of the latest solve (for the thickness)."""
     scalars = solver.scalars()
     row = [scalars.get(f'{conductor.name}_{key}', math.nan) for key in _CONDUCTOR_KEYS]
@@ -140,7 +140,7 @@ def _probe_result(session, solver, probe, feature_spec, options):
     return probe_result(probe, unit=MAGNETIC_H_AC_FIELD_INFOS[probe.field_component].unit)
 
 
-_FORCE_FEATURE = magnetic_force_feature(2, _GRIDS, ac=True, h_formulation=True)
+_FORCE_FEATURE = magnetic_force_feature(2, H_GRIDS, ac=True, h_formulation=True)
 
 
 def _apply_force(ctx, solver, feature_spec, values, selection):
@@ -150,14 +150,14 @@ def _apply_force(ctx, solver, feature_spec, values, selection):
 
 # ---- validation ----
 def _validate_symmetry(vctx, physics_spec, feature_spec, values):
-    return mirror_feature_issues(vctx, physics_spec, feature_spec, _SETTINGS, axis_rule=False)
+    return mirror_feature_issues(vctx, physics_spec, feature_spec, H_AC_SETTINGS, axis_rule=False)
 
 
 def _validate_external_field(vctx, physics_spec, feature_spec, values):
     """Selection 'all' only; axisymmetric B_x = 0; each component must fit the mirror planes (a phase of its own changes
     nothing: the parity rules hold per component)."""
     issues = validate_whole_window(vctx, physics_spec, feature_spec, values)
-    if is_axisymmetric(vctx.values(_SETTINGS, physics_spec.settings)) and values.get('B_x', 0.0) != 0.0:
+    if is_axisymmetric(vctx.values(H_AC_SETTINGS, physics_spec.settings)) and values.get('B_x', 0.0) != 0.0:
         issues.append(Issue('error', feature_path(physics_spec, feature_spec),
                             'an axisymmetric external field is axial only: set B_x (= B_r) to 0 and the axial field in '
                             'B_y'))
@@ -165,7 +165,7 @@ def _validate_external_field(vctx, physics_spec, feature_spec, values):
     return issues
 
 
-def _air_issues(mesh, settings_values, path) -> list:
+def h_ac_air_issues(mesh, settings_values, path) -> list:
     """Warnings on air_resistivity (both time-harmonic H types): the operator's conditioning, and eddy currents in the
     air."""
     rho, frequency = (settings_values or {}).get('air_resistivity'), (settings_values or {}).get('frequency')
@@ -174,9 +174,9 @@ def _air_issues(mesh, settings_values, path) -> list:
     issues, reactance = [], 2.0 * math.pi * frequency * MU0   # Ohm / m
     if mesh.dx_min > 0.0:
         ratio = rho / (reactance * math.sqrt(3.0) / 4.0 * mesh.dx_min ** 2)
-        if ratio > _CONDITIONING_LIMIT:
+        if ratio > H_CONDITIONING_LIMIT:
             issues.append(Issue('warning', path, f'air_resistivity / (omega mu0 smallest element area) = {ratio:.2g} > '
-                                                 f'{_CONDITIONING_LIMIT:g}: the operator is badly conditioned (the '
+                                                 f'{H_CONDITIONING_LIMIT:g}: the operator is badly conditioned (the '
                                                  'solve may fail); lower air_resistivity or coarsen the smallest '
                                                  'elements'))
     size = max(abs(float(high) - float(low)) for low, high in zip(mesh.extent[0::2], mesh.extent[1::2]))
@@ -194,14 +194,14 @@ def _validate_h_ac(vctx, physics_spec, settings_values):
     """The magnetic_fields_h_transient rules that hold without time steps (face conflicts, mirror planes, the axis, one
     external field, transport currents: definition_h), the materials without a linear phasor (nonlinear_materials,
     once per model; overridden the build reports them), scipy, a cusolver_qr node, the host direct size limits, the
-    air-resistivity warnings (_air_issues)."""
+    air-resistivity warnings (h_ac_air_issues)."""
     path = ('physics', physics_spec.name)
     axisymmetric = is_axisymmetric(settings_values)
-    issues = face_conflicts(vctx, physics_spec, _FACE_FEATURES, path)
+    issues = face_conflicts(vctx, physics_spec, H_FACE_FEATURES, path)
     if reports_model_checks(vctx, physics_spec, MAGNETIC_H_AC_TYPE_NAME):
         for name, text in nonlinear_materials(vctx.spec, vctx.parameters):
             issues.extend(build_refusal_issues(vctx.spec, ('material', name), text))
-    issues.extend(mirror_plane_issues(vctx, physics_spec, _FACE_FEATURES, axisymmetric, choose_text=_CHOOSE_PARITY))
+    issues.extend(mirror_plane_issues(vctx, physics_spec, H_FACE_FEATURES, axisymmetric, choose_text=H_CHOOSE_PARITY))
     if axisymmetric:
         issues.extend(axisymmetric_issues(vctx, physics_spec, path, MAGNETIC_H_AC_TYPE_NAME, axis_severity='error',
                                           axis_consequence='its edges stay natural (the r weight removes the boundary '
@@ -223,7 +223,7 @@ def _validate_h_ac(vctx, physics_spec, settings_values):
                                            'host matrices: use a host direct or cuDSS back end, or Automatic'))
     mesh = vctx.mesh
     if mesh is not None and mesh.kind == TRIANGLE_MESH:
-        unknowns = _unknowns(mesh, physics_spec)
+        unknowns = h_unknowns(mesh, physics_spec)
         if not linear_solver_cudss(solvers):
             if unknowns > SPLU_LIMIT_UNKNOWNS:
                 issues.append(Issue('error', path, f'{unknowns:,} unknowns exceed the {SPLU_LIMIT_UNKNOWNS:,} limit of '
@@ -231,7 +231,7 @@ def _validate_h_ac(vctx, physics_spec, settings_values):
                                                    'cuDSS'))
             elif unknowns > SPLU_WARN_UNKNOWNS:
                 issues.append(Issue('warning', path, f'{unknowns:,} unknowns: a complex host factor of many GB'))
-        issues.extend(_air_issues(mesh, settings_values, path))
+        issues.extend(h_ac_air_issues(mesh, settings_values, path))
     return issues
 
 
@@ -255,7 +255,7 @@ def _create(ctx, physics_spec, values):
     return solver
 
 
-# complex blocks of the operator and their temporaries (2 x 9, as 36 float64) beside definition_h._ELEMENT_VALUES; the
+# complex blocks of the operator and their temporaries (2 x 9, as 36 float64) beside definition_h.H_ELEMENT_VALUES; the
 # results: _RESULT_FIELDS and the material reads
 _COMPLEX_BLOCK_VALUES = 36
 _ELEMENT_RESULTS = len(_RESULT_FIELDS) + 4
@@ -267,18 +267,18 @@ def _memory_estimate(settings_values, mesh, context):
     cudss_ldlt_estimate_items), the CSR copies, element and edge arrays, the conductor columns with their complex
     responses, the element results, the external circuit's port responses (one operator); device: the float32
     fields."""
-    dofs, elements, entries = _unknowns(mesh, context.physics_spec), int(mesh.n_elements), _entries(mesh)
+    dofs, elements, entries = h_unknowns(mesh, context.physics_spec), int(mesh.n_elements), h_operator_entries(mesh)
     factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, FEM heuristic, uncalibrated)',
                                           FEM_FILL_FACTOR * host_lu_bytes(dofs), dofs, entries)
-    conductors = len(_enabled(context, 'conductor'))
-    built_items = (('host matrices (CSR copies, complex128)', _CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries),
+    conductors = len(enabled_features(context, 'conductor'))
+    built_items = (('host matrices (CSR copies, complex128)', H_CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries),
                    ('element geometry, Whitney and operator blocks (host)',
-                    ((_ELEMENT_VALUES + _COMPLEX_BLOCK_VALUES) * FLOAT64_BYTES + 3 * INT64_BYTES) * elements),
-                   ('edge vectors (host complex128)', _DOF_VECTORS * COMPLEX128_BYTES * dofs),
+                    ((H_ELEMENT_VALUES + _COMPLEX_BLOCK_VALUES) * FLOAT64_BYTES + 3 * INT64_BYTES) * elements),
+                   ('edge vectors (host complex128)', H_DOF_VECTORS * COMPLEX128_BYTES * dofs),
                    ('conductor constraints and responses K^-1 C (host)',
                     conductors * (FLOAT64_BYTES + COMPLEX128_BYTES) * dofs),
                    ('element results and materials (host float64)', _ELEMENT_RESULTS * FLOAT64_BYTES * elements))
-    ports = _circuit_ports(context)
+    ports = h_circuit_ports(context)
     if ports:   # core.circuit.FieldCircuit (operator_changed without a key: one operator)
         built_items += (('external-circuit port responses (host complex128)',
                          int(response_cache_bytes(dofs, ports, COMPLEX128_BYTES))),)
@@ -300,8 +300,8 @@ def _time_estimate(settings_values, mesh, context):
     CORRECTION_SOLVES_GUESS solves with their residuals and the field update, one response per conductor and operator;
     one complex factorisation (cuDSS: one per operator). An external circuit adds the correction of the closed field
     per solve event and CORRECTION_SOLVES_GUESS solves per circuit-driven conductor and operator."""
-    unknowns, elements = float(_unknowns(mesh, context.physics_spec)), float(mesh.n_elements)
-    entries, conductors = float(_entries(mesh)), float(len(_enabled(context, 'conductor')))
+    unknowns, elements = float(h_unknowns(mesh, context.physics_spec)), float(mesh.n_elements)
+    entries, conductors = float(h_operator_entries(mesh)), float(len(enabled_features(context, 'conductor')))
     rebuilds = material_follows_state(context, _OPERATOR_PROPERTIES)
     driven = coupling_target(context) or rebuilds
     per_step = context.time_dependent and driven
@@ -312,7 +312,7 @@ def _time_estimate(settings_values, mesh, context):
     operators = events if rebuilds else 1.0
     operators_per_step = per_step and rebuilds
     on_cudss = linear_solver_cudss(context.solvers)
-    circuit, ports = bool(_enabled(context, EXTERNAL_CIRCUIT_FEATURE)), float(_circuit_ports(context))
+    circuit, ports = bool(enabled_features(context, EXTERNAL_CIRCUIT_FEATURE)), float(h_circuit_ports(context))
     event_solves = CORRECTION_SOLVES_GUESS + (1.0 if circuit else 0.0)
     port_solves = CORRECTION_SOLVES_GUESS * ports * (1.0 if operators_per_step or not per_step else 0.0) * operators
     counter = ('solvers', context.name, 'counters', 'solves')
@@ -329,7 +329,7 @@ def _time_estimate(settings_values, mesh, context):
                     counter=counter)]
     if has_infinite_elements(context.physics_spec):   # (bounded by all elements)
         items.append(te.TimeItem('infinite-element layer: mapped mass and curl weights', 'setup', 1.0, 'exact',
-                                 (te.HostStream(_LAYER_BYTES_PER_ELEMENT * elements), numpy_calls(40))))
+                                 (te.HostStream(H_LAYER_BYTES_PER_ELEMENT * elements), numpy_calls(40))))
     refactorised = rebuilds and on_cudss
     responses = conductors * (1.0 if operators_per_step or not per_step else 0.0)
     linear = context.solver_work('linear', unknowns=unknowns, nnz=entries, value_bytes=16, dimensions=2,
@@ -360,8 +360,8 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
 
 
 # ---- texts ----
-_CONVENTION = ('Phasors exp(+j omega t) of peak amplitude, as magnetic_fields_ac: X(t) = Re(X e^(j omega t)), an '
-               'inductive impedance has a positive imaginary part. ')
+H_AC_CONVENTION = ('Phasors exp(+j omega t) of peak amplitude, as magnetic_fields_ac: X(t) = Re(X e^(j omega t)), an '
+                   'inductive impedance has a positive imaginary part. ')
 _INSULATION_DESCRIPTION = ('Natural condition E_z = 0 (axisymmetric E_phi) on the selected outer faces: no flux '
                            'crosses them (B . n = 0). Not beside a conductor with a current unless the face is a model '
                            'mirror plane of another physics (an error; with solver_defaults.model_check \'warning\' '
@@ -422,7 +422,7 @@ _SCALARS_HELP = (
 _PHYSICS_DESCRIPTION = (
     'Time-harmonic magnetic fields in 2D, planar or axisymmetric (r, z), by the H formulation: the in-plane magnetic '
     'field phasor on lowest-order edge elements of triangles, the out-of-plane current J = curl H constant per '
-    'element, j omega mu H + curl(rho J) = 0, solved once per frequency. ' + _CONVENTION +
+    'element, j omega mu H + curl(rho J) = 0, solved once per frequency. ' + H_AC_CONVENTION +
     'Linear conductors (sigma_dc), a real linear permeability (diagonal mu_dc), air_resistivity in every other '
     'element. Net currents per conductor feature, prescribed or from an external circuit (linear SPICE-like netlist, '
     'AC phasors, solved with the field), with their voltage and impedance, a uniform applied field with a '
@@ -433,34 +433,34 @@ _PHYSICS_DESCRIPTION = (
     'difference of the two shows the mesh error. Refused, having no linear phasor: superconductors (E-J power law), '
     'saturation curves, Jiles-Atherton hysteresis and permanent magnets (magnetic_fields_h_transient).')
 
-_PHASE_HELP = 'Phase of this component: B cos(omega t + phase).'
+H_PHASE_HELP = 'Phase of this component: B cos(omega t + phase).'
 _FEATURES = (
     FeatureType('magnetic_insulation', 'Magnetic insulation', 'boundary_condition', 'boundary', allow_interior=False,
                 summary='No magnetic flux crosses the selected outer faces.',
-                description=_INSULATION_DESCRIPTION, apply=_apply_insulation, grids=_GRIDS),
+                description=_INSULATION_DESCRIPTION, apply=h_apply_insulation, grids=H_GRIDS),
     FeatureType('perfect_magnetic_conductor', 'Perfect magnetic conductor', 'boundary_condition', 'boundary',
                 allow_interior=False,
                 summary='Makes the magnetic field cross the selected outer faces at right angles.',
-                description=_PMC_DESCRIPTION, apply=_apply_pmc, grids=_GRIDS),
+                description=_PMC_DESCRIPTION, apply=h_apply_pmc, grids=H_GRIDS),
     FeatureType('symmetry', 'Symmetry (field normal)', 'boundary_condition', 'boundary', allow_interior=False,
                 summary='Mirror plane: the model continues as its mirror image beyond the selected domain faces, '
                         'where the magnetic field crosses at right angles, as on the midplane of a wire or of two '
                         'equal currents. Only the part on one side needs to be drawn; totals count both sides.',
-                description=_SYMMETRY_DESCRIPTION, apply=_apply_symmetry, validate=_validate_symmetry, grids=_GRIDS),
+                description=_SYMMETRY_DESCRIPTION, apply=h_apply_symmetry, validate=_validate_symmetry, grids=H_GRIDS),
     h_periodic_feature_type(),
     FeatureType('external_field', 'External magnetic field', 'domain_condition', 'domain', max_entities=1,
                 params=(Param('B_x', 'float', 0.0, label='Applied flux density x', unit='T', help='Peak amplitude.',
                               tip='Peak strength of the applied field along x.'),
-                        Param('phase_x', 'float', 0.0, label='Phase of the x component', unit='deg', help=_PHASE_HELP,
+                        Param('phase_x', 'float', 0.0, label='Phase of the x component', unit='deg', help=H_PHASE_HELP,
                               tip='Phase shift of the x component in degrees. 90 degrees from the y component: the '
                                   'field turns.'),
                         Param('B_y', 'float', 1e-2, label='Applied flux density y', unit='T', help='Peak amplitude.',
                               tip='Peak strength of the applied field along y.'),
-                        Param('phase_y', 'float', 0.0, label='Phase of the y component', unit='deg', help=_PHASE_HELP,
+                        Param('phase_y', 'float', 0.0, label='Phase of the y component', unit='deg', help=H_PHASE_HELP,
                               tip='Phase shift of the y component in degrees.')),
                 summary='Applies a uniform alternating or rotating magnetic field, held on the outer faces.',
                 description=_EXTERNAL_FIELD_DESCRIPTION, apply=_apply_external_field,
-                validate=_validate_external_field, grids=_GRIDS),
+                validate=_validate_external_field, grids=H_GRIDS),
     FeatureType('conductor', 'Conductor with net current', 'domain_condition', 'domain', result_kind='table',
                 params=(Param('drive', 'choice', 'current', label='Drive', choices=('current', 'circuit'),
                               choice_labels=(('current', 'Given current'), ('circuit', 'External circuit')),
@@ -477,17 +477,17 @@ _FEATURES = (
                               tip='Phase shift of this current in degrees; 180 reverses it.')),
                 summary='Imposes the net alternating current through the selected domains and reports their impedance '
                         'and loss.',
-                description=_CONDUCTOR_DESCRIPTION, apply=_apply_conductor, result=_conductor_result,
-                validate=validate_circuit_drive, grids=_GRIDS),
+                description=_CONDUCTOR_DESCRIPTION, apply=_apply_conductor, result=h_ac_conductor_result,
+                validate=validate_circuit_drive, grids=H_GRIDS),
     FeatureType('probe', 'Magnetic probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
                 params=(Param('component', 'choice', 'B_abs', label='Quantity', choices=_RESULT_FIELDS,
                               choice_labels=tuple((name, MAGNETIC_H_AC_FIELD_INFOS[name].label)
                                                   for name in _RESULT_FIELDS),
                               help='Sampled after every solve.', tip='Quantity recorded at the point.'),),
                 result_kind='timeseries', summary='Records a magnetic quantity at a point after every solve.',
-                description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
-                validate=validate_points_inside, grids=_GRIDS),
-    external_circuit_feature(('conductor',), _GRIDS, analyses=('harmonic',)),
+                description=_PROBE_DESCRIPTION, apply=h_apply_probe, result=_probe_result,
+                validate=validate_points_inside, grids=H_GRIDS),
+    external_circuit_feature(('conductor',), H_GRIDS, analyses=('harmonic',)),
     INFINITE_ELEMENTS_H_2D,
     replace(_FORCE_FEATURE, apply=_apply_force),
 )
@@ -507,7 +507,7 @@ MAGNETIC_FIELDS_H_AC = PhysicsType(
     summary='Alternating magnetic fields with eddy currents in 2D by the H formulation, for linear conductors: '
             'impedance and loss of conductors, rotating applied fields, magnetisation. A second method beside '
             'Magnetic Fields, AC.',
-    settings=_SETTINGS,
+    settings=H_AC_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
     ignored_material_properties={**IGNORED_MAGNET_LAW_NO_REMANENCE, **IGNORED_CURIE, 'mu_dc_loss': _NO_COMPLEX_MU},
@@ -525,7 +525,7 @@ MAGNETIC_FIELDS_H_AC = PhysicsType(
     scalar_outputs_help=_SCALARS_HELP + force_scalars_help(2, ' Time averages.'),
     solver_roles={'linear': MAGNETIC_AC_LINEAR_ROLE},
     backends=('gpu', 'cpu'),   # host-assembled system; the float32 element fields on the Domain's xp
-    grids=_GRIDS,
+    grids=H_GRIDS,
     mesh_method=_mesh_method,
     mesh_periodic_axes=periodic_mesh_axes,
 )

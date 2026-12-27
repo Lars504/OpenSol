@@ -35,7 +35,7 @@ _ENTRIES_PER_NODE = {1: 3 * 3 * 7, 2: 3 * 3 * 19}   # (u_x, u_y, A) x 3 x neighb
 _PYTHON_CALLS = 200
 _MECHANICAL_HOLDS = ('fixed', 'roller', 'symmetry')
 
-_SETTINGS = (
+VIBRATION_SETTINGS = (
     geometry_param('plane strain solid, A_z of currents along z, totals per depth `thickness`',
                    'u = (u_r, u_z) with the hoop strain u_r / r, A_phi of currents circling the axis, whole rings '
                    '(2 pi r weights); cubic magnetostriction refused unless '
@@ -76,15 +76,15 @@ _SETTINGS = (
           tip='Compute the blocked (clamped) coil impedance and the motional part.'),
 )
 
-_TONE_PARAM = Param('tone', 'choice', 'all', label='Tone', choices=TONES,
-                    choice_labels=(('all', 'Every solve'), ('tone_1', 'Mixing tone 1'), ('tone_2', 'Mixing tone 2')),
-                    help="Which small-signal solve this drive belongs to: 'all' drives every first-order solve "
-                         "(frequency, frequency_response and both mixing tones); 'tone_1' / 'tone_2' only that tone of "
-                         'two_tone_mixing (and the plain small-signal solves too). A voltage-driven coil stays closed '
-                         'through its resistance in the solves of another tone.',
-                    tip='Which mixing tone the small-signal part drives.')
-_PHASE_PARAM = Param('phase', 'float', 0.0, label='Phase', unit='deg',
-                     help='Phase of the small-signal phasor (exp(+j omega t)).', tip='Phase of the small signal.')
+TONE_PARAM = Param('tone', 'choice', 'all', label='Tone', choices=TONES,
+                   choice_labels=(('all', 'Every solve'), ('tone_1', 'Mixing tone 1'), ('tone_2', 'Mixing tone 2')),
+                   help="Which small-signal solve this drive belongs to: 'all' drives every first-order solve "
+                        "(frequency, frequency_response and both mixing tones); 'tone_1' / 'tone_2' only that tone of "
+                        'two_tone_mixing (and the plain small-signal solves too). A voltage-driven coil stays closed '
+                        'through its resistance in the solves of another tone.',
+                   tip='Which mixing tone the small-signal part drives.')
+PHASE_PARAM = Param('phase', 'float', 0.0, label='Phase', unit='deg',
+                    help='Phase of the small-signal phasor (exp(+j omega t)).', tip='Phase of the small signal.')
 # public: the bias current and small-signal drive of a coil, shared with magnetostrictive_vibration_3d
 COIL_DRIVE_PARAMS = (
     Param('current_bias', 'float', 0.0, label='DC bias current', unit='A',
@@ -114,7 +114,7 @@ COIL_DRIVE_PARAMS = (
           tip='Resistance of the winding and the source together.'),
 )
 _LAMBDA_TIP = 'Typical: Terfenol-D about 1e-3, Galfenol 2e-4, nickel -3.3e-5, iron -7e-6.'
-_MATERIAL_PROPERTIES = (
+VIBRATION_MATERIAL_PROPERTIES = (
     YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, DENSITY_PARAM, LOSS_PROPERTIES[0],
     *(param for param in MAGNETOSTATICS_MATERIAL_PROPERTIES
       if param.name in ('mu_dc', 'mu_dc_xx', 'mu_dc_yy', SATURATION_ARRAY, USE_LIBRARY_CURVE_PROPERTY)),
@@ -156,7 +156,7 @@ def _apply_coil(ctx, solver, feature_spec, values, selection):
                            resistance=values['resistance'])
 
 
-def _coil_result(session, solver, coil, feature_spec, options):
+def vibration_coil_result(session, solver, coil, feature_spec, options):
     result = harmonic_probe_result(coil.record)
     impedance = np.asarray(result['series']['impedance_re']) + 1j * np.asarray(result['series']['impedance_im'])
     with np.errstate(divide='ignore', invalid='ignore'):
@@ -275,7 +275,7 @@ def _validate_outer_faces(vctx, physics_spec, feature_spec, values):
 
 def _validate_symmetry(vctx, physics_spec, feature_spec, values):
     return _validate_outer_faces(vctx, physics_spec, feature_spec, values) + mirror_feature_issues(
-        vctx, physics_spec, feature_spec, _SETTINGS)
+        vctx, physics_spec, feature_spec, VIBRATION_SETTINGS)
 
 
 def _validate_mixing(vctx, physics_spec, feature_spec, values):
@@ -287,7 +287,7 @@ def _validate_mixing(vctx, physics_spec, feature_spec, values):
     return issues
 
 
-def _small_signal_params(names_units, what):
+def small_signal_params(names_units, what):
     """(bias, amplitude) Params of named components: '<name>_bias' and '<name>'."""
     params = []
     for name, unit, label in names_units:
@@ -328,7 +328,7 @@ _FEATURES = (
                               help='Stranded turns of the drawn coil section (uniform J = N I / area); a coil reaching '
                                    'a mirror plane adds its image in series (mirror_factor).',
                               tip='Number of turns in the drawn coil cross-section.'),
-                        *COIL_DRIVE_PARAMS, _PHASE_PARAM, _TONE_PARAM),
+                        *COIL_DRIVE_PARAMS, PHASE_PARAM, TONE_PARAM),
                 summary='A stranded coil with a DC bias current and a small AC part driven by a current or a voltage.',
                 description="Result 'xy' versus frequency: impedance (induced voltage / I of the unfolded coil, "
                             'without any resistance), impedance_blocked (u held at 0 at the same coil currents, '
@@ -339,22 +339,22 @@ _FEATURES = (
                             'planar per thickness included], mirror_factor, turns and the given drive: current_abs, '
                             'current_phase or voltage_abs, voltage_phase, resistance. Impedances are NaN for a coil '
                             'whose own drive is 0.',
-                apply=_apply_coil, result=_coil_result, validate=open_coil_issues, grids=(TRIANGLE_MESH,)),
+                apply=_apply_coil, result=vibration_coil_result, validate=open_coil_issues, grids=(TRIANGLE_MESH,)),
     FeatureType('magnetic_insulation', 'Magnetic insulation', 'boundary_condition', 'boundary',
                 summary='Holds A = 0 (no flux crosses the boundary).',
                 description='A = 0 on the selected edges (bias and small signal).',
                 apply=_apply_insulation, grids=(TRIANGLE_MESH,)),
     FeatureType('magnetic_potential', 'Magnetic potential', 'boundary_condition', 'boundary',
-                params=_small_signal_params((('potential', 'T*m', 'Potential A'),), 'potential A (planar A_z [Wb/m], '
-                                            'axisymmetric A_phi [T m])') + (_PHASE_PARAM, _TONE_PARAM),
+                params=small_signal_params((('potential', 'T*m', 'Potential A'),), 'potential A (planar A_z [Wb/m], '
+                                           'axisymmetric A_phi [T m])') + (PHASE_PARAM, TONE_PARAM),
                 summary='Holds A at a given value (a flux between two such faces).',
                 description='A = potential_bias + Re(potential e^{j phase} e^{j omega t}) on the selected edges: two '
                             'faces at different A carry the flux per depth A_1 - A_2 between them (axisymmetric: '
                             'flux 2 pi r A_phi through the circle of radius r).',
                 apply=_apply_potential, grids=(TRIANGLE_MESH,)),
     FeatureType('magnetic_field', 'Applied magnetic field', 'boundary_condition', 'boundary', allow_interior=False,
-                params=_small_signal_params((('H_x', 'A/m', 'H x'), ('H_y', 'A/m', 'H y')), 'tangential field H')
-                + (_PHASE_PARAM, _TONE_PARAM),
+                params=small_signal_params((('H_x', 'A/m', 'H x'), ('H_y', 'A/m', 'H y')), 'tangential field H')
+                + (PHASE_PARAM, TONE_PARAM),
                 summary='Applies a tangential magnetic field on an outer face.',
                 description='Natural load n x H = n x H_applied on the selected outer faces (only the tangential '
                             'component acts); not on a mirror plane.',
@@ -373,8 +373,8 @@ _FEATURES = (
                             'image in series, the bias energy doubles.',
                 apply=_apply_symmetry, validate=_validate_symmetry, grids=(TRIANGLE_MESH,)),
     FeatureType('boundary_load', 'Boundary load', 'boundary_condition', 'boundary',
-                params=_small_signal_params((('t_x', 'Pa', 'Traction x'), ('t_y', 'Pa', 'Traction y')), 'traction')
-                + (_PHASE_PARAM, _TONE_PARAM),
+                params=small_signal_params((('t_x', 'Pa', 'Traction x'), ('t_y', 'Pa', 'Traction y')), 'traction')
+                + (PHASE_PARAM, TONE_PARAM),
                 summary='Applies a static and a small-signal force per area on edges of the solid.',
                 description='Traction t (x, y; axisymmetric r, z) [Pa] on the selected edges.',
                 apply=_apply_boundary_load, grids=(TRIANGLE_MESH,)),
@@ -511,9 +511,9 @@ MAGNETOSTRICTIVE_VIBRATION = PhysicsType(
                 'coupled modes about the bias without eddy currents, every coil open (the magnetic dofs condensed '
                 'exactly). Coils take a DC bias current and a small-signal current or voltage. Not here: geometric '
                 'nonlinearity, Maxwell stress in air, magnetic hysteresis; 3D: magnetostrictive_vibration_3d.',
-    settings=_SETTINGS,
+    settings=VIBRATION_SETTINGS,
     features=_FEATURES,
-    material_properties=_MATERIAL_PROPERTIES,
+    material_properties=VIBRATION_MATERIAL_PROPERTIES,
     unset_values=VIBRATION_UNSET_VALUES,
     ignored_material_properties={**IGNORED_MAGNET_LAW_NO_REMANENCE, **IGNORED_CURIE},
     material_schema=dict(MATERIAL_SCHEMA),

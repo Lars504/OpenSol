@@ -97,6 +97,7 @@ class Contract:
     scope: str = 'any'
     only: tuple | None = None   # internal target patterns allowed (None = no whitelist)
     never: tuple = ()           # internal target patterns refused
+    never_private: tuple = ()   # internal target patterns of which no name with a leading underscore is imported
     external_never: tuple = ()  # external module patterns refused
     skip: tuple = ()            # importer patterns exempt
     # (importer pattern, target pattern[, 'function']): exceptions, with 'function' only for imports inside functions
@@ -119,6 +120,7 @@ class ImportEdge:
     internal: bool
     function: str   # name of the outermost function (or lambda) the import sits in; '' at module level
     line: int
+    private: tuple = ()   # imported names with a leading underscore
 
     @property
     def in_function(self):
@@ -349,6 +351,9 @@ CONTRACTS = (
     Contract('magnetic_not_potential', 'physics.magnetic never imports physics.potential (its sigma_dc Params equal '
              'electric_currents field by field instead)', importers=tree('physics.magnetic'),
              never=tree('physics.potential')),
+    Contract('magnetic_definitions_public_names', 'physics.magnetic.definition* import no name with a leading '
+             'underscore from another module of physics.magnetic: give what is shared a public name',
+             importers=('physics.magnetic.definition*',), never_private=('physics.magnetic.*',)),
     Contract('fluid_acoustics_lazy', 'physics.fluid imports physics.acoustics inside functions only',
              importers=tree('physics.fluid'), scope='module', never=tree('physics.acoustics')),
     Contract('viz_below_model', 'viz never imports model (viz.scene_figure duck-types Scene3D) or the front ends',
@@ -515,9 +520,9 @@ def module_imports(parts, modules):
     package = parts if is_package else parts[:-1]
     edges = []
 
-    def add(target_parts, internal, line, function):
+    def add(target_parts, internal, line, function, private=()):
         target = _module_name(target_parts, modules) if internal else target_parts
-        edges.append(ImportEdge(importer, target, internal, function, line))
+        edges.append(ImportEdge(importer, target, internal, function, line, private))
 
     for names, module, level, line, function in _raw_imports(path):
         if level < 0:   # import a.b, c
@@ -538,8 +543,9 @@ def module_imports(parts, modules):
         else:
             add(module, False, line, function)
             continue
+        private = tuple(name for name in names if name.startswith('_') and not name.startswith('__'))
         for target_parts in _internal_targets(base, names, modules):
-            add(target_parts, True, line, function)
+            add(target_parts, True, line, function, private)
     return edges
 
 
@@ -560,7 +566,7 @@ def _breaks(contract, edge):
         return False
     if not edge.internal:
         return any(edge.target == name or edge.target.startswith(f'{name}.') for name in contract.external_never)
-    if _matches(edge.target, contract.never):
+    if _matches(edge.target, contract.never) or (edge.private and _matches(edge.target, contract.never_private)):
         return True
     return contract.only is not None and not _matches(edge.target, contract.only)
 

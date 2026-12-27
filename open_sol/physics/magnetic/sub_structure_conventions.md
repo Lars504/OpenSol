@@ -33,9 +33,9 @@ magnetic_fields_h_transient(_3d), magnetic_fields_h_ac(_3d); magnetostatics_3d s
   with ac_nonlinearity 'none', magnetostrictive_vibration(_3d)); a new such type does the same.
 - `Simulation.add_material` hands a merged bh_curve to every magnetic physics on the domain and refuses a curve-less
   material painted over earlier curve cells: curves are never removed.
-- Shared Params and checks go through public aliases (`MAGNETIC_AC_MATERIAL_PROPERTIES`, `FREQUENCY_PARAM`,
-  `MAGNETOSTATICS_MATERIAL_PROPERTIES`, `validate_whole_window`, `circuit_feature.validate_circuit_drive`), never
-  another definition's private helpers.
+- What another definition shares has a public name that says what it is outside its module (`H_GRIDS`,
+  `h3d_unknowns`, `MAGNETOSTATICS_MATERIAL_PROPERTIES`), never a leading underscore: `import_contracts` fails on one
+  that a `definition*` module here imports from this folder.
 - w_mag of saturating material is int_0^B H dB in the static and transient A types, but the time average
   Re(nu) |B|^2 / 4 in magnetic_fields_ac: do not compare them cell by cell. The energy SCALAR of a static tensor or
   tetrahedra model stays the secant W = I Lambda / 2, on triangles it is the curve energy.
@@ -66,8 +66,8 @@ Triangles run no such loop: Newton in `system_fem`, with the curve refusals in `
   of either. The shown fields are the last iterate's solve, not the final proposal.
 - The loop mixes ln nu / ln mu, never nu, which could go negative. The state warm-starts the next loop.
 - Saturation and remanence in one material: a validation error, and `refuse_curve_conflicts` at run time.
-- A new mesh-kind rule of nonlinear_method goes into `_method_misfit` / `_anisotropic_saturation`, which validation
-  (`_mesh_kind_issues`) and the GUI text (`_mesh_method`) share.
+- A new mesh-kind rule of nonlinear_method goes into `nonlinear_method_misfit` / `anisotropic_saturation`, which
+  validation (`_mesh_kind_issues`) and the GUI text (`_mesh_method`) share.
 - J_s curves propose from |B| on the 2D tensor grid, from |H| in 3D; B-H tables always from |H|. With s = d ln B /
   d ln H and w the cell's share of its circuit reluctance, the Picard factor is -(1/s - 1) w from B and
   (1 - s)(1 - w) from H: a table loop from B diverged on the mu0 extension. Anderson covers s down to ~0.12.

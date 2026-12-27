@@ -13,6 +13,7 @@ from ...core.harmonic_probe import harmonic_probe_result
 from ...core.memory_estimate import (BOOL_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT64_BYTES,
                                      FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES, MemoryEstimate, host_lu_bytes)
 from ...core.mirror import mirror_faces
+from ...model.definition_bem_exterior import selected_entities
 from ...model.definition_helpers import (DISCRETIZATION_PARAM, DISCRETIZATION_SETTING, element_order,
                                          enabled_feature_entities, evaluates_to, face_conflicts, linear_solver_cudss,
                                          merged_materials, mirror_feature_issues, validate_points_inside)
@@ -33,12 +34,11 @@ from .definition_ac3d import (MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES, MAGNETIC_A
                               validate_external_field_3d)
 from .definition_curie import IGNORED_CURIE
 from .definition_magnets import IGNORED_MAGNET_LAW_NO_REMANENCE
-from .definition_vibration import (_MATERIAL_PROPERTIES as _MATERIAL_PROPERTIES_2D, _PHASE_PARAM,
-                                   _SETTINGS as _SETTINGS_2D, _TONE_PARAM, COIL_DRIVE_PARAMS, _coil_result,
-                                   _small_signal_params, ignored_curve_issues, open_coil_issues,
-                                   two_tone_mixing_feature)
-from .infinite_elements import (_CENTRE_NOTE, _MIRROR_REASON, _NEDELEC_DOFS_PER_ELEMENT, _entities, _external_field,
-                                _nedelec_issues, has_infinite_elements)
+from .definition_vibration import (COIL_DRIVE_PARAMS, PHASE_PARAM, TONE_PARAM, VIBRATION_MATERIAL_PROPERTIES,
+                                   VIBRATION_SETTINGS, ignored_curve_issues, open_coil_issues, small_signal_params,
+                                   two_tone_mixing_feature, vibration_coil_result)
+from .infinite_elements import (INFINITE_CENTRE_NOTE, INFINITE_MIRROR_REASON, NEDELEC_DOFS_PER_ELEMENT,
+                                has_external_field, has_infinite_elements, nedelec_layer_issues)
 from .materials import SATURATION_ARRAY
 from .vibration_common import MAGNETOSTRICTION_ARRAYS, MIXING_PRODUCTS, TONES
 from .vibration_fields3d import FIELD_INFOS, MATERIAL_SCHEMA, PROBE_UNITS, TYPE_NAME
@@ -57,7 +57,7 @@ _NEWTON_GUESS = 5               # bias iterations
 _MIXING_SOLVES = 2 + len(MIXING_PRODUCTS)   # factorisations of a two_tone_mixing: both tones and every product
 
 # ---- settings ----
-_SHARED_SETTINGS = {param.name: param for param in _SETTINGS_2D}
+_SHARED_SETTINGS = {param.name: param for param in VIBRATION_SETTINGS}
 _SETTINGS = (
     DISCRETIZATION_PARAM,
     Param('gauge_regularization', 'float', 1e-6, label='Gauge regularisation', unit='1', min=0.0, min_exclusive=True,
@@ -82,7 +82,7 @@ _STATIC_3D = tuple(param for param in MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
                                      'use_library_curve'))
 _ELECTROMAGNETIC = _STATIC_3D + MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES
 _ELECTROMAGNETIC_NAMES = frozenset(param.name for param in _ELECTROMAGNETIC)
-_MATERIAL_PROPERTIES = (*(param for param in _MATERIAL_PROPERTIES_2D if param.name not in _ELECTROMAGNETIC_NAMES),
+_MATERIAL_PROPERTIES = (*(param for param in VIBRATION_MATERIAL_PROPERTIES if param.name not in _ELECTROMAGNETIC_NAMES),
                         *_ELECTROMAGNETIC)
 _OPERATOR_PROPERTY_NAMES = tuple(param.name for param in _MATERIAL_PROPERTIES)
 
@@ -162,8 +162,8 @@ def _infinite_issues(vctx, physics_spec, feature_spec, values, path) -> list:
     """The edge-element rules (coils sharing objects with the layer) and a solid or conducting material painting a layer
     object (errors: the build refuses them); warnings: a magnetic_field face, and beside an external field a perfect
     magnetic conductor face it runs along, which the build refuses where the layer reaches them."""
-    issues = _nedelec_issues(vctx, physics_spec, feature_spec, values, path, domain_features=('vibration_coil',))
-    layer = _entities(vctx.spec, feature_spec.selection) - {'all'}
+    issues = nedelec_layer_issues(vctx, physics_spec, feature_spec, values, path, domain_features=('vibration_coil',))
+    layer = selected_entities(vctx.spec, feature_spec.selection) - {'all'}
     selections = material_selections(vctx.spec)
     painted = {}   # layer object -> index of the material selected last for it
     for index in material_paint_order(selections):
@@ -208,15 +208,15 @@ def _infinite_memory(values, n_selected_cells, mesh):
     return MemoryEstimate.from_items(host_items=(
         ('infinite-element masks (host bool)', 3 * BOOL_BYTES * elements),
         ('infinite-element applied-field lifts and layer force (host)',
-         (2 * FLOAT64_BYTES + len(TONES) * COMPLEX128_BYTES) * _NEDELEC_DOFS_PER_ELEMENT * elements)))
+         (2 * FLOAT64_BYTES + len(TONES) * COMPLEX128_BYTES) * NEDELEC_DOFS_PER_ELEMENT * elements)))
 
 
 _INFINITE_ELEMENTS = infinite_elements_feature_type(
     three_d=True,
     summary='Turns the selected outer layer of the model into open space reaching to infinity, so the magnetic field '
             'around the vibrating part and its coils spreads out freely and little air has to be drawn.',
-    description=_INFINITE_DESCRIPTION, centre_note=_CENTRE_NOTE, mirror_reason=_MIRROR_REASON,
-    centred_on_mirrors=_external_field, validate=_infinite_issues, memory_estimate=_infinite_memory)
+    description=_INFINITE_DESCRIPTION, centre_note=INFINITE_CENTRE_NOTE, mirror_reason=INFINITE_MIRROR_REASON,
+    centred_on_mirrors=has_external_field, validate=_infinite_issues, memory_estimate=_infinite_memory)
 
 
 def _apply_fixed(ctx, solver, feature_spec, values, selection):
@@ -282,7 +282,7 @@ _FEATURES = (
                         Param('turns', 'int', 1, label='Turns', unit='1', min=1,
                               help='Stranded turns, spread over the winding; no eddy current flows in it.',
                               tip='Number of wire turns in the winding.'),
-                        *COIL_DRIVE_PARAMS, _PHASE_PARAM, _TONE_PARAM, *coil_path_params()),
+                        *COIL_DRIVE_PARAMS, PHASE_PARAM, TONE_PARAM, *coil_path_params()),
                 summary='A stranded winding with a DC bias current and a small AC part driven by a current or a '
                         'voltage.',
                 description='Winding objects closed around a hole in every section normal to the axis inside the '
@@ -295,7 +295,7 @@ _FEATURES = (
                             'current (series current_re / _im / _abs / _phase [A]). Extras bias_flux_linkage [Wb], '
                             'mirror_factor, turns and the given drive. Impedances are NaN for a coil whose own drive '
                             'is 0.',
-                apply=_apply_coil, result=_coil_result, memory_estimate=coil_memory_3d,
+                apply=_apply_coil, result=vibration_coil_result, memory_estimate=coil_memory_3d,
                 validate=_validate_coil, grids=_GRIDS),
     FeatureType('magnetic_insulation', 'Magnetic insulation', 'boundary_condition', 'boundary', allow_interior=False,
                 summary='Makes the magnetic field run along the selected domain faces, as on a far boundary. Every '
@@ -312,16 +312,16 @@ _FEATURES = (
                             'iron. The displacement stays free. Not a mirror plane (symmetry is).',
                 apply=_face_setter('perfect_magnetic_conductor'), grids=_GRIDS),
     FeatureType('magnetic_field', 'Applied magnetic field', 'boundary_condition', 'boundary', allow_interior=False,
-                params=_small_signal_params(tuple((f'H_{axis}', 'A/m', f'H {axis}') for axis in _AXES),
-                                            'tangential field H') + (_PHASE_PARAM, _TONE_PARAM),
+                params=small_signal_params(tuple((f'H_{axis}', 'A/m', f'H {axis}') for axis in _AXES),
+                                           'tangential field H') + (PHASE_PARAM, TONE_PARAM),
                 summary='Applies a tangential magnetic field on outer faces.',
                 description='Natural load n x H = n x H_applied on the selected outer faces (only the tangential '
                             'component acts); not on a mirror plane. Features of different `tone` add up on a shared '
                             'face, bias included; of one tone the last one wins there.',
                 apply=_apply_magnetic_field, grids=_GRIDS),
     FeatureType('external_field', 'External magnetic field', 'domain_condition', 'domain', max_entities=1,
-                params=_small_signal_params(tuple((f'B_{axis}', 'T', f'B {axis}') for axis in _AXES),
-                                            'uniform applied flux density') + (_PHASE_PARAM, _TONE_PARAM),
+                params=small_signal_params(tuple((f'B_{axis}', 'T', f'B {axis}') for axis in _AXES),
+                                           'uniform applied flux density') + (PHASE_PARAM, TONE_PARAM),
                 summary='Applies a uniform magnetic field, held at the domain faces.',
                 description="Uniform applied flux density, bias and small signal, selection 'all' only, one per `tone` "
                             '(they add up, bias included): every insulation face holds n x A0, A0 = B x (r - c) / 2, '
@@ -357,8 +357,8 @@ _FEATURES = (
                             'plane. Coils reaching it add their image in series, the bias energy doubles.',
                 apply=_mirror_setter(-1), validate=_validate_mirror, grids=_GRIDS),
     FeatureType('boundary_load', 'Boundary load', 'boundary_condition', 'boundary',
-                params=_small_signal_params(tuple((f't_{axis}', 'Pa', f'Traction {axis}') for axis in _AXES),
-                                            'traction') + (_PHASE_PARAM, _TONE_PARAM),
+                params=small_signal_params(tuple((f't_{axis}', 'Pa', f'Traction {axis}') for axis in _AXES),
+                                           'traction') + (PHASE_PARAM, TONE_PARAM),
                 summary='Applies a static and a small-signal force per area on faces of the solid.',
                 description='Traction t [Pa] on the selected outer or object faces; every one must bound a solid '
                             'element (youngs_modulus > 0).',
