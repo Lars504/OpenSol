@@ -19,6 +19,7 @@ from .fields import TemperatureField2D, TemperatureField3D, heat_state
 from .boundaries import HeatBoundaryConfig
 from ..em.index_reference import record_reference_index
 from .materials import THERMAL_SCHEMA
+from .phase_change import PhaseNewtonWork, phase_fraction
 from .renderer import HeatRenderer
 from .thermal_noise import HarmonicHeatOperator, HarmonicParticleOperator, solve_noise_monitor
 
@@ -40,7 +41,6 @@ RADIATION_TOLERANCE = 1e-7
 PHASE_MAX_ITERATIONS = 40
 PHASE_TOLERANCE = 1e-6
 PHASE_MIN_STEP_SCALE = 2.0 ** -12   # smallest backtracking fraction of a phase-change Newton step (then taken)
-_ENTHALPY_INVERSION_ITERATIONS = 80   # safeguarded Newton per cell (bisection alone gains 2^-80 of L / cp)
 
 
 # Rules HeatPhysics and solver_fem.FEMHeatMixin (triangles, tetrahedra) share.
@@ -106,33 +106,6 @@ def phase_unconverged(name, time, change) -> str:
     return (f"heat '{name}': the phase-change iteration did not converge in {PHASE_MAX_ITERATIONS} solves at "
             f't = {time:.6g} s (largest change {change:.3g} dT above {PHASE_TOLERANCE:g}); the last iterate is '
             'kept: shorten time_step or widen dT')
-
-
-def phase_fraction(temperature, centre, width, xp) -> tuple:
-    """(liquid fraction alpha, d alpha / dT [1/K]) of the smoothed phase change: alpha = 3 s^2 - 2 s^3 with
-    s = clip((T - T_pc) / dT + 1/2, 0, 1) (0 below T_pc - dT / 2, 1 above T_pc + dT / 2, C1 at both ends)."""
-    s = xp.clip((temperature - centre) / width + 0.5, 0.0, 1.0)
-    return s * s * (3.0 - 2.0 * s), 6.0 * s * (1.0 - s) / width
-
-
-def invert_phase_enthalpy(target, start_temperature, start_fraction, cp, latent, centre, width, guess, xp):
-    """Per cell the T with cp (T - T_n) + L (alpha(T) - alpha_n) = target [J/kg] (T_n = start_temperature): Newton
-    safeguarded by the bracket the bounds 0 <= alpha <= 1 give (the function is increasing: slope >= cp > 0)."""
-    low = start_temperature + (target - latent * (1.0 - start_fraction)) / cp
-    high = start_temperature + (target + latent * start_fraction) / cp
-    temperature = xp.clip(guess, low, high)
-    for _ in range(_ENTHALPY_INVERSION_ITERATIONS):
-        fraction, slope = phase_fraction(temperature, centre, width, xp)
-        residual = cp * (temperature - start_temperature) + latent * (fraction - start_fraction) - target
-        low = xp.where(residual <= 0.0, temperature, low)
-        high = xp.where(residual >= 0.0, temperature, high)
-        newton = temperature - residual / (cp + latent * slope)
-        updated = xp.where((newton >= low) & (newton <= high), newton, 0.5 * (low + high))
-        moved = float(xp.max(xp.abs(updated - temperature) / width))   # one host sync per Newton step
-        temperature = updated
-        if moved <= 1e-13:
-            break
-    return temperature
 
 
 def _rise_to_temperature_host(rise, reference_temperature, temperature):
@@ -211,6 +184,7 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
         self._phase = None
         self._phase_capacity = None   # (cells, rho V L d alpha / dT [J/K]) of the last phase iteration (C / dt part)
         self._phase_drive = None      # (cells, -rho V dH / dt [W]) the last phase iteration left in extra_rhs
+        self._phase_work = None       # phase_change.PhaseNewtonWork of the free phase cells (None: none, or not built)
         self.phase_iterations = 0     # enthalpy Newton solves beyond the first of each step (work counter)
         # surface-to-surface radiation (add_surface_to_surface): per feature (host window bool union, eps, T_amb), the
         # shared (side, enclosure, shadowing); the built surface_radiation.SurfaceRadiation and its owner-cell map
@@ -249,6 +223,7 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
         self._assembled_time_step = None
         self._capacity_stale = False   # rho / cp changed since the last assembly (only a transient step reads them)
         self._theta_stale = True
+        self._phase_work = None   # its cells are those of the window
 
     def finalize(self) -> None:
         """Re-record the thermo-optic reference indices (n0_zz, plus n0_xx / n0_yy when eps_xx / eps_yy exist) from
@@ -656,6 +631,7 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
             for key, values in added.items():
                 self._phase[key] = xp.concatenate((self._phase[key], values))
             self._phase['mask'] = self._phase['mask'] | mask_window
+        self._phase_work = None   # its cells changed
 
     def phase_indicator(self):
         """Liquid fraction alpha(T) in [0, 1] of the phase_change cells (0 elsewhere), window float32."""
@@ -670,9 +646,33 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
 
     def _linear_residual(self, values):
         """A_solve values - rhs (flat, solve dtype) of the eliminated system the linear solver solves (values: the
-        unknown minus the held values)."""
+        unknown minus the held values). A solver whose linear solver adds rows beside A_solve overrides it; the
+        phase-change Newton then norms what it returns instead of forming this residual in its own kernel."""
         system = self.system
         return system.A_solve @ values - system.rhs
+
+    def _phase_newton_work(self):
+        """The PhaseNewtonWork of the free (not held) phase cells of the last assembly, kept while they are the same
+        cells (compared once per assembly: one read); None when every phase cell is held."""
+        system = self.system
+        work = self._phase_work
+        if work is not None and work.assembly == system.n_assemblies:
+            return work
+        free = system.free.reshape(-1)[self._phase['cells']] > 0
+        if work is None or not bool(self.xp.array_equal(free, work.free)):
+            work = (PhaseNewtonWork(self._phase, free, system.window_shape, system.dtype, self.xp)
+                    if int(self.xp.count_nonzero(free)) else None)
+        if work is not None:
+            work.assembly = system.n_assemblies
+        self._phase_work = work
+        return work
+
+    def _phase_residual(self, work, corrected) -> None:
+        """Queue |F|^2 at work.shifted (F: _linear_residual, corrected: + the enthalpy correction of the trial)."""
+        if type(self)._linear_residual is HeatPhysics._linear_residual:
+            work.residual(self.system.A_solve, self.system.rhs, corrected)
+        else:
+            work.residual_vector(self._linear_residual(work.shifted), corrected)
 
     def _solve_phase_change(self, time_step) -> None:
         """One implicit-Euler step with latent heat (enthalpy H = cp T + L alpha(T) per kg): Newton on H with the
@@ -680,92 +680,61 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
         conduction = sources (the capacity rho V H'(T_k) / dt, the free phase cells' previous unknown set to T_k, the
         drive -rho V (H(T_k) - H(T_n)) / dt in extra_rhs), then steps along the Newton direction (H of the phase cells,
         T of the others) with backtracking on |F| (F = the linear residual + rho V (H(T) - H_lin(T)) / dt), each phase
-        cell at the T whose H equals the stepped enthalpy (invert_phase_enthalpy): the full step alone cycles when a
-        cell crosses the interval within a step that diffuses over several cells. Stops when a full step moves no
-        phase cell by more than PHASE_TOLERANCE dT (else a run warning, the last iterate kept)."""
-        xp = self.xp
+        cell at the T whose H equals the stepped enthalpy: the full step alone cycles when a cell crosses the interval
+        within a step that diffuses over several cells. Stops when a full step moves no phase cell by more than
+        PHASE_TOLERANCE dT (else a run warning, the last iterate kept). Kernels, arrays: phase_change.PhaseNewtonWork;
+        one host read per trial. The first iteration refreshes the whole C/dt (rho, cp or dt may have changed; it also
+        rebuilds the rhs drive from its terms), the later ones only the phase cells in place."""
         system = self.system
-        dtype = system.dtype
-        phase = self._phase
-        if self._phase_drive is not None:   # the last step's drive leaves the system before this step's first solve
-            old_cells, old_drive = self._phase_drive
-            system.add_cell_loss(old_cells, xp.zeros(old_cells.shape, dtype=dtype), -old_drive)
+        unknown = system.unknown
+        work = self._phase_newton_work()
+        if self._phase_drive is not None and (work is None or self._phase_drive[1] is not work.drive):
+            old_cells, old_drive = self._phase_drive   # of other phase cells: it leaves the system before this step
+            system.add_cell_loss(old_cells, 0.0, -old_drive)
             self._phase_drive = None
-        free = system.free.reshape(-1)[phase['cells']] > 0   # held phase cells keep their held value
-        cells = phase['cells'][free]
-        if not int(cells.size):
+        if work is None:   # every phase cell is held and keeps its value
             self._phase_capacity = None
             if system.operator_dirty and not system.refresh_capacity(self._capacity_over_dt(time_step)):
                 self._assemble(time_step)
             system.build_rhs(self._Q_window, self._applied_source_window)
             system.solve()
             return
-        grid_cells = phase['grid_cells'][free]
-        centre, width, latent = (phase[key][free] for key in ('centre', 'width', 'latent'))
         materials = self.domain.materials
-        density = materials.rho.reshape(-1)[grid_cells].astype(np.float64)
-        heat_capacity = materials.cp.reshape(-1)[grid_cells].astype(np.float64)
-        if not bool(xp.all((density > 0.0) & (heat_capacity > 0.0))):
+        if not work.start(unknown, system.cell_area, materials.rho, materials.cp, self.T0, time_step):
             raise ValueError(f"heat '{self.name}': phase change needs rho > 0 and cp > 0 in every free phase-change "
                              'cell of a transient step: set them on the selected materials')
-        mass = density * system.cell_area.reshape(-1)[cells].astype(np.float64)   # kg (planar 2D: per m of depth)
-        storage = mass / time_step   # kg/s: rho V / dt
-        unknown = system.unknown
-        start_unknown = unknown.copy()   # theta^n of every cell: the previous unknown of the non-phase rows
-        iterate = unknown.copy()         # the Newton iterate of every cell (phase cells: T_k - T0)
-        start_temperature = start_unknown[cells].astype(np.float64) + self.T0
-        start_fraction, _ = phase_fraction(start_temperature, centre, width, xp)
-        temperature = start_temperature
-        zeros = xp.zeros(cells.shape, dtype=dtype)
-        drive_old = zeros
         for iteration in range(PHASE_MAX_ITERATIONS):
-            fraction, slope = phase_fraction(temperature, centre, width, xp)
-            enthalpy = heat_capacity * (temperature - start_temperature) + latent * (fraction - start_fraction)
-            enthalpy_slope = heat_capacity + latent * slope
-            self._phase_capacity = (cells, mass * latent * slope)
-            drive = (-storage * enthalpy).astype(dtype)
-            system.add_cell_loss(cells, zeros, drive - drive_old)
-            drive_old = drive
-            self._phase_drive = (cells, drive)
-            if not system.refresh_capacity(self._capacity_over_dt(time_step)):
-                self._assemble(time_step)
-            xp.copyto(unknown, start_unknown)
-            unknown[cells] = (temperature - self.T0).astype(dtype)
-            system.build_rhs(self._Q_window, self._applied_source_window)
-            xp.copyto(unknown, iterate)   # the solve starts from the iterate
+            work.linearise()
+            if iteration == 0:   # drive_change also takes the last step's drive out (this step's starts at 0)
+                self._phase_capacity = (work.cells, work.latent_capacity)
+                system.add_cell_loss(work.cells, 0.0, work.drive_change)
+                self._phase_drive = (work.cells, work.drive)
+                if not system.refresh_capacity(self._capacity_over_dt(time_step)):
+                    self._assemble(time_step)
+                self.xp.copyto(unknown, work.iterate)   # the solve starts from the iterate (held cells too)
+            else:
+                system.refresh_cells(work.cells, work.capacity, work.drive_change)
+            system.build_rhs(self._Q_window, self._applied_source_window, previous=work.previous2d)
             system.solve()
             fixed_values = system.fixed_values.reshape(-1)
             # |F(T_k)| = the linear residual at the iterate (H_lin = H there; after the solve: heat_fluid's linear solver
             # builds its convection rows there)
-            start_norm = float(xp.linalg.norm(self._linear_residual(iterate - fixed_values)))
-            direction = unknown - iterate
-            solved = unknown[cells].astype(np.float64) + self.T0
-            enthalpy_step = enthalpy_slope * (solved - temperature)   # Newton direction of H on the phase cells
+            work.direct(unknown, fixed_values)
+            self._phase_residual(work, corrected=False)
+            work.store_start_norm()
             step_scale = 1.0
             while True:
-                trial = iterate + step_scale * direction
-                target = enthalpy + step_scale * enthalpy_step
-                recovered = invert_phase_enthalpy(target, start_temperature, start_fraction, heat_capacity, latent,
-                                                  centre, width, trial[cells].astype(np.float64) + self.T0, xp)
-                trial[cells] = (recovered - self.T0).astype(dtype)
-                change = float(xp.max(xp.abs(recovered - temperature) / width))
-                if step_scale == 1.0 and change <= PHASE_TOLERANCE:   # converged: the full step barely moves
-                    break
-                residual = self._linear_residual(trial - fixed_values)
-                recovered_fraction, _ = phase_fraction(recovered, centre, width, xp)
-                recovered_enthalpy = (heat_capacity * (recovered - start_temperature)
-                                      + latent * (recovered_fraction - start_fraction))
-                linearised = enthalpy + enthalpy_slope * (recovered - temperature)
-                residual[cells] += (storage * (recovered_enthalpy - linearised)).astype(dtype)
-                if float(xp.linalg.norm(residual)) < start_norm or step_scale <= PHASE_MIN_STEP_SCALE:
+                work.trial(step_scale, unknown, fixed_values)
+                self._phase_residual(work, corrected=True)
+                change, norm, start_norm = work.read_trial()
+                converged = step_scale == 1.0 and change <= PHASE_TOLERANCE   # the full step barely moves
+                if converged or norm < start_norm or step_scale <= PHASE_MIN_STEP_SCALE:
                     break
                 step_scale *= 0.5
-            xp.copyto(iterate, trial)
-            xp.copyto(unknown, trial)
-            temperature = recovered
+            work.accept(unknown)
             if iteration:
                 self.phase_iterations += 1
-            if step_scale == 1.0 and change <= PHASE_TOLERANCE:
+            if converged:
                 return
         self.runtime_warnings.append(phase_unconverged(self.name, self.time, change))
 

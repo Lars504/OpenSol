@@ -1,7 +1,8 @@
 """Fused DiffusionSystem re-assembly on a kept 5 / 7-point pattern (no phi wrap, c_xy term or cut cells): one kernel
 from the coefficients to the CSR values, face conductances, outer-face terms and the fixed-cell masks, one for the
 elimination, Jacobi diagonal and rhs offset (core.kernels twins with numpy twins), plus the c > 0 pattern test of a
-coefficient-only change. Same arithmetic order as fv_diffusion_3d.build_laplacian and DiffusionSystem.assemble."""
+coefficient-only change and the in-place refresh of C/dt and drive on a list of cells (any pattern). Same arithmetic
+order as fv_diffusion_3d.build_laplacian and DiffusionSystem.assemble."""
 import numpy as np
 
 from .backend import cp
@@ -376,6 +377,49 @@ positive_pattern_moved = twin('core.fv_positive_pattern_moved', cp.ReductionKern
     '((c_x > 0) != (kept_x > 0)) || ((c_y > 0) != (kept_y > 0)) || ((c_z > 0) != (kept_z > 0))'
     ' || ((capacity > 0) != (kept_capacity > 0))',
     'a || b', 'moved = a', 'false', 'fv_positive_pattern_moved', reduce_type='bool'), _pattern_moved_host)
+
+
+_CELL_REFRESH_SOURCE = r"""
+// free cells only: capacity[n] / drive_change[n] belong to flat window cell cells[n] (unique). The diagonal in the sum
+// order of DiffusionSystem.assemble; the three drives take the same change
+extern "C" __global__ void fv_refresh_cell_terms(
+    const real_t* capacity, const real_t* drive_change, const long long* cells, const int* diagonal_positions,
+    const real_t* conduction_diagonal, const real_t* extra_diag, real_t* extra_rhs, real_t* rhs_drive,
+    real_t* rhs_offset, real_t* capacity_over_dt, real_t* solve_data, real_t* inverse_diagonal,
+    int has_inverse_diagonal, int n_cells)
+{
+    for (long long n = blockIdx.x * (long long)blockDim.x + threadIdx.x; n < n_cells;
+         n += (long long)blockDim.x * gridDim.x) {
+        const long long cell = cells[n];
+        const real_t extra = extra_diag[cell] + capacity[n];
+        const real_t diagonal = conduction_diagonal[cell] + extra;
+        const real_t change = drive_change[n];
+        capacity_over_dt[cell] = capacity[n];
+        solve_data[diagonal_positions[cell]] = diagonal;
+        if (has_inverse_diagonal) inverse_diagonal[cell] = (real_t)1 / diagonal;
+        extra_rhs[cell] += change;
+        rhs_drive[cell] += change;
+        rhs_offset[cell] += change;
+    }
+}
+"""
+
+
+def _refresh_cell_terms_host(capacity, drive_change, cells, diagonal_positions, conduction_diagonal, extra_diag,
+                             extra_rhs, rhs_drive, rhs_offset, capacity_over_dt, solve_data, inverse_diagonal,
+                             has_inverse_diagonal, n_cells):
+    """numpy twin of fv_refresh_cell_terms (same arguments, flat views; writes the outputs in place)."""
+    diagonal = conduction_diagonal[cells] + (extra_diag[cells] + capacity)
+    capacity_over_dt[cells] = capacity
+    solve_data[diagonal_positions[cells]] = diagonal
+    if int(has_inverse_diagonal):
+        inverse_diagonal[cells] = solve_data.dtype.type(1.0) / diagonal
+    for drive in (extra_rhs, rhs_drive, rhs_offset):
+        drive[cells] += drive_change
+
+
+refresh_cell_terms = real_raw_twin('core.fv_refresh_cell_terms', _CELL_REFRESH_SOURCE, 'fv_refresh_cell_terms',
+                                   _refresh_cell_terms_host)
 
 
 def launch_shape(n_cells):

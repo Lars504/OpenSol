@@ -19,7 +19,7 @@ from .fv_diffusion_3d import (FACE_AXIS_3D, FaceGeometry, anchor_link_graph, ass
                               edge_extension_views_3d, face_cells, face_lower_shares, flux_at_centres,
                               off_diagonal_product)
 from .fv_diffusion_fused import (face_parameters, geometry_factors, launch_shape, positive_pattern_moved,
-                                 reassemble_elimination, reassemble_entries)
+                                 reassemble_elimination, reassemble_entries, refresh_cell_terms)
 from .kernels import axis_first_reduce, twin
 from .metric import GRIDS, face_positions, ring_angle, window_metric, window_metric_3d
 from .monitors import FieldProbe
@@ -1237,6 +1237,27 @@ class DiffusionSystem:
             return False
         return self._refresh_diagonal_terms(self.xp.asarray(capacity_over_dt, dtype=self.dtype))
 
+    def refresh_cells(self, cells, capacity_over_dt, drive_change) -> None:
+        """refresh_capacity of some free cells alone, in place and without a host read: C/dt [c] of the flat window
+        `cells` (int64, unique) set to capacity_over_dt (> 0, as before) and drive_change [c u] added to their loss
+        drive, then the linear solver set up again (heat phase change, per Newton iterate). The caller vouches for free
+        cells: they stay free, so the elimination, the anchors and the coupling to held cells stay. RuntimeError on a
+        stale operator or one without C/dt (refresh_capacity / assemble first)."""
+        if not self.assembled or self._operator_dirty or self.capacity_over_dt is None:
+            raise RuntimeError(f"{self.label()}: refresh_cells needs a current assembly with a capacity term")
+        written = (self.extra_rhs, self.rhs_drive, self.rhs_offset, self.capacity_over_dt)
+        if not all(array.flags.c_contiguous for array in written):   # reshape(-1) would write into a copy
+            raise RuntimeError(f"{self.label()}: refresh_cells needs C-contiguous window arrays")
+        inverse_diagonal = self.inverse_diagonal
+        refresh_cell_terms(*launch_shape(cells.size), (
+            capacity_over_dt, drive_change, cells, self.pattern.diagonal_positions, self._conduction_diagonal,
+            self.extra_diag.reshape(-1), *(array.reshape(-1) for array in written), self.A_solve.data,
+            self.A_solve.data if inverse_diagonal is None else inverse_diagonal,
+            np.int32(inverse_diagonal is not None), np.int32(cells.size)))
+        self._factorize_solver()
+        self.n_diagonal_refreshes += 1
+        self.operator_revision += 1
+
     def _refresh_diagonal_terms(self, capacity_over_dt) -> bool:
         """Body of refresh_diagonal / refresh_capacity with this C/dt (None, the last assembly's or a new array)."""
         dtype = self.dtype
@@ -1395,9 +1416,10 @@ class DiffusionSystem:
 
     # --- solve ----------------------------------------------------------------
 
-    def build_rhs(self, coupled_source, applied_source):
+    def build_rhs(self, coupled_source, applied_source, previous=None):
         """Write the eliminated rhs (returned, flat) and `rhs_full` from two float32 window source densities;
-        with a capacity term it reads the previous unknown, so call before solve()."""
+        with a capacity term it reads the previous unknown, so call before solve() (previous: that unknown as a window
+        array of its own, when the system's holds a later iterate)."""
         if self.A_solve is None:
             raise RuntimeError('assemble before build_rhs')
         if self.capacity_over_dt is None:
@@ -1409,8 +1431,8 @@ class DiffusionSystem:
                 self.rhs_source = self.xp.empty(self.window_shape, dtype=self.dtype)
             _source_rhs_capacity(
                 coupled_source, applied_source, self.cell_area, self.free, self.rhs_offset,
-                self.rhs_drive, self.capacity_over_dt, self.unknown2d, self.rhs2d, self._rhs_full_buffer,
-                self.rhs_source)
+                self.rhs_drive, self.capacity_over_dt, self.unknown2d if previous is None else previous, self.rhs2d,
+                self._rhs_full_buffer, self.rhs_source)
         self.rhs_full = self._rhs_full_buffer
         return self.rhs
 
