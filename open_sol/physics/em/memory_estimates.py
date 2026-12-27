@@ -1212,6 +1212,8 @@ def _fdfd_fem_memory_estimate(settings_values, mesh, context):
     from .fem_fdfd import FEM_FDFD_ENTRIES_PER_ROW, fem_fdfd_lu_bytes, scalar_unknowns
     from .fem_modes import DISCRETIZATION_ORDERS
     order = DISCRETIZATION_ORDERS[settings_values.get('discretization', 'quadratic')]
+    general = bool(bloch_active_axes(settings_values))   # a Bloch phase: no complex symmetric pencil, an LU
+    periodic = 'periodic' in (settings_values.get('bc_x_lo'), settings_values.get('bc_y_lo'))
     n_elements = int(mesh.n_elements)
     unknowns = scalar_unknowns(int(mesh.n_nodes), int(mesh.n_edges), order)
     entries = FEM_FDFD_ENTRIES_PER_ROW[order] * unknowns
@@ -1219,13 +1221,15 @@ def _fdfd_fem_memory_estimate(settings_values, mesh, context):
     factorization = host_factorization(context.solvers, eigen)
     on_device = factorization in CUDSS_FACTORIZATIONS
     vector_bytes = COMPLEX128_BYTES * unknowns
-    # MUMPS / PARDISO: the LDL^T of the complex symmetric pencil (driven: kept and refactorised in place, one factor)
+    # MUMPS / PARDISO: the LDL^T of the complex symmetric pencil (driven: kept and refactorised in place, one factor;
+    # an LU with a Bloch phase)
     role = EIGEN_ROLE if eigen else 'linear'
     factor_items = [] if on_device else host_factor_items(
         factorization, 'SuperLU L + U factors (scalar FEM fill, heuristic)', fem_fdfd_lu_bytes(unknowns, order),
-        unknowns, entries, symmetric=True, eigen=eigen, role=role)
+        unknowns, entries, symmetric=not general, eigen=eigen, role=role)
+    # periodic faces: + the product with the phases (P^H K P) on its way
     blocks_item = ('assembled K, M, energy matrix and operator (sparse, rough)',
-                   4 * entries * COMPLEX128_CSR_ENTRY_BYTES)
+                   (5 if periodic else 4) * entries * COMPLEX128_CSR_ENTRY_BYTES)
     shown_items = [('solution, rhs and dof vectors (complex128)', 4 * vector_bytes),
                    ('nodal display fields (3 complex128 + float64 parts)', 8 * FLOAT64_BYTES * unknowns)]
     host_items = factor_items + [blocks_item, *shown_items]
@@ -1234,7 +1238,7 @@ def _fdfd_fem_memory_estimate(settings_values, mesh, context):
         n_resonances = int(_study_values(context).get('n_resonances') or 1)
         search_host, transient_items, search = _resonance_search(
             context, n_resonances, unknowns, on_device, entries, sparse_mass_entries=entries,   # A, B, W: one pattern
-            symmetric_search=True,   # lossless, no PML ring: real
+            symmetric_search=not general,   # lossless, no PML ring: real
             real_values=real_cross_section_operator(settings_values, context), spectral_map='shift_invert')  # fem_fdfd
         eigen_items = {'n_resonances': n_resonances, 'search': search,
                        'vectors': (f'resonance vectors ({n_resonances} x complex128)', n_resonances * vector_bytes),
@@ -1245,9 +1249,9 @@ def _fdfd_fem_memory_estimate(settings_values, mesh, context):
     if on_device:   # cuDSS LDL^T: the lower-triangle CSR copies, solve vectors; the factor outside the pool
         mixed = eigen_mixed(factorization, unknowns) if eigen else factorization == 'cudss_mixed'
         external_items, external_extra = cudss_factor_items('the FEM operator', unknowns, entries, mixed=mixed,
-                                                            role=role)
+                                                            general=general, role=role)
         if eigen:   # solve_resonances' own factor lives for the eigen solve
-            own_items = own_cudss_search_items('the FEM operator', unknowns, entries, mixed)
+            own_items = own_cudss_search_items('the FEM operator', unknowns, entries, mixed, symmetric=not general)
             transient_items += own_items
         else:       # the driven factor is kept and refactorised in place (fdfd_2d_fem previous=)
             kept_cudss_items(run_items, transient_items, unknowns, entries, mixed, later_factorisations(context),
@@ -1258,7 +1262,8 @@ def _fdfd_fem_memory_estimate(settings_values, mesh, context):
         factor = ([label for label, _ in factor_items + run_items + external_items]
                   + list(dict.fromkeys(label for _, label, _ in own_items)))
         methods = (_fdfd_fem_method(settings_values, context, order, unknowns, factorization, blocks_item[0],
-                                    [label for label, _ in shown_items], factor, transient_items, eigen_items),)
+                                    [label for label, _ in shown_items], factor, transient_items, eigen_items,
+                                    general),)
     return MemoryEstimate.from_items((('state re / im / q_abs (3 x float32 per element)',
                                        3 * FLOAT32_BYTES * n_elements),), host_items=host_items, run_items=run_items,
                                      transient_items=transient_items, external_items=external_items,
@@ -1266,10 +1271,10 @@ def _fdfd_fem_memory_estimate(settings_values, mesh, context):
 
 
 def _fdfd_fem_method(settings_values, context, order, unknowns, factorization, assembled, shown, factor,
-                     transient_items, eigen_items):
+                     transient_items, eigen_items, general):
     """SolveMethod of em_fdfd_* on triangles over _fdfd_fem_memory_estimate's labels: the driven solve on the 'linear'
     factor (kept, refactorised in place) or, with eigen_items, the eigen search (fem_fdfd.solve_fem_resonances:
-    solve_resonances of the complex symmetric pencil, its own LDL^T)."""
+    solve_resonances of the complex symmetric pencil, its own LDL^T; general: an LU, a Bloch phase)."""
     from .fem_fdfd import FEM_FDFD_ENTRIES_PER_ROW
     polarization = 'ez' if context.physics_spec.type == 'em_fdfd_ez' else 'hz'
     field = 'electric field E_z' if polarization == 'ez' else 'magnetic field H_z'
@@ -1280,7 +1285,7 @@ def _fdfd_fem_method(settings_values, context, order, unknowns, factorization, a
         return driven_direct_method(
             field=field, unknowns=unknowns, unknowns_text=where, row_entries=row_entries, wavelengths=wavelengths,
             factorised=factorised_when(context, len(wavelengths)), role='linear', back_end=factorization,
-            symmetric=True, assembled=(assembled,),
+            symmetric=not general, assembled=(assembled,),
             factor=factor + [HeldObject(label, until='factorise') for phase, label, _ in transient_items
                              if phase == REFACTOR_PHASE],
             solve=[HeldObject(label, until='solve') for phase, label, _ in transient_items
@@ -1296,7 +1301,7 @@ def _fdfd_fem_method(settings_values, context, order, unknowns, factorization, a
         target_wavelength=settings_values['wavelength'], n_resonances=eigen_items['n_resonances'],
         n_wanted=search['n_wanted'], n_basis=search['n_basis'], basis_setting=eigen_subspace_size(context.solvers),
         tolerance_setting=0.0 if eigen is None else float(eigen.values.get('tolerance', 0.0)), tolerance_floor=0.0,
-        factorization=factorization, general=False, spectral_map='shift_invert', search=search,
+        factorization=factorization, general=general, spectral_map='shift_invert', search=search,
         assembled=(assembled,), assembly_work=(FEM_HELMHOLTZ_ASSEMBLY_ITEM,),
         factor=[eigen_items['shifted'][0]] + factor, applied=(), kept_vectors=eigen_items['vectors'][0],
         shown=tuple(shown), operator_term=None, field=field,

@@ -8,7 +8,8 @@ import numpy as np
 from ...core.constants import C0, EPS0, MU0, TRIANGLE_MESH
 from ...model.schema import EIGENFREQUENCY_STUDY, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import float_list, skip_without_cudss
-from ...model.spec import DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
+from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
+                           StudySpec)
 from .selftests_bor import _match
 from .selftests_conical_fem import _cudss_comparison
 from .selftests_modes_fem import _report, _sizing
@@ -48,6 +49,28 @@ _DISK_TARGET = 0.6e-6
 _DISK_RESONANCES = 4
 _DISK_TOLERANCE = 2e-4            # relative k0
 _DISK_MAX_ORDER = 8
+
+# ---- model runs: vacuum / eps 6 layers across x (40 % of the period), Bloch phases on both axes, h = 30 nm, quadratic
+_LAYER_CELL = (0.5e-6, 0.35e-6)
+_LAYER_EPS = 6.0
+_LAYER_FILL = 0.4
+_LAYER_PHASES = (0.3, 0.2)        # k L / (2 pi) per axis
+_LAYER_TARGET = 1.2e-6
+_LAYER_TOLERANCE = 1e-4           # relative k0
+
+# ---- model runs: vacuum guide between two PEC walls (first mode only) with a lossy off-centre block: no radiation, so
+# reflected + transmitted + absorbed = 1 and the ports carry the whole out-flow of its resonance
+_WALLED_LENGTH = 4.2e-6
+_WALLED_HEIGHT = 1.1e-6
+_WALLED_LINES = {'left': 0.45e-6, 'middle': 1.3e-6, 'right': 3.7e-6}   # x of the port lines
+_WALLED_BLOCK = (2.2e-6, 2.6e-6, 0.715e-6)   # x0, x1, height from the lower wall
+_WALLED_MATERIAL = {'eps_r': 8.0, 'sigma_e': 300.0}
+_WALLED_WAVELENGTH = 1.55e-6      # driven runs
+_WALLED_TARGET = 1.433e-6         # eigen run (Q ~ 80)
+_WALLED_H = 90e-9
+_WALLED_POWER_TOLERANCE = 5e-3    # of the source power
+_WALLED_PORT_TOLERANCE = 1e-2     # ports / out-flow
+_ROUNDOFF_TOLERANCE = 1e-9
 
 
 def _box_mesh():
@@ -240,6 +263,123 @@ def _check_disk(results_by_name):
     return _report(normalized, details)
 
 
+def _layer_specs():
+    """{'ez', 'hz': em_fdfd_<pol> eigenfrequency runs of the doubly periodic layer cell on a triangles mesh}."""
+    size_x, size_y = _LAYER_CELL
+    specs = {}
+    for polarization in ('ez', 'hz'):
+        settings = {f'bc_{face}': 'periodic' for face in ('x_lo', 'x_hi', 'y_lo', 'y_hi')}
+        settings.update(wavelength=_LAYER_TARGET, bloch_kx=2.0 * math.pi * _LAYER_PHASES[0] / size_x,
+                        bloch_ky=2.0 * math.pi * _LAYER_PHASES[1] / size_y)
+        spec = ModelSpec(
+            title=f'em_fdfd_{polarization} on triangles: periodic layers with Bloch phases',
+            domain=DomainSpec(size_x=size_x, size_y=size_y),
+            geometry=[GeometrySpec('layer', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': _LAYER_FILL * size_x,
+                                                          'y1': size_y})],
+            materials=[MaterialSpec('high', properties={'eps_r': _LAYER_EPS}, selection=['layer'])],
+            physics=[PhysicsSpec(_PHYSICS, f'em_fdfd_{polarization}', settings=settings,
+                                 features=[FeatureSpec(_TABLE, 'resonance_table')])],
+            meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=30e-9)],
+            study=StudySpec(type=_EIGEN_STUDY, settings={'n_resonances': 4}))
+        spec.solver_defaults.backend = 'cpu'
+        specs[polarization] = spec
+    return specs
+
+
+def _layer_mismatch(polarization, k0, order):
+    """cos(k_x L) minus the layer dispersion relation at k0 [rad/m] and k_y = (phase + order) 2 pi / L_y."""
+    size_x, size_y = _LAYER_CELL
+    k_y = 2.0 * math.pi * (_LAYER_PHASES[1] + order) / size_y
+    q_low, q_high = (complex(eps * k0 ** 2 - k_y ** 2) ** 0.5 for eps in (1.0, _LAYER_EPS))
+    ratio = q_high / q_low if polarization == 'ez' else q_high / q_low / _LAYER_EPS
+    low, high = q_low * (1.0 - _LAYER_FILL) * size_x, q_high * _LAYER_FILL * size_x
+    trace = np.cos(low) * np.cos(high) - 0.5 * (ratio + 1.0 / ratio) * np.sin(low) * np.sin(high)
+    return math.cos(2.0 * math.pi * _LAYER_PHASES[0]) - float(trace.real)
+
+
+def _check_layers(results_by_name):
+    """Every table resonance brackets a zero of the layer dispersion relation within the tolerance on k0."""
+    normalized, details = {}, {}
+    for polarization in ('ez', 'hz'):
+        rows = results_by_name[polarization].result(_PHYSICS, _TABLE)['rows']
+        computed = [2.0 * math.pi * float(row[2]) / C0 for row in rows]
+        for number, k0 in enumerate(computed, start=1):
+            bracketed = any(_layer_mismatch(polarization, k0 * (1.0 - _LAYER_TOLERANCE), order)
+                            * _layer_mismatch(polarization, k0 * (1.0 + _LAYER_TOLERANCE), order) < 0.0
+                            for order in range(-3, 4))
+            normalized[f'{polarization} resonance {number}'] = 0.0 if bracketed else math.inf
+        normalized[f'{polarization} row count'] = 0.0 if len(rows) == 4 else math.inf
+        details[polarization] = {'computed_k0': float_list(computed)}
+    return _report(normalized, details)
+
+
+def _walled_specs():
+    """{'forward', 'backward': driven runs from the middle and the right line; 'eigen': loss budget run} of the walled
+    guide, em_fdfd_ez on one and the same triangles mesh, cpu backend."""
+    def spec_of(features, wavelength, study):
+        x0, x1, height = _WALLED_BLOCK
+        spec = ModelSpec(
+            title='em_fdfd_ez on triangles: walled guide with a lossy block',
+            domain=DomainSpec(size_x=_WALLED_LENGTH, size_y=_WALLED_HEIGHT),
+            geometry=[GeometrySpec('block', 'rectangle', {'x0': x0, 'x1': x1, 'y0': 0.0, 'y1': height}),
+                      *(GeometrySpec(name, 'line', {'x0': x, 'x1': x, 'y0': 0.0, 'y1': _WALLED_HEIGHT})
+                        for name, x in _WALLED_LINES.items())],
+            materials=[MaterialSpec('block', properties=dict(_WALLED_MATERIAL), selection=['block'])],
+            physics=[PhysicsSpec(_PHYSICS, 'em_fdfd_ez', settings={
+                'wavelength': wavelength, 'discretization': 'quadratic', 'bc_y_lo': 'pec', 'bc_y_hi': 'pec'},
+                features=features)],
+            meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_WALLED_H)],
+            study=study)
+        spec.solver_defaults.backend = 'cpu'
+        return spec
+
+    def monitor(line):
+        return FeatureSpec(f'{line}_port', 'mode_monitor', [line])
+
+    driven = StudySpec(type=STATIONARY_STUDY)
+    return {
+        'forward': spec_of([FeatureSpec('source', 'mode_source', ['middle']), monitor('left'), monitor('right')],
+                           _WALLED_WAVELENGTH, driven),
+        'backward': spec_of([FeatureSpec('source', 'mode_source', ['right'], params={'direction': 'negative'}),
+                             monitor('middle')], _WALLED_WAVELENGTH, driven),
+        'eigen': spec_of([monitor('left'), monitor('right'), FeatureSpec(_TABLE, 'resonance_table'),
+                          FeatureSpec('budget', 'loss_budget')], _WALLED_TARGET,
+                         StudySpec(type=_EIGEN_STUDY, settings={'n_resonances': 1}))}
+
+
+def _check_walled(results_by_name):
+    """Power sum, reciprocity and one-sidedness of the driven runs, the em_power_balance record, and the loss budget:
+    its residual and each port rate, taken to the window edge (growth of a decaying mode along the guide: exp(kappa d /
+    v_g)), against the out-flow."""
+    def fraction(run, line, direction):
+        series = results_by_name[run].result(_PHYSICS, f'{line}_port')['series']
+        return float(series[f'fraction_{direction}'][0])
+
+    records = [record for record in results_by_name['forward'].summary()['conservation']['checks']
+               if record['check'] == 'em_power_balance']
+    balance = records[0]
+    transmitted, reflected = fraction('forward', 'right', 'positive'), fraction('forward', 'left', 'negative')
+    absorbed = balance['terms']['absorbed_power']   # source power 1 W/m
+    back = fraction('backward', 'middle', 'negative')
+    table = results_by_name['eigen'].result(_PHYSICS, 'budget')
+    row = dict(zip(table['columns'], table['rows'][0]))
+    group_velocity = C0 * math.sqrt(1.0 - (C0 / float(row['frequency']) / (2.0 * _WALLED_HEIGHT)) ** 2)
+    kappa = 2.0 * math.pi * float(row['linewidth'])
+    distances = {'left': _WALLED_LINES['left'], 'right': _WALLED_LENGTH - _WALLED_LINES['right']}
+    ports = sum(float(row[f'linewidth:{line}_port']) * math.exp(kappa * distance / group_velocity)
+                for line, distance in distances.items())
+    normalized = {
+        'reflected + transmitted + absorbed': abs(transmitted + reflected + absorbed - 1.0) / _WALLED_POWER_TOLERANCE,
+        'reciprocity': abs(back / transmitted - 1.0) / _ROUNDOFF_TOLERANCE,
+        'wave behind the source': fraction('forward', 'left', 'positive') / _WALLED_POWER_TOLERANCE,
+        'em_power_balance': balance['residual'] / _ROUNDOFF_TOLERANCE,
+        'budget_residual': float(row['budget_residual']) / _ROUNDOFF_TOLERANCE,
+        'ports against the out-flow': abs(ports / float(row['linewidth_out']) - 1.0) / _WALLED_PORT_TOLERANCE}
+    return _report(normalized, {'transmitted': transmitted, 'reflected': reflected, 'absorbed': absorbed,
+                                'transmitted_backward': back, 'q_factor': float(row['q_factor']),
+                                'ports_over_out': ports / float(row['linewidth_out'])})
+
+
 _DRIVEN_PROBE_OFFSET = 0.6e-6   # probe at (centre + offset, centre): the +x ray
 
 
@@ -329,6 +469,34 @@ FDFD_FEM_SELFTESTS = (
             'snapshots.'),
         specs=_disk_specs,
         check=_check_disk),
+    SelfTestCase(
+        name='em_fdfd_fem_bloch_cell',
+        label='EM FDFD on triangles: Bloch cell of layers',
+        description=(
+            'Model runs of em_fdfd_ez and em_fdfd_hz on a triangles mesh (cpu backend) with all faces periodic: a '
+            f'{_LAYER_CELL[0] * 1e6:g} x {_LAYER_CELL[1] * 1e6:g} um cell of vacuum and an eps {_LAYER_EPS:g} layer '
+            f'({_LAYER_FILL:g} of the period along x, touching one side), Bloch phases k L / 2 pi = '
+            f'{_LAYER_PHASES[0]:g} (x) and {_LAYER_PHASES[1]:g} (y), 4 resonances near {_LAYER_TARGET * 1e6:g} um. '
+            'Expected: each k0 is a root of cos(k_x L) = cos a cos b - (p + 1 / p) sin a sin b / 2 (p = q2 / q1, hz: / '
+            f'eps) at k_y + 2 pi n / L_y within {_LAYER_TOLERANCE:g} relative. Pins the matched mesh sides, the phases '
+            'on faces and corners and the LU search of the general pencil.'),
+        specs=_layer_specs,
+        check=_check_layers),
+    SelfTestCase(
+        name='em_fdfd_fem_mode_ports',
+        label='EM FDFD on triangles: mode ports and loss budget',
+        description=(
+            'Model runs of em_fdfd_ez on one triangles mesh (cpu backend): a vacuum guide between PEC walls '
+            f'{_WALLED_HEIGHT * 1e6:g} um apart (one guided mode) with an off-centre block, eps '
+            f"{_WALLED_MATERIAL['eps_r']:g} and {_WALLED_MATERIAL['sigma_e']:g} S/m, h = {_WALLED_H * 1e9:g} nm. "
+            f'Driven at {_WALLED_WAVELENGTH * 1e6:g} um by a mode_source from either side: reflected + transmitted + '
+            f'absorbed power = 1 within {_WALLED_POWER_TOLERANCE:g}, equal transmission both ways and '
+            f'em_power_balance to {_ROUNDOFF_TOLERANCE:g}. Eigen run near {_WALLED_TARGET * 1e6:g} um with loss_budget: '
+            f'budget_residual to {_ROUNDOFF_TOLERANCE:g}; nothing radiates, so the two port rates times exp(kappa d / v_g) (d = line to '
+            f'window edge) are the out-flow within {_WALLED_PORT_TOLERANCE:g}. Pins the strip loads, the port '
+            'normalisation, the monitor projection and the element budget.'),
+        specs=_walled_specs,
+        check=_check_walled),
     SelfTestCase(
         name='em_fdfd_fem_driven_model',
         label='EM FDFD on triangles: point current model run',

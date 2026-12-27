@@ -840,13 +840,67 @@ def make_validate_mode_monitor(polarization, time_domain=True):
         issues += monitor_line_interface_issues(vctx, physics_spec, feature_spec, time_domain)
         if time_domain:
             issues += wavelength_range_issues(values, path)
-        n_sources = sum(1 for feature in physics_spec.features if feature.enabled and feature.type == 'mode_source')
-        if n_sources != 1 and not any(map(sweeps_all_ports, physics_spec.features)):
-            issues.append(Issue('info', path, f"the physics has {n_sources or 'no'} enabled mode_source features, so "
-                                              'this monitor reports power_positive / power_negative only '
-                                              '(fraction_* and phase_* need exactly one mode source)'))
-        return issues
+        return issues + _unnormalised_monitor_issues(physics_spec, path)
     return validate_mode_monitor
+
+
+def _unnormalised_monitor_issues(physics_spec, path):
+    """Info on a mode_monitor unless exactly one mode_source is enabled or a port sweep feeds the monitors."""
+    n_sources = sum(1 for feature in physics_spec.features if feature.enabled and feature.type == 'mode_source')
+    if n_sources == 1 or any(map(sweeps_all_ports, physics_spec.features)):
+        return []
+    return [Issue('info', path, f"the physics has {n_sources or 'no'} enabled mode_source features, so "
+                                'this monitor reports power_positive / power_negative only '
+                                '(fraction_* and phase_* need exactly one mode source)')]
+
+
+def triangle_port_issues(vctx, physics_spec, feature_spec, values):
+    """Validate callback of a mode_source / mode_monitor on a triangles mesh (fem_fdfd_ports): _line_issues; errors
+    for a line over a whole Bloch period, for a strip that leaves the window and for a monitor in the strip of a
+    mode_source (as wide as the densest material of the model makes it: the build judges the media of the line)."""
+    from .fem_fdfd_ports import STRIP_WAVELENGTHS   # numpy only, but it pulls the FEM modules
+    path = feature_path(physics_spec, feature_spec)
+    settings = raw_settings(physics_spec)
+    size = vctx.domain_size
+    wavelengths = resolved_solved_wavelengths(vctx, physics_spec, vctx.registry.physics_type(physics_spec.type))
+    indices = [_refractive_index(material, vctx.parameters,
+                                 [vctx.registry.physics_type(physics_spec.type).material_properties])
+               for material in vctx.spec.materials]
+    width = 0.0   # narrowest strip the line can have at the longest wavelength; 0 = unknown
+    if wavelengths and not any(math.isnan(index) for index in indices):
+        width = STRIP_WAVELENGTHS * max(wavelengths) / max([1.0, *indices])
+    strip = f'a port on triangles acts over a strip half a wavelength wide, here at least {width:.4g} m'
+    monitor = feature_spec.type == 'mode_monitor'
+    sources = [_line_axes(shape.values, size) for feature in physics_spec.features
+               if monitor and size is not None and feature.enabled and feature.type == 'mode_source'
+               for shape in _selected_shapes(vctx, feature, 'line')]
+
+    def messages(shape):
+        line_axes = _line_axes(shape.values, size)
+        if line_axes is None:
+            return []   # reported by _line_issues
+        along, normal, position, (start, end) = line_axes
+        found = []
+        length, across = size['xy'.index(along)], size['xy'.index(normal)]
+        k = settings.get(f'bloch_k{along}', 0.0)
+        if (settings.get(f'bc_{along}_lo') == 'periodic' and k != 0.0 and start <= 1e-9 * length
+                and end >= (1.0 - 1e-9) * length):
+            found.append(('error', f'spans the whole {along} period with Bloch k{along} != 0, where no port mode is '
+                                   'available (it would need the Bloch phase); shorten the line to the guide, or set '
+                                   f'bloch_k{along} = 0'))
+        room = min(position, across - position)
+        if 2.0 * room < width * (1.0 - 1e-9):
+            found.append(('error', f'lies {room:.4g} m from the window edge: {strip} and centred on the line, inside '
+                                   f'the window; move the line at least {0.5 * width:.4g} m from the edge'))
+        for source in sources:
+            if source is not None and source[0] == along and abs(source[2] - position) < width \
+                    and start <= source[3][1] and source[3][0] <= end:
+                found.append(('error', f'lies {abs(source[2] - position):.4g} m from the line of a mode_source: '
+                                       f'{strip}, and the two may not overlap; move them at least {width:.4g} m apart'))
+        return found
+    issues = _line_issues(vctx, physics_spec, feature_spec) + _shape_issues(vctx, physics_spec, feature_spec, 'line',
+                                                                            messages, needs_mesh=False)
+    return issues + (_unnormalised_monitor_issues(physics_spec, path) if monitor else [])
 
 
 _FOCUSED_BEAM_END_LEVEL = 1e-6   # beam |u| / its peak on the line above which a line end truncates it (warning)

@@ -2,7 +2,6 @@
 Yee operators (Bloch k != 0 on the wrap entries), with phasor sources, harmonic monitors, conducting sheets and the EM
 loss protocol."""
 import cmath
-import copy
 import math
 import time
 from dataclasses import replace
@@ -180,8 +179,6 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         self.n_line_block_fallbacks = 0   # driven systems the line-block factor rejected (solved by the reference)
         self.last_linear_text = None    # 'line-block' / 'sparse direct' / 'reduced basis' of the last driven solve
         self.runtime_warnings = []      # append-only (rejected line-block solves); the studies log new entries
-        self._power_balance = None      # worst em_power_balance record of the driven solves (fdfd_power_balance)
-        self.n_power_balances = 0       # driven solves whose balance was computed
         # frequency_domain sweep_method 'reduced' (start_reduced_wavelengths): solvers.reduced_basis.ResidualReducedBasis
         # of the exact driven solutions, tried before every driven factorisation; None = direct solves
         self._reduced_sweep = None
@@ -229,11 +226,9 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         self.eigen_solve = None       # eigenfrequency.EigenSolve of the last solve_eigenfrequencies
         self.resonance_region = None  # eigenfrequency.ResonanceRegion of a resonance_table selection, None = none
         self.selected_resonance = None   # 1-based resonance shown in solution / state, None = the driven solve
-        # Quantum features (model.definition_quantum records, solver_hooks.QuantumFeatureSolver) and the loss budget
-        # (resonance_budget) of the eigen solves: request_loss_budget before a solve; loss_budgets[k - 1] per resonance
+        # Quantum features (model.definition_quantum records, solver_hooks.QuantumFeatureSolver); the loss budget of the
+        # eigen solves they request: HarmonicEMShell.request_loss_budget
         self.quantum_features = []
-        self.loss_budget_request = None   # dict (ports {name: mode_monitor index}, mode_monitor_count, region labels)
-        self.loss_budgets = None
         # nonlinear_mode_coupling (nonlinear_coupling): resonance numbers whose window fields the next eigen solves keep
         # (request_mode_fields: this physics' couplings and those naming it as partner), the kept ModeField per number
         # and their ModeWindow (last eigen solve), and the NonlinearModeCoupling features this physics owns
@@ -425,9 +420,7 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
             self._keep_mode_fields(mode_window, mass, energy_constant)
         if budgets is not None:   # ports need the current system (face fields, port modes at its omega)
             self._add_port_budgets(budgets)
-            for budget in budgets:
-                self.runtime_warnings.extend(budget['notes'])
-            self.loss_budgets = budgets
+            self._keep_loss_budgets(budgets)
         return self.eigen_solve
 
     def _eigen_mass(self, system):
@@ -480,44 +473,13 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         """solver_hooks.DispersionSweepSolver hook of the eigenfrequency study: bloch_bands.solve_band_diagrams."""
         return solve_band_diagrams(self, progress)
 
-    def request_loss_budget(self, ports=None, mode_monitor_count=0, region_labels=None, region_names=()):
-        """Compute the loss budget (resonance_budget) of every resonance of the next eigen solves (loss_budget,
-        cavity_drive applies; several requests merge): ports {name: index among the HarmonicModeMonitors of
-        `monitors` in order} of the mode_monitor features (mode_monitor_count of them in the model, checked at the
-        solve), region_labels host int (nx, ny) in [0, len(region_names)) for the absorption per region (the first
-        request with labels keeps them). ValueError for conflicting requests."""
-        request = self.loss_budget_request or {'ports': {}, 'mode_monitor_count': None, 'labels': None,
-                                               'region_names': ()}
-        for name, index in (ports or {}).items():
-            if request['ports'].get(name, index) != index:
-                raise ValueError(f"loss budget: port '{name}' requested as mode monitor {index} and "
-                                 f"{request['ports'][name]}")
-            request['ports'][name] = int(index)
-        if ports:
-            if request['mode_monitor_count'] not in (None, int(mode_monitor_count)):
-                raise ValueError(f"loss budget: {mode_monitor_count} mode monitors requested against "
-                                 f"{request['mode_monitor_count']} of an earlier request")
-            request['mode_monitor_count'] = int(mode_monitor_count)
-        if region_labels is not None and request['labels'] is None:
-            labels = np.asarray(region_labels)
-            if labels.shape != self._field_re.shape:
-                raise ValueError(f'loss budget: region labels {labels.shape} do not match the grid '
-                                 f'{self._field_re.shape}')
-            request['labels'], request['region_names'] = labels, tuple(region_names)
-        self.loss_budget_request = request
-
     def _add_port_budgets(self, budgets):
         """resonance_budget.port_budget of each budget with the requested ports: the resonance field and its face
         fields at the resonance omega (the curl at system.omega rescaled by omega_t / omega) through
         HarmonicModeMonitor.amplitudes (port modes at the target omega; nothing recorded)."""
-        ports = self.loss_budget_request['ports']
-        if not ports:
+        monitors = self._budget_monitors(HarmonicModeMonitor)
+        if not monitors:
             return
-        monitors = [monitor for monitor in self.monitors if type(monitor) is HarmonicModeMonitor]
-        expected = self.loss_budget_request['mode_monitor_count']
-        if len(monitors) != expected:
-            raise RuntimeError(f'loss budget: {len(monitors)} mode monitors on the solver against {expected} '
-                               'mode_monitor features: the ports cannot be matched to their features')
         system, xp = self.system, self.xp
         ops = system.ops
         for budget, resonance in zip(budgets, self.eigen_solve.resonances):
@@ -527,24 +489,10 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
             face_fields = self._weighted_face_fields((ops.dy_h @ flat).reshape(shape), (ops.dx_h @ flat).reshape(shape))
             rescale = system.omega / complex(resonance.omega)
             face_fields = tuple(values * rescale for values in face_fields)
-            powers = {name: port_power(*monitors[index].amplitudes(self, system.omega, field, face_fields))
-                      for name, index in ports.items()}
+            powers = {name: port_power(*monitor.amplitudes(self, system.omega, field, face_fields))
+                      for name, monitor in monitors.items()}
             del field, flat, face_fields
             port_budget(budget, powers)
-
-    def loss_budget(self, number):
-        """solver_hooks.LossBudgetSolver: the resonance_budget dict of resonance `number` (1-based) of the last eigen
-        solve (a copy); ValueError before an eigen solve, without a requested budget or for a number not found."""
-        if self.eigen_solve is None:
-            raise ValueError(f"not solved yet: em_fdfd_{self.polarization} '{self.name}' loss budget needs an eigen "
-                             'solve (eigenfrequency or quantum_noise study)')
-        if self.loss_budgets is None:
-            raise ValueError(f"em_fdfd_{self.polarization} '{self.name}': no loss budget was requested before the "
-                             'eigen solve (add a loss_budget feature)')
-        if not 1 <= int(number) <= len(self.loss_budgets):
-            raise ValueError(f'loss budget: resonance {number} not found ({len(self.loss_budgets)} resonance(s) '
-                             'solved)')
-        return copy.deepcopy(self.loss_budgets[int(number) - 1])
 
     def request_mode_fields(self, numbers, label):
         """Keep the window fields (nonlinear_coupling.ModeField) of resonances `numbers` (1-based) of the next eigen
@@ -921,24 +869,7 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
                                                            (ops.dx_h @ flat).reshape(shape))
         record = harmonic_power_balance(self, system, source_power, self._q_abs, face_fields, plain_face_fields)
         del face_fields, plain_face_fields
-        self.n_power_balances += 1
-        previous = self._power_balance
-        if 'skipped' in record:
-            if previous is None:
-                self._power_balance = record
-        elif previous is None or 'skipped' in previous or record['residual'] > previous['residual']:
-            self._power_balance = record
-
-    def conservation_records(self):
-        """ConservationSolver: the worst em_power_balance over the driven solves since the build (or why none was
-        judged); [] before any driven solve."""
-        record = self._power_balance
-        if record is None:
-            return []
-        record = dict(record)
-        if 'skipped' not in record:
-            record['terms'] = {**record['terms'], 'solves_checked': self.n_power_balances}
-        return [record]
+        self._keep_power_balance(record)
 
     def _driven_solution(self, flat_rhs):
         """x of system.operator x = flat_rhs: the reduced basis' solution when a reduced sweep runs and it meets its

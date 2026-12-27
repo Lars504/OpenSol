@@ -1,6 +1,7 @@
 """2D FDFD on a TriangleDomain (em_fdfd_ez / em_fdfd_hz on a 'triangles' mesh): FEMFDFDPhysics solves physics/em/fem_fdfd
-on the host, driven (point sources, probes; stationary / frequency_domain) or eigen (eigenfrequency), and exposes the
-solution per element (state) and as nodal fem_field coefficients (renderer, Session)."""
+on the host, driven (point and mode sources, probes, mode monitors; stationary / frequency_domain) or eigen
+(eigenfrequency, loss budget), and exposes the solution per element (state) and as nodal fem_field coefficients
+(renderer, Session)."""
 import math
 import time
 
@@ -11,15 +12,17 @@ from ....core.constants import C0, EPS0, MU0
 from ....solvers.cudss_factor import is_cudss_factor
 from ....solvers.host_direct import HOST_DIRECT_BACK_ENDS, is_host_direct_factor
 from ....solvers.sparse_direct import CUDSS_BACK_ENDS, SYMMETRIC_OPTION_BACK_ENDS, SparseDirectSolver
-from ..eigenfrequency import element_region_rows
 from ..fdfd_monitors import _ascending_wavelength
 from ..fdfd_sources import phase_factor
+from ..fem_fdfd_budget import driven_power_balance, form_budget
+from ..fem_fdfd_ports import FEMModeMonitor, FEMModeSource, port_overlap
 from ..fem_fdfd import (FEMFDFDMaterials, assemble_fem_fdfd, dipole_load, element_state, fem_fdfd_error_indicator,
                         fem_fdfd_layout, fem_fdfd_size_issue, nodal_fields, point_fields, point_load,
                         solve_fem_fdfd_resonances)
 from ..materials import GYRATION_Z
 from ..placement import PERMITTIVITY_ARRAYS, PROBE_COMPONENTS, require_polarization
 from ..renderer import FDFDRendererEz, FDFDRendererHz
+from ..resonance_budget import port_budget, port_power
 from .fem_em_base import TriangleEMPhysics
 from .harmonic_shell import COMPONENT_UNITS, HarmonicEMShell, harmonic_state_names
 from .kept_factor import KeptFactor
@@ -79,11 +82,11 @@ class FEMHarmonicProbe:
 
 class FEMFDFDPhysics(HarmonicEMShell, TriangleEMPhysics):
     """Frequency-domain E_z ('ez') or H_z ('hz') on a fem.domain.TriangleDomain: Lagrange elements of degree 1 / 2 with a
-    PML ring; driven solves of point sources factorised once per (omega, materials) by the 'linear' role on the host,
-    resonances by the 'eigen' role; state fields and source slots per element (field_dofs: P0)."""
+    PML ring; driven solves factorised once per (omega, materials) by the 'linear' role on the host, resonances by the
+    'eigen' role; state fields and source slots per element (field_dofs: P0)."""
     # FDFDPhysics' attribute set for the studies, placement and couplings (polarization, sources / monitors, poles,
     # pec_cells, solution, solved_omega, eigen_solve / selected_resonance, the EM loss protocol), minus the Yee-only
-    # pieces (sheets, TFSF, ports, flux / far-field monitors, adjoint, design regions: refused on triangles by validation).
+    # pieces (sheets, TFSF, flux / far-field monitors, adjoint, design regions: refused on triangles by validation).
     # solution = complex128 host coefficients of the layout's Lagrange map (fixed dofs 0); every assembly re-reads the
     # MaterialGrid. HarmonicEMShell gives the contract members it shares with FDFDPhysics, TriangleEMPhysics the
     # per-element ones.
@@ -109,6 +112,7 @@ class FEMFDFDPhysics(HarmonicEMShell, TriangleEMPhysics):
         self.eigen_solve = None
         self.resonance_region = None  # eigenfrequency.ResonanceRegion (bool per element) of a resonance_table, or None
         self.selected_resonance = None
+        self.quantum_features = []    # model.definition_quantum records (loss_budget)
         self.last_factor_seconds = None
         self._factorization = None
         # cuDSS / MUMPS / PARDISO factor of an older system, refactorised in place by the next one (plan / analysis)
@@ -154,6 +158,29 @@ class FEMFDFDPhysics(HarmonicEMShell, TriangleEMPhysics):
             raise ValueError(f'em_fdfd_{self.polarization} on triangles: no solution to estimate the mesh error of')
         return fem_fdfd_error_indicator(self.system, self.solution)
 
+    # --- mode ports (fem_fdfd_ports) ---
+
+    def finalize(self) -> None:
+        """TriangleEMPhysics.finalize, then the port modes at omega: their warnings join finalize_warnings."""
+        super().finalize()
+        ports = [item for item in (*self.sources, *self.monitors) if isinstance(item, (FEMModeSource, FEMModeMonitor))]
+        for port in ports:
+            port.check(self, self._omega)
+            self.finalize_warnings.extend(port.warnings)
+        for port in ports:
+            if isinstance(port, FEMModeMonitor):
+                port_overlap(port, self.sources)
+
+    def port_layout(self):
+        """fem_fdfd layout a port integrates on (the current PEC elements)."""
+        return self._current_layout()
+
+    def port_materials(self, omega):
+        """fem_fdfd.FEMFDFDMaterials at omega [rad/s] for a port: those of the current system when it is at omega."""
+        if self.system is not None and not self._system_dirty and self.system.omega == omega:
+            return self.system.materials
+        return self._materials(omega)
+
     # --- study hooks ---
 
     def set_resonance_region(self, region):
@@ -166,8 +193,8 @@ class FEMFDFDPhysics(HarmonicEMShell, TriangleEMPhysics):
 
     def solve_eigenfrequencies(self, n_resonances):
         """eigenfrequency study hook: up to n_resonances resonances nearest the wavelength setting (fem_fdfd on the
-        current materials, one assembly), kept as eigen_solve."""
-        self.eigen_solve = None
+        current materials, one assembly), kept as eigen_solve; with a loss budget requested also loss_budgets."""
+        self.eigen_solve = self.loss_budgets = None
         system = self._refresh_system()
         self._cudss_previous.release()   # no driven factorisation follows here: free the factor kept for a plan
         if is_cudss_factor(self._factorization):   # nor a current driven one beside the eigen solve's own (a later
@@ -177,15 +204,28 @@ class FEMFDFDPhysics(HarmonicEMShell, TriangleEMPhysics):
         if issue is not None and issue[0] == 'error':
             raise ValueError(f'eigenfrequency solve: {issue[1]}')
         region = self.resonance_region
-        in_region = (None if region is None
-                     else element_region_rows(system.layout.dofs, system.layout.free, region.cells))
+        in_region = None if region is None else system.layout.region_rows(region.cells)
         self.eigen_solve = solve_fem_fdfd_resonances(system, int(n_resonances), eigen_solver=self.eigen_solver,
                                                      warnings=() if issue is None else (issue[1],),
                                                      in_region=in_region,
                                                      min_region_fraction=0.0 if region is None else region.min_fraction)
         self.eigen_solve.info.update(n_elements=int(self.mesh.n_elements), order=self.order,
                                      assembly_seconds=system.assembly_seconds)
+        if self.loss_budget_request is not None:
+            self._keep_loss_budgets([self._loss_budget(system, number, resonance)
+                                     for number, resonance in enumerate(self.eigen_solve.resonances, start=1)])
         return self.eigen_solve
+
+    def _loss_budget(self, system, number, resonance) -> dict:
+        """fem_fdfd_budget.form_budget of one resonance with the requested ports (their modes at the target omega)."""
+        request = self.loss_budget_request
+        coefficients = system.layout.coefficients(resonance.field)
+        budget = form_budget(system, coefficients, resonance.omega, number, request['labels'], request['region_names'])
+        ports = self._budget_monitors(FEMModeMonitor)
+        if not ports:
+            return budget
+        return port_budget(budget, {name: port_power(*monitor.read(self, system, coefficients))
+                                    for name, monitor in ports.items()})
 
     def select_resonance(self, number):
         """Show resonance `number` (1-based) of the last eigenfrequency solve in solution and the per-element state
@@ -234,8 +274,8 @@ class FEMFDFDPhysics(HarmonicEMShell, TriangleEMPhysics):
         self._mark_system_dirty()
 
     def _solve(self):
-        """Driven solve at omega: reassemble / refactorise when the system changed, sum the point loads, refresh the
-        solution and state, record every probe."""
+        """Driven solve at omega: reassemble / refactorise when the system changed, sum the source loads, refresh the
+        solution and state, record every monitor and the power balance."""
         started = time.perf_counter()
         system = self._refresh_system()
         if self._factorization is None:
@@ -246,14 +286,15 @@ class FEMFDFDPhysics(HarmonicEMShell, TriangleEMPhysics):
             if issue is not None and issue[0] == 'error':
                 raise ValueError(issue[1])
             # host SuperLU (cusolver_qr too), or the cuDSS / MUMPS / PARDISO LDL^T of the complex symmetric pencil with
-            # its equilibration, refactorising the previous system's factor in place (plan / analysis reused; a factor
-            # of another library is released by host_direct_factorization); SuperLU ignores these options
+            # its equilibration (an LU with a Bloch phase), refactorising the previous system's factor in place (plan /
+            # analysis reused; a factor of another library is released by host_direct_factorization); SuperLU ignores
+            # these options
             previous = self._cudss_previous.take_previous()
             if not keeps_previous and previous is not None:   # an 'auto' runtime fell back to SuperLU (B1b): free it
                 previous.release()
                 previous = None
-            self._factorization = self.linear_solver.factorize_host(system.operator, symmetric=True,
-                                                                    row_scale=system.equilibration, previous=previous)
+            self._factorization = self.linear_solver.factorize_host(
+                system.operator, symmetric=system.layout.symmetric, row_scale=system.equilibration, previous=previous)
             self.last_factor_seconds = self.linear_solver.last_factor_seconds
             self.host_factor_bytes = self._factorization.host_bytes
         rhs = np.zeros(system.layout.n_unknowns, dtype=np.complex128)
@@ -266,6 +307,7 @@ class FEMFDFDPhysics(HarmonicEMShell, TriangleEMPhysics):
         self.n_solves += 1
         for monitor in self.monitors:
             monitor.record(self, system)
+        self._keep_power_balance(driven_power_balance(system, free_values, rhs, self.solution))
         self.last_solve_seconds = time.perf_counter() - started
 
     def _refresh_system(self):
@@ -368,17 +410,29 @@ class FEMFDFDPhysics(HarmonicEMShell, TriangleEMPhysics):
         require_polarization(self.polarization, 'hz', 'add_electric_dipole')
         return self._add_source(_PointExcitation(x, y, 'dipole', dipole_moment, phase, orientation))
 
+    def add_mode_source(self, axis, position, span, power=1.0, mode_number=1, direction='positive', phase=0.0):
+        """One-sided source of slab mode `mode_number` carrying `power` [W/m] toward +normal ('positive') or -normal on
+        a line (axis 'x' = along x at y = position); span = (start, end) along the line [m]."""
+        return self._add_source(FEMModeSource(self, axis, position, span, power, mode_number, direction, phase))
+
+    def add_mode_monitor(self, axis, position, span, mode_number=1):
+        """Powers of slab mode `mode_number` travelling toward +normal / -normal through a line (axis as
+        add_mode_source) per solve (fdfd_ports.harmonic_mode_monitor_result)."""
+        return self._add_monitor(FEMModeMonitor(self, axis, position, span, mode_number))
+
+    def _add_monitor(self, monitor):
+        self.monitors.append(monitor)
+        if self.solution is not None and self.system is not None and self.selected_resonance is None:
+            monitor.record(self, self.system)
+        return monitor
+
     def add_field_probe(self, x, y, field_component=None):
         """Complex phasor of one component at (x, y) per solve; None = the out-of-plane field."""
         field_component = self.polarization if field_component is None else field_component
         if field_component not in PROBE_COMPONENTS[self.polarization]:
             raise ValueError(f"em_fdfd_{self.polarization} probe component must be one of "
                              f"{PROBE_COMPONENTS[self.polarization]}, got {field_component!r}")
-        probe = FEMHarmonicProbe(x, y, field_component, COMPONENT_UNITS[field_component])
-        self.monitors.append(probe)
-        if self.solution is not None and self.system is not None and self.selected_resonance is None:
-            probe.record(self, self.system)
-        return probe
+        return self._add_monitor(FEMHarmonicProbe(x, y, field_component, COMPONENT_UNITS[field_component]))
 
 
 def _shown_parts(nodal, polarization) -> dict:

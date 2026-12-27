@@ -431,7 +431,7 @@ class PortLine:
         for kind, edge_field, side in ((self.lo_kind, field[0], 'start'), (self.hi_kind, field[-1], 'end')):
             if kind == 'truncated' and edge_field > 1e-2 * peak:
                 warnings.append(f"{self.label}: mode {mode_number} keeps {edge_field / peak:.2g} of its peak field "
-                                f"at the {side} of the line, where the solve ends on an artificial metal wall; widen "
+                                f"at the {side} of the line, where the solve ends on an artificial wall; widen "
                                 f"the line so the mode decays inside it")
         a = self.solve_range[0]
         open_cells = [cell - a for cell, kind in ((self.span_cells[0], self.lo_kind),

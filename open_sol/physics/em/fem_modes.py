@@ -83,8 +83,8 @@ FEM_ENTRIES_PER_ROW = {1: 12, 2: 30}   # nonzeros per row of the assembled block
 # close to cutoff (|n_eff| < 1e-3 |n_guess|) is dropped with it
 NULL_SPACE_RTOL = 1e-6
 _NATURAL_WALLS = frozenset({BCType.PMC, BCType.SYMMETRIC})
-PERIODIC_TEXT = ('periodic faces need matching nodes on opposite window sides, which triangle meshes do not have '
-                 'yet; use a tensor mesh, or pec / pmc / mirror / cpml faces')
+PERIODIC_TEXT = ('periodic faces are not built for this physics on a triangle mesh (em_fdfd_ez and em_fdfd_hz have '
+                 'them); use a tensor mesh, or pec / pmc / mirror / cpml faces')
 _SIZE_REMEDY = ('coarsen the triangle mesh (larger maximum element size), use discretization linear, or cut the '
                 'cross-section by a symmetric / antisymmetric mirror face')
 

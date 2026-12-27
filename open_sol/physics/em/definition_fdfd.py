@@ -41,7 +41,7 @@ from .definition_common import (BOTH_GRIDS, BOX_CELLS, CPML_BC_HELP, DEFAULT_WAV
 from .definition_feature_validation import (bloch_period_line_issues, electric_dipole_issues,
                                             harmonic_probe_interface_issues, make_validate_focused_beam,
                                             make_validate_mode_monitor, make_validate_mode_source,
-                                            monitor_line_interface_issues,
+                                            monitor_line_interface_issues, triangle_port_issues,
                                             validate_ez_line_feature, validate_ez_point_feature, validate_far_field,
                                             validate_harmonic_tfsf, validate_hz_line_feature,
                                             validate_hz_point_source, validate_line_feature)
@@ -56,7 +56,7 @@ from .eigenfrequency import (REGION_COLUMN, ResonanceRegion, ResonanceTable, res
                              resonance_table_result)
 from .fdfd_line_block import BOTH_PERIODIC_TEXT, fdfd_block_axis
 from .fem_fdfd import FEM_FDFD_ENTRIES_PER_ROW, FEM_FDFD_LU_FILL, fem_fdfd_size_issue, scalar_unknowns
-from .fem_modes import DISCRETIZATION_ORDERS, PERIODIC_TEXT
+from .fem_modes import DISCRETIZATION_ORDERS
 from ...solvers.direct_estimates import size_issue
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, RECYCLE_MAX_ITERATIONS, expected_back_end, scipy_available
@@ -115,9 +115,10 @@ _SETTINGS = boundary_settings_params(_BC_HELP) + (
                'pec_domain elements hold E_z = 0, pmc / symmetric are natural; H_z: pmc / symmetric hold H_z = 0, '
                'pec / antisymmetric and pec_domain outlines are natural (no staircase). Factorisation: host SuperLU '
                f'(cusolver_qr unused), cudss / cudss_mixed or {HOST_DIRECT_NAMES}, the analysis reused. Only '
-               'point_source, field_probe (in-plane components from the element gradient), pec_domain and '
-               'resonance_table work on triangles; other features, periodic / Bloch faces and the optimization / '
-               'optomechanics / quantum_noise / thermal_noise studies are validation errors.',
+               'point_source, mode_source, mode_monitor, field_probe (in-plane components from the element gradient), '
+               'pec_domain, resonance_table and loss_budget work on triangles; other features and the optimization / '
+               'optomechanics / quantum_noise / thermal_noise studies are validation errors. Periodic faces: the '
+               'mesher matches the nodes of opposite sides; bloch_kx / bloch_ky != 0 makes the factorisation a general LU.',
           tip='Order of the finite elements when the mesh is made of triangles: quadratic is far more accurate per '
               'element, linear is cheaper.\n\nUnused on a rectangular-cell mesh.'),
 ) + fdfd_bloch_params()
@@ -421,11 +422,19 @@ _FOCUSED_BEAM_SUMMARY = ('Sends a focused light beam from a straight line in one
                          "backward. It lights the 'Brillouin scattering spectrum' monitor (light scattered by sound).")
 
 
+_TRIANGLE_PORT_TEXT = (
+    'On a triangles mesh the port acts over a strip half a wavelength wide (in the densest medium on the line) centred '
+    'on the line, exactly within the span: the strip must lie inside the window and the guide must run straight and '
+    'unchanged across it (error, or a warning for a small difference such as a coupled temperature); eps_xy there is '
+    'refused; an end inside the domain has zero flux in both polarisations; mode phases refer to the line itself.')
+
+
 def _mode_source_description(polarization):
     """Description of the mode_source feature in `polarization`."""
     return ('Port source launching one guided mode of the cross-section under an axis-aligned line in one direction. '
             f"{_MODE_SOURCE_TEXT} {_MODE_SOLVE_TEXT} {mode_end_text(polarization, 'fdfd')} The line covers "
-            f'{SPAN_CELLS}. {_MODE_SOURCE_RESULT_TEXT}')
+            f'{SPAN_CELLS}. {_MODE_SOURCE_RESULT_TEXT} {_TRIANGLE_PORT_TEXT} The backward wave falls with the mesh '
+            '(h^4 in amplitude for quadratic elements).')
 
 
 def _mode_monitor_description(polarization):
@@ -434,7 +443,8 @@ def _mode_monitor_description(polarization):
             'backward (negative) amplitudes a of one guided mode at every solved wavelength: '
             f'{_MODE_MONITOR_FIELDS[polarization]} are projected on the mode solved there, so each direction is '
             f"measured separately, unlike a flux_monitor. {_MODE_SOLVE_TEXT} {mode_end_text(polarization, 'fdfd')} "
-            f'{_MONITOR_INTERFACE_TEXT} The line covers {SPAN_CELLS}. {_MODE_MONITOR_RESULT_TEXT}')
+            f'{_MONITOR_INTERFACE_TEXT} The line covers {SPAN_CELLS}. {_MODE_MONITOR_RESULT_TEXT} '
+            f'{_TRIANGLE_PORT_TEXT} The strips of a monitor and a source may not overlap.')
 
 
 _DESCRIPTIONS = {
@@ -684,14 +694,20 @@ def _validate_field_probe(vctx, physics_spec, feature_spec, values):
     return issues + harmonic_probe_interface_issues(vctx, physics_spec, feature_spec, values)
 
 
+def _mesh_periodic_axes(settings_values, physics_spec):
+    """PhysicsType.mesh_periodic_axes: the axes with periodic faces (matching nodes on both sides of a triangles
+    mesh)."""
+    return tuple(axis for axis in ('x', 'y') if settings_values[f'bc_{axis}_lo'] == 'periodic')
+
+
 _TRIANGLE_REFUSED_STUDIES = (OPTIMIZATION_STUDY, *OPTOMECHANICAL_STUDIES, THERMAL_NOISE_STUDY)
 
 
 def _triangle_issues(vctx, physics_spec, settings_values, path):
     """On a triangles mesh: errors for the _TRIANGLE_REFUSED_STUDIES (optimization, optomechanics...: they read the Yee
-    fields or need the adjoint) and periodic / Bloch faces (no periodic mesh); info for a cusolver_qr linear node (host
-    SuperLU here); the FEM size rule of the host factor on the estimated unknowns (none for a cudss eigen-solve or a
-    cudss linear back end; MUMPS / PARDISO keep SuperLU's). The Yee-only features are refused by their grids."""
+    fields or need the adjoint); info for a cusolver_qr linear node (host SuperLU here); the FEM size rule of the host
+    factor on the estimated unknowns (none for a cudss eigen-solve or a cudss linear back end; MUMPS / PARDISO keep
+    SuperLU's). The Yee-only features are refused by their grids."""
     if mesh_kind(vctx) != TRIANGLE_MESH:
         return []
     issues = []
@@ -700,8 +716,6 @@ def _triangle_issues(vctx, physics_spec, settings_values, path):
         issues.append(Issue('error', path, f'{type_name} on a triangles mesh runs stationary, frequency_domain, '
                                            f'time_dependent and {EIGENFREQUENCY_STUDY} studies; a {vctx.study_type} '
                                            'study needs a tensor mesh'))
-    if 'periodic' in (settings_values['bc_x_lo'], settings_values['bc_y_lo']):
-        issues.append(Issue('error', path, f'{type_name} on a triangles mesh: {PERIODIC_TEXT}'))
     solvers = vctx.solvers(physics_spec) or {}
     resolved = solvers.get('linear')
     if resolved is not None and resolved.values.get('back_end') == 'cusolver_qr':
@@ -919,7 +933,8 @@ def _fdfd_physics_type(polarization):
                     object_kinds=('line',), max_entities=1, result_kind='table',
                     description=descriptions['mode_source'], summary=summaries['mode_source'],
                     apply=apply_mode_source, result=object_result(harmonic_mode_source_result),
-                    validate=make_validate_mode_source(polarization)),
+                    validate=_per_mesh_kind(make_validate_mode_source(polarization), triangle_port_issues),
+                    grids=BOTH_GRIDS),
         FeatureType(FOCUSED_BEAM_FEATURE, FOCUSED_BEAM_LABEL, 'source', 'line', params=_FOCUSED_BEAM_PARAMS,
                     object_kinds=('line',), max_entities=1, description=_FOCUSED_BEAM_DESCRIPTION,
                     summary=_FOCUSED_BEAM_SUMMARY, apply=apply_focused_beam,
@@ -943,7 +958,8 @@ def _fdfd_physics_type(polarization):
                     object_kinds=('line',), max_entities=1, result_kind='xy',
                     description=descriptions['mode_monitor'], summary=summaries['mode_monitor'],
                     apply=apply_mode_monitor, result=object_result(harmonic_mode_monitor_result, with_solver=True),
-                    validate=make_validate_mode_monitor(polarization, time_domain=False)),
+                    validate=_per_mesh_kind(make_validate_mode_monitor(polarization, time_domain=False),
+                                            triangle_port_issues), grids=BOTH_GRIDS),
         sparameters_feature(sweep=HARMONIC_SWEEP),
         FeatureType('far_field', 'Far-field pattern', 'monitor', 'domain', params=_FAR_FIELD_PARAMS,
                     object_kinds=('rectangle',), max_entities=1, result_kind='far_field',
@@ -1005,6 +1021,7 @@ def _fdfd_physics_type(polarization):
         counts_undamped_poles=True,
         create=_make_create(polarization, tuple(slot_arrays.values())),
         domain_requirements=fdfd_domain_requirements,
+        mesh_periodic_axes=_mesh_periodic_axes,
         shortest_wavelength=shortest_solved_wavelength,
         validate=_make_validate_physics(slot_arrays),
         memory_estimate=fdfd_memory_estimate(polarization),
@@ -1174,6 +1191,7 @@ def _triangle_time_estimate(settings_values, mesh, context):
     SuperLU priced at FEM_FDFD_LU_FILL x the 2D curve, uncalibrated; cuDSS on the 2D cudss curves at that scale)."""
     order = DISCRETIZATION_ORDERS[settings_values['discretization']]
     unknowns = float(scalar_unknowns(int(mesh.n_nodes), int(mesh.n_edges), order))
+    symmetric = not bloch_active_axes(settings_values)   # a Bloch phase: an LU of a general pencil, no polish
     nnz = FEM_FDFD_ENTRIES_PER_ROW[order] * unknowns
     assembly_ops = (te.HostStream(FEM_FDFD_ASSEMBLY_BYTES_PER_ENTRY * nnz), te.PythonCalls(FEM_FDFD_ASSEMBLY_CALLS))
     if eigen_solved(context.spec, context.name):
@@ -1182,12 +1200,12 @@ def _triangle_time_estimate(settings_values, mesh, context):
         return te.combine((te.TimeEstimate((te.TimeItem(FEM_HELMHOLTZ_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact',
                                                         assembly_ops),
                                             resonance_filter_time_item(context.backend, unknowns, 3.0 * nnz,
-                                                                       eigenpairs, symmetric=True))),   # A, M and W
+                                                                       eigenpairs, symmetric=symmetric))),   # A, M, W
                            context.solver_work('eigen', unknowns=unknowns, nnz=nnz, value_bytes=16, solves=1.0,
                                                factorizations=1.0, eigenpairs=eigenpairs,
                                                factor_scale=FEM_FDFD_LU_FILL[order],
                                                single_basis=search_single_basis(   # a polished mixed LDL^T
-                                                   eigen_factorization(context.solvers), unknowns, not host, True,
+                                                   eigen_factorization(context.solvers), unknowns, not host, symmetric,
                                                    spectral_map='shift_invert'),
                                                **host)))
     per_step = re_solves_per_step(context)
