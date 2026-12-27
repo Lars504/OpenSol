@@ -17,11 +17,11 @@ from ..em.index_reference import record_reference_index
 from .fields import heat_state
 from .materials import THERMAL_SCHEMA
 from .renderer import FEM_FIELD_INFOS
+from .phase_change import invert_phase_enthalpy, phase_fraction
 from .solver import (ANCHOR_TEXT, CAPACITY_MATERIALS, PHASE_MAX_ITERATIONS, PHASE_MIN_STEP_SCALE, PHASE_TOLERANCE,
                      RADIATION_MAX_ITERATIONS, RADIATION_TOLERANCE, REMEDY_TEXT, check_phase_change,
-                     check_radiating_temperature, check_radiation, check_time_settings, invert_phase_enthalpy,
-                     phase_fraction, phase_unconverged, radiation_linearisation, radiation_stream,
-                     radiation_unconverged)
+                     check_radiating_temperature, check_radiation, check_time_settings, phase_unconverged,
+                     radiation_linearisation, radiation_stream, radiation_unconverged)
 
 
 class FEMHeatMixin:
@@ -177,7 +177,7 @@ class FEMHeatMixin:
         self.set_initial_value(mask, T)
 
     def add_phase_change(self, mask, T_pc, dT, L) -> None:
-        """Latent heat L [J/kg] over T_pc -/+ dT / 2 [K] (solver.phase_fraction) on the masked window elements, as a
+        """Latent heat L [J/kg] over T_pc -/+ dT / 2 [K] (phase_change.phase_fraction) on the masked window elements, a
         per-node enthalpy: their capacity is row-sum lumped (linear elements only), so a node's energy is its lumped
         heat capacity x T plus its lumped latent mass x alpha(T_node); transient steps solve the enthalpy form
         (_solve_phase_change), a steady solve ignores it. ValueError on elements another phase change covers, or on

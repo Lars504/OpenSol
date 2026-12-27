@@ -64,8 +64,9 @@ A new accepted sync joins this list.
 - DiffusionSystem (heat, potential): CG reads one at the start (||b|| and ||r0|| together) and one per check
   interval (`solvers.pcg` CG_CHECK_INTERVAL / MULTIGRID_CHECK_INTERVAL; the gpu anchor-code comparison of a
   re-assembly is read right before it); one per `refresh_diagonal` / `refresh_capacity` (pinned / anchor cells
-  unchanged) and `refresh_held_values` (held count); one per radiation term and per steady radiation
-  re-linearisation (its convergence test).
+  unchanged; `refresh_cells` none) and `refresh_held_values` (held count); one per radiation term and per steady
+  radiation re-linearisation (its convergence test); heat phase change: one per step (rho, cp > 0), one per trial
+  (change and residual norms) and one or two per assembly (which phase cells are free).
 - EM: the FDFD solve (scipy_splu: one rhs / solution transfer each); one HarmonicModeMonitor transfer per solve; one
   grid-row transfer per FDFD port mode re-solve (per reassembly) and per FDTD mode-port recalibration after the first
   step (material drift check, re-solve above `mode_ports._RESOLVE_DRIFT`); the E_z ohmic-box refresh per
@@ -467,7 +468,9 @@ A new accepted sync joins this list.
 - In-place refreshes instead of a full assembly (each returns False when it cannot, and the caller assembles):
   `refresh_diagonal` / `refresh_capacity` (losses or C/dt), `update_face_value` (a face value of t; relies on outer
   faces carrying no c_xy flux), `refresh_held_values` (set_fixed alone on cells already held). Combine
-  update_face_value before the set_fixed calls (it refuses once the operator is dirty). Each successful refresh, like
+  update_face_value before the set_fixed calls (it refuses once the operator is dirty). `refresh_cells` (C/dt and drive
+  of listed free cells, no read) cannot refuse: it raises on a stale operator and trusts the caller that the cells are
+  free with C/dt > 0. Each successful refresh, like
   an assembly, bumps `operator_revision`: `restore_solution` restores the face rhs and marks only on the revision its
   state was taken on, else dirties the operator (a new in-place mutation of A / rhs bumps it too).
 - Held cells are ideal (c -> inf): a held-free face takes the free half cell through `held=` of

@@ -11,8 +11,8 @@ from ...core.memory_estimate import (COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BY
 from ...core.mirror import MIRROR_SIGNS, feature_mirror_faces, mirror_faces
 from ...core.renderer import FieldInfo
 from ...core.solve_method import HeldObject
-from ...core.time_estimate import (DIFFUSION_RHS_ITEM, HeldValues, HostStream, PythonCalls, Sync, TimeEstimate,
-                                   TimeItem, Transfer, combine as combine_time, diffusion_probe_count,
+from ...core.time_estimate import (DIFFUSION_RHS_ITEM, DIVISION_FLOPS, HeldValues, HostStream, PythonCalls, Spmv, Sync,
+                                   TimeEstimate, TimeItem, Transfer, combine as combine_time, diffusion_probe_count,
                                    diffusion_time_estimate, elementwise)
 from ...fem.diffusion import (DiffusionWords, active_dofs, coupled_repeat_teaching, cudss_back_end,
                               cudss_diffusion_estimate, diffusion_item_groups, diffusion_solve_method,
@@ -73,12 +73,21 @@ _IN_PLANE_FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi')   # mirror planes of the nois
 # transient solves per step with a phase_change (time estimate): ~2 while the front crosses cells, 3 quadratic ones from
 # ~0.1 dT to below PHASE_TOLERANCE dT and the one whose step shows the convergence
 _PHASE_SOLVES_GUESS = 6.0
-# small device calls of one enthalpy Newton iterate on a tensor window beside its assembly and solve (HeatPhysics.
-# _solve_phase_change: enthalpy, capacity, two residuals, one line-search trial) and of one step of the per-cell
-# enthalpy inversion (solver.invert_phase_enthalpy), each group with its host reads; inversion steps: a guess
-_PHASE_ITERATE_CALLS, _PHASE_ITERATE_READS = 110, 3
-_PHASE_INVERSION_CALLS, _PHASE_INVERSION_READS = 33, 1
+# one enthalpy Newton iterate on a tensor window beside its assembly, right-hand side and solve, with one line-search
+# trial (HeatPhysics._solve_phase_change, phase_change.PhaseNewtonWork): kernels over the window (arrays read, written,
+# launches: direction, linear trial, iterate copy), the two residual norms (a CSR product each, their correction and
+# partial sums), kernels over the phase cells (linearisation, enthalpy direction, trial) and the two reductions of the
+# partial results; one host read
+_PHASE_WINDOW_ARRAYS = (3 + 3 + 1, 2 + 2 + 1, 3)
+_PHASE_RESIDUALS = 2
+_PHASE_CELL_ARRAYS = (11 + 4 + 13, 7 + 1 + 4, 3)
+_PHASE_REDUCTIONS = 2
+_PHASE_READS = 1
+# float64 arithmetic per phase cell (divisions: DIVISION_FLOPS): one step of the enthalpy inversion (4 divisions, 20
+# further operations; steps: a guess) and the rest of the three cell kernels (9 divisions, 55 operations)
 _PHASE_INVERSION_STEPS_GUESS = 6
+_PHASE_INVERSION_FLOPS = 4 * DIVISION_FLOPS + 20
+_PHASE_CELL_FLOPS = 9 * DIVISION_FLOPS + 55
 # solves of a steady radiating loop (time estimate): about one per decade down to RADIATION_TOLERANCE, the cold first
 # solve and the one whose change shows the convergence
 _RADIATION_SOLVES_GUESS = 2.0 - math.log10(RADIATION_TOLERANCE)
@@ -1039,11 +1048,12 @@ def _thermorefractive_noise_memory(values, n_selected_cells, mesh):
 
 def _phase_change_memory(values, n_selected_cells, mesh):
     """Device: the per-cell phase arrays (two int64 indices, T_pc, dT, L float64) and the window bool mask kept by the
-    build; per transient step the unknown copy, the Newton iterate, direction and line-search trial / residual (window,
-    float64) and ~12 float64 work vectors per phase cell. Triangles / tetrahedra (FEMHeatMixin, linear elements, host):
-    the element mask, L per element and T_pc / dT per node; the kept lumped diagonal term (CSR + input copy); per step
-    ~10 full-numbering float64 vectors (start, iterate, trial values, latent diagonal, drive, row sums, residual) and
-    ~16 float64 per phase node (the selection's share of the nodes)."""
+    build; from the first transient step phase_change.PhaseNewtonWork: 5 window vectors (previous unknown, iterate,
+    direction, shifted trial, correction), 14 vectors and a bool of the free phase cells and, when some phase cells are
+    held, copies of the 5 cell arrays (all booked, in float64 for every selected cell). Triangles / tetrahedra
+    (FEMHeatMixin, linear elements, host): the element mask, L per element and T_pc / dT per node; the kept lumped
+    diagonal term (CSR + input copy); per step ~10 full-numbering float64 vectors (start, iterate, trial values, latent
+    diagonal, drive, row sums, residual) and ~16 float64 per phase node (the selection's share of the nodes)."""
     if mesh.kind in FREE_MESH_KINDS:
         nodes = int(mesh.n_nodes)   # linear elements (validation refuses quadratic ones)
         elements = max(int(mesh.n_elements), 1)
@@ -1057,7 +1067,7 @@ def _phase_change_memory(values, n_selected_cells, mesh):
     selected = int(n_selected_cells)
     return MemoryEstimate.from_items(
         items=(('phase change cell arrays', 5 * selected * FLOAT64_BYTES + cells),),
-        run_items=(('phase change step work', 5 * cells * FLOAT64_BYTES + 12 * selected * FLOAT64_BYTES),))
+        run_items=(('phase change step work', 5 * cells * FLOAT64_BYTES + selected * (19 * FLOAT64_BYTES + 1)),))
 
 
 def _surface_to_surface_memory(values, n_selected_cells, mesh):
@@ -1628,17 +1638,26 @@ def _time_estimate(settings_values, mesh, context):
                                        face_value_updates=time_following_values(context.physics_spec),
                                        diffusivity=diffusivity)
     if transient and _has_phase_change(context.physics_spec):
-        return combine_time((estimate, TimeEstimate((_phase_newton_item(estimate, context.window_cells()),))))
+        row_entries = 7 if context.spec.is_3d else 9 if context.material_sets('k_xy') else 5
+        phase_item = _phase_newton_item(estimate, context.window_cells(), row_entries)
+        return combine_time((estimate, TimeEstimate((phase_item,))))
     return estimate
 
 
-def _phase_newton_item(estimate, window_cells):
-    """Run-time item of the enthalpy Newton iterates beside their solves: many small float64 calls on the phase cells
-    (at most the window) with blocking host reads, counted as the diffusion recipe's right-hand sides."""
+def _phase_newton_item(estimate, window_cells, row_entries):
+    """Run-time item of the enthalpy Newton iterates beside their solves: the fused float64 kernels on the window and
+    the phase cells (at most the window) and one blocking host read, counted as the diffusion recipe's right-hand
+    sides (further line-search trials and the once-per-step start are not counted). row_entries: of the operator."""
     rhs = next(item for item in estimate.items if item.label == DIFFUSION_RHS_ITEM)
-    calls = _PHASE_ITERATE_CALLS + _PHASE_INVERSION_STEPS_GUESS * _PHASE_INVERSION_CALLS
-    reads = _PHASE_ITERATE_READS + _PHASE_INVERSION_STEPS_GUESS * _PHASE_INVERSION_READS
-    ops = (elementwise(window_cells, 2 * calls, calls, FLOAT64_BYTES, launches=calls), PythonCalls(calls), Sync(reads))
+    flops = _PHASE_INVERSION_STEPS_GUESS * _PHASE_INVERSION_FLOPS + _PHASE_CELL_FLOPS
+    window_read, window_written, window_launches = _PHASE_WINDOW_ARRAYS
+    cell_read, cell_written, cell_launches = _PHASE_CELL_ARRAYS
+    launches = window_launches + _PHASE_RESIDUALS + cell_launches + _PHASE_REDUCTIONS
+    ops = (elementwise(window_cells, window_read, window_written, FLOAT64_BYTES, launches=window_launches),
+           (_PHASE_RESIDUALS, Spmv(window_cells, row_entries * window_cells, FLOAT64_BYTES)),
+           elementwise(window_cells, cell_read, cell_written, FLOAT64_BYTES, launches=cell_launches,
+                       flops_per_element=flops),
+           PythonCalls(4 * launches), Sync(_PHASE_READS))   # calls: a method, its argument tuple, scalars, dispatch
     return TimeItem(PHASE_NEWTON_ITEM, 'solve', rhs.count, rhs.count_kind, ops, limit=rhs.limit, per_step=rhs.per_step,
                     counter=rhs.counter)
 

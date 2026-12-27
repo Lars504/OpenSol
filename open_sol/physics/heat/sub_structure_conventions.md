@@ -44,15 +44,21 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
   T, `SurfaceRadiation.linearise`) and a transient step linearises once at its start. A closed enclosure exchanges
   only: it anchors nothing (`definition._has_anchor`). Mirror planes are refused (no image patches).
 - Phase change (`HeatPhysics._solve_phase_change`, tensor meshes, transient only): Newton on the enthalpy with the
-  temperature recovered per cell (`invert_phase_enthalpy`), not the plain apparent-capacity chord (which cycles across
-  the interval at large steps). The full Newton step cycles too once a step diffuses over several cells (cell Fourier
-  number > 1): each step is halved until |F| decreases, F from `_linear_residual` (an A_solve product, so a solver
-  whose linear solver adds rows beside A_solve overrides it: heat_fluid's convection). Each iteration refreshes C/dt (latent part in `_capacity_over_dt` via
-  `_phase_capacity`, a refactorisation with a direct solver), sets the phase cells' previous unknown to the iterate
-  (`build_rhs` reads C/dt x the unknown) and puts -rho V (H_k - H_n) / dt in extra_rhs (`_phase_drive`, removed at the
-  next step's start), so heat_balance books the latent storage of the phase cells under losses. On small windows its
-  many small device calls and host reads outweigh the solves: the run-time item `PHASE_NEWTON_ITEM` counts them
-  (`_PHASE_*_CALLS` / `_READS` in definition.py), change them with the loop.
+  temperature recovered per cell, not the plain apparent-capacity chord (which cycles across the interval at large
+  steps). The full Newton step cycles too once a step diffuses over several cells (cell Fourier number > 1): each step
+  is halved until |F| decreases. An iterate sets C/dt (latent part), the phase cells' previous unknown to the iterate
+  (`build_rhs(previous=)`) and -rho V (H_k - H_n) / dt in extra_rhs (`_phase_drive`), so heat_balance books the latent
+  storage of the phase cells under losses. The first iterate of a step refreshes the whole C/dt
+  (`_capacity_over_dt`, latent part via `_phase_capacity`), the later ones only the phase cells
+  (`DiffusionSystem.refresh_cells`): the C/dt formula stands in `_capacity_over_dt` and in `heat_phase_start` /
+  `heat_phase_linearise`, change both.
+- Kernels and arrays of that loop: `phase_change.PhaseNewtonWork` (free phase cells as an index list, kept until they
+  change; its `drive` must equal what extra_rhs holds for them, across steps too). A trial costs four launches and one
+  host read. A solver whose linear solver adds rows beside A_solve overrides `_linear_residual` (heat_fluid's
+  convection): the Newton then takes the norm of what it returns instead of forming A u - b in `heat_phase_residual`.
+  `invert_phase_enthalpy` is the array form of the inversion in `heat_phase_trial_cells` (all cells iterate until the
+  last settles; the kernel stops per cell) and what the element meshes run: change both. The run-time item
+  `PHASE_NEWTON_ITEM` counts launches and arithmetic from the `_PHASE_*` constants of definition.py.
 - Phase change on element meshes (`FEMHeatPhysics._solve_phase_change`, shared by triangles planar / axisymmetric and
   tetrahedra; linear elements only, refused at validation and at add_phase_change): the enthalpy is per NODE, E_i =
   C_i T + L_i alpha(T) with C_i / L_i the row sums of rho cp / rho L over the node's phase elements
