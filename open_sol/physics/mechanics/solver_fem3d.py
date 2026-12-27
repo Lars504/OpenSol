@@ -126,6 +126,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
     consistent mass (no piezoelectric, PML, periodic axes, prestress or mixed formulation)."""
 
     _output_groups = _OUTPUT_GROUPS
+    _own_dtype = np.float32   # solid_outlines: own values in many elements
     _coupled_inputs = (*FEMSolidCommon._coupled_inputs, 'fields.body_force_z')
     _dynamic_fields = DYNAMIC_FIELDS_3D
     _dynamic_shown_flags = ('_shows_mode', '_shows_harmonic', '_shows_complex')
@@ -1206,16 +1207,20 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         self._write_outputs(thermal=False)
         self._shows_complex = False
 
-    def mode_surface_tensors(self, dofs, strain=True) -> dict:
+    def mode_surface_tensors(self, surface, strain=True) -> dict:
         """{'stress': complex128 (r, n, 6) [Pa], 'strain' (strain=True): complex128 (r, n, 6) [1]} of every resonance of
-        the last eigen solve at the sorted full-numbering scalar dofs `dofs`, components (xx, yy, zz, xy, xz, yz),
+        the last eigen solve at the n nodes of a mode_shapes.SolidSurface, components (xx, yy, zz, xy, xz, yz),
         tensor shear strain: the nodal values select_resonance shows (the modal stress, no thermal part or initial
         stress; piezoelectric: - e^T E of the mode's potential), averaged over only the solid elements touching those
-        dofs (exact there: every element around a dof touches it); real and imaginary parts of a complex mode each."""
-        full = self.system.full
+        dofs (exact there: every element around a dof touches it), at a node of one element (an outline) that element's
+        own; real and imaginary parts of a complex mode each."""
+        full, dofs = self.system.full, surface.dofs
         n_vector = COMPONENTS * self.system.n_dofs
         solid = np.flatnonzero(self._solid)
         elements = solid[np.isin(full.element_dofs[solid], dofs).any(axis=1)]
+        own = np.flatnonzero(surface.elements >= 0)
+        own_row = np.searchsorted(elements, surface.elements[own])
+        own_column = (full.element_dofs[surface.elements[own]] == dofs[own][:, None]).argmax(axis=1)
         points = local_dof_points_3d(self.order)
         names = _SURFACE_STRESS + (_SURFACE_STRAIN if strain else ())
         resonances = list(self.eigen_solve.resonances)
@@ -1228,9 +1233,10 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
                 field = (-element_gradients_3d(full, part[n_vector:], points, elements=elements)[1]
                          if self.piezoelectric else None)
                 local = self._point_outputs(elements, strains, False, field, prestress=False)
-                averaged = nodal_average_3d(full, np.stack([local[name] for name in names], axis=-1),
-                                            elements=elements)
-                values[index] += unit * averaged[dofs]
+                stacked = np.stack([local[name] for name in names], axis=-1)
+                at_nodes = nodal_average_3d(full, stacked, elements=elements)[dofs]
+                at_nodes[own] = stacked[own_row, own_column]
+                values[index] += unit * at_nodes
         out = {'stress': values[..., :len(_SURFACE_STRESS)]}
         if strain:
             out['strain'] = values[..., len(_SURFACE_STRESS):]
@@ -1245,14 +1251,16 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         return np.array([np.asarray(resonance.displacement)[n_vector:][dofs]
                          for resonance in self.eigen_solve.resonances], dtype=np.complex128)
 
-    def mode_surface_density(self, dofs):
-        """Mass density rho [kg/m^3] (n,) at the scalar dofs `dofs`: the mean over the solid elements around each."""
-        full = self.system.full
+    def mode_surface_density(self, surface):
+        """Mass density rho [kg/m^3] (n,) at the nodes of a mode_shapes.SolidSurface: the mean over the solid elements
+        around each, at a node of one element its own."""
+        full, dofs = self.system.full, surface.dofs
         solid = np.flatnonzero(self._solid)
         elements = solid[np.isin(full.element_dofs[solid], dofs).any(axis=1)]
-        density = self._host_input('density', lambda: _host(self.domain.materials.rho))[elements]
-        local = np.repeat(density[:, None], full.element_dofs.shape[1], axis=1)
-        return nodal_average_3d(full, local, elements=elements)[dofs]
+        density = self._host_input('density', lambda: _host(self.domain.materials.rho))
+        local = np.repeat(density[elements][:, None], full.element_dofs.shape[1], axis=1)
+        return np.where(surface.elements >= 0, density[surface.elements],
+                        nodal_average_3d(full, local, elements=elements)[dofs])
 
     # --- frequency_response study hooks -----------------------------------------
 
@@ -1793,6 +1801,16 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
     def _initial_vector(self, values) -> np.ndarray:
         return np.where(self.system.active[:, None], values, 0.0).reshape(-1)
 
+    # --- outlines between bodies (solid_outlines.SolidOutlines) ---
+    def _outline_stiffness(self) -> np.ndarray:
+        return self._stiffness.reshape(self.domain.n_elements, -1).view()   # no copy (millions of elements)
+
+    def _outline_expansion(self) -> np.ndarray:
+        return self._expansion()
+
+    def _potential_region(self) -> np.ndarray:
+        return self._window_elements
+
     # --- internals ----------------------------------------------------------------
 
     def _assemble(self):
@@ -2136,6 +2154,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         local = self._point_outputs(solid, self._point_values(local_points)[1], thermal,
                                     self._electric_field(solid, local_points), prestress,
                                     **self._complex_output_parts(solid, local_points))
+        self._keep_own_values(local, solid)
         names = list(local)
         averaged = nodal_average_3d(full, np.stack([local[name] for name in names], axis=-1), elements=solid)
         self._nodal.update({name: averaged[:, column] for column, name in enumerate(names)})
@@ -2239,6 +2258,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         solid elements (0 off the solid) and the centroid values of the solid elements."""
         solid = np.flatnonzero(self._solid)
         local = self._energy_values(solid, local_dof_points_3d(self.order))
+        self._keep_own_values(dict(zip(ENERGY_OUTPUT_ARRAYS_3D, local)), solid)
         averaged = nodal_average_3d(self.system.full, np.stack(local, axis=-1), elements=solid)
         centre = self._energy_values(solid, CENTROID_3D)
         for column, name in enumerate(ENERGY_OUTPUT_ARRAYS_3D):
@@ -2280,8 +2300,13 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         """E / D (piezoelectric only): nodal values averaged over the window elements at each dof and the centroid
         values of the window elements (0 off the window)."""
         if self._potential is None:
+            if self.piezoelectric:   # no potential solved: the fields read 0
+                window = np.flatnonzero(self._window_elements)
+                self._keep_own_values(dict.fromkeys(_ELECTRIC_POINT_OUTPUTS, np.zeros(
+                    (len(window), self.system.full.element_dofs.shape[1]))), window)
             return
         window, local = self._electric_values(local_dof_points_3d(self.order))
+        self._keep_own_values({name: local[name] for name in _ELECTRIC_POINT_OUTPUTS}, window)
         averaged = nodal_average_3d(self.system.full, np.stack([local[name] for name in _ELECTRIC_POINT_OUTPUTS],
                                                                axis=-1), elements=window)
         self._nodal.update({name: averaged[:, column] for column, name in enumerate(_ELECTRIC_POINT_OUTPUTS)})
@@ -2295,7 +2320,11 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         names = {probe.field_component for probe, _, _ in self.probes}
         measured = names.intersection(STRESS_MEASURES_3D)
         self._ensure_outputs(names.union(STRESS_COMPONENTS_3D) if measured else names)
-        for probe, element, reference in self.probes:
+        for number, (probe, element, reference) in enumerate(self.probes):
+            sided = self.probe_side_value(probe.field_component, number, element, reference)
+            if sided is not None:   # on an outline between bodies
+                probe.record_value(np.float32(sided), t, replace_same_time)
+                continue
             if probe.field_component in measured:   # the measure at the element's nodes, interpolated as the field is
                 nodes = np.asarray(self.system.full.element_dofs_of(np.array([element]))).ravel()
                 values = np.zeros(self.system.n_dofs)
@@ -2304,6 +2333,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
                                                   *(self._nodal[name][nodes] for name in STRESS_COMPONENTS_3D))
             else:
                 values = self._nodal.get(probe.field_component)
-            value = 0.0 if values is None else float(evaluate_lagrange_3d(self.system.full, values, np.array([element]),
-                                                                          reference[None, :], gradients=False)[0][0])
+            located = self.body_points(probe.field_component, (np.array([element]), reference[None, :]))
+            value = 0.0 if values is None else float(evaluate_lagrange_3d(
+                self.system.full, values, *located, gradients=False, own=self.own_values(probe.field_component))[0][0])
             probe.record_value(np.float32(value), t, replace_same_time)

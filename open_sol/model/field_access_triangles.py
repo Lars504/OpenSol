@@ -7,7 +7,6 @@ import numpy as np
 
 from ..core.backend import to_host
 from ..core.constants import DTYPE, FACES_3D, TRIANGLE_MESH
-from ..core.model_check import model_check_of
 from ..viz.display_reduce import default_reduction, pixel_reduction, point_bins, reduce_points_into
 from .definition_helpers import TRIANGLE_FIELD_PIXELS
 from .field_access import ElementAccess, evaluated_points as _evaluated, mode_volume_ratio
@@ -15,7 +14,6 @@ from .field_data import FieldData
 from .interface_sampling import interface_selection
 
 KEPT_RASTERS = 4   # raster / window point sets kept per access (oldest dropped)
-SIDE_TOLERANCE = 1e-3   # relative difference of the sides of an outline that is reported for a point on it
 
 
 def _read_only_points(x_centres, y_centres) -> np.ndarray:
@@ -121,7 +119,8 @@ class TriangleAccess(ElementAccess):
             self._raster_points[(n_u, n_v)] = points
             while len(self._raster_points) > KEPT_RASTERS:
                 self._raster_points.pop(next(iter(self._raster_points)))
-        values = fem_evaluate(dofs, coefficients, points, location=self._located(dofs, points)).reshape(n_u, n_v)
+        values = fem_evaluate(dofs, coefficients, points,
+                              location=self._read_at(renderer, component, dofs, points)).reshape(n_u, n_v)
         triangulation = None
         if dofs.order > 0:   # node values = the coefficients: locating the nodes of a graded mesh took seconds
             dofs, coefficients = self.fem_field(renderer, component, drawn=True)
@@ -229,38 +228,11 @@ class TriangleAccess(ElementAccess):
         xy = self._point_xy(point)
         value = float(self._values(compiled, np.array([xy]), earlier)[0])
         holding = self.domain.point_locator().holding(xy)
-        sides = self._point_sides(compiled.names, holding.element)
+        sides = self._point_sides(compiled.names, holding.element, self.domain.mesh.element_edges)
         if len(sides) < 2:
             return value
         values = self._values(compiled, np.repeat([xy], len(holding.element), axis=0), earlier, LocatedPoints(holding))
-        means = [mean for mean in (float(values[side].mean()) for side in sides) if math.isfinite(mean)]
-        if not means or max(means) - min(means) <= SIDE_TOLERANCE * max(map(abs, means)):
-            return value
-        largest = max(means, key=abs)
-        model_check_of(self.domain).warn(
-            f"{operation}: point '{point}' lies on an outline where the expression jumps ("
-            f"{' | '.join(f'{mean:.4g}' for mean in means)}); {largest:.4g} is used. Move the point a little to the "
-            'side you mean', key=('outline side', operation, point))
-        return largest
-
-    def _point_sides(self, names, elements) -> list:
-        """The elements around one point (as positions, int64 arrays) per side of the outlines at which a field of
-        `names` jumps; one entry off every outline."""
-        view, mesh = self.view, self.domain.mesh
-        edges = mesh.element_edges[elements]
-        cut = np.zeros(edges.shape, dtype=bool)
-        for physics, field_name in {view._field_names[name] for name in names if name in view._field_names}:
-            if view._physics_view(physics) is view:
-                outline = getattr(view.renderer(physics), 'outline_cut', lambda component: None)(field_name)
-                cut |= False if outline is None else outline[edges]
-        side = np.arange(len(elements))
-        if not cut.any():
-            side[:] = 0
-        for first in range(len(elements)):   # a side: elements joined across uncut edges
-            for second in range(first + 1, len(elements)):
-                if np.isin(edges[first][~cut[first]], edges[second]).any():
-                    side[side == side[second]] = side[first]
-        return [np.flatnonzero(side == label) for label in np.unique(side)]
+        return self._side_value(values, sides, operation, point, value)
 
     def _values(self, compiled, points, earlier, location=None):
         """float64 (n,) values of the compiled expression at (n, 2) points [m] of this triangle mesh (location: their
@@ -289,18 +261,20 @@ class TriangleAccess(ElementAccess):
         sample lies in a curved element, where the P2 map is the affine one; else located anew)."""
         from ..fem.elements import curved_elements
         from ..fem.sampling import evaluate as fem_evaluate
-        dofs, coefficients = self.fem_field(self.view.renderer(physics), field_name)
+        renderer = self.view.renderer(physics)
+        dofs, coefficients = self.fem_field(renderer, field_name)
         mesh = self.domain.mesh
         if location is not None and (dofs.geometry_order == 2 or (   # quadrature_located's order 2 map
                 dofs.mesh is mesh and not curved_elements(mesh)[location.location.element].any())):
-            return fem_evaluate(dofs, coefficients, location=location)
-        return fem_evaluate(dofs, coefficients, points, location=self._located(dofs, points))
+            return fem_evaluate(dofs, coefficients, location=self._in_body(renderer, field_name, location))
+        return fem_evaluate(dofs, coefficients, points, location=self._read_at(renderer, field_name, dofs, points))
 
     def values_on_window(self, target, physics, field_name, states):
         """FE evaluation at the window centres of a Cartesian 2D tensor target."""
         from ..fem.sampling import evaluate as fem_evaluate
         x_centres, y_centres = target.cartesian_centres(f"field '{physics}.{field_name}' on a triangle mesh")
-        dofs, coefficients = self.fem_field(self.view.renderer(physics), field_name)
+        renderer = self.view.renderer(physics)
+        dofs, coefficients = self.fem_field(renderer, field_name)
         x_centres = np.ascontiguousarray(x_centres, dtype=np.float64)
         y_centres = np.ascontiguousarray(y_centres, dtype=np.float64)
         key = (x_centres.tobytes(), y_centres.tobytes())   # the 1D centres: cheap to key, unlike the raster
@@ -310,13 +284,22 @@ class TriangleAccess(ElementAccess):
             self._window_points[key] = points
             while len(self._window_points) > KEPT_RASTERS:
                 self._window_points.pop(next(iter(self._window_points)))
-        values = fem_evaluate(dofs, coefficients, points, location=self._located(dofs, points))
+        values = fem_evaluate(dofs, coefficients, points, location=self._read_at(renderer, field_name, dofs, points))
         return target.domain.xp.asarray(values.reshape(len(x_centres), len(y_centres)), dtype=DTYPE)
 
     def _located(self, dofs, points):
         """The domain's remembered LocatedPoints of points (basis shared across fields and reads); None (evaluate
         locates anew) for a dof map on another mesh."""
         return self.domain.located(points, dofs.geometry_order) if dofs.mesh is self.domain.mesh else None
+
+    @staticmethod
+    def _in_body(renderer, component, located):
+        """The LocatedPoints with those on the wall of a body read in the body (a renderer that has body_points)."""
+        read = getattr(renderer, 'body_points', None)
+        return located if read is None or located is None else read(component, located)
+
+    def _read_at(self, renderer, component, dofs, points):
+        return self._in_body(renderer, component, self._located(dofs, points))
 
     def _point_xy(self, point):
         """(x, y) [m] of point object `point` (the 'at' and mode_volume point)."""

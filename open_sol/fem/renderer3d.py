@@ -5,6 +5,7 @@ at the element centroids as a float32 run-backend (n_elements,) vector (not a wi
 import numpy as np
 
 from ..core.renderer import PhysicsRenderer
+from .renderer import FEMFieldRenderer
 from .sampling3d import centroid_values_3d, evaluate_lagrange_3d
 
 
@@ -24,18 +25,30 @@ class LagrangeSampleRenderer(PhysicsRenderer):
         dofs, coefficients = self.physics.lagrange_field(component)
         return dofs, np.asarray(coefficients, dtype=np.float64)
 
-    def sample(self, component, points) -> np.ndarray:
+    def sample(self, component, points, located=None) -> np.ndarray:
         """Host float64 (p,) values of `component` at points (p, 3) [m]; NaN outside the mesh (locations remembered by
-        the domain)."""
+        the domain). Where the component jumps at a material outline the elements there keep their own values (the
+        physics' fem.outline_fields.OutlineFieldsMixin). located: (elements, reference) to read the points in."""
         dofs, coefficients = self.lagrange_field(component)
-        elements, reference = self.physics.domain.locate(points)
-        values, _ = evaluate_lagrange_3d(dofs, coefficients, elements, reference, gradients=False)
+        own = self._own_values(component, dofs)
+        if located is None:
+            located = self.physics.domain.locate(points)
+            if own is not None:
+                located = self.physics.body_points(component, located)
+        values, _ = evaluate_lagrange_3d(dofs, coefficients, *located, gradients=False, own=own)
         return values
+
+    def _own_values(self, component, dofs):
+        read = getattr(self.physics, 'own_values', None)
+        return None if read is None or dofs.order == 0 else read(component)
+
+    outline_cut, outline_void = FEMFieldRenderer.outline_cut, FEMFieldRenderer.outline_void
 
     def device_field(self, component):
         """float32 run-backend (n_elements,) values at the element centroids."""
         dofs, coefficients = self.lagrange_field(component)
-        return self.physics.domain.xp.asarray(centroid_values_3d(dofs, coefficients), dtype=np.float32)
+        return self.physics.domain.xp.asarray(centroid_values_3d(
+            dofs, coefficients, own=self._own_values(component, dofs)), dtype=np.float32)
 
     def time_label(self):
         return self._time_label() if self._time_label is not None else None

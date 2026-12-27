@@ -785,6 +785,7 @@ class PiezoSolidFEMPhysics(SolidMechanicsFEMPhysics):
         elements = np.flatnonzero(self._potential_elements)
         _, slope = potential_gradients(full, potential, elements, local_dof_points(self.order))
         nodal = element_dof_mean(full.n_dofs, full.element_dofs[elements], -slope)
+        self._keep_own_values({name: -slope[..., axis] for axis, name in enumerate(ELECTRIC_NAMES[1:])}, elements)
         centre_potential, centre_slope = potential_gradients(full, potential, elements, CENTROID)
         xp = self.domain.xp
         for name, at_nodes, at_centre in zip(ELECTRIC_NAMES, (np.array(potential), nodal[:, 0], nodal[:, 1]),
@@ -793,6 +794,9 @@ class PiezoSolidFEMPhysics(SolidMechanicsFEMPhysics):
             values = np.zeros(self.domain.n_elements)
             values[elements] = at_centre
             xp.copyto(getattr(self.fields, name), xp.asarray(values, dtype=DTYPE))
+
+    def _potential_region(self) -> np.ndarray:
+        return self._potential_elements
 
     def _shown_solution(self) -> dict:
         return {**super()._shown_solution(), 'potential': _copy_or_none(self._potential),

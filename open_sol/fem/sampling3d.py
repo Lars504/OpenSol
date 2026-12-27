@@ -12,6 +12,7 @@ import numpy as np
 
 from .curved3d import p2_geometry, p2_located, p2_reference
 from .elements3d import lagrange_basis_3d, nedelec_basis_3d, reference_coordinates, tetrahedron_geometry
+from .outline_fields import with_own_values
 
 FIRST_CANDIDATES = 8          # nearest centroids of the first k-d tree pass (most points of regular meshes)
 LOCATE_CANDIDATES = 24        # nearest centroids tried per point (sliver-rich meshes may need more)
@@ -201,10 +202,11 @@ class PointLocator3D:
             reference[rows[hit_rows]] = local[hit]
 
 
-def evaluate_lagrange_3d(dofs, coefficients, elements, reference, gradients=True) -> tuple:
+def evaluate_lagrange_3d(dofs, coefficients, elements, reference, gradients=True, own=None) -> tuple:
     """(values (p,), gradients (p, 3) or None with gradients False) of the Lagrange P0 / P1 / P2 field with dof
     coefficients (n_dofs,) at located points (elements (p,), reference (p, 3) from PointLocator3D.locate); NaN where the
-    element is -1."""
+    element is -1. own: the own_values of outline_fields.OutlineFieldsMixin for elements that do not read the node
+    values."""
     coefficients = np.asarray(coefficients)
     elements = np.asarray(elements, dtype=np.int64)
     dtype = np.result_type(coefficients.dtype, np.float64)
@@ -217,7 +219,7 @@ def evaluate_lagrange_3d(dofs, coefficients, elements, reference, gradients=True
     if dofs.isoparametric:
         reference = p2_located(dofs.mesh, elements, reference)
     basis, reference_gradients = lagrange_basis_3d(dofs.order, reference[found], gradients)   # (p, n), (p, n, 3)
-    local = coefficients[dofs.element_dofs[elements[found]]]   # (p, n)
+    local = with_own_values(coefficients[dofs.element_dofs[elements[found]]], elements[found], own)   # (p, n)
     values[found] = np.einsum('pn,pn->p', local, basis)
     if gradients:
         inverse = lagrange_inverses_3d(dofs, elements[found], reference[found])
@@ -236,12 +238,13 @@ def lagrange_inverses_3d(dofs, elements, reference) -> np.ndarray:
     return inverse
 
 
-def centroid_values_3d(dofs, coefficients, elements=None) -> np.ndarray:
+def centroid_values_3d(dofs, coefficients, elements=None, own=None) -> np.ndarray:
     """(m,) Lagrange field values at element reference centroids (all elements by default): the per-element state of
-    D12, no point location needed."""
+    D12, no point location needed; own as evaluate_lagrange_3d."""
     basis, _ = lagrange_basis_3d(dofs.order, np.full((1, 3), 0.25), gradients=False)
     local = dofs.element_dofs if elements is None else dofs.element_dofs[elements]
-    return np.asarray(coefficients)[local] @ basis[0]
+    values = np.asarray(coefficients)[local]
+    return with_own_values(values, slice(None) if elements is None else elements, own) @ basis[0]
 
 
 def evaluate_nedelec_3d(dofs, coefficients, elements, reference) -> tuple:

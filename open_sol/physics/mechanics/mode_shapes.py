@@ -12,8 +12,9 @@ quantities from (components, von Mises, principal stresses, energy densities). H
 # Displacement = rows of the resonance's (n_dofs, 3) block (a piezoelectric potential dropped), the solver's
 # normalisation kept (peak node |u| = 1 m, its largest component real positive): no interpolation, no copy of the
 # volume vectors. The surface is cached on the feature's ModeShapes per (dof map, solid set). Stress / strain = the
-# solver's nodal averages at the surface dofs (SolidMechanicsFEMPhysics3D.mode_surface_tensors), so the page shows what
-# the GUI field of a selected mode shows; complex like the displacement (a Bloch mode's stress has its own phase).
+# solver's nodal averages at the surface dofs (SolidMechanicsFEMPhysics3D.mode_surface_tensors); complex like the
+# displacement (a Bloch mode's stress has its own phase). The faces of elements at an outline between two bodies get nodes
+# of their own with the values of that element (as the numbers of the GUI fields), else both sides would mix there.
 from dataclasses import dataclass
 
 import numpy as np
@@ -33,14 +34,15 @@ TENSOR_COMPONENTS = ('xx', 'yy', 'zz', 'xy', 'xz', 'yz')   # column order of str
 @dataclass(frozen=True, eq=False)
 class SolidSurface:
     """Display surface of the solid: scalar dof per node, node positions and the (split) triangles."""
-    dofs: np.ndarray        # int64 (n,) full-numbering scalar Lagrange dof of each node (ascending)
+    dofs: np.ndarray        # int64 (n,) full-numbering scalar Lagrange dof of each node (ascending where shared)
+    elements: np.ndarray    # int64 (n,) the element whose own values a node takes (at an outline), -1: shared node
     nodes: np.ndarray       # float64 (n, 3) [m]
     triangles: np.ndarray   # int32 (m, 3) indices into nodes, counter-clockwise seen from outside the solid
 
 
-def solid_surface(dofs, solid) -> SolidSurface:
-    """SolidSurface of a Lagrange P1 / P2 DofMap3D over the elements where solid (bool per element) is set;
-    ValueError when no face bounds a solid element."""
+def solid_surface(dofs, solid, own=None) -> SolidSurface:
+    """SolidSurface of a Lagrange P1 / P2 DofMap3D over the elements where solid (bool per element) is set; own (int64
+    (k,)): the elements whose faces get their own nodes. ValueError when no face bounds a solid element."""
     mesh = dofs.mesh
     solid = np.asarray(solid, dtype=bool)
     faces = interface_faces(mesh, solid)
@@ -53,6 +55,11 @@ def solid_surface(dofs, solid) -> SolidSurface:
     normal = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
     outward = corners.mean(axis=1) - mesh.centroids(owner)
     flip = np.einsum('ij,ij->i', normal, outward) < 0.0   # (a, c, b) is counter-clockwise from outside
+    local = local.astype(np.int64)
+    if own is not None and len(own):   # node id: the dof, of an own node n_dofs (1 + its element's row) more
+        row = np.full(mesh.n_elements, -1, dtype=np.int64)
+        row[own] = np.arange(len(own))
+        local += dofs.n_dofs * (1 + row[owner])[:, None]
     first = local[:, 0]
     second, third = np.where(flip, local[:, 2], local[:, 1]), np.where(flip, local[:, 1], local[:, 2])
     if dofs.order == 1:
@@ -63,6 +70,7 @@ def solid_surface(dofs, solid) -> SolidSurface:
         triangles = np.concatenate([np.stack(corner, axis=1) for corner in (
             (first, mid_12, mid_31), (mid_12, second, mid_23), (mid_31, mid_23, third), (mid_12, mid_23, mid_31))])
     used, inverse = np.unique(triangles.ravel(), return_inverse=True)
+    owned, used = used // dofs.n_dofs, used % dofs.n_dofs
     vertex = used < mesh.n_points
     nodes = np.empty((used.size, 3))
     nodes[vertex] = mesh.points[used[vertex]]
@@ -71,13 +79,16 @@ def solid_surface(dofs, solid) -> SolidSurface:
         nodes[~vertex] = mesh.edge_midpoints[edge_ids]
     else:
         nodes[~vertex] = mesh.points[mesh.edges[edge_ids]].mean(axis=1)
-    return SolidSurface(dofs=used.astype(np.int64), nodes=nodes,
+    node_elements = np.full(used.size, -1, dtype=np.int64)
+    if owned.any():
+        node_elements[owned > 0] = np.asarray(own)[owned[owned > 0] - 1]
+    return SolidSurface(dofs=used.astype(np.int64), elements=node_elements, nodes=nodes,
                         triangles=np.asarray(inverse).reshape(-1, 3).astype(np.int32))
 
 
 class ModeShapes:
     """Runtime object of a mode_shapes feature: its `fields` setting and the SolidSurface of the last (dof map, solid
-    set), rebuilt when either changes."""
+    set, elements at outlines), rebuilt when one changes."""
 
     def __init__(self, fields=DEFAULT_FIELDS):
         if fields not in FIELDS_CHOICES:
@@ -86,11 +97,12 @@ class ModeShapes:
         self._key = None
         self._surface = None
 
-    def surface(self, dofs, solid) -> SolidSurface:
+    def surface(self, dofs, solid, own) -> SolidSurface:
         solid = np.asarray(solid, dtype=bool)
-        if self._key is None or self._key[0] is not dofs or not np.array_equal(self._key[1], solid):
-            self._surface = solid_surface(dofs, solid)
-            self._key = (dofs, solid.copy())
+        if (self._key is None or self._key[0] is not dofs or not np.array_equal(self._key[1], solid)
+                or not np.array_equal(self._key[2], own)):
+            self._surface = solid_surface(dofs, solid, own)
+            self._key = (dofs, solid.copy(), own)
         return self._surface
 
 
@@ -102,7 +114,8 @@ def mode_shapes_result(solver, shapes) -> dict:
         raise ValueError('not solved yet: mode shapes need an eigenfrequency (or optomechanics) study')
     system = solver.system
     mesh = solver.domain.mesh
-    surface = shapes.surface(system.full, solver.solid_elements & np.asarray(mesh.window_elements(), dtype=bool))
+    surface = shapes.surface(system.full, solver.solid_elements & np.asarray(mesh.window_elements(), dtype=bool),
+                             solver.surface_outlines())
     resonances = list(solve.resonances)
     n_vector = _COMPONENTS * system.n_dofs
     real = np.zeros((len(resonances), surface.dofs.size, _COMPONENTS), dtype=np.float32)
@@ -125,10 +138,10 @@ def mode_shapes_result(solver, shapes) -> dict:
               'bloch_k': np.array(wavenumbers, dtype=np.float64), 'periodic': np.array(periodic, dtype=np.int8),
               'period': bounds[3:] - bounds[:3], 'window': np.array(mesh.window, dtype=np.float64),
               'phase_convention': PHASE_CONVENTION, 'unit': 'm',
-              'density': solver.mode_surface_density(surface.dofs)}
+              'density': solver.mode_surface_density(surface)}
     if shapes.fields == 'displacement':
         return result
-    tensors = solver.mode_surface_tensors(surface.dofs, strain=shapes.fields == 'stress_strain')
+    tensors = solver.mode_surface_tensors(surface, strain=shapes.fields == 'stress_strain')
     for name, values in tensors.items():
         result[f'{name}_re'] = values.real.astype(np.float32)
         result[f'{name}_im'] = values.imag.astype(np.float32)

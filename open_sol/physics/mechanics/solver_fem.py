@@ -34,7 +34,9 @@ from ...fem.elements import element_geometry, lagrange_basis
 from ...fem.indicators import lagrange_at
 from ...fem.mixed_elasticity import (assemble_pressure_terms, axis_pressure_dofs, nodal_pressure, pressure_at,
                                      pressure_space)
+from ...fem.outline_fields import with_own_values
 from ...fem.reduced_outputs import wants_fields
+from ...fem.renderer import FEMFieldRenderer
 from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
 from .fields import (AZIMUTHAL_IMAG_FIELDS, DESIGN_FIELD, ENERGY_DENSITY_FIELDS, HARMONIC_IMAG_FIELDS, INPUT_ARRAYS,
                      OUTPUT_ARRAYS, PRESSURE_FIELDS, SOURCE_SLOTS, SWELLING_SLOT)
@@ -339,6 +341,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         self._coefficients = None                    # host operator coefficients of that assembly (fem.elasticity)
         self._solid = None                           # host bool per element
         self._nodal = {}                             # output name -> host float64 full-mesh nodal values
+        self._node_places = {}                       # probe node -> _node_place
         self._shows_mode = False                     # a vibration mode is shown: no reactions
         self._shows_harmonic = False                 # a frequency-response solution is shown: no reactions
         self._harmonic_operators = None              # HarmonicOperators of the frequency response
@@ -1790,8 +1793,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         if component == DESIGN_FIELD:
             return xp.asarray(self.design_density(), dtype=DTYPE)[self._window_device]
         if component in MODAL_FIELDS:   # of the nodal values
-            centroids = (modal_field(self, component)[self.system.full_dofs.element_dofs]
-                         @ lagrange_basis(self.order, CENTROID)[0][0])
+            centroids = (with_own_values(modal_field(self, component)[self.system.full_dofs.element_dofs], slice(None),
+                                         self.own_values(component)) @ lagrange_basis(self.order, CENTROID)[0][0])
             return xp.asarray(np.where(self._solid, centroids, 0.0), dtype=DTYPE)[self._window_device]
         if component in STRESS_MEASURES_2D:   # of the centroid stresses
             refuse_missing_shear(self, component)
@@ -1808,7 +1811,6 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             return xp.asarray(values, dtype=DTYPE)[self._window_device]
         source = self.domain.materials if component in MATERIAL_STATE_ARRAYS else self.fields
         return getattr(source, component)[self._window_device]
-
 
     def _rate_centroids(self, component) -> np.ndarray:
         """Host (n_elements,) centroid values of a rate field (v_* / a_*) from its nodal values on the full map (0 off
@@ -1999,6 +2001,14 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
     def _axial_strain_at(self, points):
         """eps_zz of the last generalized plane-strain solve at points (..., 2)."""
         return sum(self._axial_terms[term] * self._term_values(term, points) for term in range(3))
+
+    # --- outlines between bodies (solid_outlines.SolidOutlines) ---
+    def _outline_stiffness(self) -> np.ndarray:
+        values = np.stack([_host(column) for column in self._stiffness.values.values()], axis=1)
+        return np.where(np.asarray(self._stiffness.solid, dtype=bool)[:, None], values, 0.0)
+
+    def _outline_expansion(self) -> np.ndarray:
+        return np.stack(self._expansion(), axis=1)
 
     def _expansion(self):
         """Host (alpha_xx, alpha_yy, alpha_zz) [1/K] per element (cached, read-only)."""
@@ -2347,6 +2357,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         _, local = self._output_values(displacement, imaginary, local_dof_points(self.order), thermal, local_points,
                                        prestress, omega)
         averaged = nodal_average(dofs, np.stack(list(local.values()), axis=-1))
+        self._keep_own_values(local, np.asarray(dofs.elements))
         for column, name in enumerate(local):
             self._nodal[name] = np.zeros(system.n_global)
             self._nodal[name][full_index] = averaged[:, column]
@@ -2374,6 +2385,10 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         self._ensure_outputs(names.union(STRESS_COMPONENTS_2D) if measured else names)
         full_ids = self.system.full_dofs.global_ids
         for probe in self.probes:
+            sided = self.probe_side_value(probe.field_component, probe.ix, *self._node_place(probe.ix))
+            if sided is not None:   # on an outline between bodies
+                probe.record_value(np.float32(sided), t, replace_same_time)
+                continue
             if probe.field_component in measured:
                 node = np.searchsorted(full_ids, probe.ix)
                 stresses = [np.float64(self._nodal[name][node]) if name in self._nodal else np.float64(0.0)
@@ -2383,6 +2398,14 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             values = self._nodal.get(probe.field_component)
             value = 0.0 if values is None else values[np.searchsorted(full_ids, probe.ix)]
             probe.record_value(np.float32(value), t, replace_same_time)
+
+
+    def _node_place(self, node) -> tuple:
+        """(an element with the mesh node, its reference coordinates there), kept."""
+        if node not in self._node_places:
+            element, corner = np.argwhere(self.domain.mesh.triangles == node)[0]
+            self._node_places[node] = int(element), np.eye(3)[corner, 1:]
+        return self._node_places[node]
 
 
 class SolidFEMRenderer(SolidRenderer):
@@ -2404,3 +2427,6 @@ class SolidFEMRenderer(SolidRenderer):
     def fem_field(self, component: str):
         self.field_info(component)
         return self.physics.fem_field(component)
+
+    one_sided_field, outline_cut = FEMFieldRenderer.one_sided_field, FEMFieldRenderer.outline_cut
+    outline_void, body_points = FEMFieldRenderer.outline_void, FEMFieldRenderer.body_points

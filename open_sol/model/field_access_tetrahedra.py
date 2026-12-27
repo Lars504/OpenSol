@@ -113,7 +113,7 @@ class TetrahedraAccess(ElementAccess):
         if interface_selection(self.view.spec, selection) is not None:
             raise ValueError('interface selections are not evaluated on tetrahedron meshes yet')
         if operation == 'at':
-            return float(self._values(compiled, np.array([self._point_xyz(point)]), earlier)[0])
+            return self._point_value(compiled, point, operation, earlier)
         elements = np.flatnonzero(self.selected_elements(selection))
         if elements.size == 0:
             raise ValueError(f'selection {list(selection)} covers no element of the physical window')
@@ -154,16 +154,32 @@ class TetrahedraAccess(ElementAccess):
             return integral / (images.count * volume)
         if operation == 'integral':
             return integral
-        reference = (float(self._values(compiled, np.array([self._point_xyz(point)]), earlier)[0]) if point
-                     else extreme)
-        return mode_volume_ratio(integral, reference)
+        return mode_volume_ratio(integral, self._point_value(compiled, point, operation, earlier) if point else extreme)
 
-    def _values(self, compiled, points, earlier):
+    def _point_value(self, compiled, point, operation, earlier) -> float:
+        """Value at point object `point`; on an outline where the expression jumps, the side of larger magnitude (a
+        warning gives them)."""
+        from ..fem.outline_fields import holding_elements
+        points = np.array([self._point_xyz(point)])
+        value = float(self._values(compiled, points, earlier)[0])
+        element, reference = self.domain.locate(points)
+        if element[0] < 0:
+            return value
+        mesh = self.domain.mesh
+        _, elements, references = holding_elements(mesh, element, reference)
+        sides = self._point_sides(compiled.names, elements, mesh.element_faces) if len(elements) > 1 else []
+        if len(sides) < 2:
+            return value
+        values = self._values(compiled, np.repeat(points, len(elements), axis=0), earlier, (elements, references))
+        return self._side_value(values, sides, operation, point, value)
+
+    def _values(self, compiled, points, earlier, located=None):
         """float64 (n,) values of the compiled expression at (n, 3) points [m] of this tetrahedron mesh: x / y / z and
-        the fields of its physics by renderer.sample (NaN outside the mesh)."""
-        return _evaluated(compiled, self._namespace(compiled.names, points, earlier), len(points))
+        the fields of its physics by renderer.sample (NaN outside the mesh); located: (elements, reference) to read
+        them in."""
+        return _evaluated(compiled, self._namespace(compiled.names, points, earlier, located), len(points))
 
-    def _namespace(self, names, points, earlier):
+    def _namespace(self, names, points, earlier, located=None):
         """Evaluation namespace at (n, 3) points [m]: the mesh-free names, x / y / z and the fields (host float64)."""
         view = self.view
         namespace = view._plain_namespace(names, earlier)
@@ -177,7 +193,9 @@ class TetrahedraAccess(ElementAccess):
             if view._physics_view(physics) is not view:
                 raise ValueError(f"field '{name}': derived values on a tetrahedron mesh read the fields of its own "
                                  'physics only (no cross-mesh transfers to tetrahedra)')
-            namespace[name] = np.asarray(view.renderer(physics).sample(field_name, points), dtype=np.float64)
+            renderer = view.renderer(physics)
+            sided = {'located': located} if located is not None and hasattr(renderer, 'outline_cut') else {}
+            namespace[name] = np.asarray(renderer.sample(field_name, points, **sided), dtype=np.float64)
         return namespace
 
     def values_at(self, physics, field_name, points, location, states):

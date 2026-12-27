@@ -8,6 +8,7 @@ import numpy as np
 
 from ..core.backend import array_module_of
 from ..core.mirror import field_parity, field_plane_signs, image_sign, mirror_faces
+from ..core.model_check import model_check_of
 from .field_data import COORDINATE_AXES, PLANE_AXES
 from .geometry import GEOMETRY_KINDS, expand_entities, resolve_parts
 from .schema import INTERFACE_VARIABLES
@@ -250,6 +251,32 @@ class ElementAccess(FieldAccess):
             members.setflags(write=False)
             self._memberships[key] = members
         return self._memberships[key] & window
+
+    # ---- points on a material outline ----
+    def _point_sides(self, names, elements, facets) -> list:
+        """The elements around one point (as positions into `elements`, int64 arrays) per side of the outlines at which a
+        field of `names` jumps; one entry off every outline. facets: mesh.element_edges / element_faces. Empty elements
+        beside a body whose field is read are left out."""
+        from ..fem.outline_fields import joined_sides
+        view = self.view
+        cut, empty = np.zeros(facets[elements].shape, dtype=bool), np.zeros(len(elements), dtype=bool)
+        for physics, field_name in {view._field_names[name] for name in names if name in view._field_names}:
+            if view._physics_view(physics) is view:
+                renderer = view.renderer(physics)
+                outline = getattr(renderer, 'outline_cut', lambda component: None)(field_name)
+                cut |= False if outline is None else outline[facets[elements]]
+                void = getattr(renderer, 'outline_void', lambda component: None)(field_name)
+                empty |= False if void is None else void[elements]
+        kept = np.flatnonzero(~empty)
+        return [kept[side] for side in joined_sides(facets[elements[kept]], cut[kept])] if kept.size else []
+
+    def _side_value(self, values, sides, operation, point, value) -> float:
+        """The mean of larger magnitude over the sides of an outline of `values` around point object `point` (a warning
+        gives them); `value` where they agree."""
+        from ..fem.outline_fields import side_value
+        largest = side_value(model_check_of(self.domain), [values[side].mean() for side in sides],
+                             f"{operation}: point '{point}'", (operation, point))
+        return value if largest is None else largest
 
     def _member_elements(self, names):
         """Bool per element: inside one of the named domain objects (the kind's build-mask rule)."""

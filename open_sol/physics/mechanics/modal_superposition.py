@@ -10,14 +10,17 @@ displacement and stress fields (combined_fields), and what the random_vibration 
 # sum_k (sum_i s_i L_ik)^2, one linear stress evaluation per column of L, cross terms included. The von Mises stress is
 # a quadratic form of the stress, so its mean square is sum_k vM(s_k)^2 (Segalman et al., J. Sound Vib. 230 (2000)
 # 393), not the von Mises stress of the RMS components. Nodal stresses are averaged over the elements first (linear),
-# then squared, as the static stress display.
+# then squared, as the static stress display. The elements at an outline between two bodies keep their own node stresses
+# (fem.outline_fields) through the same sums: their entries follow those of the nodes (ModalBasis.outlines).
 import math
 import weakref
 
 import numpy as np
 
+from ...core.model_check import model_check_of
 from ...core.renderer import FieldInfo
 from ...core.solver_base import ResultNotSolved
+from ...fem.outline_fields import side_value
 from .stress_measures import equivalent_stress, stress_components
 
 AXES = ('x', 'y', 'z')
@@ -67,13 +70,25 @@ def shown_modal_fields(physics, dimensions) -> dict:
     return {name: info for name, info in MODAL_FIELD_INFOS[dimensions].items() if name.startswith(prefixes)}
 
 
-def modal_field(physics, name) -> np.ndarray:
-    """(n,) nodal values of a MODAL_FIELDS name over the full-mesh dof map (0 off the solid)."""
+def _result_of(physics, name):
     for result in physics.modal_results:
         if name.startswith(f'{result.prefix}_'):
-            return result.field(physics, name)
+            return result
     needed = 'random_vibration' if name.startswith(RANDOM_PREFIX) else 'shock_response'
     raise ValueError(f"field '{name}' needs a {needed} feature on the solid")
+
+
+def modal_field(physics, name) -> np.ndarray:
+    """(n,) nodal values of a MODAL_FIELDS name over the full-mesh dof map (0 off the solid)."""
+    return _result_of(physics, name).field(physics, name)
+
+
+def modal_own_rows(physics, name) -> tuple:
+    """(OutlineSides, elements int64 (k,) at the outlines between bodies, own node values (k, n_local)) of a
+    MODAL_FIELDS name."""
+    basis, values = _result_of(physics, name).extended(physics, name)
+    sides, elements, nodes = basis.outlines(physics)
+    return sides, elements, values[len(basis.layout.points):].reshape(len(elements), -1)
 
 
 # ---- the solid's side ----
@@ -85,13 +100,26 @@ class SolidLayout:
         self.dimensions = 3 if physics.domain.mesh.points.shape[1] == 3 else 2
         system = physics.system
         if self.dimensions == 3:
+            self._dofs, self._solid = system.full, physics.solid_elements
             self.points, self.active = system.full.dof_points(), np.asarray(system.active, dtype=bool)
             self._index = None
         else:
+            self._dofs = system.dofs
             self.points = system.dofs.dof_points()
             self.active = np.ones(len(self.points), dtype=bool)
             self._index = np.searchsorted(system.full_dofs.global_ids, system.dofs.global_ids)
             self._n_full = system.n_global
+
+    def nodes_of(self, elements) -> np.ndarray:
+        """(m, n_local) scalar dofs of solid mesh elements."""
+        if self._index is None:
+            return self._dofs.element_dofs[elements]
+        return self._dofs.element_dofs[np.searchsorted(self._dofs.elements, elements)]
+
+    def elements_at(self, dof) -> np.ndarray:
+        """Solid mesh elements with the scalar dof."""
+        found = np.flatnonzero((self._dofs.element_dofs == dof).any(axis=1))
+        return found[self._solid[found]] if self._index is None else np.asarray(self._dofs.elements)[found]
 
     def to_full(self, values) -> np.ndarray:
         if self._index is None:
@@ -106,23 +134,32 @@ class SolidLayout:
         return int(np.argmin(np.where(self.active, distance, np.inf)))
 
 
-def nodal_stresses(physics, displacement) -> np.ndarray:
-    """(n, 4 or 6) elastic stress components (stress_measures order) of a nodal displacement (n, d) of the solid,
-    averaged over the elements at each dof; no thermal or initial stress."""
+def nodal_stresses(physics, displacement, own) -> np.ndarray:
+    """(n + k n_local, 4 or 6) elastic stress components (stress_measures order) of a nodal displacement (n, d) of the
+    solid: averaged over the elements at each dof, then of the solid elements `own` (k,) alone at their nodes; no thermal
+    or initial stress."""
     if displacement.shape[1] == 3:
         from ...fem.elasticity3d import element_strains_3d, local_dof_points_3d, nodal_average_3d
         dofs, solid = physics.system.full, np.flatnonzero(physics.solid_elements)
         strains = element_strains_3d(dofs, displacement, local_dof_points_3d(physics.order), elements=solid)[1]
         values = physics._point_outputs(solid, strains, False)
-        return nodal_average_3d(dofs, np.stack([values[name] for name in stress_components(3)], axis=-1),
-                                elements=solid)
+        local = np.stack([values[name] for name in stress_components(3)], axis=-1)
+        return _with_own(nodal_average_3d(dofs, local, elements=solid), local, solid, own)
     from ...fem.assembly import nodal_average
     from ...fem.elasticity import element_strains, local_dof_points
     dofs = physics.system.dofs
     strains = element_strains(dofs, displacement, local_dof_points(physics.order),
                               axisymmetric=physics.system.axisymmetric)[1]
     values = physics._point_outputs(dofs.elements, strains, False)
-    return nodal_average(dofs, np.stack([values[name] for name in stress_components(2)], axis=-1))
+    local = np.stack([values[name] for name in stress_components(2)], axis=-1)
+    return _with_own(nodal_average(dofs, local), local, dofs.elements, own)
+
+
+def _with_own(nodal, local, elements, own) -> np.ndarray:
+    if not own.size:
+        return nodal
+    rows = local[np.searchsorted(elements, own)]
+    return np.concatenate([nodal, rows.reshape(-1, rows.shape[-1])])
 
 
 def superposition_refusal(physics) -> str:
@@ -170,6 +207,18 @@ class ModalBasis:
         if not np.all(self.omega > 0.0):
             raise ValueError(f'{label}: a mode has frequency 0')
         self.masses = self.depth * np.array([mode @ (self._mass @ mode) for mode in self.modes])
+
+    _outlines = None
+
+    def outlines(self, physics) -> tuple:
+        """(OutlineSides, elements int64 (k,) that keep their own stresses, node of every entry of combined_fields: the
+        n nodes, then those of these elements), of the stiffness of the modes."""
+        if self._outlines is None:
+            sides, names = physics.modal_outlines()
+            elements = sides.held({names})
+            self._outlines = sides, elements, np.concatenate([np.arange(len(self.layout.points)),
+                                                              self.layout.nodes_of(elements).ravel()])
+        return self._outlines
 
     @property
     def frequencies(self) -> np.ndarray:
@@ -247,14 +296,17 @@ def covariance_columns(covariance, omega) -> np.ndarray:
 
 
 def combined_fields(physics, basis, columns, absolute=False) -> dict:
-    """{quantity_names: nodal values (n,) over the solid's dofs} of the amplitudes columns (m, k): the root of the sum
-    of squares over k, or with absolute the sum of the absolute values (von Mises and |u|: an upper bound)."""
+    """{quantity_names: values over the solid's dofs, then at the nodes of the elements at outlines (basis.outlines)} of
+    the amplitudes columns (m, k): the root of the sum of squares over k, or with absolute the sum of the absolute values
+    (von Mises and |u|: an upper bound)."""
     dimensions = basis.dimensions
     names = quantity_names(dimensions)
-    sums = {name: np.zeros(len(basis.layout.points)) for name in names}
+    _, own, nodes = basis.outlines(physics)
+    sums = {name: np.zeros(len(nodes)) for name in names}
     for amplitudes in columns.T:
         displacement = basis.combined(amplitudes)
-        stresses = nodal_stresses(physics, displacement).T
+        stresses = nodal_stresses(physics, displacement, own).T
+        displacement = displacement[nodes]
         parts = {**{f'u_{axis}': displacement[:, index] for index, axis in enumerate(AXES[:dimensions])},
                  'u_abs': np.sqrt(np.sum(displacement ** 2, axis=1)),
                  **dict(zip(stress_components(dimensions), stresses)),
@@ -306,18 +358,45 @@ class ModalResult:
         raise NotImplementedError
 
     def nodal(self, physics, basis, state) -> dict:
-        """{quantity: nodal values over the solid's dofs}, computed on the first request."""
+        """{quantity: values as combined_fields gives them}, computed on the first request."""
         raise NotImplementedError
 
-    def field(self, physics, name) -> np.ndarray:
+    def extended(self, physics, name) -> tuple:
+        """(ModalBasis, values of a MODAL_FIELDS name as combined_fields gives them)."""
         basis, state = self.current(physics)
-        return basis.layout.to_full(self.nodal(physics, basis, state)[name[len(self.prefix) + 1:]])
+        return basis, self.nodal(physics, basis, state)[name[len(self.prefix) + 1:]]
 
-    def places(self, basis, fields) -> list:
-        """[(location text, dof)]: the points, then where the displacement and the von Mises stress are largest."""
-        found = [(f'point {number}', basis.layout.nearest(point)) for number, point in enumerate(self.points, start=1)]
-        return found + [('largest displacement', int(np.argmax(fields['u_abs']))),
-                        ('largest von Mises stress', int(np.argmax(fields['von_mises'])))]
+    def field(self, physics, name) -> np.ndarray:
+        basis, values = self.extended(physics, name)
+        return basis.layout.to_full(values[:len(basis.layout.points)])
+
+    def places(self, physics, basis, fields) -> list:
+        """[(location text, dof, entries of `fields` (int64) whose mean is the value there)]: the points, then where the
+        displacement and the von Mises stress are largest. A point on an outline between bodies: the side with the larger
+        von Mises stress (one warning)."""
+        nodes = basis.outlines(physics)[2]
+        found = []
+        for number, point in enumerate(self.points, start=1):
+            dof = basis.layout.nearest(point)
+            found.append((f'point {number}', dof, self._point_entries(physics, basis, fields, number, dof)))
+        for text, name in (('largest displacement', 'u_abs'), ('largest von Mises stress', 'von_mises')):
+            entry = int(np.argmax(fields[name]))
+            found.append((text, int(nodes[entry]), np.array([entry])))
+        return found
+
+    def _point_entries(self, physics, basis, fields, number, dof) -> np.ndarray:
+        sides, own, nodes = basis.outlines(physics)
+        elements = basis.layout.elements_at(dof) if own.size else own
+        around = sides.joined(physics.modal_outlines()[1], elements) if elements.size else []
+        if len(around) < 2:
+            return np.array([dof])
+        n_points, mises = len(basis.layout.points), fields['von_mises']
+        at_dof = nodes[n_points:].reshape(len(own), -1) == dof
+        entries = [n_points + np.flatnonzero(at_dof & np.isin(own, elements[side])[:, None]) for side in around]
+        means = [float(mises[side].mean()) for side in entries]
+        largest = side_value(model_check_of(physics.domain), means, f'{self.label}: point {number} (von Mises stress)',
+                             (self.label, number))
+        return np.array([dof]) if largest is None else entries[means.index(largest)]
 
 
 def mass_warnings(basis, direction) -> tuple:
