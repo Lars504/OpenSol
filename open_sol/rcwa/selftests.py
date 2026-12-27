@@ -3,9 +3,11 @@ polarisations, oblique incidence, 1D and 2D lattices, a lossy film; library medi
 balance of lossless 1D conical and 2D gratings, grating-equation order directions, the +-1 symmetry at normal
 incidence, the R_0(theta) = R_0(-theta) reciprocity of an asymmetric lossy grating, the x <-> y mirror of a square
 lattice), factorisation (Li vs Laurent convergence on a metallic lamellar grating, a y-uniform 2D grating equal to the
-1D one, the quasi-static effective-medium limit) and fields (tangential continuity at every interface, plane waves of
-a film). The SelfTestCases that run them live in model.selftests_rcwa, which passes its SubChecks.add."""
+1D one, the quasi-static effective-medium limit), fields (tangential continuity at every interface, plane waves of
+a film) and worker threads (parallel = serial, the error of the first failing wavelength, the worker count). The
+SelfTestCases that run them live in model.selftests_rcwa, which passes its SubChecks.add."""
 import math
+import threading
 
 import numpy as np
 
@@ -23,6 +25,7 @@ _CONTINUITY = 1e-9      # tangential harmonics across interfaces (relative to th
 _LI_GAIN = 0.2          # Li's error at M = 20 below this fraction of Laurent's (metallic TM: Laurent stalls ~1e-2)
 _LI_CONVERGED = 2e-3    # |R_0(M = 40) - R_0(M = 100)| of Li's rule on that grating
 _GOLD = 5e-3            # library gold at 1550 nm vs the description's -116 - 10.6j (rounded to 3 digits)
+_PARALLEL = 1e-10       # one BLAS thread per worker vs the threaded BLAS (relative to the largest): eig, solves ~1e-12
 
 _FILM_WAVELENGTH = 633e-9
 _FILM_EPS = (1.0, 2.1, 3.45 - 1.52j, 4.0, 2.25)     # superstrate, three layers (the middle one lossy), substrate
@@ -294,3 +297,104 @@ def check_rcwa_fields(add):
         h_norm = np.sqrt(sum(np.abs(fields[name]) ** 2 for name in ('Hx', 'Hy', 'Hz')))
         _within(add, f'substrate_e_{polarization}', np.max(np.abs(e_norm - t)), _EXACT)
         _within(add, f'substrate_h_{polarization}', np.max(np.abs(h_norm * ETA0 / n_sub - t)), _EXACT)
+
+
+def _raised(call):
+    """(type name, text) of the exception call() raises, None without one."""
+    try:
+        call()
+    except Exception as error:
+        return type(error).__name__, str(error)
+    return None
+
+
+def check_rcwa_workers(add):
+    """The parallel wavelength loop against the serial one, its errors, its shared state and the worker count rule."""
+    from ..solvers import host_direct
+    from . import stack as stack_module
+    from .shapes import Bar, Rectangle
+    from .stack import Stack
+    from .workers import MIN_TASK_FLOPS, PARALLEL_BYTES, run_in_order, worker_count
+    wavelengths = np.linspace(0.62e-6, 0.86e-6, 7)
+    calls = []
+
+    def dispersive(wavelength):
+        calls.append((threading.get_ident(), wavelength))
+        return 2.0 + (0.3e-6 / wavelength) ** 2 - 0.05j
+    # a constant grating (transformed once), a dispersive one and a film, planar and conical incidence; a 2D lattice
+    one = Stack(0.8e-6, 1.0, 2.25)
+    one.add_pattern(0.2e-6, 1.0, [Bar(0.0, 0.3e-6, 5.0 - 0.4j)], resolution=256)
+    one.add_pattern(0.15e-6, dispersive, [Bar(0.1e-6, 0.4e-6, 3.0)], resolution=256)
+    one.add_layer(0.1e-6, dispersive)
+    two = Stack((0.7e-6, 0.6e-6), 1.0, 2.25)
+    two.add_pattern(0.2e-6, 1.0, [Rectangle((0.0, 0.0), (0.3e-6, 0.25e-6), 6.0 - 0.1j)], resolution=(32, 32))
+    exact = ('wavelengths', 'orders', 'kx', 'ky', 'kz_r', 'kz_t', 'eps_superstrate', 'eps_substrate')
+    computed = ('e_r', 'h_r', 'e_t', 'h_t', 'amplitudes_r', 'amplitudes_t', 'incident_flux')
+
+    def compare(name, result, reference):
+        add(f'{name}_exact_arrays', all(np.array_equal(getattr(result, key), getattr(reference, key))
+                                        for key in exact))
+        _within(add, name, max(max_relative_error(getattr(result, key), getattr(reference, key))
+                               for key in computed), _PARALLEL)
+    for name, stack, angles, harmonics in (('planar_1d', one, {'theta_deg': [0.0, 20.0]}, 15),
+                                           ('conical_1d', one, {'theta_deg': [10.0, 20.0], 'phi_deg': 35.0}, 15),
+                                           ('conical_2d', two, {'theta_deg': 12.0, 'phi_deg': 25.0}, 13)):
+        serial = stack.solve(wavelengths, harmonics=harmonics, workers=1, **angles)
+        calls.clear()
+        compare(name, stack.solve(wavelengths, harmonics=harmonics, workers=3, **angles), serial)
+        if stack is one:   # a user's callable: once per Medium and wavelength, never on a worker thread
+            add(f'{name}_media_calls', len(calls) == 2 * wavelengths.size
+                and {thread for thread, _ in calls} == {threading.get_ident()}, value=len(calls))
+    stack_module._REUSE_CONSTANT_LAYERS = False
+    try:
+        compare('constant_layers_reused', serial, two.solve(wavelengths, harmonics=13, workers=1, theta_deg=12.0,
+                                                            phi_deg=25.0))
+    finally:
+        stack_module._REUSE_CONSTANT_LAYERS = True
+
+    # errors: order +-1 grazes the superstrate at 1 um, the medium raises below 0.75 um; the first one in order wins
+    def bounded(wavelength):
+        if wavelength < 0.75e-6:
+            raise ValueError('below its table')
+        return 2.25
+    grazing = Stack(1e-6, 1.0, bounded)
+    for name, values, text in (('wood_first', (1.2e-6, 1.1e-6, 1e-6, 0.9e-6, 0.7e-6), 'superstrate: a diffraction '),
+                               ('medium_first', (1.2e-6, 0.7e-6, 1.1e-6, 1e-6, 0.9e-6), "medium 'bounded': ")):
+        serial_error = _raised(lambda: grazing.solve(values, harmonics=5, workers=1))
+        parallel_error = _raised(lambda: grazing.solve(values, harmonics=5, workers=3))
+        add(f'{name}_error', serial_error == parallel_error and serial_error is not None
+            and serial_error[0] == 'ValueError' and serial_error[1].startswith(text), value=str(parallel_error),
+            expected=str(serial_error))
+
+    # the loop itself: three tasks at a time, one BLAS thread meanwhile and the earlier count after
+    def blas_threads():
+        pools = host_direct._BLAS_POOLS.get('pools')   # looked up by the parallel solves above
+        return [] if pools is None else [pool.num_threads for pool in pools.lib_controllers]
+    meeting, seen, held = threading.Barrier(3), [], []
+
+    def meet(index, abandoned):
+        meeting.wait(timeout=20.0)   # broken unless three workers are inside at once
+        seen.append(index)
+        held.extend(blas_threads())
+    before = blas_threads()
+    run_in_order(meet, 6, 3)
+    add('loop_concurrent', sorted(seen) == list(range(6)), value=sorted(seen))
+    add('loop_one_blas_thread', all(count == 1 for count in held) and blas_threads() == before, value=before)
+    # index 1 fails while index 0 still runs, then index 0 fails: its error is raised and index 2 never starts
+    later_failed, started = threading.Event(), []
+
+    def fail(index, abandoned):
+        started.append(index)
+        if index == 0:
+            later_failed.wait(timeout=20.0)
+        later_failed.set()
+        raise ValueError(f'index {index}')
+    error = _raised(lambda: run_in_order(fail, 8, 2))
+    add('loop_first_error', error == ('ValueError', 'index 0') and sorted(started) == [0, 1], value=str(error),
+        started=sorted(started))
+    # worker count
+    add('one_worker_small_tasks', worker_count(None, 64, 1, 0.1 * MIN_TASK_FLOPS, 10) == 1)
+    add('one_worker_memory_bound', worker_count(8, 8, PARALLEL_BYTES, 1e12, 1000) == 1)
+    add('at_most_one_worker_per_task', worker_count(8, 2, 1, 1e12, 10) == 2)
+    for value in (0, 1.5, True):
+        add(f'refuses_workers_{value}', raises(lambda: two.solve(wavelengths, harmonics=5, workers=value)))

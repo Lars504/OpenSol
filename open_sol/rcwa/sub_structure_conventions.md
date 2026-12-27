@@ -2,7 +2,8 @@
 
 Sub file of the root `structure_conventions.md` (read that first). Gotchas of the RCWA package only; the formulas live
 in each module's header (fourier: coefficients and factorisation rules; smatrix: mode fields, S-matrix recursion;
-stack: geometry, angles, batching; results: axes, s / p basis, amplitude reference planes).
+stack: geometry, angles, batching; workers: threads, BLAS limit; results: axes, s / p basis, amplitude reference
+planes).
 
 ## Scope
 - A scripting API on plain numbers (like `circuit` / `quantum`): no physics type, no study, no model geometry. A
@@ -44,8 +45,26 @@ stack: geometry, angles, batching; results: axes, s / p basis, amplitude referen
 - The superstrate must be lossless (the incident flux is defined there); a lossy substrate is fine (efficiencies are
   z-fluxes of the tangential fields just below the stack).
 
+## Worker threads
+- `Stack.solve` is the only entry point that loops wavelengths (`fields` / `point_solution` take one); its `workers=`
+  runs them through `workers.run_in_order` (choice, memory bound, BLAS limit, error order: header and docstrings
+  there). Angles are not a task of their own: one wavelength with many angles runs serially, batched.
+- `solve_wavelength` (inside `Stack.solve`) writes only row iw of the output arrays, and nothing it calls may keep
+  state between wavelengths: no module cache, no in-place write into a `Convolution`, raster or Layer (constant layers
+  share theirs between threads), no `warnings.catch_warnings`, no nested parallel loop (it would wait for itself).
+- User callables run in `_MediaTable`, before the loop, in the calling thread: code in the loop reads permittivities
+  through the `permittivity(medium, wavelength)` it is handed, never `Medium.permittivity`. Work done ahead of the
+  loop keeps its exception (`_Attempt`) and raises it where the value is read, so the error of the first failing
+  wavelength is the same for every worker count.
+- The angle batches are the same for every worker count (`planar` is decided per batch, so another split could change
+  round-off): the memory bound lowers the number of workers, never the batch.
+- workers > 1 against 1: equal to round-off, since the serial loop keeps the library's BLAS threads; the same bits only
+  where one BLAS thread was set anyway and the BLAS does not depend on array alignment (MKL may).
+- `_wavelength_cost` counts the matrices and flops of `_solve_batch`: change both together.
+
 ## Self-tests
-- `rcwa.selftests` holds `check_rcwa_*(add)`; the SelfTestCases (rcwa_thin_film / gratings / factorization / fields)
-  live in `model.selftests_rcwa` (rcwa imports no model outside its selftests module). Tolerances and their reasons:
+- `rcwa.selftests` holds `check_rcwa_*(add)`; the SelfTestCases (rcwa_thin_film / gratings / factorization / fields /
+  workers) live in `model.selftests_rcwa` (rcwa imports no model outside its selftests module). Tolerances and their
+  reasons:
   constants at the top of `selftests.py`. The Airy reference there is written independently of `smatrix` (its own
   Fresnel recursion); keep it so.

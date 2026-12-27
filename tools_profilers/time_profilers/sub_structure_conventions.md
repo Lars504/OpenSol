@@ -37,6 +37,9 @@ comments hold the mechanics; this file keeps the cross-file rules.
   (`profiler_*_parts.py`, `_common.py`) and the harness's `case_specs` / `refined` / `without_exact_cg` are imported,
   never copied into a script. Scripts import their siblings by bare name and run as scripts (not `-m`) from any folder;
   output in `out/` (git-ignored).
+- `profiler_solver_rcwa.py` stands alone (RCWA has no model, study or selftest spec): it takes only `OUT_ROOT` and the
+  repository path from the harness, none of its options, and must not become a `COMMANDS` entry of run_all
+  (check_profiles would report that it never reached the harness).
 - Parts are wrapped before the registry exists (`wrapped_timers` in `main`): StudyType / FeatureType callbacks keep
   the function objects of registration time, so time what a callback calls, never the callback itself.
 - A target that does not resolve is listed in the report ("parts that did not resolve"), never raised. The harness's

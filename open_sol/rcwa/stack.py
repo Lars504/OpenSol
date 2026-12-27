@@ -8,8 +8,10 @@ rectangular: period Px (1D grating, pattern along x, uniform along y) or (Px, Py
 phi, -sin theta). Package convention exp(+j omega t) at the API (permittivities lossy Im < 0, returned amplitudes and
 fields); the solver works in the complex-conjugate exp(-i omega t) convention (`media.internal_permittivity`).
 
-Speed: per wavelength each distinct layer's convolution matrices are built once and reused over every angle; angles
-are solved in batches (stacked numpy eig / solve, batch size from `BATCH_BYTES`); a Layer object appended several
+Speed: wavelengths run on worker threads (`Stack.solve(workers=)`, `workers`); each one solves its angles in batches
+(stacked numpy eig / solve, batch size from `BATCH_BYTES`). Every medium is evaluated once per wavelength, in the
+calling thread, before the loop. A patterned layer's convolution matrices are built once per wavelength and reused
+over every angle, and only once when none of its media depends on the wavelength; a Layer object appended several
 times (`Stack.append`) is eigensolved once per batch; uniform layers and the half spaces need no eigensolve."""
 import math
 from dataclasses import dataclass
@@ -18,9 +20,10 @@ import numpy as np
 
 from ..core.constants import ETA0
 from . import fourier, smatrix
-from .media import as_medium, internal_permittivity
+from .media import Medium, as_medium, internal_permittivity
 from .results import RCWAResult, jones_vector
 from .shapes import Bar, bar_fraction, shape_fraction
+from .workers import run_in_order, worker_count
 
 BATCH_BYTES = 2 ** 29             # dense complex matrices of one angle batch (about 24 of 2 nh x 2 nh alive at once)
 _MATRICES_PER_ANGLE = 24
@@ -29,6 +32,8 @@ DEFAULT_RESOLUTION_2D = (256, 256)
 DEFAULT_SUPERSAMPLE = 8           # sub-points per cell and axis for circles, polygons and rotated rectangles
 _LOSSLESS_TOLERANCE = 1e-12       # |Im eps| / |eps| of the superstrate
 _NORMAL_ORDER = 1e-12             # |k_par| / k0 below which an order's s vector is the incident one
+# False: constant layers are transformed again at every wavelength (the profiler's reference; same bits either way)
+_REUSE_CONSTANT_LAYERS = True
 
 
 @dataclass(frozen=True, eq=False)
@@ -44,15 +49,21 @@ class Layer:
     def uniform(self) -> bool:
         return self.values is None and not self.paints
 
-    def raster(self, wavelength):
-        """Package-convention permittivity raster at `wavelength` [m], None for a uniform layer."""
+    @property
+    def media(self) -> tuple:
+        """The Media `raster` (or a uniform layer) reads, in reading order; none with a raster of `values`."""
+        return () if self.values is not None else (self.background, *(medium for _, medium in self.paints))
+
+    def raster(self, wavelength, permittivity=Medium.permittivity):
+        """Package-convention permittivity raster at `wavelength` [m], None for a uniform layer. permittivity(medium,
+        wavelength): where the values come from."""
         if self.values is not None:
             return self.values
         if not self.paints:
             return None
-        eps = np.full(self.paints[0][0].shape, self.background.permittivity(wavelength), dtype=np.complex128)
+        eps = np.full(self.paints[0][0].shape, permittivity(self.background, wavelength), dtype=np.complex128)
         for fraction, medium in self.paints:
-            eps += fraction * (medium.permittivity(wavelength) - eps)
+            eps += fraction * (permittivity(medium, wavelength) - eps)
         return eps
 
 
@@ -150,30 +161,44 @@ class Stack:
 
     # ---- solving ----
     def solve(self, wavelengths, theta_deg=0.0, phi_deg=0.0, harmonics=21, truncation='circular',
-              factorization='li') -> RCWAResult:
+              factorization='li', workers=None) -> RCWAResult:
         """Diffraction of a plane wave from the superstrate for every wavelength [m] x angle pair (theta_deg, phi_deg
         broadcast together; theta in [0, 90) from the normal, phi from x); both s and p inputs. harmonics: a count
         (`fourier.make_harmonics`: circular or rectangular truncation) or the maximum orders (M,) / (Mx, My);
-        factorization 'li' (default) or 'laurent'."""
+        factorization 'li' (default) or 'laurent'.
+
+        workers: threads that solve wavelengths side by side, with one BLAS thread each: None = automatic (the cores,
+        one per wavelength at most; 1 where threads would not pay), an int = at most that many, 1 = one wavelength
+        after the other on the BLAS threads as they are (e.g. inside a pool of your own). Their matrices together stay
+        below `workers.PARALLEL_BYTES`. The results are equal to round-off, and bit for bit where the BLAS returns the
+        same bits at one thread; an error is the one of the first failing wavelength either way."""
         wavelengths = _wavelengths(wavelengths)
         theta, phi = _angles(theta_deg, phi_deg)
         harm = fourier.make_harmonics(self.dimensions, self.periods, harmonics, truncation)
         if factorization not in fourier.FACTORIZATIONS:
             raise ValueError(f'factorization must be one of {fourier.FACTORIZATIONS}, got {factorization!r}')
         nw, na, nh = wavelengths.size, theta.size, harm.count
+        batch = max(1, int(BATCH_BYTES // (_MATRICES_PER_ANGLE * 16 * (2 * nh) ** 2)))
+        threads = worker_count(workers, nw, *self._wavelength_cost(nh, theta, phi, batch), matrix_size=2 * nh)
         shape = (nw, na, 2, 2, nh)
         e_r, h_r, e_t, h_t, amplitudes_r, amplitudes_t = (np.empty(shape, dtype=np.complex128) for _ in range(6))
         kx_all, ky_all = np.empty((nw, na, nh)), np.empty((nw, na, nh))
         kz_r_all, kz_t_all = np.empty((nw, na, nh), dtype=np.complex128), np.empty((nw, na, nh), dtype=np.complex128)
         incident_flux = np.empty((nw, na, 2))
         eps_superstrate, eps_substrate = np.empty(nw), np.empty(nw, dtype=np.complex128)
-        batch = max(1, int(BATCH_BYTES // (_MATRICES_PER_ANGLE * 16 * (2 * nh) ** 2)))
-        for iw, wavelength in enumerate(wavelengths):
-            media = self._media(wavelength, harm, factorization)
+        table = _MediaTable(self, wavelengths)
+        constant = self._constant_layers(table, harm, factorization) if nw > 1 and _REUSE_CONSTANT_LAYERS else {}
+
+        def solve_wavelength(iw, abandoned):
+            """Fill row iw of the output arrays (no other state is written: rows may be solved in any order)."""
+            wavelength = wavelengths[iw]
+            media = self._media(wavelength, harm, factorization, table.reader(iw), constant)
             eps_superstrate[iw] = media.eps_superstrate
             eps_substrate[iw] = np.conj(media.eps_substrate)
             k0 = 2.0 * math.pi / wavelength
             for start in range(0, na, batch):
+                if abandoned():   # an earlier wavelength failed: these rows are never returned
+                    return
                 chunk = slice(start, min(na, start + batch))
                 point = _solve_batch(self, media, harm, wavelength, theta[chunk], phi[chunk], keep_regions=False)
                 e_r[iw, chunk], h_r[iw, chunk] = _per_order(point.e_r, nh), _per_order(-(point.sup.v @ point.e_r), nh)
@@ -186,6 +211,10 @@ class Stack:
                                                          media.eps_substrate, 1.0, phi[chunk])
                 kx_all[iw, chunk], ky_all[iw, chunk] = point.kx * k0, point.ky * k0
                 kz_r_all[iw, chunk], kz_t_all[iw, chunk] = np.conj(kz_r) * k0, np.conj(kz_t) * k0
+        # a medium that raised ends the table, and solving its last wavelength raises that error (or an earlier one)
+        run_in_order(solve_wavelength, len(table.rows), threads, automatic=workers is None)
+        if len(table.rows) != nw:
+            raise RuntimeError(f'only {len(table.rows)} of {nw} wavelengths have media values')
         # package convention: complex conjugates of the solver's amplitudes (efficiencies are unchanged)
         return RCWAResult(
             wavelengths=wavelengths, theta_deg=np.degrees(theta), phi_deg=np.degrees(phi),
@@ -237,31 +266,112 @@ class Stack:
         media = self._media(wavelength, harm, factorization)
         return _solve_batch(self, media, harm, wavelength, theta, phi, keep_regions=True)
 
-    def _media(self, wavelength, harm, factorization):
+    def _wavelength_cost(self, nh, theta, phi, batch):
+        """(bytes of the matrices alive at once, flops) of one wavelength. Counts of dense complex (2 nh)^2 matrices
+        and n^3 flops (n = 2 nh, from the LAPACK operation counts; an estimate): per layer its interface and star
+        products ~125 n^3, per distinct patterned layer P Q, V and two inverses ~32 n^3 and zgeev ~100 n^3 (planar:
+        two eigenproblems of half the size, ~25 n^3)."""
+        n = 2 * nh
+        layers = len(self.layers)
+        distinct = {id(layer): layer for layer in self.layers}.values()
+        patterned = sum(not layer.uniform for layer in distinct)
+        planar = self.dimensions == 1 and not np.any(np.sin(theta) * np.sin(phi))
+        # outer regions 4, modes 4 per distinct layer, interfaces and partial products 4 each, temporaries ~15
+        matrices = 19 + 4 * len(distinct) + 8 * layers
+        flops = theta.size * float(n) ** 3 * (40 + 125 * layers + patterned * (32 + (25 if planar else 100)))
+        return min(batch, theta.size) * matrices * 16 * n ** 2, flops
+
+    def _constant_layers(self, table, harm, factorization):
+        """{id(layer): _Attempt of its `_layer_medium`} of the patterned layers whose media have the same values at
+        every wavelength: the convolution matrices depend on the raster and the orders only, never on k0."""
+        constant = {}
+        for number, layer in enumerate(self.layers, start=1):
+            if layer.uniform or id(layer) in constant or not all(table.constant(medium) for medium in layer.media):
+                continue
+            constant[id(layer)] = _Attempt(_layer_medium, layer, f'layer {number}', None, harm, factorization,
+                                           table.reader(0))
+        return constant
+
+    def _media(self, wavelength, harm, factorization, permittivity=Medium.permittivity, constant=None):
         """Per-wavelength media: superstrate eps (real), substrate eps and per distinct layer ('uniform', eps) or
-        ('patterned', Convolution), all in the solver convention."""
-        eps_sup = self.superstrate.permittivity(wavelength)
+        ('patterned', Convolution), all in the solver convention. permittivity(medium, wavelength): where the values
+        come from; constant: the layers of `_constant_layers`."""
+        eps_sup = permittivity(self.superstrate, wavelength)
         if not (eps_sup.real > 0.0 and abs(eps_sup.imag) <= _LOSSLESS_TOLERANCE * abs(eps_sup)):
             raise ValueError(f"superstrate '{self.superstrate.name}' must be lossless with eps > 0 (the incident "
                              f'wave is defined there), got {eps_sup:g} at {wavelength:g} m')
-        eps_sub = complex(internal_permittivity(self.substrate.permittivity(wavelength),
+        eps_sub = complex(internal_permittivity(permittivity(self.substrate, wavelength),
                                                 f"substrate '{self.substrate.name}'"))
         layers = {}
         for number, layer in enumerate(self.layers, start=1):
             if id(layer) in layers:
                 continue
-            raster = layer.raster(wavelength)
-            what = f'layer {number}'
-            if raster is None:
-                layers[id(layer)] = ('uniform', complex(internal_permittivity(
-                    layer.background.permittivity(wavelength), what)))
-                continue
-            raster = internal_permittivity(raster, what)
-            if np.all(raster == raster.flat[0]):
-                layers[id(layer)] = ('uniform', complex(raster.flat[0]))
+            if constant and id(layer) in constant:
+                layers[id(layer)] = constant[id(layer)].result()
             else:
-                layers[id(layer)] = ('patterned', fourier.convolution(raster, harm, factorization))
+                layers[id(layer)] = _layer_medium(layer, f'layer {number}', wavelength, harm, factorization,
+                                                  permittivity)
         return _Media(eps_superstrate=float(eps_sup.real), eps_substrate=eps_sub, layers=layers)
+
+
+def _layer_medium(layer, what, wavelength, harm, factorization, permittivity):
+    """('uniform', eps) or ('patterned', Convolution) of one layer at one wavelength (solver convention)."""
+    raster = layer.raster(wavelength, permittivity)
+    if raster is None:
+        return 'uniform', complex(internal_permittivity(permittivity(layer.background, wavelength), what))
+    raster = internal_permittivity(raster, what)
+    if np.all(raster == raster.flat[0]):
+        return 'uniform', complex(raster.flat[0])
+    return 'patterned', fourier.convolution(raster, harm, factorization)
+
+
+class _Attempt:
+    """function(*args) run now, its exception kept: `result` returns the value or raises where the value is read, so
+    work done ahead of the wavelength loop fails at the wavelength and in the order it would fail inside it."""
+
+    def __init__(self, function, *args):
+        self.value, self.error = None, None
+        try:
+            self.value = function(*args)
+        except Exception as error:   # raised by result()
+            self.error = error
+
+    def result(self):
+        if self.error is not None:
+            raise self.error
+        return self.value
+
+
+class _MediaTable:
+    """Permittivity of every medium of a stack per wavelength (`rows`: {Medium: _Attempt}), evaluated once each before
+    the loop in the calling thread: a user's callable never runs on a worker thread nor in two at a time. The table
+    ends with the first wavelength at which a medium raises; reading the media in the order of `Stack._media` raises
+    that exception there."""
+
+    def __init__(self, stack, wavelengths):
+        media = list(dict.fromkeys((stack.superstrate, stack.substrate,
+                                    *(medium for layer in stack.layers for medium in layer.media))))
+        self.rows = []
+        for wavelength in wavelengths:
+            row = {}
+            self.rows.append(row)
+            for medium in media:
+                row[medium] = _Attempt(medium.permittivity, wavelength)
+                if row[medium].error is not None:
+                    return
+
+    def reader(self, index):
+        """permittivity(medium, wavelength) of the stored row `index` (the wavelength argument is not read)."""
+        row = self.rows[index]
+        return lambda medium, wavelength: row[medium].result()
+
+    def constant(self, medium) -> bool:
+        """True when the medium has bitwise the same value in every row (and raised in none)."""
+        if any(medium not in row or row[medium].error is not None for row in self.rows):
+            return False
+        values = np.array([row[medium].value for row in self.rows], dtype=np.complex128)
+        bits = values.view(np.int64).reshape(-1, 2)
+        return bool(np.all(bits == bits[0]))
 
 
 @dataclass(frozen=True, eq=False)
