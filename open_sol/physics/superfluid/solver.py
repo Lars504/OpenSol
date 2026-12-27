@@ -205,7 +205,7 @@ class SuperfluidFilmBase(PhysicsSolver):
     space_parts = ('static_space', 'space', 'filled', 'element_sizes', 'display', 'corners', 'convex')
 
     def __init__(self, domain, *, helium, filling, gravity=0.0, order=2, retardation_length=None, target_frequency=0.0,
-                 wave_study=True, linear_solver=None, eigen_solver=None):
+                 wave_study=True, in_time=False, linear_solver=None, eigen_solver=None):
         if not (math.isfinite(gravity) and gravity >= 0.0):
             raise ValueError(f'{self.type_text}: gravity must be >= 0 (the setting for the up direction gives its '
                              f'sense), got {gravity!r}')
@@ -216,6 +216,7 @@ class SuperfluidFilmBase(PhysicsSolver):
         self.retardation_length = retardation_length
         self.target_frequency = float(target_frequency)
         self.wave_study = bool(wave_study)     # the study solves a wave: its field is the first one shown
+        self.in_time = bool(in_time)           # labels of the fields
         self.linear_solver, self.eigen_solver = linear_solver, eigen_solver
         self.material_schema = {ALPHA_ARRAY: 0.0}
         self.runtime_warnings, self.finalize_warnings, self.finalize_notes = [], [], []

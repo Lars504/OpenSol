@@ -83,7 +83,8 @@ class PlanarFilmPhysics(FlatFilmPhysics):
         return lagrange_dofs(self.mesh, 0)
 
     def renderer(self):
-        return FEMFieldRenderer(self, self.name, film_field_infos(('x', 'y'), self.wave_study), self.shown_label)
+        return FEMFieldRenderer(self, self.name, film_field_infos(('x', 'y'), self.wave_study, self.in_time),
+                                self.shown_label)
 
     def fem_field(self, component) -> tuple:
         """(DofMap, host coefficients): thickness and wave nodal on the film's own map, velocities per element."""
@@ -158,7 +159,7 @@ class LineFilmPhysics(FlatFilmPhysics):
         return held
 
     def renderer(self):
-        return FilmLineRenderer(self, self.name, film_field_infos(('x', 'y'), self.wave_study))
+        return FilmLineRenderer(self, self.name, film_field_infos(('x', 'y'), self.wave_study, self.in_time))
 
     def window_field(self, component):
         """float32 (nx, 1) cell means of a component on the backend."""

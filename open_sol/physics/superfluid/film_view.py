@@ -304,15 +304,15 @@ def film_waves(solver, notes) -> tuple:
 
 # ---- runs in time ----
 class FilmStates:
-    """States of a run in time, a record of nonlinear.FilmTimeStepper: changes of the height and
-    velocities (float32) of at most
-    MOST_STATES moments; when full, every second one goes and the stride doubles."""
+    """States of a run in time, a record of nonlinear.FilmTimeStepper: changes of the height, velocities and changes of
+    the temperature (None: no heat), float32, of at most MOST_STATES moments; when full, every second one goes and the
+    stride doubles."""
 
     def __init__(self):
         self._clear()
 
     def _clear(self) -> None:
-        self.times, self.changes, self.velocity = [], [], []
+        self.times, self.changes, self.velocity, self.warmth = [], [], [], []
         self.stride, self._waiting = 1, 0
 
     def sample(self, stepper, time) -> None:
@@ -326,20 +326,22 @@ class FilmStates:
         most = int(np.clip(MAX_BYTES / (16.0 * len(self.changes[-1])), FEWEST_STATES, MOST_STATES))
         if len(self.times) > most:
             self.stride, self._waiting = 2 * self.stride, 2 * self.stride - 1
-            for kept in (self.times, self.changes, self.velocity):
+            for kept in (self.times, self.changes, self.velocity, self.warmth):
                 del kept[1::2]
 
     def _drop(self, time) -> None:
         count = int(np.searchsorted(self.times, time))
         if not count:
             self._clear()
-        for kept in (self.times, self.changes, self.velocity):
+        for kept in (self.times, self.changes, self.velocity, self.warmth):
             del kept[count:]
 
     def _add(self, stepper, time) -> None:
         self.times.append(float(time))
         self.changes.append(stepper.thickness_change.astype(np.float32))
         self.velocity.append(self.speeds(stepper).astype(np.float32))
+        warmth = stepper.temperature_change
+        self.warmth.append(None if warmth is None else warmth.astype(np.float32))
 
     @staticmethod
     def speeds(stepper) -> np.ndarray:
@@ -356,7 +358,8 @@ class FilmStates:
         if stepper.time > self.times[-1]:
             self._add(stepper, stepper.time)
         changes = np.array(self.changes, dtype=np.float64)
-        return FilmSnapshots(np.array(self.times), stepper.solver.profile.thickness + changes, np.array(self.velocity))
+        return FilmSnapshots(np.array(self.times), stepper.solver.profile.thickness + changes, np.array(self.velocity),
+                             None if any(own is None for own in self.warmth) else np.array(self.warmth))
 
 
 # ---- vortices and currents ----

@@ -58,10 +58,12 @@ class FilmWave:
 
 @dataclass
 class FilmSnapshots:
-    """Stored states of a run in time: thickness (k, n) [m], velocity (k, n, 3) [m/s] or None."""
+    """Stored states of a run in time: thickness (k, n) [m], velocity (k, n, 3) [m/s] or None, temperature (k, n) [K]:
+    its change from rest, or None."""
     times: np.ndarray
     thickness: np.ndarray
     velocity: np.ndarray | None = None
+    temperature: np.ndarray | None = None
 
 
 @dataclass
@@ -281,6 +283,7 @@ class FilmScene:
             count = len(self.snapshots.times)
             expect('snapshot thickness', self.snapshots.thickness, (count, n))
             expect('snapshot velocity', self.snapshots.velocity, (count, n, 3))
+            expect('snapshot temperature', self.snapshots.temperature, (count, n))
         if self.moving_flow is not None:
             count, vortices = len(self.moving_flow.times), len(self.vortices)
             for name, shape in (('velocity', (n, 3)), ('positions', (vortices, 3)), ('held', (vortices,)),
@@ -440,7 +443,8 @@ _LISTS = {'bodies': {'positions': np.float64, 'cells': np.int32, 'edges': np.int
           'corners': {'line': np.float64, 'radius': np.float64, 'foot': np.float64, 'sides': np.float32,
                       'rise': np.complex64}, 'mirrors': {},
           'traps': {'position': np.float64, 'pass_position': np.float64}, 'vortex_energies': {'energy': np.float32}}
-_SNAPSHOT_ARRAYS = {'times': np.float64, 'thickness': np.float32, 'velocity': np.float32}
+_SNAPSHOT_ARRAYS = {'times': np.float64, 'thickness': np.float32, 'velocity': np.float32,
+                    'temperature': np.float32}
 _MOVING_ARRAYS = {'times': np.float64, 'velocity': np.float32, 'positions': np.float64, 'held': np.int32,
                   'current_quanta': np.int32}
 

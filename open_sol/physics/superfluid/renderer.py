@@ -1,5 +1,7 @@
 """Field vocabulary of the superfluid film types (thickness, thickness change, velocity potential, superfluid velocity) and
 FilmLineRenderer, the (nx, 1) window renderer of a 1D film; triangle meshes use fem.renderer.FEMFieldRenderer."""
+from dataclasses import replace
+
 from ...core.renderer import FieldInfo, PhysicsRenderer
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES,
                              TIME_DEPENDENT_STUDY)
@@ -11,11 +13,16 @@ STATE_FIELD_NAMES = ('film_thickness', 'film_eta_re', 'film_eta_im', 'film_eta_a
 _AXIS_TEXTS = {'x': 'x', 'y': 'y', 'z': 'z', 's': 'along the outline', 'phi': 'around the axis'}
 
 
-def film_field_infos(axes, wave_study=False) -> dict:
+# in a run in time the fields are plain numbers of the moment, no phasors
+_IN_TIME = ((' (real part)', ''), ('imaginary part', 'imaginary part: 0 in a run in time'),
+            ('change amplitude', 'change (size)'), ('speed amplitude', 'speed of the waves'))
+
+
+def film_field_infos(axes, wave_study=False, in_time=False) -> dict:
     """FieldInfo per field, velocities with the components `axes` (FilmSpace.gradient_names; a line keeps 'y', 0).
     wave_study: the run solves a wave, whose thickness change is then its main field; a type's output_fields, listed
-    before a study is known, name the thickness, which every study has. Parities: a film is even about a mirror plane of
-    the model; components along and around an outline are mirrored with it."""
+    before a study is known, name the thickness, which every study has. in_time: labels of a run in time. Parities: a
+    film is even about a mirror plane of the model; components along and around an outline are mirrored with it."""
     def wave(name, label, unit, signed=True, cmap='RdBu_r', primary=False, parity='scalar'):
         return FieldInfo(name, label, unit=unit, signed=signed, cmap=cmap, primary=primary, requires_study=WAVE_STUDIES,
                          parity=parity if signed else '')
@@ -43,6 +50,9 @@ def film_field_infos(axes, wave_study=False) -> dict:
         infos.append(FieldInfo('vortex_energy', 'Energy of one vortex', unit='J', cmap='viridis'))
         infos.append(FieldInfo('vortex_signal', 'Splitting of this wave by one vortex at each place', unit='Hz',
                                signed=True, cmap='RdBu_r', requires_study=EIGEN_STUDIES, parity='scalar'))
+    if in_time:
+        for old, new in _IN_TIME:
+            infos = [replace(info, label=info.label.replace(old, new)) for info in infos]
     return {info.name: info for info in infos}
 
 

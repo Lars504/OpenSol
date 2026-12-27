@@ -19,6 +19,7 @@ __all__ = ['ABSENT', 'FREE', 'KINDS', 'MASS_NOTE', 'NOT_DRAWN', 'NOT_JOINED', 'P
 THICKNESS_COLORS = ('#e3f0fd', '#b6d5f8', '#84b9f3', '#519ced', '#257de0', '#1757ac', '#0e3d7e')
 WAVE_COLORS = ('#0e3d7e', '#257de0', '#84b9f3', '#efefef', '#f4a09a', '#dc3c3d', '#8a1420')
 SPEED_COLORS = ('#f6f7f9', '#dde1e7', '#bfc6d0', '#9aa4b2', '#727e8f', '#4c5868', '#28313d')   # vortex marks stand out
+WARMTH_COLORS = ('#fbf7f4', '#f7e3d6', '#efc3b2', '#df9592', '#bf6080', '#873a6e', '#4a1f4f')   # of the temperature
 BULK_COLOR = '#056670'           # helium in bulk (holes full of it): far beyond every scale, so a colour of no scale
 ENERGY_COLORS = ('#21124f', '#46338a', '#7462b8', '#a99cd8', '#d9d2f0', '#faf8ff')     # of a vortex: dark holds it
 ENERGY_BELOW = '#b4b6b9'         # below the deepest trap: where the film ends, no trap

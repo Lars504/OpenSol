@@ -493,6 +493,7 @@ def _check_release(results_by_name):
     checks.add('events_tell_what_and_where', [event['quantum_number'] for event in events] == [-1, _MIDDLE_QUANTA]
                and abs(away[0] - 1.0 + 1.5 / (2.0 * _MIDDLE_QUANTA)) < 1e-3 and away[1] < 1e-9
                and met[0] == -1 and math.hypot(met[1] - _MIDDLE, met[2] - _MIDDLE) < 1.1 * _REACH, events)
+    checks.add('edge_net_quanta', series['net_quanta'][-1] == _MIDDLE_QUANTA - 1, float(series['net_quanta'][-1]))
     checks.add('edge_pinned', series['pinned'][-1] == 1 and series['vortices'][-1] == 1, float(series['pinned'][-1]))
     place = 1.0 - 1.5 / (2.0 * _MIDDLE_QUANTA)                               # 1.5 s* from the rim, / R
     work = _ENERGY * (math.log((1.0 - place ** 2) * _RADIUS / _CORE) - 2.0 * _MIDDLE_QUANTA * math.log(1.0 / place))
