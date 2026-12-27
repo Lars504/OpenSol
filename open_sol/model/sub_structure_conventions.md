@@ -61,8 +61,8 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
 - Which names an expression may use is in `describe('expressions')`, "Names available where". The rules behind it are
   `schema._number` (settings, features, materials), `analytic.curve_variables` (curves), `output_field_names` and
   `scalar_output_names` (derived values): validate, forms and evaluation call these, never a list of their own.
-- Curve variables, input aliases and result samples shadow parameters. `rename_parameter` skips the names that
-  `ModelSpec._parameter_shadows` lists, so a new shadowing rule goes there.
+- Curve variables, input aliases, result samples and `Param.variables` (phi of a polar_curve) shadow parameters.
+  `rename_parameter` skips the names that `ModelSpec._parameter_shadows` lists, so a new shadowing rule goes there.
 
 ## Schema (`schema` Params, value checks)
 - Param min / max apply only to values that the parameters alone decide. The builder checks material properties of x, y,
@@ -161,8 +161,12 @@ Resolved objects against spec objects:
 - Splines: the resolved values['points'] are the sampled polygon, the spec's points are values['control_points']. Code
   on polygons tests `kind in POLYGON_KINDS`, never == 'polygon'; code that moves an object moves the control points,
   array copies move both.
-- A spline has no curved elements: meshers see its chords, so `segments` sets the element size at the boundary. Not yet:
-  canvas handles; the GUI draw tool makes a polygon.
+- Curves r(phi) (`polar_curve`): as splines, but the spec's formula has no control points (values['r'] is its text);
+  code that moves one moves cx, cy. What both kinds share tests `SAMPLED_KINDS`.
+- Sampled curves have no curved elements: meshers see their chords, so `segments` sets the element size at the boundary.
+  Not yet: canvas handles; the GUI draw tool makes a polygon.
+- Polygon point tests: more than `_LOOPED_EDGES` edges take the sorted or counted route, bit-identical to the loop. A
+  change of one is compared with the others on random, self-crossing and comb polygons in float32 and float64.
 - Arrays: an array counts as a union (`UNION_KINDS`). `composite_inputs` of a resolved array gives its copies, of spec
   params only the base. Code that lists spec objects from the resolved dict skips the copies (`is_array_copy`).
 - Copy values are base + i pitch as exact float sums, so copies written out by hand mesh identically. Not yet:

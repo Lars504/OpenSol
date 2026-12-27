@@ -17,6 +17,7 @@ MAX_ROUNDS = 400             # refinement rounds before the mesher gives up (Run
 SMOOTHING_PASSES = 3
 MERGE_TOLERANCE = 1e-9       # relative to the window's longest side: coincident vertices / breakpoints
 _BLOCK_ROWS = 256            # pairwise piece tests per block
+_FIELD_POINTS = 1 << 18      # points of many pieces given to the size field in one call (its regions cost per call)
 _CURVE_CROSSING_SAMPLES = 1024   # chords of a curve when locating its crossings with another curve
 _NEWTON_STEPS = 30
 _GOLDEN_STEPS = 60               # golden-section steps of a curve-curve touching point (bracket x 0.618 each)
@@ -211,11 +212,13 @@ def build_pslg(window, size_field, *, straight=(), curves=(), points=None, curva
               for start, end in _line_pieces(starts[index], ends[index], line_breaks[index], tolerance)
               if inside_window(0.5 * (start + end)[None])[0]]
     chains = _sample_pieces(pieces, size_field, tolerance)   # (float64 (k, 2) points, curve index or -1, tags)
+    arcs, arc_curves = [], []
     for index, curve in enumerate(curve_list):
         for t_start, t_end, start, end in _curve_pieces(curve, curve_breaks[index], tolerance, curve_arcs[index]):
             if inside_window(curve.points([0.5 * (t_start + t_end)]))[0]:
-                chains.append((_sample_arc(curve, t_start, t_end, start, end, size_field, curvature_factor, h_min),
-                               index, curve_tags[index]))
+                arcs.append(_arc_span(curve, t_start, t_end, start, end, curvature_factor, h_min))
+                arc_curves.append(index)
+    chains += [(chain, index, curve_tags[index]) for index, chain in zip(arc_curves, _sample_spans(arcs, size_field))]
     return _assemble_pslg(window, chains, point_items, curve_list, tolerance)
 
 
@@ -474,17 +477,58 @@ def _dense_count(length, smallest_size) -> int:
     return int(min(50_001, max(65, math.ceil(16.0 * length / smallest_size - 1e-9) + 1)))
 
 
-def _sample_line(start, end, size_field) -> np.ndarray:
-    """Points start .. end along a straight piece at the size field's spacing (direction canonical)."""
-    if (end[0], end[1]) < (start[0], start[1]):
-        return _sample_line(end, start, size_field)[::-1]
+@dataclass(frozen=True, eq=False)
+class _Span:
+    """A straight or curved piece to sample, start .. end [m] over the parameters t_start .. t_end."""
+    start: np.ndarray
+    end: np.ndarray
+    t_start: float
+    t_end: float
+    length: float      # [m]
+    points: object     # t -> (n, 2) points [m]
+    speed: object      # t -> |d point / dt| [m]
+    limit: object      # t -> largest spacing [m] besides the size field
+
+
+def _line_span(start, end) -> _Span:
     length = float(np.linalg.norm(end - start))
-    probe = np.linspace(0.0, 1.0, 65)
-    smallest = float(size_field(start + probe[:, None] * (end - start)).min())
-    s = np.linspace(0.0, 1.0, _dense_count(length, smallest))
-    density = length / size_field(start + s[:, None] * (end - start))
-    interior = _sample_counts(s, density)
-    return np.vstack([start, start + interior[:, None] * (end - start), end])
+    return _Span(start, end, 0.0, 1.0, length, lambda s: start + s[:, None] * (end - start), lambda s: length,
+                 lambda s: math.inf)
+
+
+def _arc_span(curve, t_start, t_end, start, end, curvature_factor, h_min) -> _Span:
+    """An arc piece, spacing <= max(curvature_factor x radius of curvature, h_min)."""
+    def speed(t):
+        return np.linalg.norm(curve.tangents(t), axis=1)
+
+    probe = np.linspace(t_start, t_end, 65)
+    speeds = speed(probe)
+    length = float(np.sum(0.5 * (speeds[1:] + speeds[:-1]) * np.diff(probe)))
+    return _Span(start, end, t_start, t_end, length, curve.points, speed,
+                 lambda t: np.maximum(curvature_factor * curve.curvature_radius(t), h_min))
+
+
+def _spacings(spans, counts, size_field):
+    """Yields (parameters, spacings [m]) of each span at counts[i] equal steps; the size field is called for many
+    spans at once: an outline of n pieces as a sized region costs n edges per call."""
+    first, held, n_held = 0, [], 0
+    for index, (span, count) in enumerate(zip(spans, counts)):
+        held.append(np.linspace(span.t_start, span.t_end, count))
+        n_held += count
+        if n_held < _FIELD_POINTS and index + 1 < len(spans):
+            continue
+        sizes = size_field(np.concatenate([part.points(t) for part, t in zip(spans[first:], held)]))
+        for part, t, size in zip(spans[first:], held, np.split(sizes, np.cumsum([len(t) for t in held[:-1]]))):
+            yield t, np.minimum(size, part.limit(t))
+        first, held, n_held = index + 1, [], 0
+
+
+def _sample_spans(spans, size_field) -> list:
+    """Points start .. end along each span at the spacing of the size field and of its own limit."""
+    counts = [_dense_count(span.length, float(spacing.min()))
+              for span, (_, spacing) in zip(spans, _spacings(spans, [65] * len(spans), size_field))]
+    return [np.vstack([span.start, span.points(_sample_counts(t, span.speed(t) / spacing)), span.end])
+            for span, (t, spacing) in zip(spans, _spacings(spans, counts, size_field))]
 
 
 def _sample_pieces(pieces, size_field, tolerance) -> list:
@@ -492,29 +536,17 @@ def _sample_pieces(pieces, size_field, tolerance) -> list:
     objects, mirror images, window sides) take the samples of the first: the size field may jump between lines one
     round-off apart (a sized object's edge), and copies sampled apart overlap with different nodes."""
     ends = np.array([point for start, end, _ in pieces for point in (start, end)], dtype=np.float64)
-    sampled, chains = {}, []
-    for (start, end, tags), (first, last) in zip(pieces, _merged_points(ends, tolerance).reshape(-1, 2).tolist()):
+    keys, reversed_piece, spans = [], [], {}
+    for (start, end, _), (first, last) in zip(pieces, _merged_points(ends, tolerance).reshape(-1, 2).tolist()):
         key = (min(first, last), max(first, last))
-        if key not in sampled:
-            sampled[key] = (first, _sample_line(start, end, size_field))
-        chain_first, chain = sampled[key]
-        chains.append((chain if first == chain_first else chain[::-1], -1, tags))
-    return chains
-
-
-def _sample_arc(curve, t_start, t_end, start, end, size_field, curvature_factor, h_min) -> np.ndarray:
-    """Points start .. end along an arc, spacing <= min(h, max(curvature_factor x radius of curvature, h_min))."""
-    def allowed(t):
-        return np.minimum(size_field(curve.points(t)),
-                          np.maximum(curvature_factor * curve.curvature_radius(t), h_min))
-
-    probe = np.linspace(t_start, t_end, 65)
-    speed = np.linalg.norm(curve.tangents(probe), axis=1)
-    length = float(np.sum(0.5 * (speed[1:] + speed[:-1]) * np.diff(probe)))
-    t = np.linspace(t_start, t_end, _dense_count(length, float(allowed(probe).min())))
-    density = np.linalg.norm(curve.tangents(t), axis=1) / allowed(t)
-    interior = _sample_counts(t, density)
-    return np.vstack([start, curve.points(interior), end])
+        if key not in spans:   # sampled in one canonical direction
+            swapped = (end[0], end[1]) < (start[0], start[1])
+            spans[key] = (last if swapped else first, _line_span(*((end, start) if swapped else (start, end))))
+        keys.append(key)
+        reversed_piece.append(first != spans[key][0])
+    chain_of = dict(zip(spans, _sample_spans([span for _, span in spans.values()], size_field)))
+    return [(chain_of[key][::-1] if backwards else chain_of[key], -1, tags)
+            for key, backwards, (_, _, tags) in zip(keys, reversed_piece, pieces)]
 
 
 def _merged_points(coordinates, tolerance) -> np.ndarray:

@@ -348,7 +348,8 @@ _SPEC_FIELD_HELP = {
                             '- 1) x |distance to the surface| on both sides (composites: the composite surface, a '
                             "hole's inside stays coarse). 'edges' / 'surface': tetrahedron meshes with mesher gmsh "
                             'only (validation error elsewhere); spheres have no edges, and objects gmsh gets no solid '
-                            'of (ellipses, polygons, splines, x / y circles, tapers) get no size field (a warning).',
+                            'of (ellipses, polygons, splines, r(phi) curves, x / y circles, tapers) get no size '
+                            'field (a warning).',
     'MeshSpec.axes': 'Per-axis options (MeshAxisSpec, at most one per axis), used in nonuniform and auto modes '
                      '(tensor meshes and builtin tetrahedra).',
     'MeshSpec.size_points': 'Element-size sources in m: [x, y, h] on triangles, [x, y, z, h] on tetrahedra (h > 0, '
@@ -832,7 +833,8 @@ _NAME_AVAILABILITY = (
     'ParameterSpec.expression: numbers, constants and other parameters in any order (unknown names and cycles are '
     'errors).',
     'Domain size, geometry params, mesh values, refinement dx / margin, sweep values, dispersion pole values and '
-    'every param not marked "may use x, y": parameters only.',
+    'every param not marked "may use x, y": parameters only. The radius r of a polar_curve: also its angle phi '
+    '[rad], which there stands for the angle even where a parameter is named phi.',
     'Settings, feature params and material properties that may use x, y: also x and y, the cell centres in m (EM '
     'PML cells take the nearest window centre), and in 3D models z [m] (z in a 2D model is a validation error). 3D '
     'materials using z are written one z cell plane at a time, feature values using z cover the bounding box of '
@@ -863,7 +865,8 @@ _NAME_AVAILABILITY = (
 _GEOMETRY_NOTES = (
     'Coordinates are physical, in m, with the origin at the lower-left corner of the physical domain: x from 0 to '
     'size_x (to the right), y from 0 to size_y (up); EM PML cells lie outside.',
-    'Masks test cell centres: rectangles, polygons, splines (their sampled polygon) and boxes are half-open ([x0, '
+    'Masks test cell centres: rectangles, polygons, splines and r(phi) curves (their sampled polygon) and boxes are '
+    'half-open ([x0, '
     'x1) x [y0, y1), corners in any '
     'order: a centre on x0 / y0 is inside, on x1 / y1 outside), circles, ellipses and spheres closed; rounded '
     'rectangles are half-open along their straight sides, closed on their corner arcs; a point or line end exactly '
@@ -899,7 +902,8 @@ _GEOMETRY_NOTES = (
     'z1): the shape as given sits at min(z0, z1) and is offset inward by (s - min(z0, z1)) tan(angle) toward the '
     'other end (positive narrows: etched ridges, tapers; negative widens: undercuts, V-grooves as a widening hole); '
     'rectangles shrink on every side, circles become cones, ellipses frusta (both semi-axes by the same offset), '
-    'polygons and splines (their sampled polygon) are offset per vertex (mitred; simple polygons only); a '
+    'polygons, splines and r(phi) curves (their sampled polygon) are offset per vertex (mitred; simple polygons '
+    'only); a '
     'collapsing or self-intersecting offset is an error. Slanted walls are staircased per z cell; along x / y each '
     'cross-section is sampled in 256 steps.',
 )

@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ..model.expressions import error_message
-from ..model.geometry import GEOMETRY_KINDS, PRISM_KINDS, is_array_copy
+from ..model.geometry import GEOMETRY_KINDS, POLAR_CURVE_KIND, PRISM_KINDS, is_array_copy
 from .canvas_edit import EDIT_ERRORS, layer_params, snap_segment, to_si
 from .canvas_transform import select_domain
 
@@ -298,6 +298,8 @@ def _shape_snaps(kind, values, add):
         cos, sin = math.cos(angle), math.sin(angle)
         for u, v in ((values['a'], 0.0), (0.0, values['b']), (-values['a'], 0.0), (0.0, -values['b'])):
             add(cx + u * cos - v * sin, cy + u * sin + v * cos, SNAP_VERTEX)
+    elif kind == POLAR_CURVE_KIND:
+        add(values['cx'], values['cy'], SNAP_CENTRE)
     elif kind == 'polygon' or (kind == 'sheet' and values.get('shape') == 'polygon'):
         corners = [(float(x), float(y)) for x, y in values['points']]
         _corner_snaps(corners, add)

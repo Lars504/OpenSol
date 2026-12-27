@@ -1,7 +1,7 @@
-"""Self-tests of the spline geometry kind (CPU, specs() empty, check({}) directly): the sampled curves against closed
-forms (Catmull-Rom through points on a circle, B-spline joints of a regular polygon), rasters / outlines / bounding
-box of the sampled polygon, a built-in triangle mesh whose region area is the polygon's, validation messages, array
-copies and a 3D prism with a taper."""
+"""Self-tests of the sampled curves spline and polar_curve (CPU, specs() empty, check({}) directly): against closed
+forms (Catmull-Rom through points on a circle, B-spline joints of a regular polygon, area of a dented disk), rasters /
+outlines / bounding box of the sampled polygon, a built-in triangle mesh whose region area is the polygon's, validation
+messages, array copies and a 3D prism with a taper."""
 import math
 
 import numpy as np
@@ -175,6 +175,26 @@ def _three_d_checks(add):
     add('taper_shrinks', abs(top_area / base_area - expected) <= 5e-3, top_area / base_area, expected=expected)
 
 
+def _polar_curve_checks(checks):
+    """r0 (1 + d cos(n phi)): equal steps D of phi give the area N / 2 sin(D) r0^2 (1 + d^2 cos(n D) / 2) exactly, which
+    tends to pi r0^2 (1 + d^2 / 2)."""
+    from .geometry import resolve_geometry
+
+    def values(text, **more):
+        params = {'cx': _CENTRE[0], 'cy': _CENTRE[1], 'r': text, 'angle': 20.0, 'segments': 360, **more}
+        return resolve_geometry(_spec([('disk', 'polar_curve', params)]),
+                                {'r0': _RADIUS, 'd': 0.02, 'n': 12.0})['disk'].values
+
+    step = 2.0 * math.pi / 360
+    expected = 180.0 * math.sin(step) * _RADIUS ** 2 * (1.0 + 0.5 * 0.02 ** 2 * math.cos(12.0 * step))
+    checks.add_relative('polar_curve_area', _shoelace(values('r0*(1 + d*cos(n*phi))')['points']), expected, _EXACT_RTOL)
+    circle_error = _RADIUS * (1.0 - math.cos(0.5 * step))
+    checks.add_relative('polar_curve_chord_error', values('r0')['chord_error'], circle_error, 1e-9)
+    for name, text in (('jump', 'r0*(1 + d*cos(12.5*phi))'), ('zero', 'r0*cos(phi)'), ('not_finite', 'r0*log(phi)'),
+                       ('missed_dents', 'r0*(1 + d*cos(360*phi))'), ('unknown_name', 'r0*x')):
+        checks.add_raises(f'polar_curve_refuses_{name}', lambda text=text: values(text))
+
+
 def _check_geometry(results_by_name):
     checks = SubChecks()
     add = checks.add
@@ -183,6 +203,7 @@ def _check_geometry(results_by_name):
     _validation_checks(checks)
     _array_checks(add)
     _three_d_checks(add)
+    _polar_curve_checks(checks)
     return checks.result()
 
 
@@ -213,7 +234,7 @@ def _check_triangle_mesh(results_by_name):
 GEOMETRY_SPLINE_SELFTEST_CASES = (
     SelfTestCase(
         name='geometry_spline',
-        label='Spline geometry: sampled curves, rasters, validation, 3D',
+        label='Splines and r(phi) curves: sampled polygons, rasters, validation, 3D',
         description=(
             f'CPU checks of the spline kind (model.geometry): a through_points spline of {_THROUGH_POINTS} points on '
             f'a circle of radius R ({_THROUGH_SEGMENTS} chords per span) keeps the points as exact vertices, stays '
@@ -225,8 +246,10 @@ GEOMETRY_SPLINE_SELFTEST_CASES = (
             'the point test, its area the polygon area within perimeter x pixel; outline and bounding box are those '
             'of the sampled polygon. Refused: 2 points, collinear points, a repeated point, segments 1, an unknown '
             'curve, too many vertices. Array copies move points and control points; a 3D prism holds its mid-height '
-            f'centre only between z0 and z1 and a {_TAPER_ANGLE:g} deg taper shrinks the area like a cone. error = '
-            'failed sub-checks, tolerance 0.'),
+            f'centre only between z0 and z1 and a {_TAPER_ANGLE:g} deg taper shrinks the area like a cone. A '
+            'polar_curve r0 (1 + d cos(n phi)) has the area N / 2 sin(D) r0^2 (1 + d^2 cos(n D) / 2) of its N chords '
+            'of D = 2 pi / N exactly, a circle leaves its chords by the sagitta; a jump at 2 pi, r <= 0, infinite r, '
+            'dents between the chords and unknown names are refused. error = failed sub-checks, tolerance 0.'),
         specs=lambda: {},
         check=_check_geometry,
         max_wall_time=120.0),
