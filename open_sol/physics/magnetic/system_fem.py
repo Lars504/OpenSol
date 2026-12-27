@@ -1047,14 +1047,26 @@ class MagneticFEMSystem:
         values at their local dof points (axis points: the A / r limit), ring-extended; dofs: a split map of the
         window elements (thin layers: values of its numbering, each side averaged apart, the window side shown)."""
         dofs = self.dofs if dofs is None else dofs
-        flux = local_flux_density(dofs, np.asarray(potential), local_dof_points(self.order), self.axisymmetric,
-                                  self._tolerance)
+        flux = self.local_flux(dofs, np.asarray(potential))
         complex_flux = np.iscomplexobj(flux)
         averaged = nodal_average(dofs, np.concatenate([flux.real, flux.imag], axis=-1) if complex_flux else flux)
         averaged = averaged[:self.dofs.n_dofs]
         if complex_flux:
             averaged = averaged[:, :2] + 1j * averaged[:, 2:]
         return np.stack([self.full_values(averaged[:, column]) for column in range(2)], axis=1)
+
+    def local_flux(self, dofs, potential) -> np.ndarray:
+        """B (m, n_local, 2) of dof values `potential` at the element nodes, each from its element of the map `dofs`."""
+        return local_flux_density(dofs, potential, local_dof_points(self.order), self.axisymmetric, self._tolerance)
+
+    def local_fields(self, dofs) -> np.ndarray:
+        """(B_x, B_y, H_x, H_y) (m, n_local, 4) of the last solve at the nodes of the elements of `dofs` (the window map
+        or some of its elements), each from its own element."""
+        flux = self.local_flux(dofs, self.values[self._window_index])
+        field, _, _ = self.constitutive(dofs.elements, flux, tangent=False)
+        if self.remanence is not None:
+            field = field - (self.reluctivity[dofs.elements] * self.remanence[dofs.elements])[:, None, :]
+        return np.concatenate([flux, field], axis=-1)
 
     def _extend_into_ring(self, values) -> None:
         """PML ring dofs of a full-mesh nodal field = its value at the position clamped into the window."""
@@ -1130,14 +1142,7 @@ class MagneticFEMSystem:
     def nodal_fields(self) -> dict:
         """Full-mesh nodal display values of the last solve: 'B_x', 'B_y', 'H_x', 'H_y' averaged from the element
         values at their local dof points over the window elements (axis points: the A / r limit), ring-extended."""
-        dofs = self.dofs
-        reference = local_dof_points(self.order)
-        potential = self.values[self._window_index]
-        flux = local_flux_density(dofs, potential, reference, self.axisymmetric, self._tolerance)
-        field, _, _ = self.constitutive(dofs.elements, flux, tangent=False)
-        if self.remanence is not None:
-            field = field - (self.reluctivity[dofs.elements] * self.remanence[dofs.elements])[:, None, :]
-        averaged = nodal_average(dofs, np.concatenate([flux, field], axis=-1))
+        averaged = nodal_average(self.dofs, self.local_fields(self.dofs))
         result = {}
         for column, name in enumerate(('B_x', 'B_y', 'H_x', 'H_y')):
             values = np.zeros(self.full.n_dofs)

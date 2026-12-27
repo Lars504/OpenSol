@@ -23,6 +23,7 @@ from ...core.constants import DTYPE, MU0, TRIANGLE_MESH
 from ...core.model_check import model_check_of
 from ...core.solver_base import quasi_static_step
 from ...fem.assembly import CsrAccumulator, pattern_sum
+from ...fem.dofs import on_elements
 from ...fem.elements import lagrange_basis
 from ...fem.indicators import lagrange_at
 from ...fem.magnetostatics import (assemble_curl_tangent, block_load, block_mass, element_integrals,
@@ -144,6 +145,8 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
     _probe_component = 'A_abs'
     _element_field_names = AC_FIELD_NAMES
     _rendered_materials = ('mu_dc_xx', 'mu_dc_yy', 'sigma_dc_xx')
+    _flux_jumps = dict.fromkeys((*(name for name in NODAL_FIELDS if name.startswith('B_')), 'w_mag', 'q_magnetic',
+                                 'mu_dc_xx', 'mu_dc_yy'), ('mu', 'curve', 'saturation', 'sheet'))
 
     def __init__(self, domain, frequency: float, axisymmetric: bool = False, discretization: str = 'quadratic',
                  host_solver=None, nonlinearity: str = 'none', bias_physics=None, nonlinear_tolerance: float = 1e-6,
@@ -932,7 +935,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         nodal_flux = None if self._nodal_flux is None else self._nodal_flux.copy()
         surface = None if self._surface_density is None else np.array(_host(self._surface_density), copy=True)
         return {**super().solution_state(materials), 'values': self.values.copy(), 'nodal_flux': nodal_flux,
-                'surface_density': surface,
+                'outlines': self.outline_state(), 'surface_density': surface,
                 'moving': [(region.power, region.loss, region.force.copy(), region.torque) for region in self.moving],
                 'circuit_currents': {name: device.circuit_current for name, device in self._circuit_devices.items()}}
 
@@ -941,6 +944,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         super().restore_solution(state)
         self.values = state['values'].copy()
         self._nodal_flux = None if state['nodal_flux'] is None else state['nodal_flux'].copy()
+        self.restore_outline_state(state['outlines'])
         saved = state['surface_density']
         if saved is not None and self._surface_density is None:
             raise ValueError(f"{self._label()}: the saved state has thin layer / impedance boundary losses, this "
@@ -1043,6 +1047,59 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         if component in self.material_schema:
             return system.element_map, _host(getattr(self.domain.materials, component))
         raise KeyError(f"{self._label()} has no field '{component}'")
+
+    @property
+    def outline_jumps(self) -> dict:
+        """B with the permeability and at every sheet; A only where a thin layer keeps two sides or an impedance
+        conductor is left out (its closed form inside is not the mesh's 0)."""
+        surface = self._surface
+        if surface is None or (surface.split is None and not surface.excluded.any()):
+            return self._flux_jumps
+        return {**self._flux_jumps, 'A_re': ('sheet',), 'A_im': ('sheet',), 'A_abs': ('sheet',)}
+
+    def outline_materials(self) -> tuple:
+        """The solve's reluctivity (homogenized windings and cores included); elements on a curve enter with their
+        mu_dc, the curve they follow and J_s, never with nu(|B|)."""
+        host, materials = self._host, self.domain.materials
+        nu = np.stack([host.nu_xx, host.nu_yy], axis=1)
+        law, polarization, items = np.zeros(host.held.size), np.zeros(host.held.size), None
+        if self._effective is not None:
+            items = self._effective.items
+            law[items] = 1.0
+            for index, (mask, _) in enumerate(self._bh_curves):
+                law[mask] = index + 2.0
+            if SATURATION_ARRAY in materials.property_names():
+                polarization = _host(materials.saturation_polarization)
+        elif self._bias is not None:   # the bias' own bodies
+            bodies, items = self._bias[0].outline_materials()[0], self._bias[2]
+            law, polarization = bodies['curve'], bodies['saturation']
+        if items is not None:
+            nu[items] = 1.0 / (MU0 * np.stack([_host(materials.mu_dc_xx)[items], _host(materials.mu_dc_yy)[items]],
+                                              axis=1))
+        return {'mu': nu, 'curve': law, 'saturation': polarization}, self._empty_elements() | host.held
+
+    def outline_edges(self) -> dict:
+        """Interior thin layers (their current steps the tangential H, their flux A) and thin gaps."""
+        sheets = [item.edges for item in self._layers if isinstance(item, (ThinLayer, ThinGap))]
+        return {'sheet': np.concatenate([np.zeros(0, dtype=np.int64), *sheets])}
+
+    def outline_shown(self):
+        return self._nodal_flux
+
+    def _own_node_values(self, elements) -> dict:
+        surface = self._surface
+        split = None if surface is None else surface.split
+        dofs = on_elements(self.system.dofs if split is None else split.dofs, elements)
+        flux = self.system.local_flux(dofs, self._potential)
+        flux[self._host.held[elements]] = 0.0
+        values = {'B_abs': np.sqrt(np.sum(np.abs(flux) ** 2, axis=-1))}
+        for column, name in enumerate(('B_x', 'B_y')):
+            values[f'{name}_re'], values[f'{name}_im'] = flux[..., column].real, flux[..., column].imag
+        if 'A_abs' in self.outline_jumps:
+            potential = self._potential[dofs.element_dofs]
+            potential[surface.excluded[elements]] = 0.0
+            values.update(A_re=potential.real, A_im=potential.imag, A_abs=np.abs(potential))
+        return values
 
     def error_indicator(self):
         """eta^2 per element (float64 (n_elements,)) of the last solve for mesh refinement (S7.7): Kelly jumps h_E /
@@ -1537,6 +1594,9 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
                                  'of zero measure')
             xp.copyto(self._surface_density, xp.asarray(heat / safe, dtype=DTYPE))
         self._nodal_flux = system.nodal_flux_density(self._potential, None if split is None else split.dofs)
+        if self._surface is not None and self._surface.inactive is not None:   # no field in an impedance conductor
+            inside = system.full_values(self._surface.inactive[:system.dofs.n_dofs].astype(np.float64)) > 0.0
+            self._nodal_flux[inside] = 0.0
         if system.exterior is not None:
             quadratic, self._exterior_current = system.closed_exterior_outcome(self._potential)
             self._exterior_energy = 0.25 * quadratic

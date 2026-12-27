@@ -5,6 +5,7 @@ at the element centroids as a float32 run-backend (n_elements,) vector (not a wi
 import numpy as np
 
 from ..core.renderer import PhysicsRenderer
+from .outline_fields import beside_walls
 from .renderer import FEMFieldRenderer
 from .sampling3d import centroid_values_3d, evaluate_lagrange_3d
 
@@ -33,8 +34,9 @@ class LagrangeSampleRenderer(PhysicsRenderer):
         own = self._own_values(component, dofs)
         if located is None:
             located = self.physics.domain.locate(points)
-            if own is not None:
-                located = self.physics.body_points(component, located)
+            void = None if own is None else self.physics.outline_void(component)
+            if void is not None:
+                located = beside_walls(dofs.mesh, *located, void)
         values, _ = evaluate_lagrange_3d(dofs, coefficients, *located, gradients=False, own=own)
         return values
 

@@ -83,6 +83,23 @@ def holding_elements(mesh, elements, reference, members=None) -> tuple:
     return row[holds], element[holds], moved[holds]
 
 
+def beside_walls(mesh, elements, reference, void) -> tuple:
+    """(elements, reference) of located points (elements (p,), -1 none; reference (p, d)) with those on the wall of an
+    element of `void` (bool) moved into the filled element beside it: on a wall either one may be found, and the empty
+    one holds none of the field. The arrays themselves where no point moves."""
+    rows = np.flatnonzero((elements >= 0) & void[elements])
+    if not rows.size:
+        return elements, reference
+    rows = rows[np.minimum(reference[rows].min(axis=1), 1.0 - reference[rows].sum(axis=1)) <= WALL_TOLERANCE]
+    if not rows.size:
+        return elements, reference
+    row, element, moved = holding_elements(mesh, elements[rows], reference[rows], ~void)
+    row, first = np.unique(row, return_index=True)
+    elements, reference = np.array(elements), np.array(reference)
+    elements[rows[row]], reference[rows[row]] = element[first], moved[first]
+    return elements, reference
+
+
 def with_own_values(local, elements, own) -> np.ndarray:
     """Element node values `local` (p, n_local; written into) of a node field in mesh `elements` (p,) after `own` =
     OutlineFieldsMixin.own_values (None: unchanged)."""
@@ -137,7 +154,6 @@ class OutlineSides:
         self._places = {}    # names -> (held elements, places)
         self._maps = []      # (dofs, places, map, its elements), newest last
         self._around = {}    # (names, key) -> around()
-        self._moved = []     # (LocatedPoints, region, those of body_points), newest last
 
     def region(self, names) -> str:
         """The region a component with these names lives on."""
@@ -150,7 +166,7 @@ class OutlineSides:
         if region not in self._walls:
             first, second = np.asarray(_parts(self.mesh)[1]).T
             void, inner = self.voids[region], second >= 0
-            self._walls[region] = (void[first] != void[second]) & inner, inner & ~(void[first] | void[second])
+            self._walls[region] = (void[first] != void[second]) & inner, ~(void[first] | (inner & void[second]))
         return self._walls[region]
 
     def cut(self, names) -> np.ndarray:
@@ -246,39 +262,6 @@ class OutlineSides:
         reference = np.eye(corners.shape[1])[corner, 1:]
         return [elements for elements, _ in self.around(names, node, element, reference)]
 
-    def onto_body(self, names, elements, reference) -> tuple:
-        """(elements, reference) with the points that lie on the wall of an empty element moved into the filled element
-        beside it: a field that ends there has its value on the wall."""
-        region = self.region(names)
-        void = self.voids[region]
-        if not void.any():
-            return elements, reference
-        rows = np.flatnonzero((elements >= 0) & void[np.maximum(elements, 0)])
-        depth = np.minimum(reference[rows].min(axis=1), 1.0 - reference[rows].sum(axis=1)) if rows.size else 0.0
-        rows = rows[depth <= WALL_TOLERANCE]
-        if not rows.size:
-            return elements, reference
-        row, element, moved = holding_elements(self.mesh, elements[rows], reference[rows], ~void)
-        row, first = np.unique(row, return_index=True)
-        elements, reference = np.array(elements), np.array(reference)
-        elements[rows[row]], reference[rows[row]] = element[first], moved[first]
-        return elements, reference
-
-    def body_points(self, names, located):
-        """`located`, a sampling.LocatedPoints or (elements, reference), after onto_body; itself where no point moves.
-        The LocatedPoints are kept (their basis values serve every field)."""
-        if isinstance(located, tuple):
-            return self.onto_body(names, *located)
-        from .sampling import Location, LocatedPoints
-        region = self.region(names)
-        for held, held_region, moved in self._moved:
-            if held is located and held_region == region:
-                return moved
-        elements, reference = self.onto_body(names, located.location.element, located.location.reference)
-        moved = located if elements is located.location.element else LocatedPoints(Location(elements, reference))
-        self._moved = [*self._moved[1 - _KEPT_MAPS:], (located, region, moved)]
-        return moved
-
     def arrays(self) -> list:
         """The arrays held, for the byte count of a stored state (one object per run: counted once)."""
         return [*self.steps.values(), *self.voids.values(), *self._own.values(),
@@ -298,16 +281,20 @@ class OutlineFieldsMixin:
       None), as solved. Give what separates bodies: with a field-dependent property its value at zero field, else every
       element is cut; arrays that can only be had as they are go into outline_smooth, {name: 'element' | 'mesh'}
       (outline_steps). void may be {region: mask}: the names of a component on another region than '' hold that region;
+    - outline_edges() -> {name: mesh facets int64}, only for jumps without a material step (a sheet that carries a
+      current): further names of outline_jumps, none of outline_materials;
     - outline_shown() -> an object that is replaced whenever the shown solution changes (None: none shown);
     - element_node_values(elements) -> {component: float64 (k, n_local)}: the shown fields at the element nodes (order
       of fem.elements) of mesh elements (k,), each from that element alone, 0 or NaN as fem_field does in void elements.
-      Not needed when every entry of outline_jumps is ().
-    outline_own_walls False: the node means leave out the empty elements already, so the elements beside a wall alone
-    keep them. A physics with a solution_state adds outline_state() to it and calls restore_outline_state after the
+      Not needed where every jump is () (fields that are continuous in their body): fem_field's own node values, and
+      outline_void_values (0 for a component left out) in the void elements.
+    outline_own_walls False: the node means leave out the void elements already, so the elements that touch a wall alone
+    keep them, and the void ones read 0. A physics with a solution_state adds outline_state() to it and calls restore_outline_state after the
     restore."""
 
     outline_jumps = {}
     outline_smooth = {}
+    outline_void_values = {}
     outline_own_walls = True
     _outline_nodal = None    # the components of outline_jumps that are node means (not per element)
     _outline_inputs = {}     # name -> (arrays, their outline_steps) of the kept OutlineSides
@@ -320,8 +307,18 @@ class OutlineFieldsMixin:
     def _node_field(self, component) -> tuple:
         return (self.lagrange_field if hasattr(self._outline_mesh(), 'tets') else self.fem_field)(component)
 
-    def element_node_values(self, elements) -> dict:
+    def outline_edges(self) -> dict:
         return {}
+
+    def element_node_values(self, elements) -> dict:
+        void = self.outline_materials()[1][elements]
+        values = {}
+        for name in self._outline_nodal:
+            dofs, coefficients = self._node_field(name)
+            rows = dofs.element_position[elements] if hasattr(dofs, 'element_position') else elements
+            values[name] = np.asarray(coefficients)[dofs.element_dofs[rows]]
+            values[name][void] = self.outline_void_values.get(name, 0.0)
+        return values
 
     def own_values(self, component):
         """(OutlineSides, places int32 (n_elements,) (OutlineSides.places), rows (k, n_local)) of a component that
@@ -364,16 +361,10 @@ class OutlineFieldsMixin:
         return None if sides is None else sides.cut(names)
 
     def outline_void(self, component):
-        """Bool (n_elements,) empty elements a component reads 0 in, though its value on their wall is the body's; None:
-        none such or no solution shown."""
+        """Bool (n_elements,) void elements of a component of outline_jumps: a point on their wall is read on the other
+        side (beside_walls). None: none, or no solution shown."""
         names, sides = self._sides_of(component)
-        return None if sides is None or self.outline_own_walls else sides.void(names)
-
-    def body_points(self, component, located):
-        """Where a component is read at located points, a sampling.LocatedPoints (triangles) or (elements, reference)
-        (tetrahedra): in the body beside a wall (outline_void)."""
-        names, sides = self._sides_of(component)
-        return located if sides is None or self.outline_own_walls else sides.body_points(names, located)
+        return None if sides is None or not sides.void(names).any() else sides.void(names)
 
     def _sides_of(self, component) -> tuple:
         """(names, OutlineSides) of a component, (None, None) without."""
@@ -418,7 +409,7 @@ class OutlineFieldsMixin:
         if self._outline_record is None or self._outline_record[0] is not shown:
             sides = self._current_sides()
             elements, names = self._outline_elements(sides)
-            values = self.element_node_values(elements) if elements.size else {}
+            values = self.element_node_values(elements) if elements.size and names else {}
             self._outline_record = (shown, sides, {name: values[name] for name in names if values}, elements)
         return self._outline_record
 
@@ -432,12 +423,15 @@ class OutlineFieldsMixin:
                           dofs if hasattr(dofs, 'element_position') else None), nodal
 
     def _current_sides(self) -> OutlineSides:
-        """OutlineSides of outline_materials(), kept while the materials or at least the outlines stay."""
+        """OutlineSides of outline_materials() / outline_edges(), kept while they or at least the outlines stay."""
         mesh = self._outline_mesh()
         materials, voids = self.outline_materials()
         voids = voids if isinstance(voids, dict) else {'': voids}
         inputs = {name: self._outline_steps(name, arrays) for name, arrays in materials.items()}
         steps = {name: found for name, (_, found) in inputs.items()}
+        for name, ids in self.outline_edges().items():
+            steps[name] = np.zeros(len(_parts(mesh)[0]), dtype=bool)
+            steps[name][ids] = True
         self._outline_inputs = inputs
         sides = self._outline_sides
         voids = {region: np.zeros(mesh.n_elements, dtype=bool) if void is None else np.asarray(void, dtype=bool)

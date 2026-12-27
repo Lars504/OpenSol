@@ -35,15 +35,10 @@ class FEMFieldRenderer(PhysicsRenderer):
         return None if read is None else read(component)
 
     def outline_void(self, component):
-        """Bool (n_elements,) empty elements beside a body the component ends with (OutlineFieldsMixin); None: none."""
+        """Bool (n_elements,) elements without this field, beside which a point is read (OutlineFieldsMixin); None."""
         self.field_info(component)
         read = getattr(self.physics, 'outline_void', None)
         return None if read is None else read(component)
-
-    def body_points(self, component, located):
-        """Where the component is read at located points (OutlineFieldsMixin.body_points)."""
-        read = getattr(self.physics, 'body_points', None)
-        return located if read is None else read(component, located)
 
     def device_field(self, component):
         """The fem_field coefficients as a float32 run-backend vector (1D, dof order)."""

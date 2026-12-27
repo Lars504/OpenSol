@@ -45,6 +45,7 @@ from ...fem.elements3d import lagrange_basis_3d
 from ...fem.mesh3d import POOR_RADIUS_RATIO
 from ...fem.mixed_elasticity3d import (assemble_pressure_terms_3d, nodal_pressure_3d, pressure_at_3d,
                                        pressure_space_3d)
+from ...fem.outline_fields import beside_walls
 from ...fem.reduced_outputs import wants_fields
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import centroid_values_3d, evaluate_lagrange_3d
@@ -2333,7 +2334,9 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
                                                   *(self._nodal[name][nodes] for name in STRESS_COMPONENTS_3D))
             else:
                 values = self._nodal.get(probe.field_component)
-            located = self.body_points(probe.field_component, (np.array([element]), reference[None, :]))
+            located, void = (np.array([element]), reference[None, :]), self.outline_void(probe.field_component)
+            if void is not None:
+                located = beside_walls(self.domain.mesh, *located, void)
             value = 0.0 if values is None else float(evaluate_lagrange_3d(
                 self.system.full, values, *located, gradients=False, own=self.own_values(probe.field_component))[0][0])
             probe.record_value(np.float32(value), t, replace_same_time)

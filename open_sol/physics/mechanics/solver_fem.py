@@ -2429,4 +2429,4 @@ class SolidFEMRenderer(SolidRenderer):
         return self.physics.fem_field(component)
 
     one_sided_field, outline_cut = FEMFieldRenderer.one_sided_field, FEMFieldRenderer.outline_cut
-    outline_void, body_points = FEMFieldRenderer.outline_void, FEMFieldRenderer.body_points
+    outline_void = FEMFieldRenderer.outline_void

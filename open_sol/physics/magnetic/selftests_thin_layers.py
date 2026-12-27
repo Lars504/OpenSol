@@ -192,7 +192,8 @@ def _shell_frequency(ratio):
 
 def _shell_specs():
     """One axisymmetric run per d / delta: thin_layer on the core outline (r = R), psi held on the outer ring, air
-    elsewhere, insulation x_hi, symmetry y; B_abs at a point inside and one between shell and ring."""
+    elsewhere, insulation x_hi, symmetry y; B_abs at a point inside and one between shell and ring, and its maximum
+    over the core (uniform there: the outside field across the sheet stays out of it)."""
     def spec(ratio):
         points = [GeometrySpec(name, 'point', {'x': x, 'y': 0.5 * _HEIGHT}) for name, x in _SHELL_POINTS.items()]
         return _ac_model(
@@ -203,7 +204,8 @@ def _shell_specs():
              _mirror_y()],
             [], [_band('core', 0.0, _SHELL_RADIUS), _band('ring', *_SHELL_RING), *points],
             _shell_frequency(ratio),
-            [DerivedValueSpec(f'B_{name}', 'B_abs', [], 'at', point=name) for name in _SHELL_POINTS],
+            [*(DerivedValueSpec(f'B_{name}', 'B_abs', [], 'at', point=name) for name in _SHELL_POINTS),
+             DerivedValueSpec('B_core', 'B_abs', ['core'], 'max')],
             _SHELL_ELEMENT, axisymmetric=True)
     return {f'ratio_{ratio:g}': spec(ratio) for ratio in _SHELL_RATIOS}
 
@@ -239,6 +241,8 @@ def _check_shell(results_by_name):
         thin, exact = _shell_thin_ratio(ratio), _shell_exact_ratio(ratio)
         errors[f'formula_{ratio:g}'] = _relative(measured, thin)
         errors[f'exact_{ratio:g}'] = _relative(measured, exact)
+        errors[f'formula_core_{ratio:g}'] = _relative(_derived_value(results, 'B_core'),
+                                                      _derived_value(results, 'B_inside'))
         details[f'{ratio:g}'] = {'measured': measured, 'thin_formula': thin, 'exact_shell': exact}
     tolerances = {name: _SHELL_FORMULA_TOLERANCE if name.startswith('formula') else _SHELL_EXACT_TOLERANCE
                   for name in errors}
@@ -1231,7 +1235,8 @@ THIN_LAYER_AC_CASES = (
                      'shell formula cosh(gamma d) + (gamma R / 2) sinh(gamma d) relative '
                      f'{_SHELL_FORMULA_TOLERANCE:g} (the model solved exactly up to the P2 air field), and against '
                      'the exact shell [R, R + d] (modified Bessel I0 / K0, scipy) relative '
-                     f'{_SHELL_EXACT_TOLERANCE:g} (curvature error O(d / R) = 2 %). error = the largest error over '
+                     f'{_SHELL_EXACT_TOLERANCE:g} (curvature error O(d / R) = 2 %). The maximum of B_abs over the '
+                     f'core is the inside value, relative {_SHELL_FORMULA_TOLERANCE:g}. error = the largest error over '
                      'its tolerance; tolerance 1.'),
         specs=_shell_specs, check=_check_shell),
     SelfTestCase(

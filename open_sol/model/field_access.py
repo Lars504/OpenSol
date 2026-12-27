@@ -255,20 +255,22 @@ class ElementAccess(FieldAccess):
     # ---- points on a material outline ----
     def _point_sides(self, names, elements, facets) -> list:
         """The elements around one point (as positions into `elements`, int64 arrays) per side of the outlines at which a
-        field of `names` jumps; one entry off every outline. facets: mesh.element_edges / element_faces. Empty elements
-        beside a body whose field is read are left out."""
+        field of `names` jumps, without a side that is empty for all of these fields; one entry off every outline.
+        facets: mesh.element_edges / element_faces."""
         from ..fem.outline_fields import joined_sides
-        view = self.view
-        cut, empty = np.zeros(facets[elements].shape, dtype=bool), np.zeros(len(elements), dtype=bool)
+        view, facets = self.view, facets[elements]
+        cut = np.zeros(facets.shape, dtype=bool)
+        empty = np.ones(len(elements), dtype=bool)
         for physics, field_name in {view._field_names[name] for name in names if name in view._field_names}:
             if view._physics_view(physics) is view:
                 renderer = view.renderer(physics)
                 outline = getattr(renderer, 'outline_cut', lambda component: None)(field_name)
-                cut |= False if outline is None else outline[facets[elements]]
-                void = getattr(renderer, 'outline_void', lambda component: None)(field_name)
-                empty |= False if void is None else void[elements]
-        kept = np.flatnonzero(~empty)
-        return [kept[side] for side in joined_sides(facets[elements[kept]], cut[kept])] if kept.size else []
+                if outline is not None:
+                    cut |= outline[facets]
+                    void = outline_void(renderer, field_name)
+                    empty &= False if void is None else void[elements]
+        sides = joined_sides(facets, cut)
+        return [members for members in sides if not empty[members].all()] or sides
 
     def _side_value(self, values, sides, operation, point, value) -> float:
         """The mean of larger magnitude over the sides of an outline of `values` around point object `point` (a warning
@@ -281,6 +283,12 @@ class ElementAccess(FieldAccess):
     def _member_elements(self, names):
         """Bool per element: inside one of the named domain objects (the kind's build-mask rule)."""
         raise NotImplementedError
+
+
+def outline_void(renderer, component):
+    """Bool (n_elements,) elements that hold none of this field (the renderer's outline_void), None without them."""
+    read = getattr(renderer, 'outline_void', None)
+    return None if read is None else read(component)
 
 
 def cut_plane(plane, size_z):

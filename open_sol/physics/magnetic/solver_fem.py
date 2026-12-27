@@ -3,7 +3,8 @@
 API (faces, held regions, external field, BEM exterior, sources, stranded coils, B-H tables, probes), scalars and the
 field names.
 State arrays are per element (D12: A at the centroid, B / H / w_mag element means); display fields by fem_field (A
-nodal, B / H averaged to the nodes). Saturation by exact-tangent Newton (nonlinear_method 'newton')."""
+nodal, B / H averaged to the nodes; numbers at outlines by fem.outline_fields). Saturation by exact-tangent Newton
+(nonlinear_method 'newton')."""
 import math
 from dataclasses import dataclass
 
@@ -15,8 +16,10 @@ from ...core.fv_diffusion import host_copies, write_host_copies
 from ...core.model_check import model_check_of
 from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver, quasi_static_step
+from ...fem.dofs import on_elements
 from ...fem.indicators import CHUNK_ITEMS, add_edge_terms, edge_sides, lagrange_at
 from ...fem.mesher import window_inset
+from ...fem.outline_fields import OutlineFieldsMixin
 from ...fem.renderer import FEMFieldRenderer
 from .magnet_law import MAGNET_ARRAYS, MAGNET_COERCIVITY, MAGNET_KNEE_WIDTH, MAGNET_SATURATION, magnet_law_from_arrays
 from .materials import (MAGNETIC_SCHEMA, MAGNETIZATION_SCALE_ARRAY, PERMEABILITY_ARRAYS, REMANENCE_ARRAYS,
@@ -66,10 +69,11 @@ def _host(array) -> np.ndarray:
     return np.asarray(to_host(array), dtype=np.float64)
 
 
-class TriangleMagneticBase(MirrorTotals, PhysicsSolver):
+class TriangleMagneticBase(OutlineFieldsMixin, MirrorTotals, PhysicsSolver):
     """What MagneticFEMPhysics and MagneticACFEMPhysics share on a triangle mesh: faces, node probes, element masks,
     the current-density slot, the axisymmetric ring and the mirror-plane factors (MirrorTotals); subclasses set
-    type_label, _probe_component, `system`, `fields` (J_coupled) and `_axisymmetric`."""
+    type_label, _probe_component, `system`, `fields` (J_coupled), `_axisymmetric` and the hooks of OutlineFieldsMixin
+    (_own_node_values in place of element_node_values)."""
 
     name = 'magnetic'
     coordinate_grids = ('cartesian',)
@@ -81,6 +85,27 @@ class TriangleMagneticBase(MirrorTotals, PhysicsSolver):
 
     def _label(self):
         return f"{self.type_label} '{self.name}'"
+
+    # --- one-sided reads at outlines (fem.outline_fields) ---
+    @property
+    def mesh(self):
+        return self.domain.mesh
+
+    def _empty_elements(self) -> np.ndarray:
+        """Bool (n_elements,) held elements (no field) and an infinite-element layer (its mapped fields are none of the
+        drawn points and stay out of the values beside it)."""
+        empty = self.system.held_elements()
+        return empty if self.system.infinite is None else empty | self.system.infinite.layer
+
+    def element_node_values(self, elements) -> dict:
+        """_own_node_values(window elements) -> {component: (k, n_local)}; the PML ring keeps its node values."""
+        window = self.system.window_elements[elements]
+        result = {}
+        for name, own in self._own_node_values(elements[window]).items():
+            dofs, coefficients = self.fem_field(name)
+            result[name] = np.array(coefficients[dofs.element_dofs[elements]], dtype=np.float64)
+            result[name][window] = own
+        return result
 
     # --- snapshot solutions (solver_hooks.SolutionStateSolver; the subclass adds its nodal state) ---
     def solution_state(self, materials=False) -> dict:
@@ -286,6 +311,8 @@ class MagneticFEMPhysics(TriangleMagneticBase):
     material_schema = dict(MAGNETIC_SCHEMA)
     _element_field_names = ELEMENT_FIELDS
     _rendered_materials = ('mu_dc_xx', 'mu_dc_yy')
+    outline_jumps = dict.fromkeys((*NODAL_FIELDS, 'B_abs', 'w_mag', 'mu_dc_xx', 'mu_dc_yy'),
+                                  ('mu', 'curve', 'saturation', 'remanence', 'gap'))
 
     def __init__(self, domain, axisymmetric: bool = False, discretization: str = 'quadratic', linear_solver=None,
                  nonlinear_tolerance: float = 1e-6, nonlinear_max_iterations: int = 100,
@@ -323,7 +350,8 @@ class MagneticFEMPhysics(TriangleMagneticBase):
         self.probes = []             # (FieldProbe, node)
         self._bh_curves = []         # (host bool element mask, saturation.BHCurve), later wins
         self._gaps = []              # thin_layers.ThinGap (their summed matrix is the system's surface matrix)
-        self._nodal = {}             # nodal display values of the last solve
+        self._nodal = {}             # nodal display values of the last solve (a new dict per solve)
+        self._bodies = {}            # outline_materials of the last _set_materials
         self.bem_faces = frozenset()      # window faces of the BEM exterior (set_bem_exterior)
         self._net_current_warned = False
         self._materials_dirty = True
@@ -638,13 +666,14 @@ class MagneticFEMPhysics(TriangleMagneticBase):
         nodal = {name: values.copy() for name, values in self._nodal.items()}
         caps = None if self._magnet is None else self._magnet.cap.copy()
         return {**super().solution_state(materials), 'values': self.system.values.copy(), 'nodal': nodal,
-                'magnet_caps': caps}
+                'outlines': self.outline_state(), 'magnet_caps': caps}
 
     def restore_solution(self, state) -> None:
         """Write a solution_state back (A in place; the nodal display dict is replaced per solve)."""
         super().restore_solution(state)
         write_host_into(self.system.values, state['values'])
         self._nodal = {name: values.copy() for name, values in state['nodal'].items()}
+        self.restore_outline_state(state['outlines'])
         caps = state.get('magnet_caps')
         if caps is not None:
             if self._magnet is None or caps.shape != self._magnet.cap.shape:
@@ -668,6 +697,24 @@ class MagneticFEMPhysics(TriangleMagneticBase):
         if component in self.material_schema:
             return system.element_map, _host(getattr(self.domain.materials, component))
         raise KeyError(f"{self._label()} has no field '{component}'")
+
+    def outline_materials(self) -> tuple:
+        """The zero-field reluctivity, which curve an element follows, J_s and the remanence: never nu(|B|)."""
+        return self._bodies, self._empty_elements()
+
+    def outline_edges(self) -> dict:
+        """The thin gaps: the scalar potential steps by H_n d there, so the tangential H does too."""
+        return {'gap': np.concatenate([np.zeros(0, dtype=np.int64), *(gap.edges for gap in self._gaps)])}
+
+    def outline_shown(self):
+        return self._nodal or None
+
+    def _own_node_values(self, elements) -> dict:
+        system = self.system
+        local = system.local_fields(on_elements(system.dofs, elements))
+        local[system.held_elements()[elements]] = 0.0
+        values = {name: local[..., column] for column, name in enumerate(NODAL_FIELDS)}
+        return {**values, 'B_abs': np.hypot(values['B_x'], values['B_y'])}
 
     def error_indicator(self):
         """eta^2 per element (float64 (n_elements,)) of the last solve for mesh refinement (S7.7): Kelly
@@ -714,6 +761,7 @@ class MagneticFEMPhysics(TriangleMagneticBase):
                                   else np.zeros(mu_xx.size) for name in REMANENCE_ARRAYS], axis=1)
         curves, curve_index = [], np.full(mu_xx.size, -1, dtype=np.int64)
         saturating = np.zeros(mu_xx.size, dtype=bool)
+        polarization = np.zeros(mu_xx.size)
         if SATURATION_ARRAY in names:
             polarization = _host(materials.saturation_polarization)
             saturating = window & (polarization > 0.0)
@@ -733,7 +781,11 @@ class MagneticFEMPhysics(TriangleMagneticBase):
                 magnitude, curve, np, None if scale is None else scale[elements][:, None]))
         refuse_curve_conflicts(self._label(), 'element', saturating_remanence=remanence is not None and bool(
             ((curve_index >= 0) & (remanence != 0.0).any(axis=1)).any()))
+        drawn_remanence = np.zeros((mu_xx.size, 2)) if remanence is None else remanence
         remanence = self._bind_magnets(names, window, mu_xx, mu_yy, remanence, curve_index)
+        law = curve_index + 1   # 0: linear
+        law[self._magnet_elements] = len(curves) + 1
+        self._bodies = {'mu': reluctivity, 'curve': law, 'saturation': polarization, 'remanence': drawn_remanence}
         self.system.set_materials(reluctivity, remanence, curves, curve_index, self._magnet, self._magnet_elements)
         self._materials_dirty = False
 

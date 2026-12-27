@@ -603,14 +603,14 @@ _SPEC_FIELD_HELP = {
     'DerivedValueSpec.point': "Field operations only: point object of 'at' (required: the value in the window cell "
                               "containing it) and of 'mode_volume' (integral / the value there; '' = integral / "
                               'maximum over the selection). On triangles a point on a material outline where an EM '
-                              'field jumps takes the side of larger magnitude, with a warning.',
+                              'or magnetic field jumps takes the side of larger magnitude, with a warning.',
     'DerivedValueSpec.operation': f"{' | '.join(DERIVED_OPERATIONS)}. Over fields ("
                                   f"{', '.join(FIELD_DERIVED_OPERATIONS)}): mean is area-weighted, integral = sum of "
                                   'value * cell area (per unit z length; geometry axisymmetric: ring volume 2 pi r * '
                                   'cell area), mode_volume = integral / (maximum over the selection, or the value at '
                                   'point) [m^3; 2D: m^2], at = the value in the cell containing point. On triangles '
-                                  'an EM field that jumps at a material outline (E in the plane) keeps its two '
-                                  'sides apart. The stress and strain of a solid and the B and H of magnetics are '
+                                  'a field that jumps at a material outline (E in the plane, B and H of magnetics) '
+                                  'keeps its two sides apart. The stress and strain of a solid are '
                                   'averages over both sides there: near an outline their integral, max and min are '
                                   'off. Every '
                                   'operation but at covers the unfolded structure: a selection reaching mirror faces '
