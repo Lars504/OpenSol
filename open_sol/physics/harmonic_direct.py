@@ -1,8 +1,8 @@
 """Shared model-layer estimates of the physics that factorise a complex symmetric host system through the 'linear'
 sparse_direct role and magnetic.circuit.RecycledFactor (magnetic_fields_ac, magnetic_fields_ac_3d,
-magnetic_fields_transient, electric_currents_ac): the cuDSS LDL^T memory groups, the host factor items and the
-SolveMethod of a harmonic re-solve. Each caller passes the material property names its operator follows. Imports no
-cupy and no physics package."""
+magnetic_fields_transient, electric_currents_ac): the cuDSS LDL^T memory groups, the host factor items (both also in
+their real LU form for the Jacobians of the PDE types, physics/pde) and the SolveMethod of a harmonic re-solve. Each
+caller passes the material property names its operator follows. Imports no cupy and no physics package."""
 from dataclasses import replace
 
 from ..core.memory_estimate import COMPLEX128_BYTES, FLOAT64_BYTES, solver_item, solver_items

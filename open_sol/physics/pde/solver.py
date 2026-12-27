@@ -30,6 +30,8 @@ from ...fem.renderer import FEMFieldRenderer
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_lagrange_3d
 from ...model.expressions import compile_expression
+from ...solvers.cudss_factor import CUDSS_REFUSALS
+from ...solvers.host_direct import HOST_DIRECT_REFUSALS
 from .coefficients import (AXES, COUPLED_SLOTS, MATRIX_COEFFICIENTS, TIME_COEFFICIENTS, VARIABLE_NAMES,
                            compile_coefficients, evaluate, evaluate_with_derivatives, gradient_names, is_zero,
                            solution_names, time_derivative_names)
@@ -38,6 +40,7 @@ from .renderer import RENDERER_NAME, pde_field_infos
 TIME_MODES = ('stationary', 'transient')
 TIME_SCHEMES = ('bdf2', 'bdf1')
 NONLINEAR_METHODS = ('newton', 'picard')
+_FACTOR_REFUSALS = CUDSS_REFUSALS + HOST_DIRECT_REFUSALS
 _ZERO_PIVOT_TEXT = ('the system is singular: some region has neither a Dirichlet boundary, a flux boundary with q > '
                     '0 nor an absorption a > 0 (the solution is not unique), or a coefficient vanishes there')
 
@@ -708,6 +711,27 @@ class CoefficientFormPDEPhysics(PhysicsSolver):
         return (self._geometry_revision, self._mesh_velocity_revision, tuple(rate_factors[0]), tuple(rate_factors[1]),
                 self.time if self._matrix_time else None, self._coupled_revision if self._matrix_coupled else None)
 
+    def _factorize_jacobian(self, data, previous):
+        """Factor of the free block of the pattern data, given as values on the pattern's own index arrays: the same
+        objects at every iteration, so cuDSS and MUMPS / PARDISO refresh `previous` on its plan without comparing
+        indices; their accuracy check runs in the first solve (a zero right-hand side leaves it pending)."""
+        pattern = self.space.pattern
+        return self.linear_solver.factorize_values(data[pattern.reduced_take], pattern.reduced_indptr,
+                                                   pattern.reduced_indices, real=True, previous=previous)
+
+    def _factorisation_error(self, error) -> RuntimeError:
+        return RuntimeError(f'{self.label}: factorisation failed ({error}); {_ZERO_PIVOT_TEXT}')
+
+    def _factorize(self, data, key) -> None:
+        """Replace the kept factor by that of the Jacobian values `data` (key: the _jacobian_key it stands for)."""
+        previous, self._factor = self._factor, None
+        try:
+            self._factor = self._factorize_jacobian(data, previous)
+        except RuntimeError as error:
+            raise self._factorisation_error(error) from error
+        self.counters['factorizations'] += 1
+        self._jacobian_key_value = key
+
     def _newton(self, t, rate_function) -> int:
         """Solve R(u) = 0 on the free unknowns from the current values (Dirichlet values set): Newton / Picard
         iterations, one for a linear problem; rate_function(values) -> (rates or None, rate_factors). Returns the
@@ -721,15 +745,21 @@ class CoefficientFormPDEPhysics(PhysicsSolver):
             residual, data = self._assemble(self.values, t, rates, factors, jacobian=not reuse,
                                             derivatives=derivatives)
             if not reuse:
-                matrix = self.space.pattern.reduced(data)
-                previous, self._factor = self._factor, None
-                try:
-                    self._factor = self.linear_solver.factorize_host(matrix, real=True, previous=previous)
-                except RuntimeError as error:
-                    raise RuntimeError(f'{self.label}: factorisation failed ({error}); {_ZERO_PIVOT_TEXT}') from error
-                self.counters['factorizations'] += 1
-                self._jacobian_key_value = key
-            delta = -np.asarray(self._factor.solve_host(residual[free]), dtype=np.float64).reshape(-1)
+                self._factorize(data, key)
+            rhs = residual[free]
+            try:
+                solution = self._factor.solve_host(rhs)
+            except _FACTOR_REFUSALS as error:   # the check deferred to this solve (the factor is released)
+                self._factor = None
+                if not self.linear_solver.fall_back(error, rhs.size):
+                    if isinstance(error, RuntimeError):
+                        raise self._factorisation_error(error) from error
+                    raise
+                if data is None:   # a kept factor whose solves had a zero right-hand side until now
+                    _, data = self._assemble(self.values, t, rates, factors, jacobian=True, derivatives=derivatives)
+                self._factorize(data, key)
+                solution = self._factor.solve_host(rhs)
+            delta = -np.asarray(solution, dtype=np.float64).reshape(-1)
             self.counters['linear_solves'] += 1
             self.counters['newton_iterations'] += 1
             if not np.isfinite(delta).all():

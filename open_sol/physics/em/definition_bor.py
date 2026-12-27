@@ -854,7 +854,9 @@ def _solver_issues(vctx, physics_spec, path):
     eigen = eigen_solved(vctx.spec, physics_spec.name)
     eigen_on_device = eigen and eigen_factorization(solvers) in CUDSS_FACTORIZATIONS
     shifted = solvers.get('shifted')
-    if eigen_on_device and shifted is not None and shifted.solver_type.name == 'line_block':
+    # a cuDSS factorization Automatic resolved (node None) is no choice of the user's to call unused
+    if (eigen_on_device and solvers['eigen'].node is not None and shifted is not None
+            and shifted.solver_type.name == 'line_block'):
         issues.append(Issue('warning', path, f"the eigen factorization '{eigen_factorization(solvers)}' is unused: the "
                                              "line_block 'shifted' node factorises the shift-invert operators (cuDSS "
                                              'only for an order the line block rejects)'))
@@ -1141,7 +1143,8 @@ EM_FDFD_BOR = PhysicsType(
     # shifted: the factors of the order family A(m) (driven systems, shift-invert operators); Automatic sparse_direct =
     # no device factors (host SuperLU of the linear / eigen roles), line_block = batched device factors
     # eigen mixed factorizations (cuDSS, MUMPS, PARDISO): the Rayleigh-polished complex64 LDL^T (Yee and triangle
-    # operators are complex symmetric)
+    # operators are complex symmetric); auto_factorizations={TENSOR_MESH: 'cudss', TRIANGLE_MESH: 'cudss'} would be safe
+    # (solvers sub file "'auto' -> cuDSS"), off until profiler_solver_em_fdfd_eigen --kernels shows the gain
     solver_roles={'linear': CUDSS_LINEAR_ROLE,
                   'eigen': eigen_role((EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES), mixed_factorization=True),
                   'shifted': SolverRole('complex_symmetric', 'sparse_direct', precisions=('mixed', 'double'))},

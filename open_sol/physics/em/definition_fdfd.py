@@ -998,6 +998,8 @@ def _fdfd_physics_type(polarization):
         validate=_make_validate_physics(slot_arrays),
         memory_estimate=fdfd_memory_estimate(polarization),
         time_estimate=partial(_fdfd_time_estimate, polarization=polarization),
+        # eigen: auto_factorizations={TENSOR_MESH: 'cudss', TRIANGLE_MESH: 'cudss'} would be safe (solvers sub file
+        # "'auto' -> cuDSS"), off until profiler_solver_em_fdfd_eigen --kernels shows the gain
         solver_roles={'linear': FDFD_LINEAR_ROLE,
                       'eigen': eigen_role((EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES), mixed_factorization=True)},
         subpixel_smoothing=True,

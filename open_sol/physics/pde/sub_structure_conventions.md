@@ -24,6 +24,14 @@ types (equation-based modelling): the equation, features and studies are in the 
 - Linear problems (no coefficient, g or q names a solution name) take one Newton step and keep their factor while
   `_jacobian_key` repeats (geometry revision, rate factors, t / coupled revision only when a MATRIX_COEFFICIENTS
   expression or q reads them). A new input of the Jacobian joins the key, or a stale factor is reused silently.
+- `_factorize_jacobian` hands the Jacobian to `SparseDirectSolver.factorize_values` on the pattern's `reduced_indptr`
+  / `reduced_indices`: a kept factor is matched by the identity of these arrays, so never pass copies of them. The
+  accuracy check of cuDSS / MUMPS / PARDISO is deferred to the first solve: every solve on `self._factor` goes through
+  `_newton`'s handler (fall_back, else the zero-pivot text), also one on a kept factor (a zero right-hand side leaves
+  the check pending). `_initial_acceleration` and the eigen solves factorise once by `factorize_host`.
+- 'auto' stays host SuperLU on the gpu backend (`PDE_LINEAR_ROLE` has no auto_back_ends: cuDSS against SuperLU is
+  unmeasured on these operators). Before `weak_form_pde` may take it, that type needs a role of its own without it:
+  a weak constraint refuses a cuDSS back end by its resolved value, also one Automatic chose.
 - Coefficient derivatives are forward differences per referenced solution name (`coefficients.FD_RELATIVE_STEP`,
   scale = the variable's RMS, gradients over the window size): a coefficient with a kink (abs, where) at the
   solution may stall Newton; Picard avoids the differences.

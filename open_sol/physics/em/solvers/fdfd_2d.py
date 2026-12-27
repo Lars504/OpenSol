@@ -352,7 +352,7 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
     def solve_eigenfrequencies(self, n_resonances):
         """eigenfrequency study hook: up to n_resonances resonances nearest the wavelength setting (shift-invert on the
         system assembled there, eigenfrequency.solve_resonances; a line_block linear solver's factor of that system,
-        else the eigen role's own factor; host SuperLU after a line-block rejection) -> EigenSolve, kept as
+        else the eigen role's own factor, also after a line-block rejection) -> EigenSolve, kept as
         eigen_solve; with a loss budget requested (request_loss_budget) also loss_budgets; with mode fields requested
         (request_mode_fields) also mode_window and mode_fields."""
         self.eigen_solve = None
@@ -408,7 +408,8 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
                                                 warnings=size_warnings)
         except RejectedLineBlockSolve as exc:
             self.n_line_block_fallbacks += 1
-            self.runtime_warnings.append(f'{exc}; shift-invert by host SuperLU instead')
+            own = getattr(self.eigen_solver, 'factorization', 'superlu')
+            self.runtime_warnings.append(f"{exc}; shift-invert on the eigen solver's own factor ({own}) instead")
             self._drop_line_factor()
             self._line_factor = _REJECTED
             self.eigen_solve = solve_resonances(*arguments, **options, warnings=self._eigen_size_warnings())
