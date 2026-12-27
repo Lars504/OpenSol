@@ -310,6 +310,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self.host_solver = SparseDirectSolver(backend=domain.backend.name) if host_solver is None else host_solver
         self._factor = RecycledFactor(self.host_solver)
         self._fixed_factor = RecycledFactor(self.host_solver, real=True)   # K0 of the condensed band
+        self._newton_device = None   # transient_device.TransientDeviceNewton while the Newton loop runs on the device
+        self._device_newton_allowed = True   # False: always the host evaluation (self-test and profiler reference run)
         self.circuit = None
         self.finalize_warnings = []
         self.prepare(domain)
@@ -357,6 +359,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self.n_steps = 0
         self._newton_iterations = 0
         self._line_search_steps = 0
+        self._device_newton_iterations = 0   # the Newton iterations of transient_device among them (work counter)
         self._linear_dirty = True
         self._operator_key = None    # (c0 / dt, theta) of the kept operator
         self._fem_operator = None    # (c0 / dt, K + c0 / dt M of the FEM elements) of the last assembly
@@ -592,6 +595,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
 
     @property
     def host_factor_bytes(self):
+        if self._newton_device is not None:
+            return self._newton_device.host_factor_bytes
         return (self._factor if self._condensed is None else self._fixed_factor).factor_bytes
 
     def steady_state_stop(self):
@@ -646,7 +651,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
 
     def work_counters(self) -> dict:
         counters = {'solves': self.n_steps, 'newton_iterations': self._newton_iterations,
-                    'line_search_steps': self._line_search_steps}
+                    'line_search_steps': self._line_search_steps,
+                    'device_newton_iterations': self._device_newton_iterations}
         if self.band is not None and self.band.dynamic:
             counters['motion_iterations'] = self.band.motion_iterations
         if self.band is not None:
@@ -664,6 +670,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         from .periodic_fem import PeriodicSteadyState   # lazy: only the periodic study needs it
         self.reset_records()
         self._build_linear()
+        self._drop_device_newton()   # the harmonic balance evaluates and factorises on its own
         self._periodic = PeriodicSteadyState(self, **options)
         try:
             return self._periodic.solve()
@@ -680,7 +687,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
     def solve_summary(self):
         if self._periodic is not None and self._periodic.results is not None:
             return f'{self.host_solver.back_end} P1 triangles: {self._periodic.summary()}'
-        if self._matrix_free is None and self._condensed is None:
+        if self._matrix_free is None and self._condensed is None and self._newton_device is None:
             return None
         solver = self.host_solver
         geometry = 'axisymmetric' if self.axisymmetric else 'planar'
@@ -1058,7 +1065,10 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         return ports
 
     def circuit_solve(self, rhs) -> np.ndarray:
-        """Solution of the current operator (the condensed band at its set angle, else the factor matrix)."""
+        """Solution of the current operator (the device Newton loop's, the condensed band at its set angle, else the
+        factor matrix)."""
+        if self._newton_device is not None:
+            return self._newton_device.solve_host(rhs)
         if self._condensed is not None:
             return self._condensed.solve(rhs)
         return self._factor.solve(self._matrix_free, rhs, self._operator_revision)
@@ -1326,6 +1336,11 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._forget_turning()
         self._remanent_load = (0.0 if self._nonlinear or self._linear_remanence is None
                                else -self._constitutive(np.zeros(self.dofs.n_dofs)).force)
+        if self._newton_device is not None:   # an unchanged structure keeps its device patterns and factor plan
+            if self._uses_device_newton() and self._newton_device.matches():
+                self._newton_device.load_materials()
+            else:
+                self._drop_device_newton()
         self._linear_dirty = False
 
     def _forget_turning(self) -> None:
@@ -1849,6 +1864,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             theta = None if band is None else band.angle(time)
             speed = None if band is None else band.omega
             values, border, evaluation = self._solve_field(time, dt, scale, history, load, theta, guess)
+        if not isinstance(evaluation, _Evaluation):   # transient_device.DeviceState: only the accepted one comes down
+            evaluation = evaluation.published()
         if evaluation.trial is not None:
             self._ja.accept(evaluation.trial)
         if self.circuit is not None:
@@ -1941,16 +1958,38 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         values = self._nodal_values(solution, guess)
         return values, np.real(solution[self._n_unknowns:]), self._constitutive(values)
 
+    def _uses_device_newton(self) -> bool:
+        """The one predicate of the device Newton loop (transient_device.TransientDeviceNewton): a nonlinear model
+        without superconductors (their J(E) terms are host only) on the gpu backend whose 'linear' factor is cuDSS.
+        Read per field solve: an 'auto' back end that fell back to SuperLU takes the host route from then on."""
+        return (self._device_newton_allowed and self._nonlinear and self._sc is None
+                and self.domain.backend.name == 'gpu' and self.host_solver.backend == 'gpu'
+                and self.host_solver.back_end in CUDSS_BACK_ENDS)
+
+    def _drop_device_newton(self) -> None:
+        """Free the device Newton data and its factor (another route or structure takes over)."""
+        if self._newton_device is not None:
+            self._newton_device.release()
+            self._newton_device = None
+
     def _solve_field(self, time, dt, scale, history, load, theta, guess) -> tuple:
         """(nodal A, border w of the current-driven conductors, _Evaluation at A) of the step to `time` with the band
         at rotor angle theta: Newton from `guess` (held values set) on the tangent of the nonlinear elements, a full
         step when it lowers the residual norm enough, else halved (RESIDUAL_DECREASE, down to MIN_STEP: then
         RuntimeError); converged when a full step changes A by <= the tolerance relative to |A|, or when the iterate's
-        residual is at its rounding floor (_residual_norm). A linear model: one solve."""
+        residual is at its rounding floor (_residual_norm). A linear model: one solve. On the device route
+        (_uses_device_newton) transient_device runs this loop and the evaluation is its DeviceState."""
         if not self._nonlinear:
             rhs = self._linear_load(time, dt, scale, history, load, guess)
             self._set_linear_operator(scale, theta)
             return self._linear_state(self._operator_solution(rhs, time, dt), guess)
+        if self._uses_device_newton():
+            if self._newton_device is None:
+                from .transient_device import TransientDeviceNewton   # lazy: it imports this module
+                self._factor.drop()   # the device loop keeps its own real factor
+                self._newton_device = TransientDeviceNewton(self)
+            return self._newton_device.solve_field(time, dt, scale, history, load, theta, guess)
+        self._drop_device_newton()
         values = guess.copy()
         border = np.zeros(len(self._bordered))
         free = self._free
@@ -1998,13 +2037,18 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                 trial_border = border + step * (proposal_border - border)
                 candidate = self._constitutive(trial_values)
             if trial_norm > current_norm + floor:
-                raise RuntimeError(f'{self._label()}: the residual line search of the step to t = {time:.6g} s found '
-                                   f'no decrease down to step {MIN_STEP:g} (residual norm {current_norm:.3g} -> '
-                                   f'{trial_norm:.3g}); use a smaller time_step')
+                raise RuntimeError(self._no_decrease_text(time, current_norm, trial_norm))
             values, border, evaluation = trial_values, trial_border, candidate
-        raise RuntimeError(f'{self._label()}: the Newton loop of the step to t = {time:.6g} s did not converge in '
-                           f'{self.max_iterations} iterations (last relative change {change:.3g}); use a smaller '
-                           'time_step or raise nonlinear_max_iterations')
+        raise RuntimeError(self._not_converged_text(time, change))
+
+    def _no_decrease_text(self, time, current_norm, trial_norm) -> str:
+        return (f'{self._label()}: the residual line search of the step to t = {time:.6g} s found no decrease down to '
+                f'step {MIN_STEP:g} (residual norm {current_norm:.3g} -> {trial_norm:.3g}); use a smaller time_step')
+
+    def _not_converged_text(self, time, change) -> str:
+        return (f'{self._label()}: the Newton loop of the step to t = {time:.6g} s did not converge in '
+                f'{self.max_iterations} iterations (last relative change {change:.3g}); use a smaller time_step or '
+                'raise nonlinear_max_iterations')
 
     def _solve_motion(self, time, dt, scale, history, load, guess) -> tuple:
         """(A, border, _Evaluation, theta_n+1) of a dynamic rotor's step: the field (implicit in A, every electrical
