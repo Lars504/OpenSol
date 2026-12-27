@@ -6,6 +6,7 @@ body surfaces and the display: its window is no boundary. Array module of the Do
 and field on the device)."""
 import math
 import time
+import warnings
 
 import numpy as np
 
@@ -19,10 +20,13 @@ from ...fem.reduced_outputs import field_policy, wants_fields
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...solvers.dense_lu import DenseLUSolver
 from .bem3d import KINDS, boundary_solution, boundary_system, far_field, field_values, panels_from_surface
+from .bem3d_field import element_field
 from .solver_bem import FIELD_INFOS, STATE_NAMES
 from .surface3d import surface_triangles
 
 PLANES = ('xy', 'xz', 'yz')   # far_field planes: angle from +x toward +y, from +z toward +x, from +z toward +y
+_FIELD_SAMPLES = 32       # element centroids at which a float32 element field is held against float64
+_FIELD_TOLERANCE = 1e-5   # largest difference there, of the field's peak (bem3d_field header: ~1e-6 expected)
 
 
 def plane_directions(plane, n_angles) -> tuple:
@@ -85,6 +89,7 @@ class PressureAcousticsBEMPhysics3D(PhysicsSolver):
     material_schema = {}
     coordinate_grids = ('cartesian',)
     grid_kind = TETRAHEDRON_MESH
+    _double_field = False   # True: the element field in float64 on the gpu too (the profiler's comparison)
 
     def __init__(self, domain, *, density, sound_speed, panel_refinement=1, burton_miller=True, field_output=True,
                  linear_solver=None):
@@ -132,6 +137,8 @@ class PressureAcousticsBEMPhysics3D(PhysicsSolver):
         self._unpublished = None     # (frequency, omega, boundary p, q) of a fields-free solve
         self.n_frequency_solves = 0
         self.n_field_evaluations = 0   # element fields shown (_show)
+        self.n_field_double_fallbacks = 0   # element fields whose float32 values failed the float64 sample
+        self.field_sample_error = 0.0       # largest accepted sample difference, of the peak
         self.min_panels_per_wavelength = math.inf
         self.assembly_seconds = 0.0  # boundary matrices, wall time (the dense solves: linear_solver.work_counters)
         self.field_seconds = 0.0     # field evaluation wall time (probes, far fields and elements)
@@ -178,6 +185,9 @@ class PressureAcousticsBEMPhysics3D(PhysicsSolver):
                     'panels': 0 if self.panels is None else self.panels.count,
                     'min_panels_per_wavelength': self.min_panels_per_wavelength,
                     'assembly_seconds': self.assembly_seconds, 'field_seconds': self.field_seconds}
+        if self.xp is not np:
+            counters.update({'field_double_fallbacks': self.n_field_double_fallbacks,
+                             'field_sample_error': self.field_sample_error})
         if self._private_solver:
             counters.update(self.linear_solver.work_counters())
         return counters
@@ -337,6 +347,26 @@ class PressureAcousticsBEMPhysics3D(PhysicsSolver):
             record.reference_point = self.panels.reference_point
         self.field_seconds += time.perf_counter() - started
 
+    def _element_values(self, k, points, pressure, flux) -> np.ndarray:
+        """Host complex (m,) scattered pressure at the element centroids `points`. On the gpu in float32
+        (bem3d_field.element_field), held against float64 at _FIELD_SAMPLES of them; beyond _FIELD_TOLERANCE of the
+        peak: RuntimeWarning, counter field_double_fallbacks and field_values, as on the cpu backend."""
+        if self.xp is np or self._double_field or not len(points):
+            return to_host(field_values(self.xp, self.panels, k, points, pressure, flux))
+        values = to_host(element_field(self.xp, self.panels, k, points, pressure, flux))
+        sample = np.unique(np.linspace(0, len(points) - 1, _FIELD_SAMPLES).astype(np.int64))
+        exact = to_host(field_values(self.xp, self.panels, k, points[sample], pressure, flux))
+        peak = float(np.abs(values).max())
+        difference = float(np.abs(values[sample] - exact).max())
+        if math.isfinite(peak) and difference <= _FIELD_TOLERANCE * peak:
+            self.field_sample_error = max(self.field_sample_error, difference / peak if peak > 0.0 else 0.0)
+            return values
+        self.n_field_double_fallbacks += 1
+        warnings.warn(f'{self._label()}: the float32 element field differs from float64 by {difference:.3g} Pa at '
+                      f'{sample.size} sampled centroids (peak {peak:.3g} Pa, tolerance {_FIELD_TOLERANCE:g} of it): '
+                      'evaluated in float64', RuntimeWarning, stacklevel=2)
+        return to_host(field_values(self.xp, self.panels, k, points, pressure, flux))
+
     def _show(self, frequency, omega, pressure, flux) -> None:
         """Total and scattered pressure at the centroids of the fluid elements (0 inside the bodies) -> state fields."""
         started = time.perf_counter()
@@ -345,7 +375,7 @@ class PressureAcousticsBEMPhysics3D(PhysicsSolver):
         k = omega / self.sound_speed
         scattered = np.zeros(self.mesh.n_elements, dtype=np.complex128)
         incident = np.zeros(self.mesh.n_elements, dtype=np.complex128)
-        scattered[fluid] = to_host(field_values(self.xp, self.panels, k, centroids, pressure, flux))
+        scattered[fluid] = self._element_values(k, centroids, pressure, flux)
         incident[fluid] = to_host(self._incident(centroids, None, omega)[0])
         self._scattered, self._total = scattered, scattered + incident
         self._omega, self.last_frequency = omega, frequency

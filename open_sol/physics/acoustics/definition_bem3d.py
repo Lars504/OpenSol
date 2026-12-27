@@ -14,11 +14,13 @@ from ...core.memory_estimate import (COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BY
 from ...core.solve_method import MethodStep, SolveMethod
 from ...model.definition_helpers import (frequency_sweep_counts, linear_solver_mixed, numpy_calls,
                                          validate_points_inside)
-from ...model.schema import FREQUENCY_RESPONSE_STUDY, FeatureType, Issue, Param, PhysicsType, SolverRole, feature_path
+from ...model.schema import (FREQUENCY_RESPONSE_STUDY, FeatureType, Issue, Param, PhysicsType, SolverRole,
+                             feature_path, solver_backend)
 from ...solvers.dense_lu import SINGLE_ROOM_FACTOR
 from ...solvers.solve_steps import dense_lu_solve_steps
 from ...solvers.sparse_direct import scipy_available
 from .bem3d import CHUNK_VALUES, DUFFY_POINTS, NEAR_FACTOR, NEAR_LEVEL
+from .bem3d_field import NEAR_CAPACITY_PER_PANEL, NEAR_PAIRS, PANEL_COLUMNS
 from .solver_bem import FIELD_INFOS, STATE_NAMES
 from .solver_bem3d import PLANES
 
@@ -35,12 +37,19 @@ _DRIVE_FEATURES = ('incident_plane_wave', 'point_source', 'vibrating_body', 'sou
 _FAR_POINTS = 6
 _KERNEL_FLOPS = 120.0
 _KERNEL_BYTES = 64.0
+_FIELD_FLOPS = 55.0             # float32 flops of one far point of bem3d_field's kernel, its share of the pair included
+_FIELD_BYTES = 0.5              # bytes it reads: the rule point, shared by the 32 threads (points) of a warp
 _CHUNK_ARRAYS = 8
 _NEAR_PER_PANEL = math.pi * NEAR_FACTOR ** 2 / 0.43
 _NEAR_POINTS = 4 ** NEAR_LEVEL * _FAR_POINTS
 _LAPLACE_FLOPS, _LAPLACE_ARRAYS = 300.0, 60
 _SELF_POINTS = 3 * DUFFY_POINTS ** 2
 _FACE_AREA = math.sqrt(3.0) / 4.0   # x h^2: an equilateral face of edge h
+# fluid elements (volume ~0.118 h^3) in the half ball of radius NEAR_FACTOR h on a panel of edge h = the element size
+_NEAR_ELEMENTS = 2.0 * math.pi / 3.0 * NEAR_FACTOR ** 3 / 0.118
+# solve-flow text of the gpu element field
+_FIELD_PRECISION_TEXT = (' The many far panels of an element are summed in single precision (relative error about '
+                         '1e-6), the panels close to it in double precision; a few elements are checked in double.')
 # run-time item labels (the solve method names them)
 _ASSEMBLY_ITEM = 'boundary matrix (kernel sums)'
 _FIELD_ITEM = 'field at the element centroids'
@@ -81,7 +90,8 @@ _SETTINGS = (
           tip='Keep on: removes the false resonances of the plain formulation.'),
     Param('field_output', 'bool', True, label='Field on the mesh',
           help='Evaluate the pressure at every fluid element centroid for display (elements x panels kernel sums per '
-               'shown frequency); off: probes and far fields only.',
+               'shown frequency; on the gpu in single precision, about 1e-6 of the peak, held against double at a few '
+               'elements); off: probes and far fields only.',
           tip='Compute the pressure map on the mesh elements.'),
 )
 
@@ -243,7 +253,7 @@ def _panel_count(settings_values, mesh, context) -> float:
     return 4.0 ** settings_values['panel_refinement'] * area / (_FACE_AREA * spacing * spacing)
 
 
-def _solve_method(panels, precision, labels, field_output) -> SolveMethod:
+def _solve_method(panels, precision, labels, field_output, on_gpu) -> SolveMethod:
     """The solve steps of one frequency (panels: the bounded count) over the memory `labels` of _memory_estimate."""
     assemble = MethodStep(
         'assemble', 'Build the full matrix at each frequency',
@@ -258,17 +268,38 @@ def _solve_method(panels, precision, labels, field_output) -> SolveMethod:
         'fields', 'Evaluate the field around the bodies',
         'The sound at the probes and far away' + (', and at every mesh element of a shown frequency,' if field_output
                                                   else '') + ' is the sum of the waves of all panels: no further '
-        'equation is solved.', work=(_FIELD_ITEM,) if field_output else (), equation=_REPRESENTATION,
+        'equation is solved.' + (_FIELD_PRECISION_TEXT if field_output and on_gpu else ''),
+        creates=labels['fields'], work=(_FIELD_ITEM,) if field_output else (), equation=_REPRESENTATION,
         symbols=_REPRESENTATION_SYMBOLS)
     return SolveMethod((assemble, factorise, solve, fields),
                        set_up='The build cuts the surfaces of the bodies into flat panels, one pressure value each.',
                        equation=_HELMHOLTZ_EXTERIOR, symbols=_HELMHOLTZ_EXTERIOR_SYMBOLS)
 
 
+def _near_field_pairs(settings_values, mesh, panels) -> float:
+    """(element centroid, panel) pairs of an element field that take the near integration (uncalibrated)."""
+    per_panel = _NEAR_ELEMENTS / 8.0 ** settings_values['panel_refinement']   # the panel edge halves per level
+    return panels * min(per_panel, float(mesh.n_elements))
+
+
+def _field_items(settings_values, mesh, on_gpu, panels, chunk) -> tuple:
+    """((label, bytes), ...) of an element field evaluation: on the gpu bem3d_field's float32 inputs, near list and
+    near batch, on the cpu the kernel chunk of field_values."""
+    points = 'element field points and values', int(mesh.n_elements) * (6 * FLOAT64_BYTES + 6 * FLOAT32_BYTES)
+    if not on_gpu:
+        return points, ('element field chunk temporaries', chunk)
+    near = _near_field_pairs(settings_values, mesh, panels)
+    inputs = panels * (PANEL_COLUMNS + 4 * _FAR_POINTS) * FLOAT32_BYTES
+    listed = 2 * FLOAT32_BYTES * max(NEAR_CAPACITY_PER_PANEL * panels, near)
+    return points, ('element field panels and near-pair list', int(inputs + listed)), (
+        'element field near-pair batch', int(_LAPLACE_ARRAYS * FLOAT64_BYTES * min(near, NEAR_PAIRS)))
+
+
 def _memory_estimate(settings_values, mesh, context):
     """Per-element state; per frequency solve the one dense complex matrix with the Duffy self points and the chunk
     temporaries of the kernel sums, then the matrix with its LU: in place (double), or beside it in complex64 when that
-    fits (mixed: solvers.dense_lu, 16 -> 24 n^2 bytes) (run backend, bounded panel count, uncalibrated)."""
+    fits (mixed: solvers.dense_lu, 16 -> 24 n^2 bytes), and the element field arrays of a shown frequency (run backend,
+    bounded panel count, uncalibrated)."""
     if mesh.kind not in _GRIDS:
         return MemoryEstimate()
     panels = _panel_count(settings_values, mesh, context)
@@ -278,27 +309,32 @@ def _memory_estimate(settings_values, mesh, context):
                 + _LAPLACE_ARRAYS * FLOAT64_BYTES * min(pairs, pairs / max(panels, 1.0) * _NEAR_PER_PANEL))
     duffy = int(panels * _SELF_POINTS * (4 * FLOAT64_BYTES + 2 * COMPLEX128_BYTES))
     mixed = linear_solver_mixed(context)
+    on_gpu = solver_backend(context.spec) == 'gpu'
     factor = solver_item('linear', 'dense matrix and its complex64 LU (without room for it: LU in place)' if mixed
                          else 'dense matrix, its LU in place')
     assembly = (('dense boundary matrix (bounded panels)', dense), ('self-panel Duffy points', duffy),
                 ('kernel chunk temporaries', chunk))
+    field = _field_items(settings_values, mesh, on_gpu, panels, chunk) if settings_values['field_output'] else ()
     room_sized = ()
     if mixed and dense:   # units of the complex64 factor: 2 = the matrix alone, 3 with the factor (its room rule)
         room_sized = (RoomSized(factor, dense // 2, 3, 3.0 / (2.0 + SINGLE_ROOM_FACTOR)),)
     method = _solve_method(panels, 'mixed' if mixed else 'double',
-                           {'assemble': tuple(label for label, _ in assembly), 'factor': (factor,)},
-                           settings_values['field_output'])
+                           {'assemble': tuple(label for label, _ in assembly), 'factor': (factor,),
+                            'fields': tuple(label for label, _ in field)},
+                           settings_values['field_output'], on_gpu)
     return MemoryEstimate.from_items(
         ((f'element state ({len(STATE_NAMES)} x float32)', len(STATE_NAMES) * FLOAT32_BYTES * int(mesh.n_elements)),),
         transient_items=[*(('boundary matrix', label, size) for label, size in assembly),
-                         ('dense solve', factor, dense)],
+                         ('dense solve', factor, dense),
+                         *(('element field', label, size) for label, size in field)],
         room_sized=room_sized, methods=(method,))
 
 
 def _time_estimate(settings_values, mesh, context):
     """Per frequency the far kernel sums (panels^2 x 6 points) and the near pairs (analytic Laplace parts and composite
     remainders), the 'linear' role's dense solve on the run backend, and per shown frequency the field at the fluid
-    element centroids (elements x panels x 6) (bounded panel count, uncalibrated)."""
+    element centroids (elements x panels x 6, in float32 on the gpu, and its near pairs) (bounded panel count,
+    uncalibrated)."""
     if mesh.kind not in _GRIDS:
         return te.TimeEstimate(not_estimated=('pressure_acoustics_bem_3d on a rectangular-cell or triangle mesh',))
     sweep = frequency_sweep_counts(context)
@@ -319,14 +355,17 @@ def _time_estimate(settings_values, mesh, context):
                                 factorizations=sweep['solves'], factorizations_kind=sweep['solves_kind'])
     if settings_values['field_output']:
         field_pairs = float(mesh.n_elements) * panels * _FAR_POINTS
+        near = _near_field_pairs(settings_values, mesh, panels)
+        far = (te.Elementwise(_FIELD_BYTES * field_pairs, COMPLEX128_BYTES * float(mesh.n_elements),
+                              flops=_FIELD_FLOPS * field_pairs, flop_bytes=4) if context.backend == 'gpu'
+               else te.Elementwise(_KERNEL_BYTES * field_pairs, COMPLEX128_BYTES * float(mesh.n_elements), numba=True))
+        near_flops = (_LAPLACE_FLOPS + _KERNEL_FLOPS * _NEAR_POINTS) * near
+        near_bytes = _LAPLACE_ARRAYS * FLOAT64_BYTES * near
         items.append(te.TimeItem(_FIELD_ITEM, 'solve', sweep['field_points'], 'bounded',
-                                 (te.Elementwise(_KERNEL_BYTES * field_pairs,
-                                                 COMPLEX128_BYTES * float(mesh.n_elements), numba=True,
-                                                 flops=_KERNEL_FLOPS * field_pairs, flop_bytes=8),
-                                  numpy_calls(60)),
+                                 (far, te.Elementwise(near_bytes + _KERNEL_BYTES * _NEAR_POINTS * near, near_bytes,
+                                                      flops=near_flops, flop_bytes=8), numpy_calls(60)),
                                  counter=counter('field_evaluations'), seconds_counter=counter('field_seconds')))
-    return te.combine((te.TimeEstimate(tuple(items), not_estimated=(
-        'pressure_acoustics_bem_3d near pairs of the element field',)), solve))
+    return te.combine((te.TimeEstimate(tuple(items)), solve))
 
 
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
@@ -412,7 +451,8 @@ PRESSURE_ACOUSTICS_BEM_3D = PhysicsType(
                 'frequency on the run backend (role linear, solver dense_lu: precision double, or mixed on opt-in); '
                 'incident plane waves and point sources; the field at '
                 'probe points (the exact boundary representation), the far-field directivity in a plane and the '
-                'field at the fluid element centroids for display. The fluid is homogeneous (settings density, '
+                'field at the fluid element centroids for display (float32 far panels on the gpu, checked against '
+                'float64). The fluid is homogeneous (settings density, '
                 'sound_speed) and unbounded: the window and its outer faces are no boundary, bodies must be closed '
                 'inside it. Not here: axisymmetric (r, z) boundary elements (ring kernels with elliptic integrals '
                 'per azimuthal order: refused, solve the full 3D body), a fast multipole or H-matrix (dense only: '

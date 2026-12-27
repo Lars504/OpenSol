@@ -170,6 +170,47 @@ def _check_kernels(_):
     return checks.result(**details)
 
 
+# ---- float32 element field against float64 on the curved ball ----
+_FIELD_KA = (1.0, 5.0)
+_FIELD_SHELLS = {'near': (1.02, 3.0), 'far': (1500.0, 2000.0)}   # x the radius: the far shell reaches k r = 1e4 rad
+_FIELD_POINTS = 150           # random points per shell
+_FIELD_ERROR = 1e-5           # of the peak in the shell (solver_bem3d._FIELD_TOLERANCE)
+
+
+def _check_element_field(_):
+    """bem3d_field.element_field (numpy twin, and the gpu kernel when usable) against bem3d.field_values, also with a
+    near list that must grow and several launches."""
+    from unittest import mock
+
+    from ...core.backend import cp, gpu_available, to_host
+    from . import bem3d_field
+    from .bem3d import field_values
+    checks = SubChecks()
+    panels = _ball_panels(_ball_surface(), 'hard')
+    rng = np.random.default_rng(20261227)
+    small = {'NEAR_CAPACITY_PER_PANEL': 0, 'LAUNCH_PAIRS': 40 * panels.count}
+    backends = {'cpu': np, **({'gpu': cp} if gpu_available() else {})}
+    for shell, (inner, outer) in _FIELD_SHELLS.items():
+        direction = rng.standard_normal((_FIELD_POINTS, 3))
+        direction /= np.linalg.norm(direction, axis=1)[:, None]
+        points = _RADIUS * rng.uniform(inner, outer, _FIELD_POINTS)[:, None] * direction
+        for ka in _FIELD_KA:
+            k = ka / _RADIUS
+            pressure = np.exp(-1j * k * panels.centroid[:, 2])
+            flux = -0.5j * k * panels.normal[:, 2] * pressure
+            expected = field_values(np, panels, k, points, pressure, flux)
+            for backend, xp in backends.items():
+                arguments = xp, panels, k, points, xp.asarray(pressure), xp.asarray(flux)
+                item = f'{backend} {shell} k a = {ka:g}'
+                checks.add_error(item, max_relative_error(to_host(bem3d_field.element_field(*arguments)), expected),
+                                 _FIELD_ERROR)
+                if shell == 'near':
+                    with mock.patch.multiple(bem3d_field, **small):
+                        values = to_host(bem3d_field.element_field(*arguments))
+                    checks.add_error(f'{item}, grown list', max_relative_error(values, expected), _FIELD_ERROR)
+    return checks.result(panels=panels.count, backends=list(backends))
+
+
 # ---- model path on gmsh tetrahedra ----
 _BOX = 0.6                    # m, cube window (display only)
 _CENTRE = (0.3, 0.3, 0.3)
@@ -201,7 +242,7 @@ def _model_spec(run):
     for index, (x, y, z) in enumerate(_model_points()):
         geometry.append(GeometrySpec(f'p{index}', 'point', {'x': x, 'y': y, 'z': z}))
         features.append(FeatureSpec(f'probe{index}', 'frequency_probe', [f'p{index}']))
-    settings = {'density': _RHO, 'sound_speed': _C, 'panel_refinement': 1, 'field_output': False}
+    settings = {'density': _RHO, 'sound_speed': _C, 'panel_refinement': 1, 'field_output': run == 'hard'}
     mesh = MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='nonuniform', dx=_SIZES[0], max_ratio=1.3,
                     mesher='gmsh', geometry_order=2, refinements=[RefinementSpec('sphere', _SIZES[1])])
     return ModelSpec(
@@ -225,7 +266,7 @@ def _check_model(results_by_name):
     if not results_by_name:
         return {'measured': 0.0, 'expected': 0.0, 'error': 0.0, 'tolerance': 1.0,
                 'details': {'skipped': 'gmsh not found (set OPEN_SOL_GMSH or put gmsh on PATH)'}}
-    errors, details = {}, {}
+    errors, fallbacks, details = {}, {}, {}
     polar = np.radians(_MODEL_POLAR)
     radii = np.full(polar.size, 2.0 * _RADIUS)
     for run, results in results_by_name.items():
@@ -248,8 +289,15 @@ def _check_model(results_by_name):
             measured_far = np.asarray(far['series']['p_far_re']) + 1j * np.asarray(far['series']['p_far_im'])
             errors[f'{item} far field'] = max_relative_error(measured_far, expected)
             details[item] = {'probe_abs': np.abs(measured).tolist()}
-    return normalized_result({item: error / _TOLERANCE for item, error in errors.items()}, details, errors=errors,
-                             tolerances={item: _TOLERANCE for item in errors})
+        record = results.summary()['solvers'][PHYSICS]
+        counters = {**record['counters'], **record['roles']['linear']['counters']}
+        fallbacks[f'{run} double fallbacks'] = sum(
+            counters.get(name, 0) for name in ('field_double_fallbacks', 'double_fallbacks', 'no_room_double_solves'))
+        details[f'{run} field sample error'] = counters.get('field_sample_error')
+    tolerances = {**dict.fromkeys(errors, _TOLERANCE), **dict.fromkeys(fallbacks, 0.5)}
+    errors.update(fallbacks)
+    return normalized_result({item: error / tolerances[item] for item, error in errors.items()}, details, errors=errors,
+                             tolerances=tolerances)
 
 
 # ---- numba vs numpy pair sums on random panels ----
@@ -325,6 +373,18 @@ BEM3D_SELFTEST_CASES = (
                      'failed sub-checks, tolerance 0.'),
         specs=lambda: {}, check=_check_kernels, max_wall_time=600.0),
     SelfTestCase(
+        name='pressure_acoustics_bem_3d_element_field',
+        label='Pressure acoustics BEM 3D: float32 element field against float64',
+        description=('bem3d_field.element_field (numpy twin on the cpu, the kernel on the gpu when usable) against '
+                     f'bem3d.field_values for a given boundary solution on the curved ball (radius {_RADIUS:g} m, 1728 '
+                     f'panels) at k a = {_FIELD_KA[0]:g} and {_FIELD_KA[1]:g}: {_FIELD_POINTS} random points at '
+                     f'{_FIELD_SHELLS["near"][0]:g} to {_FIELD_SHELLS["near"][1]:g} radii (near and far panels, also '
+                     'with a near list that has to grow and in several launches) and at '
+                     f'{_FIELD_SHELLS["far"][0]:g} to {_FIELD_SHELLS["far"][1]:g} radii (k r up to 1e4 rad: the phase '
+                     f'must not lose digits), each within {_FIELD_ERROR:g} of the peak. error = number of failed '
+                     'sub-checks, tolerance 0.'),
+        specs=lambda: {}, check=_check_element_field, max_wall_time=300.0),
+    SelfTestCase(
         name='pressure_acoustics_bem_3d_sphere',
         label='Pressure acoustics BEM 3D: pulsating and rigid sphere on gmsh tetrahedra vs closed forms',
         description=(f'Needs gmsh (else skipped and noted): frequency_response of pressure_acoustics_bem_3d '
@@ -332,8 +392,9 @@ BEM3D_SELFTEST_CASES = (
                      f'{_SIZES[0]:g} m, {_SIZES[1]:g} m on the sphere, geometry_order 2, panel_refinement 1): '
                      'pulsating at k a = 1 and a sound-hard sphere under exp(-j k z) at k a = 1 and pi; probes at r '
                      '= 2 a (theta 0, 60, 90, 180 deg in the xz plane) and the xz far_field against the closed forms '
-                     f'(phase of F about its reference point), within {_TOLERANCE:g} of max |p| (|F|). measured = '
-                     'error = the worst item in tolerance units, tolerance 1.'),
+                     f'(phase of F about its reference point), within {_TOLERANCE:g} of max |p| (|F|); the rigid '
+                     'sphere also shows its element field, and no float32 step (field, mixed solve) may fall back. '
+                     'measured = error = the worst item in tolerance units, tolerance 1.'),
         specs=_model_specs, check=_check_model, variants=_GPU_VARIANTS),
     SelfTestCase(
         name='pressure_acoustics_bem_3d_pair_sums_numba',
@@ -342,7 +403,7 @@ BEM3D_SELFTEST_CASES = (
                      f'targets x {_PAIR_PANELS} random panels: the Burton-Miller blocks and the field kernels '
                      '(alpha 0), the dense block on the far rule and listed pairs on the composite rule minus the '
                      'Laplace parts; measured = error = the worst difference relative to the peak, tolerance '
-                     f'{_PAIR_TOLERANCE:g}. Details: ms per call of both at {_PAIR_SPEED_PANELS ** 2:,} pairs. Without numba nothing is '
-                     'compared (error 0).'),
+                     f'{_PAIR_TOLERANCE:g}. Details: ms per call of both at {_PAIR_SPEED_PANELS ** 2:,} pairs. '
+                     'Without numba nothing is compared (error 0).'),
         specs=lambda: {}, check=_check_pair_sums_numba, max_wall_time=600.0, backends=('cpu',)),
 )

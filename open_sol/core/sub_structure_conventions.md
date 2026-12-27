@@ -97,7 +97,8 @@ A new accepted sync joins this list.
   transfer every HARMONIC_PARK_VALUES device values (between frequency solves).
 - dense_lu (pressure_acoustics_bem_3d): per matrix the LU info read and one finite check; mixed also the rhs and matrix
   norms, one per GMRES iteration and one per restart. The physics synchronises once per frequency before the solve
-  (assembly_seconds), which the LU would wait for anyway.
+  (assembly_seconds), which the LU would wait for anyway; its element field reads the near-pair count once per launch
+  and downloads the values (and the float64 sample) once per shown frequency.
 - drift_diffusion on the device route (`device_newton`): the 40-byte status words twice per full Newton iteration (the
   finite flag before the factorisation, the update norm and flags after the solve) and once per chord step; per Newton
   call one state + generation upload and, when converged, one state download.

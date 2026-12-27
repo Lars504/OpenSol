@@ -423,6 +423,18 @@ def pair_sums(xp, k, x, normal_x, geometry, rule, alpha, double_sign, *, pairs=N
     return double_part, single_part
 
 
+def _near_parts(xp, k, x, normal_x, geometry, rules, alpha, double_sign, row, column) -> tuple:
+    """(double_sign D - alpha H, S + alpha K') complex (pairs,) of the near (target, panel) pairs row, column (int64,
+    C-contiguous): the analytic Laplace parts plus the remainders on the composite rule."""
+    field = complex(alpha) == 0.0
+    laplace = _laplace_parts(xp, x[row], None if field else normal_x[row], geometry.corners[column],
+                             geometry.normal[column], field=field)
+    double_rest, single_rest = pair_sums(xp, k, x, normal_x, geometry, rules[2:4], alpha, double_sign,
+                                         pairs=(row, column))
+    return (double_rest + (double_sign * laplace[1] if field else double_sign * laplace[1] - alpha * laplace[3]),
+            single_rest + (laplace[0] if field else laplace[0] + alpha * laplace[2]))
+
+
 def influence_rows(xp, k, x, normal_x, geometry, rules, alpha, double_sign, *, first_panel=None) -> tuple:
     """(double_sign D - alpha H, S + alpha K') complex (m, n) of C-contiguous targets x (m, 3) with normals normal_x
     (None with alpha 0): far rule, near pairs by analytic Laplace parts + composite remainders. first_panel: the targets
@@ -434,15 +446,9 @@ def influence_rows(xp, k, x, normal_x, geometry, rules, alpha, double_sign, *, f
         near[local, local + first_panel] = False
     row, column = (xp.ascontiguousarray(index) for index in xp.nonzero(near))   # numpy returns strided views
     if row.size:
-        field = complex(alpha) == 0.0
-        laplace = _laplace_parts(xp, x[row], None if field else normal_x[row], geometry.corners[column],
-                                 geometry.normal[column], field=field)
-        double_rest, single_rest = pair_sums(xp, k, x, normal_x, geometry, rules[2:4], alpha, double_sign,
-                                             pairs=(row, column))
         flat = row * near.shape[1] + column
-        double_part[flat] = double_rest + (double_sign * laplace[1] if field
-                                           else double_sign * laplace[1] - alpha * laplace[3])
-        single_part[flat] = single_rest + (laplace[0] if field else laplace[0] + alpha * laplace[2])
+        double_part[flat], single_part[flat] = _near_parts(xp, k, x, normal_x, geometry, rules, alpha, double_sign, row,
+                                                           column)
     return double_part.reshape(near.shape), single_part.reshape(near.shape)
 
 

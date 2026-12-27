@@ -213,7 +213,7 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
 - Only the direct sweep (the operator is not a polynomial pencil in omega). field_output False keeps probes only (the
   element field costs n_elements x n_panels kernel sums per shown frequency).
 
-## pressure_acoustics_bem_3d (`surface3d.py`, `bem3d.py`, `solver_bem3d.py`, `definition_bem3d.py`)
+## pressure_acoustics_bem_3d (`surface3d.py`, `bem3d.py`, `bem3d_field.py`, `solver_bem3d.py`, `definition_bem3d.py`)
 - A separate type from the 2D one (tetrahedra only; vocabulary: panel_refinement, far_field plane); it reuses
   bem2d.KINDS / boundary_coefficients and solver_bem's FIELD_INFOS / STATE_NAMES, so a new body kind or field goes into
   the 2D files first. Formulation, sign conventions and the singular / near-singular treatment: bem3d header.
@@ -231,6 +231,12 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
   in place (peak 16 n^2 bytes), mixed (opt-in) keeps it beside a complex64 factor (24 n^2), so the caller may not read
   the matrix after `solve`. The assembly and the dense solve are two memory phases of the estimate, and
   assembly_seconds excludes the solve (the role's factor_seconds / solve_seconds).
+- Off-surface values: `bem3d.field_values` (float64) for probes and the cpu backend; `bem3d_field.element_field`
+  only for the element field on the gpu (float32 far panels, near pairs in float64; precision argument in its header).
+  The solver holds it against field_values at _FIELD_SAMPLES centroids: beyond _FIELD_TOLERANCE of the peak it warns,
+  counts field_double_fallbacks and takes float64 (deep subwavelength bodies, whose panel sums cancel). The kernel and
+  its numpy twin change together; the kernel relies on --fmad=false and must not be fused into another program.
+- `_solve_method` / `_field_items` read the run backend by solver_backend(context.spec): a MemoryContext has no backend.
 - The far field is about the area-weighted panel centroid (result extra reference_point): its phase changes with the
   reference, magnitudes do not. FarFieldRecord.result takes option frequency_index (default the last).
 - The hypersingular self term is the Hadamard finite part of the flat panel (bem3d._laplace_parts); the panel diameter
