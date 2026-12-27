@@ -65,6 +65,62 @@ class FilmState:
     eta: np.ndarray
 
 
+def signal_step(signal) -> float:
+    """[s] 1/20 of the shortest period with a noticeable share of an acoustics.signals.Signal (about 1 % of the peak of
+    its spectrum)."""
+    highest = {'gaussian_pulse': lambda: 0.7 / signal.width, 'ricker': lambda: 2.8 * signal.frequency,
+               'sine': lambda: signal.frequency,
+               'tone_burst': lambda: signal.frequency * (1.0 + 2.0 / signal.cycles)}[signal.kind]()
+    return 1.0 / (20.0 * highest)
+
+
+class SignalPattern:
+    """A field on the film times a time signal, still or moving: what a source gives FilmTimeStepper.add_drive.
+    signal: acoustics.signals.Signal; field(solver, points (m, q, d)) -> (m, q) at rest; mask: grid elements it acts on;
+    speeds [m/s] per axis of the drawing."""
+
+    def __init__(self, signal, field, mask, speeds):
+        self.signal, self.field, self.mask = signal, field, mask
+        self.speeds = np.asarray(speeds, dtype=np.float64)
+        self.still = not self.speeds.any()
+        self._space = self._here = self._profile = None
+
+    def _take(self, solver, space) -> None:
+        """The pattern at rest of a film space, once."""
+        if self._space is not space:
+            here = solver.elements_in(self.mask)[:, None]
+            self._space, self._here, self._profile = space, here, here * self.field(solver, space.points)
+
+    def _moved(self, points, time) -> np.ndarray:
+        return points - self.speeds[:points.shape[-1]] * time
+
+    def __call__(self, solver, space, time):
+        """(m, q) values at a time [s], None while the signal is 0."""
+        strength = float(self.signal.value(time))
+        if strength == 0.0:
+            return None
+        self._take(solver, space)
+        if self.still:
+            return strength * self._profile
+        return strength * (self._here * self.field(solver, self._moved(space.points, time)))
+
+    def extremes(self, solver, space) -> np.ndarray:
+        """Flat indices of the quadrature points where the pattern at rest is largest and smallest."""
+        self._take(solver, space)
+        return np.array([self._profile.argmax(), self._profile.argmin()])
+
+    def at_places(self, solver, space, times, places) -> np.ndarray:
+        """(times, places) values at flat indices of quadrature points."""
+        self._take(solver, space)
+        strengths = np.asarray(self.signal.value(times))
+        if self.still:
+            return strengths[:, None] * self._profile.ravel()[places]
+        points = space.points.reshape(1, -1, space.points.shape[-1])[:, places]
+        here = self._here[places // space.weights.shape[1], 0]
+        return np.array([strength * here * self.field(solver, self._moved(points, time))[0]
+                         for time, strength in zip(times, strengths)])
+
+
 # ---- linear systems of one step ----
 def _numbering(space) -> tuple:
     """(place of every dof in a reverse Cuthill-McKee order, half bandwidth) of the film's pattern."""

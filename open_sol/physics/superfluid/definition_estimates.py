@@ -232,7 +232,7 @@ def _on_factor(context, size) -> bool:
 
 def _expected_step(settings_values, mesh, context) -> float:
     """[s] time_step, or what nonlinear.FilmTimeStepper.automatic_step gives for the expected film on the smallest elements;
-    inf when that film is not known before the run. A pressure_signal may ask for less."""
+    inf when that film is not known before the run. A pressure_signal or heat_signal may ask for less."""
     if settings_values['time_step'] is not None:
         return float(settings_values['time_step'])
     expected = _expected_film(context, context.physics_spec, settings_values)

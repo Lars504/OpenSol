@@ -164,8 +164,9 @@ def validate(vctx, physics_spec, values) -> list:
         issues.append(Issue('error', path, 'at 0 K the liquid has neither entropy nor heat capacity: give the film a '
                                            'temperature > 0'))
     if vctx.study_type == TIME_DEPENDENT_STUDY:
-        issues.append(Issue('error', path, 'the time-dependent film has no temperature: use an eigenfrequency or frequency '
-                                           'response study, or remove this feature and put the loss in as linear_damping'))
+        issues.append(Issue('error', path, 'a time-dependent run does not solve the temperature of the film: remove this '
+                                           'feature, type a temperature in a heat_signal and the loss as linear_damping, or '
+                                           'use an eigenfrequency or frequency response study'))
     if not enabled(physics_spec, EVAPORATION_FEATURE, SUBSTRATE_FEATURE):
         issues.append(Issue('info', path, f"nothing takes heat from the film (no '{EVAPORATION_FEATURE}', no "
                                           f"'{SUBSTRATE_FEATURE}'): its waves are adiabatic and lose nothing"))
