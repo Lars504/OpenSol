@@ -7,7 +7,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from .cudss_factor import CudssAccuracyError, canonical_csr, csr_rows, is_cudss_factor
+from .cudss_factor import CudssAccuracyError, canonical_csr, csr_rows, is_cudss_factor, release_factor
 from .device_matrices import device_matrix
 from .direct_estimates import LOWER_STORED_FRACTION
 from .host_direct import (HOST_DIRECT_FACTORIZATIONS, HOST_DIRECT_MIXED_BACK_ENDS, double_of, is_host_direct_factor,
@@ -790,7 +790,11 @@ class ArpackShiftInvertSolver:
         mass = pencil.mass_operator()   # cuDSS: products on the device
         sigma = float(shift) * (1.0 + EIGSH_SHIFT_RELATIVE_OFFSET)
         factor, operator = self._factorize_shift(pencil, pencil.coefficients(None, sigma), row_scale, previous)
-        shift_inertia = self._shift_inertia(factor, operator, sigma) if inertia else None
+        try:
+            shift_inertia = self._shift_inertia(factor, operator, sigma) if inertia else None
+        except BaseException:
+            release_factor(factor)
+            raise
         applications = [0]
 
         def shifted_inverse(vector):
@@ -802,7 +806,7 @@ class ArpackShiftInvertSolver:
         ncv = arnoldi_basis_size(n_wanted, n_unknowns, self.subspace_size) if self.subspace_size else None
         start_vector = None if start_vector is None else np.asarray(start_vector, dtype=dtype)
         start = time.perf_counter()
-        converged = True
+        converged, fallen_back = True, False
         try:   # a complex Hermitian pencil goes through scipy eigs (mode 3, M inner product) inside eigsh
             with quiet_openblas(self.factorization):   # ARPACK's BLAS between the PARDISO solves (host_direct header)
                 eigenvalues, vectors = scipy.sparse.linalg.eigsh(stiffness, k=n_wanted, M=mass, sigma=sigma,
@@ -813,10 +817,16 @@ class ArpackShiftInvertSolver:
             converged = False
             self.n_unconverged += 1
         except CudssAccuracyError as exc:   # a refreshed factor's deferred check missed in its first solve
-            if self._fall_back(exc, n_unknowns, pencil):   # 'auto': this shift again, on SuperLU
-                return self.eigsh_shifted(stiffness, pencil.mass, shift, n_wanted, start_vector=start_vector,
-                                          inertia=inertia, pencil=pencil)
-            raise _shift_factor_error(exc, sigma) from None
+            release_factor(factor)
+            fallen_back = self._fall_back(exc, n_unknowns, pencil)
+            if not fallen_back:
+                raise _shift_factor_error(exc, sigma) from None
+        except BaseException:
+            release_factor(factor)
+            raise
+        if fallen_back:   # 'auto': this shift again, on SuperLU (after the except: ARPACK's basis is freed first)
+            return self.eigsh_shifted(stiffness, pencil.mass, shift, n_wanted, start_vector=start_vector,
+                                      inertia=inertia, pencil=pencil)
         self.total_eigen_seconds += time.perf_counter() - start
         self.n_eigen_solves += 1
         self.operator_applications += applications[0]
@@ -861,14 +871,21 @@ class ArpackShiftInvertSolver:
 
             def apply(vector):
                 return cp.asnumpy(device_apply(cp.asarray(vector)))
+        fallen_back = False
         try:
             theta, vectors, applications, converged = self.eigs(apply, n_unknowns, n_wanted, start_vector=start_vector,
                                                                 device_matvec=device_apply, single_basis=single_basis)
         except CudssAccuracyError as exc:   # a refreshed factor's deferred check missed in its first solve
-            if self._fall_back(exc, n_unknowns, pencil):   # 'auto': this shift again, on SuperLU
-                return self.eigs_shifted(None, pencil.mass, shift, n_wanted, start_vector=start_vector, pencil=pencil,
-                                         stiffness_coefficients=stiffness_coefficients, single_basis=single_basis)
-            raise _shift_factor_error(exc, sigma) from None
+            release_factor(factor)
+            fallen_back = self._fall_back(exc, n_unknowns, pencil)
+            if not fallen_back:
+                raise _shift_factor_error(exc, sigma) from None
+        except BaseException:
+            release_factor(factor)
+            raise
+        if fallen_back:   # 'auto': this shift again, on SuperLU (after the except: the Krylov basis is freed first)
+            return self.eigs_shifted(None, pencil.mass, shift, n_wanted, start_vector=start_vector, pencil=pencil,
+                                     stiffness_coefficients=stiffness_coefficients, single_basis=single_basis)
         theta = np.asarray(theta, dtype=np.complex128)
         if single_basis and self.last_arnoldi == 'device Krylov-Schur':   # the complex64 basis ran: far pairs polished
             on_device = device_apply is not None

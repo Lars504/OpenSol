@@ -473,8 +473,10 @@ class PiezoSystem:
             factor = (factorize_host(matrix, real=True) if self._runtime is None
                       else self._runtime.factorize_host(matrix, real=True, symmetric=True))
             reduced = np.zeros(fixed.size, dtype=np.float64)
-            reduced[free] = factor.solve_host(load[free])
-            getattr(factor, 'release', lambda: None)()
+            try:
+                reduced[free] = factor.solve_host(load[free])
+            finally:
+                getattr(factor, 'release', lambda: None)()
             solution = self.column_map @ reduced + fixed
         return float(-np.sum((self.operator @ solution)[dofs]))
 

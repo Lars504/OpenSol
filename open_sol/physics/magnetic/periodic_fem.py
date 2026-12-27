@@ -1235,10 +1235,10 @@ class PeriodicSteadyState:
         return out
 
     def solve(self) -> PeriodicOutcome:
-        """_solve; a circuit without a solution (PeriodicCircuitError) leaves no factor behind."""
+        """_solve; a failed or cancelled one leaves no factor behind (one per order)."""
         try:
             return self._solve()
-        except PeriodicCircuitError:
+        except BaseException:
             self._release()
             raise
 

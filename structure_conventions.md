@@ -313,6 +313,9 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
   than what follows (cupy never merges freed chunks). Never a bare `free_all_blocks`, never in a step loop.
 - Factors of cuDSS, MUMPS and PARDISO live outside every pool and ledger: the holder calls `release()` before dropping
   one, or passes it as `previous=` to the next factorisation.
+- A failed or cancelled solve releases the factors made for it before the exception leaves (`except BaseException`:
+  release, raise; `try` / `finally` for a local one), and a fallback starts after the `except` block. Only a factor kept
+  for a later solve stays. A rejected line block also releases its solver: the bound operator is as large as the factor.
 - cupyx casts a real matrix to complex128 on every product with a complex operand: real matrices go through
   `solvers.device_matrices.device_matrix`, never up as complex.
 - The peak decides: arrays it does not read stay on the host or are dropped before it, and a host-only result is

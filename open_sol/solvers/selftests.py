@@ -1663,9 +1663,62 @@ def _consistent_mass(nx, ny):
     return sparse.kron(line_mass(nx), line_mass(ny)).tocsr()
 
 
+def _failed_shift_checks(stiffness, mass, mismatches) -> None:
+    """eigsh_shifted and eigs_shifted with a factor that fails in its fourth solve: released once the exception is out
+    (error, cancel) and before the SuperLU retry of an 'auto' runtime, which starts after the except block."""
+    import sys
+    from .arpack_shift_invert import ArpackShiftInvertSolver
+    from .cudss_factor import CudssAccuracyError
+
+    class FailingFactor:
+        def __init__(self, error):
+            self.error, self.n_left, self.released = error, 3, False
+
+        def solve_host(self, rhs):
+            self.n_left -= 1
+            if self.n_left < 0:
+                raise self.error('forced')
+            return rhs * np.arange(1.0, rhs.size + 1.0)
+
+        def release(self):
+            self.released = True
+
+    def failing_solver(factor, retry_states=None):
+        solver = ArpackShiftInvertSolver()
+        superlu = solver._factorize_shift
+
+        def factorize_shift(*arguments, **options):
+            solver._factorize_shift = superlu
+            return factor, None
+
+        def fall_back(error, n_unknowns, pencil):
+            def retry(*arguments, **options):
+                retry_states.append((factor.released, sys.exc_info()[1]))
+                return superlu(*arguments, **options)
+            solver._factorize_shift = retry
+            return True
+        solver._factorize_shift = factorize_shift
+        if retry_states is not None:
+            solver._fall_back = fall_back
+        return solver
+
+    for method, matrix in (('eigsh_shifted', stiffness), ('eigs_shifted', stiffness.astype(np.complex128))):
+        for error in (RuntimeError, KeyboardInterrupt):
+            factor = FailingFactor(error)
+            _refused(mismatches, f'{method}_{error.__name__}_raises',
+                     lambda: getattr(failing_solver(factor), method)(matrix, mass, 0.1, 2), error)
+            if not factor.released:
+                mismatches.append(f'{method}_{error.__name__}_releases')
+        states = []
+        getattr(failing_solver(FailingFactor(CudssAccuracyError), states), method)(matrix, mass, 0.1, 2)
+        if states != [(True, None)]:
+            mismatches.append(f'{method}_retry_after_release')
+
+
 def _check_eigen_inertia(results_by_name):
     """count_below and eigsh_shifted(inertia=True) against the dense eigh count per sigma: SuperLU, and on the GPU cuDSS
-    double (exact) and mixed (recorded only); one cuDSS plan for every shift; the counting SuperLU directly."""
+    double (exact) and mixed (recorded only); one cuDSS plan for every shift; the counting SuperLU directly; a failed
+    solve releases its factor (_failed_shift_checks)."""
     import scipy.linalg
     from .arpack_shift_invert import EIGSH_SHIFT_RELATIVE_OFFSET, ArpackShiftInvertSolver, pattern_combination
     from .cudss_factor import cudss_available
@@ -1702,6 +1755,7 @@ def _check_eigen_inertia(results_by_name):
     outcomes['superlu_counting'] = direct
     if direct is None or direct[1] != int(np.count_nonzero(exact < sigmas[2])):
         mismatches.append('superlu_counting')
+    _failed_shift_checks(stiffness, mass, mismatches)
     error = float(len(mismatches))
     return {'measured': error, 'expected': 0.0, 'error': error, 'tolerance': 0.0,
             'details': {'mismatches': mismatches, 'factorizations': factorizations, 'outcomes': outcomes}}
@@ -3027,8 +3081,9 @@ SOLVER_SELFTEST_CASES = (
                     'sigma equals the dense scipy eigh count for SuperLU (pivots on the diagonal, else a counting '
                     'SuperLU) and, with a usable GPU and nvmath-python, the cuDSS double LDL^T (cudss_mixed recorded '
                     'only); the cuDSS factor is refactorised across all eight shifts with one plan (the shifted '
-                    'operator keeps the mass pattern at sigma = 0 too); the counting SuperLU directly. error = number '
-                    'of mismatches, tolerance 0.',
+                    'operator keeps the mass pattern at sigma = 0 too); the counting SuperLU directly; a solve that '
+                    'fails or is cancelled releases its factor, before the SuperLU retry too. error = number of '
+                    'mismatches, tolerance 0.',
         specs=lambda: {}, check=_check_eigen_inertia, max_wall_time=120.0, backends=('cpu', 'gpu')),
     SelfTestCase(
         name='eigen_band_merge',
