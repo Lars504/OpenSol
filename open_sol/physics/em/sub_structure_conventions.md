@@ -839,9 +839,17 @@ type's vocabulary and refusals are in its help texts and validation.
   rho = r inside the window only.
 - Its kernels are `core.kernels` twins named 'em.bor_fdtd_*' (defined in fdtd_bor with their numpy twins). Device
   point indices are int32 (`_device_index`, refused at >= 2^31 stacked entries); the z CPML psi / a / b / driver rows
-  exist on the stretched rows only (`_BatchSide`); a side's decay vector exists only while some float32 decay != 1
-  (sigma_e / sigma_m: `_BatchSide.set_decay`, else `_UPDATE_LOSSLESS`); field_energy weights are float32 over their
+  exist on the stretched rows only; a side's decay vector exists only while some float32 decay != 1
+  (sigma_e / sigma_m: `SideCoefficients.set_decay`); field_energy weights are float32 over their
   maximum (raw values sit near the float32 underflow), summed in float64, uploaded at the first field_energy call.
+- Two forms of a half step, chosen in `_side_steps` only: gpu = one fused kernel per half step (`fdtd_bor_stencil`), cpu
+  = CSR products (`_BatchSide`, the reference; also on the gpu with the private `STENCIL_KERNELS` off). Both read the
+  same `SideOperator`s, so a change of the curl, CPML rows or r_hi layer goes there; the stencil takes its 1D tables
+  from the matrices and raises at build when an entry is no function of its r (z) index alone, lies outside `_KINDS` or
+  the layer has a pole the kernel leaves out: a new curl term extends `_KINDS` and the kernel, never a second formula.
+  Keep the two in step (selftest em_fdtd_bor_stencil: float32 rounding only).
+- The stencil adds the r_hi radius integrals one half step late, from the value it is about to overwrite: nothing may
+  write u between the H and the E launch, nor H_phi between the E launch and the next H launch.
 - Parked material arrays (model path, gpu): every MaterialGrid array (`solvers/fdtd_bor.PARKABLE_ARRAYS`) under the
   shared rule (`definition_fdtd_bor._parked_material_arrays`), parked at create: the engine reads host copies only
   (`_host_materials`). A new reader of them takes `device_array` / `material_state` / `assign`, never

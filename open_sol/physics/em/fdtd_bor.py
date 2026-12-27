@@ -56,10 +56,12 @@ Lorentz poles, current sources and DFT spectra; operators host-built (scipy), st
 # phasor_yee j on E_phi, H_r, H_z).
 # The phi = 0 field (shown fields, probes, harmonic phasors) = sum of the members with phi_zero_weights.
 # Lockstep batch (_LockstepBatch): every stepper (a single order: a batch of one) steps inside a batch of steppers of one
-# grid and dt, whose x / h are the rows of stacked (k, n) arrays: per half step one CSR product of the members'
-# block-diagonal main, z CPML driver, r_hi derivative and m / r rows (one thread per row on cupy), the r_hi integral
-# product, the layer poles and one fused update; poles, current injections (merged per waveform), the |m| = 1 axis
-# slaving and each DFT group (stacked over its members) one launch each, so the launch count does not grow with k.
+# grid and dt, whose x / h are the rows of stacked (k, n) arrays. Per half step the curl, the CPML and the update of all
+# members are one fused launch on the gpu (fdtd_bor_stencil: the CSR parts as 1D coefficient tables, checked entry by
+# entry) and, on the cpu, the reference form in CSR products (_BatchSide): the members' block-diagonal main, z CPML
+# driver, r_hi derivative and m / r rows, the r_hi integral product, the layer poles, one fused update. Poles, current
+# injections (merged per waveform), the |m| = 1 axis slaving and each DFT group (stacked over its members) are one launch
+# each, so the launch count does not grow with k.
 # Step graphs (gpu): a step's launches have fixed arguments (waveform values from a StepTable at the device step index,
 # DFT phases by a device recursion, probes in BORProbeRows), so advance_steps replays up to STEP_BLOCK_STEPS steps as one
 # CUDA graph and step() is a block of one. The clock stays the product n_step dt (table rows: (n + 1/2) dt, n dt).
@@ -78,6 +80,7 @@ from ...core.step_graphs import StepGraphCache
 from ...core.step_tables import StepTable
 from .body_of_revolution import BOR_SOURCE_COMPONENTS, BORAssembly, _regular_axis, axis_class, mirrored_yee
 from .boundaries import cpml_axis_profiles
+from .fdtd_bor_stencil import SideCoefficients, SideOperator, stencil_side_bytes, stencil_sides
 from .materials import DrudePole, LorentzPole, _pole_step_term
 
 _EIGEN_TOLERANCE = 1e-6          # eigsh tolerance of the largest operator eigenvalue (its Ritz value lies below it)
@@ -90,6 +93,8 @@ _NEUTRAL_PROFILE = (0.0, 1.0, 0.0)   # sigma, kappa, alpha of a row without that
 STEP_GRAPHS = True
 _MAX_STEP_GRAPHS = 16
 STEP_BLOCK_STEPS = 32
+# gpu half steps as fused stencil kernels (_side_steps); off = the CSR products of the cpu path
+STENCIL_KERNELS = True
 # waveforms a StepTable row can hold (they take arrays of times); any other one is evaluated per step on the host
 _TABLED_WAVEFORMS = (GaussianPulse, ContinuousWave, RickerWavelet)
 QUADRATURE_COMPONENTS = ('ephi', 'hr', 'hz')   # the sin(m phi) components: em_fdfd_bor phasor = j x the DFT phasor
@@ -351,7 +356,7 @@ def _accumulate_host(phase, points, offsets, values, total):
 _UPDATE = twin('em.bor_fdtd_update', cp.ElementwiseKernel(
     'float32 decay, float32 gain, float32 curl', 'float32 field', 'field = decay * field + gain * curl',
     'bor_fdtd_update'), _update_host)
-# decay 1 at every point of the side (no sigma_e / sigma_m): no stored decay vector (_BatchSide.decay None)
+# decay 1 at every point of the side (no sigma_e / sigma_m): no stored decay vector (SideCoefficients.decay None)
 _UPDATE_LOSSLESS = twin('em.bor_fdtd_update_lossless', cp.ElementwiseKernel(
     'float32 gain, float32 curl', 'float32 field', 'field += gain * curl', 'bor_fdtd_update_lossless'),
     _update_lossless_host)
@@ -531,6 +536,29 @@ def _radial_plan(rows, r_part, order_part, inner_rates, outer_rates, integral_we
                        coefficients=(*_pole_recursion(inner_rates, dt), *_pole_recursion(outer_rates, dt)))
 
 
+def _side_plan(operator, dt):
+    """_SidePlan of a SideOperator: the main CSR (d_z / kappa + d_r + m / r outside the r_hi layer rows), the z CPML
+    drivers and the layer rows."""
+    import scipy.sparse
+    z_part, r_part, order_part = (operator.parts[part] for part in ('z', 'r', 'order'))
+    radial_part = (r_part + order_part).tocsr()
+    keep = np.ones(operator.size)
+    radial = None
+    if operator.radial_rates is not None:
+        inner, outer, integral = operator.radial_rates
+        has_entries = np.asarray(abs(radial_part).sum(axis=1)).ravel() > 0.0
+        rows = np.flatnonzero(((inner > 0.0) | (outer > 0.0)) & has_entries)
+        if rows.size:
+            keep[rows] = 0.0
+            radial = _radial_plan(rows, r_part, order_part, inner[rows], outer[rows], integral, dt)
+    main = (scipy.sparse.diags(1.0 / operator.kappa) @ z_part + scipy.sparse.diags(keep) @ radial_part).tocsr()
+    z_pml = None
+    if np.any(operator.z_a != 0.0):
+        driver = (scipy.sparse.diags((operator.z_a != 0.0).astype(np.float64)) @ z_part).tocsr()
+        z_pml = (driver, operator.z_a, operator.z_b)
+    return _SidePlan(main=main, z_pml=z_pml, radial=radial, size=operator.size, source_size=operator.source_size)
+
+
 class _BatchRadial:
     """The r_hi layer rows of one half step of every batch member (module header): their d_r part A (+ the centred
     radius integral of the integral-weighted source columns) through the inner pole, plus their m / r part C, through
@@ -571,15 +599,15 @@ class _BatchRadial:
             _RADIAL_INTEGRATE(self.device_columns, self.interval, source, self.integrated)
 
 
-class _BatchSide:
-    """One half step (E or H) of every batch member (module header 'Lockstep batch'): one CSR product of the stacked
-    block-diagonal main, z CPML driver, r_hi d_r and m / r rows into one buffer (curl, psi drive, layer values), the
-    r_hi layer (_BatchRadial), gain (and decay unless 1 everywhere) per member row and the fused update."""
+class _BatchSide(SideCoefficients):
+    """One half step (E or H) of every batch member as CSR products (module header 'Lockstep batch'): one product of
+    the stacked block-diagonal main, z CPML driver, r_hi d_r and m / r rows into one buffer (curl, psi drive, layer
+    values), the r_hi layer (_BatchRadial) and the fused update with gain and decay (SideCoefficients)."""
 
     def __init__(self, plans, xp, dt):
         import scipy.sparse
-        self.xp = xp
         size, source_size = plans[0].size, plans[0].source_size
+        super().__init__(len(plans) * size, xp)
         if any((plan.size, plan.source_size) != (size, source_size) for plan in plans):
             raise ValueError('BOR FDTD lockstep batch members need one grid')
         z_pml = plans[0].z_pml is not None
@@ -605,8 +633,6 @@ class _BatchSide:
         n_main = len(plans) * size
         self._out = xp.zeros(n_main + n_pml + 2 * n_layer, dtype=DTYPE)
         self.curl = self._out[:n_main]
-        self.decay = None   # float32 per member row, None while it is 1 everywhere (set_decay)
-        self.gain = xp.zeros(n_main, dtype=DTYPE)
         offset = n_main
         self.pml = None
         if n_pml:
@@ -620,19 +646,6 @@ class _BatchSide:
             self.radial = _BatchRadial(radial_plans, size, source_size, self._out[offset:offset + n_layer],
                                        self._out[offset + n_layer:], xp, dt)
 
-    def set_decay(self, decay):
-        """Host decay of every member row (float64): stored float32, or dropped (None) when its float32 values are all
-        1 (lossless side: _UPDATE_LOSSLESS, 4 B less per point)."""
-        values = np.asarray(decay, dtype=DTYPE)
-        if values.shape != self.gain.shape:
-            raise ValueError(f'BOR FDTD decay of shape {values.shape} differs from the side rows {self.gain.shape}')
-        if bool(np.all(values == 1.0)):
-            self.decay = None
-            return
-        if self.decay is None:
-            self.decay = self.xp.empty(values.size, dtype=DTYPE)
-        self.decay[...] = self.xp.asarray(values)
-
     def advance(self, source, field):
         """field = decay field + gain (main source + r_hi layer terms + psi) on the flat stacked vectors."""
         self._product.apply(source, self._out)
@@ -644,6 +657,16 @@ class _BatchSide:
             _UPDATE_LOSSLESS(self.gain, self.curl, field)
         else:
             _UPDATE(self.decay, self.gain, self.curl, field)
+
+
+def _side_steps(operators, shape, xp, dt):
+    """(H, E) half steps of the members' {'h' | 'e': SideOperator}, the one place their device form is chosen: the fused
+    stencil kernels on the gpu (fdtd_bor_stencil: refuses a matrix it does not reproduce), the CSR products on the cpu
+    (and on the gpu with STENCIL_KERNELS off: the reference of the self-tests and the profiler)."""
+    if xp is not np and STENCIL_KERNELS:
+        h_operators, e_operators = ([member[side] for member in operators] for side in ('h', 'e'))
+        return stencil_sides(h_operators, e_operators, shape, xp, dt, _pole_recursion)
+    return tuple(_BatchSide([_side_plan(member[side], dt) for member in operators], xp, dt) for side in ('h', 'e'))
 
 
 class _PolePoints:
@@ -914,8 +937,8 @@ class BORProbeRows(ProbeRows):
 
 class _LockstepBatch:
     """Stacked state of BORTimeSteppers of one grid and time step stepped in lockstep (module header 'Lockstep batch'):
-    x (k, n_e) / h (k, n_a) whose rows are the members' x / h, one _BatchSide per half step, the poles, current and
-    field injections, |m| = 1 axis slaving and DFT groups of all members, each in one launch."""
+    x (k, n_e) / h (k, n_a) whose rows are the members' x / h, one StencilSide (gpu) or _BatchSide per half step, the
+    poles, current and field injections, |m| = 1 axis slaving and DFT groups of all members, each in one launch."""
 
     def __init__(self, steppers):
         first = steppers[0]
@@ -935,8 +958,9 @@ class _LockstepBatch:
         self.n_block_steps = 0   # steps run inside multi-step graphs (selftest em_fdtd_bor_step_blocks)
         self._step_table = StepTable(xp, 1.0)
         self._count_step = self._step_table.count_launch()
-        self._h_side = _BatchSide([stepper._plans['h'] for stepper in steppers], xp, self.dt)
-        self._e_side = _BatchSide([stepper._plans['e'] for stepper in steppers], xp, self.dt)
+        self._h_side, self._e_side = _side_steps([stepper._operators for stepper in steppers], self.shape, xp, self.dt)
+        for stepper in steppers:
+            stepper._operators = None
         self._poles = []
         for slot in range(len(first._pole_slots)):
             member_points = [(position, stepper._pole_slots[slot]) for position, stepper in enumerate(steppers)
@@ -1217,8 +1241,8 @@ class BORTimeStepper:
                 raise ValueError(f'BOR FDTD time_step must be finite and > 0 [s], got {time_step!r}')
             self.stability_ratio = 1.0 if time_step_limit is None else self.dt / float(time_step_limit)
 
-        # operators (module header): H rows S C, E rows V^-1 C^T S V_a; z CPML (1 / kappa, psi drivers on its rows);
-        # the r_hi layer rows through _RadialPlan (stepped by the batch's _BatchSide)
+        # operators (module header): H rows S C, E rows V^-1 C^T S V_a as d_z, d_r and m / r parts with the CPML of
+        # their rows; the batch gives them their device form (_side_steps)
         diags = scipy.sparse.diags
         nr, nz = self.shape
         sign = np.ones(self.sizes[1])
@@ -1230,23 +1254,32 @@ class BORTimeStepper:
             return (dual_scale @ part.T @ to_h @ a_scale).tocsr()
 
         profile_z = cpml_axis_profiles(boundary_config, nz, 'y', pml_dx)
-        h_z = _layout_profile(((nr, nz + 1, 'h'), (nr + 1, nz, None), (nr + 1, nz + 1, 'h')), profile_z)
-        e_z = _layout_profile(((nr + 1, nz, 'e'), (nr, nz, 'e'), (nr, nz + 1, None)), profile_z)
+        kappa, z_a, z_b = {}, {}, {}
+        for side, blocks in (('h', ((nr, nz + 1, 'h'), (nr + 1, nz, None), (nr + 1, nz + 1, 'h'))),
+                             ('e', ((nr + 1, nz, 'e'), (nr, nz, 'e'), (nr, nz + 1, None)))):
+            profile = _layout_profile(blocks, profile_z)
+            kappa[side], (z_a[side], z_b[side]) = profile[1], _recursion(*profile, self.dt)
         rates = _radial_rates(np.asarray(cell_widths[0], dtype=np.float64),
                               cpml_axis_profiles(boundary_config, nr, 'x', pml_dx), nz)
-        h_parts = (to_h @ z_part, to_h @ r_part, to_h @ order_part)
-        e_parts = (dual(z_part), dual(r_part), dual(order_part))
-        self._plans = {'h': self._side(h_parts, h_z, None if rates is None else rates['h'], self.sizes[1]),
-                       'e': self._side(e_parts, e_z, None if rates is None else rates['e'], self.sizes[0])}
+        h_parts = {'z': to_h @ z_part, 'r': to_h @ r_part, 'order': to_h @ order_part}
+        e_parts = {'z': dual(z_part), 'r': dual(r_part), 'order': dual(order_part)}
 
         # |m| = 1 axis recovery (module header): E_r(0, j) = -u(0, j) / m, H_phi(0, l) = m H_r(0, l) (host indices)
         self._axis_slaving = None
+        e_axis = a_axis = np.zeros(0, dtype=np.int64)
         if _regular_axis(self.order):
             e_axis, _ = point_index(self.shape, {'er': (0, slice(None))})
             e_cell, _ = point_index(self.shape, {'ephi': (0, slice(None))})
             _, a_axis = point_index(self.shape, {'hphi': (0, slice(None))})
             _, a_cell = point_index(self.shape, {'hr': (0, slice(None))})
             self._axis_slaving = (e_axis, e_cell, DTYPE(-1.0 / self.order), a_axis, a_cell, DTYPE(self.order))
+        # {'h' | 'e': SideOperator} until the batch took them (_LockstepBatch)
+        self._operators = {
+            side: SideOperator(parts=parts, row_active=rows, source_active=sources, slaved_sources=slaved,
+                               kappa=kappa[side], z_a=z_a[side], z_b=z_b[side],
+                               radial_rates=None if rates is None else rates[side])
+            for side, parts, rows, sources, slaved in (('h', h_parts, self.a_active, self.e_active, e_axis),
+                                                       ('e', e_parts, self.e_active, self.a_active, a_axis))}
         self._batch = None       # _LockstepBatch holding x / h (rows `_position`) and stepping them
         self._position = 0
         self._owns_batch = bool(own_batch)
@@ -1256,7 +1289,7 @@ class BORTimeStepper:
         self._gain_e = None    # host float64 E gain dt / (eps0 eps (1 + loss)) (injection and pole weights)
         self._gain_h = None    # host float64 H gain -dt / (mu0 mu (1 + loss)) (field injection weights)
         self._decay = None     # {'e' | 'h': host float64 decay (1 - loss) / (1 + loss)}
-        self.port_operators = (h_parts[0].tocsr(), e_parts[0].tocsr())   # host d_z parts S C_z, V^-1 C_z^T S V_a
+        self.port_operators = (h_parts['z'].tocsr(), e_parts['z'].tocsr())   # host d_z parts S C_z, V^-1 C_z^T S V_a
         self._energy_e = self._energy_a = None   # device float32 energy weights over their scales (field_energy)
         self._energy_host = None                  # their host float32 values (refresh_coefficients)
         self._pole_slots = [self._pole_points(pole, share) for pole, share in poles]   # None: no point of this order
@@ -1279,28 +1312,6 @@ class BORTimeStepper:
     def lockstep_batch(self):
         """The _LockstepBatch holding this stepper's x / h rows and the clock (snapshot solutions)."""
         return self._batch
-
-    def _side(self, parts, profile_z, radial_rates, size):
-        """_SidePlan of (d_z, d_r, m / r) parts with the per-row (sigma, kappa, alpha) along z and the r_hi layer rates
-        (inner, outer, source integral weights; None without an r_hi cpml)."""
-        import scipy.sparse
-        z_part, r_part, order_part = parts
-        radial_part = (r_part + order_part).tocsr()
-        keep = np.ones(size)
-        radial = None
-        if radial_rates is not None:
-            inner, outer, integral = radial_rates
-            has_entries = np.asarray(abs(radial_part).sum(axis=1)).ravel() > 0.0
-            rows = np.flatnonzero(((inner > 0.0) | (outer > 0.0)) & has_entries)
-            if rows.size:
-                keep[rows] = 0.0
-                radial = _radial_plan(rows, r_part, order_part, inner[rows], outer[rows], integral, self.dt)
-        main = (scipy.sparse.diags(1.0 / profile_z[1]) @ z_part + scipy.sparse.diags(keep) @ radial_part).tocsr()
-        z_pml = None
-        if np.any(profile_z[0] > 0.0):
-            a, b = _recursion(*profile_z, self.dt)
-            z_pml = ((scipy.sparse.diags((a != 0.0).astype(np.float64)) @ z_part).tocsr(), a, b)
-        return _SidePlan(main=main, z_pml=z_pml, radial=radial, size=int(size), source_size=int(main.shape[1]))
 
     def _pole_points(self, pole, share):
         """_PolePoints of a pole on its float64 (nr, nz) cell share (the active E points it touches), None without."""
@@ -1692,16 +1703,22 @@ class BOROrderSum:
         return float(sum(member.stepper.field_energy() for member in self.members))
 
 
-def stepper_bytes(shape, order, z_pml_rows, radial_rows, lossy_e=True, lossy_h=True):
+def stepper_bytes(shape, order, z_pml_rows, radial_rows, lossy_e=True, lossy_h=True, stencil=False):
     """(device bytes, host bytes) estimate of a BORTimeStepper of an (nr, nz) grid at `order`: float32 vectors (the
-    decay of a side only when lossy_e / lossy_h: sigma_e / sigma_m somewhere), CSR products (main curls; z psi drivers
-    on z_pml_rows = E + a rows of the z CPML layers, 0 without), the r_hi layer rows (radial_rows = E + a rows, 0
-    without), host assembly and energy weights. The device energy weights (field_energy, first call) are not in it:
-    the caller books 4 (n_e + n_a) where a study reads them."""
+    decay of a side only when lossy_e / lossy_h: sigma_e / sigma_m somewhere) and what forms the curl: stencil (the gpu)
+    = the CPML state and tables of fdtd_bor_stencil, else CSR products (main curls; z psi drivers on z_pml_rows = E + a
+    rows of the z CPML layers, 0 without), the r_hi layer rows (radial_rows = E + a rows, 0 without); host assembly and
+    energy weights. The device energy weights (field_energy, first call) are not in it: the caller books 4 (n_e + n_a)
+    where a study reads them."""
     e_sizes, a_sizes = layout_sizes(shape)
     n_e, n_a = sum(e_sizes), sum(a_sizes)
-    # field, gain, curl (+ decay of a lossy side; + z CPML rows: drive, a, b, psi)
-    vectors = 3 * (n_e + n_a) + n_e * bool(lossy_e) + n_a * bool(lossy_h) + 4 * z_pml_rows
+    # field, gain (+ decay of a lossy side)
+    vectors = 2 * (n_e + n_a) + n_e * bool(lossy_e) + n_a * bool(lossy_h)
+    # kept assembly (complex128 curl split, class operators; rough) + the float32 energy weights
+    host = 40 * 24 * n_e + 16 * (n_e + n_a) + 4 * (n_e + n_a)
+    if stencil:
+        return 4 * vectors + stencil_side_bytes(shape, 1, z_pml_rows, radial_rows), host
+    vectors += n_e + n_a + 4 * z_pml_rows   # curl; z CPML rows: drive, a, b, psi
     curl_nnz = 2 * a_sizes[0] + 2 * a_sizes[1] + 4 * a_sizes[2] + (a_sizes[0] + a_sizes[1]) * (order != 0)
     csr_entry, index = 8, 4   # float32 data + int32 column; int32 row pointer
     products = 2 * curl_nnz * csr_entry + (n_e + n_a + 2) * index
@@ -1709,7 +1726,4 @@ def stepper_bytes(shape, order, z_pml_rows, radial_rows, lossy_e=True, lossy_h=T
         products += (2 * z_pml_rows + 4) * index + 2 * z_pml_rows * csr_entry
     # r_hi layer: 9 float32 + int32 row per row, ~4 CSR entries + 3 row pointers (derivative, integral, order products)
     radial = radial_rows * (9 * 4 + 4 + 4 * csr_entry + 3 * index + 2 * 4)   # + the integral and its column (~1 / 3)
-    device = 4 * vectors + products + radial
-    # kept assembly (complex128 curl split, class operators; rough) + the float32 energy weights
-    host = 40 * 24 * n_e + 16 * (n_e + n_a) + 4 * (n_e + n_a)
-    return device, host
+    return 4 * vectors + products + radial, host

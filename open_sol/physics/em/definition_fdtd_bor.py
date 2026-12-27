@@ -307,7 +307,8 @@ _DESCRIPTION = (
     'omega_tilde with the pole at omega_tilde and damping gamma cos(omega dt / 2)). An azimuthal_orders list: the '
     'driven order sum of off-axis point sources (see that setting). Outputs at cell centres: components instantaneous '
     '(H half a step earlier); derived values weight by the ring volume 2 pi r dr dz. GPU or CPU backend (operators '
-    'built on the host, sparse products per step). Cannot share a model with another EM type. heat_em_thermo_optic '
+    'built on the host; one stencil kernel per half step on the GPU, sparse products on the CPU). Cannot share a model '
+    'with another EM type. heat_em_thermo_optic '
     f'writes the three permittivity arrays. {HARMONIC_FDTD_TEXT} Its phasor fields are <component>_re / '
     "<component>_abs and e_abs_harmonic (em_fdfd_bor convention). Instance usually 'em'.")
 
@@ -402,7 +403,7 @@ _GRAPH_STEP_PYTHON_CALLS = 40
 
 def _time_estimate(settings_values, mesh, context):
     """Leap-frog steps of every order-sum stepper in lockstep (one fdtd_bor._LockstepBatch): per step the arrays of the
-    memory estimate (fields, coefficients, CPML psi, curl CSR products, poles, spectra) streamed once, all steppers
+    memory estimate (fields, coefficients, CPML state, cpu: curl CSR products, poles, spectra) once, all steppers
     together; gpu: every launch of a step in one step graph (up to STEP_BLOCK_STEPS steps per graph where the study hands
     over whole chunks), booked as one launch; cpu: 2 x (2 + 1 z CPML psi + 3 r_hi layer) launches, 2 for the |m| = 1 axis
     slaving and ~3 per enabled feature (a DFT group, a source, a probe). The time step of the largest order is a guess,

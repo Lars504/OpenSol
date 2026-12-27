@@ -2070,7 +2070,7 @@ def _fdtd_bor_members(settings_values, physics_spec):
 
 def fdtd_bor_memory_estimate(settings_values, mesh, context):
     """PhysicsType.memory_estimate of em_fdtd_bor (fdtd_bor.BORTimeStepper per order-sum member): float32 fields,
-    coefficients, z CPML psi, r_hi layer rows and CSR curl products (fdtd_bor.stepper_bytes), pole buffers on the E
+    coefficients, z CPML and r_hi layer state, cpu: CSR curl products (fdtd_bor.stepper_bytes), pole buffers on the E
     points of their cells, the other members' monitor spectra, point traces, the harmonic accumulator (run item:
     complex64 of every E and H point per study wavelength and member, the energy weights); on the host the kept
     real-metric assembly and the parked material arrays (definition_fdtd_bor._parked_material_arrays)."""
@@ -2085,9 +2085,11 @@ def fdtd_bor_memory_estimate(settings_values, mesh, context):
             z_pml_rows += 4 * npml * (shape[0] + 1)
     radial_rows = 6 * npml * (shape[1] + 1) if settings_values.get('bc_x_hi') == 'cpml' else 0   # ~6 per layer cell
     # a side's decay vector exists only with sigma_e (E) / sigma_m (H) somewhere
+    stencil = context.spec.solver_defaults.backend != 'cpu'   # fdtd_bor._side_steps
     device, host = stepper_bytes(shape, order, z_pml_rows, radial_rows, lossy_e=context.material_sets('sigma_e'),
-                                 lossy_h=context.material_sets('sigma_m'))
-    items = [(f'stepper fields, coefficients, CPML psi and curl products ({n_members} stepper(s))', n_members * device)]
+                                 lossy_h=context.material_sets('sigma_m'), stencil=stencil)
+    curl = 'CPML state' if stencil else 'CPML psi and curl products'
+    items = [(f'stepper fields, coefficients, {curl} ({n_members} stepper(s))', n_members * device)]
     pole_bytes = mask_bytes = 0   # per pole ~3 E points per box cell: J (+ dP), drive, correction float32, int32 index
     for box_cells, n_drude, n_lorentz in _pole_regions(context):
         pole_bytes += 3 * box_cells * (n_drude * (3 * FLOAT32_BYTES + INT32_BYTES)

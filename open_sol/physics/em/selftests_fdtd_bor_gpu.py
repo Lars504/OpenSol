@@ -1,6 +1,6 @@
-"""Gpu self-tests of the body-of-revolution FDTD: multi-step graphs against per-step stepping (bit for bit) and the
-em_fdtd_bor model cases of selftests_fdtd_bor_media / _orders on the gpu backend; physics imports inside the checks
-only."""
+"""Gpu self-tests of the body-of-revolution FDTD: multi-step graphs against per-step stepping (bit for bit), the stencil
+kernels against the CSR products, and the em_fdtd_bor model cases of selftests_fdtd_bor_media / _orders on the gpu
+backend; physics imports inside the checks only."""
 import math
 
 import numpy as np
@@ -25,6 +25,8 @@ _FACES = {'open': ('cpml', 'cpml', 'cpml'), 'poles': ('cpml', 'pec', 'cpml'), 'w
 _ORDERS = {'open': (0,), 'poles': (1,), 'walls': (2,), 'sum': (0, 1, 3)}
 _PROBES = (('ez', (4, 21)), ('ephi', (9, 16)), ('hphi', (6, 18)))
 _GRAPH_STEPS = (200, 45)      # steps before / after the coefficient refresh and the restored state
+_STENCIL_STEPS, _SNAPSHOT_STEPS = 400, 50
+_STENCIL_TOLERANCE = 1e-4
 _PEC_BLOCKS = {'open': (slice(15, 18), slice(24, 28)), 'poles': (slice(0, 3), slice(30, 33))}
 
 _MODEL_CASES = tuple(case for case in FDTD_BOR_MEDIA_SELFTEST_CASES + FDTD_BOR_ORDER_SELFTEST_CASES
@@ -159,6 +161,52 @@ def _check_step_blocks(_results_by_name):
     return {'measured': error, 'expected': 0.0, 'error': error, 'tolerance': 0.5, 'details': details}
 
 
+def _stencil_run(name, xp, stencil):
+    """({'x' | 'h': host (snapshots, members, points)} of one small engine every _SNAPSHOT_STEPS steps, name of its half
+    step class), stepped launch by launch: the stencil kernels or the CSR products (cupy), the CSR products (numpy); a
+    coefficient refresh half way."""
+    from ...core.backend import to_host
+    from . import fdtd_bor
+    saved = fdtd_bor.STENCIL_KERNELS, fdtd_bor.STEP_GRAPHS
+    fdtd_bor.STENCIL_KERNELS, fdtd_bor.STEP_GRAPHS = stencil, False
+    try:
+        engine, refresh = _engine(name, xp)
+    finally:
+        fdtd_bor.STENCIL_KERNELS, fdtd_bor.STEP_GRAPHS = saved
+    batch = engine.lockstep_batch
+    snapshots = {'x': [], 'h': []}
+    for number in range(1, _STENCIL_STEPS + 1):
+        batch.step()
+        if number % _SNAPSHOT_STEPS == 0:
+            snapshots['x'].append(np.array(to_host(batch.x)))   # copies: the numpy arrays go on changing
+            snapshots['h'].append(np.array(to_host(batch.h)))
+        if number == _STENCIL_STEPS // 2:
+            refresh()
+    return {field: np.stack(states) for field, states in snapshots.items()}, type(batch._h_side).__name__
+
+
+def _check_stencil(_results_by_name):
+    """Per small engine: x and h of the stencil kernels vs the CSR products on the gpu and on the cpu; error = the
+    largest difference of any snapshot over the member's largest field of the run (NaN fails)."""
+    from ...core.backend import cp
+    errors, details = [], {}
+    for name in _FACES:
+        stencil, kind = _stencil_run(name, cp, True)
+        if kind != 'StencilSide':
+            raise RuntimeError(f'em_fdtd_bor_stencil: the engine {name!r} stepped through {kind}')
+        for label, xp in (('gpu csr', cp), ('cpu csr', np)):
+            reference, _ = _stencil_run(name, xp, False)
+            for field, expected in reference.items():
+                scale = np.max(np.abs(expected), axis=(0, 2))   # per member
+                if not np.all(scale > 0.0):
+                    raise RuntimeError(f'em_fdtd_bor_stencil: a member of {name!r} carries no field')
+                deviation = float(np.max(np.max(np.abs(stencil[field] - expected), axis=(0, 2)) / scale))
+                details[f'{name} {field} vs {label}'] = deviation
+                errors.append(deviation)
+    error = float(np.max(errors))   # np.max keeps a NaN
+    return {'measured': error, 'expected': 0.0, 'error': error, 'tolerance': _STENCIL_TOLERANCE, 'details': details}
+
+
 def _model_specs():
     """The specs of _MODEL_CASES on the gpu backend."""
     runs = {}
@@ -198,6 +246,18 @@ FDTD_BOR_GPU_SELFTEST_CASES = (
             'be bit-equal (the same launches in the same order), and the second run must have used multi-step graphs. '
             'error = differing outputs + engines without graphs, tolerance 0.5.'),
         specs=lambda: {}, check=_check_step_blocks, backends=('gpu',), max_wall_time=300.0),
+    SelfTestCase(
+        name='em_fdtd_bor_stencil',
+        label='EM body-of-revolution FDTD: stencil kernels vs CSR products',
+        description=(
+            f'The four engines of em_fdtd_bor_step_blocks, {_STENCIL_STEPS} steps with a coefficient refresh: the '
+            'fused half-step kernels (fdtd_bor_stencil: 1D coefficient tables read off the CSR curl, z CPML, the '
+            'cylindrical r_hi layer with its radius integrals, loss) against the CSR products of the same operator on '
+            'the gpu and on the cpu. Both are the same float32 scheme with the sums in another order, so they differ '
+            f'by accumulated rounding (~1e-7 per step, a random walk to ~1e-5): tolerance {_STENCIL_TOLERANCE:g} of '
+            'the largest E or H value of each member over the run (compared every '
+            f'{_SNAPSHOT_STEPS} steps), where a dropped or misplaced term gives far more.'),
+        specs=lambda: {}, check=_check_stencil, backends=('gpu',), max_wall_time=300.0),
     SelfTestCase(
         name='em_fdtd_bor_gpu_models',
         label='EM body-of-revolution FDTD: model cases on the GPU',
