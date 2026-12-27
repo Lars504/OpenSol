@@ -830,8 +830,9 @@ class DomainMap:
 
     def logical_bounds(self, box) -> tuple:
         """Logical (x_lo, x_hi, y_lo, y_hi) window range, clipped to the window, covering the drawing-plane box (x0, y0,
-        x1, y1) [m]: r from its nearest point to its farthest corner, the angle over its corners (all angles when it
-        holds the origin; a box across the angle wrap opposite the sector gets the whole range: an upper bound)."""
+        x1, y1) [m]: r from its nearest point to its farthest corner, the angle over its corners; the whole angle
+        range for a box that holds the origin or lies across the cut of to_logical's angles (the seam of a full
+        ring, the ray opposite a sector, the -y axis of a spherical window): an upper bound."""
         if not self.mapped:
             raise ValueError('logical_bounds maps polar / spherical windows; Cartesian boxes are already logical')
         x0, y0, x1, y1 = (float(value) for value in box)
@@ -846,6 +847,8 @@ class DomainMap:
         else:
             _, angles = self.to_logical(corners_x, corners_y)
             angle_lo, angle_hi = float(angles.min()), float(angles.max())
+            if angle_hi - angle_lo > math.pi * (1.0 - 1e-9):   # a box beside the origin subtends < pi: it is cut
+                angle_lo, angle_hi = 0.0, self.size_y
 
         def clip(value, size):
             return min(max(value, 0.0), size)
@@ -2671,8 +2674,9 @@ def _clip_polyline(polyline, size) -> list:
 
 
 # ---- perimeters ----
-def _neighbour_covered(mask, xp):
-    """Four bool arrays: is the -x / +x / -y / +y neighbour inside mask (beyond the array edge counts as inside)."""
+def _neighbour_covered(mask, xp, wrap_y=False):
+    """Four bool arrays: is the -x / +x / -y / +y neighbour inside mask (beyond the array edge counts as inside; wrap_y:
+    beyond a y edge follow the cells of the other one)."""
     covered_x_lo = xp.ones_like(mask)
     covered_x_lo[1:, :] = mask[:-1, :]
     covered_x_hi = xp.ones_like(mask)
@@ -2681,13 +2685,17 @@ def _neighbour_covered(mask, xp):
     covered_y_lo[:, 1:] = mask[:, :-1]
     covered_y_hi = xp.ones_like(mask)
     covered_y_hi[:, :-1] = mask[:, 1:]
+    if wrap_y:
+        covered_y_lo[:, 0] = mask[:, -1]
+        covered_y_hi[:, -1] = mask[:, 0]
     return covered_x_lo, covered_x_hi, covered_y_lo, covered_y_hi
 
 
-def perimeter_mask(mask, xp):
-    """Cells of mask with at least one 4-neighbour outside it (the array edge counts as inside)."""
+def perimeter_mask(mask, xp, wrap_y=False):
+    """Cells of mask with at least one 4-neighbour outside it (the array edge counts as inside; wrap_y: the y edges are
+    joined, as by an angle_wrap)."""
     mask = xp.asarray(mask, dtype=bool)
-    covered_x_lo, covered_x_hi, covered_y_lo, covered_y_hi = _neighbour_covered(mask, xp)
+    covered_x_lo, covered_x_hi, covered_y_lo, covered_y_hi = _neighbour_covered(mask, xp, wrap_y)
     return mask & ~(covered_x_lo & covered_x_hi & covered_y_lo & covered_y_hi)
 
 
@@ -2749,19 +2757,27 @@ def _boundary_normal_components(mask, exposed_sides, dx_cells, dy_cells, xp, y_w
     return normal_x, normal_y
 
 
-def perimeter_weights(mask, dx_cells, dy_cells, xp, x_face_scales=None, y_face_scales=None, y_width_scales=None):
+def perimeter_weights(mask, dx_cells, dy_cells, xp, x_face_scales=None, y_face_scales=None, y_width_scales=None,
+                      wrap_y=False):
     """float32 perimeter length / cell area [1/m] of mask cells: each exposed face times its |normal component|, so
     slanted and curved edges get their true length to ~2 % (any dx); dx_cells (nx,), dy_cells (ny,) match mask.
     x_face_scales: optional (lo, hi) float64 (nx,) factors of exposed x_lo / x_hi faces (face area x dx / volume:
     axisymmetric r_face / r_c); y_face_scales: (lo, hi) (nx, ny) factors of the y faces (WindowMetric
     y_face_volume_ratios: polar 1 / r_c); y_width_scales (nx,): physical / logical y widths of the normal estimate
-    (polar r_c, dy_cells then in rad)."""
+    (polar r_c, dy_cells then in rad). wrap_y: the y edges are joined (angle_wrap; mask then spans the whole angle)."""
     mask = xp.asarray(mask, dtype=bool)
     dx_cells = xp.asarray(dx_cells, dtype=xp.float64)
     dy_cells = xp.asarray(dy_cells, dtype=xp.float64)
     if mask.shape != (dx_cells.size, dy_cells.size):
         raise ValueError(f'perimeter_weights: mask shape {mask.shape} does not match '
                          f'cell widths ({dx_cells.size}, {dy_cells.size})')
+    if wrap_y:   # the 2 cells the stencils reach, copied from the other side
+        halo = ((0, 0), (2, 2))
+        if y_face_scales is not None:
+            y_face_scales = tuple(xp.pad(xp.asarray(scale, dtype=xp.float32), halo, mode='wrap')
+                                  for scale in y_face_scales)
+        return perimeter_weights(xp.pad(mask, halo, mode='wrap'), dx_cells, xp.pad(dy_cells, 2, mode='wrap'), xp,
+                                 x_face_scales, y_face_scales, y_width_scales)[:, 2:-2]
     exposed_sides = [mask & ~covered for covered in _neighbour_covered(mask, xp)]
     normal_x, normal_y = _boundary_normal_components(mask, exposed_sides, dx_cells, dy_cells, xp, y_width_scales)
     exposed_x_lo, exposed_x_hi, exposed_y_lo, exposed_y_hi = exposed_sides

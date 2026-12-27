@@ -1309,8 +1309,9 @@ def outline_pieces_of(ctx, solver, objects):
     region = np.asarray(to_host(ctx.domain_mask(objects)[system.window]), dtype=bool)
     x_edges, y_edges = (np.asarray(edges, dtype=np.float64)[window.start:window.stop + 1]
                         for edges, window in zip(system.domain.cell_edges(), system.window))
-    pieces = outline_pieces(region, x_edges, y_edges, locator.inside(objects),
-                            radius_min=coordinates.radius_min if coordinates.polar else None)
+    inside, radius_min = locator.inside(objects), coordinates.radius_min if coordinates.polar else None
+    pieces = (_wrapped_outline_pieces(region, x_edges, y_edges, inside, radius_min) if system.wrap_sign
+              else outline_pieces(region, x_edges, y_edges, inside, radius_min=radius_min))
     if not system.axisymmetric:
         factor = np.ones(pieces.length.size)
     elif coordinates.polar:   # spherical (r, theta): rho = r sin theta
@@ -1319,6 +1320,23 @@ def outline_pieces_of(ctx, solver, objects):
     else:   # (r, z): r from the x_lo window edge
         factor = system.ring_angle * (pieces.point_x - x_edges[0])
     return pieces, factor
+
+
+def _wrapped_outline_pieces(region, x_edges, y_edges, inside, radius_min):
+    """core.cut_cells.outline_pieces of a region on joined y edges (angle_wrap): with 3 cells of the other side beyond
+    each edge (a piece, its owner beside it, the change that marks it), keeping the pieces the window's cells own."""
+    from ..core.cut_cells import OutlinePieces, outline_pieces
+    halo, n_y = 3, region.shape[1]
+    lo, hi = y_edges[0], y_edges[-1]
+
+    def wrapped_inside(x, y):
+        return inside(x, np.where(y < lo, y + (hi - lo), np.where(y >= hi, y - (hi - lo), y)))
+    padded_edges = np.concatenate((y_edges[-1 - halo:-1] - (hi - lo), y_edges, y_edges[1:1 + halo] + (hi - lo)))
+    pieces = outline_pieces(np.pad(region, ((0, 0), (halo, halo)), mode='wrap'), x_edges, padded_edges, wrapped_inside,
+                            radius_min=radius_min)
+    own = (pieces.owner_j >= halo) & (pieces.owner_j < halo + n_y)
+    kept = {name: values[own] for name, values in vars(pieces).items()}
+    return OutlinePieces(**{**kept, 'owner_j': kept['owner_j'] - halo})
 
 
 def outline_full_grid(system, pieces, per_piece, per_volume=False):
@@ -1349,7 +1367,7 @@ def perimeter_flux_weights(ctx, solver, objects):
         ctx.domain_mask(objects)[system.window], system.dx_window, system.dy_window, xp,
         x_face_scales=metric.x_face_volume_ratios(),
         y_face_scales=metric.y_face_volume_ratios(system.dy_window) if polar else None,
-        y_width_scales=metric.y_length.along_x if polar else None)
+        y_width_scales=metric.y_length.along_x if polar else None, wrap_y=metric.wrap_sign != 0)
     return weights
 
 
