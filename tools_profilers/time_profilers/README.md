@@ -165,7 +165,7 @@ round trips) around the solves. They cover the engines and mesh kinds that no an
 acoustics, em_eme_3d, magnetostatics_3d, 3D tensor / tetrahedra / nonlinear solid mechanics, the triangle and
 tetrahedra FEM engines, the membrane plate, the opt-in block_eigen eigensolver, em_fdtd_bor, compressible_flow,
 drift_diffusion, magnetic_fields_transient(_3d), heat phase change, the tensor multigrids, coefficient_form_pde,
-fluid_flow_3d, transient acoustics, 3D acoustic boundary elements), plus the example-based em_fdfd_3d and sin_square scripts; the per-module
+fluid_flow_3d, transient acoustics, 3D acoustic boundary elements, transient solids), plus the example-based em_fdfd_3d and sin_square scripts; the per-module
 performance set is `example_profilers/` below. Run from any folder:
 
 ```
@@ -259,6 +259,9 @@ profile whole models like every other script; run_all runs only that.
   cuDSS, pcg; `--large`: ~5e5 unknowns; `--previous`: whole runs on the host-vector step); against the host-vector step.
 - `profiler_solver_em_fdfd_3d_assembly.py`: driven em_fdfd_3d wavelength sweep on tetrahedra (two sizes; `--large`;
   `--host`: the whole run on the host assembly); device against host assembly per frequency.
+- `profiler_solver_solid_dynamics.py`: dynamic solid_mechanics_3d (tetrahedra) and solid_mechanics (triangles), with a
+  stress probe and with damping (`--large`: 2.5e5 unknowns; `--host`: whole runs on the previous route); device against
+  host steps, stress probe by element patch against the whole mesh.
 - `profiler_solver_magnetic_transient_3d.py`: magnetic_fields_transient_3d (saturating block in a coil, edge elements of
   degree 1 and 2, with a solid conductor; `--kernels --large`); device Newton loop against the host evaluation.
 - `profiler_solver_rcwa.py`: the RCWA wavelength loop on the cpu (1D nh 11 / 41, 2D nh 121, `--large`: 225; no GPU, not
