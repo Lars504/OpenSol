@@ -958,9 +958,10 @@ def _memory_estimate(settings_values, mesh, context):
             host = host + host_factor_items(factorization, 'SuperLU L + U factors', host_counted_lu_bytes(
                 counted, unknowns), unknowns, _ROW_ENTRIES * unknowns, symmetric=False, eigen=True, role=EIGEN_ROLE)
         return host + [('resonance vectors', modes * vector_bytes)], pool + tuple(transient), external
-    band_host, band_transient, band_external = band_sweep_items(
+    band_host, band_transient, band_external, band_steps = band_sweep_items(
         context, unknowns, _ROW_ENTRIES * unknowns, full_solve,
-        (factor_items + (*search_host, vectors_item), external_items))
+        (factor_items + (*search_host, vectors_item), external_items), vectors_item[0])
+    method = replace(method, steps=method.steps + band_steps)
     return MemoryEstimate.from_items((), build_extra=parked_bytes, host_items=host_items + tuple(band_host),
                                      transient_items=cudss_items + tuple(search_transient) + tuple(band_transient),
                                      external_items=external_items, external_extra=external_extra, methods=(method,),

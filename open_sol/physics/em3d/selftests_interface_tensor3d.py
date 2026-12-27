@@ -9,7 +9,6 @@ from types import SimpleNamespace
 import numpy as np
 
 from ...core.constants import EPS0, MU0
-from ...core.interface_geometry import InterfaceCells3D
 from ...model.schema import SelfTestCase
 from ...model.selftest_helpers import SubChecks, max_relative_error
 from ...model.spec import GeometrySpec, MaterialSpec
@@ -54,6 +53,7 @@ def _random_cells(rng, eps, share=0.5, aligned=0.0):
 
 
 def _cells(location, cell_a, cell_b, fill, normal):
+    from ...core.interface_geometry import InterfaceCells3D
     count = len(location)
     normal = np.array(np.broadcast_to(np.asarray(normal, dtype=np.float64), (count, 3)))
     normal /= np.linalg.norm(normal, axis=1)[:, None]
@@ -320,6 +320,7 @@ def _mirror_error(rng, kind, checks):
 
 def _joined(first, second):
     """One InterfaceCells3D of two, by location."""
+    from ...core.interface_geometry import InterfaceCells3D
     order = np.argsort(np.concatenate([first.location, second.location]))
     return InterfaceCells3D(**{name: np.concatenate([getattr(first, name), getattr(second, name)])[order]
                                for name in ('location', 'cell_a', 'cell_b', 'fill', 'normal')})
@@ -327,6 +328,7 @@ def _joined(first, second):
 
 # ---- em3d_interface_selection ----
 def _check_selection(results_by_name):
+    from ...core.interface_geometry import InterfaceCells3D
     checks, rng = SubChecks(), np.random.default_rng(_SEED)
     # interfaces along the grid (normals with the round-off of a sampled geometry): not one bit of the run changes
     shape, faces = (5, 6, 4), {**_all_faces('pmc'), 'z_lo': 'periodic', 'z_hi': 'periodic'}

@@ -386,14 +386,32 @@ class FlowLink:
     label: str
 
 
+def bytes_at_once(entries) -> tuple:
+    """(graphics card arrays, direct-solver factors, processor memory) bytes of the MemoryEntries of one method step;
+    run phases never overlap, so of those the step runs through only the largest counts."""
+    sizes, phases = [0, 0, 0], {}   # phases: phase -> [arrays, factors]
+    for entry in entries:
+        column = 2 if entry.group == 'host' else 1 if entry.group in _FACTOR_GROUPS else 0
+        part = phases.setdefault(entry.phase, [0, 0]) if entry.group in _PHASE_GROUPS else sizes
+        part[column] += entry.bytes
+    arrays, factors = max(phases.values(), key=sum, default=(0, 0))
+    return sizes[0] + arrays, sizes[1] + factors, sizes[2]
+
+
 @dataclass(frozen=True)
 class MethodObject:
     """A memory entry in a method's lifetime grid: the box (FlowStep key) booking it, the entry and the indices of the
-    first and last method step it is held through (first -1: held from the build on)."""
+    first and last method step it is held through (first -1: held from the build on); again: later steps that take the
+    same memory once more (MethodStep.again)."""
     box: str
     entry: MemoryEntry
     first: int
     last: int
+    again: tuple = ()
+
+    def held_in(self, index) -> bool:
+        """Whether it is in memory during step `index`."""
+        return self.first <= index <= self.last or index in self.again
 
 
 @dataclass(frozen=True)
@@ -436,13 +454,7 @@ class FlowMethod:
 
     def held_bytes(self, index) -> tuple:
         """(graphics card arrays, direct-solver factors, processor memory) bytes held during step `index`."""
-        sizes = [0, 0, 0]
-        for held in self.objects:
-            if held.first <= index <= held.last:
-                group = held.entry.group
-                column = 2 if group == 'host' else 1 if group in _FACTOR_GROUPS else 0
-                sizes[column] += held.entry.bytes
-        return tuple(sizes)
+        return bytes_at_once(held.entry for held in self.objects if held.held_in(index))
 
     def peak_step(self) -> int:
         """Index of the step holding the most memory: graphics card arrays and factors first, processor memory to
@@ -461,7 +473,7 @@ class FlowMethod:
             loose = sum(entry.bytes for _box, entry in self.unclaimed
                         if entry.group == 'transient' and entry.phase == phase)
             held = [held for held in self.objects if held.entry.group == 'transient' and held.entry.phase == phase]
-            at_once = max((sum(item.entry.bytes for item in held if item.first <= index <= item.last)
+            at_once = max((sum(item.entry.bytes for item in held if item.held_in(index))
                            for index in range(len(self.steps))), default=0)
             checks.append((phase, loose + sum(item.entry.bytes for item in held), loose + at_once))
         return tuple(checks)
@@ -981,6 +993,10 @@ class _Builder:
             timed = [(box, entry) for box in study_boxes for entry in self.steps[box]['time']]
             keys = [step.key for step in method.steps]
             objects, steps, claimed = [], [], set()   # claimed: id() of the entries a step names (entries hold dicts)
+            again = {}   # memory item label -> the later steps that take its memory once more
+            for index, step in enumerate(method.steps):
+                for label in step.again:
+                    again[label] = again.get(label, ()) + (index,)
             for index, step in enumerate(method.steps):
                 created = []
                 for held in step.creates:
@@ -991,7 +1007,8 @@ class _Builder:
                     for box, entry in found:
                         claimed.add(id(entry))
                         created.append(MethodObject(box, entry, keys.index(held.since) if held.since else index,
-                                                    keys.index(held.until) if held.until else len(keys) - 1))
+                                                    keys.index(held.until) if held.until else len(keys) - 1,
+                                                    again.get(held.label, ())))
                 work = []
                 for label in step.work + step.also_work:
                     found = [(box, entry) for box, entry in timed if _recipe_label(entry.item.label) == label]
@@ -1877,7 +1894,8 @@ _DISPERSION_SWEEP = ('Band diagram', 'bands along a path of wave vectors',
                      'path of wave vectors: full eigen solves at a few of them, and at all the others a small problem '
                      'built from the modes of those, with a check of every band; where the check fails, one more full '
                      'solve follows. The shown resonance and the snapshots stay as they are. The memory and run-time '
-                     'items named after the band sweep are listed at the physics and its eigen solver.', [], ())
+                     'items named after the band sweep are listed at the physics and its eigen solver.', [],
+                     _SOLVED_JOBS)
 
 
 def _study_steps(spec, study_type, counts, run_time, registry):

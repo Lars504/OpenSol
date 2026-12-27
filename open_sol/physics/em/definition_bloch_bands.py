@@ -1,21 +1,25 @@
 """Model definitions of the features bloch_bands (bands along a path of Bloch vectors from a few full eigen solves,
 bloch_bands.BandDiagram, solved by the eigenfrequency study: solver_hooks.DispersionSweepSolver) and bloch_band_curves
-(their plot) of em_fdfd_ez, em_fdfd_hz and em_fdfd_3d on tensor meshes, and the size and run time of a planned sweep."""
+(their plot) of em_fdfd_ez, em_fdfd_hz and em_fdfd_3d on tensor meshes, and the size and run time of a planned sweep.
+Also its steps in the solve flow (band_sweep_steps)."""
 import math
 from dataclasses import dataclass, replace
 
 from ...core import time_estimate as te
 from ...core.constants import TENSOR_MESH
 from ...core.memory_estimate import COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES
+from ...core.solve_method import HeldObject, MethodStep
 from ...model.definition_helpers import DISPERSION_SWEEP_FEATURES
 from ...model.schema import EIGENFREQUENCY_STUDY, FeatureType, Issue, Param, feature_path, resolve_values
+from ...solvers.arpack_shift_invert import APPLICATIONS_ITEM, FACTORISATIONS_ITEM, PLAN_ITEM
+from ...solvers.bloch_basis import STATIC_FRACTION
 from .bloch_bands import (GENERAL_TOLERANCE, HERMITIAN_TOLERANCE, MIN_EXTRA_MODES, MIN_WRAP_CELLS, PHASE_SNAP,
                           BandCurves, BandDiagram, default_extra_modes)
-from .eigenfrequency import REGION_COLUMN, resonance_filter_time_item
+from .eigenfrequency import FILTER_ITEM, REGION_COLUMN, resonance_filter_time_item
 
 BLOCH_BANDS = DISPERSION_SWEEP_FEATURES[0]   # 'bloch_bands' (the solve flow lists its step by it)
 BLOCH_BAND_CURVES = 'bloch_band_curves'
-_SWEEP_SUFFIX = ' (band sweep)'   # of the run-time items, apart from those of the resonance solve
+SWEEP_SUFFIX = ' (band sweep)'   # of the run-time items, apart from those of the resonance solve
 REDUCED_ITEM = 'reduced band problems'
 
 _CURVES_PARAMS = (
@@ -209,9 +213,82 @@ def with_band_sweeps(context, estimate, *, unknowns, nnz, basis_per_wanted=0, **
                    te.DenseFlops(8.0 * unknowns * basis * columns, host=True), te.PythonCalls(20))
             items.append(te.TimeItem(REDUCED_ITEM, 'reduced problem', (sweep.n_points - 1) * solves, 'guess', ops,
                                      limit=float((sweep.n_points - 1) * sweep.limit)))
-        parts.append(replace(search, items=tuple(replace(item, label=item.label + _SWEEP_SUFFIX, counter=())
+        parts.append(replace(search, items=tuple(replace(item, label=item.label + SWEEP_SUFFIX, counter=())
                                                  for item in items)))
     return te.combine(parts)
+
+
+# ---- solve method (core.solve_method; equations: headers of bloch_bands and solvers.bloch_basis) ----
+def band_sweep_steps(sweeps, unknowns, library, *, operator, solve, modes, again) -> tuple:
+    """MethodSteps of the PlannedSweeps `sweeps` (at least one) after those of the resonance solve: unknowns of the
+    operator, library = the eigen role's factorisation in words, and the labels of the memory items of the pencil
+    (operator), of a full solve (solve: freed after it), of the modes kept from all of them (modes) and of the
+    resonance solve whose memory a full solve takes again."""
+    n_points, n_solves = sum(sweep.n_points for sweep in sweeps), sum(sweep.full_solves for sweep in sweeps)
+    largest = max(sweeps, key=lambda sweep: sweep.modes * sweep.full_solves)
+    eigenvalue = (r'\lambda', '(omega / c_0)^2 of a band, omega its complex angular frequency')
+    matrices = (r'K, M', 'the derivative part and the material part of the matrix')
+    solved = (r'\mathbf{k}_{i}, \mathbf{u}_{i,n}', 'a fully solved point of the path and its modes, n = 1 .. m')
+    weights = ('D', 'the cell volumes in a model without loss and absorbing layers (they make the problem symmetric), '
+                    'else 1')
+    steps = [
+        MethodStep(
+            'sweep_matrix', 'Band diagram: set the matrix to a point of the path (Bloch phase)',
+            'From one period to the next the wave repeats with a phase, which the point of the path sets. It enters '
+            'only the few matrix entries that join opposite ends of the periodic cell, so a copy of the matrix above '
+            'serves every point. The material values and absorbing layers stay those at the target wavelength.',
+            terms=('bloch', 'eigenvector'), creates=tuple(operator),
+            equation=r'K(\mathbf{k}) \, \mathbf{u} &= \lambda M \mathbf{u}, \qquad \lambda = \left( '
+                     r'\frac{\omega}{c_{0}} \right)^{2} \\ K_{pq}(\mathbf{k}) &= K_{pq}(0) \, '
+                     r'e^{-j \sum_{a} w_{a} k_{a} L_{a}}',
+            symbols=((r'\mathbf{k}', 'wave vector of the point (Bloch vector), with the component k_a along axis a'),
+                     (r'\mathbf{u}', 'the field of a band at that point'), eigenvalue, matrices,
+                     (r'L_{a}', 'period of the cell along axis a'),
+                     (r'w_{a}', '+1 where the entry of row p and column q reaches over the upper end of the cell, -1 '
+                                'over the lower end, 0 inside'))),
+        MethodStep(
+            'sweep_solves', f'Band diagram: full solves at a few points (LU, {library})',
+            f'Both ends of the path are solved completely, and every point that the check below asks for: about '
+            f'{n_solves} of {n_points} points (a guess: the run decides). Each is one more factorisation and search as '
+            f'above, for the {largest.modes} modes nearest the target. All these modes are kept.',
+            role='eigen', terms=('lu', 'shift_invert'),
+            creates=(*(HeldObject(label, until='sweep_solves') for label in solve), *modes), again=tuple(again),
+            work=(FACTORISATIONS_ITEM + SWEEP_SUFFIX, APPLICATIONS_ITEM + SWEEP_SUFFIX, FILTER_ITEM + SWEEP_SUFFIX),
+            also_work=(PLAN_ITEM + SWEEP_SUFFIX,),
+            equation=r'K(\mathbf{k}_{i}) - \sigma M &= L U \\ K(\mathbf{k}_{i}) \, \mathbf{u}_{i,n} &= '
+                     r'\lambda_{i,n} M \mathbf{u}_{i,n}, \qquad n = 1, \ldots, m',
+            symbols=(solved, (r'L, U', 'lower and upper triangular factors'),
+                     (r'\sigma', 'the shift, just off the target (see what is searched)'),
+                     (r'm', 'the bands asked for and the extra modes'), eigenvalue, matrices),
+            diagram='factorisation:kind=lu')]
+    if any(sweep.n_points > 1 for sweep in sweeps):
+        steps += [
+            MethodStep(
+                'sweep_reduced', 'Band diagram: a small problem at every other point (reduced Bloch mode expansion)',
+                'The kept modes are moved to the point by their Bloch phase, and each band there is taken as a mix of '
+                f'them. That leaves a small, full matrix of about {largest.modes * largest.full_solves} rows instead '
+                f'of {int(unknowns):,}, with no factorisation of the large one.',
+                terms=('bloch_mode_expansion',), work=(REDUCED_ITEM + SWEEP_SUFFIX,),
+                equation=r'\mathbf{u} &\approx V \mathbf{y}, \qquad V = \left[ e^{-j (\mathbf{k} - \mathbf{k}_{i}) '
+                         r'\cdot \mathbf{r}} \, \mathbf{u}_{i,n} \right] \\ V^{H} D K(\mathbf{k}) V \, \mathbf{y} '
+                         r'&= \lambda \, V^{H} D M V \, \mathbf{y}',
+                symbols=((r'V', 'the kept modes at this point, one column each (made orthogonal to each other); V^H: '
+                                'its conjugate transpose'),
+                         (r'\mathbf{y}', 'how much of each mode the band takes'),
+                         (r'\mathbf{r}', 'position of each unknown'), solved, eigenvalue, weights)),
+            MethodStep(
+                'sweep_check', 'Band diagram: check every band',
+                'Each band is put back into the full equation at its point. Where one misses the tolerance, the point '
+                'with the largest error is solved completely too, and all other points are repeated with the longer '
+                'list of modes (up to the most full solves that the feature allows). Mixes with a large '
+                'error that share next to nothing with a solved mode are no bands and are left out.',
+                equation=r'\frac{| D \left( K(\mathbf{k}) \, \mathbf{u} - \lambda M \mathbf{u} \right) |}{| \lambda '
+                         r'| \, | D M \mathbf{u} |} \le \tau',
+                symbols=((r'\tau', f'the tolerance of the feature; left empty {HERMITIAN_TOLERANCE:g} without loss and '
+                                   f'absorbing layers, else {GENERAL_TOLERANCE:g}'),
+                         (r'| \lambda |', f'taken as at least {STATIC_FRACTION:g} of the largest one found, for bands '
+                                          'near zero frequency'), weights))]
+    return tuple(steps)
 
 
 # ---- feature types ----

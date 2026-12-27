@@ -31,7 +31,7 @@ from ...solvers.line_block import MAX_CHUNK_SHIFTS, MEMORY_FRACTION as LINE_BLOC
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, HOST_FACTOR_BACK_ENDS
 from .bor_focused_beam import CHUNK_VALUES as _DEBYE_CHUNK_VALUES, QUADRATURE_BYTES_PER_VALUE
 from .definition_bloch import bloch_active_axes
-from .definition_bloch_bands import planned_band_sweeps
+from .definition_bloch_bands import band_sweep_steps, planned_band_sweeps
 from .definition_common import (FREQUENCY_DOMAIN_STUDY, _q_accum_referenced, _study_wavelengths, brillouin_reads,
                                 brillouin_scan_solves, eigen_solved, fdtd_parked_material_arrays)
 from .solvers.fdtd_2d_base import PARKED_BLOCK_CELLS
@@ -402,7 +402,7 @@ def resonance_search_method(*, unknowns, unknowns_text, row_entries, target_wave
         MethodStep('fields', 'Write the fields back to the mesh',
                    'The chosen resonance becomes the electric and magnetic field on the mesh: the result you plot. '
                    'Choosing another resonance repeats only this step.',
-                   creates=(HeldObject(kept_vectors),) + tuple(HeldObject(label, until='fields') for label in shown),
+                   creates=(kept_vectors, *shown),   # to the end: also through a band sweep after it
                    equation=formulation.fields, symbols=formulation.fields_symbols),
     )
     resolved = []
@@ -1013,7 +1013,7 @@ def fdfd_memory_estimate(polarization):
         else:
             run_items += system_items + off_diagonal_run
             system_labels = [label for label, _ in system_items + off_diagonal_run]
-        external_transient_items = []
+        external_transient_items, band_steps = [], ()
         if eigen:   # fdfd_2d.bloch_pencil: the eigen role's own LU, also with a line_block solver
             def full_solve(modes):
                 nonlocal external_extra
@@ -1021,8 +1021,9 @@ def fdfd_memory_estimate(polarization):
                                                                    n_resonances=modes, general=True)
                 external_extra = max(external_extra, extra)
                 return host, transient, external
-            band_host, band_transient, external_transient_items = band_sweep_items(
-                context, n_cells, entries, full_solve, (host_items, external_items), system_items if parked else ())
+            band_host, band_transient, external_transient_items, band_steps = band_sweep_items(
+                context, n_cells, entries, full_solve, (host_items, external_items), eigen_parts['kept'],
+                system_items if parked else ())
             host_items += band_host
             transient_items += band_transient
         host_items += off_diagonal_host if superlu_host else []
@@ -1069,7 +1070,7 @@ def fdfd_memory_estimate(polarization):
                       + [HeldObject(label, until='scan') for _, label, _ in drive_transient]}
             method = _fdfd_method(settings_values, context, polarization, n_cells, entries // n_cells, back_end,
                                   labels, eigen_parts)
-            methods = () if method is None else (method,)
+            methods = () if method is None else (replace(method, steps=method.steps + band_steps),)
         return MemoryEstimate.from_items(items, host_items=host_items, run_items=run_items,
                                          transient_items=transient_items, external_items=external_items,
                                          external_extra=external_extra, methods=methods, room_sized=line_block_room,
@@ -1357,16 +1358,17 @@ def _eigen_items(context, n_cells, sparse_row, superlu=True, ldlt=True, polished
     return host_items, transient_items, external_items, external_extra, parts
 
 
-def band_sweep_items(context, unknowns, entries, full_solve, resonance_items, device_system=()):
-    """(host items, transient items, external transient items) of the planned bloch_bands sweeps (nothing without one),
-    which run one after the other when the resonance solve is over. full_solve(modes) -> (host, transient, external)
-    items of one full solve for `modes` resonances on an LU factor; resonance_items = the (host, external) items booked
-    for the resonance solve, whose memory is free again: only what a full solve needs beyond them is added;
-    device_system: (label, bytes) of the assembled system, alive on the device beside the full solves. Host besides: the
-    pencil (BlochPencil: one matrix and its vectors) and the modes of every full solve (their number is a guess)."""
+def band_sweep_items(context, unknowns, entries, full_solve, resonance_items, kept_vectors, device_system=()):
+    """(host items, transient items, external transient items, MethodSteps) of the planned bloch_bands sweeps (nothing
+    without one), which run one after the other when the resonance solve is over. full_solve(modes) -> (host, transient,
+    external) items of one full solve for `modes` resonances on an LU factor; resonance_items = the (host, external)
+    items booked for the resonance solve, whose memory is free again (but for its resonances, the item labelled
+    kept_vectors): only what a full solve needs beyond them is added; device_system: (label, bytes) of the assembled
+    system, alive on the device beside the full solves. Host besides: the pencil (BlochPencil: one matrix and its
+    vectors) and the modes of every full solve (their number is a guess)."""
     sweeps = planned_band_sweeps(context)
     if not sweeps:
-        return [], [], []
+        return [], [], [], ()
 
     def total(items):
         return sum(int(size) for _, size in items)
@@ -1386,9 +1388,15 @@ def band_sweep_items(context, unknowns, entries, full_solve, resonance_items, de
     transient_items += [(phase, f'{label} (beside the band sweep)', size)
                         for phase in BAND_SWEEP_PHASES.values() for label, size in device_system]
     factor = max(total(solve_external) - total(external_booked), 0)
-    return host_items, transient_items, [
+    external_items = [
         (phase, solver_item(EIGEN_ROLE, 'cuDSS factor (LU) of a Bloch vector, beyond that of the resonance solve (band '
                                         'sweep)'), factor) for phase in BAND_SWEEP_PHASES.values()]
+    (solve_label, _), (operator_label, _), (modes_label, _) = host_items
+    steps = band_sweep_steps(
+        sweeps, unknowns, factor_label(eigen_factorization(context.solvers)), operator=(operator_label,),
+        solve=(solve_label, *dict.fromkeys(label for _, label, _ in transient_items + external_items)),
+        modes=(modes_label,), again=[label for label, _ in (*host_booked, *external_booked) if label != kept_vectors])
+    return host_items, transient_items, external_items, steps
 
 
 def modes_memory_estimate(settings_values, mesh, context):

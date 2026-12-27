@@ -412,7 +412,8 @@ Maps, filters, widenings and polish: its header.
 - Reduced Bloch vectors keep bands that the PML / region filter of a full solve would drop; the sweep warns.
 - Listed are the bands nearest the target, so a band number is no fixed band along a path (no gap from numbers alone).
 - Its memory (`memory_estimates.band_sweep_items`) and time (`definition_bloch_bands.with_band_sweeps`) are booked by
-  the physics' estimators, not by the feature: they need the figures of the resonance solve.
+  the physics' estimators, not by the feature: they need the figures of the resonance solve. A new item also joins a
+  step of `definition_bloch_bands.band_sweep_steps` (selftest `solve_flow_teaching`).
 
 ### Adjoint, design regions (`adjoint`, `core/design_density`)
 - `eps_sensitivity()` is cached until the next `_solve` starts and is zero while a resonance is shown. `solve_adjoint`
