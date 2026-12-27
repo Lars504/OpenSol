@@ -170,7 +170,8 @@ class Results(ResultsPages):
         cut). Triangle meshes, native or not, live or saved: values is an image over the window, NaN outside the
         mesh; the numbers on the mesh are in triangulation (None for a field constant per element):
             nodes, triangles, node_values = results.field('heat.T').triangulation   # (n, 2) m, (k, 3), (n,)
-        with the edge midpoints among the nodes at quadratic order, of the drawn part also with unfold.
+        with the edge midpoints among the nodes at quadratic order, of the drawn part also with unfold. A node on a
+        material outline has the mean of both sides where the field jumps: derived values and values keep them apart.
         Tetrahedra: samples on the cut plane only. unfold: the field mirrored over the model's x / y mirror faces and
         the rotation axis of an axisymmetric field (core.mirror.unfold_faces / unfold_field; ValueError for a field
         without a parity; a parity-sector run: the last sector's signs, whose state this is). Polar / spherical domains:

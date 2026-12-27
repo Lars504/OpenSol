@@ -180,7 +180,7 @@ class TetrahedraAccess(ElementAccess):
             namespace[name] = np.asarray(view.renderer(physics).sample(field_name, points), dtype=np.float64)
         return namespace
 
-    def values_at(self, physics, field_name, points, location, states, one_sided=False):
+    def values_at(self, physics, field_name, points, location, states):
         """float64 (n,) renderer.sample values of a field of a physics on this mesh at (n, 3) points [m] (NaN outside
         the mesh); ValueError for 2D points (no cross-mesh transfers from tetrahedra) or a physics on another mesh."""
         view = self.view

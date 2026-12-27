@@ -602,16 +602,17 @@ _SPEC_FIELD_HELP = {
                                   "source and for operation 'expression'.",
     'DerivedValueSpec.point': "Field operations only: point object of 'at' (required: the value in the window cell "
                               "containing it) and of 'mode_volume' (integral / the value there; '' = integral / "
-                              'maximum over the selection; on triangles a point on a material outline takes the '
-                              'larger of the two sides, with a warning).',
+                              'maximum over the selection). On triangles a point on a material outline where an EM '
+                              'field jumps takes the side of larger magnitude, with a warning.',
     'DerivedValueSpec.operation': f"{' | '.join(DERIVED_OPERATIONS)}. Over fields ("
                                   f"{', '.join(FIELD_DERIVED_OPERATIONS)}): mean is area-weighted, integral = sum of "
                                   'value * cell area (per unit z length; geometry axisymmetric: ring volume 2 pi r * '
                                   'cell area), mode_volume = integral / (maximum over the selection, or the value at '
                                   'point) [m^3; 2D: m^2], at = the value in the cell containing point. On triangles '
-                                  'an EM field that jumps at a material outline (E in the plane) keeps both sides in '
-                                  'mode_volume only; the other operations read node values averaged over both sides, '
-                                  'so eps*|E|^2 comes out too large beside an outline, its maximum most of all. Every '
+                                  'an EM field that jumps at a material outline (E in the plane) keeps its two '
+                                  'sides apart. The stress and strain of a solid and the B and H of magnetics are '
+                                  'averages over both sides there: near an outline their integral, max and min are '
+                                  'off. Every '
                                   'operation but at covers the unfolded structure: a selection reaching mirror faces '
                                   'adds its images, each field with its mirror sign and x, y, z reflected (an odd '
                                   'field integrates to 0; mean = unfolded integral / unfolded measure). '
@@ -1575,7 +1576,8 @@ _RESULTS_NOTES = (
         'cell edges, m). On a triangle mesh values is an image over the window; the values on the mesh are '
         'field/<physics>.<component>/node_values (float32 (n,)) at triangulation/<table>/nodes (float64 (n, 2) m) with '
         'triangulation/<table>/triangles (int32 (k, 3)), <table> = metadata fields[key].triangulation (null: a field '
-        'constant per element). Shorter: Results.field(key).triangulation.',
+        'constant per element). Shorter: Results.field(key).triangulation. At a material outline a node value is the '
+        'mean of both sides where the field jumps; values keeps the sides apart (EM fields).',
         'result/<physics>.<feature>/<key> for every numeric array value of >= 1 dimension, and '
         'result/<physics>.<feature>/<key>/<name> for every such array inside a dict value (one level, e.g. the xy '
         'series/<name>; loading rebuilds the dict, whose other entries stay in the metadata); a dft_fields result '

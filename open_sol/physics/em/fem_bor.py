@@ -371,22 +371,25 @@ def window_electric_energy(assembly, coefficients, azimuthal_order) -> tuple:
 
 
 def nodal_fields(assembly, coefficients, azimuthal_order, nodal_dofs) -> dict:
-    """Complex (nodal_dofs.n_dofs,) er .. hz at the nodes of a full-mesh Lagrange map of the layout's degree: means over
-    the non-PEC elements sharing each node (0 at nodes of PEC elements only); a local node on the axis is sampled
-    AXIS_NODE_SHRINK of the way toward its element's centroid (E_phi = j w / r and H_r / H_z divide by r)."""
+    """Complex (nodal_dofs.n_dofs,) er .. hz at the nodes of a Lagrange map of the layout's degree, full-mesh or some
+    elements with own nodes (fem.dofs.with_own_nodes): means over the non-PEC elements sharing each node (0 at nodes of
+    PEC elements only); a local node on the axis is sampled AXIS_NODE_SHRINK of the way toward its element's
+    centroid (E_phi = j w / r and H_r / H_z divide by r)."""
     layout = assembly.layout
     local = _LOCAL_NODES[layout.order]
     totals = {name: np.zeros(nodal_dofs.n_dofs, dtype=np.complex128)
               for name in ('er', 'ephi', 'ez', 'hr', 'hphi', 'hz')}
     counts = np.zeros(nodal_dofs.n_dofs)
-    for start in range(0, len(layout.nedelec.elements), _CHUNK_ELEMENTS):
-        elements = layout.nedelec.elements[start:start + _CHUNK_ELEMENTS]
+    shown = layout.nedelec.elements
+    shown = shown[nodal_dofs.element_position[shown] >= 0]
+    for start in range(0, len(shown), _CHUNK_ELEMENTS):
+        elements = shown[start:start + _CHUNK_ELEMENTS]
         node_x = element_geometry(layout.mesh, elements, local, layout.nedelec.geometry_order).points[..., 0]
         reference = np.array(np.broadcast_to(local, (len(elements),) + local.shape))
         on_axis = np.abs(node_x - layout.axis_x) <= layout.axis_tolerance
         reference[on_axis] += AXIS_NODE_SHRINK * (_CENTROID - reference[on_axis])
         fields, _ = _fields_at(layout, coefficients, azimuthal_order, assembly.omega, assembly.mu, elements, reference)
-        dofs = nodal_dofs.element_dofs[elements].ravel()
+        dofs = nodal_dofs.element_dofs[nodal_dofs.element_position[elements]].ravel()
         counts += np.bincount(dofs, minlength=nodal_dofs.n_dofs)
         for name, values in fields.items():
             scatter_add(totals[name], dofs, values)

@@ -52,7 +52,7 @@ from ...core.constants import C0, EPS0, MU0
 from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT64_BYTES, host_lu_bytes
 from ...fem.assembly import (assemble_curl_curl, assemble_gradient_coupling, assemble_mass, assemble_stiffness,
                              assemble_vector_mass, restrict)
-from ...fem.dofs import lagrange_dofs, nedelec_dofs
+from ...fem.dofs import lagrange_dofs, nedelec_dofs, on_elements
 from ...fem.elements import (LAGRANGE_COUNTS, NEDELEC_COUNTS, element_geometry, lagrange_basis, nedelec_basis,
                              physical_gradients, piola_vectors)
 from ...fem.fixed_pattern import scatter_add
@@ -787,9 +787,14 @@ def mode_error_indicator(layout, mode, materials) -> np.ndarray:
 
 
 def nodal_fields(layout, mode, mu, nodal_dofs) -> dict:
-    """Complex (nodal_dofs.n_dofs,) ex .. hz of a mode at the nodes of a full-mesh Lagrange map of the layout's degree:
-    the mean over the non-PEC elements sharing each node (fields jump across material interfaces), 0 at nodes of PEC
-    elements only; PML ring nodes in stretched coordinates."""
+    """Complex (nodal_dofs.n_dofs,) ex .. hz of a mode at the nodes of a Lagrange map of the layout's degree, full-mesh
+    or some elements with own nodes (fem.dofs.with_own_nodes): the mean over the non-PEC elements sharing each node
+    (fields jump across material interfaces), 0 at nodes of PEC elements only; PML ring nodes in stretched
+    coordinates."""
+    if not nodal_dofs.full:
+        elements = layout.nedelec.elements[nodal_dofs.element_position[layout.nedelec.elements] >= 0]
+        layout = replace(layout, nedelec=on_elements(layout.nedelec, elements),
+                         lagrange=on_elements(layout.lagrange, elements))
     samples = _mode_samples(layout.nedelec, layout.lagrange, nodes=True)
     fields = _sample_fields(layout, mode.coefficients, mode.beta, mode.omega,
                             sample_permeability(layout, mu, mode.omega, samples), samples)

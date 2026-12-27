@@ -35,6 +35,7 @@ class FEMConicalPhysics(TriangleEMPhysics):
     permittivity_slots = CONICAL_PERMITTIVITY_SLOTS
     material_names = ConicalRenderer.material_names
     renderer_field_infos = ConicalRenderer.field_infos
+    normal_e, normal_h, tangential_h = ('ex', 'ey'), ('hx', 'hy'), ('hz',)
     size_remedy = FEM_CONICAL_SIZE_REMEDY
 
     def __init__(self, domain, boundary_config, wavelength=1.55e-6, k_z=0.0, eigen_solver=None, order=2):
@@ -103,7 +104,6 @@ class FEMConicalPhysics(TriangleEMPhysics):
         return shown_phasor_fields(fields, _E_NAMES, _H_NAMES, sz=True)   # ConicalRenderer fields
 
     def _outline_materials(self) -> tuple:
-        """E jumps with eps, H with mu."""
         materials = self._system.materials
         return (np.stack([materials.eps_xx, materials.eps_yy, materials.eps_zz], axis=1), materials.mu, materials.pec)
 

@@ -34,7 +34,7 @@ import numpy as np
 from ...core.constants import C0, EPS0, MU0
 from ...core.memory_estimate import host_lu_bytes
 from ...fem.assembly import CHUNK_ELEMENTS, assemble_mass, assemble_stiffness, restrict
-from ...fem.dofs import bloch_masters, lagrange_dofs
+from ...fem.dofs import bloch_masters, lagrange_dofs, on_elements
 from ...fem.elements import element_geometry, lagrange_basis, physical_gradients
 from ...fem.fixed_pattern import scatter_add
 from ...fem.indicators import CHUNK_ITEMS, add_edge_terms, edge_sides, lagrange_at
@@ -452,15 +452,16 @@ def element_state(system, coefficients) -> tuple:
 
 
 def nodal_fields(system, coefficients, nodal_dofs) -> dict:
-    """Complex (nodal_dofs.n_dofs,) display fields on a full-mesh Lagrange map of the layout's degree: 'u' the
-    out-of-plane unknown (exact, 0 at nodes of PEC elements only), 'fx' / 'fy' the in-plane field averaged over the
-    non-PEC elements sharing a node (each copy of a fem.dofs.one_sided_dofs map: those of its side)."""
+    """Complex (nodal_dofs.n_dofs,) display fields on a Lagrange map of the layout's degree, full-mesh or some elements
+    with own nodes (fem.dofs.with_own_nodes): 'u' the out-of-plane unknown (exact, 0 at nodes of PEC elements only),
+    'fx' / 'fy' the in-plane field averaged over the non-PEC elements sharing a node."""
     layout = system.layout
     dofs = layout.dofs
-    u = np.zeros(nodal_dofs.n_dofs, dtype=np.complex128)
-    u[np.searchsorted(nodal_dofs.global_ids, dofs.global_ids)] = coefficients
-    if nodal_dofs.copy_origin is not None:   # continuous: the copies follow the entities, which come first
-        u[nodal_dofs.entity_count:] = u[nodal_dofs.copy_origin]
+    entities = np.zeros(nodal_dofs.entity_count, dtype=np.complex128)
+    entities[dofs.global_ids] = coefficients
+    u = entities[nodal_dofs.entity_ids()]
+    if not nodal_dofs.full:
+        dofs = on_elements(dofs, dofs.elements[nodal_dofs.element_position[dofs.elements] >= 0])
     local_nodes = _LOCAL_NODES[layout.order]
     totals = np.zeros((nodal_dofs.n_dofs, 2), dtype=np.complex128)
     counts = np.zeros(nodal_dofs.n_dofs)
@@ -474,6 +475,8 @@ def nodal_fields(system, coefficients, nodal_dofs) -> dict:
         for component in (0, 1):
             scatter_add(totals[:, component], targets, field[..., component])
     averaged = np.where(counts[:, None] > 0, totals / np.maximum(counts, 1.0)[:, None], 0.0)
+    if nodal_dofs.copy_origin is not None:   # a PEC element's own nodes
+        u[counts == 0] = 0.0
     return {'u': u, 'fx': averaged[:, 0], 'fy': averaged[:, 1]}
 
 

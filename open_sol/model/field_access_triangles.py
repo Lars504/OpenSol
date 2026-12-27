@@ -15,7 +15,7 @@ from .field_data import FieldData
 from .interface_sampling import interface_selection
 
 KEPT_RASTERS = 4   # raster / window point sets kept per access (oldest dropped)
-SIDE_TOLERANCE = 1e-3   # relative difference of the two sides of a mode_volume point that is reported
+SIDE_TOLERANCE = 1e-3   # relative difference of the sides of an outline that is reported for a point on it
 
 
 def _read_only_points(x_centres, y_centres) -> np.ndarray:
@@ -79,13 +79,13 @@ class TriangleAccess(ElementAccess):
         return self._field_data(physics, component, renderer, int(max_pixels), plane,
                                 default_reduction(renderer.field_info(component)), samples=True)
 
-    def fem_field(self, renderer, component, one_sided=False):
-        """(Lagrange DofMap, host float64 coefficients) of a field of a physics on this triangle mesh (one_sided: the
-        renderer's one_sided_field where it has one)."""
+    def fem_field(self, renderer, component, drawn=False):
+        """(Lagrange DofMap, host float64 coefficients) of a field of a physics on this triangle mesh, for numbers the
+        renderer's one_sided_field (where it has one); drawn: its fem_field, one value per mesh node."""
         if not hasattr(renderer, 'fem_field'):
             raise ValueError(f"field '{component}': a renderer on a triangle mesh must provide fem_field(component) "
                              '-> (Lagrange DofMap, coefficients)')
-        read = getattr(renderer, 'one_sided_field', renderer.fem_field) if one_sided else renderer.fem_field
+        read = renderer.fem_field if drawn else getattr(renderer, 'one_sided_field', renderer.fem_field)
         dofs, coefficients = read(component)
         if dofs.family != 'lagrange':
             raise ValueError(f"field '{component}': fem_field must give a Lagrange (P0 / P1 / P2) map, got "
@@ -97,7 +97,8 @@ class TriangleAccess(ElementAccess):
 
     def _field_data(self, physics, component, renderer, max_pixels, plane, mode=None, samples=False):
         """FieldData of a triangle-mesh field: uniform pixels over the window (at most max_pixels), each the FE value
-        at its centre (NaN outside the field's elements), plus the display triangulation with node values (P1 / P2);
+        at its centre (NaN outside the field's elements), plus the display triangulation with node values (P1 / P2; the
+        node means of the drawn field: its nodes stay the same for every field and time);
         with mode each pixel also reduces the display nodes (P0: element centroids) inside it (_node_reduced); with
         samples the centre values stay the values and the reduced raster becomes their display image."""
         if plane is not None:
@@ -123,6 +124,7 @@ class TriangleAccess(ElementAccess):
         values = fem_evaluate(dofs, coefficients, points, location=self._located(dofs, points)).reshape(n_u, n_v)
         triangulation = None
         if dofs.order > 0:   # node values = the coefficients: locating the nodes of a graded mesh took seconds
+            dofs, coefficients = self.fem_field(renderer, component, drawn=True)
             key = (id(dofs.mesh), dofs.order)
             if key not in self._display_triangulations:   # the mesh lives as long as this access (domain)
                 nodes, triangles = display_triangulation(dofs.mesh, dofs.order)
@@ -187,20 +189,19 @@ class TriangleAccess(ElementAccess):
         """Degree-4 quadrature samples of the window elements (or the selected ones, by centroid as the build masks):
         mean / integral weighted by w det J (axisymmetric: x ring_angle r), max / min over the samples, 'at' the value
         at the point; every reduction but 'at' also over the mirror images of the selection (the unfolded model,
-        FieldAccess._mirror_images). 'mode_volume' alone reads the fields one-sided (fem_field): the node means of the
-        others mix both sides of a material outline, where E in the plane and eps jump. Not yet: interface
-        selections."""
+        FieldAccess._mirror_images). Fields that jump at a material outline keep their sides (fem_field). Not yet:
+        interface selections."""
         view = self.view
         if interface_selection(view.spec, selection) is not None:
             raise ValueError('interface selections are not evaluated on triangle meshes yet')
         if operation == 'at':
-            return float(self._values(compiled, np.array([self._point_xy(point)]), earlier)[0])
+            return self._point_value(compiled, point, operation, earlier)
         elements = self.selected_elements(selection)
         if not elements.any():
             raise ValueError(f'selection {list(selection)} covers no element of the physical window')
         samples, located = self.domain.quadrature_located(4, elements)
         points = np.column_stack([samples.x, samples.y])
-        namespace = self._namespace(compiled.names, points, earlier, located, one_sided=operation == 'mode_volume')
+        namespace = self._namespace(compiled.names, points, earlier, located)
         images = self._mirror_images(compiled.names, self._touched_faces(elements), operation, earlier)
         drawn_and_images = [_evaluated(compiled, sample_namespace, len(points))
                             for sample_namespace in [namespace] + images.namespaces(namespace)]
@@ -217,34 +218,56 @@ class TriangleAccess(ElementAccess):
             return integral / (images.count * float(np.sum(weights)))
         if operation == 'integral':
             return integral
-        reference = (self._mode_volume_reference(compiled, point, earlier) if point
+        reference = (self._point_value(compiled, point, operation, earlier) if point
                      else float(max(array.max() for array in drawn_and_images)))
         return mode_volume_ratio(integral, reference)
 
-    def _mode_volume_reference(self, compiled, point, earlier) -> float:
-        """Value at point object `point`, one-sided: on a material outline the larger of its sides (a warning gives
-        both)."""
+    def _point_value(self, compiled, point, operation, earlier) -> float:
+        """Value at point object `point`; on an outline where the expression jumps, the side of larger magnitude (a
+        warning gives them)."""
         from ..fem.sampling import LocatedPoints
         xy = self._point_xy(point)
+        value = float(self._values(compiled, np.array([xy]), earlier)[0])
         holding = self.domain.point_locator().holding(xy)
-        if not len(holding.element):   # outside the mesh: NaN, as 'at'
-            return float(self._values(compiled, np.array([xy]), earlier)[0])
-        values = self._values(compiled, np.repeat([xy], len(holding.element), axis=0), earlier, LocatedPoints(holding),
-                              one_sided=True)
-        low, high = float(values.min()), float(values.max())
-        if high - low > SIDE_TOLERANCE * max(abs(low), abs(high)):
-            model_check_of(self.domain).warn(
-                f"mode_volume: point '{point}' lies on an outline where the expression jumps from {low:.4g} to "
-                f'{high:.4g}; the larger value is used. Move the point a little to the side you mean',
-                key=('mode_volume side', point))
-        return high
+        sides = self._point_sides(compiled.names, holding.element)
+        if len(sides) < 2:
+            return value
+        values = self._values(compiled, np.repeat([xy], len(holding.element), axis=0), earlier, LocatedPoints(holding))
+        means = [mean for mean in (float(values[side].mean()) for side in sides) if math.isfinite(mean)]
+        if not means or max(means) - min(means) <= SIDE_TOLERANCE * max(map(abs, means)):
+            return value
+        largest = max(means, key=abs)
+        model_check_of(self.domain).warn(
+            f"{operation}: point '{point}' lies on an outline where the expression jumps ("
+            f"{' | '.join(f'{mean:.4g}' for mean in means)}); {largest:.4g} is used. Move the point a little to the "
+            'side you mean', key=('outline side', operation, point))
+        return largest
 
-    def _values(self, compiled, points, earlier, location=None, one_sided=False):
+    def _point_sides(self, names, elements) -> list:
+        """The elements around one point (as positions, int64 arrays) per side of the outlines at which a field of
+        `names` jumps; one entry off every outline."""
+        view, mesh = self.view, self.domain.mesh
+        edges = mesh.element_edges[elements]
+        cut = np.zeros(edges.shape, dtype=bool)
+        for physics, field_name in {view._field_names[name] for name in names if name in view._field_names}:
+            if view._physics_view(physics) is view:
+                outline = getattr(view.renderer(physics), 'outline_cut', lambda component: None)(field_name)
+                cut |= False if outline is None else outline[edges]
+        side = np.arange(len(elements))
+        if not cut.any():
+            side[:] = 0
+        for first in range(len(elements)):   # a side: elements joined across uncut edges
+            for second in range(first + 1, len(elements)):
+                if np.isin(edges[first][~cut[first]], edges[second]).any():
+                    side[side == side[second]] = side[first]
+        return [np.flatnonzero(side == label) for label in np.unique(side)]
+
+    def _values(self, compiled, points, earlier, location=None):
         """float64 (n,) values of the compiled expression at (n, 2) points [m] of this triangle mesh (location: their
         fem LocatedPoints, reused for this mesh's fields)."""
-        return _evaluated(compiled, self._namespace(compiled.names, points, earlier, location, one_sided), len(points))
+        return _evaluated(compiled, self._namespace(compiled.names, points, earlier, location), len(points))
 
-    def _namespace(self, names, points, earlier, location=None, one_sided=False):
+    def _namespace(self, names, points, earlier, location=None):
         """Evaluation namespace at (n, 2) points [m]: the mesh-free names, x / y and the fields (host float64)."""
         view = self.view
         namespace = view._plain_namespace(names, earlier)
@@ -258,26 +281,26 @@ class TriangleAccess(ElementAccess):
             physics, field_name = view._field_names[name]
             source = view._physics_view(physics)
             namespace[name] = source.access.values_at(physics, field_name, points,
-                                                      location if source is view else None, states, one_sided)
+                                                      location if source is view else None, states)
         return namespace
 
-    def values_at(self, physics, field_name, points, location, states, one_sided=False):
+    def values_at(self, physics, field_name, points, location, states):
         """FE evaluation (at the quadrature LocatedPoints when given: geometry order 2 fields, and order 1 fields when no
         sample lies in a curved element, where the P2 map is the affine one; else located anew)."""
         from ..fem.elements import curved_elements
         from ..fem.sampling import evaluate as fem_evaluate
-        dofs, coefficients = self.fem_field(self.view.renderer(physics), field_name, one_sided)
+        dofs, coefficients = self.fem_field(self.view.renderer(physics), field_name)
         mesh = self.domain.mesh
         if location is not None and (dofs.geometry_order == 2 or (   # quadrature_located's order 2 map
                 dofs.mesh is mesh and not curved_elements(mesh)[location.location.element].any())):
             return fem_evaluate(dofs, coefficients, location=location)
         return fem_evaluate(dofs, coefficients, points, location=self._located(dofs, points))
 
-    def values_on_window(self, target, physics, field_name, states, one_sided=False):
+    def values_on_window(self, target, physics, field_name, states):
         """FE evaluation at the window centres of a Cartesian 2D tensor target."""
         from ..fem.sampling import evaluate as fem_evaluate
         x_centres, y_centres = target.cartesian_centres(f"field '{physics}.{field_name}' on a triangle mesh")
-        dofs, coefficients = self.fem_field(self.view.renderer(physics), field_name, one_sided)
+        dofs, coefficients = self.fem_field(self.view.renderer(physics), field_name)
         x_centres = np.ascontiguousarray(x_centres, dtype=np.float64)
         y_centres = np.ascontiguousarray(y_centres, dtype=np.float64)
         key = (x_centres.tobytes(), y_centres.tobytes())   # the 1D centres: cheap to key, unlike the raster
