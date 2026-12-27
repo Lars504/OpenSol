@@ -1443,8 +1443,8 @@ A model is one JSON object (ModelSpec.to_dict(); api.save / api.load) made of th
 - `selection` (list; default []): Domain entities to reduce over; [] = the whole physical window; or exactly one 'interface' selection: its one-sided outline samples (see SelectionSpec.side; operations mean, max, min, integral: mean / integral weighted by outline length, integral per unit z length, axisymmetric times 2 pi r). Must be [] with a source and for operation 'expression'.
 - `operation` (str; default "mean"): mean | max | min | integral | last | at | argmax | fwhm | polyfit | exp_fit | lorentz_fit | two_exp_fit | two_wave_fit | richardson | multi_lorentz_fit | pole_fit | mode_volume | expression.
   - Over fields (mean, max, min, integral, mode_volume, at): mean is area-weighted, integral = sum of value * cell area (per unit z length; geometry axisymmetric: ring volume 2 pi r * cell area), mode_volume = integral / (maximum over the selection, or the value at point) [m^3; 2D: m^2], at = the value in the cell containing point.
-  - On triangles an EM field that jumps at a material outline (E in the plane) keeps its two sides apart.
-  - The stress and strain of a solid and the B and H of magnetics are averages over both sides there: near an outline their integral, max and min are off.
+  - On triangles a field that jumps at a material outline (E in the plane, B and H of magnetics) keeps its two sides apart.
+  - The stress and strain of a solid are averages over both sides there: near an outline their integral, max and min are off.
   - Every operation but at covers the unfolded structure: a selection reaching mirror faces adds its images, each field with its mirror sign and x, y, z reflected (an odd field integrates to 0; mean = unfolded integral / unfolded measure).
   - expression: see expression.
   - Over a source (the finite samples inside window): mean, max, min, integral = trapezoid over the abscissa (window edges interpolated), argmax = abscissa of the maximum (parabola through it and its neighbours), fwhm = full width at half the largest peak (linear crossings; baseline 0: subtract one in the expression), the fits = the quantity fit (see fit), last = the last sample (the final time of a timeseries), at = linear interpolation at the abscissa value at.
@@ -1469,7 +1469,7 @@ A model is one JSON object (ModelSpec.to_dict(); api.save / api.load) made of th
     - pole_fit (complex y = sum_k r_k / (x - nu_k) + d0 + d1 x, vector fitting by pole relocation; the expression is one bare '<name>_re' series as for two_wave_fit; x is usually frequency, a nearby line outside the window is absorbed by d0 + d1 x only roughly: window around the K lines): frequency_<k>, q_<k>, fwhm_<k>, residue_abs_<k>, spacing, r_squared (frequency_k = Re nu_k, fwhm_k = 2 |Im nu_k|, q_k = |Re nu_k| / (2 |Im nu_k|), residue_abs_k = |r_k|; either sign convention of Im nu).
   - A fitted line outside the samples is an error (lower the degree or move the window).
 - `degree` (int; default 1): Operation 'polyfit': polynomial degree 0 .. 10 (default 1); multi_lorentz_fit / pole_fit: number of lines (peaks / poles) 1 .. 10.
-- `point` (str; default ""): Field operations only: point object of 'at' (required: the value in the window cell containing it) and of 'mode_volume' (integral / the value there; '' = integral / maximum over the selection). On triangles a point on a material outline where an EM field jumps takes the side of larger magnitude, with a warning.
+- `point` (str; default ""): Field operations only: point object of 'at' (required: the value in the window cell containing it) and of 'mode_volume' (integral / the value there; '' = integral / maximum over the selection). On triangles a point on a material outline where an EM or magnetic field jumps takes the side of larger magnitude, with a warning.
 
 #### `AnalyticCurveSpec` - items of ModelSpec.analytic_curves
 
