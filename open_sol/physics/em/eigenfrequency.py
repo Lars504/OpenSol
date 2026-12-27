@@ -20,6 +20,16 @@ omega; dispersion and the PML stretch are frozen at the target, so resonances ar
 # (a resonance_table selection: cells, or the free dofs of its elements, element_region_rows); region_fraction = the
 # in_region share of the per-row energies (the PML-share split), NaN without a region; below min_region_fraction the
 # resonance is dropped like a PML mode (widenings count it), so table rows and snapshots stay numbered alike.
+# Completeness. The n_wanted pairs of a pass hold every mode with |theta| > theta_min, their smallest |theta|, but the
+# returned list is ranked by |omega - omega_t|: a mode nearer than the farthest one returned (distance R) can be absent.
+# shift_invert ranks by |k^2 - k_t^2|, largest in the disc |omega - omega_t| < R at omega_t + R: only when PML modes use
+# up the n_resonances + 10 spare pairs can a mode above omega_t be absent, and a warning says so (_high_edge).
+# squared_cayley: |theta| = 1 / (4 |sinh ln(omega / omega_s)|^2) ranks by |ln omega| and is smallest in the disc at
+# omega_t - R: nothing is missing when |theta(omega_t - R)| >= theta_min. Else, unless the pairs reach below
+# LOW_SEARCH_FLOOR omega_t, a second search on a factor at the geometric mean of the gap (_low_gap) collects the rest:
+# its pairs hold the gap as soon as one of them lies outside it. The first factor is freed before (never two), the
+# pencil stays frozen at omega_t, and the few pairs beside the n kept vectors stay below the vectors of the first pass
+# (memory estimates book one search for both cases).
 import functools
 import math
 import os
@@ -44,6 +54,17 @@ STATIC_RELATIVE_K2 = 1e-6       # squared_cayley: |k^2| below this times k_t^2 i
 # own factor: sigma = k_t^2 (1 + this) and A + (sigma - k_t^2) M (as conical.py): a lossless target exactly on a
 # resonance made A singular (the 2D PEC box example targets its discrete (1, 1) mode: cuDSS probe residual 1.25e-7)
 SHIFT_RELATIVE_OFFSET = 1e-4
+LOW_SEARCH_FLOOR = 0.1           # of omega_t: down to here a search must reach where the target lies below all modes
+LOW_SEARCH_PAIRS = 8             # eigenpairs of the second search (few modes), doubled while the gap is not covered
+LOW_SEARCH_SUFFIX = ' (second search, if needed)'   # of its run-time items
+_REACH_PHASE = 0.1              # |arg omega| up to which a reach in ln omega holds: modes of Q > 1 / (2 tan 0.1) = 5
+_REACH_TOLERANCE = 1e-6         # relative, of |theta| at the edge of the range (polished against Krylov values)
+SAME_MODE_FREQUENCY = 1e-4      # relative: modes of the two searches this near in omega are compared by their vectors
+SAME_MODE_RESIDUAL = 1e-2       # a unit vector nearer than this to the span of the known ones is one of them
+# relative residual of a mode of the second search above which its factor counts as inaccurate (RuntimeError): 1e-2 is
+# still ~1e-4 of the frequency (symmetric pencil). Emulated mixed factor (complex64 LU, one refinement), re-entrant 3D
+# cavity, 16^3 cells: 2e-7; a factor off by 1e-4 of its diagonal: 1e-3 (frequency right to 1e-8), by 1e-2: > 1
+LOW_SEARCH_RESIDUAL = 1e-2
 _THETA_FLOOR = 1e-12            # |theta| below this times the largest: pinned / PEC unknowns (infinite k^2)
 _LOSSLESS_RELATIVE_IMAG = 1e-12   # |Im omega| below this times Re omega is round-off: Q = inf
 _START_VECTOR_SEED = 6          # deterministic ARPACK start vector (no symmetry, so odd modes are reached too)
@@ -220,7 +241,8 @@ class EigenSolve:
                 f"eigs{arnoldi} {info['eigen_seconds']:.3g} s{widened}, {info['operator_applications']} operator "
                 f"applications, "
                 f"{info['eigenvalues_converged']} of {info['eigenvalues_requested']} eigenvalues, "
-                f"{info['pml_resonances_dropped']} PML resonances dropped{region}{rayleigh})")
+                f"{info['pml_resonances_dropped']} PML resonances dropped{region}{rayleigh})"
+                + _completeness_text(info))
 
 
 @dataclass(frozen=True, eq=False)
@@ -342,6 +364,10 @@ def solve_resonances(host_operator, mass, omega_target, energy_weights, in_windo
     cuDSS / MUMPS / PARDISO with their own ordering); ARPACK tolerance at least
     tolerance_floor, basis basis_per_wanted x the wanted eigenpairs unless the node sets one (0 = scipy's default;
     MAX_WIDENINGS doublings of the wanted eigenpairs while the PML filter leaves fewer than n_resonances);
+    completeness (module header): shift_invert warns where a nearer mode above the target can be missing;
+    squared_cayley with an own factor searches once more at a lower frequency where one below it can be, and merges
+    (info 'second_search', 'complete_text'; RuntimeError on an inaccurate second factor); a gap that remains: info
+    'gap_warning', 'gap_side' and 'complete_distance', the |k^2 - k_t^2| up to which nothing is missing (else inf);
     symmetrizer (n,) diagonal D with D A complex symmetric: an own cuDSS / MUMPS / PARDISO factor is the LDL^T of D A
     (D B the mass); symmetric: A itself is complex symmetric (FEM, no symmetrizer: the same LDL^T; on the device A, a
     sparse B and a sparse W are stored as lower triangles, their symmetry probed: ValueError if not); equilibration (n,)
@@ -362,10 +388,7 @@ def solve_resonances(host_operator, mass, omega_target, energy_weights, in_windo
             min_region_fraction=min_region_fraction, rayleigh_symmetrizer=rayleigh_symmetrizer,
             definite_mass=definite_mass)
     finally:
-        for factor in owned:
-            release = getattr(factor, 'release', None)   # a host SuperLU Factorization has none (numpy memory)
-            if release is not None:
-                release()
+        _release_factors(owned)
 
 
 def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, in_window, n_resonances, field_of,
@@ -395,162 +418,232 @@ def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, 
     n_free = int(np.count_nonzero(free))
     if n_free < 4:
         raise ValueError(f'solve_resonances: only {n_free} free unknowns remain outside the PEC / wall cells')
-    shift = (omega_target / C0) ** 2
-    factor_text = None if factorization is None else f"{factorization.description} factor of the linear solver"
-    if factorization is None:   # own factor of A + (sigma - k_t^2) M, sigma = shift: never exactly on a resonance
-        import scipy.sparse
-        target_squared, shift = shift, shift * (1.0 + SHIFT_RELATIVE_OFFSET)
-        # complex128 also for a real A and B (the factor solves the complex Krylov vectors)
-        host_operator = (host_operator - (shift - target_squared) * b_mass.sparse()).tocsr().astype(np.complex128,
-                                                                                                    copy=False)
-    on_device = False   # an own cuDSS factor: each application runs on the GPU, one vector transfer each way
-    polish = False      # LDL^T of D A: ARPACK to MIXED_ARPACK_TOLERANCE, then the float64 Rayleigh quotient per vector
-    refine = False      # a mixed polished factor: MIXED_EIGS_REFINEMENTS float64 steps per solve
-    scaled_b = b_mass   # (D A)^-1 (D B) = A^-1 B: same theta and vectors
-    factor_operator = host_operator
-    row_scale = None    # D of an own symmetrized factor (the Rayleigh quotients use D A and D B)
-    if factorization is None:
-        # cuDSS / MUMPS / PARDISO factor the LDL^T of D A (SuperLU: A itself, the symmetrizer unused)
-        symmetrized = symmetrizer is not None and eigen_solver.factorization in LDLT_FACTORIZATIONS
-        if symmetrized:
-            symmetrizer = row_scale = np.asarray(symmetrizer, dtype=np.complex128).ravel()
-            scaled_b = b_mass.scaled(symmetrizer)
-            factor_operator = (scipy.sparse.diags(symmetrizer) @ host_operator).tocsr()
-        factorization = eigen_solver.factorize_host(factor_operator, ordering=ordering,
-                                                    symmetric=symmetrized or bool(symmetric), row_scale=equilibration)
-        owned.append(factorization)
-        on_device = is_cudss_factor(factorization)
-        # a mixed LDL^T: cuDSS on the device, MUMPS / PARDISO on the host (factor_precision 'double' after a fallback);
-        # a double one of a complex A whose caller floored ARPACK (module constants)
-        mixed = getattr(factorization, 'factor_precision', 'double') == 'mixed'
-        polish = bool(getattr(factorization, 'symmetric', False)) and (
-            mixed or (float(tolerance_floor) > 0.0 and _is_complex(host_operator)))
-        refine = polish and mixed
-        if polish:
-            tolerance_floor = max(float(tolerance_floor), MIXED_ARPACK_TOLERANCE)
-    if rayleigh_symmetrizer is not None and not polish and _is_complex(host_operator):
-        # E2: D A complex symmetric (the caller measured it): any factor of A (SuperLU, line-block, double LDL^T) takes
-        # ARPACK to MIXED_ARPACK_TOLERANCE and the float64 Rayleigh quotients of D A, D B; a real A keeps machine precision
-        polish = True
-        row_scale = np.asarray(rayleigh_symmetrizer, dtype=np.complex128).ravel()
-        tolerance_floor = max(float(tolerance_floor), MIXED_ARPACK_TOLERANCE)
-    # a polished real symmetric-definite pencil: its quotients' imaginary parts are round-off (module header)
-    real_spectrum = polish and _real_definite_pencil(host_operator, b_mass, row_scale, free, definite_mass)
-    factorized = time.perf_counter()
-    n_wanted = min(2 * n_resonances + 10, n_free - 2)
+    target_squared = (omega_target / C0) ** 2
+    target_wavelength = 2.0 * math.pi * C0 / omega_target
     random = np.random.default_rng(_START_VECTOR_SEED)
     start_vector = (random.standard_normal(n_unknowns) + 1j * random.standard_normal(n_unknowns))
     start_vector[~free] = 0.0
-    target_wavelength = 2.0 * math.pi * C0 / omega_target
-    # a sparse B (FEM) goes to the device once: the device solves and the resonance filter read the same copy (two
-    # copies held ~0.58 GB beside the factor on the 690k-unknown nanobeam eighth model); symmetric: its lower triangle,
-    # a real B float64 (FILTER_DEVICE_BLOCK_COLUMNS comment)
-    device_mass = (b_mass.device_matrix(symmetric=bool(symmetric)) if on_device and scaled_b is b_mass else None)
-    if on_device:
-        b_times = scaled_b.device_times(device_mass)
-        solves_before = (factorization.n_solves, factorization.solve_seconds)
 
-        def solve(vector):   # cudss_mixed: MIXED_EIGS_REFINEMENTS steps when polished, else to full accuracy
-            return factorization.solve(vector, refinement_steps=MIXED_EIGS_REFINEMENTS if refine else None)
-    else:
-        b_times = scaled_b.times
-        if refine:   # host mixed LDL^T (mumps_mixed / pardiso_mixed): MIXED_EIGS_REFINEMENTS steps per solve
-            def solve(vector):
-                return factorization.solve_host(vector, refinement_steps=MIXED_EIGS_REFINEMENTS)
+    def search(shift, factorization, n_wanted, enough, name=''):
+        """_ShiftSearch of n_wanted eigenpairs about the spectral parameter `shift` on `factorization` (None: an own one
+        of A + (shift - k_t^2) M, released before the return), the eigenpairs doubled until enough(candidates, theta,
+        candidates of the last pass or -1) (MAX_WIDENINGS); name: prefix of its warnings."""
+        search_started = time.perf_counter()
+        operator = host_operator
+        factor_text = None if factorization is None else f"{factorization.description} factor of the linear solver"
+        if factorization is None:
+            import scipy.sparse
+            # complex128 also for a real A and B (the factor solves the complex Krylov vectors)
+            operator = (host_operator - (shift - target_squared) * b_mass.sparse()).tocsr().astype(np.complex128,
+                                                                                                    copy=False)
+        on_device = False   # an own cuDSS factor: each application runs on the GPU, one vector transfer each way
+        polish = False   # LDL^T of D A: ARPACK to MIXED_ARPACK_TOLERANCE, then a float64 Rayleigh quotient per vector
+        refine = False      # a mixed polished factor: MIXED_EIGS_REFINEMENTS float64 steps per solve
+        scaled_b = b_mass   # (D A)^-1 (D B) = A^-1 B: same theta and vectors
+        factor_operator = operator
+        row_scale = None    # D of an own symmetrized factor (the Rayleigh quotients use D A and D B)
+        floor = tolerance_floor
+        if factorization is None:
+            # cuDSS / MUMPS / PARDISO factor the LDL^T of D A (SuperLU: A itself, the symmetrizer unused)
+            symmetrized = symmetrizer is not None and eigen_solver.factorization in LDLT_FACTORIZATIONS
+            if symmetrized:
+                row_scale = np.asarray(symmetrizer, dtype=np.complex128).ravel()
+                scaled_b = b_mass.scaled(row_scale)
+                factor_operator = (scipy.sparse.diags(row_scale) @ operator).tocsr()
+            factorization = eigen_solver.factorize_host(factor_operator, ordering=ordering,
+                                                        symmetric=symmetrized or bool(symmetric),
+                                                        row_scale=equilibration)
+            owned.append(factorization)
+            on_device = is_cudss_factor(factorization)
+            # a mixed LDL^T: cuDSS on the device, MUMPS / PARDISO on the host (factor_precision 'double' after a
+            # fallback); a double one of a complex A whose caller floored ARPACK (module constants)
+            mixed = getattr(factorization, 'factor_precision', 'double') == 'mixed'
+            polish = bool(getattr(factorization, 'symmetric', False)) and (
+                mixed or (float(floor) > 0.0 and _is_complex(operator)))
+            refine = polish and mixed
+            if polish:
+                floor = max(float(floor), MIXED_ARPACK_TOLERANCE)
+        if rayleigh_symmetrizer is not None and not polish and _is_complex(operator):
+            # E2: D A complex symmetric (the caller measured it): any factor of A (SuperLU, line-block, double LDL^T)
+            # takes ARPACK to MIXED_ARPACK_TOLERANCE and the float64 Rayleigh quotients of D A, D B; a real A keeps
+            # machine precision
+            polish = True
+            row_scale = np.asarray(rayleigh_symmetrizer, dtype=np.complex128).ravel()
+            floor = max(float(floor), MIXED_ARPACK_TOLERANCE)
+        # a polished real symmetric-definite pencil: its quotients' imaginary parts are round-off (module header)
+        real_spectrum = polish and _real_definite_pencil(operator, b_mass, row_scale, free, definite_mass)
+        factorized = time.perf_counter()
+        shift_wavelength = target_wavelength * math.sqrt(target_squared / shift)
+        # a sparse B (FEM) goes to the device once: the device solves and the resonance filter read the same copy (two
+        # copies held ~0.58 GB beside the factor on the 690k-unknown nanobeam eighth model); symmetric: its lower
+        # triangle, a real B float64 (FILTER_DEVICE_BLOCK_COLUMNS comment)
+        device_mass = (b_mass.device_matrix(symmetric=bool(symmetric)) if on_device and scaled_b is b_mass else None)
+        if on_device:
+            b_times = scaled_b.device_times(device_mass)
+            solves_before = (factorization.n_solves, factorization.solve_seconds)
+
+            def solve(vector):   # cudss_mixed: MIXED_EIGS_REFINEMENTS steps when polished, else to full accuracy
+                return factorization.solve(vector, refinement_steps=MIXED_EIGS_REFINEMENTS if refine else None)
         else:
-            solve = factorization.solve_host
-    if spectral_map == 'shift_invert':
-        def apply_on_backend(vector):
-            return solve(b_times(vector))
-    else:
-        def apply_on_backend(vector):   # squared Cayley map (squared_cayley_roots): two solves per application
-            scaled = shift * solve(b_times(vector))   # k_t^2 v / (k^2 - k_t^2)
-            return scaled + shift * solve(b_times(scaled))
-    resonance_filter = _ResonanceFilter(host_operator, b_mass, energy_weights, in_window, in_region,
-                                        row_scale if polish else None, on_gpu=on_device or eigen_solver.device_arnoldi,
-                                        quotients=spectral_map != 'shift_invert' or polish, device_mass=device_mass,
-                                        symmetric=bool(symmetric))
-
-    def eigen_passes(n_wanted, start_vector):
-        """_EigenPasses of eigs on the current solves from n_wanted eigenpairs, doubled while the PML filter leaves
-        fewer than n_resonances (MAX_WIDENINGS; a device / host Krylov-Schur widening resumes its decomposition)."""
-        applications, widenings, previous_count, basis_kept = 0, 0, -1, False
-        kept_decomposition = None   # device Krylov-Schur: the last pass's decomposition, resumed by a widening (S5a)
-        while True:   # PML modes crowding the target: eigs again with twice the eigenpairs on the same factor
-            default_basis = int(basis_per_wanted) * n_wanted
-            basis = arnoldi_basis_size(n_wanted, n_unknowns, eigen_solver.subspace_size, default_basis)
-            # S5b: the device Krylov-Schur on an own cuDSS factor (no transfers), and around a host factor on a gpu
-            # runtime where eigs would run it too (device_arnoldi_fits): then a widening resumes it there as well
-            host_device = (not on_device and eigen_solver.device_arnoldi
-                           and device_arnoldi_fits(n_unknowns, basis, host_matvec=True))
-            reserve_basis = WIDENING_BASIS_RESERVE * basis if MAX_WIDENINGS and widenings == 0 else 0   # host twin only
-            eigs_host = getattr(eigen_solver, 'eigs_host', None)   # host Krylov-Schur: a host widening resumes too
-            if on_device or host_device:   # no device reserve: a widening allocates its basis when it happens
-                basis_kept = basis_kept or kept_decomposition is not None
-                theta, vectors, pass_applications, converged, kept_decomposition = eigen_solver.eigs_device(
-                    apply_on_backend, n_unknowns, n_wanted, start_vector, tolerance_floor=tolerance_floor,
-                    default_basis=default_basis, resume=kept_decomposition, matvec_on_host=host_device,
-                    single_basis=single_basis_search(polish, spectral_map))   # MIXED_ARPACK_TOLERANCE comment
-                # the filter runs beside the factor without the device basis: its rows wait on the host for a widening
-                kept_decomposition = _parked_decomposition(
-                    kept_decomposition, widenings < MAX_WIDENINGS and n_wanted < n_free - 2)
-            elif eigs_host is not None:
-                basis_kept = basis_kept or kept_decomposition is not None
-                theta, vectors, pass_applications, converged, kept_decomposition = eigs_host(
-                    apply_on_backend, n_unknowns, n_wanted, start_vector, tolerance_floor=tolerance_floor,
-                    default_basis=default_basis, resume=kept_decomposition, reserve_basis=reserve_basis)
+            b_times = scaled_b.times
+            if refine:   # host mixed LDL^T (mumps_mixed / pardiso_mixed): MIXED_EIGS_REFINEMENTS steps per solve
+                def solve(vector):
+                    return factorization.solve_host(vector, refinement_steps=MIXED_EIGS_REFINEMENTS)
             else:
-                theta, vectors, pass_applications, converged = eigen_solver.eigs(
-                    apply_on_backend, n_unknowns, n_wanted, start_vector, tolerance_floor=tolerance_floor,
-                    default_basis=default_basis)
-                kept_decomposition = None
-            applications += pass_applications
-            theta = np.asarray(theta, dtype=np.complex128)
-            candidates, dropped, rayleigh_change = _filtered_candidates(
-                theta, vectors, spectral_map, shift, resonance_filter, omega_target, polish, min_region_fraction,
-                real_spectrum=real_spectrum)
-            # stop when enough, at the limit, or when the last doubling found no new resonance (only PML modes near)
-            if (len(candidates) >= n_resonances or len(candidates) == previous_count or widenings == MAX_WIDENINGS
-                    or n_wanted >= n_free - 2):
-                break
-            wider_wanted = min(2 * n_wanted, n_free - 2)
-            if kept_decomposition is not None and (on_device or host_device):
-                wider_basis = arnoldi_basis_size(wider_wanted, n_unknowns, eigen_solver.subspace_size,
-                                                 int(basis_per_wanted) * wider_wanted)
-                kept_decomposition, note, fits = _device_basis_for_widening(kept_decomposition, wider_basis)
-                if note:
-                    warnings.append(f'{len(candidates)} of {n_resonances} resonances after the PML filter: {note}')
-                if not fits:
-                    break
-                if note:   # the freed basis blocks go back to the device when it is the tighter bound (once per widening)
-                    from ...core.gpu_memory import pool_room_bytes
-                    pool_room_bytes(release_cached=True)
-            previous_count = len(candidates)
-            n_wanted = wider_wanted
-            widenings += 1
-            if kept_decomposition is None:   # host ARPACK takes one start vector: the random one + the Ritz vectors
-                start_vector = _widened_start(start_vector, vectors, free)
-        return _EigenPasses(theta=theta, vectors=np.asarray(vectors), candidates=candidates, dropped=dropped,
-                            rayleigh_change=rayleigh_change, applications=applications, widenings=widenings,
-                            n_wanted=n_wanted, converged=converged, basis_kept=basis_kept)
+                solve = factorization.solve_host
+        if spectral_map == 'shift_invert':
+            def apply_on_backend(vector):
+                return solve(b_times(vector))
+        else:
+            def apply_on_backend(vector):   # squared Cayley map (squared_cayley_roots): two solves per application
+                scaled = shift * solve(b_times(vector))   # k_t^2 v / (k^2 - k_t^2)
+                return scaled + shift * solve(b_times(scaled))
+        resonance_filter = _ResonanceFilter(operator, b_mass, energy_weights, in_window, in_region,
+                                            row_scale if polish else None,
+                                            on_gpu=on_device or eigen_solver.device_arnoldi,
+                                            quotients=spectral_map != 'shift_invert' or polish, device_mass=device_mass,
+                                            symmetric=bool(symmetric))
 
-    passes = eigen_passes(n_wanted, start_vector)   # the decomposition is freed on return
-    resonance_filter = None   # frees the device copies before the fields are built
-    theta, candidates, dropped, n_wanted = passes.theta, passes.candidates, passes.dropped, passes.n_wanted
-    converged, rayleigh_change, basis_kept = passes.converged, passes.rayleigh_change, passes.basis_kept
-    applications, widenings = passes.applications, passes.widenings
-    arnoldi = eigen_solver.last_arnoldi
-    if not converged:
-        warnings.append(f'ARPACK converged {np.size(theta)} of {n_wanted} eigenvalues near lambda = '
-                        f'{target_wavelength * 1e9:.6g} nm; resonances may be missing')
-    eigen_done = time.perf_counter()
-    if on_device:
-        factor_text = _cudss_factor_text(factorization, factorization.n_solves - solves_before[0],
-                                         factorization.solve_seconds - solves_before[1], polish)
-    elif factor_text is None and is_host_direct_factor(factorization):   # an own MUMPS / PARDISO factor
-        factor_text = _host_direct_factor_text(factorization, factorized - started, polish)
+        def eigen_passes(n_wanted, start_vector):
+            """_EigenPasses of eigs on the current solves from n_wanted eigenpairs, doubled until `enough`
+            (MAX_WIDENINGS; a device / host Krylov-Schur widening resumes its decomposition)."""
+            applications, widenings, previous_count, basis_kept = 0, 0, -1, False
+            kept_decomposition = None   # device Krylov-Schur: the last pass's, resumed by a widening (S5a)
+            while True:   # PML modes crowding the target: eigs again with twice the eigenpairs on the same factor
+                default_basis = int(basis_per_wanted) * n_wanted
+                basis = arnoldi_basis_size(n_wanted, n_unknowns, eigen_solver.subspace_size, default_basis)
+                # S5b: the device Krylov-Schur on an own cuDSS factor (no transfers), and around a host factor on a gpu
+                # runtime where eigs would run it too (device_arnoldi_fits): then a widening resumes it there as well
+                host_device = (not on_device and eigen_solver.device_arnoldi
+                               and device_arnoldi_fits(n_unknowns, basis, host_matvec=True))
+                reserve_basis = WIDENING_BASIS_RESERVE * basis if MAX_WIDENINGS and widenings == 0 else 0   # host twin
+                eigs_host = getattr(eigen_solver, 'eigs_host', None)   # host Krylov-Schur: a host widening resumes too
+                if on_device or host_device:   # no device reserve: a widening allocates its basis when it happens
+                    basis_kept = basis_kept or kept_decomposition is not None
+                    theta, vectors, pass_applications, converged, kept_decomposition = eigen_solver.eigs_device(
+                        apply_on_backend, n_unknowns, n_wanted, start_vector, tolerance_floor=floor,
+                        default_basis=default_basis, resume=kept_decomposition, matvec_on_host=host_device,
+                        single_basis=single_basis_search(polish, spectral_map))   # MIXED_ARPACK_TOLERANCE comment
+                    # the filter runs beside the factor without the device basis: its rows wait on the host for a
+                    # widening
+                    kept_decomposition = _parked_decomposition(
+                        kept_decomposition, widenings < MAX_WIDENINGS and n_wanted < n_free - 2)
+                elif eigs_host is not None:
+                    basis_kept = basis_kept or kept_decomposition is not None
+                    theta, vectors, pass_applications, converged, kept_decomposition = eigs_host(
+                        apply_on_backend, n_unknowns, n_wanted, start_vector, tolerance_floor=floor,
+                        default_basis=default_basis, resume=kept_decomposition, reserve_basis=reserve_basis)
+                else:
+                    theta, vectors, pass_applications, converged = eigen_solver.eigs(
+                        apply_on_backend, n_unknowns, n_wanted, start_vector, tolerance_floor=floor,
+                        default_basis=default_basis)
+                    kept_decomposition = None
+                applications += pass_applications
+                theta = np.asarray(theta, dtype=np.complex128)
+                candidates, dropped, rayleigh_change = _filtered_candidates(
+                    theta, vectors, spectral_map, shift, resonance_filter, omega_target, polish, min_region_fraction,
+                    real_spectrum=real_spectrum)
+                # stop when enough, or at the limit
+                if enough(candidates, theta, previous_count) or widenings == MAX_WIDENINGS or n_wanted >= n_free - 2:
+                    break
+                wider_wanted = min(2 * n_wanted, n_free - 2)
+                if kept_decomposition is not None and (on_device or host_device):
+                    wider_basis = arnoldi_basis_size(wider_wanted, n_unknowns, eigen_solver.subspace_size,
+                                                     int(basis_per_wanted) * wider_wanted)
+                    kept_decomposition, note, fits = _device_basis_for_widening(kept_decomposition, wider_basis)
+                    if note:
+                        warnings.append(name + (
+                            '' if name else f'{len(candidates)} of {n_resonances} resonances after the PML filter: ')
+                            + note)
+                    if not fits:
+                        break
+                    if note:   # the freed basis blocks go back to the device when it is the tighter bound (once)
+                        from ...core.gpu_memory import pool_room_bytes
+                        pool_room_bytes(release_cached=True)
+                previous_count = len(candidates)
+                n_wanted = wider_wanted
+                widenings += 1
+                if kept_decomposition is None:   # host ARPACK takes one start vector: the random one + the Ritz vectors
+                    start_vector = _widened_start(start_vector, vectors, free)
+            return _EigenPasses(theta=theta, vectors=np.asarray(vectors), candidates=candidates, dropped=dropped,
+                                rayleigh_change=rayleigh_change, applications=applications, widenings=widenings,
+                                n_wanted=n_wanted, converged=converged, basis_kept=basis_kept)
+
+        passes = eigen_passes(n_wanted, start_vector)   # the decomposition is freed on return
+        resonance_filter = None   # frees the device copies before the fields are built
+        if not passes.converged:
+            warnings.append(f'{name}ARPACK converged {np.size(passes.theta)} of {passes.n_wanted} eigenvalues near '
+                            f'lambda = {shift_wavelength * 1e9:.6g} nm; resonances may be missing')
+        eigen_done = time.perf_counter()
+        if on_device:
+            factor_text = _cudss_factor_text(factorization, factorization.n_solves - solves_before[0],
+                                             factorization.solve_seconds - solves_before[1], polish)
+        elif factor_text is None and is_host_direct_factor(factorization):   # an own MUMPS / PARDISO factor
+            factor_text = _host_direct_factor_text(factorization, factorized - search_started, polish)
+        found = _ShiftSearch(passes=passes, arnoldi=eigen_solver.last_arnoldi, host_bytes=factorization.host_bytes,
+                             factor_text=factor_text, factor_seconds=factorized - search_started,
+                             eigen_seconds=eigen_done - factorized, shift=shift)
+        _release_factors(owned)
+        return found
+
+    line_factor = factorization is not None   # a caller's: it stays alive, no second factor beside it
+    # own factor of A + (sigma - k_t^2) M, sigma = k_t^2 (1 + SHIFT_RELATIVE_OFFSET): never exactly on a resonance
+    first_shift = target_squared if line_factor else target_squared * (1.0 + SHIFT_RELATIVE_OFFSET)
+    # stop when enough resonances are left, or when the last doubling found no new one (only PML modes near)
+    first = search(
+        first_shift, factorization, min(2 * n_resonances + 10, n_free - 2),
+        lambda candidates, theta, previous: len(candidates) >= n_resonances or len(candidates) == previous)
+    passes = first.passes
+    n_wanted, dropped, widenings, basis_kept = passes.n_wanted, passes.dropped, passes.widenings, passes.basis_kept
+    n_converged, rayleigh_change, applications = int(passes.theta.size), passes.rayleigh_change, passes.applications
+    candidates, second_info, complete_text = passes.candidates[:n_resonances], None, ''
+    # |k^2 - k_t^2| from which on a mode nearer than the farthest listed one can be missing, on which side, and the text
+    complete_distance, gap_side, gap_warning = math.inf, '', ''
+    high_edge = (_high_edge(omega_target, candidates, first_shift, passes.theta)
+                 if spectral_map == 'shift_invert' and candidates else None)
+    if high_edge is not None:
+        complete_distance, gap_side = high_edge[0], 'above'
+        gap_warning = _gap_warning(high_edge[1], 'above', False)
+        warnings.append(gap_warning)
+    if spectral_map == 'squared_cayley' and candidates:
+        complete_from = _reach_below(first.shift, passes.theta)   # omega
+        low_gap = _low_gap(omega_target, candidates, first.shift, passes.theta)
+        if low_gap is not None and not line_factor:
+            low_shift = (low_gap[0] / C0) * (low_gap[1] / C0)
+            half_width = 0.5 * math.log(low_gap[1] / low_gap[0])
+            theta_needed = 0.25 / (math.sinh(half_width) ** 2 + math.sin(_REACH_PHASE) ** 2)   # _log_reach = half_width
+            # the first pass's other vectors go before the second factor (views: copies of the n kept ones)
+            candidates = [candidate[:-1] + (candidate[-1].copy(),) for candidate in candidates]
+            passes = first.passes = None
+            second = search(low_shift, None, min(LOW_SEARCH_PAIRS, n_free - 2),
+                            lambda found, theta, previous: _log_reach(theta) >= half_width,
+                            name='second search, below the target: ')
+            _check_low_search(host_operator, b_mass, target_squared, second.passes, theta_needed,
+                              eigen_solver.factorization, low_shift)
+            new = _new_modes(candidates, second.passes.candidates, n_resonances)
+            candidates = sorted(candidates + new, key=lambda candidate: candidate[0])[:n_resonances]
+            covered = _log_reach(second.passes.theta) >= half_width
+            if covered:
+                complete_from, low_gap = _reach_below(low_shift, second.passes.theta), None
+            elif abs(candidates[-1][1] - omega_target) <= omega_target - low_gap[1]:   # the new modes closed the range
+                low_gap = None
+            second_info = {'target_wavelength': 2.0 * math.pi / math.sqrt(low_shift), 'added': len(new),
+                           'factor_seconds': second.factor_seconds, 'eigen_seconds': second.eigen_seconds,
+                           'operator_applications': second.passes.applications,
+                           'eigenvalues_requested': second.passes.n_wanted, 'widenings': second.passes.widenings}
+            first.host_bytes = max(first.host_bytes or 0, second.host_bytes or 0)
+            second = None
+        if low_gap is not None:
+            complete_from = low_gap[1]
+            complete_distance, gap_side = target_squared - (complete_from / C0) ** 2, 'below'
+            gap_warning = _gap_warning(complete_from, 'below', line_factor)
+            warnings.append(gap_warning)
+        finite_q = any(math.isfinite(q_factor_of(candidate[1])) for candidate in candidates)
+        if second_info is not None or low_gap is not None or complete_from > omega_target - candidates[-1][0]:
+            complete_text = (f'complete down to {_frequency_text(complete_from)}'
+                             + (' for modes of Q > 5' if finite_q else ''))
     resonances = [_resonance(omega, pml_fraction, vector if field_of is None else field_of(vector), region_fraction)
-                  for _, omega, pml_fraction, region_fraction, vector in candidates[:n_resonances]]
+                  for _, omega, pml_fraction, region_fraction, vector in candidates]
     if len(resonances) < n_resonances:
         region_text = (f" and {dropped['region']} below the region energy fraction {min_region_fraction:g}"
                        if in_region is not None else '')
@@ -560,20 +653,162 @@ def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, 
                         'shifts it), raise n_resonances, or resolve the cladding and PML better (PML modes crowd a '
                         'coarse one)' + (', or lower min_region_fraction' if dropped['region'] else ''))
     info = {'n_unknowns': n_unknowns, 'n_requested': n_resonances, 'target_wavelength': target_wavelength,
-            'factor_host_bytes': factorization.host_bytes, 'factor_seconds': factorized - started,
-            'eigen_seconds': eigen_done - factorized, 'seconds': time.perf_counter() - started,
+            'factor_host_bytes': first.host_bytes, 'factor_seconds': first.factor_seconds,
+            'eigen_seconds': first.eigen_seconds, 'seconds': time.perf_counter() - started,
             'operator_applications': applications, 'eigenvalues_requested': n_wanted, 'widenings': widenings,
-            'eigenvalues_converged': int(theta.size), 'pml_resonances_dropped': dropped['pml'], 'warnings': warnings,
-            'nested_dissection': factor_text is None and ordering is not None, 'region': in_region is not None,
+            'eigenvalues_converged': n_converged, 'pml_resonances_dropped': dropped['pml'], 'warnings': warnings,
+            'nested_dissection': first.factor_text is None and ordering is not None, 'region': in_region is not None,
             'region_resonances_dropped': dropped['region'], 'min_region_fraction': min_region_fraction}
-    if factor_text is not None:
-        info['factor_text'] = factor_text
-    if arnoldi in ('device Krylov-Schur', 'host Krylov-Schur'):
-        info['arnoldi'] = arnoldi
+    if first.factor_text is not None:
+        info['factor_text'] = first.factor_text
+    if first.arnoldi in ('device Krylov-Schur', 'host Krylov-Schur'):
+        info['arnoldi'] = first.arnoldi
     info['basis_kept'] = basis_kept
     if rayleigh_change is not None:
         info['rayleigh_change'] = rayleigh_change
+    # the numbers above are the first search's
+    info.update(second_search=second_info, complete_text=complete_text, complete_distance=complete_distance,
+                gap_side=gap_side, gap_warning=gap_warning)
     return EigenSolve(resonances=resonances, info=info)
+
+
+def _release_factors(owned):
+    """Release and forget the own factors in `owned` (GPU library memory is invisible to the pools)."""
+    while owned:
+        release = getattr(owned.pop(), 'release', None)   # a host SuperLU Factorization has none (numpy memory)
+        if release is not None:
+            release()
+
+
+# ---- completeness of a search (module header) ----
+def _completeness_text(info) -> str:
+    """End of EigenSolve.summary(): the second search and the frequency down to which the list is complete."""
+    if info.get('per_order'):   # body_of_revolution.merge_order_solves
+        texts = [(part['azimuthal_order'], _completeness_text(part)) for part in info['per_order']]
+        return ''.join(f'; m = {order}: {text[2:]}' for order, text in texts if text)
+    second = info.get('second_search')
+    text = '' if second is None else (
+        f"; second search near lambda = {second['target_wavelength'] * 1e9:.6g} nm, because modes below the target "
+        f"could be missing: {second['added']} added (factorisation {second['factor_seconds']:.3g} s, eigs "
+        f"{second['eigen_seconds']:.3g} s, {second['operator_applications']} operator applications)")
+    return text + (f"; {info['complete_text']}" if info.get('complete_text') else '')
+
+
+def _theta_at(omega, shift) -> float:
+    """|theta| of a real omega [rad/s] > 0 on the squared Cayley map about `shift` (k^2)."""
+    return 0.25 / max(math.sinh(math.log(omega / (C0 * math.sqrt(shift)))) ** 2, 1e-300)
+
+
+def _log_reach(theta) -> float:
+    """Largest u so that the pairs `theta` hold every mode with |ln |omega / omega_s|| < u and |arg omega| <=
+    _REACH_PHASE (inf: the whole spectrum was found)."""
+    smallest = float(np.min(np.abs(theta), initial=math.inf))
+    if smallest <= 0.0:
+        return math.inf
+    squared = 0.25 / smallest - math.sin(_REACH_PHASE) ** 2   # |sinh(u + i v)|^2 = sinh(u)^2 + sin(v)^2
+    return math.asinh(math.sqrt(squared)) if squared > 0.0 else 0.0
+
+
+def _high_edge(omega_target, candidates, shift, theta):
+    """(|k^2 - k_t^2| up to which the shift-invert pairs `theta` about `shift` hold every mode, omega [rad/s] above
+    which one of |arg omega| <= _REACH_PHASE can be missing) when a mode nearer omega_target than the farthest of
+    `candidates` (nearest first) can be, else None."""
+    smallest = float(np.min(np.abs(theta), initial=math.inf))
+    radius = math.inf if smallest <= 0.0 else 1.0 / smallest   # about the shift
+    if ((omega_target + candidates[-1][0]) / C0) ** 2 <= shift + radius * (1.0 + _REACH_TOLERANCE):
+        return None
+    # |k^2 - shift| = radius at k = |k| exp(i phase): |k|^4 - 2 cos(2 phase) shift |k|^2 + shift^2 = radius^2
+    half = math.cos(2.0 * _REACH_PHASE) * shift
+    edge = half + math.sqrt(max(half ** 2 - shift ** 2 + radius ** 2, 0.0))
+    return (radius - abs(shift - (omega_target / C0) ** 2),
+            max(C0 * math.sqrt(edge) * math.cos(_REACH_PHASE), omega_target))
+
+
+def _reach_below(shift, theta) -> float:
+    """omega [rad/s] down to which the pairs `theta` about `shift` hold every mode (_log_reach)."""
+    return C0 * math.sqrt(shift) * math.exp(-_log_reach(theta))
+
+
+def _low_gap(omega_target, candidates, shift, theta):
+    """(low, high) omega [rad/s] between which a mode nearer omega_target than the farthest of `candidates` (nearest
+    first) can be missing from the pairs `theta` about `shift`, None when none can or when only omega below
+    LOW_SEARCH_FLOOR omega_target were not searched."""
+    lowest = omega_target - candidates[-1][0]
+    smallest = float(np.min(np.abs(theta), initial=math.inf))
+    if lowest > 0.0 and _theta_at(lowest, shift) >= smallest * (1.0 - _REACH_TOLERANCE):
+        return None
+    low, high = max(lowest, LOW_SEARCH_FLOOR * omega_target), _reach_below(shift, theta)
+    return (low, high) if high > low else None
+
+
+def _new_modes(known, found, n_resonances) -> list:
+    """The candidates `found` by a second search that belong in the list of the n_resonances nearest: nearer than the
+    farthest of a full list `known`, and no mode of it. Modes of almost one omega are compared by their vectors: of a
+    degenerate set whose first member is known, the vector farthest from the span of the known ones is taken, then the
+    next one, so that every member enters once."""
+    limit = known[-1][0] * (1.0 - _REACH_TOLERANCE) if len(known) >= n_resonances else math.inf
+    waiting = [candidate for candidate in found if candidate[0] < limit]
+    new = []
+    while waiting:
+        omega = waiting[0][1]
+        group = [candidate for candidate in waiting if abs(candidate[1] - omega) <= SAME_MODE_FREQUENCY * abs(omega)]
+        waiting = [candidate for candidate in waiting if not any(candidate is member for member in group)]
+        basis = [candidate[-1] for candidate in known if abs(candidate[1] - omega)
+                 <= 2.0 * SAME_MODE_FREQUENCY * abs(omega)]
+        while group:
+            remainders = [_distance_to_span(candidate[-1], basis) for candidate in group]
+            farthest = int(np.argmax(remainders))
+            if remainders[farthest] <= SAME_MODE_RESIDUAL:
+                break
+            candidate = group.pop(farthest)
+            basis.append(candidate[-1])
+            new.append(candidate[:-1] + (candidate[-1].copy(),))
+    return new
+
+
+def _distance_to_span(vector, basis) -> float:
+    """Norm of what is left of the unit vector along `vector` outside the span of the vectors `basis`."""
+    vector = vector / np.linalg.norm(vector)
+    if not basis:
+        return 1.0
+    orthonormal = np.linalg.qr(np.stack(basis, axis=1))[0]
+    return float(np.linalg.norm(vector - orthonormal @ (orthonormal.conj().T @ vector)))
+
+
+def _frequency_text(omega) -> str:
+    """'f = 4.51e+13 Hz (lambda = 6647 nm)' of a real omega [rad/s]."""
+    return f'f = {omega / (2.0 * math.pi):.4g} Hz (lambda = {2.0e9 * math.pi * C0 / omega:.4g} nm)'
+
+
+def _gap_warning(omega, side, line_factor) -> str:
+    """Warning that modes 'below' / 'above' (side) omega [rad/s] can be missing (line_factor: no second search beside
+    it)."""
+    return (f'resonances {side} {_frequency_text(omega)} can be missing although they lie nearer the target than the '
+            'farthest one listed: '
+            + ('the second search that looks for them needs a factorisation of its own, which is not made beside the '
+               "factors of a line_block 'shifted' solver. Set that role to Automatic, or ask" if line_factor else
+               'too many candidates of the absorbing layers lie there. Ask')
+            + ' for fewer resonances; to see what is missing, search with the target wavelength there')
+
+
+def _check_low_search(host_operator, b_mass, target_squared, passes, theta_needed, factorization, low_shift):
+    """RuntimeError when the second search ran on an inaccurate factor: one of its modes misses L u + k^2 M u = 0 (on
+    the host operator L + k_t^2 M) by more than LOW_SEARCH_RESIDUAL of |k^2 M u|, or a static field, which an exact
+    factor maps to theta = 0, ranks inside the gap (|theta| > theta_needed)."""
+    error = 0.0
+    for _, omega, _, _, vector in passes.candidates:
+        k_squared = (omega / C0) ** 2
+        weighted = b_mass.times(vector)   # B u = -M u
+        remainder = _host_product(host_operator, vector) + (target_squared - k_squared) * weighted
+        error = max(error, float(np.linalg.norm(remainder) / np.linalg.norm(k_squared * weighted)))
+    if error <= LOW_SEARCH_RESIDUAL and passes.dropped['static_theta'] <= theta_needed:
+        return
+    reason = (f'one of its modes misses the equation by {error:.2g} (limit {LOW_SEARCH_RESIDUAL:g})'
+              if not error <= LOW_SEARCH_RESIDUAL else 'static fields appear among its modes')
+    raise RuntimeError(
+        f'the second search near lambda = {2.0e9 * math.pi / math.sqrt(low_shift):.6g} nm, for modes below the target, '
+        f"is not accurate enough: {reason}. Set 'factorization' of the eigen solver to a double precision one (now "
+        f'{factorization}), or ask for fewer resonances so that no second search is needed')
 
 
 def single_basis_search(polished, spectral_map) -> bool:
@@ -605,6 +840,19 @@ def _real_definite_pencil(host_operator, b_mass, row_scale, free, definite_mass)
         return False
     values = diagonal.real[free]
     return bool(values.size) and bool(np.all(values > 0.0) or np.all(values < 0.0))
+
+
+@dataclass(eq=False)
+class _ShiftSearch:
+    """One search of solve_resonances about the spectral parameter `shift`: its _EigenPasses (None once dropped), the
+    Arnoldi kind, and the bytes, text and seconds of its factor, which is released."""
+    passes: object
+    arnoldi: object
+    host_bytes: object
+    factor_text: object
+    factor_seconds: float
+    eigen_seconds: float
+    shift: float
 
 
 @dataclass(frozen=True, eq=False)
@@ -827,9 +1075,10 @@ def resonance_filter_time_item(backend, unknowns, filter_entries, eigenpairs, sy
 def _filtered_candidates(theta, vectors, spectral_map, shift, resonance_filter, omega_target, polish,
                          min_region_fraction=0.0, real_spectrum=False):
     """(candidates (|omega - omega_t|, omega, pml_fraction, region_fraction, vector) nearest first, dropped counts
-    {'pml', 'region'}, largest relative k^2 move of the polish or None) of one ARPACK pass, measures from
-    resonance_filter (a _ResonanceFilter); polish: float64 Rayleigh quotients of D A, D B; min_region_fraction: region;
-    real_spectrum (_real_definite_pencil): the polished k^2 keep their real parts (module header "Real spectra")."""
+    {'pml', 'region'} and 'static_theta', the largest |theta| of a static one, largest relative k^2 move of the polish
+    or None) of one ARPACK pass, measures from resonance_filter (a _ResonanceFilter); polish: float64 Rayleigh quotients
+    of D A, D B; min_region_fraction: region; real_spectrum (_real_definite_pencil): the polished k^2 keep their real
+    parts (module header "Real spectra")."""
     usable = np.isfinite(theta) & (np.abs(theta) > _THETA_FLOOR * float(np.max(np.abs(theta), initial=0.0)))
     vectors = np.asarray(vectors)[:, usable]
     measures = resonance_filter.measures(vectors)
@@ -850,7 +1099,7 @@ def _filtered_candidates(theta, vectors, spectral_map, shift, resonance_filter, 
               else np.abs(k_squared) <= STATIC_RELATIVE_K2 * shift)   # discrete gradient: no resonance
     omegas = C0 * np.sqrt(k_squared)   # principal branch: Re >= 0
     candidates = []
-    dropped = {'pml': 0, 'region': 0}
+    dropped = {'pml': 0, 'region': 0, 'static_theta': float(np.max(np.abs(theta[usable][static]), initial=0.0))}
     totals, windows, regions = measures['energy'].real, measures['window'].real, measures['region'].real
     for column, omega in enumerate(omegas):
         if static[column] or not omega.real > 1e-6 * omega_target:   # static (hz Neumann constant) or spurious

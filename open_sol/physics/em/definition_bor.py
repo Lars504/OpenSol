@@ -26,7 +26,7 @@ from .definition_common import (BOTH_GRIDS, BOX_CELLS, DEFAULT_WAVELENGTH, EIGEN
                                 FOCUSED_BEAM_APERTURE_TEXT, FOCUSED_BEAM_FEATURE, FOCUSED_BEAM_LABEL,
                                 FOCUSED_BEAM_SCAN_TEXT, FREQUENCY_DOMAIN_STUDY, HOST_DIRECT_NAMES, N_ANGLES_PARAM,
                                 OPTOMECHANICAL_STUDIES, POINT_SOURCE_SIGN, SPAN_CELLS, _effective_material,
-                                _window_axes,
+                                _window_axes, axisymmetric_modes_below,
                                 all_solved_wavelengths, apply_component_point_source, apply_focused_beam,
                                 apply_far_field, apply_field_probe, apply_flux_monitor, apply_pec, apply_resonance_table,
                                 brillouin_drive_time_items, brillouin_scan_solves, focused_beam_power_param,
@@ -38,7 +38,8 @@ from .definition_common import (BOTH_GRIDS, BOX_CELLS, DEFAULT_WAVELENGTH, EIGEN
                                 other_em_physics_labels, physics_counter, quasi_static_domain_requirements,
                                 raw_settings, resonance_eigenpairs, resonance_table_study_issues, role_counter,
                                 scaled_ops, scipy_issues, shortest_solved_wavelength, single_object, source_slot_docs,
-                                unused_wavelength_issues, validate_driven_point, write_dispersive_materials)
+                                unused_wavelength_issues, validate_driven_point, with_low_search,
+                                write_dispersive_materials)
 from .definition_feature_validation import (_box_issues, _focused_beam_row_messages, _line_axes, _line_cells,
                                             _line_issues, _line_material_indices, _line_medium_index,
                                             REFUSED, _selected_shapes, _shape_issues, focused_beam_end_wavelengths,
@@ -1010,8 +1011,8 @@ def _time_estimate(settings_values, mesh, context):
     """Host solves of 3 unknowns per cell. Driven: per solve one BORAssembly, per order (one, or each listed one of an
     order sum) A(m), a factorisation and 1-2 solves of 'linear' (coupled single order: GMRES on the kept factor) or of
     a line_block 'shifted' node, and the port line modes (_port_mode_estimate); eigenfrequency: one assembly, per
-    listed order a factor and a squared-Cayley eigen-solve of 'eigen' (two solves per application; a cudss
-    factorization: the recipe's 2D 'not estimated'); triangle meshes: _triangle_time_estimate."""
+    listed order a factor and a squared-Cayley eigen-solve of 'eigen' (two solves per application; with_low_search; a
+    cudss factorization: the recipe's 2D 'not estimated'); triangle meshes: _triangle_time_estimate."""
     if mesh.kind == TRIANGLE_MESH:
         return _triangle_time_estimate(settings_values, mesh, context)
     unknowns = 3.0 * int(mesh.n_cells)
@@ -1027,29 +1028,40 @@ def _time_estimate(settings_values, mesh, context):
                     (n_orders, te.HostStream(4.0 * _CSR_ENTRY_BYTES * nnz)))
     if eigen_solved(context.spec, context.name):
         eigenpairs = resonance_eigenpairs(context)
-        assembly = te.TimeEstimate((te.TimeItem(BOR_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact', assembly_ops),
-                                    resonance_filter_time_item(context.backend, unknowns, nnz, eigenpairs * n_orders,
-                                                               symmetric=True)))   # one search per order
-        common = dict(unknowns=unknowns, nnz=nnz, value_bytes=16, solves=n_orders, eigenpairs=eigenpairs)
-        if line_block:
-            return te.combine((assembly, kept_line_block_factors(context, unknowns, nnz, n_orders, block),
+        orders = listed or [abs(int(settings_values['azimuthal_order']))]
+        assembly = te.TimeEstimate((te.TimeItem(BOR_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact', assembly_ops),))
+        common = dict(unknowns=unknowns, nnz=nnz, value_bytes=16, solves=n_orders)
+
+        def filtered(wanted):   # one search per order
+            return te.TimeEstimate((resonance_filter_time_item(context.backend, unknowns, nnz, wanted * n_orders,
+                                                               symmetric=True),))
+        if line_block:   # its kept factor serves the search: no second one (solve_resonances warns)
+            common['eigenpairs'] = eigenpairs
+            return te.combine((assembly, filtered(eigenpairs),
+                               kept_line_block_factors(context, unknowns, nnz, n_orders, block),
                                context.solver_work('eigen', product_ops=scaled_ops(
                                    factor_solve_ops(unknowns, block, nnz, shifted.values.get('precision', 'mixed')),
                                    2.0), **common)))
+        modes_below = axisymmetric_modes_below(settings_values, mesh)
         if eigen_factorization(context.solvers) in CUDSS_FACTORIZATIONS:   # squared Cayley: complex128 basis
             single_basis = search_single_basis(eigen_factorization(context.solvers), unknowns, True, True,
                                                spectral_map='squared_cayley')
-            orders = listed or [abs(int(settings_values['azimuthal_order']))]
             common['nnz'] = _bor_entries_per_row(max(orders)) * unknowns   # the stored pattern: the cuDSS fill
-            return te.combine((assembly, context.solver_work('eigen', factorizations=n_orders, rhs=2,
-                                                             single_basis=single_basis, **common)))
+
+            def search(wanted):
+                return te.combine((filtered(wanted), context.solver_work(
+                    'eigen', factorizations=n_orders, rhs=2, single_basis=single_basis, eigenpairs=wanted, **common)))
+            return te.combine((assembly, with_low_search(search, eigenpairs, modes_below)))
         factors = te.TimeItem('shift-invert factorisations', 'factorisation', n_orders, 'exact',
                               (te.HostLU(unknowns, 2, True, scale=BOR_LU_SCALE),),
                               counter=role_counter(context, 'eigen', 'eigen_factorizations'),
                               seconds_counter=role_counter(context, 'eigen', 'eigen_factor_seconds'))
-        return te.combine((assembly, te.TimeEstimate((factors,)), context.solver_work(
-            'eigen', product_ops=((2.0, te.HostSolve(unknowns, 2, True, scale=BOR_SOLVE_SCALE)),), backend='cpu',
-            **common)))
+
+        def search(wanted):
+            return te.combine((filtered(wanted), te.TimeEstimate((factors,)), context.solver_work(
+                'eigen', product_ops=((2.0, te.HostSolve(unknowns, 2, True, scale=BOR_SOLVE_SCALE)),), backend='cpu',
+                eigenpairs=wanted, **common)))
+        return te.combine((assembly, with_low_search(search, eigenpairs, modes_below)))
     points = float(context.count('harmonic_points', 1)) if context.study.type == FREQUENCY_DOMAIN_STUDY else 1.0
     solves, kind, limit = context.static_solves()
     assemblies = points * solves
@@ -1119,11 +1131,12 @@ FEM_BOR_ASSEMBLY_CALLS = 600
 def _triangle_time_estimate(settings_values, mesh, context):
     """em_fdfd_bor on a triangles mesh (eigenfrequency only): fem_resonance_time_estimate per listed order (an
     optomechanics study counts its optical resonances apart from the solid's eigenpairs)."""
-    eigenpairs = resonance_eigenpairs(context)
+    listed = settings_values.get('azimuthal_orders') or ()
     return fem_resonance_time_estimate(settings_values, mesh, context, 'FEM BOR assembly',
-                                       FEM_BOR_ASSEMBLY_BYTES_PER_ENTRY, FEM_BOR_ASSEMBLY_CALLS, eigenpairs,
-                                       n_orders=float(max(len(settings_values.get('azimuthal_orders') or ()), 1)),
-                                       default_basis=FEM_BOR_ARNOLDI_BASIS_PER_WANTED * eigenpairs)
+                                       FEM_BOR_ASSEMBLY_BYTES_PER_ENTRY, FEM_BOR_ASSEMBLY_CALLS,
+                                       resonance_eigenpairs(context), axisymmetric_modes_below(settings_values, mesh),
+                                       n_orders=float(max(len(listed), 1)),
+                                       basis_per_wanted=FEM_BOR_ARNOLDI_BASIS_PER_WANTED)
 
 
 EM_FDFD_BOR = PhysicsType(

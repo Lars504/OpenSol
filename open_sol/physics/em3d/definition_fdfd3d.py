@@ -41,7 +41,7 @@ from ..em.definition_common import (DEFAULT_WAVELENGTH, EIGENFREQUENCY_STUDY, EM
                                     _refractive_index, all_solved_wavelengths, boundary_settings_params, eigen_solved,
                                     make_validate_physics, object_result, physics_counter, HOST_DIRECT_NAMES,
                                     resonance_eigenpairs, shortest_solved_wavelength, single_object,
-                                    source_slot_docs, state_arrays_read)
+                                    source_slot_docs, state_arrays_read, window_lengths, with_low_search)
 from ..em.definition_bloch_bands import bloch_band_features, with_band_sweeps
 from ..em.definition_fdfd import (_PHASE_PARAM, MIN_REGION_FRACTION_PARAM, resonance_region_memory_estimate,
                                   validate_resonance_table)
@@ -168,7 +168,9 @@ def _settings():
                 if param.name.startswith('pml_'))
     wavelength = Param(
         'wavelength', 'float', DEFAULT_WAVELENGTH, label='Target wavelength', unit='m', min=0.0, min_exclusive=True,
-        help='Vacuum target wavelength lambda_t: the eigenfrequency study returns the resonances nearest it. The '
+        help='Vacuum target wavelength lambda_t: the eigenfrequency study returns the resonances nearest it. '
+             'Where a nearer one below the target frequency could be missing, a second search at a longer wavelength '
+             'collects it (one more factorisation; the log says down to which frequency the list is complete). The '
              'operator is assembled at omega_t (sigma_e and poles as eps(omega_t), PML stretch at omega_t), so a '
              'resonance is exact for non-dispersive PML-free models, else accurate to first order in |omega / omega_t '
              '- 1|: for an accurate Q of an open or dispersive resonator set it near the resonance and re-run. It may '
@@ -1448,10 +1450,11 @@ def _nedelec_factor_work(settings_values, mesh, cudss) -> dict:
 
 
 def _time_estimate(settings_values, mesh, context):
-    """One host assembly and one 'eigen' shift-invert (2 n_resonances + 10 eigenpairs, a factorisation) on 3 E unknowns
-    per cell; the squared Cayley map does two triangular solves per application (rhs 2), basis as fdfd3d, the factor
-    growing with the grid as fitted above. Applications: the polished search counted from its restarts
-    (POLISHED_RESTARTS_GUESS), else (cpml) per basis vector growing with the grid as fitted above.
+    """One host assembly and one 'eigen' shift-invert (2 n_resonances + 10 eigenpairs, a factorisation; its second
+    search: with_low_search) on 3 E unknowns per cell; the squared Cayley map does two triangular solves per application
+    (rhs 2), basis as fdfd3d, the factor growing with the grid as fitted above. Applications: the polished search
+    counted from its restarts (POLISHED_RESTARTS_GUESS), else (cpml) per basis vector growing with the grid as
+    fitted above.
     Tetrahedra: the factor by _nedelec_factor_work, else the same recipe at the Yee-equivalent unknowns of the Nedelec
     unknowns (uncalibrated); the per-axis PML growth taken at the cube root of the elements; a frequency_domain study:
     _driven_time_estimate."""
@@ -1485,24 +1488,29 @@ def _time_estimate(settings_values, mesh, context):
                            counter=physics_counter(context, 'assemblies'))
     # S9: the resonance filter per eigenpair of a pass (eigenfrequency._ResonanceFilter: A, and on tetrahedra the
     # sparse M and W, applied once per column block; was the "rest of the study": 628 ms against 16 ms on the Mie example)
-    candidate_filter = resonance_filter_time_item(   # tetrahedra, no Bloch phase or gyration: a symmetric search
-        context.backend, float(operator_rows) if mesh.kind == TETRAHEDRON_MESH else unknowns,
-        3.0 * size['nnz'] if mesh.kind == TETRAHEDRON_MESH else nnz, eigenpairs,
-        symmetric=mesh.kind == TETRAHEDRON_MESH and not general, single_basis=_single_basis(polished))
+    def candidate_filter(wanted):   # tetrahedra, no Bloch phase or gyration: a symmetric search
+        return te.TimeEstimate((resonance_filter_time_item(
+            context.backend, float(operator_rows) if mesh.kind == TETRAHEDRON_MESH else unknowns,
+            3.0 * size['nnz'] if mesh.kind == TETRAHEDRON_MESH else nnz, wanted,
+            symmetric=mesh.kind == TETRAHEDRON_MESH and not general, single_basis=_single_basis(polished)),))
     # SolverWork fields that a band sweep's full solves share (an LU: the general factor of cuDSS is not priced apart)
     shared = dict(dimensions=3, rhs=2.0, operator_rows=float(operator_rows),
                   device_arnoldi=factorization in CUDSS_FACTORIZATIONS)
-    resonance_solve = te.combine((te.TimeEstimate((assembly, candidate_filter)),
-                                  context.solver_work('eigen', value_bytes=COMPLEX128_BYTES, solves=1.0,
-                                                      factorizations=1.0, eigenpairs=eigenpairs,
-                                                      default_basis=ARNOLDI_BASIS_PER_WANTED * eigenpairs,
-                                                      single_basis=_single_basis(polished), **shared, **size,
-                                                      **search_count)))
+
+    def search(wanted):
+        return te.combine((candidate_filter(wanted), context.solver_work(
+            'eigen', value_bytes=COMPLEX128_BYTES, solves=1.0, factorizations=1.0, eigenpairs=wanted,
+            default_basis=ARNOLDI_BASIS_PER_WANTED * wanted, single_basis=_single_basis(polished), **shared, **size,
+            **search_count)))
+    # Weyl: an empty window holds 8 pi V / (3 lambda^3) modes below lambda (0: with_low_search)
+    modes_below = 0.0 if config.needs_cpml else (
+        8.0 * math.pi * math.prod(window_lengths(mesh)) / (3.0 * float(settings_values['wavelength']) ** 3))
+    resonance_solve = te.combine((te.TimeEstimate((assembly,)), with_low_search(search, eigenpairs, modes_below)))
     if mesh.kind == TETRAHEDRON_MESH:   # no band sweep there
         return resonance_solve
     return with_band_sweeps(context, resonance_solve, unknowns=unknowns, nnz=nnz,
                             basis_per_wanted=ARNOLDI_BASIS_PER_WANTED, factor_scale=size['factor_scale'],
-                            applications_per_basis=unpolished_applications, **shared)
+                            modes_below=modes_below, applications_per_basis=unpolished_applications, **shared)
 
 
 def _driven_time_estimate(settings_values, mesh, context):

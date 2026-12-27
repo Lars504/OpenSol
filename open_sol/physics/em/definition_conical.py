@@ -16,13 +16,14 @@ from .definition_common import (BOTH_GRIDS, CPML_BC_HELP, DEFAULT_WAVELENGTH, EI
                                 FREQUENCY_DOMAIN_STUDY, PERIODIC_BC_HELP, POINT_SOURCE_SIGN, SPAN_CELLS, _window_axes,
                                 all_solved_wavelengths, apply_component_point_source, apply_field_probe,
                                 apply_flux_monitor, apply_pec, apply_resonance_table, boundary_settings_params,
-                                eigen_backend_kwargs, eigen_only_feature_issues, em_material_params,
+                                cross_section_modes_below, eigen_backend_kwargs, eigen_only_feature_issues,
+                                em_material_params,
                                 fem_resonance_time_estimate, fem_size_issues, first_solved_wavelength,
                                 host_matrix_back_end_issues, make_validate_physics, mesh_kind, missing_source_issues,
                                 mode_line, object_result, physics_counter, raw_settings, resonance_eigenpairs,
                                 resonance_table_study_issues, scipy_issues, shortest_solved_wavelength,
                                 source_slot_docs, unused_wavelength_issues, validate_driven_point,
-                                write_dispersive_materials)
+                                with_low_search, write_dispersive_materials)
 from .definition_feature_validation import _line_cells, _selected_shapes, validate_line_feature
 from .eigenfrequency import resonance_filter_time_item, resonance_table_result
 from .materials import EM_MATERIAL_SCHEMAS
@@ -379,7 +380,7 @@ def _time_estimate(settings_values, mesh, context):
     """Host solves of 3 unknowns per cell: driven (stationary / frequency_domain) per solve one assembly and one solve
     of the 'linear' role, a factorisation per wavelength (coupled: GMRES on the kept factor after a material change);
     eigenfrequency: one assembly, one factor and one squared-Cayley eigen-solve of 'eigen' (2 n_resonances + 10, two
-    solves per application; a cudss factorization: the recipe's 2D 'not estimated'); triangle meshes:
+    solves per application; with_low_search; a cudss factorization: the recipe's 2D 'not estimated'); triangle meshes:
     _triangle_time_estimate."""
     if mesh.kind == TRIANGLE_MESH:
         return _triangle_time_estimate(settings_values, mesh, context)
@@ -393,11 +394,15 @@ def _time_estimate(settings_values, mesh, context):
         ldlt, polished, _ = conical_search_flags(settings_values, context, factorization, unknowns)   # the memory rule
         single_basis = search_single_basis(factorization, unknowns, factorization in CUDSS_FACTORIZATIONS, ldlt,
                                            polished, spectral_map='squared_cayley')
-        return te.combine((te.TimeEstimate((te.TimeItem(CONICAL_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact', assembly_ops),
-                                            resonance_filter_time_item(context.backend, unknowns, nnz, eigenpairs))),
-                           context.solver_work('eigen', unknowns=unknowns, nnz=nnz, value_bytes=16, solves=1.0,
-                                               factorizations=1.0, rhs=2, eigenpairs=eigenpairs,
-                                               single_basis=single_basis, **host)))
+
+        def search(wanted):
+            return te.combine((te.TimeEstimate((resonance_filter_time_item(context.backend, unknowns, nnz, wanted),)),
+                               context.solver_work('eigen', unknowns=unknowns, nnz=nnz, value_bytes=16, solves=1.0,
+                                                   factorizations=1.0, rhs=2, eigenpairs=wanted,
+                                                   single_basis=single_basis, **host)))
+        assembly = te.TimeItem(CONICAL_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact', assembly_ops)
+        return te.combine((te.TimeEstimate((assembly,)), with_low_search(
+            search, eigenpairs, cross_section_modes_below(settings_values, mesh))))
     points = float(context.count('harmonic_points', 1)) if context.study.type == FREQUENCY_DOMAIN_STUDY else 1.0
     solves, kind, limit = context.static_solves()
     assembly = te.TimeItem(CONICAL_ASSEMBLY_ITEM, 'solve', points * solves, kind, assembly_ops,
@@ -420,7 +425,8 @@ def _triangle_time_estimate(settings_values, mesh, context):
     """em_fdfd_conical on a triangles mesh (eigenfrequency only): fem_resonance_time_estimate of one solve."""
     return fem_resonance_time_estimate(settings_values, mesh, context, FEM_CONICAL_ASSEMBLY_ITEM,
                                        FEM_CONICAL_ASSEMBLY_BYTES_PER_ENTRY, FEM_CONICAL_ASSEMBLY_CALLS,
-                                       resonance_eigenpairs(context, optical=False))
+                                       resonance_eigenpairs(context, optical=False),
+                                       cross_section_modes_below(settings_values, mesh))
 
 
 EM_FDFD_CONICAL = PhysicsType(

@@ -31,7 +31,8 @@ numpy / scipy; the full solves run on the solver's eigen solver (SuperLU, cuDSS,
 # Which modes the full solves return. solve_resonances drops static fields (|omega| ~ 0), PML modes and modes outside a
 # resonance region, and returns the modes nearest omega_t in omega, while solve_bands counts them by |lambda -
 # lambda_t|. Within R = the largest |omega - omega_t| returned nothing is missing, so all lambda within R (2 omega_t -
-# R) / c0^2 are known (R >= omega_t: every omega below omega_t + R): a wanted band beyond that asks for more modes.
+# R) / c0^2 are known (R >= omega_t: every omega below omega_t + R), up to info['complete_distance'] where a search left
+# a gap: a wanted band beyond that asks for more modes; beyond a gap above the target (2D, PML modes) it only warns.
 #  - zone centre, 2D: the uniform field solves L u = 0 exactly. It is the omega = 0 end of the lowest band, which the
 #    neighbouring k do have, so it is added to the exact modes (omega = 0) when the cell is closed (no PML).
 #  - zone centre, 3D: the ends of the two lowest bands lie in the null space of all static gradients, where no eigen
@@ -351,21 +352,25 @@ class _FullSolves:
             distances = np.abs(values - pencil.target)
             order = np.argsort(distances, kind='stable')
             # fewer than asked for: solve_resonances widened its search already, and says so
+            farthest = distances[order[self.n_bands - 1]]
+            gap = farthest > (1.0 + 1e-9) * solve.info['complete_distance']
             complete = (omegas.size < self.requested
-                        or distances[order[self.n_bands - 1]] <= (1.0 + 1e-9) * self._known_distance(omegas))
+                        or (farthest <= (1.0 + 1e-9) * self._known_distance(omegas)
+                            and not (gap and solve.info['gap_side'] == 'below')))
             if complete or enlargement == MAX_ENLARGEMENTS:
                 break
             self.requested *= 2
         for text in solve.info['warnings']:
-            self.warnings.setdefault(text, []).append(index)
-        if not complete:
+            if gap or text != solve.info['gap_warning']:   # a gap beyond the wanted bands concerns the extra modes only
+                self.warnings.setdefault(text, []).append(index)
+        if gap or not complete:
             self.warnings.setdefault(f'the {self.requested} resonances found do not reach far enough to be sure of the '
                                      f'{self.n_bands} bands nearest the target: bands may be missing', []).append(index)
         modes = [resonance.field for resonance in solve.resonances] + ([] if static is None else [static])
         return values[order], np.stack([modes[column] for column in order], axis=1)
 
     def _known_distance(self, omegas):
-        """|lambda - lambda_t| up to which no resonance is missing among `omegas` (module header)."""
+        """|lambda - lambda_t| up to which no resonance is missing among `omegas`, gaps aside (module header)."""
         omega_target = self.pencil.omega
         reach = float(np.max(np.abs(omegas - omega_target)))
         if reach < omega_target:
