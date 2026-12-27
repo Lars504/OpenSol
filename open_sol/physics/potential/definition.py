@@ -21,7 +21,8 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_
                                          element_order, evaluates_to, face_conflicts, geometry_param,
                                          held_object_conflicts, held_outline, indefinite_cross_term_issue,
                                          is_axisymmetric,
-                                         linear_solver_direct, linear_solver_mixed, linear_solver_multigrid,
+                                         linear_solver_direct, linear_solver_geometric_multigrid,
+                                         linear_solver_mixed, linear_solver_multigrid,
                                          linear_solver_precision, make_apply_inward_flux, make_point_probe,
                                          mapped_domain_issues, material_follows_state, material_follows_sweep,
                                          merged_materials,
@@ -789,7 +790,7 @@ def _make_validate(kind):
             issues.append(Issue('error', path,
                                 f'a potential solve needs an anchor: add {alternatives} (a pure Neumann problem is '
                                 'singular whatever the sources)'))
-        issues.extend(cg_solver_issues(vctx, physics_spec, path))
+        issues.extend(cg_solver_issues(vctx, physics_spec, path, cross_term_prefix=names.property_prefix))
         issues.extend(face_conflicts(vctx, physics_spec, boundary_features, path))
         own_mirrors = feature_mirror_faces(vctx.spec, physics_spec)   # its symmetry faces: no other face feature there
         issues.extend(own_mirror_face_conflicts(vctx, physics_spec, boundary_features, own_mirrors))
@@ -941,6 +942,7 @@ def _make_memory_estimate(kind):
         system = diffusion_system_estimate(window_cells, linear_solver_precision(context), cross_term=cross_term,
                                            mixed=linear_solver_mixed(context),
                                            multigrid=linear_solver_multigrid(context),
+                                           geometric_multigrid=linear_solver_geometric_multigrid(context),
                                            direct=linear_solver_direct(context),
                                            pcg=pcg_linear_solver(context.solvers),
                                            azimuthal=azimuthal_order_of(settings_values) != 0,

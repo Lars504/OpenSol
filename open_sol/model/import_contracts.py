@@ -144,6 +144,7 @@ CONTRACTS = (
                       ('core.fv_diffusion', 'solvers.diffusion_direct', 'function'),
                       ('core.memory_estimate', 'solvers.pcg', 'function'),
                       ('core.memory_estimate', 'solvers.multigrid', 'function'),
+                      ('core.memory_estimate', 'solvers.geometric_multigrid', 'function'),
                       ('core.memory_estimate', 'solvers.host_direct', 'function'),
                       ('core.mirror', 'model.geometry', 'function'),
                       ('core.time_profile', 'solvers.sparse_direct', 'function'),

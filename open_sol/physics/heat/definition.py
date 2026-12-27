@@ -24,7 +24,8 @@ from ...model.definition_helpers import (
     antiperiodic_wrap, axisymmetric_issues, azimuthal_order_issues, azimuthal_order_of, cg_solver_issues,
     conducting_fraction, conducts, cross_term_materials, element_order, evaluates_to,
     face_conflicts, geometry_param, held_object_conflicts, held_outline, indefinite_cross_term_issue, is_axisymmetric,
-    linear_solver_direct, linear_solver_mixed, linear_solver_multigrid, linear_solver_precision, make_apply_inward_flux, make_point_probe,
+    linear_solver_direct, linear_solver_geometric_multigrid, linear_solver_mixed, linear_solver_multigrid,
+    linear_solver_precision, make_apply_inward_flux, make_point_probe,
     mapped_domain_issues, material_follows_state, material_follows_sweep, merged_materials, mirror_face_issues, mirror_feature_issues, on_tetrahedra, on_triangles,
     optional_material_param, outline_full_grid, own_mirror_face_conflicts, outline_pieces_of, perimeter_flux_weights, plain_number, point_cells,
     possible_material_names, reports_model_checks, selected_material_data, time_following_values, uses_time,
@@ -1139,7 +1140,8 @@ def _validate_heat(vctx, physics_spec, settings_values):
                             'a steady heat solve needs a temperature anchor: add a Temperature or Convection '
                             'boundary condition, a Fixed temperature (domain) or an Out-of-plane convection '
                             'feature (otherwise the temperature level is undetermined)'))
-    issues.extend(cg_solver_issues(vctx, physics_spec, path, all_cell_sink=_has_all_cell_sink(vctx, physics_spec)))
+    issues.extend(cg_solver_issues(vctx, physics_spec, path, all_cell_sink=_has_all_cell_sink(vctx, physics_spec),
+                                   cross_term_prefix='k'))
     issues.extend(_cadence_issues(vctx, physics_spec, settings_values, steady, path))
     issues.extend(face_conflicts(vctx, physics_spec, _BOUNDARY_FEATURES, path))
     own_mirrors = feature_mirror_faces(vctx.spec, physics_spec)
@@ -1253,6 +1255,7 @@ def _memory_estimate(settings_values, mesh, context):
     solver_options = dict(mixed=linear_solver_mixed(context), multigrid=linear_solver_multigrid(context),
                           direct=linear_solver_direct(context), pcg=pcg_linear_solver(context.solvers), flux=True,
                           backend=solver_backend(context.spec),
+                          geometric_multigrid=linear_solver_geometric_multigrid(context),
                           conformal=bool(context.spec.solver_defaults.conformal_boundaries),
                           refactorizes=refactorizes)
     wrap = mesh.domain_map is not None and mesh.domain_map.angle_wrap != 'none'   # phi wrap: 2 more build slots
@@ -2331,6 +2334,7 @@ def _selftest_cases():
     from .selftests_cylindrical_3d import CYLINDRICAL_3D_SELFTEST_CASES
     from .selftests_fem import FEM_SELFTEST_CASES
     from .selftests_fem3d import FEM_3D_SELFTEST_CASES
+    from .selftests_geometric_multigrid import GEOMETRIC_MULTIGRID_SELFTEST_CASES
     from .selftests_multigrid import MULTIGRID_SELFTEST_CASES
     from .selftests_phase_change import PHASE_CHANGE_SELFTEST_CASES
     from .selftests_phase_change_fem import PHASE_CHANGE_FEM_SELFTEST_CASES
@@ -2342,7 +2346,8 @@ def _selftest_cases():
     from .selftests_unbounded import UNBOUNDED_SELFTEST_CASES
     return (SELFTEST_CASES + AXISYMMETRIC_SELFTEST_CASES + COORDINATE_SELFTEST_CASES + SELFTEST_CASES_3D
             + CYLINDRICAL_3D_SELFTEST_CASES + UNBOUNDED_SELFTEST_CASES + THERMAL_NOISE_SELFTEST_CASES
-            + MULTIGRID_SELFTEST_CASES + BACKEND_SELFTEST_CASES + TIME_SELFTEST_CASES + FEM_SELFTEST_CASES
+            + MULTIGRID_SELFTEST_CASES + GEOMETRIC_MULTIGRID_SELFTEST_CASES + BACKEND_SELFTEST_CASES
+            + TIME_SELFTEST_CASES + FEM_SELFTEST_CASES
             + FEM_3D_SELFTEST_CASES + RADIATION_SELFTEST_CASES + SURFACE_3D_SELFTEST_CASES
             + PHASE_CHANGE_SELFTEST_CASES + PHASE_CHANGE_FEM_SELFTEST_CASES + S2S_SELFTEST_CASES
             + FLUID_SELFTEST_CASES)

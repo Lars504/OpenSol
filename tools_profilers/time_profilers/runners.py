@@ -227,15 +227,19 @@ def run_pcg(problem, values, arrays) -> dict:
     operator = arrays.operator.astype(dtype)
     rhs = xp.ascontiguousarray(arrays.rhs, dtype=dtype)
     solution = xp.zeros(problem.n_unknowns, dtype=dtype)
+    from tools_profilers.time_profilers.problems import HEAT_WINDOW
+    grid_lengths = None   # tensor windows: their (uniform) cell lengths, for geometric_multigrid
+    if problem.grid_shape is not None:
+        grid_lengths = [np.full(count, HEAT_WINDOW / problem.grid_shape[0]) for count in problem.grid_shape]
     started = _clock(backend)
-    solver.factorize(operator)
+    solver.factorize(operator, grid_lengths=grid_lengths)
     factored = _clock(backend)
     converged = solver.solve(rhs, solution, reference='rhs')
     solved = _clock(backend)
     iterations = solver.last_iters
     scaled = _scaled(operator)
     refactor_started = _clock(backend)
-    solver.factorize(scaled)
+    solver.factorize(scaled, grid_lengths=grid_lengths)
     refactored = _clock(backend)
     counters = solver.work_counters()
     details = {'tolerance': tolerance, 'max_iterations': max_iterations, 'iterations': _number(iterations),

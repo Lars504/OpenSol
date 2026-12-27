@@ -128,7 +128,7 @@ Root rules: structure_conventions.md "Solver roles".
   Jacobi diagonal or mixed float32 copy stay bound beside the new one through the setup (estimates book one). It
   keeps the workspace and the own hierarchy (the lagged setup compares against the operator that hierarchy holds);
   solve raises until the next factorize.
-- Residual reads (`check_interval`) follow the BOUND preconditioner: a callback bound under the setting 'multigrid'
+- Residual reads (`check_interval`) follow the BOUND preconditioner: a callback under a MULTIGRID_PRECONDITIONERS value
   reads every 2 (gpu) / 1 (cpu) iterations, everything else every 16 / 4 (a Jacobi bind of 'multigrid' too);
   cg_iterations and the time estimate round up to that block. magnetic `kept_preconditioner._bind_callback` relies on
   it (binds its callback under 'jacobi', so the own hierarchy stays out, then restores 'multigrid').
@@ -173,6 +173,25 @@ Root rules: structure_conventions.md "Solver roles".
   finest level, |a_ij| strength, smoother weight, V(2,2), float64 hierarchy, a larger coarsest level. 2D is not mesh
   independent either: the strip heater (adaptation_tensor_strip_heater, to 1e-12) takes 32 / 42 / 64 / 98 iterations
   at 4e4 / 1.6e5 / 6.4e5 / 2.56e6 cells (not tried: W- or K-cycles). The guess stays a priori, the gap is the solver's.
+
+## geometric multigrid (`geometric_multigrid.GeometricMultigrid`, pcg setting preconditioner 'geometric_multigrid')
+- Design (merged cell pairs, series-resistance coarse conductances, flux-weighted P with R = P^T, Chebyshev V(2,2),
+  semi-coarsening, dense coarsest inverse shared with multigrid as `multigrid.dense_inverse`): module header; storage
+  and row conventions of the kernels: `core.fv_multigrid_kernels` header. Opt-in only: no role names it Automatic.
+- It covers the plain 5 / 7-point conductance operator of a tensor window (DiffusionSystem, which hands factorize
+  `grid_lengths`), 'single' and 'double'. Anything else raises ValueError, never a Jacobi or 'multigrid' stand-in:
+  c_xy, angle_wrap and cut cells in `DiffusionSystem._stencil_cell_lengths`, the entry count, positive couplings and
+  ranges in the setup, element meshes and 'mixed' in `PCGSolver._factorize_geometric`; validate names the same
+  features (`definition_helpers._geometric_multigrid_issues`). A new operator term joins both lists.
+- The kernels imply the columns from the grid and read each CSR row in the slot order of `fv_diffusion_3d`
+  `_SlotLayout` (-x, -y, [-z,] diagonal, [+z,] +y, +x; held couplings stored as 0): a changed order or a pattern that
+  drops zeros breaks them, and only the entry count is tested at run time.
+- Symmetry of the cycle rests on three pairs: R and P read the same integer weights, pre- and post-smoothing are the
+  same polynomial, each level's face conductance is stored once. Change one side only with the other.
+- Every setup rewrites the level arrays in place (new arrays only when the cells or the mean anisotropy change); it
+  costs two host reads (operator summary, coarsest level). It has no lagged setup and no Jacobi bind.
+- Changing the arrays per level or the launches per cycle updates `hierarchy_bytes`, `iteration_ops`, `setup_ops`
+  (LEVEL_CELLS_GUESS: the measured counter geometric_multigrid_level_cells_ratio).
 
 ## line_block (`LineBlockSolver`; SolverType 'line_block', roles 'shifted' and opt-in 'linear')
 - One runtime serves several consumers: each passes `owner=` to set_operator / factorize_operators and re-binds only

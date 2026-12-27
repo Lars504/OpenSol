@@ -40,7 +40,7 @@ comments hold the mechanics; this file keeps the cross-file rules.
 - Parts are wrapped before the registry exists (`wrapped_timers` in `main`): StudyType / FeatureType callbacks keep
   the function objects of registration time, so time what a callback calls, never the callback itself.
 - A target that does not resolve is listed in the report ("parts that did not resolve"), never raised. The harness's
-  `SOLVER_ROLE_PARTS` names private phases (cuDSS, `_PardisoFactor` / `_MumpsFactor`, multigrid): a new solver
+  `SOLVER_ROLE_PARTS` names private phases (cuDSS, `_PardisoFactor` / `_MumpsFactor`, both multigrids): a new solver
   module or library adapter adds its phases there, and after renaming one check that report section.
 - Every timed call synchronises the GPU at entry and exit: time per-phase functions, never per-step kernels (compare
   with `--no-sync`).

@@ -278,6 +278,9 @@ _ROLE_TARGETS = (
     'open_sol.solvers.multigrid:MultigridPreconditioner._build_level',
     'open_sol.solvers.multigrid:MultigridPreconditioner._coarsest_solver',
     'open_sol.solvers.multigrid:MultigridPreconditioner.precondition',
+    # geometric multigrid PCG: its V-cycles run inside the CG block graphs (part: PCGSolver.solve)
+    'open_sol.solvers.geometric_multigrid:GeometricMultigrid.setup',
+    'open_sol.solvers.geometric_multigrid:GeometricMultigrid._invert_coarsest',
 )
 # solver-role runtimes: parts nobody calls stay out of the table
 SOLVER_ROLE_PARTS = tuple((target, 'role: ' + target.split(':', 1)[1]) for target in _ROLE_TARGETS)

@@ -1,6 +1,7 @@
 """Model-run self-test of the pcg 'multigrid' preconditioner (solvers.multigrid): a heated dot
-on an outer-graded mesh solved by multigrid-PCG against a cpu SuperLU field, and far fewer CG iterations than
-Jacobi-PCG; specs fresh. Also the gpu device aggregation against the host numpy one (no model run)."""
+on an outer-graded mesh solved by multigrid-PCG (aggregation and geometric levels) against a cpu SuperLU field, and far
+fewer CG iterations than Jacobi-PCG; specs fresh. Also the gpu device aggregation against the host numpy one (no model
+run)."""
 import numpy as np
 
 from ...model.schema import STATIONARY_STUDY, SelfTestCase
@@ -25,7 +26,9 @@ FIELD_TOLERANCE = 1e-4               # max |T_mg - T_direct| / peak rise: CG sto
 MIN_ITERATION_RATIO = 5.0            # Jacobi iterations (to 1e-8) / multigrid iterations (to 1e-12) at least this
 DIRECT_RUN = 'direct'                # cpu backend, Automatic linear solver (host SuperLU): the exact field reference
 PCG_RUNS = {'jacobi': {'tolerance': JACOBI_COUNT_TOLERANCE},
-            'multigrid': {'tolerance': EXACT_CG_TOLERANCE, 'preconditioner': 'multigrid'}}
+            'multigrid': {'tolerance': EXACT_CG_TOLERANCE, 'preconditioner': 'multigrid'},
+            'geometric_multigrid': {'tolerance': EXACT_CG_TOLERANCE, 'preconditioner': 'geometric_multigrid'}}
+MULTIGRID_RUNS = ('multigrid', 'geometric_multigrid')
 
 
 def _heated_dot_spec(run_name):
@@ -59,8 +62,9 @@ def _heated_dot_runs():
 
 
 def _check_heated_dot(results_by_name):
-    """max |T_multigrid - T_direct| / peak rise; raises unless the reference is the cpu SuperLU, the Jacobi run
-    converged, the multigrid run recorded >= 2 levels and used MIN_ITERATION_RATIO x fewer CG iterations."""
+    """max |T_multigrid - T_direct| / peak rise, the worse of MULTIGRID_RUNS; raises unless the reference is the cpu
+    SuperLU, every CG run converged and both multigrid runs recorded >= 2 levels and used MIN_ITERATION_RATIO x fewer CG
+    iterations than the Jacobi run."""
     direct_role = solver_role(results_by_name[DIRECT_RUN], PHYSICS_NAME)
     if direct_role.get('backend') != 'cpu' or direct_role.get('type') != 'sparse_direct':
         raise ValueError(f"expected a cpu sparse_direct reference, summary 'solvers' records {direct_role!r}")
@@ -68,22 +72,25 @@ def _check_heated_dot(results_by_name):
                 for run_name in PCG_RUNS}
     if counters['jacobi'].get('unconverged_solves', 1) != 0:
         raise ValueError(f"the Jacobi count run did not converge: counters {counters['jacobi']!r}")
-    if counters['multigrid'].get('multigrid_levels', 0) < 2:
-        raise ValueError(f"expected a multigrid hierarchy of >= 2 levels, counters {counters['multigrid']!r}")
     iterations = {run_name: int(counters[run_name].get('cg_iterations', 0)) for run_name in PCG_RUNS}
-    iteration_ratio = iterations['jacobi'] / max(iterations['multigrid'], 1)
-    if iteration_ratio < MIN_ITERATION_RATIO:
-        raise ValueError(f'multigrid saved too few CG iterations: {iterations!r} (ratio {iteration_ratio:.1f} < '
-                         f'{MIN_ITERATION_RATIO:g})')
-    fields = {run_name: np.asarray(results_by_name[run_name].field(TEMPERATURE_FIELD).values, dtype=np.float64)
-              for run_name in (DIRECT_RUN, 'multigrid')}
-    rise = float(np.max(fields[DIRECT_RUN])) - WALL_TEMPERATURE
-    deviation = float(np.max(np.abs(fields['multigrid'] - fields[DIRECT_RUN])))   # NaN propagates
-    measured = deviation / rise
+    reference = np.asarray(results_by_name[DIRECT_RUN].field(TEMPERATURE_FIELD).values, dtype=np.float64)
+    rise = float(np.max(reference)) - WALL_TEMPERATURE
+    deviations, iteration_ratios = {}, {}
+    for run_name in MULTIGRID_RUNS:
+        if counters[run_name].get('unconverged_solves', 1) != 0 or counters[run_name].get(f'{run_name}_levels', 0) < 2:
+            raise ValueError(f'expected converged {run_name} solves on >= 2 levels, counters {counters[run_name]!r}')
+        iteration_ratios[run_name] = iterations['jacobi'] / max(iterations[run_name], 1)
+        if iteration_ratios[run_name] < MIN_ITERATION_RATIO:
+            raise ValueError(f'{run_name} saved too few CG iterations: {iterations!r} (ratio '
+                             f'{iteration_ratios[run_name]:.1f} < {MIN_ITERATION_RATIO:g})')
+        field = np.asarray(results_by_name[run_name].field(TEMPERATURE_FIELD).values, dtype=np.float64)
+        deviations[run_name] = float(np.max(np.abs(field - reference)))   # NaN propagates
+    measured = float(np.max(list(deviations.values()))) / rise
     return {'measured': measured, 'expected': 0.0, 'error': measured, 'tolerance': FIELD_TOLERANCE,
-            'details': {'peak_rise_K': rise, 'max_abs_deviation_K': deviation, 'cg_iterations': iterations,
-                        'iteration_ratio': iteration_ratio, 'multigrid_counters': counters['multigrid'],
-                        'n_cells': list(fields[DIRECT_RUN].shape)}}
+            'details': {'peak_rise_K': rise, 'max_abs_deviation_K': deviations, 'cg_iterations': iterations,
+                        'iteration_ratios': iteration_ratios,
+                        'multigrid_counters': {run_name: counters[run_name] for run_name in MULTIGRID_RUNS},
+                        'n_cells': list(reference.shape)}}
 
 
 def _face_laplacian(shape, conductances, extra_diagonal):
@@ -189,14 +196,15 @@ MULTIGRID_SELFTEST_CASES = (
         description=(f'A {DOMAIN_SIZE * 1e3:g} mm square (k = {K_BACKGROUND:g} W/(m*K), every face at '
                      f'{WALL_TEMPERATURE:g} K) with a {2 * DOT_HALF_WIDTH * 1e6:g} um silicon dot (k = {K_DOT:g}) '
                      f'heated at {POWER_DENSITY:g} W/m^3, meshed at {DOT_CELL * 1e6:g} um in the dot and graded '
-                     f'(ratio {OUTER_RATIO:g}) to {OUTER_CELL * 1e6:g} um outer cells, solved three times: on the cpu '
+                     f'(ratio {OUTER_RATIO:g}) to {OUTER_CELL * 1e6:g} um outer cells, solved four times: on the cpu '
                      'backend by the Automatic linear solver (host SuperLU, the exact field reference) and on the gpu '
-                     'by a double pcg node with the multigrid preconditioner (smoothed-aggregation V-cycles, '
+                     'by a double pcg node with the multigrid preconditioner (smoothed-aggregation V-cycles), with '
+                     'geometric_multigrid (matrix-free V-cycles on merged cells; both '
                      f'tolerance {EXACT_CG_TOLERANCE:g}) and with Jacobi (tolerance {JACOBI_COUNT_TOLERANCE:g}, up '
-                     f'to {JACOBI_MAX_ITERATIONS:,} iterations, for its iteration count only). Passes when the '
-                     'multigrid field agrees with the SuperLU one to the tolerance (relative to the peak rise; CG '
-                     'stop times the condition number of the graded operator and float32 T), the Jacobi run '
-                     f'converged, the hierarchy has >= 2 levels and multigrid needs >= {MIN_ITERATION_RATIO:g}x '
+                     f'to {JACOBI_MAX_ITERATIONS:,} iterations, for its iteration count only). Passes when both '
+                     'multigrid fields agree with the SuperLU one to the tolerance (relative to the peak rise; CG '
+                     'stop times the condition number of the graded operator and float32 T), every CG run '
+                     f'converged, both hierarchies have >= 2 levels and need >= {MIN_ITERATION_RATIO:g}x '
                      'fewer CG iterations than Jacobi (to the looser Jacobi tolerance: a stricter test than at equal '
                      'tolerances).'),
         specs=_heated_dot_runs,

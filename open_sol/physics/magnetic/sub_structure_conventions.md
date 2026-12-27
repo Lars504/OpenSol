@@ -127,6 +127,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   loop's first assembly builds fresh. The system's `_release_assembly` unbinds only a PCGSolver, so the wrapper drops
   its own and its PCG's binding of the previous operator itself (`release_operator`, from offer_state and factorize):
   never keep a reference to the previous operator across `_build` (the setup is the peak).
+  Only 'multigrid' and direct solvers are wrapped: pcg 'geometric_multigrid' sets its levels up afresh every round (a
+  few device passes, two host reads).
 - Single precision: the float32 CG stalls near a 1e-6 relative residual and iron cells (c 1 / mu_r of air's) keep |B|
   errors of percents (bh example: H_cores 8 % off at K = 100), so no stop floor can be met (a rounding floor of the
   tolerance did nothing): `Float32StallWatch` ends the loop. Validation warns on 'single' with a mu_dc contrast >= 100
