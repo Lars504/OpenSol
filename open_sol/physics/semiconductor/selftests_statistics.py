@@ -1,7 +1,8 @@
 """Carrier-model self-tests of drift_diffusion (no model run: the host float64 modules directly): F_1/2 and its inverse
 against quadrature and the exact F(0) values, degenerate and incompletely ionised neutrality against closed forms, and
-the assembled Newton Jacobian against central differences of the residual (Fermi-Dirac, incomplete ionisation and a
-heterojunction at once). Registered by definition._selftest_cases."""
+the assembled Newton Jacobian against central differences of the residual and, with a gpu, against the device kernels
+(device_newton): Fermi-Dirac, incomplete ionisation and a heterojunction at once. Registered by
+definition._selftest_cases."""
 import math
 
 import numpy as np
@@ -147,10 +148,11 @@ def _tetrahedron_mesh(spacing, jitter):
     return build_tetrahedron_mesh(base.points + shift, base.tets, window=base.window)
 
 
-def _triangle_test_system(models, mobility=False, tetrahedra=False):
+def _triangle_test_system(models, mobility=False, tetrahedra=False, field_generation=True):
     """The heterojunction of _test_system on a jittered 3 x 2 triangle plate (12 nodes, 2 nm squares): n+ silicon
     elements left of x = 3 nm, the wider-gap p material right of it, a contact on element 0, Auger; impact ionisation
-    (Chynoweth) and band-to-band tunnelling on every element (element-based), with the coefficients of _test_system;
+    (Chynoweth) and band-to-band tunnelling on every element (element-based; not without field_generation), with the
+    coefficients of _test_system;
     mobility: Caughey-Thomas saturation on every element too. tetrahedra: the same on the jittered 3 x 2 x 1 Kuhn plate
     of 2 nm cubes (TetDriftDiffusionSystem). Inputs set (no solve)."""
     from .carrier_models import CHYNOWETH
@@ -167,8 +169,9 @@ def _triangle_test_system(models, mobility=False, tetrahedra=False):
     everywhere = np.ones(elements, dtype=bool)
     if mobility:
         system.set_field_mobility(everywhere, 1.07e5, 8.37e4, 1.109, 1.213)
-    system.set_impact_ionization(everywhere, CHYNOWETH, (1e9, 1e7, 5e8, 2e7))
-    system.set_band_to_band_tunneling(everywhere, 1e15, 1e7, 2.5)
+    if field_generation:
+        system.set_impact_ionization(everywhere, CHYNOWETH, (1e9, 1e7, 5e8, 2e7))
+        system.set_band_to_band_tunneling(everywhere, 1e15, 1e7, 2.5)
     left = mesh.centroids()[:, 0] < 3e-9
     system.add_doping(np.where(left, 3e25, 0.0), np.where(left, 0.0, 2e24))
     system.set_auger(everywhere, 2.8e-43, 9.9e-44)
@@ -312,15 +315,76 @@ def _jacobian_cases():
          {'triangles': True, 'mobility': True, 'time_term': 1e12}),
         ('fermi_dirac_tetrahedra_transient', CarrierModels(FERMI_DIRAC, True, BAND_EDGES),
          {'triangles': True, 'tetrahedra': True, 'mobility': True, 'time_term': 1e12}),
+        # covered by the device kernels: ionisation without degeneracy, face lists of varying degree
+        ('boltzmann_ionization_band_edges', CarrierModels(BOLTZMANN, True, BAND_EDGES), {}),
+        ('boltzmann_triangle', CarrierModels(), {'triangles': True, 'field_generation': False}),
+        ('fermi_dirac_tetrahedra_mobility_transient', CarrierModels(FERMI_DIRAC, True, BAND_EDGES),
+         {'triangles': True, 'tetrahedra': True, 'mobility': True, 'field_generation': False, 'time_term': 1e12}),
     )
+
+
+# device kernels against the host assembly: relative to the row's sum of |J_ij| s_j (round-off of both, the 1e-13 update
+# limit of the inverse F_1/2 times the ~10 V_T face arguments); per entry (cancelling recombination derivatives: up to
+# ~1e5 x that); the damped update (one exp / log1p per entry)
+_DEVICE_SYSTEM_TOLERANCE, _DEVICE_ENTRY_TOLERANCE, _DEVICE_UPDATE_TOLERANCE = 1e-11, 1e-7, 1e-12
+_DEVICE_GENERATION = 1e12   # [1/s] scaled generation added there: the 3 / s of _test_system is below round-off
+
+
+def _device_errors(system, state, generation):
+    """{quantity: error} of the device kernels (device_newton) against the host route in `state`: residual and CSR
+    values of the full variant, the residual of the residual-only one, and one damped update of a made-up solution
+    (its reported error and the new state)."""
+    from .device_newton import DeviceNewtonWork
+    from .drift_diffusion import _HostNewtonWork, COMPONENTS
+    generation = generation + _DEVICE_GENERATION
+    host = _HostNewtonWork(system, state, state, generation)
+    device = DeviceNewtonWork(system, state, state, generation)
+    residual, coo_values = system._coupled_system(state, generation)
+    residual[system.pinned] = 0.0
+    pattern = system._pattern(system.newton_layout, COMPONENTS, system.pinned.ravel())
+    values = pattern.csr_values(coo_values)
+    unit = np.where(np.tile([False, True, True], system.n_cells), np.abs(state).ravel(), 1.0)[pattern.indices]
+    row_scale = np.add.reduceat(np.abs(values) * unit, pattern.indptr[:-1])
+
+    device_residual, device_values = device._assembly.host_system()
+    residual_only, _ = device._assembly.host_system(jacobian=False)
+    change = np.abs(device_values - values)
+    errors = {'residual': np.max(np.abs(device_residual - residual).ravel() / row_scale),
+              'residual_only': np.max(np.abs(residual_only - residual).ravel() / row_scale),
+              'values': np.max(change * unit / row_scale[pattern.slot_rows]),
+              'entries': np.max(change / np.where(values != 0.0, np.abs(values), 1.0))}
+
+    solution = np.stack([np.linspace(-3.0, 2.0, system.n_cells), np.linspace(-2.0, 0.5, system.n_cells) * state[:, 1],
+                         np.linspace(0.7, -1.5, system.n_cells) * state[:, 2]], axis=1).ravel()
+    import cupy as cp
+    on_device = cp.asarray(solution)   # before the host update, which zeroes the held entries in place
+    expected, found = host.update(solution), device.update(on_device)
+    if found is None or not (expected.delta_finite and expected.carriers_finite and found.delta_finite
+                             and found.carriers_finite):
+        raise RuntimeError(f'device update: {found}, host {expected}')
+    host.accept()
+    device.accept()
+    new_state = host.result()
+    scale = np.abs(new_state)
+    scale[:, 0] = np.max(scale[:, 0])
+    errors['update_error'] = abs(found.error / expected.error - 1.0)
+    errors['update_state'] = np.max(np.abs(device.result() - new_state) / np.where(scale > 0.0, scale, 1.0))
+    return {name: float(value) for name, value in errors.items()}
 
 
 def _check_jacobian(results_by_name):
     """Assembled coupled and equilibrium-Poisson Jacobians against central differences of their residuals on the
     8-cell heterojunction (_test_system) per _jacobian_cases entry (time_term c: a transient step's c S(x) + h on the
-    carrier rows, transient.TransientIntegrator)."""
+    carrier rows, transient.TransientIntegrator); with a gpu the device kernels against the host system (_device_errors)
+    in every case they cover."""
+    from ...core.backend import gpu_available
+    from .device_newton import unsupported_terms
     from .drift_diffusion import _POISSON_LAYOUT, COMPONENTS
-    errors, worst = {}, {}
+    errors, worst, tolerances = {}, {}, {}
+    device_tolerances = {'residual': _DEVICE_SYSTEM_TOLERANCE, 'residual_only': _DEVICE_SYSTEM_TOLERANCE,
+                         'values': _DEVICE_SYSTEM_TOLERANCE, 'entries': _DEVICE_ENTRY_TOLERANCE,
+                         'update_error': _DEVICE_UPDATE_TOLERANCE, 'update_state': _DEVICE_UPDATE_TOLERANCE}
+    compared = []
     for name, models, options in _jacobian_cases():
         options = dict(options)
         time_coefficient = options.pop('time_term', None)
@@ -357,8 +421,14 @@ def _check_jacobian(results_by_name):
         errors[f'poisson_{name}'], (row, column) = _difference_error(analytic, poisson, u, pinned_u,
                                                                      np.zeros(u.size, dtype=bool))
         worst[f'poisson_{name}'] = f'row site {row}, column site {column}'
-    outcome = _scaled(errors, {name: 1e-5 for name in errors})
+        if gpu_available() and not unsupported_terms(system):
+            compared.append(name)
+            for quantity, error in _device_errors(system, state, generation).items():
+                errors[f'device_{quantity}_{name}'] = error
+                tolerances[f'device_{quantity}_{name}'] = device_tolerances[quantity]
+    outcome = _scaled(errors, {name: tolerances.get(name, 1e-5) for name in errors})
     outcome['details']['worst_entry'] = worst
+    outcome['details']['device_cases'] = compared if gpu_available() else 'skipped: no gpu'
     return outcome
 
 
@@ -407,6 +477,11 @@ STATISTICS_SELFTEST_CASES = (
                      'and field-dependent mobility, Boltzmann on cells). Error: max over free rows of the row '
                      'max |(J - J_fd) s| / row max |J_fd s|, s = the carrier value on carrier columns (Newton updates '
                      'carriers relatively; unscaled, round-off resolves a minority carrier column only to ~1e-3) and 1 '
-                     'on potential columns, tolerance 1e-5 (difference truncation), mapped onto 1e-9.'),
+                     'on potential columns, tolerance 1e-5 (difference truncation), mapped onto 1e-9. With a gpu, every '
+                     'case without field generation, tunnelling or thermionic faces (also on a triangle and a '
+                     'tetrahedron mesh) compares the device kernels (device_newton) with the host system: residual of '
+                     'the full and the residual-only variant and the CSR values relative to the row sum of |J_ij| s_j '
+                     f'({_DEVICE_SYSTEM_TOLERANCE:g}), each CSR value on its own ({_DEVICE_ENTRY_TOLERANCE:g}) and one '
+                     f'damped state update with its error norm ({_DEVICE_UPDATE_TOLERANCE:g}).'),
         specs=lambda: {}, check=_check_jacobian),
 )

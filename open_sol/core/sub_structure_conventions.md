@@ -90,6 +90,9 @@ A new accepted sync joins this list.
 - Probe tables: `monitors.park_probe_rows` right after the time loops' per-chunk sync (study `_run_time_dependent`,
   `_run_harmonic_pulse`; `Simulation.run` per chunk), one transfer per table holding >= PROBE_PARK_ROWS rows; a HarmonicProbeRecord's stacked
   transfer every HARMONIC_PARK_VALUES device values (between frequency solves).
+- drift_diffusion on the device route (`device_newton`): the 40-byte status words twice per full Newton iteration (the
+  finite flag before the factorisation, the update norm and flags after the solve) and once per chord step; per Newton
+  call one state + generation upload and, when converged, one state download.
 - Mechanics: per Newton iteration of a device tangent (fem.elasticity3d.TangentAssembler3D(device=True)) the
   displacement up / force down and the operator norm of `CudssFactorization.refactorize_device_values` (its scatter
   sums are cupyx.scatter_add, never cupy.bincount, which syncs on max(x) per call); per assembly with the

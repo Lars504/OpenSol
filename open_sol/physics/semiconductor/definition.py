@@ -35,7 +35,8 @@ from .definition_field_generation import (IMPACT_FEATURE, TRAP_TUNNELING_FEATURE
                                           TUNNELING_FEATURE)
 from .definition_interfaces import THERMIONIC_FEATURE, THERMIONIC_FEATURE_TYPE
 from .definition_surface_mobility import SURFACE_MOBILITY_FEATURE, SURFACE_MOBILITY_FEATURE_TYPE
-from .definition_tunneling import (LAGGED_RESOLVES_GUESS, NONLOCAL_TUNNELING_FEATURE, SCHOTTKY_FEATURE_TYPE,
+from .definition_tunneling import (LAGGED_RESOLVES_GUESS, NONLOCAL_TUNNELING_FEATURE,
+                                   NONLOCAL_TUNNELING_FEATURE_TYPE, SCHOTTKY_FEATURE_TYPE,
                                    lagged_tunneling, schottky_feature, tunneling_issues)
 from .definition_small_signal import (ADMITTANCE_FEATURE, small_signal_back_end, small_signal_issues,
                                       small_signal_memory_items, small_signal_steps, small_signal_time)
@@ -43,6 +44,7 @@ from .definition_transient import (CURRENT_FEATURE, NEWTON_TRANSIENT, PROBE_FEAT
                                    constant_waveform, feature_waveform, is_transient, steps_in_time, transient_dt_limit,
                                    transient_issues, transient_iterations, transient_memory_items,
                                    transient_method_step, validate_waveform, waveform_params)
+from .device_newton import assembly_bytes, assembly_flops, assembly_traffic
 from .drift_diffusion import COMPONENTS
 from .renderer import SEMICONDUCTOR_3D_FIELD_INFOS, SEMICONDUCTOR_FIELD_INFOS
 from .selftests import PN_DIODE_DESCRIPTION, PN_DIODE_LABEL, PN_DIODE_SUMMARY, silicon_pn_photodiode_spec
@@ -585,6 +587,28 @@ def _newton_system(mesh, context) -> _NewtonSystem:
                          FEM_FILL_FACTOR_3D[1] if tetrahedra else FEM_FILL_FACTOR, element_field, element_field_bytes)
 
 
+# features whose Newton terms have no device kernel (device_newton.unsupported_terms at the spec level; a Schottky contact
+# adds thermionic faces): with one of them enabled the coupled systems are assembled on the host on every back end
+_HOST_NEWTON_FEATURES = frozenset({'impact_ionization', 'band_to_band_tunneling', TRAP_TUNNELING_FEATURE_TYPE,
+                                   THERMIONIC_FEATURE_TYPE, SCHOTTKY_FEATURE_TYPE, NONLOCAL_TUNNELING_FEATURE_TYPE})
+
+
+def _device_newton(settings_values, context, sites, coo_entries, csr_entries):
+    """Arguments (sites, faces, CSR entries, variant flags) of device_newton.assembly_bytes / _flops / _traffic when the
+    runtime assembles the coupled systems on the device (device_newton_refusal at the spec level: gpu backend, cuDSS,
+    none of _HOST_NEWTON_FEATURES), else None. Band offsets of a varying n_i are not known here: only band_edges books
+    them."""
+    types = {feature.type for feature in context.physics_spec.features if feature.enabled}
+    if (solver_backend(context.spec) != 'gpu' or not linear_solver_cudss(context.solvers)
+            or types & _HOST_NEWTON_FEATURES):
+        return None
+    faces = (coo_entries - _COO_ENTRIES_PER_SITE * sites) / _COO_ENTRIES_PER_FACE
+    return (sites, faces, csr_entries), {'fermi': settings_values['statistics'] == FERMI_DIRAC,
+                                         'ionization': bool(settings_values['incomplete_ionization']),
+                                         'offsets': settings_values['band_model'] == BAND_EDGES,
+                                         'saturation': 'field_dependent_mobility' in types}
+
+
 # Triangle meshes (FEMDriftDiffusionSystem): COO entries of one Newton Jacobian per mesh edge (Poisson 4 + electron 8 +
 # hole 8) and per node (charge 2 + recombination 4 + diagonal 1); SuperLU fill of the nodal 3 x 3 block system over the
 # scalar 5-point heuristic (fem.diffusion FEM_FILL_FACTOR 2 x the tensor's 3): uncalibrated
@@ -651,7 +675,13 @@ def _newton_estimate(settings_values, context, items, coo_item, inputs_item, sit
     """MemoryEstimate of a Newton solve over `items` (the device fields), the host COO arrays and per-site arrays
     (inputs_item) and the 'linear' job's factor, with its solve method (_newton_method; sites = (count, 'cells' / 'mesh
     nodes'), priced: _time_estimate prices it). sizes: unknowns, coo_entries, csr_entries (cuDSS / cusolver_qr),
-    poisson_unknowns / _entries (cuDSS cold start), superlu_label / _bytes and factor_entries (host LU)."""
+    poisson_unknowns / _entries (cuDSS cold start), superlu_label / _bytes and factor_entries (host LU). On the device
+    route (_device_newton) the assembly's arrays are device run items and the host keeps the pattern only; a
+    frequency_response study still assembles its small-signal system on the host."""
+    device = _device_newton(settings_values, context, sites[0], sizes['coo_entries'], sizes['csr_entries'])
+    host_pattern_only = device is not None and context.spec.study.type != FREQUENCY_RESPONSE_STUDY
+    if host_pattern_only:   # the COO slot map (_PinnedPattern.slots, int64), no value arrays
+        coo_item = (coo_item[0], coo_item[1] // _COO_ARRAYS)
     host_items = [coo_item, inputs_item] + transient_memory_items(settings_values, context.spec.study.type, sites[0])
     groups = {'run_items': [], 'transient_items': [], 'external_items': [], 'external_extra': 0}
     labels = {'poisson': [], 'factor': [], 'solve': [], 'assembled': [coo_item[0]], 'inputs': [inputs_item[0]]}
@@ -664,8 +694,16 @@ def _newton_estimate(settings_values, context, items, coo_item, inputs_item, sit
         cudss = _cudss_items(context, sizes['unknowns'], sizes['csr_entries'], sizes['poisson_unknowns'],
                              sizes['poisson_entries'])
         csr_items = cudss.pop('host_items')
+        if host_pattern_only:
+            csr_items = [('host CSR pattern (int32 columns and slot rows)', 2 * 4 * sizes['csr_entries'])]
         host_items += csr_items
         labels['assembled'] += [label for label, _ in csr_items]
+        if device is not None:
+            counts, variant = device
+            device_item = ('device Newton arrays (float64 inputs, state, face terms, CSR values)',
+                           assembly_bytes(*counts, **variant))
+            cudss['run_items'] = cudss['run_items'] + [device_item]
+            labels['assembled'].append(device_item[0])
         labels.update((key, cudss.pop(key)) for key in ('poisson', 'factor', 'solve'))
         groups.update(cudss)
         newton_factor_bytes = sum(size for _, size in groups['external_items'])
@@ -960,10 +998,10 @@ EQUILIBRIUM_CHORD_STEPS_GUESS = 2
 # drift_diffusion._PinnedPattern (pinned rows into a dummy slot: no kept-entry take, 24 B less), L1 equilibration, the
 # CSC conversion of SuperLU; calibrate against solve_seconds minus the factor_seconds)
 NEWTON_ASSEMBLY_BYTES_PER_ENTRY = 126
-# numpy calls (definition_helpers.numpy_calls: host_stream latency each) of one Newton iteration, counted from
+# numpy calls (definition_helpers.numpy_calls: host_stream latency each) of one host-assembled Newton iteration, from
 # drift_diffusion: coupled = _coupled_system ~212 (B(delta), B(-delta) + 2 derivatives ~47, recombination ~27, 27
-# block broadcasts + 1 concatenation; one n_i: varying n_i adds two more B) + the _newton update ~58 + _linear_solve ~15
-# (pinned-set compare, slot bincount, L1 equilibration, canonical CSR wrap); Poisson = _poisson_system ~35 + the
+# block broadcasts + 1 concatenation; one n_i: varying n_i adds two more B) + _HostNewtonWork.update ~58 + _linear_solve
+# ~15 (pinned-set compare, slot bincount, L1 equilibration, canonical CSR wrap); Poisson = _poisson_system ~35 + the
 # equilibrium update ~25 + _linear_solve ~15
 _COUPLED_NEWTON_NUMPY_CALLS = 285
 # extra numpy calls per coupled iteration of the carrier models (carrier_models.CarrierStatistics.terms): Fermi-Dirac
@@ -1025,22 +1063,43 @@ def _model_numpy_calls(settings_values) -> int:
     return calls + (_IONIZATION_NUMPY_CALLS if settings_values['incomplete_ionization'] else 0)
 
 
+def _device_assembly_ops(device, iterations, factorizations) -> tuple:
+    """TimeItem ops, per factorised iteration, of a coupled Newton on the device (device_newton.DeviceNewtonWork): the
+    assembly with the state update and its two status reads, its share of the chord steps (residual-only, one read) and
+    of the state and generation transfers of each Newton call (3 up, 1 up, 3 down per site)."""
+    counts, variant = device
+
+    def assembly(jacobian):
+        read, written, launches = assembly_traffic(*counts, jacobian=jacobian, **variant)
+        return te.Elementwise(read, written, launches, False,
+                              assembly_flops(counts[0], counts[1], jacobian=jacobian, **variant), FLOAT64_BYTES)
+
+    chord_share = max(iterations - factorizations, 0.0) / factorizations
+    calls = iterations / (NEWTON_ITERATIONS_PER_STEP_GUESS * factorizations)
+    return (assembly(True), te.Sync(2), (chord_share, assembly(False)), (chord_share, te.Sync(1)),
+            (calls, te.Transfer(7.0 * FLOAT64_BYTES * counts[0])))
+
+
 def _newton_part(context, label, system, components, iterations, chord_steps, limit, per_step, counter, plans=True,
-                 extra_calls=0):
+                 extra_calls=0, device=None):
     """Newton iterations (items labelled '<label>: ...') on the _NewtonSystem with `components` unknowns per site: one
-    solve of the 'linear' role each, the host Jacobian assembly and one factorisation for all but the chord steps (a
+    solve of the 'linear' role each, the Jacobian assembly and one factorisation for all but the chord steps (a
     real LU: sparse_direct SuperLU or cuDSS, one plan per part unless plans=False: a re-solve on the kept plan);
-    extra_calls: numpy calls of the carrier models per coupled iteration (_model_numpy_calls)."""
+    extra_calls: numpy calls of the carrier models per coupled iteration (_model_numpy_calls); device: _device_newton
+    of the coupled systems (None: assembled on the host, as the Poisson ones always are)."""
     coupled = components == COMPONENTS
     dimensions = _dimensions(context)
     coo_entries = float(system.coupled_coo if coupled else system.poisson_coo)
     factorizations = max(iterations - chord_steps, min(iterations, 1.0))
     factorized_share = factorizations / iterations if iterations > 0.0 else 1.0
-    assembly = te.TimeItem(_JACOBIAN_ASSEMBLY, 'iteration', factorizations, 'guess',
-                           (te.HostStream(NEWTON_ASSEMBLY_BYTES_PER_ENTRY * coo_entries
-                                          + coupled * system.element_field_bytes),
-                            numpy_calls(_COUPLED_NEWTON_NUMPY_CALLS + extra_calls if coupled
-                                        else _POISSON_NEWTON_NUMPY_CALLS)),
+    if coupled and device is not None and factorizations > 0.0:
+        assembly_ops = _device_assembly_ops(device, iterations, factorizations)
+    else:
+        assembly_ops = (te.HostStream(NEWTON_ASSEMBLY_BYTES_PER_ENTRY * coo_entries
+                                      + coupled * system.element_field_bytes),
+                        numpy_calls(_COUPLED_NEWTON_NUMPY_CALLS + extra_calls if coupled
+                                    else _POISSON_NEWTON_NUMPY_CALLS))
+    assembly = te.TimeItem(_JACOBIAN_ASSEMBLY, 'iteration', factorizations, 'guess', assembly_ops,
                            limit=limit, per_step=per_step, counter=counter, counter_scale=factorized_share)
     # priced on the scalar 5-point host LU curve at 3 n unknowns: the 3 x 3 cell blocks fill ~b^1.5 = 5x more (no
     # block size in te.HostLU yet); cuDSS likewise on its 5-point curves
@@ -1080,7 +1139,8 @@ def _doping_follows_live(context) -> bool:
 
 
 def _time_estimate(settings_values, mesh, context):
-    """Host Newton: per iteration the Jacobian assembly and one factorisation + solve of the 'linear' role. Cold solve =
+    """Newton: per iteration the Jacobian assembly (host numpy, or the device kernels where _device_newton says so) and
+    one factorisation + solve of the 'linear' role. Cold solve =
     the equilibrium Poisson Newton + the voltage ramp (continuation steps of max_bias_step); a re-solve (coupled
     generation, state-dependent material) = one warm continuation step, per step of a time_dependent study. One recipe
     on every mesh kind (_newton_system)."""
@@ -1116,28 +1176,30 @@ def _time_estimate(settings_values, mesh, context):
         _newton_part(context, _EQUILIBRIUM_NEWTON, system, 1, float(EQUILIBRIUM_NEWTON_ITERATIONS_GUESS),
                      float(EQUILIBRIUM_CHORD_STEPS_GUESS), newton_limit, False, ())]
     extra_calls = _model_numpy_calls(settings_values)
+    device = _device_newton(settings_values, context, system.sites, system.coupled_coo, system.coupled_csr)
     if transient:   # time steps: definition_transient.transient_iterations per runner step (time_step)
         iterations, chord_steps, stage_steps = transient_iterations(settings_values)
         parts += [_newton_part(context, _NEWTON_RAMP, system, COMPONENTS, float(cold), float(cold_chord),
-                               ramp_limit * newton_limit, False, (), extra_calls=extra_calls),
+                               ramp_limit * newton_limit, False, (), extra_calls=extra_calls, device=device),
                   _newton_part(context, NEWTON_TRANSIENT, system, COMPONENTS, iterations, chord_steps,
-                               stage_steps * newton_limit, True, (), plans=False, extra_calls=extra_calls),
+                               stage_steps * newton_limit, True, (), plans=False, extra_calls=extra_calls,
+                               device=device),
                   te.TimeEstimate((te.TimeItem(_INPUTS_OUTPUTS, 'solve', 1.0, 'bounded', io_ops, per_step=True),)),
                   transient_dt_limit(settings_values)]
     elif per_step:   # newton_iterations then counts the cold and the per-step iterations together: no counter
         parts += [_newton_part(context, _NEWTON_RAMP, system, COMPONENTS, float(cold), float(cold_chord),
-                               ramp_limit * newton_limit, False, (), extra_calls=extra_calls),
+                               ramp_limit * newton_limit, False, (), extra_calls=extra_calls, device=device),
                   _newton_part(context, _NEWTON_RE_SOLVE, system, COMPONENTS,
                                float((1 + lagged) * NEWTON_ITERATIONS_PER_STEP_GUESS),
                                float((1 + lagged) * CHORD_STEPS_PER_STEP_GUESS), (1 + lagged) * newton_limit, True,
-                               (), plans=False, extra_calls=extra_calls),
+                               (), plans=False, extra_calls=extra_calls, device=device),
                   te.TimeEstimate((te.TimeItem(_INPUTS_OUTPUTS, 'solve', 1.0, 'bounded', io_ops, per_step=True),))]
     else:
         iterations = cold + re_solves * (1 + lagged) * NEWTON_ITERATIONS_PER_STEP_GUESS
         chord_steps = cold_chord + re_solves * (1 + lagged) * CHORD_STEPS_PER_STEP_GUESS
         parts += [_newton_part(context, _NEWTON, system, COMPONENTS, float(iterations), float(chord_steps),
                                (ramp_limit + re_solves * (1 + lagged)) * newton_limit, False, newton_counter,
-                               extra_calls=extra_calls),
+                               extra_calls=extra_calls, device=device),
                   te.TimeEstimate((te.TimeItem(_INPUTS_OUTPUTS, 'solve', 1.0 + re_solves,
                                                'exact' if re_solves == 0 else 'guess', io_ops),))]
     parts.append(small_signal_time(context, COMPONENTS * system.sites, system.coupled_csr,   # frequency_response
@@ -1494,7 +1556,7 @@ DRIFT_DIFFUSION = PhysicsType(
     scalar_outputs=_scalar_outputs,
     scalar_outputs_help=_SCALAR_OUTPUTS_HELP,
     solver_roles={'linear': CUDSS_LINEAR_ROLE},
-    backends=('gpu', 'cpu'),   # host float64 system; output fields and EM coupling buffers on the Domain's xp
+    backends=('gpu', 'cpu'),   # state on the host; the Newton on the device with cuDSS (device_newton)
 )
 
 
