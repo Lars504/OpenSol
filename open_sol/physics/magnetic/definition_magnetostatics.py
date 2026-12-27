@@ -18,7 +18,8 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, CG_DIFFUSI
                                          DISCRETIZATION_SETTING, axisymmetric_issues, cg_solver_issues, element_order,
                                          enabled_feature_entities, evaluates_to, face_conflicts, geometry_param,
                                          held_object_conflicts,
-                                         is_axisymmetric, linear_solver_direct, linear_solver_mixed,
+                                         is_axisymmetric, linear_solver_direct, linear_solver_geometric_multigrid,
+                                         linear_solver_mixed,
                                          linear_solver_multigrid, linear_solver_precision, make_point_probe,
                                          mirror_feature_issues, on_triangles, own_mirror_face_conflicts,
                                          reports_model_checks, selected_material_data,
@@ -761,6 +762,7 @@ def _memory_estimate(settings_values, mesh, context):
     # beside the system's own copies
     parts = [own, diffusion_system_estimate(window_cells, precision, flux=True, mixed=linear_solver_mixed(context),
                                             multigrid=linear_solver_multigrid(context),
+                                            geometric_multigrid=linear_solver_geometric_multigrid(context),
                                             direct=linear_solver_direct(context),
                                             pcg=pcg_linear_solver(context.solvers),
                                             backend=solver_backend(context.spec), caller_arrays=2)]

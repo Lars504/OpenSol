@@ -534,6 +534,21 @@ def _cholesky_inverse(dense) -> tuple:
     return upper + np.triu(upper, 1).T, largest
 
 
+def dense_inverse(dense) -> tuple:
+    """(inverse, largest eigenvalue, singular) of a symmetric positive semidefinite dense host matrix (the coarsest
+    level of a hierarchy): by Cholesky (largest: the largest squared pivot, its lower bound), or, singular to
+    PSEUDO_INVERSE_CUTOFF (floating region, pure Neumann), the pseudo-inverse of its larger eigenvalues."""
+    if not dense.shape[0]:
+        return np.zeros_like(dense), 0.0, False
+    inverse, largest = _cholesky_inverse(dense)
+    if inverse is not None:
+        return inverse, largest, False
+    eigenvalues, vectors = np.linalg.eigh(dense)
+    largest = max(float(eigenvalues.max()), 0.0)
+    keep = eigenvalues > PSEUDO_INVERSE_CUTOFF * largest
+    return (vectors[:, keep] / eigenvalues[keep]) @ vectors[:, keep].T, largest, True
+
+
 # --- hierarchy and cycle (backend) -----------------------------------------------------------------------------------
 
 class _Level:
@@ -1238,16 +1253,8 @@ class MultigridPreconditioner:
         if n_unknowns <= COARSEST_DENSE_LIMIT:
             dense = _host_dense(operator)
             dense = 0.5 * (dense + dense.T)
-            inverse = np.zeros_like(dense)
-            largest = 0.0   # largest coarsest eigenvalue (Cholesky: the largest squared pivot, its lower bound)
-            if n_unknowns:
-                inverse, largest = _cholesky_inverse(dense)
-                if inverse is None:   # singular to PSEUDO_INVERSE_CUTOFF (floating region, pure Neumann)
-                    eigenvalues, vectors = np.linalg.eigh(dense)
-                    largest = max(float(eigenvalues.max()), 0.0)
-                    keep = eigenvalues > PSEUDO_INVERSE_CUTOFF * largest
-                    inverse = (vectors[:, keep] / eigenvalues[keep]) @ vectors[:, keep].T
-                    self.n_coarsest_eigh += 1
+            inverse, largest, singular = dense_inverse(dense)
+            self.n_coarsest_eigh += int(singular)
             with np.errstate(over='ignore'):
                 low = inverse.astype(operator.dtype)
             if not np.isfinite(low).all():   # a collapsed hierarchy: every cycle would return inf / NaN

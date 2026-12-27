@@ -15,7 +15,7 @@ BACKENDS = ('gpu', 'cpu')
 CG_CHECK_INTERVAL = 16                 # iterations between host reads of the residual norm
 # ... with the multigrid preconditioner: 10-40 iterations per solve, each a V-cycle far dearer than the host read, so
 # a 16-block overshot by ~8 iterations (20-40 % of a solve)
-MULTIGRID_CHECK_INTERVAL = 2
+MULTIGRID_CHECK_INTERVAL = 2   # both multigrid settings (MULTIGRID_PRECONDITIONERS)
 # cpu backend: no sync, the read costs one dot (~5 % of a Jacobi iteration): a short block keeps the overshoot of
 # warm-started solves (10-30 iterations) small without paying a dot per iteration on long cold solves; multigrid 1
 CPU_CG_CHECK_INTERVAL = 4
@@ -55,7 +55,8 @@ ITERATIONS_ITEM = 'CG iterations'
 SOLVES_ITEM = 'CG solves'
 REFINEMENTS_ITEM = 'mixed-precision CG refinements'
 SETUP_ITEM = 'CG setup ({built})'
-SETUP_BUILT = {'multigrid': 'multigrid hierarchy', 'jacobi': 'Jacobi diagonal', 'caller': 'preconditioner'}
+SETUP_BUILT = {'multigrid': 'multigrid hierarchy', 'geometric_multigrid': 'geometric multigrid levels',
+               'jacobi': 'Jacobi diagonal', 'caller': 'preconditioner'}
 # iteration log (core.iteration_log, the GUIs' Iterations plots): the relative residual at every residual read (never
 # an extra read), one stream per (physics, role); texts for the user
 ITERATION_TASK = 'solving the linear system A x = b'
@@ -787,8 +788,11 @@ class _MixedWorkspace:
 
 # 'jacobi': the physics' diagonal (block) preconditioner; 'multigrid': solvers.multigrid V-cycles built from an
 # assembled scalar CSR operator (DiffusionSystem; not mixed, not a block preconditioner), or a matrix-free caller's own
-# V-cycle callback (ElasticSystem3D: physics.mechanics.multigrid3d; mixed too)
-PRECONDITIONERS = ('jacobi', 'multigrid')
+# V-cycle callback (ElasticSystem3D: physics.mechanics.multigrid3d; mixed too); 'geometric_multigrid': the fused CG
+# iteration and matrix-free V-cycle of solvers.geometric_multigrid on the plain 5 / 7-point operator of a tensor window
+# (DiffusionSystem, which hands factorize its grid_lengths; not mixed; never replaced by Jacobi: all else raises)
+PRECONDITIONERS = ('jacobi', 'multigrid', 'geometric_multigrid')
+MULTIGRID_PRECONDITIONERS = ('multigrid', 'geometric_multigrid')   # few, dear iterations: short check blocks
 # fused_iteration protocol (factorize; ElasticSystem3D: kernels3d.FusedBrickIteration), device scalars as 0-d arrays,
 # no host sync and no allocation (CUDA graph capture): start(residual, preconditioned, direction, product, scratch,
 # rho): z = M^-1 r, rho = r . z, direction = z, product = A direction; step(solution, residual, preconditioned,
@@ -813,6 +817,7 @@ class PCGSolver:
         self.preconditioner = preconditioner   # mixed + multigrid: only a matrix-free caller's own V-cycle (_factorize)
         self.preconditioner_counters = None   # () -> dict: a caller-built preconditioner's work (multigrid3d levels)
         self._multigrid = None              # multigrid: solvers.multigrid.MultigridPreconditioner, built on factorize
+        self._geometric = None              # geometric_multigrid: solvers.geometric_multigrid.GeometricMultigrid, ditto
         if not tolerance > 0.0 or int(max_iterations) < 1:
             raise ValueError(f'need tolerance > 0 and max_iterations >= 1, got tolerance={tolerance}, '
                              f'max_iterations={max_iterations}')
@@ -868,20 +873,21 @@ class PCGSolver:
 
     def factorize(self, operator, preconditioner=None, n_unknowns=None, single_operator=None,
                   single_preconditioner=None, fused_iteration=None, single_fused_iteration=None,
-                  capture_blocks=False) -> None:
+                  capture_blocks=False, grid_lengths=None) -> None:
         """Bind a CSR operator of the backend (cupyx / scipy) or a matrix-free apply(vector, out) (then n_unknowns
         required); preconditioner None (Jacobi from the CSR diagonal), an inverse diagonal or precondition(residual, out).
         Mixed matrix-free: single_operator / single_preconditioner = their float32 twins for the inner CG.
         fused_iteration (single_: the mixed inner one): an object whose start / step run the whole CG iteration of the
         matrix-free operator and callback preconditioner in a few fused launches (FUSED_ITERATION_PROTOCOL).
         capture_blocks: gpu check blocks replayed as CUDA graphs (the caller calls release_block_graphs whenever the
-        arrays its callbacks read are replaced)."""
+        arrays its callbacks read are replaced). grid_lengths: per window axis the host cell lengths [m] of a tensor
+        grid operator in C-order cells ('geometric_multigrid' needs them, nothing else reads them)."""
         start = time.perf_counter()
         self._fused = None
         self._multigrid_bound = False   # _factorize: the bound preconditioner is self._multigrid's V-cycle
         self._binding, self._binding_solves = None, 0
         self._factorize(operator, preconditioner, n_unknowns, single_operator, single_preconditioner, fused_iteration,
-                        single_fused_iteration)
+                        single_fused_iteration, grid_lengths)
         # an own multigrid hierarchy (rebuilt or rebound only here or by _bind_hierarchy, which make new _BlockGraphs,
         # so none replays its old vectors) joins
         self._capture_blocks = bool(capture_blocks)
@@ -889,6 +895,12 @@ class PCGSolver:
         self._block_graphs = (_BlockGraphs(participants) if capture_blocks and self.backend == 'gpu' else None)
         self.total_factorize_seconds += time.perf_counter() - start
         self.n_factorizations += 1
+
+    @property
+    def ignores_preconditioner(self) -> bool:
+        """Whether factorize never reads the inverse diagonal it is handed (a DiffusionSystem then keeps none):
+        'geometric_multigrid' builds everything from the operator and binds no Jacobi."""
+        return self.preconditioner == 'geometric_multigrid'
 
     def release_block_graphs(self) -> None:
         """Drop the captured CG blocks (they hold the pointers of the arrays the callbacks read at capture)."""
@@ -900,7 +912,7 @@ class PCGSolver:
         preconditioner (Jacobi inverse diagonal, a callback), the mixed float32 copy and the block graphs, so a re-
         assembly never holds the old and the new operator together (solve raises until the next factorize). The
         workspace stays (same size), and so does an own multigrid hierarchy: its lagged setup still compares the next
-        operator's pattern with the one it holds."""
+        operator's pattern with the one it holds (the geometric levels stay without their operator)."""
         self._operator = None
         self._inner_operator = None
         self._preconditioner = None
@@ -908,9 +920,11 @@ class PCGSolver:
         self._block_graphs = None
         self._multigrid_bound = False
         self._binding, self._binding_solves = None, 0
+        if self._geometric is not None:
+            self._geometric.release_operator()
 
     def _factorize(self, operator, preconditioner, n_unknowns, single_operator, single_preconditioner, fused_iteration,
-                   single_fused_iteration):
+                   single_fused_iteration, grid_lengths):
         if not callable(operator):
             self._require_backend_array('operator', operator.data)
         if not (preconditioner is None or callable(preconditioner)):
@@ -921,6 +935,9 @@ class PCGSolver:
             raise TypeError(f'{self.label()}: a fused iteration needs a matrix-free operator and a precondition '
                             'callback')
         self._fused = fused
+        if self.preconditioner == 'geometric_multigrid':
+            self._factorize_geometric(operator, preconditioner, grid_lengths)
+            return
         if self.precision == 'mixed':
             if callable(operator):
                 self._factorize_mixed_matrix_free(operator, n_unknowns, single_operator, single_preconditioner)
@@ -949,10 +966,37 @@ class PCGSolver:
                 raise ValueError(f'{self.label()}: inverse diagonal must be a flat {self.dtype.name} array of '
                                  f'{self._operator.n_unknowns} values, got {preconditioner.dtype} {preconditioner.shape}')
             self._preconditioner = _JacobiPreconditioner(preconditioner, self.backend)
+        self._bind_workspace()
+
+    def _bind_workspace(self):
+        """(Re)allocate the CG vectors when the size or kinds of the bound operator / preconditioner changed."""
         shape_key = (self._operator.n_unknowns, self.dtype, self._operator.matrix_free, self._preconditioner.jacobi)
         fused = self._fused is not None
         if self._workspace is None or not self._workspace.fits(*shape_key, fused=fused):
             self._workspace = PCGWorkspace(*shape_key, backend=self.backend, fused=fused)
+
+    def _factorize_geometric(self, operator, preconditioner, grid_lengths):
+        """'geometric_multigrid': set the levels up from the CSR of a tensor window and bind its matrix-free product,
+        V-cycle and fused iteration. Raises for everything it does not cover (no Jacobi in its place)."""
+        if self.precision == 'mixed':
+            raise ValueError(f"{self.label()}: the geometric_multigrid preconditioner needs precision 'single' or "
+                             "'double' (its V-cycle is float32 at both)")
+        if callable(operator) or callable(preconditioner):
+            raise TypeError(f'{self.label()}: the geometric_multigrid preconditioner needs an assembled scalar CSR '
+                            'operator, not a matrix-free operator or a block preconditioner')
+        if grid_lengths is None:
+            raise ValueError(f'{self.label()}: the geometric_multigrid preconditioner needs the operator of a tensor '
+                             "grid (factorize grid_lengths); on element meshes use preconditioner 'multigrid'")
+        if operator.dtype != self.dtype:
+            raise ValueError(f'{self.label()}: operator must be {self.dtype.name}, got {operator.dtype}')
+        if self._geometric is None:
+            from .geometric_multigrid import GeometricMultigrid
+            self._geometric = GeometricMultigrid(self.backend, label=self.label)
+        self._geometric.setup(operator, grid_lengths)
+        self._operator = _FunctionOperator(self._geometric.product, operator.shape[0])
+        self._preconditioner = _CallbackPreconditioner(self._geometric.precondition, self.backend)
+        self._fused = self._geometric
+        self._bind_workspace()
 
     def _multigrid_preconditioner(self, operator, preconditioner):
         """precondition callback of the multigrid hierarchy of a CSR operator (set up, or kept: lagged setup), or the
@@ -1083,7 +1127,8 @@ class PCGSolver:
 
     def _iteration_stream(self, reference):
         """The iteration log stream of a solve with this stop reference (cached per reference and settings)."""
-        preconditioner = 'multigrid' if self.preconditioner == 'multigrid' else 'Jacobi'
+        preconditioner = {'multigrid': 'multigrid', 'geometric_multigrid': 'geometric multigrid'}.get(
+            self.preconditioner, 'Jacobi')
         method = f'conjugate gradients, {preconditioner} preconditioner, {self.precision} precision'
         key = (reference, self.tolerance, self.iteration_owner, method)
         stream = self._iteration_streams.get(key)
@@ -1456,6 +1501,8 @@ class PCGSolver:
                              'multigrid_lagged_fallbacks': self.n_lagged_fallbacks})
         if self._multigrid is not None:
             counters.update(self._multigrid.work_counters())
+        if self._geometric is not None:
+            counters.update(self._geometric.work_counters())
         if self.preconditioner_counters is not None:
             counters.update(self.preconditioner_counters())
         return counters
@@ -1464,8 +1511,8 @@ class PCGSolver:
 def check_interval(preconditioner, backend='gpu') -> int:
     """CG iterations between host residual reads for a preconditioner setting value on the backend."""
     if backend == 'cpu':
-        return 1 if preconditioner == 'multigrid' else CPU_CG_CHECK_INTERVAL
-    return MULTIGRID_CHECK_INTERVAL if preconditioner == 'multigrid' else CG_CHECK_INTERVAL
+        return 1 if preconditioner in MULTIGRID_PRECONDITIONERS else CPU_CG_CHECK_INTERVAL
+    return MULTIGRID_CHECK_INTERVAL if preconditioner in MULTIGRID_PRECONDITIONERS else CG_CHECK_INTERVAL
 
 
 def bound_preconditioner(values, work) -> str:
@@ -1489,7 +1536,7 @@ def cold_solve_iterations(values, work, fraction=1.0) -> int:
     if values.get('precision') == 'single':
         tolerance = max(tolerance, FLOAT32_TOLERANCE_FLOOR)
     preconditioner = bound_preconditioner(values, work)
-    if preconditioner == 'multigrid':
+    if preconditioner in MULTIGRID_PRECONDITIONERS:
         iterations = math.log(1.0 / tolerance) / math.log(1.0 / MULTIGRID_RESIDUAL_REDUCTION)
     elif work.jacobi_condition > 0.0:
         iterations = 0.5 * math.sqrt(work.jacobi_condition) * math.log(2.0 / tolerance)
@@ -1511,6 +1558,7 @@ def time_estimate(values, work):
     item_bytes = 4 if precision in ('single', 'mixed') else 8   # mixed iterates in float32
     preconditioner = bound_preconditioner(values, work)
     multigrid = preconditioner == 'multigrid'
+    geometric = preconditioner == 'geometric_multigrid'
     product = work.product_ops or (te.Spmv(n_unknowns, work.nnz, item_bytes),)
     update = (te.elementwise(n_unknowns, 4, 2, item_bytes),)   # x += alpha p, r -= alpha q
     # preconditioner.start of a solve: z0 = M^-1 r0, rho = r0 . z0, the first direction (Jacobi: z0 into it)
@@ -1532,6 +1580,9 @@ def time_estimate(values, work):
         update = (te.elementwise(n_unknowns, 5, 2, item_bytes, launches=2),)
         precondition = (te.elementwise(n_unknowns, 3, 1, item_bytes),)
     iteration = product + (te.Reduction(n_unknowns, item_bytes),) + update + precondition
+    if geometric:
+        from .geometric_multigrid import iteration_ops
+        iteration = start = iteration_ops(n_unknowns, work.nnz, item_bytes)
     if work.iteration_ops:   # the physics' fused iteration (fused_iteration: product, dots, updates in its launches)
         iteration = work.iteration_ops
         start = work.iteration_ops
@@ -1571,6 +1622,9 @@ def time_estimate(values, work):
     elif multigrid:
         from .multigrid import setup_ops
         setup, built = setup_ops(n_unknowns, work.nnz, item_bytes, work.backend), SETUP_BUILT['multigrid']
+    elif geometric:
+        from .geometric_multigrid import setup_ops
+        setup, built = setup_ops(n_unknowns, work.nnz, item_bytes), SETUP_BUILT['geometric_multigrid']
     else:
         setup, built = (te.elementwise(n_unknowns, 1, 1, item_bytes),), SETUP_BUILT['jacobi']
     count_name, seconds_name = work.setup_counters or ('factorizations', 'factorize_seconds')

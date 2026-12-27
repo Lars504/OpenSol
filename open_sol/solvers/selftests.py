@@ -1514,6 +1514,8 @@ _MULTIGRID_CASES = (
     ('heat_node_default_jacobi', 'heat', 'auto', ('pcg', {}), 'gpu', ('pcg', 'double', 'jacobi')),
     ('heat_node_multigrid_single', 'heat', 'auto', ('pcg', {'precision': 'single', 'preconditioner': 'multigrid'}),
      'gpu', ('pcg', 'single', 'multigrid')),
+    ('heat_node_geometric', 'heat', 'auto', ('pcg', {'preconditioner': 'geometric_multigrid'}), 'gpu',
+     ('pcg', 'double', 'geometric_multigrid')),
     ('heat_cpu_direct', 'heat', 'auto', None, 'cpu', ('sparse_direct', 'double', None)),
     ('solid_node_jacobi', 'solid_mechanics', 'auto', ('pcg', {}), 'gpu', ('pcg', 'mixed', 'jacobi')),
 )
@@ -2801,7 +2803,8 @@ SOLVER_SELFTEST_CASES = (
                     'electric_currents, electrostatics and magnetostatics Automatic on the gpu backend resolve pcg '
                     'double with preconditioner multigrid (single with solver_defaults.precision single); '
                     'solver_defaults.precision mixed, a pcg node with precision mixed and a node filled with mixed '
-                    'resolve jacobi; a pcg node without a preconditioner keeps jacobi, one setting multigrid single '
+                    'resolve jacobi; a pcg node without a preconditioner keeps jacobi, one setting geometric_multigrid '
+                    'keeps it (double, no aggregation hierarchy estimated), one setting multigrid single '
                     'keeps it; the cpu backend Automatic stays sparse_direct, a solid_mechanics pcg node stays jacobi '
                     '(pcg mixed on the gpu backend). '
                     'Each resolution passes the solver type validate without errors, linear_solver_multigrid (the '

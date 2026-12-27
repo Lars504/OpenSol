@@ -488,7 +488,7 @@ def diffusion_system_estimate(window_cells, precision, cross_term=False, transie
                               dimensions=2, mixed=False, multigrid=False, direct=False,
                               azimuthal=False, wrap=False, flux=False, dissipation=False,
                               backend=None, conformal=False, pcg=True, refactorizes=False, polar=False,
-                              caller_arrays=0, role='linear') -> MemoryEstimate:
+                              caller_arrays=0, role='linear', geometric_multigrid=False) -> MemoryEstimate:
     """DiffusionSystem (core.fv_diffusion) on window_cells (3D: all window voxels, dimensions=3): prepare buffers, CSR
     pattern, the one kept operator (A_solve: no A_eff CSR is kept) and assembly vectors (steady; azimuthal: the kept
     azimuthal diagonal of an (r, z) order m != 0; ONE assembly: a re-assembly drops its predecessor first,
@@ -509,7 +509,9 @@ def diffusion_system_estimate(window_cells, precision, cross_term=False, transie
     (solver_host_bytes) instead (a cuDSS one: the caller adds fem.diffusion.cudss_diffusion_estimate). wrap (phi wrap
     of a polar window or a cylindrical sector, symmetry 2.21): 2 more slots in the dense build array; its CSR entries stay within
     the 5 / 7 per row. flux (a caller computing flux_at_centres after its solves): its temporaries, transient phase
-    'flux post-processing'; dissipation (2D dissipation_density): the share arrays it keeps (run items); refactorizes
+    'flux post-processing'; geometric_multigrid (that pcg preconditioner): its levels and the fused CG's second
+    direction and preconditioned residual, no Jacobi diagonal; its setups refresh the kept arrays in place, so nothing
+    comes above them; dissipation (2D dissipation_density): the share arrays it keeps (run items); refactorizes
     (the run re-assembles: k / C/dt follow a state or t): a re-assembly's temporaries (phase 're-assembly') and
     (multigrid) the solver re-setup (phase 'refactorisation') beside the run items; transient: the in-place C/dt
     refresh of a step of another length (phase 'capacity refresh'; its multigrid re-setup stays within the build's
@@ -529,12 +531,14 @@ def diffusion_system_estimate(window_cells, precision, cross_term=False, transie
     prepared = 7 * value_bytes + BOOL_BYTES + (value_bytes if polar and ndim == 2 else 0)
     # + pcg: the PCGSolver residual / direction / CSR product (solvers.pcg.workspace_bytes) + the cached uint8 anchor
     # code
-    workspace = (3 if pcg else 0) * value_bytes
+    # (geometric_multigrid: + the fused iteration's second direction and the preconditioned residual)
+    workspace = ((3 if pcg else 0) + 2 * int(bool(geometric_multigrid))) * value_bytes
     buffers = prepared + workspace + 1
     # free, rhs_offset, fixed_values, rhs_drive, the conduction diagonal, per axis a face conductance array and the
-    # assembled coefficient copy (+ pcg: inverse diagonal, + C/dt and the step's source rhs_source, + azimuthal
+    # assembled coefficient copy (+ kept inverse diagonal, + C/dt and the step's source rhs_source, + azimuthal
     # diagonal); the loss-anchor mask (bool); the kept c_xy quad coefficients and their bool mask
-    assembly = ((5 + 2 * ndim + int(bool(pcg)) + 2 * int(transient) + int(azimuthal) + int(cross)) * value_bytes
+    keeps_diagonal = bool(pcg) and not geometric_multigrid   # DiffusionSystem._keeps_inverse_diagonal
+    assembly = ((5 + 2 * ndim + int(keeps_diagonal) + 2 * int(transient) + int(azimuthal) + int(cross)) * value_bytes
                 + (1 + int(cross)) * BOOL_BYTES)
     # A_solve data (the pattern's indices shared); A_eff is never kept (DiffusionSystem.full_operator rebuilds it)
     operators = entries_per_row * value_bytes
@@ -597,6 +601,10 @@ def diffusion_system_estimate(window_cells, precision, cross_term=False, transie
             items.append((solver_item(role, kept_host), amg.kept_host_bytes(cells)))
         else:   # tagged with the other host items below
             host_items.append((kept_host, amg.kept_host_bytes(cells)))
+    if geometric_multigrid:
+        from ..solvers.geometric_multigrid import hierarchy_bytes   # numpy only (as solvers.multigrid above)
+        items.append((solver_item(role, 'geometric multigrid levels (stencils, vectors, transfer weights)'),
+                      hierarchy_bytes(cells, ndim)))
     if direct:   # solvers.diffusion_direct.DiffusionDirectSolver: one factor per assembly, the previous one dropped
         from ..solvers import host_direct   # numpy only (a function-level exception of the core rule)
         if direct in host_direct.HOST_DIRECT_BACK_ENDS:   # real SPD: PARDISO Cholesky / MUMPS LDL^T

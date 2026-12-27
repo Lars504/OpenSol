@@ -28,9 +28,9 @@ from .solver_base import PhysicsSolver
 # gpu PCGSolver preconditioners whose CG check blocks are replayed as CUDA graphs (pcg factorize capture_blocks): a
 # Jacobi block is 16 iterations of ~6 launches, launch-bound below ~1e5 cells. Every array a block reads (A_solve data,
 # inverse_diagonal, the solution vector) is replaced only together with a new factorize, which drops the graphs.
-# 'multigrid': a block of 2 iterations with its V-cycles (their kernels launched into the block's capture instead of
-# their own graph; the hierarchy is rebuilt only by factorize too).
-CAPTURED_PRECONDITIONERS = ('jacobi', 'multigrid')
+# 'multigrid', 'geometric_multigrid': a block of 2 iterations with its V-cycles (their kernels launched into the block's
+# capture instead of their own graph; the hierarchy is rebuilt only by factorize too).
+CAPTURED_PRECONDITIONERS = ('jacobi', 'multigrid', 'geometric_multigrid')
 # re-assemblies on the kept 5 / 7-point pattern (no phi wrap, c_xy term or cut cells) run the two fused kernels of
 # core.fv_diffusion_fused instead of ~25 launches (False: always the build_laplacian path)
 FUSED_REASSEMBLY = True
@@ -1286,8 +1286,8 @@ class DiffusionSystem:
 
     def _keeps_inverse_diagonal(self) -> bool:
         """Whether an assembly keeps the Jacobi inverse diagonal: not for a linear solver that ignores the
-        preconditioner it is handed (`ignores_preconditioner`: DiffusionDirectSolver, BandedSolver), whose factorize
-        then gets None (n values less beside its factor)."""
+        preconditioner it is handed (`ignores_preconditioner`: DiffusionDirectSolver, BandedSolver, a PCGSolver with
+        'geometric_multigrid'), whose factorize then gets None (n values less beside its factor)."""
         return not getattr(self.linear_solver, 'ignores_preconditioner', False)
 
     def _off_diagonal_product(self, values):
@@ -1311,13 +1311,33 @@ class DiffusionSystem:
 
     def _factorize_solver(self) -> None:
         """Bind A_solve and the Jacobi diagonal (None: _keeps_inverse_diagonal) to the linear solver; a gpu PCGSolver
-        with a CAPTURED_PRECONDITIONERS preconditioner replays its CG check blocks as CUDA graphs."""
+        with a CAPTURED_PRECONDITIONERS preconditioner replays its CG check blocks as CUDA graphs, a
+        'geometric_multigrid' one also gets the window's cell lengths (ValueError off a plain 5 / 7-point operator)."""
         solver = self.linear_solver
         if isinstance(solver, PCGSolver):
             capture = self.backend == 'gpu' and solver.preconditioner in CAPTURED_PRECONDITIONERS
-            solver.factorize(self.A_solve, self.inverse_diagonal, capture_blocks=capture)
+            lengths = self._stencil_cell_lengths() if solver.preconditioner == 'geometric_multigrid' else None
+            solver.factorize(self.A_solve, self.inverse_diagonal, capture_blocks=capture, grid_lengths=lengths)
         else:
             solver.factorize(self.A_solve, self.inverse_diagonal)
+
+    def _stencil_cell_lengths(self) -> list:
+        """Per window axis the host cell lengths [m] (an angular axis: r d_angle at the mean radius) of a plain 5 /
+        7-point operator; ValueError naming the operator term that makes it another one."""
+        terms = (('an off-diagonal coefficient c_xy (k_xy, sigma_xy, eps_dc_xy)', self._kxy_active),
+                 ('a periodic / antiperiodic angle_wrap', bool(self.wrap_sign)),
+                 ('cut cells (solver_defaults.conformal_boundaries)',
+                  self.held_wall is not None or self._insulated_wall_test is not None or self.apertures is not None))
+        unsupported = [text for text, present in terms if present]
+        if unsupported:
+            raise ValueError(f"{self.label()}: the pcg preconditioner 'geometric_multigrid' does not support "
+                             f"{' or '.join(unsupported)}: use preconditioner 'multigrid'")
+        lengths = []
+        for axis, length in enumerate((self.metric_3d if self.dimensions == 3 else self.metric).length):
+            factors = [np.asarray(factor, dtype=np.float64) for factor in length.factors()]
+            across = np.prod([np.mean(factor) for other, factor in enumerate(factors) if other != axis])
+            lengths.append(factors[axis].ravel() * across)
+        return lengths
 
     def _check_anchors(self, c_xx, c_yy, fixed, capacity_over_dt, face_terms, c_zz, loss_anchor_cells, defer=True):
         """Anchor check of an assembly: _label_anchors only when the per-cell anchor code differs from the last checked

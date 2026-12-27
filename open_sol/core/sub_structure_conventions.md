@@ -65,7 +65,8 @@ A new accepted sync joins this list.
   interval (`solvers.pcg` CG_CHECK_INTERVAL / MULTIGRID_CHECK_INTERVAL; the gpu anchor-code comparison of a
   re-assembly is read right before it); one per `refresh_diagonal` / `refresh_capacity` (pinned / anchor cells
   unchanged) and `refresh_held_values` (held count); one per radiation term and per steady radiation
-  re-linearisation (its convergence test).
+  re-linearisation (its convergence test); a pcg 'geometric_multigrid' setup reads two (operator summary, coarsest
+  level) per factorize, so per re-assembly or in-place refresh.
 - EM: the FDFD solve (scipy_splu: one rhs / solution transfer each); one HarmonicModeMonitor transfer per solve; one
   grid-row transfer per FDFD port mode re-solve (per reassembly) and per FDTD mode-port recalibration after the first
   step (material drift check, re-solve above `mode_ports._RESOLVE_DRIFT`); the E_z ohmic-box refresh per
@@ -428,7 +429,8 @@ A new accepted sync joins this list.
   the transient `full_operator()` (thermal noise, parity checks; a dense slot array + slot_positions pass, so never per
   step). A new off-diagonal operator term goes into `fv_diffusion_3d._off_diagonal_slots`, `off_diagonal_product` and
   `crossing_outflow` too, else those three silently drop it (selftest diffusion_fused_reassembly checks them against
-  A_solve / rhs_offset). A direct or banded linear solver (`ignores_preconditioner`) gets no Jacobi diagonal
+  A_solve / rhs_offset), and pcg 'geometric_multigrid' must refuse it (`_stencil_cell_lengths`). A linear solver
+  that never reads it (`ignores_preconditioner`: direct, banded, pcg 'geometric_multigrid') gets no Jacobi diagonal
   (`_keeps_inverse_diagonal`).
 - Memory of an assembly follows `memory_estimate._assembly_stage_bytes` (what each stage of assemble holds, in the
   order it allocates): assemble deletes every window temporary at its last read and nothing but `fixed` reaches

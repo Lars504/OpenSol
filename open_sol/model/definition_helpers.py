@@ -467,6 +467,13 @@ def linear_solver_multigrid(context) -> bool:
     return resolved is not None and resolved.values.get('preconditioner') == 'multigrid'
 
 
+def linear_solver_geometric_multigrid(context) -> bool:
+    """Whether the physics' resolved 'linear' solver uses the geometric_multigrid preconditioner (its estimator adds the
+    levels; solvers.geometric_multigrid)."""
+    resolved = context.solvers.get('linear')
+    return resolved is not None and resolved.values.get('preconditioner') == 'geometric_multigrid'
+
+
 def coupling_target(context) -> bool:
     """Whether an enabled coupling writes into the physics (run-time recipes of re-solve-on-change physics: a pure
     coupling source solves once)."""
@@ -539,11 +546,32 @@ def validated_linear_precision(vctx, physics_spec):
     return _linear_dtype_name(vctx.solvers(physics_spec))
 
 
-def cg_solver_issues(vctx, physics_spec, path, all_cell_sink=False):
+def _geometric_multigrid_issues(vctx, physics_spec, solver_label, path, cross_term_prefix):
+    """Errors where the resolved 'linear' pcg asks for preconditioner 'geometric_multigrid' on an operator that is not
+    the plain 5 / 7-point one of a tensor mesh (DiffusionSystem._stencil_cell_lengths refuses the same at run time)."""
+    from .schema import conformal_boundaries_physics
+    unsupported = []
+    if vctx.mesh is not None and vctx.mesh.kind in FREE_MESH_KINDS:
+        unsupported.append('element meshes (triangles, tetrahedra)')
+    if vctx.domain_map is not None and vctx.domain_map.angle_wrap != 'none':
+        unsupported.append(f'angle_wrap {vctx.domain_map.angle_wrap!r}')
+    if physics_spec.name in conformal_boundaries_physics(vctx.spec, vctx.registry)[0]:
+        unsupported.append('cut cells (solver_defaults.conformal_boundaries)')
+    if cross_term_prefix and not vctx.spec.is_3d:
+        unsupported.extend(f"{cross_term_prefix}_xy (material '{name}')"
+                           for name in cross_term_materials(vctx, cross_term_prefix))
+    if not unsupported:
+        return []
+    return [Issue('error', path, f"{solver_label}: preconditioner 'geometric_multigrid' does not support "
+                                 f"{', '.join(unsupported)}: use preconditioner 'multigrid'")]
+
+
+def cg_solver_issues(vctx, physics_spec, path, all_cell_sink=False, cross_term_prefix=None):
     """Iteration-limit warning of the physics' assigned pcg 'linear' node (Automatic = pcg defaults: none; the node's
-    precision warning is at the node: pcg SolverType validate); the host SuperLU size rule of a sparse_direct one (also
-    for a MUMPS / PARDISO back end, worded for its library; none on a cuDSS back end: guarded by cuDSS's device
-    estimate at run time)."""
+    precision warning is at the node: pcg SolverType validate) and the operators its geometric_multigrid preconditioner
+    refuses (cross_term_prefix: the material property whose _xy part this type reads); the host SuperLU size rule of a
+    sparse_direct one (also for a MUMPS / PARDISO back end, worded for its library; none on a cuDSS back end: guarded by
+    cuDSS's device estimate at run time)."""
     solvers = vctx.solvers(physics_spec)
     resolved = (solvers or {}).get('linear')
     if resolved is not None and resolved.solver_type.name == 'sparse_direct':
@@ -554,8 +582,12 @@ def cg_solver_issues(vctx, physics_spec, path, all_cell_sink=False):
                                              role.direct_components if role is not None else 1)
     if resolved is None or resolved.node is None or resolved.solver_type.name != 'pcg':
         return []
-    return [Issue(issue.level, issue.path, f"linear solver '{resolved.node}': {issue.message}")
-            for issue in cg_iteration_issues(vctx, resolved.values, path, all_cell_sink=all_cell_sink)]
+    issues = [Issue(issue.level, issue.path, f"linear solver '{resolved.node}': {issue.message}")
+              for issue in cg_iteration_issues(vctx, resolved.values, path, all_cell_sink=all_cell_sink)]
+    if resolved.values.get('preconditioner') == 'geometric_multigrid':
+        issues.extend(_geometric_multigrid_issues(vctx, physics_spec, f"linear solver '{resolved.node}'", path,
+                                                  cross_term_prefix))
+    return issues
 
 
 # coefficient contrast from which a 'single' (float32) CG answer drifts: magnetostatics with iron at mu_dc 100 came out

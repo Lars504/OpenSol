@@ -141,7 +141,8 @@ PCG_PARAMS = (
           tip='Largest number of iterative solver steps per solve; 0 picks a safe limit from the grid size.\n\n'
               'A solve that reaches the limit keeps its unfinished result and logs a warning.'),
     Param('preconditioner', 'choice', 'jacobi', label='Preconditioner', choices=pcg.PRECONDITIONERS,
-          choice_labels=(('jacobi', 'Jacobi (diagonal)'), ('multigrid', 'Multigrid')),
+          choice_labels=(('jacobi', 'Jacobi (diagonal)'), ('multigrid', 'Multigrid'),
+                         ('geometric_multigrid', 'Geometric multigrid')),
           help='CG preconditioner. jacobi: the inverse diagonal (solid_mechanics: its 2x2 / 3x3 block diagonal), '
                'cheap per iteration, but iterations grow with the cells along the longest window axis (~10 per '
                'cell), grading, aspect ratio and coefficient contrast (outer grading, 1e3x conductivity ratios: up '
@@ -155,14 +156,24 @@ PCG_PARAMS = (
                'jacobi. solid_mechanics_3d on a tensor mesh (any precision; not Automatic): geometric multigrid '
                'V(2,2) on the brick operator, each iteration ~6-8 block-Jacobi iterations, the hierarchy ~1/6 of '
                'the system arrays; a solve that stalls or needs far more iterations than expected (thin solids in '
-               'void, strong stiffness contrast or grading) switches that solid to block Jacobi with a warning.',
+               'void, strong stiffness contrast or grading) switches that solid to block Jacobi with a warning. '
+               'geometric_multigrid (heat, electric_currents, electrostatics, magnetostatics on a tensor mesh; '
+               'precision single or double; never Automatic): matrix-free float32 V(2,2) cycles on pairwise merged '
+               'cells, set up on the device in a few passes per assembly (no aggregation or sparse products), ~45 B '
+               'per cell; meant for large 3D meshes and for runs that re-assemble often. Thin layers of very different '
+               'material that the merged cells straddle can need more iterations than with multigrid. Refused, never '
+               'replaced: k_xy / sigma_xy / eps_dc_xy, angle_wrap, conformal_boundaries cut cells, element meshes, '
+               'precision mixed.',
           tip='How the iterative solver is sped up.\n\n'
               '- Jacobi (diagonal): divides each equation by its diagonal term; light per step; suits small or '
               'uniform meshes and time-stepped heat.\n'
               '- Multigrid: also corrects the solution on coarser copies of the mesh, so far fewer steps on large or '
               'strongly graded meshes and with very different materials; heat and electric or magnetic field models '
               '(not with mixed precision) and 3D solid mechanics on a regular grid. The automatic solver of the field '
-              'models uses it.'),
+              'models uses it.\n'
+              '- Geometric multigrid: the same idea on merged cells of a rectangular grid, made for a quick '
+              'set-up; for large 3D heat, electric and magnetic models. Not with mixed precision, tilted (xy) '
+              'material tensors, wrapped angles or conformal boundaries.'),
 )
 
 

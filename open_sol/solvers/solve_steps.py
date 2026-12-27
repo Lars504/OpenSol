@@ -298,6 +298,7 @@ def pcg_solve_steps(role, values, *, unknowns, solution, setup=(), iterate=(), p
     from ..core.solve_method import MethodStep
     from .pcg import FLOAT32_TOLERANCE_FLOOR, ITERATIONS_ITEM, REFINEMENTS_ITEM, SETUP_BUILT, SETUP_ITEM, SOLVES_ITEM
     multigrid = values.get('preconditioner') == 'multigrid'
+    geometric = values.get('preconditioner') == 'geometric_multigrid'
     precision = values.get('precision', 'double')
     mixed = precision == 'mixed'
     tolerance = float(values.get('tolerance') or 1e-8)
@@ -309,16 +310,20 @@ def pcg_solve_steps(role, values, *, unknowns, solution, setup=(), iterate=(), p
                         '(the levels), on which the slow, smooth part of the error is removed cheaply.' + copy)
         # a small model solved once binds the Jacobi diagonal instead (pcg.MULTIGRID_MIN_UNKNOWNS): priced so
         setup_work, setup_also = (SETUP_BUILT['multigrid'],), (SETUP_BUILT['jacobi'],)
+    elif geometric:
+        prepare_text = (f'The {int(unknowns):,} cells are merged in pairs into coarser and coarser meshes (the '
+                        'levels), on which the slow, smooth part of the error is removed cheaply.')
+        setup_work, setup_also = (SETUP_BUILT['geometric_multigrid'],), ()
     else:
         prepare_text = ('The diagonal of the matrix is kept: it scales every unknown by its own coupling to its '
                         'neighbours.' + copy)
         setup_work, setup_also = (SETUP_BUILT['jacobi'],), ()
-    name = 'multigrid' if multigrid else 'Jacobi'
-    preconditioner_term = 'multigrid' if multigrid else 'jacobi'
+    name = 'multigrid' if multigrid else 'geometric multigrid' if geometric else 'Jacobi'
+    preconditioner_term = 'multigrid' if multigrid else 'geometric_multigrid' if geometric else 'jacobi'
     prepare = MethodStep(
         keys[0], f'Prepare the solver {prepared} ({name})', prepare_text, role=role,
         terms=(preconditioner_term,) + (('mixed_precision_cg',) if mixed else ()), creates=_held(setup, until),
-        **(_MULTIGRID_SETUP if multigrid else _jacobi_setup(unknowns)),
+        **(_MULTIGRID_SETUP if multigrid else _GEOMETRIC_SETUP if geometric else _jacobi_setup(unknowns)),
         work=tuple(_prefixed(prefix, SETUP_ITEM.format(built=built)) for built in setup_work),
         also_work=tuple(_prefixed(prefix, SETUP_ITEM.format(built=built)) for built in setup_also))
     measured = 'of the sources' if reference == 'rhs' else "of the step's change"
@@ -337,7 +342,7 @@ def pcg_solve_steps(role, values, *, unknowns, solution, setup=(), iterate=(), p
                  (r'\mathbf{p}_k', 'the direction of round k: from the remaining error, after the preconditioner'),
                  (r'\alpha_k', 'the step length along it that lowers the error most'),
                  (r'\varepsilon', f'the tolerance, {tolerance:.3g}')),
-        diagram=f"iteration:method={'multigrid' if multigrid else 'cg'},tol={tolerance:.3g}")
+        diagram=f"iteration:method={'multigrid' if multigrid or geometric else 'cg'},tol={tolerance:.3g}")
     return prepare, rounds
 
 
@@ -345,6 +350,15 @@ _MULTIGRID_SETUP = {
     'equation': r'\mathbf{A}_{c} = \mathbf{P}^{T}\mathbf{A}\,\mathbf{P}',
     'symbols': ((r'\mathbf{P}', 'how a coarse field spreads to the fine unknowns (groups of neighbours)'),
                 (r'\mathbf{A}_{c}', 'the matrix of the coarser copy; repeated for every level')),
+    'diagram': 'multigrid'}
+
+
+_GEOMETRIC_SETUP = {
+    'equation': r'\frac{1}{G_{c}} = \frac{h_{1}}{2} + \frac{1}{g} + \frac{h_{2}}{2}',
+    'symbols': ((r'g', 'the conductance between two neighbouring cells, on the face of two merged pairs'),
+                (r'h_{1}, h_{2}', 'the resistance between the two cells inside each pair'),
+                (r'G_{c}', 'the conductance between the merged cells (paths side by side add up); repeated for every '
+                           'level')),
     'diagram': 'multigrid'}
 
 
