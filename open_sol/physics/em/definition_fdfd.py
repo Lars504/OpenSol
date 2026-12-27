@@ -49,6 +49,7 @@ from .definition_adjoint import adjoint_objective_feature
 from .definition_conducting_sheet import conducting_sheet_feature
 from .definition_bloch import (bloch_active_axes, fdfd_bloch_issues, fdfd_bloch_params, fdfd_domain_requirements,
                                is_fdfd_port_feature)
+from .definition_bloch_bands import bloch_band_features, with_band_sweeps
 from .definition_design import design_region_feature, shape_region_feature
 from .definition_sparameters import HARMONIC_SWEEP, n_swept_ports, sparameters_feature
 from .eigenfrequency import (REGION_COLUMN, ResonanceRegion, ResonanceTable, resonance_filter_time_item,
@@ -961,6 +962,7 @@ def _fdfd_physics_type(polarization):
                     apply=_apply_resonance_table, result=object_result(resonance_table_result, with_solver=True),
                     validate=validate_resonance_table, memory_estimate=resonance_region_memory_estimate,
                     grids=BOTH_GRIDS),
+        *bloch_band_features(2),
         fdfd_loss_budget_feature(),
         stored_photons_feature(),
         nonlinear_coupling_feature(),
@@ -1081,11 +1083,12 @@ def _recycled_iterations_item(context, unknowns, nnz, re_solves, most_re_solves,
 def _fdfd_time_estimate(settings_values, mesh, context, polarization='ez'):
     """Per solved wavelength the Helmholtz assembly (host scipy; fdfd_assembly_ops) and one factorisation of the
     'linear' role with one solve per enabled source; eigen-solved: one shift-invert of the 'eigen' role (2 n_resonances
-    + 10 eigenpairs); optimization: per iteration (bounded) a forward and an adjoint solve (on a general cuDSS LU two
-    factorisations: memory_estimates.fdfd_general_lu); time_dependent: at most a re-solve per step of its stride when
-    an input can change (re_solves_per_step), else one solve; the re-solves of both on a host back end: GMRES on the
-    first factor (_recycled_iterations_item); brillouin_scattering scans: one more solve per extra position and the
-    drive-field reads (definition_common.brillouin_drive_time_items); triangle meshes: _triangle_time_estimate."""
+    + 10 eigenpairs) and the planned band sweeps (with_band_sweeps); optimization: per iteration (bounded) a forward
+    and an adjoint solve (on a general cuDSS LU two factorisations: memory_estimates.fdfd_general_lu); time_dependent:
+    at most a re-solve per step of its stride when an input can change (re_solves_per_step), else one solve; the
+    re-solves of both on a host back end: GMRES on the first factor (_recycled_iterations_item);
+    brillouin_scattering scans: one more solve per extra position and the drive-field reads
+    (definition_common.brillouin_drive_time_items); triangle meshes: _triangle_time_estimate."""
     if mesh.kind == TRIANGLE_MESH:
         return _triangle_time_estimate(settings_values, mesh, context)
     unknowns = float(mesh.n_cells)
@@ -1107,13 +1110,13 @@ def _fdfd_time_estimate(settings_values, mesh, context, polarization='ez'):
                       'the eigen tolerance) are not priced',) if unpolished else ())
                     + (('nonlinear mode coupling: the mode-field sums are not priced',)
                        if stores_mode_fields(context.spec, context.name) else ()))
-        return te.combine((te.TimeEstimate((te.TimeItem(HELMHOLTZ_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact',
-                                                        assembly_ops),
-                                            resonance_filter_time_item(context.backend, unknowns, nnz, eigenpairs,
-                                                                       single_basis=single_basis)),
-                                           not_estimated=unpriced),
-                           context.solver_work('eigen', unknowns=unknowns, nnz=nnz, value_bytes=16, solves=1.0,
-                                               factorizations=1.0, eigenpairs=eigenpairs, single_basis=single_basis)))
+        resonance_solve = te.combine((
+            te.TimeEstimate((te.TimeItem(HELMHOLTZ_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact', assembly_ops),
+                             resonance_filter_time_item(context.backend, unknowns, nnz, eigenpairs,
+                                                        single_basis=single_basis)), not_estimated=unpriced),
+            context.solver_work('eigen', unknowns=unknowns, nnz=nnz, value_bytes=16, solves=1.0, factorizations=1.0,
+                                eigenpairs=eigenpairs, single_basis=single_basis)))
+        return with_band_sweeps(context, resonance_solve, unknowns=unknowns, nnz=nnz)
     per_step, rhs = re_solves_per_step(context), float(max(sources, 1))
     if context.study.type == OPTIMIZATION_STUDY:
         (points, kind, limit), rhs = optimization_evaluations(context), 2.0 * rhs   # + the adjoint solve

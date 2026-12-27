@@ -1,7 +1,7 @@
 """'block_eigen' solver type runtime (role 'eigen'): the factor-free preconditioned block eigensolver (LOBPCG with soft
-locking, row-block storage and chunked in-place updates) of the lowest eigenpairs of a symmetric pencil K x = lambda M
-x on caller block callbacks; float64, or 'mixed' (a float32 phase, then float64 to the tolerance); counted. numpy only
-at module level."""
+locking, row-block storage and chunked in-place updates) of the lowest eigenpairs of a real symmetric or complex
+Hermitian pencil K x = lambda M x on caller block callbacks; float64, or 'mixed' (a float32 phase, then float64 to the
+tolerance); counted. numpy only at module level."""
 import math
 import time
 
@@ -34,6 +34,24 @@ import numpy as np
 # operator bandwidth and runs the dense block products (Gram matrices, projections, rotations) at the full float32 rate
 # of consumer GPUs (float64 there: 1/32 - 1/64); the float64 phase starts near the answer.
 # Problems with fewer free unknowns than DENSE_MAX_RATIO x b go to a dense eigh of the applied K and M (no LOBPCG).
+#
+# Complex Hermitian pencils (complex_rows): row i of S holds the entries of the vector x_i itself, not of its conjugate,
+# and "^T" above reads as follows (S (m, n), C (m, b), ^* = entrywise conjugate):
+#  - Gram matrices A_ij = x_i^H K x_j = sum_q S_iq^* (KS)_jq, so A = S^* KS^T and B = S^* MS^T (Hermitian; the plain
+#    S KS^T is a complex symmetric matrix without meaning here);
+#  - y_a = sum_i C_ia x_i gives Y = C^T S, C NOT conjugated, and y_a^H K y_b = (C^H A C)_ab: Rayleigh-Ritz takes the
+#    eigenvectors of the Hermitian (A, B) with C^H B C = I and _rotate the plain transpose;
+#  - projection: w_j -= sum_i x_i (x_i^H M w_j) with x_i^H M w_j = (M x_i)^H w_j, so c = MX^* W^T and W -= c^T X;
+#  - norms: sum |z|^2 is the sum of squares of the row viewed as 2 n reals (_real_view: no conjugate, no temporary).
+# Conjugates are made per column chunk (_conjugate_products), never of a whole block. The dtypes are complex64 /
+# complex128 where the text says float32 / float64, thresholds and DROP are those of the real precision, and the stores
+# take twice the bytes. The spectrum of K^* is that of K: a missing conjugate shows in residuals, not in eigenvalues.
+#
+# Start rows (start_rows): each is masked and scaled to the largest entry 1 (the dtype cast cannot overflow); the block
+# rows that they do not fill are random. Repeated, zero or nearly dependent start rows would leave the first
+# Rayleigh-Ritz with fewer than b directions: there (only with start rows) the directions that DROP removes are
+# replaced by further random rows, and a second Rayleigh-Ritz on b rows follows. n >= DENSE_MAX_RATIO b keeps random
+# rows well independent of the rest; a second collapse is an error as in every other Rayleigh-Ritz.
 
 DEFAULT_TOLERANCE = 1e-8       # relative residual ||K x - lambda M x|| / (|lambda| ||M x||) of every wanted pair
 DEFAULT_MAX_ITERATIONS = 1000  # max_iterations 0 and no caller default
@@ -49,7 +67,7 @@ STALL_ARMED_RESIDUAL = 1e-2    # float32: no stall is declared before the worst 
 DOUBLE_STALL_ARMED_FACTOR = 100.0
 CHUNK_BYTES = 8 * 2 ** 20      # scratch of one column chunk of a block product
 # Rayleigh-Ritz basis drop (eigenvalues of the diag-scaled B below this x the largest): above the Gram rounding of the
-# dtype (float32 GEMMs over ~1e6 entries: ~1e-6 relative entries), so a noise direction is never amplified
+# real precision (float32 GEMMs over ~1e6 entries: ~1e-6 relative entries), so a noise direction is never amplified
 DROP = {np.dtype(np.float32): 1e-5, np.dtype(np.float64): 1e-12}
 DENSE_MAX_RATIO = 6            # fewer free unknowns than this x the block: dense eigh
 START_SEED = 23
@@ -70,17 +88,19 @@ def block_size(n_wanted, guard_vectors=0) -> int:
     return n_wanted + guard
 
 
-def block_bytes(n_unknowns, n_wanted, guard_vectors=0, precision='mixed') -> int:
+def block_bytes(n_unknowns, n_wanted, guard_vectors=0, precision='mixed', complex_rows=False) -> int:
     """Device (or host on the cpu) bytes of one block_eigen solve (a transient of the eigen solve; the consumer adds
     its own copies, e.g. float32 operator copies, a private multigrid): the three (3 b, n) float64 row-store buffers
     (the float32 phase of mixed runs on their first halves; the cast keeps the float32 X beside them once) + the chunk
-    scratch (at most what one chunk of the whole rows takes on a small mesh)."""
+    scratch (at most what one chunk of the whole rows takes on a small mesh). complex_rows: every value twice the
+    bytes."""
     block = block_size(n_wanted, guard_vectors)
     n_unknowns = int(n_unknowns)
-    stores = 3 * 3 * block * 8 * n_unknowns
-    cast = block * 4 * n_unknowns if precision == 'mixed' else 0
-    # a chunk product reads <= 5 b rows (dense path: < DENSE_MAX_RATIO b unit rows) of n float64 values
-    scratch = 2 * min(CHUNK_BYTES, DENSE_MAX_RATIO * block * 8 * n_unknowns)
+    item_bytes = 16 if complex_rows else 8
+    stores = 3 * 3 * block * item_bytes * n_unknowns
+    cast = block * (item_bytes // 2) * n_unknowns if precision == 'mixed' else 0
+    # a chunk product reads <= 5 b rows (complex Gram pairs: 6 b; dense path: < DENSE_MAX_RATIO b unit rows) of n values
+    scratch = 2 * min(CHUNK_BYTES, DENSE_MAX_RATIO * block * item_bytes * n_unknowns)
     return int(stores + cast + scratch)
 
 
@@ -94,8 +114,9 @@ def _chunks(n_unknowns, rows, itemsize):
 
 
 class BlockEigenResult:
-    """eigenvalues (k,) ascending, host vectors (n, k) (M-orthonormal, 0 off the mask), relative residuals (k,),
-    converged, iterations (single, double) and the operator counts of one solve."""
+    """eigenvalues (k,) ascending, host vectors (n, k) (M-orthonormal, 0 off the mask; float64, or complex128 of
+    complex_rows with V^H M V = I), relative residuals (k,), converged, iterations (single, double) and the operator
+    counts of one solve."""
 
     def __init__(self, eigenvalues, vectors, residuals, converged, single_iterations, double_iterations,
                  applications, seconds, method, warnings):
@@ -159,30 +180,48 @@ class BlockEigenSolver:
 
     # --- the solve ----------------------------------------------------------------------------------------------------
 
-    def lowest(self, n_unknowns, n_wanted, stiffness, mass, precondition, xp, mask=None, default_max_iterations=0):
+    def lowest(self, n_unknowns, n_wanted, stiffness, mass, precondition, xp, mask=None, default_max_iterations=0,
+               complex_rows=False, start_rows=None):
         """BlockEigenResult of the n_wanted lowest eigenpairs of K x = lambda M x on n_unknowns, K symmetric and M SPD
-        on the masked unknowns. Callbacks take (rows_in, rows_out): C-contiguous (m, n) arrays of the backend `xp`
-        (numpy / cupy), float32 or float64 (mixed: both, one dtype per call: keep an operator copy per dtype), rows_out
-        = K rows_in / M rows_in / the preconditioner (an SPD approximation of K^-1, e.g. one symmetric multigrid V-cycle
-        or block Jacobi; never an inner solve to a tolerance); rows_in may be the runtime's scratch (do not keep it).
+        on the masked unknowns (complex_rows: Hermitian). Callbacks take (rows_in, rows_out): C-contiguous (m, n)
+        arrays of the backend `xp` (numpy / cupy), float32 or float64 (mixed: both, one dtype per call: keep an operator
+        copy per dtype), rows_out = K rows_in / M rows_in / the preconditioner (an SPD approximation of K^-1, e.g. one
+        symmetric multigrid V-cycle or block Jacobi; never an inner solve to a tolerance); rows_in may be the runtime's
+        scratch (do not keep it).
         mask: a backend bool (n,) array of the unknowns that take part (None: all), rows are 0 elsewhere and K / M keep
         them 0 (the runtime masks the preconditioner output itself). A callback gets every row of a step at once (up to
         the block size; rows_in and rows_out never overlap) and runs them in ONE launch (a per-row loop of
         single-vector launches is latency-bound). default_max_iterations: the caller's cap when the node sets none
-        (never a linear CG limit: thousands of block iterations)."""
+        (never a linear CG limit: thousands of block iterations).
+
+        complex_rows: K and M (and the preconditioner) are complex Hermitian, the rows of every callback complex64 /
+        complex128 where they are float32 / float64 otherwise, and the vectors complex128; a row holds the vector x
+        itself, rows_out[i] = K rows_in[i]. A real symmetric pencil runs faster without it.
+
+        start_rows: (m, n) numpy or `xp` rows near the wanted eigenvectors (an earlier result: result.vectors.T, not
+        conjugated), m <= block_size(n_wanted, guard_vectors), real or (complex_rows) complex, of any scale; masked
+        here, never written. The missing rows are random, dependent ones are replaced by random ones (module notes).
+        Leave rows random: only those find an eigenvector that the start rows are orthogonal to (another symmetry, a
+        mode that moved below the others), and start rows accurate to the tolerance can end the search before they do. A
+        problem small enough for the dense path ignores start_rows (still checked).
+
+        Exact zero modes: the residual is relative to |lambda| ||M x||, so a wanted pair with lambda = 0 never reaches
+        the tolerance. The caller must mask such modes out, or shift the pencil (K + s M: every lambda plus s)."""
         started = time.perf_counter()
         n_unknowns, n_wanted = int(n_unknowns), int(n_wanted)
         rows = block_size(n_wanted, self.guard_vectors)
         n_free = int(_host(mask.sum())) if mask is not None else n_unknowns
         if n_wanted < 1 or n_wanted >= n_free:
             raise ValueError(f'{self.label()}: {n_wanted} eigenpairs asked of {n_free} free unknowns')
+        if start_rows is not None:
+            start_rows = self._checked_start_rows(start_rows, rows, n_unknowns, xp, complex_rows)
         self.last_block_size = rows
         try:
             if n_free < DENSE_MAX_RATIO * rows:
-                result = self._dense(n_unknowns, n_wanted, stiffness, mass, xp, mask)
+                result = self._dense(n_unknowns, n_wanted, stiffness, mass, xp, mask, complex_rows)
             else:
                 result = _Lobpcg(self, n_unknowns, n_wanted, rows, stiffness, mass, precondition, xp, mask,
-                                 self.resolved_max_iterations(default_max_iterations)).run()
+                                 self.resolved_max_iterations(default_max_iterations), complex_rows, start_rows).run()
         finally:
             self.total_eigen_seconds += time.perf_counter() - started
             self.n_eigen_solves += 1
@@ -196,19 +235,33 @@ class BlockEigenSolver:
             self.last_warning = result.warnings[-1] if result.warnings else 'not converged'
         return result
 
-    def _dense(self, n_unknowns, n_wanted, stiffness, mass, xp, mask):
-        """Small problems: K and M applied to the unit rows of the free unknowns (float64), scipy eigh of the dense
-        free pencil."""
+    def _checked_start_rows(self, start_rows, rows, n_unknowns, xp, complex_rows):
+        """start_rows as an (m, n) array (host rows for numpy; numpy or cupy ones for cupy), refused when they do not
+        fit the block."""
+        if xp is np or not hasattr(start_rows, 'shape'):
+            start_rows = _host(start_rows)
+        if start_rows.ndim != 2 or start_rows.shape[1] != n_unknowns or start_rows.shape[0] > rows:
+            raise ValueError(f'{self.label()}: start_rows must be (m, {n_unknowns}) with m <= {rows} block rows (one '
+                             f'vector per row), got {tuple(start_rows.shape)}')
+        if start_rows.dtype.kind not in ('fc' if complex_rows else 'f'):
+            raise ValueError(f"{self.label()}: start_rows must be {'real or complex' if complex_rows else 'real'} "
+                             f'floating-point rows, got {start_rows.dtype}')
+        return start_rows
+
+    def _dense(self, n_unknowns, n_wanted, stiffness, mass, xp, mask, complex_rows=False):
+        """Small problems: K and M applied to the unit rows of the free unknowns (float64 / complex128), scipy eigh of
+        the dense free pencil."""
         import scipy.linalg
         free = (np.flatnonzero(_host(mask)) if mask is not None else np.arange(n_unknowns)).astype(np.int64)
         n_free = free.size
-        dense_k = np.empty((n_free, n_free))
-        dense_m = np.empty((n_free, n_free))
-        step = max(1, CHUNK_BYTES // (8 * max(n_unknowns, 1)))
+        dtype = np.dtype(np.complex128 if complex_rows else np.float64)
+        dense_k = np.empty((n_free, n_free), dtype=dtype)   # row i = K e_i, a column of K: the transpose of K
+        dense_m = np.empty((n_free, n_free), dtype=dtype)
+        step = max(1, CHUNK_BYTES // (dtype.itemsize * max(n_unknowns, 1)))
         free_device = xp.asarray(free)
         for start in range(0, n_free, step):
             stop = min(start + step, n_free)
-            units = xp.zeros((stop - start, n_unknowns), dtype=np.float64)
+            units = xp.zeros((stop - start, n_unknowns), dtype=dtype)
             units[xp.arange(stop - start), free_device[start:stop]] = 1.0
             products = xp.empty_like(units)
             stiffness(units, products)
@@ -218,9 +271,10 @@ class BlockEigenSolver:
         self.operator_applications += n_free
         self.mass_applications += n_free
         self.n_dense_solves += 1
-        values, vectors = scipy.linalg.eigh(0.5 * (dense_k + dense_k.T), 0.5 * (dense_m + dense_m.T),
+        # K = K^H = conj(dense_k), averaged with K = dense_k^T
+        values, vectors = scipy.linalg.eigh(0.5 * (dense_k.conj() + dense_k.T), 0.5 * (dense_m.conj() + dense_m.T),
                                             subset_by_index=(0, n_wanted - 1))
-        full = np.zeros((n_unknowns, n_wanted))
+        full = np.zeros((n_unknowns, n_wanted), dtype=dtype)
         full[free] = vectors
         return BlockEigenResult(values, full, np.zeros(n_wanted), True, 0, 0, n_free, 0.0, 'dense eigh', [])
 
@@ -236,66 +290,94 @@ class BlockEigenSolver:
                 'eigen_last_residual': self.last_residual}
 
 
-def _rayleigh_ritz(gram_a, gram_b, n_kept, drop):
-    """(lowest n_kept Ritz values, coefficients C (m, n_kept) with C^T B C = I, basis directions kept) of the host
-    Gram pair: diag(B)^-1/2 scaling, B's eigenvalues below drop x the largest dropped."""
-    gram_a = 0.5 * (gram_a + gram_a.T)
-    gram_b = 0.5 * (gram_b + gram_b.T)
+def _rayleigh_ritz(gram_a, gram_b, n_kept, drop, partial=False):
+    """(lowest n_kept Ritz values, coefficients C (m, n_kept) with C^H B C = I, basis directions kept) of the host
+    symmetric / Hermitian Gram pair: diag(B)^-1/2 scaling, B's eigenvalues below drop x the largest dropped. partial:
+    fewer directions than n_kept give fewer pairs, else they raise."""
+    gram_a = 0.5 * (gram_a + gram_a.conj().T)
+    gram_b = 0.5 * (gram_b + gram_b.conj().T)
     diagonal = np.sqrt(np.abs(np.diag(gram_b)))
     scale = np.where(diagonal > 0, 1.0 / np.where(diagonal > 0, diagonal, 1.0), 0.0)
     scaled_a = gram_a * scale[:, None] * scale[None, :]
     scaled_b = gram_b * scale[:, None] * scale[None, :]
     mu, unitary = np.linalg.eigh(scaled_b)
     keep = mu > drop * max(float(mu[-1]), 1e-300)
-    if int(keep.sum()) < n_kept:
+    if int(keep.sum()) < n_kept and not partial:
         raise RuntimeError(f'block_eigen: the Rayleigh-Ritz basis collapsed ({int(keep.sum())} independent directions '
                            f'for {n_kept} vectors): the operator or mass callbacks are not symmetric / definite')
     transform = unitary[:, keep] / np.sqrt(mu[keep])
-    theta, vectors = np.linalg.eigh(transform.T @ scaled_a @ transform)
+    theta, vectors = np.linalg.eigh(transform.conj().T @ scaled_a @ transform)
     return theta[:n_kept], scale[:, None] * (transform @ vectors[:, :n_kept]), int(keep.sum())
 
 
 class _Lobpcg:
     """One lowest() run (module notes); the stores live only inside run()."""
 
-    def __init__(self, owner, n_unknowns, n_wanted, rows, stiffness, mass, precondition, xp, mask, max_iterations):
+    def __init__(self, owner, n_unknowns, n_wanted, rows, stiffness, mass, precondition, xp, mask, max_iterations,
+                 complex_rows=False, start_rows=None):
         self.owner = owner
         self.n, self.k, self.b = n_unknowns, n_wanted, rows
         self.stiffness, self.mass, self.precondition = stiffness, mass, precondition
         self.xp, self.mask = xp, mask
         self.max_iterations = int(max_iterations)
+        self.complex, self.start_rows = bool(complex_rows), start_rows
+        self.single, self.double = (np.dtype(name) for name in (('complex64', 'complex128') if self.complex
+                                                                else ('float32', 'float64')))
         self.tolerance = owner.tolerance
         self.warnings = []
         self.store = None   # S, KS, MS
-        self._buffers = None   # their float64-sized buffers (_allocate)
+        self._buffers = None   # their buffers of the double dtype (_allocate)
+        self._generator = None   # random rows: one stream per run (a second seeding would repeat the first rows)
         self.theta = None   # host Ritz values (b,)
         self.have_p = False
 
     # --- stores ---------------------------------------------------------------------------------------------------
 
     def _allocate(self, dtype):
-        """S, KS, MS as (3 b, n) rows of `dtype` on three float64-sized buffers made once per run: a float32 phase uses
-        their first halves, so the float64 phase allocates no second set (block_bytes)."""
+        """S, KS, MS as (3 b, n) rows of `dtype` on three buffers of the double dtype made once per run: a float32
+        phase uses their first halves, so the float64 phase allocates no second set (block_bytes)."""
         xp = self.xp
         self.dtype = np.dtype(dtype)
+        self.real = np.finfo(self.dtype).dtype   # float32 / float64 of the rows, real or complex
         size = 3 * self.b * self.n
         if self._buffers is None:
-            self._buffers = [xp.empty(size, dtype=np.float64) for _ in range(3)]
+            self._buffers = [xp.empty(size, dtype=self.double) for _ in range(3)]
         self.store = [buffer.view(self.dtype)[:size].reshape(3 * self.b, self.n) for buffer in self._buffers]
-        self.drop = DROP[self.dtype]
+        self.drop = DROP[self.real]
+
+    def _real_view(self, rows):
+        """Whole rows (m, n) as reals: themselves, or (m, 2 n) of a complex block (real, imaginary alternating)."""
+        return rows.view(self.real) if self.complex else rows
 
     def _start(self):
-        """Random start rows (seeded, masked) in S[:b]."""
-        xp, b, n = self.xp, self.b, self.n
+        """Start rows (masked) in S[:b]: the caller's, then random ones."""
+        xp = self.xp
         basis = self.store[0]
+        given = 0 if self.start_rows is None else self.start_rows.shape[0]
+        self._random_rows(given, self.b)
+        tiny = float(np.finfo(np.float64).tiny)
+        for row in range(given):
+            vector = xp.asarray(self.start_rows[row], dtype=self.double)   # may be the caller's memory: not written
+            if self.mask is not None:
+                vector = vector * self.mask
+            # largest entry 1 (a zero row stays 0, a non-finite one turns NaN: _ritz raises)
+            basis[row] = (vector / xp.maximum(xp.max(xp.abs(vector)), tiny)).astype(self.dtype)
+
+    def _random_rows(self, first, stop):
+        """Random (seeded, masked) S rows [first, stop); complex ones have independent real and imaginary parts."""
+        if stop <= first:
+            return
+        xp = self.xp
+        start = self.store[0][first:stop]   # one view as input and output of the mask product: cupy copies an input
+        rows = self._real_view(start)       # that only overlaps the output
+        if self._generator is None:
+            self._generator = np.random.default_rng(START_SEED) if xp is np else xp.random.RandomState(START_SEED)
         if xp is np:
-            np.random.default_rng(START_SEED).standard_normal(dtype=self.dtype, out=basis[:b])
+            self._generator.standard_normal(dtype=self.real, out=rows)
         else:   # row by row: no second (b, n) block
-            generator = xp.random.RandomState(START_SEED)
-            for row in range(b):
-                basis[row] = generator.standard_normal(n, dtype=self.dtype)
+            for row in range(rows.shape[0]):
+                rows[row] = self._generator.standard_normal(rows.shape[1], dtype=self.real)
         if self.mask is not None:
-            start = basis[:b]   # one view as input and output: cupy copies an input that only overlaps the output
             xp.multiply(start, self.mask, out=start)
 
     def _apply(self, first, stop):
@@ -306,23 +388,38 @@ class _Lobpcg:
         self.owner.operator_applications += stop - first
         self.owner.mass_applications += stop - first
 
+    def _conjugate_products(self, left, rights):
+        """conj(left) right^T (len(rights), rows of left, rows of a right) of complex rows, by column chunks: only a
+        chunk is conjugated (the rights have equal shapes)."""
+        xp = self.xp
+        products = xp.zeros((len(rights), left.shape[0], rights[0].shape[0]), dtype=self.dtype)
+        for start, stop in _chunks(self.n, left.shape[0] + rights[0].shape[0], self.dtype.itemsize):
+            conjugate = xp.conj(left[:, start:stop])
+            for product, right in zip(products, rights):   # product: a view, added to in place
+                product += conjugate @ right[:, start:stop].T
+        return products
+
     def _gram_pair(self, m):
-        """Host (A, B) = (S KS^T, S MS^T) of the first m rows, one read."""
+        """Host (A, B) = (S KS^T, S MS^T), complex (S^* KS^T, S^* MS^T), of the first m rows, one read."""
         basis, stiff, massed = self.store
-        pair = self.xp.empty((2, m, m), dtype=self.dtype)
-        pair[0] = basis[:m] @ stiff[:m].T
-        pair[1] = basis[:m] @ massed[:m].T
-        pair = _host(pair).astype(np.float64)
+        if self.complex:
+            pair = self._conjugate_products(basis[:m], (stiff[:m], massed[:m]))
+        else:
+            pair = self.xp.empty((2, m, m), dtype=self.dtype)
+            pair[0] = basis[:m] @ stiff[:m].T
+            pair[1] = basis[:m] @ massed[:m].T
+        pair = _host(pair).astype(self.double)
         return pair[0], pair[1]
 
     def _rotate(self, coefficients, m):
         """X = C^T S[:m] into rows [0, b) and, with W / P rows, P = C_(b:)^T S[b:m] into rows [2 b, 3 b), for S, KS,
-        MS by column chunks (each chunk read before it is written)."""
+        MS by column chunks (each chunk read before it is written). C is never conjugated (module notes); the X rows
+        that a partial C (fewer than b columns) does not give become 0."""
         xp, b = self.xp, self.b
         with_p = m > b
         rows_out = 2 * b if with_p else b
-        stacked = np.zeros((rows_out, m))
-        stacked[:b] = coefficients.T
+        stacked = np.zeros((rows_out, m), dtype=self.double)
+        stacked[:coefficients.shape[1]] = coefficients.T
         if with_p:
             stacked[b:, b:] = coefficients[b:].T
         stacked = xp.asarray(stacked, dtype=self.dtype)
@@ -339,14 +436,15 @@ class _Lobpcg:
         xp, b = self.xp, self.b
         basis, stiff, massed = self.store
         residual = stiff[b:2 * b]
-        theta = xp.asarray(self.theta, dtype=self.dtype)[:, None]
+        theta = xp.asarray(self.theta, dtype=self.real)[:, None]
         xp.multiply(massed[:b], theta, out=residual)
         xp.subtract(stiff[:b], residual, out=residual)
         sums = xp.zeros((2, b), dtype=np.float64)
-        for start, stop in _chunks(self.n, 2 * b, self.dtype.itemsize):
+        residual, mass_rows = self._real_view(residual), self._real_view(massed[:b])
+        for start, stop in _chunks(residual.shape[1], 2 * b, self.real.itemsize):
             part = residual[:, start:stop]
             sums[0] += xp.einsum('ij,ij->i', part, part)
-            part = massed[:b, start:stop]
+            part = mass_rows[:, start:stop]
             sums[1] += xp.einsum('ij,ij->i', part, part)
         sums = np.sqrt(np.maximum(_host(sums), 0.0))
         return sums[0], sums[1]
@@ -365,7 +463,8 @@ class _Lobpcg:
         work = basis[b:b + n_active]
         if self.mask is not None:
             xp.multiply(work, self.mask, out=work)
-        projection = massed[:b] @ work.T   # X^T M W (b, n_active): X is M-orthonormal
+        # X^T M W (complex X^H M W) (b, n_active): X is M-orthonormal
+        projection = (self._conjugate_products(massed[:b], (work,))[0] if self.complex else massed[:b] @ work.T)
         projection_rows = xp.ascontiguousarray(projection.T)
         for start, stop in _chunks(self.n, n_active + b, self.dtype.itemsize):
             work[:, start:stop] -= projection_rows @ basis[:b, start:stop]
@@ -382,12 +481,16 @@ class _Lobpcg:
 
     # --- phases ---------------------------------------------------------------------------------------------------
 
-    def _ritz(self, m):
-        """Rayleigh-Ritz on S[:m] and the rotation into X (and P)."""
+    def _ritz(self, m, partial=False):
+        """Rayleigh-Ritz on S[:m] and the rotation into X (and P); the independent basis directions found. partial (the
+        first one from the caller's start rows): fewer than b directions leave the last X rows 0."""
         gram_a, gram_b = self._gram_pair(m)
-        theta, coefficients, _ = _rayleigh_ritz(gram_a, gram_b, self.b, self.drop)
+        if partial and not (np.isfinite(gram_a).all() and np.isfinite(gram_b).all()):
+            raise ValueError(f'{self.owner.label()}: start_rows (or their K / M products) hold non-finite values')
+        theta, coefficients, n_found = _rayleigh_ritz(gram_a, gram_b, self.b, self.drop, partial)
         self.theta = theta
         self._rotate(coefficients, m)
+        return n_found
 
     def _phase(self, tolerance, iteration_limit, single, first_iteration=0):
         """LOBPCG iterations on the current stores to `tolerance` (wanted rows); (iterations, relative residuals,
@@ -397,8 +500,9 @@ class _Lobpcg:
         log = active_log()
         if log is not None:
             physics, role = self.owner.iteration_owner or (self.owner.label(), 'eigen')
+            modes = 'modes' if self.complex else 'vibration modes'   # complex pencils: Bloch waves of any physics
             stream = IterationStream(f'{physics}/{role}', physics,
-                                     'finding the lowest vibration modes (eigenvalue problem K x = lambda M x)',
+                                     f'finding the lowest {modes} (eigenvalue problem K x = lambda M x)',
                                      'LOBPCG block eigensolver', 'worst relative residual of the wanted modes '
                                      '|K x - lambda M x| / (|lambda| |M x|)', tolerance=self.tolerance,
                                      nested=True)
@@ -426,18 +530,23 @@ class _Lobpcg:
             self._ritz(m)
             iterations += 1
 
-    def _initial(self):
-        """KX, MX of S[:b] and the first Rayleigh-Ritz (X M-orthonormal)."""
+    def _initial(self, replace_dependent=False):
+        """KX, MX of S[:b] and the first Rayleigh-Ritz (X M-orthonormal). replace_dependent (start rows of the caller):
+        random rows for the directions that it drops, then a second Rayleigh-Ritz."""
         self.have_p = False
         self._apply(0, self.b)
-        self._ritz(self.b)
+        n_found = self._ritz(self.b, partial=replace_dependent)
+        if n_found < self.b:
+            self._random_rows(n_found, self.b)
+            self._apply(n_found, self.b)
+            self._ritz(self.b)
 
     def _to_double(self):
         """Float32 stores -> float64 on the same buffers (X copied out and cast back, products re-applied in float64;
         P dropped)."""
         single_x = self.store[0][:self.b].copy()
         self.store = None
-        self._allocate(np.float64)
+        self._allocate(self.double)
         self.store[0][:self.b] = single_x
         del single_x
         self._initial()
@@ -446,9 +555,9 @@ class _Lobpcg:
         owner = self.owner
         applications_before = owner.operator_applications
         mixed = owner.precision == 'mixed'
-        self._allocate(np.float32 if mixed else np.float64)
+        self._allocate(self.single if mixed else self.double)
         self._start()
-        self._initial()
+        self._initial(replace_dependent=self.start_rows is not None)
         single_iterations = double_iterations = 0
         limit = self.max_iterations
         converged = stalled = False
@@ -470,23 +579,25 @@ class _Lobpcg:
                            'preconditioner)')
             self.warnings.append(f'{owner.label()}: block eigensolver stopped with relative residual '
                                  f'{float(np.max(relative)):.2e} above the tolerance {self.tolerance:.1e}: {reason}')
-        vectors = _host(self.store[0][:self.k]).astype(np.float64, copy=False).T
+        vectors = _host(self.store[0][:self.k]).astype(self.double, copy=False).T
         eigenvalues = np.asarray(self.theta[:self.k], dtype=np.float64)
         self.store = self._buffers = None
-        method = f"LOBPCG ({'float32 + float64' if mixed else 'float64'}, block {self.b})"
+        method = f"LOBPCG ({f'{self.single} + {self.double}' if mixed else self.double}, block {self.b})"
         return BlockEigenResult(eigenvalues, vectors, np.asarray(relative, dtype=np.float64), converged,
                                 single_iterations, double_iterations,
                                 owner.operator_applications - applications_before, 0.0, method,
                                 self.warnings)
 
 
-def time_estimate(values, work):
+def time_estimate(values, work, complex_rows=None):
     """Run-time recipe of a block_eigen role (core.time_estimate.SolverWork; solves = eigen solves of work.eigenpairs
     each): per iteration and active row one product_ops (the caller's K and M products) + preconditioner_ops, the block
     elementwise passes, the dense block products (DenseFlops; mixed: MIXED_SINGLE_FRACTION of the iterations float32)
     and two host reads (no seconds counter: eigen_seconds spans both phases). Iterations:
-    MULTIGRID_ITERATIONS_PER_DECADE x decades of the tolerance with a caller-built multigrid (work.setup_ops), else sqrt(kappa) ln(2 / tol) / 2 of work.jacobi_condition, else
-    pcg.CG_ITERATIONS_PER_AXIS_CELL x the longest axis (a guess, never fitted)."""
+    MULTIGRID_ITERATIONS_PER_DECADE x decades of the tolerance with a caller-built multigrid (work.setup_ops), else
+    sqrt(kappa) ln(2 / tol) / 2 of work.jacobi_condition, else pcg.CG_ITERATIONS_PER_AXIS_CELL x the longest axis (a
+    guess, never fitted). complex_rows (None: work.complex, i.e. value_bytes 16): twice the bytes per value, 8 instead
+    of 2 real flops per multiply-add of the dense products; the caller's ops are the complex ones already."""
     from ..core import time_estimate as te
     from .pcg import CG_ITERATIONS_PER_AXIS_CELL
     n = float(work.unknowns)
@@ -499,16 +610,20 @@ def time_estimate(values, work):
         iterations = 0.5 * math.sqrt(work.jacobi_condition) * math.log(2.0 / tolerance)
     else:
         iterations = CG_ITERATIONS_PER_AXIS_CELL * max(int(work.longest_axis), 1)
+    complex_rows = work.complex if complex_rows is None else bool(complex_rows)
     m = 3.0 * rows
     # Gram pair 2 x 2 m^2, rotations 3 stores x 2 (2 b) m, projection 2 b^2 x 2, block passes ~ 6 b n values
-    flops = (4.0 * m * m + 12.0 * rows * m + 4.0 * rows * rows) * n
+    flops = (4.0 * m * m + 12.0 * rows * m + 4.0 * rows * rows) * n * (4.0 if complex_rows else 1.0)
+    # complex: conj(S) of the Gram pair and conj(MX) of the projection, read and written once more
+    conjugates = (m + rows) if complex_rows else 0.0
 
     def per_iteration(single):
-        item = 4 if single else 8
+        item = (4 if single else 8) * (2 if complex_rows else 1)
         # the caller's ops once per row; an entry is an op or a (multiplicity, op) pair (a V-cycle's level products)
         return (tuple((rows * entry[0], entry[1]) if isinstance(entry, tuple) else (float(rows), entry)
                       for entry in work.product_ops + work.preconditioner_ops)
-                + (te.Elementwise(6.0 * rows * item * n, 3.0 * rows * item * n, launches=4 * rows),
+                + (te.Elementwise((6.0 * rows + conjugates) * item * n, (3.0 * rows + conjugates) * item * n,
+                                  launches=4 * rows),
                    te.DenseFlops(flops, host=work.backend == 'cpu', single=single), te.Sync(2)))
     single_share = MIXED_SINGLE_FRACTION if mixed else 0.0
     phases = [(label, share, single) for label, share, single in

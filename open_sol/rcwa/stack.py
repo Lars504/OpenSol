@@ -156,8 +156,11 @@ class Stack:
         """Diffraction of a plane wave from the superstrate for every wavelength [m] x angle pair (theta_deg, phi_deg
         broadcast together; theta in [0, 90) from the normal, phi from x); both s and p inputs. harmonics: a count
         (`fourier.make_harmonics`: circular or rectangular truncation) or the maximum orders (M,) / (Mx, My);
-        factorization 'li' (default) or 'laurent'. model_check (core.model_check; ModelCheck('warning') overrides)
-        decides on gain media and on a superstrate absorbing more than SMALL_SUPERSTRATE_LOSS."""
+        factorization 'li' (default; exact for walls along x and y), 'normal' (the inverse rule along the normal of
+        every wall: for circles, polygons, rotated rectangles; 1D: the same as 'li') or 'laurent' (for comparison): all
+        converge to the same result, at different rates (`fourier`). model_check (core.model_check;
+        ModelCheck('warning') overrides) decides on gain media and on a superstrate absorbing more than
+        SMALL_SUPERSTRATE_LOSS."""
         wavelengths = _wavelengths(wavelengths)
         theta, phi = _angles(theta_deg, phi_deg)
         harm = fourier.make_harmonics(self.dimensions, self.periods, harmonics, truncation)
@@ -204,8 +207,8 @@ class Stack:
         """E [V/m] and H [A/m] of a unit incident field (Jones `polarization`: 's', 'p' or (a_s, a_p)) at points x, y,
         z [m] (broadcast together): {'Ex', 'Ey', 'Ez', 'Hx', 'Hy', 'Hz'} complex arrays of the broadcast shape
         (package convention). The superstrate holds incident + reflected waves; a point on an interface belongs to
-        the medium below it. Cost: one Fourier sum per point and harmonic (x-z cuts group points by z). model_check:
-        `solve`."""
+        the medium below it. Cost: one Fourier sum per point and harmonic (x-z cuts group points by z).
+        factorization ('li', 'normal', 'laurent') and model_check: `solve`."""
         solution = self.point_solution(wavelength, theta_deg, phi_deg, harmonics, truncation, factorization,
                                        model_check)
         x, y, z = np.broadcast_arrays(*(np.asarray(value, dtype=np.float64) for value in (x, y, z)))
@@ -289,7 +292,8 @@ class Stack:
             if np.all(raster == raster.flat[0]):
                 layers[id(layer)] = ('uniform', complex(raster.flat[0]))
             else:
-                layers[id(layer)] = ('patterned', fourier.convolution(raster, harm, factorization))
+                layers[id(layer)] = ('patterned', fourier.convolution(raster, harm, factorization,
+                                                                            self.periods))
         return _Media(eps_superstrate=eps_sup, eps_substrate=eps_sub, layers=layers)
 
 

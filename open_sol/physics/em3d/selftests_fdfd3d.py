@@ -2,8 +2,9 @@
 the discrete PEC box spectrum and its mirror sectors, CPU), the eigenfrequency model runs (dielectric and lossy PEC
 boxes, the Bloch empty lattice, parity sectors, a k_z-swept Bragg stack cell), the FDTD ring-down of the same grid and
 the host factor ordering on an eighth Mie sphere grid; templates pec_box_eigenmodes_3d and
-nanobeam_mirror_cell_bands_3d. Model runs use the gpu backend with the cuDSS mixed-precision factor (_eigen_solvers);
-only em3d_fdfd_eigen_pec_box also runs on the cpu (host SuperLU)."""
+nanobeam_mirror_cell_bands_3d; the band sweep of em.bloch_bands on script physics (CPU). Model runs use the gpu backend
+with the cuDSS mixed-precision factor (_eigen_solvers); only em3d_fdfd_eigen_pec_box also runs on the cpu (host
+SuperLU)."""
 import cmath
 import math
 
@@ -300,11 +301,12 @@ _LATTICE_RUNS = {'k_quarter': 0.25, 'k_edge': 0.5}   # bloch_kx in units of 2 pi
 _LATTICE_RESONANCES = 6
 
 
-def _lattice_omegas(k_fraction, cell):
-    """Complex omegas (2 per plane wave) of the vacuum Yee lattice at Bloch k_x = k_fraction 2 pi / L."""
+def _lattice_omegas(k_fraction, cell, transverse=(0.0, 0.0)):
+    """Complex omegas (2 per plane wave) of the vacuum Yee lattice at Bloch k = (k_fraction, *transverse) 2 pi / L."""
     orders = np.arange(_LATTICE_CELLS) - _LATTICE_CELLS // 2 + 1
     g = 2.0 * math.pi / (_LATTICE_CELLS * cell)
-    parts = [(2.0 / cell * np.sin(0.5 * (shift + orders * g) * cell)) ** 2 for shift in (k_fraction * g, 0.0, 0.0)]
+    parts = [(2.0 / cell * np.sin(0.5 * (shift + orders * g) * cell)) ** 2
+             for shift in (k_fraction * g, transverse[0] * g, transverse[1] * g)]
     squares = (parts[0][:, None, None] + parts[1][None, :, None] + parts[2][None, None, :]).ravel()
     return [complex(C0 * math.sqrt(value)) for value in np.repeat(squares[squares > 0.0], 2)]
 
@@ -714,6 +716,61 @@ NANOBEAM_CELL_TEMPLATE = (NANOBEAM_CELL_KEY, NANOBEAM_CELL_LABEL, NANOBEAM_CELL_
                           'band gap that makes the mirror.')
 
 
+# em3d_fdfd_bloch_band_sweep: vacuum cell (_LATTICE_CELLS^3), 6 Bloch vectors on a line off the axes; the 4 modes
+# nearest 0.6 x 2 pi c0 / L are the lowest two plane waves all along, and nearer to it than omega = 0
+_SWEEP_KX = (0.2, 0.24, 0.28, 0.32, 0.36, 0.4)   # 2 pi / L
+_SWEEP_KY = 0.1
+_SWEEP_BANDS = 4
+
+
+def _check_band_sweep(_results):
+    """The matrix of the Bloch pencil at a k vs the system assembled there (graded, mirror plane, PEC block), and the
+    sweep over the vacuum lattice vs its discrete closed form."""
+    from ..em.bloch_bands import bloch_band_sweep
+    from .fdfd3d import FDFDPhysics3D
+    from .selftests_tensor3d import _domain, _filled
+    checks = {}
+    rng = np.random.default_rng(5)
+    widths = tuple(_CELL * (0.6 + 0.8 * rng.random(count)) for count in (6, 5, 4))
+    shape = tuple(cells.size for cells in widths)
+    tensors = np.zeros((*shape, 3, 3))
+    for axis in range(3):
+        tensors[..., axis, axis] = 1.0 + 3.0 * rng.random(shape)
+    pec = np.zeros(shape, dtype=bool)
+    pec[3, 1:3, 1:3] = True
+    faces = {'x_lo': 'antisymmetric', 'x_hi': 'pec', 'y_lo': 'periodic', 'y_hi': 'periodic', 'z_lo': 'periodic',
+             'z_hi': 'periodic'}
+    wave_vectors = np.array([[0.0, 0.0, 0.0], [0.0, 3e6, -7e6], [0.0, -9e6, 4e6]])   # rad/m
+    physics = []
+    for wave_vector in wave_vectors:
+        physics.append(FDFDPhysics3D(_domain(widths, faces, tensors, bloch_k=tuple(wave_vector), shear=False),
+                                     wavelength=5e-7))
+        physics[-1].add_pec(tuple(slice(0, count) for count in shape), pec)
+    pencil = physics[1].bloch_pencil()
+    for index, assembled in enumerate(physics):
+        operator = assembled._refresh_system().operator
+        checks[f'operator_{index}'] = (float(abs(pencil.at(wave_vectors[index]) - operator).max())
+                                       / float(abs(operator).max()), _IDENTITY_TOLERANCE)
+    checks['lossless_not_hermitian'] = (float(not pencil.hermitian), 0.0)
+
+    cells = (np.full(_LATTICE_CELLS, _CELL),) * 3
+    lattice = FDFDPhysics3D(_domain(cells, {face: 'periodic' for face in faces},
+                                    _filled((_LATTICE_CELLS,) * 3, np.eye(3)), shear=False),
+                            wavelength=_LATTICE_PERIOD / 0.6)
+    path = 2.0 * math.pi / _LATTICE_PERIOD * np.array([(kx, _SWEEP_KY, 0.0) for kx in _SWEEP_KX])
+    sweep = bloch_band_sweep(lattice, path, _SWEEP_BANDS)
+    deviations = []
+    for kx, omegas in zip(_SWEEP_KX, sweep.omega):
+        expected = sorted((omega.real for omega in _lattice_omegas(kx, float(np.float32(_CELL)), (_SWEEP_KY, 0.0))),
+                          key=lambda omega: abs(omega ** 2 - lattice.omega ** 2))[:_SWEEP_BANDS]
+        deviations.append(np.max(np.abs(omegas / np.sort(expected) - 1.0)))
+    checks['lattice_omega'] = (float(np.max(deviations)), _RUN_TOLERANCE)
+    checks['lattice_not_converged'] = (float(np.count_nonzero(~sweep.converged)), 0.0)
+    checks['lattice_full_solves'] = (float(sweep.n_exact), len(_SWEEP_KX) - 1.0)
+    return failed_count_result(checks, {'full_solves': sweep.n_exact, 'basis_size': sweep.basis_size,
+                                        'warnings': sweep.warnings})
+
+
 FDFD_3D_CASES = (
     SelfTestCase(
         name='em3d_fdfd_operator_identities',
@@ -775,6 +832,18 @@ FDFD_3D_CASES = (
                     'number of failed sub-checks, tolerance 0.',
         specs=lambda: {run: _lattice_spec(k_fraction) for run, k_fraction in _LATTICE_RUNS.items()},
         check=_check_lattice),
+    SelfTestCase(
+        name='em3d_fdfd_bloch_band_sweep',
+        label='EM 3D FDFD bands from a few full solves (Bloch band sweep)',
+        description='CPU, script physics (em.bloch_bands): on a 6 x 5 x 4 grid of random widths and random diagonal '
+                    'eps with an antisymmetric x_lo plane, a PEC block and periodic y / z faces, the matrix of the '
+                    'Bloch pencil assembled at one k equals the system assembled at that k, at k = 0 and at a third k '
+                    f'to round-off ({_IDENTITY_TOLERANCE:g}) and is found Hermitian; the sweep over {len(_SWEEP_KX)} '
+                    f'Bloch vectors of a vacuum cell of {_LATTICE_CELLS}^3 cells gives the {_SWEEP_BANDS} discrete '
+                    f'plane-wave modes nearest the target within {_RUN_TOLERANCE:g} from fewer full solves than Bloch '
+                    'vectors. error = number of failed sub-checks, tolerance 0.',
+        specs=dict,
+        check=_check_band_sweep),
     SelfTestCase(
         name='em3d_fdfd_mirror_sectors',
         label='EM 3D FDFD eigenfrequency: parity sectors of a mirrored box',

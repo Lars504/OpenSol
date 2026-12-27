@@ -1,20 +1,22 @@
 """Subpixel smoothing geometry, computed once at build: supersampled rasters of the material regions, one x
 strip at a time, give every E_z cell / E_x (hi-y) face / E_y (hi-x) face whose averaging volume two materials share
 its fill fraction, normal and two representative cells (core.interface_geometry); 3D (em_fdtd_3d): that in-plane
-geometry per run of equal cross-sections plus sampled horizontal interfaces; plus the CPU memory estimates. Backend
-neutral: arrays on the module of the build's coarse index / the Domain (cupy on 'gpu', numpy on 'cpu')."""
+geometry per run of equal cross-sections plus sampled horizontal interfaces, on request also the interface cells with
+their full normal (sampled in all three directions); plus the CPU memory estimates. Backend neutral: arrays on the
+module of the build's coarse index / the Domain (cupy on 'gpu', numpy on 'cpu')."""
 import math
 from types import SimpleNamespace
 
 import numpy as np
 
 from ..core.backend import array_module_of, to_host
-from ..core.interface_geometry import (BYTES_PER_LOCATION, BYTES_PER_LOCATION_3D, InterfaceGeometry,
-                                       InterfaceGeometry3D, InterfaceSet, InterfaceSet3D)
+from ..core.interface_geometry import (BYTES_PER_INTERFACE_CELL_3D, BYTES_PER_LOCATION, BYTES_PER_LOCATION_3D,
+                                       InterfaceCells3D, InterfaceGeometry, InterfaceGeometry3D, InterfaceSet,
+                                       InterfaceSet3D)
 from ..core.memory_estimate import FLOAT32_BYTES, MemoryEstimate
-from .geometry import (GEOMETRY_KINDS, cross_section_key, cross_section_runs, domain_object_boxes,
-                       domain_object_rasterizer, paint_material_index, z_extent)
-from .schema import subpixel_smoothing_physics
+from .geometry import (GEOMETRY_KINDS, _mapped_section_mask, bounding_box, cross_section_key, cross_section_runs,
+                       domain_object_boxes, domain_object_rasterizer, paint_material_index, z_extent)
+from .schema import interface_cells_physics, subpixel_smoothing_physics
 
 # Two rasters per build, (samples per cell along x, along y): fine along one axis, midpoint columns along the other, so
 # an edge whose normal lies near the fine axis is located to 1 / (2 x fine) of a cell (a square s x s raster leaves
@@ -47,12 +49,15 @@ _NEAR_SLOTS = {kind: np.array([(di + 1) * 4 + dj + 1 for (di, dj), _ in offsets]
                for kind, offsets in _CANDIDATES.items()}
 
 
-def interface_geometry(ctx):
+def interface_geometry(ctx, cells=False):
     """InterfaceGeometry of a 2D BuildContext after its static materials (the materials' expanded selections painted
-    supersampled (fill, normal) and at the build's cell centres (representative cells)); InterfaceGeometry3D in 3D."""
+    supersampled (fill, normal) and at the build's cell centres (representative cells)); InterfaceGeometry3D in 3D,
+    cells=True with its interface cells (InterfaceCells3D, full normals)."""
     expanded = [ctx.selection(material.selection, 'domain').entities for material in ctx.spec.materials]
     if getattr(ctx.domain, 'dimensions', 2) == 3:
-        return build_interface_geometry_3d(ctx.domain, ctx.resolved_geometry, expanded)
+        return build_interface_geometry_3d(ctx.domain, ctx.resolved_geometry, expanded, cells=cells)
+    if cells:
+        raise ValueError('interface_geometry(cells=True): interface cells with a full normal exist in 3D only')
     grid = ctx.domain.grid
     coarse_index = paint_material_index(expanded, ctx.object_window_mask, (grid.nx, grid.ny), ctx.domain.xp)
     return build_interface_geometry(ctx.domain, ctx.resolved_geometry, expanded, coarse_index)
@@ -439,18 +444,23 @@ def _periodic(config, axis) -> bool:
     return config is not None and bool(config.periodic(axis))
 
 
-def build_interface_geometry_3d(domain, shapes, expanded_selections, rasters=RASTERS, z_samples=Z_SAMPLES):
+def build_interface_geometry_3d(domain, shapes, expanded_selections, rasters=RASTERS, z_samples=Z_SAMPLES,
+                                cells=False):
     """InterfaceGeometry3D of a Domain3D (approximation in the section header, arrays on domain.xp): per run of z cells
     with one cross-section (cross_section_runs at the clamped build centres) the 2D geometry lifted to its layers (E_x /
     E_y faces with the other in-plane normal component, E_z faces the cells' area mean); per run boundary the E_z faces
     whose two cells differ (not in-plane mixed) get the sampled z fill with n_z = 1, and E_x / E_y faces of the two
-    boundary layers whose two columns hold the same material pair a tangential z fill."""
+    boundary layers whose two columns hold the same material pair a tangential z fill. cells=True adds the interface
+    cells (_interface_cells_3d; the faces stay the same); without it they cost nothing."""
     xp = domain.xp
     nx, ny, nz = domain.grid.shape
     x_centres, y_centres, z_centres = domain.host_centres()
     names = sorted({name for entities in expanded_selections if entities is not None for name in entities
                     if name in shapes and GEOMETRY_KINDS[shapes[name].kind].entity_kind == 'domain'})
     candidates = {kind: [] for kind in _KINDS_3D}
+    if cells and domain.coordinates.polar:
+        raise ValueError('interface cells need a Cartesian 3D domain: on a cylindrical sector the y widths are angles')
+    interface_cells = _merged_cells(xp, []) if cells else None
     if names:
         # painted: the last few images by (box, cross-section key) (plain stacks repeat 2); box_reuse: rasterizer reuse
         # of the current box only
@@ -498,10 +508,14 @@ def build_interface_geometry_3d(domain, shapes, expanded_selections, rasters=RAS
         for lower, upper in pairs:
             _boundary_candidates(xp, domain, coarse_at, (runs[lower], runs[upper]), (run_data[lower], run_data[upper]),
                                  z_samples, candidates)
+        if cells:
+            run_of_layer = np.repeat(np.arange(len(runs)), [k_stop - k_start for k_start, k_stop in runs])
+            interface_cells = _interface_cells_3d(domain, shapes, expanded_selections, names,
+                                                  lambda k: run_data[run_of_layer[k]][0], _supersampling(rasters))
     return InterfaceGeometry3D(**{kind: _merge(xp, [part for part in candidates[kind] if part is not None],
                                                _SET_FIELDS_3D, InterfaceSet3D)
                                   for kind in _KINDS_3D},
-                               supersampling=_supersampling(rasters), z_samples=int(z_samples))
+                               supersampling=_supersampling(rasters), z_samples=int(z_samples), cells=interface_cells)
 
 
 def _lifted(xp, part, location_layers, cell_layers, nz, complement, score):
@@ -620,6 +634,281 @@ def _boundary_candidates(xp, domain, coarse_at, runs, data, z_samples, candidate
                                      'score': xp.full(flat.size, _SCORES['z_tangential'], dtype=xp.float32)})
 
 
+# ---- 3D interface cells (on request): fill of the cell's own volume and full unit normal ----
+# Unlike the faces above (interfaces vertical within a layer) the cells are sampled in all three directions, in the
+# cell's own units u_i = (r_i - centre_i) / w_i (w = its widths): an interface n . (r - centre) = c reads
+# sum_i (n_i w_i) u_i = c, so its normal there is m ~ n_i w_i and n_i ~ m_i / w_i, on any aspect ratio and grading.
+# - m: first moment of all that is not material a over the unit ball |u| < 1 with the weight 1 - |u|^2 (that of a with
+#   the other sign). Isotropic weight: the moment of a half space points along m exactly. The cell's corners lie at
+#   |u| = 0.87, so every plane through the cell cuts the ball. The sample lattice is symmetric about the centre:
+#   axis-parallel interfaces come out exact, for any grading.
+# - The moment vanishes for a layer centred on the cell (a film thinner than the cell) and is small for a plane that
+#   only grazes a corner. There m is an eigenvector of the second moment of all that is not a: a set of planes across
+#   one direction makes it axially symmetric about m. With a around the centre the rest lies out along m -> the largest
+#   eigenvalue; with the rest around the centre (it is the layer) -> the smallest. A centred inclusion without any
+#   direction (a small sphere) gets an arbitrary unit vector.
+# - Lattices: a coarse one (4^3 per cell) finds the axis nearest m, then the 64 x 4 x 4 lattice fine along that axis
+#   locates the interface to 1 / 128 of the cell along it, as the rasters of the faces.
+# Beyond the window (PML and mirror ghost cells) the materials repeat the nearest window centre, as in _FineAxis.
+CELL_CHUNK_SAMPLES = 1 << 22     # lattice samples evaluated at once (512 cells of the fine lattices)
+_CELL_BYTES_PER_SAMPLE = 12      # their temporaries: int16 values, bool / float32 of the moments, float64 point tests
+_FLAT_MOMENT = 0.01              # |moment| below this x the ball's |u| moment: second moment (a plane at |u| > 0.81)
+# Nodes of the search for mixed cells, in cell widths from the centre: the middle five span the cell with both ends, so
+# that no plane through it is missed. Scaled in by half a fine sample: an interface on a cell edge mixes no cell.
+_NODES = np.linspace(-1.0, 1.0, 9)
+_OWN_NODES = slice(2, 7)
+
+
+def _merged_cells(xp, parts) -> InterfaceCells3D:
+    """InterfaceCells3D of _CellSampler.layer parts (each cell in one part only), sorted by location."""
+    if not parts:
+        return InterfaceCells3D(*(xp.zeros(0, dtype=xp.int64) for _ in range(3)), xp.zeros(0, dtype=xp.float32),
+                                xp.zeros((0, 3), dtype=xp.float32))
+    joined = {name: xp.concatenate([part[name] for part in parts]) for name in parts[0]}
+    order = xp.argsort(joined['location'])
+    return InterfaceCells3D(**{name: xp.ascontiguousarray(array[order]) for name, array in joined.items()})
+
+
+def _interface_cells_3d(domain, shapes, expanded_selections, names, layer_image, samples) -> InterfaceCells3D:
+    """InterfaceCells3D of a Domain3D: names = the painted domain objects, layer_image(k) = the coarse int16 (nx, ny)
+    material index of layer k, samples = (fine, coarse) per cell. Layers whose cross-section keeps over the reach of
+    their normals share one evaluation per distinct cross-section."""
+    sampler = _CellSampler(domain, shapes, expanded_selections, names, layer_image, samples)
+    parts, uniform_layers = [], {}
+    for k, heights in enumerate(sampler.nodes[2].tolist()):
+        keys = {sampler.section_key(z, names) for z in heights}
+        if len(keys) == 1:
+            uniform_layers.setdefault(keys.pop(), []).append(k)
+        else:
+            parts += sampler.layer(k, [k], (0, -1, 1))
+    for layers in uniform_layers.values():   # representative cells within the layer: they move with it
+        parts += sampler.layer(layers[0], layers, (0,))
+    return _merged_cells(domain.xp, parts)
+
+
+class _SampleAxis:
+    """Host cell centres and widths of one axis of a Domain3D and the material coordinate of any position."""
+
+    def __init__(self, domain, axis):
+        self.edges, self.centres = domain.cell_edges()[axis], domain.cell_centers()[axis]
+        self.widths = np.diff(self.edges)
+        self.window = domain.physical_window()[axis]
+        self.periodic = _periodic(domain.boundary_config, 'xyz'[axis])
+
+    def points(self, offsets):
+        """float64 (cells, offsets) coordinates [m] of the points centre + offset x width of every cell: wrapped on a
+        periodic axis, the nearest window centre outside the window."""
+        points = self.centres[:, None] + self.widths[:, None] * offsets[None, :]
+        low, high = self.edges[0], self.edges[-1]
+        if self.periodic:
+            points = low + np.mod(points - low, high - low)
+        start, stop = self.window.start, self.window.stop
+        points = np.where(points < self.edges[start], self.centres[start], points)
+        return np.where(points > self.edges[stop], self.centres[stop - 1], points)
+
+
+class _CellLattice:
+    """(sx, sy, sz) even samples per cell over u in (-1, 1)^3 (twice as many per axis), ordered (z, x, y): the sample
+    coordinates of every cell per axis (x, y on the run backend, z host), the samples of the cell itself, and the moment
+    weights: first (samples, 3) and second (samples, 7: xx, yy, zz, xy, xz, yz, 1), scale = the |u| moment and
+    mean_square = the mean |u|^2 of the whole ball."""
+
+    def __init__(self, xp, axes, samples):
+        offsets = [(np.arange(2 * count) + 0.5) / count - 1.0 for count in samples]
+        self.x, self.y = (xp.asarray(axis.points(offset)) for axis, offset in zip(axes[:2], offsets[:2]))
+        self.z = axes[2].points(offsets[2])
+        self.shape = tuple(2 * samples[axis] for axis in (2, 0, 1))
+        self.size = int(np.prod(self.shape))
+        self.own = tuple(slice(samples[axis] // 2, 3 * samples[axis] // 2) for axis in (2, 0, 1))
+        u_z, u_x, u_y = np.meshgrid(offsets[2], offsets[0], offsets[1], indexing='ij')
+        square = u_x ** 2 + u_y ** 2 + u_z ** 2
+        weight = np.maximum(1.0 - square, 0.0)
+        self.scale = float((weight * np.sqrt(square)).sum())
+        self.mean_square = float((weight * square).sum() / weight.sum())
+
+        def weighted(factors):
+            return xp.asarray(np.stack([(weight * factor).ravel() for factor in factors], axis=1).astype(np.float32))
+        self.first = weighted((u_x, u_y, u_z))
+        self.second = weighted((u_x ** 2, u_y ** 2, u_z ** 2, u_x * u_y, u_x * u_z, u_y * u_z, np.ones_like(square)))
+
+
+class _CellSampler:
+    """Interface cells of single layers of a Domain3D: finds the cells two materials share and samples each on its own
+    lattice (the material of the points from the objects near the chunk, _mapped_section_mask at the sample heights)."""
+
+    def __init__(self, domain, shapes, expanded_selections, names, layer_image, samples):
+        self.xp = xp = domain.xp
+        self.shapes, self.expanded, self.names, self.layer_image = shapes, expanded_selections, names, layer_image
+        self.boxes = {name: bounding_box(name, shapes) for name in names}
+        self.shape = domain.grid.shape
+        axes = [_SampleAxis(domain, axis) for axis in range(3)]
+        self.periodic = tuple(axis.periodic for axis in axes)
+        self.width_x, self.width_y = (xp.asarray(axis.widths) for axis in axes[:2])
+        self.widths_z = axes[2].widths
+        fine, coarse = samples
+        # per axis the host (cells, 9) node coordinates
+        self.nodes = [axis.points(_NODES * (1.0 - 1.0 / fine)) for axis in axes]
+        self.coarse_lattice = _CellLattice(xp, axes, (coarse,) * 3)
+        self.fine_lattices = [_CellLattice(xp, axes, tuple(fine if axis == fine_axis else coarse for axis in range(3)))
+                              for fine_axis in range(3)]
+
+    def section_key(self, z, names):
+        """Hashable key of the cross-sections of `names` at height z (equal keys: equal materials)."""
+        return tuple(cross_section_key(name, self.shapes, z) for name in names)
+
+    def layer(self, k, layers, layer_offsets) -> list:
+        """Parts (arrays of InterfaceCells3D by name) of the interface cells of layer k, repeated on every one of
+        `layers`; the representative cells lie in the layers k + layer_offsets."""
+        xp = self.xp
+        i, j = xp.nonzero(self._mixed(k))
+        if not i.size:
+            return []
+        lattice = self.coarse_lattice
+        fine_axis = []
+        for chunk in _chunks(int(i.size), lattice):
+            values = self._values(k, i[chunk], j[chunk], lattice)
+            normal = _ball_normal(xp, values, _leading_materials(xp, values, lattice)[0], lattice)
+            fine_axis.append(xp.argmax(xp.abs(normal), axis=1))
+            del values
+        fine_axis = xp.concatenate(fine_axis)
+        parts = []
+        for axis, lattice in enumerate(self.fine_lattices):
+            rows = xp.flatnonzero(fine_axis == axis)
+            for chunk in _chunks(int(rows.size), lattice):
+                cells = self._cells(k, i[rows[chunk]], j[rows[chunk]], lattice, layer_offsets)
+                parts += [dict(cells, **{name: cells[name] + (layer - k) for name in ('location', 'cell_a', 'cell_b')})
+                          for layer in layers]
+        return parts
+
+    def _mixed(self, k):
+        """bool (nx, ny): cells of layer k with two materials among their 5 x 5 x 5 nodes."""
+        xp, (nx, ny, _) = self.xp, self.shape
+        sections = {self.section_key(z, self.names): z for z in self.nodes[2][k, _OWN_NODES].tolist()}
+        x_nodes, y_nodes = (nodes[:, _OWN_NODES] for nodes in self.nodes[:2])
+        count = x_nodes.shape[1]
+        mixed = xp.zeros((nx, ny), dtype=xp.bool_)
+        strip = max(1, STRIP_SAMPLES // (count * count * ny))
+        for start in range(0, nx, strip):
+            stop = min(start + strip, nx)
+            low = high = None
+            for z in sections.values():
+                image = _paint(xp, self.expanded, self.shapes, x_nodes[start:stop].ravel(), y_nodes.ravel(), z)
+                image = image.reshape(stop - start, count, ny, count)
+                section_low, section_high = image.min(axis=(1, 3)), image.max(axis=(1, 3))
+                low = section_low if low is None else xp.minimum(low, section_low)
+                high = section_high if high is None else xp.maximum(high, section_high)
+            mixed[start:stop] = low != high
+        return mixed
+
+    def _values(self, k, i, j, lattice):
+        """int16 (cells, 2 sz, 2 sx, 2 sy) paint_material_index of the lattice samples of the cells (i, j, k)."""
+        xp = self.xp
+        x, y = lattice.x[i], lattice.y[j]
+        shape = (int(i.size), x.shape[1], y.shape[1])
+        x_points, y_points = xp.broadcast_to(x[:, :, None], shape), xp.broadcast_to(y[:, None, :], shape)
+        near = self._names_near(x, y)
+        values = xp.empty((shape[0], *lattice.shape), dtype=xp.int16)
+        previous = image = None
+        for sample, z in enumerate(lattice.z[k].tolist()):
+            key = self.section_key(z, near)
+            if key != previous:
+                def object_mask(name, z=z):
+                    if name not in near:
+                        return None
+                    return (slice(None),), _mapped_section_mask(name, self.shapes, x_points, y_points, xp, z)
+                image, previous = paint_material_index(self.expanded, object_mask, shape, xp), key
+            values[:, sample] = image
+        return values
+
+    def _names_near(self, x, y) -> list:
+        """The objects whose xy bounding box reaches the box of the sample coordinates (one host sync per chunk)."""
+        x_lo, x_hi, y_lo, y_hi = to_host(self.xp.stack((x.min(), x.max(), y.min(), y.max()))).tolist()
+        margin = 1e-6 * (abs(x_lo) + abs(x_hi) + abs(y_lo) + abs(y_hi))   # rounded tests accept points beyond the box
+        return [name for name, (x0, y0, x1, y1) in self.boxes.items()
+                if x0 - margin <= x_hi and x1 + margin >= x_lo and y0 - margin <= y_hi and y1 + margin >= y_lo]
+
+    def _cells(self, k, i, j, lattice, layer_offsets) -> dict:
+        """Arrays of InterfaceCells3D by name of the cells (i, j, k) that hold two materials with a representative cell
+        each (as the faces: a sliver covering no centre nearby stays out)."""
+        xp, (_, ny, nz) = self.xp, self.shape
+        values = self._values(k, i, j, lattice)
+        material_a, material_b, count_a, count_b = _leading_materials(xp, values, lattice)
+        normal = _ball_normal(xp, values, material_a, lattice)
+        del values
+        widths = xp.stack((self.width_x[i], self.width_y[j], xp.full(i.size, self.widths_z[k], dtype=xp.float64)),
+                          axis=1)
+        normal = normal / widths                                  # own units -> metres
+        normal /= xp.sqrt((normal ** 2).sum(axis=1))[:, None]
+        cell_a, cell_b, found = self._representatives(k, i, j, widths, material_a, material_b, layer_offsets)
+        keep = found & (count_b > 0)
+        cells = {'location': (i * ny + j) * nz + k, 'cell_a': cell_a, 'cell_b': cell_b,
+                 'fill': (count_a / xp.maximum(count_a + count_b, 1)).astype(xp.float32),
+                 'normal': normal.astype(xp.float32)}
+        return {name: array[keep] for name, array in cells.items()}
+
+    def _representatives(self, k, i, j, widths, material_a, material_b, layer_offsets):
+        """(flat cell of a, of b, bool both found): per cell the nearest cell centre among the 3 x 3 neighbours in the
+        layers k + layer_offsets whose build material is a (b)."""
+        xp, (nx, ny, nz) = self.xp, self.shape
+        offset_i, offset_j = (xp.asarray(offsets) for offsets in
+                              np.array([(di, dj) for di in (0, -1, 1) for dj in (0, -1, 1)], dtype=np.int64).T)
+        near_i = _wrap_cells(xp, i[:, None] + offset_i[None, :], nx, self.periodic[0])
+        near_j = _wrap_cells(xp, j[:, None] + offset_j[None, :], ny, self.periodic[1])
+        in_plane = (offset_i[None, :] * widths[:, 0:1]) ** 2 + (offset_j[None, :] * widths[:, 1:2]) ** 2
+        layers = [int(_wrap_cells(np, k + offset, nz, self.periodic[2])) for offset in layer_offsets]
+        materials = xp.concatenate([self.layer_image(layer)[near_i, near_j] for layer in layers], axis=1)
+        distance = xp.concatenate([in_plane + (offset * self.widths_z[k]) ** 2 for offset in layer_offsets], axis=1)
+        plane = xp.concatenate([near_i * ny + near_j] * len(layers), axis=1)
+        layer = xp.broadcast_to(xp.asarray(np.repeat(np.array(layers, dtype=np.int64), 9))[None, :], plane.shape)
+        cell_a, found_a = _nearest(xp, plane, layer, distance, materials == material_a[:, None], nz)
+        cell_b, found_b = _nearest(xp, plane, layer, distance, materials == material_b[:, None], nz)
+        return cell_a, cell_b, found_a & found_b
+
+
+def _chunks(count, lattice) -> list:
+    """Slices of `count` cells holding at most CELL_CHUNK_SAMPLES samples of the lattice each."""
+    step = max(1, CELL_CHUNK_SAMPLES // lattice.size)
+    return [slice(start, min(start + step, count)) for start in range(0, count, step)]
+
+
+def _leading_materials(xp, values, lattice) -> tuple:
+    """(material a, material b, samples of a, samples of b): the two leading materials of the cells' own samples (all
+    of equal volume); b counts 0 where a fills the cell."""
+    own = values[(slice(None),) + lattice.own].reshape(values.shape[0], -1)
+    present = xp.unique(own)
+    counts = xp.stack([(own == material).sum(axis=1) for material in present.tolist()])
+    rows = xp.arange(own.shape[0])
+    first = xp.argmax(counts, axis=0)
+    count_a = counts[first, rows]
+    counts[first, rows] = -1
+    second = xp.argmax(counts, axis=0)
+    return present[first], present[second], count_a, xp.maximum(counts[second, rows], 0)
+
+
+def _ball_normal(xp, values, material_a, lattice):
+    """float32 (cells, 3) unit normal of material a in the cells' own units (section header)."""
+    outside = (values.reshape(values.shape[0], -1) != material_a[:, None]).astype(xp.float32)
+    moment = outside @ lattice.first
+    length = xp.sqrt((moment ** 2).sum(axis=1))
+    flat = length <= _FLAT_MOMENT * lattice.scale
+    normal = moment / xp.where(flat, 1.0, length).astype(xp.float32)[:, None]
+    rows = xp.flatnonzero(flat)
+    if rows.size:
+        normal[rows] = xp.asarray(_layer_normal(to_host(outside[rows] @ lattice.second), lattice.mean_square))
+    return normal
+
+
+def _layer_normal(second, mean_square) -> np.ndarray:
+    """Host float32 (m, 3) unit normals from the (m, 7) second moments (_CellLattice.second) of all that is not a: the
+    eigenvector of the largest eigenvalue where that lies farther out than the ball's mean |u|^2 (a around the centre),
+    else of the smallest."""
+    second = second.astype(np.float64)
+    tensor = second[:, [[0, 3, 4], [3, 1, 5], [4, 5, 2]]]
+    vectors = np.linalg.eigh(tensor)[1]                           # columns, ascending eigenvalues
+    outer = second[:, :3].sum(axis=1) >= mean_square * second[:, 6]
+    return np.where(outer[:, None], vectors[:, :, 2], vectors[:, :, 0]).astype(np.float32)
+
+
 # ---- CPU memory estimate (GUI-thread safe) ----
 def _local_width(edges, lo, hi) -> float:
     """Mean width of the mesh cells overlapping [lo, hi] along one axis (the finest cell when none does)."""
@@ -650,16 +939,23 @@ def estimated_location_count(spec, shapes, mesh) -> int:
     return int(min(3.0 * interface_cells, 3.0 * float(mesh.n_cells)))
 
 
+def estimated_interface_cells(spec, shapes, mesh) -> int:
+    """Rough count of InterfaceCells3D (one per three estimated locations: the cells along the sides of the bounding
+    boxes, more than a curved surface cuts)."""
+    return math.ceil(estimated_location_count(spec, shapes, mesh) / 3)
+
+
 def subpixel_memory_estimate(spec, registry, shapes, mesh) -> MemoryEstimate:
     """Interface geometry + the averaging buffers of every honouring physics (two of the three kinds each), build
     extra = the larger of one strip's painting and its image + a gather batch (one kind's share of the strip), the
-    coarse paint image and both rasters' candidates; empty when off."""
+    coarse paint image and both rasters' candidates; empty when off. 3D: with the interface cells where a physics
+    asks for them (interface_cells_physics)."""
     honouring, _ = subpixel_smoothing_physics(spec, registry)
     if not honouring:
         return MemoryEstimate()
     n_locations = estimated_location_count(spec, shapes, mesh)
     if mesh.z_edges is not None:
-        return _memory_estimate_3d(n_locations, mesh, honouring)
+        return _memory_estimate_3d(n_locations, mesh, honouring, interface_cells_physics(spec, registry))
     samples_per_cell = SAMPLES_FINE * SAMPLES_COARSE
     n_cells = int(mesh.n_cells)
     strip_samples = min(STRIP_SAMPLES + 2 * _HALO_CELLS * samples_per_cell * int(mesh.ny), n_cells * samples_per_cell)
@@ -688,21 +984,25 @@ _HOST_FACE_BYTES_PER_LOCATION = BYTES_PER_LOCATION_3D + 16   # host copy per hon
 _REFRESH_BYTES_PER_LOCATION = 48      # re-quantisation temporaries of a refresh (material_index3d on 1D arrays)
 
 
-def _memory_estimate_3d(n_locations, mesh, honouring) -> MemoryEstimate:
+def _memory_estimate_3d(n_locations, mesh, honouring, averaged=()) -> MemoryEstimate:
     """3D: per honouring physics the full-grid face index kept on the device and a host copy of the geometry (both 3D
     types copy it to the host: the device geometry lives through the build only); build extra = the device geometry,
     one cross-section's 2D geometry build (its gather batch: one kind's locations of every run, at most
     _batch_locations), both runs' z-sample fractions, the lifted candidates, a refresh (its buffers and one face
-    kind's geometry upload)."""
+    kind's geometry upload). averaged (physics names): also the InterfaceCells3D, on the device through the build
+    (parts, joined arrays and result; one kind's share of the locations) beside a chunk of its sampling, and a host
+    copy for each of them."""
     n_plane = int(mesh.nx) * int(mesh.ny)
     samples_per_cell = SAMPLES_FINE * SAMPLES_COARSE
     strip_samples = min(STRIP_SAMPLES + 2 * _HALO_CELLS * samples_per_cell * int(mesh.ny), n_plane * samples_per_cell)
     batch_locations = min(_batch_locations(strip_samples, samples_per_cell), max(n_locations // 3, 1))
-    # painting and the gather batch (strip image + windows + chunk temporaries) do not overlap
+    cell_bytes = BYTES_PER_INTERFACE_CELL_3D * math.ceil(n_locations / 3) if averaged else 0
+    # painting, the gather batch (strip image + windows + chunk temporaries) and the cells' sampling do not overlap
     build_extra = (max(_STRIP_BYTES_PER_SAMPLE * strip_samples,
                        2 * strip_samples + (_CHUNK_BYTES_PER_SAMPLE + _GATHER_BYTES_PER_SAMPLE) * batch_locations * 9
-                       * samples_per_cell)
-                   + 4 * n_plane + 6 * FLOAT32_BYTES * n_plane
+                       * samples_per_cell,
+                       _CELL_BYTES_PER_SAMPLE * CELL_CHUNK_SAMPLES if averaged else 0)
+                   + 3 * cell_bytes + 4 * n_plane + 6 * FLOAT32_BYTES * n_plane
                    + 2 * (BYTES_PER_LOCATION_3D + FLOAT32_BYTES) * n_locations
                    + BYTES_PER_LOCATION_3D * n_locations
                    + (_REFRESH_BYTES_PER_LOCATION + _FACE_BYTES_PER_LOCATION + BYTES_PER_LOCATION_3D // 3)
@@ -711,6 +1011,7 @@ def _memory_estimate_3d(n_locations, mesh, honouring) -> MemoryEstimate:
         (f"face override index '{name}' (uint16 full grid)", _FACE_INDEX_BYTES_PER_CELL * int(mesh.n_cells))
         for name in honouring
     ), build_extra=build_extra, host_items=tuple(
-        (f"interface geometry 3D host copy '{name}' (approximate)", _HOST_FACE_BYTES_PER_LOCATION * n_locations)
+        (f"interface geometry 3D host copy '{name}' (approximate)",
+         _HOST_FACE_BYTES_PER_LOCATION * n_locations + (cell_bytes if name in averaged else 0))
         for name in honouring
     )).labelled('subpixel smoothing')

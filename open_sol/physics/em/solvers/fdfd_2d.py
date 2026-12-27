@@ -19,6 +19,7 @@ from ..adjoint import (OBJECTIVE_QUANTITIES, EpsSensitivity, FluxObjective, Mode
                        is_objective)
 from ....core.cut_cells import union_test
 from ....core.metric import window_metric
+from ..bloch_bands import BlochPencil, live_block, solve_band_diagrams, yee_axis_positions
 from ..boundaries import MIRROR_TYPES, WALL_SIGNS, BCType, solver_boundary_config
 from ..conformal_pec import build_conformal_fdfd
 from ....core.design_density import DesignRegion, paint_regions
@@ -240,6 +241,7 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         self.mode_fields = {}
         self.mode_window = None
         self.nonlinear_couplings = []
+        self.dispersion_sweeps = []   # bloch_bands.BandDiagram of the bloch_bands features (solve_dispersion_sweeps)
         self._factorization = None
         self._factorization_current = False   # factor of system.operator itself (else of an earlier one at omega)
         self._factored_omega = None
@@ -370,14 +372,7 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         # SuperLU: the scipy_splu size rule below; line_block: the block-axis rule
         system = self._refresh_system(check_driven_size=self._line_block is not None)
         shape = self._field_re.shape
-        pinned = self._pinned_cells(system.pec_cells)   # identity rows: PEC and the outermost wall / mirror cells
-        # host complex128 (cell_mu is a host array of the system)
-        cell_mass = np.asarray(to_host(system.cell_eps if system.polarization == 'ez' else system.cell_mu),
-                               dtype=np.complex128)
-        if system.cell_area_fractions is not None:   # hz conformal PEC: the free-area mass of the cut cells
-            cell_mass = cell_mass * to_host(system.cell_area_fractions)
-        mass = cell_mass.ravel().copy()
-        mass[np.asarray(to_host(pinned), dtype=bool).ravel()] = 0.0
+        mass = self._eigen_mass(system)
         # cell areas of the PML-share filter = the outer product of these factors (polar: r_c dr x dphi)
         area_factors = (self.domain.cell_widths() if self.metric is None
                         else (self.metric.volume.along_x, self.metric.volume.along_y))
@@ -407,7 +402,7 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
                        if self.mode_field_request else None)
         # gpu, the eigen role's own factor: the search runs on host copies, so the device system waits freed
         parked = factorization is None and self._park_device_system()
-        del system, pinned, cell_mass
+        del system
         try:
             self.eigen_solve = solve_resonances(*arguments, factorization=factorization, **options,
                                                 warnings=size_warnings)
@@ -434,6 +429,56 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
                 self.runtime_warnings.extend(budget['notes'])
             self.loss_budgets = budgets
         return self.eigen_solve
+
+    def _eigen_mass(self, system):
+        """Host complex128 flat (nx*ny,) mass diagonal M of the eigenproblem of `system` (eps, hz: mu), 0 on its
+        identity rows: PEC and the outermost wall / mirror cells."""
+        # host arrays of the system
+        cell_mass = np.asarray(to_host(system.cell_eps if system.polarization == 'ez' else system.cell_mu),
+                               dtype=np.complex128)
+        if system.cell_area_fractions is not None:   # hz conformal PEC: the free-area mass of the cut cells
+            cell_mass = cell_mass * to_host(system.cell_area_fractions)
+        mass = cell_mass.ravel().copy()
+        mass[np.asarray(to_host(self._pinned_cells(system.pec_cells)), dtype=bool).ravel()] = 0.0
+        return mass
+
+    def bloch_pencil(self):
+        """bloch_bands.BlochPencil (the band sweep) of the free cells of the system assembled at the wavelength setting,
+        on host copies: neither the system nor a driven factor is touched. Its eigen solves use the eigen role's own
+        factor, also with a line_block linear solver. Polar grids: NotImplementedError."""
+        self._require_cartesian('the Bloch band sweep')
+        system = self._refresh_system(check_driven_size=False)   # the eigen size rule below
+        config, shape = self.boundary_config, self._field_re.shape
+        mass = self._eigen_mass(system)
+        live = np.flatnonzero(mass)
+        cell_widths = grid_cell_widths(self.domain.grid)   # the widths of the operator
+        volumes = np.outer(*cell_widths).ravel()[live]
+        cells = np.stack(np.unravel_index(live, shape), axis=1)
+        positions = np.stack([centres[cells[:, axis]]
+                              for axis, (centres, _) in enumerate(yee_axis_positions(cell_widths))], axis=1)
+        in_window = np.zeros(shape, dtype=bool)
+        in_window[self.domain.physical_window()] = True
+        search = {'eigen_solver': self.eigen_solver, 'warnings': self._eigen_size_warnings()}
+        if self.resonance_region is not None:
+            search.update(in_region=self.resonance_region.cells.ravel()[live],
+                          min_region_fraction=self.resonance_region.min_fraction)
+
+        def field_of(vector):   # as Resonance.field of solve_eigenfrequencies: 0 on the identity rows
+            field = np.zeros(mass.size, dtype=np.complex128)
+            field[live] = vector
+            return field.reshape(shape)
+
+        return BlochPencil(live_block(_host_sparse(system.operator), live), mass[live], volumes, system.omega,
+                           cells=cells, positions=positions, grid_shape=shape,
+                           periodic=(config.periodic_x, config.periodic_y),
+                           periods=[float(np.sum(widths)) for widths in cell_widths],
+                           phases=bloch_wrap_phases(cell_widths, config), energy_weights=volumes,
+                           in_window=in_window.ravel()[live], has_pml=config.needs_cpml, search=search,
+                           field_of=field_of)
+
+    def solve_dispersion_sweeps(self, progress=None):
+        """solver_hooks.DispersionSweepSolver hook of the eigenfrequency study: bloch_bands.solve_band_diagrams."""
+        return solve_band_diagrams(self, progress)
 
     def request_loss_budget(self, ports=None, mode_monitor_count=0, region_labels=None, region_names=()):
         """Compute the loss budget (resonance_budget) of every resonance of the next eigen solves (loss_budget,

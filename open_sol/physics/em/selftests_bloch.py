@@ -1,7 +1,8 @@
 """Bloch-phase self-tests: oblique Fresnel transmission of both polarisations (the H_z one through the Brewster angle)
 in the complex-field FDTD (A6) and the phased-wrap FDFD (symmetry 2.2), the FDFD oblique TFSF plane wave and empty-
 lattice eigenfrequencies, and the 'bloch_band_diagram' (FDTD resonance_monitor) / 'fdfd_band_diagram' (eigenfrequency)
-templates (k sweep). CPU only, every spec is built fresh on each call."""
+templates (k sweep), and the band sweep of bloch_bands against a full solve per k (script physics, no model run) and as
+the features bloch_bands / bloch_band_curves of a model. CPU only, every spec is built fresh on each call."""
 import math
 
 import numpy as np
@@ -9,7 +10,7 @@ import numpy as np
 from ...core.constants import C0, ETA0
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
                              SelfTestCase)
-from ...model.selftest_helpers import float_list, glass_half_space, vertical_line
+from ...model.selftest_helpers import SubChecks, float_list, glass_half_space, vertical_line
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, ParameterSpec,
                            PhysicsSpec, StudySpec, SweepSpec)
 
@@ -66,7 +67,8 @@ FDFD_BAND_DIAGRAM_LABEL = 'Photonic crystal band diagram (frequency domain)'
 FDFD_BAND_DIAGRAM_DESCRIPTION = ('EM (FDFD, E_z): the rod unit cell of bloch_band_diagram (eps_r 8.9, r = 0.2 a, a = '
                                  '0.5 um), Bloch-periodic with bloch_kx = k_fraction 2 pi / a swept over 0-0.5 '
                                  '(Gamma-X); an eigenfrequency study per k lists the 6 band frequencies nearest 1.2 um '
-                                 '(resonance_table), without time stepping or a resonance fit.')
+                                 '(resonance_table), without time stepping or a resonance fit. The feature bloch_bands '
+                                 'gives such a diagram in one run, from full solves at a few k only.')
 _FDFD_BAND_TARGET_WAVELENGTH = 1.2e-6   # m
 _FDFD_BAND_RESONANCES = 6
 
@@ -358,6 +360,133 @@ def fdfd_band_diagram_spec():
 
 # FDTD oblique_fresnel_case runs only inside selftests_backend em_fdtd_cpu_gpu_media (hz); standalone they repeat
 # examples/em/analytic_bloch_fresnel_brewster (T_s, T_p, R_p_excess) and analytic_bloch_bragg_bands (FDTD bloch_kx wrap).
+# em_fdfd_bloch_band_sweep: the rod cell of the templates on a graded grid (both polarisations; lossy rods in ez), 9
+# Bloch vectors off the symmetry lines, 4 bands nearest 1 um (omega a / (2 pi c) = 0.5), each against its own full solve
+_SWEEP_CELLS = 24                        # per axis
+_SWEEP_BANDS = 4
+_SWEEP_EXTRA_MODES = 8
+_SWEEP_FRACTIONS = np.stack([np.linspace(0.2, 0.4, 9), np.linspace(0.1, 0.2, 9)], axis=1)   # (kx, ky) in 2 pi / a
+_SWEEP_SIGMA = 2e3                       # S/m of the lossy rods: Im eps = -0.12 at 1 um
+# relative residual asked for -> omega agreement asked for: second order without loss (1e-8 x the ratio of lambda to the
+# distance of the next bands), first order with loss
+_SWEEP_TOLERANCES = {'hz': (1e-4, 1e-6), 'ez': (1e-4, 2e-4)}
+
+
+def _sweep_physics(polarization, wave_vector):
+    """FDFDPhysics of the graded rod cell (cpu) with the Bloch vector [rad/m] in its boundary settings."""
+    from ...core.domain import Domain
+    from ...core.material_grid import MaterialGrid
+    from ...core.mesh import NonUniformGrid2D
+    from .boundaries import BoundaryConfig
+    from .solvers.fdfd_2d import FDFDPhysics
+    config = BoundaryConfig(*('bloch',) * 4)
+    config.bloch_kx, config.bloch_ky = (float(value) for value in wave_vector)
+    widths = 1.0 + 0.3 * np.cos(2.0 * math.pi * (np.arange(_SWEEP_CELLS) + 0.5) / _SWEEP_CELLS)   # fine at the rod
+    widths *= _LATTICE / widths.sum()
+    grid = NonUniformGrid2D(widths, widths, verbose=False)
+    domain = Domain(grid, MaterialGrid(grid.nx, grid.ny, backend='cpu'), boundary_config=config, ox=0, oy=0,
+                    size_x=grid.size_x, size_y=grid.size_y, non_uniform=True, npml_sides=config.npml_sides)
+    physics = FDFDPhysics(domain, polarization, boundary_config=config, wavelength=1e-6)
+    centres = np.cumsum(widths) - 0.5 * widths - 0.5 * _LATTICE
+    rod = np.hypot(centres[:, None], centres[None, :]) <= _ROD_RADIUS
+    for name in physics.permittivity_arrays:
+        getattr(domain.materials, name)[rod] = _ROD_EPS_R
+    if polarization == 'ez':
+        domain.materials.sigma_e[rod] = _SWEEP_SIGMA
+    physics.materials_changed(physics.permittivity_arrays)
+    return physics
+
+
+# em_fdfd_bloch_bands_feature: the template cell at one k of its sweep with a bloch_bands feature over the same path.
+# The feature lists fewer bands than the resonance table (4 nearest in omega^2 against 6 in omega), so each has its
+# resonance.
+# Lossless: omega is of second order in the residual (1e-4), ~1e-8 over the relative distance of the bands outside the
+# basis; 1e-6 as em_fdfd_bloch_band_sweep
+_FEATURE_BANDS = 4
+_FEATURE_POINT = 3                # of _K_FRACTIONS: k_fraction 0.3, inside the path
+_FEATURE_TOLERANCE = 1e-6
+
+
+def _bands_feature_spec():
+    """fdfd_band_diagram without its sweep, at _K_FRACTIONS[_FEATURE_POINT], with bloch_bands and its plot."""
+    spec = fdfd_band_diagram_spec()
+    spec.study.sweep = None
+    spec.parameters = [ParameterSpec('a', _LATTICE), ParameterSpec('k_fraction', _K_FRACTIONS[_FEATURE_POINT])]
+    path = [[_K_FRACTIONS[0], 0.0], [_K_FRACTIONS[-1], 0.0]]
+    spec.physics[0].features += [
+        FeatureSpec('diagram', 'bloch_bands', params={'path': path, 'points_per_segment': len(_K_FRACTIONS) - 1,
+                                                      'n_bands': _FEATURE_BANDS}),
+        FeatureSpec('curves', 'bloch_band_curves')]
+    return spec
+
+
+def _check_bands_feature(results_by_name):
+    """The bands of the feature at the model's own Bloch vector vs the resonances there; the path; plot = table."""
+    results = results_by_name['cell']
+    checks = SubChecks()
+    resonances = results.result(_PHYSICS_NAME, _BANDS_TABLE)
+    frequencies = np.array([row[resonances['columns'].index('frequency')] for row in resonances['rows']])
+    table = results.result(_PHYSICS_NAME, 'diagram')
+    column = {name: np.array([row[index] for row in table['rows']], dtype=np.float64)
+              for index, name in enumerate(table['columns'])}
+    here = column['point'] == _FEATURE_POINT
+    bands = column['frequency'][here]
+    checks.add_error('bands_at_model_k', max(float(np.min(np.abs(frequencies / band - 1.0))) for band in bands),
+                     _FEATURE_TOLERANCE)
+    # sorted and distinct: no resonance stands in for two bands (this k has no degenerate ones)
+    checks.add('bands_distinct', bool(bands.size == _FEATURE_BANDS and np.all(np.diff(bands) > 1e-3 * bands[:-1])))
+    expected_kx = np.repeat(np.array(_K_FRACTIONS) * 2.0 * math.pi / _LATTICE, _FEATURE_BANDS)
+    # the float32 cell widths: 1e-6 of 2 pi / a
+    checks.add_error('kx_of_path', float(np.max(np.abs(column['kx'] - expected_kx))) * _LATTICE / (2.0 * math.pi), 1e-6)
+    curves = results.result(_PHYSICS_NAME, 'curves')
+    drawn = np.stack([curves['series'][f'band_{number}'] for number in range(1, _FEATURE_BANDS + 1)], axis=1)
+    checks.add('curves_are_the_table', bool(np.array_equal(drawn.ravel(), column['frequency'])
+                                            and np.array_equal(np.repeat(curves['x'], _FEATURE_BANDS),
+                                                               column['path_length'])))
+    checks.add('no_warnings', not table['warnings'])
+    return checks.result(n_full_solves=table['n_full_solves'], bands=float_list(bands),
+                         resonances=float_list(frequencies))
+
+
+def _check_band_sweep(_results):
+    """bloch_band_sweep vs solve_eigenfrequencies of a physics assembled at every k; the zone centre by a full solve."""
+    from .bloch_bands import bloch_band_sweep
+    checks, details = SubChecks(), {}
+    wave_vectors = 2.0 * math.pi / _LATTICE * _SWEEP_FRACTIONS
+    target = 2.0 * math.pi / 1e-6   # omega_t / c0
+
+    def full_bands(wave_vector, static=False):
+        """omega of the bands nearest the target in omega^2, ascending; static: with the omega = 0 band."""
+        solve = _sweep_physics(polarization, wave_vector).solve_eigenfrequencies(_SWEEP_BANDS + _SWEEP_EXTRA_MODES)
+        omegas = np.array([resonance.omega for resonance in solve.resonances] + [0.0] * static, dtype=np.complex128)
+        squares = (omegas / C0) ** 2
+        nearest = np.argsort(np.abs(squares - target ** 2), kind='stable')[:_SWEEP_BANDS]
+        return omegas[nearest[np.argsort(squares[nearest].real, kind='stable')]]
+
+    for polarization, (residual, agreement) in _SWEEP_TOLERANCES.items():
+        physics = _sweep_physics(polarization, wave_vectors[3])
+        system = physics._refresh_system(check_driven_size=False)
+        values = system.operator.data.copy()
+        sweep = bloch_band_sweep(physics, wave_vectors, _SWEEP_BANDS, tolerance=residual,
+                                 extra_modes=_SWEEP_EXTRA_MODES)
+        expected = np.stack([full_bands(wave_vector) for wave_vector in wave_vectors])
+        checks.add_error(f'{polarization}_omega', np.max(np.abs(sweep.omega / expected - 1.0)), agreement)
+        checks.add_bound(f'{polarization}_full_solves', sweep.n_exact, len(wave_vectors) - 1)
+        checks.add(f'{polarization}_converged', sweep.converged.all(), warnings=sweep.warnings)
+        checks.add(f'{polarization}_hermitian', sweep.hermitian == (polarization == 'hz'), sweep.hermitian)
+        checks.add(f'{polarization}_solver_unchanged',
+                   physics.system is system and np.array_equal(system.operator.data, values))
+        centre = bloch_band_sweep(physics, np.zeros((1, 2)), _SWEEP_BANDS, extra_modes=_SWEEP_EXTRA_MODES)
+        expected_centre = full_bands((0.0, 0.0), static=True)
+        checks.add_error(f'{polarization}_zone_centre',
+                         np.max(np.abs(centre.omega[0] - expected_centre)) / (C0 * target), 1e-6)
+        if polarization == 'hz':   # in ez four higher bands can lie nearer to the target than omega = 0
+            checks.add('hz_static_band', centre.omega[0, 0] == 0.0)
+        details[polarization] = {'exact': [int(index) for index in np.flatnonzero(sweep.exact)],
+                                 'worst_residual': float(sweep.residuals.max()), 'basis_size': sweep.basis_size}
+    return checks.result(**details)
+
+
 BLOCH_SELFTEST_CASES = (
     fdfd_oblique_fresnel_case('ez'),
     fdfd_oblique_fresnel_case('hz'),
@@ -386,4 +515,29 @@ BLOCH_SELFTEST_CASES = (
                     'wavelength deviation, tolerance 1e-6 (no PML, no dispersion: the problem is exactly linear).',
         specs=lambda: {polarization: _empty_lattice_spec(polarization) for polarization in ('ez', 'hz')},
         check=_check_empty_lattice),
+    SelfTestCase(
+        name='em_fdfd_bloch_band_sweep',
+        label='EM FDFD bands from a few full solves (Bloch band sweep)',
+        description='CPU, script physics: bloch_bands.bloch_band_sweep of the rod cell (eps_r 8.9, r = 0.2 a, a = 0.5 '
+                    f'um) on {_SWEEP_CELLS} x {_SWEEP_CELLS} graded cells, {_SWEEP_BANDS} bands nearest 1 um at '
+                    f'{len(_SWEEP_FRACTIONS)} Bloch vectors from (0.2, 0.1) to (0.4, 0.2) 2 pi / a, vs '
+                    'solve_eigenfrequencies of the system assembled at each of them: omega of the lossless hz bands '
+                    f"within {_SWEEP_TOLERANCES['hz'][1]:g} (relative residual {_SWEEP_TOLERANCES['hz'][0]:g}, error "
+                    f"of second order) and of the ez bands with lossy rods within {_SWEEP_TOLERANCES['ez'][1]:g} "
+                    '(first order), fewer full solves than Bloch vectors, the solver\'s own system untouched, and the '
+                    'zone centre with its omega = 0 band.',
+        specs=dict,
+        check=_check_band_sweep),
+    SelfTestCase(
+        name='em_fdfd_bloch_bands_feature',
+        label='EM FDFD band diagram in one run (bloch_bands feature)',
+        description='The unit cell of the template fdfd_band_diagram (em_fdfd_ez, 25 x 25 cells) as one '
+                    f'eigenfrequency run at k_fraction = {_K_FRACTIONS[_FEATURE_POINT]:g}, with the features '
+                    f'bloch_bands ({_FEATURE_BANDS} bands at the {len(_K_FRACTIONS)} Bloch vectors of the template '
+                    'sweep) and bloch_band_curves. Every band listed at that Bloch vector must be a resonance of the '
+                    f"study's own resonance_table: relative frequency difference within {_FEATURE_TOLERANCE:g} "
+                    '(lossless, residual 1e-4: the frequency error is of second order in it). Also the Bloch vectors '
+                    'of the path, the curves equal to the table, no warnings.',
+        specs=lambda: {'cell': _bands_feature_spec()},
+        check=_check_bands_feature),
 )

@@ -15,10 +15,12 @@ from ...model.definition_helpers import (HALF_STORAGE_STEPPER_ROLE, parkable_mat
 from ...solvers.explicit_kernels import SPECTRUM_PRECISIONS, stepper_precision, stepper_spectrum_precision
 from ...model.definition_resonance import resonance_monitor_feature
 from ...model.expressions import ExpressionError, referenced_names
-from ...model.geometry import expand_entities
+from ...model.geometry import expand_entities, resolve_geometry
 from ...core.renderer import FieldInfo
 from ...model.schema import (FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY, PORT_SWEEP_STUDY, TIME_DEPENDENT_STUDY,
-                             DomainRequirements, FeatureType, Issue, Param, PhysicsType, array_owner, feature_path)
+                             DomainRequirements, FeatureType, Issue, Param, PhysicsType, array_owner, feature_path,
+                             interface_cells_physics, subpixel_smoothing_physics)
+from ...model.subpixel_geometry import estimated_interface_cells
 from ..em.definition_common import (EM_FAMILY, FLUX_PARAMS, POINT_SOURCE_SIGN, _monitor_wavelengths,
                                     _q_accum_referenced, background_permittivity, boundary_settings_params,
                                     em_material_params, make_pole,
@@ -44,6 +46,7 @@ from .definition_tensor3d import (COUPLED_SHEAR_ITEM_LABEL, SHEAR_PARAMS, SHEAR_
                                   fdtd_tensor_issues, takes_coupled_shear, tensor_update_cells)
 from .engine3d import _INDEX_CHUNK_CELLS, COMPONENT_AXES, STEP_GRAPHS   # the chunk the estimate books
 from .harmonic3d import ENERGY_CHUNK_CELLS
+from .interface_tensor3d import INTERFACE_LAUNCHES, interface_tensor_build_bytes, interface_tensor_bytes
 from .monitors3d import DFT_PLANE_QUANTITY, SPECTRUM_BLOCK_SAMPLES, dft_plane_result, flux_result
 from .physics3d import EMPhysics3D, MATERIAL_ARRAYS, PERMITTIVITY_SLOTS
 from .renderer3d import EMRenderer3D
@@ -54,6 +57,7 @@ _SLOT_ARRAYS = dict(PERMITTIVITY_SLOTS)   # eps_xx_update / eps_yy_update only w
 _INDEX_UNIFORM_BYTES_PER_CELL = 12     # every array uniform: cp.unique's float32 copy, sort scratch and mask per chunk
 _INDEX_VARYING_BYTES_PER_CELL = 40     # int64 stage codes, bin numbers, searchsorted and unique temporaries per chunk
 _POLE_ITEM_LABEL = 'dispersive poles (uint8 membership, J / P)'
+_INTERFACE_ITEM_LABEL = 'averaged interface tensors (cell and face lists, at most)'
 # run-time recipe (calibrate from the selftest time_check of em3d_fdtd_cpu_gpu*, em3d_conformal_pec_cavity): a field
 # kernel launch (~40 arguments) costs ~3 profile launches of host overhead (gpu ~20 us vs the 6.7 us fused floor)
 _FIELD_LAUNCH_WEIGHT = 3
@@ -114,8 +118,8 @@ _PML_VISIBLE_3D = tuple((f'bc_{face}', ('cpml',)) for face in FACES_3D)
 
 
 def _settings():
-    """bc_<face> for the six faces, the shared pml_* settings (visible with any cpml face), courant_factor and
-    track_absorption."""
+    """bc_<face> for the six faces, the shared pml_* settings (visible with any cpml face), courant_factor,
+    interface_tensor and track_absorption."""
     faces = tuple(Param(f'bc_{face}', 'choice', 'cpml', label=FACE_LABELS_3D[face], choices=FACE_TYPES_3D,
                         help=_BC_HELP, tip=_BC_TIP, choice_labels=_BC_CHOICE_LABELS) for face in FACES_3D)
     pml = tuple(replace(param, visible_if=_PML_VISIBLE_3D) for param in boundary_settings_params(_BC_HELP)
@@ -128,7 +132,28 @@ def _settings():
                          'finest cells. Dispersive poles need eps_r mu_r >= factor^2 + mu_r (omega_p dt)^2 / 4 per '
                          'Drude pole (about delta_eps (omega_0 dt)^2 / 4 per Lorentz pole); the build checks every '
                          'material and names the largest stable factor.')
-    return faces + pml + _BLOCH_PARAMS + (courant, _TRACK_ABSORPTION)
+    return faces + pml + _BLOCH_PARAMS + (courant, _INTERFACE_TENSOR, _TRACK_ABSORPTION)
+
+
+_INTERFACE_TENSOR = Param(
+    'interface_tensor', 'bool', False, label='Full average on oblique interfaces',
+    tip='A finer average of the materials in cells that a slanted or curved surface cuts. Flat surfaces along the grid '
+        'gain nothing.\n\n'
+        "It needs 'Smooth material interfaces' in the solver settings. The build log says how many cells use it.",
+    help='Needs solver_defaults.subpixel_smoothing, whose face average holds only the diagonal of the averaged '
+         'permittivity tensor and so stays first order where an interface lies oblique to the grid. true: every cell '
+         'that two materials share gets the whole tensor eps^-1 = n n^T <1/eps> + (1 - n n^T) / <eps> from its fill '
+         'fraction and the full 3D normal n, sampled in all three directions (slanted walls, spheres, tapers); its '
+         'off-diagonal part couples E_x, E_y, E_z after every E update. More accurate at oblique and curved interfaces '
+         'only; interfaces along the grid step exactly as without it. The stable time step stays the same. These cells '
+         'keep the face average: in or beside absorbing layers, conductors (with conformal_boundaries a wider band), '
+         'sigma_e > 0, dispersive, nonlinear and gain media and crystals with off-diagonal permittivity; at interfaces '
+         'of materials with different eps_xx, eps_yy, eps_zz; at the planes of plane wave, beam and mode sources and '
+         'mode monitors, and beside dipoles. The build log counts them, and warns when no cell is left. Cost: three '
+         'small kernels per step and at most ~160 B per cut cell (Bloch k: twice the kernels); the build samples the '
+         'normals, and every material change (thermo-optic coupling) rebuilds the lists. Every build samples '
+         'its own cells (values of a sweep, levels of a mesh refinement). Not with half_storage or design regions; '
+         'an optimization study ignores it with the smoothing.')
 
 
 # axis-free (the label and visible_if name the axis), so describe prints it once for bloch_kx / _ky / _kz
@@ -615,6 +640,28 @@ def _half_storage_issues(vctx, physics_spec, settings_values, path):
     return issues
 
 
+def _interface_tensor_issues(vctx, physics_spec, settings_values, path):
+    """interface_tensor: errors without subpixel smoothing, with fp16 fields or a design region (build backstops:
+    interface_tensor3d); a warning in an optimization study, which switches the smoothing off."""
+    if not settings_values['interface_tensor']:
+        return []
+    if vctx.study_type == OPTIMIZATION_STUDY:
+        return [Issue('warning', path, 'interface_tensor is ignored in an optimization study, which runs without '
+                                       'subpixel_smoothing (its gradient needs the plain face means): switch it off')]
+    issues = []
+    if physics_spec.name not in subpixel_smoothing_physics(vctx.spec, vctx.registry)[0]:
+        issues.append(Issue('error', path, 'interface_tensor needs subpixel_smoothing (solver defaults): it adds the '
+                                           'off-diagonal part to that average; switch the smoothing on or '
+                                           'interface_tensor off'))
+    if resolved_stepper_precision(vctx.solvers(physics_spec)) == 'half_storage':
+        issues.append(Issue('error', path, 'interface_tensor does not step half_storage (fp16) fields: use a '
+                                           'single-precision stepper solver or switch it off'))
+    if has_design(physics_spec):
+        issues.append(Issue('error', path, 'interface_tensor cannot be combined with a design region: its averages '
+                                           'would not follow the design; switch it off'))
+    return issues
+
+
 def _validate(vctx, physics_spec, settings_values):
     path = ('physics', physics_spec.name)
     return (_validate_z_faces(settings_values, path)
@@ -622,6 +669,7 @@ def _validate(vctx, physics_spec, settings_values):
             + optimization_issues(vctx, physics_spec, settings_values, path)
             + list(_VALIDATE_EM(vctx, physics_spec, settings_values))
             + _half_storage_issues(vctx, physics_spec, settings_values, path)
+            + _interface_tensor_issues(vctx, physics_spec, settings_values, path)
             + fdtd_tensor_issues(vctx, physics_spec, settings_values, path,
                                  resolved_stepper_precision(vctx.solvers(physics_spec)) == 'half_storage',
                                  has_design(physics_spec))
@@ -703,6 +751,7 @@ def _step_launches(settings_values, context, n_sets):
     memory_items = context.memory.items if context.memory is not None else ()
     poles = any(label.endswith(_POLE_ITEM_LABEL) and size > 0 for label, size in memory_items)
     tensors = any(label.endswith(TENSOR_ITEM_LABEL) for label, _ in memory_items)
+    interfaces = any(label.endswith(_INTERFACE_ITEM_LABEL) for label, _ in memory_items)
     # gpu: field probes / resonance monitors (FieldProbes) are recorded inside the E graph (core.monitors.FieldProbeRows;
     # the eager re-sample after an active source, pole or mirror row is not booked)
     graphed = ('field_probe', 'resonance_monitor') if context.backend == 'gpu' and STEP_GRAPHS else ()
@@ -713,7 +762,7 @@ def _step_launches(settings_values, context, n_sets):
                            else _FEATURE_LAUNCHES.get(feature.type, _DEFAULT_FEATURE_LAUNCHES) for feature in features)
     launches = (numba_launches + weight * n_sets * (1 if conformal else 0)
                 + (n_sets * _POLE_LAUNCHES if poles else 0) + (weight * n_sets * TENSOR_LAUNCHES if tensors else 0)
-                + feature_launches)
+                + (weight * n_sets * INTERFACE_LAUNCHES if interfaces else 0) + feature_launches)
     return launches, numba_launches
 
 
@@ -827,6 +876,14 @@ def _memory_estimate(settings_values, mesh, context):
     tensor_cells = tensor_update_cells(context, shape, periodic)
     if tensor_cells:   # tensor_update3d: the box of the turned crystals
         items.append((TENSOR_ITEM_LABEL, (2 + n_sets * TENSOR_BYTES_PER_CELL) * tensor_cells))
+    # interface_tensor3d (setting interface_tensor): all estimated interface cells taken as oblique; the uploaded
+    # geometry and its averages of a rebuild follow the index build (host copy: model.subpixel_geometry)
+    interface_cells = 0
+    if context.physics_spec.name in interface_cells_physics(context.spec, context.registry):
+        interface_cells = estimated_interface_cells(
+            context.spec, resolve_geometry(context.spec, context.parameters, errors={}), mesh)
+    if interface_cells:
+        items.append((_INTERFACE_ITEM_LABEL, interface_tensor_bytes(interface_cells, n_sets)))
     if takes_coupled_shear(context):   # the coupling's buffers, read by every material rebuild
         items.append((COUPLED_SHEAR_ITEM_LABEL, 3 * FLOAT32_BYTES * n_cells))
     loss_cells = _loss_box_cells(context, n_cells) if q_accum else 0
@@ -855,7 +912,8 @@ def _memory_estimate(settings_values, mesh, context):
     index_bytes_per_cell = (_INDEX_VARYING_BYTES_PER_CELL if _materials_vary(context, n_cells)
                             else _INDEX_UNIFORM_BYTES_PER_CELL)
     chunk_cells = min(n_cells, _INDEX_CHUNK_CELLS)
-    index_build = index_bytes_per_cell * chunk_cells
+    index_build = max(index_bytes_per_cell * chunk_cells,
+                      interface_tensor_build_bytes(interface_cells, shape[1] * shape[2]) if interface_cells else 0)
     # parked material arrays (engine3d park_arrays; meshing books them nowhere else): on the device through the build
     # until the first index build, the fields allocated only after; on the host for the run, a rebuild uploads chunks
     parked = [name for name in _parked_material_arrays(context.spec, context.registry, context.physics_spec,
@@ -953,6 +1011,7 @@ EM_FDTD_3D = PhysicsType(
     dimensions=(3,),
     solver_roles={'stepper': EM3D_STEPPER_ROLE},
     subpixel_smoothing=True,
+    interface_cells_setting='interface_tensor',
     conformal_boundaries=True,   # pec_domain Dey-Mittra H faces (conformal_pec3d; 3D locator)
     conformal_dimensions=(3,),
     backends=('gpu', 'cpu'),   # core.kernels twins (numpy, numba field kernels); half_storage refused on the cpu
@@ -984,6 +1043,7 @@ def _selftest_cases():
     from .selftests_fem_ports3d import FEM_PORT_3D_CASES
     from .selftests_fem_surface3d import FEM_SURFACE_3D_CASES
     from .selftests_fem_tensor3d import FEM_TENSOR_3D_CASES
+    from .selftests_interface_tensor3d import INTERFACE_TENSOR_3D_CASES
     from .selftests_layered_far_field3d import LAYERED_FAR_FIELD_3D_CASES
     from .selftests_materials import MATERIAL_CASES
     from .selftests_mirror3d import MIRROR_3D_CASES
@@ -1003,7 +1063,7 @@ def _selftest_cases():
             *CURVED_FEM_3D_CASES, *FEM_KRYLOV_3D_CASES, *FEM_ENVELOPE_3D_CASES, *FEM_NONLINEAR_3D_CASES,
             *FEM_MIXING_3D_CASES, *FEM_ABSORPTION_3D_CASES, *FEM_FLOQUET_3D_CASES, *FEM_TENSOR_3D_CASES,
             *BEAM_3D_CASES, *FEM_DESIGN_3D_CASES, *FDTD_DESIGN_3D_CASES, *FDTD_TENSOR_3D_CASES,
-            *TENSOR_PORTS_3D_CASES, *NONLINEAR_3D_CASES)
+            *TENSOR_PORTS_3D_CASES, *INTERFACE_TENSOR_3D_CASES, *NONLINEAR_3D_CASES)
 
 
 def register(registry):

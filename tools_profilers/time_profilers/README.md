@@ -366,3 +366,12 @@ python tools_profilers/time_profilers/case_profilers/profile_delta.py em_fdtd__g
 The harness options, reports, `runs.json`, solver flags, timeout, history and plot are those of the case profilers
 above, written to `example_profilers/out/`. Each group times the study / runner / output parts, the solver roles, the
 study hooks of its engine classes and the shared part lists of its engines.
+
+# Method profilers (`method_profilers/`)
+
+New numerical methods against the present ones: error against a reference beside seconds, per method and size. Usage,
+reports and how to add one: `method_profilers/README.md`.
+
+```
+python tools_profilers/time_profilers/method_profilers/run_all_methods.py [--quick] [--only SUBSTRING ...] [--backend gpu|cpu]
+```

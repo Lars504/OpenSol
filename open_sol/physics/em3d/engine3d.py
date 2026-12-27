@@ -17,7 +17,8 @@ poles on region boxes and the J.E loss accounting (q_accum) of the EM loss proto
 # the plane's tangential H and normal E update with the PEC image. Re-pinned after the H injections and the E sources.
 # Step: H Yee with the fused H CPML (+ the sparse Dey-Mittra faces of conformal PEC, conformal_pec3d), source inject_magnetic at t (TFSF / mode-port H corrections), H mirror rows, pole J / P from
 # E^n (+ their E^n work half), E Yee with the fused E CPML (+ the off-diagonal part of turned crystals on their box,
-# tensor_update3d), pole corrections, E sources at t + dt/2, E mirror rows, loss accounting
+# tensor_update3d, and of averaged interface cells, interface_tensor3d), pole corrections, E sources at t + dt/2, E
+# mirror rows, loss accounting
 # (pole E^{n+1} work half, ohmic sigma E^2), monitors at t + dt (E at t + dt, H at t + dt/2).
 # Nonlinear and gain media (nonlinear3d, gain3d; none: no array, no launch): E^n kept and gain P stepped before the E
 # update, gain corrections with the poles, the implicit Kerr / TPA solve after every other E increment and the mirror
@@ -56,6 +57,7 @@ from ..em.materials import DrudePole, LorentzPole
 from ..em.yee_grid import face_shares
 from .boundaries3d import AXES, MIRROR_TYPES_3D, along, cpml_slabs, mirror_planes, pec_wall_layers
 from .design_index3d import DesignIndex3D
+from .interface_tensor3d import InterfaceAveraging3D
 from .kernels3d import (box_face_cb_3d, field_kernels, launch, pole_correct_3d, pole_drive_3d, pole_face_weights,
                         pole_work_half)
 from .material_index3d import build_material_index
@@ -330,6 +332,10 @@ class FDTDEngine3D:
         # SHEAR_ARRAYS name -> float32 (nx, ny, nz) change by a coupling (EMPhysics3D.inject_source: the coupling's own
         # buffer), stepped by tensor_update3d beside the drawn crystals
         self.coupled_shear = {}
+        # interface_tensor3d: InterfaceAveraging3D of set_interface_cells and its InterfaceTensorUpdate3D (a new one at
+        # every rebuild_materials, None without an active cell); both None without that call: no array, no launch
+        self.interface_averaging = None
+        self.interface_update = None
         # design_index3d.DesignIndex3D of the design regions (set_design_regions): own ids, refreshed by refresh_design
         self.design_index = None
         self._first_design_id = 0
@@ -464,6 +470,8 @@ class FDTDEngine3D:
             if self.subpixel_smoothing.quantisation_error is not None:
                 self.quantisation_errors['subpixel-smoothed face eps'] = self.subpixel_smoothing.quantisation_error
         self.tensor_update = TensorUpdate3D.build(self, self.tensor_update)
+        if self.interface_averaging is not None:   # reads all of the above
+            self.interface_update = self.interface_averaging.build_update(self, self.interface_update)
         for medium in (*(() if self.nonlinear is None else (self.nonlinear,)), *self.gain_media):
             medium.refresh(self)
         if self._enable_q_accum:
@@ -472,6 +480,15 @@ class FDTDEngine3D:
         if not self.fields.allocated:
             materials.park([name for name in self.park_arrays if name in materials.property_names()])
             self.fields.allocate()
+
+    def set_interface_cells(self, cells, source_boxes):
+        """Give interface cells (core.interface_geometry.InterfaceCells3D of this grid) their full averaged tensor from
+        the first rebuild_materials on, before which it is called; source_boxes() -> [(reason, box)] of the cells to
+        leave out, asked at every rebuild (interface_tensor3d.calibrated_boxes for an EMPhysics3D)."""
+        if self.table_eps_z is not None:
+            raise RuntimeError('em_fdtd_3d set_interface_cells: the material index is already built; sources and modes '
+                               'may have been calibrated on it')
+        self.interface_averaging = InterfaceAveraging3D(self, cells, source_boxes)
 
     def set_design_regions(self, regions):
         """Design regions (core.design_density.TensorDesignRegion3D; none: off) whose cells take their own ids
@@ -662,8 +679,9 @@ class FDTDEngine3D:
         e_tables = (self.table_eps_x, self.table_eps_y, self.table_eps_z, self.table_sigma)
         # the probe launch (None without probes) joins the key and the kept inputs (replaced when its table grows)
         self._fixed_block(('e', *map(id, e_tables), id(face_args[0]), id(face_args[1]), int(face_args[2]),
-                           float(self._h_to_e), id(probe_launch), id(self.tensor_update)),
-                          (*e_tables, face_args, probe_launch, self.tensor_update),
+                           float(self._h_to_e), id(probe_launch), id(self.tensor_update),
+                           id(self.interface_update)),
+                          (*e_tables, face_args, probe_launch, self.tensor_update, self.interface_update),
                           lambda: self._e_block(sets, face_args, probe_launch))
         for region in self.pole_regions:
             self._pole_correct(region)
@@ -755,7 +773,8 @@ class FDTDEngine3D:
             kernel(grid, block, args)
 
     def _e_updates(self, sets, face_args):
-        """E Yee with the fused E CPML of every field set, then the off-diagonal part of turned crystals."""
+        """E Yee with the fused E CPML of every field set, then the off-diagonal parts of turned crystals and of
+        averaged interface cells (they share no face)."""
         nx, ny, nz = self._ints
         grid, block = self._grid_launch
         for field_set, partner, cpml_args, (_, e_wrap) in sets:
@@ -767,6 +786,8 @@ class FDTDEngine3D:
                 *self._periodic_ints, self._dt32, self._h_to_e, *e_wrap, *cpml_args['e']))
         if self.tensor_update is not None:
             self.tensor_update.step(self, sets, face_args)
+        if self.interface_update is not None:
+            self.interface_update.step(self, sets)
 
     def _fixed_block(self, key, kept, block):
         """Run block() (launches with fixed arguments) through the step-graph cache (core.step_graphs): key holds the
@@ -1123,6 +1144,12 @@ class FDTDEngine3D:
                 worst = margin / requirement
                 text = (f'the smallest principal permittivity x mu_r of a crystal with off-diagonal entries = '
                         f'{margin:.4g} is below (C0 dt)^2 sum(1/d^2) = {requirement:.4g}')
+        if self.interface_update is not None:   # at least the smallest eps mu of the two materials (interface_tensor3d)
+            margin = self.interface_update.margin
+            if margin / requirement < min(worst, 1.0 - 1e-6):
+                worst = margin / requirement
+                text = (f'the averaged permittivity x mu_r across the interface of a cell = {margin:.4g} is below '
+                        f'(C0 dt)^2 sum(1/d^2) = {requirement:.4g}')
         for region, pole_term in pole_terms:
             ids = self.material_id[region.box]
             weights = self.pole_weights(region)

@@ -1,9 +1,10 @@
 """CPU vs GPU parity self-tests of the solver runtimes: pcg, sparse_direct and line_block on
 small synthetic 2D grid operators, each backend against a scipy reference, the cuDSS eigen factorization against
 SuperLU and the cuDSS sparse_direct back ends against scipy. No model run; the gpu half is skipped without a usable GPU.
-The block_eigen LOBPCG on 3D grid pencils against their exact / dense eigenvalues, on both backends. Also the CPU checks of the solver_defaults.precision resolution (S9) with the Automatic diffusion multigrid (mesh M0) and
-of eigsh_shifted with its shift on an eigenvalue. The MUMPS / PARDISO host direct back ends and eigen factorizations
-against scipy (skipped without their wrappers)."""
+The block_eigen LOBPCG on 3D grid pencils against their exact / dense eigenvalues, on both backends,
+and on a complex Hermitian lattice pencil (CPU). Also the CPU checks of the solver_defaults.precision resolution (S9)
+with the Automatic diffusion multigrid (mesh M0) and of eigsh_shifted with its shift on an eigenvalue. The MUMPS /
+PARDISO host direct back ends and eigen factorizations against scipy (skipped without their wrappers)."""
 import numpy as np
 
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
@@ -2547,17 +2548,17 @@ class _BlockPencil:
         self.xp.multiply(rows_in, inverse, out=rows_out)
 
 
-def _block_eigen_pair_errors(result, stiffness, mass_diagonal, mask):
-    """(worst host-recomputed relative residual ||K v - lambda M v|| / (|lambda| ||M v||) on the free rows, max |V^T M
-    V - I|, max |V| off the mask (0 without one)) of a BlockEigenResult."""
-    vectors = np.asarray(result.vectors, dtype=np.float64)
+def _block_eigen_pair_errors(result, stiffness, mass, mask):
+    """(worst host-recomputed relative residual ||K v - lambda M v|| / (|lambda| ||M v||) on the free rows, max |V^H M
+    V - I|, max |V| off the mask (0 without one)) of a BlockEigenResult; mass: the diagonal or a matrix."""
+    vectors = np.asarray(result.vectors)
     values = np.asarray(result.eigenvalues, dtype=np.float64)
     free = np.ones(vectors.shape[0], dtype=bool) if mask is None else mask
-    massed = mass_diagonal[:, None] * vectors
+    massed = mass[:, None] * vectors if mass.ndim == 1 else mass @ vectors
     residual = (stiffness @ vectors - massed * values[None, :])[free]
     relative = np.linalg.norm(residual, axis=0) / np.maximum(np.abs(values) * np.linalg.norm(massed[free], axis=0),
                                                               1e-300)
-    gram = vectors.T @ massed
+    gram = vectors.conj().T @ massed
     off_mask = float(np.max(np.abs(vectors[~free]))) if (~free).any() else 0.0
     return float(np.max(relative)), float(np.max(np.abs(gram - np.eye(values.size)))), off_mask
 
@@ -2671,6 +2672,116 @@ def _check_block_eigen(results_by_name):
     return checks.result(**details)
 
 
+# Hermitian pencils (complex_rows): the 5-point Laplacian of a periodic N_x x N_y lattice (i N_y + j order) whose wave
+# gains exp(-j phi_a) per turn of axis a: u_N = exp(-j phi) u_0, so the ring matrix is 2 I - T - T^H with T u_i =
+# u_(i+1) and T_(N-1, 0) = exp(-j phi). u_i = exp(-j theta i), theta_m = (2 pi m + phi) / N, gives kappa = sum_a 2 -
+# 2 cos theta_m,a. M = 2 I + 0.25 K is a complex Hermitian mass on the same vectors: lambda = kappa / (2 + 0.25 kappa),
+# ascending with kappa. With phases (0.9, 1.7) kappa = 0.041, 0.234, 0.259, 0.383, 0.452, ... on 12 x 9: no degenerate
+# pair and none near 0. K and its conjugate have one spectrum: the residual check is what finds a wrong conjugate.
+_HERMITIAN_GRID = (12, 9)
+_HERMITIAN_DENSE_GRID = (5, 4)
+_HERMITIAN_PHASES = (0.9, 1.7)
+_HERMITIAN_START_PHASES = (0.88, 1.68)   # the pencil whose solution starts the start_rows runs
+_HERMITIAN_WANTED = 4
+_HERMITIAN_DENSE_WANTED = 3
+_HERMITIAN_MASS = (2.0, 0.25)            # M = 2 I + 0.25 K
+
+
+def _twisted_ring(n, phase):
+    """2 I - T - T^H of n lattice points with u_n = exp(-j phase) u_0 (scipy CSR, complex Hermitian)."""
+    import scipy.sparse as sparse
+    points = np.arange(n)
+    hops = np.ones(n, dtype=np.complex128)
+    hops[-1] = np.exp(-1j * phase)
+    shift = sparse.csr_matrix((hops, (points, (points + 1) % n)), shape=(n, n))
+    return (2.0 * sparse.identity(n) - shift - shift.conj().T).tocsr()
+
+
+def _hermitian_pencil(shape, phases):
+    """(K, M, every exact eigenvalue ascending) of the twisted lattice."""
+    import scipy.sparse as sparse
+    rings = [_twisted_ring(n, phase) for n, phase in zip(shape, phases)]
+    stiffness = (sparse.kron(rings[0], sparse.identity(shape[1]))
+                 + sparse.kron(sparse.identity(shape[0]), rings[1])).tocsr()
+    mass = (_HERMITIAN_MASS[0] * sparse.identity(stiffness.shape[0]) + _HERMITIAN_MASS[1] * stiffness).tocsr()
+    lines = [2.0 - 2.0 * np.cos((2.0 * np.pi * np.arange(n) + phase) / n) for n, phase in zip(shape, phases)]
+    kappa = np.sort((lines[0][:, None] + lines[1][None, :]).ravel())
+    return stiffness, mass, kappa / (_HERMITIAN_MASS[0] + _HERMITIAN_MASS[1] * kappa)
+
+
+def _check_block_eigen_hermitian(results_by_name):
+    """block_eigen with complex_rows on the CPU: the twisted lattice pencil against its closed-form eigenvalues (LOBPCG
+    mixed and double, dense path), from start rows of a neighbouring phase, from repeated and zero start rows, and
+    the refused start rows."""
+    from .block_eigen import DEFAULT_TOLERANCE, DENSE_MAX_RATIO, BlockEigenSolver, block_size
+    if (int(np.prod(_HERMITIAN_GRID)) < DENSE_MAX_RATIO * block_size(_HERMITIAN_WANTED)
+            or int(np.prod(_HERMITIAN_DENSE_GRID)) >= DENSE_MAX_RATIO * block_size(_HERMITIAN_DENSE_WANTED)):
+        raise ValueError('block_eigen self-test lattices no longer select LOBPCG / the dense path (DENSE_MAX_RATIO or '
+                         'the guard rule changed): resize _HERMITIAN_GRID / _HERMITIAN_DENSE_GRID')
+    checks, details = SubChecks(), {}
+
+    def solve(pencil, wanted, precision, start_rows=None, complex_rows=True):
+        """(result, dtypes the callbacks got); rows are vectors, so K acts on the columns of rows_in^T."""
+        stiffness, mass = pencil[0], pencil[1]
+        inverse_diagonal = 1.0 / stiffness.diagonal().real
+        dtypes = set()
+
+        def product(matrix):
+            typed = {dtype: matrix.astype(dtype) for dtype in (np.dtype(np.complex64), np.dtype(np.complex128))}
+
+            def rows_product(rows_in, rows_out):
+                dtypes.add(rows_in.dtype.name)
+                rows_out[:] = (typed[rows_in.dtype] @ rows_in.T).T
+            return rows_product
+
+        def precondition(rows_in, rows_out):
+            np.multiply(rows_in, inverse_diagonal.astype(rows_in.real.dtype), out=rows_out)
+
+        result = BlockEigenSolver(precision=precision, preconditioner='jacobi', backend='cpu').lowest(
+            stiffness.shape[0], wanted, product(stiffness), product(mass), precondition, np,
+            complex_rows=complex_rows, start_rows=start_rows)
+        return result, sorted(dtypes)
+
+    def check(name, pencil, wanted, precision, start_rows=None, method='LOBPCG'):
+        result, dtypes = solve(pencil, wanted, precision, start_rows)
+        reference = pencil[2][:wanted]
+        checks.add(f'{name}_converged', result.converged, result.warnings)
+        checks.add(f'{name}_method', result.method.startswith(method), result.method)
+        checks.add(f'{name}_vectors_complex', result.vectors.dtype == np.complex128, result.vectors.dtype.name)
+        expected = ['complex128', 'complex64'] if precision == 'mixed' and method == 'LOBPCG' else ['complex128']
+        checks.add(f'{name}_callback_dtypes', dtypes == expected, dtypes, expected=expected)
+        checks.add_error(f'{name}_eigenvalues', np.max(np.abs(result.eigenvalues - reference) / reference),
+                         _BLOCK_EIGEN_VALUE_TOLERANCE)
+        residual, orthonormality, _ = _block_eigen_pair_errors(result, pencil[0], pencil[1], None)
+        checks.add_bound(f'{name}_residual', residual, _BLOCK_EIGEN_RESIDUAL_FACTOR * DEFAULT_TOLERANCE)
+        checks.add_error(f'{name}_m_orthonormal', orthonormality, _BLOCK_EIGEN_ORTHONORMALITY)
+        details[name] = {'eigenvalues': result.eigenvalues.tolist(), 'reference': reference.tolist(),
+                         'iterations': [result.single_iterations, result.double_iterations], 'method': result.method}
+        return result
+
+    pencil = _hermitian_pencil(_HERMITIAN_GRID, _HERMITIAN_PHASES)
+    neighbour = _hermitian_pencil(_HERMITIAN_GRID, _HERMITIAN_START_PHASES)
+    check('mixed', pencil, _HERMITIAN_WANTED, 'mixed')
+    random_start = check('double', pencil, _HERMITIAN_WANTED, 'double')
+    check('dense', _hermitian_pencil(_HERMITIAN_DENSE_GRID, _HERMITIAN_PHASES), _HERMITIAN_DENSE_WANTED, 'double',
+          method='dense')
+    start_rows = solve(neighbour, _HERMITIAN_WANTED, 'double')[0].vectors.T
+    warm = check('start_rows', pencil, _HERMITIAN_WANTED, 'double', start_rows)
+    checks.add_bound('start_rows_iterations', warm.iterations, random_start.iterations)
+    # a full block of six rows with three independent ones: the first Rayleigh-Ritz has to replace three
+    dependent = np.concatenate([start_rows[:3], 1e-3j * start_rows[:2], np.zeros_like(start_rows[:1])])
+    checks.add('dependent_rows_fill_the_block', dependent.shape[0] == block_size(_HERMITIAN_WANTED),
+               dependent.shape[0])
+    check('dependent_start_rows', pencil, _HERMITIAN_WANTED, 'mixed', dependent)
+    checks.add_raises('refuses_more_start_rows_than_the_block', lambda: solve(
+        pencil, _HERMITIAN_WANTED, 'double', np.concatenate([dependent, dependent])))
+    checks.add_raises('refuses_complex_start_rows_of_a_real_pencil', lambda: solve(
+        pencil, _HERMITIAN_WANTED, 'double', start_rows, complex_rows=False))
+    checks.add_raises('refuses_non_finite_start_rows', lambda: solve(
+        pencil, _HERMITIAN_WANTED, 'double', np.full_like(start_rows, np.nan)))
+    return checks.result(**details)
+
+
 SOLVER_SELFTEST_CASES = (
     SelfTestCase(
         name='solver_pcg_cpu_gpu',
@@ -2732,6 +2843,25 @@ SOLVER_SELFTEST_CASES = (
                     'refuses precision single, an unknown preconditioner and as many wanted pairs as free unknowns. '
                     'error = number of failed sub-checks, tolerance 0; gpu half skipped without a usable GPU.',
         specs=lambda: {}, check=_check_block_eigen, max_wall_time=120.0, backends=('cpu', 'gpu')),
+    SelfTestCase(
+        name='solver_block_eigen_hermitian',
+        label='Block eigensolver: exact lowest eigenvalues of a complex Hermitian lattice',
+        description='CPU: block_eigen with complex rows (complex_rows) on the 5-point Laplacian K of a periodic '
+                    f"{' x '.join(str(n) for n in _HERMITIAN_GRID)} lattice whose wave gains the phase "
+                    f"{', '.join(f'{phase:g}' for phase in _HERMITIAN_PHASES)} per turn of each axis, with M = "
+                    f'{_HERMITIAN_MASS[0]:g} I + {_HERMITIAN_MASS[1]:g} K: its {_HERMITIAN_WANTED} lowest eigenvalues '
+                    f'against kappa / ({_HERMITIAN_MASS[0]:g} + {_HERMITIAN_MASS[1]:g} kappa), kappa = sum_a 2 - 2 '
+                    'cos((2 pi m_a + phi_a) / N_a). LOBPCG mixed and double from random rows, double from start rows '
+                    '(the solution at phases '
+                    f"{', '.join(f'{phase:g}' for phase in _HERMITIAN_START_PHASES)}: no more iterations than from "
+                    'random rows), mixed from a full block of repeated and zero start rows (replaced by random ones), '
+                    f"and the dense path on {' x '.join(str(n) for n in _HERMITIAN_DENSE_GRID)} points. Each "
+                    f'converged, eigenvalues within {_BLOCK_EIGEN_VALUE_TOLERANCE:g} relative, host-recomputed '
+                    f'residuals within {_BLOCK_EIGEN_RESIDUAL_FACTOR:g} x the default tolerance (they alone tell K '
+                    f'from its conjugate), max |V^H M V - I| <= {_BLOCK_EIGEN_ORTHONORMALITY:g}, complex64 / '
+                    'complex128 callbacks; too many, complex (real pencil) and non-finite start rows are refused. '
+                    'error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {}, check=_check_block_eigen_hermitian, max_wall_time=60.0),
     SelfTestCase(
         name='solver_eigsh_shift_on_eigenvalue',
         label='Symmetric eigen solver: target exactly on an eigenvalue',

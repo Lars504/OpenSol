@@ -30,6 +30,8 @@ A new accepted sync joins this list.
   the host. One wait and one transfer per result read.
 - elastic_waves with parked materials: the host coefficient rebuild.
 - nedelec_krylov: one per GMRES iteration, one per restart; a host coarse factor adds its round trip per V-cycle.
+- plane_wave: two scalar reads per Bloch vector (`set_k`); `gap_design` one density upload per trial.
+- spectral_gap: one read of the edges and one of the gradient per soft gap (the optimiser runs on the host).
 - laminar_flow, fluid_flow_3d: the velocity check per lattice check interval (>= 100 steps); reads per lattice, force
   and porous-face refresh.
 - Probe tables: `monitors.park_probe_rows` right after the per-chunk sync of the time loops; a HarmonicProbeRecord every
@@ -226,12 +228,20 @@ A new accepted sync joins this list.
 - Its decimation is not the DFT `sample_interval`, and the first n_taps samples go to the filter: low-Q modes decay
   there.
 - The low pass also runs without decimation: strong out-of-band modes would set the model order of the pencil.
+- `fit_residual` counts every pole of the least-squares fit, also those dropped from the table, over the filtered
+  samples with their transition band: small does not mean complete. Points below AMPLITUDE_FLOOR of the strongest rms
+  never warn (nodal lines).
 - `pencil_pair` is the one place both pencils run; the fit and the profile curve 'resonance_fit' share it. A change of
   the pencil sizes or of the SVD keeps `analysis_flops` in step and is judged by the self-tests em_resonance_*.
 - Not adopted: right vectors from an eigh of R^H R (squares the 1e-6 order threshold), a randomised or FFT-Hankel SVD
   (accuracy depends on the gap at the threshold).
 - Memory of the probe traces: the physics estimator calls `point_trace_items`; a feature estimator does not see the
   study duration.
+
+## Band gap model (`spectral_gap`)
+- Temperatures are relative to `scale` (middle of the gap at build); bounds and z are changes from the origin.
+- Its prediction holds only for the bands and Bloch vectors kept: judge each step by true bands (`accept`), and rebuild
+  or `correct` the model there.
 
 ## Run-time estimate (`time_estimate` pure Python, `time_profile`)
 Ops:

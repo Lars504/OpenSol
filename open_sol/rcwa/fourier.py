@@ -1,5 +1,6 @@
 """Fourier side of the RCWA: the harmonic set (truncation by count, circular or rectangular, or by maximum orders) and
-the convolution matrices of a permittivity raster with Laurent's rule or Li's factorisation rules.
+the convolution matrices of a permittivity raster with Laurent's rule, Li's factorisation rules or the normal-vector
+rule.
 
 Coefficients are those of the piecewise-constant raster itself (exact staircase coefficients: the DFT of the cell
 values times exp(i pi p (1 - 1/N)) sinc(p / N) for the cell centres -P/2 + (i + 1/2) P / N), so they are exact for
@@ -9,18 +10,47 @@ Factorisation (x = the axis of a 1D grating):
 - 'li' 1D (Li 1996): eps_xx = [[1/eps]]^-1 (inverse rule: E_x is normal to the bar walls), eps_yy = eps_zz = [[eps]].
 - 'li' 2D (Li 1997, the zigzag rules exact for boundaries parallel to x and y): eps_xx = inverse rule along x, then
   Laurent along y, eps_yy = inverse rule along y, then Laurent along x, eps_zz = [[eps]] (2D Laurent). Curved or
-  oblique boundaries (circles, polygons) are staircased by the raster, which these rules then treat as aligned walls;
-  the normal-vector method is not built.
+  oblique boundaries (circles, polygons) are staircased by the raster, which these rules then treat as aligned walls.
+- 'normal' 2D (normal-vector rule, Popov and Neviere 2001, Schuster et al. 2007): only the field component normal to a
+  wall takes the inverse rule, whatever the direction of the wall (below). 'normal' 1D: x is the normal, which is the
+  rule of 'li': the same code path.
 - 'laurent': every component [[eps]] (the slowly converging classic RCWA, kept for comparison).
-E_z = [[eps]]^-1 D_z in every case (E_z is tangential to every wall)."""
+E_z = [[eps]]^-1 D_z in every case (E_z is tangential to every wall).
+
+Normal-vector rule: with a real periodic field n(x, y), |n| <= 1, that is the unit normal at every wall, split
+E = n (n . E) + rest. The rest is continuous where eps jumps (Laurent: D = [[eps]] E); for the normal part D is
+(inverse rule: D = [[1/eps]]^-1 E). With N_ab = [[n_a n_b]] and Delta = [[eps]] - [[1/eps]]^-1 (2D Laurent matrices):
+    D_a = [[eps]] E_a - sum_b Delta N_ab E_b,    a, b in x, y.
+Delta N is not Hermitian for a lossless layer (Delta and N_ab are, but they do not commute at a finite truncation), so
+the symmetrised product is used, which has the same limit and conserves energy to round-off:
+    eps_ab = [[eps]] delta_ab - (Delta N_ab + N_ab Delta) / 2,    eps_xy = eps_yx.
+Delta acts only near the walls (the products of an untruncated series need no rule), so n may do anything elsewhere,
+but its jumps would add slowly converging coefficients: it has to be smooth, and to fade out where no normal exists.
+Where n = 0 the rule is Laurent's. Every rule converges to the same solution, that of the raster.
+
+Normal field, from the raster alone (`normal_products`): u = eps / (|eps| + s), s the geometric mean of |eps| over the
+cell, blurred by a periodic Gaussian of equal width in x and y [m]; v = grad u by FFT, and
+    n_a n_b = f Re(v_a v_b*),    f = (1 - exp(-(g / d)^2)) / g,    g = |v_x|^2 + |v_y|^2,    d = NORMAL_FADE <g>.
+Re(v_a v_b*) is the sum of the gradient tensors of Re u and Im u: of rank 1 at a wall between two media whatever their
+(complex) values, and |n|^2 = 1 - exp(-(g / d)^2) <= 1. u instead of eps: it is bounded, so in a layer of several
+materials a metal wall does not raise d above the g of the walls between dielectrics; it depends on ratios of eps
+only; different eps have different u, so every wall is seen; and it has no pole or branch cut that the averaged cells
+of a metal wall (eps passing near 0) could meet."""
 import math
 from dataclasses import dataclass
 
 import numpy as np
 
-FACTORIZATIONS = ('li', 'laurent')
+FACTORIZATIONS = ('li', 'laurent', 'normal')
 TRUNCATIONS = ('circular', 'rectangular')
 _TIE_TOLERANCE = 1e-12   # relative: reciprocal-lattice norms within it of the cut are kept (symmetric order sets)
+# Blur (Gaussian sigma) of the normal field / the smaller period. n is then ~1 within ~2 sigma of a wall (0.1 P), the
+# reach of Delta at |order| <= 5; narrower: n fades inside that reach at low orders; wider: opposite walls closer than
+# ~sigma, whose gradients have opposite signs, cancel more, and corners round off further out.
+NORMAL_BLUR = 0.05
+NORMAL_FADE = 0.05         # d / <g>: n fades out where |grad u|^2 falls below this fraction of its cell average
+_CELLS_PER_BLUR = 2        # raster cells per sigma, at least: the Gaussian's spectrum is 3e-9 at the Nyquist order
+_NO_NORMAL = 1e-8          # rms blurred gradient / (rms variation of u / sigma) below which FFT round-off (1e-16) shows
 
 
 @dataclass(frozen=True, eq=False)
@@ -123,14 +153,18 @@ def staircase_coefficients(values, orders, axis):
 @dataclass(frozen=True, eq=False)
 class Convolution:
     """Convolution matrices (nh, nh) of one patterned layer at one wavelength (solver convention, lossy Im > 0):
-    eps_xx and eps_yy of the factorisation and the inverse of the Laurent eps_zz."""
+    eps_xx and eps_yy of the factorisation, the inverse of the Laurent eps_zz, and the couplings D_x = .. + eps_xy E_y,
+    D_y = eps_yx E_x + .. of the normal-vector rule (None: the rule has none)."""
     eps_xx: np.ndarray
     eps_yy: np.ndarray
     eps_zz_inverse: np.ndarray
+    eps_xy: object = None
+    eps_yx: object = None
 
 
-def convolution(raster, harmonics, factorization='li') -> Convolution:
-    """Convolution matrices of a complex permittivity raster ((nx,) for 1D, (nx, ny) for 2D)."""
+def convolution(raster, harmonics, factorization='li', periods=None) -> Convolution:
+    """Convolution matrices of a complex permittivity raster ((nx,) for 1D, (nx, ny) for 2D). periods (Px, Py) [m]:
+    needed by 'normal' in 2D only (its blur is isotropic in metres). 'normal' in 1D is 'li'."""
     if factorization not in FACTORIZATIONS:
         raise ValueError(f'factorization must be one of {FACTORIZATIONS}, got {factorization!r}')
     raster = np.asarray(raster, dtype=np.complex128)
@@ -143,14 +177,64 @@ def convolution(raster, harmonics, factorization='li') -> Convolution:
     eps_zz_inverse = np.linalg.inv(laurent)
     if factorization == 'laurent':
         return Convolution(laurent, laurent, eps_zz_inverse)
-    if harmonics.dimensions == 1:
+    if harmonics.dimensions == 1:     # 'li' and 'normal': x is the normal of every wall
         span = 2 * harmonics.max_m
         coefficients = staircase_coefficients(1.0 / raster, np.arange(-span, span + 1), 0)
         eps_xx = np.linalg.inv(coefficients[harmonics.m[:, None] - harmonics.m[None, :] + span])
         return Convolution(eps_xx, laurent, eps_zz_inverse)
+    if factorization == 'normal':
+        if periods is None or len(periods) != 2:
+            raise ValueError(f"factorization 'normal' of a 2D raster needs periods (Px, Py) [m], got {periods!r}")
+        delta = laurent - np.linalg.inv(_laurent(1.0 / raster, harmonics))
+        n_xx, n_xy, n_yy = (_laurent(product, harmonics) for product in normal_products(raster, periods))
+        eps_xy = -0.5 * (delta @ n_xy + n_xy @ delta)
+        return Convolution(laurent - 0.5 * (delta @ n_xx + n_xx @ delta),
+                           laurent - 0.5 * (delta @ n_yy + n_yy @ delta), eps_zz_inverse, eps_xy, eps_xy)
     eps_xx = _li_inverse_then_laurent(1.0 / raster, harmonics.m, harmonics.n)
     eps_yy = _li_inverse_then_laurent((1.0 / raster).T, harmonics.n, harmonics.m)
     return Convolution(eps_xx, eps_yy, eps_zz_inverse)
+
+
+def normal_products(raster, periods):
+    """(n_x n_x, n_x n_y, n_y n_y) of the smooth normal field (module header) of a complex 2D raster without zeros,
+    periods (Px, Py) [m]: real cell values on the raster, its cells subdivided where they do not resolve the blur
+    (the same structure). ValueError when the pattern is too fine for a normal field."""
+    varies = (bool(np.any(raster != raster[:1])), bool(np.any(raster != raster[:, :1])))
+    if not any(varies):     # no wall: Delta = 0, any n is exact
+        return (np.zeros(raster.shape),) * 3
+    # an axis along which nothing varies sets no length: its period and cell count are arbitrary
+    blur = NORMAL_BLUR * min(period for period, varying in zip(periods, varies) if varying)
+    magnitude = np.abs(raster)
+    level = raster / (magnitude + np.exp(np.mean(np.log(magnitude))))
+    variance = float(np.var(level))
+    for axis, (period, varying) in enumerate(zip(periods, varies)):
+        parts = math.ceil(_CELLS_PER_BLUR * period / (level.shape[axis] * blur)) if varying else 1
+        if parts > 1:
+            level = np.repeat(level, parts, axis=axis)
+    spectrum = np.fft.fft2(level)
+    derivatives = []
+    for axis, period in enumerate(periods):
+        cells = level.shape[axis]
+        shape = (-1, 1) if axis == 0 else (1, -1)
+        wave = 2.0 * math.pi * np.fft.fftfreq(cells, d=period / cells)
+        spectrum *= np.exp(-0.5 * (blur * wave) ** 2).reshape(shape)
+        if cells % 2 == 0:
+            wave[cells // 2] = 0.0      # the unpaired Nyquist order: keeps Re u and Im u apart in the gradient
+        derivatives.append(1j * wave.reshape(shape))
+    v_x, v_y = (np.fft.ifft2(derivative * spectrum) for derivative in derivatives)
+    xx, yy = v_x.real ** 2 + v_x.imag ** 2, v_y.real ** 2 + v_y.imag ** 2
+    xy = v_x.real * v_y.real + v_x.imag * v_y.imag
+    square = xx + yy
+    mean = float(np.mean(square))
+    if not mean > (_NO_NORMAL / blur) ** 2 * variance:
+        raise ValueError("factorization 'normal': the raster varies too finely for a normal field (the blur of "
+                         f'{blur:.3g} m, {NORMAL_BLUR:g} of the smaller period, leaves no gradient); take the period '
+                         "of the fine pattern as the lattice period, or factorization 'li'")
+    fade = NORMAL_FADE * mean
+    ratio = square / fade
+    # (1 - exp(-ratio^2)) / ratio -> ratio at 0
+    weight = np.divide(-np.expm1(-ratio * ratio), ratio, out=np.zeros_like(ratio), where=ratio > 0.0) / fade
+    return xx * weight, xy * weight, yy * weight
 
 
 def _laurent(raster, harmonics):

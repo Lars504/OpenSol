@@ -757,7 +757,8 @@ SOLVER_TYPES = (PCG, LINE_BLOCK, SPARSE_DIRECT, BANDED, ARPACK_SHIFT_INVERT, BLO
 def _selftest_cases():
     """The solver SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
     from .selftests import SOLVER_SELFTEST_CASES
-    return SOLVER_SELFTEST_CASES
+    from .selftests_bloch_basis import BLOCH_BASIS_SELFTEST_CASES
+    return (*SOLVER_SELFTEST_CASES, *BLOCH_BASIS_SELFTEST_CASES)
 
 
 def register(registry):

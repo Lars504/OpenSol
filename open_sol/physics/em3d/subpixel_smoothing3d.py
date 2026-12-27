@@ -62,7 +62,7 @@ class SubpixelSmoothing3D:
     def __init__(self, geometry, shape):
         self.xp = xp = array_module_of(geometry.kind(FACE_KINDS[0]).location)   # the geometry's backend (the build's)
         # host copy of the geometry (numpy InterfaceSet3D arrays; readers such as model selftests_subpixel use it)
-        self.geometry = replace(geometry, **{kind: InterfaceSet3D(**{
+        self.geometry = replace(geometry, cells=None, **{kind: InterfaceSet3D(**{
             name: np.asarray(to_host(getattr(geometry.kind(kind), name))) for name in _SET_FIELDS})
             for kind in FACE_KINDS})
         sets = [self.geometry.kind(kind) for kind in FACE_KINDS]

@@ -9,7 +9,8 @@ reference planes).
   of model here (contracts `rcwa_pure`, `rcwa_module_level`).
 - Host numpy only: cupy has no general (non-Hermitian) eig, and the problems per layer are small and dense (2 nh up to
   about 2000). The cost is O((2 nh)^3) per patterned layer and angle.
-- Not built: oblique lattices, anisotropic layers, the normal-vector factorisation.
+- Not built: oblique lattices, anisotropic layers (the eps_xy of a `Convolution` comes from the normal-vector rule
+  only).
 
 ## Rules
 - The API speaks exp(+j omega t) (lossy Im eps < 0, Im kz <= 0), the solver exp(-i omega t). Every permittivity enters
@@ -20,6 +21,10 @@ reference planes).
 - Forward amplitudes refer to the top of a layer, backward ones to its bottom, so evanescent orders underflow to 0.
   Never divide by a propagation factor.
 - Li's 2D rules need the full range of m and n in the set, so spans come from `Harmonics.max_m` / `max_n`.
+- factorization 'normal' (2D): the normal field comes from the raster of each wavelength alone (`normal_products`), so
+  shapes and `add_raster` layers behave alike. n_a n_b must stay real and eps_ab symmetrised, or a lossless layer loses
+  its energy balance. A 2D grating uniform along y agrees with the 1D one only in the limit of many orders (n fades out
+  between the walls), unlike 'li'. Slits much narrower than the blur beside other walls fade to Laurent's rule.
 - The raster size and the number of harmonics are independent (exact coefficients of the staircase). Sub-cell averaging
   is arithmetic in eps; Li's inverse rule then acts on the averaged cells.
 - The superstrate counts as lossless everywhere, because the incident flux is defined there: with an accepted or

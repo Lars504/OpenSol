@@ -262,6 +262,16 @@ CONTRACTS = (
              'only) and itself at module level (numpy there; open_sol.materials, which imports physics.em, inside '
              'functions): the package imports light', importers=tree('rcwa'), scope='module',
              only=('core.constants', 'core.model_check') + tree('rcwa'), skip=SELFTEST_MODULES),
+    Contract('plane_wave_pure', 'open_sol.plane_wave (bands of photonic crystals on plain numbers) imports only '
+             'itself, core, solvers.block_eigen (its eigensolver) and open_sol.materials: never physics, model, '
+             'api, gui or io', importers=tree('plane_wave'),
+             only=tree('plane_wave', 'core', 'materials') + ('solvers.block_eigen',),
+             skip=SELFTEST_MODULES),
+    Contract('plane_wave_module_level', 'open_sol.plane_wave imports only core.constants, core.model_check (standard '
+             'library only) and itself at module level, plane_wave.operator (kernels: it imports the backend) only '
+             'inside functions: the package imports light', importers=tree('plane_wave'), scope='module',
+             only=('core.constants', 'core.model_check', 'plane_wave.__init__', 'plane_wave.crystal'),
+             skip=('plane_wave.operator',) + SELFTEST_MODULES),
     Contract('quantum_seam_below_runtime', 'model.quantum_seam / definition_quantum (plain records and calls, imported '
              'by physics definitions and the quantum_noise study) never import the model runtime or physics',
              importers=('model.quantum_seam', 'model.definition_quantum'),

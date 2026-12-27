@@ -7,8 +7,8 @@ from typing import Callable
 from ..core.constants import C0
 from ..core.memory_estimate import FLOAT32_BYTES, FLOAT64_BYTES
 from ..core.monitors import PROBE_INITIAL_ROWS, PROBE_PARK_ROWS
-from ..core.resonance import (AMPLITUDE_FLOOR, BAND_KINDS, MATCH_TOLERANCE, MAX_SAMPLES, ResonanceMonitor,
-                              analysis_host_bytes)
+from ..core.resonance import (AMPLITUDE_FLOOR, BAND_KINDS, FIT_RESIDUAL_WARNING, MATCH_TOLERANCE, MAX_SAMPLES,
+                              ResonanceMonitor, analysis_host_bytes)
 from .definition_helpers import study_duration, validate_points_inside
 from .schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path, resolve_values, solver_backend
 
@@ -80,7 +80,13 @@ def _description(band, note):
         f'{MATCH_TOLERANCE:g}, amplitude < {AMPLITUDE_FLOOR:g} of the strongest at every point, growth > 2x over the '
         f'window. Extras: component, unit, dt [s], start_time, end_time [s], sample_interval [steps], n_samples (<= '
         f"{MAX_SAMPLES}), model_order, {band}_min, {band}_max, note ('' or why none was found), points, "
-        'point_amplitudes / point_phases (per row, one per point). Q far above pi f T_window resolves while the '
+        'point_amplitudes / point_phases (per row, one per point), fit_residual (nan without a fit), '
+        'point_fit_residuals (one per point), warnings. fit_residual = rms of (fit - signal) / rms of the signal at '
+        'the worst point, over the thinned signal of the band and its surroundings (the transition band of the '
+        'filter) and with every fitted pole, also those dropped from the table; above '
+        f'{FIT_RESIDUAL_WARNING:g} it warns (points below {AMPLITUDE_FLOOR:g} of the strongest signal do not count): '
+        'missed or unresolved resonances, noise or a source still running. A small value does not prove that the '
+        'table is complete. Q far above pi f T_window resolves while the '
         'ring-down stays above float32 noise (~1e-7). A mode with a node at every point is missed; a cw source adds '
         f'an undamped line.{" " + note if note else ""}')
 
