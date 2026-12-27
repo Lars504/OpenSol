@@ -516,10 +516,12 @@ def _temperature_steps(size) -> tuple:
         'temperature', 'Add the temperature of the film',
         'Superfluid that leaves a place takes no heat along, so the rest gets warmer; warm helium evaporates, heats '
         'the solid and pulls superfluid back. This makes the matrix complex and unsymmetric.',
-        equation=(r'\rho h c \frac{\partial \theta}{\partial t} &= T_{0} s \nabla \cdot \left( \rho_{s} h \nabla \phi '
-                  r'\right) - L J - G \theta + q \\ J &= K \left( f \eta + \frac{L}{T_{0}} \theta \right)'),
+        equation=(r'\left( \rho h c + C_{s} \right) \frac{\partial \theta}{\partial t} &= T_{0} s \nabla \cdot '
+                  r'\left( \rho_{s} h \nabla \phi \right) - L J - G \theta + q \\ '
+                  r'J &= K \left( f \eta + \frac{L}{T_{0}} \theta \right)'),
         symbols=((r'\theta', 'temperature change of the film'), ('T_{0}', 'temperature of the film at rest'),
                  ('c, s', 'specific heat and entropy per mass of the liquid'),
+                 ('C_{s}', 'heat capacity per area of its surface, 0 with a typed specific heat'),
                  ('J', 'mass that evaporates per area and time'), ('L', 'latent heat'),
                  ('K', 'speed of evaporation, from the kinetic theory of the gas'),
                  ('G', 'thermal conductance to the solid and the gas'), ('q', 'heat brought in by a heat drive'),

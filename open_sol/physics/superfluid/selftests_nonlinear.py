@@ -159,7 +159,7 @@ def _crest(x, eta) -> float:
 _GAS_START, _GAS_VAPOUR = 1.4, (2.1e4, 290.0, 0.7)               # T0 [K]; L [J/kg], p_sat [Pa], accommodation
 
 
-def _evaporating(strip, step, change, eta, damping=0.0, push=None, power=None, conductance=None, gas=True, surface=True):
+def _evaporating(strip, step, change, eta, damping=0.0, push=None, power=None, conductance=None, gas=True):
     """A stepper whose film has T0 + change(x) for good, or takes power(x) [W/m^2] for good and passes on conductance."""
     from ..acoustics.signals import Signal
     from .evaporation import GasExchange
@@ -177,7 +177,7 @@ def _evaporating(strip, step, change, eta, damping=0.0, push=None, power=None, c
         if power is None:
             warming.evaporates = gas
             return TypedHeat(warming, exchange)
-        return SolvedHeat(solver, space, warming, exchange, conductance or 0.0, surface)
+        return SolvedHeat(solver, space, warming, exchange, conductance or 0.0)
     stepper.set_heat(heat)
     if power is None:
         stepper.add_drive('heat', warming)
@@ -246,12 +246,12 @@ def _check_solved_heat(checks):
     x, rest = strip.space.dof_points[:, 0], float(strip.profile.chemical_potential[0])
     strip.warn_once = lambda key, text: None
 
-    # a tiny wave with the coefficients of the frequency studies, which leave out the entropy of the surface
+    # a tiny wave with the coefficients of the frequency studies
     pattern, height, conductance, step = np.cos(k * x), 1e-13, 2e3, _period(k) / 40.0
     exchange, force = vapour_exchange(_GAS_START, *_GAS_VAPOUR, rest), _FORCE + _SIGMA * k ** 2 / _RHO
-    capacity = _RHO * _THICKNESS * float(helium_data.specific_heat(_GAS_START))
-    stepper = _evaporating(strip, step, None, height * pattern, power=lambda x: 0.0 * x, conductance=conductance,
-                           surface=False)
+    capacity = (_RHO * _THICKNESS * float(helium_data.specific_heat(_GAS_START))
+                + float(helium_data.surface_heat_capacity(_GAS_START)))
+    stepper = _evaporating(strip, step, None, height * pattern, power=lambda x: 0.0 * x, conductance=conductance)
     flux = exchange.mobility * np.array([force, 0.0, exchange.heat / _GAS_START])                # J of (eta, phi, theta)
     rise = np.array([0.0, _FRACTION * _THICKNESS * k ** 2, 0.0]) - flux / _RHO
     taken = (exchange.heat + _GAS_START * entropy) * flux + np.array([0.0, 0.0, exchange.gas_conductance + conductance])
