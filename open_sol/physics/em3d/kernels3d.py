@@ -1,7 +1,7 @@
 """Fused kernels of the 3D Yee engine (layout and conventions: engine3d header): H and E updates with the
 material-index coefficient lookup and the CPML psi updates of the layer cells, the ohmic J.E loss and the sparse
-conformal-PEC H corrections (per stepper precision: field_kernels), face cb of a box and the weighted pole updates
-(float32 fields only). Each is a core.kernels twin
+conformal-PEC H corrections (per stepper precision: field_kernels), face cb of a box and the pole updates (float32
+fields only; one launch per region: pole_region_kernel, or separate ones per pole). Each is a core.kernels twin
 (numpy twin of the same call below its cupy source, numba twins of the single-precision field kernels): a change to a
 cupy source changes its twins."""
 import weakref
@@ -982,8 +982,10 @@ def field_kernels(precision='single') -> dict:
 # cell but the pole states is stored: w is read from the region's uint8 membership box mem ((bx + 1, by + 1, bz + 1):
 # box cell (i, j, k) and its hi partner along the component, engine3d _pole_region pads the last row) and the global
 # face shares, w_c = wl_c m(cell) + wu_c m(hi partner); cb is the live Yee coefficient of face_coefficients (material
-# index, tables, subpixel face overrides), so a material rebuild needs no pole refresh. One launch per pole and field
-# set covers the three components (the box origin (i0, j0, k0) indexes the full-grid E; boxes never wrap).
+# index, tables, subpixel face overrides), so a material rebuild needs no pole refresh. These separate kernels are the
+# reference route of the fused pole_region_kernel below (and the route of regions engine3d _fuses_poles leaves out): one
+# launch per pole and field set over the three components (the box origin (i0, j0, k0) indexes the full-grid E; boxes
+# never wrap).
 _POLE_PREAMBLE = _PREAMBLE + r"""
 typedef unsigned char mem_t;
 
@@ -1133,6 +1135,194 @@ pole_work_half = twin('em3d.pole_work_half', cp.ElementwiseKernel(
     'float32 work',
     'work += scale * current * e',
     'em3d_pole_work_half'), _pole_work_half_host)
+
+
+# Fused pole launch of a region (engine3d _launch_poles): every pole of the region in one kernel, compiled per (Drude
+# count, Lorentz count, mode, work). With S = sum J^{n+1/2} + (1 / dt) sum dP over the region's poles (the current the
+# separate launches above subtract one by one):
+#   'drive'    the states from E^n (pole_drive_3d of every pole), before the Yee update;
+#   'correct'  E -= cb S, after it (pole_correct_3d of every pole);
+#   'step'     both at once before the Yee update: E^n -> E^n - (cb / ca) S. The E kernel reads E only at its own face
+#              (update_e_3d: ca E + cb curl H + CPML), so it returns ca E^n - cb S + cb curl H + CPML: the update of
+#              drive / Yee / correct up to round-off, the drive still taken from the unmodified E^n (register e). It
+#              needs ca != 0 off PEC (engine3d _ca_positive; a pinned PEC face has ca = cb = 0 and keeps its E) and no
+#              other region reading the same face (engine3d _regions_sharing_faces: 'drive' + 'correct' there);
+#   'close'    the pending E^{n+1} work half alone (below), when somebody reads the work.
+# Work (per face [J/m^3], the two time-centred halves of pole_work_half): W = sum_n (dt / 2) S^{n+1/2} (E^n + E^{n+1}) =
+# (dt / 2) [S^{1/2} E^0 + sum_{n >= 1} (S^{n-1/2} + S^{n+1/2}) E^n + S^{N-1/2} E^N]: E at the end of a step is the E^n
+# the next launch reads, so that launch adds the closing half of the step before (S of the states it is about to
+# overwrite; open_half != 0) with its own opening half, and 'close' adds the last term.
+# Faces of weight 0 hold zero states for good and are skipped. Arguments: ex ey ez | work 0..2 (work kernels) | J 0..2
+# per Drude pole | P 0..2, dP 0..2 per Lorentz pole | membership, index, tables, face override | shares | box | grid |
+# periodic | dt, 1 / dt, open_half | (damping, drive) per Drude, (damping, restoring, drive) per Lorentz pole.
+MAX_FUSED_POLES = 32        # per region: 32 Lorentz poles pass ~2.2 kB of kernel arguments (CUDA limit 4 kB)
+POLE_REGION_MODES = ('step', 'drive', 'correct', 'close')
+
+
+def _check_pole_mode(mode, work):
+    if mode not in POLE_REGION_MODES or (mode == 'close' and not work) or (mode == 'correct' and work):
+        raise ValueError(f'no pole region kernel of mode {mode!r} with work {work!r}')
+
+
+def _pole_region_source(n_drude, n_lorentz, mode, work):
+    """CUDA source of pole_region_3d for the pole counts, mode and work flag (comment above)."""
+    drives = mode in ('step', 'drive')
+    state_type = 'float*' if drives else 'const float*'
+    field_type = 'const float*' if mode in ('drive', 'close') else 'float*'
+    states = ([f'j{p}_{c}' for p in range(n_drude) for c in range(3)]
+              + [f'{name}{q}_{c}' for q in range(n_lorentz) for name in ('p', 'd') for c in range(3)])
+    parameters = [f'{field_type} __restrict__ e{axis}' for axis in 'xyz']
+    parameters += [f'float* __restrict__ work{c}' for c in range(3)] if work else []
+    parameters += [f'{state_type} __restrict__ {name}' for name in states]
+    parameters += ['const mem_t* __restrict__ mem', 'const mat_t* __restrict__ mat']
+    parameters += [f'const float* __restrict__ {name}' for name in ('t_ex', 't_ey', 't_ez', 't_sig')]
+    parameters += ['FACE_PARAMS']
+    parameters += [f'const float* __restrict__ {name}' for name in ('wlx', 'wux', 'wly', 'wuy', 'wlz', 'wuz')]
+    parameters += [f'int {name}' for name in ('i0', 'j0', 'k0', 'bx', 'by', 'bz', 'nx', 'ny', 'nz', 'px', 'py', 'pz')]
+    parameters += ['float dt', 'float inverse_dt', 'int open_half']
+    parameters += [f'float {name}_j{p}' for p in range(n_drude) for name in ('damping', 'drive')]
+    parameters += [f'float {name}_p{q}' for q in range(n_lorentz) for name in ('damping', 'restoring', 'drive')]
+    lines = [
+        'extern "C" __global__', 'void pole_region_3d(', '    ' + ',\n    '.join(parameters) + ')', '{',
+        '    int k = blockIdx.x * blockDim.x + threadIdx.x;',
+        '    int j = blockIdx.y * blockDim.y + threadIdx.y;',
+        '    int i = blockIdx.z * blockDim.z + threadIdx.z;',
+        '    if (i >= bx || j >= by || k >= bz) return;',
+        '    int gi = i0 + i, gj = j0 + j, gk = k0 + k;',
+        '    idx_t g = ((idx_t)gi * ny + gj) * nz + gk;',
+        '    idx_t b = ((idx_t)i * by + j) * bz + k;',
+        '    idx_t mz = bz + 1, my = (idx_t)(by + 1) * mz;',
+        '    idx_t own = (idx_t)i * my + (idx_t)j * mz + k;',
+        '    float w0 = pole_weight(mem, own, my, wlx[gi], wux[gi]);',
+        '    float w1 = pole_weight(mem, own, mz, wly[gj], wuy[gj]);',
+        '    float w2 = pole_weight(mem, own, (idx_t)1, wlz[gk], wuz[gk]);']
+    for c, axis in enumerate('xyz'):
+        lines += [f'    if (w{c} != 0.0f) {{', f'        float e = e{axis}[g];',
+                  '        float current = 0.0f, previous = 0.0f;   // S^{n+1/2}, S^{n-1/2}']
+        for p in range(n_drude):
+            if drives:   # J += damping J + drive w E
+                lines += ['        {', f'            float state = j{p}_{c}[b];',
+                          f'            float next = state + (damping_j{p} * state + drive_j{p} * w{c} * e);',
+                          f'            j{p}_{c}[b] = next;',
+                          '            previous += state;', '            current += next;', '        }']
+            else:
+                lines += [f'        current += j{p}_{c}[b];']
+        for q in range(n_lorentz):
+            if drives:   # dP += damping dP - restoring P + drive w E; P += dP
+                lines += ['        {', f'            float state = p{q}_{c}[b], old = d{q}_{c}[b];',
+                          f'            float next = old + (damping_p{q} * old - restoring_p{q} * state '
+                          f'+ drive_p{q} * w{c} * e);',
+                          f'            d{q}_{c}[b] = next;', f'            p{q}_{c}[b] = state + next;',
+                          '            previous += inverse_dt * old;', '            current += inverse_dt * next;',
+                          '        }']
+            else:
+                lines += [f'        current += inverse_dt * d{q}_{c}[b];']
+        if work:
+            total = '(open_half ? previous + current : current)' if drives else 'current'
+            lines += [f'        work{c}[b] += 0.5f * dt * {total} * e;']
+        if mode in ('step', 'correct'):
+            write = (f'if (ca != 0.0f) e{axis}[g] = e - (cb / ca) * current;' if mode == 'step'
+                     else f'e{axis}[g] = e - cb * current;')
+            lines += ['        if (current != 0.0f) {', '            float ca, cb;',
+                      f'            component_coefficients({c}, gi, gj, gk, g, nx, ny, nz, px, py, pz, mat, t_ex, '
+                      't_ey, t_ez, t_sig,',
+                      '                                   FACE_ARGS, wlx, wux, wly, wuy, wlz, wuz, dt, &ca, &cb);',
+                      f'            {write}', '        }']
+        lines += ['    }']
+    return _POLE_PREAMBLE + '\n'.join([*lines, '}', ''])
+
+
+def _cached_pole_ratio(mat, t_eps, t_sig, fid, t_face, use_face, comp, origin, extents, lower_share, upper_share,
+                       periodic, dt):
+    """cb / ca (0 where ca = 0: pinned PEC faces) float32 of a box, host cached (the 'step' mode's factor)."""
+    def compute():
+        ca, cb = _face_coefficients(mat, t_eps, t_sig, fid, t_face, use_face, comp, origin, extents, lower_share,
+                                    upper_share, periodic, dt)
+        return np.divide(cb, ca, out=np.zeros_like(cb), where=ca != 0)
+    scalars = ('pole ratio', int(use_face), int(comp), tuple(origin), tuple(extents), int(periodic), float(dt))
+    return _host_cached((mat, t_eps, t_sig, fid, t_face, lower_share, upper_share), scalars, compute)
+
+
+def _pole_region_host(n_drude, n_lorentz, mode, work):
+    """numpy twin of pole_region_3d for the pole counts, mode and work flag (the same argument order)."""
+    drives = mode in ('step', 'drive')
+
+    def add(total, values):   # a new array (the states are updated in place)
+        return values.copy() if total is None else total + values
+
+    def kernel(*arguments):
+        remaining = iter(arguments)
+
+        def take(count):
+            return [next(remaining) for _ in range(count)]
+        e_fields = take(3)
+        work_faces = take(3) if work else None
+        drude = [take(3) for _ in range(n_drude)]
+        lorentz = [(take(3), take(3)) for _ in range(n_lorentz)]
+        mem, mat, *tables = take(5)
+        t_sig, fid, t_face, use_face = take(4)
+        shares = [take(2) for _ in range(3)]
+        origin, extents = (tuple(int(value) for value in take(3)) for _ in range(2))
+        take(3)   # grid extents: mat.shape
+        periodic = take(3)
+        dt, inverse_dt, open_half = take(3)
+        drude_factors = [take(2) for _ in range(n_drude)]
+        lorentz_factors = [take(3) for _ in range(n_lorentz)]
+        if len(list(remaining)):
+            raise TypeError('pole_region_3d: more arguments than its pole counts take')
+        box = _box_of(origin, extents)
+        weights = None
+        if drives:
+            weights = _host_cached((mem, *(row for pair in shares for row in pair)), ('pole weights', origin, extents),
+                                   lambda: pole_face_weights(mem, shares, origin, extents))
+        for comp in range(3):
+            values = e_fields[comp][box]
+            driven = weights[comp] * values if drives else None
+            current = previous = None
+            for currents, (damping, drive) in zip(drude, drude_factors):
+                state = currents[comp]
+                if drives:
+                    if work and int(open_half):
+                        previous = add(previous, state)
+                    state += damping * state + drive * driven
+                current = add(current, state)
+            for (polarisations, steps), (damping, restoring, drive) in zip(lorentz, lorentz_factors):
+                state, step = polarisations[comp], steps[comp]
+                if drives:
+                    if work and int(open_half):
+                        previous = add(previous, inverse_dt * step)
+                    step += damping * step - restoring * state + drive * driven
+                    state += step
+                current = add(current, inverse_dt * step)
+            if work:
+                total = current if previous is None else previous + current
+                work_faces[comp] += np.float32(0.5) * dt * total * values
+            if mode in ('step', 'correct'):
+                coefficients = (mat, tables[comp], t_sig, fid, t_face, use_face, comp, origin, extents, *shares[comp],
+                                periodic[comp], dt)
+                factor = (_cached_pole_ratio(*coefficients) if mode == 'step'
+                          else _cached_face_coefficients(*coefficients)[1])
+                values -= factor * current   # a view of the field
+    return kernel
+
+
+_POLE_REGION_KERNELS = {}
+
+
+def pole_region_kernel(n_drude, n_lorentz, mode, work):
+    """The pole_region_3d KernelTwin (comment above) of a region's pole counts, mode and work flag; built on first use,
+    compiled at its first launch."""
+    key = (int(n_drude), int(n_lorentz), mode, bool(work))
+    kernel = _POLE_REGION_KERNELS.get(key)
+    if kernel is None:
+        _check_pole_mode(mode, work)
+        if not 1 <= key[0] + key[1] <= MAX_FUSED_POLES:
+            raise ValueError(f'pole_region_3d takes 1 to {MAX_FUSED_POLES} poles, got {key[0]} Drude and {key[1]} '
+                             'Lorentz')
+        kernel = _POLE_REGION_KERNELS[key] = raw_twin(
+            f"em3d.pole_region.{key[0]}d{key[1]}l.{mode}{'.work' if work else ''}",
+            cp.RawKernel(_pole_region_source(*key), 'pole_region_3d'), _pole_region_host(*key))
+    return kernel
 
 
 def launch(dims):

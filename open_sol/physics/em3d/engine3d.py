@@ -15,9 +15,12 @@ poles on region boxes and the J.E loss accounting (q_accum) of the EM loss proto
 # window edge = the hi face of the lo ghost / of the last window cell. symmetric (E even): the tangential H and the
 # normal E on that face are pinned to 0; antisymmetric (E odd): the ghost's tangential E = -its inner neighbour's, so
 # the plane's tangential H and normal E update with the PEC image. Re-pinned after the H injections and the E sources.
-# Step: H Yee with the fused H CPML (+ the sparse Dey-Mittra faces of conformal PEC, conformal_pec3d), source inject_magnetic at t (TFSF / mode-port H corrections), H mirror rows, pole J / P from
-# E^n (+ their E^n work half), E Yee with the fused E CPML, pole corrections, E sources at t + dt/2, E mirror rows, loss accounting
-# (pole E^{n+1} work half, ohmic sigma E^2), monitors at t + dt (E at t + dt, H at t + dt/2).
+# Step: H Yee with the fused H CPML (+ the sparse Dey-Mittra faces of conformal PEC, conformal_pec3d), source
+# inject_magnetic at t (TFSF / mode-port H corrections), H mirror rows, pole J / P from E^n (+ the E^n work half), E
+# Yee with the fused E CPML, pole corrections, E sources at t + dt/2, E mirror rows, loss accounting (pole E^{n+1} work
+# half, ohmic sigma E^2), monitors at t + dt (E at t + dt, H at t + dt/2). The poles of a region run in one launch right
+# before the E Yee kernel (kernels3d pole_region_kernel: drive, work and correction, the same update up to round-off;
+# routes: _poles), so the E^{n+1} work half of a step is added by the next step or by _close_pole_work.
 # Bloch k != 0 on a periodic axis (symmetry 2.8, as 2D A6): F(x + L) = F(x) e^{-j k L}, L = the meshed period; a second,
 # imaginary set fields.imag (own CPML psi and pole states) steps with the same kernels, the wraps mix the two
 # (kernels3d _WRAP_LOAD); walls / mirrors act on both, sources drive the real set only, DFT monitors add j ph F_im;
@@ -36,12 +39,12 @@ poles on region boxes and the J.E loss accounting (q_accum) of the EM loss proto
 # a core.kernels twin (kernels3d), so this one code path runs on both.
 import ctypes
 import math
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 import numpy as np
 from ...core.backend import array_module_of, to_host
 
-from ...core.constants import C0, DTYPE, ETA0
+from ...core.constants import C0, DTYPE, EPS0, ETA0
 from ...core.grid3d import finest_physical_widths_3d
 from ...core.half_storage import half_bits
 from ...core.metric import yee_radii
@@ -51,15 +54,18 @@ from ..em.solvers.fdtd_conformal_kernels import sparse_launch
 from ..em.materials import DrudePole, LorentzPole
 from ..em.yee_grid import face_shares
 from .boundaries3d import AXES, MIRROR_TYPES_3D, along, cpml_slabs, mirror_planes, pec_wall_layers
-from .kernels3d import (box_face_cb_3d, field_kernels, launch, pole_correct_3d, pole_drive_3d, pole_face_weights,
-                        pole_work_half)
+from .kernels3d import (MAX_FUSED_POLES, box_face_cb_3d, field_kernels, launch, pole_correct_3d, pole_drive_3d,
+                        pole_face_weights, pole_region_kernel, pole_work_half)
 from .material_index3d import build_material_index
 
 MAX_MATERIAL_IDS = 65535       # uint16 index; the last id is the PEC entry
-# gpu: the fixed-argument launches of a step (H Yee with its CPML + conformal; E Yee with its CPML) replay as two
-# CUDA graphs after one eager step per input key (a field kernel launch with ~40 arguments costs ~15 us of host time)
+# gpu: the fixed-argument launches of a step (H Yee with its CPML + conformal; poles and E Yee with its CPML) replay as
+# two CUDA graphs after one eager step per input key (a launch with ~40 arguments costs ~15 us of host time)
 STEP_GRAPHS = True
 _MAX_STEP_GRAPHS = 8           # graph keys kept (stale ones belong to replaced tables / scales)
+# every pole of a region in one launch (kernels3d pole_region_kernel) inside the E graph; False = the reference route of
+# separate eager launches per pole; read when an engine is built (selftests, profilers)
+FUSED_POLES = True
 _INDEX_CHUNK_CELLS = 1 << 22   # x-slab size of the material index build (bounds its int64 temporaries)
 # MaterialGrid arrays of the index: always eps_r (E_z, and E_x / E_y without their own array), sigma_e, mu_r; the
 # optional eps_xx, eps_yy, sigma_m only when the model allocated them (em3d definition: optional_material_schema)
@@ -204,6 +210,34 @@ class _PoleRegion:
         self.work = None            # 3 float32 box arrays of face work [J/m^3] since the last deposit (accumulating)
 
 
+@dataclass(frozen=True)
+class _PolePlan:
+    """How the pole regions step (engine _poles): fused = ((region, 'step' | 'split'), ...) of the pole_region_kernel
+    launches in the E block, separate = regions on the eager launches per pole, key = the fused part's graph key."""
+    fused: tuple
+    separate: tuple
+    key: tuple
+
+
+def _share_faces(first, second) -> bool:
+    """Whether two pole regions have an E face of nonzero pole weight in common (cells that overlap or touch along the
+    face's normal); one host sync when their boxes meet."""
+    overlap = [(max(a.start, b.start), min(a.stop, b.stop)) for a, b in zip(first.box, second.box)]
+    if any(stop <= start for start, stop in overlap):
+        return False
+    common = None
+    for axis in range(3):
+        faces = []
+        for region in (first, second):   # weight > 0: the cell or its hi partner is a member (pole_face_weights)
+            own = [slice(start - cells.start, stop - cells.start) for (start, stop), cells in zip(overlap, region.box)]
+            partner = list(own)
+            partner[axis] = slice(own[axis].start + 1, own[axis].stop + 1)
+            faces.append(region.membership[tuple(own)] | region.membership[tuple(partner)])
+        both = faces[0] & faces[1]
+        common = both if common is None else common | both
+    return bool(common.any())
+
+
 class FDTDEngine3D:
     """Yee stepping on a Domain3D (BoundaryConfig3D faces cpml / pec / pmc / periodic / mirrors); materials from the
     MaterialGrid arrays eps_r, sigma_e, mu_r (+ eps_xx, eps_yy, sigma_m when allocated) through the material index
@@ -285,6 +319,10 @@ class FDTDEngine3D:
         self.pec_regions = []        # [(window slices, cropped bool mask)]
         self.pole_regions = []
         self.region_by_mask = {}     # id(cropped mask) -> _PoleRegion (the physics keeps the masks alive)
+        self.fused_poles = FUSED_POLES   # the pole route (_fuses_poles); a change belongs before the first step
+        self._pole_plan = None       # _PolePlan of _poles(): None after a new pole or a material rebuild
+        self._shared_pole_regions = None   # _regions_sharing_faces(): None after a new region
+        self._ca_positive = False    # ca > 0 on every E face off PEC (rebuild_materials)
         self.time = 0.0
         self.n_step = 0
         # J.E accounting (EM loss protocol): q_accum [J/m^3] over the current window and the last completed window (a
@@ -301,6 +339,7 @@ class FDTDEngine3D:
         self._last_q_accum_event = None
         self._ohmic_box = None       # (origin, shape, launch) of the conducting cells, None without any
         self._pole_work_pending = False
+        self._pole_work_open = False   # fused regions: the E^{n+1} work half of the last step is still to be added
         self._ints = tuple(np.int32(value) for value in (self.nx, self.ny, self.nz))
         self._periodic_ints = tuple(np.int32(flag) for flag in self.periodic)
         self._grid_launch = launch(self.shape)
@@ -426,6 +465,11 @@ class FDTDEngine3D:
         self.table_sigma = with_pec(tables['sigma_e'], 0.0)
         self.table_mu = with_pec(tables['mu_r'], 1.0)
         self.table_sigma_m = with_pec(tables.get('sigma_m', xp.zeros(n_ids, dtype=DTYPE)), 0.0)
+        # k = sigma dt / (2 eps) of a face lies below that of the largest sigma and the smallest eps (face means and the
+        # subpixel means stay between their cells), so this bound keeps ca = (1 - k) / (1 + k) > 0: the pole
+        # correction may then be written into E^n before the Yee update (kernels3d pole_region_kernel mode step)
+        self._ca_positive = float(tables['sigma_e'].max()) * self.dt < 0.999 * 2.0 * float(EPS0) * lowest
+        self._pole_plan = None
         pec_id = np.uint16(n_ids)
         for window, mask in self.pec_regions:
             xp.copyto(self.material_id[window], pec_id, where=mask)
@@ -508,11 +552,13 @@ class FDTDEngine3D:
         if self.precision != 'single':
             raise ValueError(f'dispersive poles need single precision fields (the pole kernels read float32 E), the '
                              f'engine stores {self.precision}')
+        self._close_pole_work()   # by the poles that took part in the open half
         region = self.region_by_mask.get(id(mask))
         if region is None:
             region = self._pole_region(window, mask)
             self.region_by_mask[id(mask)] = region
             self.pole_regions.append(region)
+            self._shared_pole_regions = None
         box_shape = region.shape
         bloch = self.fields.imag is not None
         xp = self.xp
@@ -530,6 +576,7 @@ class FDTDEngine3D:
                 region.imag_lorentz.append((box_arrays(), box_arrays()))
         else:
             raise TypeError(f'add_pole needs a DrudePole or LorentzPole, got {type(pole).__name__}')
+        self._pole_plan = None
         if self._enable_q_accum and region.work is None:
             region.work = box_arrays()
             self._fit_q_box()
@@ -582,16 +629,20 @@ class FDTDEngine3D:
         for field_set, _, _, _ in sets:
             for name, index in self._mirror_h_zero:
                 half_bits(getattr(field_set, name))[index] = 0   # bits 0 = +0.0 also under half_storage
-        for region in self.pole_regions:
+        poles = self._poles()
+        for region in poles.separate:
             self._pole_drive(region)
             if accumulate:
                 self._pole_work(region)
+        # fused regions step inside the E block; their work kernels add the half the previous step left open
+        open_half = self._pole_work_open
+        pole_key = (*poles.key, accumulate, open_half) if poles.fused else ()
         e_tables = (self.table_eps_x, self.table_eps_y, self.table_eps_z, self.table_sigma)
         # the probe launch (None without probes) joins the key and the kept inputs (replaced when its table grows)
         self._fixed_block(('e', *map(id, e_tables), id(face_args[0]), id(face_args[1]), int(face_args[2]),
-                           float(self._h_to_e), id(probe_launch)), (*e_tables, face_args, probe_launch),
-                          lambda: self._e_block(sets, face_args, probe_launch))
-        for region in self.pole_regions:
+                           float(self._h_to_e), id(probe_launch), pole_key), (*e_tables, face_args, probe_launch),
+                          lambda: self._e_block(sets, face_args, probe_launch, poles.fused, accumulate, open_half))
+        for region in poles.separate:
             self._pole_correct(region)
         for source in sources:
             source.inject(fields, t + 0.5 * self.dt)
@@ -638,11 +689,11 @@ class FDTDEngine3D:
 
     def _probes_need_resample(self, sources, t_half) -> bool:
         """Whether this step's probe record (end of the E graph) may be stale: a probe reads E and an eager write after
-        the graph may have changed it (pole corrections, E mirror rows, a source; a DipoleSource3D only while
+        the graph may have changed it (separate pole corrections, E mirror rows, a source; a DipoleSource3D only while
         DTYPE(temporal(t_half)) != 0: at 0 its add leaves every value equal)."""
         if self._probe_rows.components.isdisjoint(_E_PROBE_COMPONENTS):
             return False
-        if self.pole_regions or self._mirror_e_zero or self._mirror_e_images:
+        if self._poles().separate or self._mirror_e_zero or self._mirror_e_images:
             return True
         from .sources3d import DipoleSource3D   # it imports this module
         return not all(type(source) is DipoleSource3D and DTYPE(source.temporal(t_half)) == 0 for source in sources)
@@ -660,10 +711,19 @@ class FDTDEngine3D:
             if self._conformal is not None:
                 self._conformal_h(field_set)
 
-    def _e_block(self, sets, face_args, probe_launch=None):
-        """E Yee with the fused E CPML of every field set, then the probe record (real set fields): fixed arguments
-        only."""
+    def _e_block(self, sets, face_args, probe_launch=None, fused=(), work=False, open_half=False):
+        """The fused pole regions' launches (_PolePlan.fused; from E^n, so 'split' drives come before any 'step' region
+        writes its E), E Yee with the fused E CPML of every field set, the 'split' corrections, then the probe record
+        (real set fields): fixed arguments only."""
+        split = [region for region, mode in fused if mode == 'split']
+        for region in split:
+            self._launch_poles(region, 'drive', work, open_half)
+        for region, mode in fused:
+            if mode == 'step':
+                self._launch_poles(region, 'step', work, open_half)
         self._e_updates(sets, face_args)
+        for region in split:
+            self._launch_poles(region, 'correct')
         if probe_launch is not None:
             kernel, grid, block, args = probe_launch
             kernel(grid, block, args)
@@ -743,6 +803,59 @@ class FDTDEngine3D:
             for _, _, _, _, steps in lorentz:
                 pole_correct_3d(grid, block, (*e_fields, *steps, *materials, inverse_dt))
 
+    def _fuses_poles(self, region) -> bool:
+        """The one rule of the pole route: fused launches of the whole region (kernels3d pole_region_kernel, inside the
+        E graph) unless fused_poles is off (the reference) or the region holds more poles than one kernel takes; else
+        the separate eager launches per pole (_pole_drive, _pole_work, _pole_correct)."""
+        return self.fused_poles and len(region.drude) + len(region.lorentz) <= MAX_FUSED_POLES
+
+    def _regions_sharing_faces(self) -> frozenset:
+        """Indices of the pole regions with an E face of nonzero weight in common with another region (_share_faces);
+        cached until a region is added."""
+        if self._shared_pole_regions is None:
+            shared = set()
+            for index, region in enumerate(self.pole_regions):
+                for other in range(index):
+                    if not (index in shared and other in shared) and _share_faces(region, self.pole_regions[other]):
+                        shared.update((index, other))
+            self._shared_pole_regions = frozenset(shared)
+        return self._shared_pole_regions
+
+    def _poles(self) -> _PolePlan:
+        """The current _PolePlan. A fused region takes one 'step' launch before the E Yee update when no other region
+        reads its faces (their drive and work need the unmodified E^n) and ca > 0 everywhere (_ca_positive); else it is
+        'split' into one drive launch before and one correction launch after."""
+        if self._pole_plan is None:
+            fused, separate = [], []
+            for index, region in enumerate(self.pole_regions):
+                if self._fuses_poles(region):
+                    alone = self._ca_positive and index not in self._regions_sharing_faces()
+                    fused.append((region, 'step' if alone else 'split'))
+                else:
+                    separate.append(region)
+            key = tuple((id(region), mode, len(region.drude), len(region.lorentz)) for region, mode in fused)
+            self._pole_plan = _PolePlan(tuple(fused), tuple(separate), key)
+        return self._pole_plan
+
+    def _launch_poles(self, region, mode, work=False, open_half=False):
+        """One pole_region_kernel launch of a fused region per field set (mode 'step' | 'drive' | 'correct' | 'close');
+        work: with the work halves into region.work, open_half: also the E^{n+1} half the previous step left open.
+        Fixed arguments (the E graph's key: tables, face override, _PolePlan.key, work, open_half)."""
+        grid, block = region.launch
+        kernel = pole_region_kernel(len(region.drude), len(region.lorentz), mode, work)
+        shared = (region.membership, self.material_id, self.table_eps_x, self.table_eps_y, self.table_eps_z,
+                  self.table_sigma, *self._face_args(), *self.shares[0], *self.shares[1], *self.shares[2],
+                  *region.box_ints, *self._ints, *self._periodic_ints, self._dt32, DTYPE(1.0 / self.dt),
+                  np.int32(bool(open_half)))
+        for field_set, drude, lorentz in self._pole_sets(region):
+            states = [current for _, _, currents in drude for current in currents]
+            states += [state for _, _, _, polarisations, steps in lorentz for state in (*polarisations, *steps)]
+            coefficients = [value for damping, drive, _ in drude for value in (damping, drive)]
+            coefficients += [value for damping, restoring, drive, _, _ in lorentz
+                             for value in (damping, restoring, drive)]
+            kernel(grid, block, (field_set.ex, field_set.ey, field_set.ez, *(region.work if work else ()), *states,
+                                 *shared, *coefficients))
+
     # ---- loss accounting (EM loss protocol) ----
     @property
     def enable_q_accum(self) -> bool:
@@ -754,6 +867,8 @@ class FDTDEngine3D:
         if enabled and self.fields.imag is not None:
             raise ValueError('absorbed power (q_accum) is not available with a Bloch wave vector k != 0: the complex '
                              'field mixes the +k and -k responses')
+        if not enabled:
+            self._close_pole_work()
         self._enable_q_accum = bool(enabled)
         if not self._enable_q_accum:
             return
@@ -888,12 +1003,24 @@ class FDTDEngine3D:
             for work, step, e in zip(region.work, steps, views):
                 pole_work_half(DTYPE(0.5), step, e, work)
 
+    def _close_pole_work(self):
+        """Add the E^{n+1} work half the last step of the fused regions left open (kernels3d pole_region_kernel): before
+        anybody reads or resets region.work, stops accumulating, adds a pole or writes E between two steps."""
+        if not self._pole_work_open:
+            return
+        for region, _ in self._poles().fused:
+            self._launch_poles(region, 'close', work=True)
+        self._pole_work_open = False
+
     def _accumulate_e_new(self):
-        """End of a step while accumulating: E^{n+1} pole work halves, the ohmic loss of the conducting box, dt."""
-        for region in self.pole_regions:
+        """End of a step while accumulating: E^{n+1} pole work halves (separate regions; the fused ones leave theirs to
+        the next step's launch or _close_pole_work), the ohmic loss of the conducting box, dt."""
+        poles = self._poles()
+        for region in poles.separate:
             self._pole_work(region)
         if self.pole_regions:
             self._pole_work_pending = True
+        self._pole_work_open = bool(poles.fused)
         if self._ohmic_box is not None:   # inside q_box (_refresh_ohmic_box fits it)
             box_ints, (grid, block) = self._ohmic_box
             fields = self.fields
@@ -911,6 +1038,7 @@ class FDTDEngine3D:
         times its dual volume."""
         if not self._pole_work_pending:
             return
+        self._close_pole_work()
         xp = self.xp
         for region in self.pole_regions:
             offset = tuple(cells.start - box_cells.start for cells, box_cells in zip(region.window, region.box))

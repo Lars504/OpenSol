@@ -350,6 +350,7 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         """Write a solution_state back in place (graph-captured arrays keep their pointers); the field scale is fixed
         for the engine's life, so stored units need no conversion."""
         engine = self.engine
+        engine.deposit_pole_work()   # nothing pending of the replaced fields leaks into the restored window
         for name in _YEE_COMPONENTS:
             write_host_into(getattr(self.fields, name), state[name])
         engine.time = state['time']

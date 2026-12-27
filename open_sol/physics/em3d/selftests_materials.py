@@ -1,6 +1,7 @@
 """Material self-tests of em_fdtd_3d (B2 materials): dipole power in a uniaxial crystal (eps_xx / eps_yy / eps_zz), the
 3D EM + heat chain (em_heat_joule absorbed power of a weak absorber against the exact dipole near field,
-heat_em_thermo_optic through a uniformly heated medium) and the uint16 index re-quantisation of a continuous eps_r."""
+heat_em_thermo_optic through a uniformly heated medium), the uint16 index re-quantisation of a continuous eps_r and
+the dispersive pole kernels (velocity form, stored weights, fused region launches)."""
 import math
 
 import numpy as np
@@ -373,6 +374,110 @@ def _check_pole_kernels(_results):
             'details': errors}
 
 
+# ---- fused pole launches of a region against the separate ones (two engines on identical inputs) ----
+_FUSED_CELLS = (14, 10, 9)            # physical cells (+ the CPML cells at x_hi); 10 nm cubes
+_FUSED_CELL = 10e-9                   # m
+_FUSED_CPML = 4
+_FUSED_STEPS = 30
+_FUSED_TAKE_STEPS = (9, 10, _FUSED_STEPS)   # windows closed after these steps (one of a single step)
+_FUSED_REBUILD_STEP = 15              # eps_r of a block changes and the index is rebuilt after this step
+# relative to each quantity's peak: ~30 steps of a few float32 round-offs, growing at most linearly with the step count
+# at courant 0.99 (30 x 2e-7 = 6e-6); a lost or doubled work half, a drive from the corrected E or a wrong ca is O(1e-2)
+_FUSED_TOLERANCE = 5e-5
+# region -> (lo, hi) cells per axis: 'left' and 'right' touch along x, 'wrap' lies apart, starts at the periodic y face
+# and reaches into the CPML cells
+_FUSED_REGIONS = {'left': ((2, 5), (2, 7), (2, 8)), 'right': ((5, 8), (3, 9), (1, 6)),
+                  'wrap': ((11, 16), (0, 6), (3, 9))}
+# scenario -> (regions, expected modes, sigma_e of a block that meets 'right' [S/m], bloch_ky [rad/m] or 0)
+_FUSED_SCENARIOS = {'work': (('left', 'right', 'wrap'), ('split', 'split', 'step'), 2e4, 0.0),
+                    'conductor': (('right',), ('split',), 2e7, 0.0),   # sigma dt / (2 eps) > 1: ca < 0
+                    'bloch': (('wrap',), ('step',), 2e4, 1e7)}
+
+
+def _fused_engine(backend, scenario, fused):
+    """Engine of a _FUSED_SCENARIOS entry with its poles on the fused or the separate route: x_lo pec, x_hi cpml, y
+    periodic, z_lo pmc, z_hi pec, a PEC block and random masks and initial E of a fixed seed."""
+    from ...core.domain3d import Domain3D
+    from ..em.materials import DrudePole, LorentzPole
+    from .boundaries3d import BoundaryConfig3D
+    from .engine3d import FDTDEngine3D
+    regions, _, sigma, bloch_ky = _FUSED_SCENARIOS[scenario]
+    config = BoundaryConfig3D({'x_lo': 'pec', 'x_hi': 'cpml', 'y_lo': 'periodic', 'y_hi': 'periodic', 'z_lo': 'pmc',
+                               'z_hi': 'pec'}, npml=_FUSED_CPML, bloch_k=(0.0, bloch_ky, 0.0))
+    domain = Domain3D.uniform(*(count * _FUSED_CELL for count in _FUSED_CELLS), _FUSED_CELL,
+                              courant=DEFAULT_COURANT, boundary_config=config)
+    domain.use_backend(backend)
+    domain.materials.add_properties({'eps_r': 1.5, 'sigma_e': 0.0, 'mu_r': 1.0})
+    domain.materials.sigma_e[6:10, 4:8, 2:7] = sigma
+    xp = domain.xp
+    engine = FDTDEngine3D(domain, config)
+    engine.fused_poles = fused
+    rng = np.random.default_rng(20261227)
+    engine.add_pec((slice(3, 5), slice(3, 5), slice(3, 6)), xp.ones((2, 2, 3), dtype=bool))
+    poles = (DrudePole(1.37e16, 1e14), LorentzPole(1.5, 5e15, 5e14), LorentzPole(0.5, 8e15, 2e14))
+    for name in regions:
+        window = tuple(slice(first, last) for first, last in _FUSED_REGIONS[name])
+        mask = xp.asarray(rng.random(tuple(cells.stop - cells.start for cells in window)) < 0.8)
+        for pole in poles[:3 if name == 'wrap' and not bloch_ky else 2]:
+            engine.add_pole(pole, window, mask)
+    engine.enable_q_accum = not bloch_ky
+    engine.rebuild_materials()
+    for field_set in (engine.fields, engine.fields.imag):
+        for name in ('ex', 'ey', 'ez') if field_set is not None else ():
+            getattr(field_set, name)[...] = xp.asarray(rng.standard_normal(engine.shape).astype(np.float32))
+    return domain, engine
+
+
+def _fused_run(backend, scenario, fused):
+    """({quantity: list of host arrays}, modes of the fused regions) after _FUSED_STEPS steps: E, H and pole states of
+    every field set, the absorbed power of each window (accumulating scenarios)."""
+    from ...core.backend import to_host
+    domain, engine = _fused_engine(backend, scenario, fused)
+    power = []
+    for step in range(1, _FUSED_STEPS + 1):
+        engine.advance((), ())
+        if engine.enable_q_accum and step in _FUSED_TAKE_STEPS:
+            power.append(to_host(engine.take_absorbed_power()))
+        if step == _FUSED_REBUILD_STEP:
+            domain.materials.eps_r[4:13, 1:6, 2:6] = 2.5
+            engine.rebuild_materials()
+    sets = [fields for fields in (engine.fields, engine.fields.imag) if fields is not None]
+    results = {'E': [getattr(fields, name) for fields in sets for name in ('ex', 'ey', 'ez')],
+               'H': [getattr(fields, name) for fields in sets for name in ('hx', 'hy', 'hz')],
+               'J': [], 'P': [], 'dP': []}
+    for region in engine.pole_regions:
+        for _, drude, lorentz in engine._pole_sets(region):
+            results['J'] += [current for _, _, currents in drude for current in currents]
+            results['P'] += [state for *_, polarisations, _ in lorentz for state in polarisations]
+            results['dP'] += [state for *_, steps in lorentz for state in steps]
+    results = {name: [to_host(array) for array in arrays] for name, arrays in results.items()}
+    if power:
+        results['absorbed power'] = power
+    return results, tuple(mode for _, mode in engine._poles().fused)
+
+
+def _check_fused_poles(_results):
+    """Fused against separate pole launches per backend and scenario: worst difference relative to each quantity's
+    peak, inf when the regions did not take the expected route."""
+    from ...core.backend import gpu_available
+    errors, routes = {}, {}
+    for backend in ('cpu', 'gpu') if gpu_available() else ('cpu',):
+        for scenario, (_, expected_modes, _, _) in _FUSED_SCENARIOS.items():
+            fused, modes = _fused_run(backend, scenario, True)
+            separate, separate_modes = _fused_run(backend, scenario, False)
+            tag = f'{backend} {scenario}'
+            routes[tag] = modes
+            if modes != expected_modes or separate_modes:
+                errors[tag + ' route'] = math.inf
+            for name, references in separate.items():
+                peak = max(float(np.abs(reference).max()) for reference in references)
+                worst = max(float(np.abs(value - reference).max()) for value, reference in zip(fused[name], references))
+                errors[f'{tag} {name}'] = worst / peak if peak > 0.0 and math.isfinite(peak) else math.inf
+    measured = max(errors.values())
+    return {'measured': measured, 'expected': 0.0, 'error': measured, 'tolerance': _FUSED_TOLERANCE,
+            'details': {**errors, 'routes': routes}}
+
+
 MATERIAL_CASES = (
     SelfTestCase(
         name='em3d_uniaxial_dipole_power',
@@ -435,4 +540,19 @@ MATERIAL_CASES = (
                      'usable GPU, the CUDA kernels. error = the worst max |kernel - reference| of P, dP, E relative to '
                      f'its peak, tolerance {_POLE_TOLERANCE:g}.'),
         specs=lambda: {}, check=_check_pole_kernels, backends=('cpu', 'gpu')),
+    SelfTestCase(
+        name='em3d_pole_fused_route',
+        label='EM 3D: fused pole launches of a region against separate ones',
+        description=('Engine only (no model run): the same random initial E stepped by two engines, one with a fused '
+                     'launch per pole region, one with the separate drive, work and correction launches per pole, on '
+                     f'{_FUSED_CELLS[0]} x {_FUSED_CELLS[1]} x {_FUSED_CELLS[2]} cells of 10 nm (+ {_FUSED_CPML} CPML '
+                     f'cells at x_hi; pec, pmc and periodic faces, a PEC block, random region masks), {_FUSED_STEPS} '
+                     'steps with an index rebuild in between. Scenarios: work (three regions of Drude + Lorentz '
+                     'poles with absorption tracking, two of them touching: drive + correction launches, the third '
+                     'across the periodic face: one launch; absorbed power of three windows), conductor (ca < 0 in '
+                     'a pole region: drive + correction) and bloch (real + imaginary field set). Runs on the cpu '
+                     'twins and, with a usable GPU, the CUDA kernels. error = the worst max |fused - separate| of E, '
+                     f'H, J, P, dP and absorbed power relative to its peak, tolerance {_FUSED_TOLERANCE:g} '
+                     '(accumulated float32 round-off); infinite when a region takes another route than intended.'),
+        specs=lambda: {}, check=_check_fused_poles, backends=('cpu', 'gpu')),
 )
