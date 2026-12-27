@@ -27,6 +27,7 @@ results_replay_count / results_session_refusal (animation_api's canvas animation
 """
 import copy
 import dataclasses
+import math
 import os
 import threading
 import types
@@ -764,9 +765,11 @@ class _ResultsRoutes:
         levels = body.get('levels')
         if not (isinstance(levels, list) and len(levels) == 2):
             raise ValueError('export_figure needs levels=[low, high] (the shown colour limits)')
+        limits = body.get('limits') or {}   # the Figure box's, as strings: canvas.js colorQuery {low?, high?, log?}
         save_field_figure(app, path, field, field_title(field, spec, _level_text(bridge, field, spec)), cmap,
-                          [float(value) for value in levels],
-                          body.get('view') or {})
+                          [float(value) for value in levels], body.get('view') or {},
+                          fixed_low=_color_limit(limits, 'low'), fixed_high=_color_limit(limits, 'high'),
+                          color_log=limits.get('log') == '1')
         return {'available': True, 'message': f'Figure written to {path}', 'path': path}
 
     # ---- POST /api/results/export_html {what | field, dft?, kept?, physics?, fields?} ----
@@ -1052,6 +1055,20 @@ def _export_path(body, suffixes):
     if os.path.splitext(path)[1].lower() not in suffixes:
         raise ValueError(f"Export file {path}: the name must end in {', '.join(suffixes)}.")
     return path
+
+
+def _color_limit(limits, side):
+    """A colour limit the user typed in the Figure box (limits: {'low' | 'high': text}), None without one."""
+    text = str(limits.get(side, '')).strip()
+    if not text:
+        return None
+    try:
+        value = float(text)
+    except ValueError:
+        value = math.nan
+    if not math.isfinite(value):
+        raise ValueError(f'the {side} colour limit must be a finite number, got {text!r}')
+    return value
 
 
 def _write(write, path):

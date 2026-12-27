@@ -1201,6 +1201,7 @@
     const body = shownBody(path);
     body.cmap = F.cmap.value || F.shown.reply.cmap;
     body.levels = shownLevels(F.shown.reply).limits;   // the whole field at the default figure size (no view)
+    body.limits = OS.canvasColorLimits();   // the canvas' own colour limits and log scale on top
     postExport('export_figure', body);
   }
 

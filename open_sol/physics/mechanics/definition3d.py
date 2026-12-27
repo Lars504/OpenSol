@@ -64,7 +64,7 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 pyroelectric_solid_issues,
                                 pml_crossing_issues, pml_sweep_issues, prestress_issues, register_support,
                                 resonance_table_feature, solid_linear_solver, solid_scalar_dofs, solid_share,
-                                solid_study, stiffness_follows_state, support_holders,
+                                solid_study, static_background, stiffness_follows_state, support_holders,
                                 support_result, symmetry_issues, thermoelastic_damping_feature, union_masks)
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, LINEAR_STATIC_STATE_PHASE,
                                    eigen_basis_counts, eigen_device_items, eigen_host_direct, factor_fill,
@@ -1422,12 +1422,12 @@ def _static_refusal(settings_values, context) -> str:
 
 def _static_state_solved(settings_values, context, with_loads) -> bool:
     """A linear prestress on tetrahedra (_linear_stiffened): solve_static_state factorises K by the 'linear' role
-    before the pencils (every load with_loads, else an initial stress to relax; a Bloch cell its phase-1 K_r, an
+    before the pencils (every load with_loads, else a static_background to relax; a Bloch cell its phase-1 K_r, an
     elastic PML the unstretched K of the shell continuation), unless _static_refusal refuses it."""
     if not _linear_stiffened(settings_values):
         return False
-    initial = any(context.material_sets(name) for name in OPTIONAL_PRESTRESS_SCHEMA_3D)
-    return (with_loads or initial) and not _static_refusal(settings_values, context)
+    return ((with_loads or static_background(context, OPTIONAL_PRESTRESS_SCHEMA_3D, THERMAL_STRAIN_COUPLING))
+            and not _static_refusal(settings_values, context))
 
 
 def _tetrahedra_time_estimate(settings_values, mesh, context):
@@ -1459,8 +1459,17 @@ def _tetrahedra_time_estimate(settings_values, mesh, context):
         solves = 1.0 + duffing_static_solves(context, settings_values.get('load_steps'))
         return te.combine((linear, _newton_time(settings_values, mesh, context, unknowns, scales, solves, 'exact',
                                                 False)))
+    prestress = []
+    if (context.study.type in (*MODAL_STUDIES, FREQUENCY_RESPONSE_STUDY)
+            and _static_state_solved(settings_values, context, context.study.type == EIGENFREQUENCY_STUDY)):
+        # stress stiffening: solve_static_state factorises K_ff (planned from the host CSR) and solves once before the
+        # pencils
+        prestress.append(context.solver_work('linear', unknowns=unknowns, solves=1.0, solves_kind='exact',
+                                             factorizations=1.0, factorizations_kind='exact', **scales))
     if context.study.type in MODAL_STUDIES:
-        eigenpairs = (int(context.count('eigenpairs', 1) or 1) + EXTRA_EIGENVALUES
+        # ModalPencil._n_wanted: a PML shell asks n_resonances more (its PML modes are filtered out)
+        eigenpairs = (int(context.count('eigenpairs', 1) or 1) * (2 if _pml_faces(settings_values) else 1)
+                      + EXTRA_EIGENVALUES
                       + _estimated_rigid_motions(settings_values, context))
         loaded = _resistive_load(settings_values, context.physics_spec)
         complex_pencil = _complex_pencil(settings_values) or loaded or _lossy_pencil(settings_values, context)
@@ -1473,12 +1482,7 @@ def _tetrahedra_time_estimate(settings_values, mesh, context):
             factor = dict(factor, applications_per_basis=LANCZOS_APPLICATIONS_PER_BASIS)
         shift_work, _ = eigen_search_counts(context)   # one shift-invert per shift of the eigenfrequency search
         parts = [context.solver_work('eigen', unknowns=unknowns, eigenpairs=eigenpairs, plan_reused=True,
-                                     pencil_terms=3 if loaded else 2, **shift_work, **factor)]
-        if _static_state_solved(settings_values, context, context.study.type == EIGENFREQUENCY_STUDY):
-            # stress stiffening: solve_static_state factorises K_ff (planned from the host CSR) and solves once
-            # before the pencils
-            parts.append(context.solver_work('linear', unknowns=unknowns, solves=1.0, solves_kind='exact',
-                                             factorizations=1.0, factorizations_kind='exact', **scales))
+                                     pencil_terms=3 if loaded else 2, **shift_work, **factor), *prestress]
         films = _squeeze_film_time(mesh, context)
         # band_dispersion / kerr_coefficients: their host factors at the first result read (definition_band_kerr)
         band_kerr = band_kerr_time(context, unknowns, eigen_search_counts(context)[1],
@@ -1516,9 +1520,9 @@ def _tetrahedra_time_estimate(settings_values, mesh, context):
                                    **(complex_scales if complex_response else scales))
         missing = ('modal basis shift-invert (private eigen solver)',) if sweep['eigenpairs'] else ()
         parts = (*extra, *reduced_sweep_time_items(sweep, unknowns), *port_items)
-        if not parts and not missing:
+        if not (parts or missing or prestress):
             return work
-        return te.combine((work, te.TimeEstimate(parts, not_estimated=missing)))
+        return te.combine((work, te.TimeEstimate(parts, not_estimated=missing), *prestress))
     per_step = context.time_dependent and context.coupled
     solves, kind, _ = (1.0, 'exact', None) if per_step else context.static_solves()
     if nonlinear:   # every static solve is a Newton loop: a tangent factor per iteration
@@ -1707,6 +1711,11 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
     static_solve = not frequency_response and not iterative and (
         not eigenfrequency or _newton_static(settings_values)
         or _static_state_solved(settings_values, context, context.spec.study.type == EIGENFREQUENCY_STUDY))
+    # a frequency response solves the static state of an initial stress or thermal strain alone; its factor is released
+    # before the pencil's, which is at least as large: only what stays beside that one is booked
+    response_state = frequency_response and _static_state_solved(
+        dict(settings_values, stress_stiffening=_linear_stiffened(settings_values) or _newton_static(settings_values)),
+        context, False)
     resolved = (context.solvers or {}).get('linear')
     linear_back_end = None if resolved is None else resolved.values.get('back_end')
     factorization = eigen_factorization(context.solvers) if eigenfrequency else None
@@ -1723,7 +1732,8 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
     # the item tuples of each solve step (_tetrahedra_method builds the SolveMethod from them)
     parts = {'assembled': [], 'static': [], 'factor': [], 'solve': [], 'stiffened': [], 'newton': [],
              'outputs': list(run_items), 'reduced': [], 'device': (), 'eigen_host': ()}
-    newton_part = 'static' if eigenfrequency else 'newton'   # the Newton state of the pencils, or the static solve
+    # the Newton state of the pencils, or the static solve
+    newton_part = 'static' if eigenfrequency or frequency_response else 'newton'
     if static_solve:
         # system_fem3d plans the K_ff factor from the host CSR at the first solve (cuDSS: its lower triangle on the
         # device); in an eigenfrequency study solve_static_state releases that factor before the pencil's is planned
@@ -1756,10 +1766,12 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
     coupled_csr = (FLOAT64_CSR_ENTRY_BYTES * factored_entries + INT32_BYTES * factored)
     # Newton tangents on the GPU: system_fem3d.device_tangent = gpu backend and a cuDSS 'linear' back end
     curved_items, curved_factor = _curved_estimates(settings_values, mesh)   # curved elements: host tangents
-    device_tangent = (_newton_static(settings_values) and static_solve and curved_factor == 1.0
+    device_tangent = (_newton_static(settings_values) and (static_solve or response_state) and curved_factor == 1.0
                       and on_gpu and linear_back_end in CUDSS_BACK_ENDS)
     if device_tangent:
         held, passing = _device_tangent_items(order, elements, scalar_dofs, entries, factored_entries, factored)
+        if response_state:   # the assembler's caches stay; the rest goes with the static factor
+            held, passing = held[:1], []
         run_items += held
         transient_items += passing
         parts[newton_part] += held + passing
@@ -1794,7 +1806,8 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
     parts['outputs'] += host_items[6:]
     host_items.extend(curved_items)
     parts['assembled'] += list(curved_items)
-    if static_solve and eigenfrequency and (_periodic_axes(settings_values) or _pml_faces(settings_values)):
+    if ((static_solve and eigenfrequency) or response_state) and (
+            _periodic_axes(settings_values) or _pml_faces(settings_values)):
         # the static state's own matrices (system_fem3d): the unstretched K of the PML shell continuation, or the
         # phase-1 prolongation P and K_r = P^T K P of a Bloch cell (its product temporary), kept per assembly
         host_items.append(('static stiffness of the PML continuation / phase-1 periodic P and K_r (float64 CSR)',

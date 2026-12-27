@@ -3,7 +3,6 @@ of every solver with solve_eigenfrequencies (em_fdfd_ez / _hz / _bor, solid_mech
 plate, shell, magnetostrictive_vibration(_3d), superfluid_film(_axisymmetric, _3d)), one labelled snapshot per resonance
 number."""
 import math
-import time
 
 from ..core.memory_estimate import EIGEN_SOLVE_PHASE, SELECT_RESONANCE_PHASE
 from .definition_quantum import NONLINEAR_COUPLING_FEATURE, feature_records
@@ -13,7 +12,7 @@ from .solver_hooks import (DispersionSweepSolver, EigenfrequencySolver, ModalNon
 from .study import (_PARITY_SECTORS_PARAM, Cancelled, LogEvent, _background_fixed_point_params, _background_stage,
                     _count_progress, _log_eigen_solve, _numbered_snapshots, _physics_text, _reselect_first_resonance,
                     _scipy_issues, _selected_physics, _solve_static_states, _solver_roles, _study_solved_types,
-                    _with_parity_sectors, join_modes, joint_order)
+                    _with_parity_sectors, join_modes, joint_order, run_clock)
 
 STUDY_NAME = EIGENFREQUENCY_STUDY
 _RESONANCE_STAGE = 'Resonance solve'
@@ -104,7 +103,7 @@ def _solve_modal_nonlinearity(session, names, emit_stage, emit, control, service
     progress(done, total) per static solve), its log lines emitted; cancel checks between physics and inside progress
     -> 'completed' / 'cancelled' (the hook restores the solid's state on any exit)."""
     runner = session.runner
-    wall_start = time.perf_counter()
+    wall_start = run_clock()
     done = [0]
     for index, name in enumerate(names):
         if control.checkpoint_cancelled(service):
@@ -135,7 +134,7 @@ def _solve_dispersion_sweeps(session, names, emit_stage, emit, control, service)
     """solve_dispersion_sweeps of every named DispersionSweepSolver (an equal share of the stage each), its log lines
     emitted; cancel checks between physics and inside progress -> 'completed' / 'cancelled'."""
     runner = session.runner
-    wall_start = time.perf_counter()
+    wall_start = run_clock()
     solved = 0   # full eigen solves of the physics that are finished
     for index, name in enumerate(names):
         if control.checkpoint_cancelled(service):

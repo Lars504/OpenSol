@@ -507,14 +507,16 @@ def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, 
         def eigen_passes(n_wanted, start_vector):
             """_EigenPasses of eigs on the current solves from n_wanted eigenpairs, doubled until `enough`
             (MAX_WIDENINGS; a device / host Krylov-Schur widening resumes its decomposition)."""
-            applications, widenings, previous_count, basis_kept = 0, 0, -1, False
+            applications, widenings, previous_count, basis_kept, host_device = 0, 0, -1, False, False
             kept_decomposition = None   # device Krylov-Schur: the last pass's, resumed by a widening (S5a)
             while True:   # PML modes crowding the target: eigs again with twice the eigenpairs on the same factor
                 default_basis = int(basis_per_wanted) * n_wanted
                 basis = arnoldi_basis_size(n_wanted, n_unknowns, eigen_solver.subspace_size, default_basis)
                 # S5b: the device Krylov-Schur on an own cuDSS factor (no transfers), and around a host factor on a gpu
-                # runtime where eigs would run it too (device_arnoldi_fits): then a widening resumes it there as well
-                host_device = (not on_device and eigen_solver.device_arnoldi
+                # runtime where eigs would run it too (device_arnoldi_fits): then a widening resumes it there as well.
+                # The first pass decides: a decomposition begun on the host stays there though its wider basis passes
+                # the size rule (complex128 rows, a single_basis device search takes complex64 ones only)
+                host_device = (not on_device and eigen_solver.device_arnoldi and (widenings == 0 or host_device)
                                and device_arnoldi_fits(n_unknowns, basis, host_matvec=True))
                 reserve_basis = WIDENING_BASIS_RESERVE * basis if MAX_WIDENINGS and widenings == 0 else 0   # host twin
                 eigs_host = getattr(eigen_solver, 'eigs_host', None)   # host Krylov-Schur: a host widening resumes too

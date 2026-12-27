@@ -16,6 +16,7 @@ from dataclasses import fields
 
 import numpy as np
 
+from ..app_state.canvas_field import color_scale, color_values, colorbar_ticks, colormap_lut
 from ..app_state.plot_style_form import controls_definitions
 from ..app_state.results_plots import axis_tick_strings
 from ..viz.curve_figure import (LEGEND_LOCATIONS, SCALE_BAR_LOCATIONS, TICK_DIRECTIONS, AxesData, AxisTicks,
@@ -267,37 +268,50 @@ def _bool(value, what):
 FIELD_FIGURE_SIZE = (640.0, 480.0)   # CSS px when the browser sends no view size
 
 
-def save_field_figure(app, path, field, title, cmap, levels, view):
-    """Write a field map as the Field tab shows it: its display image coloured by cmap over levels [low, high], the
-    colour bar, equal aspect, the shown view range (view: {xrange, yrange, width, height} in m / CSS px; missing:
-    the whole field) and the canvas plot style (app_settings 'canvas_plot_style')."""
+def field_colorbar(cmap, scale):
+    """ColorbarData of a field shown in the colormap cmap over a canvas_field.ColorScale, with the canvas' ticks
+    (linear values; a log scale: spaced in log10)."""
+    lut = colormap_lut(cmap).astype(np.float64) / 255.0
+    ticks = colorbar_ticks(scale.low, scale.high, scale.log)
+    positions = tuple(10.0 ** position if scale.log else position for position, _ in ticks)
+    low, high = (10.0 ** scale.low, 10.0 ** scale.high) if scale.log else (scale.low, scale.high)
+    return ColorbarData(lut=np.column_stack((lut, np.ones(len(lut)))), low=float(low), high=float(high), log=scale.log,
+                        ticks=AxisTicks(major=positions, major_labels=tuple(text for _, text in ticks)))
+
+
+def save_field_figure(app, path, field, title, cmap, levels, view, fixed_low=None, fixed_high=None, color_log=False):
+    """Write a field map in the colours of the canvas: its display image coloured by cmap over levels [low, high] (the
+    field's own or a replay's fixed limits) with the Figure box's colour limits and log scale on top (canvas_field
+    .color_scale, as the canvas), the colour bar, equal aspect, the shown view range (view: {xrange, yrange, width,
+    height} in m / CSS px; missing: the whole field) and the canvas plot style (app_settings 'canvas_plot_style')."""
     from ..app_state.canvas_scene import display_grid
-    from ..app_state.results_field import colormap_table
     from ..viz.common import length_unit
-    values, extent, _native = display_grid(field)
-    low, high = levels
-    if not high > low:
+    values, extent, native = display_grid(field)
+    if not levels[1] > levels[0]:
         raise ValueError(f'colour limits must rise, got {levels}')
-    table = colormap_table(cmap).astype(np.float64) / 255.0
-    lut = np.column_stack([table, np.ones(len(table))])
-    scaled = np.clip((np.asarray(values, dtype=np.float64) - low) / (high - low), 0.0, 1.0)
-    index = np.round(np.nan_to_num(scaled) * (len(table) - 1)).astype(np.intp)
+    scale = color_scale(field, values, native, color_range=levels, symmetric=False, fixed_low=fixed_low,
+                        fixed_high=fixed_high, color_log=color_log)
+    colorbar = field_colorbar(cmap, scale)
+    lut, low, high = colorbar.lut, scale.low, scale.high
+    scaled = np.clip((color_values(np.asarray(values, dtype=np.float64), scale.log_floor) - low) / (high - low), 0.0,
+                     1.0)
+    index = np.round(np.nan_to_num(scaled) * (len(lut) - 1)).astype(np.intp)
     rgba = lut[index.T]                       # rows from the lowest v up: [v, u, 4]
     rgba[~np.isfinite(np.asarray(values).T)] = 0.0
     x0, x1, y0, y1 = extent
-    scale, unit = length_unit(max(abs(x1 - x0), abs(y1 - y0)) or 1e-6)
+    metres, unit = length_unit(max(abs(x1 - x0), abs(y1 - y0)) or 1e-6)
     u_name, v_name = (str(axis) for axis in field.axes)
     axes = AxesData(x_label=f'{u_name} ({unit})', y_label=f'{v_name} ({unit})',
                     x_range=None if view.get('xrange') is None else _range(view['xrange'], 'xrange'),
                     y_range=None if view.get('yrange') is None else _range(view['yrange'], 'yrange'),
-                    x_scale=1.0 / scale, y_scale=1.0 / scale)
+                    x_scale=1.0 / metres, y_scale=1.0 / metres)
     style = app.app_settings.plot_style('canvas_plot_style')
     if not style.title:
         style.title = title
     width = _positive(view.get('width', FIELD_FIGURE_SIZE[0]), 'view.width')
     height = _positive(view.get('height', FIELD_FIGURE_SIZE[1]), 'view.height')
     scene = SceneData(images=(ImageLayer(rgba=rgba, extent=(x0, x1, y0, y1)),),
-                      colorbar=ColorbarData(lut=lut, low=float(low), high=float(high)), equal_aspect=True)
+                      colorbar=colorbar, equal_aspect=True)
     try:
         save_curve_figure(path, [], axes, style, (width / CSS_PX_PER_INCH, height / CSS_PX_PER_INCH), scene)
     except OSError as exc:

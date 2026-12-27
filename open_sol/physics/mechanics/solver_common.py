@@ -417,6 +417,11 @@ class FEMSolidCommon(SplitLoads, LinearSurfaceTerms, GasFilmSolver, SolidDesign,
         self.fields.temperature_rise_ext += xp.asarray(change, dtype=DTYPE)
         self._drop_host_inputs()
         self._loads_dirty = True
+        self._drop_prestress()
+
+    def _drop_prestress(self) -> None:
+        """Forget the kept static state (K_sigma / K_T) of the modes: one of its inputs changed."""
+        self._prestress = None
 
     def rebuild_operator(self) -> None:
         self._assemble()

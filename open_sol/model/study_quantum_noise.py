@@ -3,7 +3,6 @@
 optomechanics study (model.study_optomechanics helpers); the quantum stages are the handlers of _QUANTUM_STAGES, one
 per quantum feature kind (model.definition_quantum records), added by the work packages that add the features."""
 import math
-import time
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -29,7 +28,8 @@ from .schema import QUANTUM_NOISE_STUDY, STATIONARY_STUDY, Issue, Param, StudyTy
 from .solver_hooks import (EigenfrequencySolver, MechanicalBathSolver, ModeCouplingSolver, ModeShapeSolver,
                            ModeSolver)
 from .study import (Cancelled, LogEvent, _background_fixed_point_params, _background_stage, _count_progress,
-                    _frequency_range_issues, _scipy_issues, _selected_physics, _solve_static_states, joint_order, joint_sources)
+                    _frequency_range_issues, _scipy_issues, _selected_physics, _solve_static_states, joint_order,
+                    joint_sources, run_clock)
 from .study_optomechanics import (MECHANICAL_STAGE, MODE_COUNT_PARAMS, OPTICAL_STAGE, coupled_optical_modes,
                                   optomechanical_roles, solve_mechanical_stage, solve_optical_stage)
 from .study_quantum_scattering import (COUNTER_PROPAGATING, scattering_couplings, scattering_relation_issues,
@@ -1053,7 +1053,7 @@ def _solve_quantum_stages(run, staged) -> str:
     RuntimeError when a handler leaves a record without result."""
     runner = run.session.runner
     total = sum(len(records) for _kind, _handler, records in staged)
-    wall_start, done = time.perf_counter(), 0
+    wall_start, done = run_clock(), 0
     try:
         for kind, handler, records in staged:
             run.checkpoint()

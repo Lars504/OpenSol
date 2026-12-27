@@ -47,9 +47,9 @@ from .final_temperature import FinalTemperature
 from .laminate import LAYER_FIELD_INFOS, TEMPERATURE_SLOT, LaminateSection, LayerStack, curvature_fit
 from .plate_film import FILM_FIELD_INFOS, FILM_IGNORED, PlateFilm
 from .plate_shell_dynamics import (TIME_INTEGRATIONS, CoupledLoads, LinearDynamics, check_rigid_motions,
-                                   base_acceleration_load, check_structure_poisson, energy_monitor, host_solve,
-                                   host_superlu, record_energy_monitors, restrict, shift_invert_modes, time_callable,
-                                   validated_check)
+                                   base_acceleration_load, check_structure_poisson, checked_nodes, energy_monitor,
+                                   host_solve, host_superlu, record_energy_monitors, restrict, shift_invert_modes,
+                                   time_callable, validated_check)
 from .plate_shell_dynamics import energies as state_energies
 from .plate_shell_response import FrequencyResponse, ShownResponse, element_loss_factors, response_field
 
@@ -454,7 +454,8 @@ class MindlinPlatePhysics(FrequencyResponse, FinalTemperature, PhysicsSolver):
 
     def add_point_force(self, node, force) -> None:
         """Force along +z [N] at a mesh node: a number or a callable of t."""
-        self._point_forces.append((int(node), time_callable(force)))
+        node = int(checked_nodes(node, self.n_points, self._label())[0])
+        self._point_forces.append((node, time_callable(force)))
         self._dirty = True
 
     def add_base_acceleration(self, acceleration) -> None:
@@ -466,7 +467,7 @@ class MindlinPlatePhysics(FrequencyResponse, FinalTemperature, PhysicsSolver):
     def set_initial_values(self, nodes, displacement, velocity) -> None:
         """Initial (w, beta_x, beta_y) and their rates (k, 3) at mesh nodes (k,) for the dynamic time integrations
         (held dofs start at 0); before the first step."""
-        nodes = np.asarray(nodes, dtype=np.int64).reshape(-1)
+        nodes = checked_nodes(nodes, self.n_points, self._label())
         if self.n_time_steps:
             raise ValueError(f'{self._label()}: initial values must be set before the first time step')
         for name, values in (('displacement', displacement), ('velocity', velocity)):
@@ -482,8 +483,9 @@ class MindlinPlatePhysics(FrequencyResponse, FinalTemperature, PhysicsSolver):
         known = (*FIELD_INFOS, *LAYER_FIELD_INFOS, *FILM_FIELD_INFOS)   # the latter two refused without layers / film
         if component not in known:
             raise ValueError(f"plate probe component {component!r} is not one of {', '.join(known)}")
-        probe = FieldProbe(int(node), 0, component)
-        self.probes.append((probe, int(node)))
+        node = int(checked_nodes(node, self.n_points, self._label())[0])
+        probe = FieldProbe(node, 0, component)
+        self.probes.append((probe, node))
         return probe
 
     def add_energy_monitor(self, quantity) -> FieldProbe:

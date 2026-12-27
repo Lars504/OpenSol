@@ -24,7 +24,7 @@ from ...core.harmonic_probe import HarmonicProbeRecord
 from ...core.renderer import FieldInfo
 from ...model.schema import FREQUENCY_RESPONSE_STUDY
 from .frequency_response import FrequencyTerm, HarmonicSystem, check_response_residual, reaction_table, resonance_text
-from .plate_shell_dynamics import checked_rayleigh
+from .plate_shell_dynamics import checked_nodes, checked_rayleigh
 
 SWEEP_METHODS = ('direct', 'adaptive', 'modal')
 
@@ -94,6 +94,7 @@ class FrequencyResponse:
     def add_frequency_probe(self, node, label='') -> HarmonicProbeRecord:
         """Record the complex displacement [m] at a mesh node at every solved frequency."""
         record = HarmonicProbeRecord(tuple(self.response_displacements), unit='m', label=label or 'Displacement')
+        node = checked_nodes(node, self.n_points, self._label())[0]
         self.frequency_probes.append((record, self._response_node(node)))
         return record
 
