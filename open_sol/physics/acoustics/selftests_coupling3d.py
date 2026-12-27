@@ -142,7 +142,8 @@ COUPLING_3D_SELFTEST_CASES = (
     SelfTestCase(
         name='pressure_acoustics_structure_coupling_3d',
         label='Pressure acoustics on tetrahedra: piston-driven fluid-loaded elastic layer (two-way coupling)',
-        description=_HARMONIC_DESCRIPTION, specs=lambda: {'tetrahedra': _harmonic_spec()}, check=_check_harmonic),
+        description=_HARMONIC_DESCRIPTION, specs=lambda: {'tetrahedra': _harmonic_spec()}, check=_check_harmonic,
+        variants=harmonic.GPU_VARIANTS),
 )
 
 COUPLING_TRANSIENT_3D_SELFTEST_CASES = (

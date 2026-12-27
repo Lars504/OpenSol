@@ -144,7 +144,7 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
   PML or sponge on either mesh (refused: a PML in time needs auxiliary fields); axisymmetric is 2D only. v_z is the
   only 3D-only field (`THREE_D_ONLY_FIELDS`).
 
-## pressure_acoustics structure_coupling (`structure_coupling.py`, `definition_coupling.py`)
+## pressure_acoustics structure_coupling (`structure_coupling.py`, `coupled_pencil.py`, `definition_coupling.py`)
 - Two-way acoustic-structure interaction is a pressure_acoustics feature, not a coupling type: the two physics share no
   arrays per tick, they share one monolithic factor per frequency. Equations, weights (solid whole rings 2 pi r, fluid
   per radian r) and the symmetrisation: structure_coupling header.
@@ -156,11 +156,21 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
   re-solves and a solid outside the solved physics still lets the fluid solve. The binding outlives the study (a later
   frequency_response of the solid alone is still coupled; the solid's eigenfrequency study is not affected).
 - The selected domains become rigid obstacles of the fluid (and count as such in the material warning); an element
-  both fluid (rho, sound_speed) and stiff outside the selection raises. The factor runs on the acoustics' 'linear'
-  runtime (factorize_host symmetric with |diag|^-1/2 equilibration) and is dropped in publish_frequency_response.
-- Estimates are bounded: the time estimate books the monolithic factor (3 x (2D) / 4 x (3D) the full-mesh scalar
-  dofs) in place of the fluid's, the feature books its host factor and copies; the solid still books its own
-  factorisations (not made when coupled).
+  both fluid (rho, sound_speed) and stiff outside the selection raises. The factor (|diag|^-1/2 equilibrated) runs on
+  the acoustics' 'linear' runtime and is dropped with the coupled pencil in publish_frequency_response and at bind.
+- `StructureCoupling._takes_pencil` is the only switch between the two routes: cuDSS and MUMPS / PARDISO refactorise
+  `coupled_pencil.CoupledPencil` (terms on one union pattern, built once per assembly of the two sides), host SuperLU
+  and cusolver_qr factor `_host_matrix` per frequency. The two must stay the same matrix (selftest
+  pressure_acoustics_coupled_pencil): a new term of either side goes into both.
+- What a new operator part needs in the pencil: a fixed factor of 1 / 1j (role CONSTANT) or -omega^2 (MASS), else role
+  TERM, a fixed matrix with any c(omega), added as `extra`; a fluid part whose values change with omega comes through
+  the system's `frequency_terms` (one pattern at every omega, inside K's: RuntimeError otherwise). A frequency load is
+  rhs only. `StructureCoupling` rebuilds the pencil by identity of the solid parts, the interface block and the
+  fluid's HarmonicPencil; a prestressed solid sums a new operator object per call, so `_solid_parts` compares values.
+- Estimates are bounded: the time estimate books the monolithic factor and pencil / host-matrix work (3 x (2D) / 4 x
+  (3D) the full-mesh scalar dofs) in place of the fluid's, the feature books its back end's factor and the pencil or
+  the host copies; the solid still books its own factorisations and the fluid its own factor memory (not made when
+  coupled).
 - Tetrahedra (`structure_coupling3d.py`): the mixin `TetrahedronInterface` replaces `_checked_solid` (a
   solid_mechanics_3d on the same mesh; piezoelectric, elastic PML and Bloch axes refused) and `_interface_matrix`
   (interface = mesh faces between a member and an active fluid element, the face-local P1 / P2 trace of both sides

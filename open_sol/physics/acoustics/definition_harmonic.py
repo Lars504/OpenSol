@@ -41,7 +41,7 @@ from ...solvers.solve_steps import frequency_sweep_steps
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
 from ..mechanics.pml3d import DEFAULT_PML_CELLS, PMLPadding
 from .definition import ELASTIC_WAVES
-from .definition_coupling import STRUCTURE_COUPLING_FEATURES, coupled, coupled_size
+from .definition_coupling import COUPLED_TERM_VALUE_BYTES, STRUCTURE_COUPLING_FEATURES, coupled, coupled_size
 from .selftests_harmonic import RIGID_DISK_DESCRIPTION, RIGID_DISK_LABEL, RIGID_DISK_SUMMARY, rigid_disk_spec
 from .solver_harmonic_fem import (ACOUSTIC_HARMONIC_SCHEMA, BACKGROUND_KINDS, FIELD_INFOS, SIDES, STATE_NAMES,
                                   BackgroundPressure)
@@ -1140,6 +1140,19 @@ _SHOWN_ITEM = 'shown fields (per field frequency)'
 _RECORDS_ITEM = 'probe and surface records (per frequency)'
 
 
+def _solve_items(settings_values, mesh, context, three_d, order, dofs, entries, sweep, cudss) -> tuple:
+    """harmonic_frequency_items of the fluid's system, or with a structure_coupling of the monolithic one in its place
+    (bounded, coupled_size): the coupled pencil's set-up once on cuDSS, the terms combined on the host per frequency
+    with MUMPS / PARDISO, on SuperLU also the sparse sums and bmat of the host matrix (one COO round trip)."""
+    if not coupled(context):
+        return harmonic_frequency_items(dofs, entries, sweep, device_pencil=cudss,
+                                        term_value_bytes=_recipe_terms(settings_values, context, three_d, cudss))
+    unknowns, stored = coupled_size(mesh, order)
+    return harmonic_frequency_items(unknowns, stored, sweep, device_pencil=cudss,
+                                    term_value_bytes=COUPLED_TERM_VALUE_BYTES,
+                                    frequency_terms=not cudss and host_direct_back_end(context.solvers) is None)
+
+
 def _triangle_host_items(settings_values, mesh, context, order, dofs, entries, sweep, cudss) -> tuple:
     """Host items on triangles: the build at finalize (scalar_harmonic_build_items + the background source operators,
     bounded by every element; timed by the assembly_seconds counter), the DevicePencil set-up / host reduced operators
@@ -1165,8 +1178,7 @@ def _triangle_host_items(settings_values, mesh, context, order, dofs, entries, s
             (te.HostStream(dof_map_bytes(elements * local, order) + _DOF_POINT_BYTES * dofs),
              *element_term_ops(degree=max(2 * order - 2 + axis, 2), kind='stiffness', **term),
              *element_term_ops(degree=2 * order + axis, kind='mass', **term)), seconds_counter=seconds))
-    items += harmonic_frequency_items(dofs, entries, sweep, device_pencil=cudss,
-                                      term_value_bytes=_recipe_terms(settings_values, context, False, cudss))
+    items += _solve_items(settings_values, mesh, context, False, order, dofs, entries, sweep, cudss)
     items += _loss_time_items(context, entries, sweep)
     if sweep['method'] != 'direct':
         return tuple(items)
@@ -1206,8 +1218,7 @@ def _tetrahedron_host_items(settings_values, mesh, context, order, dofs, entries
         pml_elements=shell_element_fraction(mesh, faces, thickness) * elements,
         counter=('solvers', context.name, 'counters', 'assemblies'),
         seconds_counter=('solvers', context.name, 'counters', 'assembly_seconds')))
-    items += harmonic_frequency_items(dofs, entries, sweep, device_pencil=cudss,
-                                      term_value_bytes=_recipe_terms(settings_values, context, True, cudss))
+    items += _solve_items(settings_values, mesh, context, True, order, dofs, entries, sweep, cudss)
     items += _loss_time_items(context, entries, sweep)
     return tuple(items)
 
@@ -1242,7 +1253,7 @@ def _time_estimate(settings_values, mesh, context):
     pencil_route = cudss or host_direct_back_end(context.solvers) is not None
     complex_factor = _pencil_terms(settings_values, context, three_d)[1] or not pencil_route
     unknowns, stored = float(dofs), float(entries)
-    if coupled(context):   # structure_coupling: one complex monolithic factor (bounded) instead
+    if coupled(context):   # structure_coupling: one monolithic factor instead (bounded: complex, real when lossless)
         (unknowns, stored), complex_factor = coupled_size(mesh, order), True
     linear = context.solver_work('linear', unknowns=unknowns, nnz=stored,
                                  value_bytes=COMPLEX128_BYTES if complex_factor else FLOAT64_BYTES,
@@ -1484,9 +1495,10 @@ def _selftest_cases():
     from .selftests_reduced_sweep import REDUCED_SWEEP_CASES
     from .selftests_coupling import COUPLING_SELFTEST_CASES
     from .selftests_coupling3d import COUPLING_3D_SELFTEST_CASES
+    from .selftests_coupling_pencil import COUPLING_PENCIL_SELFTEST_CASES
     from .selftests_thermoviscous import THERMOVISCOUS_SELFTEST_CASES
     return (HARMONIC_SELFTEST_CASES + REDUCED_SWEEP_CASES + THERMOVISCOUS_SELFTEST_CASES + COUPLING_SELFTEST_CASES
-            + COUPLING_3D_SELFTEST_CASES)
+            + COUPLING_3D_SELFTEST_CASES + COUPLING_PENCIL_SELFTEST_CASES)
 
 
 def register(registry):

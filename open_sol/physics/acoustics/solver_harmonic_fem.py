@@ -439,6 +439,8 @@ class AcousticHarmonicBase(PhysicsSolver):
         if self.structure_couplings:   # monolithic fluid-solid solves (their factorisations: this object's runtime)
             counters['coupled_solves'] = sum(coupling.n_solves for coupling in self.structure_couplings)
             counters['coupled_seconds'] = sum(coupling.factor_seconds for coupling in self.structure_couplings)
+            counters['coupled_pencil_solves'] = sum(coupling.n_pencil_solves for coupling in self.structure_couplings)
+            counters['coupled_pencil_builds'] = sum(coupling.n_pencil_builds for coupling in self.structure_couplings)
         return counters
 
     # --- definition API -----------------------------------------------------
