@@ -8,7 +8,7 @@ here; how a script works: its module docstring. Root rules: structure_convention
   lists mirror the consumers in open_sol by name and signature: after changing such a consumer, a private method or a
   summary key, grep `tools_profilers/` and rerun the profiler that uses it.
 - Import open_sol inside functions only in solver_profiler's modules and in `profiler_harness.py`: the parent and
-  run_all must start without it.
+  run_all must start without it. The same holds for `method_profilers/`.
 - open_sol's gmsh disk cache must be off (`OPEN_SOL_MESH_CACHE` = ''). `tools_profilers/__init__.py` and
   `profiler_harness.py` do it; an entry point outside both does it too, else its profile times a disk read.
 
@@ -76,3 +76,15 @@ here; how a script works: its module docstring. Root rules: structure_convention
   of the case scripts. Pass part lists through `unique_parts`.
 - The examples run on `--backend` (default gpu), not on their own `solver_defaults.backend`: a profile can differ from
   the self-test's run.
+
+## method_profilers (`profiler_<method>.py`, `_common.py`, `run_all_methods.py`)
+- `_common.py` has the example to start from. `argument_parser(...).parse_args` comes first in `main`: it checks the
+  backend and sets the GPU budget. `run_all_methods.py` finds the scripts by name (`profiler_*.py`), so a shared module
+  gets another name.
+- Both methods solve the same problem on the same backend, and the reference is neither of the two timed solutions: a
+  closed form, or a much finer solution.
+- One `Report` per table, each with its own name, ended by `finish()`: run_all counts a report without it as failed.
+- `timed` calls the function several times: a cache or a kept factor of open_sol makes the later calls cheaper. Clear it
+  inside the function, or say in a note that the warm cost is meant.
+- `REPORT_MARKER` lines and the `finished` key of report.json are read by run_all_methods, and `run_command` comes from
+  `case_profilers/run_all_profilers.py`.
