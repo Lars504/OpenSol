@@ -125,6 +125,15 @@ Backends and estimates:
   materials thus still changes their interface at second order in the cell size.
 - The kernels have no GPU self-test.
 
+## Averaged tensor of interface cells on the Yee grid (interface_tensor3d)
+- `FDTDEngine3D.set_interface_cells` comes before the first `rebuild_materials`; the active cells are chosen anew at
+  every rebuild.
+- The correction knows only the curl. A new E term, or a source or monitor calibrated on the diagonal permittivity,
+  leaves its cells out: media in `InterfaceAveraging3D._exclusions`, planes and points in `calibrated_boxes` (an unknown
+  source raises there).
+- It subtracts the coefficient that the diagonal update applies (`face_cb_into`), so a new rule for face permittivities
+  needs no change here as long as it goes through `face_coefficients`.
+
 ## Nonlinear and gain media (nonlinear3d, gain3d, definition_nonlinear3d)
 - Parameters and factors come from the 2D modules (`nonlinear_cell_coefficients`, `gain_coupling`, `_params`,
   `_gain_params`): change them there.
@@ -218,7 +227,7 @@ Beam sources (gaussian_beam3d, definition_beam3d):
   2-3 without local time stepping.
 - FETD rejected: a solve per step, minutes against about 1 s for Yee.
 - Cheaper steps on the Yee grid, by value for the cost: cut-cell pole weights (as 2D `physics/em/conformal_poles`),
-  full tensor Kottke averaging (tensor_update3d takes a tensor per cell; its interface faces are cell-wise),
+  full tensor Kottke averaging at crystals and lossy or dispersive media (interface_tensor3d: scalar lossless only),
   subgridding (risk of late-time instability).
 
 # Frequency domain: em_fdfd_3d

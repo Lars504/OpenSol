@@ -984,6 +984,7 @@ def _selftest_cases():
     from .selftests_fem_ports3d import FEM_PORT_3D_CASES
     from .selftests_fem_surface3d import FEM_SURFACE_3D_CASES
     from .selftests_fem_tensor3d import FEM_TENSOR_3D_CASES
+    from .selftests_interface_tensor3d import INTERFACE_TENSOR_3D_CASES
     from .selftests_layered_far_field3d import LAYERED_FAR_FIELD_3D_CASES
     from .selftests_materials import MATERIAL_CASES
     from .selftests_mirror3d import MIRROR_3D_CASES
@@ -1003,7 +1004,7 @@ def _selftest_cases():
             *CURVED_FEM_3D_CASES, *FEM_KRYLOV_3D_CASES, *FEM_ENVELOPE_3D_CASES, *FEM_NONLINEAR_3D_CASES,
             *FEM_MIXING_3D_CASES, *FEM_ABSORPTION_3D_CASES, *FEM_FLOQUET_3D_CASES, *FEM_TENSOR_3D_CASES,
             *BEAM_3D_CASES, *FEM_DESIGN_3D_CASES, *FDTD_DESIGN_3D_CASES, *FDTD_TENSOR_3D_CASES,
-            *TENSOR_PORTS_3D_CASES, *NONLINEAR_3D_CASES)
+            *TENSOR_PORTS_3D_CASES, *INTERFACE_TENSOR_3D_CASES, *NONLINEAR_3D_CASES)
 
 
 def register(registry):
