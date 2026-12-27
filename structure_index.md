@@ -39,15 +39,15 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/potential/: lines 1721-1813
 - open_sol/physics/semiconductor/: lines 1815-1887
 - open_sol/physics/species/: lines 1889-1898
-- open_sol/physics/superfluid/: lines 1900-1993
-- open_sol/plane_wave/: lines 1995-2001
-- open_sol/quantum/: lines 2003-2017
-- open_sol/quantum_well/: lines 2019-2026
-- open_sol/rcwa/: lines 2028-2037
-- open_sol/solvers/: lines 2039-2063
-- open_sol/thin_film/: lines 2065-2071
-- open_sol/viz/: lines 2073-2091
-- open_sol/web/: lines 2093-2130
+- open_sol/physics/superfluid/: lines 1900-1995
+- open_sol/plane_wave/: lines 1997-2003
+- open_sol/quantum/: lines 2005-2019
+- open_sol/quantum_well/: lines 2021-2028
+- open_sol/rcwa/: lines 2030-2039
+- open_sol/solvers/: lines 2041-2065
+- open_sol/thin_film/: lines 2067-2073
+- open_sol/viz/: lines 2075-2093
+- open_sol/web/: lines 2095-2132
 
 ## open_sol/
 
@@ -1978,12 +1978,14 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `vortex_count.py`: VortexCount: how many vortices a planar superfluid film holds, from the measured splittings of its waves: signal of one quantum per wave, best weights, net number with its error
 - `vortex_flow.py`: Incompressible flow of point vortices and persistent currents on a superfluid film at rest: FilmEdges (the closed edge lines of a planar film), FilmFlow (its stream function by finite elements, the logarithms at the vortices kept analytic) ...
 - `vortex_flow_surface.py`: SurfaceFlow: the incompressible flow of point vortices, currents around edge lines and currents around handles on a film over faces of a 3D solid (its stream function by finite elements, the logarithm at each vortex kept analytic)
-- `vortex_motion.py`: Motion of point vortices on a planar superfluid film: carried by the local superfluid velocity, slowed by mutual friction with the resting normal fluid, held by pins, released by holes and edges, removed when opposite vortices meet or one ...
+- `vortex_motion.py`: Motion of point vortices on a planar superfluid film: carried by the local superfluid velocity, slowed by mutual friction with the resting normal fluid, held by pins, released by holes and edges, born in pairs where the flow is fast, ...
 - `vortex_orbits.py`: Vortices that circle in a trap on a film at rest: OrbitLog finds their turns, since when they are held, how fast they circle and how the orbit shrinks; StillFlow is the velocity of a single one as a smooth function of its place
 - `vortex_outline.py`: RoundFilm: energy and velocity of single vortices anywhere on the film of a round body (top, rim, side, underside), from one line equation per order around the axis, and the rings of the body that hold a vortex
 - `vortex_outline_motion.py`: RoundMotion: single vortices that drift over the whole film of a round body, over its rims, and stay where a rim holds them
+- `vortex_pairs.py`: Pairs of opposite vortices that appear inside a planar superfluid film where the flow is faster than a given speed: where, how far apart and how many (PairNucleation)
 - `vortex_pinning.py`: Pinning of point vortices on a superfluid film: sites of a smooth potential that hold one vortex each (PinSites), a rough surface that holds slow vortices anywhere (SurfacePinning), the rules by which a vortex is caught and torn off ...
 - `vortex_signal.py`: SplittingResponse: the first-order splitting of the waves of a planar superfluid film as a function of the place of the vortices, from one solve per pair of waves instead of one flow per place
+- `vortex_start.py`: The vortices and hole currents that one run leaves and another one starts from: the text of the file a vortex_motion writes into its run folder, how it is read and checked, and how it is laid onto a film with another mesh
 - `vortex_traps.py`: VortexTraps: where the uneven thickness of a planar superfluid film at rest holds a vortex, how firmly and for how long: the energy of one vortex over the film, its minima, the passes out of them, escape by heat
 - `vortices.py`: FilmVortices: the vortices and persistent currents of one superfluid film solver
 - `vortices_outline.py`: OutlineVortices: single vortices, currents and spread vortices of a film on an outline (axisymmetric film type); their motion over the round body and the rings that hold them (OutlineTraps).
