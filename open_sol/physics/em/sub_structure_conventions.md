@@ -846,8 +846,20 @@ type's vocabulary and refusals are in its help texts and validation.
   shared rule (`definition_fdtd_bor._parked_material_arrays`), parked at create: the engine reads host copies only
   (`_host_materials`). A new reader of them takes `device_array` / `material_state` / `assign`, never
   `getattr(materials, name)` as a device array (breaks on the gpu model path only).
-- A new per-step term goes into `_LockstepBatch` (flat index = member position x layout size + own index), never into
-  a per-member loop; host coefficient changes reach the device through `upload` / `injections_changed`.
+- A new per-step term goes into `_LockstepBatch._step_launches` (flat index = member position x layout size + own
+  index), never into a per-member loop; host coefficient changes reach the device through `upload` /
+  `injections_changed`.
+- Step graphs (gpu): `_advance_block` replays `_step_launches` n times as one graph (`advance_steps`, fed by
+  `BORFDTDPhysics.advance_ticks`; `step` = a block of one), then per step on the host the clock, probe stamp and table
+  mirror. Bit-equal to launch-by-launch stepping (selftest em_fdtd_bor_step_blocks). Its key holds what is replaced (the
+  `_InjectionSchedule`, both decay vectors, the probe launch, the DFT group count); everything else is rewritten in
+  place (`upload`: gains, pole corrections, injection weights), so a new device array of a step does the same or joins
+  the key and `kept`. Waveforms outside `_TABLED_WAVEFORMS` are evaluated on the host per step (`host_values`: eager
+  one-step path); a new built-in waveform that takes arrays of times is added there.
+- Injection times are products of the step number (n dt on the H side, (n + 1/2) dt on the E side:
+  `_INJECTION_TIMES`), not a running sum: the StepTable's clock is n_step and its rows form the products.
+- Gpu probes are sampled by `BORProbeRows` at the end of the step (stacked x / h, the terms of `engine.probe_terms`);
+  the cpu path records `engine.probe_value`: both sum the same members in the same order.
 - Physics, monitors, BORHarmonic and the renderer use only the engine interface of the `BOROrderSum` docstring
   (BORTimeStepper has the same), never x / h of one stepper.
 - Order-sum references: the phi = 0 pattern adds the order amplitudes coherently, so an order cut errs by amplitude

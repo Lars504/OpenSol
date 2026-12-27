@@ -14,7 +14,8 @@ from .. import _make_temporal, _resolve_frequencies, _resolve_frequency
 from ..body_of_revolution import (BOR_FIELD_COMPONENTS, BOR_SOURCE_COMPONENTS, BORMaterials, axis_class,
                                   distinct_orders, far_field_power, far_field_samples, line_flux, order_sum_far_field,
                                   yee_centres)
-from ..fdtd_bor import BOROrderSum, BORTimeStepper, leapfrog_susceptibility, point_index, source_spectrum
+from ..fdtd_bor import (BOROrderSum, BORProbeRows, BORTimeStepper, leapfrog_susceptibility, point_index,
+                        source_spectrum)
 from ..fdtd_bor_ports import (BORFDTDModeMonitor, BORFDTDModeSource, fdtd_bor_mode_monitor_result,
                               stepped_frequency)
 from ..harmonic_fdtd import HarmonicAccumulatorBase, harmonic_frequencies, inverse_spectrum, shared_pulse
@@ -81,6 +82,7 @@ class BORFDTDPhysics(PhysicsSolver):
         self.sources = []             # BORCurrentSource
         self.monitors = []            # BORFluxSpectrum, BORFarFieldSpectrum
         self.probes = []              # core.monitors.FieldProbe on the engine's Yee views, recorded every step
+        self._probe_rows = None       # gpu: fdtd_bor.BORProbeRows sampling them (taken over at their first step)
         self.dispersive_regions = []
         self.pec_cells = None
         self.finalize_warnings = []
@@ -130,11 +132,35 @@ class BORFDTDPhysics(PhysicsSolver):
     def step(self, t: float = None, dt: float = None):
         """One leap-frog step of dt_limit(); the probes record E at the new time, H half a step earlier (an order sum:
         the phi = 0 sum)."""
+        self._advance(1)
+
+    def advance_ticks(self, n_ticks, t, dt, stop_time):
+        """MultiphysicsRunner hand-off (stride 1, no coupling): the runner's tick loop in one call, one step per tick
+        while fewer than n_ticks ran and t < stop_time, t += dt (the engine keeps its own clock, as step); on the gpu
+        runs of steps replay as one graph (_LockstepBatch.advance_steps). Returns (ticks run, t after them)."""
+        n_run = 0
+        while n_run < n_ticks and t < stop_time:
+            t = t + dt
+            n_run += 1
+        if n_run:
+            self._advance(n_run)
+        return n_run, t
+
+    def _advance(self, n_steps):
+        """n_steps steps with the pending coefficient refresh first and every probe sampled after each."""
         engine = self._ready()
-        engine.step()
-        time = engine.time
-        for probe in self.probes:
-            probe.record_value(engine.probe_value(probe.field_component, (probe.ix, probe.iy)), time)
+        if self.xp is not np:
+            for probe in self.probes:
+                if not probe.recorded_by_rows:
+                    if self._probe_rows is None:
+                        self._probe_rows = BORProbeRows(engine)
+                    self._probe_rows.add(probe)
+            engine.advance_steps(n_steps, self._probe_rows)
+            return
+        for _ in range(n_steps):
+            engine.step()
+            for probe in self.probes:
+                probe.record_value(engine.probe_value(probe.field_component, (probe.ix, probe.iy)), engine.time)
 
     def dt_limit(self) -> float:
         return float(self._ready().dt)

@@ -358,16 +358,18 @@ A new accepted sync joins this list.
   changed books per-step items only when one can change (em_fdfd `re_solves_per_step`, kind 'bounded').
 
 ## Step graphs (`step_graphs`; capture rules: root "Performance")
-- The CUDA graph cache of every launch-bound stepper (em_fdtd_ez / _hz `_fixed_block`, em_fdtd_3d, laminar_flow,
-  elastic_waves `_run_fixed`): a new stepper builds a `StepGraphCache`, never its own capture loop. The engine owns
+- The CUDA graph cache of every launch-bound stepper (em_fdtd_ez / _hz `_fixed_block`, em_fdtd_3d, em_fdtd_bor
+  `_advance_block`, laminar_flow, elastic_waves `_run_fixed`): a new stepper builds a `StepGraphCache`, never its own
+  capture loop. The engine owns
   the keys and what `kept` holds; the cache owns the eager first run per key, the capture at the second use, the
   clear at max_entries and the failed-capture rule (warn once, `enabled` False for good: engines expose it as
   `use_step_graphs`, `n_captured` as `n_step_graphs`). Its warning stacklevel 5 assumes one engine method between
   the caller and `run`; a label that can change after the cache is built is reassigned (laminar_flow: at finalize,
   the runner names solvers after create). An engine freeing an array a graph may hold drops those entries first
   (`drop_kept(predicate on kept)`: laminar_flow `_drop_cell_arrays`); a graph replayed on a freed pointer is silent.
-- Per-step values inside a graph come from a `step_tables.StepTable` (2D FDTD sources and line DFT times; acoustics
-  keeps its own pulse tables): rows of fixed identity read at the device `step_index`, advanced by `count_launch`
+- Per-step values inside a graph come from a `step_tables.StepTable` (2D FDTD sources and line DFT times; em_fdtd_bor
+  sources, its clock the step number itself; acoustics keeps its own pulse tables): rows of fixed identity read at the
+  device `step_index`, advanced by `count_launch`
   exactly once per step (inside the graph or eager) and mirrored by `advance_host` outside any capture; `prepare`
   refills when the window runs out, n_step does not follow or the host clock moved (restore_solution). The window's
   times are the sequential float64 sum t + dt (`np.add.accumulate`), so a row's times equal the engine clock's bit
