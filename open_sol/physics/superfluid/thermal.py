@@ -421,6 +421,7 @@ class FilmHeatModel:
         self.omega = None                      # [rad/s] G_eff is taken at; None: the target of the solver
         self.surface_temperature = None        # injected T [K] per mesh entity (nodes, then edges)
         self.heat = None                       # FilmHeat of the present linear film
+        self.warming = None                    # warming.FilmWarming of the heat_signals of a run in time
         self._mode_heats = {}                  # FilmMode -> FilmHeat at its own omega (own_frequencies)
 
     def fountain_potential(self, solver, space):

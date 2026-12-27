@@ -73,6 +73,11 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Without surface tension every wave steepens until it breaks.
 - The pressure (w / rho) v0^2 / 2 of a steady flow belongs to `static_potential` alone. The stepper adds v0 . grad phi
   and |grad phi|^2 / 2, never v0^2 / 2 again.
+- A source in time gives `add_drive` a `SignalPattern` (field x signal, still or moving), not its own closure.
+- Typed temperatures of several `heat_signal`s make ONE drive (`warming.FilmWarming`): they add up before the entropy
+  is integrated. What such a run leaves out is told by `warming.verdict`, used by `check` and by the first step.
+- Splitting the heat exchange off a time step is wrong while the step is longer than the exchange (ns above 0.6 K): Q of
+  small waves came out 20 times too low. A solved temperature belongs into the same implicit step.
 
 ## Temperature and evaporation (`thermal`, `evaporation`; couplings: `coupling/definitions_superfluid.py`)
 - The thermal energy rho d c theta^2 / T0 is not in `total_energy` or m_eff. With the losses of `FilmHeat.losses`, 2
@@ -275,7 +280,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
   its effective mass is that of the drawn half; parity sectors of a study do not know the film.
 - Film temperature: gas in a small closed cell (its pressure couples all points: a dense row), waves in the gas and
   its drift, a solid thinner than the depth its heat reaches or with ballistic phonons, helium properties that vary
-  along the film, viscous flow of the normal fluid, runs in time.
+  along the film, viscous flow of the normal fluid, the heat capacity of the surface (ripplons, most of it below 0.8 K in
+  10 nm). In time: a temperature solved from absorbed power, evaporation, rho_s(T) (typed temperatures: `heat_signal`).
 - Steady evaporation: flow resistance and conduction of the gas, a dry spot above the critical velocity, use in a
   study of waves (stationary only).
 - Light: one solve kept for a sweep of the helium, the film as a layer, light solved again on the deformed film, a

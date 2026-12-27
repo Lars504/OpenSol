@@ -29,6 +29,9 @@ _HEALING = math.sqrt(_SIGMA / (_RHO * _FORCE))              # xi
 _SMALL_LENGTH, _SMALL_HEIGHT, _SMALL_STEPS, _SMALL_PERIODS = 1e-6, 1e-13, 40, 5
 _PUSH_LENGTH, _PUSH, _PUSH_CYCLES = 10e-6, 5.0, 5
 _DISK, _DISK_HEIGHT = 0.4e-6, 0.05 * _THICKNESS
+# a warm end: theta = A cos k x exp(-((t - 4 W) / W)^2), run up to its peak. The film follows as an oscillator far below its
+#   frequency omega: eta = s A / (f + sigma k^2 / rho) x sum over n of (2 n)! / n! (omega W)^(-2 n); A small: linear
+_WARM, _WARM_WIDTH, _WARM_STEPS = 1e-5, 2, 30                # [K], W and steps per period of the strip 'small'
 
 
 def _period(wavenumber) -> float:
@@ -43,6 +46,8 @@ def _time_specs():
     small, push = _period(math.pi / _SMALL_LENGTH), _period(math.pi / _PUSH_LENGTH)
     turn = _period(3.8317059702 / _DISK)
     energy = FeatureSpec('energy', 'energy_history')
+    warmth = {'temperature_change': f'{_WARM!r} * cos({math.pi / _SMALL_LENGTH!r} * x)', 'signal': 'gaussian_pulse',
+              'width': _WARM_WIDTH * small, 'delay': 4 * _WARM_WIDTH * small}
     pressure = {'pressure': f'{_PUSH!r} * cos({math.pi / _PUSH_LENGTH!r} * x)', 'signal': 'tone_burst',
                 'frequency': 1.0 / push, 'cycles': _PUSH_CYCLES}
     return {
@@ -51,6 +56,11 @@ def _time_specs():
                        [_film('all'), FeatureSpec('start', 'initial_mode', [], {'amplitude': _SMALL_HEIGHT}),
                         FeatureSpec('height', 'thickness_history', ['end'])],
                        _run(_SMALL_PERIODS * small), [GeometrySpec('end', 'point', {'x': 0.0, 'y': 0.0})]),
+        'warm': _spec('warm end of a strip in time', DomainSpec(size_x=_SMALL_LENGTH, size_y=None),
+                      MeshSpec(mode='uniform', dx=_SMALL_LENGTH / 20), _FLAT, {'time_step': small / _WARM_STEPS},
+                      [_film('all'), FeatureSpec('heat', 'heat_signal', ['all'], warmth), energy,
+                       FeatureSpec('height', 'thickness_history', ['end'])],
+                      _run(4 * _WARM_WIDTH * small), [GeometrySpec('end', 'point', {'x': 0.0, 'y': 0.0})]),
         'driven': _spec('driven damped wave in time', DomainSpec(size_x=_PUSH_LENGTH, size_y=None),
                         MeshSpec(mode='uniform', dx=_PUSH_LENGTH / 40), _FLAT, {'time_step': push / 80},
                         [_film('all'), FeatureSpec('push', 'pressure_signal', ['all'], pressure),
@@ -78,10 +88,21 @@ def _check_small(checks, results):
     checks.add_error('small_wave', float(np.abs(sign * heights / _SMALL_HEIGHT - expected).max()), 1e-4)
 
 
+def _check_warm(checks, results):
+    """The run 'warm' against a film that follows a slow change of its temperature: thicker where it is warm."""
+    from .helium_data import entropy
+    k = math.pi / _SMALL_LENGTH
+    slow = 1.0 / (2.0 * math.pi * _WARM_WIDTH) ** 2                                     # 1 / (omega W)^2
+    follows = sum(math.factorial(2 * n) / math.factorial(n) * slow ** n for n in range(5))
+    wanted = float(entropy(0.5)) * _WARM / (_FORCE + _SIGMA * k ** 2 / _RHO) * follows
+    checks.add_relative('warm_end', float(results.result(_PHYSICS, 'height')['values'][-1]), wanted, 2e-4)
+
+
 def _check_time(results_by_name):
     checks = SubChecks()
     _check_small(checks, results_by_name['small'])
-    for name, area in (('driven', _PUSH_LENGTH), ('disk', math.pi * _DISK ** 2)):
+    _check_warm(checks, results_by_name['warm'])
+    for name, area in (('warm', _SMALL_LENGTH), ('driven', _PUSH_LENGTH), ('disk', math.pi * _DISK ** 2)):
         energy = results_by_name[name].result(_PHYSICS, 'energy')
         total, work, loss = (np.asarray(energy[key]) for key in ('values', 'work', 'loss'))
         checks.add_error(f'{name}_energy', float(np.abs(total - total[0] - work + loss).max() / total.max()), 1e-7)
@@ -110,7 +131,7 @@ def _strip(length, cells, tension, fraction, thickness=_THICKNESS):
         profile=solve_static_profile(space, law, _RHO, tension, volume=length * thickness), linear_solver=None,
         time_participants={}, linear_term_names=(), background_name=None, background_velocity=lambda space: None, _held=[],
         edge_force=None, edges_at_rest=lambda: None, mirror_factor=1.0, show_later=lambda wave: None,
-        warn_once=lambda key, text: None)
+        warn_once=lambda key, text: None, elements_in=lambda mask: np.ones(space.n_elements, dtype=bool))
 
 
 def _stepper(strip, step, eta, phi):
@@ -138,6 +159,10 @@ _SOLITON, _SOLITON_LENGTH, _SOLITON_TRAVEL = 0.2, 300, 100         # height / d,
 
 
 def _check_steep(results_by_name):
+    from ..acoustics.signals import Signal
+    from . import helium_data
+    from .nonlinear import SignalPattern
+    from .warming import FilmWarming
     checks = SubChecks()
     # simple wave
     strip = _strip(30e-6, 300, 0.0, 1.0)
@@ -187,8 +212,28 @@ def _check_steep(results_by_name):
     checks.add_error('solitary_wave_energy', abs(stepper.energy['total'] / energy - 1.0), 1e-7)
     checks.add_error('solitary_wave_volume', abs(stepper.volume_change) / (length * _THICKNESS), 1e-12)
 
-    # refusals
+    # typed temperatures: they add up inside the integral of s; what they leave out is told; refusals
     strip = _strip(1e-6, 10, _SIGMA, _FRACTION)
+    warned = []
+    strip.warn_once = lambda key, text: warned.append(key)
+    space, pulse = strip.space, {'kind': 'gaussian_pulse', 'delay': 1e-6, 'width': 5e-7}
+
+    def warmed(start, *changes):
+        """(V, T) of the drive half a width after the peak."""
+        drive = FilmWarming(start, 2e-6)
+        for number, change in enumerate(changes):
+            drive.add(f'heat {number}', SignalPattern(Signal(**pulse), lambda solver, points, change=change:
+                                                      change * points[..., 0] / 1e-6, None, [0.0]))
+        return (drive(strip, space, 1.25e-6),
+                start + sum(changes) * space.points[..., 0] / 1e-6 * math.exp(-0.25))
+    potential, warm = warmed(0.4, 0.05, 0.1)
+    integral = helium_data.entropy_integral(warm) - float(helium_data.entropy_integral(0.4))
+    checks.add_error('temperatures_add', float(np.abs(potential + integral).max() / integral.max()), 2e-4)
+    checks.add('mild_heat_quiet', not warned, warned)
+    warmed(1.0, 0.3)
+    checks.add('hot_film_told', set(warned) == {'warm film', 'evaporating film'}, warned)
+    checks.add_raises('beyond_lambda', lambda: warmed(1.0, 1.2))
+    checks.add_raises('below_zero', lambda: warmed(0.3, -0.4))
     checks.add_raises('ruptured_start', lambda: _stepper(strip, 1e-9, np.full(strip.space.n_dofs, -_THICKNESS),
                                                          np.zeros(strip.space.n_dofs)))
     strip.linear_term_names = ('something else',)
@@ -295,15 +340,17 @@ NONLINEAR_FILM_CASES = (
     SelfTestCase(
         'superfluid_film_time', 'Superfluid film in time: small waves, energy and volume',
         f'A tiny standing wave of a 1 um strip over {_SMALL_PERIODS} periods against cos with the frequency of the implicit '
-        'step, (2 / a) atan(omega a / 2), to 1e-4; a damped strip under a tone burst of pressure and a wave of 5 % of the '
-        'thickness on a disk (triangles): energy = start + work - loss to 1e-7, volume to 1e-12.',
+        'step, (2 / a) atan(omega a / 2), to 1e-4; a strip with a warm end (heat_signal) against s dT / f '
+        'to 2e-4; a damped strip under a tone burst of pressure and a wave of 5 % of the thickness on a disk (triangles): '
+        'energy = start + work - loss to 1e-7, volume to 1e-12.',
         _time_specs, _check_time),
     SelfTestCase(
         'superfluid_film_steep_waves', 'Superfluid film in time: simple wave and solitary wave',
         'A pulse of 10 % of the thickness that runs one way without surface tension: exact shape h0(x - lambda(h) t) to 5e-3 '
         'of its height (its crest lags, speed change -c / (2 d) per height); an exact solitary wave of 20 % over 100 healing '
-        'lengths: shape to 5e-3, speed to 5e-4, energy to 1e-7, volume to 1e-12; a dry start and an unknown linear term are '
-        'refused.',
+        'lengths: shape to 5e-3, speed to 5e-4, energy to 1e-7, volume to 1e-12; the potential of two typed '
+        'temperatures against -int s dT of their sum; a dry start, an unknown linear term and temperatures beyond the '
+        'superfluid are refused.',
         no_runs, _check_steep),
     SelfTestCase(
         'superfluid_film_frequency_shift', 'Superfluid film: frequency shift with the wave height',

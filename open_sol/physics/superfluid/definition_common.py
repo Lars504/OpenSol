@@ -678,7 +678,8 @@ def _validate_drive(vctx, physics_spec, feature_spec, values):
         return []
     return [Issue('info', feature_path(physics_spec, feature_spec),
                   f'has no effect in this study: it drives the film in a {FREQUENCY_RESPONSE_STUDY} study'
-                  + (' (a pressure in time: pressure_signal)' if vctx.study_type == TIME_DEPENDENT_STUDY else ''))]
+                  + (' (in time: ' + ('heat_signal)' if feature_spec.type == HEAT_DRIVE_FEATURE else 'pressure_signal)')
+                     if vctx.study_type == TIME_DEPENDENT_STUDY else ''))]
 
 
 # ---- features ----

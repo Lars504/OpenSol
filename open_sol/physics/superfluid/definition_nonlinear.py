@@ -1,5 +1,5 @@
-"""The superfluid film at finite wave heights: the time-dependent study of the full film (settings, pressure signals, initial
-states, records) and the table of how the frequency of a wave shifts with its height."""
+"""The superfluid film at finite wave heights: the time-dependent study of the full film (settings, pressure and heat
+signals, initial states, records) and the table of how the frequency of a wave shifts with its height."""
 # Runtime: nonlinear.FilmTimeStepper, installed by set_up in a time-dependent study only (solver.time_stepper is None
 # otherwise and the features of such a run do nothing), and mode_nonlinearity.ModeNonlinearity. All of it works on every
 # kind of film space; profile_history alone needs the arc length of a line or an outline.
@@ -8,20 +8,24 @@ import math
 import numpy as np
 
 from ...core.solver_base import ResultNotSolved
-from ...model.definition_helpers import validate_points_inside
+from ...model.definition_helpers import plain_number, preview_selection_mask, study_duration, validate_points_inside
+from ...model.expressions import ExpressionError
+from ...model.geometry import preview_pixel_centers
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path
 from ..acoustics.signals import SIGNAL_KINDS, Signal
-from .definition_common import (_LOAD_PARAMS, _PART_PARAM, DAMPING_FEATURE, EIGEN_STUDIES, FILM_GRIDS,
-                                FILM_TEMPERATURE_FEATURE, FILM_TYPE_NAME, HELD_EDGE_FEATURE, at_points, enabled, point_row,
-                                study_values)
+from .definition_common import (_LOAD_PARAMS, _PART_PARAM, DAMPING_FEATURE, EIGEN_STUDIES, FILM_FEATURE, FILM_GRIDS,
+                                FILM_TEMPERATURE_FEATURE, FILM_TYPE_NAME, HELD_EDGE_FEATURE, _expected_film, at_points,
+                                enabled, helium_state, point_row, study_values)
 from .definition_vortices import FLOW_FEATURES, MOTION_FEATURE
 
-SIGNAL_FEATURE, INITIAL_FEATURE, MODE_FEATURE = 'pressure_signal', 'initial_thickness', 'initial_mode'
+SIGNAL_FEATURE, WARMING_FEATURE = 'pressure_signal', 'heat_signal'
+INITIAL_FEATURE, MODE_FEATURE = 'initial_thickness', 'initial_mode'
 POINT_HISTORY_FEATURE, PROFILE_HISTORY_FEATURE = 'thickness_history', 'profile_history'
 ENERGY_HISTORY_FEATURE, SHIFT_FEATURE = 'energy_history', 'mode_nonlinearity'
 STUDIES = (TIME_DEPENDENT_STUDY,)
 NOT_ON_SURFACES = (PROFILE_HISTORY_FEATURE,)
-_MOVING = (SIGNAL_FEATURE, INITIAL_FEATURE, MODE_FEATURE, MOTION_FEATURE)     # what sets the film moving in a run in time
+# what sets the film moving in a run in time
+_MOVING = (SIGNAL_FEATURE, WARMING_FEATURE, INITIAL_FEATURE, MODE_FEATURE, MOTION_FEATURE)
 
 _IN_TIME = 'time-dependent study, '
 SCALARS = {
@@ -35,10 +39,10 @@ SCALARS = {
 SETTINGS = (
     Param('time_step', 'float', None, label='Time step', unit='s', min=0.0, min_exclusive=True, optional=True,
           help='Longest step of a time_dependent study. Empty: 1/20 of the period of a wave 8 quadratic (16 linear) elements '
-               'long, shorter where a pressure_signal needs it. The step is implicit and stable at any length; a wave of '
-               'angular frequency omega runs late by the share (omega x step)^2 / 12 (0.8 % at 20 steps per period), without '
-               'losing height. On a fine mesh the automatic step follows ripples you may not care about: type 1/40 of the '
-               'period of the waves of interest then.',
+               'long, shorter where a pressure_signal or heat_signal needs it. The step is implicit and stable at any '
+               'length; a wave of angular frequency omega runs late by the share (omega x step)^2 / 12 (0.8 % at 20 steps '
+               'per period), without losing height. On a fine mesh the automatic step follows ripples you may not care '
+               'about: type 1/40 of the period of the waves of interest then.',
           tip='How finely a time-dependent run steps. Used by no other study.\n\nEmpty: chosen from the mesh. Halve it to '
               'check a result.'),
     Param('time_tolerance', 'float', None, label='Error per time step', unit='1', min=0.0, min_exclusive=True, max=0.1,
@@ -59,35 +63,46 @@ def set_up(ctx, solver, physics_spec, values) -> None:
 
 
 # ---- drives and initial states ----
-def _signal_step(signal) -> float:
-    """[s] 1/20 of the shortest period with a noticeable share of the signal (about 1 % of the peak of its spectrum)."""
-    highest = {'gaussian_pulse': lambda: 0.7 / signal.width, 'ricker': lambda: 2.8 * signal.frequency,
-               'sine': lambda: signal.frequency,
-               'tone_burst': lambda: signal.frequency * (1.0 + 2.0 / signal.cycles)}[signal.kind]()
-    return 1.0 / (20.0 * highest)
+def _signal(values) -> Signal:
+    return Signal(values['signal'], 1.0, values['frequency'], values['delay'], values['width'], values['cycles'])
+
+
+def _pattern(ctx, values, selection, axes, field):
+    """nonlinear.SignalPattern of a source feature: field(solver, points) x its time signal on the selected objects."""
+    from .nonlinear import SignalPattern
+    return SignalPattern(_signal(values), field, ctx.domain_mask(selection.entities),
+                         [float(values[f'travel_speed_{axis}']) for axis in axes])
 
 
 def _apply_signal(axes):
     def apply(ctx, solver, feature_spec, values, selection):
         if solver.time_stepper is None:
             return None
-        mask = ctx.domain_mask(selection.entities)
-        signal = Signal(values['signal'], 1.0, values['frequency'], values['delay'], values['width'], values['cycles'])
-        speeds = np.array([float(values[f'travel_speed_{axis}']) for axis in axes])
-        kept = {}                              # the pressure at rest, and which film elements it acts on
+        from .nonlinear import signal_step
 
-        def potential(solver, space, time):
-            strength = float(signal.value(time))
-            if strength == 0.0:
-                return None
-            if kept.get('space') is not space:
-                kept.update(space=space, here=solver.elements_in(mask)[:, None], profile=None)
-            if kept['profile'] is None or speeds.any():
-                points = space.points - speeds[:space.points.shape[-1]] * time
-                kept['profile'] = kept['here'] * (at_points(ctx, values['pressure'], points) / solver.helium.density
-                                                  + at_points(ctx, values['potential'], points))
-            return strength * kept['profile']
-        solver.time_stepper.add_drive(feature_spec.name, potential, _signal_step(signal))
+        def potential(solver, points):
+            return (at_points(ctx, values['pressure'], points) / solver.helium.density
+                    + at_points(ctx, values['potential'], points))
+        pattern = _pattern(ctx, values, selection, axes, potential)
+        solver.time_stepper.add_drive(feature_spec.name, pattern, signal_step(pattern.signal))
+        return None
+    return apply
+
+
+def _apply_heat_signal(axes):
+    def apply(ctx, solver, feature_spec, values, selection):
+        if solver.time_stepper is None:
+            return None
+        from .nonlinear import signal_step
+        from .warming import FilmWarming
+        pattern = _pattern(ctx, values, selection, axes,
+                           lambda solver, points: at_points(ctx, values['temperature_change'], points))
+        heat, drive = solver.film_heat, lambda solver, space, time: None       # the first feature acts for all of them:
+        if heat.warming is None:                                               # temperatures add up, potentials do not
+            duration = study_values(ctx.spec, ctx.registry, ctx.parameters)['duration']
+            heat.warming = drive = FilmWarming(heat.temperature, duration)
+        heat.warming.add(feature_spec.name, pattern)
+        solver.time_stepper.add_drive(feature_spec.name, drive, signal_step(pattern.signal))
         return None
     return apply
 
@@ -212,15 +227,64 @@ def _validate_in_time(vctx, physics_spec, feature_spec, values):
                   f'has no effect in this study: it moves the film in a {TIME_DEPENDENT_STUDY} study')]
 
 
+def _uniform_issues(values, names, what, path) -> list:
+    """A pattern that travels but looks the same everywhere."""
+    if (all(isinstance(values[name], (int, float)) for name in names)
+            and any(values[name] for name in values if name.startswith('travel_speed_'))):
+        return [Issue('warning', path, f'a uniform {what} looks the same when it travels: write it as an expression of '
+                                       'the coordinates, e.g. a gaussian in x')]
+    return []
+
+
 def _validate_signal(vctx, physics_spec, feature_spec, values):
     issues, path = _validate_in_time(vctx, physics_spec, feature_spec, values), feature_path(physics_spec, feature_spec)
     if values['pressure'] in (0, 0.0) and values['potential'] in (0, 0.0):
         issues.append(Issue('warning', path, 'pressure and potential are both 0: it pushes nothing'))
-    uniform = all(isinstance(values[name], (int, float)) for name in ('pressure', 'potential'))
-    if uniform and any(values[name] for name in values if name.startswith('travel_speed_')):
-        issues.append(Issue('warning', path, 'a uniform pressure looks the same when it travels: write it as an expression '
-                                             'of the coordinates, e.g. a gaussian in x'))
-    return issues
+    return issues + _uniform_issues(values, ('pressure', 'potential'), 'pressure', path)
+
+
+def _expected_changes(vctx, physics_spec, feature_spec, change):
+    """[lowest, highest] typed temperature change [K] on the film, from the drawing; None where the drawing does not show
+    the film points (outlines, surfaces) or the change travels."""
+    number = plain_number(change, vctx.parameters)
+    if number is not None:
+        return [number]
+    drawing = vctx.material_map() if physics_spec.type == FILM_TYPE_NAME else None
+    masks = [] if drawing is None else [preview_selection_mask(vctx, feature.selection) for feature
+                                        in (feature_spec, *enabled(physics_spec, FILM_FEATURE))]
+    if len(masks) < 2 or any(mask is None for mask in masks):
+        return None
+    here = masks[0] & np.logical_or.reduce(masks[1:])
+    if not here.any():
+        return None
+    image, _, extent = drawing
+    centres = np.stack(np.meshgrid(*preview_pixel_centers(extent, image.shape), indexing='ij'), axis=-1)
+    try:
+        values = at_points(vctx, change, centres)[here]
+    except ExpressionError:                                         # reported at the parameter
+        return None
+    return [float(values.min()), float(values.max())]
+
+
+def _validate_heat_signal(vctx, physics_spec, feature_spec, values):
+    """What a run would refuse or warn of (warming.FilmWarming.judge), as far as the drawing tells."""
+    issues, path = _validate_in_time(vctx, physics_spec, feature_spec, values), feature_path(physics_spec, feature_spec)
+    change = values['temperature_change']
+    if change in (0, 0.0):
+        return issues + [Issue('warning', path, 'temperature_change is 0: it moves nothing')]
+    issues += _uniform_issues(values, ('temperature_change',), 'temperature', path)
+    settings = vctx.values(vctx.registry.physics_type(physics_spec.type).settings, physics_spec.settings)
+    duration = study_duration(vctx) if vctx.study_type == TIME_DEPENDENT_STUDY else None
+    if settings is None or not duration or any(values[name] for name in values if name.startswith('travel_speed_')):
+        return issues
+    changes = _expected_changes(vctx, physics_spec, feature_spec, change)
+    if changes is None:
+        return issues
+    from .warming import expected_verdict
+    refused, notes = expected_verdict(float(settings['temperature']), changes, _signal(values), float(duration),
+                                      _expected_film(vctx, physics_spec, settings), helium_state(settings).density)
+    return issues + ([Issue('error', path, refused)] if refused else
+                     [Issue('warning', path, text) for _, text in notes])
 
 
 def _validate_initial(vctx, physics_spec, feature_spec, values):
@@ -271,7 +335,8 @@ def validate(vctx, physics_spec, values) -> list:
                                            'orders around the axis. Use the planar film type for waves around a disk'))
     if not enabled(physics_spec, *_MOVING):
         issues.append(Issue('warning', path, 'nothing sets the film moving: add a '
-                                             f'{SIGNAL_FEATURE}, {INITIAL_FEATURE} or {MODE_FEATURE} feature'))
+                                             f'{SIGNAL_FEATURE}, {WARMING_FEATURE}, {INITIAL_FEATURE} or '
+                                             f'{MODE_FEATURE} feature'))
     return issues
 
 
@@ -280,44 +345,74 @@ _FREQUENCY = (('signal', ('ricker', 'sine', 'tone_burst')),)
 _LATE = (('signal', ('gaussian_pulse', 'ricker')),)
 
 
-def _signal_feature(axes):
-    """pressure_signal of a film type whose drawing has these axes."""
-    return FeatureType(
-        SIGNAL_FEATURE, 'Pressure pulse or signal', 'source', 'domain',
-        params=(*_LOAD_PARAMS,
-                Param('signal', 'choice', 'gaussian_pulse', label='Time signal', choices=SIGNAL_KINDS,
-                      choice_labels=(('gaussian_pulse', 'Gaussian pulse'), ('ricker', 'Ricker pulse (no mean push)'),
-                                     ('sine', 'Sine from the start on'), ('tone_burst', 'Tone burst')),
-                      help='Factor s(t) of the pressure: gaussian_pulse exp(-((t - delay) / width)^2); ricker (1 - 2 u^2) '
-                           'exp(-u^2), u = pi f (t - delay); sine sin(2 pi f t) from t = 0 on; tone_burst sin(2 pi f t) '
-                           'sin^2(pi t / T) for T = cycles / f.',
-                      tip='How the push varies in time.'),
-                Param('frequency', 'float', 1e5, label='Frequency', unit='Hz', min=0.0, min_exclusive=True,
-                      visible_if=_FREQUENCY, help='Of the sine or burst; peak of the spectrum of a Ricker pulse.',
-                      tip='Oscillations per second. A 10 nm film on glass answers at 0.1 MHz with waves about 28 '
-                          'micrometres long.'),
-                Param('width', 'float', 2e-6, label='Pulse width', unit='s', min=0.0, min_exclusive=True,
-                      visible_if=(('signal', ('gaussian_pulse',)),), help='Half width at 1/e of the pulse.',
-                      tip='Half the duration of the pulse.'),
-                Param('delay', 'float', 8e-6, label='Delay', unit='s', min=0.0, visible_if=_LATE,
-                      help='Time of the peak. Below about 4 widths (Ricker: 1.5 / f) the pulse starts with a jump.',
-                      tip='When the push is strongest, after the start of the run.'),
-                Param('cycles', 'float', 5.0, label='Cycles', unit='1', min=0.0, min_exclusive=True,
-                      visible_if=(('signal', ('tone_burst',)),), help='Length of the burst in periods.',
-                      tip='Number of oscillations in the burst.'),
-                *(Param(f'travel_speed_{axis}', 'float', 0.0, label=f'Travel speed {axis}', unit='m/s',
-                        help='The pressure pattern p(x, y) moves with this velocity: p(position - speed x t) acts at time t, '
-                             'inside the selected objects. Near the speed of third sound it pushes one wave all the way.',
-                        tip='Makes the pattern run along the film. 0: it stays.') for axis in axes)),
-        summary='A push on the film surface in time: a pulse, a sine, a burst or a pattern that runs along the film.',
-        description='Pressure [Pa] and / or potential per mass [m^2/s^2] on the film of the selected objects times the time '
-                    'signal, taken at the middle of every time step. A uniform one over a whole closed film moves nothing. '
-                    'Used by the time_dependent study.',
-        apply=_apply_signal(axes), validate=_validate_signal, grids=FILM_GRIDS)
+def _signal_params(what, axes) -> tuple:
+    """Time signal and travel of a source whose pattern is called `what`."""
+    return (
+        Param('signal', 'choice', 'gaussian_pulse', label='Time signal', choices=SIGNAL_KINDS,
+              choice_labels=(('gaussian_pulse', 'Gaussian pulse'), ('ricker', 'Ricker pulse (no mean push)'),
+                             ('sine', 'Sine from the start on'), ('tone_burst', 'Tone burst')),
+              help=f'Factor s(t) of the {what}: gaussian_pulse exp(-((t - delay) / width)^2); ricker (1 - 2 u^2) '
+                   'exp(-u^2), u = pi f (t - delay); sine sin(2 pi f t) from t = 0 on; tone_burst sin(2 pi f t) '
+                   'sin^2(pi t / T) for T = cycles / f.',
+              tip=f'How the {what} varies in time.'),
+        Param('frequency', 'float', 1e5, label='Frequency', unit='Hz', min=0.0, min_exclusive=True,
+              visible_if=_FREQUENCY, help='Of the sine or burst; peak of the spectrum of a Ricker pulse.',
+              tip='Oscillations per second. A 10 nm film on glass answers at 0.1 MHz with waves about 28 '
+                  'micrometres long.'),
+        Param('width', 'float', 2e-6, label='Pulse width', unit='s', min=0.0, min_exclusive=True,
+              visible_if=(('signal', ('gaussian_pulse',)),), help='Half width at 1/e of the pulse.',
+              tip='Half the duration of the pulse.'),
+        Param('delay', 'float', 8e-6, label='Delay', unit='s', min=0.0, visible_if=_LATE,
+              help='Time of the peak. Below about 4 widths (Ricker: 1.5 / f) the pulse starts with a jump.',
+              tip='When the push is strongest, after the start of the run.'),
+        Param('cycles', 'float', 5.0, label='Cycles', unit='1', min=0.0, min_exclusive=True,
+              visible_if=(('signal', ('tone_burst',)),), help='Length of the burst in periods.',
+              tip='Number of oscillations in the burst.'),
+        *(Param(f'travel_speed_{axis}', 'float', 0.0, label=f'Travel speed {axis}', unit='m/s',
+                help=f'The {what} pattern p(x, y) moves with this velocity: p(position - speed x t) acts at time t, '
+                     'inside the selected objects. Near the speed of third sound it pushes one wave all the way.',
+                tip='Makes the pattern run along the film. 0: it stays.') for axis in axes))
 
 
-FLAT_FEATURES = AXISYMMETRIC_FEATURES = (_signal_feature(('x', 'y')),)
-SURFACE_FEATURES = (_signal_feature(('x', 'y', 'z')),)
+def _signal_features(axes) -> tuple:
+    """pressure_signal and heat_signal of a film type whose drawing has these axes."""
+    return (
+        FeatureType(
+            SIGNAL_FEATURE, 'Pressure pulse or signal', 'source', 'domain',
+            params=(*_LOAD_PARAMS, *_signal_params('pressure', axes)),
+            summary='A push on the film surface in time: a pulse, a sine, a burst or a pattern that runs along the '
+                    'film.',
+            description='Pressure [Pa] and / or potential per mass [m^2/s^2] on the film of the selected objects times '
+                        'the time signal, taken at the middle of every time step. A uniform one over a whole closed film '
+                        'moves nothing. Used by the time_dependent study.',
+            apply=_apply_signal(axes), validate=_validate_signal, grids=FILM_GRIDS),
+        FeatureType(
+            WARMING_FEATURE, 'Heat pulse or signal', 'source', 'domain',
+            params=(Param('temperature_change', 'float', 0.01, label='Temperature change', unit='K', field_dependent=True,
+                          help='Of the film against the temperature setting of the physics, times the time signal; may '
+                               'depend on x, y (r, z; 3D: x, y, z), e.g. a warm spot '
+                               '0.05*exp(-((x-50e-6)**2+(y-50e-6)**2)/5e-6**2). The film must stay between 0 and 2.17 K.',
+                          tip='How much warmer the film gets, for example under a laser spot. Helium flows to the warm '
+                              'place.'),
+                    *_signal_params('temperature', axes)),
+            summary='Warms a spot of the film for a while, as a laser pulse does: helium flows to the warm place '
+                    '(fountain effect) and waves run away from it.',
+            description='The film has the temperature setting + temperature_change x time signal, whatever it does. That '
+                        'acts as the potential per mass -int s dT [m^2/s^2] with the entropy s of bulk helium-4 (52 '
+                        'J/(kg K) at 1.2 K, 6.9 T^3 below 0.5 K), integrated because s rises steeply. A lasting change '
+                        'dT makes the film thicker by about s dT / f, f = 3 alpha_vdw / h^4; a uniform one over a whole '
+                        'closed film moves nothing. The temperatures of several such features add up. The work is '
+                        'booked as that of a pressure. With another entropy: type potential = -(int s dT) in a '
+                        'pressure_signal. Left out are evaporation, which takes helium away at the warm place (50 mK '
+                        'above 0.65 K a 10 nm film within 1 ms, above 1 K within 20 us), and the lower superfluid '
+                        'fraction there: the run estimates both and warns from 3 % on. The temperature is typed, not '
+                        'solved: how much heat it takes and how the wave itself warms the film are not in it. Used by the '
+                        'time_dependent study.',
+            apply=_apply_heat_signal(axes), validate=_validate_heat_signal, grids=FILM_GRIDS))
+
+
+FLAT_FEATURES = AXISYMMETRIC_FEATURES = _signal_features(('x', 'y'))
+SURFACE_FEATURES = _signal_features(('x', 'y', 'z'))
 FEATURES = (
     FeatureType(
         INITIAL_FEATURE, 'Initial thickness', 'domain_condition', None,
