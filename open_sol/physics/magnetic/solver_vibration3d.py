@@ -35,6 +35,7 @@ from ...core.model_check import model_check_of
 from ...fem.elasticity3d import assemble_face_traction_3d
 from ...fem.elements3d import lagrange_basis_3d
 from ...fem.mesh3d import sliver_warnings
+from ...fem.outline_fields import OutlineFieldsMixin
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_nedelec_3d
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS
@@ -76,7 +77,7 @@ class VibrationProbe3D:
     record: HarmonicProbeRecord = None
 
 
-class MagnetostrictiveVibrationPhysics3D(VibrationStudies, NedelecMagnetics3D):
+class MagnetostrictiveVibrationPhysics3D(OutlineFieldsMixin, VibrationStudies, NedelecMagnetics3D):
     """Coupled magnetostrictive small-signal solver (module header) on the window elements of a TetrahedronDomain."""
 
     type_label = TYPE_NAME
@@ -85,6 +86,8 @@ class MagnetostrictiveVibrationPhysics3D(VibrationStudies, NedelecMagnetics3D):
     permeability_names = PERMEABILITY_NAMES
     mixing_quantities = MIXING_UNITS
     eigen_start_seed = _EIGEN_START_SEED
+    outline_jumps = {name: () for name in FIELD_INFOS if name.startswith(('u_', 'bias_u_'))}
+    _outline_solution = (None, None)   # (shown phasor, bias) of outline_shown
 
     def __init__(self, domain, *, discretization='quadratic', gauge_regularization=1e-6, frequency=0.0,
                  target_frequency=0.0, rayleigh_alpha=0.0, rayleigh_beta=0.0, nonlinear_tolerance=1e-8,
@@ -617,6 +620,15 @@ class MagnetostrictiveVibrationPhysics3D(VibrationStudies, NedelecMagnetics3D):
                 outputs[f'bias_stress_{name}'] = sigma[:, row]
             self._outputs = outputs
         return self._outputs
+
+    def outline_materials(self) -> tuple:
+        """u ends where youngs_modulus is 0."""
+        return {}, ~self._solid
+
+    def outline_shown(self):
+        if self._outline_solution[0] is not self._shown or self._outline_solution[1] is not self._bias:
+            self._outline_solution = (self._shown, self._bias)
+        return self._outline_solution
 
     def lagrange_field(self, component) -> tuple:
         """(DofMap3D, host float64 values) of a renderer component: displacements on the Lagrange map (0 off the

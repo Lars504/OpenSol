@@ -1,5 +1,5 @@
-"""Fields that jump at a material outline of a triangle or tetrahedron mesh (E and D, B and H, stress, strain): the display
-fields of fem_field / lagrange_field are node means over all elements around a node, which mix both sides of an outline.
+"""Fields that jump at a material outline of a triangle or tetrahedron mesh (E and D, B and H, stress, strain): the
+display fields of fem_field / lagrange_field are node means over all elements around a node, which mix both sides there.
 OutlineFieldsMixin adds one_sided_field / own_values, the reading behind every number (derived values, samples, probes):
 elements that touch an outline keep their own node values, all others the node means. Node fields that end with their
 body (a displacement, () in outline_jumps) read 0 in the empty elements beside it."""
@@ -113,6 +113,30 @@ def with_own_values(local, elements, own) -> np.ndarray:
     return local
 
 
+def node_place(mesh, node) -> tuple:
+    """(an element with the mesh node, its reference coordinates there)."""
+    corners = _parts(mesh)[3]
+    element, corner = np.argwhere(corners == node)[0]
+    return int(element), np.eye(corners.shape[1])[corner, 1:]
+
+
+def section_sides(corners, stiffnesses, inputs) -> list:
+    """The triangles around one node of a plate or shell (as positions, int64 arrays) per side of the lines where the
+    section changes. corners (k, 3): their nodes; stiffnesses, inputs (heating, film stress): lists of arrays (k, c)
+    that step above OUTLINE_JUMP of the larger element, SMOOTH_JUMP of the largest around the node."""
+    k = len(corners)
+    edges = np.sort(corners[:, [[0, 1], [1, 2], [2, 0]]], axis=2).reshape(-1, 2)
+    edges = np.reshape(np.unique(edges, axis=0, return_inverse=True)[1], (k, 3))
+    steps = np.zeros((k, k), dtype=bool)
+    for arrays, share in ((stiffnesses, OUTLINE_JUMP), (inputs, SMOOTH_JUMP)):
+        for array in arrays:
+            difference = np.abs(array[:, None] - array[None]).max(axis=2)
+            size = np.abs(array).max(axis=1)
+            steps |= difference > share * (np.maximum(size[:, None], size) if share == OUTLINE_JUMP else size.max())
+    cut = np.array([[np.any(steps[row] & (edges == edge).any(axis=1)) for edge in edges[row]] for row in range(k)])
+    return joined_sides(edges, cut)
+
+
 def joined_sides(facets, cut) -> list:
     """The elements around one point (as positions, int64 arrays) per side: elements (rows of `facets`, the facets of
     each) joined across facets that are not `cut` (bool, same shape)."""
@@ -199,8 +223,8 @@ class OutlineSides:
         return self._own[names]
 
     def held(self, name_sets, dofs=None) -> np.ndarray:
-        """Int64 elements (of the map `dofs`) whose own node values a solution keeps for components that jump with one of
-        `name_sets` (tuples of names): the own() ones; without own_walls not the empty ones (they read 0)."""
+        """Int64 elements (of the map `dofs`) whose own node values a solution keeps for components that jump with one
+        of `name_sets` (tuples of names): the own() ones; without own_walls not the empty ones (they read 0)."""
         key = frozenset(name_sets)
         for held_key, held_dofs, elements in self._held:
             if held_key == key and held_dofs is dofs:
@@ -255,13 +279,6 @@ class OutlineSides:
         facets = _parts(self.mesh)[2][elements]
         return joined_sides(facets, self.cut(names)[facets])
 
-    def around_node(self, names, node) -> list:
-        """The elements around a mesh node, int64 arrays per side (around)."""
-        corners = _parts(self.mesh)[3]
-        element, corner = np.argwhere(corners == node)[0] if (names, node) not in self._around else (0, 0)
-        reference = np.eye(corners.shape[1])[corner, 1:]
-        return [elements for elements, _ in self.around(names, node, element, reference)]
-
     def arrays(self) -> list:
         """The arrays held, for the byte count of a stored state (one object per run: counted once)."""
         return [*self.steps.values(), *self.voids.values(), *self._own.values(),
@@ -289,8 +306,8 @@ class OutlineFieldsMixin:
       Not needed where every jump is () (fields that are continuous in their body): fem_field's own node values, and
       outline_void_values (0 for a component left out) in the void elements.
     outline_own_walls False: the node means leave out the void elements already, so the elements that touch a wall alone
-    keep them, and the void ones read 0. A physics with a solution_state adds outline_state() to it and calls restore_outline_state after the
-    restore."""
+    keep them, and the void ones read 0. A physics with a solution_state adds outline_state() to it and calls
+    restore_outline_state after the restore."""
 
     outline_jumps = {}
     outline_smooth = {}
@@ -372,18 +389,23 @@ class OutlineFieldsMixin:
         record = None if names is None else self._shown_outlines()
         return (None, None) if record is None else (names, record[1])
 
-    def outline_point_value(self, component, key, element, reference, what):
-        """A probe at one located point (its basis and sides are kept under `key`): None where it lies on no outline that
-        the component jumps at, else the value of the side of larger magnitude (side_value; `what` names it)."""
+    def outline_point_value(self, component, key, element, reference, what, read=None):
+        """A probe at one located point (its basis and sides are kept under `key`): None where it lies on no outline
+        that the component jumps at, else the value of the side of larger magnitude (side_value; `what` names it). read: the
+        value of a side from its elements (int64), for a component that is not a node field."""
         names, sides = self._sides_of(component)
         if sides is None:
             return None
         around = sides.around(names, key, element, reference)
         if len(around) < 2:
             return None
-        _, places, rows = self.own_values(component)
-        order = self._node_field(component)[0].order
-        means = [np.mean(np.sum(_basis(points, order) * rows[places[elements]], axis=1)) for elements, points in around]
+        if read is None:
+            _, places, rows = self.own_values(component)
+            order = self._node_field(component)[0].order
+            means = [np.mean(np.sum(_basis(points, order) * rows[places[elements]], axis=1))
+                     for elements, points in around]
+        else:
+            means = [read(elements) for elements, _ in around]
         from ..core.model_check import model_check_of
         return side_value(model_check_of(self.domain), means, what, ('probe', component, key))
 

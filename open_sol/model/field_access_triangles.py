@@ -299,7 +299,7 @@ class TriangleAccess(ElementAccess):
         """_located, but a point on the wall of the elements without this field (outline_void) in the element beside
         them: on a wall either one may be found, and the empty one reads 0."""
         located = self._located(dofs, points)
-        void = outline_void(renderer, component) if dofs.order > 0 and located is not None else None
+        void = outline_void(renderer, component) if located is not None else None
         if void is None:
             return located
         for held in self._wall_points:

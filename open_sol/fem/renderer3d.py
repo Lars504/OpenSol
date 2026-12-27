@@ -34,7 +34,7 @@ class LagrangeSampleRenderer(PhysicsRenderer):
         own = self._own_values(component, dofs)
         if located is None:
             located = self.physics.domain.locate(points)
-            void = None if own is None else self.physics.outline_void(component)
+            void = self.outline_void(component)
             if void is not None:
                 located = beside_walls(dofs.mesh, *located, void)
         values, _ = evaluate_lagrange_3d(dofs, coefficients, *located, gradients=False, own=own)

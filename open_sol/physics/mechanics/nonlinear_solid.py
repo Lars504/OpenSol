@@ -94,6 +94,7 @@ from .plate_shell_dynamics import checked_rayleigh, validated_check
 from .pressure_load import NonlinearPressureLoads
 from .safety import (SAFETY_FIELDS, UTILISATION, checked_fields, element_utilisation, point_stress_samples,
                      require_solution, shown_field)
+from .solid_outlines import NonlinearSolidOutlines
 from .stress_measures import (PRINCIPAL_DIRECTIONS, STRESS_COMPONENTS_2D, STRESS_MEASURES_2D, measure_field,
                               measure_field_infos, plane_measure)
 from .system_fem import ElasticFEMSystem
@@ -179,7 +180,8 @@ class _NotConverged(Exception):
     """A Newton loop of one increment failed (the caller halves the increment)."""
 
 
-class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, FinalTemperature, PhysicsSolver):
+class NonlinearSolidPhysics(NonlinearSolidOutlines, NonlinearPressureLoads, NonlinearSurfaceTerms, FinalTemperature,
+                            PhysicsSolver):
     """See the module docstring. Features: hold_edges (prescribed u_x / u_y as callables of t, None = free),
     add_traction (nominal: per reference area, fixed direction), add_pressure_load (normal to the deformed surface),
     add_body_force (per reference volume), add_contact (RigidPlaneContact), add_contact_pair (MortarContactPair),
@@ -193,6 +195,7 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Final
                        'alpha_xx': 0.0, 'alpha_yy': 0.0, 'alpha_zz': 0.0}
     tensor_arrays = STIFFNESS_TENSOR_ARRAYS   # optional: linear_elastic domains read them (anisotropic_elasticity)
     element_outputs = ELEMENT_OUTPUTS   # outputs add_average takes
+    nodal_outputs = NODAL_OUTPUTS
     long_step = ONE_LONG_STEP
 
     def __init__(self, domain, material_model='linear_elastic', material_parameters=None, geometry='planar',
@@ -273,6 +276,7 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Final
         self._body_forces = []    # (host bool element mask, f_x(t), f_y(t)) [N/m^3]
         self.contacts = []
         self.probes = []
+        self._node_places = {}
         self._prepare_materials(domain.n_elements)
         self._assembler = None
         self._dirty = True
@@ -292,6 +296,7 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Final
         self._average_weights = {}  # index in _averages -> share per element (lazy)
         self._temperature = TemperatureInput(n_elements)
         self._swelling = TemperatureInput(n_elements, slot='swelling_strain')   # isotropic free strain of a coupling
+        self._swollen = None        # the swelling per element of the committed state (None: none)
         self._expansion = None      # (n_elements, 3) alpha_xx, _yy, _zz (lazy: _expansion_coefficients)
         self._last_step = None      # start of the last quasi_static step of a coupled solid (_step_start)
         self._loads_dirty = False   # the temperature changed after a stationary solve
@@ -465,7 +470,7 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Final
             return {}
         return {'u': self._u.copy(), 'v': self._v.copy(), 'cauchy': self._cauchy.copy(),
                 'deformation': self._deformation.copy(), 'time': self.time,
-                'temperature_rise': None if self._rise is None else self._rise.copy(),
+                'temperature_rise': None if self._rise is None else self._rise.copy(), 'swelling': self._swollen,
                 'history': _copied(self._history)}
 
     def restore_solution(self, state) -> None:
@@ -475,6 +480,7 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Final
         self._cauchy, self._deformation = state['cauchy'].copy(), state['deformation'].copy()
         self._shown_history = _copied(state['history'])
         self._rise = None if state['temperature_rise'] is None else state['temperature_rise'].copy()
+        self._swollen = state['swelling']   # never written in place
         self.time = state['time']
         self._outputs = None
 
@@ -657,6 +663,7 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Final
                                  'or c11 > 0)')
             owner[mask] = len(entries)
             entries.append((f"{self._label()}, material model '{label}'", *material))
+        self._law_of = owner   # which law assignment an element follows
         owner = owner[elements]
         elasticity, groups = self._elasticity, []
         crystal = elasticity.tensor_points(elements)
@@ -681,6 +688,7 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Final
         self._deformation = assembler.deformation(self._u)
         self._cauchy = np.zeros((assembler.n_points, 3, 3))
         self._rise = None   # dT per element of the committed state (None: no temperature input)
+        self._swollen = None
         self._temperature.reset()
         self._swelling.reset()
         self._last_step = None
@@ -1076,7 +1084,7 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Final
         u_before, deformation_before = self._u, self._deformation
         self._u = solution.u
         self._history = self._shown_history = solution.trial
-        self._rise = material.rise_end
+        self._rise, self._swollen = material.rise_end, material.swelling
         if self._elastic is not None:   # _newton ran on K u: the point values of the committed state only
             self._deformation = self._assembler.deformation(solution.u)
             self._cauchy = self._points.elastic_stress(self._deformation, material)
@@ -1194,9 +1202,18 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Final
             return
         outputs = self._ensure_outputs()
         node_means = {}
+
+        def side_mean(name, elements):
+            if name in STRESS_MEASURES_2D:
+                return plane_measure(name, *(outputs[component][elements].mean() for component in STRESS_COMPONENTS_2D))
+            return outputs[name][elements].mean()
         for probe in self.probes:
             name = probe.field_component
-            if name in NODAL_OUTPUTS:
+            sided = (None if name in NODAL_OUTPUTS
+                     else self.node_side_value(name, probe.ix, lambda elements: side_mean(name, elements)))
+            if sided is not None:   # on an outline between bodies
+                value = sided
+            elif name in NODAL_OUTPUTS:
                 value = outputs[name][probe.ix]   # nodes come first in the full-mesh numbering
             elif name in STRESS_MEASURES_2D:   # of the node means of the stress components
                 for component in STRESS_COMPONENTS_2D:

@@ -29,6 +29,7 @@ from ...fem.dofs import bloch_masters, bloch_prolongation, lagrange_dofs
 from ...fem.elements import lagrange_basis
 from ...fem.harmonic import HarmonicCondition, ScalarHarmonicSystem
 from ...fem.mesh import FACE_BITS
+from ...fem.outline_fields import OutlineFieldsMixin
 from ...fem.pml import DEFAULT_PML_REFLECTION, pml_ring
 from ...fem.renderer import FEMFieldRenderer
 from .bending_fem import assemble_plate_bending, assemble_seam_bending, seam_phase
@@ -167,7 +168,7 @@ class MembraneTriangleSystem(ScalarHarmonicSystem):
         return {port.name: port.outputs(omega, self.solution) for port in self.ports}
 
 
-class MembraneFEMPhysics(MembraneBase):
+class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
     """Membrane on a fem.domain.TriangleDomain: the window elements without a hole (with a PML: also the ring on the
     pml faces, the stretch set at the reference frequency for the fastest wave of the ring); host complex factors
     through the 'linear' role (driven) and the 'eigen' role (resonances); a plate when a material sets
@@ -196,6 +197,8 @@ class MembraneFEMPhysics(MembraneBase):
         super().__init__(domain, linear_solver=linear_solver, eigen_solver=eigen_solver,
                          target_frequency=target_frequency, discretization=discretization, pml_frequency=pml_frequency,
                          dynamics=dynamics)
+
+    outline_jumps = dict.fromkeys((*PHASOR_FIELD_NAMES, 'w_velocity'), ())   # w ends at a free edge beside a hole
 
     # --- geometry hooks -------------------------------------------------------------
     def _prepare_geometry(self) -> None:
@@ -1095,6 +1098,13 @@ class MembraneFEMPhysics(MembraneBase):
         if name not in self.state() and name not in self.source_slots:
             raise ValueError(f"{self._label()} has no state field or source slot '{name}'")
         return self.element_map
+
+    def outline_materials(self) -> tuple:
+        return {}, ~self._default_elements() | self._read_coefficients().hole
+
+    def outline_shown(self):
+        self._sync_shown()
+        return self.values
 
     def fem_field(self, component) -> tuple:
         """(DofMap, host coefficients): the w phasor parts (time domain: w(t)) and w_velocity on the full P1 / P2 map,

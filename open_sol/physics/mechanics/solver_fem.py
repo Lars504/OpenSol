@@ -341,7 +341,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         self._coefficients = None                    # host operator coefficients of that assembly (fem.elasticity)
         self._solid = None                           # host bool per element
         self._nodal = {}                             # output name -> host float64 full-mesh nodal values
-        self._node_places = {}                       # probe node -> _node_place
+        self._node_places = {}                       # probe node -> node_place
         self._shows_mode = False                     # a vibration mode is shown: no reactions
         self._shows_harmonic = False                 # a frequency-response solution is shown: no reactions
         self._harmonic_operators = None              # HarmonicOperators of the frequency response
@@ -2385,7 +2385,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         self._ensure_outputs(names.union(STRESS_COMPONENTS_2D) if measured else names)
         full_ids = self.system.full_dofs.global_ids
         for probe in self.probes:
-            sided = self.probe_side_value(probe.field_component, probe.ix, *self._node_place(probe.ix))
+            sided = self.node_side_value(probe.field_component, probe.ix)
             if sided is not None:   # on an outline between bodies
                 probe.record_value(np.float32(sided), t, replace_same_time)
                 continue
@@ -2398,14 +2398,6 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             values = self._nodal.get(probe.field_component)
             value = 0.0 if values is None else values[np.searchsorted(full_ids, probe.ix)]
             probe.record_value(np.float32(value), t, replace_same_time)
-
-
-    def _node_place(self, node) -> tuple:
-        """(an element with the mesh node, its reference coordinates there), kept."""
-        if node not in self._node_places:
-            element, corner = np.argwhere(self.domain.mesh.triangles == node)[0]
-            self._node_places[node] = int(element), np.eye(3)[corner, 1:]
-        return self._node_places[node]
 
 
 class SolidFEMRenderer(SolidRenderer):

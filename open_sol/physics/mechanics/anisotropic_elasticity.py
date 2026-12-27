@@ -94,6 +94,15 @@ class ElementElasticity:
     def largest_modulus(self) -> float:
         return float(self.modulus[self.solid].max())
 
+    def columns(self) -> tuple:
+        """Per-element arrays (n_elements(, components)) in which two materials differ (0 off the solid)."""
+        columns = tuple(np.where(self.solid, values, 0.0) for values in (self.modulus, self.poisson))
+        if self.tensor is None:
+            return columns
+        matrices = np.zeros((self.solid.size, self._matrices[0].size))
+        matrices[self.tensor] = self._matrices[self._row[self.tensor]].reshape(-1, matrices.shape[1])
+        return (*columns, matrices)
+
     def tensor_points(self, elements) -> np.ndarray:
         """Bool per point: its element (index per point) has c_ij entries."""
         return np.zeros(len(elements), dtype=bool) if self.tensor is None else self.tensor[elements]

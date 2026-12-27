@@ -1,14 +1,17 @@
-"""One-sided reads of the linear FEM solids (triangles and tetrahedra) at the outlines between bodies
-(fem.outline_fields): what separates two bodies, which outputs jump there, their own values in the elements at the
-outlines, and probes on an outline."""
+"""One-sided reads of the FEM solids (triangles and tetrahedra) at the outlines between bodies (fem.outline_fields):
+what separates two bodies, which outputs jump there, probes on an outline (SolidProbes), the own values of the linear
+solids in the elements at the outlines (SolidOutlines). The outputs of a nonlinear solid (NonlinearSolidOutlines) are
+per element but for the displacement and velocity."""
 import numpy as np
 
 from ...core.backend import to_host
-from ...fem.outline_fields import OutlineFieldsMixin
+from ...fem.outline_fields import OutlineFieldsMixin, node_place
 from .fields import AZIMUTHAL_IMAG_FIELDS, HARMONIC_IMAG_FIELDS
+from .fatigue import FATIGUE_FIELDS
 from .fields3d import HARMONIC_IMAG_FIELDS_3D
 from .modal_superposition import MODAL_FIELD_INFOS, modal_own_rows
-from .stress_measures import STRESS_MEASURES_2D, STRESS_MEASURES_3D, measure_field
+from .safety import SAFETY_FIELDS
+from .stress_measures import PRINCIPAL_DIRECTIONS, STRESS_MEASURES_2D, STRESS_MEASURES_3D, measure_field
 
 # names of outline_materials: 'body' stiffness and what else is fixed per material, 'inputs' heating, swelling and
 # initial stress, 'density', 'dielectric' permittivity; 'electric' is the region of the potential (it may hold elements
@@ -21,12 +24,29 @@ def _host(array) -> np.ndarray:
     return np.array(to_host(array), dtype=np.float64)
 
 
-class SolidOutlines(OutlineFieldsMixin):
+class SolidProbes(OutlineFieldsMixin):
+    """Probes of a solid on an outline. A physics clears _node_places when its mesh changes."""
+
+    outline_smooth = {_BODY: 'element', _INPUTS: 'mesh', _DENSITY: 'element', _DIELECTRIC: 'element'}
+    _node_places = None   # probe node -> node_place
+
+    def probe_side_value(self, component, key, element, reference, read=None):
+        """outline_point_value of a probe at a located point; None off the outlines."""
+        return self.outline_point_value(component, key, element, reference,
+                                        f"{self._label()}: the probe of '{component}'", read)
+
+    def node_side_value(self, component, node, read=None):
+        """probe_side_value at a mesh node."""
+        if node not in self._node_places:
+            self._node_places[node] = node_place(self.domain.mesh, node)
+        return self.probe_side_value(component, node, *self._node_places[node], read)
+
+
+class SolidOutlines(SolidProbes):
     """Mixin of FEMSolidCommon. The own values are taken when an output group is computed (_keep_own_values), so they
     belong to the inputs of that solve. Hooks: _outline_stiffness, _outline_expansion, _potential_region."""
 
     outline_own_walls = False   # the node means leave out the empty elements
-    outline_smooth = {_BODY: 'element', _INPUTS: 'mesh', _DENSITY: 'element', _DIELECTRIC: 'element'}
     _own_dtype = np.float64     # of the own values (3D: float32, they are as large as the node fields)
     _outline_names = None       # outline_jumps, built once
     _kept_stiffness = None      # (_stiffness, _outline_stiffness() of it)
@@ -40,7 +60,8 @@ class SolidOutlines(OutlineFieldsMixin):
             continuous = (*_CONTINUOUS, *HARMONIC_IMAG_FIELDS, *AZIMUTHAL_IMAG_FIELDS, *HARMONIC_IMAG_FIELDS_3D,
                           *(f'{rate}_{axis}' for rate in 'va' for axis in (*axes, 'abs')))
             jumps = dict.fromkeys(continuous, ())
-            strained = [name for name in self.output_arrays if name.startswith(('strain_', 'elastic_strain_', 'stress_'))]
+            strained = [name for name in self.output_arrays
+                        if name.startswith(('strain_', 'elastic_strain_', 'stress_'))]
             measures = STRESS_MEASURES_3D if dimensions == 3 else STRESS_MEASURES_2D
             jumps.update(dict.fromkeys((*strained, 'von_mises', 'strain_energy_density', 'pressure', 'pressure_im',
                                         *measures), (_BODY, _INPUTS)))
@@ -126,10 +147,6 @@ class SolidOutlines(OutlineFieldsMixin):
                 self._ensure_outputs((component,))
         return values[component]
 
-    def probe_side_value(self, component, key, element, reference):
-        """outline_point_value of a probe at a located point; None off the outlines."""
-        return self.outline_point_value(component, key, element, reference, f"{self._label()}: the probe of '{component}'")
-
     def own_values(self, component):
         if component not in MODAL_FIELD_INFOS[2] and component not in MODAL_FIELD_INFOS[3]:
             return super().own_values(component)
@@ -144,3 +161,32 @@ class SolidOutlines(OutlineFieldsMixin):
     def modal_outlines(self) -> tuple:
         """(OutlineSides, names) of the stresses of a superposition of modes: the bodies alone, whatever is shown."""
         return self._current_sides(), (_BODY,)
+
+
+class NonlinearSolidOutlines(SolidProbes):
+    """Mixin of the nonlinear solids (element_outputs: their per-element outputs, nodal_outputs)."""
+
+    _outline_names = None
+
+    @property
+    def _outline_nodal(self) -> tuple:
+        return self.nodal_outputs
+
+    @property
+    def outline_jumps(self) -> dict:
+        if self._outline_names is None:
+            stresses = (*self.element_outputs, *SAFETY_FIELDS, *FATIGUE_FIELDS)
+            self._outline_names = {
+                **dict.fromkeys(self.nodal_outputs, ()),
+                **{name: (_BODY, _INPUTS) for name in stresses if name not in PRINCIPAL_DIRECTIONS}}
+        return self._outline_names
+
+    def outline_shown(self):
+        return None if self._assembler is None else self._u   # replaced by every increment and restore
+
+    def outline_materials(self) -> tuple:
+        inputs = [values for values in (self._rise, self._swollen) if values is not None and values.any()]
+        body = [*self._elasticity.columns(), self._law_of]
+        if self._rise is not None:
+            body.append(self._expansion_coefficients())
+        return {_BODY: tuple(body), _INPUTS: tuple(inputs)}, ~self._solid
