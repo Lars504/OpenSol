@@ -38,6 +38,8 @@ header; its conventions often stand in the comment block right below the imports
 ## Mesher (`mesher.py`, `boundary_layers.py`)
 - The mesher is deterministic: same input, same `digest`. No self-test stores a digest, so a speed change must compare
   the digests itself.
+- The size field is called for many pieces at once (`_spacings`), never per piece: a sized region costs per call and per
+  outline edge.
 - Coincident straight pieces (touching objects, mirror images, window sides) are sampled once (`_sample_pieces`), and
   new straight chains go through it: two samples one round-off apart put nearly coincident nodes on a line and Qhull
   drops them.

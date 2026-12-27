@@ -314,6 +314,8 @@ class FormContext:
 
     def allowed_names(self, param):
         """Names beyond parameters (and x, y) that check_value accepts for `param`."""
+        if param.variables:
+            return frozenset(param.variables)
         if param.kind == 'expression':
             return self.state_names if self.expression_names is None else self.expression_names
         return self.state_names if param.state_dependent else frozenset()

@@ -15,8 +15,8 @@ from ..materials import REGISTRY as MATERIAL_LIBRARY, effective_material_data
 from ..model.analytic import CURVE_RESULT_KINDS
 from ..model.definition_sensor import NOISE_FEATURE
 from ..model.expressions import RESERVED_NAMES, error_message, evaluate_parameters, is_identifier
-from ..model.geometry import (GEOMETRY_KINDS, PRINTED_KIND, Z_PARAM_NAMES, domain_extent, domain_size_z,
-                              resolve_geometry, z_param_set)
+from ..model.geometry import (GEOMETRY_KINDS, POLAR_CURVE_KIND, PRINTED_KIND, Z_PARAM_NAMES, domain_extent,
+                              domain_size_z, resolve_geometry, z_param_set)
 from ..model.estimates import estimate_inputs, estimate_model, mesh_stage
 from ..model.meshing import (MESH_ESTIMATE_ERRORS, element_mesh_key, element_window_size, physics_settings,
                              with_built_counts)
@@ -1352,6 +1352,7 @@ class ModelDocument(SpecEstimates):
                                    [center_x, center_y + half_width_y]]},
             'spline': {'points': [[center_x - half_width_x, center_y], [center_x, center_y - half_width_y],
                                   [center_x + half_width_x, center_y], [center_x, center_y + half_width_y]]},
+            POLAR_CURVE_KIND: {'cx': center_x, 'cy': center_y, 'r': f'{radius:.6g}*(1 + 0.05*cos(8*phi))'},
             PRINTED_KIND: {'blur': radius / 50.0},
             'point': {'x': center_x, 'y': center_y},
             'line': {'x0': x0 + 0.1 * size_x, 'y0': center_y, 'x1': x0 + 0.9 * size_x, 'y1': center_y},
@@ -1682,6 +1683,8 @@ def _name_prefix(name):
 
 def _rounded(value):
     """Lengths rounded to 6 significant digits (nested lists too) so default shapes read cleanly in forms."""
+    if isinstance(value, str):
+        return value
     if isinstance(value, list):
         return [_rounded(item) for item in value]
     return float(f'{value:.6g}')

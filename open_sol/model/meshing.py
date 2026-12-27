@@ -30,7 +30,7 @@ from ..physics.em.dispersion import complex_permittivity
 from ..viz.display_reduce import reduction_temporaries
 from .expressions import ExpressionError, evaluate_scalar
 from .field_access import DISPLAY_MAX_PIXELS
-from .geometry import (GEOMETRY_KINDS, SHEET_KIND, SPLINE_KIND, axis_parallel_faces, bounding_box, contains_points_3d,
+from .geometry import (GEOMETRY_KINDS, SAMPLED_KINDS, SHEET_KIND, axis_parallel_faces, bounding_box, contains_points_3d,
                        domain_map, domain_size, domain_size_z, expand_entities, is_plain, line_orientation,
                        material_selections, paint_material_index, point_z, rasterize_window, resolve_geometry,
                        sheet_plane, z_extent)
@@ -2097,13 +2097,13 @@ def _segment_distance(x, y, values):
     return np.hypot(x - (start_x + fraction * along_x), y - (start_y + fraction * along_y))
 
 
-_CURVED_KINDS = ('circle', 'sphere', 'cylinder_z', 'ellipse', 'rounded_rectangle', SPLINE_KIND)
+_CURVED_KINDS = ('circle', 'sphere', 'cylinder_z', 'ellipse', 'rounded_rectangle', *SAMPLED_KINDS)
 
 
 def _curved_surface_sizes(shape, curvature_factor, centres, block, mask, voxel) -> tuple:
     """(bool mask, element size [m] per True voxel) of the curved surface of a 3D shape (_CURVED_KINDS) from the voxels
     it holds (bool `mask` over the block of the raster `centres`): curvature_factor x the smallest radius nearby, inf
-    on flat parts; a spline and a tapered ellipse or rounded rectangle their smallest radius all round (an upper
+    on flat parts; a sampled curve and a tapered ellipse or rounded rectangle their smallest radius all round (an upper
     bound)."""
     from scipy.ndimage import binary_erosion
 
@@ -2122,7 +2122,7 @@ def _curved_surface_sizes(shape, curvature_factor, centres, block, mask, voxel) 
     count = int(surface.sum())
     if shape.kind in ('circle', 'sphere', 'cylinder_z'):
         return surface, np.full(count, curvature_factor * float(values['r']))
-    if shape.kind == SPLINE_KIND:   # at its samples
+    if shape.kind in SAMPLED_KINDS:   # at their samples
         return surface, np.full(count, curvature_factor * (float(values['curvature_radius']) or math.inf))
     curves = _shape_curves(shape)   # none for corners of radius 0
     radii = np.full(count, math.inf)

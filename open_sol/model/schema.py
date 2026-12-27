@@ -169,6 +169,7 @@ class Param:
     min_exclusive: bool = False      # True -> value must be > min (else >= min)
     columns: tuple = ()              # kind 'table' (required): ((column name, unit), ...); min / max bound every entry
     increasing: bool = False         # kind 'table': >= 2 rows, every column strictly increasing down the rows
+    variables: tuple = ()            # kind 'expression': its own variables, the only names it takes besides parameters
     # ((space, unit), ...): the unit in those SPACES of the physics (e.g. a point source W/m planar, W axisymmetric /
     # 3d); unit holds in every other space. `param_in_space` resolves it (GUI forms), the 1D slab from the planar unit.
     space_units: tuple = ()
@@ -203,6 +204,8 @@ class Param:
                 or not all(isinstance(entry, tuple) and len(entry) == 2 and all(isinstance(text, str) for text in entry)
                            for entry in self.columns)):
             raise ValueError(f"Param '{self.name}': kind 'table' needs columns ((name, unit), ...), other kinds none")
+        if self.variables and self.kind != 'expression':
+            raise ValueError(f"Param '{self.name}': variables apply to kind 'expression' only")
         if self.increasing and self.kind != 'table':
             raise ValueError(f"Param '{self.name}': increasing applies to kind 'table' only")
         for entry in self.choice_labels:
@@ -2115,7 +2118,8 @@ def resolve_values(params, values, parameters):
 
 def check_value(param, raw_value, parameters, allowed_names=frozenset(), functions=None):
     """Problem message for a raw value, or None; never raises for user input. Expressions may use parameters,
-    builtins, x/y (field_dependent or kind 'expression') and allowed_names (state_dependent or 'expression');
+    builtins, x/y (field_dependent or kind 'expression') and allowed_names (state_dependent or 'expression'), or only
+    parameters and param.variables where those are set;
     functions: extra call names {name: (min, max) args} of kind 'expression' (derived-curve calculus)."""
     try:
         _convert(param, raw_value, parameters, frozenset(allowed_names), functions)
@@ -2191,7 +2195,10 @@ def _convert(param, raw, parameters, state_names, functions=None):
             expression = compile_expression(raw, functions)
         else:
             expression = compile_expression(repr(evaluate_scalar(raw, {})))
-        if state_names is not None:
+        if param.variables:
+            expression.check_names({*param.variables, *parameters},
+                                   f"this value may use parameters and {', '.join(param.variables)} only")
+        elif state_names is not None:
             expression.check_names(FIELD_COORDINATE_NAMES.union(parameters, state_names))
         return expression
     if kind == 'float_list':

@@ -165,7 +165,8 @@ class AxisymmetricFilmPhysics(SuperfluidFilmBase):
         self._check_polygons(profile)
 
     def _check_polygons(self, profile) -> None:
-        """A warning where arcs drawn as polygons or splines miss a bend that counts, first where it would fill them."""
+        """A warning where arcs drawn as polygons (splines, r(phi) curves) miss a bend that counts, first where it would
+        fill them."""
         sigma, density, space = self.helium.surface_tension, self.helium.density, self.static_space
         if not (self.wall_curvature and sigma > 0.0):
             return
@@ -188,9 +189,9 @@ class AxisymmetricFilmPhysics(SuperfluidFilmBase):
         worst = int(np.argmax(np.where(fills, share + share.max(), share)))
         place = place_text(space.points[round_walls[worst]].mean(axis=0))
         self.warn_once('polygon', (
-            f'the round wall near {place} is drawn with straight lines (polygon or spline), so the film does not feel '
-            f'its curvature (radius {1.0 / abs(bends[worst]):.3g} m: {share[worst]:.2g} x the attraction of the wall '
-            'at this film). '
+            f'the round wall near {place} is drawn with straight lines (polygon, spline or r(phi) curve), so the film '
+            f'does not feel its curvature (radius {1.0 / abs(bends[worst]):.3g} m: {share[worst]:.2g} x the '
+            'attraction of the wall at this film). '
             + ('Over a long hollow of this radius the helium closes at this amount, which this run does not see. '
                if fills[worst] else '')
             + 'Draw it with circles, ellipses or rounded rectangles, also as a difference of such shapes. Where flat '

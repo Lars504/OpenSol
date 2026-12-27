@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ..core.backend import to_host
 from ..core.constants import LUMPED_PORT_SHEET, PEC_SHEET, RESISTIVE_SHEET, SHEET_KINDS
 from ..core.metric import ANGLE_WRAPS, AXIS_ANGLE_SNAP, CARTESIAN, Coordinates, from_cartesian, to_cartesian
 from .expressions import error_message, evaluate_scalar
@@ -35,9 +36,15 @@ _PLANE_AXES = {'z': ('x', 'y'), 'x': ('y', 'z'), 'y': ('x', 'z')}   # extrusion 
 # smooth closed curves: resolved into their sampled polygon (values 'points'; the spec's points in 'control_points'),
 # so every polygon consumer (masks, outlines, meshers, gmsh, prisms, fab layouts) takes them unchanged
 SPLINE_KIND = 'spline'
-POLYGON_KINDS = ('polygon', SPLINE_KIND)   # resolved values['points'] = the closed polygon (implicitly closed)
+POLAR_CURVE_KIND = 'polar_curve'   # radius r(phi) from a formula about a centre
+SAMPLED_KINDS = (SPLINE_KIND, POLAR_CURVE_KIND)   # also hold values['curvature_radius'], the smallest one [m]
+POLYGON_KINDS = ('polygon', *SAMPLED_KINDS)   # resolved values['points'] = the closed polygon (implicitly closed)
 SPLINE_CURVES = ('through_points', 'b_spline')
 SPLINE_MAX_VERTICES = 2048   # sampled vertices of one spline at most (the O(n^2) crossing tests of the meshers)
+POLAR_CURVE_SEGMENTS = 720   # default chords of a polar curve: 9.5e-6 r off a circle; divisible by most dent counts
+_POLAR_SAMPLES = (0.0, 0.29, 0.5, 0.71)   # of each chord's step of phi: its start, then where its distance is measured
+_POLAR_JUMP = 1e-6           # x mean radius: |r(2 pi) - r(0)| above it is a jump
+_POLAR_MISSED = 0.1          # x (largest - smallest radius): chords further off the curve miss its shape
 
 
 def plane_axes(axis) -> tuple:
@@ -219,6 +226,47 @@ GEOMETRY_KINDS = {kind.name: kind for kind in (
                     "tests (even-odd, half-open like polygon), outlines, the triangle mesher and gmsh (straight "
                     "element edges on the chords, no curved elements), 3D prisms and tapers, fab layouts. Auto mesh "
                     "sizes use its smallest curvature radius at the samples like a circle's radius."),
+    GeometryKind(POLAR_CURVE_KIND, 'Curve r(phi)', 'domain', (
+        _length('cx', 2e-6, 'Centre x', 'x of the point phi turns about.', _TIP_CENTRE_X),
+        _length('cy', 2e-6, 'Centre y', 'y of the point phi turns about.', _TIP_CENTRE_Y),
+        Param(name='r', kind='expression', default='0.5e-6*(1 + 0.05*cos(8*phi))', label='Radius r(phi)', unit='m',
+              variables=('phi',),
+              help='Distance from the centre to the outline as an expression of phi [rad], the angle '
+                   'counter-clockwise from +x (before the rotation), 0 <= phi <= 2 pi, and of parameters: finite, '
+                   'greater than 0 and equal at 0 and 2 pi (whole numbers of periods), else an error. With '
+                   "parameters R0, depth and n: 'R0*(1 + depth*cos(n*phi))' has n dents, all of which a sweep can "
+                   'vary. In this expression phi is the angle also where a parameter has that name.',
+              tip='Distance from the centre to the outline, as a formula of the angle phi in radians '
+                  '(counter-clockwise from +x) and the parameters of the model.\n\n'
+                  'Example: R0*(1 + depth*cos(n*phi)) is a disk with n dents. The value must be greater than 0 '
+                  'everywhere and the same at 0 and 2 pi, so n must be a whole number.'),
+        Param(name='angle', kind='float', default=0.0, label='Rotation', unit='deg',
+              help='Rotation of the shape about the centre, counter-clockwise: phi = 0 points this far from +x.',
+              tip='Counter-clockwise rotation of the whole shape about its centre.'),
+        Param(name='segments', kind='int', default=POLAR_CURVE_SEGMENTS, label='Chords', unit='1', min=8.0,
+              max=4096.0,
+              help='Straight chords round the curve, at equal steps of phi, their ends on the curve: the shape is '
+                   'this polygon everywhere (cell tests, outlines, triangle and tetrahedron meshes, gmsh, fab '
+                   'layouts), and every chord end is a mesh node, so elements at the outline are no longer than a '
+                   'chord. Chords leave a circle by pi^2 / (2 segments^2) of its radius (720: 9.5e-6 r) and n dents '
+                   'of relative depth d by about 1 + n^2 d times that; validation states the largest distance. '
+                   'Chords that miss the shape (about 5 per dent or fewer) are an error.',
+              tip='Number of straight pieces that follow the curve.\n\n'
+                  '- More follow it more closely; the check of the model says how far they leave it.\n'
+                  '- On triangle and tetrahedron meshes each piece ends in a node, so more pieces also mean smaller '
+                  'elements at the outline.'),
+        *_PRISM_3D_PARAMS),
+        summary='Closed shape whose distance from a centre is a formula of the angle (a disk with dents, a gear).',
+        description="Closed shape (domain object) with the radius r(phi) about (cx, cy), sampled into a polygon of "
+                    "'segments' chords at equal steps of phi. Depth and number of dents are then parameters that a "
+                    "sweep can vary, with as many chords at every value. Every consumer uses that polygon, as for a "
+                    "spline: cell tests (even-odd, half-open like polygon), outlines, the triangle mesher and gmsh "
+                    "(straight element edges on the chords, no curved elements), 3D prisms and tapers, fab layouts. "
+                    "Optical resonators: the outline of a disk lies on average 3.3 / segments^2 of its radius inside "
+                    "the curve (720: 6e-6), which raises its resonances by about that fraction. Equal steps of phi "
+                    "scatter practically no light while segments is above 3 times the azimuthal order of the mode; "
+                    "below twice that order they do. A shape with several radii at one angle needs a polygon or a "
+                    "spline."),
     GeometryKind('point', 'Point', 'point', (
         _length('x', 2e-6, 'x', 'x of the point.',
                 f'x of the point, {_TIP_FROM_ORIGIN}.'),
@@ -451,7 +499,7 @@ GEOMETRY_KINDS = {kind.name: kind for kind in (
                     'sheet (inside / surface) sizes the elements on the rectangle bounding it in its plane. 3D models '
                     "with every mesh 'tetrahedra' (no sweep_axis) only."),
 )}
-PRISM_KINDS = ('rectangle', 'rounded_rectangle', 'circle', 'ellipse', 'polygon', SPLINE_KIND)   # 2D kinds in 3D
+PRISM_KINDS = ('rectangle', 'rounded_rectangle', 'circle', 'ellipse', *POLYGON_KINDS)   # 2D kinds in 3D
 CAD_KIND = 'cad_solid'   # imported CAD solid: a box of its gmsh bounds for previews, membership from the mesh
 SHEET_KIND = 'sheet'     # zero-thickness planar sheet (entity kind 'sheet')
 _BOX_LIKE_KINDS = ('rectangle', 'box', CAD_KIND)   # xy tests on (x0, y0, x1, y1) (a CAD solid: its bounding box)
@@ -964,6 +1012,8 @@ def _resolve_object_values(obj, parameters, folder='') -> dict:
         raise ValueError('polygon has zero area (all vertices lie on one line)')
     elif kind.name == SPLINE_KIND:
         _resolve_spline(values)
+    elif kind.name == POLAR_CURVE_KIND:
+        _resolve_polar_curve(values, parameters)
     elif kind.name == 'line' and values['x0'] == values['x1'] and values['y0'] == values['y1']:
         raise ValueError(f"line has zero length (both ends at ({values['x0']:g}, {values['y0']:g}) m)")
     elif kind.composite:
@@ -1053,6 +1103,46 @@ def spline_vertices(points, curve, segments) -> tuple:
     curved = turning > 1e-12 * np.maximum(speed, 1e-300) * np.max(np.hypot(*acceleration.T))
     radius = float(np.min(speed[curved] ** 3 / turning[curved])) if curved.any() else math.inf
     return vertices, radius
+
+
+def _resolve_polar_curve(values, parameters):
+    """Sample r(phi) in place: values['points'] = the closed polygon of `segments` chords, vertices on the curve,
+    values['r'] the text of the formula, values['chord_error'] the largest distance [m] of the curve from its chords,
+    values['chord_lengths'] = (shortest, longest) [m], values['curvature_radius'] the smallest one of the polygon [m];
+    ValueError where r is not finite or not > 0, jumps between 2 pi and 0, or the chords miss the shape."""
+    expression, segments = values['r'], int(values['segments'])
+    phi = np.append(np.add.outer(np.arange(segments), _POLAR_SAMPLES).ravel(), segments) * (2.0 * math.pi / segments)
+    radii = np.broadcast_to(np.asarray(expression.evaluate({**parameters, 'phi': phi}), dtype=np.float64),
+                            phi.shape)
+    for wrong, problem in ((~np.isfinite(radii), 'is not finite'), (~(radii > 0.0), 'must be greater than 0')):
+        if wrong.any():
+            index = int(np.argmax(wrong))
+            raise ValueError(f'r(phi) {problem}: {expression.text} = {radii[index]:g} m at phi = {phi[index]:.6g} rad')
+    mean_radius = float(radii[:-1].mean())
+    if abs(radii[-1] - radii[0]) > _POLAR_JUMP * mean_radius:
+        raise ValueError(f'r(phi) does not close: {expression.text} = {radii[0]:.9g} m at phi = 0 but '
+                         f'{radii[-1]:.9g} m at 2 pi; use whole numbers of periods, e.g. an integer n in cos(n*phi)')
+    turned = phi[:-1] + math.radians(values['angle'])
+    curve = radii[:-1, None] * np.column_stack([np.cos(turned), np.sin(turned)])
+    samples = curve.reshape(segments, len(_POLAR_SAMPLES), 2)
+    vertices = samples[:, 0]
+    chords = np.roll(vertices, -1, axis=0) - vertices
+    lengths = np.hypot(chords[:, 0], chords[:, 1])
+    between = samples[:, 1:] - vertices[:, None]
+    along = np.clip(np.einsum('mkd,md->mk', between, chords) / lengths[:, None] ** 2, 0.0, 1.0)
+    error = float(np.max(np.linalg.norm(between - along[..., None] * chords[:, None], axis=2)))
+    largest, smallest = float(radii.max()), float(radii.min())
+    if error > _POLAR_MISSED * (largest - smallest) + 2.0 * largest * (1.0 - math.cos(math.pi / segments)):
+        raise ValueError(f'{segments} chords miss the shape of r(phi): they leave the curve by up to {error:.3g} m, '
+                         f'while r varies by {largest - smallest:.3g} m; raise segments to at least 10 per period of '
+                         f'the formula')
+    turns = np.abs(np.arctan2(chords[:, 0] * np.roll(chords[:, 1], -1) - chords[:, 1] * np.roll(chords[:, 0], -1),
+                              np.sum(chords * np.roll(chords, -1, axis=0), axis=1)))
+    values['points'] = [(x, y) for x, y in (vertices + np.array([values['cx'], values['cy']])).tolist()]
+    values['r'] = expression.text
+    values['chord_error'] = error
+    values['chord_lengths'] = (float(lengths.min()), float(lengths.max()))
+    values['curvature_radius'] = float(np.min(0.5 * (lengths + np.roll(lengths, -1)) / np.maximum(turns, 1e-300)))
 
 
 def _resolve_sheet(values):
@@ -1208,6 +1298,8 @@ def _moved_values(shape, offset) -> dict:
         if shape.kind == SPLINE_KIND:
             values['control_points'] = [(point_x + shift[first], point_y + shift[second])
                                         for point_x, point_y in values['control_points']]
+        elif shape.kind == POLAR_CURVE_KIND:
+            values.update(cx=values['cx'] + shift[first], cy=values['cy'] + shift[second])
     else:   # circle, ellipse, cylinder_z, sphere
         values.update(cx=values['cx'] + shift[first], cy=values['cy'] + shift[second])
         if shape.kind == 'sphere':
@@ -1255,7 +1347,7 @@ def _check_prism_3d(kind_name, values):
         limit = 0.5 * min(values['x1'] - values['x0'], values['y1'] - values['y0'])
     else:
         limit = {'circle': lambda: values['r'], 'ellipse': lambda: min(values['a'], values['b']),
-                 'polygon': lambda: math.inf, SPLINE_KIND: lambda: math.inf}[kind_name]()
+                 **dict.fromkeys(POLYGON_KINDS, lambda: math.inf)}[kind_name]()
     if top_offset >= limit:
         raise ValueError(f'sidewall_angle {angle:g} deg collapses the {kind_name} before its top: the inward offset '
                          f'at z1 would be {top_offset:g} m and must stay below {limit:g} m; lower the angle or the '
@@ -1458,8 +1550,25 @@ def _domain_shape(name, resolved) -> ResolvedShape:
     return shape
 
 
+# Polygon tests: up to _LOOPED_EDGES edges, one array operation per edge over all points is fastest. Above, the points
+# are sorted by y, so an edge meets a contiguous run of them, and the short runs of many edges are tested in one call.
+_LOOPED_EDGES = 32
+_SORTED_POINTS = 1 << 20   # points sorted at once (memory of large mapped windows)
+_PAIRED_EDGES = 2048       # edges whose (edge, row) pairs are listed in one call ...
+_PAIRED_ROWS = 512         # ... up to this many rows per edge on average: longer runs are cheaper edge by edge
+_CELLS_PER_EDGE = 4000     # grids with more cells per edge toggle whole blocks edge by edge,
+_COUNTED_CELLS = 1 << 22   # as do larger grids and outlines with more (edge, row) pairs (memory of the counts)
+
+
 def _polygon_mask(points, X, Y, xp):
-    """Even-odd point-in-polygon test of the coordinates (X, Y); the polygon is implicitly closed."""
+    """Even-odd point-in-polygon test of the coordinates (X, Y); the polygon is implicitly closed. Computed in the
+    dtype of the coordinates, bit-identical for every number of edges."""
+    if len(points) > _LOOPED_EDGES:
+        x_flat, y_flat = X.ravel(), xp.broadcast_to(Y, X.shape).ravel()
+        parts = [_sorted_polygon_mask(points, x_flat[first:first + _SORTED_POINTS],
+                                      y_flat[first:first + _SORTED_POINTS], xp)
+                 for first in range(0, len(x_flat), _SORTED_POINTS)]
+        return xp.concatenate(parts).reshape(X.shape) if parts else xp.zeros(X.shape, dtype=bool)
     inside = xp.zeros(X.shape, dtype=bool)
     n_points = len(points)
     for index in range(n_points):
@@ -1473,13 +1582,63 @@ def _polygon_mask(points, X, Y, xp):
     return inside
 
 
+def _straddling_edges(points, dtype, rows_below) -> tuple:
+    """Host arrays (xa, ya, slope dx / dy, first row, row count) of the polygon's edges that straddle at least one of
+    the ascending rows, the floats in dtype; rows_below(values): the number of rows < each value."""
+    starts = np.asarray(points, dtype=np.float64)
+    below = rows_below(starts[:, 1].astype(dtype))
+    below_next = np.roll(below, -1)
+    edges = np.flatnonzero(below != below_next)
+    x_start, y_start = starts[edges].T
+    x_end, y_end = starts[(edges + 1) % len(starts)].T
+    slopes = (x_end - x_start) / (y_end - y_start)
+    return (x_start.astype(dtype), y_start.astype(dtype), slopes.astype(dtype),
+            np.minimum(below, below_next)[edges], np.abs(below_next - below)[edges])
+
+
+def _edge_row_pairs(first_rows, row_counts) -> tuple:
+    """(edge index, row index) of every pair of an edge and a row it straddles."""
+    stops = np.cumsum(row_counts)
+    rows = np.arange(row_counts.sum()) + np.repeat(first_rows - (stops - row_counts), row_counts)
+    return np.repeat(np.arange(len(row_counts)), row_counts), rows
+
+
+def _sorted_polygon_mask(points, x, y, xp):
+    """_polygon_mask of 1D coordinates by points sorted along y."""
+    order = xp.argsort(y)
+    x_sorted, y_sorted = x[order], y[order]
+    xa, ya, slopes, first_rows, row_counts = _straddling_edges(
+        points, y.dtype, lambda values: to_host(xp.searchsorted(y_sorted, xp.asarray(values), side='left')))
+    toggled = xp.zeros(len(x), dtype=bool)
+    for start in range(0, len(xa), _PAIRED_EDGES):
+        block = slice(start, start + _PAIRED_EDGES)
+        first_block, count_block = first_rows[block], row_counts[block]
+        if count_block.sum() > _PAIRED_ROWS * len(count_block):
+            for edge, first, count in zip(range(start, len(xa)), first_block.tolist(), count_block.tolist()):
+                run = slice(first, first + count)
+                toggled[run] ^= x_sorted[run] < xa[edge] + (y_sorted[run] - ya[edge]) * slopes[edge]
+            continue
+        edge_of, rows = (xp.asarray(pairs) for pairs in _edge_row_pairs(first_block, count_block))
+        x_crossing = (xp.asarray(xa[block])[edge_of]
+                      + (y_sorted[rows] - xp.asarray(ya[block])[edge_of]) * xp.asarray(slopes[block])[edge_of])
+        toggles = xp.bincount(rows[x_sorted[rows] < x_crossing], minlength=len(x))
+        toggled ^= (toggles & 1).astype(bool)
+    inside = xp.empty(len(x), dtype=bool)
+    inside[order] = toggled
+    return inside
+
+
 def _polygon_mask_grid(points, x_column, y_row, xp):
-    """_polygon_mask on the grid x_column (1D xp) x y_row (1D non-decreasing numpy): each edge XORs only the y
-    columns it straddles, found by searchsorted in the dtype of y_row, so the result is bit-identical."""
+    """_polygon_mask on the grid x_column (1D xp, non-decreasing) x y_row (1D non-decreasing numpy): each edge XORs
+    only the y columns it straddles, found by searchsorted in the dtype of y_row, so the result is bit-identical."""
+    n_points, n_cells = len(points), len(x_column) * len(y_row)
+    if n_points > max(_LOOPED_EDGES, n_cells // _CELLS_PER_EDGE) and 0 < n_cells <= _COUNTED_CELLS:
+        edges = _straddling_edges(points, y_row.dtype, lambda values: np.searchsorted(y_row, values, side='left'))
+        if edges[-1].sum() <= _COUNTED_CELLS:
+            return _counted_mask_grid(edges, x_column, y_row, xp)
     inside = xp.zeros((len(x_column), len(y_row)), dtype=bool)
     y_device = xp.asarray(y_row)
     x_device = x_column[:, None]
-    n_points = len(points)
     for index in range(n_points):
         xa, ya = points[index]
         xb, yb = points[(index + 1) % n_points]
@@ -1493,6 +1652,20 @@ def _polygon_mask_grid(points, x_column, y_row, xp):
         x_crossing = xa + (y_device[row_start:row_stop] - ya) * ((xb - xa) / (yb - ya))
         inside[:, row_start:row_stop] ^= x_device < x_crossing[None, :]
     return inside
+
+
+def _counted_mask_grid(edges, x_column, y_row, xp):
+    """_polygon_mask_grid from the crossings of all edges (_straddling_edges) at once: a cell is inside when an odd
+    number of the crossings of its row lie beyond it."""
+    xa, ya, slopes, first_rows, row_counts = edges
+    n_x, n_y = len(x_column), len(y_row)
+    edge_of, rows = _edge_row_pairs(first_rows, row_counts)
+    x_crossing = xa[edge_of] + (y_row[rows] - ya[edge_of]) * slopes[edge_of]
+    cells_before = xp.searchsorted(x_column, xp.asarray(x_crossing), side='left')
+    crossings = xp.bincount(cells_before * n_y + xp.asarray(rows), minlength=(n_x + 1) * n_y).reshape(n_x + 1, n_y)
+    # modulo 256 keeps the parity
+    beyond = xp.cumsum(crossings[:0:-1].astype(np.uint8), axis=0, dtype=np.uint8)[::-1]
+    return (beyond & 1).astype(bool)
 
 
 def rasterize(name, resolved, X, Y, xp):
@@ -2241,17 +2414,30 @@ def _offset_plane_inside(plane, offset, u, v):
         return (semi_a > 0.0) & (semi_b > 0.0) & (local_u ** 2 + local_v ** 2 <= 1.0)
     vertices = np.asarray(values['points'], dtype=np.float64)
     mitres = _inward_mitres(vertices)
-    inside = np.zeros(np.shape(u), dtype=bool)
-    for index in range(len(vertices)):
+    shape = np.shape(v)
+    if not np.size(v):
+        return np.zeros(shape, dtype=bool)
+    # with the points sorted along v an edge meets only the run between the heights it sweeps over
+    order = np.argsort(v, axis=None)
+    u, v, offset = np.ravel(u)[order], np.ravel(v)[order], np.ravel(offset)[order]
+    heights = np.stack([vertices[:, 1] + limit * mitres[:, 1] for limit in (offset.min(), offset.max())])
+    heights = np.concatenate([heights, np.roll(heights, -1, axis=1)])
+    first, stop = np.searchsorted(v, heights.min(axis=0)), np.searchsorted(v, heights.max(axis=0), side='right')
+    toggled = np.zeros(len(v), dtype=bool)
+    for index in np.flatnonzero(stop > first).tolist():
         following = (index + 1) % len(vertices)
-        start_u = vertices[index, 0] + offset * mitres[index, 0]
-        start_v = vertices[index, 1] + offset * mitres[index, 1]
-        end_u = vertices[following, 0] + offset * mitres[following, 0]
-        end_v = vertices[following, 1] + offset * mitres[following, 1]
-        straddles = (v < start_v) != (v < end_v)
+        run = slice(first[index], stop[index])
+        run_v, run_offset = v[run], offset[run]
+        start_u = vertices[index, 0] + run_offset * mitres[index, 0]
+        start_v = vertices[index, 1] + run_offset * mitres[index, 1]
+        end_u = vertices[following, 0] + run_offset * mitres[following, 0]
+        end_v = vertices[following, 1] + run_offset * mitres[following, 1]
+        straddles = (run_v < start_v) != (run_v < end_v)
         rise = np.where(straddles, end_v - start_v, 1.0)
-        inside ^= straddles & (u < start_u + (v - start_v) * (end_u - start_u) / rise)
-    return inside
+        toggled[run] ^= straddles & (u[run] < start_u + (run_v - start_v) * (end_u - start_u) / rise)
+    inside = np.empty(len(v), dtype=bool)
+    inside[order] = toggled
+    return inside.reshape(shape)
 
 
 def contains_points_3d(name, resolved, x, y, z) -> np.ndarray:

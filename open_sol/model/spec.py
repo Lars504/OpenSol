@@ -875,6 +875,12 @@ class ModelSpec:
                 raise ValueError(f'{new!r} is a variable of the expression of {item.name!r}, which reads parameter '
                                  f'{old!r}: choose another name')
 
+        for values, params in self._geometry_param_dicts():
+            for param in params:
+                if new in param.variables and old in _expression_names(values.get(param.name)):
+                    raise ValueError(f'{new!r} is the variable of the expression {values[param.name]!r}, which reads '
+                                     f'parameter {old!r}: choose another name')
+
         def rename(name):
             return new if name == old else None
 
@@ -1284,10 +1290,13 @@ def _rename_value(value, rename):
 
 
 def _rename_typed(values, params, kinds, rename):
-    """Rename expression names in the entries of values whose Param kind is in kinds (in place)."""
+    """Rename expression names in the entries of values whose Param kind is in kinds (in place); an expression's own
+    variables shadow parameters."""
     for param in params:
         if param.kind in kinds and param.name in values:
-            values[param.name] = _rename_value(values[param.name], rename)
+            own = param.variables
+            values[param.name] = _rename_value(values[param.name],
+                                               lambda name, own=own: None if name in own else rename(name))
 
 
 def _map_refs(values, params, ref_kind, name, replacement):

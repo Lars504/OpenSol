@@ -21,7 +21,7 @@ per-point Jacobians, its Newton inverse, and the P2 face map (points, area eleme
 # change of gmsh's output or cache). A tapered or elliptic side is the ruled mantle P = c(s) + a(s) cos t e1 +
 # b(s) sin t e2 with c, a, b linear in the height fraction s (RuledMantle; gmsh3d prism arcs): projected onto the
 # closest point of the ellipse at the point's own height, so caps and layer planes keep their height. CAD surfaces and
-# splines (sampled polygons) stay faceted.
+# splines and r(phi) curves (sampled polygons) stay faceted.
 # Validity: det J (cubic) at the CHECK_LATTICE lattice points (corners, edges, faces, inside) and the rule points of
 # tetrahedron_rule(CHECK_DEGREE) of every curved element keeps the affine sign and at least MIN_JACOBIAN_RATIO of the
 # affine |det J| (an element with all four nodes on one surface cannot, once three edges at a corner bend: the few of

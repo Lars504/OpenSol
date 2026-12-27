@@ -4,7 +4,7 @@ axis-aligned line), their validation, memory estimates and mixing-table tensors 
 import math
 
 from ...core.memory_estimate import BOOL_BYTES, COMPLEX128_BYTES, FLOAT64_BYTES, MemoryEstimate
-from ...model.geometry import expand_entities
+from ...model.geometry import SAMPLED_KINDS, expand_entities
 from ...model.schema import FeatureType, Issue, Param, feature_path
 from ..em.definition_common import mode_line
 from ..em.definition_feature_validation import conducting_sheet_line_issues
@@ -23,7 +23,7 @@ _KERR_ONLY = (('THG', 0.0), ('TFG', 0.0))                # ... of the SPM / XPM 
 _SIGMA3_PARAMS = ('sigma3_real', 'sigma3_imag', 'thg_sigma3_real', 'thg_sigma3_imag')
 _MODEL_COEFFICIENTS = {'D3h': SHEET_CHI2_COEFFICIENTS['D3h'], 'chi2_general': SHEET_CHI2_COEFFICIENTS['general'],
                        'sigma3': _SIGMA3_PARAMS}
-_CURVED_KINDS = ('circle', 'ellipse', 'spline')
+_CURVED_KINDS = ('circle', 'ellipse', *SAMPLED_KINDS)
 _SMOOTHED_SITE_BYTES = 32 * FLOAT64_BYTES   # host crossing search per site (brackets, circle points, test temporaries)
 _SITE_TAP_BYTES = 3 * 2 * (8 + 2 * FLOAT64_BYTES)   # per site: index, sample, deposit of two taps per component
 _SITE_PHASE_BYTES = 3 * 2 * COMPLEX128_BYTES        # per site and channel k != 0 with taps across a wrap: their phases

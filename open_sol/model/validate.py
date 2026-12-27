@@ -23,7 +23,8 @@ from .expressions import (COORDINATE_NAMES, RESERVED_NAMES, THREE_D_COORDINATE_N
 from .definition_helpers import (RING_WEIGHTED_OPERATIONS, azimuthal_order_of, evaluates_to, holds_azimuthal_order,
                                  is_axisymmetric, merged_materials, mesh_kind_of, ring_angle_conflict)
 from .interface_sampling import interface_selection, partner_component
-from .geometry import (CAD_KIND, DOMAIN_COORDINATES, GEOMETRY_KINDS, PRINTED_KIND, SHEET_KIND, array_overlap,
+from .geometry import (CAD_KIND, DOMAIN_COORDINATES, GEOMETRY_KINDS, POLAR_CURVE_KIND, PRINTED_KIND, SHEET_KIND,
+                       array_overlap,
                        boundary_entities, bounding_box, box_window, composite_inputs, is_array_copy,
                        consumed_objects, domain_entities, domain_map, domain_object_rasterizer, expand_entities,
                        interface_entities, line_entities, mask_objects, material_paint_order, object_parts,
@@ -411,6 +412,11 @@ class _Validator:
                 overlap = array_overlap(obj.name, self.vctx.shapes)
                 if overlap is not None:
                     self.warning(path, overlap)
+            if shape is not None and shape.kind == POLAR_CURVE_KIND and name_counts[obj.name] == 1:
+                shortest, longest = shape.values['chord_lengths']
+                self.info(path, f"r(phi) is followed by {shape.values['segments']} chords of {shortest:.3g} to "
+                                f"{longest:.3g} m, which leave the curve by up to {shape.values['chord_error']:.2g} m "
+                                f'(setting: segments)')
             if shape is not None and obj.kind == PRINTED_KIND and name_counts[obj.name] == 1:
                 self._check_mask_edge(path, shape.values)
         for input_name, users in composite_users.items():
