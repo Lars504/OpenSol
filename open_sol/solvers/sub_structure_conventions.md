@@ -252,7 +252,13 @@ Time recipe:
   - block callbacks of one launch each, and exactly the pairs it keeps (no EXTRA_EIGENVALUES);
   - validation of what LOBPCG cannot do: interior targets, bands, zero eigenvalues (the residual divides by |lambda|);
   - memory: `block_bytes` plus its own operator copies and preconditioner; time items.
-- Not yet: warm starts, hard locking, a fused residual + norm kernel, dropping unconverged pairs (returned with a
+- Complex Hermitian pencils: `lowest(complex_rows=True)`, `block_bytes(complex_rows=True)` and
+  `SolverWork.value_bytes=16` (the time recipe) go together. A row is the vector itself: pass and read
+  `vectors.T`, never the conjugate transpose. A callback with the wrong conjugate gives the right eigenvalues (K and
+  K^* share them) and wrong vectors, so a test needs a residual with an independent K.
+- `start_rows` (sweeps): keep at least the guard rows random. A mode that the start rows are orthogonal to is found by
+  the random rows alone.
+- Not yet: hard locking, a fused residual + norm kernel, dropping unconverged pairs (returned with a
   warning), FEM pencils, Maxwell, a price for a private multigrid build.
 
 ## reduced_basis (`ResidualReducedBasis`; frequency_domain sweep_method 'reduced')
