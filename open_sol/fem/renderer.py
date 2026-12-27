@@ -22,11 +22,17 @@ class FEMFieldRenderer(PhysicsRenderer):
         return dofs, np.asarray(coefficients, dtype=np.float64)
 
     def one_sided_field(self, component) -> tuple:
-        """fem_field with a copy of the nodes on material outlines per side (fem.dofs.one_sided_dofs), so a field that
-        jumps there keeps both values: the physics' own one_sided_field, else (it has none) its fem_field."""
+        """fem_field for numbers: where the component jumps at a material outline the elements there keep their own
+        values (the physics' fem.outline_fields.OutlineFieldsMixin), else fem_field itself."""
         self.field_info(component)
         dofs, coefficients = getattr(self.physics, 'one_sided_field', self.physics.fem_field)(component)
         return dofs, np.asarray(coefficients, dtype=np.float64)
+
+    def outline_cut(self, component):
+        """Bool (n_edges,) mesh edges at which the component jumps (OutlineFieldsMixin); None: none known."""
+        self.field_info(component)
+        read = getattr(self.physics, 'outline_cut', None)
+        return None if read is None else read(component)
 
     def device_field(self, component):
         """The fem_field coefficients as a float32 run-backend vector (1D, dof order)."""

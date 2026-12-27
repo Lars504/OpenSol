@@ -35,6 +35,7 @@ class FEMBORPhysics(TriangleEMPhysics):
     permittivity_slots = BOR_PERMITTIVITY_SLOTS
     material_names = BORRenderer.material_names
     renderer_field_infos = BORRenderer.field_infos
+    normal_e, normal_h, tangential_h = ('er', 'ez'), ('hr', 'hz'), ('hphi',)
     size_remedy = FEM_BOR_SIZE_REMEDY
 
     def __init__(self, domain, boundary_config, wavelength=1.55e-6, azimuthal_order=0, azimuthal_orders=None,
@@ -164,7 +165,6 @@ class FEMBORPhysics(TriangleEMPhysics):
         return shown_phasor_fields(fields, ('er', 'ephi', 'ez'), ('hr', 'hphi', 'hz'))   # BORRenderer fields
 
     def _outline_materials(self) -> tuple:
-        """E jumps with eps, H with mu."""
         materials = self._assembly.materials
         return (np.stack([materials.component(name) for name in ('r', 'phi', 'z')], axis=1), materials.mu,
                 materials.pec)

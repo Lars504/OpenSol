@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 
-from ...core.constants import C0, EPS0, MU0, TRIANGLE_MESH
+from ...core.constants import C0, EPS0, ETA0, MU0, TRIANGLE_MESH
 from ...model.schema import EIGENFREQUENCY_STUDY, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import float_list, skip_without_cudss
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
@@ -296,7 +296,7 @@ def _layer_specs():
 
 def _sheet_spec():
     """hz eigenfrequency run of the thin layer in a PEC box with its mode area: table column and derived values (over
-    the maximum and over the value at a point just outside the layer)."""
+    the maximum and over the value at a point just outside the layer), and the integrals and the maximum behind it."""
     size_x, size_y = _SHEET_BOX
     settings = {f'bc_{face}': 'pec' for face in ('x_lo', 'x_hi', 'y_lo', 'y_hi')}
     energy = 'em_eps_xx*(em_ex_re**2 + em_ex_im**2) + em_eps_yy*(em_ey_re**2 + em_ey_im**2)'
@@ -312,15 +312,19 @@ def _sheet_spec():
         meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_SHEET_THICKNESS)],
         study=StudySpec(type=_EIGEN_STUDY, settings={'n_resonances': 1}),
         derived_values=[DerivedValueSpec('area', energy, [], 'mode_volume'),
-                        DerivedValueSpec('area_beside', energy, [], 'mode_volume', point='beside')])
+                        DerivedValueSpec('area_beside', energy, [], 'mode_volume', point='beside'),
+                        DerivedValueSpec('electric', energy, [], 'integral'),
+                        DerivedValueSpec('magnetic', 'em_hz_re**2 + em_hz_im**2', [], 'integral'),
+                        DerivedValueSpec('peak', energy, [], 'max'),
+                        DerivedValueSpec('layer_share', energy, ['layer'], 'integral')])
     spec.solver_defaults.backend = 'cpu'
     return spec
 
 
 def _sheet_areas(k0):
-    """(int / max, int / value _SHEET_BESIDE outside the layer) [m^2] of eps |E|^2 of H_z =
-    X(x) cos(pi y / b), X = cos(q x) in the layer and decaying to X' = 0 on the walls outside, at the
-    resonance k0 [rad/m]."""
+    """(int / max, int / value _SHEET_BESIDE outside the layer) [m^2] and (int over the layer) / int of eps |E|^2 of
+    H_z = X(x) cos(pi y / b), X = cos(q x) in the layer and decaying to X' = 0 on the walls outside, at the resonance
+    k0 [rad/m]."""
     size_x, size_y = _SHEET_BOX
     half, gap, k_y = 0.5 * _SHEET_THICKNESS, 0.5 * (size_x - _SHEET_THICKNESS), math.pi / size_y
     q, g = math.sqrt(_SHEET_EPS * k0 ** 2 - k_y ** 2), math.sqrt(k_y ** 2 - k0 ** 2)
@@ -330,7 +334,8 @@ def _sheet_areas(k0):
     gaps = (edge / math.cosh(g * gap)) ** 2 * (k_y ** 2 * (0.5 * gap + outside) + g ** 2 * (outside - 0.5 * gap))
     integral = size_y * (layer + gaps)
     peak = (k_y * edge) ** 2
-    return integral / peak, integral / peak * (math.cosh(g * gap) / math.cosh(g * (gap - _SHEET_BESIDE))) ** 2
+    beside = (math.cosh(g * gap) / math.cosh(g * (gap - _SHEET_BESIDE))) ** 2
+    return integral / peak, integral / peak * beside, size_y * layer / integral
 
 
 def _layer_mismatch(polarization, k0, order):
@@ -360,11 +365,18 @@ def _check_layers(results_by_name):
         details[polarization] = {'computed_k0': float_list(computed)}
     sheet = results_by_name['sheet']
     row, derived = sheet.result(_PHYSICS, _TABLE)['rows'][0], sheet.summary()['derived']
-    exact = _sheet_areas(2.0 * math.pi * float(row[2]) / C0)
+    *exact, layer_share = _sheet_areas(2.0 * math.pi * float(row[2]) / C0)
     for name, reference in zip(('area', 'area_beside'), exact):
         normalized[f'mode {name}'] = abs(derived[name] / reference - 1.0) / _SHEET_TOLERANCE
     normalized['mode area of the table'] = 0.0 if float(row[-1]) == derived['area'] else math.inf
-    details['sheet'] = {'area': derived['area'], 'area_beside': derived['area_beside'], 'exact': float_list(exact)}
+    # equal energies: int eps |E|^2 = eta_0^2 int |H|^2, times (k0 / k_setting)^2: the shown E takes the setting's
+    integral = derived['magnetic'] * ETA0 ** 2 * (float(row[2]) * _SHEET_TARGET / C0) ** 2
+    for name, value, reference in (('electric', derived['electric'], integral),
+                                   ('peak', derived['peak'], integral / exact[0]),
+                                   ('layer_share', derived['layer_share'], layer_share * integral)):
+        normalized[f'{name} from the magnetic energy'] = abs(value / reference - 1.0) / _SHEET_TOLERANCE
+    details['sheet'] = {**{name: derived[name] for name in ('area', 'area_beside', 'electric', 'peak', 'layer_share')},
+                        'exact': float_list(exact), 'integral': integral, 'exact_share': layer_share}
     return _report(normalized, details)
 
 
@@ -538,8 +550,9 @@ FDFD_FEM_SELFTESTS = (
             f'{_SHEET_THICKNESS * 1e9:g} nm layer of eps {_SHEET_EPS:g}, h = the layer thickness: operation '
             'mode_volume of eps |E|^2 (over the maximum, and over the value at a point just outside the layer: nearly '
             'the same) against the closed '
-            f'form within {_SHEET_TOLERANCE:g}, equal to the mode_area of the resonance_table. Pins the one-sided '
-            'reads at an outline where E jumps.'),
+            f'form within {_SHEET_TOLERANCE:g}, equal to the mode_area of the resonance_table; the integral, the '
+            'maximum and the integral over the layer against the magnetic energy, to the same tolerance. Pins the '
+            'one-sided reads at an outline where E jumps.'),
         specs=_layer_specs,
         check=_check_layers),
     SelfTestCase(

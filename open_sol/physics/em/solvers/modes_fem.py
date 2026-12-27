@@ -35,6 +35,7 @@ class FEMModePhysics(_ModeStudyMixin, TriangleEMPhysics):
     permittivity_slots = MODE_PERMITTIVITY_SLOTS
     material_names = ModeRenderer.material_names
     renderer_field_infos = ModeRenderer.field_infos
+    normal_e, normal_h, tangential_h = ('ex', 'ey'), ('hx', 'hy'), ('hz',)
 
     def __init__(self, domain, boundary_config, wavelength=1.55e-6, n_modes=4, mode_index=1, n_eff_guess=None,
                  group_index=False, eigen_solver=None, order=2, dispersion_step=None):
@@ -135,7 +136,6 @@ class FEMModePhysics(_ModeStudyMixin, TriangleEMPhysics):
         return shown_phasor_fields(fields, ('ex', 'ey', 'ez'), ('hx', 'hy', 'hz'), abs_parts=False, sz=True)
 
     def _outline_materials(self) -> tuple:
-        """E jumps with eps, H with mu."""
         materials = self._solved_materials
         return (np.stack([materials.eps_xx, materials.eps_yy, materials.eps_zz], axis=1), materials.mu, materials.pec)
 
