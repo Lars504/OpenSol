@@ -13,9 +13,9 @@ from .definition_corners import CORNER_FEATURE
 from .definition_filling import FILLED_FEATURE
 from .definition_light import PATTERN_FEATURE, TRAP_FEATURE
 from .definition_vortices import (_CORE_RADIUS, _ON_A_SOLID, _PART, _QUANTUM_NUMBER, CLOCKWISE, CLUSTER_FEATURE,
-                                  COUNTER_CLOCKWISE, MAX_TRACKS, MOTION_FEATURE, PIN_FEATURE, SPREAD_FEATURE,
-                                  SURFACE_PIN_FEATURE, VORTEX_FEATURE, _places, _require_solved, _table,
-                                  _validate_vortex, _vortices)
+                                  COUNTER_CLOCKWISE, MAKING_SPEEDS, MAX_TRACKS, MOTION_FEATURE, PIN_FEATURE,
+                                  SPREAD_FEATURE, START_FEATURE, SURFACE_PIN_FEATURE, VORTEX_FEATURE, _places,
+                                  _require_solved, _table, _validate_vortex, _vortices)
 
 CURVE_FEATURE = 'vortex_energy_curve'
 OWN_COLUMNS = (('film_part', '1'), ('distance', 'm'), ('edge_radius', 'm'))        # behind vortex_traps.COLUMNS
@@ -26,6 +26,7 @@ _NOT_ROUND = {
     PIN_FEATURE: 'one site that holds a vortex is not round: use superfluid_film. The rims of the body hold vortices '
                  f'without it ({TRAP_FEATURE} lists them)',
     SURFACE_PIN_FEATURE: 'a rough surface that holds vortices is known on flat films only: use superfluid_film',
+    START_FEATURE: 'what an earlier run left is kept for flat films only (superfluid_film)',
     CLUSTER_FEATURE: f'scatters vortices over a flat film: give a {VORTEX_FEATURE} feature positions and angles'}
 AXISYMMETRIC_SCALARS = {'trap_depth': 'energy a vortex needs to leave the deepest trap [J], 0 without one (with a '
                                       'trap_table)'}
@@ -165,6 +166,11 @@ def validate(vctx, physics_spec, values) -> list:
     own = enabled(physics_spec, VORTEX_FEATURE, MOTION_FEATURE, TRAP_FEATURE, CURVE_FEATURE)
     wrong = [Issue('error', feature_path(physics_spec, feature), _NOT_ROUND[feature.type])
              for feature in enabled(physics_spec, *_NOT_ROUND)]
+    wrong += [Issue('error', feature_path(physics_spec, feature),
+                    f'{name}: on a round body vortices do not appear by themselves; on a flat film they do '
+                    '(superfluid_film)')
+              for feature in enabled(physics_spec, MOTION_FEATURE) if isinstance(feature.params, dict)
+              for name in (*MAKING_SPEEDS, 'edge_nucleation') if feature.params.get(name)]
     if not own:
         return wrong
     from .vortices_outline import NOT_IN_CORNERS, NOT_IN_VOLUMES, NOT_WITH_SPREAD
@@ -252,10 +258,12 @@ AXISYMMETRIC_FEATURES = (
                     'errors), hole_quanta_<k> around the post at the first (1) and last (2) end of the outline, '
                     f'further film parts 3, 4, ..; of the first {MAX_TRACKS} vortices, numbers as in the vortex_table: '
                     'x_<k>, y_<k> on the drawing, angle_<k> [deg] around the axis, distance_<k> along the film. Key '
-                    'events: time, kind (capture, release by a rim; pair, edge: lost), vortex, place. Key '
-                    'held_at_the_end: numbers of the held ones. One vortex alone costs next to nothing however often '
-                    'it circles, several about 0.1 s per turn. Refused: time-dependent studies. Not included: creep '
-                    'out of a rim by heat (time_held of the trap_table), new pairs, the sound of a moving vortex.',
+                    'events: time, kind (capture, release by a rim; pair, edge: lost), vortex, quantum_number and x, '
+                    'y, angle, distance just before the change, for the other one of a pair partner, '
+                    'partner_quantum_number, .. Key held_at_the_end: numbers of the held ones. One vortex alone costs '
+                    'next to nothing however often it circles, several about 0.1 s per turn. Refused: time-dependent '
+                    'studies. Not included: creep out of a rim by heat (time_held of the trap_table), new pairs, the '
+                    'sound of a moving vortex.',
         apply=_apply_motion, result=_motion_result, validate=_validate_motion, grids=_GRIDS),
     FeatureType(
         TRAP_FEATURE, 'Vortex traps', 'monitor', None, result_kind='table',

@@ -80,8 +80,9 @@ class RoundVortices:
 
     def tell(self, time, kind, index, **more) -> None:
         x, y, angle, distance = (float(value) for value in self.places()[index])
-        self.events.append({'time': float(time), 'kind': kind, 'vortex': int(self.numbers[index]), 'x': x, 'y': y,
-                            'angle': angle, 'distance': distance, **more})
+        self.events.append({'time': float(time), 'kind': kind, 'vortex': int(self.numbers[index]),
+                            'quantum_number': int(self.quanta[index]), 'x': x, 'y': y, 'angle': angle,
+                            'distance': distance, **more})
 
     def around_edges(self) -> list:
         """Circulation quanta along the first and the last edge line of the film (0 at a pole)."""
@@ -414,7 +415,9 @@ class RoundMotion:
                 break
             before = energy()
             numbers = tuple(int(vortices.numbers[k]) for k in (first, second))
-            vortices.tell(time, 'pair', first, partner=numbers[1])
+            x, y, angle, distance = vortices.places()[second].tolist()
+            vortices.tell(time, 'pair', first, partner=numbers[1], partner_quantum_number=int(vortices.quanta[second]),
+                          partner_x=x, partner_y=y, partner_angle=angle, partner_distance=distance)
             vortices.lost.append((float(time), 'pair', numbers))
             smaller = abs(vortices.quanta[first]) < abs(vortices.quanta[second])
             large, small = (second, first) if smaller else (first, second)

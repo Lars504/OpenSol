@@ -25,7 +25,8 @@ from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, DAMPIN
                                 enabled, film_fields, helium_state, study_values, wanted_resonances)
 from .laws import dispersion_omega
 from .definition_filling import AUTOMATIC, filled_size
-from .definition_vortices import (FEATURES as VORTEX_RESULTS, FLOW_FEATURES, MOTION_FEATURE, PIN_TABLE_FEATURE,
+from .definition_vortices import (FEATURES as VORTEX_RESULTS, FLOW_FEATURES, MAKING_SPEEDS, MOTION_FEATURE,
+                                  PIN_TABLE_FEATURE,
                                   PIN_FEATURE, SPLITTING_FEATURE, SURFACE_PIN_FEATURE, VORTEX_TABLE_FEATURE,
                                   flow_sources,
                                   moves_vortices)
@@ -163,7 +164,7 @@ def _flow_solves(context) -> float:
     """Expected solves of the stream function (planar and 3D films)."""
     count = 1.0
     if enabled(context.physics_spec, SPLITTING_FEATURE):
-        count += flow_sources(context.physics_spec)
+        count += flow_sources(context.physics_spec, context.spec.source_folder)
     if moves_vortices(context.physics_spec):
         count += _STILL_SOLVES_GUESS if _smooth_flow(context) else _MOTION_SOLVES_GUESS
         if (enabled(context.physics_spec, SPLITTING_FEATURE) and _solves_modes(context)
@@ -175,9 +176,11 @@ def _flow_solves(context) -> float:
 
 def _smooth_flow(context) -> bool:
     """A single vortex on a planar film at rest: vortex_orbits follows its turns in a trap on a fit."""
-    pinned = enabled(context.physics_spec, PIN_FEATURE, SURFACE_PIN_FEATURE)
+    pinned = enabled(context.physics_spec, PIN_FEATURE, SURFACE_PIN_FEATURE) or any(
+        (feature.params or {}).get(name) is not None
+        for feature in enabled(context.physics_spec, MOTION_FEATURE) for name in MAKING_SPEEDS)
     return (not _on_solid(context) and context.spec.study.type != TIME_DEPENDENT_STUDY and not pinned
-            and flow_sources(context.physics_spec) == 1)
+            and flow_sources(context.physics_spec, context.spec.source_folder) == 1)
 
 
 def _on_solid(context) -> bool:
@@ -188,7 +191,7 @@ def _flow_points(size, context) -> int:
     """Unknowns of the stream function: the points of the film; on a 3D solid of quadratic elements, more at vortices."""
     if not _on_solid(context):
         return size.points
-    return 2 * (size.elements + _NEAR_ELEMENTS * flow_sources(context.physics_spec)) + 3
+    return 2 * (size.elements + _NEAR_ELEMENTS * flow_sources(context.physics_spec, context.spec.source_folder)) + 3
 
 
 def _driven_solid(context, mesh) -> int:
@@ -330,11 +333,11 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
     if _flowing(context):
         planar = not _ring_flow(context)
         # a solve: both triangles once, and the logarithm of every vortex and its image at every film point
-        logs = 16.0 * quadrature * max(1, flow_sources(context.physics_spec))
+        logs = 16.0 * quadrature * max(1, flow_sources(context.physics_spec, context.spec.source_folder))
         solves = _flow_solves(context) if planar else 1.0
         if _on_solid(context):                  # found once, then only read
             listed = _DRIFT_BYTES if enabled(context.physics_spec, VORTEX_TABLE_FEATURE) else 0.0
-            logs += (_NEAR_BYTES + listed) * flow_sources(context.physics_spec) / solves
+            logs += (_NEAR_BYTES + listed) * flow_sources(context.physics_spec, context.spec.source_folder) / solves
         factor = _factor_bytes(size, _flow_points(size, context), False) if planar else 0
         items.append(te.TimeItem(FLOW_ITEM, 'solve', solves, 'guess',
                                  (te.HostStream(2.0 * factor + logs), numpy_calls(150))))

@@ -24,6 +24,8 @@ What a format holds is in the module headers and docstrings; for users: `describ
   - A callback names the file '<feature><ext>'. `Session.feature_result` renames it when two physics have a feature of
     that name (`definition_helpers.run_export`), so live, saved and loaded results carry the written name. The help text
     of a new export feature reuses `EXPORT_CLASH_NOTE`.
+  - A feature that reads a file keeps a copy of it by the same two keys and names the parameter that holds the path in
+    'export_param': the saved model.json then points to the copy, the spec in memory keeps the typed path.
 - Non-finite floats are saved as 'nan' / 'inf' / '-inf'. Loading turns them back only in the numeric slots that
   `loaded_summary` names: add a new non-finite slot there (whole trees: `_NUMERIC_SUMMARY_TREES`), else a loaded run
   holds strings where a live one holds floats. Result scalars and table cells: `_restore_nonfinite`. Digests keep the

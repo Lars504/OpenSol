@@ -330,6 +330,60 @@ def _check_snapshot(checks, solver):
     checks.add('resumed_unsolved', vortices.present is not None and go_on(2, 8) == whole)
 
 
+def _check_start(checks, flow, disk) -> None:
+    """What a run on the ring (its FilmFlow) leaves starts another one: together as one run of twice the time. Refused:
+    a run that was stopped, other films (disk: FilmEdges without a hole), a missing site."""
+    import copy
+    import json
+    import tempfile
+    from pathlib import Path
+
+    from .vortex_motion import VortexArray, VortexMotion
+    from .vortex_start import held_states, left_text, place_start, read_start
+    def refused(name, words, call) -> None:
+        try:
+            call()
+        except ValueError as error:
+            checks.add(name, words in str(error), str(error))
+        else:
+            checks.add(name, False, 'accepted')
+    time = 5e-5
+    first, whole = (_array([8e-6, -9e-6j, -12e-6j], [1, 1, -1], [3]) for _ in range(2))
+    VortexMotion(friction=0.05).advance(whole, flow, 0.0, 2.0 * time)
+    VortexMotion(friction=0.05).advance(first, flow, 0.0, time)
+    first.numbers, first.origins = first.numbers + 4, np.array([-1, flow.edges.holes[0], -1])
+    summary = {'status': 'completed', 'files': {'exports': ['path.vortices.json']}}
+    with tempfile.TemporaryDirectory() as folder:
+        file = Path(folder) / 'path.vortices.json'
+        file.write_text(left_text(first, flow.edges, None, time, title='first'), encoding='utf-8')
+
+        for name, words, change in (('stopped_run', "ended as 'cancelled'", {'status': 'cancelled'}),
+                                    ('sweep', 'a sweep', {'sweep': {'values': [1.0]}})):
+            (Path(folder) / 'summary.json').write_text(json.dumps({**summary, **change}), encoding='utf-8')
+            refused(name, words, lambda: read_start(folder))
+            refused(f'{name}_file', words, lambda: read_start(str(file)))
+        (Path(folder) / 'summary.json').write_text(json.dumps(summary), encoding='utf-8')
+        start = read_start(folder)
+        file.write_text(start.copy_text(), encoding='utf-8')
+        (Path(folder) / 'summary.json').unlink()
+        checks.add('copy_needs_no_summary', read_start(str(file)).source == start.source, start.source)
+    holes, places = place_start(start, flow.edges, 'film')
+    second = VortexArray(start.positions, start.quanta, holes)
+    checks.add('start_found', holes.tolist() == [3] and start.numbers == [5, 6, 7]
+               and places[start.state['vortices'][1]['edge']] == flow.edges.holes[0], start.numbers)
+    VortexMotion(friction=0.05).advance(second, flow, 0.0, time)
+    way = np.linalg.norm(whole.positions - np.array(_typed([8e-6, -9e-6j, -12e-6j])), axis=1)
+    miss = np.linalg.norm(second.positions - whole.positions, axis=1)
+    checks.add_error('goes_on_as_one_run', float((miss / way).max()), 1e-4)
+    other = copy.deepcopy(start)
+    other.state['edges'][places.tolist().index(flow.edges.holes[0])]['x'] += 0.5 * _HOLE
+    refused('moved_hole', 'no hole of this film', lambda: place_start(other, flow.edges, 'film'))
+    refused('no_hole', '1 hole(s), this one 0', lambda: place_start(start, disk, 'film'))
+    other.state['vortices'][0].update(held='site', site=_typed(0.0)[0])
+    refused('no_site', 'pin_site', lambda: held_states(other, [], False, 'film', True))
+    checks.add('no_site_at_rest', len(held_states(other, [], False, 'film', False)[1]) == 1)
+
+
 def _check_release(results_by_name):
     from scipy.integrate import quad
     from scipy.optimize import brentq
@@ -413,6 +467,7 @@ def _check_release(results_by_name):
     checks.add_error('balance_of_losses', _drift(history.balance()) / _ENERGY, 1e-2,
                      removal_loss=history.booked('removal_loss')[-1] / _ENERGY)
 
+    _check_start(checks, flow, _film_flow(results_by_name['edge']).edges)
     _check_snapshot(checks, results_by_name['hole'].session.physics[_PHYSICS])
 
     # a wide site in the middle of the disk, without friction and capture: a vortex at x b circles at constant energy,
@@ -433,6 +488,11 @@ def _check_release(results_by_name):
     series, events = path['series'], path['events']
     checks.add('edge_events', [(event['kind'], event['vortex'], event.get('partner')) for event in events]
                == [('nucleation', 2, None), ('pair', 1, 2)] and events[0]['time'] == 0.0, events)
+    away = [abs(event['x'] + 1j * event['y'] - _MIDDLE * (1 + 1j)) / _RADIUS for event in events]
+    met = [event.get(f'partner_{name}') for event in events[1:] for name in ('quantum_number', 'x', 'y')]
+    checks.add('events_tell_what_and_where', [event['quantum_number'] for event in events] == [-1, _MIDDLE_QUANTA]
+               and abs(away[0] - 1.0 + 1.5 / (2.0 * _MIDDLE_QUANTA)) < 1e-3 and away[1] < 1e-9
+               and met[0] == -1 and math.hypot(met[1] - _MIDDLE, met[2] - _MIDDLE) < 1.1 * _REACH, events)
     checks.add('edge_pinned', series['pinned'][-1] == 1 and series['vortices'][-1] == 1, float(series['pinned'][-1]))
     place = 1.0 - 1.5 / (2.0 * _MIDDLE_QUANTA)                               # 1.5 s* from the rim, / R
     work = _ENERGY * (math.log((1.0 - place ** 2) * _RADIUS / _CORE) - 2.0 * _MIDDLE_QUANTA * math.log(1.0 / place))
@@ -478,6 +538,7 @@ def _wave_specs():
 
 
 def _check_waves(results_by_name):
+    from . import vortex_motion
     from .vortex_motion import VortexMotion
     from .vortex_pinning import FREE, SURFACE, Pinning, PinSites, SurfacePinning
     checks, results = SubChecks(), results_by_name['square']
@@ -518,6 +579,45 @@ def _check_waves(results_by_name):
     way = place.real - (flow.edges.rim_points[:, 0] - _MIDDLE)
     checks.add_error('nucleated_drift', float(np.abs(way - along * time / 3.0).min()) / (along * time / 3.0), 3e-2)
     checks.add_error('nucleation_balance', _drift(history.balance()) / _ENERGY, 1e-3)
+
+    # a flow of 0.5 m/s in +x, 2 % weaker 4 um from one mesh point: a pair there, 1.5 s* = 48 nm wide, the
+    # counter-clockwise one below, for the energy 2 e0 ln(s / a0); its own flow and that of a drawn vortex make none.
+    # Friction drives the two apart: s' = 2 a (u - kappa / (2 pi s))
+    middle = flow.space.dof_points[np.linalg.norm(flow.space.dof_points - _typed(0.0), axis=1).argmin()]
+    fast, time, friction = 0.5, 2e-6, 0.1
+
+    def jet(elements, reference):
+        x, y = (flow.interpolate(flow.space.dof_points, elements, reference) - middle).T
+        return np.stack([fast * np.exp(-0.02 * (x ** 2 + y ** 2) / 4e-6 ** 2), np.zeros(len(x))], axis=1)
+    for name, threshold, tolerance in (('slow', 1.01, 1.0), ('pair', 0.99, 1.0), ('pair_small_steps', 0.99, 0.05)):
+        vortices = _array([-14e-6], [1])
+        motion = VortexMotion(friction=friction, pair_velocity=threshold * fast)
+        old = vortex_motion.POSITION_TOLERANCE
+        try:
+            vortex_motion.POSITION_TOLERANCE = tolerance * old
+            history = _follow(flow, vortices, motion, time, 1, jet)
+        finally:
+            vortex_motion.POSITION_TOLERANCE = old
+        events = history.events
+        checks.add(f'{name}_events', _kinds(events) == ['pair_nucleation'] * (name != 'slow'), events)
+        if name == 'slow' or len(events) != 1:
+            continue
+        ends = np.array([[events[0]['x'], events[0]['y']], [events[0]['partner_x'], events[0]['partner_y']]]) - middle
+        width = 1.5 * _SPEED / fast
+        checks.add(f'{name}_quanta', vortices.quanta.tolist() == [1, 1, -1], vortices.quanta.tolist())
+        miss = np.abs(ends - [[0.0, -0.5 * width], [0.0, 0.5 * width]]).max()
+        checks.add_error(f'{name}_places', float(miss) / width, 1e-2)
+        checks.add_relative(f'{name}_work', history.booked('release_work')[-1], 2.0 * _ENERGY * math.log(width / _CORE),
+                            1e-3)
+        now = float(np.linalg.norm(vortices.positions[1] - vortices.positions[2])) * fast / _SPEED
+        checks.add_relative(f'{name}_opens', now - 1.5 + math.log((now - 1.0) / 0.5),
+                            2.0 * friction * fast ** 2 * time / _SPEED, 2e-2, width=now)
+        checks.add_error(f'{name}_balance', _drift(history.balance()) / _ENERGY, 1e-3)
+
+    def pairs_everywhere():
+        VortexMotion(pair_velocity=0.2 * fast, most_pairs=3).advance(_array(np.empty(0, dtype=complex), []), flow, 0.0,
+                                                                     time, jet)
+    checks.add_raises('too_many_pairs', pairs_everywhere, RuntimeError)
 
     # rough surface: a pair of opposite vortices, each carried at kappa / (2 pi s)
     speed = _SPEED / _PAIR_DISTANCE
@@ -721,6 +821,11 @@ def _check_marks(results_by_name):
             ('wide_capture', 'larger than radius', [site(depth=1e-22, capture_radius=2.0 * _PIN)]),
             ('pushing_site_with_a_vortex', 'cannot hold one', [site(depth=-1e-22, occupied_quanta=1)]),
             ('thicker_site_with_a_vortex', 'cannot hold one', [site(thickness_change=1e-10, occupied_quanta=1)]),
+            ('pair_narrower_than_capture', 'Lower it to', [motion(pair_velocity=0.5, capture_distance=3e-8)]),
+            ('no_earlier_run', 'does not exist', [FeatureSpec('left', 'earlier_vortices', [],
+                                                              {'start_from': 'no_such_folder'})]),
+            ('drawn_and_earlier', 'the same ones twice', [one, FeatureSpec('left', 'earlier_vortices', [],
+                                                                           {'start_from': 'no_such_folder'})]),
             ('nucleation_without_speed', 'needs release_velocity', [one, motion(edge_nucleation=True)]),
             ('two_surfaces', 'has one surface_pinning', [one, motion(), FeatureSpec('a', 'surface_pinning', [], rough),
                                                          FeatureSpec('b', 'surface_pinning', [], rough)]),
@@ -734,12 +839,13 @@ def _check_marks(results_by_name):
             ('nothing_moves', 'no vortex to move', [site(depth=1e-22), motion()])):
         found = errors(*features)
         checks.add(name, words in found, found)
-    accepted = [[site(depth=1e-22, occupied_quanta=1), motion()], [_current(3), motion(release_velocity=0.01)],
+    accepted = [[motion(pair_velocity=0.5)], [site(depth=1e-22, occupied_quanta=1), motion()],
+                [_current(3), motion(release_velocity=0.01)],
                 [one, site(thickness_change=-1e-10), FeatureSpec('rough', 'surface_pinning', [], rough), motion()]]
     found = [errors(*features) for features in accepted]
     checks.add('accepted', not any(found), found)
     checks.add('motion_counts', [moves_vortices(model(*features).physics[0]) for features in
-                                 (*accepted, [one], [site(depth=1e-22), motion()])] == [True] * 3 + [False] * 2)
+                                 (*accepted, [one], [site(depth=1e-22), motion()])] == [True] * 4 + [False] * 2)
     return checks.result()
 
 
@@ -757,13 +863,15 @@ PINNING_CASES = (
         'disk with 4 quanta on a site lets one of the opposite sense in, which takes one of them away; films that '
         'start without vortices; work, energies and angular momentum in closed form, constant energy balance, also '
         'when a vortex reaches the hole or the outer edge. The last quantum of a hole stays. A vortex circles in a '
-        'wide site at the known rate. A run that goes on from a snapshot repeats itself.',
+        'wide site at the known rate. A run that goes on from a snapshot repeats itself, one that starts from what '
+        'another left goes on as one run; stopped runs and other films are refused.',
         _release_specs, _check_release),
     SelfTestCase(
         'superfluid_film_pins_and_waves', 'Superfluid film: waves shake a pinned vortex loose',
         'A standing wave on a square frees the vortex on a site in its middle at the time its flow passes the '
         'critical one, and it is caught again: constant energy balance with the work of the wave; a second film beside '
-        'it with an opposite vortex shows the mirrored path. A rough surface '
+        'it with an opposite vortex shows the mirrored path. A flow of 0.5 m/s makes one pair above pair_velocity: '
+        'place, sense, 48 nm, energy and how friction opens it. A rough surface '
         'holds a pair of vortices drifting 10 % below its critical velocity and lets one 10 % above it pass; share '
         'held on a way dx: 1 - exp(-dx / L). A held vortex and one of the opposite sense destroy each other.',
         _wave_specs, _check_waves),

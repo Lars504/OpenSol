@@ -196,6 +196,13 @@ class FilmEdges:
         """(h,) [m^2] > 0."""
         return -self.areas[self.holes]
 
+    def loop_middles(self) -> np.ndarray:
+        """(loops, 2) [m] centre of mass of every edge line."""
+        along, loop = self._ends - self._starts, self.loop_of_edge[self._edge_of_segment]
+        lengths = np.linalg.norm(along, axis=1)
+        return np.stack([np.bincount(loop, weights=lengths * values) for values in (self._starts + 0.5 * along).T],
+                        axis=1) / np.bincount(loop, weights=lengths)[:, None]
+
     def locate(self, points) -> tuple:
         """(film element (n,), -1 off the film; reference coordinates (n, 2)) of points (n, 2) [m]."""
         from ...fem.sampling import locator
@@ -394,6 +401,16 @@ class FlowSolution:
         root = np.sqrt(thickness)[:, None]
         slope_psi = (flow.slope_at(self.rest, elements, reference) + root * gradients
                      + values[:, None] * slope / (2.0 * root))
+        return turned(slope_psi / thickness[:, None])
+
+    def velocity_at_dofs(self, dofs) -> np.ndarray:
+        """(n, 2) `velocity_at` the film dofs (n,); without a meaning on top of a vortex."""
+        flow = self.flow
+        thickness, slope = flow.mass_thickness[dofs], flow._thickness_slope[dofs]
+        values, gradients = _logarithms(flow.space.dof_points[dofs], self.sources, self.coefficients, flow.length,
+                                        np.full(len(self.sources), POINT_CORE * flow.length))
+        root = np.sqrt(thickness)[:, None]
+        slope_psi = flow.nodal_slope(self.rest)[dofs] + root * gradients + values[:, None] * slope / (2.0 * root)
         return turned(slope_psi / thickness[:, None])
 
     def energy(self, core_radius) -> float:

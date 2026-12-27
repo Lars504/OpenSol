@@ -1,6 +1,6 @@
 """Motion of point vortices on a planar superfluid film: carried by the local superfluid velocity, slowed by mutual
-friction with the resting normal fluid, held by pins, released by holes and edges, removed when opposite vortices meet
-or one reaches an edge. Host numpy."""
+friction with the resting normal fluid, held by pins, released by holes and edges, born in pairs where the flow is fast,
+removed when opposite vortices meet or one reaches an edge. Host numpy."""
 # Vortex i moves with the velocity c_i = v_i that vortex_flow.FlowSolution.vortex_velocities gives (all others, the
 # images in the edges, the currents around holes, the slope of the film) + g_i of the waves at its place + u_i of a
 # pinning site around it (vortex_pinning.py). With the normal fluid clamped (v_n = 0) and the friction coefficients a,
@@ -13,9 +13,11 @@ or one reaches an edge. Host numpy."""
 # Energy H = the energy of the flow + that of the sites (grad_i H = kappa n_i D_i z x (c_i - g_i)). The ledger books
 #   friction_loss = int a sum_i kappa |n_i| D_i c_i^2 dt,  work = -int sum_i kappa n_i D_i (z x g_i) . x_i' dt  (waves)
 # (with the weights of the steps) and the jumps capture_loss (a site catches a vortex and moves it to its centre),
-# removal_loss (vortices vanish), release_work (vortices appear at an edge), each from the energies before and after,
-# so that
+# removal_loss (vortices vanish), release_work (vortices appear at an edge or as a pair), each from the energies before
+# and after, so that
 #   H + friction_loss + capture_loss + removal_loss - release_work - work = const   (VortexHistory.balance: the check).
+# H does not hold the waves: release_work is what the flow of the vortices gained, whoever paid for it, and in a run in
+# time the waves lose nothing for a new vortex.
 # shaking_loss (vortex_pinning.Pinning.shake) is a report outside this sum. Without pins and release no energy is
 # computed at a removal (one more solve): removal_loss is NaN from the first one on.
 #
@@ -32,6 +34,8 @@ or one reaches an edge. Host numpy."""
 # most, kappa |n| / (pi x distance) each (vortex and image at a straight wall), has to exceed v_r. A real edge decides
 # v_r: without roughness s* is a core radius only at tens of m/s, far above the speed of third sound.
 #
+# Pairs inside the film (only with a pair_velocity): vortex_pairs.py, after pins and edges.
+#
 # Order: pins and edges act at the start of `advance` and after every accepted step, never inside one; `held` is fixed
 # in the stages. Each vortex changes its state at most once per step.
 #
@@ -46,16 +50,14 @@ import numpy as np
 
 from .laws import CIRCULATION_QUANTUM
 from .vortex_flow import turned
+from .vortex_pairs import (MOST_PAIRS, RELEASE_GROWTH, RELEASE_MARGIN, RELEASE_PULL, RELEASE_REACH, RELEASE_TRIES,
+                           PairNucleation)
 from .vortex_pinning import FREE, new_ledger, release_distance
 
 POSITION_TOLERANCE = 1e-7      # error of a step / distance to the nearest vortex or edge
 MAX_STEPS = 200000             # tried steps of one advance
 FIRST_STEP = 0.05              # x distance / speed
 STUCK_STEP = 1e-6              # x distance / speed: a shorter step cannot leave the film
-RELEASE_MARGIN = 1.5           # x s*: the nearest place of a released vortex
-RELEASE_GROWTH, RELEASE_TRIES = 1.3, 6         # factor from one place tried to the next, and how many (up to 5.6 s*)
-RELEASE_PULL = 1.2             # least ratio of the flow to the pull of the image at the place of a released vortex
-RELEASE_REACH = 2.0            # x the distance at which an edge swallows a vortex: least distance of a released one
 RECORD_LIMIT = 4096            # recorded instants: beyond, every second one is dropped and the spacing doubles
 _NODES = ((), (1 / 5,), (3 / 40, 9 / 40), (44 / 45, -56 / 15, 32 / 9),
           (19372 / 6561, -25360 / 2187, 64448 / 6561, -212 / 729),
@@ -70,8 +72,10 @@ class VortexArray:
     that released it (-1: drawn), rests (n, 2) [m] Pinning.shake's last places of rest; hole_quanta (h,) int circulation
     around each hole; next_number of the next new vortex; quanta_of {number: quanta} of every one that ever was. lost:
     [(time, 'pair' | 'edge' | 'hole', numbers)]. events: all changes, [{'time' [s],
-    'kind': 'capture' | 'release' | 'hole_release' | 'nucleation' | 'pair' | 'edge' | 'hole', 'vortex': number,
-    'partner': number of the other of a pair, 'site' or 'hole': 1-based (no site: held by the rough surface)}]."""
+    'kind': 'capture' | 'release' | 'hole_release' | 'nucleation' | 'pair_nucleation' | 'pair' | 'edge' | 'hole',
+    'vortex': number, 'quantum_number', 'x', 'y' [m]: of this vortex, just before the change (new ones: after), of the
+    two of a pair also 'partner', 'partner_quantum_number', 'partner_x', 'partner_y'; 'site' or 'hole': 1-based (no
+    site: held by the rough surface)}]."""
     _ROWS = ('positions', 'quanta', 'numbers', 'held', 'origins', 'rests')
 
     def __init__(self, positions, quanta, hole_quanta=()):
@@ -104,6 +108,16 @@ class VortexArray:
             setattr(self, name, np.concatenate([old, np.array([value], dtype=old.dtype)]))
         return number
 
+    def event(self, time, kind, index, partner=None, **more) -> dict:
+        """The entry of `events` for the vortex in row `index` (and `partner`) as they are now."""
+        result = {'time': float(time), 'kind': kind}
+        for name, row in (('', index), ('partner_', partner)):
+            if row is not None:
+                x, y = self.positions[row].tolist()
+                result.update({name[:-1] or 'vortex': int(self.numbers[row]),
+                               f'{name}quantum_number': int(self.quanta[row]), f'{name}x': x, f'{name}y': y})
+        return {**result, **more}
+
     def __len__(self) -> int:
         return len(self.quanta)
 
@@ -133,7 +147,7 @@ class VortexArray:
             rest = int(self.quanta[first] + self.quanta[second])
             numbers = tuple(int(self.numbers[k]) for k in (first, second))
             self.lost.append((time, 'pair', numbers))
-            self.events.append({'time': float(time), 'kind': 'pair', 'vortex': numbers[0], 'partner': numbers[1]})
+            self.events.append(self.event(time, 'pair', first, second))
             kept = np.ones(len(self), dtype=bool)
             large, small = (first, second) if abs(self.quanta[first]) >= abs(self.quanta[second]) else (second, first)
             kept[small] = False
@@ -148,8 +162,7 @@ class VortexArray:
                 hole = int(edges.hole_of_loop[loop[index]])
                 number, kind = int(self.numbers[index]), 'edge' if hole < 0 else 'hole'
                 self.lost.append((time, kind, (number,)))
-                self.events.append({'time': float(time), 'kind': kind, 'vortex': number,
-                                    **({} if hole < 0 else {'hole': hole + 1})})
+                self.events.append(self.event(time, kind, index, **({} if hole < 0 else {'hole': hole + 1})))
                 if hole >= 0:
                     self.hole_quanta[hole] += self.quanta[index]
             if len(gone):
@@ -174,10 +187,12 @@ class _Instant:
 class VortexMotion:
     """Mover of a VortexArray on a FilmFlow: friction a >= 0 and transverse_friction a' (module header), core_radius a0
     [m], capture_distance [m] (None: 2 a0). pinning: a vortex_pinning.Pinning (None: no pins), may be set later;
-    release_velocity [m/s] (None: holes keep their quanta), edge_nucleation: outer edges release vortices too."""
+    release_velocity [m/s] (None: holes keep their quanta), edge_nucleation: outer edges release vortices too;
+    pair_velocity [m/s] (None: no pairs inside the film), most_pairs (vortex_pairs.PairNucleation: `pairs`)."""
 
     def __init__(self, friction=0.0, transverse_friction=0.0, core_radius=1e-10, capture_distance=None,
-                 name='superfluid film', pinning=None, release_velocity=None, edge_nucleation=False):
+                 name='superfluid film', pinning=None, release_velocity=None, edge_nucleation=False,
+                 pair_velocity=None, most_pairs=MOST_PAIRS):
         self.friction, self.transverse, self.core_radius = float(friction), float(transverse_friction), float(core_radius)
         self.capture = 2.0 * self.core_radius if capture_distance is None else float(capture_distance)
         if not (self.friction >= 0.0 and self.core_radius > 0.0 and self.capture > 0.0):
@@ -189,6 +204,7 @@ class VortexMotion:
             raise ValueError(f'{name}: the release velocity of vortices must be > 0, got {release_velocity!r}')
         if self.edge_nucleation and self.release_velocity is None:
             raise ValueError(f'{name}: vortices from the outer edges need a release velocity')
+        self.pairs = None if pair_velocity is None else PairNucleation(pair_velocity, most_pairs, self.capture, name)
         self.name, self.next_step, self.steps = name, None, 0
         self.pinning, self._own_ledger = pinning, new_ledger()
 
@@ -198,8 +214,19 @@ class VortexMotion:
         return self._own_ledger if self.pinning is None else self.pinning.ledger
 
     @property
-    def _tracked(self) -> bool:
-        return self.pinning is not None or self.release_velocity is not None
+    def makes_vortices(self) -> bool:
+        return self.release_velocity is not None or self.pairs is not None
+
+    def making_speeds(self) -> list:
+        """(name, speed [m/s]) of the set thresholds."""
+        speeds = [('release_velocity', self.release_velocity),
+                  ('pair_velocity', None if self.pairs is None else self.pairs.velocity)]
+        return [(name, speed) for name, speed in speeds if speed is not None]
+
+    @property
+    def tracked(self) -> bool:
+        """Pins, edges or pairs act: energies are booked, and a single vortex is not followed on a fit."""
+        return self.pinning is not None or self.makes_vortices
 
     def reset(self) -> None:
         """Back to the start of a run: step length, ledger, random numbers."""
@@ -298,16 +325,18 @@ class VortexMotion:
         drive). orbits: a vortex_orbits.OrbitLog that follows the turns (only without drive)."""
         if rim is None and drive is not None and self.release_velocity is not None:
             rim = drive(flow.edges.rim_elements, flow.edges.rim_reference)
-        now = self._follow(vortices, flow, start, duration, drive, rim, orbits)
+        inside = None if self.pairs is None else self.pairs.waves(flow.edges, drive)
+        now = self._follow(vortices, flow, start, duration, drive, (rim, inside), orbits)
         if self.pinning is not None and now is not None and len(vortices):
             self.pinning.shake(vortices, now.carried, now.mass, duration, self.friction)
 
-    def _follow(self, vortices, flow, start, duration, drive, rim, orbits=None) -> _Instant | None:
-        """`advance`; the instant at the end (None: not computed, only without pins)."""
+    def _follow(self, vortices, flow, start, duration, drive, waves, orbits=None) -> _Instant | None:
+        """`advance`; the instant at the end (None: not computed, only without pins). waves: velocities (or None) at the
+        rim points and at the places of `pairs`."""
         edges, passed, room = flow.edges, 0.0, None
         now = self._remove(vortices, flow, drive, start, None)
-        if self._tracked:
-            now = self._change(vortices, flow, drive, rim, now, start, np.zeros(len(vortices)), duration, first=True)
+        if self.tracked:
+            now = self._change(vortices, flow, drive, waves, now, start, np.zeros(len(vortices)), duration, first=True)
         for _ in range(MAX_STEPS):
             remaining = duration - passed
             if not len(vortices) or remaining <= 1e-13 * duration:
@@ -360,7 +389,7 @@ class VortexMotion:
             vortices.positions, passed, numbers = positions, passed + step, vortices.numbers
             if orbits is not None:
                 turn = orbits.step(vortices, start + passed - step, start + passed, before, first, stages[-1].velocity)
-                if turn is not None and not self._tracked:
+                if turn is not None and not self.tracked:
                     orbits.smooth(vortices, flow, self.core_radius, max(self.capture, 2.0 * edges.mismatch), turn)
                 if orbits.still is not still:
                     now = room = None
@@ -369,9 +398,9 @@ class VortexMotion:
                     now = stages[-1]
                     continue
             now, room = self._remove(vortices, flow, drive, start + passed, stages[-1]), None
-            if self._tracked:
+            if self.tracked:
                 paths = paths[np.isin(numbers, vortices.numbers)]
-                now = self._change(vortices, flow, drive, rim, now, start + passed, paths, duration - passed)
+                now = self._change(vortices, flow, drive, waves, now, start + passed, paths, duration - passed)
         cause = 'two of them circle closely or crawl towards an edge. Raise capture_distance or shorten the time'
         if self.pinning is not None and self.pinning.sites is not None and len(vortices):
             site, distance = self.pinning.sites.nearest(vortices.positions)
@@ -386,11 +415,11 @@ class VortexMotion:
     # ---- changes between the steps ----
     def _remove(self, vortices, flow, drive, time, now) -> _Instant | None:
         """Remove what met; the instant after it (None: not computed)."""
-        first = VortexArray(vortices.positions, vortices.quanta, vortices.hole_quanta) if self._tracked else None
+        first = VortexArray(vortices.positions, vortices.quanta, vortices.hole_quanta) if self.tracked else None
         if not vortices.remove_close(flow.edges, self.capture, time):
             return now
         self.next_step = None
-        if not self._tracked:
+        if not self.tracked:
             self.ledger['removal_loss'] = math.nan
             return None
         now = self._here(first, flow, drive) if now is None else now
@@ -398,10 +427,10 @@ class VortexMotion:
         self.ledger['removal_loss'] += self._energy(now) - self._energy(after)
         return after
 
-    def _change(self, vortices, flow, drive, rim, now, time, paths, remaining, first=False) -> _Instant | None:
-        """Let pins and edges act after a way paths (n,) [m]; the instant after it. remaining [s], first: of
+    def _change(self, vortices, flow, drive, waves, now, time, paths, remaining, first=False) -> _Instant | None:
+        """Let pins, edges and fast flow act after a way paths (n,) [m]; the instant after it. remaining [s], first: of
         `advance`."""
-        if not len(vortices) and self.release_velocity is None:
+        if not len(vortices) and not self.makes_vortices:
             return now
         now = self._here(vortices, flow, drive) if now is None else now
         changed = first
@@ -411,10 +440,14 @@ class VortexMotion:
                 now, events = self._hold(vortices, flow, drive, now, events)
                 vortices.events += events
                 changed, self.next_step = True, None
-        if self.release_velocity is not None and self._release(vortices, now, time, drive, rim):
+        if self.release_velocity is not None and self._release(vortices, now, time, drive, waves[0]):
             after = self._here(vortices, flow, drive)
             self.ledger['release_work'] += self._energy(after) - self._energy(now)
             now, changed, self.next_step = after, True, None
+        if self.pairs is not None:
+            after = self._make_pairs(vortices, flow, now, time, drive, waves[1])
+            if after is not now:
+                now, changed, self.next_step = after, True, None
         if changed and self.pinning is not None and len(vortices):
             self.pinning.refuse_orbits(vortices, now.carried, now.mass, remaining, MAX_STEPS, self.name)
         return now
@@ -438,6 +471,22 @@ class VortexMotion:
             caught = [event for event, back in zip(caught, torn) if not back]
             events = [event for event in events if not any(event is other for other in dropped)]
         return self._moving(vortices, now), events             # only labels changed: the flow is the same
+
+    def _make_pairs(self, vortices, flow, now, time, drive, waves) -> _Instant:
+        """Add pairs one by one until the flow makes no more (vortex_pairs.py); the instant after them."""
+        pairs, before = self.pairs, vortices.next_number
+        while (found := pairs.find(now.solution, vortices, drive, waves)) is not None:
+            places, speed, apart = found
+            middle = places.mean(axis=0)
+            pairs.count(vortices, speed, middle, time)
+            pairs.judge(middle, vortices.positions[vortices.numbers >= before], speed, apart, flow.space.order)
+            for place, quantum in zip(places, (1, -1)):
+                vortices.add(place, quantum)
+            vortices.events.append(vortices.event(time, 'pair_nucleation', len(vortices) - 2, len(vortices) - 1))
+            after = self._here(vortices, flow, drive)
+            self.ledger['release_work'] += self._energy(after) - self._energy(now)
+            now = after
+        return now
 
     def _release(self, vortices, now, time, drive, rim) -> bool:
         """Let every edge line with a flow above release_velocity send out one vortex (module header); whether one
@@ -464,12 +513,11 @@ class VortexMotion:
             if not np.isfinite(place).all():
                 continue
             hole = int(edges.hole_of_loop[loop])
-            event = {'time': float(time), 'kind': 'nucleation' if hole < 0 else 'hole_release',
-                     'vortex': vortices.add(place, quantum, loop)}
+            vortices.add(place, quantum, loop)
             if hole >= 0:
                 vortices.hole_quanta[hole] -= quantum
-                event['hole'] = hole + 1
-            vortices.events.append(event)
+            vortices.events.append(vortices.event(time, 'nucleation' if hole < 0 else 'hole_release', len(vortices) - 1,
+                                                  **({} if hole < 0 else {'hole': hole + 1})))
             released = True
         return released
 
@@ -516,14 +564,15 @@ class VortexHistory:
     flow, pin_energies [J], momenta [kg m^2/s], hole_quanta (h,), ledgers (VortexMotion.ledger); lost, events and
     quanta_of as in VortexArray, up to the last record; turned (count,) as OrbitLog.turned, NaN in a run in
     time. Over a film at rest: holds [vortex_orbits.Hold], smooth (the
-    StillFlow a single vortex was followed on at the end, None: every place was solved)."""
+    StillFlow a single vortex was followed on at the end, None: every place was solved), left: the VortexArray at the
+    end."""
     _OWN = ('times', 'positions', 'held', 'energies', 'pin_energies', 'momenta', 'numbers', 'hole_quanta', 'ledgers',
             'turned')
 
     def __init__(self, count):
         self.count, self.stride, self._skipped = int(count), 1, 0
         self.lost, self.events, self.quanta_of = [], [], {}
-        self.holds, self.smooth = [], None
+        self.holds, self.smooth, self.left = [], None, None
         for name in self._OWN:
             setattr(self, name, [])
 

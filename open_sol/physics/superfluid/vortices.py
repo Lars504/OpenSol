@@ -91,6 +91,7 @@ from .vortex_motion import VortexArray, VortexHistory
 from .vortex_orbits import OrbitLog
 from .vortex_pinning import FREE, PIN_FORCE, Pinning, PinSites, SurfacePinning, step_depth, wall_barrier
 from .vortex_signal import MATCH_WEIGHT, SplittingResponse, pair_sizes
+from .vortex_start import held_states, left_text, place_start
 from .wall_flow import wall_flow
 
 CORE_RADIUS = 1e-10            # [m] "approximately 1 A": G. W. Rayfield, F. Reif, Phys. Rev. 136 (1964) A1194 (vortex rings
@@ -182,6 +183,8 @@ class FilmVortices:
         self._holes = []                           # (feature, element mask, quanta)
         self._marked_holes = []                    # (feature, points in holes, quanta)
         self._sites, self._surface = [], None      # _Site, SurfacePinning: what vortex_pinning.Pinning is made of
+        self._start = None                         # (feature, vortex_start.VortexStart): instead of all others
+        self.start_notes, self.start_holes = [], {}          # what differs here; number there of every hole
         self._rings = []                           # (feature, quanta, radii | None, part)
         self.edges = self.flow = self.rings = None
         self.present = None                        # VortexArray now; `initial` as placed
@@ -234,6 +237,13 @@ class FilmVortices:
         if self._surface is not None:
             raise ValueError(f"{self.label}: only one surface_pinning feature per film; disable '{name}' or the other one")
         self._surface = SurfacePinning(critical_velocity, mean_free_path)
+
+    def set_start(self, name, start) -> None:
+        """Begin with the vortices and hole currents of a vortex_start.VortexStart instead of placed ones."""
+        if self._start is not None:
+            raise ValueError(f"{self.label}: only one earlier_vortices feature per film; disable '{name}' or the other "
+                             'one')
+        self._start = name, start
 
     @property
     def has_pins(self) -> bool:
@@ -290,6 +300,9 @@ class FilmVortices:
                                      'around')
                 self._give_hole(users, hole_quanta, edges.hole_around(point[None], what), what, own)
         self._check_sites(edges)
+        if self._start is not None:
+            self._continue(edges)
+            return
         positions = [np.empty((0, 2))] + [own for _, own, _ in self._points]
         quanta = [np.empty(0, dtype=np.int64)] + [own for _, _, own in self._points]
         for name, own, _ in self._points:
@@ -308,6 +321,30 @@ class FilmVortices:
                 signs[1::2] = -1
             quanta.append(signs)
         initial = VortexArray(np.concatenate(positions), np.concatenate(quanta), hole_quanta)
+        initial.held[on_sites] = occupied
+        self._begin(edges, initial)
+
+    def _continue(self, edges) -> None:
+        """Begin with the state that an earlier run left (vortex_start.py)."""
+        name, start = self._start
+        given = [*(own[0] for own in (*self._points, *self._clusters, *self._holes, *self._marked_holes)),
+                 *(site.feature for site in self._sites if site.quanta)]
+        if given:
+            raise ValueError(f"{self.label}: '{name}' brings the vortices and hole currents of an earlier run, "
+                             f"'{given[0]}' "
+                             'places some too, which may be the same ones: keep one of the two')
+        what = f"{self.label}: '{name}'"
+        hole_quanta, places = place_start(start, edges, what)
+        initial = VortexArray(start.positions, start.quanta, hole_quanta)
+        initial.held, self.start_notes = held_states(start, self._sites, self._surface is not None, what,
+                                                     self.motion is not None)
+        self.start_holes = {int(edges.hole_of_loop[loop]): line['number']
+                            for line, loop in zip(start.state['edges'], places) if line['kind'] == 'hole'}
+        origins = [row['edge'] for row in start.state['vortices']]
+        initial.origins = np.array([-1 if own is None else places[own] for own in origins], dtype=np.int64)
+        self._begin(edges, initial)
+
+    def _begin(self, edges, initial) -> None:
         if len(initial) > 1:
             apart = initial.separations()
             first, second = np.unravel_index(int(np.argmin(apart)), apart.shape)
@@ -315,7 +352,6 @@ class FilmVortices:
                 raise ValueError(f'{self.label}: vortices {first + 1} and {second + 1} lie {apart[first, second]:.3g} m apart, '
                                  'within a few core radii: their flow cannot be told apart; place one vortex with the sum '
                                  'of their quantum numbers, or move them')
-        initial.held[on_sites] = occupied
         self.edges, self.initial, self.present = edges, initial, initial.copy()
         self.history = VortexHistory(len(initial))
 
@@ -411,11 +447,11 @@ class FilmVortices:
             if np.allclose(density, self._density, rtol=1e-12, atol=0.0):
                 return
             self.flow.release()
-        release = None if self.motion is None else self.motion.release_velocity
-        if release is not None and release >= self._speeds.max():
-            raise ValueError(f'{self.label}: release_velocity {release:.3g} m/s of vortex_motion is not below the speed of '
-                             f'third sound ({self._speeds.max():.3g} m/s), which no flow of a stable film reaches: lower it, or '
-                             'leave it empty so that holes keep their quanta')
+        for name, speed in () if self.motion is None else self.motion.making_speeds():
+            if speed >= self._speeds.max():
+                raise ValueError(f'{self.label}: {name} {speed:.3g} m/s of vortex_motion is not below the speed of '
+                                 f'third sound ({self._speeds.max():.3g} m/s), which no flow of a stable film reaches: '
+                                 'lower it, or leave it empty: then no vortices appear')
         self._density = density
         self.flow = self._new_flow(density)
         if self.has_pins:
@@ -784,7 +820,12 @@ class FilmVortices:
             motion.advance(vortices, self.flow, start, end - start, orbits=orbits)
             history.record(end, vortices, self.flow, core, motion=motion, turned=orbits.turned)
         history.holds, history.smooth = orbits.finish(vortices, float(duration)), orbits.still
+        history.left = vortices
         return history
+
+    def left_text(self, vortices, time, **run) -> str:
+        """Text of the file (vortex_start.py) for a VortexArray of this film at a time [s]."""
+        return left_text(vortices, self.edges, self._pin_sites, time, **run)
 
     # time participant of the film's time stepper (solver header)
     def advance(self, solver, state, t, dt) -> None:
@@ -799,6 +840,9 @@ class FilmVortices:
             self.history.record(t, self.present, self.flow, self.motion.core_radius, motion=self.motion)
         self.motion.advance(self.present, self.flow, t, dt, self._wave_drive(solver.static_space, state.phi))
         self._solution = self._velocity = None
+        if self.motion.pairs is not None:
+            for key, text in self.motion.pairs.doubts.items():
+                solver.warn_once(key, text)
         self.history.record(t + dt, self.present, self.flow, self.motion.core_radius, motion=self.motion)
 
     def dt_limit(self) -> float:
