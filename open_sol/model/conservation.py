@@ -37,9 +37,12 @@ CHECKS = {
     'acoustic_energy_balance': (1e-6, 1e-3, 'discrete acoustic energy change = load + held-value work - damping '
                                             'losses (time-stepped pressure acoustics)'),
     'film_energy_balance': (1e-6, 1e-3, 'change of the wave energy of a superfluid film = work of the pressures - damping '
-                                        'losses - what evaporation takes (time_dependent study)'),
+                                        'losses - what evaporation takes and what turns to heat '
+                                        '(time_dependent study)'),
     'film_volume_balance': (1e-8, 1e-5, 'the volume of a superfluid film stays but for what evaporated (the difference over '
                                         'the largest volume that moved)'),
+    'film_heat_balance': (1e-6, 1e-3, 'heat absorbed by a superfluid film = stored + passed on to the solid + taken by '
+                                      'evaporation + turned into flow (time_dependent study with absorbed_power)'),
     'ray_energy_balance': (1e-9, 1e-6, 'emitted ray energy = wall + air absorption + escaped + leaked + remaining + '
                                        'dropped (ray acoustics)'),
     'species_balance': (1e-6, 1e-3, 'change of the dissolved and surface-bound amount = inflow + production (species '

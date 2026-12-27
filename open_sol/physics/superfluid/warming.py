@@ -1,6 +1,6 @@
-"""FilmWarming, a typed temperature of the superfluid film in a run in time (heat_signal): the thermomechanical
-potential -int s dT that drives the film, and what such a run leaves out (the lower superfluid fraction; evaporation
-without its feature). Host numpy."""
+"""What the heat_signals of a superfluid film give a run in time: FilmWarming, a typed temperature with the
+thermomechanical potential -int s dT that drives the film, or FilmPower, absorbed power (heating solves the temperature);
+and what `check` and the start of a run tell of them. Host numpy."""
 # The normal fluid is clamped, the superflow feels the chemical potential mu(h, T) alone: d mu = f d h - s dT (thermal
 # header). The film gets the temperature T = T0 + sum of the typed changes theta(x, t), whatever the film does, so
 #   rho phi_t = .. - rho V,   V(x, t) = -int_T0^T s dT' = -theta s_mean(T),   s_mean = mean entropy between T0 and T.
@@ -9,11 +9,8 @@ without its feature). Host numpy."""
 # Several features: the temperatures add up, not the potentials (s rises steeply).
 # s_mean is tabulated against T, not V, so a tiny theta keeps all its digits.
 #
-# Left out, estimated by `judge` before the first step:
-#   rho_s stays that at T0: m(h) belongs to the energy that the stepper keeps. The current through the warm place is too
-#     large by rho_s(T0) / rho_s(T) - 1, the speed of waves there by half of it. The fountain force itself is exact.
-#   Evaporation, unless evaporation.GasExchange computes it from the same T (Hertz-Knudsen as in thermal, accommodation
-#   1, gas at rest at p0, T0, film of the thickness at rest):
+# Evaporation left out (no evaporation feature), estimated by `judge` before the first step: Hertz-Knudsen as in thermal,
+#   accommodation 1, gas at rest at p0, T0, film of the thickness at rest:
 #     J = p(T) / sqrt(2 pi R T) - p(T0) / sqrt(2 pi R T0),  p(T) = p_sat(T) exp(mu_0 / (R T)),
 #     share lost = int J dt / (rho d) at the place that loses most, as if no helium flowed back. It takes (L - mu_0) J.
 import math
@@ -22,9 +19,10 @@ import numpy as np
 
 from . import helium_data
 from .helium_data import SPECIFIC_GAS_CONSTANT
-from .nonlinear import signal_step
+from .laws import VanDerWaals
+from .nonlinear import DRY_LAYERS, signal_step
 
-NOTICED = 0.03                 # share of evaporated film, relative change of rho_s, above which a warning follows
+NOTICED = 0.03                 # share of evaporated film above which a warning follows
 _TABLE_POINTS = 4001           # of s_mean on each side of T0
 _JUDGED_TIMES, _JUDGED_POINTS = 1000, 500       # at most, of the estimate
 
@@ -60,23 +58,6 @@ def range_text(start, lowest, highest) -> str:
         return (f'the film would cool from {start:.4g} K to {lowest:.4g} K: the negative part of the signal must stay '
                 f'above -{start:.4g} K. Use a smaller temperature_change, or a gaussian_pulse, which has no negative part')
     return ''
-
-
-def fraction_text(start, lowest, highest) -> str:
-    """What the constant superfluid fraction costs between two temperatures [K]; '' below NOTICED."""
-    def ratio(temperature):
-        return helium_data.superfluid_fraction(start) / helium_data.superfluid_fraction(temperature)
-    furthest = max((lowest, highest), key=lambda temperature: abs(ratio(temperature) - 1.0))
-    error = float(ratio(furthest)) - 1.0
-    if not abs(error) > NOTICED:
-        return ''
-    grid = np.linspace(start, furthest, 201)
-    kept = grid[np.abs(ratio(grid) - 1.0) <= NOTICED][-1]
-    warm, much, fast = ('warm', 'much', 'fast') if error > 0.0 else ('cold', 'little', 'slow')
-    return (f'the film gets as {warm} as {furthest:.4g} K, but the run keeps the superfluid fraction of {start:.4g} K. That '
-            f'lets {abs(error):.0%} too {much} helium flow through the {warm} place and makes waves there about '
-            f'{abs(math.sqrt(1.0 + error) - 1.0):.0%} too {fast}. As far as {kept:.4g} K the first error stays below '
-            f'{NOTICED:.0%}')
 
 
 def evaporation_text(share, highest, heat) -> str:
@@ -130,7 +111,7 @@ def verdict(start, times, theta, mass, chemical_potential, spare=1.0) -> tuple:
     refused = range_text(start, lowest, highest)
     if refused:
         return refused, []
-    notes = [('warm film', fraction_text(start, lowest, highest))]
+    notes = []
     if mass is not None:
         share, heat = losses(start, times, temperatures, chemical_potential, mass, spare)
         notes.append(('evaporating film', evaporation_text(share, highest, heat)))
@@ -148,62 +129,149 @@ def expected_verdict(start, changes, signal, duration, expected, density) -> tup
     return verdict(start, times, theta, density * thickness, potential, spare)
 
 
-class FilmWarming:
-    """The temperature that all heat_signals of one film give it: one drive of the time stepper. temperature: T0 [K];
-    duration [s] of the run, for `judge`."""
+def pulse_notes(start, times, power, expected, density, vapour, conductance) -> list:
+    """[(key, warning)] about absorbed power [W/m^2] at times [s] at the strongest place; expected: (thickness [m], law) of
+    the film there, vapour as in evaporation.gas_law, None: no evaporation feature, conductance [W/(m^2 K)]."""
+    from .heating import OF_THE_FILM, expected_pulse
+    thickness, law = expected
+    if not power.max() > 0.0:
+        return []
+
+    def look(vapour):
+        return expected_pulse(start, times, power, thickness, law, density, vapour, conductance, DRY_LAYERS)
+    found, whole = look(vapour), density * thickness * float(helium_data.latent_heat(start))
+    notes, energy = [], (f"the film takes {found['energy']:.2g} J/m^2 at its strongest place. {OF_THE_FILM}. ")
+    if found['ends'] == 'warm':
+        notes.append(('hot pulse', energy + f'That warms this place beyond {helium_data.T_MAX:g} K at about t = '
+                                            f"{found['time']:.3g} s, where helium is no superfluid any more: the run "
+                                            'stops there'
+                                            + _UNLESS + 'or stretch the pulse without raising its energy'))
+    elif found['ends'] == 'dry':
+        notes.append(('drying pulse', energy + f'That evaporates all but {DRY_LAYERS:g} atomic layers there until about t = '
+                                               f"{found['time']:.3g} s (all of this film takes {whole:.2g} J/m^2): the run "
+                                               'stops there' + _UNLESS + 'or shorten the pulse'))
+    if vapour is None:
+        latent = float(helium_data.latent_heat(start)), float(helium_data.vapour_pressure(start)), 1.0
+        lost = 1.0 - look(latent)['left']
+        if lost > NOTICED:
+            notes.append(('evaporating film', f'about {lost:.0%} of the helium at the strongest place would evaporate, '
+                                              'which cools the film, if none flowed back. The run leaves that out, so '
+                                              'the film comes out too warm and too thick there. Add an evaporation '
+                                              'feature: it computes this'))
+    return notes
+
+
+_UNLESS = ', unless the superflow brings much helium before. Lower absorbed_power, spread it over a larger spot, '
+
+
+class HeatSources:
+    """All heat_signals of one film: typed changes of one kind that add up. temperature: T0 [K]; duration [s] of the
+    run, for `judge`."""
 
     def __init__(self, temperature, duration):
         self.temperature, self.duration = float(temperature), float(duration)
-        self.changes = {}                      # feature name -> nonlinear.SignalPattern of theta [K]
-        self.evaporates = False                # set by evaporation.GasExchange: the run computes what evaporates
-        self.present = self.temperature, 0.0   # (T, V) of the last call, numbers or (m, q)
-        self._table = self._judged = None
+        self.changes = {}                      # feature name -> nonlinear.SignalPattern
+        self._judged = None
 
     def add(self, name, pattern) -> None:
         if name in self.changes:
             raise ValueError(f"'{name}' is registered twice")
         self.changes[name] = pattern
 
-    def __call__(self, solver, space, time):
-        """V [m^2/s^2] at the quadrature points: a drive of FilmTimeStepper.add_drive."""
-        if self._judged is not space:
-            self.judge(solver, space)
-            self._judged = space
-        parts = [part for part in (change(solver, space, time) for change in self.changes.values()) if part is not None]
-        if not parts:
-            self.present = self.temperature, 0.0
-            return None
-        change = sum(parts)
-        temperature = self.temperature + change
-        self._refuse(solver, range_text(self.temperature, float(temperature.min()), float(temperature.max())))
-        self.present = temperature, -change * np.interp(temperature, *self._table)
-        return self.present[1]
-
     @property
     def names(self) -> str:
         return ' and '.join(map(repr, self.changes))
+
+    def _once(self, solver, space) -> None:
+        if self._judged is not space:
+            self.judge(solver, space)
+            self._judged = space
 
     def _refuse(self, solver, text) -> None:
         if text:
             raise ValueError(f'{solver.label}: {self.names}: {text}')
 
-    def judge(self, solver, space) -> None:
-        """Refuse temperatures outside of the superfluid, warn of what is left out (module header)."""
-        self._table = _mean_entropy_table(self.temperature)
+    def _warn(self, solver, notes) -> None:
+        for key, text in notes:
+            solver.warn_once(key, f'{self.names}: {text}')
+
+    def _sampled(self, solver, space) -> tuple:
+        """(times, spare of judged_times, places: flat indices of quadrature points, sums (times, places))."""
         changes = list(self.changes.values())
         times, spare = judged_times([change.signal for change in changes], self.duration)
         places = [change.extremes(solver, space) for change in changes if change.still]
         if len(changes) > 1 or not places:     # the largest sum may lie anywhere
             places.append(np.arange(0, space.weights.size, max(1, space.weights.size // _JUDGED_POINTS)))
         places = np.unique(np.concatenate(places))
-        theta = np.zeros((len(times), len(places)))
+        values = np.zeros((len(times), len(places)))
         for change in changes:
-            theta += change.at_places(solver, space, times, places)
+            values += change.at_places(solver, space, times, places)
+        return times, spare, places, values
+
+
+class FilmWarming(HeatSources):
+    """The temperature that the heat_signals of one film type: one drive of the time stepper."""
+
+    def __init__(self, temperature, duration):
+        super().__init__(temperature, duration)
+        self._table = None
+        self.evaporates = False                # the run computes what evaporates: nothing to tell
+        self.present = 0.0, 0.0                # (theta, V) of the last call, numbers or (m, q)
+
+    def change(self, solver, space, time):
+        """theta [K] at the quadrature points, 0.0 without any."""
+        parts = [part for part in (change(solver, space, time) for change in self.changes.values()) if part is not None]
+        return sum(parts) if parts else 0.0
+
+    def __call__(self, solver, space, time):
+        """V [m^2/s^2] at the quadrature points: a drive of FilmTimeStepper.add_drive."""
+        self._once(solver, space)
+        change = self.change(solver, space, time)
+        if isinstance(change, float):
+            self.present = 0.0, 0.0
+            return None
+        temperature = self.temperature + change
+        self._refuse(solver, range_text(self.temperature, float(temperature.min()), float(temperature.max())))
+        self.present = change, -change * np.interp(temperature, *self._table)
+        return self.present[1]
+
+    def judge(self, solver, space) -> None:
+        """Refuse temperatures outside of the superfluid, warn of evaporation that is left out (module header)."""
+        self._table = _mean_entropy_table(self.temperature)
+        times, spare, places, theta = self._sampled(solver, space)
         element = places // space.weights.shape[1]
         mass = None if self.evaporates else (solver.helium.density
                                              * space.values_at_quadrature(solver.profile.thickness).ravel()[places])
         potential = solver.profile.chemical_potential[space.component_of_element[element]]
         refused, notes = verdict(self.temperature, times, theta, mass, potential, spare)
         self._refuse(solver, refused)
-        for key, text in notes:
-            solver.warn_once(key, f'{self.names}: {text}')
+        self._warn(solver, notes)
+
+
+class FilmPower(HeatSources):
+    """The power [W/m^2] that the heat_signals of one film leave in it. vapour, conductance (m, 1) or 0: of the other
+    features, for `judge`."""
+    vapour, conductance = None, 0.0
+
+    def mean(self, solver, space, time, span):
+        """Mean over [time, time + span] at the quadrature points, 0.0 without any."""
+        self._once(solver, space)
+        parts = [change.mean(solver, space, time, span) for change in self.changes.values()]
+        return sum(part for part in parts if part is not None)
+
+    def judge(self, solver, space) -> None:
+        """Tell of a pulse that this film will hardly survive."""
+        times, _, places, power = self._sampled(solver, space)
+        if len(times) < 2:
+            return
+        strongest = int(np.trapezoid(power, times, axis=0).argmax())
+        place = int(places[strongest])
+        element = place // space.weights.shape[1]
+        thickness = float(space.values_at_quadrature(solver.profile.thickness).ravel()[place])
+        surface = solver.law.vdw
+
+        def here(value):
+            return None if value is None else float(np.broadcast_to(value, (len(space.weights), 1))[element, 0])
+        law = VanDerWaals(here(surface.alpha), here(surface.retardation_length))
+        self._warn(solver, pulse_notes(self.temperature, times, power[:, strongest], (thickness, law),
+                                       solver.helium.density, self.vapour, here(self.conductance)))
