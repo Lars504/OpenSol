@@ -36,6 +36,7 @@ BELOW_REST = 3.0               # errors that a measured splitting may lie below 
 SINGULAR = 1e-10               # least eigenvalue of the correlations of the errors, else two waves are one
 MIXED_SHARE = 0.05             # share of other waves above which a warning follows
 MIX_REACH = 5.0                # x splitting: as far away other waves count
+FEW = 0.1                      # rise of the squared error with one error more in the number: above it a note follows
 POOR_FIT, WIDE = 0.01, 2.0     # chance of the chi^2 below which a warning follows; errors by which numbers disagree
 MOST_HOLES, MOST_NAMED = 50, 4     # holes that get rows; pairs that a note names
 
@@ -379,6 +380,10 @@ class VortexCount:
                    if self.total is None else f'with {found.total:.3g} vortices of both senses in all, as typed')
         notes.insert(0, f'net number {number:.3g} +- {found.error:.2g}{sense}; nearest whole number {nearest}, right '
                         f"with a chance of {f'{100.0 * chance:.0f}' if chance < 0.99 else 'more than 99'} %; {assumed}")
+        if self.total is None and found.share(found.places) ** 2 > FEW * found.total * found.error:
+            # The scatter is for the number found, not the true one: right on average, too small where that is low
+            notes.insert(1, 'with so few vortices a net number that is far off is mostly too small, and its error is '
+                            'then too small as well: expect rather more vortices than the error allows, not fewer')
         if self.total is not None and abs(found.number) - self.total > WIDE * found.error:
             warnings.append(f'the net number {number:.3g} +- {found.error:.2g} is larger than total_number '
                             f'{self.total:.3g}, the vortices of both senses: raise total_number')
