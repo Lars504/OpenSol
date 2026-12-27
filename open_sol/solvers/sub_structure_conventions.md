@@ -270,6 +270,14 @@ Time recipe:
 - Keep the sweep order: mode ports track modes by overlap with the previous solve.
 - `PhysicsType.wavelength_sweep_grids` says where it runs.
 
+## bloch_basis (`solve_bands`; bands at many Bloch vectors from few full solves)
+- Not a solver role: a caller hands over its operator product, its full eigen solver and the phase of every unknown at
+  that unknown's own position (Yee components differ).
+- The full solver returns several modes more than wanted, nearest the same target: a band known to no neighbouring exact
+  solve is missed without a sign. Its tolerance is below that of the sweep.
+- Hermitian eigenvalue errors are second order in the residual, those with loss first order: a lossy sweep needs a
+  smaller tolerance.
+
 ## nedelec_krylov (`NedelecKrylovSolver`; opt-in 'linear' of em_fdfd_3d on tetrahedra)
 - The physics owns the hierarchy: fem3d hands over prolongation, gradient space and shift operator per frequency. The
   runtime never sees a mesh.
