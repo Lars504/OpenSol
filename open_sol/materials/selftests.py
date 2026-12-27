@@ -1,7 +1,7 @@
 """Self-test checks of the library entries (CPU, no model run): the poles of the dispersive ones against the published
-index formulas and independent reference numbers, the elastic, thermal and strength data of the crystals and entries,
-and the liquid helium and helium film data. The SelfTestCases that run them live in model.selftests_analytic, which
-passes its SubChecks.add (materials imports no model)."""
+index formulas and independent reference numbers, the variants with absorption, the elastic, thermal and strength data
+of the crystals and entries, and the liquid helium and helium film data. The SelfTestCases that run them live in
+model.selftests_analytic, which passes its SubChecks.add (materials imports no model)."""
 import math
 
 import numpy as np
@@ -30,6 +30,12 @@ _INDEX_REFERENCES = (
 _GROUP_INDEX_REFERENCES = (('silicon_dispersive', 3.59903, 1e-4), ('silica_dispersive', 1.46260, 2e-5),
                            ('silicon_nitride_dispersive', 2.03957, 2e-5))
 
+# (variant, absorption [1/m] at 1.55 um by hand from the source (dB/m x 0.230259, 4 pi k / lambda), relative tolerance)
+_VARIANT_ABSORPTION = (
+    ('silicon_nitride_annealed', 0.02809, 1e-3), ('silicon_nitride_partially_annealed', 0.3684, 1e-3),
+    ('silica_thermal_oxide', 7.368e-4, 1e-3), ('pmma_mitsubishi', 27.48, 1e-3),
+    ('lithium_niobate_x_cut_annealed', 0.04605, 1e-3), ('lithium_niobate_x_cut_as_sliced', 0.3454, 1e-3))
+
 
 def _merged_poles(name):
     """(background permittivity, pole dicts, [(pole object, None), ...]) of a library entry as the model builder
@@ -46,7 +52,7 @@ def _merged_poles(name):
 
 
 def check_dispersive_materials(add):
-    """Every DISPERSIVE_FORMULAS entry: passive undamped poles, Im eps = 0, index and group index."""
+    """Every DISPERSIVE_FORMULAS entry: passive undamped poles, Im eps = 0, index and group index; then the variants."""
     from ..physics.em.dispersion import complex_permittivity
     from . import DISPERSIVE_FORMULAS
     merged = {name: _merged_poles(name) for name in DISPERSIVE_FORMULAS}
@@ -82,6 +88,47 @@ def check_dispersive_materials(add):
         value = index(name, wavelength) - wavelength * slope
         add(f'{name}_group_index', abs(value - expected) <= tolerance, value=value, expected=expected,
             tolerance=tolerance)
+    _check_variants(add)
+
+
+def _check_variants(add):
+    """The absorption the variants give a wave against their sources, all other data those of the parent; the families
+    of the lists; what variant and an nk_fit refuse."""
+    from ..physics.em.dispersion import complex_permittivity
+    from . import REGISTRY, base_entry, effective_material_data, library_order, variants_with
+    from ._base import variant
+    omega = 2.0 * math.pi * C0 / 1.55e-6
+    for name, expected, tolerance in _VARIANT_ABSORPTION:
+        properties = effective_material_data(name, {}, None)[0]
+        index = np.sqrt(complex(complex_permittivity(properties['eps_r'], properties['sigma_e'], [], omega)))
+        absorption = 2.0 * omega / C0 * abs(index.imag)   # of the power
+        add(f'{name}_absorption', abs(absorption / expected - 1.0) <= tolerance, value=absorption, expected=expected)
+        parent = effective_material_data(REGISTRY[name].variant_of, {}, None)[0]
+        changed = sorted(key for key in {*properties, *parent} if properties.get(key) != parent.get(key))
+        add(f'{name}_changes', set(changed) <= {'eps_r', 'sigma_e'}, value=changed)
+
+    order = library_order()
+    misplaced = [name for previous, name in zip(order, order[1:]) if REGISTRY[name].variant_of
+                 and base_entry(previous) != REGISTRY[name].variant_of]
+    add('variants_below_parent', sorted(order) == sorted(REGISTRY) and not misplaced, value=misplaced)
+    lossy = variants_with('silicon_nitride_dispersive', 'sigma_e')
+    add('variants_with_loss', lossy == ['silicon_nitride_annealed', 'silicon_nitride_partially_annealed'], value=lossy)
+
+    def refused(call, text):
+        try:
+            call()
+        except ValueError as exc:
+            return text in str(exc)
+        return False
+    silica, oxide = REGISTRY['silica'], REGISTRY['silica_thermal_oxide']
+    add('second_level_refused', refused(lambda: variant(oxide, 'silica_thermal_oxide_wet', 'x', '', ''), 'variant of'))
+    add('same_value_refused', refused(
+        lambda: variant(silica, 'silica_x', 'x', '', '', thermal={'k': silica.thermal['k']}), 'equal to that of'))
+    add('foreign_name_refused', refused(lambda: variant(silica, 'glass', 'x', '', ''), 'is named'))
+    add('table_without_loss_refused', refused(
+        lambda: variant(silica, 'silica_x', 'x', '', '', optical={'sigma_e': 1.0}), 'nk_table'))
+    add('nk_fit_names_parent', refused(
+        lambda: effective_material_data(oxide.name, {}, [{'model': 'nk_fit'}]), "use library 'silica' and set sigma_e"))
 
 
 # (crystal, model direction, Euler angles [deg], E [GPa]): literature E of silicon along <100>, <110>, <111>

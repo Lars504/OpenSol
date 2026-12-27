@@ -5,6 +5,7 @@ from ._base import Material
 
 ALUMINUM_1350 = Material(
     name='aluminum_1350',
+    variant_of='aluminum', variant='conductor grade, no optical data',
     electrical=dict(sigma_dc=3.58e7),
     thermal=dict(k=234.0, rho=2705.0, cp_=900.0, alpha=2.38e-5),
     mechanical=dict(youngs_modulus=6.9e10, poisson_ratio=0.33),

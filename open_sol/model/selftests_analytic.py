@@ -1074,7 +1074,7 @@ ANALYTIC_SELFTEST_CASES = (
         max_wall_time=10.0),
     SelfTestCase(
         name='library_dispersive_materials',
-        label='Library materials: dispersion of silicon, silica and silicon nitride',
+        label='Library materials: dispersion of silicon, silica and silicon nitride; variants with absorption',
         description='CPU checks of the entries silicon_dispersive, silica_dispersive and silicon_nitride_dispersive '
                     '(no model run): the permittivity of the merged library data and its poles (complex_permittivity, '
                     'as the frequency-domain solvers read it) against the published formula over 1.2-1.7 um (index to '
@@ -1084,7 +1084,9 @@ ANALYTIC_SELFTEST_CASES = (
                     'pole value >= 0; index and group index against independent numbers: silicon 3.5167 / 3.4757 / '
                     "3.4653 at 1.2 / 1.55 / 1.7 um (tabulated values of Li's formula at 293 K) and n_g 3.599, silica "
                     'n_d 1.4585 (glass catalogues), n 1.4440 and n_g 1.4626 at 1.55 um, nitride 1.9963 and 2.0396 '
-                    '(formula evaluated by hand). error = number of failed sub-checks, tolerance 0.',
+                    '(formula evaluated by hand). Variants (silicon_nitride_annealed and others): the absorption of a '
+                    'plane wave at 1.55 um against the number of the source in 1/m (1e-3), every other property that '
+                    'of the parent, list order, refusals. error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_materials_check('check_dispersive_materials'),
         max_wall_time=10.0),

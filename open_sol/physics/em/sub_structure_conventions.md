@@ -135,6 +135,8 @@ Capture rules: root file, core sub file "Step graphs". What each graph holds: he
   time_dependent runs have no such look.
 
 ### Losses and poles
+- A float32 step drops an absorption with sigma_e dt / (eps0 eps_r) below about 1e-7 (the weak losses of low-loss films
+  and glasses): `definition_common._faint_loss_issues` warns below 6e-7. q_accum takes sigma_e itself and stays right.
 - J.E accounting runs only while `engine.enable_q_accum` (`definition_common._q_accum_referenced`). Without
   em_heat_joule its window is the whole run.
 - `last_q_accum` is a host array that an asynchronous copy fills: read it only through `host_last_q_accum()`.

@@ -1,7 +1,8 @@
 """Library material SILICA: fused silica at 1.55 um (n = 1.444, lossless, non-dispersive) with thermal, elastic,
-photoelastic, DC and helium film data and its Malitson 1965 formula table."""
+photoelastic, DC and helium film data and its Malitson 1965 formula table; its variant SILICA_THERMAL_OXIDE."""
 from ..core.raman import SILICA_RAMAN_FRACTION, SILICA_RAMAN_TIMES
-from ._base import Material, NonlinearData, RamanData, StrengthData, ThirdOrderData
+from ._base import (Material, NonlinearData, RamanData, StrengthData, ThirdOrderData, absorption_conductivity,
+                    decibel_per_metre, variant)
 from .index_formulas import IndexFormula, sellmeier
 
 # I. H. Malitson, "Interspecimen comparison of the refractive index of fused silica", J. Opt. Soc. Am. 55, 1205
@@ -49,13 +50,15 @@ SILICA = Material(
     electrical=dict(eps_dc=3.9),
     film=dict(alpha_vdw=SILICA_ALPHA_VDW),
     description='Fused silica (SiO2 glass), n = 1.444 lossless (about 1.46 in the visible), the same at every '
-                'wavelength: silica_dispersive holds the dispersion (group index, spectra, other wavelengths). Its '
+                'wavelength: silica_dispersive holds the dispersion (group index, spectra, other wavelengths), '
+                'silica_thermal_oxide the absorption of a grown oxide. Its '
                 'table (the Malitson 1965 Sellmeier formula, 20 C, 0.21-3.71 um, k = 0) serves an nk_fit entry. '
                 'Elastic data of bulk fused silica (deposited oxide films are often softer, 60-70 GPa). '
                 'alpha_vdw: helium-4 film, Baker et al. 2016. Thermal data: room temperature, wrong near 1 K.',
     summary='Fused silica glass at 1550 nm: refractive index 1.444 at every wavelength, no loss, an electrical '
             'insulator.\n\n'
-            "For group index, spectra or other wavelengths use 'silica_dispersive'.",
+            "For group index, spectra or other wavelengths use 'silica_dispersive', for absorption "
+            "'silica_thermal_oxide'.",
     nk_table=SILICA_INDEX.nk_table(),
     nonlinear=SILICA_NONLINEAR,
     strength=StrengthData(
@@ -64,4 +67,24 @@ SILICA = Material(
         uncertainty='+- 57 MPa; thermal oxide and pristine glass surfaces are stronger, scratched bulk glass much '
                     'weaker, and moisture lowers the strength under a lasting load',
         reference='Sharpe et al. (2007), Society for Experimental Mechanics'),
+)
+
+# Absorption of wet thermal oxide [dB/m] at 1550 nm: L. Wu et al., arXiv:2303.17814 (2023), from resonator Q
+THERMAL_OXIDE_ABSORPTION = 3.2e-3
+
+SILICA_THERMAL_OXIDE = variant(
+    SILICA, 'silica_thermal_oxide', 'grown on silicon and annealed, absorbs 0.0032 dB/m',
+    description='Thermal oxide grown wet on silicon (8 um) and annealed 18 h at 1000 C in nitrogen: differs from '
+                'silica only by sigma_e, the absorption 3.2 dB/km (7.4e-4 1/m) at 1.55 um of Wu et al., '
+                'arXiv:2303.17814 (2023), 2.4 ppm (weight) of OH left. Another thermal measurement on such resonators '
+                'gives 6.5 dB/km (Gao et al., Nat. Commun. 13, 3323 (2022), Table I): the factor 2 between them is '
+                'laid to how the surface was cleaned. Water on the surface and OH left in deposited oxide absorb far '
+                'more. The absorption limit of Q is about 8e9. sigma_e gives the same absorption at every wavelength: '
+                'use it near 1.55 um (152 dB/km at the OH peak, 1385 nm). FDTD at single precision cannot hold so '
+                'small a loss (validation warns).',
+    summary='Silica grown on a silicon wafer by heating it in steam, then annealed: as Silica, with the extremely '
+            'small absorption measured at 1550 nm (3.2 decibel per kilometre).\n\n'
+            'Deposited oxide films and surfaces with adsorbed water absorb far more.',
+    optical=dict(sigma_e=absorption_conductivity(decibel_per_metre(THERMAL_OXIDE_ABSORPTION), SILICA.optical['eps_r'])),
+    nk_table=None,   # the formula table has k = 0
 )

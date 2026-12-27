@@ -11,7 +11,8 @@ from ...core.model_check import reported_elsewhere
 from ...core.sources import GaussianPulse, RickerWavelet
 from ...core.wavelengths import resolved_wavelengths, wavelength_range
 from ...model.definition_helpers import (dynamic_material_values, eigen_factorization, evaluates_to, merged_materials,
-                                         parkable_material_arrays, study_duration, validate_points_inside)
+                                         parkable_material_arrays, plain_number, resolved_stepper_precision,
+                                         study_duration, validate_points_inside)
 from ...model.definition_quantum import quantum_optical_physics
 from ...model.expressions import (FIELD_COORDINATE_NAMES, ExpressionError, evaluate_scalar,
                                   referenced_names)
@@ -1915,11 +1916,43 @@ def _monitor_band_issues(vctx, physics_spec, physics_type, sources):
     return issues
 
 
+# loss per time step sigma_e dt / (eps0 eps_r) below which single precision garbles it: the E update multiplies by 1 -
+# loss, and float32 numbers just below 1 are 6e-8 apart
+_SINGLE_PRECISION_LOSS = 10 * 2.0 ** -24
+
+
+def _faint_loss_issues(vctx, physics_spec, physics_type):
+    """Warning naming the materials whose constant sigma_e is too small for the float32 update of a time-stepping type
+    (_SINGLE_PRECISION_LOSS); [] at stepper precision 'double' or without a time step estimate."""
+    dt = getattr(vctx.mesh, 'dt', None)
+    if not dt or resolved_stepper_precision(vctx.solvers(physics_spec)) == 'double':
+        return []
+    faint = []
+    for material, properties, _ in merged_materials(vctx):
+        if properties is None or not material.selection:
+            continue
+        sigma_e = plain_number(properties.get('sigma_e'), vctx.parameters)
+        permittivity = plain_number(properties.get('eps_r'), vctx.parameters) or 1.0
+        if sigma_e and 0.0 < sigma_e * dt < _SINGLE_PRECISION_LOSS * EPS0 * abs(permittivity):
+            faint.append(f"'{material.name}' ({sigma_e:.3g} S/m)")
+    if not faint:
+        return []
+    role = physics_type.solver_roles.get('stepper')
+    double = ("set the precision of its stepper solver to 'double', " if role is not None
+              and 'double' in role.precisions else '')
+    return [Issue('warning', ('physics', physics_spec.name),
+                  f"the absorption sigma_e of {', '.join(faint)} is too small for time stepping in single precision: "
+                  f'one step of {dt:.2g} s takes away less than {_SINGLE_PRECISION_LOSS:.0e} of the field, which '
+                  'rounding changes by tens of per cent or drops: decay, Q and transmission miss this loss (absorbed '
+                  'power, taken from sigma_e and the field, does not); '
+                  f'{double}use a frequency-domain type, or set sigma_e to 0 where this loss does not matter')]
+
+
 def make_validate_physics(slot_arrays, time_domain=True, solved_wavelengths=None):
     """validate(vctx, physics_spec, settings_values) of an EM type: periodic pairing, every == 1 (time_domain),
     materials, slot writers, resolution (FDTD: at the shortest_wavelength hook, the auto mesh's; FDFD: at every
     wavelength of the solved_wavelengths hook, same signature, -> list | None), wavelength unit slips, duration vs
-    pulse and monitor wavelengths vs source band (time_domain)."""
+    pulse, monitor wavelengths vs source band and an absorption float32 stepping loses (time_domain)."""
     def validate_physics(vctx, physics_spec, settings_values):
         path = ('physics', physics_spec.name)
         issues = _boundary_issues(settings_values, path)
@@ -1952,6 +1985,7 @@ def make_validate_physics(slot_arrays, time_domain=True, solved_wavelengths=None
             if duration is not None:
                 issues.append(duration)
             issues.extend(_monitor_band_issues(vctx, physics_spec, physics_type, sources))
+            issues.extend(_faint_loss_issues(vctx, physics_spec, physics_type))
         elif isinstance(shortest, (int, float)) and shortest > 0:
             checked = [(path, wavelength_label, shortest)]
             longest = max(wavelengths)

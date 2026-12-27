@@ -1,6 +1,8 @@
 """Library materials LITHIUM_NIOBATE_Z_CUT / _X_CUT: uniaxial lithium niobate films at 1.55 um (n_o / n_e along the
-optic axis), thermal, elastic and DC data, clamped Pockels coefficients (z cut: for a field along z, 3D models)."""
-from ._base import Material, NonlinearData, SecondOrderData
+optic axis), thermal, elastic and DC data, clamped Pockels coefficients (z cut: for a field along z, 3D models);
+_X_CUT_ANNEALED and _X_CUT_AS_SLICED: the x cut with absorption."""
+from ._base import (Material, NonlinearData, SecondOrderData, absorption_conductivity, decibel_per_metre,
+                    variant)
 
 
 def _nonlinear(optic_axis):
@@ -62,7 +64,8 @@ LITHIUM_NIOBATE_X_CUT = Material(
     electrical=dict(eps_dc=43.0, eps_dc_xx=28.0, r=8.6e-12, r_xx=30.8e-12),
     description='X-cut lithium niobate film at 1.55 um and room temperature in top view, optic axis (crystal z) along '
                 'model x: eps_xx = n_e^2 is seen by E_x (em_fdtd_hz, em_fdfd_hz, em_modes), eps_r = n_o^2 by E_y '
-                'and E_z. Lossless and non-dispersive. dndT_xx is dn_e/dT, dndT_yy = dndT_zz dn_o/dT '
+                'and E_z. Lossless (lithium_niobate_x_cut_annealed and _as_sliced hold measured absorption) and '
+                'non-dispersive. dndT_xx is dn_e/dT, dndT_yy = dndT_zz dn_o/dT '
                 '(approximate); k and alpha are a-axis values, alpha_xx the c-axis expansion along x, both the free '
                 'crystal (a film bonded to Si follows the substrate: set alpha and alpha_xx; an alpha override alone '
                 'keeps the library alpha_xx). eps_dc_xx = eps_c and eps_dc = eps_a are clamped values (eps^S, as for RF / '
@@ -77,4 +80,34 @@ LITHIUM_NIOBATE_X_CUT = Material(
             'Carries the electro-optic (Pockels) coefficients for a field applied along x, as between electrodes on '
             'either side of a waveguide running along y.',
     nonlinear=_nonlinear('x'),
+)
+
+# Absorption of 600 nm x-cut ion-sliced films [dB/m] near 1550 nm: A. Shams-Ansari et al., APL Photonics 7 (2022),
+# arXiv:2203.17133, photothermal measurement (no scattering)
+_ABSORPTION_SOURCE = ('of Shams-Ansari et al., APL Photonics 7 (2022), arXiv:2203.17133, measured by heating in '
+                      'waveguide rings (no scattering; what the cladding absorbs is in it). ')
+_ABSORPTION_RANGE = (' sigma_e is the same along every axis (from n_o; 3 % more loss for n_e) and gives the same '
+                     'absorption at every wavelength: use it near 1.55 um.')
+
+LITHIUM_NIOBATE_X_CUT_ANNEALED = variant(
+    LITHIUM_NIOBATE_X_CUT, 'lithium_niobate_x_cut_annealed', 'annealed in oxygen, absorbs 0.2 dB/m',
+    description='X-cut lithium niobate film (ion-sliced) annealed 2 h at 520 C in oxygen: differs from '
+                'lithium_niobate_x_cut only by sigma_e, the absorption of about 0.2 dB/m (0.046 1/m) at 1.55 um '
+                f'{_ABSORPTION_SOURCE}The authors put bulk congruent crystal at about the same value. One film, no '
+                f'uncertainty stated.{_ABSORPTION_RANGE} FDTD at single precision cannot hold so '
+                'small a loss (validation warns).',
+    summary='X-cut lithium niobate film after an anneal in oxygen, which heals the damage of the film transfer: as '
+            'Lithium niobate x cut, with its absorption at 1550 nm (0.2 decibel per metre).',
+    optical=dict(sigma_e=absorption_conductivity(decibel_per_metre(0.2), LITHIUM_NIOBATE_X_CUT.optical['eps_r'])),
+)
+
+LITHIUM_NIOBATE_X_CUT_AS_SLICED = variant(
+    LITHIUM_NIOBATE_X_CUT, 'lithium_niobate_x_cut_as_sliced', 'bonded film, not annealed, absorbs 1.5 dB/m',
+    description='X-cut lithium niobate film as delivered on its wafer (ion-sliced), without an anneal after the '
+                'etch: differs from lithium_niobate_x_cut only by sigma_e, the absorption of about 1.5 dB/m (0.35 1/m) '
+                f'at 1.55 um {_ABSORPTION_SOURCE}An oxygen anneal brings it down to '
+                f'lithium_niobate_x_cut_annealed.{_ABSORPTION_RANGE}',
+    summary='X-cut lithium niobate film as bought, still with the damage of the film transfer: as Lithium niobate x '
+            'cut, with its absorption at 1550 nm (1.5 decibel per metre). An anneal in oxygen lowers it sevenfold.',
+    optical=dict(sigma_e=absorption_conductivity(decibel_per_metre(1.5), LITHIUM_NIOBATE_X_CUT.optical['eps_r'])),
 )

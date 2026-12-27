@@ -229,9 +229,16 @@ CRYSTAL_ITEM_TIPS = {name: f'Crystal class {data.crystal_class}. Data: {data.ref
 CRYSTAL_PLANE_ENTRIES = tuple((plane, CRYSTAL_PLANE_LABELS.get(plane, plane)) for plane in PLANES)
 
 
+def library_label(name) -> str:
+    """Text of a library entry in lists (the drop-downs, the tree's menu): a variant stands indented below its parent
+    with what differs (no-break spaces: HTML drops the others)."""
+    difference = material_library.REGISTRY[name].variant
+    return f'\u00a0\u00a0\u00a0\u00a0{name}: {difference}' if difference else name
+
+
 def library_entries() -> list:
-    """(value, label) of the Library drop-down ((none) first, then the library in name order)."""
-    return [(None, '(none)')] + [(key, key) for key in sorted(material_library.REGISTRY)]
+    """(value, label) of the Library drop-down: (none), then materials.library_order (a parent before its variants)."""
+    return [(None, '(none)')] + [(name, library_label(name)) for name in material_library.library_order()]
 
 
 def library_tips() -> dict:

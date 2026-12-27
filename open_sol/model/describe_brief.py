@@ -143,7 +143,8 @@ def _geometry_blocks(section):
 
 def _materials_blocks(section):
     return [['## Materials'], [section['about']],
-            [_clipped(f"- `{item['name']}`: {first_sentence(item['description'])}")
+            [_clipped(f"  - `{item['name']}`: {item['variant']}" if item['variant_of'] else
+                      f"- `{item['name']}`: {first_sentence(item['description'])}")
              for item in section['library'].values()], _notes('materials', section)]
 
 

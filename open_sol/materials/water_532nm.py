@@ -6,6 +6,7 @@ from .water import WATER
 
 WATER_532NM = Material(
     name='water_532nm',
+    variant_of='water', variant='optical data for green light',
     # n = 1.3350 at 532 nm, 20 C; the absorption (~4.5e-4 /cm) is left out: lossless
     optical=dict(eps_r=1.78223, sigma_e=0.0),
     # library water's (a copy, so the two entries cannot drift; alpha = 0: a liquid region follows its container)

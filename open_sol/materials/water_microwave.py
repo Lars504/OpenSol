@@ -6,6 +6,7 @@ from .water import WATER
 
 WATER_MICROWAVE = Material(
     name='water_microwave',
+    variant_of='water', variant='dielectric relaxation up to microwaves, no optical data',
     # eps_dc = the static eps_s; eps_inf = eps_dc - relaxation_delta_eps (single Debye: relaxation_alpha / _beta unset)
     electrical=dict(sigma_dc=5.5e-6, eps_dc=80.2, relaxation_delta_eps=74.6, relaxation_tau=9.4e-12),
     # the plain entry's 20 C values (no dndT: this entry has no optical data)

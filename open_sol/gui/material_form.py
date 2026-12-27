@@ -33,6 +33,12 @@ def _set_property_placeholder(editor, param, placeholder):
     editor.setPlaceholderText(property_placeholder(param, placeholder))
 
 
+def _widen_list(combo):
+    """Let the open list of a combo be as wide as its longest text (a variant's line), however narrow the box is."""
+    view = combo.view()
+    view.setMinimumWidth(view.sizeHintForColumn(0) + 24)   # with room for the scroll bar
+
+
 class MaterialFormMixin:
     """SettingsPanel part of the Materials root and the material forms (uses the panel's _document, _commit,
     _document_op, _schedule, _refreshers, _context, _expression_edit, _add_name_row and _expanded_material_groups)."""
@@ -42,13 +48,15 @@ class MaterialFormMixin:
         blank_button = QtWidgets.QPushButton('Add blank material')
         _on_click(blank_button, partial(self._add_material, None))
         library_combo = QtWidgets.QComboBox()
-        for index, (key, library_material) in enumerate(sorted(material_library.REGISTRY.items())):   # as the tree
-            library_combo.addItem(key)
-            if library_material.summary:
-                library_combo.setItemData(index, rich_tooltip(library_material.summary),
-                                          QtCore.Qt.ItemDataRole.ToolTipRole)
+        tips = library_tips()
+        for index, (name, label) in enumerate(library_entries()[1:]):   # as the tree
+            library_combo.addItem(label, name)
+            if tips[name]:
+                library_combo.setItemData(index, rich_tooltip(tips[name]), QtCore.Qt.ItemDataRole.ToolTipRole)
+        library_combo.setSizeAdjustPolicy(QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        _widen_list(library_combo)
         library_button = QtWidgets.QPushButton('Add from library')
-        _on_click(library_button, lambda: self._add_material(library_combo.currentText()))
+        _on_click(library_button, lambda: self._add_material(library_combo.currentData()))
         layout.addLayout(_button_row(blank_button, library_combo, library_button))
 
     def _build_material(self, path, layout):
@@ -58,6 +66,7 @@ class MaterialFormMixin:
         form = _form_layout(layout)
         self._add_name_row(form, path)
         library_combo = ValueComboBox(library_entries(), material.library, LIBRARY_TIP, item_tips=library_tips())
+        _widen_list(library_combo)
         library_combo.value_committed.connect(_slot(self._set_material_library, name))
         form.addRow('Library', library_combo)
         picker = SelectionPicker(spec, 'domain', material.selection, _slot(self._set_material_selection, name))

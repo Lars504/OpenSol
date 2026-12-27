@@ -1,8 +1,8 @@
 # open_sol/materials — conventions & gotchas
 
 Read the first two sections always, then the section of your kind of data (`grep '^#'`). Root rules:
-`structure_conventions.md`. The library is data: one file per entry, `REGISTRY` in `__init__`, the record types and the
-rules they enforce in `_base`.
+`structure_conventions.md`. The library is data: one file per entry (its variants with it), `REGISTRY` in
+`__init__`, the record types and the rules they enforce in `_base`.
 
 ## Every entry
 - `description` holds provenance, validity range and caveats, never values that stand in the dicts or poles, so that a
@@ -20,6 +20,21 @@ rules they enforce in `_base`.
   property. Exceptions with properties of their own: the laws of drift_diffusion and the Curie data of magnets.
 - Room-temperature k and cp are wrong by orders of magnitude near 1 K. Low-temperature laws are functions with a range
   in `cryogenic_solids.py`, never in the plain entries.
+
+## Variants (sub-materials: another process, product, doping, wavelength range)
+- A variant is an entry with a plain name of its own, `<parent>_<what it is>`: library names become material names,
+  which are identifiers, so no `/`. `variant_of` names the parent, `variant` holds the few words that lists show after
+  the name. One level only, checked at import. Name it by what it is (`_annealed`), never by `_lossy`.
+- To add one: `variant(PARENT, name, difference, description, summary, optical=dict(...))` below the parent in its file,
+  then `REGISTRY` and `__all__`. Give only what differs, the rest comes from the parent at import. The description says
+  what differs, at which condition, from which source, with uncertainty and validity. An entry whose data are its own
+  (`water_532nm`, the dispersive ones) sets the two fields by hand.
+- Absorption is `sigma_e`, computed at import from the number of the source (`absorption_conductivity` with
+  `decibel_per_metre` or `extinction_absorption`), and never replaces the lossless plain entry. Measured on a device:
+  say what surfaces, cladding or scattering add, or leave it out. Add its alpha to `_VARIANT_ABSORPTION` in `selftests`.
+- With absorption `nk_table=None`: an nk_fit drops the optical dict. The refusal then names the parent and sigma_e.
+- Code that compares a library name with a fixed string ('air', 'helium_4') asks `base_entry(name)`, so that a variant
+  counts as its parent. Lists use `library_order()`. `variants_with(name, property)` finds the relatives that set one.
 
 ## How the data reach a model (`effective_material_data`)
 - One merged dict holds the data for every physics, precedence library < crystal < properties of the user. The builder
