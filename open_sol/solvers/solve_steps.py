@@ -388,6 +388,36 @@ def banded_solve_steps(role, *, unknowns, solution, factor=(), solve=(), factori
     return factorise, solved
 
 
+def dense_lu_solve_steps(role, values, *, unknowns, solution, factor=(), solve=(), factorised='once', until='',
+                         keys=('factorise', 'solve')) -> tuple:
+    """(factorise, solve) MethodSteps of the dense LU (solvers.dense_lu, boundary elements) by the solver job `role`
+    with its resolved values on `unknowns` unknowns; the other arguments as direct_solve_steps."""
+    from ..core.solve_method import MethodStep
+    from .dense_lu import FACTORISATIONS_ITEM, SOLVES_ITEM
+    mixed = values.get('precision', 'double') == 'mixed'
+    factor_teaching, solve_teaching = _factor_teaching('LU')
+    factor_teaching['symbols'] = ((r'\mathbf{A}', 'the full matrix: every pair of unknowns has an entry'),
+                                  ) + _FACTOR_SYMBOLS['LU']
+    factorise = MethodStep(
+        keys[0], f"Factorise the matrix {factorised} (dense LU{', single precision' if mixed else ''})",
+        f'The matrix of {int(unknowns):,} x {int(unknowns):,} complex numbers is split into two triangular factors, '
+        + ('kept in single precision beside the matrix.' if mixed else 'which take its place in memory.'),
+        role=role, terms=('lu',) + (('mixed_precision',) if mixed else ()), creates=_held(factor, until),
+        work=(FACTORISATIONS_ITEM,), **factor_teaching)
+    if mixed:   # GMRES on the residual, preconditioned by the single-precision factor
+        solve_teaching = {
+            'equation': (r'\mathbf{x} \leftarrow \mathbf{x} + \tilde{\mathbf{A}}^{-1}'
+                         r'(\mathbf{b} - \mathbf{A}\mathbf{x})'),
+            'symbols': _SOLVE_SYMBOLS[:2] + ((r'\tilde{\mathbf{A}}^{-1}', 'a solve with the single-precision factors'),
+                                             (r'\mathbf{b} - \mathbf{A}\mathbf{x}',
+                                              'the remaining error, computed in double precision'))}
+    solved = MethodStep(
+        keys[1], 'Solve with the factors' + (' and correct the result' if mixed else ''),
+        str(solution) + (' It is corrected with the double-precision matrix in a few rounds (GMRES).' if mixed else ''),
+        role=role, creates=_held(solve, until), work=(SOLVES_ITEM,), **solve_teaching)
+    return factorise, solved
+
+
 def line_block_solve_steps(role, *, shifts, unknowns, lines, line_cells, solution, operator=(), chunk=(), prefix='',
                            what='frequencies', until='', keys=('lines', 'shifts')) -> tuple:
     """(lines, shifts) MethodSteps of a line_block solve_shifted batch (solvers.line_block) by the solver job `role`:

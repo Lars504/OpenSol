@@ -3,12 +3,12 @@ small synthetic 2D grid operators, each backend against a scipy reference, the c
 SuperLU and the cuDSS sparse_direct back ends against scipy. No model run; the gpu half is skipped without a usable GPU.
 The block_eigen LOBPCG on 3D grid pencils against their exact / dense eigenvalues, on both backends. Also the CPU checks of the solver_defaults.precision resolution (S9) with the Automatic diffusion multigrid (mesh M0) and
 of eigsh_shifted with its shift on an eigenvalue. The MUMPS / PARDISO host direct back ends and eigen factorizations
-against scipy (skipped without their wrappers)."""
+against scipy (skipped without their wrappers); the dense LU (double, mixed and its fallbacks) against numpy."""
 import numpy as np
 
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
-from ..model.schema import (EIGENFREQUENCY_STUDY, MODE_ANALYSIS_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
-                            SelfTestCase)
+from ..model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, MODE_ANALYSIS_STUDY, STATIONARY_STUDY,
+                            TIME_DEPENDENT_STUDY, SelfTestCase)
 from ..model.selftest_helpers import SubChecks, max_relative_error, norm_relative_error, skip_without_cudss
 
 _GRID = (30, 20)                  # nx, ny of the synthetic operators (i * ny + j unknown order)
@@ -1313,6 +1313,10 @@ _PRECISION_CASES = (
      ('explicit_kernels', 'double', False)),
     ('fdtd_half_storage_refused_by_role', 'em_fdtd_ez', 'stepper', TIME_DEPENDENT_STUDY, 'half_storage', None, 'gpu',
      ('explicit_kernels', 'single', True)),
+    ('bem_3d_auto', 'pressure_acoustics_bem_3d', 'linear', FREQUENCY_RESPONSE_STUDY, 'auto', None, 'gpu',
+     ('dense_lu', 'double', False)),
+    ('bem_3d_mixed', 'pressure_acoustics_bem_3d', 'linear', FREQUENCY_RESPONSE_STUDY, 'mixed', None, 'gpu',
+     ('dense_lu', 'mixed', False)),
 )
 # the 'eigen' role in an eigenfrequency study: solid_mechanics_3d (3D tensor model) offers the opt-in block_eigen
 # (precisions double / mixed, its mixed default with the multigrid preconditioner), Automatic stays arpack_shift_invert
@@ -2616,6 +2620,70 @@ def _check_block_eigen(results_by_name):
     return checks.result(**details)
 
 
+_DENSE_UNKNOWNS = 150
+_DENSE_SMALLEST = 1e-9            # smallest singular value of the nearly singular matrix (others 1): kappa eps32 = 60
+_DENSE_OVERFLOW = 1e45            # matrix scale beyond complex64: the mixed route must fall back
+
+
+def _check_dense_lu(_):
+    """dense_lu (cpu, and gpu when usable): mixed against double on a well-conditioned matrix, the backward error on a
+    nearly singular one, the double fallback and the no-room route with their warnings and counters, refusals."""
+    import warnings
+
+    from ..core.backend import to_host
+    from .cudss_factor import BACKWARD_ERROR_TOLERANCE
+    from .dense_lu import DenseLUSolver
+    checks = SubChecks()
+    rng = np.random.default_rng(_SEED)
+    n = _DENSE_UNKNOWNS
+
+    def gaussian(*shape):
+        return rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
+    left, right = (np.linalg.qr(gaussian(n, n))[0] for _ in range(2))
+    values = np.ones(n)
+    values[-1] = _DENSE_SMALLEST
+    regular = 2.0 * np.eye(n) + gaussian(n, n) / (4.0 * np.sqrt(n))
+    matrices = {'regular': regular, 'nearly_singular': (left * values) @ right, 'overflow': _DENSE_OVERFLOW * regular}
+    rhs = gaussian(n)
+    reference = np.linalg.solve(regular, rhs)
+
+    def solved(backend, precision, matrix, fits=True):
+        """(host solution, counters, RuntimeWarnings of dense_lu) of one solve on a backend copy."""
+        solver = DenseLUSolver(precision, backend=backend, label=lambda: 'selftest')
+        if not fits:
+            solver._single_fits = lambda _: False
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            solution = solver.solve(_device(backend, matrix.copy()), _device(backend, rhs))
+        messages = [entry for entry in caught if 'double precision' in str(entry.message)]
+        return np.asarray(to_host(solution)), solver.work_counters(), len(messages)
+    for backend in _backends():
+        double, _, _ = solved(backend, 'double', regular)
+        checks.add_error(f'{backend}_double', max_relative_error(double, reference), 1e-12)
+        mixed, counters, warned = solved(backend, 'mixed', regular)
+        checks.add_error(f'{backend}_mixed', max_relative_error(mixed, reference), 1e-11)
+        checks.add(f'{backend}_mixed_counters', counters['double_fallbacks'] == 0 and counters['factorizations'] == 1
+                   and counters['refinement_iterations'] >= 1 and not warned, counters)
+        near, counters, warned = solved(backend, 'mixed', matrices['nearly_singular'])
+        matrix = matrices['nearly_singular']
+        backward = np.linalg.norm(rhs - matrix @ near) / (np.linalg.norm(near) + np.linalg.norm(rhs))   # ||A||_2 = 1
+        checks.add_error(f'{backend}_nearly_singular_backward_error', backward, 10.0 * BACKWARD_ERROR_TOLERANCE)
+        checks.add(f'{backend}_nearly_singular_mixed', counters['double_fallbacks'] == 0 and not warned, counters)
+        scaled, counters, warned = solved(backend, 'mixed', matrices['overflow'])
+        checks.add_error(f'{backend}_fallback', max_relative_error(_DENSE_OVERFLOW * scaled, reference), 1e-12)
+        checks.add(f'{backend}_fallback_counted', counters['double_fallbacks'] == 1 and warned == 1, counters)
+        roomless, counters, warned = solved(backend, 'mixed', regular, fits=False)
+        checks.add_error(f'{backend}_no_room', max_relative_error(roomless, reference), 1e-12)
+        checks.add(f'{backend}_no_room_counted', counters['no_room_double_solves'] == 1
+                   and counters['factorizations'] == 1 and warned == 1, counters)
+        checks.add_raises(f'{backend}_real_matrix_refused',
+                          lambda backend=backend: solved(backend, 'double', regular.real), TypeError)
+        checks.add_raises(f'{backend}_singular_refused',
+                          lambda backend=backend: solved(backend, 'double', np.zeros((n, n), dtype=np.complex128)),
+                          RuntimeError)
+    return checks.result(unknowns=n, backends=list(_backends()))
+
+
 SOLVER_SELFTEST_CASES = (
     SelfTestCase(
         name='solver_pcg_cpu_gpu',
@@ -2795,7 +2863,8 @@ SOLVER_SELFTEST_CASES = (
                     'solver_defaults.precision double wins over the gpu Automatic mixed; solid_mechanics stationary on '
                     'either backend: the sparse_direct study default, single / mixed ignored, rows in an eigenfrequency study '
                     'keep pcg, a pcg node without a precision still takes mixed); '
-                    'em_fdtd_ez stepper double and half_storage (its role refuses half_storage)): resolved solver type, '
+                    'em_fdtd_ez stepper double and half_storage (its role refuses half_storage); '
+                    'pressure_acoustics_bem_3d linear auto and mixed (dense_lu)): resolved solver type, '
                     'precision and whether the default is reported ignored; node settings are never written; '
                     'with_default_precision directly (fills without a role, a role refusing mixed (a pcg role of the '
                     'default precisions) and an explicit precision leave the settings). Also the Automatic linear solver multigrid resolution of the diffusion types '
@@ -2935,4 +3004,15 @@ SOLVER_SELFTEST_CASES = (
                     f'{_SCALE_TOLERANCE:g} (a wrong slot differs by >= 1 / 6e5). Details: ms per call of both. '
                     'Without numba nothing is compared.',
         specs=lambda: {}, check=_check_pattern_merge_numba, max_wall_time=120.0, backends=('cpu',)),
+    SelfTestCase(
+        name='solver_dense_lu',
+        label='Dense direct solver: mixed precision against double',
+        description=f'dense_lu.DenseLUSolver on random complex {_DENSE_UNKNOWNS} x {_DENSE_UNKNOWNS} systems, on the '
+                    'cpu and, when usable, the gpu, against numpy.linalg.solve: double within 1e-12 and mixed '
+                    '(complex64 LU, GMRES on the complex128 residual) within 1e-11 of a well-conditioned system; one '
+                    f'singular value {_DENSE_SMALLEST:g} (plain refinement would diverge): mixed converges without a '
+                    'fallback, backward error below 1e-11; entries beyond complex64 and a factor without room: the '
+                    'double route with one RuntimeWarning and its counter; a real or a zero matrix is refused. error = '
+                    'number of failed sub-checks, tolerance 0.',
+        specs=lambda: {}, check=_check_dense_lu, max_wall_time=120.0),
 )

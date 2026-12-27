@@ -1,8 +1,8 @@
 """3D exterior Helmholtz boundary elements (pressure_acoustics_bem_3d): flat triangular panels with constant pressure p
 and flux q = dp/dn, centroid collocation, the Burton-Miller combination of the conventional and the hypersingular
 boundary integral equations with analytic Laplace parts for the singular and near-singular integrals, the field at
-points and the far-field amplitude; array-module generic (numpy or cupy; the dense LU by scipy.linalg or
-cupyx.scipy.linalg, overwriting the one assembled matrix)."""
+points and the far-field amplitude; array-module generic (numpy or cupy; the one assembled dense matrix solved by
+solvers.dense_lu)."""
 # Convention exp(+j omega t): G(r) = exp(-j k r) / (4 pi r), (lap + k^2) G = -delta. n is the unit normal out of the
 # bodies (into the fluid), R = x - y, r = |R|, E = exp(-j k r). For x in the fluid p(x) = p_inc(x) + int (p dG/dn_y -
 # G q) ds_y; at a smooth boundary point (panel centroids) the 2D bem2d equations hold unchanged:
@@ -423,6 +423,18 @@ def pair_sums(xp, k, x, normal_x, geometry, rule, alpha, double_sign, *, pairs=N
     return double_part, single_part
 
 
+def _near_parts(xp, k, x, normal_x, geometry, rules, alpha, double_sign, row, column) -> tuple:
+    """(double_sign D - alpha H, S + alpha K') complex (pairs,) of the near (target, panel) pairs row, column (int64,
+    C-contiguous): the analytic Laplace parts plus the remainders on the composite rule."""
+    field = complex(alpha) == 0.0
+    laplace = _laplace_parts(xp, x[row], None if field else normal_x[row], geometry.corners[column],
+                             geometry.normal[column], field=field)
+    double_rest, single_rest = pair_sums(xp, k, x, normal_x, geometry, rules[2:4], alpha, double_sign,
+                                         pairs=(row, column))
+    return (double_rest + (double_sign * laplace[1] if field else double_sign * laplace[1] - alpha * laplace[3]),
+            single_rest + (laplace[0] if field else laplace[0] + alpha * laplace[2]))
+
+
 def influence_rows(xp, k, x, normal_x, geometry, rules, alpha, double_sign, *, first_panel=None) -> tuple:
     """(double_sign D - alpha H, S + alpha K') complex (m, n) of C-contiguous targets x (m, 3) with normals normal_x
     (None with alpha 0): far rule, near pairs by analytic Laplace parts + composite remainders. first_panel: the targets
@@ -434,33 +446,16 @@ def influence_rows(xp, k, x, normal_x, geometry, rules, alpha, double_sign, *, f
         near[local, local + first_panel] = False
     row, column = (xp.ascontiguousarray(index) for index in xp.nonzero(near))   # numpy returns strided views
     if row.size:
-        field = complex(alpha) == 0.0
-        laplace = _laplace_parts(xp, x[row], None if field else normal_x[row], geometry.corners[column],
-                                 geometry.normal[column], field=field)
-        double_rest, single_rest = pair_sums(xp, k, x, normal_x, geometry, rules[2:4], alpha, double_sign,
-                                             pairs=(row, column))
         flat = row * near.shape[1] + column
-        double_part[flat] = double_rest + (double_sign * laplace[1] if field
-                                           else double_sign * laplace[1] - alpha * laplace[3])
-        single_part[flat] = single_rest + (laplace[0] if field else laplace[0] + alpha * laplace[2])
+        double_part[flat], single_part[flat] = _near_parts(xp, k, x, normal_x, geometry, rules, alpha, double_sign, row,
+                                                           column)
     return double_part.reshape(near.shape), single_part.reshape(near.shape)
 
 
-def dense_solve(xp, matrix, rhs):
-    """Solution of matrix x = rhs (C-ordered square) by LU, overwriting matrix (scipy.linalg / cupyx.scipy.linalg):
-    the factor of matrix.T (a Fortran-ordered view, so LAPACK needs no copy) solved with trans=1."""
-    if xp is np:
-        from scipy.linalg import lu_factor, lu_solve
-    else:
-        from cupyx.scipy.linalg import lu_factor, lu_solve
-    factor = lu_factor(matrix.T, overwrite_a=True, check_finite=False)
-    return lu_solve(factor, rhs, trans=1, overwrite_b=False, check_finite=False)
-
-
-def solve_boundary(xp, panels, k, omega, density, incident, incident_flux, alpha):
-    """(p, q) complex (n,) on xp at the panel centroids: the Burton-Miller system (A_p diag a + A_q diag c) u = p_inc +
-    alpha q_inc - A_p b - A_q d (bem2d.boundary_coefficients), A_p = 1/2 I - D - alpha H, A_q = S + alpha (1/2 I + K'),
-    assembled per row chunk straight into the one dense matrix and solved by dense_solve."""
+def boundary_system(xp, panels, k, omega, density, incident, incident_flux, alpha) -> tuple:
+    """(matrix (n, n), rhs (n,), (a, b, c, d)) complex128 on xp at the panel centroids: the Burton-Miller system
+    (A_p diag a + A_q diag c) u = p_inc + alpha q_inc - A_p b - A_q d (bem2d.boundary_coefficients), A_p = 1/2 I - D -
+    alpha H, A_q = S + alpha (1/2 I + K'), assembled per row chunk straight into the one C-contiguous dense matrix."""
     n = panels.count
     rules = _rules(xp)
     geometry = panel_arrays(xp, panels)
@@ -479,8 +474,12 @@ def solve_boundary(xp, panels, k, omega, density, incident, incident_flux, alpha
         rhs[low:high] -= block_p @ b + block_q @ d
         matrix[low:high] = block_p * a[None, :] + block_q * c[None, :]
         del block_p, block_q
-    unknown = dense_solve(xp, matrix, rhs)
-    del matrix
+    return matrix, rhs, (a, b, c, d)
+
+
+def boundary_solution(coefficients, unknown) -> tuple:
+    """(p, q) (n,) at the panel centroids from the solution of boundary_system."""
+    a, b, c, d = coefficients
     return a * unknown + b, c * unknown + d
 
 

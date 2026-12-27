@@ -751,7 +751,7 @@ templates, describe. Current state, no changelog.
   numerics: a title in their words, one or two short sentences on what happens to the model with its numbers
   (unknowns, matrix, candidates), no theory. Method names (Krylov-Schur, LDL^T, ...) go in the title's brackets and
   are explained once, in a sentence or two, in `solve_method.TERMS` (the step lists the keys). The steps of a solver job are worded once, in
-  `solvers.solve_steps` (direct, pcg, banded, line-block, shift-invert, nedelec_krylov, frequency sweeps): an
+  `solvers.solve_steps` (direct, pcg, banded, dense LU, line-block, shift-invert, nedelec_krylov, frequency sweeps): an
   estimator puts them between its own steps and never rewrites them. A run-time item the recipe prices only in
   some runs (plans, transfers) goes in `MethodStep.also_work` (no note when absent). An estimate combined from
   parts takes its method by `MemoryEstimate.with_methods`. Memory a feature books is no step's (a physics method
@@ -761,7 +761,7 @@ templates, describe. Current state, no changelog.
   generic "may already assemble here" line): optimization studies of heat / potential, em_fdtd_bor, em_fdfd_bor
   eigenfrequency and the FEM BOR resonance search, line_block FDFD / BOR solves, magnetic_fields_transient (2D),
   electric_currents_ac, heat_fluid, the PDE types (coefficient / general / weak form), moving_mesh,
-  pressure_acoustics_transient / _bem / _bem_3d, thermoviscous_acoustics, ray_acoustics(_3d), shell, plate, beam,
+  pressure_acoustics_transient / _bem, thermoviscous_acoustics, ray_acoustics(_3d), shell, plate, beam,
   frame, nonlinear_solid(_3d), the couplings. A wrapper that adds study-specific items to a base estimate
   (`combine`) keeps the base's method: replace it (`with_methods`) when the study runs another solve.
 - Solve flow teaching (what the browser's reading path shows per step): `MethodStep` / `SolveMethod` / `Term` carry
