@@ -33,6 +33,7 @@ reactions)."""
 # narrow stick band, eps_T x band = mu pbar, to slip the other way; |R| alone falls on one of the two steps). A
 # pressure that follows the surface (pressure_load.py, run as a contact) has no potential where the rim of its surface
 # is free: the search then only bounds R . du along the step.
+# beta_K K0 is a damping of the undeformed shape: it brakes bodies that turn far, measured by turning_loss.py.
 # Reactions: the end-of-step residual at the held dofs (inertia and damping included).
 # Contacts follow the protocol of contact.py: rounds of Newton solves (Uzawa updates, frozen friction bounds) run while
 # any contact needs_rounds; every increment starts by refresh_candidates at its predicted displacement (a changed
@@ -96,6 +97,7 @@ from .safety import (SAFETY_FIELDS, UTILISATION, checked_fields, element_utilisa
 from .stress_measures import (PRINCIPAL_DIRECTIONS, STRESS_COMPONENTS_2D, STRESS_MEASURES_2D, measure_field,
                               measure_field_infos, plane_measure)
 from .system_fem import ElasticFEMSystem
+from .turning_loss import REPORTED_SHARE, TurningLoss
 
 DISCRETIZATIONS = {'quadratic': 2, 'linear': 1}
 GEOMETRIES = ('planar', 'axisymmetric')
@@ -631,6 +633,7 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Final
                                  'element')
             self._density = np.where(solid, rho, 0.0)   # kept: a contact pattern rebuild recomputes mass and damping
             self._dynamic_matrices()
+        self._turning_loss = self._new_turning_loss()
         self._internal0 = self._contact0 = self._external0 = None
         self._dirty = False
 
@@ -682,6 +685,7 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Final
         self._swelling.reset()
         self._last_step = None
         self._outputs = None
+        self._turning_loss = None   # dynamics with rayleigh_beta > 0: _new_turning_loss
 
     def _contact_groups(self) -> list:
         """Extra pattern groups of every contact, in contact order (_newton adds their blocks in the same order)."""
@@ -711,6 +715,30 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Final
         damping_data = self._add_spring_damping(mass_data, damping_data)
         self._mass = (mass_data, assembler.pattern.full(mass_data))
         self._damping = None if damping_data is None else (damping_data, assembler.pattern.full(damping_data))
+
+    def _new_turning_loss(self):
+        """TurningLoss of dynamics with rayleigh_beta > 0 over the points of hyperelastic laws, None without either."""
+        if self._density is None or not self.rayleigh[1] > 0.0:
+            return None
+        groups = [group for group in self._points.groups if group.law.finite]
+        if not groups:
+            return None
+        rows = None if groups[0].rows is None else np.concatenate([group.rows for group in groups])
+        return TurningLoss(self.rayleigh[1], rows, self._reference_moduli(), self._assembler.point_weights())
+
+    @property
+    def runtime_warnings(self) -> list:
+        """The turning loss of rayleigh_beta so far once it counts (turning_loss.py), else empty: the study logs it when
+        it appears and, with its final size, at the end."""
+        loss = self._turning_loss
+        if loss is None or loss.share < REPORTED_SHARE:
+            return []
+        unit = 'J' if self.force_unit == 'N' else 'J/m'
+        return [f'rayleigh_beta has taken {loss.energy:.3g} {unit} out of the turning of the solid up to t = '
+                f'{self.time:.4g} s, {100.0 * loss.share:.3g} % of its largest kinetic + strain energy. This damping '
+                'belongs to the undeformed shape and wrongly brakes parts that turn far. Lower rayleigh_beta, or set '
+                'it to 0 and damp the vibrations with time_integration generalized_alpha (rho_infinity below 1); '
+                'rayleigh_alpha is no remedy, it brakes every motion']
 
     def _refresh_contacts(self, predicted) -> None:
         """Contact candidate search at the start of an increment (predicted displacement); a changed candidate set
@@ -869,7 +897,7 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Final
             return inertia + committed, acceleration, velocity, end_forces
 
         external = self._external(end)
-        dynamic = SimpleNamespace(terms=terms, base_data=base)
+        dynamic = SimpleNamespace(terms=terms, base_data=base, dt=dt)
         material = self._material_step(dt, self._temperature.rise(start), self._temperature.rise(end),
                                        self._swelling.rise(end))
         self._increment(predicted, end, external, material, dynamic, 1.0)
@@ -880,6 +908,7 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Final
         self._set_held(t0)
         self._u = self._with_held(self._u)
         assembler = self._assembler
+        self._deformation = assembler.deformation(self._u)
         rise = self._temperature.rise(t0)
         material = self._material_step(0.0, rise, rise, self._swelling.rise(t0))
         if self._elastic is not None:
@@ -888,7 +917,7 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Final
                 self._internal0 = self._internal0 - material.thermal_force
         else:
             try:
-                first = self._points.evaluate(assembler.deformation(self._u), self._history, material)[0]
+                first = self._points.evaluate(self._deformation, self._history, material)[0]
             except FloatingPointError as exc:
                 raise _NotConverged(str(exc)) from None
             self._internal0 = assembler.force(first)
@@ -1044,6 +1073,7 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Final
     def _commit(self, solution, external, material, dynamic):
         """Accept a converged increment: displacement, history, temperature, point stresses, contact states, dynamic
         state and the system's solution (reactions)."""
+        u_before, deformation_before = self._u, self._deformation
         self._u = solution.u
         self._history = self._shown_history = solution.trial
         self._rise = material.rise_end
@@ -1065,6 +1095,10 @@ class NonlinearSolidPhysics(NonlinearPressureLoads, NonlinearSurfaceTerms, Final
             contact.accept(record)
         if dynamic is not None:
             self._v, self._a = solution.velocity, solution.acceleration
+            if self._turning_loss is not None:
+                work = 0.5 * float((self._internal0 + solution.internal) @ (solution.u - u_before))
+                self._turning_loss.add_step(deformation_before, self._deformation, dynamic.dt, work,
+                                            0.5 * float(self._v @ (self._mass[1] @ self._v)))
             self._internal0, self._contact0, self._external0 = solution.internal, solution.contact_force, external
         self.system.accept_solution(solution.u.reshape(-1, self.system.components), external,
                                     residual=solution.reactions)

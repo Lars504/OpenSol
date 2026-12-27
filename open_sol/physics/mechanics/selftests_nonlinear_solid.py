@@ -269,6 +269,11 @@ def _check_creep(results_by_name):
 # dt 40 ns (~43 steps per L / c). Before the reflection from x_lo returns (t < 2 L / c) the tip moves at the impedance
 # velocity: u_tip = sigma_0 c t / M. Checked at the samples nearest 0.5, 1 and 1.5 L / c within 3 % of sigma_0 L / M
 # (dispersion of the step front), for newmark and generalized_alpha (rho_infinity 0.8).
+# Turning loss (no model run): a free neo-Hookean unit square and cube set spinning about z at w0 with rayleigh_beta.
+# Per volume the damping takes 4 beta (lambda + mu) w^2 sin^2(theta) out of a rigid turn (turning_loss.py), so
+# dw/dtheta = -c sin^2(theta), c = 24 beta (lambda + mu) / rho, and w = w0 - c (theta / 2 - sin(2 theta) / 4) at the
+# angle theta reached. The recorded loss against that and against the kinetic energy that is gone, within 1 % of the
+# energy at the start; the warning is there, and gone with rayleigh_beta 0.
 _WAVE_BAR = (10e-3, 1e-3)
 _WAVE_CELL = 0.5e-3
 _WAVE_DENSITY = 7850.0
@@ -277,6 +282,62 @@ _WAVE_STEP = 4e-8
 _WAVE_DURATION = 2.8e-6
 _WAVE_FRACTIONS = (0.5, 1.0, 1.5)
 _WAVE_TOLERANCE = 3e-2
+_SPIN = {'youngs': 1e6, 'poisson': 0.3, 'rho': 1000.0, 'beta': 1e-3, 'rate': 2.0, 'step': 0.02, 'steps': 10}
+_SPIN_TOLERANCE = 1e-2
+
+
+def _spinning_body(dimension, beta) -> tuple:
+    """(share of the kinetic energy gone, recorded turning loss as such a share, angle reached, warnings)."""
+    from ...fem.domain import TriangleDomain
+    from ...fem.domain3d import TetrahedronDomain
+    from ...fem.mesh import build_triangle_mesh
+    from ...fem.mesh3d import structured_box_mesh
+    from .nonlinear_solid import NonlinearSolidPhysics
+    from .nonlinear_solid3d import NonlinearSolid3DPhysics
+    if dimension == 2:
+        corners = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.5, 0.5]])
+        mesh = build_triangle_mesh(corners, np.array([(0, 1, 4), (1, 2, 4), (2, 3, 4), (3, 0, 4)]),
+                                   window=(0.0, 0.0, 1.0, 1.0))
+        domain, solid = TriangleDomain(mesh, backend='cpu'), NonlinearSolidPhysics
+    else:
+        domain = TetrahedronDomain(structured_box_mesh(*[np.linspace(0.0, 1.0, 2)] * 3), backend='cpu')
+        solid = NonlinearSolid3DPhysics
+    body = solid(domain, material_model='neo_hookean', discretization='linear', stepping=True,
+                 time_integration='newmark', time_step=_SPIN['step'], rayleigh_beta=beta)
+    for name, value in (('youngs_modulus', _SPIN['youngs']), ('poisson_ratio', _SPIN['poisson']),
+                        ('rho', _SPIN['rho'])):
+        domain.materials.assign(name, None, value)
+    body.system.rigid_motions_allowed = True
+    body.finalize()
+    arms = (body.system.dofs if dimension == 2 else body.system.full).dof_points() - 0.5
+    velocity = np.zeros_like(arms)
+    velocity[:, 0], velocity[:, 1] = -_SPIN['rate'] * arms[:, 1], _SPIN['rate'] * arms[:, 0]
+    body._v = velocity.ravel()
+
+    def kinetic():
+        return 0.5 * float(body._v @ (body._mass[1] @ body._v))
+    start = kinetic()
+    for index in range(_SPIN['steps']):
+        body.step(index * _SPIN['step'], _SPIN['step'])
+    now = arms + body._u.reshape(arms.shape)
+    angle = math.atan2(float(np.sum(arms[:, 0] * now[:, 1] - arms[:, 1] * now[:, 0])),
+                       float(np.sum(arms[:, :2] * now[:, :2])))
+    loss = 0.0 if body._turning_loss is None else body._turning_loss.energy
+    return 1.0 - kinetic() / start, loss / start, angle, body.runtime_warnings
+
+
+def _turning_errors() -> dict:
+    youngs, poisson = _SPIN['youngs'], _SPIN['poisson']
+    decay = 24.0 * _SPIN['beta'] * youngs / (2.0 * (1.0 + poisson) * (1.0 - 2.0 * poisson)) / _SPIN['rho']
+    errors = {}
+    for dimension in (2, 3):
+        gone, loss, angle, warned = _spinning_body(dimension, _SPIN['beta'])
+        rate = 1.0 - decay * (0.5 * angle - 0.25 * math.sin(2.0 * angle)) / _SPIN['rate']
+        errors[f'{dimension}D turning loss, formula'] = abs(loss - (1.0 - rate * rate))
+        errors[f'{dimension}D turning loss, kinetic energy'] = abs(loss - gone)
+        errors[f'{dimension}D turning loss, warning'] = 0.0 if len(warned) == 1 and loss > 0.1 else math.inf
+    errors['no warning without rayleigh_beta'] = math.inf if _spinning_body(2, 0.0)[3] else 0.0
+    return errors
 
 
 def _wave_specs():
@@ -301,7 +362,8 @@ def _check_wave(results_by_name):
     speed = math.sqrt(modulus / _WAVE_DENSITY)
     transit = _WAVE_BAR[0] / speed
     scale = _WAVE_STRESS * _WAVE_BAR[0] / modulus
-    errors, tolerances, details = {}, {}, {}
+    errors, details = _turning_errors(), {}
+    tolerances = {name: _SPIN_TOLERANCE for name in errors}
     for scheme, results in results_by_name.items():
         series = results.result(_PHYSICS, 'tip')
         times = np.asarray(series['t'], dtype=np.float64)
@@ -407,8 +469,10 @@ NONLINEAR_SOLID_CASES = (
         label='Nonlinear solid: step-loaded bar, Newmark and generalized-alpha dynamics',
         description=('A 10 x 1 mm plane-strain bar held at x_lo, rollers on its sides, a 100 MPa step traction on '
                      'x_hi (P2, dt 40 ns): the tip displacement against the 1D wave solution sigma c t / M before the '
-                     f'reflection returns, within {_WAVE_TOLERANCE:g} of sigma L / M. measured = error in tolerance '
-                     'units, tolerance 1.'),
+                     f'reflection returns, within {_WAVE_TOLERANCE:g} of sigma L / M. A free spinning square and cube '
+                     '(neo-Hookean): the energy that rayleigh_beta takes out of the rotation against its closed form '
+                     f'({_SPIN_TOLERANCE:g} of the start) and its warning. measured = error in tolerance units, '
+                     'tolerance 1.'),
         specs=_wave_specs, check=_check_wave),
     SelfTestCase(
         name='nonlinear_solid_hertz_contact',

@@ -56,6 +56,10 @@ class FiniteStrainAssembler:
         """(n_points,) mesh element of every point."""
         return np.concatenate([np.repeat(self.dofs.elements[group[0]], group[2].shape[1]) for group in self.groups])
 
+    def point_weights(self) -> np.ndarray:
+        """(n_points,) reference volume of every point (planar: m^2 per m of depth; axisymmetric: whole rings)."""
+        return np.concatenate([group[3].ravel() for group in self.groups])
+
     def _operator(self, group) -> np.ndarray:
         """G (m, q, 5, 2 n) of a group."""
         _, basis, gradients, _, radius, _, _ = group

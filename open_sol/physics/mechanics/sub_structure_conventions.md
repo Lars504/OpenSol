@@ -567,6 +567,10 @@ discretisations are in the module headers and are not repeated here.
   contact set.
 - Tangents are factorised as symmetric. An unsymmetric remainder (`pressure_load`) is completed by GMRES on the held
   factor in `_with_load_stiffness`: put no second linear solve between `solve_tangent_reduced` and that call.
+- Rayleigh damping is beta K0 (undeformed solid) without contact stiffness: a new contact pattern gives the same C.
+  Like the shell's, it brakes a large rigid rotation (stress beta C : sym(grad v), rate ~ sin^2 of the angle turned).
+  `turning_loss.py` sums that energy (hyperelastic points) and `runtime_warnings` (here a property: the text now, not a
+  list that grows) reports it from 1 % of the largest kinetic + strain energy.
 - `pressure_load` with `follows` False adds no block and keeps the 3D factor reuse, which tests `getattr(contact,
   'follows', True)`. Its facet rules stay exact for the polynomials, else closed surfaces lose their balance.
 - 3D state, holds and outputs live on the FULL-mesh map. No F-bar: P1 locks for J2, creep and nearly incompressible laws

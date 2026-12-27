@@ -319,6 +319,7 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
                                  'element')
             self._density = np.where(solid, rho, 0.0)
             self._dynamic_matrices()   # the 2D one: mass and Rayleigh damping on the assembler's pattern
+        self._turning_loss = self._new_turning_loss()
         self._internal0 = self._contact0 = self._external0 = None
         self._dirty = False
 

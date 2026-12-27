@@ -80,6 +80,10 @@ class FiniteStrainAssembler3D:
         """(n_points,) mesh element of every point."""
         return np.repeat(self.elements, self.n_rule)
 
+    def point_weights(self) -> np.ndarray:
+        """(n_points,) reference volume [m^3] of every point."""
+        return np.concatenate([weights.ravel() for _, weights in self._geometry])
+
     def _rows(self, index) -> slice:
         return slice(int(self._offsets[index]), int(self._offsets[index + 1]))
 
