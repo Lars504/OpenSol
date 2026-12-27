@@ -38,7 +38,7 @@ open_sol/
 │                    # FDTD / FDFD, modes, BOR, conical, spherical), em3d, eme, nlfd, heat, potential (electric_currents(_ac),
 │                    # electrostatics), mechanics, membrane, semiconductor, acoustics, fluid, magnetic,
 │                    # pde (coefficient_form_pde: equations written as coefficient expressions), ale (moving_mesh)
-├── solvers/         # solver roles, SolverTypes (definition.py) and the role runtimes (pcg + multigrid, line_block,
+├── solvers/         # solver roles, SolverTypes (definition.py) and the role runtimes (pcg + multigrid + geometric_multigrid, line_block,
 │                    # sparse_direct + diffusion_direct, banded, arpack_shift_invert, block_eigen, cudss_factor,
 │                    # host_direct, explicit_kernels, reduced_basis of wavelength sweeps, nedelec_krylov: p-multigrid
 │                    # GMRES of the 3D Nedelec driven solves; device_matrices: device copies of host matrices for
@@ -517,7 +517,7 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   than device time.
 - Launch-bound steppers replay their fixed-argument launches as CUDA graphs (gpu only; one eager run per key, then
   capture; a failed capture warns and stays eager): one `core.step_graphs.StepGraphCache` per engine (core sub file
-  "Step graphs"; grep `_fixed_block`, `_run_fixed`: multi-step blocks behind the runner hand-off `advance_ticks`,
+  "Step graphs"; grep `_fixed_block`, `_run_fixed`, em_fdtd_bor `_advance_block`: multi-step blocks behind the runner hand-off `advance_ticks`,
   coupling sub file) and pcg `capture_blocks` (a multigrid V-cycle launches its
   kernels into the CG block's capture, never a graph of its own inside it). A graph holds array pointers and scalar
   values of capture time: every array a block reads is rewritten in place, or its id is in the graph key and the
@@ -571,7 +571,7 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   (host parking), resonance finder, run-time estimate, step graphs, damped iteration, iteration log, DiffusionSystem (`fv_diffusion`;
   heat, potential, magnetic), S-parameters (the shared format, port sweeps).
 - `open_sol/solvers/`: layout and imports, the model path (spec -> resolution -> build -> summary), iteration log
-  streams (recorded / not recorded runtimes), pcg, multigrid,
+  streams (recorded / not recorded runtimes), pcg, multigrid, geometric multigrid (opt-in, tensor DiffusionSystem),
   line_block, sparse_direct (entry points, cuDSS opt-in and 'auto', defer_check, ordering reuse), banded,
   arpack_shift_invert, block_eigen, nedelec_krylov, tried and dropped, host_direct, explicit_kernels.
 - `open_sol/coupling/`: runner and couplings (cadence, hand-off, flush, protocol, change check, slots, EM loss
@@ -624,11 +624,11 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   (phase-field subclass, own step kernel on the shared face helpers, refusals), laminar_flow models (turbulence /
   non-Newtonian / porous subclass: k-epsilon on a one-cell 3D box, wall distance, refusals), fluid_flow_3d (D3Q19, face
   ranks, local relaxation: turbulence incl. k-epsilon wall functions / non-Newtonian, two-fluid phase field with a
-  density ratio (fused phase kernels), porous media, what is not built), compressible_flow (finite volume, Mach range),
+  density ratio (fused phase kernels), porous media, what is not built), compressible_flow (finite volume, Mach range, fused kernels),
   convection, self-tests, triangles / cuDSS (decision).
 - `open_sol/physics/magnetic/`: layout and registration, shared rules (snapshots, saturation loops, memory),
   MagneticPhysics (2D tensor), magnetostatics_3d (tensor, tetrahedra), triangle meshes, magnetic_fields_ac(_3d),
-  magnetic_fields_transient (Jiles-Atherton, moving band), self-tests.
+  magnetic_fields_transient (Jiles-Atherton, moving band, device Newton loop), self-tests.
 - `open_sol/physics/semiconductor/`: numerics (faces, chord steps, Newton stall, contact currents, the tetrahedron box method), self-tests.
 - `open_sol/materials/`: descriptions, library optical data, merged per-physics data, crystal entries.
 - `open_sol/model/`: model layer (expressions, names, analytic / derived curves and values, curve errors, selftest

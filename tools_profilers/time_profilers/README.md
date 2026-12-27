@@ -163,7 +163,8 @@ included). A missing python-mumps / pydiso (or PARDISO off x86-64), nvmath-pytho
 Whole selftest runs per solver engine (gpu by default), to find host work (numpy / scipy / Python, device-host
 round trips) around the solves. They cover the engines and mesh kinds that no analytic example covers (pressure
 acoustics, em_eme_3d, magnetostatics_3d, 3D tensor / tetrahedra / nonlinear solid mechanics, the triangle and
-tetrahedra FEM engines, the membrane plate, the opt-in block_eigen eigensolver), plus the example-based em_fdfd_3d and sin_square scripts; the per-module
+tetrahedra FEM engines, the membrane plate, the opt-in block_eigen eigensolver, em_fdtd_bor, compressible_flow,
+drift_diffusion, magnetic_fields_transient, heat phase change, the tensor multigrids), plus the example-based em_fdfd_3d and sin_square scripts; the per-module
 performance set is `example_profilers/` below. Run from any folder:
 
 ```
@@ -216,6 +217,25 @@ time of open_sol functions, callers of the largest outside functions and of ever
   double-only eigen role takes `cudss`, not `cudss_mixed`). A run no value applies to runs once as written
   (`--compare-only`: dropped, and a script with no run left profiles nothing); both cases are printed. With
   `--repeat 2 --warmup` this is the double / mixed phase comparison that found the cuDSS speed-ups.
+
+**Kernel comparisons.** The profilers of the engines with fused kernels take `--kernels`: the kernels against the form
+they replace on identical input (time ratio and largest difference, no harness run, needs a GPU). Without it they
+profile whole models like every other script; run_all runs only that.
+- `profiler_solver_heat_phase_change.py`: the enthalpy Newton of heat phase_change on tensor grids (2D 64², 512², 3D
+  40³; `--size N`); against the array form.
+- `profiler_solver_compressible_flow.py`: compressible_flow (2D, 3D, viscous chamber with gravity and a solid block;
+  `--scale F`: larger grids); against the array form.
+- `profiler_solver_semiconductor.py`: the coupled Newton of drift_diffusion (`--kind junction|fermi|transient|small`,
+  `--cells N`); device against host assembly, `--host` profiles a whole run on the host route.
+- `profiler_solver_em_fdtd_bor.py`: em_fdtd_bor (`--large`, `--steps N`); stencil kernels against the CSR products,
+  eager and as step graphs.
+- `profiler_solver_nonlinear_solid.py`: nonlinear_solid / nonlinear_solid_3d (J2, neo-Hookean, Norton creep, 2D J2, a
+  small block); device element kernels against the host evaluation.
+- `profiler_solver_magnetic_transient.py`: magnetic_fields_transient (saturating core at three sizes, hysteretic
+  inductor in a circuit; `--kernels --large`); device Newton loop against the host evaluation.
+- `profiler_solver_diffusion_multigrid.py`: 3D heat with pcg preconditioner multigrid, geometric_multigrid and jacobi on
+  uniform, graded and 100x contrast windows (`--large`: 200³); `--kernels`: the solver alone (setup, time per
+  iteration, iterations, total; `--tolerance T`, `--repeat N`).
 
 `run_all_profilers.py` logs to `out/run_all.log` and keeps each report and its `runs.json` in
 `out/history/<timestamp>/`, together with `profile_points_before.json` (the points file as it was when that run

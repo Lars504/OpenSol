@@ -153,6 +153,10 @@ COMMANDS = (
     'solid_mechanics_3d_tetrahedra --warmup', 'solid_mechanics_3d_nonlinear --warmup',   # cuDSS load out of run 1
     'solid_mechanics_3d_block_eigen --warmup',
     'membrane_plate',
+    'heat_phase_change', 'diffusion_multigrid', 'compressible_flow --warmup', 'em_fdtd_bor --warmup',
+    'semiconductor --kind junction', 'semiconductor --kind fermi', 'semiconductor --kind transient',
+    'semiconductor --kind small',
+    'nonlinear_solid --warmup', 'magnetic_transient --warmup',
 )
 PLOT_TITLE = 'case profilers per command'
 
