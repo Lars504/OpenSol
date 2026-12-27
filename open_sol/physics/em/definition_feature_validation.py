@@ -70,9 +70,12 @@ REFUSED = 'refused'   # level of an overridable refusal (level, text, consequenc
 def _shape_issues(vctx, physics_spec, feature_spec, kind, shape_messages, needs_mesh=True):
     """Issues '<kind> '<name>' <text>' of shape_messages(shape) -> [(level, text) | (REFUSED, text, consequence):
     schema.refusal_issue] per selected `kind` shape inside the domain (outside ones are reported by the inside checks);
-    [] without a domain size (or a mesh, with needs_mesh)."""
+    [] without a domain size (or a mesh, with needs_mesh) and on a polar domain, whose drawing positions are no x / y
+    cell positions (definition_polar has its own rules)."""
     size = vctx.domain_size
     if size is None or (needs_mesh and vctx.mesh is None):
+        return []
+    if vctx.domain_map is not None and vctx.domain_map.mapped:
         return []
     path = feature_path(physics_spec, feature_spec)
     issues = []

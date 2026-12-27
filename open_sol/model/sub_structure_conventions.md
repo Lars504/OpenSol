@@ -223,6 +223,10 @@ Masks and paint order:
   turning the object.
 - `_mapped_plan` rounds widths to float32: compare edges to the float32 widths, not to the size (1e-8 off).
 
+- A planar polar window can have padding (`_padded_mapped_widths`: PML rings outside x_hi, mirror ghost cells at the
+  rays): read the drawn sector from `window_edges`, and map `Domain.mask_centres` (clamped), never all cell centres.
+- `core.mirror.mirror_faces` is {} on a polar domain: a mirrored ray is only a boundary condition, nothing unfolds.
+
 ### Cylindrical (r, phi, z) sectors ('polar' with size_z, heat only)
 - The DomainMap is the (r, phi) plane, z is unmapped, and the Domain3D has no padding. xy masks are full (nx, ny) mapped
   rasters per cross-section (`build_masks.SectorMasks`), never `rasterize_box` / `box_window` on the logical centres.

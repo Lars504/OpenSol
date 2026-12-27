@@ -504,22 +504,25 @@ def estimate_meshes(spec, parameters, registry=None, shapes=None) -> dict:
 
 
 def _mapped_estimate(plan):
-    """MeshEstimate of a polar / spherical plan: logical edges, no PML, physical cell lengths in dx_min / dx_max (a
-    cylindrical sector: its z cells too, no line blocks)."""
+    """MeshEstimate of a polar / spherical plan: logical edges, physical lengths of the window cells in dx_min /
+    dx_max (a cylindrical sector: its z cells too, no line blocks)."""
     dx_cells, dy_cells = plan.mapped_widths[:2]
     nx, ny = len(dx_cells), len(dy_cells)
-    x_edges, y_edges = edges_from_widths(dx_cells, 0, False), edges_from_widths(dy_cells, 0, False)
-    radius_centres = plan.domain_map.radius_min + 0.5 * (x_edges[:-1] + x_edges[1:])
-    arc_lengths = (radius_centres.min() * dy_cells.min(), radius_centres.max() * dy_cells.max())   # r_c d_angle
+    sides = {face: int(plan.npml_sides.get(face, 0)) for face in FACES}
+    x_edges, y_edges = edges_from_widths(dx_cells, 0, False), edges_from_widths(dy_cells, sides['y_lo'], False)
+    window_dx, window_dy = dx_cells[:nx - sides['x_hi']], dy_cells[sides['y_lo']:ny - sides['y_hi']]
+    window_nx, window_ny = len(window_dx), len(window_dy)
+    radius_centres = plan.domain_map.radius_min + 0.5 * (x_edges[:-1] + x_edges[1:])[:window_nx]
+    arc_lengths = (radius_centres.min() * window_dy.min(), radius_centres.max() * window_dy.max())   # r_c d_angle
     if plan.domain_map.line:   # one cell across: only the cells along x are lengths of the mesh
-        arc_lengths = (float(dx_cells.min()), float(dx_cells.max()))
+        arc_lengths = (float(window_dx.min()), float(window_dx.max()))
     estimate = MeshEstimate(
-        nx=nx, ny=ny, n_cells=nx * ny, dt=None, dx_min=float(min(dx_cells.min(), arc_lengths[0])),
-        dx_max=float(max(dx_cells.max(), arc_lengths[1])), npml_sides={face: 0 for face in FACES},
+        nx=nx, ny=ny, n_cells=nx * ny, dt=None, dx_min=float(min(window_dx.min(), arc_lengths[0])),
+        dx_max=float(max(window_dx.max(), arc_lengths[1])), npml_sides=sides,
         dx_cells=dx_cells, dy_cells=dy_cells, x_edges=x_edges, y_edges=y_edges,
-        uniform=bool(has_uniform_spacing(dx_cells) and has_uniform_spacing(dy_cells)), note=plan.note,
-        custom_axes=plan.custom_axes, line_blocks={'x': (ny, nx), 'y': (nx, ny)}, domain_map=plan.domain_map,
-        name=plan.name)
+        uniform=bool(has_uniform_spacing(window_dx) and has_uniform_spacing(window_dy)), note=plan.note,
+        custom_axes=plan.custom_axes, line_blocks={'x': (window_ny, window_nx), 'y': (window_nx, window_ny)},
+        domain_map=plan.domain_map, name=plan.name)
     if len(plan.mapped_widths) == 3:   # a cylindrical (r, phi, z) sector
         dz_cells = plan.mapped_widths[2]
         estimate.nz = len(dz_cells)
@@ -879,7 +882,7 @@ def make_domain(spec, parameters, registry=None, *, resolved_geometry=None, mesh
         return _make_domain_3d(plan)
     if plan.mapped_widths is not None:
         return Domain.from_widths(*plan.mapped_widths, coordinates=plan.domain_map.coordinates(),
-                                  courant=plan.courant_factor)
+                                  courant=plan.courant_factor, boundary_config=plan.boundary_config)
     if plan.mesh_config is None:
         return Domain.uniform(plan.size_x, plan.size_y, plan.uniform_dx, npml=0,
                               courant=plan.courant_factor, boundary_config=plan.boundary_config, verbose=False)
@@ -1041,11 +1044,16 @@ def _snapped_axis_cell_bound(mesh_config, axis, length, base_dx, intervals, mesh
 def _mapped_plan(spec, parameters, plan, mesh, window_map, mesh_spec):
     """Plan of a polar / spherical window: radial cells at dx (nonuniform: graded by the x MeshAxisSpec bands / edges
     / segments and outer grading), angle cells uniform at dx along the outer arc unless a y MeshAxisSpec gives edges
-    or segments [rad]; a cylindrical sector (size_z) adds _mapped_z_axis; no PML, auto mode or (outside uniform mode)
-    object refinements (ValueError)."""
+    or segments [rad]; a cylindrical sector (size_z) adds _mapped_z_axis; padding only as _padded_mapped_widths, no
+    auto mode or (outside uniform mode) object refinements (ValueError)."""
     kind = window_map.grid_text
-    if any(plan.npml_sides.values()):
+    padded = {face for face, count in plan.npml_sides.items() if count}
+    planar = window_map.kind == 'polar' and not window_map.line and plan.size_z is None
+    if padded and not planar:
         raise ValueError(f"a {kind} domain has no absorbing (PML) padding: remove the physics that declares one")
+    if padded - set(getattr(plan.boundary_config, 'ghost_faces', ())) - {'x_hi'}:
+        raise ValueError(f'a {kind} domain has an absorbing (PML) layer at its outer edge (x high) only: give the '
+                         'inner edge and the angle faces a wall, a mirror or the joined-rays condition')
     if mesh['mode'] == 'auto':
         raise ValueError(f"mesh mode 'auto' needs a 2D Cartesian domain (this one: {kind}); use uniform or nonuniform")
     if mesh_spec.refinements and mesh['mode'] != 'uniform':   # uniform mode ignores them (validate's info)
@@ -1089,11 +1097,22 @@ def _mapped_plan(spec, parameters, plan, mesh, window_map, mesh_spec):
         mesh_config.set_axis_edges('y', np.linspace(0.0, size_y, 2))   # the angle cells follow below
         radial_widths = mesh_config.cell_spacings()[0]
     angle_widths = (np.diff(angle_plan.edges) if angle_plan.edges is not None else np.full(n_angle, size_y / n_angle))
+    if padded:
+        radial_widths, angle_widths = _padded_mapped_widths(plan.npml_sides, radial_widths, angle_widths)
+        _check_cell_count(len(radial_widths), len(angle_widths))
     plan.domain_map = window_map
     plan.mapped_widths = tuple(np.asarray(widths, dtype=np.float32).astype(np.float64)   # the Domain's float32 cells
                                for widths in (radial_widths, angle_widths) + tuple(make() for _, make in z_cells))
     plan.custom_axes = tuple(axis for axis, axis_plan in axis_plans.items() if axis_plan.edges is not None)
     return plan
+
+
+def _padded_mapped_widths(sides, radial_widths, angle_widths):
+    """(radial, angle) widths of a polar window with its padding: PML cells of the last radial width outside x_hi,
+    mirror ghost cells of the edge cell's angle on the y faces."""
+    return (np.concatenate((radial_widths, np.full(sides['x_hi'], radial_widths[-1]))),
+            np.concatenate((np.full(sides['y_lo'], angle_widths[0]), angle_widths,
+                            np.full(sides['y_hi'], angle_widths[-1]))))
 
 
 def _mapped_z_axis(size_z, base_dx, mesh, z_plan):

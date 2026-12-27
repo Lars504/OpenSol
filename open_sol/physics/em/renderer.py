@@ -4,7 +4,7 @@ import math
 from dataclasses import replace
 
 from ...core.constants import C0, DTYPE
-from ...core.renderer import FieldInfo, PhysicsRenderer
+from ...core.renderer import FieldInfo, PhysicsRenderer, polar_field_infos
 from ...core.wavelengths import wavelength_label
 from ...model.schema import FREQUENCY_DOMAIN_STUDY   # requires_study of the harmonic FDTD fields (2D, BOR)
 from .fields import collocate_to_centres
@@ -291,6 +291,13 @@ _IN_PLANE_E_PART_INFOS = {
     for axis in ('x', 'y') for part, text in (('re', 'Re'), ('im', 'Im'))}
 
 
+def polar_component_text(text):
+    """A label with the grid components E_x / E_y / H_x / H_y named E_r / E_phi / H_r / H_phi (a polar grid)."""
+    for field in 'EH':
+        text = text.replace(f'{field}_x', f'{field}_r').replace(f'{field}_y', f'{field}_phi')
+    return text
+
+
 def _in_plane_centres(fdfd_physics, window):
     """(F_x, F_y) complex window arrays of the in-plane face phasors (ez H, hz E) averaged onto the cell centres;
     None before the first solve."""
@@ -320,6 +327,12 @@ class _FDFDRendererBase(_EMRendererBase):
 
     out_of_plane = ''        # 'ez' | 'hz'
     material_names = ()
+
+    def __init__(self, em_physics):
+        super().__init__(em_physics)
+        if em_physics.domain.coordinates.polar:   # the grid frame: radial / angular components
+            self.field_infos = {name: replace(info, label=polar_component_text(info.label))
+                                for name, info in polar_field_infos(type(self).field_infos, False).items()}
 
     def device_field(self, component: str):
         self.field_info(component)

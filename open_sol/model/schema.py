@@ -172,6 +172,7 @@ class Param:
     # ((space, unit), ...): the unit in those SPACES of the physics (e.g. a point source W/m planar, W axisymmetric /
     # 3d); unit holds in every other space. `param_in_space` resolves it (GUI forms), the 1D slab from the planar unit.
     space_units: tuple = ()
+    polar_texts: tuple = ()          # (label, unit, tip) of the GUI forms on a polar domain (param_on_polar_grid)
     # soft range inside min / max (bounds included, the default in it): a value between the soft and the hard bound
     # runs only with solver_defaults.model_check 'warning' (core.model_check; judged by validation, the builder for
     # field / state / time expressions); soft_consequence: what such a run computes and what is unreliable in it
@@ -216,6 +217,9 @@ class Param:
             if not (isinstance(entry, tuple) and len(entry) == 2 and entry[0] in SPACES and isinstance(entry[1], str)):
                 raise ValueError(f"Param '{self.name}': space_units entries must be (space, unit) with a space of "
                                  f"{', '.join(SPACES)}")
+        if self.polar_texts and (len(self.polar_texts) != 3
+                                 or not all(isinstance(text, str) for text in self.polar_texts)):
+            raise ValueError(f"Param '{self.name}': polar_texts must be (label, unit, tip)")
         if self.has_soft_range != bool(self.soft_consequence):
             raise ValueError(f"Param '{self.name}': soft_min / soft_max and soft_consequence go together")
         if self.has_soft_range:
@@ -557,6 +561,14 @@ def param_in_space(param, space):
         unit = units.get('planar', param.unit)
         unit = SLAB_UNITS.get(unit, unit)
     return param if unit is None or unit == param.unit else replace(param, unit=unit)
+
+
+def param_on_polar_grid(param):
+    """param with its polar_texts as label, unit and tip (param itself without them)."""
+    if not param.polar_texts:
+        return param
+    label, unit, tip = param.polar_texts
+    return replace(param, label=label, unit=unit, tip=tip)
 
 
 def known_physics(spec, registry):
@@ -1503,9 +1515,11 @@ def _honouring_physics(spec, registry, enabled, flag, extra_reason) -> tuple:
 
 def subpixel_smoothing_physics(spec, registry) -> tuple:
     """((honouring physics names), {ignoring physics name: reason}) of solver_defaults.subpixel_smoothing: honoured
-    by types declaring PhysicsType.subpixel_smoothing (2D or 3D) outside the optimization study, on either backend;
-    ((), {}) when off. CPU, GUI-thread safe (validate, builder, memory estimate, GUI)."""
+    by types declaring PhysicsType.subpixel_smoothing (2D or 3D) on Cartesian grids outside the optimization study, on
+    either backend; ((), {}) when off. CPU, GUI-thread safe (validate, builder, memory estimate, GUI)."""
     def study_reason(physics_spec, physics_type):
+        if spec.dimensions == 2 and spec.domain.coordinates != 'cartesian':   # its normals and faces are Cartesian
+            return f'{spec.domain.coordinates} grids keep the plain cell values (refine the cells across the interface)'
         return ('the optimization study needs the plain face means for its gradient'
                 if spec.study.type == OPTIMIZATION_STUDY else None)   # the adjoint gradient (physics/em/adjoint)
     return _honouring_physics(spec, registry, spec.solver_defaults.subpixel_smoothing, 'subpixel_smoothing',

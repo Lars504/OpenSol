@@ -10,7 +10,8 @@ from ..model.expressions import CONSTANT_DESCRIPTIONS, FUNCTION_DESCRIPTIONS
 from ..model.geometry import GEOMETRY_KINDS, PRISM_KINDS, plane_axes
 from ..model.schema import (FREE_MESH_KINDS, INTERFACE_SIDES, MESH_PARAMS, PRECISIONS, SOLVER_BACKENDS,
                             SOLVER_DEFAULT_PRECISIONS, SOLVER_ROLES, Param, expected_auto_choice, fill_defaults,
-                            known_physics, model_check_level, param_in_space, solver_backend, solver_grid,
+                            known_physics, model_check_level, param_in_space, param_on_polar_grid,
+                            solver_backend, solver_grid,
                             solver_misfit, unavailable_reason, with_node_precision)
 from ..model.spec import RefinementSpec
 from .canvas_edit import DRAGGABLE_KINDS
@@ -65,7 +66,8 @@ DOMAIN_PARAMS = (
               'in radians; circles and rings about the origin are then drawn exactly.\n'
               '- Spherical: the same cells in a half plane rotated about the vertical axis, for balls, shells and '
               'cones; every physics must be set to axisymmetric.\n\n'
-              'Polar and spherical grids work for heat transfer and electric currents / electrostatics only.'),
+              'Polar and spherical grids work for heat transfer and electric currents / electrostatics, polar ones '
+              'also for light in 2D, frequency domain.'),
     Param('radius_min', 'float', 0.0, label='Inner radius', unit='m', min=0.0,
           visible_if=(('coordinates', ('polar', 'spherical')),),
           help='Polar / spherical: r of the inner face (DomainSpec.radius_min)',
@@ -202,7 +204,7 @@ def slot_display(slot, meaning):
 def shown_physics_settings(spec, physics, physics_type):
     """Settings Params of the physics form: element-mesh-only settings (FEM 'discretization') only on a triangle /
     tetrahedron mesh, elsewhere only while stored (to clear them); in a 3D model the face names of settings shared
-    with 2D read as 3D faces (form_text.face_labels_3d)."""
+    with 2D read as 3D faces (form_text.face_labels_3d); on a 2D polar domain the Param.polar_texts."""
     try:
         on_elements = spec.mesh_of(physics).kind in FREE_MESH_KINDS
     except KeyError:   # unknown mesh name: the validation names it; show everything
@@ -210,7 +212,9 @@ def shown_physics_settings(spec, physics, physics_type):
     stored = physics.settings if isinstance(physics.settings, dict) else {}
     shown = tuple(param for param in physics_type.settings
                   if on_elements or param.name not in ELEMENT_MESH_SETTINGS or param.name in stored)
-    return tuple(face_labels_3d(param) for param in shown) if spec.is_3d else shown
+    if spec.is_3d:
+        return tuple(face_labels_3d(param) for param in shown)
+    return tuple(param_on_polar_grid(param) for param in shown) if spec.domain.coordinates == 'polar' else shown
 
 
 def coupling_params(registry, spec, coupling, coupling_type):

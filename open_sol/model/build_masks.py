@@ -197,9 +197,10 @@ class _MappedGrids:
         self._mapped_grids = None
 
     def coordinate_grids(self):
-        """2D float32 full-grid drawing-plane (x, y) cell centres [m] (DomainMap.to_physical; no PML there)."""
+        """2D float32 full-grid drawing-plane (x, y) cell centres [m] (DomainMap.to_physical; clamped: PML
+        and ghost cells take the nearest window centre, so an object at the window edge continues outward)."""
         if self._mapped_grids is None:
-            x_centres, y_centres = self.domain.cell_centers()[:2]
+            x_centres, y_centres = self.domain.mask_centres()[:2]
             x_mapped, y_mapped = self.ctx.domain_map.to_physical(x_centres[:, None], y_centres[None, :])
             self._mapped_grids = tuple(self.xp.asarray(values, dtype=DTYPE) for values in (x_mapped, y_mapped))
         return self._mapped_grids
@@ -232,7 +233,7 @@ class MappedMasks(_MappedGrids, CartesianMasks):
             return None
         x_lo, x_hi, y_lo, y_hi = self.ctx.domain_map.logical_bounds(box)
         crop = []
-        for centres, low, high in zip(self.domain.cell_centers()[:2], (x_lo, y_lo), (x_hi, y_hi)):
+        for centres, low, high in zip(self.domain.mask_centres()[:2], (x_lo, y_lo), (x_hi, y_hi)):
             start = max(int(np.searchsorted(centres, low, side='left')) - 1, 0)
             stop = min(int(np.searchsorted(centres, high, side='right')) + 1, centres.size)
             crop.append(slice(start, max(start, stop)))

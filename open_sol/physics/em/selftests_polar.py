@@ -1,6 +1,7 @@
 """CPU self-tests of the 2D FDFD on polar (r, phi) Domains (scripted FDFDPhysics on
-the cpu backend): PEC disk cavity and dielectric whispering-gallery resonances vs Bessel / Hankel closed forms, a
-ring of phased line currents in a C_4 sector with an angular Bloch phase and a cylindrical PML."""
+the cpu backend, one case also as a model file): PEC disk cavity and dielectric whispering-gallery resonances vs Bessel
+/ Hankel closed forms, a ring of phased line currents in a C_4 sector with an angular Bloch phase and a cylindrical
+PML."""
 # Closed forms are semi-discrete: a phasor e^{-j m phi} on uniform angle cells dphi is an exact eigenvector of the
 # discrete angular operator with order nu = (2 / dphi) sin(m dphi / 2) (m_eff), so the Bessel functions take that
 # non-integer order and only the radial discretisation (second order) and the PML remain as errors.
@@ -10,8 +11,11 @@ import math
 import numpy as np
 
 from ...core.constants import C0, EPS0, MU0
-from ...model.schema import SelfTestCase
+from ...model.schema import EIGENFREQUENCY_STUDY, SelfTestCase
 from ...model.selftest_helpers import float_list, max_relative_error, tolerance_units_result
+from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshAxisSpec, MeshSegmentSpec, MeshSpec,
+                           ModelSpec, PhysicsSpec, StudySpec)
+from .selftests_fdfd import cpu_specs
 
 # ---- PEC disk cavity: full disk from the origin, 2 pi periodic, pec outer wall (ez: E_z = 0 in the outermost cells,
 # so the wall is the centre of the last cell; hz: no flux through the inner face of the last cell, so the wall is
@@ -34,6 +38,7 @@ _WGM_SECTOR_CELLS = 8
 _WGM_ORDER = 6                      # phase 6 x 2 pi / 16 = 3 pi / 4 across the sector
 _WGM_OMEGA_TOLERANCE = 3e-3         # relative Re omega
 _WGM_Q_TOLERANCE = 5e-2             # relative Q (Q follows k exponentially)
+_WGM_MODEL_TOLERANCE = 1e-7         # the model file vs the scripted solver: one matrix, eigen solver precision
 
 # ---- ring of N phased line currents I e^{-j m phi_j} (one per angle cell of column i0) in a C_4 sector, vacuum
 _RING_WAVELENGTH = 1e-6             # m
@@ -153,9 +158,33 @@ def _wgm_root(order, index, polarization):
     raise ValueError(f'whispering-gallery root of order {order} ({polarization}) did not converge')
 
 
-def _check_whispering_gallery(_results):
+def _wgm_expected(polarization, nu, radius=_WGM_RADIUS):
+    """Closed-form complex omega of the disk resonance at the semi-discrete order nu."""
+    return C0 * _wgm_root(nu, _WGM_INDEX, polarization) / radius
+
+
+def _wgm_spec(polarization):
+    """The disk sector of _check_whispering_gallery as a model file, its search at the same target frequency."""
+    span = 2.0 * math.pi / _WGM_SECTORS
+    dr = _WGM_RADIUS / _WGM_DISK_CELLS
+    omega = _TARGET_OFFSET * _wgm_expected(polarization, _discrete_order(_WGM_ORDER, span / _WGM_SECTOR_CELLS)).real
+    return ModelSpec(
+        title=f'Whispering-gallery disk in a polar sector ({polarization})',
+        domain=DomainSpec(size_x=_WGM_WINDOW_CELLS * dr, size_y=span, coordinates='polar', angle_wrap='periodic'),
+        geometry=[GeometrySpec('disk', 'circle', {'cx': 0.0, 'cy': 0.0, 'r': _WGM_RADIUS})],
+        materials=[MaterialSpec('core', properties={'eps_r': _WGM_INDEX ** 2}, selection=['disk'])],
+        mesh=MeshSpec(mode='nonuniform', dx=dr,
+                      axes=[MeshAxisSpec('y', segments=[MeshSegmentSpec(_WGM_SECTOR_CELLS)])]),
+        physics=[PhysicsSpec('em', f'em_fdfd_{polarization}', settings={
+            'wavelength': 2.0 * math.pi * C0 / omega, 'bc_x_lo': 'pmc', 'bc_x_hi': 'cpml', 'pml_cells': _WGM_PML_CELLS,
+            'bc_y_lo': 'periodic', 'bc_y_hi': 'periodic', 'bloch_ky': _WGM_ORDER},
+            features=[FeatureSpec('res', 'resonance_table', ['all'], {})])],
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 1}))
+
+
+def _check_whispering_gallery(results):
     """Complex resonance of the dielectric disk in one C_16 sector (Bloch order 6, cylindrical PML) vs the
-    semi-discrete Hankel matching root, both polarisations."""
+    semi-discrete Hankel matching root, both polarisations; the model file of the same sector vs that solver."""
     errors, tolerances, details = {}, {}, {}
     span = 2.0 * math.pi / _WGM_SECTORS
     dr = _WGM_RADIUS / _WGM_DISK_CELLS
@@ -172,13 +201,18 @@ def _check_whispering_gallery(_results):
         physics.materials_changed(names)
         physics.finalize()
         nu = _discrete_order(_WGM_ORDER, float(domain.cell_widths()[1][0]))
-        omega_expected = C0 * _wgm_root(nu, _WGM_INDEX, polarization) / radius
+        omega_expected = _wgm_expected(polarization, nu, radius)
         q_expected = omega_expected.real / (2.0 * omega_expected.imag)
         omega, q_factor = _nearest_omega(physics, _TARGET_OFFSET * omega_expected.real)
         errors[f'{polarization} omega'] = abs(omega.real / omega_expected.real - 1.0)
         tolerances[f'{polarization} omega'] = _WGM_OMEGA_TOLERANCE
         errors[f'{polarization} Q'] = abs(q_factor / q_expected - 1.0)
         tolerances[f'{polarization} Q'] = _WGM_Q_TOLERANCE
+        table = results[polarization].result('em.res')
+        model = dict(zip(table['columns'], table['rows'][0]))
+        errors[f'{polarization} model'] = max(abs(2.0 * math.pi * model['frequency'] / omega.real - 1.0),
+                                              abs(model['q_factor'] / q_factor - 1.0))
+        tolerances[f'{polarization} model'] = _WGM_MODEL_TOLERANCE
         details[polarization] = {'omega_expected': [omega_expected.real, omega_expected.imag],
                                  'omega_measured': [omega.real, omega.imag], 'q_expected': q_expected,
                                  'q_measured': q_factor, 'order_nu': nu,
@@ -303,9 +337,12 @@ POLAR_SELFTEST_CASES = (
                      f'm = {_WGM_ORDER} (phase 3 pi / 4). The resonance nearest the closed form must match the '
                      "outgoing-wave matching root (ez: n J_nu'(n u) H2_nu(u) = J_nu(n u) H2_nu'(u); hz: J_nu' H2 / n "
                      '= J_nu H2\', u = k R, nu = the semi-discrete order): relative Re omega to '
-                     f'{_WGM_OMEGA_TOLERANCE:g} and Q to {_WGM_Q_TOLERANCE:g}. measured = error = the '
-                     'worst deviation in tolerance units, tolerance 1.'),
-        specs=lambda: {}, check=_check_whispering_gallery, max_wall_time=120.0),
+                     f'{_WGM_OMEGA_TOLERANCE:g} and Q to {_WGM_Q_TOLERANCE:g}. The same sector as a model file (polar '
+                     'domain, angle_wrap, bloch_ky = m, resonance_table) must give the scripted omega and Q to '
+                     f'{_WGM_MODEL_TOLERANCE:g}. measured = error = the worst deviation in tolerance units, tolerance '
+                     '1.'),
+        specs=lambda: cpu_specs({polarization: _wgm_spec(polarization) for polarization in ('ez', 'hz')}),
+        check=_check_whispering_gallery, max_wall_time=120.0),
     SelfTestCase(
         name='em_fdfd_polar_ring_source',
         label='EM FDFD polar grid: phased ring of line currents, angular Bloch sector, power balance',

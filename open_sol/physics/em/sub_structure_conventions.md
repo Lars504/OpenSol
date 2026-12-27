@@ -380,9 +380,10 @@ Capture rules: root file, core sub file "Step graphs". What each graph holds: he
   e^{-j k.r} (`bloch_line_phase`). Port lines over a whole Bloch period are refused.
 - Outer cells of walls and mirrors are pinned (`boundaries.WALL_SIGNS`, `pin_image_cells`): an hz face current on a
   pinned inner face drops, as in FDTD.
-- Polar (r, phi) grids: scripts only, the PhysicsTypes stay Cartesian until a model path exists. A new method that
-  assumes Cartesian cells calls `_require_cartesian`. Closed forms are semi-discrete: order nu = (2 / dphi) sin(m dphi
-  / 2).
+- Polar (r, phi) grids: `definition_polar` holds the model rules, by allow-lists (`POLAR_FEATURES`, `POLAR_STUDIES`,
+  `POLAR_COUPLINGS`): a new feature is refused there until it is proven on metric cells. A new solver method that
+  assumes Cartesian cells calls `_require_cartesian`. bloch_ky is the azimuthal order m. Closed forms are
+  semi-discrete: order nu = (2 / dphi) sin(m dphi / 2).
 
 ### Eigenfrequency (`eigenfrequency`, shared by 2D FDFD, BOR, conical, em_fdfd_3d, FEM)
 Maps, filters, widenings and polish: its header.

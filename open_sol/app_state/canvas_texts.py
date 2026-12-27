@@ -172,6 +172,8 @@ def mapped_mesh_texts(mesh, window_map, r_step, angle_step):
     lines = [f'{mesh.nx} (r) × {mesh.ny} (angle) = {int(mesh.n_cells):,} {window_map.kind} cells; cell size '
              f"{format_quantity(float(mesh.dx_min), 'm')} to {format_quantity(float(mesh.dx_max), 'm')} "
              '(radial and along the arcs)']
+    if mesh.npml_sides.get('x_hi'):
+        lines.append(f"Absorbing layer: {mesh.npml_sides['x_hi']} of these rings, outside the outer arc (not drawn).")
     if r_step > 1 or angle_step > 1:
         lines.append(f'Grid lines thinned: every {r_step}th arc, every {angle_step}th ray.')
     return lines
