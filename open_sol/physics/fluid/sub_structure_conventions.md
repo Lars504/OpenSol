@@ -112,6 +112,8 @@ not built in the type descriptions. Root file: structure_conventions.md.
   adiabatic mirror.
 - `_trivial_axes` (one-cell periodic axes) are not swept but keep their ghosts, which the other sweeps' viscous
   gradients read. `definition_compressible._swept_axes` must name the same axes.
+- The gas mask has ghost cells too (`_gas_padded`): the other side's cells beyond a periodic face, gas beyond every
+  other face. A solid taken as gas is a gas at 1 Pa (`_start_from_initial_state`).
 - Small grids are launch-bound on the gpu: run such self-tests on the cpu. Open: one fused kernel per axis
   (reconstruction, ghosts and viscous fluxes are array code).
 

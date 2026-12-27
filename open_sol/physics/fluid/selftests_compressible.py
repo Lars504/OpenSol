@@ -1,5 +1,6 @@
 """Analytic self-tests of compressible_flow (finite-volume ideal gas): the Sod shock tube against the exact Riemann
-solution, discrete mass / momentum / energy conservation in a periodic box, the viscous decay of a shear wave, an
+solution, discrete mass / momentum / energy conservation in a periodic box, the viscous decay of a shear wave (and a
+solid body at the faces of a periodic box against the same body in its middle), an
 isothermal atmosphere at rest under gravity (well-balanced source), Couette flow between isothermal walls (viscous
 heating profile), and the cpu-vs-gpu parity of the shock tube; registered by definition_compressible.register."""
 import dataclasses
@@ -8,7 +9,7 @@ import math
 import numpy as np
 
 from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
-from ...model.selftest_helpers import cases_named
+from ...model.selftest_helpers import SubChecks, cases_named
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
 from ..em.selftests_backend import PARITY_TOLERANCE, backend_parity_case
@@ -237,11 +238,21 @@ _SHEAR_K = 2.0 * math.pi
 _SHEAR_DURATION = 0.25 / (_SHEAR_VISCOSITY / _SHEAR_DENSITY * _SHEAR_K ** 2)   # amplitude down to e^-0.25
 _SHEAR_TOLERANCE = 1e-2                # decay rate: HLLC adds no dissipation to a shear mode (S* = 0); central
                                        # viscous fluxes ~(k dx)^2 / 12 ~ 3.2e-3 at 32 cells per wavelength
+# a solid body in a uniform viscous stream, drawn twice in a periodic box: the flow must only shift with it
+_BODY_RUNS = {'middle': (5, 4), 'at_faces': (0, 7)}   # run -> first body cell (x, y): inside; on x_lo with gas on x_hi,
+                                                       # and one gas cell below y_hi
+_BODY_BOX = (16, 12)                   # cells
+_BODY_CELLS = 4                        # square body
+_BODY_CELL = 1.0 / 16
+_BODY_STREAM = (0.3, 0.2)              # m/s (sound speed ~1.18 m/s)
+_BODY_DURATION = 0.1                   # s, 11 steps
+_BODY_VISCOSITY = 5e-3                 # Pa s
+_BODY_TOLERANCE = 1e-5                 # of density, pressure (both 1) and the stream speed: float32 rounding
 
 
 def _shear_specs():
     amplitude = repr(_SHEAR_AMPLITUDE)
-    return {RUN: gas_model(
+    return {**{name: _body_spec(*first_cell) for name, first_cell in _BODY_RUNS.items()}, RUN: gas_model(
         'Self-test: viscous decay of a shear wave (compressible flow)', (1.0, _SHEAR_CELL), _SHEAR_CELL, [
             FeatureSpec('start', 'initial_state', ['all'], {
                 'density': _SHEAR_DENSITY, 'velocity_x': 0.0, 'velocity_y': f'{amplitude} * sin(2 * pi * x)',
@@ -252,6 +263,32 @@ def _shear_specs():
                                                                                         # launch-bound on the gpu
 
 
+def _body_spec(first_x, first_y):
+    x0, y0, side = first_x * _BODY_CELL, first_y * _BODY_CELL, _BODY_CELLS * _BODY_CELL
+    spec = gas_model(
+        'Self-test: solid body in a periodic box (compressible flow)', tuple(count * _BODY_CELL for count in _BODY_BOX),
+        _BODY_CELL, [
+            FeatureSpec('start', 'initial_state', ['all'], {
+                'density': 1.0, 'velocity_x': _BODY_STREAM[0], 'velocity_y': _BODY_STREAM[1], 'velocity_z': 0.0,
+                'pressure': 1.0}),
+            FeatureSpec('periodic_x', 'periodic', ['x_lo', 'x_hi']),
+            FeatureSpec('periodic_y', 'periodic', ['y_lo', 'y_hi'])],
+        _BODY_DURATION, materials=[gas(viscosity=_BODY_VISCOSITY), MaterialSpec('solid', selection=['body'])],
+        probe=(0.75 * _BODY_BOX[0] * _BODY_CELL, 0.5 * _BODY_CELL), backend='cpu')
+    spec.geometry.append(GeometrySpec('body', 'rectangle', {'x0': x0, 'y0': y0, 'x1': x0 + side, 'y1': y0 + side}))
+    return spec
+
+
+def _body_shift_errors(results_by_name):
+    """{field: largest difference of the two body runs, the one at the faces shifted back, over the field's scale}."""
+    shift = tuple(np.subtract(_BODY_RUNS['middle'], _BODY_RUNS['at_faces']))
+    errors = {}
+    for component, scale in (('density', 1.0), ('pressure', 1.0), ('u_x', _BODY_STREAM[0]), ('u_y', _BODY_STREAM[0])):
+        expected, moved = (field_values(results_by_name[run], component)[0] for run in ('middle', 'at_faces'))
+        errors[component] = float(np.max(np.abs(np.roll(moved, shift, axis=(0, 1)) - expected))) / scale
+    return errors
+
+
 def _check_shear(results_by_name):
     results = results_by_name[RUN]
     time = final_time(results)
@@ -259,8 +296,11 @@ def _check_shear(results_by_name):
     amplitude = 2.0 / x.size * float(np.sum(velocity[:, 0] * np.sin(_SHEAR_K * x)))
     rate = -math.log(amplitude / _SHEAR_AMPLITUDE) / time if amplitude > 0.0 else math.inf
     expected = _SHEAR_VISCOSITY / _SHEAR_DENSITY * _SHEAR_K ** 2
-    return {'measured': rate, 'expected': expected, 'error': abs(rate - expected) / expected,
-            'tolerance': _SHEAR_TOLERANCE, 'details': {'final_amplitude': amplitude, 'final_time_s': time}}
+    checks = SubChecks()
+    checks.add_relative('decay_rate', rate, expected, _SHEAR_TOLERANCE)
+    for component, error in _body_shift_errors(results_by_name).items():
+        checks.add_error(f'body_shift_{component}', error, _BODY_TOLERANCE)
+    return checks.result(final_amplitude=amplitude, final_time_s=time)
 
 
 # ---- isothermal atmosphere at rest ----
@@ -388,8 +428,11 @@ COMPRESSIBLE_CASES = (
                      'periodic cells: '
                      f'u_y = {_SHEAR_AMPLITUDE:g} sin(2 pi x) at rest density and pressure (sound speed 1 m/s, Mach '
                      f'{_SHEAR_AMPLITUDE:g}). Exact (linearised Navier-Stokes): the shear mode decays as exp(-nu k^2 '
-                     't) without pressure coupling. measured = the decay rate of the sin(k x) amplitude; tolerance '
-                     f'{_SHEAR_TOLERANCE:g}.'),
+                     't) without pressure coupling. decay_rate = that of the sin(k x) amplitude; tolerance '
+                     f'{_SHEAR_TOLERANCE:g}. body_shift: two short runs of a solid body in a viscous stream on '
+                     f'{_BODY_BOX[0]} x {_BODY_BOX[1]} periodic cells, the body in the middle or at the periodic faces '
+                     '(gas on the other side, or one gas cell between): the same flow, shifted; tolerance '
+                     f'{_BODY_TOLERANCE:g}.'),
         specs=_shear_specs, check=_check_shear),
     SelfTestCase(
         name='compressible_hydrostatic_atmosphere', label='Compressible flow: isothermal atmosphere at rest',
