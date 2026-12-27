@@ -21,9 +21,11 @@ from .definition_common import (BOX_CELLS, EM_FAMILY, FLUX_PARAMS, FREQUENCY_DOM
                                 other_em_physics_labels, probe_result_callback, source_slot_docs, steps_in_time,
                                 state_arrays_read, waveform_params, write_dispersive_materials)
 from .definition_feature_validation import _line_cells, _selected_shapes
+from .definition_fdtd import _BLOCK_STEP_PYTHON_CALLS, _steps_handed_off
 from .definition_harmonic_fdtd import HARMONIC_FDTD_TEXT, make_validate_harmonic_fdtd
 from .definition_sparameters import sparameters_feature
 from .definition_resonance import RESONANCE_SUMMARY, em_resonance_probe
+from .fdtd_bor import STEP_BLOCK_STEPS, STEP_GRAPHS
 from .fdtd_bor_ports import fdtd_bor_mode_source_result
 from .materials import EM_MATERIAL_SCHEMAS
 from .memory_estimates import (_fdtd_bor_members, fdtd_bor_far_field_memory_estimate, fdtd_bor_flux_memory_estimate,
@@ -305,7 +307,8 @@ _DESCRIPTION = (
     'omega_tilde with the pole at omega_tilde and damping gamma cos(omega dt / 2)). An azimuthal_orders list: the '
     'driven order sum of off-axis point sources (see that setting). Outputs at cell centres: components instantaneous '
     '(H half a step earlier); derived values weight by the ring volume 2 pi r dr dz. GPU or CPU backend (operators '
-    'built on the host, sparse products per step). Cannot share a model with another EM type. heat_em_thermo_optic '
+    'built on the host; one stencil kernel per half step on the GPU, sparse products on the CPU). Cannot share a model '
+    'with another EM type. heat_em_thermo_optic '
     f'writes the three permittivity arrays. {HARMONIC_FDTD_TEXT} Its phasor fields are <component>_re / '
     "<component>_abs and e_abs_harmonic (em_fdfd_bor convention). Instance usually 'em'.")
 
@@ -393,20 +396,33 @@ def _validate_physics(vctx, physics_spec, settings_values):
 BOR_TIME_STEP_RATIO_GUESS = math.sqrt(2.0)
 
 
+# Python calls per step of a one-step graph (gpu, a coupled model: runner tick, physics step, refresh check, table and
+# graph lookup, clock, probe stamps)
+_GRAPH_STEP_PYTHON_CALLS = 40
+
+
 def _time_estimate(settings_values, mesh, context):
     """Leap-frog steps of every order-sum stepper in lockstep (one fdtd_bor._LockstepBatch): per step the arrays of the
-    memory estimate (fields, coefficients, CPML psi, curl CSR products, poles, spectra) streamed once in 2 x (2 + 1 z
-    CPML psi + 3 r_hi layer) launches for all steppers together, 2 for the |m| = 1 axis slaving and ~3 per enabled
-    feature (a DFT group, a source, a probe); the time step of the largest order is a guess, so are the steps."""
+    memory estimate (fields, coefficients, CPML state, cpu: curl CSR products, poles, spectra) once, all steppers
+    together; gpu: every launch of a step in one step graph (up to STEP_BLOCK_STEPS steps per graph where the study hands
+    over whole chunks), booked as one launch; cpu: 2 x (2 + 1 z CPML psi + 3 r_hi layer) launches, 2 for the |m| = 1 axis
+    slaving and ~3 per enabled feature (a DFT group, a source, a probe). The time step of the largest order is a guess,
+    so are the steps."""
     orders, _ = _fdtd_bor_members(settings_values, context.physics_spec)
     dt = mesh.dt * min(1.0, BOR_TIME_STEP_RATIO_GUESS / (max(orders) + 1)) if mesh.dt else None
-    z_cpml = any(settings_values.get(f'bc_{face}') == 'cpml' for face in ('y_lo', 'y_hi'))
-    side_launches = 2 + int(z_cpml) + 3 * int(settings_values['bc_x_hi'] == 'cpml')
-    axis_launches = 2 * int(any(abs(int(order)) == 1 for order in orders))
-    features = sum(1 for feature in context.physics_spec.features if feature.enabled)
-    estimate = explicit_step_estimate(context, 'BOR leap-frog', dt,
-                                      launches=2 * side_launches + axis_launches + 3 * features,
-                                      numba=False)   # cpu: numpy updates and scipy CSR products, no numba twins
+    if context.backend == 'gpu' and STEP_GRAPHS:
+        launches, python_calls = 1, _GRAPH_STEP_PYTHON_CALLS
+        if _steps_handed_off(context):
+            python_calls = _BLOCK_STEP_PYTHON_CALLS + math.ceil(python_calls / STEP_BLOCK_STEPS)
+    else:
+        z_cpml = any(settings_values.get(f'bc_{face}') == 'cpml' for face in ('y_lo', 'y_hi'))
+        side_launches = 2 + int(z_cpml) + 3 * int(settings_values['bc_x_hi'] == 'cpml')
+        axis_launches = 2 * int(any(abs(int(order)) == 1 for order in orders))
+        features = sum(1 for feature in context.physics_spec.features if feature.enabled)
+        launches, python_calls = 2 * side_launches + axis_launches + 3 * features, 0
+    # cpu: numpy updates and scipy CSR products, no numba twins
+    estimate = explicit_step_estimate(context, 'BOR leap-frog', dt, launches=launches, numba=False,
+                                      python_calls=python_calls)
     return replace(estimate, items=tuple(replace(item, count_kind='guess') for item in estimate.items))
 
 
@@ -448,9 +464,11 @@ EM_FDTD_BOR = PhysicsType(
 def _selftest_cases():
     """The FDTD BOR SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
     from .selftests_fdtd_bor import FDTD_BOR_SELFTEST_CASES
+    from .selftests_fdtd_bor_gpu import FDTD_BOR_GPU_SELFTEST_CASES
     from .selftests_fdtd_bor_media import FDTD_BOR_MEDIA_SELFTEST_CASES
     from .selftests_fdtd_bor_orders import FDTD_BOR_ORDER_SELFTEST_CASES
-    return FDTD_BOR_SELFTEST_CASES + FDTD_BOR_ORDER_SELFTEST_CASES + FDTD_BOR_MEDIA_SELFTEST_CASES
+    return (FDTD_BOR_SELFTEST_CASES + FDTD_BOR_ORDER_SELFTEST_CASES + FDTD_BOR_MEDIA_SELFTEST_CASES
+            + FDTD_BOR_GPU_SELFTEST_CASES)
 
 
 def register(registry):

@@ -56,10 +56,15 @@ Lorentz poles, current sources and DFT spectra; operators host-built (scipy), st
 # phasor_yee j on E_phi, H_r, H_z).
 # The phi = 0 field (shown fields, probes, harmonic phasors) = sum of the members with phi_zero_weights.
 # Lockstep batch (_LockstepBatch): every stepper (a single order: a batch of one) steps inside a batch of steppers of one
-# grid and dt, whose x / h are the rows of stacked (k, n) arrays: per half step one CSR product of the members'
-# block-diagonal main, z CPML driver, r_hi derivative and m / r rows (one thread per row on cupy), the r_hi integral
-# product, the layer poles and one fused update; poles, current injections (merged per waveform), the |m| = 1 axis
-# slaving and each DFT group (stacked over its members) one launch each, so the launch count does not grow with k.
+# grid and dt, whose x / h are the rows of stacked (k, n) arrays. Per half step the curl, the CPML and the update of all
+# members are one fused launch on the gpu (fdtd_bor_stencil: the CSR parts as 1D coefficient tables, checked entry by
+# entry) and, on the cpu, the reference form in CSR products (_BatchSide): the members' block-diagonal main, z CPML
+# driver, r_hi derivative and m / r rows, the r_hi integral product, the layer poles, one fused update. Poles, current
+# injections (merged per waveform), the |m| = 1 axis slaving and each DFT group (stacked over its members) are one launch
+# each, so the launch count does not grow with k.
+# Step graphs (gpu): a step's launches have fixed arguments (waveform values from a StepTable at the device step index,
+# DFT phases by a device recursion, probes in BORProbeRows), so advance_steps replays up to STEP_BLOCK_STEPS steps as one
+# CUDA graph and step() is a block of one. The clock stays the product n_step dt (table rows: (n + 1/2) dt, n dt).
 import math
 from dataclasses import dataclass
 from types import SimpleNamespace
@@ -69,9 +74,13 @@ import numpy as np
 from ...core.backend import cp, host_copy, to_host, write_host_into
 from ...core.constants import DTYPE, C0, EPS0, MU0
 from ...core.kernels import twin
-from ...core.sources import sampled_waveform_spectrum
+from ...core.monitors import ProbeRows
+from ...core.sources import ContinuousWave, GaussianPulse, RickerWavelet, sampled_waveform_spectrum
+from ...core.step_graphs import StepGraphCache
+from ...core.step_tables import StepTable
 from .body_of_revolution import BOR_SOURCE_COMPONENTS, BORAssembly, _regular_axis, axis_class, mirrored_yee
 from .boundaries import cpml_axis_profiles
+from .fdtd_bor_stencil import SideCoefficients, SideOperator, stencil_side_bytes, stencil_sides
 from .materials import DrudePole, LorentzPole, _pole_step_term
 
 _EIGEN_TOLERANCE = 1e-6          # eigsh tolerance of the largest operator eigenvalue (its Ritz value lies below it)
@@ -79,6 +88,15 @@ _STABILITY_MARGIN = 1e-5         # omega_max x (1 + this) covers that tolerance
 _DENSE_LIMIT = 400               # active E points up to which the largest eigenvalue comes from a dense eigvalsh
 _UNIT_SLACK = 1e-6               # point eps / mu below 1 - this break the vacuum time-step bound
 _NEUTRAL_PROFILE = (0.0, 1.0, 0.0)   # sigma, kappa, alpha of a row without that derivative
+# Step graphs (module header): off = every launch of a step made one by one; graphs kept per engine; most steps replayed
+# as one graph (a power of two)
+STEP_GRAPHS = True
+_MAX_STEP_GRAPHS = 16
+STEP_BLOCK_STEPS = 32
+# gpu half steps as fused stencil kernels (_side_steps); off = the CSR products of the cpu path
+STENCIL_KERNELS = True
+# waveforms a StepTable row can hold (they take arrays of times); any other one is evaluated per step on the host
+_TABLED_WAVEFORMS = (GaussianPulse, ContinuousWave, RickerWavelet)
 QUADRATURE_COMPONENTS = ('ephi', 'hr', 'hz')   # the sin(m phi) components: em_fdfd_bor phasor = j x the DFT phasor
 
 
@@ -318,6 +336,15 @@ def _point_add_host(points, weight, value, field):
     field[points] += weight * value
 
 
+def _field_inject_table_host(points, weight_re, weight_im, signal, quadrature, step_index, field):
+    step = step_index[0]
+    field[points] += weight_re * signal[step] + weight_im * quadrature[step]
+
+
+def _point_add_table_host(points, weight, values, step_index, field):
+    field[points] += weight * values[step_index[0]]
+
+
 def _axis_copy_host(targets, sources, factor, field):
     field[targets] = factor * field[sources]
 
@@ -329,7 +356,7 @@ def _accumulate_host(phase, points, offsets, values, total):
 _UPDATE = twin('em.bor_fdtd_update', cp.ElementwiseKernel(
     'float32 decay, float32 gain, float32 curl', 'float32 field', 'field = decay * field + gain * curl',
     'bor_fdtd_update'), _update_host)
-# decay 1 at every point of the side (no sigma_e / sigma_m): no stored decay vector (_BatchSide.decay None)
+# decay 1 at every point of the side (no sigma_e / sigma_m): no stored decay vector (SideCoefficients.decay None)
 _UPDATE_LOSSLESS = twin('em.bor_fdtd_update_lossless', cp.ElementwiseKernel(
     'float32 gain, float32 curl', 'float32 field', 'field += gain * curl', 'bor_fdtd_update_lossless'),
     _update_lossless_host)
@@ -366,6 +393,15 @@ _FIELD_INJECT = twin('em.bor_fdtd_field_inject', cp.ElementwiseKernel(
 _POINT_ADD = twin('em.bor_fdtd_point_add', cp.ElementwiseKernel(
     'int32 point, float32 weight, float32 value', 'raw float32 field', 'field[point] += weight * value',
     'bor_fdtd_point_add'), _point_add_host)
+# the two injections with the waveform read from StepTable rows at the device step index (fixed arguments)
+_FIELD_INJECT_TABLE = twin('em.bor_fdtd_field_inject_table', cp.ElementwiseKernel(
+    'int32 point, float32 weight_re, float32 weight_im, raw float32 signal, raw float32 quadrature, '
+    'raw int32 step_index', 'raw float32 field',
+    'field[point] += weight_re * signal[step_index[0]] + weight_im * quadrature[step_index[0]]',
+    'bor_fdtd_field_inject_table'), _field_inject_table_host)
+_POINT_ADD_TABLE = twin('em.bor_fdtd_point_add_table', cp.ElementwiseKernel(
+    'int32 point, float32 weight, raw float32 values, raw int32 step_index', 'raw float32 field',
+    'field[point] += weight * values[step_index[0]]', 'bor_fdtd_point_add_table'), _point_add_table_host)
 _AXIS_COPY = twin('em.bor_fdtd_axis_copy', cp.ElementwiseKernel(
     'int32 target, int32 source, float32 factor', 'raw float32 field', 'field[target] = factor * field[source]',
     'bor_fdtd_axis_copy'), _axis_copy_host)
@@ -500,6 +536,29 @@ def _radial_plan(rows, r_part, order_part, inner_rates, outer_rates, integral_we
                        coefficients=(*_pole_recursion(inner_rates, dt), *_pole_recursion(outer_rates, dt)))
 
 
+def _side_plan(operator, dt):
+    """_SidePlan of a SideOperator: the main CSR (d_z / kappa + d_r + m / r outside the r_hi layer rows), the z CPML
+    drivers and the layer rows."""
+    import scipy.sparse
+    z_part, r_part, order_part = (operator.parts[part] for part in ('z', 'r', 'order'))
+    radial_part = (r_part + order_part).tocsr()
+    keep = np.ones(operator.size)
+    radial = None
+    if operator.radial_rates is not None:
+        inner, outer, integral = operator.radial_rates
+        has_entries = np.asarray(abs(radial_part).sum(axis=1)).ravel() > 0.0
+        rows = np.flatnonzero(((inner > 0.0) | (outer > 0.0)) & has_entries)
+        if rows.size:
+            keep[rows] = 0.0
+            radial = _radial_plan(rows, r_part, order_part, inner[rows], outer[rows], integral, dt)
+    main = (scipy.sparse.diags(1.0 / operator.kappa) @ z_part + scipy.sparse.diags(keep) @ radial_part).tocsr()
+    z_pml = None
+    if np.any(operator.z_a != 0.0):
+        driver = (scipy.sparse.diags((operator.z_a != 0.0).astype(np.float64)) @ z_part).tocsr()
+        z_pml = (driver, operator.z_a, operator.z_b)
+    return _SidePlan(main=main, z_pml=z_pml, radial=radial, size=operator.size, source_size=operator.source_size)
+
+
 class _BatchRadial:
     """The r_hi layer rows of one half step of every batch member (module header): their d_r part A (+ the centred
     radius integral of the integral-weighted source columns) through the inner pole, plus their m / r part C, through
@@ -540,15 +599,15 @@ class _BatchRadial:
             _RADIAL_INTEGRATE(self.device_columns, self.interval, source, self.integrated)
 
 
-class _BatchSide:
-    """One half step (E or H) of every batch member (module header 'Lockstep batch'): one CSR product of the stacked
-    block-diagonal main, z CPML driver, r_hi d_r and m / r rows into one buffer (curl, psi drive, layer values), the
-    r_hi layer (_BatchRadial), gain (and decay unless 1 everywhere) per member row and the fused update."""
+class _BatchSide(SideCoefficients):
+    """One half step (E or H) of every batch member as CSR products (module header 'Lockstep batch'): one product of
+    the stacked block-diagonal main, z CPML driver, r_hi d_r and m / r rows into one buffer (curl, psi drive, layer
+    values), the r_hi layer (_BatchRadial) and the fused update with gain and decay (SideCoefficients)."""
 
     def __init__(self, plans, xp, dt):
         import scipy.sparse
-        self.xp = xp
         size, source_size = plans[0].size, plans[0].source_size
+        super().__init__(len(plans) * size, xp)
         if any((plan.size, plan.source_size) != (size, source_size) for plan in plans):
             raise ValueError('BOR FDTD lockstep batch members need one grid')
         z_pml = plans[0].z_pml is not None
@@ -574,8 +633,6 @@ class _BatchSide:
         n_main = len(plans) * size
         self._out = xp.zeros(n_main + n_pml + 2 * n_layer, dtype=DTYPE)
         self.curl = self._out[:n_main]
-        self.decay = None   # float32 per member row, None while it is 1 everywhere (set_decay)
-        self.gain = xp.zeros(n_main, dtype=DTYPE)
         offset = n_main
         self.pml = None
         if n_pml:
@@ -589,19 +646,6 @@ class _BatchSide:
             self.radial = _BatchRadial(radial_plans, size, source_size, self._out[offset:offset + n_layer],
                                        self._out[offset + n_layer:], xp, dt)
 
-    def set_decay(self, decay):
-        """Host decay of every member row (float64): stored float32, or dropped (None) when its float32 values are all
-        1 (lossless side: _UPDATE_LOSSLESS, 4 B less per point)."""
-        values = np.asarray(decay, dtype=DTYPE)
-        if values.shape != self.gain.shape:
-            raise ValueError(f'BOR FDTD decay of shape {values.shape} differs from the side rows {self.gain.shape}')
-        if bool(np.all(values == 1.0)):
-            self.decay = None
-            return
-        if self.decay is None:
-            self.decay = self.xp.empty(values.size, dtype=DTYPE)
-        self.decay[...] = self.xp.asarray(values)
-
     def advance(self, source, field):
         """field = decay field + gain (main source + r_hi layer terms + psi) on the flat stacked vectors."""
         self._product.apply(source, self._out)
@@ -613,6 +657,16 @@ class _BatchSide:
             _UPDATE_LOSSLESS(self.gain, self.curl, field)
         else:
             _UPDATE(self.decay, self.gain, self.curl, field)
+
+
+def _side_steps(operators, shape, xp, dt):
+    """(H, E) half steps of the members' {'h' | 'e': SideOperator}, the one place their device form is chosen: the fused
+    stencil kernels on the gpu (fdtd_bor_stencil: refuses a matrix it does not reproduce), the CSR products on the cpu
+    (and on the gpu with STENCIL_KERNELS off: the reference of the self-tests and the profiler)."""
+    if xp is not np and STENCIL_KERNELS:
+        h_operators, e_operators = ([member[side] for member in operators] for side in ('h', 'e'))
+        return stencil_sides(h_operators, e_operators, shape, xp, dt, _pole_recursion)
+    return tuple(_BatchSide([_side_plan(member[side], dt) for member in operators], xp, dt) for side in ('h', 'e'))
 
 
 class _PolePoints:
@@ -654,12 +708,13 @@ class _BatchPole:
         self.drive = xp.asarray(np.concatenate([points.drive for _, points in member_points]), dtype=DTYPE)
         self.current = xp.zeros(self.indices.size, dtype=DTYPE)                              # J or P
         self.change = None if self.drude else xp.zeros(self.indices.size, dtype=DTYPE)      # dP
-        self.correction = None
+        self.correction = xp.zeros(self.indices.size, dtype=DTYPE)
 
     def upload(self):
-        """Device correction weights from the members' host ones (after a coefficient refresh)."""
-        self.correction = self.xp.asarray(np.concatenate([points.correction for _, points in self._members]),
-                                          dtype=DTYPE)
+        """Device correction weights from the members' host ones (after a coefficient refresh; in place: step graphs
+        hold the array)."""
+        self.correction[...] = self.xp.asarray(np.concatenate([points.correction for _, points in self._members]),
+                                               dtype=DTYPE)
 
     def update(self, x):
         """J^{n+1/2} (Drude) or P^{n+1}, dP (Lorentz) from E^n = x (flat stacked) before the E update."""
@@ -697,6 +752,42 @@ class _FieldInjection:
         self.phasor = np.asarray(phasor, dtype=np.complex128)
         self.temporal = temporal
         self.weights = None
+
+
+_INJECTION_TIMES = {'h': 0.0, 'e': 0.5}   # injection time of a side in steps after n dt
+
+
+@dataclass(frozen=True, eq=False)
+class _CurrentGroup:
+    """Current sources sharing one waveform: the members' _Injections, their concatenated entries -> merged point
+    (inverse), device flat points and merged weights, StepTable row of the waveform (None: evaluated on the host)."""
+    temporal: object
+    injections: tuple
+    inverse: np.ndarray
+    points: object
+    weights: object
+    signal: object
+
+
+@dataclass(frozen=True, eq=False)
+class _FieldGroup:
+    """One _FieldInjection on the device: flat points, Re / Im weights, StepTable rows of its waveform and quadrature
+    (None: evaluated on the host)."""
+    injection: _FieldInjection
+    points: object
+    weight_re: object
+    weight_im: object
+    signal: object
+    quadrature: object
+
+
+@dataclass(frozen=True, eq=False)
+class _InjectionSchedule:
+    """Device injections of a batch; host_values: the waveforms are evaluated per step on the host (numpy backend, or a
+    waveform outside _TABLED_WAVEFORMS), so the step cannot sit in a graph."""
+    currents: tuple
+    fields: tuple
+    host_values: bool
 
 
 def source_spectrum(temporal, dt, frequencies, n_steps):
@@ -784,10 +875,70 @@ class _SpectraGroup:
         self._phases *= self._rotation
 
 
+# Probe samples of one step: samples[row, k] = sum over the terms of probe k of weight x (h or x)[offset], left to right
+# (the sum of BOROrderSum.probe_value; weights +-1, so the products are exact), row = the device counter, advanced here.
+# One block: every thread reads the row before thread 0 advances it.
+_PROBE_ROWS = cp.RawKernel(r'''
+extern "C" __global__ void bor_fdtd_probe_rows(const float* x, const float* h, const int* term_starts,
+                                               const int* offsets, const int* on_h, const float* weights,
+                                               float* samples, int* row_counter, const int n_probes)
+{
+    const long long row = row_counter[0];
+    for (int k = threadIdx.x; k < n_probes; k += blockDim.x) {
+        float value = 0.0f;
+        for (int term = term_starts[k]; term < term_starts[k + 1]; ++term) {
+            const float part = weights[term] * (on_h[term] ? h[offsets[term]] : x[offsets[term]]);
+            value = term == term_starts[k] ? part : value + part;
+        }
+        samples[row * n_probes + k] = value;
+    }
+    __syncthreads();
+    if (threadIdx.x == 0) row_counter[0] = (int)(row + 1);
+}
+''', 'bor_fdtd_probe_rows')
+_PROBE_ROWS_LAUNCH = ((1,), (128,))
+
+
+class BORProbeRows(ProbeRows):
+    """FieldProbes of one engine (BORTimeStepper or BOROrderSum) sampled by one fixed-argument launch per step from its
+    batch's stacked x / h (gpu only: the cpu path records engine.probe_value per probe)."""
+
+    def __init__(self, engine):
+        super().__init__(engine.xp)
+        self._engine = engine
+        self._batch = engine.lockstep_batch
+        self._terms = []       # per column [(on h, flat offset, weight)]
+        self._tables = None    # device (term starts, offsets, on h, weights)
+
+    def add(self, probe) -> None:
+        """Take a FieldProbe over from the next row on."""
+        component = probe.field_component
+        e_index, a_index = point_index(self._batch.shape, {component: (probe.ix, probe.iy)})
+        on_h = a_index.size == 1
+        (own,), size = (a_index, self._batch.sizes[1]) if on_h else (e_index, self._batch.sizes[0])
+        self._terms.append([(int(on_h), position * size + int(own), weight)
+                            for position, weight in self._engine.probe_terms(component)])
+        column = self._add_column()
+        starts = np.concatenate(([0], np.cumsum([len(terms) for terms in self._terms])))
+        flat = [term for terms in self._terms for term in terms]
+        extent = len(self._batch.members) * max(self._batch.sizes)
+        xp = self._xp
+        self._tables = (_device_index(xp, starts, starts[-1]), _device_index(xp, [term[1] for term in flat], extent),
+                        _device_index(xp, [term[0] for term in flat], 2),
+                        xp.asarray(np.array([term[2] for term in flat], dtype=DTYPE)))
+        probe._attach(self, column, self.n_rows)
+
+    def _build_launch(self):
+        starts, offsets, on_h, weights = self._tables
+        grid, block = _PROBE_ROWS_LAUNCH
+        return _PROBE_ROWS, grid, block, (self._batch.flat_x, self._batch.flat_h, starts, offsets, on_h, weights,
+                                          self._samples, self._row_counter, self._n_columns_i32)
+
+
 class _LockstepBatch:
     """Stacked state of BORTimeSteppers of one grid and time step stepped in lockstep (module header 'Lockstep batch'):
-    x (k, n_e) / h (k, n_a) whose rows are the members' x / h, one _BatchSide per half step, the poles, current and
-    field injections, |m| = 1 axis slaving and DFT groups of all members, each in one launch."""
+    x (k, n_e) / h (k, n_a) whose rows are the members' x / h, one StencilSide (gpu) or _BatchSide per half step, the
+    poles, current and field injections, |m| = 1 axis slaving and DFT groups of all members, each in one launch."""
 
     def __init__(self, steppers):
         first = steppers[0]
@@ -800,10 +951,16 @@ class _LockstepBatch:
         n_e, n_a = self.sizes
         self.x = xp.zeros((len(steppers), n_e), dtype=DTYPE)
         self.h = xp.zeros((len(steppers), n_a), dtype=DTYPE)
-        self._x_flat, self._h_flat = self.x.reshape(-1), self.h.reshape(-1)
+        self.flat_x, self.flat_h = self.x.reshape(-1), self.h.reshape(-1)
         self.n_step = 0
-        self._h_side = _BatchSide([stepper._plans['h'] for stepper in steppers], xp, self.dt)
-        self._e_side = _BatchSide([stepper._plans['e'] for stepper in steppers], xp, self.dt)
+        # step graphs (module header); the table's clock is the step number itself (dt = 1: exact float64 sums)
+        self._step_graphs = StepGraphCache(xp, _MAX_STEP_GRAPHS, 'em_fdtd_bor', enabled=STEP_GRAPHS)
+        self.n_block_steps = 0   # steps run inside multi-step graphs (selftest em_fdtd_bor_step_blocks)
+        self._step_table = StepTable(xp, 1.0)
+        self._count_step = self._step_table.count_launch()
+        self._h_side, self._e_side = _side_steps([stepper._operators for stepper in steppers], self.shape, xp, self.dt)
+        for stepper in steppers:
+            stepper._operators = None
         self._poles = []
         for slot in range(len(first._pole_slots)):
             member_points = [(position, stepper._pole_slots[slot]) for position, stepper in enumerate(steppers)
@@ -812,8 +969,7 @@ class _LockstepBatch:
                 self._poles.append(_BatchPole(member_points, n_e, xp))
         self._slaving = self._axis_slaving()
         self._spectra = []
-        self._injection_groups = ()
-        self._field_injections = ()
+        self._injections = _InjectionSchedule((), (), xp is np)
         for position, stepper in enumerate(steppers):
             stepper._bind(self, position)
         self.upload()
@@ -848,35 +1004,64 @@ class _LockstepBatch:
                                                         for stepper in self.members]), dtype=DTYPE)
         for pole in self._poles:
             pole.upload()
-        self.injections_changed()
+        self._upload_injections()
 
     def injections_changed(self):
-        """Rebuild the device injections: current sources merged per waveform (duplicate points summed), field
-        injections one each, on flat indices."""
+        """Rebuild the device injections after an injection was added: current sources merged per waveform (duplicate
+        points summed), field injections one each, on flat indices; on the gpu with their StepTable rows (a new
+        schedule object: the step-graph keys follow its id)."""
         xp = self.xp
         n_e, n_a = self.sizes
         groups = {}
         for position, stepper in enumerate(self.members):
             for injection in stepper._injections:
-                entry = groups.setdefault(id(injection.temporal), (injection.temporal, [], []))
-                entry[1].append(position * n_e + injection.indices)
-                entry[2].append(injection.weights)
-        merged = []
-        for temporal, indices, weights in groups.values():
-            points, inverse = np.unique(np.concatenate(indices), return_inverse=True)
-            summed = np.bincount(inverse.ravel(), weights=np.concatenate(weights), minlength=points.size)
-            merged.append((temporal, _device_index(xp, points, len(self.members) * n_e),
-                           xp.asarray(summed, dtype=DTYPE)))
-        self._injection_groups = tuple(merged)
+                groups.setdefault(id(injection.temporal), []).append((position, injection))
+        temporals = [group[0][1].temporal for group in groups.values()]
+        temporals += [injection.temporal for stepper in self.members for injection in stepper._field_injections]
+        host_values = xp is np or any(type(temporal) not in _TABLED_WAVEFORMS for temporal in temporals)
+
+        def row(temporal, side, quadrature=False):
+            return None if host_values else self._waveform_row(temporal, side, quadrature)
+        currents = []
+        for group in groups.values():
+            points, inverse = np.unique(np.concatenate([position * n_e + injection.indices
+                                                        for position, injection in group]), return_inverse=True)
+            temporal = group[0][1].temporal
+            currents.append(_CurrentGroup(temporal, tuple(injection for _, injection in group), inverse.ravel(),
+                                          _device_index(xp, points, len(self.members) * n_e),
+                                          xp.zeros(points.size, dtype=DTYPE), row(temporal, 'e')))
         field = []
         for position, stepper in enumerate(self.members):
             for injection in stepper._field_injections:
-                offset = position * (n_a if injection.side == 'h' else n_e)
                 size = n_a if injection.side == 'h' else n_e
-                field.append((injection, _device_index(xp, offset + injection.indices, len(self.members) * size),
-                              xp.asarray(injection.weights.real, dtype=DTYPE),
-                              xp.asarray(injection.weights.imag, dtype=DTYPE)))
-        self._field_injections = tuple(field)
+                points = _device_index(xp, position * size + injection.indices, len(self.members) * size)
+                field.append(_FieldGroup(injection, points, xp.zeros(points.size, dtype=DTYPE),
+                                         xp.zeros(points.size, dtype=DTYPE), row(injection.temporal, injection.side),
+                                         row(injection.temporal, injection.side, True)))
+        self._injections = _InjectionSchedule(tuple(currents), tuple(field), host_values)
+        self._upload_injections()
+
+    def _upload_injections(self):
+        """Device injection weights from the members' host ones, in place (step graphs hold the arrays)."""
+        xp = self.xp
+        for group in self._injections.currents:
+            summed = np.bincount(group.inverse, weights=np.concatenate([injection.weights
+                                                                        for injection in group.injections]),
+                                 minlength=group.weights.size)
+            group.weights[...] = xp.asarray(summed, dtype=DTYPE)
+        for group in self._injections.fields:
+            group.weight_re[...] = xp.asarray(group.injection.weights.real, dtype=DTYPE)
+            group.weight_im[...] = xp.asarray(group.injection.weights.imag, dtype=DTYPE)
+
+    def _waveform_row(self, temporal, side, quadrature):
+        """StepTable row of the float32 waveform (its quadrature) at the injection times of a side: n dt ('h'),
+        (n + 1/2) dt ('e'), the products the host path forms."""
+        shift, dt = _INJECTION_TIMES[side], self.dt
+        signal = temporal.quadrature if quadrature else temporal
+
+        def values(_start_times, steps):
+            return np.asarray(signal((steps + shift) * dt), dtype=np.float64)
+        return self._step_table.row((id(temporal), side, quadrature), values, DTYPE)
 
     def add_spectra(self, positions, frequencies, e_index=None, a_index=None, dtype=np.complex128):
         """[BORSpectra] of the members at `positions` from the next step on (_SpectraGroup arguments)."""
@@ -895,12 +1080,30 @@ class _LockstepBatch:
         write_host_into(self.h, state['h'])
         self.n_step = state['n_step']
 
-    def _apply_field_injections(self, side, field, time):
-        for injection, index, weight_re, weight_im in self._field_injections:
-            if injection.side != side:
+    def _inject(self, side, field):
+        """The field injections of a side, then ('e') the current sources, into the flat field: waveform values from the
+        StepTable rows, or (schedule.host_values) evaluated here at the host clock (a zero current adds nothing)."""
+        schedule, step_index = self._injections, self._step_table.step_index
+        time = (self.n_step + _INJECTION_TIMES[side]) * self.dt
+        for group in schedule.fields:
+            if group.injection.side != side:
                 continue
-            _FIELD_INJECT(index, weight_re, weight_im, DTYPE(injection.temporal(time)),
-                          DTYPE(injection.temporal.quadrature(time)), field)
+            if schedule.host_values:
+                temporal = group.injection.temporal
+                _FIELD_INJECT(group.points, group.weight_re, group.weight_im, DTYPE(temporal(time)),
+                              DTYPE(temporal.quadrature(time)), field)
+            else:
+                _FIELD_INJECT_TABLE(group.points, group.weight_re, group.weight_im, group.signal, group.quadrature,
+                                    step_index, field)
+        if side == 'h':
+            return
+        for group in schedule.currents:
+            if not schedule.host_values:
+                _POINT_ADD_TABLE(group.points, group.weights, group.signal, step_index, field)
+                continue
+            value = float(group.temporal(time))
+            if value != 0.0:
+                _POINT_ADD(group.points, group.weights, DTYPE(value), field)
 
     def _slave(self, kind, field):
         """|m| = 1 axis recovery of the flat field (module header): field[target] = factor field[source]."""
@@ -909,29 +1112,84 @@ class _LockstepBatch:
             return
         _AXIS_COPY(*slaving, field)
 
-    def step(self):
-        """One leap-frog step of every member: h to (n + 1/2) dt (its field injections at n dt), the poles from x^n, x
-        to (n + 1) dt (pole corrections, field injections and the sources at (n + 1/2) dt), then the spectra."""
-        source_time = (self.n_step + 0.5) * self.dt
-        x, h = self._x_flat, self._h_flat
+    @property
+    def use_step_graphs(self) -> bool:
+        """Whether steps replay as CUDA graphs (gpu; False for good after a failed capture)."""
+        return self._step_graphs.enabled
+
+    @property
+    def n_step_graphs(self) -> int:
+        """Graph captures made."""
+        return self._step_graphs.n_captured
+
+    def _step_launches(self, probe_launch):
+        """The launches of one leap-frog step of every member: h to (n + 1/2) dt (its field injections at n dt), the
+        poles from x^n, x to (n + 1) dt (pole corrections, field injections and the sources at (n + 1/2) dt), the
+        spectra, the probe row (None: no table)."""
+        x, h = self.flat_x, self.flat_h
         self._h_side.advance(x, h)
-        self._apply_field_injections('h', h, self.n_step * self.dt)
+        self._inject('h', h)
         self._slave('a', h)
         for pole in self._poles:
             pole.update(x)
         self._e_side.advance(h, x)
         for pole in self._poles:
             pole.correct(x)
-        self._apply_field_injections('e', x, source_time)
-        for temporal, points, weights in self._injection_groups:
-            value = float(temporal(source_time))
-            if value == 0.0:
-                continue
-            _POINT_ADD(points, weights, DTYPE(value), x)
+        self._inject('e', x)
         self._slave('e', x)
-        self.n_step += 1
         for group in self._spectra:
             group.accumulate(x, h)
+        if probe_launch is not None:
+            kernel, grid, block, args = probe_launch
+            kernel(grid, block, args)
+        if not self._step_table.empty:
+            self._count_step()
+
+    def step(self):
+        """One leap-frog step of every member (_step_launches)."""
+        self._advance_block(1, None)
+
+    def advance_steps(self, n_steps, probe_rows=None):
+        """n_steps steps, runs of them replayed as one graph (_block_steps); probe_rows: the BORProbeRows sampled at the
+        end of every step (gpu only)."""
+        done = 0
+        while done < n_steps:
+            n_block = self._block_steps(n_steps - done)
+            self._advance_block(n_block, probe_rows)
+            done += n_block
+
+    def _block_steps(self, remaining) -> int:
+        """Steps from now replayed as one graph: a power of two up to STEP_BLOCK_STEPS and `remaining`; 1 without step
+        graphs or with a waveform evaluated on the host per step."""
+        if remaining < 2 or not self.use_step_graphs or self._injections.host_values:
+            return 1
+        return 1 << (min(remaining, STEP_BLOCK_STEPS).bit_length() - 1)
+
+    def _advance_block(self, n_block, probe_rows):
+        """n_block steps through the step-graph cache (host waveform values: one eager step), then per step the host
+        clock, probe stamp and table mirror. The key holds what is replaced instead of rewritten in place: the
+        injection schedule, the decay vectors, the probe launch; the DFT groups are only appended."""
+        launch = None if probe_rows is None else probe_rows.next_launch(rows=n_block)
+        schedule, table = self._injections, self._step_table
+        if schedule.host_values:
+            self._step_launches(launch)   # n_block 1 (_block_steps)
+        else:
+            if not table.empty:
+                table.prepare(self.n_step, float(self.n_step), steps_ahead=n_block)
+            kept = (schedule, self._h_side.decay, self._e_side.decay, launch)
+
+            def block():
+                for _ in range(n_block):
+                    self._step_launches(launch)
+            self._step_graphs.run((n_block, len(self._spectra), *(id(part) for part in kept)), kept, block)
+        if n_block > 1:
+            self.n_block_steps += n_block
+        for _ in range(n_block):
+            self.n_step += 1
+            if launch is not None:
+                probe_rows.stamp(self.n_step * self.dt)
+            if not table.empty:
+                table.advance_host()
 
 
 class BORTimeStepper:
@@ -983,8 +1241,8 @@ class BORTimeStepper:
                 raise ValueError(f'BOR FDTD time_step must be finite and > 0 [s], got {time_step!r}')
             self.stability_ratio = 1.0 if time_step_limit is None else self.dt / float(time_step_limit)
 
-        # operators (module header): H rows S C, E rows V^-1 C^T S V_a; z CPML (1 / kappa, psi drivers on its rows);
-        # the r_hi layer rows through _RadialPlan (stepped by the batch's _BatchSide)
+        # operators (module header): H rows S C, E rows V^-1 C^T S V_a as d_z, d_r and m / r parts with the CPML of
+        # their rows; the batch gives them their device form (_side_steps)
         diags = scipy.sparse.diags
         nr, nz = self.shape
         sign = np.ones(self.sizes[1])
@@ -996,23 +1254,32 @@ class BORTimeStepper:
             return (dual_scale @ part.T @ to_h @ a_scale).tocsr()
 
         profile_z = cpml_axis_profiles(boundary_config, nz, 'y', pml_dx)
-        h_z = _layout_profile(((nr, nz + 1, 'h'), (nr + 1, nz, None), (nr + 1, nz + 1, 'h')), profile_z)
-        e_z = _layout_profile(((nr + 1, nz, 'e'), (nr, nz, 'e'), (nr, nz + 1, None)), profile_z)
+        kappa, z_a, z_b = {}, {}, {}
+        for side, blocks in (('h', ((nr, nz + 1, 'h'), (nr + 1, nz, None), (nr + 1, nz + 1, 'h'))),
+                             ('e', ((nr + 1, nz, 'e'), (nr, nz, 'e'), (nr, nz + 1, None)))):
+            profile = _layout_profile(blocks, profile_z)
+            kappa[side], (z_a[side], z_b[side]) = profile[1], _recursion(*profile, self.dt)
         rates = _radial_rates(np.asarray(cell_widths[0], dtype=np.float64),
                               cpml_axis_profiles(boundary_config, nr, 'x', pml_dx), nz)
-        h_parts = (to_h @ z_part, to_h @ r_part, to_h @ order_part)
-        e_parts = (dual(z_part), dual(r_part), dual(order_part))
-        self._plans = {'h': self._side(h_parts, h_z, None if rates is None else rates['h'], self.sizes[1]),
-                       'e': self._side(e_parts, e_z, None if rates is None else rates['e'], self.sizes[0])}
+        h_parts = {'z': to_h @ z_part, 'r': to_h @ r_part, 'order': to_h @ order_part}
+        e_parts = {'z': dual(z_part), 'r': dual(r_part), 'order': dual(order_part)}
 
         # |m| = 1 axis recovery (module header): E_r(0, j) = -u(0, j) / m, H_phi(0, l) = m H_r(0, l) (host indices)
         self._axis_slaving = None
+        e_axis = a_axis = np.zeros(0, dtype=np.int64)
         if _regular_axis(self.order):
             e_axis, _ = point_index(self.shape, {'er': (0, slice(None))})
             e_cell, _ = point_index(self.shape, {'ephi': (0, slice(None))})
             _, a_axis = point_index(self.shape, {'hphi': (0, slice(None))})
             _, a_cell = point_index(self.shape, {'hr': (0, slice(None))})
             self._axis_slaving = (e_axis, e_cell, DTYPE(-1.0 / self.order), a_axis, a_cell, DTYPE(self.order))
+        # {'h' | 'e': SideOperator} until the batch took them (_LockstepBatch)
+        self._operators = {
+            side: SideOperator(parts=parts, row_active=rows, source_active=sources, slaved_sources=slaved,
+                               kappa=kappa[side], z_a=z_a[side], z_b=z_b[side],
+                               radial_rates=None if rates is None else rates[side])
+            for side, parts, rows, sources, slaved in (('h', h_parts, self.a_active, self.e_active, e_axis),
+                                                       ('e', e_parts, self.e_active, self.a_active, a_axis))}
         self._batch = None       # _LockstepBatch holding x / h (rows `_position`) and stepping them
         self._position = 0
         self._owns_batch = bool(own_batch)
@@ -1022,7 +1289,7 @@ class BORTimeStepper:
         self._gain_e = None    # host float64 E gain dt / (eps0 eps (1 + loss)) (injection and pole weights)
         self._gain_h = None    # host float64 H gain -dt / (mu0 mu (1 + loss)) (field injection weights)
         self._decay = None     # {'e' | 'h': host float64 decay (1 - loss) / (1 + loss)}
-        self.port_operators = (h_parts[0].tocsr(), e_parts[0].tocsr())   # host d_z parts S C_z, V^-1 C_z^T S V_a
+        self.port_operators = (h_parts['z'].tocsr(), e_parts['z'].tocsr())   # host d_z parts S C_z, V^-1 C_z^T S V_a
         self._energy_e = self._energy_a = None   # device float32 energy weights over their scales (field_energy)
         self._energy_host = None                  # their host float32 values (refresh_coefficients)
         self._pole_slots = [self._pole_points(pole, share) for pole, share in poles]   # None: no point of this order
@@ -1045,28 +1312,6 @@ class BORTimeStepper:
     def lockstep_batch(self):
         """The _LockstepBatch holding this stepper's x / h rows and the clock (snapshot solutions)."""
         return self._batch
-
-    def _side(self, parts, profile_z, radial_rates, size):
-        """_SidePlan of (d_z, d_r, m / r) parts with the per-row (sigma, kappa, alpha) along z and the r_hi layer rates
-        (inner, outer, source integral weights; None without an r_hi cpml)."""
-        import scipy.sparse
-        z_part, r_part, order_part = parts
-        radial_part = (r_part + order_part).tocsr()
-        keep = np.ones(size)
-        radial = None
-        if radial_rates is not None:
-            inner, outer, integral = radial_rates
-            has_entries = np.asarray(abs(radial_part).sum(axis=1)).ravel() > 0.0
-            rows = np.flatnonzero(((inner > 0.0) | (outer > 0.0)) & has_entries)
-            if rows.size:
-                keep[rows] = 0.0
-                radial = _radial_plan(rows, r_part, order_part, inner[rows], outer[rows], integral, self.dt)
-        main = (scipy.sparse.diags(1.0 / profile_z[1]) @ z_part + scipy.sparse.diags(keep) @ radial_part).tocsr()
-        z_pml = None
-        if np.any(profile_z[0] > 0.0):
-            a, b = _recursion(*profile_z, self.dt)
-            z_pml = ((scipy.sparse.diags((a != 0.0).astype(np.float64)) @ z_part).tocsr(), a, b)
-        return _SidePlan(main=main, z_pml=z_pml, radial=radial, size=int(size), source_size=int(main.shape[1]))
 
     def _pole_points(self, pole, share):
         """_PolePoints of a pole on its float64 (nr, nz) cell share (the active E points it touches), None without."""
@@ -1190,6 +1435,12 @@ class BORTimeStepper:
             raise ValueError('BORTimeStepper: an order-sum member steps in lockstep through BOROrderSum.step')
         self._batch.step()
 
+    def advance_steps(self, n_steps, probe_rows=None):
+        """n_steps steps (_LockstepBatch.advance_steps: multi-step graphs on the gpu), BORProbeRows sampled per step."""
+        if not self._owns_batch:
+            raise ValueError('BORTimeStepper: an order-sum member steps in lockstep through BOROrderSum.advance_steps')
+        self._batch.advance_steps(n_steps, probe_rows)
+
     def yee_views(self):
         """layout_views of the current x and h (real time-domain samples on their Yee points)."""
         return layout_views(self.x, self.h, self.shape)
@@ -1197,6 +1448,10 @@ class BORTimeStepper:
     def probe_value(self, component, cell):
         """0-d sample of a layout_views component at its (r, z) index (no host sync)."""
         return getattr(self.fields, component)[cell]
+
+    def probe_terms(self, component):
+        """[(batch position, weight)] whose weighted sum probe_value samples (BORProbeRows)."""
+        return [(self._position, 1.0)]
 
     def spectra_terms(self, spectra, index, scale=1.0):
         """[(order, phasor_yee dict)] host phasors of frequency `index` of a BORSpectra times scale (em_fdfd_bor
@@ -1308,8 +1563,8 @@ class OrderSumSpectra:
 class BOROrderSum:
     """Driven order sum of point currents at phi = 0 (module header): one BORTimeStepper per (order, family) on one shared
     real-metric assembly, in lockstep at courant x the smallest order limit; the BORTimeStepper engine interface (dt,
-    n_step, time, step, add_current, add_spectra, spectra_terms, harmonic_yee, probe_value, yee_views, field_energy,
-    refresh_coefficients) over the summed 3D field (phi = 0 for fields and probes)."""
+    n_step, time, step, advance_steps, add_current, add_spectra, spectra_terms, harmonic_yee, probe_value, probe_terms,
+    yee_views, field_energy, refresh_coefficients) over the summed 3D field (phi = 0 for fields and probes)."""
     order_sum = True
 
     def __init__(self, cell_widths, boundary_config, pml_dx, materials, orders, components, courant=0.99, sigma_e=None,
@@ -1388,6 +1643,11 @@ class BOROrderSum:
         """One lockstep leap-frog step of every member (_LockstepBatch.step)."""
         self._batch.step()
 
+    def advance_steps(self, n_steps, probe_rows=None):
+        """n_steps lockstep steps (_LockstepBatch.advance_steps: multi-step graphs on the gpu), BORProbeRows sampled per
+        step."""
+        self._batch.advance_steps(n_steps, probe_rows)
+
     def spectra_terms(self, spectra, index, scale=1.0):
         """[(signed order, yee dict)] host physical phasors of the summed field's exp(-j m phi) terms at frequency
         `index` of an OrderSumSpectra times scale (order_term_fields per member, combine_terms)."""
@@ -1433,21 +1693,32 @@ class BOROrderSum:
                 value = part if value is None else value + part
         return self.members[0].stepper.probe_value(component, cell) * 0.0 if value is None else value
 
+    def probe_terms(self, component):
+        """[(batch position, weight)] whose weighted sum probe_value samples (BORProbeRows; empty: 0)."""
+        return [(position, weights[component]) for position, (_, weights) in enumerate(self._weights)
+                if weights[component] != 0.0]
+
     def field_energy(self) -> float:
         """Sum of the members' field_energy (a decay measure)."""
         return float(sum(member.stepper.field_energy() for member in self.members))
 
 
-def stepper_bytes(shape, order, z_pml_rows, radial_rows, lossy_e=True, lossy_h=True):
+def stepper_bytes(shape, order, z_pml_rows, radial_rows, lossy_e=True, lossy_h=True, stencil=False):
     """(device bytes, host bytes) estimate of a BORTimeStepper of an (nr, nz) grid at `order`: float32 vectors (the
-    decay of a side only when lossy_e / lossy_h: sigma_e / sigma_m somewhere), CSR products (main curls; z psi drivers
-    on z_pml_rows = E + a rows of the z CPML layers, 0 without), the r_hi layer rows (radial_rows = E + a rows, 0
-    without), host assembly and energy weights. The device energy weights (field_energy, first call) are not in it:
-    the caller books 4 (n_e + n_a) where a study reads them."""
+    decay of a side only when lossy_e / lossy_h: sigma_e / sigma_m somewhere) and what forms the curl: stencil (the gpu)
+    = the CPML state and tables of fdtd_bor_stencil, else CSR products (main curls; z psi drivers on z_pml_rows = E + a
+    rows of the z CPML layers, 0 without), the r_hi layer rows (radial_rows = E + a rows, 0 without); host assembly and
+    energy weights. The device energy weights (field_energy, first call) are not in it: the caller books 4 (n_e + n_a)
+    where a study reads them."""
     e_sizes, a_sizes = layout_sizes(shape)
     n_e, n_a = sum(e_sizes), sum(a_sizes)
-    # field, gain, curl (+ decay of a lossy side; + z CPML rows: drive, a, b, psi)
-    vectors = 3 * (n_e + n_a) + n_e * bool(lossy_e) + n_a * bool(lossy_h) + 4 * z_pml_rows
+    # field, gain (+ decay of a lossy side)
+    vectors = 2 * (n_e + n_a) + n_e * bool(lossy_e) + n_a * bool(lossy_h)
+    # kept assembly (complex128 curl split, class operators; rough) + the float32 energy weights
+    host = 40 * 24 * n_e + 16 * (n_e + n_a) + 4 * (n_e + n_a)
+    if stencil:
+        return 4 * vectors + stencil_side_bytes(shape, 1, z_pml_rows, radial_rows), host
+    vectors += n_e + n_a + 4 * z_pml_rows   # curl; z CPML rows: drive, a, b, psi
     curl_nnz = 2 * a_sizes[0] + 2 * a_sizes[1] + 4 * a_sizes[2] + (a_sizes[0] + a_sizes[1]) * (order != 0)
     csr_entry, index = 8, 4   # float32 data + int32 column; int32 row pointer
     products = 2 * curl_nnz * csr_entry + (n_e + n_a + 2) * index
@@ -1455,7 +1726,4 @@ def stepper_bytes(shape, order, z_pml_rows, radial_rows, lossy_e=True, lossy_h=T
         products += (2 * z_pml_rows + 4) * index + 2 * z_pml_rows * csr_entry
     # r_hi layer: 9 float32 + int32 row per row, ~4 CSR entries + 3 row pointers (derivative, integral, order products)
     radial = radial_rows * (9 * 4 + 4 + 4 * csr_entry + 3 * index + 2 * 4)   # + the integral and its column (~1 / 3)
-    device = 4 * vectors + products + radial
-    # kept assembly (complex128 curl split, class operators; rough) + the float32 energy weights
-    host = 40 * 24 * n_e + 16 * (n_e + n_a) + 4 * (n_e + n_a)
-    return device, host
+    return 4 * vectors + products + radial, host
