@@ -391,8 +391,8 @@ class OutlineFieldsMixin:
 
     def outline_point_value(self, component, key, element, reference, what, read=None):
         """A probe at one located point (its basis and sides are kept under `key`): None where it lies on no outline
-        that the component jumps at, else the value of the side of larger magnitude (side_value; `what` names it). read: the
-        value of a side from its elements (int64), for a component that is not a node field."""
+        that the component jumps at, else the value of the side of larger magnitude (side_value; `what` names it).
+        read: the value of a side from its elements (int64), for a component that is not a node field."""
         names, sides = self._sides_of(component)
         if sides is None:
             return None

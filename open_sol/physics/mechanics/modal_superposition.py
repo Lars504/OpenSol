@@ -136,8 +136,8 @@ class SolidLayout:
 
 def nodal_stresses(physics, displacement, own) -> np.ndarray:
     """(n + k n_local, 4 or 6) elastic stress components (stress_measures order) of a nodal displacement (n, d) of the
-    solid: averaged over the elements at each dof, then of the solid elements `own` (k,) alone at their nodes; no thermal
-    or initial stress."""
+    solid: averaged over the elements at each dof, then of the solid elements `own` (k,) alone at their nodes; no
+    thermal or initial stress."""
     if displacement.shape[1] == 3:
         from ...fem.elasticity3d import element_strains_3d, local_dof_points_3d, nodal_average_3d
         dofs, solid = physics.system.full, np.flatnonzero(physics.solid_elements)
@@ -297,8 +297,8 @@ def covariance_columns(covariance, omega) -> np.ndarray:
 
 def combined_fields(physics, basis, columns, absolute=False) -> dict:
     """{quantity_names: values over the solid's dofs, then at the nodes of the elements at outlines (basis.outlines)} of
-    the amplitudes columns (m, k): the root of the sum of squares over k, or with absolute the sum of the absolute values
-    (von Mises and |u|: an upper bound)."""
+    the amplitudes columns (m, k): the root of the sum of squares over k, or with absolute the sum of the absolute
+    values (von Mises and |u|: an upper bound)."""
     dimensions = basis.dimensions
     names = quantity_names(dimensions)
     _, own, nodes = basis.outlines(physics)
@@ -372,8 +372,8 @@ class ModalResult:
 
     def places(self, physics, basis, fields) -> list:
         """[(location text, dof, entries of `fields` (int64) whose mean is the value there)]: the points, then where the
-        displacement and the von Mises stress are largest. A point on an outline between bodies: the side with the larger
-        von Mises stress (one warning)."""
+        displacement and the von Mises stress are largest. A point on an outline between bodies: the side with the
+        larger von Mises stress (one warning)."""
         nodes = basis.outlines(physics)[2]
         found = []
         for number, point in enumerate(self.points, start=1):

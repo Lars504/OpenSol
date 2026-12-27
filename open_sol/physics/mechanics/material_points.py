@@ -145,8 +145,8 @@ class MaterialGroup:
 class MaterialStep:
     """One increment for every group: entries (Parameters at the end temperature, LawStep, free strain (N, 3)
     alpha dT + swelling or None) in group order; rise_end: the temperature rise [K] per mesh element at its end (None:
-    no temperature input), swelling: likewise [1]; expands: a free strain acts; thermal_force: int G^T C e dV over the elastic-constant
-    groups [N], set by the owner when it expands."""
+    no temperature input), swelling: likewise [1]; expands: a free strain acts; thermal_force: int G^T C e dV over the
+    elastic-constant groups [N], set by the owner when it expands."""
 
     def __init__(self, entries, rise_end, expands, swelling=None):
         self.entries, self.rise_end, self.expands, self.swelling = entries, rise_end, expands, swelling

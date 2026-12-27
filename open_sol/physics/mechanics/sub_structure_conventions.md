@@ -357,6 +357,12 @@ discretisations are in the module headers and are not repeated here.
 - Outputs are lazy on both FEM solids (`_OUTPUT_GROUPS`): `_write_outputs` only marks groups pending. Code that changes
   unknown, potential, stiffness or inputs without a new `_write_outputs` calls `_ensure_outputs()` first, and so does a
   new reader of `_nodal` or of the per-element outputs.
+- `_nodal` mixes the two sides of an outline: it is for pictures. A number reads `one_sided_field` (2D), the renderer's
+  `sample` (3D) or, at a point, `probe_side_value` (`solid_outlines.py`).
+  - A new nodal output group calls `_keep_own_values` with its element point values; a new input that makes a stress
+    jump joins `SolidOutlines.outline_materials` (nonlinear solids: `NonlinearSolidOutlines`).
+  - A measure (von Mises, principal) is formed from an element's own components, never from the measure's node values.
+  - A superposition of modes takes its stresses at `ModalResult.places`: nodes, and elements at outlines.
 - A new output at element points takes its strains from `_point_values`, never from a fresh `element_strains_3d`. The
   arrays are shared and read-only: copy before subtracting alpha dT.
 - A new per-solve value that an output group reads joins `_shown_solution` (snapshots).
@@ -740,6 +746,8 @@ discretisations are in the module headers and are not repeated here.
   unstable motions read as none, and flutter is not seen.
 
 ## Plate (`plate.py`, `plate_shell_dynamics.py`, `definition_plate.py`, `definition_structural_dynamics.py`)
+- A probe of a moment, force or layer stress on a line where the section changes takes one side (`section_side_value`):
+  new section data that make them jump join `section_columns` (plate and shell). Folds still give the mean.
 - `mitc3_blocks` is shared with the shell, `LinearDynamics` and `definition_structural_dynamics.py` too: a change moves
   both types. The FEM solids have a `LinearDynamics` of their own in `structural_dynamics.py`; beam and frame each keep
   a `_dynamic_step` with the same formulas. A change of the scheme goes into each of them.

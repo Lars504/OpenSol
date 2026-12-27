@@ -1870,7 +1870,8 @@ RESULT_KIND_DOCS = {
         ('phase_convention', "Bloch phase and time convention of the displacement, str, e.g. 'u(x + L) = u(x) "
                              "exp(-j k L), time exp(+j omega t)'"),
         ('unit', "unit of nodes and the displacement, str ('m')"),
-        ('density', 'mass density at each node (mean over the solid elements around it; layered plate / shell: mass '
+        ('density', 'mass density at each node (mean over the solid elements around it; at an outline between two '
+                    'materials every element has nodes of its own with its own values; layered plate / shell: mass '
                     'per area / height), float64 (n,), kg/m^3'),
         ('stress_re', "mode_shapes fields 'stress' / 'stress_strain' only: real part of the complex modal stress at "
                       'the nodes, float32 (r, n, 6) (components xx, yy, zz, xy, xz, yz), Pa, in the normalisation and '

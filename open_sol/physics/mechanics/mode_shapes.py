@@ -13,8 +13,8 @@ quantities from (components, von Mises, principal stresses, energy densities). H
 # normalisation kept (peak node |u| = 1 m, its largest component real positive): no interpolation, no copy of the
 # volume vectors. The surface is cached on the feature's ModeShapes per (dof map, solid set). Stress / strain = the
 # solver's nodal averages at the surface dofs (SolidMechanicsFEMPhysics3D.mode_surface_tensors); complex like the
-# displacement (a Bloch mode's stress has its own phase). The faces of elements at an outline between two bodies get nodes
-# of their own with the values of that element (as the numbers of the GUI fields), else both sides would mix there.
+# displacement (a Bloch mode's stress has its own phase). The faces of elements at an outline between two bodies get
+# nodes of their own with the values of that element (as the numbers of the GUI fields), else both sides would mix there.
 from dataclasses import dataclass
 
 import numpy as np

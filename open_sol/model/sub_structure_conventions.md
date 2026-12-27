@@ -418,7 +418,8 @@ Masks and paint order:
 - Triangles: a physics' `fem_field` holds node means that mix both sides of an outline. Every number (derived values,
   raster samples, transfers) reads `one_sided_field` instead (renderer, else `fem_field`): go through
   `TriangleAccess.fem_field`. Only the display triangulation takes the node means (`drawn=True`): the page needs the
-  same nodes for every field and frame.
+  same nodes for every field and frame. Tetrahedra: `renderer.sample` applies the own values; `lagrange_field` is the
+  mixed field.
 - `Session.values_at(physics, field, points)` is the public point read on the physics' own mesh.
 - `Session.close()` frees the GPU data without gc and leaves only snapshots, spec, registry and parameters. The
   Simulation it clears is dead.

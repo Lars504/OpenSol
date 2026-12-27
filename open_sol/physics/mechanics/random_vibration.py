@@ -143,7 +143,7 @@ class RandomVibration(ModalResult):
         return state.fields
 
     def _stress_rate(self, physics, basis, state) -> np.ndarray:
-        """Mean frequency sqrt(E[rate^2] / E[stress^2]) / (2 pi) of the von Mises form [Hz], entries of combined_fields."""
+        """Mean frequency sqrt(E[rate^2] / E[stress^2]) / (2 pi) of the von Mises form [Hz] (combined_fields)."""
         if state.rate is None:
             moving = combined_fields(physics, basis, covariance_columns(state.rates, basis.omega))['von_mises']
             stress = self.nodal(physics, basis, state)['von_mises']

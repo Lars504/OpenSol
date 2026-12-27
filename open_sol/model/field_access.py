@@ -254,8 +254,8 @@ class ElementAccess(FieldAccess):
 
     # ---- points on a material outline ----
     def _point_sides(self, names, elements, facets) -> list:
-        """The elements around one point (as positions into `elements`, int64 arrays) per side of the outlines at which a
-        field of `names` jumps, without a side that is empty for all of these fields; one entry off every outline.
+        """The elements around one point (as positions into `elements`, int64 arrays) per side of the outlines at which
+        a field of `names` jumps, without a side that is empty for all of these fields; one entry off every outline.
         facets: mesh.element_edges / element_faces."""
         from ..fem.outline_fields import joined_sides
         view, facets = self.view, facets[elements]

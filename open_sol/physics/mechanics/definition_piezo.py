@@ -10,7 +10,8 @@ from ...model.definition_helpers import evaluates_to, is_axisymmetric, merged_ma
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
                              FeatureType, Issue, Param, feature_path)
 from .definition_bloch2d import periodic_axes_2d
-from .definition_common import (ELECTRODE_CONNECTION_HELP, ELECTRODE_VOLTAGE_HELP, MODAL_STUDIES, electrode_result,
+from .definition_common import (ELECTRODE_CONNECTION_HELP, ELECTRODE_VOLTAGE_HELP, MODAL_STUDIES, OUTLINE_SHARE,
+                                electrode_result,
                                 outer_faces, plain_value)
 from .definition_dynamics import _time_valued_features, steps_in_time, time_values, timed
 from .definition_gas_film import gas_films
@@ -307,5 +308,5 @@ def coupled_memory_items(elements, local, scalar_dofs, entries, stretched) -> tu
         operator.append(('piezoelectric stretched PML operator, its G^T A G and free restriction (complex CSR)',
                          3 * _COMPLEX_CSR_ENTRY_BYTES * entries))
     outputs = [(f'electric nodal outputs ({_ELECTRIC_NODAL_OUTPUTS} x float64) and their element point values',
-                _ELECTRIC_NODAL_OUTPUTS * FLOAT64_BYTES * (scalar_dofs + local * elements))]
+                _ELECTRIC_NODAL_OUTPUTS * FLOAT64_BYTES * (scalar_dofs + (1 + OUTLINE_SHARE) * local * elements))]
     return operator, outputs

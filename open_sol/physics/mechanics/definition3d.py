@@ -49,6 +49,7 @@ from .definition_dynamics import (DYNAMICS_PARAMS, SCALARS_HELP, dynamics_issues
                                  follow_time_held, follow_time_loads, initial_values_feature, scalar_outputs,
                                  steps_in_time, time_values, timed, with_dynamics_memory, with_dynamics_time)
 from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_CONNECTION_HELP, ELECTRODE_VOLTAGE_HELP,
+                                OUTLINE_SHARE,
                                 FORMULATION_PARAM, GEOMETRIC_NONLINEARITY_PARAMS, INITIAL_STRESS_PROPERTIES_3D,
                                 LOSS_PROPERTIES, MATERIAL_PROPERTIES, MODAL_STUDIES, PHOTOELASTIC_P44_PARAM,
                                 PIEZO_MATERIAL_PROPERTIES_3D, PML_FACE_CONSEQUENCE,
@@ -1796,7 +1797,7 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
                   ('stiffness CSR and its free-dof copy', 2 * csr_bytes),
                   (f'nodal outputs ({_TET_NODAL_OUTPUTS} x float64) and the mechanical point values',
                    FLOAT64_BYTES * (_TET_NODAL_OUTPUTS * scalar_dofs
-                                    + 2 * _TET_POINT_OUTPUTS * local * solid_elements)),
+                                    + (2 + OUTLINE_SHARE) * _TET_POINT_OUTPUTS * local * solid_elements)),
                   # solver_fem3d._point_values: (values (m, q, 3), Voigt strains (m, q, 6)) float64 of the solid
                   # elements at the dof points and the centroid, kept until the last point group is written; a complex
                   # solution (frequency response, a complex modal pencil) adds its imaginary part
@@ -1837,7 +1838,7 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
              2 * 27 * FLOAT64_BYTES * elements + min(elements * 3 * local * local, 20_000_000)
              * (2 * INT32_BYTES + FLOAT64_BYTES)),
             (f'electric nodal outputs ({_TET_ELECTRIC_NODAL_OUTPUTS} x float64) and their element point values',
-             _TET_ELECTRIC_NODAL_OUTPUTS * FLOAT64_BYTES * (scalar_dofs + local * elements))]
+             _TET_ELECTRIC_NODAL_OUTPUTS * FLOAT64_BYTES * (scalar_dofs + (1 + OUTLINE_SHARE) * local * elements))]
         pyroelectric = sum(1 for name in PYROELECTRIC_ARRAYS if context.material_sets(name))
         if pyroelectric:
             piezo_items.append(('pyroelectric polarisation p dT (kept) and its load temporaries',
@@ -2426,7 +2427,8 @@ MODE_SHAPES_FEATURE = FeatureType(
         'largest component real positive; real modes _im = 0), bloch_k (3,) rad/m (0 off periodic axes), periodic '
         '(3,) 0 / 1, period (3,) m, window (6,) m (low and high corner, no PML shell), '
         'phase_convention (the neighbour cell at x + L = this times exp(-j k L), time exp(+j '
-        'omega t)), density (n,) kg/m^3 (node mean). fields stress adds stress_re / _im (r, n, 6) float32 Pa and, '
+        'omega t)), density (n,) kg/m^3 (node mean; at an outline between two materials every element has nodes and '
+        'values of its own). fields stress adds stress_re / _im (r, n, 6) float32 Pa and, '
         'piezoelectric, potential_re / _im (r, n) V; stress_strain also strain_re / _im (r, n, 6): components xx, yy, '
         'zz, xy, xz, yz (tensor shear), the node averages the selected mode shows (no thermal part, no initial '
         'stress), in the displacement normalisation and phase. Size ~ r x n x 24 bytes for the displacement, 48 more '
@@ -2570,7 +2572,7 @@ _FEATURES = (
                 description='Samples one output field at the point per re-solve, stationary iteration or end-of-run '
                             'flush (t = 0 in a stationary study): the containing cell on a tensor mesh (z: its z '
                             'param, mid-height when unset), the nodal field on tetrahedra (strain / stress '
-                            'node-averaged).',
+                            'node-averaged; on a material outline the side of larger magnitude, with a warning).',
                 apply=_apply_probe, result=_probe_result, validate=validate_points_inside, grids=_GRIDS),
     frequency_probe_feature(_apply_frequency_probe, ('u_x', 'u_y', 'u_z'), (TETRAHEDRON_MESH,)),
     _resonance_table_feature(),
@@ -2677,8 +2679,9 @@ SOLID_MECHANICS_3D = PhysicsType(
                 'Tetrahedron mesh: Lagrange elements (setting discretization; linear P1 locks in bending and toward '
                 'poisson_ratio 0.5) on the elements with stiffness (a PML shell is void), sparse_direct (or, for '
                 'static states whose factor does not fit in memory, a pcg node with preconditioner multigrid); state() '
-                'and coupled slots one value per element (centroid), displayed fields nodal (strain / stress '
-                'node-averaged: an interface smears over one element). MeshSpec geometry_order 2 with quadratic: '
+                'and coupled slots one value per element (centroid), displayed fields nodal (strain / stress drawn '
+                'node-averaged: an interface smears over one element; numbers keep its two sides apart). '
+                'MeshSpec geometry_order 2 with quadratic: '
                 'elements at curved surfaces take the P2 map in stiffness, mass, loads, strains and stresses (host '
                 'assembly, also of Newton tangents); linear ones and coupled acoustics keep straight elements. '
                 'Only there: c_IJ, supports and loads on domain '

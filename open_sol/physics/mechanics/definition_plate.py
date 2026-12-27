@@ -192,8 +192,9 @@ _FEATURES = tuple(
                 params=(Param('component', 'choice', 'w', label='Quantity', choices=tuple(_ALL_FIELDS),
                               choice_labels=tuple((name, info.label) for name, info in _ALL_FIELDS.items()),
                               help='w, rotations and velocity: the nodal value; moments, shear and layer stresses '
-                                   '(these need layer features): the mean over the elements at the node. film_*: need '
-                                   'a fluid_film; the pressure is the nodal value.',
+                                   '(these need layer features): the mean over the elements at the node, where the '
+                                   'section changes there those of the side of larger magnitude, with a warning. '
+                                   'film_*: need a fluid_film; the pressure is the nodal value.',
                               tip='Which quantity to record.'),),
                 result_kind='timeseries', summary='Records a plate quantity at a point.',
                 description="Result 'timeseries': one sample per stationary solve or time step at the point's mesh "
