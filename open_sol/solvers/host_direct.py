@@ -361,11 +361,12 @@ _BLAS_POOLS = {}   # limited_blas_threads: 'pools' = threadpoolctl controller of
 @contextlib.contextmanager
 def limited_blas_threads(threads):
     """Context holding every loaded BLAS pool (MKL, OpenBLAS; threadpoolctl) at `threads` threads, restored on exit
-    (every host SuperLU: sparse_direct.SUPERLU_BLAS_THREADS; arpack_shift_invert.host_blas_limit, E6); nothing for
-    threads <= 0 or without threadpoolctl. Looked up again only
+    (every host SuperLU: sparse_direct.SUPERLU_BLAS_THREADS; arpack_shift_invert.host_blas_limit, E6; the worker
+    threads of rcwa.workers); yields the number of pools held: 0, and nothing changes, for threads <= 0 or without a
+    BLAS that threadpoolctl controls. Looked up again only
     when a scipy BLAS module was imported since (_SCIPY_BLAS_MODULES). Process-wide while held."""
     if int(threads) <= 0:
-        yield
+        yield 0
         return
     marker = _blas_marker()
     if 'pools' not in _BLAS_POOLS or marker != _BLAS_POOLS.get('marker'):
@@ -381,10 +382,10 @@ def limited_blas_threads(threads):
         _BLAS_POOLS['pools'] = pools
     pools = _BLAS_POOLS['pools']
     if pools is None:
-        yield
+        yield 0
         return
     with pools.limit(limits=int(threads)):
-        yield
+        yield len(pools.lib_controllers)
 
 
 def _openblas_quiet(method):

@@ -73,4 +73,20 @@ RCWA_SELFTEST_CASES = (
         specs=lambda: {},
         check=_rcwa_check('check_rcwa_fields'),
         max_wall_time=30.0),
+    SelfTestCase(
+        name='rcwa_workers',
+        label='RCWA: wavelengths solved on worker threads against one after the other',
+        description='CPU checks of open_sol.rcwa (no model run): 7 wavelengths, 620 - 860 nm, on 3 worker threads '
+                    'against workers=1 for a 1D stack (a constant grating, a grating in a dispersive background, a '
+                    'dispersive film; theta 0 and 20 deg, and conical 10 / 20 deg with phi 35 deg, 15 harmonics) and '
+                    'a 2D rectangular grating (13 harmonics): wave vectors and permittivities bit for bit, amplitudes '
+                    'and fluxes within 1e-10 of the largest (the BLAS thread counts differ); a callable medium is '
+                    'evaluated once per wavelength in the calling thread; convolution matrices kept for a constant '
+                    'layer against rebuilt ones (1e-10); a grazing order and a medium that raises give the error of '
+                    'the first failing wavelength, as workers=1 does; three tasks run at once with one BLAS thread, '
+                    'whose count returns after; the worker count rule (small tasks, memory bound, fewer wavelengths) '
+                    'and refused values. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_rcwa_check('check_rcwa_workers'),
+        max_wall_time=60.0),
 )

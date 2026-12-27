@@ -522,9 +522,10 @@ types and ordering: its adapter section (`_MumpsFactor`, `_PardisoFactor`). Rule
   `cudss_orderings_kept`; off for scripts and selftest checks), so a case never adopts another case's analysis.
 - `quiet_openblas` covers only a factor's own calls and loops wrapped in it; BLAS work of a physics between two PARDISO
   calls stays outside it (OPENBLAS_NUM_THREADS=1, INSTALL.md). `limited_blas_threads` (every BLAS pool) is
-  arpack_shift_invert's host_blas_limit (skipped for a MUMPS / PARDISO factorization) and SuperLU's (sparse_direct);
+  arpack_shift_invert's host_blas_limit (skipped for a MUMPS / PARDISO factorization), SuperLU's (sparse_direct) and
+  the limit of the RCWA worker threads (rcwa.workers);
   both are process-wide while held: vector-sized BLAS work only, never around PARDISO / MUMPS or dense BLAS-3 work
-  (those scale with threads).
+  (those scale with threads; rcwa.workers holds it around dense work because its own threads take the cores).
 - Measured (2D FDFD, 160 000 unknowns, 4 threads, ~185 ms per PARDISO refactorisation): numeric factorisation ~50 %,
   equilibration + asymmetry check ~30 % (single-threaded; `symmetric_known` skips the check), pydiso's triu ~6 %, probe
   ~12 %. *_mixed halves the factor memory but costs time in 2D (a full-accuracy solve = 3 library solves + GMRES, the

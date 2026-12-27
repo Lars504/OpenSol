@@ -230,8 +230,10 @@ CONTRACTS = (
              'that feeds it solved results becomes its one caller here)', importers=('*',), never=tree('circuit'),
              skip=tree('circuit') + SELFTEST_MODULES),
     Contract('rcwa_pure', 'open_sol.rcwa (the Fourier modal method on plain numbers) imports only itself, core and '
-             'open_sol.materials (library media): never physics, model, api, gui or io', importers=tree('rcwa'),
-             only=tree('rcwa', 'core', 'materials'), skip=SELFTEST_MODULES),
+             'open_sol.materials (library media), and rcwa.workers the BLAS thread limit of solvers.host_direct: never '
+             'physics, model, api, gui or io', importers=tree('rcwa'),
+             only=tree('rcwa', 'core', 'materials'), skip=SELFTEST_MODULES,
+             allowed=(('rcwa.workers', 'solvers.host_direct', 'function'),)),
     Contract('rcwa_module_level', 'open_sol.rcwa imports only core.constants and itself at module level (numpy there; '
              'open_sol.materials, which imports physics.em, inside functions): the package imports light',
              importers=tree('rcwa'), scope='module', only=('core.constants',) + tree('rcwa'), skip=SELFTEST_MODULES),
