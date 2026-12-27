@@ -603,10 +603,10 @@ EXPLICIT_KERNELS_PARAMS = (
                'ring-downs where float32 coefficient rounding (~1e-7 of the mode frequency) drifts the phase; '
                'materials, coupling slots, absorbed power, probe traces and DFT spectra stay float32 / complex64; '
                'refused with nonlinear_medium and gain_medium. half_storage (em_fdtd_3d, elastic_waves, transient '
-               'laminar_flow): fp16 storage, float32 arithmetic, about half the field memory and up to ~1.5-2x '
-               'faster; results carry a ~1e-3 relative noise floor (-60 dB): flux spectra with deep nulls, harmonic '
-               'inversion / Q values and steady states are refused or unusable (validation says so), decaying tails '
-               'below ~1e-7 of the peak flush to zero.',
+               'laminar_flow and fluid_flow_3d): fp16 storage, float32 arithmetic, about half the field memory and up '
+               'to ~1.5-2x faster; results carry a ~1e-3 relative noise floor (-60 dB): flux spectra with deep nulls, '
+               'harmonic inversion / Q values and steady states are refused or unusable (validation says so), decaying '
+               'tails below ~1e-7 of the peak flush to zero.',
           tip='Number precision of the time stepping.\n\n'
               '- Single precision: suits every model.\n'
               '- Double precision: about twice the memory and time, for long runs and sharp resonances of 2D light '

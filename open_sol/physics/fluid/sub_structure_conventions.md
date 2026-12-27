@@ -118,22 +118,38 @@ and docstrings; settings: their help texts.
   place on blocks of cells (on `g_out` itself when no cell is solid): a per-cell term of the step must slice its array
   to the block.
 - Velocities live in two buffers that swap with the populations: a step reads the previous velocity (pressure faces:
-  the neighbours' velocity for the TRT shear term, race free) and writes the other. Every step stores all macros (no
-  store modes); publishing is a separate `to_physical_3d` launch (`to_physical_two_phase_3d` with a phase field: it
-  runs every transient step, so the phase's density is computed in the kernel, not by `_phase_density()`).
+  the neighbours' velocity for the TRT shear term, race free) and writes the other. Store modes (`store_mode`, last
+  kernel argument): in a run of steps (`_run_steps`) only the last writes every macro (STORE_LATTICE); the ones before
+  it write the velocity of the two cell layers next to each pressure face (STORE_BOUNDARY), so between the steps of a
+  run `_velocities` is stale elsewhere and `_deviation` everywhere. A kernel that reads the macros between two steps
+  joins `_macros_every_step` (k-epsilon, phase field); a wider pressure-face stencil widens the layers in the kernel.
+  The local relaxation rate `_omega_effective` is written every step. The numpy twin stores all macros.
+- `advance_ticks` runs whole chunks between health checks as one run each; probes and couplings bring back one run per
+  tick. The SI fields are lazy: `_lattice_advanced` marks them due and the read of `fields` publishes
+  (`to_physical_3d`, `to_physical_two_phase_3d` with a phase field, whose density is computed in the kernel). Inside
+  the solver read `_fields` for shapes, force slots and restores; a change of the lattice state's scales or densities
+  outside a step publishes first (`_refresh_lattice`).
+- half_storage (stepper precision, opt-in, gpu): populations fp16 x `lattice.POPULATION_SCALE`, decoded and encoded by
+  the POP_LOAD / POP_STORE of `lattice3d.population_storage` in the step and the wall-force kernel, written on the host
+  side by `store_populations`; everything else float32. Transient Newtonian one-phase flow only (validation,
+  `_check_precision`, `add_porous_medium` and `step_kernel_3d` refuse the rest): the closures and viscosity models read
+  |Pi_neq|, a small difference that rounding noise biases upwards. Rounding moves mass by <= 2^-11 of each stored
+  population per step without a correction: a random walk in an evolving flow, possibly a slow drift of the mean
+  density (the gauge pressure) in a nearly steady flow without a pressure face.
 - Interpolated walls (conformal_boundaries, `BOUZIDI` kernel macro, twin name suffix `_b1`; any closure / porous /
   phase-field variant): `bouzidi.wall_links_3d` builds per wall cell (a fluid cell with an in-window solid source on
   some link) a row of 18 fractions at each lattice refresh (cached on the host mask + periodic spans; host bisection,
-  `segment_crossings`). The step kernel takes `wall_row` / `wall_fraction` as its last two arguments (placeholders when
+  `segment_crossings`). The step kernel takes `wall_row` / `wall_fraction` before `store_mode` (placeholders when
   halfway). Outer faces keep their face rules; only interior solid cells are Bouzidi walls. Momentum exchange
-  (`wall_force_3d`, one thread per row, reads `_populations[1]` = the latest step's input and recomputes the pulled
+  (`WALL_FORCE_KERNELS_3D`, one thread per row, reads `_populations[1]` = the latest step's input and recomputes the
+  pulled
   wall value): halfway walls build a fraction-1/2 table lazily on the first `scalars()` call. The force uses the
   shifted populations g (gauge: the reference pressure drops out on closed surfaces; a solid touching a non-periodic
   outer face gets a different constant than with f). In a steady state the force equals the body force on the fluid
   cells exactly (the self-tests check this): a quick sanity test of a run. `_force_ready` is False after an
   equilibrium store (start, dt rescale) until a step has run (`scalars()` is empty then; the session raises).
-- Not built (stated in the type description): AA / in-place streaming, half_storage populations, step
-  graphs, a numba twin (cpu = numpy twin: small models only), a parabolic inlet profile (an expression of x, y, z
+- Not built (stated in the type description): AA / in-place streaming, step graphs, a numba twin (cpu = numpy twin:
+  small models only), a parabolic inlet profile (an expression of x, y, z
   instead), a symmetry (mirror plane) feature, outputs in a PML ring, fluid_heat_convection in 3D
   (heat in 3D flows: fluid_heat_fluid_velocity into heat_fluid, buoyancy back through heat_flow_buoyancy; both in
   coupling/).
@@ -262,7 +278,8 @@ and docstrings; settings: their help texts.
   coupling description (`coupling/definitions_fluid.py`).
 
 ## Self-tests
-- The gpu store modes, strides and step graphs are covered only by the fluid_cpu_gpu parities (`selftests_backend.py`).
+- The gpu store modes, strides and step graphs of the 2D solver are covered only by the fluid_cpu_gpu parities
+  (`selftests_backend.py`); the 3D store modes and half_storage by `selftests3d_storage.py`.
 - A case listed in a module's `_PARITY_NAMES` (compressible: `_SOD_NAME`) runs only inside that module's `*_cpu_gpu` case,
   whose cpu and gpu runs are graded by the case's own check; it has no name of its own on the command line.
 - The 3D duct, power-law channel and k-epsilon log law are covered by `examples/fluid` (`square_duct_flow_3d`,

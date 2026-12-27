@@ -8,11 +8,13 @@ from ...core.monitors import probe_result
 from ...core.solve_method import SolveMethod
 from ...core.time_estimate import (TimeEstimate, diffusion_probe_count, explicit_step_estimate,
                                    explicit_step_label)
-from ...model.definition_helpers import (evaluates_to, face_conflicts, plain_number, point_cells,
-                                         reports_model_checks, uses_time, validate_points_inside)
+from ...model.definition_helpers import (HALF_STORAGE_STEPPER_ROLE, evaluates_to, face_conflicts, plain_number,
+                                         point_cells, reports_model_checks, resolved_stepper_precision, uses_time,
+                                         validate_points_inside)
+from ...solvers.explicit_kernels import stepper_precision
 from ...model.geometry import expand_entities
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
-                             SolverRole, feature_path)
+                             feature_path)
 from .definition import (FLUID_MATERIAL_PROPERTIES, KE_UPDATE_NUMPY_CALLS, fluid_materials, lattice_flow_method,
                          numpy_twin_step)
 from .lattice3d import HOST_CELL_BLOCK, N_DIRECTIONS_3D
@@ -22,7 +24,6 @@ from .phase_field3d import N_PHASE_DERIVATIVES, PHASE_FIELD_LAUNCHES
 from .solver3d import MULTIPHASE_MODELS, PROBE_QUANTITIES_3D, TURBULENCE_MODELS, VISCOSITY_MODELS, FluidPhysics3D
 
 FLUID_3D_TYPE_NAME = 'fluid_flow_3d'   # = selftests3d.FLUID_3D_TYPE_NAME
-STEPPER_ROLE_3D = SolverRole('general', 'explicit_kernels', precisions=('single',))
 _BOUNDARY_FEATURES = frozenset({'wall', 'slip_wall', 'inlet_velocity', 'pressure', 'periodic'})
 _FACE_FEATURE_KINDS = {'wall': 'wall', 'slip_wall': 'slip', 'inlet_velocity': 'inlet', 'pressure': 'pressure',
                        'periodic': 'periodic'}
@@ -456,6 +457,28 @@ def validate_flow_3d(vctx, physics_spec, settings_values):
     issues.extend(_multiphase_issues(vctx, physics_spec, settings_values, path, len(fluids)))
     issues.extend(_porous_issues(physics_spec, settings_values))
     issues.extend(_initial_turbulence_issues(vctx, physics_spec, settings_values, path))
+    issues.extend(_half_storage_issues(vctx, physics_spec, settings_values, path))
+    return issues
+
+
+def _half_storage_issues(vctx, physics_spec, settings_values, path):
+    """half_storage stepper: the transient plain Newtonian flow only (solver3d.FluidPhysics3D refuses the same)."""
+    if resolved_stepper_precision(vctx.solvers(physics_spec)) != 'half_storage':
+        return []
+    issues = []
+    if _time_mode(vctx, settings_values) != 'transient':
+        issues.append(Issue('error', path, "half_storage (fp16 populations) runs transient flow only (time_mode "
+                                           "'transient' in a time_dependent study): the steady march already sits at "
+                                           'the float32 rounding floor; use a single-precision stepper solver'))
+    settings_values = settings_values or {}
+    models = [f"{name} '{settings_values.get(name)}'" for name, plain in
+              (('turbulence_model', 'none'), ('viscosity_model', 'newtonian'), ('multiphase', 'none'))
+              if settings_values.get(name, plain) != plain]
+    if any(feature.enabled and feature.type == 'porous_medium' for feature in physics_spec.features):
+        models.append('a porous medium')
+    if models:
+        issues.append(Issue('error', path, f"half_storage (fp16 populations) takes no {' / '.join(models)}: use a "
+                                           'single-precision stepper solver'))
     return issues
 
 
@@ -640,7 +663,8 @@ def turbulence_memory_items(settings_values):
 # ---- physics factory callbacks ----
 def _create_flow(ctx, physics_spec, values):
     return FluidPhysics3D(ctx.domain, time_mode=_time_mode(ctx, values), relaxation_time=values['relaxation_time'],
-                          tolerance=values['tolerance'], max_steps=values['max_steps'], **turbulence_arguments(values),
+                          tolerance=values['tolerance'], max_steps=values['max_steps'],
+                          precision=stepper_precision(ctx.solvers(physics_spec.name)), **turbulence_arguments(values),
                           **multiphase_arguments(values))
 
 
@@ -729,7 +753,8 @@ LATTICE_3D_STEP_ITEM = explicit_step_label(_LATTICE)
 # (numpy calls per block of lattice3d.HOST_CELL_BLOCK cells, bytes per cell) of one step of the 3D numpy twins, counted
 # from the code (views as calls): lattice3d._pull_host + _macros_host + _collide_host (most passes on (9, m) pairs);
 # strain_norm_host + _local_rates_host; porous_macros_host (four Newton passes on (3, m)); multiphase_macros_host +
-# phase_field3d (extend, derivatives, advance); rans3d._ke_update_host; _to_physical_3d_host (transient, every step)
+# phase_field3d (extend, derivatives, advance); rans3d._ke_update_host; _to_physical_3d_host (transient, where the SI
+# fields are read every step)
 _STEP_TWIN = (95, 3600)
 _LOCAL_RELAXATION_TWIN = (50, 1200)
 _POROUS_TWIN = (70, 1800)
@@ -753,25 +778,43 @@ def _twin_parts(settings_values, physics_spec) -> list:
     return parts
 
 
+# share of the memory items a step writes when it leaves the macros out (STORE_BOUNDARY): one population buffer
+_UNPUBLISHED_WRITE_FRACTION = 0.35
+
+
+def _publishes_every_step(context) -> bool:
+    """Whether a transient run publishes the SI fields at each runner step: a probe reads them, or the runner steps tick
+    by tick (another stride, an enabled coupling: coupling/runner.py prepare) instead of handing the ticks to
+    FluidPhysics3D.advance_ticks."""
+    spec = context.spec
+    return (diffusion_probe_count(context.physics_spec) > 0 or any(physics.every != 1 for physics in spec.physics)
+            or any(coupling.enabled for coupling in spec.couplings))
+
+
 def time_estimate_3d(settings_values, mesh, context, plan=None, launches_per_step=1, marches=1):
-    """Lattice steps: transient = one per runner step of dt_lbm (+ the publish launch and one per probe); steady =
-    `marches` marches per solve (march_plan_3d). Counted by the physics' lattice_steps; the cpu runs numpy twins."""
+    """Lattice steps: transient = one per runner step of dt_lbm (+ the publish launch and one per probe where the SI
+    fields are read every step, _publishes_every_step); steady = `marches` marches per solve (march_plan_3d). Counted
+    by the physics' lattice_steps; the cpu runs numpy twins."""
     plan = march_plan_3d(settings_values, mesh, context) if plan is None else plan
     if plan is None:
         return TimeEstimate(not_estimated=('no fluid with numeric viscosity and density on a 3D tensor mesh',))
     counter = ('solvers', context.name, 'counters', 'lattice_steps')
     transient = context.time_dependent and settings_values['time_mode'] == 'transient'
     dt_limit = plan['dt_lattice'] if transient else None
+    publishes = transient and _publishes_every_step(context)
     if context.backend == 'cpu':
-        parts = _twin_parts(settings_values, context.physics_spec) + ([_PUBLISH_TWIN] if transient else [])
+        parts = _twin_parts(settings_values, context.physics_spec) + ([_PUBLISH_TWIN] if publishes else [])
         cells = math.prod(plan['window_shape'])
         step = numpy_twin_step(context, _LATTICE, dt_limit,
                                math.ceil(cells / HOST_CELL_BLOCK) * sum(calls for calls, _ in parts),
                                sum(cell_bytes for _, cell_bytes in parts), cells, counter)
     else:
-        outputs = 1 + diffusion_probe_count(context.physics_spec) if transient else 0
+        outputs = 1 + diffusion_probe_count(context.physics_spec) if publishes else 0
+        # solver3d._macros_every_step, or a transient step that publishes
+        macros = (publishes or settings_values.get('turbulence_model', 'none') == 'k_epsilon'
+                  or settings_values.get('multiphase', 'none') == 'phase_field')
         step = explicit_step_estimate(context, _LATTICE, dt_limit, launches=launches_per_step + outputs,
-                                      counter=counter)
+                                      write_fraction=0.5 if macros else _UNPUBLISHED_WRITE_FRACTION, counter=counter)
     if transient:
         return step
     solves = marches * context.static_solves()[0]
@@ -787,9 +830,10 @@ def flow_method_3d(settings_values, context, plan, extra_text='') -> SolveMethod
 
 def lattice_memory_3d(settings_values, mesh, context, kinematic, extra_items=(), method_text=''):
     """MemoryEstimate of FluidPhysics3D: full-grid SI fields (8 x float32) plus the window lattice (2 x 19 populations,
-    2 x 3 velocities, deviation, mass density, fluid mask), the steady march's saved velocity, per-cell relaxation rates
-    (several / unknown kinematic viscosities), lattice and applied forces (a body force or coupling), refresh
-    temporaries in build and run; extra_items: (label, bytes per window cell) of a model's own arrays."""
+    float32 or fp16 under half_storage, 2 x 3 velocities, deviation, mass density, fluid mask), the steady march's saved
+    velocity, per-cell relaxation rates (several / unknown kinematic viscosities), lattice and applied forces (a body
+    force or coupling), refresh temporaries in build and run; extra_items: (label, bytes per window cell) of a model's
+    own arrays."""
     window_cells = math.prod(mesh.window_axis_cells) if mesh.dz_cells is not None else int(mesh.n_cells)
     stationary = not (context.spec.study.type == TIME_DEPENDENT_STUDY and settings_values['time_mode'] == 'transient')
     fluids = fluid_materials(context)
@@ -802,8 +846,12 @@ def lattice_memory_3d(settings_values, mesh, context, kinematic, extra_items=(),
     fields = MemoryEstimate.from_items((('fields u, u_abs, pressure, coupled body forces (8 x float32)',
                                          8 * FLOAT32_BYTES * int(mesh.n_cells)),))
     plan = march_plan_3d(settings_values, mesh, context, kinematic or None)
+    half = resolved_stepper_precision(context.solvers) == 'half_storage'
+    if half:
+        method_text += ' The populations are stored as 16-bit numbers and computed with in 32-bit.'
     lattice = MemoryEstimate.from_items(
-        ((f'populations (2 x {N_DIRECTIONS_3D} x float32)', 2 * N_DIRECTIONS_3D * FLOAT32_BYTES * window_cells),
+        ((f"populations (2 x {N_DIRECTIONS_3D} x {'float16' if half else 'float32'})",
+          2 * N_DIRECTIONS_3D * (2 if half else FLOAT32_BYTES) * window_cells),
          ('lattice velocity (2 x 3 x float32), deviation, mass density (2 x float32), fluid mask',
           (8 * FLOAT32_BYTES + BOOL_BYTES) * window_cells),
          ('saved velocity of the steady march (3 x float32)', 3 * FLOAT32_BYTES * window_cells if stationary else 0),
@@ -1066,8 +1114,11 @@ FLUID_FLOW_3D = PhysicsType(
                 'periodic pairs on x, y or z; a link leaving through an edge between two faces takes the wall, then '
                 'the velocity, then the pressure face, then slip (two slip faces: bounce-back). Valid at lattice Mach '
                 '< 0.2. Storage: two population buffers (2 x 19 float32) and two velocity buffers per cell (~190 '
-                'bytes per cell with the macros: 1e7 cells ~2 GB); no in-place (AA) streaming, no half-precision '
-                'populations, no CUDA step graphs, no numba twin (the cpu backend '
+                'bytes per cell with the macros: 1e7 cells ~2 GB); a stepper solver with precision half_storage stores '
+                'the populations as fp16 (~115 bytes per cell; transient Newtonian flow of one phase without a '
+                'turbulence closure or porous medium, gpu; rounding noise ~1e-3 of the lattice velocity scale: compare '
+                'with single first); lattice steps nobody reads the fields of write no macros; no in-place (AA) '
+                'streaming, no CUDA step graphs, no numba twin (the cpu backend '
                 'runs the far slower numpy twin; small models only). The ring of a PML (another physics) keeps 0 '
                 'flow fields. pressure is gauge pressure. Heat: fluid_heat_fluid_velocity carries a heat_fluid '
                 '(u_x, u_y, u_z; another 3D tensor mesh by interpolation), heat_flow_buoyancy feeds the '
@@ -1108,8 +1159,8 @@ FLUID_FLOW_3D = PhysicsType(
     validate=validate_flow_3d,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
-    solver_roles={'stepper': STEPPER_ROLE_3D},
-    backends=('gpu', 'cpu'),   # core.kernels twins (numpy on the cpu)
+    solver_roles={'stepper': HALF_STORAGE_STEPPER_ROLE},
+    backends=('gpu', 'cpu'),   # core.kernels twins (numpy on the cpu); half_storage refused there (explicit_kernels)
     indicator_fields=('u_x', 'u_y', 'u_z'),
     conformal_boundaries=True,
     conformal_dimensions=(3,),
@@ -1121,9 +1172,10 @@ FLUID_FLOW_3D = PhysicsType(
 def _selftest_cases():
     """The fluid_flow_3d SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
     from .selftests3d import SELFTEST_CASES_3D
+    from .selftests3d_storage import STORAGE_3D_CASES
     from .selftests3d_turbulence import TURBULENCE_3D_CASES
     from .selftests3d_walls import WALL_3D_CASES
-    return SELFTEST_CASES_3D + WALL_3D_CASES + TURBULENCE_3D_CASES
+    return SELFTEST_CASES_3D + WALL_3D_CASES + STORAGE_3D_CASES + TURBULENCE_3D_CASES
 
 
 def register(registry):

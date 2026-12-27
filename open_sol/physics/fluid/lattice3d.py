@@ -6,15 +6,17 @@ porous media (POROUS: the Guo-Zhao generalized model with per-cell porosity, dia
 Forchheimer drag) and a two-phase
 field with a density ratio (MULTIPHASE: velocity-based phase-field LBM, phase_field3d supplies the phase derivatives);
 and per wall model of interior solids (BOUZIDI: linear interpolated bounce-back at the wall fractions of
-bouzidi.wall_links_3d, else halfway). lbm3d_wall_force: the momentum-exchange force on interior solids."""
+bouzidi.wall_links_3d, else halfway); and per population storage (population_storage: float32, or fp16 under
+half_storage for the plain step, gpu only). lbm3d_wall_force: the momentum-exchange force on interior solids."""
 import weakref
 from typing import NamedTuple
 
 import numpy as np
 
 from ...core.backend import cp
+from ...core.half_storage import storage_preamble
 from ...core.kernels import raw_twin, twin
-from .lattice import FACE_PERIODIC, FACE_PRESSURE, FACE_SLIP, FACE_VELOCITY, FACE_WALL
+from .lattice import FACE_PERIODIC, FACE_PRESSURE, FACE_SLIP, FACE_VELOCITY, FACE_WALL, POPULATION_SCALE
 
 N_DIRECTIONS_3D = 19
 # D3Q19 directions (i along x, j along y, k along z): rest, the 6 axis links, the 12 edge diagonals; the opposite of an
@@ -74,6 +76,11 @@ _TABLES = '\n'.join((
 # mixes g*_qbar and g*_q of the cell, delta < 1/2 g*_qbar of the cell and of its upstream fluid cell n + c_q (halfway
 # without one in the window); the weights sum to 1, so the shifted populations need no correction. Outer faces keep
 # their face rules. The Bouzidi link runs out of line (__noinline__) so its dynamic indexing never spills a bulk cell.
+# Populations are pop_t (core.half_storage.storage_preamble: float, or fp16 x lattice.POPULATION_SCALE under
+# half_storage), read by POP_LOAD and written by POP_STORE; every other array and all arithmetic stay float32. The
+# macros (vel_out, deviation_out) are written per store_mode (lattice.STORE_BOUNDARY / STORE_LATTICE): a step nobody
+# reads the macros of writes only the velocity next to the pressure faces. omega_effective is written every step (the
+# next step reads it).
 # Same arithmetic as the numpy twin _step_host (a change here changes it in one edit).
 _WALL_LINK_SOURCE = r'''
 __device__ __forceinline__ int wrap_once(const int index, const int size)
@@ -83,21 +90,22 @@ __device__ __forceinline__ int wrap_once(const int index, const int size)
 
 // population q pulled across the solid link n -> n - c_q with the wall at delta of the link (delta = 1/2: halfway,
 // exactly the bounce g*_qbar(n))
-__device__ __noinline__ float bouzidi_value(const float* __restrict__ g_in, const bool* __restrict__ fluid,
+__device__ __noinline__ float bouzidi_value(const pop_t* __restrict__ g_in, const bool* __restrict__ fluid,
                                             const float delta, const int q, const int i, const int j, const int k,
                                             const int n, const int wx, const int wy, const int wz,
                                             const bool periodic_x, const bool periodic_y, const bool periodic_z,
                                             const float bounce)
 {
     const int n_cells = wx * wy * wz;
-    if (delta >= 0.5f) return (0.5f / delta) * bounce + (1.f - 0.5f / delta) * g_in[q * n_cells + n];
+    if (delta >= 0.5f) return (0.5f / delta) * bounce + (1.f - 0.5f / delta) * POP_LOAD(g_in[q * n_cells + n]);
     int ui = i + LINK_X[q], uj = j + LINK_Y[q], uk = k + LINK_Z[q];
     if (periodic_x) ui = wrap_once(ui, wx);
     if (periodic_y) uj = wrap_once(uj, wy);
     if (periodic_z) uk = wrap_once(uk, wz);
     if (ui >= 0 && ui < wx && uj >= 0 && uj < wy && uk >= 0 && uk < wz) {
         const int u = (ui * wy + uj) * wz + uk;
-        if (fluid[u]) return 2.f * delta * bounce + (1.f - 2.f * delta) * g_in[LINK_OPPOSITE[q] * n_cells + u];
+        if (fluid[u])
+            return 2.f * delta * bounce + (1.f - 2.f * delta) * POP_LOAD(g_in[LINK_OPPOSITE[q] * n_cells + u]);
     }
     return bounce;
 }
@@ -191,7 +199,7 @@ __device__ void face_gradient(const float* vel, const bool* fluid, const int* fa
 }
 
 // g*_q of fluid cell n = (i, j, k) whose source cell (si, sj, sk) (wrapped on periodic axes) lies outside the window
-__device__ __noinline__ float face_link(const float* __restrict__ g_in, const float* __restrict__ vel,
+__device__ __noinline__ float face_link(const pop_t* __restrict__ g_in, const float* __restrict__ vel,
                                         const bool* __restrict__ fluid, const int* __restrict__ face_kind,
                                         const float* __restrict__ face_values, const float wp, const int q,
                                         const int i, const int j, const int k, const int si, const int sj,
@@ -212,14 +220,14 @@ __device__ __noinline__ float face_link(const float* __restrict__ g_in, const fl
     }
     const int axis = face / 2;
     const int kind = face_kind[face];
-    const float bounce = g_in[LINK_OPPOSITE[q] * n_cells + n];
+    const float bounce = POP_LOAD(g_in[LINK_OPPOSITE[q] * n_cells + n]);
     const int link[3] = {LINK_X[q], LINK_Y[q], LINK_Z[q]};
     if (kind == 1) {   // slip
         if (crossed > 1) return bounce;
         int m[3] = {si, sj, sk};
         m[axis] = cell[axis];
         const int s = (m[0] * wy + m[1]) * wz + m[2];
-        return fluid[s] ? g_in[LINK_MIRROR[axis * 19 + q] * n_cells + s] : bounce;
+        return fluid[s] ? POP_LOAD(g_in[LINK_MIRROR[axis * 19 + q] * n_cells + s]) : bounce;
     }
     const int position = axis == 0 ? j * wz + k : (axis == 1 ? i * wz + k : i * wy + j);
     const float* values = face_values + face * 4 * face_length;
@@ -283,7 +291,7 @@ __device__ __forceinline__ void non_equilibrium_moment(const float* g, const flo
 @WALL_LINK@
 
 extern "C" __global__
-void lbm3d_trt_step(const float* __restrict__ g_in, float* __restrict__ g_out, const float* __restrict__ vel_in,
+void lbm3d_trt_step(const pop_t* __restrict__ g_in, pop_t* __restrict__ g_out, const float* __restrict__ vel_in,
                     float* __restrict__ vel_out, float* __restrict__ deviation_out, const bool* __restrict__ fluid,
                     const float* __restrict__ omega_plus, const float* __restrict__ omega_minus,
                     const float* __restrict__ force, const int* __restrict__ face_kind,
@@ -293,7 +301,7 @@ void lbm3d_trt_step(const float* __restrict__ g_in, float* __restrict__ g_out, c
                     const float* __restrict__ model_params, unsigned int* __restrict__ clamped,
                     const float* __restrict__ porous, const float* __restrict__ phase,
                     const float* __restrict__ phase_derivatives, const int* __restrict__ wall_row,
-                    const float* __restrict__ wall_fraction)
+                    const float* __restrict__ wall_fraction, const int store_mode)
 {
     const int n = blockDim.x * blockIdx.x + threadIdx.x;
     const int n_cells = wx * wy * wz;
@@ -344,14 +352,14 @@ void lbm3d_trt_step(const float* __restrict__ g_in, float* __restrict__ g_out, c
             const int o = q == 0 ? 0 : (q % 2 ? q + 1 : q - 1);
 #if BOUZIDI
             if (fluid[s]) {
-                g[q] = g_in[q * n_cells + s];
+                g[q] = POP_LOAD(g_in[q * n_cells + s]);
             } else {
-                const float bounce = g_in[o * n_cells + n];
+                const float bounce = POP_LOAD(g_in[o * n_cells + n]);
                 g[q] = row < 0 ? bounce : bouzidi_value(g_in, fluid, wall_fraction[row * 18 + q - 1], q, i, j, k, n,
                                                         wx, wy, wz, periodic[0], periodic[1], periodic[2], bounce);
             }
 #else
-            g[q] = fluid[s] ? g_in[q * n_cells + s] : g_in[o * n_cells + n];   // halfway bounce-back off solids
+            g[q] = POP_LOAD(g_in[fluid[s] ? q * n_cells + s : o * n_cells + n]);   // halfway bounce-back off solids
 #endif
         } else {
             g[q] = face_link(g_in, vel_in, fluid, face_kind, face_values, face_omega, q, i, j, k, si, sj, sk, n, wx,
@@ -513,8 +521,8 @@ void lbm3d_trt_step(const float* __restrict__ g_in, float* __restrict__ g_out, c
 #endif
     const float force_scale_plus = 1.f - 0.5f * wp;
     const float force_scale_minus = 1.f - 0.5f * wm;
-    g_out[n] = g[0] - wp * (g[0] - w[0] * (deviation - 1.5f * u_squared * inverse_porosity))
-               + force_scale_plus * w[0] * (-3.f * u_dot_force * inverse_porosity);
+    g_out[n] = POP_STORE(g[0] - wp * (g[0] - w[0] * (deviation - 1.5f * u_squared * inverse_porosity))
+                         + force_scale_plus * w[0] * (-3.f * u_dot_force * inverse_porosity));
 #pragma unroll
     for (int p = 0; p < 9; ++p) {
         const int q = 2 * p + 1;
@@ -528,9 +536,16 @@ void lbm3d_trt_step(const float* __restrict__ g_in, float* __restrict__ g_out, c
                                  + force_scale_plus * w[q] * (9.f * cu * cf - 3.f * u_dot_force) * inverse_porosity;
         const float relax_minus = -wm * (0.5f * (g[q] - g[o]) - equilibrium_minus)
                                   + force_scale_minus * w[q] * 3.f * cf;
-        g_out[q * n_cells + n] = g[q] + relax_plus + relax_minus;
-        g_out[o * n_cells + n] = g[o] + relax_plus - relax_minus;
+        g_out[q * n_cells + n] = POP_STORE(g[q] + relax_plus + relax_minus);
+        g_out[o * n_cells + n] = POP_STORE(g[o] + relax_plus - relax_minus);
     }
+    // STORE_BOUNDARY (store_mode 0): only the velocity the pressure faces of the next step read, in the two cell layers
+    // next to each (face_gradient); STORE_LATTICE: every macro
+    const bool stored = store_mode != 0
+        || (face_kind[0] == 3 && i < 2) || (face_kind[1] == 3 && i >= wx - 2)
+        || (face_kind[2] == 3 && j < 2) || (face_kind[3] == 3 && j >= wy - 2)
+        || (face_kind[4] == 3 && k < 2) || (face_kind[5] == 3 && k >= wz - 2);
+    if (!stored) return;
     vel_out[n] = ux;
     vel_out[n_cells + n] = uy;
     vel_out[2 * n_cells + n] = uz;
@@ -990,13 +1005,14 @@ def _cells_of(value, cells):
 def _step_host(turbulence, viscosity_model, porous_media=0, multiphase=0, bouzidi=0):
     """numpy twin of lbm3d_trt_step compiled with TURBULENCE = turbulence (0 none, 1 Smagorinsky, 2 mixing length),
     VISCOSITY_MODEL = viscosity_model (0 Newtonian, 1 power law, 2 Carreau, 3 Bingham-Papanastasiou), POROUS =
-    porous_media (0 / 1), MULTIPHASE = multiphase (0 / 1) and BOUZIDI = bouzidi (0 / 1)."""
+    porous_media (0 / 1), MULTIPHASE = multiphase (0 / 1) and BOUZIDI = bouzidi (0 / 1). Writes every macro at each
+    store_mode (STORE_BOUNDARY leaves them unspecified away from the pressure faces)."""
     local = bool(turbulence or viscosity_model)
 
     def lbm3d_trt_step_host(g_in, g_out, vel_in, vel_out, deviation_out, fluid, omega_plus, omega_minus, force,
                             face_kind, face_values, wx, wy, wz, face_length, relaxation_stride, force_stride,
                             omega_effective, mixing_length_sq, model_params, clamped, porous, phase,
-                            phase_derivatives, wall_row, wall_fraction):
+                            phase_derivatives, wall_row, wall_fraction, store_mode):
         shape = (int(wx), int(wy), int(wz))
         n_cells = shape[0] * shape[1] * shape[2]
         pulls = _pull_map_host(fluid, face_kind, shape, int(face_length), bool(bouzidi))
@@ -1058,17 +1074,30 @@ def _step_host(turbulence, viscosity_model, porous_media=0, multiphase=0, bouzid
 _STEP_KERNELS_3D = {}
 
 
-def step_kernel_3d(turbulence=0, viscosity_model=0, porous_media=0, multiphase=0, bouzidi=0):
+def population_storage(precision) -> str:
+    """The pop_t / POP_LOAD / POP_STORE preamble of the D3Q19 kernels: how every one of them reads and writes a stored
+    population ('single': float32; 'half_storage': fp16 x POPULATION_SCALE)."""
+    return storage_preamble(precision, 'pop_t', 'POP_LOAD', 'POP_STORE',
+                            scale=POPULATION_SCALE if precision == 'half_storage' else 1.0)
+
+
+def step_kernel_3d(turbulence=0, viscosity_model=0, porous_media=0, multiphase=0, bouzidi=0, precision='single'):
     """lbm3d_trt_step twin (RawKernel + numpy twin) of a turbulence closure (0 none, 1 Smagorinsky LES with l^2 =
     model_params[0], 2 mixing length with the per-cell l^2, 3 k-epsilon with the per-cell lattice nu_t in the same
     argument) or a generalized Newtonian viscosity (0 Newtonian, 1 power
     law, 2 Carreau, 3 Bingham-Papanastasiou; not both), or porous media (porous_media 1: the per-cell (D_x, D_y,
     D_z, E, eps) of the porous argument; with Smagorinsky / mixing length (eddy viscosity in the Brinkman stress only)
     or a viscosity model (Darcy drag x nu_eff / nu_base of the previous step), not k-epsilon), or a two-phase field
-    (multiphase 1: the phase and its derivatives (d/dx, d/dy, d/dz, lap) of the last two arguments,
-    model_params[6:14]; no local relaxation, no porous media). bouzidi 1: interpolated wall links of the wall_row / wall_fraction arguments (any variant; else they are
-    never read). Built and registered on first use."""
-    key = (int(turbulence), int(viscosity_model), int(bool(porous_media)), int(bool(multiphase)), int(bool(bouzidi)))
+    (multiphase 1: the phase and its derivatives (d/dx, d/dy, d/dz, lap) of the phase arguments,
+    model_params[6:14]; no local relaxation, no porous media). bouzidi 1: interpolated wall links of the wall_row /
+    wall_fraction arguments (any variant; else they are never read). precision 'half_storage': fp16 populations of the
+    plain Newtonian step (with or without bouzidi; ValueError with a model), a gpu RawKernel without a numpy twin. Built
+    (single: and registered) on first use."""
+    key = (int(turbulence), int(viscosity_model), int(bool(porous_media)), int(bool(multiphase)), int(bool(bouzidi)),
+           precision)
+    if precision != 'single' and any(key[:4]):
+        raise ValueError(f'the {precision} step kernel takes no turbulence closure, viscosity model, porous media or '
+                         f'phase field: got {key}')
     if key[0] and key[1]:
         raise ValueError(f'a step kernel takes a turbulence closure or a viscosity model, not both: got {key}')
     if key[3] and (key[0] or key[1] or key[2]):
@@ -1083,10 +1112,9 @@ def step_kernel_3d(turbulence=0, viscosity_model=0, porous_media=0, multiphase=0
                    f'#define BOUZIDI {key[4]}\n')
         name = (f'fluid.lbm3d_trt_step_t{key[0]}_v{key[1]}' + ('_p1' if key[2] else '') + ('_m1' if key[3] else '')
                 + ('_b1' if key[4] else ''))
-        _STEP_KERNELS_3D[key] = raw_twin(name, cp.RawKernel(defines + _STEP_SOURCE, 'lbm3d_trt_step'),
-                                         _step_host(*key))
+        kernel = cp.RawKernel(defines + population_storage(precision) + _STEP_SOURCE, 'lbm3d_trt_step')
+        _STEP_KERNELS_3D[key] = kernel if precision != 'single' else raw_twin(name, kernel, _step_host(*key[:5]))
     return _STEP_KERNELS_3D[key]
-
 
 
 # Momentum exchange on the interior solids (one thread per wall row of bouzidi.wall_links_3d, cell wall_cells[r]): every
@@ -1100,7 +1128,7 @@ _WALL_FORCE_SOURCE = r"""
 @WALL_LINK@
 
 extern "C" __global__
-void lbm3d_wall_force(const float* __restrict__ g_in, const bool* __restrict__ fluid,
+void lbm3d_wall_force(const pop_t* __restrict__ g_in, const bool* __restrict__ fluid,
                       const int* __restrict__ face_kind, const int* __restrict__ wall_cells,
                       const float* __restrict__ wall_fraction, const float* __restrict__ mass_density,
                       const int n_rows, const int wx, const int wy, const int wz, float* __restrict__ out)
@@ -1122,7 +1150,7 @@ void lbm3d_wall_force(const float* __restrict__ g_in, const bool* __restrict__ f
         if (periodic_z) sk = wrap_once(sk, wz);
         if (si < 0 || si >= wx || sj < 0 || sj >= wy || sk < 0 || sk >= wz) continue;
         if (fluid[(si * wy + sj) * wz + sk]) continue;
-        const float bounce = g_in[LINK_OPPOSITE[q] * n_cells + n];
+        const float bounce = POP_LOAD(g_in[LINK_OPPOSITE[q] * n_cells + n]);
         const float total = bounce + bouzidi_value(g_in, fluid, wall_fraction[r * 18 + q - 1], q, i, j, k, n, wx, wy,
                                                    wz, periodic_x, periodic_y, periodic_z, bounce);
         fx -= LINK_X[q] * total;
@@ -1180,8 +1208,12 @@ def _wall_force_host(g_in, fluid, face_kind, wall_cells, wall_fraction, mass_den
     out[:, :n_rows] = sums * mass_density.reshape(-1)[wall_cells[:n_rows]]
 
 
-wall_force_3d = raw_twin('fluid.lbm3d_wall_force', cp.RawKernel(_WALL_FORCE_SOURCE, 'lbm3d_wall_force'),
-                         _wall_force_host)
+# stepper precision -> lbm3d_wall_force of the populations it stores (half_storage: gpu only, no numpy twin)
+WALL_FORCE_KERNELS_3D = {
+    'single': raw_twin('fluid.lbm3d_wall_force',
+                       cp.RawKernel(population_storage('single') + _WALL_FORCE_SOURCE, 'lbm3d_wall_force'),
+                       _wall_force_host),
+    'half_storage': cp.RawKernel(population_storage('half_storage') + _WALL_FORCE_SOURCE, 'lbm3d_wall_force')}
 
 # Lattice -> SI on the window (outputs: window views of the full-grid fields): u = u_lat dx/dt, pressure = (rho - 1)
 # c_s^2 rho_SI (dx/dt)^2 (pressure_scale = (dx/dt)^2 / 3), all 0 in solid cells.

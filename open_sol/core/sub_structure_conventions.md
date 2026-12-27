@@ -149,7 +149,8 @@ A new accepted sync joins this list.
   analytic cases.
 
 ## Half storage (`half_storage`)
-- float16 arrays (em_fdtd_3d / elastic_waves fields, laminar_flow populations) are touched only by own kernels:
+- float16 arrays (em_fdtd_3d / elastic_waves fields, laminar_flow / fluid_flow_3d populations) are touched only by own
+  kernels:
   RawKernels through `storage_preamble` (FLOAD / FSTORE), ElementwiseKernels with a T placeholder through
   `STORED_ACCESS` called with `half_bits(array)` (the uint16 view). cupy's own float16 kernels (astype / copyto /
   arithmetic / fills INTO float16) fail at ptxas on some CUDA / cupy pairs ("Unresolved extern function

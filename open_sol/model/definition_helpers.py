@@ -677,7 +677,7 @@ CUDSS_LINEAR_ROLE = SolverRole('general', 'sparse_direct', precisions=('double',
 DIRECT_LINEAR_ROLE = SolverRole('general', 'sparse_direct', precisions=('double',),
                                 setting_choices={'back_end': FDFD_DIRECT_BACK_ENDS})
 # 'stepper' of the explicit time-stepping engines: em_fdtd_ez / _hz single or double (float64 fields); em_fdtd_3d,
-# elastic_waves and laminar_flow single or fp16 field storage
+# elastic_waves, laminar_flow and fluid_flow_3d single or fp16 field storage
 STEPPER_ROLE = SolverRole('general', 'explicit_kernels', precisions=('single', 'double'))
 HALF_STORAGE_STEPPER_ROLE = SolverRole('general', 'explicit_kernels', precisions=('single', 'half_storage'))
 
