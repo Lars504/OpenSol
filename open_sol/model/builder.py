@@ -31,8 +31,8 @@ from .meshing import make_domain, mesh_material_types, optional_material_arrays,
 from .mesh_transfer import make_transfer, transfer_kind, transform_side
 from .boundary_locator import geometry_locator
 from .schema import (Issue, ResolvedSolver, conformal_boundaries_physics, effective_coupling_every, get_registry,
-                     model_check_level, node_label, resolve_values, resolved_solvers, soft_bound_problem,
-                     solver_backend, state_field_names, subpixel_smoothing_physics)
+                     interface_cells_physics, model_check_level, node_label, resolve_values, resolved_solvers,
+                     soft_bound_problem, solver_backend, state_field_names, subpixel_smoothing_physics)
 from .session import Session
 from .solver_hooks import RerunSolver, check_study_hooks
 from .subpixel_geometry import interface_geometry
@@ -798,10 +798,13 @@ def _build_on_gpu(spec, registry, parameters, shapes, log, ledger, start, live_p
                         mesh_ctx.domain.materials.assign(array, region.mask, 1.0)
     # igor 1.5: interface geometry once per mesh, owned by the honouring solvers only (each averages its current eps)
     smoothed_physics, _ = subpixel_smoothing_physics(spec, registry)
+    averaged_physics = interface_cells_physics(spec, registry)   # those that also take the interface cells
+    averaged_meshes = {ctx.mesh_of_physics(name) for name in averaged_physics}
     smoothing_geometries = {}   # mesh name -> its interface geometry
     for mesh_name in dict.fromkeys(ctx.mesh_of_physics(name) for name in smoothed_physics):
         with ledger.track(_mesh_owner('subpixel geometry', mesh_name, several)), _issue_at(('solvers',)):
-            smoothing_geometries[mesh_name] = interface_geometry(contexts[mesh_name])
+            smoothing_geometries[mesh_name] = interface_geometry(contexts[mesh_name],
+                                                                 cells=mesh_name in averaged_meshes)
     # one host geometry locator (mesh-independent), handed to the honouring solvers before their features apply
     conformal_physics, _ = conformal_boundaries_physics(spec, registry)
     locator = geometry_locator(ctx) if conformal_physics else None
@@ -835,7 +838,11 @@ def _build_on_gpu(spec, registry, parameters, shapes, log, ledger, start, live_p
                 raise ValueError(f"physics type '{physics_type.name}' and its solver {type(solver).__name__} differ on "
                                  'counts_undamped_poles')
             if physics_spec.name in smoothed_physics:
-                solver.set_subpixel_smoothing(smoothing_geometries[physics_ctx.mesh_name])
+                geometry = smoothing_geometries[physics_ctx.mesh_name]
+                solver.set_subpixel_smoothing(geometry if physics_spec.name in averaged_physics
+                                              or physics_ctx.mesh_name not in averaged_meshes
+                                              else replace(geometry, cells=None))
+                del geometry
             if physics_spec.name in conformal_physics:
                 solver.set_conformal_boundaries(locator)
             sim.add_physics(physics_spec.name, solver, every=int(physics_spec.every), domain=physics_ctx.domain)
@@ -845,6 +852,7 @@ def _build_on_gpu(spec, registry, parameters, shapes, log, ledger, start, live_p
                 with ledger.track(feature_owner), _issue_at(('feature', physics_spec.name, feature_spec.name)):
                     features[(physics_spec.name, feature_spec.name)] = _apply_feature(
                         physics_ctx, physics_type, solver, feature_spec)
+    smoothing_geometries.clear()   # the solvers hold their host copies
 
     updates = []
     for mesh_name, entries in deferred.items():

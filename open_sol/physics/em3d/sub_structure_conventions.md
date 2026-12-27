@@ -128,6 +128,11 @@ Backends and estimates:
 ## Averaged tensor of interface cells on the Yee grid (interface_tensor3d)
 - `FDTDEngine3D.set_interface_cells` comes before the first `rebuild_materials`; the active cells are chosen anew at
   every rebuild.
+- Setting `interface_tensor` (`PhysicsType.interface_cells_setting`, `schema.interface_cells_physics`): the builder adds
+  `cells` to the one geometry of the mesh and hands it to `set_subpixel_smoothing`. It holds device arrays: keep host
+  copies only.
+- An inactive interface cell of scalar dielectrics gives its active neighbours its averaged delta, not its staircase
+  value.
 - The correction knows only the curl. A new E term, or a source or monitor calibrated on the diagonal permittivity,
   leaves its cells out: media in `InterfaceAveraging3D._exclusions`, planes and points in `calibrated_boxes` (an unknown
   source raises there).

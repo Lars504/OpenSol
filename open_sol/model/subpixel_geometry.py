@@ -16,7 +16,7 @@ from ..core.interface_geometry import (BYTES_PER_INTERFACE_CELL_3D, BYTES_PER_LO
 from ..core.memory_estimate import FLOAT32_BYTES, MemoryEstimate
 from .geometry import (GEOMETRY_KINDS, _mapped_section_mask, bounding_box, cross_section_key, cross_section_runs,
                        domain_object_boxes, domain_object_rasterizer, paint_material_index, z_extent)
-from .schema import subpixel_smoothing_physics
+from .schema import interface_cells_physics, subpixel_smoothing_physics
 
 # Two rasters per build, (samples per cell along x, along y): fine along one axis, midpoint columns along the other, so
 # an edge whose normal lies near the fine axis is located to 1 / (2 x fine) of a cell (a square s x s raster leaves
@@ -939,19 +939,23 @@ def estimated_location_count(spec, shapes, mesh) -> int:
     return int(min(3.0 * interface_cells, 3.0 * float(mesh.n_cells)))
 
 
-def subpixel_memory_estimate(spec, registry, shapes, mesh, cells=False) -> MemoryEstimate:
+def estimated_interface_cells(spec, shapes, mesh) -> int:
+    """Rough count of InterfaceCells3D (one per three estimated locations: the cells along the sides of the bounding
+    boxes, more than a curved surface cuts)."""
+    return math.ceil(estimated_location_count(spec, shapes, mesh) / 3)
+
+
+def subpixel_memory_estimate(spec, registry, shapes, mesh) -> MemoryEstimate:
     """Interface geometry + the averaging buffers of every honouring physics (two of the three kinds each), build
     extra = the larger of one strip's painting and its image + a gather batch (one kind's share of the strip), the
-    coarse paint image and both rasters' candidates; empty when off. cells (3D): the geometry is built with its
-    interface cells (interface_geometry(cells=True))."""
+    coarse paint image and both rasters' candidates; empty when off. 3D: with the interface cells where a physics
+    asks for them (interface_cells_physics)."""
     honouring, _ = subpixel_smoothing_physics(spec, registry)
     if not honouring:
         return MemoryEstimate()
     n_locations = estimated_location_count(spec, shapes, mesh)
     if mesh.z_edges is not None:
-        return _memory_estimate_3d(n_locations, mesh, honouring, cells)
-    if cells:
-        raise ValueError('subpixel_memory_estimate(cells=True): interface cells with a full normal exist in 3D only')
+        return _memory_estimate_3d(n_locations, mesh, honouring, interface_cells_physics(spec, registry))
     samples_per_cell = SAMPLES_FINE * SAMPLES_COARSE
     n_cells = int(mesh.n_cells)
     strip_samples = min(STRIP_SAMPLES + 2 * _HALO_CELLS * samples_per_cell * int(mesh.ny), n_cells * samples_per_cell)
@@ -980,23 +984,24 @@ _HOST_FACE_BYTES_PER_LOCATION = BYTES_PER_LOCATION_3D + 16   # host copy per hon
 _REFRESH_BYTES_PER_LOCATION = 48      # re-quantisation temporaries of a refresh (material_index3d on 1D arrays)
 
 
-def _memory_estimate_3d(n_locations, mesh, honouring, cells=False) -> MemoryEstimate:
+def _memory_estimate_3d(n_locations, mesh, honouring, averaged=()) -> MemoryEstimate:
     """3D: per honouring physics the full-grid face index kept on the device and a host copy of the geometry (both 3D
     types copy it to the host: the device geometry lives through the build only); build extra = the device geometry,
     one cross-section's 2D geometry build (its gather batch: one kind's locations of every run, at most
     _batch_locations), both runs' z-sample fractions, the lifted candidates, a refresh (its buffers and one face
-    kind's geometry upload). cells: also the InterfaceCells3D, on the device through the build (parts, joined arrays
-    and result; one kind's share of the locations) beside a chunk of its sampling, and a host copy per physics."""
+    kind's geometry upload). averaged (physics names): also the InterfaceCells3D, on the device through the build
+    (parts, joined arrays and result; one kind's share of the locations) beside a chunk of its sampling, and a host
+    copy for each of them."""
     n_plane = int(mesh.nx) * int(mesh.ny)
     samples_per_cell = SAMPLES_FINE * SAMPLES_COARSE
     strip_samples = min(STRIP_SAMPLES + 2 * _HALO_CELLS * samples_per_cell * int(mesh.ny), n_plane * samples_per_cell)
     batch_locations = min(_batch_locations(strip_samples, samples_per_cell), max(n_locations // 3, 1))
-    cell_bytes = BYTES_PER_INTERFACE_CELL_3D * math.ceil(n_locations / 3) if cells else 0
+    cell_bytes = BYTES_PER_INTERFACE_CELL_3D * math.ceil(n_locations / 3) if averaged else 0
     # painting, the gather batch (strip image + windows + chunk temporaries) and the cells' sampling do not overlap
     build_extra = (max(_STRIP_BYTES_PER_SAMPLE * strip_samples,
                        2 * strip_samples + (_CHUNK_BYTES_PER_SAMPLE + _GATHER_BYTES_PER_SAMPLE) * batch_locations * 9
                        * samples_per_cell,
-                       _CELL_BYTES_PER_SAMPLE * CELL_CHUNK_SAMPLES if cells else 0)
+                       _CELL_BYTES_PER_SAMPLE * CELL_CHUNK_SAMPLES if averaged else 0)
                    + 3 * cell_bytes + 4 * n_plane + 6 * FLOAT32_BYTES * n_plane
                    + 2 * (BYTES_PER_LOCATION_3D + FLOAT32_BYTES) * n_locations
                    + BYTES_PER_LOCATION_3D * n_locations
@@ -1007,6 +1012,6 @@ def _memory_estimate_3d(n_locations, mesh, honouring, cells=False) -> MemoryEsti
         for name in honouring
     ), build_extra=build_extra, host_items=tuple(
         (f"interface geometry 3D host copy '{name}' (approximate)",
-         _HOST_FACE_BYTES_PER_LOCATION * n_locations + cell_bytes)
+         _HOST_FACE_BYTES_PER_LOCATION * n_locations + (cell_bytes if name in averaged else 0))
         for name in honouring
     )).labelled('subpixel smoothing')

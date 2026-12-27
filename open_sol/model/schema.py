@@ -394,6 +394,9 @@ class PhysicsType:
     # honours solver_defaults.subpixel_smoothing (igor 1.5): the builder hands its solver the interface geometry by
     # set_subpixel_smoothing(geometry) right after create (subpixel_smoothing_physics decides where it applies)
     subpixel_smoothing: bool = False
+    # name of the bool setting (default false) that also asks for the interface cells with their full normal: the 3D
+    # geometry handed over then holds `cells` (interface_cells_physics; em_fdtd_3d interface_tensor); '' = never
+    interface_cells_setting: str = ''
     # honours solver_defaults.conformal_boundaries: the builder hands its solver a
     # model.boundary_locator.GeometryLocator by set_conformal_boundaries(locator) right after create, in models of
     # the conformal_dimensions (em_fdtd_3d: (3,), a 3D locator) whose 2D DomainSpec.coordinates are in
@@ -472,6 +475,10 @@ class PhysicsType:
         if not (isinstance(self.spaces_2d, tuple) and self.spaces_2d and set(self.spaces_2d) <= set(SPACES_2D)):
             raise ValueError(f"{owner}: spaces_2d must be a non-empty tuple of {', '.join(SPACES_2D)}")
         setting_names = {param.name for param in self.settings}
+        if self.interface_cells_setting and not (self.subpixel_smoothing
+                                                 and self.interface_cells_setting in setting_names):
+            raise ValueError(f'{owner}: interface_cells_setting must name one of its settings and needs '
+                             'subpixel_smoothing=True')
         for space, required in self.space_settings.items():
             if space not in self.spaces_2d or not set(required) <= setting_names:
                 raise ValueError(f"{owner}: space_settings '{space}' must be one of spaces_2d and name settings")
@@ -1503,6 +1510,18 @@ def subpixel_smoothing_physics(spec, registry) -> tuple:
                 if spec.study.type == OPTIMIZATION_STUDY else None)   # the adjoint gradient (physics/em/adjoint)
     return _honouring_physics(spec, registry, spec.solver_defaults.subpixel_smoothing, 'subpixel_smoothing',
                               study_reason)
+
+
+def interface_cells_physics(spec, registry) -> tuple:
+    """Names of the subpixel_smoothing_physics of a 3D model whose PhysicsType.interface_cells_setting is on: the
+    interface geometry of their mesh is built with its interface cells. CPU, GUI-thread safe."""
+    if spec.dimensions != 3:
+        return ()
+    honouring, _ = subpixel_smoothing_physics(spec, registry)
+    return tuple(physics_spec.name for physics_spec, physics_type in known_physics(spec, registry)
+                 if physics_spec.name in honouring and physics_type.interface_cells_setting
+                 and isinstance(physics_spec.settings, dict)
+                 and physics_spec.settings.get(physics_type.interface_cells_setting) is True)
 
 
 def conformal_boundaries_physics(spec, registry) -> tuple:

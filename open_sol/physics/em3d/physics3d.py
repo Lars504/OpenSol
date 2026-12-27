@@ -26,6 +26,7 @@ from .gaussian_beam3d import (BEAM_PROFILES, MIRROR_BEAM_CONSEQUENCE, PERIODIC_B
 from .harmonic3d import HarmonicAccumulator3D
 from .layered_far_field3d import exterior_face_problems
 from .layered_near_to_far3d import LayeredNearToFar3D
+from .interface_tensor3d import calibrated_boxes
 from .mode_ports3d import (MODE_DIRECTIONS, ModeMonitor3D, ModeSource3D, axis_permittivity, port_axes, port_span)
 from .monitors3d import DFTPlane3D, FluxBox3D, PlaneFlux3D, point_probe
 from .near_to_far3d import NearToFar3D
@@ -190,6 +191,7 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         self.far_field_surfaces = []   # [(FluxBox3D, {(axis, edge)} of its mirror planes)] of every far field
         self.dispersive_regions = []   # [(pole, window slices, cropped bool mask)]
         self.finalize_warnings = []
+        self.finalize_notes = []       # the build log: which interface cells the full average takes
         self.runtime_warnings = []
         self.harmonic = None
         self._materials_dirty = True
@@ -253,6 +255,12 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         conformal_note = self._conformal_pec_note()
         if conformal_note is not None:
             self.finalize_warnings.append(conformal_note)
+        averaging = self.engine.interface_averaging
+        if averaging is not None:
+            self.finalize_notes = [averaging.summary()] if averaging.n_active else []
+            if not averaging.n_active:
+                self.finalize_warnings.append(f'interface_tensor is on but changes nothing: {averaging.summary()}; '
+                                              'switch it off, the result and the run time are those without it')
         nonlinear = self.engine.nonlinear
         if nonlinear is not None and nonlinear.lowers_index and self._conformal_regions:
             model_check_of(self.domain).refuse(
@@ -359,11 +367,16 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
 
     def set_subpixel_smoothing(self, geometry):
         """Average the current eps on the 3D interface geometry (igor 1.5, model.subpixel_geometry) at every material
-        rebuild: face overrides the E coefficients, pole / dipole cb and mode ports read; None switches it off."""
+        rebuild: face overrides the E coefficients, pole / dipole cb and mode ports read; None switches it off. A
+        geometry with interface cells also gives them their full averaged tensor (interface_tensor3d; before the first
+        index build only)."""
         if geometry is not None:
             self._require_cartesian('subpixel smoothing')
         self.engine.subpixel_smoothing = (None if geometry is None
                                           else SubpixelSmoothing3D(geometry, self.engine.shape))
+        self.engine.interface_averaging = self.engine.interface_update = None
+        if geometry is not None and geometry.cells is not None:
+            self.engine.set_interface_cells(geometry.cells, lambda: calibrated_boxes(self))
         self._materials_dirty = True
 
     def _refresh_materials(self):

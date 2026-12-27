@@ -12,20 +12,23 @@ kernels, the rules of which cells take part, its stability bound and its memory.
 # diagonal update adds F / eps_f, and right after it every face that touches an active cell gets
 #   E_i(f) += wl g_i(a) + wu g_i(b) + d_f F_i(f)
 #   g(c)    = T'_c m(c),   m_i(c) = (F_i(hi face) + F_i(lo face)) / 2,   T'_c = eps_c^-1 - diag(delta_c), 0 if inactive
-#   delta_c,i = (eps_c^-1)_ii of an active cell, 1 / (its own eps_ii) of an inactive one
+#   delta_c,i = (eps_c^-1)_ii of every interface cell of two scalar dielectrics, active or not (else a face between an
+#             active cell and one along the grid would read the staircase, worse than the face smoothing it replaces),
+#             1 / (its own eps_ii) of any other cell
 #   d_f     = wl delta_a,i + wu delta_b,i - 1 / eps_f,   1 / eps_f = the coefficient the diagonal update really applies
 #             (the arithmetic face mean or the subpixel override), so that the two add up to wl delta_a + wu delta_b.
 # T'_c has off-diagonal entries only (tensor_update3d keeps 1 / eps_c,ii as delta, which leaves a diagonal in T').
 # Symmetry, definiteness, bound: let Xi be the whole map F -> E increment, V_f the dual volumes, V_f wl = V_a / 2. The
-# sum over the faces touching an active cell, ordered by cells, gives each cell its two faces per component, with
+# sum over the faces touching an active cell, ordered by cells, gives each active cell its two faces per component, with
 # (D_hi^2 + D_lo^2) / 2 = m_i^2 + ((D_hi - D_lo) / 2)^2:
 #   <D, V Xi D> = sum over active c of V_c [ m^T T'_c m + sum_i delta_c,i (m_i^2 + ((D_hi - D_lo) / 2)^2) ] + diagonal
 #               = sum over active c of V_c [ m^T eps_c^-1 m + sum_i delta_c,i ((D_hi - D_lo) / 2)^2 ] + diagonal rest,
 # rest = the halves V_c delta_c,i D_f^2 / 2 of inactive neighbours and V_f D_f^2 / eps_f of the untouched faces (the
 # first has the same form with a diagonal eps_c). T'_c is symmetric, so V Xi is; every term is positive, so it is
-# positive definite. With L_c = <1/eps>_c the largest eigenvalue of eps_c^-1, 0 < delta_c,i <= L_c, and the bracket is
-# at most L_c sum_i (D_hi^2 + D_lo^2) / 2; an untouched face has 1 / eps_f <= 1 / the smaller of its materials. So the
-# largest eigenvalue of Xi is at most max_c L_c <= 1 / (the smallest permittivity present): the time step of the
+# positive definite. With L_c = <1/eps>_c the largest eigenvalue of eps_c^-1, 0 < delta_c,i <= L_c, also for the
+# inactive interface cells, and the bracket is at most L_c sum_i (D_hi^2 + D_lo^2) / 2; an untouched face has
+# 1 / eps_f <= 1 / the smaller of its materials. So the largest eigenvalue of Xi is at most the largest of L_c (active),
+# delta_c,i (inactive neighbours) and 1 / eps_f, hence <= 1 / (the smallest permittivity present): the time step of the
 # diagonal update stays stable, and the energy eps0 <E, V Xi^-1 E> / 2 + the leap-frog magnetic term is conserved in a
 # closed box.
 # Edges of the grid: a non-periodic edge is a PMC wall, F = 0 on its face: no list entry, read as 0. Periodic axes wrap,
@@ -35,7 +38,8 @@ kernels, the rules of which cells take part, its stability bound and its memory.
 # one like a PMC edge. Antisymmetric plane (E_t odd, F_n even): the image has the same g_n and delta_n as the inner
 # cell, so the plane's face reads the inner cell for both halves. Ghost cells are never active: the mirror rows write
 # their E_t.
-# Inactive cells keep the present update; build counts them by reason (InterfaceAveraging3D.counts):
+# Inactive cells have no T', and faces that touch no active cell keep the present update; build counts them by reason
+# (InterfaceAveraging3D.counts):
 # - |T'_ij| <= ALIGNED_SHEAR <1/eps>: interface along the grid (round-off of the normal), or equal permittivities;
 # - in or beside an absorbing layer (F has no psi terms here), a conductor (its faces take one side only), conducting,
 #   dispersive, nonlinear or gain cells (their currents must pass through the same operator as the curl), a crystal of
@@ -54,7 +58,6 @@ from ...core.backend import cp, to_host
 from ...core.constants import DTYPE, EPS0
 from ...core.interface_geometry import InterfaceCells3D
 from ...core.kernels import raw_twin
-from ...core.time_estimate import Elementwise
 from ..em.solvers.fdtd_conformal_kernels import sparse_launch
 from .boundaries3d import AXES, mirror_planes
 from .conformal_pec3d import STABILITY_BAND_CELLS
@@ -70,8 +73,8 @@ FACES_PER_CELL = 4
 _CELL_BYTES, _CELL_SET_BYTES = 6 * 4 + 3 * 4, 3 * 4      # six int32 face positions, three T'; g per field set
 _FACE_BYTES, _FACE_SET_BYTES = 4 + 2 * 4 + 3 * 4, 4      # uint32 cell, two int32 cell positions, wl, wu, d; F per set
 # build, per interface cell: uploaded location, two cells, fill, normal (40), kept rows and grid rows (32), float64
-# fill, normal, two eps, three averages and three T' (96), their operands (40)
-_BUILD_BYTES_PER_CELL = 208
+# fill, normal, two eps, three averages, three delta and three T' (120), the delta and cells kept (32), operands (40)
+_BUILD_BYTES_PER_CELL = 264
 _SLAB_CELLS = 1 << 22       # x slabs in which the face coefficients are read
 _WRAPPED = 1 << 30          # bit of a list position reached across a periodic wrap
 _PAIRS = ((0, 1), (0, 2), (1, 2))   # order of the off-diagonal entries
@@ -422,6 +425,8 @@ class InterfaceAveraging3D:
         kept = xp.flatnonzero(real)
         location, cell_a, cell_b, fill, normal = (values[kept] for values in (location, cell_a, cell_b, fill, normal))
         self.n_cells, self.n_active, self.counts = int(location.size), 0, {}
+        if not self.n_cells:
+            return None
 
         ids, table = engine.material_id.ravel(), engine.table_eps_z.astype(np.float64)
         eps_a, eps_b = table[ids[cell_a]], table[ids[cell_b]]
@@ -433,12 +438,14 @@ class InterfaceAveraging3D:
         smallest = 1.0 / (fill * eps_a + (1.0 - fill) * eps_b)      # 1 / <eps>
         contrast = largest - smallest
         shear = xp.stack([normal[:, i] * normal[:, j] * contrast for i, j in _PAIRS])
+        diagonal = smallest + normal.T ** 2 * contrast              # (eps_c^-1)_ii: delta of the scalar dielectrics
+        averaged = xp.flatnonzero(~conductor & ~self._uneven(engine, cell_a, cell_b))
+        averages = location[averaged], diagonal[:, averaged]
         aligned = ~conductor & (xp.abs(shear).max(axis=0) <= ALIGNED_SHEAR * largest)
         self._leave_out(xp.ones(aligned.shape, dtype=bool), 'with the interface along the grid axes', aligned)
         rest = xp.flatnonzero(~aligned)
         if not rest.size:
             return None
-        diagonal = smallest[rest] + normal[rest].T ** 2 * contrast[rest]
         location, cell_a, cell_b, largest, shear = (location[rest], cell_a[rest], cell_b[rest], largest[rest],
                                                     shear[:, rest])
         rows = _grid_rows(location, shape)
@@ -449,14 +456,23 @@ class InterfaceAveraging3D:
         self.n_active = int(chosen.size)
         if not self.n_active:
             return None
-        location, largest, shear, diagonal = location[chosen], largest[chosen], shear[:, chosen], diagonal[:, chosen]
+        location, largest, shear = location[chosen], largest[chosen], shear[:, chosen]
         rows = tuple(row[chosen] for row in rows)
-        margin = float((engine.table_mu[ids[location]] / largest).min())
-        lists = _face_lists(engine, location, rows, diagonal, images)
+        lists, margin = _face_lists(engine, location, rows, averages, images)
+        margin = min(margin, float((engine.table_mu[ids[location]] / largest).min()))
         if not lists[0].size:   # a grid one cell across between walls: no face carries a curl
             self.counts['without a free face'], self.n_active = self.n_active, 0
             return None
         return InterfaceTensorUpdate3D(engine, *lists, shear, margin, previous)
+
+    @staticmethod
+    def _uneven(engine, cell_a, cell_b):
+        """bool per cell: one of its two materials has different eps_xx, eps_yy, eps_zz."""
+        xp, ids = engine.xp, engine.material_id.ravel()
+        uneven = xp.zeros(engine.table_eps_z.shape, dtype=bool)
+        for table in (engine.table_eps_x, engine.table_eps_y):
+            uneven |= xp.abs(table - engine.table_eps_z) > ISOTROPY_LIMIT * xp.abs(engine.table_eps_z)
+        return uneven[ids[cell_a]] | uneven[ids[cell_b]]
 
     def _exclusions(self, engine, location, rows, cell_a, cell_b):
         """Generator of (reason, bool flag per cell) of the header."""
@@ -484,19 +500,25 @@ class InterfaceAveraging3D:
                     flags[name] |= _in_region(xp, cell_rows, window, mask)
         for name, held in flags.items():
             yield f'in or beside a {name}', held
-        uneven = xp.zeros(engine.table_eps_z.shape, dtype=bool)
-        for table in (engine.table_eps_x, engine.table_eps_y):
-            uneven |= xp.abs(table - engine.table_eps_z) > ISOTROPY_LIMIT * xp.abs(engine.table_eps_z)
-        yield 'of materials with different eps_xx, eps_yy, eps_zz', uneven[ids[cell_a]] | uneven[ids[cell_b]]
+        yield 'of materials with different eps_xx, eps_yy, eps_zz', self._uneven(engine, cell_a, cell_b)
         for reason, box in self.source_boxes():
             yield reason, _in_box(xp, rows, box, shape, periodic)
 
 
-def _face_lists(engine, location, rows, diagonal, images):
-    """(faces uint32, (E_x faces, E_x + E_y faces), face_cells (2, n_faces) int32, weights (3, n_faces) float32,
-    cell_faces (6, n_cells) int32) of the active cells `location` (ascending) with grid rows and float64 (3, n_cells)
-    delta; the faces by component, then by cell."""
+def _find(xp, ordered, cells):
+    """(positions in the ascending non-empty `ordered`, whether each cell stands there)."""
+    position = xp.minimum(xp.searchsorted(ordered, cells), ordered.size - 1)
+    return position, ordered[position] == cells
+
+
+def _face_lists(engine, location, rows, averages, images):
+    """((faces uint32, (E_x faces, E_x + E_y faces), face_cells (2, n_faces) int32, weights (3, n_faces) float32,
+    cell_faces (6, n_cells) int32), least mu_r / delta of the listed faces' cells) of the active cells `location`
+    (ascending) with grid rows; averages = (ascending cells, float64 (3, n) delta) of the interface cells of two scalar
+    dielectrics, the active ones included; the faces by component, then by cell."""
     xp, shape, ids = engine.xp, engine.shape, engine.material_id.ravel()
+    averaged, deltas = averages
+    margin = math.inf
     faces, face_cells, weights, cell_faces, n_faces = [], [], [], [], 0
     bounds = []
     for axis, (row, count, stride, periodic) in enumerate(zip(rows, shape, _strides(shape), engine.periodic)):
@@ -531,12 +553,16 @@ def _face_lists(engine, location, rows, diagonal, images):
         total = -_applied_coefficients(engine, axis, listed)
         shares = [share[face_row] for share in engine.shares[axis]]
         for is_upper, (cell, share) in enumerate(zip(cells, shares)):
-            position = xp.minimum(xp.searchsorted(location, cell), location.size - 1)
-            found = location[position] == cell
-            eps = table[ids[cell]]
-            if bool((~found & (eps <= 0.0)).any()):
+            material = ids[cell]
+            eps = table[material]
+            if bool((eps <= 0.0).any()):
                 raise RuntimeError(f'{_LABEL}: an active cell touches a conductor (the exclusion rules missed it)')
-            total += share * xp.where(found, diagonal[axis][position], 1.0 / eps)
+            position, found = _find(xp, averaged, cell)
+            delta = xp.where(found, deltas[axis][position], 1.0 / eps)
+            total += share * delta
+            if delta.size:
+                margin = min(margin, float((engine.table_mu[material] / delta).min()))
+            position, found = _find(xp, location, cell)
             if is_upper and periodic:
                 position = xp.where(wraps, position | _WRAPPED, position)
             face_cells.append(xp.where(found, position, -1).astype(np.int32))
@@ -546,16 +572,18 @@ def _face_lists(engine, location, rows, diagonal, images):
         bounds.append(n_faces)
     if n_faces >= _WRAPPED:
         raise ValueError(f'{_LABEL}: {n_faces} faces are too many for its 30-bit list positions')
-    return (xp.concatenate(faces), tuple(bounds[:2]),
-            xp.stack([xp.concatenate(face_cells[side::2]) for side in (0, 1)]), xp.concatenate(weights, axis=1),
-            xp.stack(cell_faces))
+    lists = (xp.concatenate(faces), tuple(bounds[:2]),
+             xp.stack([xp.concatenate(face_cells[side::2]) for side in (0, 1)]), xp.concatenate(weights, axis=1),
+             xp.stack(cell_faces))
+    return lists, margin
 
 
 class InterfaceTensorUpdate3D:
     """Off-diagonal E update of the active interface cells of one FDTDEngine3D (header): flat device lists `face`,
     `face_cells`, `weights` per face and `cell_faces`, `shear` per cell (kernel comments) and the scratch (F, g) per
     field set (no state from step to step). bounds = the list ranges of the E_x, E_y, E_z faces; margin = the least
-    mu_r / <1/eps> of the active cells. Made by InterfaceAveraging3D.build_update."""
+    mu_r / <1/eps> of the active cells and mu_r / delta of the cells beside them. Made by
+    InterfaceAveraging3D.build_update."""
 
     def __init__(self, engine, face, bounds, face_cells, weights, cell_faces, shear, margin, previous=None):
         xp = engine.xp
@@ -661,11 +689,3 @@ def interface_tensor_build_bytes(n_cells, plane_cells) -> float:
     """Device bytes a rebuild holds beside the update for n_cells interface cells: the uploaded geometry, its float64
     tensors, and one slab of face coefficients (plane_cells = ny nz)."""
     return _BUILD_BYTES_PER_CELL * n_cells + 4 * max(_SLAB_CELLS, plane_cells)
-
-
-def interface_tensor_ops(n_cells, n_sets=1, faces_per_cell=FACES_PER_CELL) -> tuple:
-    """core.time_estimate ops of one step (the kernels above, lists and gathered field values)."""
-    faces = faces_per_cell * n_cells
-    return (Elementwise(n_sets * 20.0 * faces, n_sets * 4.0 * faces, n_sets),            # curl: face, four H; F
-            Elementwise(n_sets * 60.0 * n_cells, n_sets * 12.0 * n_cells, n_sets),       # six positions, T', six F; g
-            Elementwise(n_sets * 40.0 * faces, n_sets * 4.0 * faces, n_sets))            # lists 24, two g, F, E; E

@@ -1,7 +1,8 @@
 """Self-tests of the averaged permittivity tensor of interface cells in em_fdtd_3d (interface_tensor3d, CPU): the
 assembled operator against the formulas of the module header (periodic wrap, Bloch phase, face overrides), uniform
 fields across an interface at 45 degrees, the energy of a closed box, mirror planes against the unfolded model,
-interfaces along the grid against the plain run, and which cells are left out."""
+interfaces along the grid against the plain run, which cells are left out, and the model setting interface_tensor."""
+import copy
 import math
 from types import SimpleNamespace
 
@@ -11,7 +12,8 @@ from ...core.constants import EPS0, MU0
 from ...core.interface_geometry import InterfaceCells3D
 from ...model.schema import SelfTestCase
 from ...model.selftest_helpers import SubChecks, max_relative_error
-from .selftests_tensor3d import _all_faces, _cubic, _domain, _dual_volumes
+from ...model.spec import GeometrySpec, MaterialSpec
+from .selftests_tensor3d import _all_faces, _cubic, _domain, _dual_volumes, _model_spec
 
 _SEED = 11
 _CELL = 50e-9
@@ -29,6 +31,7 @@ _BOX_CELLS, _BOX_STEPS = 6, 400
 _ENERGY_DRIFT = 3e-4              # float32 round-off: at most ~1e-7 per step in one direction, plus the start
 _MIRROR_CELLS, _MIRROR_STEPS = 3, 60
 _MIRROR_RTOL = 2e-5               # float32 round-off over the steps
+_MODEL_STEPS = 12                 # the front of the dipole field (3 cells off the sphere) has passed some of its cells
 
 
 # ---- builders ----
@@ -38,14 +41,16 @@ def _materials(rng, shape):
     return np.where(odd, rng.uniform(*_LOW, shape), rng.uniform(*_HIGH, shape))
 
 
-def _random_cells(rng, eps, share=0.5):
+def _random_cells(rng, eps, share=0.5, aligned=0.0):
     """InterfaceCells3D of a random share of the cells: a low and a high cell of the grid as the two materials, random
-    fill, random normal."""
+    fill, random normal, along a random axis in the share `aligned` of them."""
     flat = eps.ravel()
     location = np.flatnonzero(rng.random(flat.size) < share)
     low, high = np.flatnonzero(flat <= _LOW[1]), np.flatnonzero(flat >= _HIGH[0])
+    axes = np.eye(3)[rng.integers(0, 3, location.size)]
+    normals = np.where(rng.random((location.size, 1)) < aligned, axes, rng.standard_normal((location.size, 3)))
     return _cells(location, rng.choice(low, location.size), rng.choice(high, location.size),
-                  rng.uniform(0.2, 0.8, location.size), rng.standard_normal((location.size, 3)))
+                  rng.uniform(0.2, 0.8, location.size), normals)
 
 
 def _cells(location, cell_a, cell_b, fill, normal):
@@ -120,8 +125,9 @@ def _operator(engine):
 
 
 def _expected_operator(engine, eps, cells, diagonal, angle=0.0):
-    """The header's Xi as a dense matrix: V Xi = sum_c V_c M_c^H T'_c M_c + the delta halves on the faces of the listed
-    cells, the live diagonal elsewhere; M_c: face values -> cell means; angle = k L along x."""
+    """(the header's Xi as a dense matrix, faces it changes): V Xi = sum_c V_c M_c^H T'_c M_c + the delta halves on the
+    faces of the cells with an oblique normal, the live diagonal elsewhere; M_c: face values -> cell means; angle = k L
+    along x."""
     shape, count = engine.shape, math.prod(engine.shape)
     inverse = np.eye(3) / eps.ravel().astype(np.float32).astype(np.float64)[:, None, None]
     inverse[cells.location] = _inverse_tensors(eps, cells)
@@ -140,7 +146,7 @@ def _expected_operator(engine, eps, cells, diagonal, angle=0.0):
         means[axis, grid.ravel(), axis * count + grid.ravel()] += hi.ravel()
         means[axis, grid.ravel(), axis * count + np.roll(grid, 1, axis=axis).ravel()] += lo.ravel()
     volumes = np.einsum('i,j,k->ijk', *(np.asarray(widths, dtype=np.float64) for widths in engine.widths)).ravel()
-    faces, own = _dual_volumes(engine), cells.location
+    faces, own = _dual_volumes(engine), cells.location[np.count_nonzero(cells.normal, axis=1) > 1]
     result = np.einsum('c,cij,icf,jcg->fg', volumes[own], coupling[own], means[:, own].conj(), means[:, own],
                        optimize=True) / faces[:, None]
     halves = 2.0 * np.einsum('c,ci,icf->f', volumes, delta, np.abs(means) ** 2) / faces
@@ -154,14 +160,15 @@ def _check_operator(results_by_name):
     shape = tuple(len(cells) for cells in _WIDTHS)
     faces = {**_all_faces('pmc'), 'x_lo': 'periodic', 'x_hi': 'periodic'}
     eps = _materials(rng, shape)
-    cells = _random_cells(rng, eps)
+    cells = _random_cells(rng, eps, share=0.7, aligned=0.5)   # aligned ones: no T', but their delta counts
+    oblique = np.count_nonzero(np.count_nonzero(cells.normal, axis=1) > 1)
     overrides = (np.where(rng.random(shape) < 0.5, rng.integers(1, _FACE_VALUES + 1, shape), 0).astype(np.uint16),
                  rng.uniform(2.5, 6.0, 3 * (_FACE_VALUES + 1)).astype(np.float32))
     runs = {'periodic': ({}, 0.0),
             'bloch': ({'bloch_k': (_BLOCH_ANGLE / sum(_WIDTHS[0]), 0.0, 0.0)}, _BLOCH_ANGLE)}
     for name, (options, angle) in runs.items():
         engine = _engine(_WIDTHS, faces, eps, cells, overrides=overrides, **options)
-        checks.add(f'{name}_all_cells_active', engine.interface_averaging.n_active == cells.size,
+        checks.add(f'{name}_oblique_cells_active', 0 < engine.interface_averaging.n_active == oblique < cells.size,
                    engine.interface_averaging.summary())
         matrix, diagonal = _operator(engine)
         expected, touched = _expected_operator(engine, eps, cells, diagonal, angle)
@@ -406,16 +413,60 @@ def _check_dipole(checks):
         sources=[SimpleNamespace()], monitors=[], port_sweep=None, _conformal_regions=[])), TypeError)
 
 
+# ---- em3d_interface_model ----
+def _option_spec(kind, params, interface_tensor):
+    """The closed PEC box with dipole and probe of selftests_tensor3d (12^3 cells, cpu) around one dielectric object."""
+    spec = copy.deepcopy(_model_spec(MaterialSpec('glass', properties={'eps_r': 6.0}, selection=['body'])))
+    spec.geometry.append(GeometrySpec('body', kind, dict(params)))
+    spec.solver_defaults.subpixel_smoothing = True
+    spec.physics[0].settings['interface_tensor'] = interface_tensor
+    return spec
+
+
+def _check_model(results_by_name):
+    from ...model.builder import build
+    from ...model.validate import validate
+    checks, fields = SubChecks(), {}
+    ball = 'sphere', {'cx': 0.4e-6, 'cy': 0.4e-6, 'cz': 0.3e-6, 'r': 0.13e-6}
+    slab = 'box', {'x0': 0.0, 'y0': 0.0, 'z0': 0.313e-6, 'x1': 0.6e-6, 'y1': 0.6e-6, 'z1': 0.487e-6}
+    for name, body, option in (('on', ball, True), ('off', ball, False), ('along_the_grid', slab, True)):
+        session = build(_option_spec(*body, option), log=lambda level, message: None)
+        try:
+            physics = session.sim.physics['em']
+            averaging = physics.engine.interface_averaging
+            warned = any('interface_tensor is on but changes nothing' in message for message in session.warnings)
+            if name == 'off':
+                checks.add('off_has_no_averaging', averaging is None and physics.engine.interface_update is None)
+            else:
+                checks.add(f'{name}_active_cells', averaging is not None and averaging.n_cells > 0
+                           and (averaging.n_active > 0) == (name == 'on'), averaging and averaging.summary())
+            checks.add(f'{name}_warning', warned == (name == 'along_the_grid'), session.warnings)
+            if body is ball:
+                for _ in range(_MODEL_STEPS):
+                    physics.step()
+                fields[name] = np.stack([getattr(physics.engine.fields, component) for component in _E])
+        finally:
+            session.close()
+    checks.add('on_changes_the_field', bool(np.isfinite(fields['on']).all())
+               and not np.array_equal(fields['on'], fields['off']))
+    spec = _option_spec(*ball, True)
+    spec.solver_defaults.subpixel_smoothing = False
+    messages = [issue.message for issue in validate(spec) if issue.level == 'error']
+    checks.add('needs_subpixel_smoothing', any('interface_tensor needs subpixel_smoothing' in message
+                                               for message in messages), messages)
+    return checks.result()
+
+
 INTERFACE_TENSOR_3D_CASES = (
     SelfTestCase(
         name='em3d_interface_operator',
         label='EM 3D averaged interface cells in time: operator',
-        description='em_fdtd_3d with random interface cells (two materials, fill, normal) and random face overrides on '
-                    'a graded 4 x 4 x 3 grid, x periodic or with a Bloch phase: the matrix of the E update equals the '
-                    'formulas, is symmetric (Hermitian) in the dual volumes, its eigenvalues lie between 1 / largest '
-                    'and 1 / smallest permittivity, one step follows it; a uniform field across an interface at 45 '
-                    'degrees gives <1/eps> D along the normal and D / <eps> along the interface. Tolerances: float32 '
-                    'round-off, uncalibrated.',
+        description='em_fdtd_3d with random interface cells (two materials, fill, normal; half of them along the '
+                    'grid) and random face overrides on a graded 4 x 4 x 3 grid, x periodic or with a Bloch phase: '
+                    'the matrix of the E update equals the formulas, is symmetric (Hermitian) in the dual volumes, '
+                    'its eigenvalues lie between 1 / largest and 1 / smallest permittivity, one step follows it; a '
+                    'uniform field across an interface at 45 degrees gives <1/eps> D along the normal and D / <eps> '
+                    'along the interface. Tolerances: float32 round-off, uncalibrated.',
         specs=lambda: {}, check=_check_operator, max_wall_time=30.0),
     SelfTestCase(
         name='em3d_interface_energy',
@@ -432,4 +483,11 @@ INTERFACE_TENSOR_3D_CASES = (
                     'conductors, conducting cells, named boxes and dipoles are left out and counted; half_storage, '
                     'late or unsorted cells and unknown sources are refused.',
         specs=lambda: {}, check=_check_selection, max_wall_time=30.0),
+    SelfTestCase(
+        name='em3d_interface_model',
+        label='EM 3D averaged interface cells in time: model setting',
+        description='The setting interface_tensor of an em_fdtd_3d model with subpixel smoothing (12^3 cells, cpu): '
+                    'on, the cells of a sphere are averaged and change the field; off, the engine holds no averaging; '
+                    'a slab along the grid warns that nothing changes; without subpixel smoothing it is an error.',
+        specs=lambda: {}, check=_check_model, max_wall_time=30.0),
 )
